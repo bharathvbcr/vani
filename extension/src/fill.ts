@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, isComboPart, isEditableDialogInput, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField, refusalOf } from "./match";
 import { searchWordsFor } from "./optionfamilies";
@@ -25,6 +25,7 @@ import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
+import { DRAFT_VALUE_ATTR, clearDraftUserEdit } from "./readback";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -652,6 +653,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   const want = normalizeLabel(chosenText);
   const wantDigits = codeDigits(chosenText);
   const icon = iconSignature(target);
+  const hadOptions = showing().length > 0;
   realClick(target);
   let verdict: "ok" | "check" | null = null;
   // What the widget shows must be the chosen option. A longer or shorter label that merely
@@ -659,8 +661,8 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   // stand for the option only when those digits are the option's own, read before the click.
   // The flag beside it must then be the chosen option's flag; with no flag the fill is a review.
   // A different code, or a code on an option that has none, is not that option.
-  const judge = (): "ok" | "check" | null => {
-    for (const v of readWidgetValue(trigger)) {
+  const matchValues = (vals: string[]): "ok" | "check" | null => {
+    for (const v of vals) {
       const n = normalizeLabel(v);
       if (n === "") continue;
       if (n === want) return "ok";
@@ -670,6 +672,17 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       return "check";
     }
     return null;
+  };
+  const judge = (): "ok" | "check" | null => {
+    const committed = matchValues(committedWidgetValue(trigger));
+    if (committed !== null) return committed;
+    // When we typed into an input trigger, raw trigger.value is never accepted while the listbox
+    // stays open or when the widget has a dedicated single/multi display container.
+    if (typedHere && isInput) {
+      if (hasValueDisplay(trigger) || isMultiWidget(trigger)) return null;
+      if (hadOptions && showing().length > 0) return null;
+    }
+    return matchValues(readWidgetValue(trigger));
   };
   // A widget that already shows the chosen option needs no wait for a verdict.
   verdict = judge();
@@ -771,16 +784,35 @@ function pickFrom(values: string[], question: string): { pick: (options: string[
  * is "manual".
  */
 async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, question: string, typing: Typing): Promise<Result> {
-  let chosen = 0;
   let check = false;
   const seen: DriveSeen = {};
+  const attempted: string[] = [];
   for (const v of values) {
-    const already = mapChoiceFor(v, readWidgetValue(el), question);
-    if (already !== null) { chosen++; check ||= already.inferred; continue; }
-    const have = new Set(readWidgetValue(el).map(normalizeLabel));
+    const current = readWidgetValue(el);
+    const already = mapChoiceFor(v, current, question);
+    if (already !== null) { attempted.push(v); check ||= already.inferred; continue; }
+    const have = new Set(current.map(normalizeLabel));
     const p = pickFrom([v], question);
     const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead, seen, undefined, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
-    if (ok !== false) { chosen++; check ||= ok === "check" || p.inferred(); }
+    if (ok !== false) { attempted.push(v); check ||= ok === "check" || p.inferred(); }
+  }
+  // Verify that selections actually persisted in the widget rather than counting overwritten trigger.value strings.
+  const committed = committedWidgetValue(el);
+  let chosen = 0;
+  if (committed.length > 0) {
+    for (const v of values) {
+      if (mapChoiceFor(v, committed, question) !== null) chosen++;
+    }
+  } else if (attempted.length > 0) {
+    const shown = readWidgetValue(el);
+    const kept = attempted.filter(v => mapChoiceFor(v, shown, question) !== null);
+    // If any previously picked value vanished without committed chips, the widget only overwrote input text.
+    if (kept.length === attempted.length && kept.length > 0) {
+      chosen = kept.length;
+    } else {
+      if (el.localName === "input") setText(el as HTMLInputElement, "");
+      seen.why = "kept_not";
+    }
   }
   const retryable = seen.why === "list_empty" || seen.why === "no_option_matched" || seen.why === undefined;
   return chosen === 0
@@ -2145,10 +2177,20 @@ interface Written {
   wrote?: { value: string[]; seq: number };
   /** The person-event count as Fill began writing the field (stampWrite). */
   seq0?: number;
+  /** The draft count (draftSeq) as Fill began writing the field: a draft inserted since replaced the write (remember). */
+  draft0?: number;
   /** The person edited the field while Fill was writing it: it is theirs (stampWrite, remember). */
   during?: true;
   /** Set for a write made in a hidden tab, whose "kept" is provisional until confirmLate has read it again. */
   recheck?: () => boolean;
+}
+
+/** Drafts inserted so far, and the count at each element's latest one (insertDraft): remember's test for a draft newer than Fill's write. */
+let draftSeq = 0;
+const draftAt = new WeakMap<Element, number>();
+/** Whether insertDraft wrote into `ref` after the draft count was `seq`. */
+function draftedSince(ref: FieldRef, seq: number): boolean {
+  return ref.els.some(e => (draftAt.get(e) ?? 0) > seq);
 }
 
 /** The last fill's writes, so "Undo fill" can put them back. Bounded to one fill (beginFill) and to the scan's field cap. */
@@ -2266,11 +2308,18 @@ function remember(ws: Written[]): void {
   for (const w of ws) {
     // The person typed in it while Fill wrote it: it is theirs. Not recorded as Fill's, not Undo's to put back, and unoutlined.
     if (w.during) { const target = markTarget(w.ref); unmark(target); marked.delete(target); continue; }
+    // A draft inserted after Fill began writing (Draft while the pass held on another field) replaced Fill's value: the field is
+    // the draft's, as insertDraft left it (tags, outline, no fill record). Not recorded as Fill's, and not Undo's to put back.
+    if (w.draft0 !== undefined && draftedSince(w.ref, w.draft0)) continue;
     try {
       const now = readRefValue(w.ref);
       const theirs = w.wrote !== undefined && personSince(w.ref, w.wrote.seq) && !sameValues(now, w.wrote.value);
       w.after = recordFill(w.ref, w.key, w.review, w.meaning === true, theirs && w.wrote ? w.wrote.value : now);
     } catch { continue; } // an unreadable field is a field never claimed as Vani's own
+    // Fill's value replaced whatever draft the field held: it is Fill's now, so the draft tags and the person's edit of the draft
+    // go (as Undo does), or readback would judge Fill's value as that draft. Suggest's fillChoice re-tags its own draft after this.
+    for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", DRAFT_VALUE_ATTR]) e.removeAttribute(a);
+    clearDraftUserEdit(w.ref);
     lastFill.push(w);
   }
   if (lastFill.length > MAX_UNDO) lastFill = lastFill.slice(lastFill.length - MAX_UNDO);
@@ -2352,7 +2401,8 @@ async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: F
     putBackDone(w.ref);
     // A Suggest answer filled here was tagged a draft, and a Review apply tagged with its answer or as the provider's;
     // with it undone, what the person writes next is their own.
-    for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", AI_ATTR, ANSWER_OF_ATTR]) e.removeAttribute(a);
+    for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", DRAFT_VALUE_ATTR, AI_ATTR, ANSWER_OF_ATTR]) e.removeAttribute(a);
+    clearDraftUserEdit(w.ref);
     report.restored++;
     onRestored?.(w.ref);
   }
@@ -2372,6 +2422,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     // From here Fill writes the field: a field it only visits and leaves (above) is never marked as one it is writing.
     fillTouching(ref);
     const seq0 = personSeq;
+    const draft0 = draftSeq;
     let before: string[] = [];
     let restore: Restore | null = null;
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
@@ -2395,7 +2446,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
     const meaning = m.meaning === true || (r.meaning === true && !m.review);
     mark(ref, review, r.detail ?? `${m.via} ${m.score.toFixed(2)}: ${key}` + (m.note ? `. ${m.note}` : "")); // a part left out for its limit, or why an answer needs a look, says so on the page
-    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], seq0, ...(r.recheck ? { recheck: r.recheck } : {}) } };
+    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], seq0, draft0, ...(r.recheck ? { recheck: r.recheck } : {}) } };
   } catch {
     // An exception anywhere in the drive: the field is left as it was, and the report says so (never the page's own message).
     return no({ label, filled: false, reason: "manual", code: "fill_error", key });
@@ -2443,8 +2494,13 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
       if (!textKept(input.value, again, before)) return { label, filled: false, reason: "manual", detail: KEPT_NOT };
     }
   }
+  // The draft replaced whatever an earlier Fill wrote: its record goes, so the draft alone decides readback and capture.
+  forgetFill(ref);
+  clearDraftUserEdit(ref);
+  draftAt.set(el, ++draftSeq);
   el.setAttribute("data-vani-draft", "1");
   el.setAttribute("data-vani-draft-text", text);
+  el.removeAttribute(DRAFT_VALUE_ATTR);
   mark(ref, true, "draft: review before you submit");
   return { label, filled: true, review: true };
 }
@@ -2620,6 +2676,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   if (!overwrite && hasValue(ref)) return no({ label, filled: false, reason: "has_value", key });
   fillTouching(ref);
   const seq0 = personSeq;
+  const draft0 = draftSeq;
   let before: string[] = [];
   let restore: Restore | null = null;
   try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* undo will say so */ }
@@ -2638,7 +2695,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   mark(ref, review, review ? "a model chose this contact key" : "contact");
   return {
     outcome: { label, filled: true, via: "autocomplete", review, key },
-    written: { ref, key, review, before, restore, after: [], seq0, ...(kept.recheck ? { recheck: kept.recheck } : {}) },
+    written: { ref, key, review, before, restore, after: [], seq0, draft0, ...(kept.recheck ? { recheck: kept.recheck } : {}) },
   };
 }
 

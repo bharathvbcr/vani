@@ -20,7 +20,7 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	}
 	var parts [7]part
 
-	fitConf := w.conf(in.RoleFit)
+	fitConf := w.conf("role_fit", in.RoleFit)
 	base, ok := w.fitValue(in.RoleFit.Value)
 	if !ok {
 		fitConf = 0
@@ -71,7 +71,7 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	// a listed option. Unknown, it takes no share at all rather than the prior, so
 	// the postings nobody asked about score as they would without the part.
 	parts[6] = part{"kb_match", w.KBMatch, prior, false, 1}
-	if c := w.conf(in.KBMatch); c > 0 {
+	if c := w.conf("kb_match", in.KBMatch); c > 0 {
 		for i, o := range KBMatchOrder {
 			if o == in.KBMatch.Value {
 				parts[6].value, parts[6].known, parts[6].conf = kbMatchValues[i], true, c
@@ -154,7 +154,7 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 		if mismatch && p.Slot.Value == in.RoleFit.Value {
 			continue // the same reading, penalised once by the mismatch gate below
 		}
-		f := 1 - clamp01(w.PenaltyStrength)*w.conf(p.Slot)
+		f := 1 - clamp01(w.PenaltyStrength)*w.conf(p.Name, p.Slot)
 		if mismatch && in.RoleFit.Value == "mismatch_seniority" && p.Name == "seniority" {
 			levelPens = append(levelPens, f)
 			continue
@@ -201,6 +201,9 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 			fresh = DefaultNeutralFresh
 		}
 		fresh = max(fresh, floor)
+	case in.SeenKnown && in.UndatedBoard:
+		assumed := undatedBoardHalfLives * half
+		fresh = floor + (1-floor)*math.Exp2(-(float64(max(in.SeenDays, 0))+assumed)/half)
 	case in.SeenKnown:
 		// An undated posting is no older than when Vani first saw it plus what a
 		// listed posting typically already is: a lower bound and a prior, so it

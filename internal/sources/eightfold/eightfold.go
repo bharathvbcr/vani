@@ -140,6 +140,9 @@ type Stats struct {
 	// (srcutil.DetailMisses): a stored one was returned as stored, a new one
 	// was left for a later run like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad positions returned a malformed detail row and were skipped via
+	// Rows.Bad when a BadRowSink was installed.
+	Bad int `json:"bad,omitempty"`
 	// Short is the positions the board's searches counted and did not list,
 	// within the allowance that keeps a search (shortfall), summed over its
 	// search terms and never below zero per term. Set only when List succeeds.
@@ -381,7 +384,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("eightfold %q: %w", b.Token, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -556,16 +559,19 @@ func (s *source) searchV2(ctx context.Context, a api, host, domain, term string,
 
 // search pages one term to its count using a raw cursor offset; a count or
 // distinct listing over the cap fails first. The highest count reported so far
-// is a floor on the walk: later pages can raise the count (mid-walk additions)
-// but never lower it, so a later page answering a smaller or zero count cannot
-// truncate the listing. probe marks the first search of a board over pcsx: its
-// first page answering 403 is a *pcsxForbidden rather than a plain error.
-// Returns the distinct listings and any tolerated shortfall (count - len(ids),
-// never below zero).
+// is a monotonic floor on the walk: later pages can raise it (mid-walk
+// additions) but never lower it, so a later page answering a smaller or zero
+// count cannot truncate the listing. Duplicate rows still advance the raw read
+// offset so paging moves past shifted rows, but the loop stops only when
+// distinct len(ids) reaches floor, an empty page arrives, or a page adds no new
+// id with the rows still missing within shortfall(floor). probe marks the
+// first search of a board over pcsx: its first page answering 403 is a
+// *pcsxForbidden rather than a plain error. Returns the distinct listings and
+// any tolerated shortfall (floor - len(ids), never below zero).
 func (s *source) search(ctx context.Context, a api, domain, term string, filters map[string][]string, probe bool) ([]listing, int, error) {
 	var ids []listing
 	have := map[string]bool{}
-	count, read := 0, 0
+	floor, read := 0, 0
 	ended := false
 	for pg := 0; pg < maxPages && !ended; pg++ {
 		if err := ctx.Err(); err != nil {
@@ -582,14 +588,14 @@ func (s *source) search(ctx context.Context, a api, domain, term string, filters
 		if sd.Count == nil || *sd.Count < 0 {
 			return nil, 0, fmt.Errorf("%w: no result count", ErrShape)
 		}
-		count = max(count, *sd.Count)
-		if count > MaxPostings {
+		floor = max(floor, *sd.Count)
+		if floor > MaxPostings {
 			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the location filter",
-				srcutil.ErrTooManyPostings, count, MaxPostings)
+				srcutil.ErrTooManyPostings, floor, MaxPostings)
 		}
 		if len(sd.Positions) == 0 {
-			if pg == 0 && count > 0 {
-				return nil, 0, fmt.Errorf("%w: first page is empty though search counts %d postings", ErrShape, count)
+			if pg == 0 && floor > 0 {
+				return nil, 0, fmt.Errorf("%w: first page is empty though search counts %d postings", ErrShape, floor)
 			}
 			ended = true
 			break
@@ -608,27 +614,34 @@ func (s *source) search(ctx context.Context, a api, domain, term string, filters
 		}
 		if pg == 0 {
 			// A page cannot list more positions than the search counts.
-			if err := srcutil.TotalCoversRows(count, len(ids)); err != nil {
+			if err := srcutil.TotalCoversRows(floor, len(ids)); err != nil {
 				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
 		if added == 0 {
-			return nil, 0, fmt.Errorf("%w: page at %d added nothing with %d of %d read", ErrShape, read, len(ids), count)
+			// A page that only repeats rows already read: the listing stopped
+			// growing. Within the shortfall allowance that ends the walk (the
+			// missing rows are reported as Short); past it the walk fails.
+			if len(ids) >= floor-shortfall(floor) {
+				ended = true
+				break
+			}
+			return nil, 0, fmt.Errorf("%w: page at %d added nothing with %d of %d read", ErrShape, read, len(ids), floor)
 		}
 		if len(ids) > MaxPostings {
 			return nil, 0, fmt.Errorf("%w: search listed more than %d postings; use a narrower term or the location filter",
 				srcutil.ErrTooManyPostings, MaxPostings)
 		}
 		read += len(sd.Positions)
-		ended = read >= count
+		ended = len(ids) >= floor
 	}
 	if !ended {
 		return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
 	}
-	if len(ids) < count-shortfall(count) {
-		return nil, 0, fmt.Errorf("%w: search counts %d postings and listed %d", ErrShape, count, len(ids))
+	if len(ids) < floor-shortfall(floor) {
+		return nil, 0, fmt.Errorf("%w: search counts %d postings and listed %d", ErrShape, floor, len(ids))
 	}
-	return ids, max(0, count-len(ids)), nil
+	return ids, max(0, floor-len(ids)), nil
 }
 
 // fetchDetail reads one position's detail through a. A 404 is errDetailGone.
@@ -662,20 +675,20 @@ func (s *source) detail(ctx context.Context, a api, host, domain string, l listi
 		d.WorkLocationOption = l.work // v2 answers it on the search row, null on the detail
 	}
 	if d.ID.String() != id {
-		return posting.Posting{}, fmt.Errorf("%w: details are for position %q", ErrShape, d.ID.String())
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: details are for position %q", ErrShape, d.ID.String()))
 	}
 	key, err := posting.EightfoldKey(domain, id)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.MarkBadRow(err)
 	}
 	title := srcutil.Title(d.Name)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty name", ErrShape)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: empty name", ErrShape))
 	}
 	// The posting URL must be the careers site's own page for this position.
 	u := "https://" + host + "/careers/job/" + id
 	if d.PublicURL != "" && d.PublicURL != u {
-		return posting.Posting{}, fmt.Errorf("%w: publicUrl %q is not %s", ErrShape, d.PublicURL, u)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: publicUrl %q is not %s", ErrShape, d.PublicURL, u))
 	}
 	company := b.Company
 	if company == "" {

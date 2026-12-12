@@ -1061,6 +1061,7 @@ func notesGateSummary(n pipeline.NotesCounts) string {
 		{n.Below, "below the floor"},
 		{n.UnknownRelevance, "relevance unknown"},
 		{n.BudgetSpent, "notes budget spent"},
+		{n.Paused, "notes paused"},
 	})
 }
 

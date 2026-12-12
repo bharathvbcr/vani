@@ -86,15 +86,23 @@ type File struct {
 	// FittedAt is when the file was last fitted, of any part: a platt-only or a
 	// weights-only fit refreshes it over the part it kept, and --spare-seniority
 	// leaves it alone. It is not the age of the shares or of the calibration.
-	FittedAt    time.Time                         `json:"fitted_at"`
-	Shares      *Shares                           `json:"shares,omitempty"`
-	Calibration map[string]jobinsight.Calibration `json:"calibration,omitempty"`
+	FittedAt        time.Time                                    `json:"fitted_at"`
+	Shares          *Shares                                      `json:"shares,omitempty"`
+	Calibration     map[string]jobinsight.Calibration            `json:"calibration,omitempty"`
+	SlotCalibration map[string]map[string]jobinsight.Calibration `json:"slot_calibration,omitempty"`
 	// SpareSeniorityMismatch is jobinsight.Weights.SpareSeniorityMismatch:
 	// seniority readings at which a mismatch_seniority role_fit is not a
 	// mismatch. Set by the owner (`vani rankfit --spare-seniority`), never by a
 	// fit; it only loosens.
 	SpareSeniorityMismatch []string `json:"spare_seniority_mismatch,omitempty"`
-	Report                 *Report  `json:"report,omitempty"`
+	// UseDomainFit is jobinsight.Weights.UseDomainFit: score the additive
+	// domain_fit slot as the fit part and gate only on mismatch_domain.
+	UseDomainFit bool `json:"use_domain_fit,omitempty"`
+	// NeutralizeSparedFit is jobinsight.Weights.NeutralizeSparedFit: when true
+	// alongside SpareSeniorityMismatch, zeroes the fit part's weight on spared
+	// postings so other signals renormalize without shrinking toward UnknownPrior.
+	NeutralizeSparedFit bool    `json:"neutralize_spared_fit,omitempty"`
+	Report              *Report `json:"report,omitempty"`
 	// ReportIgnored is what Load ignored of the report: the unknown fields a
 	// newer vani wrote there, which an older one reads past (the report is
 	// provenance, and no part of ranking reads it). It is "" for a clean report
@@ -138,6 +146,12 @@ func (e *PartError) Unwrap() error { return e.Err }
 
 func partErr(part string, err error) error { return &PartError{Part: part, Err: err} }
 
+// HasCalibration reports whether f carries any backend fallback or slot-specific
+// calibration.
+func (f File) HasCalibration() bool {
+	return len(f.Calibration) > 0 || len(f.SlotCalibration) > 0
+}
+
 // Validate refuses a file Apply could not use whole.
 func (f File) Validate() error {
 	if f.V != FileVersion {
@@ -146,11 +160,14 @@ func (f File) Validate() error {
 	if f.FittedAt.IsZero() {
 		return partErr("file", errors.New("rankfit: file has no fitted_at"))
 	}
-	if f.Shares == nil && len(f.Calibration) == 0 && len(f.SpareSeniorityMismatch) == 0 {
+	if f.Shares == nil && !f.HasCalibration() && len(f.SpareSeniorityMismatch) == 0 && !f.UseDomainFit {
 		return partErr("file", errors.New("rankfit: file has no shares, calibration or spared seniority"))
 	}
 	if err := checkSpareSeniority(f.SpareSeniorityMismatch); err != nil {
 		return partErr("spare_seniority_mismatch", err)
+	}
+	if f.NeutralizeSparedFit && len(f.SpareSeniorityMismatch) == 0 {
+		return partErr("neutralize_spared_fit", errors.New("rankfit: neutralize_spared_fit requires spare_seniority_mismatch"))
 	}
 	if f.Shares != nil {
 		sum := 0.0
@@ -168,14 +185,49 @@ func (f File) Validate() error {
 		return partErr("calibration", fmt.Errorf("rankfit: %d calibrations, max %d", len(f.Calibration), MaxCalibrations))
 	}
 	for name, c := range f.Calibration {
-		if strings.TrimSpace(name) == "" || len(name) > MaxBackendNameBytes || strings.ContainsFunc(name, unicode.IsControl) {
-			return partErr("calibration", fmt.Errorf("rankfit: calibration backend name %q is empty, too long or has a control character", name))
+		if err := validateBackendName(name); err != nil {
+			return partErr("calibration", err)
 		}
 		if !c.Valid() {
-			return partErr("calibration", fmt.Errorf("rankfit: calibration for %q is not finite or exceeds |%g|", name, jobinsight.MaxCalibrationCoef))
+			return partErr("calibration", fmt.Errorf("rankfit: calibration for %q has invalid coefficients (need finite, 0 <= A <= %g, |B| <= %g)", name, jobinsight.MaxCalibrationCoef, jobinsight.MaxCalibrationCoef))
+		}
+	}
+	if len(f.SlotCalibration) > MaxCalibrations {
+		return partErr("slot_calibration", fmt.Errorf("rankfit: %d slot calibration backends, max %d", len(f.SlotCalibration), MaxCalibrations))
+	}
+	for name, slots := range f.SlotCalibration {
+		if err := validateBackendName(name); err != nil {
+			return partErr("slot_calibration", err)
+		}
+		if len(slots) == 0 {
+			return partErr("slot_calibration", fmt.Errorf("rankfit: slot calibration for %q is empty", name))
+		}
+		for slot, c := range slots {
+			if !isTriageSlotName(slot) {
+				return partErr("slot_calibration", fmt.Errorf("rankfit: slot calibration for %q names unknown or non-triage slot %q", name, slot))
+			}
+			if !c.Valid() {
+				return partErr("slot_calibration", fmt.Errorf("rankfit: slot calibration for %q/%q has invalid coefficients (need finite, 0 <= A <= %g, |B| <= %g)", name, slot, jobinsight.MaxCalibrationCoef, jobinsight.MaxCalibrationCoef))
+			}
 		}
 	}
 	return nil
+}
+
+func validateBackendName(name string) error {
+	if strings.TrimSpace(name) == "" || len(name) > MaxBackendNameBytes || strings.ContainsFunc(name, unicode.IsControl) {
+		return fmt.Errorf("rankfit: calibration backend name %q is empty, too long or has a control character", name)
+	}
+	return nil
+}
+
+func isTriageSlotName(slot string) bool {
+	for _, sl := range jdtriage.Slots {
+		if sl.Name == slot {
+			return true
+		}
+	}
+	return false
 }
 
 // Load reads and validates a rank weights file. Any defect is an error: the
@@ -210,7 +262,10 @@ type fileWire struct {
 	FittedAt               time.Time       `json:"fitted_at"`
 	Shares                 json.RawMessage `json:"shares"`
 	Calibration            json.RawMessage `json:"calibration"`
+	SlotCalibration        json.RawMessage `json:"slot_calibration"`
 	SpareSeniorityMismatch []string        `json:"spare_seniority_mismatch"`
+	UseDomainFit           bool            `json:"use_domain_fit"`
+	NeutralizeSparedFit    bool            `json:"neutralize_spared_fit"`
 	Report                 json.RawMessage `json:"report"`
 }
 
@@ -230,11 +285,14 @@ func decodeFile(path string, b []byte) (File, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return File{}, partErr("file", fmt.Errorf("rankfit: %s has data after the file", path))
 	}
-	f := File{V: w.V, FittedAt: w.FittedAt, SpareSeniorityMismatch: w.SpareSeniorityMismatch}
+	f := File{V: w.V, FittedAt: w.FittedAt, SpareSeniorityMismatch: w.SpareSeniorityMismatch, UseDomainFit: w.UseDomainFit, NeutralizeSparedFit: w.NeutralizeSparedFit}
 	if err := decodePart(path, "shares", w.Shares, &f.Shares, true); err != nil {
 		return File{}, err
 	}
 	if err := decodePart(path, "calibration", w.Calibration, &f.Calibration, true); err != nil {
+		return File{}, err
+	}
+	if err := decodePart(path, "slot_calibration", w.SlotCalibration, &f.SlotCalibration, true); err != nil {
 		return File{}, err
 	}
 	if err := decodePart(path, "report", w.Report, &f.Report, false); err != nil {
@@ -357,8 +415,25 @@ func (f File) Apply(base jobinsight.Weights) jobinsight.Weights {
 		}
 		maps.Copy(w.Calibration, f.Calibration)
 	}
+	if len(f.SlotCalibration) > 0 {
+		w.SlotCalibration = maps.Clone(base.SlotCalibration)
+		if w.SlotCalibration == nil {
+			w.SlotCalibration = make(map[jobinsight.CalibrationKey]jobinsight.Calibration, len(f.SlotCalibration)*len(jdtriage.Slots))
+		}
+		for backend, slots := range f.SlotCalibration {
+			for slot, c := range slots {
+				w.SlotCalibration[jobinsight.CalibrationKey{Backend: backend, Slot: slot}] = c
+			}
+		}
+	}
 	if len(f.SpareSeniorityMismatch) > 0 {
 		w.SpareSeniorityMismatch = slices.Clone(f.SpareSeniorityMismatch)
+	}
+	if f.UseDomainFit {
+		w.UseDomainFit = true
+	}
+	if f.NeutralizeSparedFit {
+		w.NeutralizeSparedFit = true
 	}
 	return w
 }
@@ -387,12 +462,15 @@ func checkSpareSeniority(levels []string) error {
 // fileEnc is File as written: File's fields in File's order, with the report
 // held raw so Write can put back one that carried fields this binary dropped.
 type fileEnc struct {
-	V                      int                               `json:"v"`
-	FittedAt               time.Time                         `json:"fitted_at"`
-	Shares                 *Shares                           `json:"shares,omitempty"`
-	Calibration            map[string]jobinsight.Calibration `json:"calibration,omitempty"`
-	SpareSeniorityMismatch []string                          `json:"spare_seniority_mismatch,omitempty"`
-	Report                 json.RawMessage                   `json:"report,omitempty"`
+	V                      int                                          `json:"v"`
+	FittedAt               time.Time                                    `json:"fitted_at"`
+	Shares                 *Shares                                      `json:"shares,omitempty"`
+	Calibration            map[string]jobinsight.Calibration            `json:"calibration,omitempty"`
+	SlotCalibration        map[string]map[string]jobinsight.Calibration `json:"slot_calibration,omitempty"`
+	SpareSeniorityMismatch []string                                     `json:"spare_seniority_mismatch,omitempty"`
+	UseDomainFit           bool                                         `json:"use_domain_fit,omitempty"`
+	NeutralizeSparedFit    bool                                         `json:"neutralize_spared_fit,omitempty"`
+	Report                 json.RawMessage                              `json:"report,omitempty"`
 }
 
 // Write validates f and writes it to path atomically, creating its directory.
@@ -401,7 +479,7 @@ func Write(path string, f File) error {
 		return err
 	}
 	out := fileEnc{V: f.V, FittedAt: f.FittedAt, Shares: f.Shares, Calibration: f.Calibration,
-		SpareSeniorityMismatch: f.SpareSeniorityMismatch}
+		SlotCalibration: f.SlotCalibration, SpareSeniorityMismatch: f.SpareSeniorityMismatch, UseDomainFit: f.UseDomainFit, NeutralizeSparedFit: f.NeutralizeSparedFit}
 	if f.Report != nil {
 		rep, err := json.Marshal(f.Report)
 		if err != nil {

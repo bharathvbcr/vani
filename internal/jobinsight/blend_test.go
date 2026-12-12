@@ -64,7 +64,7 @@ func randInputs(r *rand.Rand) Inputs {
 		Target: r.IntN(2) == 0, TitleHits: r.IntN(8) - 1, BodyHits: r.IntN(20) - 1,
 		Semantic: randFloat(r, 0, 1), HasSemantic: r.IntN(2) == 0,
 		AgeKnown: r.IntN(2) == 0, AgeDays: r.IntN(400) - 5, SeenKnown: r.IntN(2) == 0, SeenDays: r.IntN(400) - 5,
-		AgeNeutral: r.IntN(4) == 0, KBMatch: randSlot(r, kbOptions), Unsure: r.IntN(6) == 0,
+		AgeNeutral: r.IntN(4) == 0, UndatedBoard: r.IntN(4) == 0, KBMatch: randSlot(r, kbOptions), Unsure: r.IntN(6) == 0,
 		Company:      CompanyMarks{Liked: r.IntN(12) - 1, Hidden: r.IntN(5)},
 		HalfLifeDays: []float64{0, 7, 10, 30, -1, 1e9, math.NaN()}[r.IntN(7)],
 	}
@@ -93,6 +93,12 @@ func randWeights(r *rand.Rand) Weights {
 	}
 	if r.IntN(3) == 0 {
 		w.Calibration = map[string]Calibration{backends[r.IntN(len(backends))]: {A: randFloat(r, -3, 3), B: randFloat(r, -3, 3), UsesP: r.IntN(2) == 0}}
+	}
+	if r.IntN(3) == 0 {
+		slots := []string{"role_fit", "seniority", "work_mode", "sponsorship", "kb_match"}
+		w.SlotCalibration = map[CalibrationKey]Calibration{
+			{Backend: backends[r.IntN(len(backends))], Slot: slots[r.IntN(len(slots))]}: {A: randFloat(r, -3, 3), B: randFloat(r, -3, 3), UsesP: r.IntN(2) == 0},
+		}
 	}
 	return w
 }
@@ -140,7 +146,7 @@ func TestBlendReadsNoClockOrMarks(t *testing.T) {
 		in, w := randInputs(r), randWeights(r)
 		other := in
 		other.AgeKnown, other.AgeDays, other.SeenKnown, other.SeenDays = !in.AgeKnown, in.AgeDays+40, !in.SeenKnown, in.SeenDays+40
-		other.AgeNeutral, other.HalfLifeDays, other.Company = !in.AgeNeutral, 3, CompanyMarks{Liked: 7, Hidden: 2}
+		other.AgeNeutral, other.UndatedBoard, other.HalfLifeDays, other.Company = !in.AgeNeutral, !in.UndatedBoard, 3, CompanyMarks{Liked: 7, Hidden: 2}
 		a, b := BlendOf(in, w), BlendOf(other, w)
 		if fmt.Sprintf("%#v", a) != fmt.Sprintf("%#v", b) {
 			t.Fatalf("the blend read a clock or marks field:\n%#v\n%#v", a, b)

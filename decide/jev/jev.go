@@ -389,6 +389,9 @@ func (b *Backend) Name() string { return b.name }
 // Serves is true for any task until the credentials have been rejected.
 func (b *Backend) Serves(string) bool { return !b.disabled.Load() }
 
+// AuthDisabled reports whether the backend disabled itself after an auth error.
+func (b *Backend) AuthDisabled() bool { return b.disabled.Load() }
+
 // ChargeErrors counts successful calls whose cost could not be recorded.
 func (b *Backend) ChargeErrors() int64 { return b.chargeErrors.Load() }
 
@@ -532,7 +535,7 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 	}
 	if b.spend != nil {
 		if err := b.spend.Allow(ctx, b.spendKey); err != nil {
-			return b.all(q, decide.SlotReading{Reading: decide.NotAsked, Detail: "budget"}, 0), nil
+			return b.all(q, decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.ReasonBudget, Detail: string(decide.ReasonBudget)}, 0), nil
 		}
 	}
 	if b.wire == WireGemini {

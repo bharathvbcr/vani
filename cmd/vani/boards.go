@@ -193,6 +193,8 @@ func listBoards(ctx context.Context, watchlist []sources.Board, srcs map[posting
 			if errors.Is(res.err, srcutil.ErrRateLimited) {
 				e.Outcome = boardRateLimited
 				next = "left unchanged, will retry next run"
+			} else if errors.Is(res.err, srcutil.ErrBoardNotFound) {
+				e.BoardNotFound = true
 			}
 			// A later board can cancel the run after this listing returned, and a
 			// single board's HTTP timeout wraps context.DeadlineExceeded while the
@@ -214,7 +216,7 @@ func listBoards(ctx context.Context, watchlist []sources.Board, srcs map[posting
 		n := len(res.listed)
 		e.Listed = &n
 		emitListing(ctx, progressPhaseReconciling, index, total, b, snapshot(), gate.active())
-		sum, err := reconcile(ctx, b, res.listed, time.Now())
+		sum, err := reconcile(ctx, b, res.listed, now())
 		if err != nil {
 			e.Outcome, e.Error = boardFailed, oneLine("reconcile: "+err.Error(), maxBoardErrorRunes)
 			e.endedRun = true
@@ -314,7 +316,8 @@ func listOneBoard(ctx context.Context, src sources.Source, b sources.Board) (lis
 var failsBoardOnBadRow = map[posting.ATS]bool{
 	posting.Workable: true, posting.BambooHR: true, posting.Apple: true, posting.Eightfold: true,
 	posting.Avature: true, posting.Workday: true, posting.SmartRecruiters: true, posting.OracleHCM: true,
-	posting.Rippling: true, posting.TalentBrew: true, posting.Meta: true, posting.Jobvite: true, posting.Page: true,
+	posting.Rippling: true, posting.TalentBrew: true, posting.Meta: true, posting.Jobvite: true,
+	posting.ICIMS: true, posting.JazzHR: true, posting.Page: true,
 }
 
 // storableListing is the one check every listed row passes before it can reach
@@ -361,6 +364,20 @@ func storableListing(ctx context.Context, b sources.Board, listed []posting.Post
 	return kept, nil
 }
 
+// skippedSource marks an adapter intentionally disabled for this run (for
+// example a quarantined multi-employer board), so launchBoardFetches skips its
+// boards cleanly with a clear warning instead of failing the run.
+type skippedSource struct {
+	ats posting.ATS
+	why string
+}
+
+func (s skippedSource) ATS() posting.ATS { return s.ats }
+
+func (s skippedSource) List(context.Context, sources.Board) ([]posting.Posting, error) {
+	return nil, errors.New(s.why)
+}
+
 // launchBoardFetches starts each board's List as slots allow and sends one
 // listFetch per board, so the caller can reconcile in watchlist order.
 // A busy host parks that board and the scan continues, so a later board on a
@@ -370,7 +387,8 @@ func launchBoardFetches(ctx context.Context, watchlist []sources.Board, srcs map
 	total := len(watchlist)
 	pending := make([]int, 0, total)
 	for i, b := range watchlist {
-		if _, ok := srcs[b.ATS]; !ok {
+		src, ok := srcs[b.ATS]
+		if !ok {
 			why := fmt.Sprintf("no adapter for %s", b.ATS)
 			if b.ATS == posting.Page {
 				why = "careers-page source disabled this run"
@@ -380,6 +398,11 @@ func launchBoardFetches(ctx context.Context, watchlist []sources.Board, srcs map
 			}
 			warnf("board %s/%s: %s; skipped", b.ATS, b.Token, why)
 			results[i] <- listFetch{kind: fetchSkipped, why: why}
+			continue
+		}
+		if sk, ok := src.(skippedSource); ok {
+			warnf("board %s/%s: %s; skipped", b.ATS, b.Token, sk.why)
+			results[i] <- listFetch{kind: fetchSkipped, why: sk.why}
 			continue
 		}
 		pending = append(pending, i)

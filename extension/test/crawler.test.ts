@@ -11,11 +11,15 @@ import {
   wireBytes,
   chooseSplit,
   clipBytes,
+  crawlLinkedIn,
   crawlPages,
   crawlWorkday,
   describeCrawl,
   excerpt,
   findNext,
+  isAllowedDetailUrl,
+  isAllowedPostingUrl,
+  isWorkableShortcodePath,
   parseWorkdayBoard,
   plainText,
   pool,
@@ -23,6 +27,10 @@ import {
   sameListing,
   sendCrawl,
 } from "../src/crawler";
+
+import { MAX_LOCATION } from "../src/ingest";
+import { canonicalLinkedInJobUrl, linkedInPostingMarker, readLinkedInDetail } from "../src/linkedin";
+import { scrapePageJobs } from "../src/scraper";
 
 const ORIGIN = "https://acme.wd5.myworkdayjobs.com";
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -886,6 +894,192 @@ describe("crawlPages: same-origin detail fetching", () => {
     expect(r.complete).toBe(false);
     expect(r.notes.join(" ")).toContain("time limit");
   });
+
+  test("clamps slow page load timer to deadlineMs without counting a board load failure", async () => {
+    const d1 = fakeDoc(() => [fel("a", { rel: "next", href: "/search?q=go&page=2" }, "Next")]);
+    let loadCalls = 0;
+    let loadAborted = false;
+    const started = Date.now();
+    const r = await crawlPages(
+      d1,
+      page,
+      {
+        scrape: () => [job(1)],
+        load: (_url, signal) => new Promise((_, reject) => {
+          loadCalls++;
+          signal.addEventListener("abort", () => {
+            loadAborted = true;
+            reject(new Error("aborted"));
+          });
+        }),
+        loadDetail: async () => { throw new Error("should not fetch details after deadline"); },
+        sleep: async () => {},
+      },
+      { delayMs: 0, timeoutMs: 5_000, deadlineMs: 30 },
+    );
+    const elapsed = Date.now() - started;
+    expect(loadCalls).toBe(1);
+    expect(loadAborted).toBe(true);
+    expect(elapsed).toBeLessThan(1_000);
+    expect(r.jobs).toHaveLength(1);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+    expect(r.notes.join(" ")).not.toContain("could not be loaded");
+  });
+
+  test("clamps slow detail fetch timer to deadlineMs without counting detailFailed", async () => {
+    const items = [job(1), job(2)];
+    let detailCalls = 0;
+    let detailAborted = false;
+    const started = Date.now();
+    const r = await crawlPages(
+      fakeDoc(() => []),
+      page,
+      {
+        scrape: () => items,
+        loadDetail: (_url, signal) => new Promise((_, reject) => {
+          detailCalls++;
+          signal.addEventListener("abort", () => {
+            detailAborted = true;
+            reject(new Error("aborted"));
+          });
+        }),
+        sleep: async () => {},
+      },
+      { delayMs: 0, timeoutMs: 5_000, deadlineMs: 30 },
+    );
+    const elapsed = Date.now() - started;
+    expect(detailCalls).toBe(1);
+    expect(detailAborted).toBe(true);
+    expect(elapsed).toBeLessThan(1_000);
+    expect(r.jobs).toHaveLength(2);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+    expect(r.notes.join(" ")).not.toContain("could not be read");
+  });
+
+  test("stops before fetching when deadlineMs is already exhausted", async () => {
+    let detailCalls = 0;
+    const r = await crawlPages(
+      fakeDoc(() => []),
+      page,
+      {
+        scrape: () => [job(1)],
+        loadDetail: async () => {
+          detailCalls++;
+          return detailDoc({ mainText: "should not run" });
+        },
+        sleep: async () => {},
+      },
+      { delayMs: 0, timeoutMs: 5_000, deadlineMs: 0 },
+    );
+    expect(detailCalls).toBe(0);
+    expect(r.requests).toBe(0);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+    expect(r.notes.join(" ")).not.toContain("could not be read");
+  });
+
+  test("fetches details for Workable shortcode postings on apply.workable.com", async () => {
+    const workablePage = "https://apply.workable.com/acme/";
+    const workableJob: PageJob = {
+      title: "Staff Software Engineer",
+      company: "Acme",
+      location: "Remote",
+      url: "https://apply.workable.com/acme/j/ABCDEFGH/",
+      snippet: "Short snippet",
+    };
+    let fetchedUrls: string[] = [];
+    const r = await crawlPages(
+      fakeDoc(() => []),
+      workablePage,
+      {
+        scrape: () => [workableJob],
+        loadDetail: async url => {
+          fetchedUrls.push(url);
+          return detailDoc({ mainText: "Full Workable job description for Staff Software Engineer." });
+        },
+        sleep: async () => {},
+      },
+      { delayMs: 0 },
+    );
+    expect(fetchedUrls).toEqual(["https://apply.workable.com/acme/j/ABCDEFGH/"]);
+    expect(r.jobs[0]!.snippet).toContain("Full Workable job description");
+    expect(r.complete).toBe(true);
+  });
+});
+
+describe("Workable shortcode URL allowlist", () => {
+  test("matches /j/<shortcode> and /<company>/j/<shortcode> paths including non-numeric shortcodes", () => {
+    for (const p of ["/j/ABCDEFGH", "/j/A1B2C3D4/", "/j/ABCDEFGH/apply", "/acme/j/ABCDEFGH/", "/acme-corp/j/A1B2/apply"]) {
+      expect(isWorkableShortcodePath(p)).toBe(true);
+    }
+    for (const p of ["/j/abc", "/j/", "/acme/sub/j/ABCDEFGH", "/acme/j/not-alnum", "/jobs/engineer"]) {
+      expect(isWorkableShortcodePath(p)).toBe(false);
+    }
+  });
+
+  test("allows Workable shortcode posting and detail URLs while keeping sensitive paths blocked", () => {
+    const base = "https://apply.workable.com/acme/";
+    for (const u of [
+      "https://apply.workable.com/acme/j/ABCDEFGH/",
+      "https://apply.workable.com/j/A1B2C3D4/apply",
+      "https://apply.workable.com/j/XYZ123",
+    ]) {
+      expect(isAllowedPostingUrl(u)).toBe(true);
+      expect(isAllowedDetailUrl(base, u)).toBe(true);
+    }
+    for (const blocked of [
+      "https://apply.workable.com/admin/j/ABCDEFGH/",
+      "https://apply.workable.com/api/j/ABCDEFGH/",
+      "https://apply.workable.com/%61dmin/j/ABCDEFGH/",
+      "https://apply.workable.com/settings/j/ABCDEFGH/",
+    ]) {
+      expect(isAllowedPostingUrl(blocked)).toBe(false);
+      expect(isAllowedDetailUrl(base, blocked)).toBe(false);
+    }
+  });
+});
+
+describe("crawlWorkday deadline clamping", () => {
+  test("aborts a slow requestJson fetch at deadlineMs without retrying or reporting listing failure", async () => {
+    const b = parseWorkdayBoard(`${ORIGIN}/External`)!;
+    let attempts = 0;
+    let aborted = false;
+    const http: Http = {
+      fetch: (_url, init) => new Promise((_, reject) => {
+        attempts++;
+        init.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new Error("aborted"));
+        });
+      }),
+      sleep: async () => {},
+    };
+    const started = Date.now();
+    const r = await crawlWorkday(b, { delayMs: 0, timeoutMs: 5_000, deadlineMs: 30 }, http);
+    const elapsed = Date.now() - started;
+    expect(attempts).toBe(1);
+    expect(aborted).toBe(true);
+    expect(elapsed).toBeLessThan(1_000);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+    expect(r.notes.join(" ")).not.toContain("listing failed");
+  });
+
+  test("does not start a requestJson fetch when deadlineMs is already 0", async () => {
+    const b = parseWorkdayBoard(`${ORIGIN}/External`)!;
+    let attempts = 0;
+    const http: Http = {
+      fetch: async () => { attempts++; return new Response("{}"); },
+      sleep: async () => {},
+    };
+    const r = await crawlWorkday(b, { delayMs: 0, timeoutMs: 5_000, deadlineMs: 0 }, http);
+    expect(attempts).toBe(0);
+    expect(r.requests).toBe(0);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+  });
 });
 
 describe("findNext and sameListing", () => {
@@ -996,5 +1190,475 @@ describe("describeCrawl", () => {
     expect(describeCrawl({ ...base, listed: 2000, complete: false, notes: ["could not be split"] })).toBe(
       "Listed 2000 of 2752 jobs in 4 queries; 0 ready with descriptions (incomplete: could not be split).");
     expect(describeCrawl({ ...base, complete: false, notes: [] })).toContain("(incomplete: stopped early)");
+  });
+});
+
+describe("crawlLinkedIn: split-pane DOM transition verification", () => {
+  test("waits when pageUrl updates before the detail DOM and saves distinct descriptions per card", async () => {
+    const id1 = "4400000001";
+    const id2 = "4400000002";
+    const desc0 = "Initial panel description before clicking either target card.";
+    const desc1 = "Card 1 full description: design distributed storage engines in Go and Rust across multi-region clusters.";
+    const desc2 = "Card 2 full description: build compiler optimizations and WebAssembly runtimes for low-latency edge compute.";
+    const longLoc = Array.from({ length: 18 }, (_, i) => `Office City ${i + 1}, State ${i + 1}`).join("; ");
+
+    let currentUrl = `https://www.linkedin.com/jobs/search-results/?currentJobId=${id1}`;
+    let activeDesc = desc0;
+    let activeLoc = "Seattle, WA";
+    let pendingTarget: string | null = null;
+    let pollsSinceClick = 0;
+
+    const descBox = {
+      tagName: "DIV",
+      localName: "div",
+      get textContent() { return activeDesc; },
+      getAttribute: (n: string) => (n === "data-testid" ? "expandable-text-box" : null),
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      children: [],
+      childNodes: [],
+    };
+    const detailRoot = {
+      tagName: "DIV",
+      localName: "div",
+      getAttribute: (n: string) => (n === "data-sdui-screen" ? "SemanticJobDetails" : null),
+      closest: () => null,
+      querySelector: (sel: string) => (sel.includes("expandable-text-box") ? descBox : null),
+      querySelectorAll: (sel: string) => {
+        if (sel.includes("expandable-text-box")) return [descBox];
+        if (sel === "p, span") {
+          return [{
+            tagName: "P",
+            localName: "p",
+            get textContent() { return `${activeLoc} · 2 days ago`; },
+            getAttribute: () => null,
+            closest: () => null,
+            children: [],
+            childNodes: [],
+          }];
+        }
+        return [];
+      },
+      children: [],
+      childNodes: [],
+    };
+
+    const makeCard = (id: string) => ({
+      tagName: "DIV",
+      localName: "div",
+      getAttribute: (n: string) => (n === "role" ? "button" : n === "componentkey" ? `job-card-component-ref-${id}` : null),
+      scrollIntoView: () => {},
+      click: () => {
+        // Simulate LinkedIn SPA updating window.location immediately while detail DOM lags behind.
+        currentUrl = `https://www.linkedin.com/jobs/search-results/?currentJobId=${id}`;
+        pendingTarget = id;
+        pollsSinceClick = 0;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      closest: () => null,
+      children: [],
+      childNodes: [],
+    });
+    const card1 = makeCard(id1);
+    const card2 = makeCard(id2);
+
+    const doc = {
+      defaultView: { location: { get href() { return currentUrl; } } },
+      location: { get href() { return currentUrl; } },
+      querySelector: (sel: string) => {
+        if (sel.includes("SemanticJobDetails")) return detailRoot;
+        if (sel.includes("expandable-text-box")) return descBox;
+        return null;
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('componentkey')) return [card1, card2];
+        if (sel.includes("expandable-text-box")) return [descBox];
+        return [];
+      },
+    } as unknown as Document;
+
+    // Verify readLinkedInDetail preserves URL fallback by default, and disables it when opted out.
+    expect(readLinkedInDetail(doc, currentUrl)?.jobId).toBe(id1);
+    expect(readLinkedInDetail(doc, currentUrl, { allowUrlFallback: false })?.jobId).toBe("");
+    const initialMarker = linkedInPostingMarker(doc);
+    expect(initialMarker).toContain("Initial panel description");
+
+    const deps: PageDeps = {
+      scrape: () => ({
+        jobs: [
+          { title: "Storage Engineer", company: "Acme", location: "Seattle, WA", url: `https://www.linkedin.com/jobs/view/${id1}/`, snippet: "short 1" },
+          { title: "Compiler Engineer", company: "Acme", location: "", url: `https://www.linkedin.com/jobs/view/${id2}/`, snippet: "short 2" },
+        ],
+        unread: 0,
+      }),
+      sleep: async () => {
+        if (pendingTarget) {
+          pollsSinceClick++;
+          // Keep the DOM and linkedInPostingMarker stale for the first 2 polls after URL changed.
+          if (pollsSinceClick >= 3) {
+            if (pendingTarget === id2) {
+              activeDesc = desc2;
+              activeLoc = longLoc;
+            } else {
+              activeDesc = desc1;
+              activeLoc = "Seattle, WA";
+            }
+            pendingTarget = null;
+          }
+        }
+      },
+    };
+
+    const report = await crawlLinkedIn(doc, currentUrl, deps, { maxPages: 1, delayMs: 1, detailWaitMs: 1000 });
+    const byUrl = new Map(report.jobs.map(j => [j.url, j]));
+    expect(byUrl.get(`https://www.linkedin.com/jobs/view/${id1}/`)?.snippet).toBe(desc1);
+    expect(byUrl.get(`https://www.linkedin.com/jobs/view/${id2}/`)?.snippet).toBe(desc2);
+    expect(byUrl.get(`https://www.linkedin.com/jobs/view/${id2}/`)?.snippet).not.toBe(desc1);
+    expect(bytes(byUrl.get(`https://www.linkedin.com/jobs/view/${id2}/`)?.location ?? "")).toBeLessThanOrEqual(MAX_LOCATION);
+  });
+});
+
+// Ported from PR #384 (its fix landed as #364): a pane that keeps the old JD after the URL moves.
+describe("crawlLinkedIn split-pane poll race (PR #384)", () => {
+  interface MockEl {
+    tagName: string;
+    localName: string;
+    nodeType: number;
+    attrs: Record<string, string>;
+    children: MockEl[];
+    parentElement: MockEl | null;
+    rawText: string;
+    onClick?: () => void;
+    get textContent(): string;
+    get childNodes(): MockEl[];
+    getAttribute(n: string): string | null;
+    hasAttribute(n: string): boolean;
+    querySelector(sel: string): MockEl | null;
+    querySelectorAll(sel: string): MockEl[];
+    closest(sel: string): MockEl | null;
+    click(): void;
+    scrollIntoView(): void;
+    replaceChildren(...nodes: MockEl[]): void;
+  }
+
+  function matchSel(node: MockEl, sel: string): boolean {
+    for (const part of sel.split(",")) {
+      const s = part.trim();
+      if (!s) continue;
+      if (s === "p" && node.localName === "p") return true;
+      if (s === "span" && node.localName === "span") return true;
+      if (s === "h1" && node.localName === "h1") return true;
+      if (s === '[role="button"][componentkey]' && node.getAttribute("role") === "button" && node.hasAttribute("componentkey")) return true;
+      if (s === '[data-testid="expandable-text-box"]' && node.getAttribute("data-testid") === "expandable-text-box") return true;
+      if (s === '[data-sdui-screen*="SemanticJobDetails"]' && (node.getAttribute("data-sdui-screen") ?? "").includes("SemanticJobDetails")) return true;
+      if (s === '[componentkey*="SearchResultsMainContent"]' && (node.getAttribute("componentkey") ?? "").includes("SearchResultsMainContent")) return true;
+      if (s === '[data-testid="lazy-column"]' && node.getAttribute("data-testid") === "lazy-column") return true;
+      if (s === 'a[href*="/jobs/view/"]' && node.localName === "a" && (node.getAttribute("href") ?? "").includes("/jobs/view/")) return true;
+      if (s === 'a[href*="/company/"]' && node.localName === "a" && (node.getAttribute("href") ?? "").includes("/company/")) return true;
+      if (s === '[id^="JobDetails_AboutTheJob_"]' && (node.getAttribute("id") ?? "").startsWith("JobDetails_AboutTheJob_")) return true;
+      if (s === '[data-testid="pagination-controls-next-button-visible"]' && node.getAttribute("data-testid") === "pagination-controls-next-button-visible") return true;
+    }
+    return false;
+  }
+
+  function mk(tag: string, attrs: Record<string, string> = {}, text = "", children: MockEl[] = [], onClick?: () => void): MockEl {
+    const node: MockEl = {
+      tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      nodeType: 1,
+      attrs,
+      children: [],
+      parentElement: null,
+      rawText: text,
+      onClick,
+      get textContent() {
+        return this.rawText || this.children.map(c => c.textContent).join(" ");
+      },
+      get childNodes() {
+        return this.children;
+      },
+      getAttribute(n: string) { return this.attrs[n] ?? null; },
+      hasAttribute(n: string) { return Object.prototype.hasOwnProperty.call(this.attrs, n); },
+      querySelector(sel: string) { return this.querySelectorAll(sel)[0] ?? null; },
+      querySelectorAll(sel: string) {
+        const out: MockEl[] = [];
+        const walk = (cur: MockEl) => {
+          for (const c of cur.children) {
+            if (matchSel(c, sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      closest(sel: string) {
+        let p: MockEl | null = this;
+        while (p) {
+          if (matchSel(p, sel)) return p;
+          p = p.parentElement;
+        }
+        return null;
+      },
+      click() { this.onClick?.(); },
+      scrollIntoView() {},
+      replaceChildren(...nodes: MockEl[]) {
+        this.children = nodes;
+        for (const n of nodes) n.parentElement = this;
+      },
+    };
+    node.replaceChildren(...children);
+    return node;
+  }
+
+  test("keeps polling when ?currentJobId updates before the detail DOM refreshes and never assigns prevDesc to the second card", async () => {
+    const id1 = "4488000001";
+    const id2 = "4488000002";
+    const desc1 = "Role One: Design distributed storage engines in Go and Rust with strong consistency guarantees across global regions.";
+    const desc2 = "Role Two: Build low-latency ML inference pipelines in C++ and CUDA for real-time recommendation serving.";
+
+    let currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id1}`;
+    let pendingRefreshPolls = 0;
+    let pollSleepsAfterCard2Click = 0;
+    let card2Clicked = false;
+
+    const detailPane = mk("div", { "data-sdui-screen": "com.linkedin.sdui.flagshipnav.jobs.SemanticJobDetails" });
+    // Detail pane intentionally omits JobDetails_AboutTheJob_<id> and /jobs/view/ links so readLinkedInDetail falls back to pageUrl.
+    const renderDetailPane = (title: string, company: string, desc: string) => {
+      detailPane.replaceChildren(
+        mk("h1", {}, title),
+        mk("a", { href: `/company/${company.toLowerCase()}/` }, company),
+        mk("div", { "data-testid": "expandable-text-box" }, desc),
+      );
+    };
+    renderDetailPane("Staff Storage Engineer", "Acme", desc1);
+
+    const card1 = mk("div", { role: "button", componentkey: `job-card-component-ref-${id1}` }, "", [
+      mk("p", {}, "Staff Storage Engineer"),
+      mk("p", {}, "Acme"),
+      mk("p", {}, "San Francisco, CA"),
+    ], () => {
+      currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id1}`;
+      renderDetailPane("Staff Storage Engineer", "Acme", desc1);
+    });
+
+    const card2 = mk("div", { role: "button", componentkey: `job-card-component-ref-${id2}` }, "", [
+      mk("p", {}, "Staff ML Systems Engineer"),
+      mk("p", {}, "Beta"),
+      mk("p", {}, "New York, NY"),
+    ], () => {
+      // SPA updates URL immediately, while detail DOM still shows card 1's description for 3 poll ticks.
+      card2Clicked = true;
+      currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id2}`;
+      pendingRefreshPolls = 3;
+    });
+
+    const leftCol = mk("div", { "data-testid": "lazy-column", componentkey: "SearchResultsMainContent" }, "", [
+      mk("p", {}, "2 results"),
+      card1,
+      card2,
+      mk("button", { type: "button", "data-testid": "pagination-controls-next-button-visible", disabled: "true" }, "Next"),
+    ]);
+
+    const root = mk("div", {}, "", [leftCol, detailPane]);
+    const doc = {
+      title: "LinkedIn Jobs",
+      defaultView: { get location() { return { href: currentUrl }; } },
+      querySelector: (sel: string) => root.querySelector(sel),
+      querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+    } as unknown as Document;
+
+    // The pane has no id of its own: only the URL names id1, and the crawl reads it with the URL fallback off.
+    expect(readLinkedInDetail(doc, currentUrl)?.jobId).toBe(id1);
+    expect(readLinkedInDetail(doc, currentUrl, { allowUrlFallback: false })?.jobId).toBe("");
+
+    const deps: PageDeps = {
+      scrape: (d, u) => {
+        const r = scrapePageJobs(d, "www.linkedin.com", undefined, u);
+        return {
+          jobs: r.jobs.map((j): PageJob => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.description || j.snippet, posted: j.posted })),
+          unread: r.unread,
+          ...(r.boardTotal !== undefined ? { boardTotal: r.boardTotal } : {}),
+        };
+      },
+      sleep: async () => {
+        if (card2Clicked && pendingRefreshPolls > 0) {
+          pollSleepsAfterCard2Click++;
+          pendingRefreshPolls--;
+          if (pendingRefreshPolls === 0) {
+            renderDetailPane("Staff ML Systems Engineer", "Beta", desc2);
+          }
+        }
+      },
+    };
+
+    const report = await crawlLinkedIn(doc, currentUrl, deps, { delayMs: 1, detailWaitMs: 1000 });
+    expect(card2Clicked).toBe(true);
+    expect(pollSleepsAfterCard2Click).toBe(3);
+    expect(report.complete).toBe(true);
+    const j1 = report.jobs.find(j => j.url === canonicalLinkedInJobUrl(id1));
+    const j2 = report.jobs.find(j => j.url === canonicalLinkedInJobUrl(id2));
+    expect(j1?.snippet).toBe(desc1);
+    expect(j2?.snippet).toBe(desc2);
+    expect(j2?.snippet).not.toBe(desc1);
+  });
+
+  test("accepts a refreshed ID-less description whose length and first 120 characters match the previous card (marker collision)", async () => {
+    const id1 = "4488000021";
+    const id2 = "4488000022";
+    const intro = "Shared introduction. ".repeat(10); // 210 characters, the same on both cards: the pane marker (length + first 120) collides
+    const desc1 = `${intro}Build Go APIs.`;
+    const desc2 = `${intro}Build UI apps.`;
+    expect(desc1.length).toBe(desc2.length);
+
+    let currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id1}`;
+    let pendingRefreshPolls = 0;
+    let pollSleepsAfterCard2Click = 0;
+    let card2Clicked = false;
+
+    const detailPane = mk("div", { "data-sdui-screen": "com.linkedin.sdui.flagshipnav.jobs.SemanticJobDetails" });
+    // Detail pane intentionally omits JobDetails_AboutTheJob_<id> and /jobs/view/ links so readLinkedInDetail falls back to pageUrl.
+    const renderDetailPane = (title: string, company: string, desc: string) => {
+      detailPane.replaceChildren(
+        mk("h1", {}, title),
+        mk("a", { href: `/company/${company.toLowerCase()}/` }, company),
+        mk("div", { "data-testid": "expandable-text-box" }, desc),
+      );
+    };
+    renderDetailPane("Staff Storage Engineer", "Acme", desc1);
+
+    const card1 = mk("div", { role: "button", componentkey: `job-card-component-ref-${id1}` }, "", [
+      mk("p", {}, "Staff Storage Engineer"),
+      mk("p", {}, "Acme"),
+      mk("p", {}, "San Francisco, CA"),
+    ], () => {
+      currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id1}`;
+      renderDetailPane("Staff Storage Engineer", "Acme", desc1);
+    });
+
+    const card2 = mk("div", { role: "button", componentkey: `job-card-component-ref-${id2}` }, "", [
+      mk("p", {}, "Staff ML Systems Engineer"),
+      mk("p", {}, "Beta"),
+      mk("p", {}, "New York, NY"),
+    ], () => {
+      // SPA updates URL immediately, while detail DOM still shows card 1's description for 3 poll ticks.
+      card2Clicked = true;
+      currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id2}`;
+      pendingRefreshPolls = 3;
+    });
+
+    const leftCol = mk("div", { "data-testid": "lazy-column", componentkey: "SearchResultsMainContent" }, "", [
+      mk("p", {}, "2 results"),
+      card1,
+      card2,
+      mk("button", { type: "button", "data-testid": "pagination-controls-next-button-visible", disabled: "true" }, "Next"),
+    ]);
+
+    const root = mk("div", {}, "", [leftCol, detailPane]);
+    const doc = {
+      title: "LinkedIn Jobs",
+      defaultView: { get location() { return { href: currentUrl }; } },
+      querySelector: (sel: string) => root.querySelector(sel),
+      querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+    } as unknown as Document;
+
+    // The pane has no id of its own: only the URL names id1, and the crawl reads it with the URL fallback off.
+    expect(readLinkedInDetail(doc, currentUrl)?.jobId).toBe(id1);
+    expect(readLinkedInDetail(doc, currentUrl, { allowUrlFallback: false })?.jobId).toBe("");
+
+    const deps: PageDeps = {
+      scrape: (d, u) => {
+        const r = scrapePageJobs(d, "www.linkedin.com", undefined, u);
+        return {
+          jobs: r.jobs.map((j): PageJob => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.description || j.snippet, posted: j.posted })),
+          unread: r.unread,
+          ...(r.boardTotal !== undefined ? { boardTotal: r.boardTotal } : {}),
+        };
+      },
+      sleep: async () => {
+        if (card2Clicked && pendingRefreshPolls > 0) {
+          pollSleepsAfterCard2Click++;
+          pendingRefreshPolls--;
+          if (pendingRefreshPolls === 0) {
+            renderDetailPane("Staff ML Systems Engineer", "Beta", desc2);
+          }
+        }
+      },
+    };
+
+    const report = await crawlLinkedIn(doc, currentUrl, deps, { delayMs: 1, detailWaitMs: 1000 });
+    expect(card2Clicked).toBe(true);
+    expect(pollSleepsAfterCard2Click).toBe(3);
+    expect(report.complete).toBe(true);
+    const j1 = report.jobs.find(j => j.url === canonicalLinkedInJobUrl(id1));
+    const j2 = report.jobs.find(j => j.url === canonicalLinkedInJobUrl(id2));
+    expect(j1?.snippet).toBe(desc1);
+    expect(j2?.snippet).toBe(desc2);
+    expect(j2?.snippet).not.toBe(desc1);
+  });
+
+  test("pre-click shortcut does not reuse URL-fallback detail without clicking the card", async () => {
+    const id1 = "4488000011";
+    const id2 = "4488000012";
+    const desc1 = "Card One Description: Distributed systems engineering on global storage clusters.";
+    const desc2 = "Card Two Description: Frontend design systems and accessibility engineering.";
+
+    // URL already points at id2 before clicking, while detail DOM (without DOM ID markers) still holds desc1.
+    let currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id2}`;
+    let card2Clicks = 0;
+
+    const detailPane = mk("div", { "data-sdui-screen": "com.linkedin.sdui.flagshipnav.jobs.SemanticJobDetails" });
+    const renderDetailPane = (title: string, company: string, desc: string) => {
+      detailPane.replaceChildren(
+        mk("h1", {}, title),
+        mk("a", { href: `/company/${company.toLowerCase()}/` }, company),
+        mk("div", { "data-testid": "expandable-text-box" }, desc),
+      );
+    };
+    renderDetailPane("Storage Engineer", "Acme", desc1);
+
+    const card2 = mk("div", { role: "button", componentkey: `job-card-component-ref-${id2}` }, "", [
+      mk("p", {}, "Design Systems Engineer"),
+      mk("p", {}, "Beta"),
+      mk("p", {}, "Remote"),
+    ], () => {
+      card2Clicks++;
+      renderDetailPane("Design Systems Engineer", "Beta", desc2);
+    });
+
+    const leftCol = mk("div", { "data-testid": "lazy-column", componentkey: "SearchResultsMainContent" }, "", [
+      mk("p", {}, "1 results"),
+      card2,
+      mk("button", { type: "button", "data-testid": "pagination-controls-next-button-visible", disabled: "true" }, "Next"),
+    ]);
+
+    const root = mk("div", {}, "", [leftCol, detailPane]);
+    const doc = {
+      title: "LinkedIn Jobs",
+      defaultView: { get location() { return { href: currentUrl }; } },
+      querySelector: (sel: string) => root.querySelector(sel),
+      querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+    } as unknown as Document;
+
+    const deps: PageDeps = {
+      scrape: (d, u) => {
+        // Return thin card without pre-enriched description so crawlLinkedIn enters the detail loop for id2.
+        const r = scrapePageJobs(d, "www.linkedin.com", undefined, u);
+        return {
+          jobs: r.jobs.map((j): PageJob => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: "thin" })),
+          unread: r.unread,
+          ...(r.boardTotal !== undefined ? { boardTotal: r.boardTotal } : {}),
+        };
+      },
+      sleep: async () => {},
+    };
+
+    const report = await crawlLinkedIn(doc, currentUrl, deps, { delayMs: 1, detailWaitMs: 500 });
+    expect(card2Clicks).toBe(1);
+    expect(report.complete).toBe(true);
+    const j2 = report.jobs.find(j => j.url === canonicalLinkedInJobUrl(id2));
+    expect(j2?.snippet).toBe(desc2);
+    expect(j2?.snippet).not.toBe(desc1);
   });
 });

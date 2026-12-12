@@ -130,8 +130,9 @@ const (
 	// apart cannot.
 	OrdinaryHold = 20 * time.Hour
 	// MaxStampAhead is how far past now a stamp or an event may sit and still
-	// agree with the clock.
-	MaxStampAhead = time.Hour
+	// agree with the clock. It is the ledger's bound for a stored sighting, so
+	// the sighting fold repairs exactly what scrapeSighting rejects.
+	MaxStampAhead = ledger.MaxSeenAhead
 	// EmptyListingMinOpen is the fewest open postings from which a listing that
 	// shows none of them is a mass absence whatever the floor.
 	EmptyListingMinOpen = 2
@@ -191,24 +192,37 @@ const (
 	// DefaultMassHold is the owner's choice (2026-11-12): a two-week outage or
 	// migration loses nothing; a genuine mass closure lingers, named, two weeks.
 	DefaultMassHold = 14 * 24 * time.Hour
+	// DefaultSearchBoardHold is how long an ordinary absence lasts on a
+	// non-windowed multi-employer search board (Dice, Himalayas, Adzuna) before
+	// it can kill: search results drift across days, so a 7-day hold prevents
+	// 20-hour false-closure churn while keeping employer ATS boards on
+	// OrdinaryHold.
+	DefaultSearchBoardHold = 7 * 24 * time.Hour
 )
 
-// Liveness tunes the mass-absence rule. A zero field means its default.
+// Liveness tunes the mass-absence and search-board hold rules. A zero field
+// means its default.
 type Liveness struct {
-	MassShare   float64
-	MassMinOpen int
-	MassHold    time.Duration
+	MassShare       float64
+	MassMinOpen     int
+	MassHold        time.Duration
+	SearchBoardHold time.Duration
 }
 
 // DefaultLiveness returns the documented defaults.
 func DefaultLiveness() Liveness {
-	return Liveness{MassShare: DefaultMassShare, MassMinOpen: DefaultMassMinOpen, MassHold: DefaultMassHold}
+	return Liveness{
+		MassShare:       DefaultMassShare,
+		MassMinOpen:     DefaultMassMinOpen,
+		MassHold:        DefaultMassHold,
+		SearchBoardHold: DefaultSearchBoardHold,
+	}
 }
 
 // Validate rejects a setting that would weaken the rule or make no sense: a
 // share outside (0,1], a floor under 1, a hold shorter than the ordinary hold
-// (a mass mark would then shorten a posting's life) or past MaxMassHold. A zero
-// field is the default and passes.
+// (a mass or search-board mark would then shorten a posting's life) or past
+// MaxMassHold. A zero field is the default and passes.
 func (lv Liveness) Validate() error {
 	var errs []error
 	if lv.MassShare != 0 && !(lv.MassShare > 0 && lv.MassShare <= 1) { // also rejects NaN
@@ -219,6 +233,9 @@ func (lv Liveness) Validate() error {
 	}
 	if lv.MassHold != 0 && (lv.MassHold < OrdinaryHold || lv.MassHold > MaxMassHold) {
 		errs = append(errs, fmt.Errorf("mass hold %s must be within %s..%s", lv.MassHold, OrdinaryHold, MaxMassHold))
+	}
+	if lv.SearchBoardHold != 0 && (lv.SearchBoardHold < OrdinaryHold || lv.SearchBoardHold > MaxMassHold) {
+		errs = append(errs, fmt.Errorf("search board hold %s must be within %s..%s", lv.SearchBoardHold, OrdinaryHold, MaxMassHold))
 	}
 	return errors.Join(errs...)
 }
@@ -235,6 +252,9 @@ func (lv Liveness) resolved() Liveness {
 	}
 	if lv.MassHold != 0 {
 		d.MassHold = lv.MassHold
+	}
+	if lv.SearchBoardHold != 0 {
+		d.SearchBoardHold = lv.SearchBoardHold
 	}
 	return d
 }
@@ -400,11 +420,20 @@ func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting
 	// (MassShortKey). A listing that shows none of the board's open postings is
 	// one whether or not it is short (the Snap case: an empty read), except a
 	// windowed listing (ReconcileWindow): it is partial by design, and an empty
-	// window is legitimate, so it is never a true mass absence.
-	short := kind != shortNone
+	// window is legitimate, so it is never a true mass absence. A search
+	// board's (ReconcileSearchBoard) results drift by design, so a share of
+	// them going missing is routine; only a listing that shows none of its
+	// open postings is a true mass absence there.
+	isSearchBoard := kind == shortSearchBoard
+	short := kind != shortNone && !isSearchBoard
 	unreadable := kind == shortUnreadable
-	trueMass := kind != shortWindow && massAbsence(lv, len(open), len(absent)) && (!short || len(absent) == len(open))
+	all := len(absent) == len(open)
+	trueMass := kind != shortWindow && massAbsence(lv, len(open), len(absent)) && (!short || all) && (!isSearchBoard || all)
 	mass := short || trueMass
+	baseHold := OrdinaryHold
+	if isSearchBoard {
+		baseHold = lv.SearchBoardHold
+	}
 
 	var w absence
 	evs := make([]ledger.Event, 0, len(absent))
@@ -416,7 +445,7 @@ func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting
 		if !ok || closed(cur.Status) {
 			continue
 		}
-		e, o := absenceEvent(lv, cur, mass, trueMass, unreadable, now)
+		e, o := absenceEvent(lv, cur, mass, trueMass, unreadable, kind == shortWindow, baseHold, now)
 		switch o.outcome {
 		case absentDead:
 			w.dead++
@@ -481,8 +510,10 @@ type absenceResult struct {
 // does so by the mass rule itself, not only because it was a short listing;
 // unreadable that the listing skipped rows it could not read, which may be
 // the posting itself: such a listing kills nothing (the posting is held), and
-// what it marked dies only on a later listing that skipped nothing.
-func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreadable bool, now time.Time) (ledger.Event, absenceResult) {
+// what it marked dies only on a later listing that skipped nothing; windowed
+// that the listing is a window (ReconcileWindow), which turns a true-mass mark
+// left by a listing of another kind into an expected closure (shortOnly).
+func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreadable, windowed bool, baseHold time.Duration, now time.Time) (ledger.Event, absenceResult) {
 	misses := cur.MissedRuns + 1
 	ongoing := cur.MissedRuns > 0
 	first, ok := readStamp(cur, MissedSinceKey, now)
@@ -506,6 +537,15 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 		shortOnly = !trueMass && !unreadable // marked by a short listing alone
 	} else if trueMass || unreadable {
 		shortOnly = false // a true mass absence, or unreadable rows, upgrade the cause: it fails the run if they die
+	} else if windowed && massSince != "" && !unread {
+		// A windowed listing is never a true mass absence, so a true-mass mark
+		// on a posting it still leaves out came from a listing of another kind:
+		// on a board read as a window that is a mark written before the board
+		// was read as one (Remote OK before the window fix). Such a posting is
+		// held for its mark's MassHold as before, then dies as an expected
+		// closure (ShortDead), not as a mass death that fails the run. An
+		// unreadable-rows mark keeps its cause.
+		shortOnly = true
 	}
 	// Unreadable rows mark the episode until a true mass absence takes it over;
 	// the cause is kept through later short or complete listings.
@@ -517,8 +557,8 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 	case massSince != "" && unread:
 		short = massUnreadableValue
 	}
-	hold := OrdinaryHold
-	if massSince != "" {
+	hold := baseHold
+	if massSince != "" && lv.MassHold > hold {
 		hold = lv.MassHold
 	}
 	ann := map[string]string{
@@ -553,7 +593,7 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 		if massSince != "" {
 			e.Reason = fmt.Sprintf("absent from board %d times over %s, mass absence", misses, hold)
 		} else {
-			e.Reason = fmt.Sprintf("absent from board %d times over %s", misses, OrdinaryHold)
+			e.Reason = fmt.Sprintf("absent from board %d times over %s", misses, hold)
 		}
 		res.outcome = absentDead
 	case unreadableHeld:

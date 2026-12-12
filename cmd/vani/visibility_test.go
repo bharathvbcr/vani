@@ -186,7 +186,8 @@ func TestPublishDigestExcludesPausedFromFooterCountsAndSurfaces(t *testing.T) {
 		Ledger: l,
 		RunReport: func() runDetail {
 			return runDetail{Boards: &boardsReport{
-				stalePrefixes: map[string]bool{"sr:servicenow:": true},
+				stalePrefixes:         map[string]bool{"sr:servicenow:": true},
+				stalePrefixesComputed: true,
 			}}
 		},
 	}
@@ -210,5 +211,125 @@ func TestPublishDigestExcludesPausedFromFooterCountsAndSurfaces(t *testing.T) {
 	}
 	if !strings.Contains(md, "Paused (unverified): 3 open role(s) (3 on stale boards)") {
 		t.Fatalf("missing paused footer summary:\n%s", md)
+	}
+}
+
+func TestComputedHealthOverridesOutdatedDiskHealth(t *testing.T) {
+	oldNow := now
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now = func() time.Time { return fixed }
+	t.Cleanup(func() { now = oldNow })
+
+	staleBoard := sources.Board{ATS: posting.SmartRecruiters, Token: "ServiceNow", Company: "ServiceNow"}
+	watchlist := []sources.Board{staleBoard}
+
+	// Verify stalePrefixesOf returns a non-nil empty map when all boards are healthy.
+	healthyDoc := boardHealthDoc{
+		Version: boardHealthVersion,
+		Updated: fixed,
+		Boards: map[string]boardHealthRec{
+			boardHealthKey(string(staleBoard.ATS), staleBoard.Token): {
+				LastOK:  fixed,
+				Outcome: boardRead,
+			},
+		},
+	}
+	if got := stalePrefixesOf(healthyDoc, watchlist, fixed); got == nil || len(got) != 0 {
+		t.Fatalf("stalePrefixesOf(healthy) = %#v, want non-nil empty map", got)
+	}
+
+	// Write an outdated disk boards/health.json marking ServiceNow as stale.
+	dir := t.TempDir()
+	outdatedDoc := boardHealthDoc{
+		Version: boardHealthVersion,
+		Updated: fixed.Add(-24 * time.Hour),
+		Boards: map[string]boardHealthRec{
+			boardHealthKey(string(staleBoard.ATS), staleBoard.Token): {
+				LastOK:    fixed.Add(-48 * time.Hour),
+				FailSince: fixed.Add(-40 * time.Hour),
+				Fails:     3,
+				Outcome:   boardFailed,
+			},
+		},
+	}
+	if err := saveBoardHealth(boardHealthPath(dir), outdatedDoc); err != nil {
+		t.Fatal(err)
+	}
+
+	// Uncomputed boardsReport still falls back to disk health.json.
+	wFallback := &wired{
+		stateDir: dir,
+		cfg:      config.Config{Watchlist: watchlist},
+		boards:   &boardsReport{},
+		warn:     io.Discard,
+	}
+	if vis := wFallback.visibilityOptions(fixed); !vis.StaleBoards["sr:servicenow:"] {
+		t.Fatalf("uncomputed boardsReport must fall back to disk health.json, got %v", vis.StaleBoards)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		prefixes map[string]bool
+	}{
+		{name: "empty_map", prefixes: map[string]bool{}},
+		{name: "nil_map", prefixes: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &wired{
+				stateDir: dir,
+				cfg:      config.Config{Watchlist: watchlist},
+				boards: &boardsReport{
+					stalePrefixes:         tc.prefixes,
+					stalePrefixesComputed: true,
+				},
+				warn: io.Discard,
+			}
+			vis := w.visibilityOptions(fixed)
+			if len(vis.StaleBoards) != 0 {
+				t.Fatalf("visibilityOptions leaked outdated disk stale boards: %v", vis.StaleBoards)
+			}
+
+			digestDir := t.TempDir()
+			l := &memLedger{recs: map[posting.Key]*ledger.Record{
+				"sr:servicenow:live": {
+					Key: "sr:servicenow:live", Status: posting.Live, FirstSeen: fixed, LastEvent: fixed,
+					Posting: posting.Posting{Key: "sr:servicenow:live", Company: "ServiceNow", Title: "Recovered Role", URL: "https://example.com/1"},
+				},
+			}}
+			e := &env{stateDir: digestDir, stdout: io.Discard, stderr: io.Discard}
+			app := &App{
+				Ledger: l,
+				RunReport: func() runDetail {
+					return runDetail{Boards: &boardsReport{
+						stalePrefixes:         tc.prefixes,
+						stalePrefixesComputed: true,
+					}}
+				},
+			}
+			// Pre-populate opts.StaleBoards from the outdated disk health file,
+			// mirroring semanticwire.go before publishDigest overrides it.
+			diskStale := readStaleBoardPrefixes(dir, watchlist, fixed)
+			if !diskStale["sr:servicenow:"] {
+				t.Fatalf("expected outdated disk health to mark sr:servicenow: stale")
+			}
+			pub, err := e.publishDigest(context.Background(), app, fixed, time.UTC, digest.Options{
+				TopOpen:     10,
+				StaleBoards: diskStale,
+			})
+			if err != nil {
+				t.Fatalf("publishDigest: %v", err)
+			}
+			raw, err := os.ReadFile(pub.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			md := string(raw)
+			if !strings.Contains(md, "Awaiting triage: 1 ") {
+				t.Fatalf("recovered board role should be active awaiting triage, got:\n%s", md)
+			}
+			if strings.Contains(md, "Paused (unverified):") {
+				t.Fatalf("recovered board role must not be paused by outdated disk health:\n%s", md)
+			}
+		})
 	}
 }

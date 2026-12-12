@@ -796,15 +796,15 @@ func writeBrief(b *strings.Builder, r ledger.Record, res jobinsight.Result, drop
 	p := r.Posting
 	fmt.Fprintf(b, "- **%s** at %s (%s): %s\n", Escape(p.Title, maxFieldRunes), Escape(p.Company, maxFieldRunes), Where(p), linkLine(p.URL))
 	fmt.Fprintf(b, "  - Relevance %s · priority %s · key `%s`%s\n", strconv.FormatFloat(res.Relevance, 'f', 0, 64),
-		strconv.FormatFloat(res.Score, 'f', 1, 64), codeSpan(string(r.Key)), viaSource(r.Key))
+		strconv.FormatFloat(res.Score, 'f', 1, 64), codeSpan(string(r.Key)), viaSource(r.Key, r.Posting.SourceHost))
 	if dropClass != "" {
 		fmt.Fprintf(b, "  - Dropped: %s\n", Escape(dropClass, 80))
 	}
 }
 
-// viaSource is " · via Dice" for a job board's row (posting.SourceOf), else "".
-func viaSource(k posting.Key) string {
-	if src := posting.SourceOf(k); src.Name != "" {
+// viaSource is " · via Dice" for a job board's row (posting.SourceOfPosting), else "".
+func viaSource(k posting.Key, sourceHost string) string {
+	if src := posting.SourceOfPosting(k, sourceHost); src.Name != "" {
 		return " · via " + src.Name
 	}
 	return ""
@@ -829,7 +829,7 @@ func (o Options) hydrate(r ledger.Record) (ledger.Record, bool) {
 func writeUnscored(b *strings.Builder, r ledger.Record, dropClass string) {
 	p := r.Posting
 	fmt.Fprintf(b, "- **%s** at %s (%s): %s\n", Escape(p.Title, maxFieldRunes), Escape(p.Company, maxFieldRunes), Where(p), linkLine(p.URL))
-	fmt.Fprintf(b, "  - not scored: text not loaded · key `%s`%s\n", codeSpan(string(r.Key)), viaSource(r.Key))
+	fmt.Fprintf(b, "  - not scored: text not loaded · key `%s`%s\n", codeSpan(string(r.Key)), viaSource(r.Key, r.Posting.SourceHost))
 	if dropClass != "" {
 		fmt.Fprintf(b, "  - Dropped: %s\n", Escape(dropClass, 80))
 	}
@@ -877,7 +877,7 @@ func writeRole(b *strings.Builder, r ledger.Record, sc *scorer) {
 		fmt.Fprintf(b, "- Pay: %s\n", pay)
 	}
 	fmt.Fprintf(b, "- Link: %s\n", linkLine(p.URL))
-	if src := posting.SourceOf(r.Key); src.Name != "" {
+	if src := posting.SourceOfPosting(r.Key, r.Posting.SourceHost); src.Name != "" {
 		fmt.Fprintf(b, "- Source: %s\n", src.Name)
 	}
 

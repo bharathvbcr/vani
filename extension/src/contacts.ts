@@ -324,9 +324,100 @@ export function readImport(reply: unknown): { ok: boolean; stored: string[]; not
   return { ok: true, stored, note: "" };
 }
 
+export interface FillContactsClient {
+  get: (key: string) => Promise<ContactGet>;
+  choose: (label: string, kind: FieldInfo["kind"]) => Promise<ContactChoice>;
+  prefetch: (keys: readonly string[]) => Promise<void>;
+  stats: () => { sends: number; sendMs: number };
+}
+
+function downChoice(d: ContactGet): ContactChoice {
+  return {
+    status: "not_run",
+    ...(d.note !== undefined ? { note: d.note } : {}),
+    ...(d.absent !== undefined ? { absent: d.absent } : {}),
+  };
+}
+
+function downFromChoice(c: ContactChoice): ContactGet {
+  return {
+    status: "not_run",
+    ...(c.note !== undefined ? { note: c.note } : {}),
+    ...(c.absent !== undefined ? { absent: c.absent } : {}),
+    ...(c.absent === true ? { owned: false } : {}),
+  };
+}
+
+/**
+ * Per-Fill Jarvis contacts client: each key is asked once per Fill, answers are kept for every round,
+ * `prefetch` probes the first key before fetching the rest in parallel, and once any `get` or `choose`
+ * returns `not_run`, all remaining `get` and `choose` calls in this Fill short-circuit without hitting the host.
+ */
+export function createFillContacts(
+  sendGet: (key: string) => Promise<unknown>,
+  sendChoose: (label: string, kind: FieldInfo["kind"]) => Promise<unknown>,
+  opts: { onValue?: (text: string) => void; now?: () => number } = {},
+): FillContactsClient {
+  const now = opts.now ?? (() => performance.now());
+  const asked = new Map<string, Promise<ContactGet>>();
+  let down: ContactGet | undefined;
+  let probeKey: string | undefined;
+  let probe: Promise<void> | undefined;
+  let sends = 0;
+  let sendMs = 0;
+
+  const get = (key: string): Promise<ContactGet> => {
+    if (down) return Promise.resolve(down);
+    let p = asked.get(key);
+    if (!p) {
+      p = (async () => {
+        if (probe && key !== probeKey) await probe;
+        if (down) return down;
+        const t0 = now();
+        sends++;
+        try {
+          const got = readGet(await sendGet(key));
+          if (got.status === "not_run") down ??= got;
+          if (got.status === "value" && got.text) opts.onValue?.(got.text);
+          return got;
+        } finally { sendMs += Math.max(0, now() - t0); }
+      })();
+      asked.set(key, p);
+    }
+    return p;
+  };
+
+  const choose = async (label: string, kind: FieldInfo["kind"]): Promise<ContactChoice> => {
+    if (probe) await probe;
+    if (down) return downChoice(down);
+    const choice = readChoice(await sendChoose(label, kind));
+    if (choice.status === "not_run") down ??= downFromChoice(choice);
+    return choice;
+  };
+
+  const prefetch = async (keys: readonly string[]): Promise<void> => {
+    if (keys.length === 0) return;
+    probeKey = keys[0];
+    const first = get(keys[0]!);
+    probe = first.then(() => undefined, () => undefined);
+    const firstGot = await first.catch(() => undefined);
+    if (firstGot?.status === "not_run" || down) return;
+    await Promise.all(keys.slice(1).map(k => get(k).catch(() => undefined)));
+  };
+
+  return {
+    get,
+    choose,
+    prefetch,
+    stats: () => ({ sends, sendMs }),
+  };
+}
+
 /**
  * Load all Jarvis catalog contact values for local AI Review PII containment.
  * Uses only `contacts.get` per key (never `contacts.list`, which is popup-only).
+ * Probes the first key before fetching the rest in parallel so an absent Jarvis host
+ * (`not_run` with `absent: true`) exits after a single live lookup.
  * Fails closed if any lookup returns `not_run` without `absent: true` (or rejects).
  * When Jarvis is absent (`not_run` with `absent: true`), succeeds with an empty map.
  */
@@ -334,17 +425,22 @@ export async function loadReviewContacts(
   get: (key: string) => Promise<ContactGet>,
   keys: readonly string[] = Object.values(CONTACT_BY_ID),
 ): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
-  const results = await Promise.all(
-    keys.map(async key => {
-      try {
-        return { key, got: await get(key) };
-      } catch {
-        return { key, got: { status: "not_run" as const, note: NOT_RUN_NOTE } };
-      }
-    }),
-  );
+  if (keys.length === 0) return { ok: true, contacts: {} };
+  const fetchOne = async (key: string): Promise<{ key: string; got: ContactGet }> => {
+    try {
+      return { key, got: await get(key) };
+    } catch {
+      return { key, got: { status: "not_run" as const, note: NOT_RUN_NOTE } };
+    }
+  };
+  const first = await fetchOne(keys[0]!);
+  if (first.got.status === "not_run") {
+    if (first.got.absent) return { ok: true, contacts: {} };
+    return { ok: false, note: first.got.note || NOT_RUN_NOTE };
+  }
+  const rest = await Promise.all(keys.slice(1).map(fetchOne));
   const contacts: Record<string, string> = {};
-  for (const { key, got } of results) {
+  for (const { key, got } of [first, ...rest]) {
     if (got.status === "not_run") {
       if (!got.absent) return { ok: false, note: got.note || NOT_RUN_NOTE };
       continue;

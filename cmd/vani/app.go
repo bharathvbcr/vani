@@ -709,7 +709,7 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 		rd := app.RunReport()
 		adv, stats, boards = rd.Advance, rd.BackendStats, rd.Boards
 	}
-	if boards != nil && boards.stalePrefixes != nil {
+	if boards != nil && boards.stalePrefixesComputed {
 		opts.StaleBoards = boards.stalePrefixes
 	}
 	vis := pipeline.VisibilityOptions{
@@ -904,6 +904,9 @@ func (e *env) printStatus(recs []ledger.Record, cfg config.Config) error {
 		fmt.Fprintln(e.stdout, line)
 	}
 	for _, l := range boardHealthLines(e.boardHealthFacet(cfg, at), at) {
+		fmt.Fprintln(e.stdout, l)
+	}
+	for _, l := range jobBoardStatusLines(loadBoardReadiness(e.stateDir), cfg.Watchlist) {
 		fmt.Fprintln(e.stdout, l)
 	}
 	for _, l := range unwatchedLines(unwatchedCompaniesOf(recs, cfg, e.stateDir)) {

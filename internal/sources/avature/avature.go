@@ -204,6 +204,9 @@ type Stats struct {
 	// Relocated reused rows were listed with a place other than the stored
 	// posting's, and were returned with the listed one.
 	Relocated int `json:"relocated,omitempty"`
+	// Bad rows returned a malformed detail row and were skipped via Rows.Bad
+	// when a BadRowSink was installed.
+	Bad int `json:"bad,omitempty"`
 }
 
 // Options configures NewWith.
@@ -361,7 +364,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("avature %q: %w", b.Token, err) },
 	}.Run(ctx)
-	stats.Gone, stats.Reused, stats.Fetched, stats.Refreshed, stats.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	stats.Gone, stats.Reused, stats.Fetched, stats.Refreshed, stats.Unanswered, stats.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -569,7 +572,7 @@ func (s *source) detail(ctx context.Context, st *site, b sources.Board, token st
 	}
 	body := string(raw)
 	if err := st.checkCanonical(body, r.id); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.MarkBadRow(err)
 	}
 	side, main, err := splitDetail(body)
 	if err != nil {
@@ -580,7 +583,7 @@ func (s *source) detail(ctx context.Context, st *site, b sources.Board, token st
 	location := firstNonEmpty(r.location, fields["location"])
 	key, err := posting.AvatureKey(token, r.id)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.MarkBadRow(err)
 	}
 	company := b.Company
 	if company == "" {
@@ -591,7 +594,7 @@ func (s *source) detail(ctx context.Context, st *site, b sources.Board, token st
 	lead, room := srcutil.Lead(payLine(htmltext.Text(main, len(main)+1), location))
 	text := htmltext.Text(main, room)
 	if text == "" {
-		return posting.Posting{}, fmt.Errorf("%w: the description section is empty", ErrShape)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: the description section is empty", ErrShape))
 	}
 	return posting.Posting{
 		Key:         key,

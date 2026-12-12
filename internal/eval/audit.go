@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
 )
@@ -75,14 +76,28 @@ const (
 	TeacherRejects
 )
 
-// TeacherViewOf is how the disagreement cells read one teacher row's role_fit
-// slot: TeacherWants for an answered reading among PositiveReadings,
+// TeacherViewOf is how the disagreement cells read one teacher row's fit slot:
+// domain_fit when answered with a valid domain_fit option, otherwise role_fit.
+// It returns TeacherWants for an answered reading among PositiveReadings,
 // TeacherRejects for any other answered reading but adjacent (a near miss is
-// no disagreement), TeacherUnread for a row without the slot, an unanswered
+// no disagreement), and TeacherUnread for a row without the slot, an unanswered
 // reading or an empty value.
 func TeacherViewOf(row TeacherRow) TeacherView {
-	sl, ok := row.Slots["role_fit"]
+	if sl, ok := row.Slots[jdtriage.SlotDomainFit]; ok && sl.Reading == string(decide.Answered) && jdtriage.ValidDomainFit(sl.Value) {
+		return TeacherViewOfSlot(row, jdtriage.SlotDomainFit)
+	}
+	return TeacherViewOfSlot(row, "role_fit")
+}
+
+// TeacherViewOfSlot reads a specific fit slot ("domain_fit" or "role_fit") from
+// row as a TeacherView. For domain_fit, values outside jdtriage.ValidDomainFit
+// are treated as TeacherUnread.
+func TeacherViewOfSlot(row TeacherRow, slot string) TeacherView {
+	sl, ok := row.Slots[slot]
 	if !ok || sl.Reading != string(decide.Answered) || sl.Value == "" {
+		return TeacherUnread
+	}
+	if slot == jdtriage.SlotDomainFit && !jdtriage.ValidDomainFit(sl.Value) {
 		return TeacherUnread
 	}
 	switch {
@@ -92,6 +107,59 @@ func TeacherViewOf(row TeacherRow) TeacherView {
 		return TeacherUnread
 	}
 	return TeacherRejects
+}
+
+// TeacherSparedSeniority reports whether row's role_fit reading is
+// mismatch_seniority at an answered seniority level listed in sparedLevels.
+// It never promotes a row into TeacherWants or PositiveReadings; callers use
+// it to surface calibration starvation separately from genuine rejections.
+func TeacherSparedSeniority(row TeacherRow, sparedLevels []string) bool {
+	rf, ok := row.Slots["role_fit"]
+	if !ok || rf.Reading != string(decide.Answered) || rf.Value != "mismatch_seniority" {
+		return false
+	}
+	sen, ok := row.Slots["seniority"]
+	if !ok || sen.Reading != string(decide.Answered) {
+		return false
+	}
+	return sparedLevel(sparedLevels, sen.Value)
+}
+
+// TeacherViewSummary separates teacher role_fit readings into PositiveReadings
+// (Wants), spared mismatch_seniority, mismatch_domain, other rejections, and
+// unread rows so CellTeacherWants starvation is visible without inflating
+// PositiveReadings.
+type TeacherViewSummary struct {
+	Wants           int `json:"wants"`
+	SparedSeniority int `json:"spared_seniority"`
+	MismatchDomain  int `json:"mismatch_domain"`
+	OtherRejects    int `json:"other_rejects"`
+	Unread          int `json:"unread"`
+}
+
+// SummarizeTeacherViews counts rows by teacher role_fit category while keeping
+// spared mismatch_seniority separate from Wants (PositiveReadings) and
+// mismatch_domain.
+func SummarizeTeacherViews(rows []TeacherRow, sparedLevels []string) TeacherViewSummary {
+	var s TeacherViewSummary
+	for _, row := range rows {
+		switch TeacherViewOf(row) {
+		case TeacherWants:
+			s.Wants++
+		case TeacherUnread:
+			s.Unread++
+		case TeacherRejects:
+			switch {
+			case TeacherSparedSeniority(row, sparedLevels):
+				s.SparedSeniority++
+			case row.Slots["role_fit"].Value == "mismatch_domain":
+				s.MismatchDomain++
+			default:
+				s.OtherRejects++
+			}
+		}
+	}
+	return s
 }
 
 // AuditCandidate is a posting the weekly audit may draw: a kept one with its

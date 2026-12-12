@@ -15,7 +15,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -52,10 +54,13 @@ import (
 // number), so maxBoardHealthEntries of them fit maxBoardHealthFile;
 // TestBoardHealthWorstCaseFitsItsFile writes the worst case to prove it.
 const (
-	boardHealthVersion       = 1
+	boardHealthVersion       = 2
 	maxBoardHealthEntries    = 2048
 	maxBoardHealthEntryBytes = 4 << 10
 	maxBoardHealthFile       = maxBoardHealthEntries*maxBoardHealthEntryBytes + 64<<10
+	// maxBoardHealthRecent bounds the ring buffer of recent attempt classes and
+	// timestamps stored per board.
+	maxBoardHealthRecent = 5
 	// maxHealthErrorBytes bounds the reason an entry keeps, in bytes (a run
 	// record's one-line error may be 300 runes; the file keeps its start).
 	maxHealthErrorBytes = 120
@@ -70,6 +75,33 @@ const (
 	// maxBoardFailCount bounds the attempt counter.
 	maxBoardFailCount = 1_000_000
 )
+
+// FailureClass is the typed outcome classification of one board listing attempt.
+type FailureClass string
+
+const (
+	FailureNone        FailureClass = "none"
+	FailureNotFound    FailureClass = "not_found"
+	FailureRateLimited FailureClass = "rate_limited"
+	FailureTransient   FailureClass = "transient"
+	FailureSkipped     FailureClass = "skipped"
+)
+
+func validFailureClass(c FailureClass) bool {
+	switch c {
+	case FailureNone, FailureNotFound, FailureRateLimited, FailureTransient, FailureSkipped:
+		return true
+	default:
+		return false
+	}
+}
+
+// boardHealthAttempt is one bounded ring-buffer entry in a board's recent
+// attempt history.
+type boardHealthAttempt struct {
+	Class FailureClass `json:"class"`
+	At    time.Time    `json:"at,omitzero"`
+}
 
 func boardHealthPath(stateDir string) string {
 	return filepath.Join(stateDir, "boards", "health.json")
@@ -86,9 +118,18 @@ type boardHealthRec struct {
 	Fails     int       `json:"fails,omitempty"`
 	LastTried time.Time `json:"last_tried,omitzero"`
 	// Outcome is the last attempt's: read, failed, rate_limited or skipped.
+	// FailureClass is its typed failure classification.
 	// LastError is its one-line reason when it was not good.
-	Outcome   string `json:"outcome,omitempty"`
-	LastError string `json:"last_error,omitempty"`
+	Outcome      string       `json:"outcome,omitempty"`
+	FailureClass FailureClass `json:"failure_class,omitempty"`
+	LastError    string       `json:"last_error,omitempty"`
+	// Recent is a bounded ring buffer (at most maxBoardHealthRecent entries) of
+	// the latest attempt classes and timestamps, oldest to newest.
+	Recent []boardHealthAttempt `json:"recent,omitempty"`
+	// LastListed is how many postings the board listed on its last good read;
+	// nil when unknown or no good read has occurred. Preserved across failed
+	// attempts.
+	LastListed *int `json:"last_listed,omitempty"`
 	// Seeded says the record was rebuilt from the kept run history when the
 	// file was first made. Run records keep failed boards and may leave read
 	// ones out, so a seeded streak can overstate.
@@ -110,6 +151,12 @@ type boardHealthRec struct {
 	// A failed attempt leaves them as they are.
 	ZeroSince time.Time `json:"zero_since,omitzero"`
 	ZeroReads int       `json:"zero_reads,omitempty"`
+	// GoneSince is when the board first failed with srcutil.ErrBoardNotFound
+	// since LastOK. Kept across later transient failures (timeout, 5xx, 429,
+	// skipped) and cleared only on a good read. It dates the gone reading;
+	// whether the board still reads as gone is isGone's call (the Recent ring,
+	// with GoneSince standing in for a record that has no ring). Additive.
+	GoneSince time.Time `json:"gone_since,omitzero"`
 }
 
 type boardHealthDoc struct {
@@ -148,6 +195,19 @@ func (r boardHealthRec) sane(at time.Time) boardHealthRec {
 	if ahead(r.ZeroSince) {
 		r.ZeroSince, r.ZeroReads = time.Time{}, 0
 	}
+	if ahead(r.GoneSince) {
+		r.GoneSince = at
+	}
+	if len(r.Recent) > 0 {
+		clean := make([]boardHealthAttempt, len(r.Recent))
+		copy(clean, r.Recent)
+		for i := range clean {
+			if ahead(clean[i].At) {
+				clean[i].At = time.Time{}
+			}
+		}
+		r.Recent = clean
+	}
 	return r
 }
 
@@ -171,38 +231,203 @@ type staleBoard struct {
 	// LastOK is the last good read, absent when none is known.
 	LastOK *time.Time `json:"last_ok,omitempty"`
 	// Since is what the age is measured from: LastOK, else the first failure.
-	Since   time.Time `json:"since"`
-	Fails   int       `json:"fails"`
-	Outcome string    `json:"outcome,omitempty"`
-	Error   string    `json:"error,omitempty"`
-	Seeded  bool      `json:"seeded,omitempty"`
+	Since        time.Time    `json:"since"`
+	Fails        int          `json:"fails"`
+	Outcome      string       `json:"outcome,omitempty"`
+	FailureClass FailureClass `json:"failure_class,omitempty"`
+	Gone         bool         `json:"gone,omitempty"`
+	Error        string       `json:"error,omitempty"`
+	Seeded       bool         `json:"seeded,omitempty"`
+	// GoneSince is boardHealthRec.GoneSince for a board that reads as gone.
+	GoneSince *time.Time `json:"gone_since,omitempty"`
 }
 
-// boardHealthKey names a board in the file: its ATS and token as the run
-// record bounds them.
+// boardHealthKey names a board in the file using canonical normalized keys
+// (lower-cased and trimmed ATS and token, matching Board.KeyPrefix).
 func boardHealthKey(ats, token string) string {
-	return ats + ":" + oneLine(token, maxBoardNameRunes)
+	return strings.ToLower(strings.TrimSpace(ats)) + ":" + strings.ToLower(strings.TrimSpace(oneLine(strings.TrimSpace(token), maxBoardNameRunes)))
+}
+
+// normalizeBoardHealthKey normalizes a raw key from health.json into canonical
+// boardHealthKey form. Returns "" if raw has no ATS:token separator or is empty.
+func normalizeBoardHealthKey(raw string) string {
+	ats, tok, ok := strings.Cut(raw, ":")
+	if !ok {
+		return ""
+	}
+	ats = strings.ToLower(strings.TrimSpace(ats))
+	tok = strings.ToLower(strings.TrimSpace(oneLine(tok, maxBoardNameRunes)))
+	if ats == "" || tok == "" {
+		return ""
+	}
+	return ats + ":" + tok
+}
+
+// recFreshest returns the newest of LastOK and LastTried for merging legacy
+// mixed-case keys.
+func recFreshest(r boardHealthRec) time.Time {
+	if r.LastTried.After(r.LastOK) {
+		return r.LastTried
+	}
+	return r.LastOK
+}
+
+// newerBoardHealthRec reports whether a should win over b when merging legacy
+// mixed-case keys in loadBoardHealthAt (mergeBoardHealthRec then fills what the
+// winner lacks from the other). Deterministic regardless of map order.
+func newerBoardHealthRec(a, b boardHealthRec) bool {
+	fa, fb := recFreshest(a), recFreshest(b)
+	if !fa.Equal(fb) {
+		return fa.After(fb)
+	}
+	if !a.LastOK.Equal(b.LastOK) {
+		return a.LastOK.After(b.LastOK)
+	}
+	if !a.LastTried.Equal(b.LastTried) {
+		return a.LastTried.After(b.LastTried)
+	}
+	if a.Fails != b.Fails {
+		return a.Fails > b.Fails
+	}
+	if a.GoneSince.IsZero() != b.GoneSince.IsZero() {
+		return !a.GoneSince.IsZero()
+	}
+	if !a.GoneSince.Equal(b.GoneSince) {
+		return a.GoneSince.Before(b.GoneSince)
+	}
+	if a.ZeroReads != b.ZeroReads {
+		return a.ZeroReads > b.ZeroReads
+	}
+	if a.ZeroSince.IsZero() != b.ZeroSince.IsZero() {
+		return !a.ZeroSince.IsZero()
+	}
+	if !a.ZeroSince.Equal(b.ZeroSince) {
+		return a.ZeroSince.Before(b.ZeroSince)
+	}
+	if a.Outcome != b.Outcome {
+		return a.Outcome > b.Outcome
+	}
+	return a.LastError > b.LastError
 }
 
 // goodRead is whether a tried board's entry is a good full read.
 func goodRead(e boardReport) bool { return e.Outcome == boardRead }
 
+// classifyAttempt maps a boardReport to its typed FailureClass.
+func classifyAttempt(e boardReport) FailureClass {
+	if goodRead(e) {
+		return FailureNone
+	}
+	switch e.Outcome {
+	case boardRateLimited:
+		return FailureRateLimited
+	case boardSkipped:
+		return FailureSkipped
+	case boardFailed:
+		if e.BoardNotFound || strings.Contains(e.Error, srcutil.ErrBoardNotFound.Error()) {
+			return FailureNotFound
+		}
+		return FailureTransient
+	default:
+		return FailureTransient
+	}
+}
+
+func appendRecent(recent []boardHealthAttempt, a boardHealthAttempt) []boardHealthAttempt {
+	n := len(recent) + 1
+	if n > maxBoardHealthRecent {
+		recent = recent[n-maxBoardHealthRecent:]
+	}
+	out := make([]boardHealthAttempt, 0, len(recent)+1)
+	out = append(out, recent...)
+	out = append(out, a)
+	return out
+}
+
 // applyAttempt folds one tried board into its record.
 func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) boardHealthRec {
 	r = r.sane(at)
+	class := classifyAttempt(e)
+	recent := appendRecent(r.Recent, boardHealthAttempt{Class: class, At: at})
 	if goodRead(e) {
-		return boardHealthRec{LastOK: at, LastTried: at, Outcome: boardRead, DeferredSince: r.DeferredSince, ShortSince: r.ShortSince,
-			UnansweredSince: r.UnansweredSince, ZeroSince: r.ZeroSince, ZeroReads: r.ZeroReads}
+		var lastListed *int
+		if e.Listed != nil && *e.Listed >= 0 {
+			v := *e.Listed
+			lastListed = &v
+		}
+		return boardHealthRec{
+			LastOK:          at,
+			LastTried:       at,
+			Outcome:         boardRead,
+			FailureClass:    FailureNone,
+			Recent:          recent,
+			LastListed:      lastListed,
+			DeferredSince:   r.DeferredSince,
+			ShortSince:      r.ShortSince,
+			UnansweredSince: r.UnansweredSince,
+			ZeroSince:       r.ZeroSince,
+			ZeroReads:       r.ZeroReads,
+		}
+	}
+	// Preserve sticky gone state from a pre-upgrade health record whose prior
+	// attempt failed with ErrBoardNotFound before GoneSince existed.
+	if r.GoneSince.IsZero() && r.Fails > 0 && r.Outcome == boardFailed && strings.Contains(r.LastError, srcutil.ErrBoardNotFound.Error()) {
+		switch {
+		case !r.LastTried.IsZero():
+			r.GoneSince = r.LastTried
+		case !r.FailSince.IsZero():
+			r.GoneSince = r.FailSince
+		default:
+			r.GoneSince = at
+		}
 	}
 	r.LastTried = at
 	r.Outcome = e.Outcome
+	r.FailureClass = class
+	r.Recent = recent
 	if r.Fails == 0 || r.FailSince.IsZero() {
 		r.FailSince = at
 	}
 	r.Fails = min(r.Fails+1, maxBoardFailCount)
 	r.LastError = healthErrorText(oneLine(e.Error, maxBoardErrorRunes))
+	if r.GoneSince.IsZero() && class == FailureNotFound {
+		r.GoneSince = at
+	}
 	r.Seeded = r.Seeded || seeded
 	return r
+}
+
+// isGone reports whether r indicates the ATS no longer has this board: a
+// FailureNotFound occurred in the recent attempt history with no good read
+// (FailureNone) since. A board with no failures since its last good read is
+// never gone.
+func (r boardHealthRec) isGone(at time.Time) bool {
+	r = r.sane(at)
+	if r.Fails <= 0 {
+		return false
+	}
+	if len(r.Recent) > 0 {
+		for i := len(r.Recent) - 1; i >= 0; i-- {
+			switch r.Recent[i].Class {
+			case FailureNone:
+				return false
+			case FailureNotFound:
+				return true
+			}
+		}
+		return false
+	}
+	if !r.GoneSince.IsZero() || r.FailureClass == FailureNotFound {
+		return true
+	}
+	return r.Outcome == boardFailed && strings.Contains(r.LastError, srcutil.ErrBoardNotFound.Error())
+}
+
+// listsNoneNow is whether the board's last good read listed nothing: its
+// LastListed count is zero (v2), or its zero-listing streak is running
+// (ZeroReads, which v1 records carry too). Call it on a sane record.
+func (r boardHealthRec) listsNoneNow() bool {
+	return (r.LastListed != nil && *r.LastListed == 0) || r.ZeroReads > 0
 }
 
 // isStale reports whether r has gone more than boardStaleAfter without a good
@@ -238,7 +463,7 @@ func openBoardHealth(stateDir string, warnf func(string, ...any)) *boardHealth {
 		return nil
 	}
 	h := &boardHealth{path: boardHealthPath(stateDir)}
-	doc, ok, warn := loadBoardHealth(h.path)
+	doc, ok, warn := loadBoardHealthAt(h.path, now())
 	if warn != "" {
 		warnf("%s", warn)
 	}
@@ -249,9 +474,18 @@ func openBoardHealth(stateDir string, warnf func(string, ...any)) *boardHealth {
 	return h
 }
 
-// loadBoardHealth reads the file. ok is false when there is none (the caller
-// may seed it); a file that cannot be used is none too, with a warning.
+// loadBoardHealth reads the file without clock-skew clamping. ok is false when
+// there is none (the caller may seed it); a file that cannot be used is none
+// too, with a warning.
 func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
+	return loadBoardHealthAt(path, time.Time{})
+}
+
+// loadBoardHealthAt reads the file, normalizing legacy mixed-case keys in
+// deterministic key order. When at is non-zero, each candidate record is
+// sanitized at at before duplicate keys are ranked so a future-skewed record
+// cannot displace a valid duplicate.
+func loadBoardHealthAt(path string, at time.Time) (doc boardHealthDoc, ok bool, warn string) {
 	doc = boardHealthDoc{Version: boardHealthVersion, Boards: map[string]boardHealthRec{}}
 	f, err := atomicfile.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -269,22 +503,166 @@ func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
 		return doc, false, fmt.Sprintf("board health ignored: %s is over %d bytes", path, maxBoardHealthFile)
 	}
 	var got boardHealthDoc
-	if err := json.Unmarshal(raw, &got); err != nil || got.Version != boardHealthVersion {
+	if err := json.Unmarshal(raw, &got); err != nil || (got.Version != 1 && got.Version != boardHealthVersion) {
 		return doc, false, fmt.Sprintf("board health ignored: %s is not a version %d board health file", path, boardHealthVersion)
 	}
 	doc.Updated = got.Updated
-	for k, r := range got.Boards {
-		if len(doc.Boards) >= maxBoardHealthEntries {
-			break
-		}
+	keys := make([]string, 0, len(got.Boards))
+	for k := range got.Boards {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		r := got.Boards[k]
 		if k == "" || len(k) > 4*maxBoardNameRunes || r.Fails < 0 {
 			continue
 		}
+		nk := normalizeBoardHealthKey(k)
+		if nk == "" {
+			continue
+		}
 		r.Fails = min(r.Fails, maxBoardFailCount)
+		if r.ZeroReads < 0 {
+			r.ZeroReads = 0
+		}
+		r.ZeroReads = min(r.ZeroReads, maxBoardFailCount)
 		r.LastError = healthErrorText(oneLine(r.LastError, maxBoardErrorRunes))
-		doc.Boards[k] = r
+		if r.LastListed != nil && *r.LastListed < 0 {
+			r.LastListed = nil
+		}
+		if got.Version == 1 {
+			r = upgradeV1Rec(r)
+		} else {
+			r = sanitizeV2Rec(r)
+		}
+		if !at.IsZero() {
+			r = r.sane(at)
+		}
+		if prev, exists := doc.Boards[nk]; exists {
+			doc.Boards[nk] = mergeBoardHealthRec(prev, r)
+			continue
+		}
+		if len(doc.Boards) >= maxBoardHealthEntries {
+			continue
+		}
+		doc.Boards[nk] = r
 	}
 	return doc, true, ""
+}
+
+// upgradeV1Rec migrates a v1 boardHealthRec to v2 losslessly, deriving
+// FailureClass and an initial Recent entry from v1 Outcome and LastError.
+func upgradeV1Rec(r boardHealthRec) boardHealthRec {
+	switch r.Outcome {
+	case boardRead:
+		r.FailureClass = FailureNone
+		at := r.LastTried
+		if at.IsZero() {
+			at = r.LastOK
+		}
+		if !at.IsZero() {
+			r.Recent = []boardHealthAttempt{{Class: FailureNone, At: at}}
+		}
+	case boardRateLimited:
+		r.FailureClass = FailureRateLimited
+	case boardSkipped:
+		r.FailureClass = FailureSkipped
+	case boardFailed:
+		if strings.Contains(r.LastError, srcutil.ErrBoardNotFound.Error()) {
+			r.FailureClass = FailureNotFound
+		} else {
+			r.FailureClass = FailureTransient
+		}
+	default:
+		if r.Fails > 0 {
+			r.FailureClass = FailureTransient
+		}
+	}
+	if r.Fails > 0 && r.FailureClass != "" && r.FailureClass != FailureNone {
+		at := r.LastTried
+		if at.IsZero() {
+			at = r.FailSince
+		}
+		r.Recent = []boardHealthAttempt{{Class: r.FailureClass, At: at}}
+	}
+	return r
+}
+
+// sanitizeV2Rec validates v2-specific fields on load so a corrupted v2 file
+// cannot inject unbounded ring-buffer slices or unknown enum values.
+func sanitizeV2Rec(r boardHealthRec) boardHealthRec {
+	if !validFailureClass(r.FailureClass) {
+		r.FailureClass = ""
+	}
+	if len(r.Recent) > 0 {
+		clean := make([]boardHealthAttempt, 0, min(len(r.Recent), maxBoardHealthRecent))
+		for _, a := range r.Recent {
+			if validFailureClass(a.Class) {
+				clean = append(clean, a)
+			}
+		}
+		if len(clean) > maxBoardHealthRecent {
+			clean = clean[len(clean)-maxBoardHealthRecent:]
+		}
+		r.Recent = clean
+	}
+	return r
+}
+
+// mergeBoardHealthRec deterministically merges two records that collide after
+// canonical key normalization (e.g. mixed-case v1 keys) without losing LastOK
+// or ZeroSince.
+func mergeBoardHealthRec(a, b boardHealthRec) boardHealthRec {
+	primary, secondary := a, b
+	if newerBoardHealthRec(b, a) {
+		primary, secondary = b, a
+	}
+	out := primary
+	// A gone reading the older record dated after the survivor's last good
+	// read still stands while the survivor has failures to read.
+	if out.GoneSince.IsZero() && !secondary.GoneSince.IsZero() && out.Fails > 0 && secondary.GoneSince.After(out.LastOK) {
+		out.GoneSince = secondary.GoneSince
+	}
+	if secondary.LastOK.After(out.LastOK) {
+		out.LastOK = secondary.LastOK
+	}
+	if out.ZeroSince.IsZero() && !secondary.ZeroSince.IsZero() {
+		out.ZeroSince = secondary.ZeroSince
+		out.ZeroReads = secondary.ZeroReads
+	} else if !out.ZeroSince.IsZero() && !secondary.ZeroSince.IsZero() {
+		if secondary.ZeroSince.Before(out.ZeroSince) {
+			out.ZeroSince = secondary.ZeroSince
+		}
+		if secondary.ZeroReads > out.ZeroReads {
+			out.ZeroReads = secondary.ZeroReads
+		}
+	}
+	if out.LastListed == nil && secondary.LastListed != nil {
+		v := *secondary.LastListed
+		out.LastListed = &v
+	}
+	if out.DeferredSince.IsZero() {
+		out.DeferredSince = secondary.DeferredSince
+	}
+	if out.ShortSince.IsZero() {
+		out.ShortSince = secondary.ShortSince
+	}
+	if out.UnansweredSince.IsZero() {
+		out.UnansweredSince = secondary.UnansweredSince
+	}
+	if len(a.Recent) > 0 || len(b.Recent) > 0 {
+		combined := make([]boardHealthAttempt, 0, len(a.Recent)+len(b.Recent))
+		combined = append(combined, a.Recent...)
+		combined = append(combined, b.Recent...)
+		sort.SliceStable(combined, func(i, j int) bool {
+			return combined[i].At.Before(combined[j].At)
+		})
+		if len(combined) > maxBoardHealthRecent {
+			combined = combined[len(combined)-maxBoardHealthRecent:]
+		}
+		out.Recent = combined
+	}
+	return out
 }
 
 // seedBoardHealth rebuilds records from the kept run history, oldest first,
@@ -364,61 +742,223 @@ func watchedHealthKeys(watchlist []sources.Board) map[string]sources.Board {
 	return out
 }
 
-// staleOf lists the watched boards that are stale at at, most overdue first
-// (then by key, so the order is stable), cut at maxStaleListed.
-func staleOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) ([]staleBoard, int) {
-	var out []staleBoard
-	for k, b := range watchedHealthKeys(watchlist) {
-		r, ok := doc.Boards[k]
-		if !ok {
+// boardHealthEval is the unified output of evaluateBoardHealth across
+// health.json and the folded ledger.
+type boardHealthEval struct {
+	Stale             []staleBoard
+	StaleCount        int
+	Gone              []staleBoard
+	GoneCount         int
+	Empty             []emptyBoard
+	EmptyCount        int
+	ListsNothing      []zeroBoard
+	ListsNothingCount int
+	Untracked         []string
+	UntrackedCount    int
+	StalePrefixes     map[string]bool
+}
+
+// evaluateBoardHealth computes Stale, Gone, Empty, ListsNothing, Untracked, and
+// StalePrefixes in a single pass over watchlist and (when hasLedger is true)
+// recs. Both runs and `vani status` call this evaluator so board health signals
+// never diverge or depend on runs/last.json.
+func evaluateBoardHealth(doc boardHealthDoc, watchlist []sources.Board, recs []ledger.Record, hasLedger bool, at time.Time) boardHealthEval {
+	eval := boardHealthEval{StalePrefixes: map[string]bool{}}
+	seen := make(map[string]bool, len(watchlist))
+
+	type ledgerCandidate struct {
+		board      sources.Board
+		empty      bool
+		zero       bool
+		zeroReads  int
+		zeroSince  time.Time
+		prefix     string
+		closed     int
+		held       int
+		anyPosting bool
+	}
+	var ledgerOrder []*ledgerCandidate
+	byPrefix := map[string]*ledgerCandidate{}
+
+	for _, b := range watchlist {
+		k := boardHealthKey(string(b.ATS), b.Token)
+		if seen[k] {
 			continue
 		}
-		since, stale := r.isStale(at)
-		if !stale {
+		seen[k] = true
+		r, ok := doc.Boards[k]
+		if !ok {
+			eval.UntrackedCount++
+			if len(eval.Untracked) < maxStaleListed {
+				eval.Untracked = append(eval.Untracked, k)
+			}
 			continue
 		}
 		r = r.sane(at)
-		s := staleBoard{ATS: string(b.ATS), Token: oneLine(b.Token, maxBoardNameRunes), Company: oneLine(b.Company, maxBoardNameRunes),
-			Since: since, Fails: r.Fails, Outcome: r.Outcome, Error: r.LastError, Seeded: r.Seeded}
-		if !r.LastOK.IsZero() {
-			t := r.LastOK
-			s.LastOK = &t
+		gone := r.isGone(at)
+		since, stale := r.isStale(at)
+
+		makeEntry := func(entrySince time.Time) staleBoard {
+			s := staleBoard{
+				ATS:          string(b.ATS),
+				Token:        oneLine(b.Token, maxBoardNameRunes),
+				Company:      oneLine(b.Company, maxBoardNameRunes),
+				Since:        entrySince,
+				Fails:        r.Fails,
+				Outcome:      r.Outcome,
+				FailureClass: r.FailureClass,
+				Gone:         gone,
+				Error:        r.LastError,
+				Seeded:       r.Seeded,
+			}
+			if !r.LastOK.IsZero() {
+				t := r.LastOK
+				s.LastOK = &t
+			}
+			if gone && !r.GoneSince.IsZero() {
+				t := r.GoneSince
+				s.GoneSince = &t
+			}
+			return s
 		}
-		out = append(out, s)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].Since.Equal(out[j].Since) {
-			return out[i].Since.Before(out[j].Since)
+
+		if stale {
+			eval.Stale = append(eval.Stale, makeEntry(since))
+			if p := b.KeyPrefix(); p != "" {
+				eval.StalePrefixes[p] = true
+			}
 		}
-		return out[i].ATS+":"+out[i].Token < out[j].ATS+":"+out[j].Token
-	})
-	n := len(out)
-	if len(out) > maxStaleListed {
-		out = out[:maxStaleListed]
+		if gone {
+			goneSince := since
+			if goneSince.IsZero() {
+				goneSince = r.LastTried
+			}
+			eval.Gone = append(eval.Gone, makeEntry(goneSince))
+		}
+
+		if hasLedger {
+			wantEmpty := r.listsNoneNow()
+			reads, zeroSince, wantZero := r.listsNothing(at)
+			if wantEmpty || wantZero {
+				prefix := b.KeyPrefix()
+				if prefix != "" {
+					c := &ledgerCandidate{
+						board:     b,
+						empty:     wantEmpty,
+						zero:      wantZero,
+						zeroReads: reads,
+						zeroSince: zeroSince,
+						prefix:    prefix,
+					}
+					byPrefix[prefix] = c
+					ledgerOrder = append(ledgerOrder, c)
+				}
+			}
+		}
 	}
-	return out, n
+
+	sortStale := func(list []staleBoard) ([]staleBoard, int) {
+		sort.Slice(list, func(i, j int) bool {
+			if !list[i].Since.Equal(list[j].Since) {
+				return list[i].Since.Before(list[j].Since)
+			}
+			return list[i].ATS+":"+list[i].Token < list[j].ATS+":"+list[j].Token
+		})
+		n := len(list)
+		if len(list) > maxStaleListed {
+			list = list[:maxStaleListed]
+		}
+		return list, n
+	}
+	eval.Stale, eval.StaleCount = sortStale(eval.Stale)
+	eval.Gone, eval.GoneCount = sortStale(eval.Gone)
+
+	if hasLedger && len(byPrefix) > 0 {
+		for _, rec := range recs {
+			k := string(rec.Key)
+			i := strings.LastIndexByte(k, ':')
+			if i < 0 {
+				continue
+			}
+			c, ok := byPrefix[k[:i+1]]
+			if !ok {
+				continue
+			}
+			c.anyPosting = true
+			switch {
+			case rec.Status == posting.Dead:
+				c.closed++
+			case rec.MissedRuns > 0 && rec.Annotations[pipeline.MassMissedSinceKey] != "":
+				c.held++
+			}
+		}
+		for _, c := range ledgerOrder {
+			if c.empty && c.closed+c.held > 0 {
+				eval.Empty = append(eval.Empty, emptyBoard{
+					ATS:     string(c.board.ATS),
+					Token:   oneLine(c.board.Token, maxBoardNameRunes),
+					Company: oneLine(c.board.Company, maxBoardNameRunes),
+					Closed:  c.closed,
+					Held:    c.held,
+				})
+			}
+			if c.zero && !c.anyPosting {
+				eval.ListsNothing = append(eval.ListsNothing, zeroBoard{
+					ATS:     string(c.board.ATS),
+					Token:   oneLine(c.board.Token, maxBoardNameRunes),
+					Company: oneLine(c.board.Company, maxBoardNameRunes),
+					Reads:   c.zeroReads,
+					Since:   c.zeroSince.UTC(),
+				})
+			}
+		}
+		eval.EmptyCount = len(eval.Empty)
+		if len(eval.Empty) > maxStaleListed {
+			eval.Empty = eval.Empty[:maxStaleListed]
+		}
+		sort.SliceStable(eval.ListsNothing, func(i, j int) bool {
+			return eval.ListsNothing[i].ATS+":"+eval.ListsNothing[i].Token < eval.ListsNothing[j].ATS+":"+eval.ListsNothing[j].Token
+		})
+		eval.ListsNothingCount = len(eval.ListsNothing)
+		if len(eval.ListsNothing) > maxStaleListed {
+			eval.ListsNothing = eval.ListsNothing[:maxStaleListed]
+		}
+	}
+
+	return eval
+}
+
+// needsLedgerCheck reports whether any watched board in doc requires inspecting
+// the ledger for Empty (LastListed == 0) or ListsNothing (zero-listing streak).
+func needsLedgerCheck(doc boardHealthDoc, watchlist []sources.Board, at time.Time) bool {
+	for _, b := range watchlist {
+		r, ok := doc.Boards[boardHealthKey(string(b.ATS), b.Token)]
+		if !ok {
+			continue
+		}
+		r = r.sane(at)
+		if r.listsNoneNow() {
+			return true
+		}
+		if _, _, ok := r.listsNothing(at); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// staleOf lists the watched boards that are stale at at, most overdue first
+// (then by key, so the order is stable), cut at maxStaleListed.
+func staleOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) ([]staleBoard, int) {
+	eval := evaluateBoardHealth(doc, watchlist, nil, false, at)
+	return eval.Stale, eval.StaleCount
 }
 
 // stalePrefixesOf returns the complete set of board key prefixes
 // (sources.Board.KeyPrefix) for every watched board that is stale at at,
 // without applying the maxStaleListed display truncation.
 func stalePrefixesOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) map[string]bool {
-	out := map[string]bool{}
-	for k, b := range watchedHealthKeys(watchlist) {
-		r, ok := doc.Boards[k]
-		if !ok {
-			continue
-		}
-		if _, stale := r.isStale(at); stale {
-			if p := b.KeyPrefix(); p != "" {
-				out[p] = true
-			}
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return evaluateBoardHealth(doc, watchlist, nil, false, at).StalePrefixes
 }
 
 // readStaleBoardPrefixes reads <state>/boards/health.json and returns the
@@ -428,7 +968,7 @@ func readStaleBoardPrefixes(stateDir string, watchlist []sources.Board, at time.
 	if stateDir == "" || len(watchlist) == 0 {
 		return nil
 	}
-	doc, ok, _ := loadBoardHealth(boardHealthPath(stateDir))
+	doc, ok, _ := loadBoardHealthAt(boardHealthPath(stateDir), at)
 	if !ok {
 		return nil
 	}
@@ -505,7 +1045,7 @@ type boardHealthView struct {
 // readBoardHealthView reads the file as it stands, judged at at. It writes
 // nothing and seeds nothing. Tracked is false when there is no file yet.
 func readBoardHealthView(stateDir string, watchlist []sources.Board, at time.Time) boardHealthView {
-	doc, ok, warn := loadBoardHealth(boardHealthPath(stateDir))
+	doc, ok, warn := loadBoardHealthAt(boardHealthPath(stateDir), at)
 	if !ok {
 		return boardHealthView{Warn: warn}
 	}
@@ -516,15 +1056,19 @@ func readBoardHealthView(stateDir string, watchlist []sources.Board, at time.Tim
 	return v
 }
 
-// boardGone is whether the ATS no longer has this board: its last attempt
-// failed with the sources "board not found" answer (a 404 from the ATS, which
-// is how every adapter that can tell reports an unknown board). Board health
-// keeps only the last error, so this is the last attempt's reading, not a proof
-// about every attempt since the last good read; a transient failure (timeout,
-// 5xx, rate limit) carries another text and never reads as gone. A board no run
+// boardGone is whether the ATS no longer has this board: either the unified
+// evaluator found FailureNotFound in the board's recent attempt ring buffer
+// with no good read since (s.Gone / s.FailureClass == FailureNotFound), or its
+// last attempt failed with the sources "board not found" answer. A board no run
 // has tried since its last good read (Fails 0) has no failure to read.
 func (s staleBoard) boardGone() bool {
-	return s.Fails > 0 && s.Outcome == boardFailed && strings.Contains(s.Error, srcutil.ErrBoardNotFound.Error())
+	if s.Fails <= 0 {
+		return false
+	}
+	if s.Gone || s.FailureClass == FailureNotFound || (s.GoneSince != nil && !s.GoneSince.IsZero()) {
+		return true
+	}
+	return s.Outcome == boardFailed && strings.Contains(s.Error, srcutil.ErrBoardNotFound.Error())
 }
 
 // goneAdvice is what to do about a board the ATS no longer has. The command is
@@ -577,7 +1121,11 @@ func staleBoardLine(s staleBoard, at time.Time) string {
 		line += ", last " + s.Outcome
 	}
 	if s.boardGone() {
-		line += ": " + srcutil.ErrBoardNotFound.Error() + "; " + goneAdvice(s.ATS, s.Token)
+		if s.Error != "" && !strings.Contains(s.Error, srcutil.ErrBoardNotFound.Error()) {
+			line += ": " + srcutil.ErrBoardNotFound.Error() + " (last attempt: " + s.Error + "); " + goneAdvice(s.ATS, s.Token)
+		} else {
+			line += ": " + srcutil.ErrBoardNotFound.Error() + "; " + goneAdvice(s.ATS, s.Token)
+		}
 	} else if s.Error != "" {
 		line += ": " + s.Error
 	}

@@ -106,8 +106,11 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 		pre := ledger.AnnTriagePrefix + slot
 		sr := decide.SlotReading{Reading: decide.Reading(v), Value: a[pre]}
 		var detailParts []string
-		if reason := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixReason]); isStructuralSkipReason(reason) {
-			detailParts = append(detailParts, reason)
+		if sr.Reading == decide.NotAsked {
+			if reason := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixReason]); decide.IsStructuralNotAskedReason(reason) {
+				sr.NotAskedReason = decide.NotAskedReason(reason)
+				detailParts = append(detailParts, reason)
+			}
 		}
 		if b := a[pre+ledger.AnnTriageSuffixBackend]; b != "" {
 			detailParts = append(detailParts, "backend="+b)

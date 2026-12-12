@@ -221,6 +221,9 @@ type Stats struct {
 	// Unanswered rows' detail call failed transiently (srcutil.DetailMisses): a
 	// stored one was returned as stored, a new one left for a later run.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad rows' detail answered without a description (srcutil.MarkBadRow):
+	// skipped and counted through the run's BadRowSink as a shortfall.
+	Bad int `json:"bad,omitempty"`
 	// Windowed is set when the board's listing is only a recency window
 	// (posted_within_days), not the search's whole word.
 	Windowed bool `json:"windowed,omitempty"`
@@ -289,6 +292,10 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 }
 
 func (*source) ATS() posting.ATS { return posting.Dice }
+
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{Windowed: true}
+}
 
 // searchResult is search_jobs' structuredContent.
 type searchResult struct {
@@ -412,20 +419,12 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return out, nil
 }
 
-// shortfall is how many of a term's counted jobs may be missing when its walk
-// reaches totalPages: a hundredth, at least one. A posting closing mid-walk
-// shifts a later row up onto a page already read.
-func shortfall(count int) int { return max(1, count/100) }
-
-// search reads one term's pages, 1 to totalPages and never past it. A later
-// page's total and totalPages may grow (a listing that changes while it is
-// read) but never lower what page 1 promised: a later page answering a smaller
-// total, or none, must not end the walk with the rest unread (that would be a
-// truncated listing returned as whole, and its absent postings aged);
-// a first page counting more than the limit fails the term before any
-// further page. Rows shifted onto a page already read are dropped as repeats,
-// and a page that adds nothing while the total is unmet is ErrShape. A row
-// that cannot become a posting goes to bad (srcutil.Rows).
+// search reads one term's pages, 1 to totalPages and never past it, using the
+// shared srcutil.ApproxPager. A later page's total and totalPages may grow but
+// never lower what page 1 promised; a first page counting more than the limit
+// fails the term before any further page. Rows shifted onto a page already read
+// are dropped as repeats. A row that cannot become a posting goes to bad
+// (srcutil.Rows).
 func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, term string, q query, limit int, bad *srcutil.Rows, st *Stats) ([]listed, error) {
 	var out []listed
 	have := map[string]bool{}
@@ -443,7 +442,7 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 			st.Searches = append(st.Searches, SearchNote{Term: term, Counted: counted, Read: read, Tolerated: tolerated, Repeated: repeated})
 		}
 	}()
-	want, wantPages := 0, 0 // what page 1 promised
+	pager := srcutil.ApproxPager{Limit: limit, HasTotalPages: true}
 	maxPages := limit/pageSize + 2
 	for page := 1; page <= maxPages; page++ {
 		if err := pace.Wait(ctx); err != nil {
@@ -465,7 +464,6 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 		}
 		if page == 1 {
 			st.Matched += total
-			want, wantPages = total, pages
 		}
 		if total > limit {
 			return nil, fmt.Errorf("%w: search matches %d postings, over the %d limit; narrow it with location, workplace_type or posted_within_days",
@@ -502,31 +500,27 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 			}
 			out = append(out, r)
 		}
-		if page == 1 {
-			// A page cannot list more jobs than the search matches.
-			if err := srcutil.TotalCoversRows(total, read); err != nil {
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:       page,
+			Total:      total,
+			TotalPages: pages,
+			RawRows:    len(res.Data),
+			Added:      added,
+		})
+		counted = pager.Target()
+		if err != nil {
+			switch {
+			case errors.Is(err, srcutil.ErrPageIncomplete):
+				return nil, fmt.Errorf("%w: %w", errIncomplete, err)
+			case errors.Is(err, srcutil.ErrTooManyPostings):
+				return nil, fmt.Errorf("%w; narrow it with location, workplace_type or posted_within_days", err)
+			default:
 				return nil, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
-		target, lastPage := max(want, total), max(wantPages, pages)
-		counted = target
-		if read >= target {
+		if dec == srcutil.PageDone {
+			tolerated = pager.Tolerated()
 			return out, nil
-		}
-		if page >= lastPage {
-			// The last page is judged by the shortfall alone, whether or not
-			// it added rows: a last page of rows shifted onto pages already
-			// read adds nothing, and failing it as a shape change failed the
-			// board at 1398 of 1401 (2026-12-03), well inside the 1% a last
-			// page is allowed.
-			if target-read > shortfall(target) {
-				return nil, fmt.Errorf("%w: the search counts %d postings and its %d pages listed %d", errIncomplete, target, lastPage, read)
-			}
-			tolerated = target - read
-			return out, nil
-		}
-		if added == 0 {
-			return nil, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, read, target)
 		}
 	}
 	return nil, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
@@ -551,11 +545,36 @@ func toolErr(err error) error {
 // control character it let through removed.
 func line(s string) string { return htmltext.Plain(srcutil.Title(s), srcutil.MaxTitle) }
 
+// CheckIdentity is the identity check a search row's guid and detailsPageUrl
+// pass to become a posting: the guid a UUID, the page empty or the job's own
+// (checkPage). It returns the guid as the posting's key uses it. Callers that
+// judge a row outside List (source verification) use it so they accept no row
+// the adapter refuses.
+func CheckIdentity(guid, detailsPageURL string) (string, error) {
+	g, err := checkGUID(guid)
+	if err != nil {
+		return "", err
+	}
+	if err := checkPage(detailsPageURL, g); err != nil {
+		return "", err
+	}
+	return g, nil
+}
+
+// checkGUID returns guid normalized, or an error when it is not a UUID.
+func checkGUID(guid string) (string, error) {
+	g := strings.ToLower(strings.TrimSpace(guid))
+	if !guidRE.MatchString(g) {
+		return "", fmt.Errorf("%w: guid is not a UUID", ErrShape)
+	}
+	return g, nil
+}
+
 // check turns a search row into a listed row, or says why it cannot be one.
 func (j jobRow) check(b sources.Board) (listed, error) {
-	guid := strings.ToLower(strings.TrimSpace(j.GUID))
-	if !guidRE.MatchString(guid) {
-		return listed{}, fmt.Errorf("%w: guid is not a UUID", ErrShape)
+	guid, err := checkGUID(j.GUID)
+	if err != nil {
+		return listed{}, err
 	}
 	key, err := posting.DiceKey(b.Token, guid)
 	if err != nil {
@@ -678,7 +697,7 @@ func (s *source) details(ctx context.Context, c *mcphttp.Client, pace *srcutil.P
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].guid, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -699,7 +718,7 @@ func (s *source) detail(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 		return posting.Posting{}, toolErr(err)
 	}
 	if d.Description == nil {
-		return posting.Posting{}, fmt.Errorf("%w: get_job_details answered no description", ErrShape)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: get_job_details answered no description", ErrShape))
 	}
 	skills := make([]string, 0, len(d.Skills))
 	for _, sk := range d.Skills {

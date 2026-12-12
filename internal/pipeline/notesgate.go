@@ -25,7 +25,13 @@ const AnnNotesSkipped = "notes.skipped"
 const (
 	DeferUnknownRelevance = "relevance unknown"
 	DeferBudget           = "notes budget spent"
+	DeferPaused           = "notes paused"
 )
+
+// MaxConsecutiveNotesFailed is how many consecutive explainer failures in one
+// run pause paid notes for the rest of that run so healthy triage and scoring
+// continue without tripping StopFailStreak.
+const MaxConsecutiveNotesFailed = 3
 
 // NotesDeferred reports whether r is a scored posting whose note is waiting.
 func NotesDeferred(r ledger.Record) bool {
@@ -46,6 +52,9 @@ type NotesCounts struct {
 	UnknownRelevance int `json:"unknown_relevance,omitempty"`
 	// BudgetSpent is postings whose note was deferred: the notes budget was spent.
 	BudgetSpent int `json:"budget_spent,omitempty"`
+	// Paused is postings whose note was deferred: paid notes were paused for
+	// the rest of the run after explainer failures.
+	Paused int `json:"paused,omitempty"`
 }
 
 // NotesGate decides, before the paid notes call, whether a scored posting gets
@@ -65,10 +74,16 @@ type NotesGate struct {
 	Spend decide.Spend
 	// SpendKey is the key Spend is asked about.
 	SpendKey string
+	// OnPause, when set, is called once (outside the gate's lock) when the
+	// gate transitions into the run-scoped paused state.
+	OnPause func(reason string)
 
-	mu        sync.Mutex
-	c         NotesCounts
-	exhausted bool
+	mu          sync.Mutex
+	c           NotesCounts
+	exhausted   bool
+	paused      bool
+	pauseReason string
+	failStreak  int
 }
 
 // Counts is what the gate did so far.
@@ -89,6 +104,94 @@ func (g *NotesGate) Exhausted() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.exhausted
+}
+
+// Paused reports whether paid notes have been paused for the rest of this run.
+func (g *NotesGate) Paused() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.paused
+}
+
+// PauseReason returns the reason paid notes were paused for this run, or "".
+func (g *NotesGate) PauseReason() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pauseReason
+}
+
+// Pause trips the run-scoped paused state so above-floor scored postings are
+// deferred without calling the explainer for the rest of the run. It returns
+// true if this call transitioned the gate into the paused state.
+func (g *NotesGate) Pause(reason string) bool {
+	if g == nil {
+		return false
+	}
+	if reason == "" {
+		reason = DeferPaused
+	}
+	g.mu.Lock()
+	if g.paused {
+		g.mu.Unlock()
+		return false
+	}
+	g.paused = true
+	g.pauseReason = reason
+	onPause := g.OnPause
+	g.mu.Unlock()
+	if onPause != nil {
+		onPause(reason)
+	}
+	return true
+}
+
+// RecordSuccess resets the consecutive explainer failure streak after a
+// successful explanation.
+func (g *NotesGate) RecordSuccess() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.failStreak = 0
+	g.mu.Unlock()
+}
+
+// RecordFailure notes an explainer failure and pauses paid notes for the rest
+// of the run once MaxConsecutiveNotesFailed failures occur in a row. It returns
+// true if this call tripped the paused state. The caller decides what is
+// cancellation, by the run's own context: an error that wraps
+// context.DeadlineExceeded is often one call's own timeout (http.Client.Timeout
+// reports it so) while the run goes on, which is an outage like a 503, so the
+// error's type is not read here.
+func (g *NotesGate) RecordFailure(err error) bool {
+	if g == nil || err == nil {
+		return false
+	}
+	g.mu.Lock()
+	if g.paused {
+		g.mu.Unlock()
+		return false
+	}
+	g.failStreak++
+	if g.failStreak < MaxConsecutiveNotesFailed {
+		g.mu.Unlock()
+		return false
+	}
+	reason := fmt.Sprintf("notes paused after %d consecutive explainer failures: %v", g.failStreak, err)
+	g.paused = true
+	g.pauseReason = reason
+	onPause := g.OnPause
+	g.mu.Unlock()
+	if onPause != nil {
+		onPause(reason)
+	}
+	return true
 }
 
 type notesVerdict int
@@ -125,6 +228,9 @@ func (g *NotesGate) check(ctx context.Context, r ledger.Record) (notesVerdict, s
 	case rel < g.MinRelevance:
 		g.c.Below++
 		return notesBelow, fmt.Sprintf("relevance %.1f below notes floor %.1f", rel, g.MinRelevance), nil
+	case g.paused:
+		g.c.Paused++
+		return notesDefer, DeferPaused, nil
 	case g.exhausted:
 		g.c.BudgetSpent++
 		return notesDefer, DeferBudget, nil
@@ -159,8 +265,8 @@ func (r *Runner) gateNotes(ctx context.Context, rec ledger.Record) (handled bool
 		return true, r.emit(ctx, rec.Key, posting.Explained, "notes skipped: "+reason,
 			map[string]string{AnnNotesSkipped: reason, AnnNotesDeferred: ""})
 	case notesDefer:
-		if rec.Annotations[AnnNotesDeferred] == reason {
-			return true, nil // already recorded; do not grow the ledger every run
+		if rec.Annotations[AnnNotesDeferred] == reason || (reason == DeferPaused && rec.Annotations[AnnNotesDeferred] == DeferBudget) {
+			return true, nil // already recorded; do not grow the ledger or lose budget-drain priority
 		}
 		return true, r.emit(ctx, rec.Key, posting.Scored, "notes deferred: "+reason, map[string]string{AnnNotesDeferred: reason})
 	}

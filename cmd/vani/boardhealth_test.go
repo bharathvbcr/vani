@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
@@ -91,7 +94,7 @@ func TestBoardHealthBoundsAndWorstCaseFitsItsFile(t *testing.T) {
 		key := boardHealthKey("gh", fmt.Sprintf("%0120d", i)) // the longest token the run record keeps
 		doc.Boards[key] = boardHealthRec{LastOK: bhNow, FailSince: bhNow, LastTried: bhNow, Fails: maxBoardFailCount,
 			Outcome: boardRateLimited, LastError: healthErrorText(long), Seeded: true, DeferredSince: bhNow, ShortSince: bhNow,
-			ZeroSince: bhNow, ZeroReads: maxBoardFailCount}
+			UnansweredSince: bhNow, ZeroSince: bhNow, ZeroReads: maxBoardFailCount, GoneSince: bhNow}
 	}
 	raw, err := encodeBoardHealth(doc)
 	if err != nil {
@@ -313,5 +316,300 @@ func TestRunReportNamesMassAbsenceClockBehindAndRunningRuns(t *testing.T) {
 	text = (&env{stateDir: t.TempDir(), stderr: &bytes.Buffer{}}).runReportOf(runRef{ID: runID(running), Rec: running}, histT0, true)
 	if strings.Contains(text.Text, "No failures in this run.") || !strings.Contains(text.Text, "recorded when the run finishes") {
 		t.Fatalf("a running run read as clean:\n%s", text.Text)
+	}
+}
+
+// A board that fails with ErrBoardNotFound records a sticky GoneSince timestamp
+// that survives subsequent transient failures (timeout, 5xx, 429, skipped),
+// keeps boardGone() and goneAdvice active in status, sanitizes clock skew past
+// pipeline.MaxStampAhead, and clears only on a good read.
+func TestBoardHealthStickyGoneSurvivesTransientFailuresAndClearsOnGoodRead(t *testing.T) {
+	b := bhBoard("moved")
+	t0 := bhNow.Add(-72 * time.Hour)
+	r := applyAttempt(boardHealthRec{}, bhRead(b), t0, false)
+
+	// 404 sets sticky GoneSince.
+	goneAt := t0.Add(24 * time.Hour)
+	notFound := bhFail(b, "sources: board not found: https://boards-api.greenhouse.io/v1/boards/moved/jobs")
+	notFound.BoardNotFound = true
+	r = applyAttempt(r, notFound, goneAt, false)
+	if !r.GoneSince.Equal(goneAt) {
+		t.Fatalf("GoneSince = %v, want %v", r.GoneSince, goneAt)
+	}
+
+	// Subsequent timeout, 5xx, 429, and skipped all preserve GoneSince.
+	transient := []boardReport{
+		bhFail(b, "Get https://x: context deadline exceeded"),
+		bhFail(b, "sources: unexpected status 503"),
+		{ATS: string(b.ATS), Token: b.Token, Company: b.Company, Outcome: boardRateLimited, Error: "sources: rate limited (429)"},
+		{ATS: string(b.ATS), Token: b.Token, Company: b.Company, Outcome: boardSkipped, Error: "cooldown"},
+	}
+	for i, tr := range transient {
+		r = applyAttempt(r, tr, goneAt.Add(time.Duration(i+1)*time.Hour), false)
+		if !r.GoneSince.Equal(goneAt) {
+			t.Fatalf("transient %d (%s) cleared or moved GoneSince: %v", i, tr.Outcome, r.GoneSince)
+		}
+	}
+
+	// Status still detects boardGone() and prints goneAdvice even though the
+	// latest attempt was skipped/429/timeout.
+	state := t.TempDir()
+	doc := boardHealthDoc{Version: boardHealthVersion, Updated: bhNow, Boards: map[string]boardHealthRec{
+		boardHealthKey("gh", "moved"): r,
+	}}
+	if err := saveBoardHealth(boardHealthPath(state), doc); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Watchlist = []sources.Board{b}
+	e := &env{stateDir: state}
+	facet := e.boardHealthFacet(cfg, bhNow)
+	if len(facet.Stale) != 1 || !facet.Stale[0].boardGone() {
+		t.Fatalf("stale = %+v, want boardGone() == true", facet.Stale)
+	}
+	lines := strings.Join(boardHealthLines(facet, bhNow), "\n")
+	if !strings.Contains(lines, "the ATS no longer has this board") || !strings.Contains(lines, goneAdvice("gh", "moved")) {
+		t.Fatalf("status missing goneAdvice after transient failures:\n%s", lines)
+	}
+
+	// Pre-upgrade health record (ErrBoardNotFound without GoneSince) followed by
+	// a transient failure preserves sticky GoneSince.
+	legacyGone := boardHealthRec{
+		LastOK:    t0,
+		LastTried: goneAt,
+		FailSince: goneAt,
+		Fails:     1,
+		Outcome:   boardFailed,
+		LastError: notFound.Error,
+	}
+	migrated := applyAttempt(legacyGone, transient[0], goneAt.Add(time.Hour), false)
+	if !migrated.GoneSince.Equal(goneAt) {
+		t.Fatalf("pre-upgrade gone record lost gone state on transient failure: %+v", migrated)
+	}
+
+	// Clock skew past pipeline.MaxStampAhead clamps GoneSince to at (stays non-zero).
+	skewed := r
+	skewed.GoneSince = bhNow.Add(pipeline.MaxStampAhead + 24*time.Hour)
+	sanitized := skewed.sane(bhNow)
+	if !sanitized.GoneSince.Equal(bhNow) {
+		t.Fatalf("skewed GoneSince = %v, want %v", sanitized.GoneSince, bhNow)
+	}
+
+	// A good read clears GoneSince.
+	r = applyAttempt(r, bhRead(b), bhNow, false)
+	if !r.GoneSince.IsZero() || r.Fails != 0 {
+		t.Fatalf("good read did not clear GoneSince: %+v", r)
+	}
+}
+
+// boardHealthKey normalizes ATS and token to lowercase trimmed form, matching
+// starvedKey and Board.KeyPrefix. loadBoardHealth deterministically merges
+// legacy mixed-case and whitespace-padded duplicate keys by keeping the newest
+// LastOK or LastTried, and empty tokens never panic.
+func TestBoardHealthKeyNormalizationAndLegacyMerge(t *testing.T) {
+	if got, want := boardHealthKey("GH", "  Acme-Corp  "), "gh:acme-corp"; got != want {
+		t.Fatalf("boardHealthKey = %q, want %q", got, want)
+	}
+	if got, want := boardHealthKey("GH", "  Acme-Corp  "), starvedKey("gh", "  Acme-Corp  "); got != want {
+		t.Fatalf("boardHealthKey %q != starvedKey %q", got, want)
+	}
+	// Empty / whitespace-only tokens do not panic anywhere.
+	emptyBoard := sources.Board{ATS: posting.Greenhouse, Token: "   "}
+	if got := boardHealthKey(string(emptyBoard.ATS), emptyBoard.Token); got != "gh:" {
+		t.Fatalf("empty token key = %q, want gh:", got)
+	}
+	_ = goneAdvice("gh", "")
+	_, _ = staleOf(boardHealthDoc{Boards: map[string]boardHealthRec{"gh:": {LastOK: bhNow.Add(-48 * time.Hour)}}}, []sources.Board{emptyBoard}, bhNow)
+	_ = evaluateBoardHealth(boardHealthDoc{Boards: map[string]boardHealthRec{"gh:": {ZeroReads: 2, ZeroSince: bhNow.Add(-48 * time.Hour)}}}, []sources.Board{emptyBoard}, nil, true, bhNow)
+
+	// Legacy mixed-case duplicate keys merge deterministically to the newest record.
+	state := t.TempDir()
+	path := boardHealthPath(state)
+	older := bhNow.Add(-48 * time.Hour)
+	newer := bhNow.Add(-12 * time.Hour)
+	raw := fmt.Sprintf(`{
+  "version": 1,
+  "updated": %q,
+  "boards": {
+    "gh:Acme": {"last_ok": %q, "last_tried": %q, "outcome": "read"},
+    "GH: acme ": {"last_ok": %q, "last_tried": %q, "outcome": "read", "zero_reads": 2, "zero_since": %q},
+    "gh:Beta": {"last_ok": %q, "last_tried": %q, "outcome": "read"},
+    "gh:beta": {"last_ok": %q, "last_tried": %q, "outcome": "failed", "fails": 1, "last_error": "boom"},
+    ":": {"last_ok": %q}
+  }
+}`, bhNow.Format(time.RFC3339),
+		older.Format(time.RFC3339), older.Format(time.RFC3339),
+		newer.Format(time.RFC3339), newer.Format(time.RFC3339), older.Format(time.RFC3339),
+		older.Format(time.RFC3339), older.Format(time.RFC3339),
+		older.Format(time.RFC3339), newer.Format(time.RFC3339),
+		newer.Format(time.RFC3339))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Repeat load multiple times to catch any map-order nondeterminism.
+	for i := 0; i < 10; i++ {
+		doc, ok, warn := loadBoardHealth(path)
+		if !ok || warn != "" {
+			t.Fatalf("load %d: ok=%v warn=%q", i, ok, warn)
+		}
+		if len(doc.Boards) != 2 {
+			t.Fatalf("load %d: got %d boards (%v), want 2", i, len(doc.Boards), doc.Boards)
+		}
+		acme, ok := doc.Boards["gh:acme"]
+		if !ok || !acme.LastOK.Equal(newer) || acme.ZeroReads != 2 {
+			t.Fatalf("load %d: acme = %+v (ok=%v), want LastOK=%v ZeroReads=2", i, acme, ok, newer)
+		}
+		beta, ok := doc.Boards["gh:beta"]
+		if !ok || !beta.LastTried.Equal(newer) || beta.Fails != 1 {
+			t.Fatalf("load %d: beta = %+v (ok=%v), want LastTried=%v Fails=1", i, beta, ok, newer)
+		}
+	}
+
+	// Changing token capitalization or surrounding whitespace in config reuses
+	// the existing entry without duplicating or losing history.
+	h := openBoardHealth(state, func(string, ...any) {})
+	recased := sources.Board{ATS: posting.Greenhouse, Token: "  ACME  ", Company: "Acme"}
+	zero := 0
+	e := bhRead(recased)
+	e.Listed = &zero
+	h.record([]sources.Board{recased, bhBoard("beta")}, []boardReport{e}, true, bhNow, func(string, ...any) {})
+	if len(h.doc.Boards) != 2 {
+		t.Fatalf("recasing duplicated entry: %+v", h.doc.Boards)
+	}
+	if got := h.doc.Boards["gh:acme"]; got.ZeroReads != 3 || !got.ZeroSince.Equal(older) {
+		t.Fatalf("recasing lost zero-read history: %+v", got)
+	}
+}
+
+// boardHealthFacetFrom derives Empty and EmptyCount from health.json joined
+// against the folded ledger, so a scoped --board run overwriting runs/last.json
+// never hides empty-board warnings for other watched boards.
+func TestBoardHealthStatusDerivesEmptyFromHealthAcrossScopedRuns(t *testing.T) {
+	state := t.TempDir()
+	boardA := bhBoard("alpha")
+	boardB := bhBoard("beta")
+	boardFuture := bhBoard("future")
+
+	// Ledger holds dead postings for boardA and boardFuture, live posting for boardB.
+	l, err := ledger.Open(filepath.Join(state, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		b  sources.Board
+		id string
+		st posting.Status
+	}{
+		{boardA, "1", posting.Dead},
+		{boardA, "2", posting.Dead},
+		{boardB, "1", posting.Live},
+		{boardFuture, "1", posting.Dead},
+	} {
+		k, err := posting.GreenhouseKey(tc.b.Token, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := posting.Posting{Key: k, ATS: tc.b.ATS, Company: tc.b.Company, Title: "Engineer", URL: "https://x.test/" + tc.id}
+		if err := l.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: bhNow.Add(-48 * time.Hour), Key: k, Status: tc.st, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// health.json: boardA meets both zero-listing (ZeroReads >= 2, span >= 48h)
+	// and empty-board candidate criteria so both candidate paths are active
+	// simultaneously; boardB lists postings (ZeroReads: 0); boardFuture has a
+	// far-future ZeroSince past MaxStampAhead (must be sanitized and excluded).
+	doc := boardHealthDoc{Version: boardHealthVersion, Updated: bhNow, Boards: map[string]boardHealthRec{
+		boardHealthKey("gh", "alpha"):  {LastOK: bhNow, Outcome: boardRead, ZeroSince: bhNow.Add(-50 * time.Hour), ZeroReads: 2},
+		boardHealthKey("gh", "beta"):   {LastOK: bhNow, Outcome: boardRead},
+		boardHealthKey("gh", "future"): {LastOK: bhNow, Outcome: boardRead, ZeroSince: bhNow.Add(pipeline.MaxStampAhead + 24*time.Hour), ZeroReads: 5},
+	}}
+	if err := saveBoardHealth(boardHealthPath(state), doc); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a scoped --board beta run overwriting runs/last.json with Empty: nil.
+	scoped := histRec(1, outcomeOK)
+	one := 1
+	scoped.Boards = &boardsReport{Configured: 1, Read: 1, Items: []boardReport{
+		{ATS: "gh", Token: "beta", Company: "beta", Outcome: boardRead, Listed: &one},
+	}}
+	if err := writeRunRecord(runRecordPath(state), scoped); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Watchlist = []sources.Board{boardA, boardB, boardFuture}
+	e := &env{stateDir: state}
+
+	// With folded == nil: reads the ledger once and still reports boardA empty.
+	reads := 0
+	old := statusLedgerRead
+	statusLedgerRead = func(dir string) (ledger.Snapshot, error) { reads++; return old(dir) }
+	t.Cleanup(func() { statusLedgerRead = old })
+
+	f := e.boardHealthFacet(cfg, bhNow)
+	if reads != 1 {
+		t.Fatalf("ledger reads = %d, want 1", reads)
+	}
+	if f.EmptyCount != 1 || len(f.Empty) != 1 || f.Empty[0].Token != "alpha" || f.Empty[0].Closed != 2 {
+		t.Fatalf("scoped run hid empty board: Empty=%+v EmptyCount=%d", f.Empty, f.EmptyCount)
+	}
+
+	// With a pre-folded ledger: 0 additional reads and same result.
+	snap, err := ledger.ReadSnapshotScoped(filepath.Join(state, "ledger"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2 := e.boardHealthFacetFrom(cfg, bhNow, &foldedLedger{recs: snap.Records})
+	if reads != 1 || f2.EmptyCount != 1 || len(f2.Empty) != 1 || f2.Empty[0].Token != "alpha" {
+		t.Fatalf("pre-folded: reads=%d Empty=%+v EmptyCount=%d", reads, f2.Empty, f2.EmptyCount)
+	}
+
+	// Unreadable ledger surfaces EmptyNote even when there are no zero-listing candidates.
+	onlyEmptyDoc := boardHealthDoc{Version: boardHealthVersion, Updated: bhNow, Boards: map[string]boardHealthRec{
+		boardHealthKey("gh", "alpha"): {LastOK: bhNow, Outcome: boardRead, ZeroSince: bhNow.Add(-1 * time.Hour), ZeroReads: 1},
+	}}
+	if err := saveBoardHealth(boardHealthPath(state), onlyEmptyDoc); err != nil {
+		t.Fatal(err)
+	}
+	fErr := e.boardHealthFacetFrom(cfg, bhNow, &foldedLedger{why: "ledger corrupt"})
+	if !strings.Contains(fErr.EmptyNote, "ledger corrupt") {
+		t.Fatalf("expected EmptyNote on unreadable ledger, got: %+v", fErr)
+	}
+	if lines := strings.Join(boardHealthLines(fErr, bhNow), "\n"); !strings.Contains(lines, "ledger corrupt") {
+		t.Fatalf("boardHealthLines omitted EmptyNote:\n%s", lines)
+	}
+
+	// Future-skewed duplicate legacy key does not displace a valid duplicate when loaded at bhNow.
+	skewDup := boardHealthDoc{Version: boardHealthVersion, Updated: bhNow, Boards: map[string]boardHealthRec{
+		"gh:Alpha": {LastOK: bhNow.Add(-2 * time.Hour), LastTried: bhNow.Add(-2 * time.Hour), Outcome: boardRead},
+		"gh:ALPHA": {LastOK: bhNow.Add(pipeline.MaxStampAhead + 24*time.Hour), LastTried: bhNow.Add(pipeline.MaxStampAhead + 24*time.Hour), Outcome: boardFailed, Fails: 1},
+	}}
+	if err := saveBoardHealth(boardHealthPath(state), skewDup); err != nil {
+		t.Fatal(err)
+	}
+	loadedAt, ok, warn := loadBoardHealthAt(boardHealthPath(state), bhNow)
+	if !ok || warn != "" {
+		t.Fatalf("loadBoardHealthAt: ok=%v warn=%q", ok, warn)
+	}
+	if got := loadedAt.Boards["gh:alpha"]; !got.LastOK.Equal(bhNow.Add(-2*time.Hour)) || got.Outcome != boardRead {
+		t.Fatalf("future-skewed duplicate displaced valid record: %+v", got)
+	}
+
+	// Unreadable health.json surfaces an error on the facet and does not fall back to runs/last.json.
+	if err := os.WriteFile(boardHealthPath(state), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := e.boardHealthFacetFrom(cfg, bhNow, &foldedLedger{recs: snap.Records})
+	if bad.OK || bad.Reason == "" || bad.EmptyCount != 0 || len(bad.Empty) != 0 {
+		t.Fatalf("unreadable health.json: %+v", bad)
 	}
 }

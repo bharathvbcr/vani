@@ -36,6 +36,10 @@ type RankContext struct {
 	// FirstCrawl is, per board (BoardOf), the earliest first-seen among the
 	// records NewRankContext was given.
 	FirstCrawl map[string]time.Time
+	// UndatedBoard holds the boards (BoardOf) that NewRankContext detected as
+	// omitting posted dates (at least undatedBoardMinRecords records and strictly
+	// fewer than 10% with a plausible FromPosted date).
+	UndatedBoard map[string]bool
 	// Company counts marks per company, keyed by lower-cased trimmed name.
 	Company map[string]CompanyMarks
 	// Marks are the marks Company was counted from; InputsFor takes a
@@ -138,11 +142,17 @@ func (c RankContext) CloseOrder(b *Blend, r ledger.Record) Result {
 }
 
 // ClosingFor is ClosingOf(InputsFor(r, c)) without the rest of the Inputs: r's
-// age against the clock, the half-life, its employer's age-neutrality and its
-// company's marks less its own.
+// age against the clock, the half-life, its employer's age-neutrality, whether
+// its board omits posted dates, and its company's marks less its own.
 func (c RankContext) ClosingFor(r ledger.Record) Closing {
-	cl := Closing{HalfLifeDays: c.HalfLifeDays, AgeDays: -1, AgeNeutral: c.AgeNeutral[companyKey(r.Posting.Company)]}
-	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known && !(cl.AgeNeutral && src == FromSeen) {
+	b := BoardOf(string(r.Key))
+	cl := Closing{
+		HalfLifeDays: c.HalfLifeDays,
+		AgeDays:      -1,
+		AgeNeutral:   c.AgeNeutral[companyKey(r.Posting.Company)],
+		UndatedBoard: c.UndatedBoard[b],
+	}
+	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[b], c.Now); known && !(cl.AgeNeutral && src == FromSeen) {
 		cl.AgeDays, cl.AgeKnown = AgeDays(at, c.Now), true
 	} else if !at.IsZero() {
 		// Age unknown (or an undated sighting of an age-neutral employer), but
@@ -176,8 +186,13 @@ func AgeNeutralSet(names []string) map[string]bool {
 	return set
 }
 
-// NewRankContext counts the first crawl per board and the marks per company
-// across recs. m may be nil.
+// undatedBoardMinRecords is the fewest records a board needs before
+// NewRankContext classifies it as undated, preventing cold-start false
+// positives on tiny or single-posting boards.
+const undatedBoardMinRecords = 5
+
+// NewRankContext counts the first crawl and dating statistics per board and the
+// marks per company across recs in a single pass. m may be nil.
 func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time.Time) RankContext {
 	c := RankContext{
 		Now:        now,
@@ -185,12 +200,28 @@ func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time
 		Company:    map[string]CompanyMarks{},
 		Marks:      m,
 	}
+	type boardDating struct {
+		total int
+		dated int
+	}
+	var boards map[string]boardDating
+	if len(recs) > 0 {
+		boards = map[string]boardDating{}
+	}
 	for _, r := range recs {
+		b := BoardOf(string(r.Key))
 		if !r.FirstSeen.IsZero() {
-			b := BoardOf(string(r.Key))
 			if t, ok := c.FirstCrawl[b]; !ok || r.FirstSeen.Before(t) {
 				c.FirstCrawl[b] = r.FirstSeen
 			}
+		}
+		if b != "" {
+			st := boards[b]
+			st.total++
+			if _, src := Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == FromPosted {
+				st.dated++
+			}
+			boards[b] = st
 		}
 		cm := c.Company[companyKey(r.Posting.Company)]
 		switch m[r.Key] {
@@ -202,6 +233,14 @@ func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time
 			continue
 		}
 		c.Company[companyKey(r.Posting.Company)] = cm
+	}
+	for b, st := range boards {
+		if st.total >= undatedBoardMinRecords && st.dated*10 < st.total {
+			if c.UndatedBoard == nil {
+				c.UndatedBoard = map[string]bool{}
+			}
+			c.UndatedBoard[b] = true
+		}
 	}
 	return c
 }
@@ -281,9 +320,14 @@ func SlotOf(ann map[string]string, slot string) Slot {
 	return s
 }
 
-// listedValues is each triage slot's legal values (the fixture's options): an
-// escalation reading outside them is not an answer the ranking can use.
-var listedValues = jdtriage.SlotValues()
+// listedValues is each triage slot's legal values (the fixture's options plus
+// the additive domain_fit slot): an escalation or manual reading outside them
+// is not an answer the ranking can use.
+var listedValues = func() map[string][]string {
+	m := jdtriage.SlotValues()
+	m[jdtriage.SlotDomainFit] = jdtriage.DomainFitOptionValues()
+	return m
+}()
 
 // SlotFor is the reading of slot the ranking uses for r, and the one owner of
 // which reading that is. In order:
@@ -351,7 +395,7 @@ const employerBoostSlack = 1e-6
 func InputsFor(r ledger.Record, c RankContext) Inputs {
 	in := blendInputsFor(r, c)
 	cl := c.ClosingFor(r)
-	in.HalfLifeDays, in.AgeNeutral, in.Company = cl.HalfLifeDays, cl.AgeNeutral, cl.Company
+	in.HalfLifeDays, in.AgeNeutral, in.UndatedBoard, in.Company = cl.HalfLifeDays, cl.AgeNeutral, cl.UndatedBoard, cl.Company
 	in.AgeKnown, in.AgeDays, in.SeenKnown, in.SeenDays = cl.AgeKnown, cl.AgeDays, cl.SeenKnown, cl.SeenDays
 	return in
 }
@@ -362,6 +406,7 @@ func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 	ann := r.Annotations
 	in := Inputs{
 		RoleFit:       c.SlotFor(r, "role_fit"),
+		DomainFit:     c.SlotFor(r, jdtriage.SlotDomainFit),
 		Seniority:     c.SlotFor(r, seniorityName),
 		Unsure:        c.IsUnsure(r),
 		PartialOutage: IsPartialOutage(r),

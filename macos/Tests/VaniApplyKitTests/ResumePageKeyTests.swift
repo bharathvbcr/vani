@@ -9,7 +9,13 @@ final class ResumePageKeyTests: XCTestCase {
             let `in`: String
             let out: String?
         }
+        struct WorkdayCase: Decodable {
+            let `in`: String
+            let out: String
+        }
         let cases: [Case]
+        let workday_cases: [WorkdayCase]
+        let legacy_posting_cases: [Case]
     }
 
     func load() throws -> File {
@@ -27,6 +33,40 @@ final class ResumePageKeyTests: XCTestCase {
             XCTAssertEqual(ResumePageKey.pageKey(c.in), c.out, c.in)
             XCTAssertEqual(ResumePageKey.postingKey(c.in), c.out, "postingKey \(c.in)")
         }
+        XCTAssertGreaterThan(v.workday_cases.count, 10, "workday vector list looks truncated")
+        for c in v.workday_cases {
+            XCTAssertEqual(ResumePageKey.postingKey(c.in), c.out, "workday postingKey \(c.in)")
+        }
+    }
+
+    /// The key main bound resumes under before Workday ID segments were kept: the same list applied.ts replays.
+    func testLegacyPostingKeyMatchesTheSharedVectors() throws {
+        let v = try load()
+        XCTAssertGreaterThan(v.legacy_posting_cases.count, 5, "legacy vector list looks truncated")
+        for c in v.legacy_posting_cases {
+            XCTAssertEqual(ResumePageKey.legacyPostingKey(c.in), c.out, "legacyPostingKey \(c.in)")
+        }
+    }
+
+    /// The key the Mac app wrote before 44a2e9fb (every path escape decoded). Outputs are main's own
+    /// ResumePageKey.postingKey for each input. Read-only fallback; the extension has no twin.
+    func testOldSwiftPostingKeyReproducesTheDecodingNormalizer() {
+        let w = "https://acme.wd5.myworkdayjobs.com"
+        let cases: [(String, String?)] = [
+            ("\(w)/careers/job/JR-1001/Engineer%2DII", "\(w)/careers/job/Engineer-II"),
+            ("\(w)/en-US/careers/job/Austin-TX/JR%2D1001/Senior%2dSoftware%2DEngineer/apply", "\(w)/careers/job/Senior-Software-Engineer"),
+            ("\(w)/careers/job/AUSTIN%2c-TX/Role%2fA_JR123", "\(w)/careers/job/A_JR123"),
+            ("\(w)/careers/job/Engineer?req_id=1001", "\(w)/careers/job/Engineer"),
+            ("https://jobs.example.com/a%2Db", "https://jobs.example.com/a-b"),
+            ("https://jobs.example.com/a%2Fb/c", "https://jobs.example.com/a/b/c"),
+            ("https://jobs.example.com/a%20b", "https://jobs.example.com/a%20b"),
+            ("chrome://extensions", nil),
+        ]
+        for (raw, want) in cases {
+            XCTAssertEqual(ResumePageKey.oldSwiftPostingKey(raw), want, raw)
+        }
+        // The current keys are unchanged by it.
+        XCTAssertEqual(ResumePageKey.pageKey("https://jobs.example.com/a%2Db"), "https://jobs.example.com/a%2Db")
     }
 
     func testWorkdayRoutesShareOnePostingKey() {

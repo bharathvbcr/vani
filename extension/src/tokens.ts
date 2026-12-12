@@ -1,4 +1,4 @@
-// Shared design tokens for both Vani extension UI surfaces (toolbar popup and in-page shadow DOM kit).
+// Shared design tokens for all Vani extension UI surfaces (toolbar popup, file picker, and in-page shadow DOM kit).
 // Single source of truth for light and dark themes; ASCII-only and zero runtime dependencies.
 
 export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
@@ -10,12 +10,16 @@ export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
   "--rev-dark": "#d97706",
   "--rev-bg": "rgba(245, 158, 11, 0.12)",
   "--rev-border": "rgba(245, 158, 11, 0.28)",
+  "--rev-glow": "rgba(245, 158, 11, 0.6)",
   "--ai": "#6d28d9",
+  "--ai-hover": "#5b21b6",
+  "--ai-active": "#4c1d95",
   "--ai-text": "#6d28d9",
   "--ai-bg": "rgba(139, 92, 246, 0.12)",
   "--ai-border": "rgba(139, 92, 246, 0.28)",
   "--danger": "#ef4444",
   "--danger-fill": "#b91c1c",
+  "--danger-active": "#991b1b",
   "--danger-bg": "rgba(239, 68, 68, 0.12)",
   "--danger-border": "rgba(239, 68, 68, 0.28)",
   "--bg": "#ffffff",
@@ -27,18 +31,24 @@ export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
   "--border-hover": "#cbd5e1",
   "--text": "#0f172a",
   "--muted": "#475569",
+  "--toast-bg": "#0f172a",
+  "--toast-text": "#f8fafc",
+  "--toast-border": "#334155",
   "--shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.05)",
   "--shadow": "0 4px 16px rgba(0, 0, 0, 0.08)",
   "--shadow-lg": "0 8px 24px rgba(0, 0, 0, 0.12)",
+  "--radius-xs": "4px",
   "--radius-sm": "6px",
   "--radius": "10px",
   "--radius-lg": "14px",
   "--accent": "#047857",
   "--accent-hover": "#065f46",
+  "--accent-active": "#064e3b",
   "--accent-text": "#047857",
   "--rev-text": "#92400e",
   "--danger-text": "#b91c1c",
   "--kbd-bg": "rgba(0, 0, 0, 0.28)",
+  "--kbd-border": "rgba(255, 255, 255, 0.35)",
   "--s1": "4px",
   "--s2": "8px",
   "--s3": "12px",
@@ -47,9 +57,13 @@ export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
 
 export const DARK_TOKENS: Readonly<Record<string, string>> = {
   "--accent-hover": "#065f46",
+  "--accent-active": "#064e3b",
   "--accent-text": "#34d399",
   "--rev-text": "#fbbf24",
+  "--ai-hover": "#5b21b6",
+  "--ai-active": "#4c1d95",
   "--ai-text": "#c4b5fd",
+  "--danger-active": "#991b1b",
   "--danger-text": "#f87171",
   "--bg": "#090d16",
   "--surface": "#0f172a",
@@ -60,6 +74,9 @@ export const DARK_TOKENS: Readonly<Record<string, string>> = {
   "--border-hover": "#314468",
   "--text": "#f8fafc",
   "--muted": "#94a3b8",
+  "--toast-bg": "#f8fafc",
+  "--toast-text": "#0f172a",
+  "--toast-border": "#cbd5e1",
   "--shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.35)",
   "--shadow": "0 4px 20px rgba(0, 0, 0, 0.45)",
   "--shadow-lg": "0 8px 30px rgba(0, 0, 0, 0.6)",
@@ -93,11 +110,11 @@ export function renderTokenCss(
   return lines.join("\n");
 }
 
-export function injectPopupTokens(html: string): string {
+export function injectHtmlTokens(html: string, label = "HTML"): string {
   const start = html.indexOf(TOKEN_START);
   const end = html.indexOf(TOKEN_END);
   if (start === -1 || end === -1 || end < start) {
-    throw new Error("popup.html is missing @vani-tokens markers");
+    throw new Error(`${label} is missing @vani-tokens markers`);
   }
   const before = html.slice(0, start + TOKEN_START.length);
   const after = html.slice(end);

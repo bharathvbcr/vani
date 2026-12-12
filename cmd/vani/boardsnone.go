@@ -10,7 +10,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
-	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 )
 
 // emptyBoard is a watched board that used to list and now lists none: it read
@@ -51,6 +50,10 @@ func emptyBoardsOf(recs []ledger.Record, tried []boardReport) ([]emptyBoard, int
 	if len(want) == 0 {
 		return nil, 0
 	}
+	return emptyBoardsForPrefixes(recs, want, order)
+}
+
+func emptyBoardsForPrefixes(recs []ledger.Record, want map[string]*emptyBoard, order []string) ([]emptyBoard, int) {
 	for _, r := range recs {
 		k := string(r.Key)
 		i := strings.LastIndexByte(k, ':')
@@ -96,23 +99,16 @@ func emptyBoardLine(b emptyBoard) string {
 	}
 	line := fmt.Sprintf("%s: lists no postings now but listed some before (%s); remove it from the watchlist if it closed for good",
 		name, strings.Join(parts, ", "))
-	if note := unknownReadsEmptyNote[posting.ATS(b.ATS)]; note != "" {
-		line += "; " + note
+	if sourceCapabilities(posting.ATS(b.ATS)).UnknownReadsEmpty {
+		line += "; " + unknownReadsEmptyNoteText
 	}
 	return line
 }
 
-// unknownReadsEmptyNote is, per ATS whose adapter documents that an unknown
-// board answers like an empty one, what an empty board there may also mean. The
-// fact itself is owned by the adapter package (its constant), so a new adapter
-// with the property adds one entry here and nothing else.
-var unknownReadsEmptyNote = func() map[posting.ATS]string {
-	m := map[posting.ATS]string{}
-	if smartrecruiters.UnknownCompanyReadsEmpty {
-		m[posting.SmartRecruiters] = "this API answers an unknown company the same way, so the company may have moved to another job board"
-	}
-	return m
-}()
+// unknownReadsEmptyNoteText explains that an ATS whose adapter declares
+// BoardCapabilities.UnknownReadsEmpty answers an unknown board token the same
+// way as a valid board with zero postings.
+const unknownReadsEmptyNoteText = "this API answers an unknown company the same way, so the company may have moved to another job board"
 
 // emptyBoardLines are the lines for a person, bounded by what was kept; count is
 // the exact number.

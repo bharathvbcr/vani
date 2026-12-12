@@ -189,8 +189,9 @@ func TestLargeListingFailsClosed(t *testing.T) {
 }
 
 // Cross-page duplicate overlap (a row from page 0 repeated on page 1) advances
-// the raw start cursor by len(positions) rather than len(ids), finishes the
-// walk without getting stuck, and reports the missing row in Stats.Short.
+// the raw start cursor by len(positions) rather than len(ids), continues
+// probing until distinct len(ids) reaches floor or an empty page arrives, and
+// reports any missing row in Stats.Short.
 func TestCrossPageDuplicateOverlapAdvancesRawCursor(t *testing.T) {
 	all := ids(25)
 	// Position 10 is replaced by a repeat of position 9 on page 1 (start=10),
@@ -209,7 +210,7 @@ func TestCrossPageDuplicateOverlapAdvancesRawCursor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("overlap failed: %v", err)
 	}
-	wantStarts := []string{"0", "10", "20"}
+	wantStarts := []string{"0", "10", "20", "25"}
 	if len(starts) != len(wantStarts) {
 		t.Fatalf("search starts %v, want %v", starts, wantStarts)
 	}
@@ -221,6 +222,48 @@ func TestCrossPageDuplicateOverlapAdvancesRawCursor(t *testing.T) {
 	st := (*stats)[0]
 	if len(ps) != 24 || st.Listed != 24 || st.Short != 1 {
 		t.Fatalf("got %d postings, stats %+v; want 24 listed and Short 1", len(ps), st)
+	}
+	if !accounted(st) {
+		t.Errorf("unaccounted: %+v", st)
+	}
+}
+
+// Duplicate rows advance the raw offset cursor but do not satisfy the stop
+// condition early: with count=20 and a duplicate on page 1 (start=10), read
+// reaches 20 while len(ids) is still 19, so search must keep paging to start=20
+// and collect all 20 distinct postings with Short==0.
+func TestDuplicateOverlapContinuesPastReadToCollectTail(t *testing.T) {
+	all := ids(20)
+	// Insert a duplicate of row 9 at index 10 so the 20th distinct posting sits
+	// at raw offset 20 (21 raw rows total, count=20).
+	rows := make([]string, 0, 21)
+	rows = append(rows, all[:10]...)
+	rows = append(rows, all[9])
+	rows = append(rows, all[10:]...)
+	s, f, stats := sized(t, rows, 20, nil)
+	var starts []string
+	s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+			starts = append(starts, u.Query().Get("start"))
+		}
+		return f.handle(r)
+	})
+	ps, err := s.List(context.Background(), board("t"))
+	if err != nil {
+		t.Fatalf("shifted tail failed: %v", err)
+	}
+	wantStarts := []string{"0", "10", "20"}
+	if len(starts) != len(wantStarts) {
+		t.Fatalf("search starts %v, want %v", starts, wantStarts)
+	}
+	for i := range wantStarts {
+		if starts[i] != wantStarts[i] {
+			t.Fatalf("search starts %v, want %v", starts, wantStarts)
+		}
+	}
+	st := (*stats)[0]
+	if len(ps) != 20 || st.Listed != 20 || st.Short != 0 {
+		t.Fatalf("got %d postings, stats %+v; want 20 listed and Short 0", len(ps), st)
 	}
 	if !accounted(st) {
 		t.Errorf("unaccounted: %+v", st)
@@ -449,5 +492,39 @@ func TestShortIsZeroWhenDetailFails(t *testing.T) {
 	}
 	if len(*stats) != 1 || (*stats)[0].Short != 0 {
 		t.Fatalf("stats %+v; want 1 report with Short == 0 on detail failure", *stats)
+	}
+}
+
+// A tail page that only repeats a row already read ends the walk when the rows
+// still missing are within shortfall(count): count=20, pages 0..9 and 9..18
+// (19 distinct of 20 raw rows), then a page repeating 18. The listing is kept
+// with Short 1. Past the allowance the same page still fails closed.
+func TestDuplicateOnlyTailPageWithinShortfallEnds(t *testing.T) {
+	all := ids(20)
+	rows := make([]string, 0, 21)
+	rows = append(rows, all[:10]...)
+	rows = append(rows, all[9])
+	rows = append(rows, all[10:19]...)
+	rows = append(rows, all[18])
+	s, _, stats := sized(t, rows, 20, nil)
+	ps, err := s.List(context.Background(), board("t"))
+	if err != nil {
+		t.Fatalf("duplicate-only tail page within the allowance failed: %v", err)
+	}
+	st := (*stats)[0]
+	if len(ps) != 19 || st.Listed != 19 || st.Short != 1 {
+		t.Fatalf("got %d postings, stats %+v; want 19 listed and Short 1", len(ps), st)
+	}
+	if !accounted(st) {
+		t.Errorf("unaccounted: %+v", st)
+	}
+
+	// count=30 => shortfall 1; 28 distinct then a duplicate-only page: 2
+	// missing is over the allowance.
+	all = ids(30)
+	rows = append(append(append([]string{}, all[:28]...), all[27], all[27]), all[27])
+	s, _, _ = sized(t, rows, 30, nil)
+	if ps, err := s.List(context.Background(), board("t")); !errors.Is(err, ErrShape) || ps != nil {
+		t.Fatalf("got %d postings, err %v; want ErrShape past the allowance", len(ps), err)
 	}
 }

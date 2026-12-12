@@ -138,7 +138,7 @@ func TestReadBoardsOpensAndSavesThePrefilterSample(t *testing.T) {
 	}
 	state := t.TempDir()
 	w := &wired{cfg: cfg, stateDir: state, led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
-	if _, err := w.readBoards(t.Context(), d, prefilterPolicy(), nil); err != nil {
+	if _, err := w.readBoards(t.Context(), SourceDeps{Doer: d}, prefilterPolicy(), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.mu.Lock()
@@ -149,5 +149,68 @@ func TestReadBoardsOpensAndSavesThePrefilterSample(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state, "audit", "prefilter-sample.json")); !os.IsNotExist(err) {
 		t.Errorf("a run that dropped nothing wrote a sample: %v", err)
+	}
+}
+
+func TestDropPolicyAndAdapterListedCapsWiring(t *testing.T) {
+	cfg := config.Default()
+	cfg.Exclude = config.Exclude{
+		Titles:        []string{"intern"},
+		Companies:     []string{"Blocked Co"},
+		OnlyLocations: []string{"United States"},
+	}
+	policy := dropPolicy(cfg, "")
+
+	state := t.TempDir()
+	w := &wired{stateDir: state, warn: &bytes.Buffer{}}
+	w.openPrefilterSample()
+
+	// Empty policy returns nil for both listedDropsFor and listedDropsBambooHR.
+	if w.listedDropsFor(pipeline.DropPolicy{}, pipeline.ListedLocationCaps{MissingCountry: true}) != nil {
+		t.Error("empty policy listedDropsFor must be nil")
+	}
+	if w.listedDropsBambooHR(pipeline.DropPolicy{}) != nil {
+		t.Error("empty policy listedDropsBambooHR must be nil")
+	}
+
+	// BambooHR: on-site London drops, unrecognised city abstains, missing locationType abstains, title/company drop.
+	bamboo := w.listedDropsBambooHR(policy)
+	if !bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "London"}, true) {
+		t.Error("BambooHR on-site London must drop under only_locations: [United States]")
+	}
+	if bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "Smalltown"}, true) {
+		t.Error("BambooHR unrecognised city-only row must abstain")
+	}
+	if bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "London"}, false) {
+		t.Error("BambooHR row missing locationType must abstain when remote is allowed")
+	}
+	if !bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer Intern", Location: "Smalltown"}, false) {
+		t.Error("BambooHR row matching excluded title must still drop")
+	}
+	if !bamboo(posting.Posting{ATS: posting.BambooHR, Company: "Blocked Co", Title: "Software Engineer", Location: "Smalltown"}, false) {
+		t.Error("BambooHR row matching excluded company must still drop")
+	}
+
+	// Multi-location adapters (Workday, Workable, TalentBrew): abstain on location, drop title.
+	multi := w.listedDropsFor(policy, pipeline.ListedLocationCaps{MayHaveExtraLocations: true, MayBeRemote: true})
+	if multi(posting.Posting{ATS: posting.Workday, Company: "Acme", Title: "Software Engineer", Location: "London"}) {
+		t.Error("multi-location adapter must abstain on location")
+	}
+	if !multi(posting.Posting{ATS: posting.Workday, Company: "Acme", Title: "Software Engineer Intern", Location: "London"}) {
+		t.Error("multi-location adapter must still drop excluded title")
+	}
+
+	// Audit sample counts preserve exact rule classification.
+	w.mu.Lock()
+	counts := w.prefilterRulesLocked()
+	w.mu.Unlock()
+	if counts["exclude_location"] != 1 || counts["exclude_title"] != 2 || counts["exclude_company"] != 1 {
+		t.Errorf("unexpected prefilter rule counts: %v", counts)
+	}
+
+	// Post-detail EvaluatePosting still uses full Exclude.Match (drops unrecognised city).
+	_, reason, dropped := policy.EvaluatePosting(posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Engineer", Location: "Smalltown"})
+	if !dropped || !pipeline.UnrecognisedLocationReason(reason) {
+		t.Errorf("post-detail EvaluatePosting(Smalltown) = (%q, %v), want unrecognised drop", reason, dropped)
 	}
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatJobDetails, postingKey, readJobInfo } from "../src/jobinfo";
+import { formatJobDetails, htmlToText, postingKey, readJobInfo } from "../src/jobinfo";
 
 interface MEl {
   tag: string;
@@ -265,55 +265,215 @@ describe("readJobInfo #content fallback form stripping", () => {
     expect(info.description).not.toContain("123 Maple St");
   });
 
-  test("strips form subtrees via cloneNode when DOM supports cloning", () => {
-    let removedCount = 0;
+  test("walks live DOM childNodes without cloning and strips excluded form subtrees", () => {
+    let cloneCalled = false;
+    const textNode = (s: string) => ({ nodeType: 3, textContent: s });
+    const pNode = {
+      nodeType: 1,
+      tagName: "P",
+      getAttribute: () => null,
+      childNodes: [textNode("Build reliable ML pipelines and distributed schedulers.")],
+    };
+    const formNode = {
+      nodeType: 1,
+      tagName: "FORM",
+      getAttribute: () => null,
+      childNodes: [
+        {
+          nodeType: 1,
+          tagName: "INPUT",
+          getAttribute: () => null,
+          childNodes: [textNode("Jordan Rivera")],
+        },
+      ],
+    };
     const contentNode = {
+      nodeType: 1,
       tagName: "DIV",
       getAttribute: (n: string) => (n === "id" ? "content" : null),
-      querySelectorAll: () => [],
+      childNodes: [pNode, formNode],
       cloneNode() {
-        const clone = {
-          innerHTML: "<p>Build reliable ML pipelines and distributed schedulers.</p><form><input value='Jordan Rivera'></form>",
-          textContent: "Build reliable ML pipelines and distributed schedulers. Jordan Rivera",
-          querySelectorAll(sel: string) {
-            expect(sel).toContain("form");
-            expect(sel).toContain("input");
-            expect(sel).toContain("textarea");
-            expect(sel).toContain("select");
-            expect(sel).toContain('[role="textbox"]');
-            expect(sel).toContain("[contenteditable]");
-            return [{
-              tagName: "FORM",
-              remove() {
-                removedCount++;
-                clone.innerHTML = "<p>Build reliable ML pipelines and distributed schedulers.</p>";
-                clone.textContent = "Build reliable ML pipelines and distributed schedulers.";
-              },
-            }];
-          },
-        };
-        return clone;
+        cloneCalled = true;
+        throw new Error("should not clone live DOM");
       },
       textContent: "Build reliable ML pipelines and distributed schedulers. Jordan Rivera",
     };
     const doc = {
       title: "ML Engineer at Acme",
-      createElement: () => {
-        let html = "";
-        return {
-          get innerHTML() { return html; },
-          set innerHTML(v: string) { html = v; },
-          get textContent() { return html.replace(/<[^>]+>/g, " "); },
-        };
-      },
+      defaultView: null,
       querySelector: (sel: string) => (sel.includes("#content") ? contentNode : null),
       querySelectorAll: () => [],
     } as unknown as Document;
 
     const info = readJobInfo(doc, { href: "https://boards.example.com/acme/jobs/456" });
-    expect(removedCount).toBe(1);
+    expect(cloneCalled).toBe(false);
     expect(info.description).toContain("Build reliable ML pipelines");
     expect(info.description).not.toContain("Jordan Rivera");
+  });
+});
+
+describe("readJobInfo and htmlToText hidden-element filtering", () => {
+  function makeLiveDoc(children: MEl[], computedStyles: Map<unknown, Partial<CSSStyleDeclaration>>, title = "Role at Acme"): Document {
+    const base = makeDoc(children, title) as unknown as Record<string, unknown>;
+    base.defaultView = {
+      getComputedStyle(node: unknown) {
+        return (computedStyles.get(node) ?? {}) as CSSStyleDeclaration;
+      },
+    };
+    return base as unknown as Document;
+  }
+
+  test("strips static and computed-style hidden nodes across Workday, .job__description, and #content", () => {
+    const cases: Array<{ label: string; attrs: Record<string, string> }> = [
+      { label: "Workday jobPostingDescription", attrs: { "data-automation-id": "jobPostingDescription" } },
+      { label: ".job__description", attrs: { class: "job__description" } },
+      { label: "#content", attrs: { id: "content" } },
+    ];
+
+    for (const { label, attrs } of cases) {
+      const sheetHidden = el("span", { class: "css-hidden" }, "STYLESHEET_INJECTION");
+      const zeroOpacity = el("span", { class: "fade-zero" }, "COMPUTED_OPACITY_INJECTION");
+      const gradientTitle = el("span", { class: "grad" }, "Visible Gradient Highlight");
+      const container = el("div", attrs, "", [
+        el("p", {}, "Build reliable Go services and distributed infrastructure."),
+        el("span", { hidden: "" }, "HIDDEN_ATTR_INJECTION"),
+        el("span", { "aria-hidden": "true" }, "ARIA_HIDDEN_INJECTION"),
+        el("span", { style: "display: none" }, "INLINE_DISPLAY_INJECTION"),
+        el("span", { style: "opacity: 0" }, "INLINE_OPACITY_INJECTION"),
+        el("span", { class: "sr-only" }, "SR_ONLY_INJECTION"),
+        sheetHidden,
+        zeroOpacity,
+        gradientTitle,
+      ]);
+
+      const styles = new Map<unknown, Partial<CSSStyleDeclaration>>([
+        [sheetHidden, { display: "none" }],
+        [zeroOpacity, { opacity: "0" }],
+        [gradientTitle, { color: "rgba(0, 0, 0, 0)", backgroundClip: "text" }],
+      ]);
+      const doc = makeLiveDoc([container], styles, "Staff Engineer at Acme");
+      const info = readJobInfo(doc);
+
+      expect([label, info.description.includes("Build reliable Go services")]).toEqual([label, true]);
+      expect([label, info.description.includes("Visible Gradient Highlight")]).toEqual([label, true]);
+      for (const secret of [
+        "HIDDEN_ATTR_INJECTION",
+        "ARIA_HIDDEN_INJECTION",
+        "INLINE_DISPLAY_INJECTION",
+        "INLINE_OPACITY_INJECTION",
+        "SR_ONLY_INJECTION",
+        "STYLESHEET_INJECTION",
+        "COMPUTED_OPACITY_INJECTION",
+      ]) {
+        expect([label, secret, info.description.includes(secret)]).toEqual([label, secret, false]);
+      }
+    }
+  });
+
+  test("htmlToText strips hidden inline elements inside JSON-LD HTML descriptions", () => {
+    // Minimal inert <template> parser supporting element attributes, querySelectorAll("*"), and remove()
+    interface TNode {
+      nodeType: number;
+      tag: string;
+      attrs: Record<string, string>;
+      text: string;
+      parent: TNode | null;
+      children: TNode[];
+      getAttribute(n: string): string | null;
+      remove(): void;
+      readonly textContent: string;
+    }
+    const makeNode = (nodeType: number, tag: string, attrs: Record<string, string>, text: string): TNode => {
+      const node: TNode = {
+        nodeType,
+        tag,
+        attrs,
+        text,
+        parent: null,
+        children: [],
+        getAttribute: n => attrs[n.toLowerCase()] ?? null,
+        remove() {
+          if (!this.parent) return;
+          const idx = this.parent.children.indexOf(this);
+          if (idx >= 0) this.parent.children.splice(idx, 1);
+          this.parent = null;
+        },
+        get textContent() {
+          return this.nodeType === 3 ? this.text : this.children.map(c => c.textContent).join("");
+        },
+      };
+      return node;
+    };
+    const parseFragment = (html: string): TNode => {
+      const root = makeNode(11, "#fragment", {}, "");
+      const stack: TNode[] = [root];
+      const re = /<\/([a-zA-Z][\w-]*)\s*>|<([a-zA-Z][\w-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>|([^<]+)/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(html)) !== null) {
+        if (m[1]) {
+          const name = m[1].toLowerCase();
+          for (let i = stack.length - 1; i > 0; i--) {
+            if (stack[i]!.tag === name) { stack.length = i; break; }
+          }
+        } else if (m[2]) {
+          const attrs: Record<string, string> = {};
+          for (const a of (m[3] ?? "").matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+            attrs[a[1]!.toLowerCase()] = a[2] ?? a[3] ?? a[4] ?? "";
+          }
+          const n = makeNode(1, m[2].toLowerCase(), attrs, "");
+          const top = stack[stack.length - 1]!;
+          n.parent = top;
+          top.children.push(n);
+          if (m[2].toLowerCase() !== "br") stack.push(n);
+        } else if (m[4]) {
+          const t = makeNode(3, "#text", {}, m[4]);
+          const top = stack[stack.length - 1]!;
+          t.parent = top;
+          top.children.push(t);
+        }
+      }
+      return root;
+    };
+    const templateDoc = {
+      createElement: () => {
+        let frag = parseFragment("");
+        return {
+          set innerHTML(v: string) { frag = parseFragment(v); },
+          get content() {
+            return {
+              get textContent() { return frag.textContent; },
+              querySelectorAll() {
+                const out: TNode[] = [];
+                const walk = (n: TNode) => {
+                  for (const c of n.children) {
+                    if (c.nodeType === 1) { out.push(c); walk(c); }
+                  }
+                };
+                walk(frag);
+                return out;
+              },
+            };
+          },
+        };
+      },
+    } as unknown as Document;
+
+    const rawHtml = [
+      "<p>Own distributed storage pipelines.</p>",
+      '<span style="display:none">IGNORE_ME_DISPLAY</span>',
+      '<span style="opacity:0">IGNORE_ME_OPACITY</span>',
+      '<span class="sr-only">IGNORE_ME_SR</span>',
+      '<div hidden>IGNORE_ME_HIDDEN</div>',
+      '<div style="backface-visibility: hidden"><p>Keep visible transformed prose.</p></div>',
+    ].join("");
+
+    const out = htmlToText(rawHtml, templateDoc);
+    expect(out).toContain("Own distributed storage pipelines.");
+    expect(out).toContain("Keep visible transformed prose.");
+    expect(out).not.toContain("IGNORE_ME_DISPLAY");
+    expect(out).not.toContain("IGNORE_ME_OPACITY");
+    expect(out).not.toContain("IGNORE_ME_SR");
+    expect(out).not.toContain("IGNORE_ME_HIDDEN");
   });
 });
 
@@ -344,5 +504,37 @@ describe("postingKey LinkedIn scoping", () => {
     postingKey(doc, "https://www.linkedin.com/jobs/view/4400001111/");
     expect(selectors).not.toContain("[id]");
     expect(selectors).toContain('[id^="JobDetails_AboutTheJob_"]');
+  });
+});
+
+describe("readJobInfo #content fallback account chrome (selector parity)", () => {
+  // The fallback used to clone the container and remove EXCLUDED_DESCRIPTION_SELECTOR matches; the live walk
+  // checks each element instead, so every substring that selector matched must still exclude its element.
+  test("drops account chrome matched only by attribute substrings, not by the token regex", () => {
+    const doc = makeDoc([
+      el("div", { id: "content" }, "", [
+        el("p", {}, "Build reliable ML pipelines and distributed schedulers for the data platform."),
+        el("div", { "data-automation-id": "accountSettingsButton" }, "AUTOMATION_ACCOUNT Jordan Rivera"),
+        el("div", { "data-testid": "accountDropdownToggle" }, "TESTID_ACCOUNT Jordan Rivera"),
+        el("div", { id: "mainUserProfileCard" }, "ID_USERPROFILE Jordan Rivera"),
+        el("div", { class: "navaccount-dropdown" }, "CLASS_LOGGEDIN Jordan Rivera"),
+        el("div", { "data-automation-id": "utilitySignInLink" }, "AUTOMATION_SIGNIN Jordan Rivera"),
+        el("div", { id: "ACCOUNT" }, "ID_EXACT_ACCOUNT Jordan Rivera"),
+      ]),
+    ], "Data Engineer at Acme");
+    const info = readJobInfo(doc);
+    expect(info.description).toContain("Build reliable ML pipelines and distributed schedulers");
+    for (const marker of ["AUTOMATION_ACCOUNT", "TESTID_ACCOUNT", "ID_USERPROFILE", "CLASS_LOGGEDIN", "AUTOMATION_SIGNIN", "ID_EXACT_ACCOUNT", "Jordan Rivera"]) {
+      expect(info.description).not.toContain(marker);
+    }
+  });
+
+  test("keeps prose whose attributes merely resemble chrome words", () => {
+    const doc = makeDoc([
+      el("div", { id: "content" }, "", [
+        el("p", { class: "accountable-ownership" }, "You will own accountable delivery of streaming systems end to end."),
+      ]),
+    ], "Data Engineer at Acme");
+    expect(readJobInfo(doc).description).toContain("accountable delivery of streaming systems");
   });
 });

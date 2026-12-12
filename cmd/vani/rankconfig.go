@@ -85,6 +85,11 @@ type rankWeightsRead struct {
 // rankWeights, rankWeightsChecked and status all answer from.
 func readRankWeights(cfg config.Config) rankWeightsRead {
 	if cfg.RankWeightsFile == "" {
+		if cfg.Decide.UseDomainFit {
+			w := jobinsight.DefaultWeights()
+			w.UseDomainFit = true
+			return rankWeightsRead{w: &w, used: rankWeightsHand + " (domain_fit)", parts: []rankPart{{Part: "use_domain_fit", InUse: true}}}
+		}
 		return rankWeightsRead{used: rankWeightsHand}
 	}
 	f, err := rankfit.Load(cfg.RankWeightsFile)
@@ -110,9 +115,9 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 			r.parts = append(r.parts, rankPart{Part: "shares", Reason: reason})
 			f.Shares = nil
 			switch {
-			case len(f.Calibration) > 0:
+			case f.HasCalibration():
 				r.used += " (calibration only; shares refused)"
-			case len(f.SpareSeniorityMismatch) > 0:
+			case len(f.SpareSeniorityMismatch) > 0 || f.UseDomainFit || cfg.Decide.UseDomainFit:
 				r.used += " (shares refused)"
 			default:
 				r.used = rankWeightsHand
@@ -123,11 +128,17 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 			r.parts = append(r.parts, rankPart{Part: "shares", InUse: true})
 		}
 	}
-	if len(f.Calibration) > 0 {
+	if f.HasCalibration() {
 		r.parts = append(r.parts, rankPart{Part: "calibration", InUse: true})
 	}
 	if len(f.SpareSeniorityMismatch) > 0 {
 		r.parts = append(r.parts, rankPart{Part: "spare_seniority_mismatch", InUse: true})
+	}
+	if f.UseDomainFit || cfg.Decide.UseDomainFit {
+		r.parts = append(r.parts, rankPart{Part: "use_domain_fit", InUse: true})
+	}
+	if f.NeutralizeSparedFit {
+		r.parts = append(r.parts, rankPart{Part: "neutralize_spared_fit", InUse: true})
 	}
 	if f.Report != nil {
 		// The report is provenance; the gate above reads it, ranking does not.
@@ -138,6 +149,9 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 		r.parts = append(r.parts, p)
 	}
 	fitted := f.Apply(jobinsight.DefaultWeights())
+	if cfg.Decide.UseDomainFit {
+		fitted.UseDomainFit = true
+	}
 	r.w = &fitted
 	return r
 }
@@ -213,6 +227,12 @@ func sharesGate(f rankfit.File) string {
 	// NoGainReason reads none of these.
 	if !unitInterval(r.FitAccuracy) || !unitInterval(r.HandAccuracy) || !(r.FitAccuracy > 0) || r.FitAccuracy < r.HandAccuracy {
 		return lead + fmt.Sprintf("the held-out result's accuracies (fit %v, hand %v) are not a result any fit writes; the file is damaged or edited", r.FitAccuracy, r.HandAccuracy)
+	}
+	if r.Stratified {
+		sc, ok := r.Stratum(rankfit.StratumScored)
+		if !ok || !unitInterval(sc.FitAccuracy) || !unitInterval(sc.HandAccuracy) || !(sc.FitAccuracy > 0) || sc.FitAccuracy < sc.HandAccuracy {
+			return lead + fmt.Sprintf("the scored-stratum accuracies (fit %v, hand %v) are not a result any fit writes; the file is damaged or edited", sc.FitAccuracy, sc.HandAccuracy)
+		}
 	}
 	return ""
 }

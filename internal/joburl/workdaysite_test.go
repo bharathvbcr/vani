@@ -14,10 +14,20 @@ func TestWorkdayPostingFoldsSharedHostRoutes(t *testing.T) {
 		host + "/fr-FR/recruiting/snapchat/snap/details/Machine-Learning-Engineer_R0047006-1",
 		host + "/recruiting/snapchat/snap/job/Paris-France/Machine-Learning-Engineer_R0047006-1/apply",
 		host + "/recruiting/snapchat/snap/job/Paris-France/Machine-Learning-Engineer_R0047006-1/APPLY/applyManually",
-		host + "/recruiting/snapchat/snap/job/Paris-France/Machine-Learning-Engineer_R0047006-1?jid=7",
 	} {
 		if got, ok := WorkdayPosting(in); !ok || got != want {
 			t.Errorf("WorkdayPosting(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	// Query IDs and intermediate requisition ID segments are preserved on shared hosts too.
+	for in, exp := range map[string]string{
+		host + "/recruiting/snapchat/snap/job/Paris-France/Machine-Learning-Engineer_R0047006-1?jid=7": want + "?jid=7",
+		host + "/en-US/recruiting/snapchat/snap/job/Paris-France/JR-1001/Machine-Learning-Engineer":    host + "/recruiting/snapchat/snap/job/JR-1001/Machine-Learning-Engineer",
+		host + "/en-US/recruiting/snapchat/snap/job/Paris-France/JR-2002/Machine-Learning-Engineer":    host + "/recruiting/snapchat/snap/job/JR-2002/Machine-Learning-Engineer",
+		host + "/en-US/recruiting/snapchat/snap/job/Austin-78701/Machine-Learning-Engineer_R0047006-1": want,
+	} {
+		if got, ok := WorkdayPosting(in); !ok || got != exp {
+			t.Errorf("WorkdayPosting(%q) = %q, %v; want %q", in, got, ok, exp)
 		}
 	}
 	// Two tenants on the shared host never fold together.

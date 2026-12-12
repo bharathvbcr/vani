@@ -70,6 +70,7 @@ type summaryWhatIf struct {
 	Removed    []string        `json:"removed"`
 	Semantic   whatIfSemantic  `json:"semantic"`
 	Variants   []shadowVariant `json:"variants"`
+	Triage     *whatIfTriage   `json:"triage,omitempty"`
 	Error      string          `json:"error,omitempty"`
 }
 
@@ -133,7 +134,7 @@ func readDraftSummary(path string) (string, error) {
 
 // buildSummaryWhatIf is the what-if of the draft summary in path. A source that
 // cannot be read is an Error; a semantic arm that could not run says why.
-func (e *env) buildSummaryWhatIf(ctx context.Context, done map[posting.Key]eval.Entry, snap ledger.Snapshot, path string) summaryWhatIf {
+func (e *env) buildSummaryWhatIf(ctx context.Context, done map[posting.Key]eval.Entry, snap ledger.Snapshot, path string, triageOpts whatIfTriageOpts) summaryWhatIf {
 	out := summaryWhatIf{
 		Held:     []string{"triage readings (fit part, mismatch gate): answered against the live summary", "kb_match"},
 		Added:    []string{},
@@ -233,6 +234,9 @@ func (e *env) buildSummaryWhatIf(ctx context.Context, done map[posting.Key]eval.
 	out.Variants = append(out.Variants, compareArms("draft summary, keyword part only", recs, done, eng, baseRel, rel(kw)))
 	if sem.Computed {
 		out.Variants = append(out.Variants, compareArms("draft summary, keyword and semantic parts", recs, done, eng, baseRel, rel(both)))
+	}
+	if triageOpts.Enabled {
+		out.Triage = e.runWhatIfTriage(ctx, cfg, draft, recs, done, in, w, eng, triageOpts)
 	}
 	return out
 }
@@ -447,6 +451,9 @@ func (s summaryWhatIf) Markdown() string {
 	}
 	for _, v := range s.Variants {
 		b.WriteString(v.Markdown(base, "Relevance"))
+	}
+	if s.Triage != nil {
+		b.WriteString(s.Triage.Markdown())
 	}
 	return b.String()
 }

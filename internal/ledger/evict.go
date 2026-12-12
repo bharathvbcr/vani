@@ -221,9 +221,10 @@ func (f *File) prepare(evs []Event) (map[posting.Key]string, error) {
 // marked broken, since the file is no longer the one Open replayed.
 func (f *File) commit(evs []Event, offs []int64, lens []int, pre map[posting.Key]string) {
 	stash := map[posting.Key]string{}
+	now := f.now()
 	for i, e := range evs {
 		s := slotFor(f.recs, e)
-		fold(&s.Record, e, nil)
+		fold(&s.Record, e, nil, now)
 		if err := s.apply(e, offs[i], lens[i], stash, pre, f.events, f.goodSize); err != nil && f.broken == nil {
 			f.broken = fmt.Errorf("%w: %v", errBroken, err)
 		}

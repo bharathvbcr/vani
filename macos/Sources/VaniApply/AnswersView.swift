@@ -33,7 +33,9 @@ struct AnswersView: View {
             TableColumn("Answer") { a in
                 HStack(spacing: 6) {
                     if a.sensitivity == .selfID {
-                        Text("•••••• self-identification").foregroundStyle(.secondary)
+                        Text("•••••• self-identification")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Hidden self-identification answer")
                     } else {
                         Text(a.value.joined(separator: ", ")).lineLimit(2)
                     }
@@ -110,10 +112,12 @@ struct AnswerEditor: View {
     let answer: Answer
     @State private var text = ""
     @State private var revealed = false
+    @State private var saveError: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        AdaptiveSheetContainer(minWidth: 420, idealWidth: 500, minHeight: 300, idealHeight: 420) {
             Text(answer.key).font(.headline)
+        } content: {
             if answer.labels.count > 1 {
                 DisclosureGroup("Seen as \(answer.labels.count) wordings") {
                     ForEach(answer.labels, id: \.self) { Text($0).foregroundStyle(.secondary) }
@@ -130,12 +134,20 @@ struct AnswerEditor: View {
                     .font(.body)
                     .frame(minHeight: 120)
                     .border(.separator)
+                    .accessibilityLabel(answer.kind.isChoice ? "Choices, one per line" : "Answer")
             }
-            Text(caption).font(.caption).foregroundStyle(.secondary)
+            Text(caption)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let message = saveError {
+                InlineErrorBanner(message: message) { saveError = nil }
+            }
+        } footer: {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
+                    saveError = nil
                     let key = answer.key
                     let saving = text
                     Task { if await model.edit(key: key, text: saving) { dismiss() } }
@@ -144,8 +156,7 @@ struct AnswerEditor: View {
                     .disabled(answer.sensitivity == .selfID && !revealed)
             }
         }
-        .padding(20)
-        .frame(width: 480)
+        .sheetErrorScope($saveError)
         .onAppear { text = Editing.text(of: answer) }
     }
 
@@ -163,6 +174,7 @@ struct AddAnswerSheet: View {
     @State private var question = ""
     @State private var kind: FieldKind = .text
     @State private var text = ""
+    @State private var saveError: String?
 
     private var sensitivity: Sensitivity {
         Classifier.classify(kind: kind, label: question, name: "", autocomplete: "")
@@ -186,7 +198,10 @@ struct AddAnswerSheet: View {
             }
             Text(kind.isChoice ? "Choices to pick, one per line (matched to the form's options)" : "Answer")
                 .font(.caption).foregroundStyle(.secondary)
-            TextEditor(text: $text).frame(minHeight: 100).border(.separator)
+            TextEditor(text: $text)
+                .frame(minHeight: 100)
+                .border(.separator)
+                .accessibilityLabel(kind.isChoice ? "Choices, one per line" : "Answer")
             switch sensitivity {
             case .secret:
                 Label(EditError.secret.description, systemImage: "lock.fill").foregroundStyle(.red).font(.callout)
@@ -203,16 +218,21 @@ struct AddAnswerSheet: View {
                         .font(.callout).foregroundStyle(.orange)
                     Spacer()
                     Button("Add as a wording of “\(existing.key)”") {
+                        saveError = nil
                         let label = question
                         let key = existing.key
                         Task { if await model.addWording(label, to: key) { dismiss() } }
                     }
                 }
             }
+            if let message = saveError {
+                InlineErrorBanner(message: message) { saveError = nil }
+            }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Add") {
+                    saveError = nil
                     let q = question
                     let k = kind
                     let body = text
@@ -224,5 +244,6 @@ struct AddAnswerSheet: View {
         }
         .padding(20)
         .frame(width: 480)
+        .sheetErrorScope($saveError)
     }
 }

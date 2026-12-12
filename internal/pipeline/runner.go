@@ -31,10 +31,15 @@ var ErrStageMissing = errors.New("pipeline: stage not configured")
 var ErrTriageUnavailable = errors.New("pipeline: no decision backend could read the posting")
 
 // noReading is true when every slot of a non-empty answer is an outage reading
-// (Unavailable or NotAsked): no backend read the posting, so it stays Live and
-// the next run asks again. A Failed slot is a backend's unusable reading, not
-// an outage (see outageReading); an answer with one goes to the DropPolicy and
-// becomes Unsure.
+// (Unavailable or NotAsked, structural skips included): no backend read the
+// posting, so it stays Live and the next run asks again. An answer made only
+// of structural skips (an empty router's no_backend, a chain that serves
+// nothing) is still no reading: recording it would turn a misconfigured chain
+// into a run of Unsure postings instead of tripping the unread breaker, and
+// only a real reading may make a posting Unsure. Structural skips matter only
+// beside a real reading (partialOutageSlots). A Failed slot is a backend's
+// unusable reading, not an outage (see outageReading); an answer with one
+// goes to the DropPolicy and becomes Unsure.
 func noReading(a decide.Answer) bool {
 	if len(a.Slots) == 0 {
 		return false
@@ -75,39 +80,11 @@ func partialOutageSlots(a decide.Answer) []string {
 	return outaged
 }
 
-// isStructuralSkipReason reports whether token is a recognized structural
-// NotAsked reason that no retry can change.
-func isStructuralSkipReason(token string) bool {
-	switch token {
-	case "no_route", "task_not_trained", "no_backend", "slot_filtered", "not_served":
-		return true
-	}
-	return false
-}
-
-// structuralSkipReason returns the recognized structural skip token from
-// sr.Detail when sr.Reading is decide.NotAsked, or "" otherwise. It splits
-// sr.Detail on semicolons like slotBackend and slotModel, so router-appended
-// tags such as "no_route;backend=lappi" still match.
-func structuralSkipReason(sr decide.SlotReading) string {
-	if sr.Reading != decide.NotAsked {
-		return ""
-	}
-	for _, part := range strings.Split(sr.Detail, ";") {
-		if tok := strings.TrimSpace(part); isStructuralSkipReason(tok) {
-			return tok
-		}
-	}
-	return ""
-}
-
-// structuralNotAsked reports a NotAsked reading that no retry can change:
-// the backend chain has no route, no trained task, no backend, a filtered slot
-// or an unserved task for the slot (Lappi's "no_route", lappi.KindTaskNotTrained
-// and "not_served", slotFilter's "slot_filtered", the router's "no_backend" and
-// "not_served"). A Lappi-only setup reads category this way on every posting.
+// structuralNotAsked reports a NotAsked reading that no retry can change.
+// Classification lives in package decide so routing, caching, retriage, and
+// outage breakers share a single typed contract.
 func structuralNotAsked(sr decide.SlotReading) bool {
-	return structuralSkipReason(sr) != ""
+	return sr.IsStructuralNotAsked()
 }
 
 // Triager asks the decision backends about a posting. Its answer only
@@ -300,11 +277,17 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 			}
 			text, err := r.Explainer.Explain(ctx, rec)
 			if err != nil {
+				if ctx.Err() == nil {
+					r.Notes.RecordFailure(err)
+				}
 				return fmt.Errorf("pipeline: explain %s: %w", key, err)
 			}
 			if text == "" {
-				return fmt.Errorf("pipeline: explain %s: empty explanation", key)
+				err := fmt.Errorf("pipeline: explain %s: empty explanation", key)
+				r.Notes.RecordFailure(err)
+				return err
 			}
+			r.Notes.RecordSuccess()
 			if rs := []rune(text); len(rs) > maxExplanationRunes {
 				text = string(rs[:maxExplanationRunes])
 			}
@@ -446,8 +429,8 @@ func triageAnnotations(a decide.Answer) map[string]string {
 		if b := slotBackend(a, sr); b != "" {
 			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixBackend] = b
 		}
-		if reason := structuralSkipReason(sr); reason != "" {
-			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixReason] = reason
+		if sr.IsStructuralNotAsked() {
+			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixReason] = string(sr.NotAskedReason)
 		}
 		// Calibration keys are serialized at full float64 precision because
 		// DropPolicy reads them back through answerFromAnnotations (for
@@ -559,6 +542,15 @@ type DropRule struct {
 	MinLappiScore     float64
 }
 
+// ListedLocationCaps describes what a board's listing row may omit about a
+// posting's location until its detail endpoint is fetched (mirrors
+// config.ListedLocationCaps so pipeline does not import config).
+type ListedLocationCaps struct {
+	MissingCountry        bool
+	MayHaveExtraLocations bool
+	MayBeRemote           bool
+}
+
 // DropPolicy is Rule 7: decisions annotate, this engine rule decides.
 type DropPolicy struct {
 	Rules []DropRule
@@ -575,6 +567,10 @@ type DropPolicy struct {
 	// posting; nil excludes nothing. It reads the posting's own fields, never
 	// a model's reading, so it drops with no threshold.
 	Exclude func(p posting.Posting) (why string, ok bool)
+	// ExcludeListed is Exclude for a listing row whose location fields may be
+	// incomplete according to caps (config.Exclude.MatchListed). When nil,
+	// listing-time prefiltering falls back to Exclude.
+	ExcludeListed func(p posting.Posting, caps ListedLocationCaps) (why string, ok bool)
 	// ExcludeUnreadable reports that a location rule of Exclude could not read
 	// the posting's location, so Exclude kept it without having judged it
 	// (config.Exclude.LocationUnreadable); nil reports nothing. The exclusion
@@ -621,9 +617,34 @@ func (p DropPolicy) excluded(post posting.Posting) (string, bool) {
 	return "excluded: " + why, true
 }
 
+// excludedListed reports the drop reason p's listing-time exclusions give post
+// under caps, if any.
+func (p DropPolicy) excludedListed(post posting.Posting, caps ListedLocationCaps) (string, bool) {
+	if p.ExcludeListed != nil {
+		why, ok := p.ExcludeListed(post, caps)
+		if !ok {
+			return "", false
+		}
+		return "excluded: " + why, true
+	}
+	return p.excluded(post)
+}
+
 // Prefilters reports whether the policy can drop a posting before any
 // backend is asked: it has exclusions or reads titles.
-func (p DropPolicy) Prefilters() bool { return p.Exclude != nil || p.ReadTitle != nil }
+func (p DropPolicy) Prefilters() bool {
+	return p.Exclude != nil || p.ExcludeListed != nil || p.ReadTitle != nil
+}
+
+// EvaluateListed is EvaluatePosting for a listing row whose location fields
+// may be partial according to caps: ExcludeListed runs first, then
+// EvaluateTitle.
+func (p DropPolicy) EvaluateListed(post posting.Posting, caps ListedLocationCaps) (a decide.Answer, reason string, dropped bool) {
+	if why, ok := p.excludedListed(post, caps); ok {
+		return decide.Answer{Backend: ExcludeBackend}, why, true
+	}
+	return p.EvaluateTitle(post.Title, post.Description)
+}
 
 // EvaluatePosting is what triage applies before asking any backend: an
 // exclusion drops first, then EvaluateTitle. dropped false means the backends

@@ -166,7 +166,9 @@ func sanitize(s Slot, rd SlotReading, present bool) SlotReading {
 			out.Jev = &JevCalib{Probability: rd.Jev.Probability}
 		}
 		return out
-	case Abstained, Refused, Failed, Unavailable, NotAsked:
+	case NotAsked:
+		return SlotReading{Reading: NotAsked, NotAskedReason: rd.NotAskedReason, Detail: rd.Detail}
+	case Abstained, Refused, Failed, Unavailable:
 		return SlotReading{Reading: rd.Reading, Detail: rd.Detail}
 	default:
 		return SlotReading{Reading: Failed, Detail: "unknown_reading"}
@@ -176,6 +178,12 @@ func sanitize(s Slot, rd SlotReading, present bool) SlotReading {
 type shadowResult struct {
 	ans Answer
 	err error
+}
+
+// authDisabler is an optional interface implemented by backends (such as jev)
+// that disable themselves upon ErrAuth before returning to Router.Route.
+type authDisabler interface {
+	AuthDisabled() bool
 }
 
 // Route is Decide with the per-slot backend map.
@@ -210,16 +218,22 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 		}
 		unserved := !b.Serves(q.Task)
 		disabled := r.isDisabled(i)
+		if !disabled {
+			if ad, ok := b.(authDisabler); ok && ad.AuthDisabled() {
+				r.disable(i)
+				disabled = true
+			}
+		}
 		if unserved || disabled {
 			// An auth-disabled backend is a transient outage even when it also
 			// reports Serves=false (a rejected key turns Serves off): auth wins.
-			detail := "auth"
+			reason := ReasonAuth
 			if unserved && !disabled {
-				detail = "not_served"
+				reason = ReasonNotServed
 			}
 			for _, s := range pending {
-				if prev, has := final[s.Name]; !has || (detail == "auth" && prev.Reading == NotAsked) {
-					final[s.Name] = SlotReading{Reading: NotAsked, Detail: detail}
+				if prev, has := final[s.Name]; !has || (prev.Reading == NotAsked && prev.IsStructuralNotAsked() && !IsStructuralNotAskedReason(string(reason))) {
+					final[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: reason, Detail: string(reason)}
 					owner[s.Name] = b.Name()
 				}
 			}
@@ -246,9 +260,9 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 			rd, present := ans.Slots[s.Name]
 			rd = sanitize(s, rd, present)
 			// A backend that declined to ask (NotAsked) must not overwrite a
-			// more informative earlier reading, nor an earlier transient auth
-			// skip (NotAsked/auth) with a structural one.
-			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && (prev.Reading != NotAsked || prev.Detail == "auth") {
+			// more informative earlier reading, and a later NotAsked must not
+			// mask an earlier transient NotAsked (such as budget or auth).
+			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && (prev.Reading != NotAsked || !prev.IsStructuralNotAsked()) {
 				still = append(still, s)
 				continue
 			}
@@ -269,7 +283,7 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 	for _, s := range pending {
 		switch prev, has := final[s.Name]; {
 		case !has:
-			final[s.Name] = SlotReading{Reading: NotAsked, Detail: "no_backend"}
+			final[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: ReasonNoBackend, Detail: string(ReasonNoBackend)}
 			if ctx.Err() != nil {
 				final[s.Name] = SlotReading{Reading: Unavailable, Detail: "deadline"}
 			}

@@ -7,6 +7,7 @@ import VaniApplyKit
 /// Vani owns the choices and writes the config (`vani config models`); a key goes to the
 /// Keychain only and never through vani, a file or a log.
 struct ModelSettingsSection: View {
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     let client: ModelSwitchClient
     var keys: any ModelKeyStore = KeychainModelKeyStore()
 
@@ -80,11 +81,11 @@ struct ModelSettingsSection: View {
                     set: { pasted[item.service] = $0 }))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 220)
+                    .frame(minWidth: 140, maxWidth: 280)
                     .accessibilityLabel("\(item.title), paste to replace")
                 Button("Save") { saveKey(item) }
                     .disabled((pasted[item.service] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Remove") { removeKey(item) }
+                Button("Remove") { confirmRemoveKey(item) }
                     .disabled(stored[item.service] != true)
             }
         }
@@ -167,6 +168,25 @@ struct ModelSettingsSection: View {
             keyProblem = String(describing: error)
         }
         if let choices { refreshKeys(choices) }
+    }
+
+    private func confirmRemoveKey(_ item: ModelKeyItem) {
+        let usedBy = item.usedBy.joined(separator: ", ")
+        let message = usedBy.isEmpty
+            ? "This deletes the saved key from your login Keychain until you paste a key again."
+            : "This deletes the saved key from your login Keychain. \(usedBy) will stop working until you paste a key again."
+        let request = DestructiveActionRequest(
+            title: "Remove \(item.title)?",
+            message: message,
+            confirmLabel: "Remove Key"
+        ) {
+            removeKey(item)
+        }
+        if let feedback {
+            feedback.confirm(request)
+        } else {
+            removeKey(item)
+        }
     }
 
     private func removeKey(_ item: ModelKeyItem) {

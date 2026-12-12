@@ -53,7 +53,30 @@ func (w *wired) openPrefilterSample() {
 // notes each row it drops, with the rule that dropped it, in the run's sample
 // and counts. It is the DropListed the adapters take.
 func (w *wired) listedDrops(policy pipeline.DropPolicy) func(posting.Posting) bool {
-	return policy.ListedDropsRecorded(w.notePrefilter)
+	return w.listedDropsFor(policy, pipeline.ListedLocationCaps{})
+}
+
+// listedDropsFor is listedDrops for an adapter whose listing rows have the
+// declared location capabilities.
+func (w *wired) listedDropsFor(policy pipeline.DropPolicy, caps pipeline.ListedLocationCaps) func(posting.Posting) bool {
+	return policy.ListedDropsFor(caps, w.notePrefilter)
+}
+
+// listedDropsBambooHR is listedDrops for BambooHR, where addressCountry is
+// absent on every list row and remote status is known only when the list row
+// already carries a recognised locationType.
+func (w *wired) listedDropsBambooHR(policy pipeline.DropPolicy) func(posting.Posting, bool) bool {
+	known := w.listedDropsFor(policy, pipeline.ListedLocationCaps{MissingCountry: true})
+	unknown := w.listedDropsFor(policy, pipeline.ListedLocationCaps{MissingCountry: true, MayBeRemote: true})
+	if known == nil {
+		return nil
+	}
+	return func(p posting.Posting, remoteKnown bool) bool {
+		if remoteKnown {
+			return known(p)
+		}
+		return unknown(p)
+	}
 }
 
 func (w *wired) notePrefilter(p posting.Posting, rule string) {

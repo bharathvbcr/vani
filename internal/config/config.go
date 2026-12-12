@@ -426,6 +426,15 @@ type Decide struct {
 	// and label wordings and eligible skill terms are embedded, on this Mac,
 	// never a saved value.
 	EmbedRerank bool `json:"embed_rerank,omitempty"`
+	// DomainFit attaches the additive, seniority-free domain_fit slot to triage
+	// requests (Triager.ExtraSlots) and teacher runs without altering fixture.json.
+	// Off by default so existing triage cache keys stay unchanged.
+	DomainFit bool `json:"domain_fit,omitempty"`
+	// UseDomainFit switches ranking's BlendOf to score domain_fit as the additive
+	// fit signal and gate only on mismatch_domain, leaving level gating to
+	// seniority penalties. Off by default until shadow evaluation on owner
+	// would_apply labels justifies promotion.
+	UseDomainFit bool `json:"use_domain_fit,omitempty"`
 }
 
 // Escalate configures decide.escalate. BelowP and MaxPerRun are pointers so an
@@ -928,74 +937,10 @@ func (s Schedule) Parsed() (hour, minute int, loc *time.Location, err error) {
 	return hour, minute, loc, nil
 }
 
-// BoardHost returns the API host a board is fetched from. Workday hosts are
-// tenant-specific and not derivable from the token, so ok is false for them.
+// BoardHost returns the API host a board is fetched from, derived from the
+// unified adapter registry in internal/sources.
 func BoardHost(b sources.Board) (host string, ok bool) {
-	switch b.ATS {
-	case posting.Greenhouse:
-		return "boards-api.greenhouse.io", true
-	case posting.Lever:
-		if b.Region == "eu" {
-			return "api.eu.lever.co", true
-		}
-		return "api.lever.co", true
-	case posting.Ashby:
-		return "api.ashbyhq.com", true
-	case posting.Rippling:
-		return "api.rippling.com", true
-	case posting.Workable:
-		return "apply.workable.com", true
-	case posting.Gem:
-		return "api.gem.com", true
-	case posting.Manatal:
-		return "api.manatal.com", true
-	case posting.Recruitee, posting.Pinpoint, posting.BambooHR, posting.Personio, posting.Breezy, posting.Teamtailor, posting.HireHive, posting.HiBob:
-		// One host per tenant, built from the token, so the token must be a
-		// single host label (ValidBoard checks the same rule).
-		if sources.TenantLabelProblem(b.Token) != "" {
-			return "", false
-		}
-		return b.Token + sources.TenantHostSuffix[b.ATS], true
-	case posting.TikTok:
-		return "api.lifeattiktok.com", true
-	case posting.Himalayas:
-		return "himalayas.app", true
-	case posting.RemoteOK:
-		return "remoteok.com", true
-	case posting.ZipRecruiter:
-		return "api.ziprecruiter.com", true
-	case posting.Adzuna:
-		return adzuna.Host, true
-	case posting.Dice:
-		return "mcp.dice.com", true
-	case posting.Amazon:
-		return "www.amazon.jobs", true
-	case posting.Google:
-		return "www.google.com", true
-	case posting.Apple:
-		return "jobs.apple.com", true
-	case posting.SmartRecruiters:
-		return "api.smartrecruiters.com", true
-	case posting.IBM:
-		return "www-api.ibm.com", true
-	case posting.DEShaw:
-		return "www.deshaw.com", true
-	case posting.Atlassian:
-		return "www.atlassian.com", true
-	case posting.Meta:
-		return "www.metacareers.com", true
-	case posting.Jobvite:
-		return "jobs.jobvite.com", true
-	case posting.Workday, posting.Eightfold, posting.Jibe, posting.Avature, posting.OracleHCM, posting.TalentBrew:
-		if h := strings.ToLower(strings.TrimSpace(b.Host)); h != "" {
-			return h, true
-		}
-	case posting.Page, posting.Feed:
-		if u, err := url.Parse(b.URL); err == nil && u.Hostname() != "" {
-			return strings.ToLower(u.Hostname()), true
-		}
-	}
-	return "", false
+	return sources.BoardHost(b)
 }
 
 // ashbyJobHost is the public job page. The posting API is api.ashbyhq.com;
@@ -1234,15 +1179,8 @@ func validPageOptions(b sources.Board) error {
 
 // ValidBoard checks a single watchlist entry.
 func ValidBoard(b sources.Board) error {
-	switch b.ATS {
-	case posting.Greenhouse, posting.Lever, posting.Ashby, posting.Workday,
-		posting.Amazon, posting.Google, posting.Apple, posting.Eightfold, posting.Jibe,
-		posting.Gem, posting.SmartRecruiters, posting.IBM, posting.Avature, posting.DEShaw, posting.Atlassian, posting.Meta, posting.Jobvite, posting.OracleHCM,
-		posting.Rippling, posting.Workable, posting.Recruitee, posting.Pinpoint, posting.BambooHR, posting.Personio,
-		posting.TikTok, posting.TalentBrew, posting.Feed, posting.Page, posting.Breezy, posting.Teamtailor, posting.HireHive, posting.HiBob, posting.Manatal,
-		posting.Himalayas, posting.RemoteOK, posting.ZipRecruiter, posting.Adzuna, posting.Dice:
-	default:
-		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, fd, pg, bz, tm, hv, hb, mt, jv, mn, hm, ro, zr, ad, dc", b.ATS)
+	if _, ok := sources.LookupSpec(b.ATS); !ok {
+		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, fd, pg, bz, tm, hv, hb, mt, jv, mn, jz, ic, hm, ro, zr, ad, dc", b.ATS)
 	}
 	if strings.TrimSpace(b.Token) == "" {
 		return fmt.Errorf("board (%s) has an empty token", b.ATS)
@@ -1458,6 +1396,10 @@ func ValidBoard(b sources.Board) error {
 	case "eu":
 		if b.ATS != posting.Lever {
 			return fmt.Errorf("region eu applies to lever only, got %s/%s", b.ATS, b.Token)
+		}
+	case "de":
+		if b.ATS != posting.Personio {
+			return fmt.Errorf("region de applies to personio only, got %s/%s", b.ATS, b.Token)
 		}
 	default:
 		return fmt.Errorf("board %s/%s region %q is not supported", b.ATS, b.Token, b.Region)

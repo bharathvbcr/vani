@@ -28,8 +28,8 @@ struct HomeView: View {
                 // pipeline health has its own card below, so it is not repeated as a tile.
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                     jobTile(.new, "New roles", "sparkles", .blue, jobsReading) { $0.new }
-                    jobTile(.saved, "Saved", "bookmark.fill", .orange, jobsReading) { $0.saved }
-                    jobTile(.applied, "Applied", "paperplane.fill", .green, jobsReading) { $0.applied }
+                    jobTile(.saved, "Saved", "bookmark.fill", .saved, jobsReading) { $0.saved }
+                    jobTile(.applied, "Applied", "paperplane.fill", .applied, jobsReading) { $0.applied }
                     answersTile
                 }
                 TopRolesCard(jobs: jobs, savingKey: savingKey, save: save, open: open, showNew: { jobs.view = .new }, goJobs: { section = .jobs }, count: Self.topRoleCount)
@@ -154,9 +154,9 @@ extension PipelineHealth {
     /// The tint Home and Pipeline show this health in.
     var tint: Color {
         switch self {
-        case .healthy: .green
-        case .warning: .orange
-        case .problem: .red
+        case .healthy: .healthy
+        case .warning: .warning
+        case .problem: .problem
         }
     }
 }
@@ -182,11 +182,9 @@ private struct Header: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
-            Button(action: refresh) {
-                if refreshing { ProgressView().controlSize(.small) } else { Label("Refresh", systemImage: "arrow.clockwise") }
-            }
-            .disabled(refreshing)
-            .help("Read roles, pipeline status and answers again")
+            AccessibleBusyButton("Refresh", busyLabel: "Refreshing", systemImage: "arrow.clockwise", isBusy: refreshing, action: refresh)
+                .disabled(refreshing)
+                .help("Read roles, pipeline status and answers again")
         }
     }
 
@@ -217,10 +215,8 @@ private struct Card<Content: View, Trailing: View>: View {
             }
             content
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
+        .cardStyle(padding: 16)
     }
 }
 
@@ -450,17 +446,17 @@ private struct RoleRow: View {
             }
             Spacer(minLength: 8)
             if let r = job.priority ?? job.relevance, r.isFinite {
-                Text("\(Int(min(max(r, 0), 100).rounded()))")
+                let score = Int(min(max(r, 0), 100).rounded())
+                Text("\(score)")
                     .font(.caption.weight(.semibold)).monospacedDigit()
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(.tint.opacity(0.15), in: Capsule())
+                    .accessibilityLabel(job.priority != nil ? "Priority \(score) out of 100" : "Relevance \(score) out of 100")
                     .help(job.priority != nil ? "Priority: relevance discounted by age" : "Relevance to your target summary")
             }
-            Button(action: save) {
-                if saving { ProgressView().controlSize(.small) } else { Label("Save", systemImage: "bookmark") }
-            }
-            .disabled(busy)
-            .help("Save this role")
+            AccessibleBusyButton("Save", busyLabel: "Saving", systemImage: "bookmark", isBusy: saving, action: save)
+                .disabled(busy)
+                .help("Save this role")
             Button(action: open) { Label("Open", systemImage: "arrow.right.circle") }
                 .help("Open in Jobs")
         }

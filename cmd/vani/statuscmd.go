@@ -20,6 +20,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 // `vani status --json` is the pipeline's health in one object: did the last
@@ -96,6 +97,9 @@ type statusJSON struct {
 	// unchecked are said here, not only in a jobs listing. Absent when no
 	// rank_weights_file is configured. Additive.
 	RankWeights *rankWeightsFacet `json:"rank_weights,omitempty"`
+	// JobBoards reports the verification readiness tier (verified, unverified,
+	// quarantined) for multi-employer job board adapters. Additive.
+	JobBoards []sources.BoardReadiness `json:"job_boards,omitempty"`
 }
 
 // pathsJSON is config.Resolved for status --json.
@@ -350,6 +354,7 @@ func (e *env) buildStatus(ctx context.Context) statusJSON {
 		out.KnowledgeBase = kbFacetOf(cfg, at)
 	}
 	out.RunRequest = e.runRequestFacet(at)
+	out.JobBoards = loadBoardReadiness(e.stateDir)
 	if cfgErr == nil {
 		out.RankWeights = rankWeightsFacetOf(cfg)
 		if out.Ledger.recs != nil {

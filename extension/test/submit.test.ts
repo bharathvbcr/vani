@@ -8,20 +8,33 @@ import {
   SUBMIT_REDIRECT_WAIT_MS,
   type SubmitRecord,
   type SubmitStore,
+  confirmationFromMutations,
   createSubmitTracker,
   decideSubmit,
   hasConfirmationInDom,
   isNotASubmit,
   looksConfirmed,
   looksConfirmedUrl,
+  observeSubmitConfirmation,
   waitForConfirmation,
   waitForSubmitConfirmation,
 } from "../src/submit";
 import { isFinalSubmit } from "../src/applied";
-import { byFill } from "../src/extract";
+import { savedForReview } from "../src/bank";
+import { type FieldRef, byFill } from "../src/extract";
+import { insertDraft } from "../src/fill";
 import { FRAME_REPLY_MS, releaseFillClaim, tryClaimFill } from "../src/frames";
 import { confirmedInDocuments, visibleText } from "../src/iframes";
-import { emptyBank } from "../src/types";
+import {
+  DRAFT_VALUE_ATTR,
+  clearDraftUserEdit,
+  evaluateCoverGate,
+  evaluateWrites,
+  fileAttached,
+  noteDraftUserEdit,
+} from "../src/readback";
+import { draftOffer } from "../src/suggest";
+import { emptyBank, type FieldInfo } from "../src/types";
 import { createFakePage } from "./fakepage";
 
 const ready = {
@@ -98,10 +111,13 @@ describe("createSubmitTracker", () => {
     const t1 = createSubmitTracker({ now: () => clock, store });
 
     expect(await t1.begin(5, "https://a.example/apply", "https://a.example/job/1")).toEqual({ ok: true });
-    // Duplicate click while pending is blocked.
+    // Duplicate click while pending is blocked with code "pending" and its expiry timestamp.
     const dup = await t1.begin(5, "https://a.example/apply");
     expect(dup.ok).toBe(false);
-    if (!dup.ok) expect(dup.code).toBe("unconfirmed");
+    if (!dup.ok && dup.code !== "bad_request") {
+      expect(dup.code).toBe("pending");
+      expect(dup.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
+    }
 
     // Simulated MV3 service worker restart reads persisted state from session storage.
     const t2 = createSubmitTracker({ now: () => clock, store });
@@ -114,10 +130,15 @@ describe("createSubmitTracker", () => {
     expect(confirmed?.url).toBe("https://a.example/apply");
     expect(await t2.get(5)).toBeNull();
 
-    // Unconfirmed blocks duplicate clicks until cleared or TTL expires.
+    // Unconfirmed blocks duplicate clicks with code "unconfirmed" and expires until cleared or TTL expires.
     expect(await t2.begin(5, "https://a.example/apply")).toEqual({ ok: true });
     await t2.markUnconfirmed(5);
-    expect((await t2.begin(5, "https://a.example/apply")).ok).toBe(false);
+    const unconf = await t2.begin(5, "https://a.example/apply");
+    expect(unconf.ok).toBe(false);
+    if (!unconf.ok && unconf.code !== "bad_request") {
+      expect(unconf.code).toBe("unconfirmed");
+      expect(unconf.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
+    }
 
     // TTL expiry unlocks cleanly even after a service worker restart.
     clock += SUBMIT_PENDING_TTL_MS + 1;
@@ -140,6 +161,21 @@ describe("createSubmitTracker", () => {
     }
     expect(await t.get(1)).toBeNull();
     expect((await t.get(MAX_SUBMIT_RECORDS + 4))?.status).toBe("pending");
+  });
+
+  test("writing 32 newer unconfirmed records does not evict an active pending record", async () => {
+    let clock = 10_000;
+    const t = createSubmitTracker({ now: () => ++clock });
+    expect(await t.begin(1, "https://a.example/pending")).toEqual({ ok: true });
+    for (let i = 2; i <= MAX_SUBMIT_RECORDS + 1; i++) {
+      await t.markUnconfirmed(i, `https://a.example/u/${i}`);
+    }
+    const pendingRec = await t.get(1);
+    expect(pendingRec?.status).toBe("pending");
+    expect(pendingRec?.url).toBe("https://a.example/pending");
+    // The oldest unconfirmed record was evicted to stay within MAX_SUBMIT_RECORDS.
+    expect(await t.get(2)).toBeNull();
+    expect((await t.get(MAX_SUBMIT_RECORDS + 1))?.status).toBe("unconfirmed");
   });
 });
 
@@ -175,6 +211,46 @@ describe("createSubmitTracker review fixes (#195)", () => {
     failSave = false;
     await t.markUnconfirmed(3);
     expect(persisted["3"]?.status).toBe("unconfirmed");
+  });
+
+  test("stores optional frameId and origin and reads legacy SubmitRecords without them", async () => {
+    const clock = 10_000;
+    let persisted: Record<string, SubmitRecord> = {
+      // Legacy session record written before frameId/origin existed.
+      "11": {
+        status: "pending",
+        url: "https://legacy.example/apply",
+        tabURL: "https://legacy.example/job/1",
+        expires: clock + SUBMIT_PENDING_TTL_MS,
+      },
+    };
+    const store: SubmitStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { persisted = structuredClone(v); },
+    };
+    const t = createSubmitTracker({ now: () => clock, store });
+
+    // Legacy record without frameId/origin deserializes cleanly.
+    const legacy = await t.get(11);
+    expect(legacy?.status).toBe("pending");
+    expect(legacy?.url).toBe("https://legacy.example/apply");
+    expect(legacy?.frameId).toBeUndefined();
+    expect(legacy?.origin).toBeUndefined();
+
+    // New record stores frameId and origin and preserves them across markUnconfirmed.
+    expect(await t.begin(12, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", {
+      frameId: 4,
+      origin: "https://embed.ats.example",
+    })).toEqual({ ok: true });
+    const live = await t.get(12);
+    expect(live?.frameId).toBe(4);
+    expect(live?.origin).toBe("https://embed.ats.example");
+
+    await t.markUnconfirmed(12);
+    const unconfirmed = await t.get(12);
+    expect(unconfirmed?.status).toBe("unconfirmed");
+    expect(unconfirmed?.frameId).toBe(4);
+    expect(unconfirmed?.origin).toBe("https://embed.ats.example");
   });
 
   test("separates redirect waitUntil from lock expires and records submitting frameId", async () => {
@@ -239,6 +315,54 @@ describe("waitForConfirmation", () => {
     const doc = { body: { innerText: "Still on the form" } } as unknown as Document;
     expect(await waitForConfirmation(doc, 30, { pollMs: 10 })).toBe(false);
   });
+
+  test("ignores hidden templates and display:none nodes while confirming rendered text or confirmation URLs", async () => {
+    const templateEl = {
+      nodeType: 1,
+      tagName: "TEMPLATE",
+      textContent: "Thank you for your application!",
+      innerText: "Thank you for your application!",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      parentElement: null,
+    };
+    const hiddenDiv = {
+      nodeType: 1,
+      tagName: "DIV",
+      textContent: "Your application has been submitted",
+      innerText: "Your application has been submitted",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      style: { display: "none" },
+      parentElement: null,
+    };
+    const visibleP = {
+      nodeType: 1,
+      tagName: "P",
+      textContent: "Please fix email",
+      innerText: "Please fix email",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      parentElement: null,
+    };
+    const docWithHidden = {
+      body: {
+        nodeType: 1,
+        tagName: "BODY",
+        childNodes: [templateEl, hiddenDiv, visibleP],
+        innerText: "Thank you for your application! Please fix email",
+        textContent: "Thank you for your application! Please fix email",
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        parentElement: null,
+      },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    expect(await waitForConfirmation(docWithHidden, 0, { href: () => "https://jobs.example/apply#confirmation" })).toBe(false);
+    expect(await waitForConfirmation(docWithHidden, 0, { href: () => "https://jobs.example/apply/confirmation" })).toBe(true);
+    expect(await waitForConfirmation(docWithHidden, 0, { href: () => "https://jobs.example/apply#!/thank-you" })).toBe(true);
+  });
 });
 
 describe("async submit confirmation observer", () => {
@@ -247,12 +371,16 @@ describe("async submit confirmation observer", () => {
     expect(SUBMIT_CONFIRM_TIMEOUT_MS).toBeLessThan(FRAME_REPLY_MS);
   });
 
-  test("looksConfirmedUrl matches confirmation routes and rejects normal form routes", () => {
+  test("looksConfirmedUrl matches confirmation routes and rejects normal form routes and validation hash anchors", () => {
     expect(looksConfirmedUrl("https://boards.greenhouse.io/acme/jobs/123/confirmation")).toBe(true);
     expect(looksConfirmedUrl("https://jobs.lever.co/acme/123/thanks")).toBe(true);
     expect(looksConfirmedUrl("https://jobs.ashbyhq.com/acme/123/application/submitted")).toBe(true);
     expect(looksConfirmedUrl("https://company.example/careers/thank-you")).toBe(true);
     expect(looksConfirmedUrl("https://company.example/apply#/confirmation")).toBe(true);
+    expect(looksConfirmedUrl("https://company.example/apply#!/thank-you?id=42")).toBe(true);
+    expect(looksConfirmedUrl("https://company.example/apply#confirmation")).toBe(false);
+    expect(looksConfirmedUrl("https://company.example/apply#email-confirmation")).toBe(false);
+    expect(looksConfirmedUrl("https://company.example/apply#submitted")).toBe(false);
     expect(looksConfirmedUrl("https://company.example/apply/step-2")).toBe(false);
     expect(looksConfirmedUrl("https://company.example/apply/error")).toBe(false);
     expect(looksConfirmedUrl("not a url")).toBe(false);
@@ -458,6 +586,144 @@ describe("async submit confirmation observer", () => {
     expect(ok).toBe(false);
     expect(disconnected).toBe(true);
   });
+
+  test("confirmationFromMutations ignores hidden templates and accepts newly added or revealed confirmation elements", () => {
+    const makeEl = (
+      tagName: string,
+      text: string,
+      opts: { attrs?: Record<string, string>; style?: Record<string, string>; parent?: object | null; childNodes?: object[] } = {},
+    ) => {
+      const attrs = opts.attrs ?? {};
+      const style = opts.style ?? {};
+      return {
+        nodeType: 1,
+        tagName,
+        textContent: text,
+        innerText: text,
+        childNodes: opts.childNodes ?? [],
+        hasAttribute: (k: string) => k in attrs,
+        getAttribute: (k: string) => attrs[k] ?? null,
+        parentElement: opts.parent ?? null,
+        ownerDocument: { defaultView: { getComputedStyle: () => style } },
+      };
+    };
+
+    // Hidden <template>, hidden attr, aria-hidden, and display:none nodes must be rejected.
+    const tpl = makeEl("TEMPLATE", "Thank you for your application");
+    const hiddenEl = makeEl("DIV", "Thank you for your application", { attrs: { hidden: "" } });
+    const ariaHiddenEl = makeEl("DIV", "Thank you for your application", { attrs: { "aria-hidden": "true" } });
+    const noneEl = makeEl("DIV", "Thank you for your application", { style: { display: "none" } });
+    expect(confirmationFromMutations([{ type: "childList", addedNodes: [tpl, hiddenEl, ariaHiddenEl, noneEl] } as unknown as MutationRecord])).toBe(false);
+
+    // Newly added rendered banner confirms.
+    const banner = makeEl("DIV", "Thank you for your application!", { style: { display: "block" } });
+    expect(confirmationFromMutations([{ type: "childList", addedNodes: [banner] } as unknown as MutationRecord])).toBe(true);
+
+    // characterData mutation confirms only when parent element is rendered.
+    const hiddenText = { nodeType: 3, textContent: "Your application has been submitted", parentElement: noneEl };
+    expect(confirmationFromMutations([{ type: "characterData", target: hiddenText } as unknown as MutationRecord])).toBe(false);
+    const visibleText = { nodeType: 3, textContent: "Your application has been submitted", parentElement: makeEl("P", "") };
+    expect(confirmationFromMutations([{ type: "characterData", target: visibleText } as unknown as MutationRecord])).toBe(true);
+
+    // Attribute reveal on an ancestor container (CSS class toggle) walks rendered descendants while skipping still-hidden siblings.
+    const revealedChild = makeEl("P", "We have received your application", { style: { display: "block" } });
+    const stillHiddenChild = makeEl("DIV", "Thank you for your application", { attrs: { hidden: "" } });
+    const modal = makeEl("DIV", "", { style: { display: "block" }, childNodes: [stillHiddenChild, revealedChild] });
+    expect(confirmationFromMutations([{ type: "attributes", attributeName: "class", target: modal } as unknown as MutationRecord])).toBe(true);
+
+    // Container whose only confirmation child is still hidden does not confirm.
+    const stillHiddenModal = makeEl("DIV", "", { style: { display: "block" }, childNodes: [stillHiddenChild] });
+    expect(confirmationFromMutations([{ type: "attributes", attributeName: "class", target: stillHiddenModal } as unknown as MutationRecord])).toBe(false);
+  });
+
+  test("observeSubmitConfirmation ignores pre-existing body text on unrelated mutations and rejects validation hash anchors or pre-existing /confirmation routes", async () => {
+    const callbacks: Array<(records?: MutationRecord[]) => void> = [];
+    class RecordMO {
+      constructor(cb: (records?: MutationRecord[]) => void) { callbacks.push(cb); }
+      observe(): void {}
+      disconnect(): void {}
+      takeRecords(): MutationRecord[] { return []; }
+    }
+
+    // Document already contains pre-existing confirmation text in body before click.
+    const doc = {
+      body: { innerText: "Thank you for your application (example preview)" },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    // 1. Unrelated post-click mutation + validation hash anchor (#email-confirmation) must NOT confirm.
+    let href = "https://jobs.example/acme/apply";
+    const obs1 = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: href,
+      href: () => href,
+      timeoutMs: 50,
+      pollMs: 15,
+      MutationObserver: RecordMO as unknown as typeof MutationObserver,
+    });
+    const errorNode = {
+      nodeType: 1,
+      tagName: "DIV",
+      textContent: "Please enter a valid email",
+      innerText: "Please enter a valid email",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      parentElement: null,
+    };
+    href = "https://jobs.example/acme/apply#email-confirmation";
+    for (const cb of callbacks) cb([{ type: "childList", addedNodes: [errorNode] } as unknown as MutationRecord]);
+    expect(await obs1.wait()).toBe(false);
+
+    // 2. Starting on an existing /confirmation review route and changing query/hash must NOT confirm.
+    callbacks.length = 0;
+    let reviewHref = "https://jobs.example/acme/apply/confirmation";
+    const obs2 = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: reviewHref,
+      href: () => reviewHref,
+      timeoutMs: 40,
+      pollMs: 15,
+      MutationObserver: RecordMO as unknown as typeof MutationObserver,
+    });
+    reviewHref = "https://jobs.example/acme/apply/confirmation?error=missing_phone";
+    expect(await obs2.wait()).toBe(false);
+  });
+
+  test("observeSubmitConfirmation detects false-to-true rendered DOM transitions across click even without MutationObserver records", async () => {
+    class NoopMO {
+      observe(): void {}
+      disconnect(): void {}
+    }
+
+    // Document has no confirmation text before click, then renders confirmation text during/after click.
+    let bodyText = "Application form";
+    const doc = {
+      body: { get innerText() { return bodyText; } },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const obs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 100,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    bodyText = "Thank you for your application! We have received your application.";
+    expect(await obs.wait()).toBe(true);
+
+    // Pre-existing confirmation text before click must still NOT confirm with a no-op observer.
+    const preExistingObs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 40,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    expect(await preExistingObs.wait()).toBe(false);
+  });
 });
 
 describe("submitThisPage async confirmation and unconfirmed recovery", () => {
@@ -465,15 +731,17 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
   const g = globalThis as Record<string, unknown>;
   const saved = { chrome: g.chrome, HTMLElement: g.HTMLElement };
   const page = createFakePage("https://jobs.example/acme/apply", ["Full Name", "Email", "Phone"], null);
-  const sent: Array<{ type?: string; url?: string }> = [];
+  const sent: Array<{ type?: string; url?: string; abort?: boolean }> = [];
   let listener: Listener | undefined;
   let bodyText = "Application form";
   let clickCount = 0;
   let onButtonClick: () => void = () => {};
+  let submitBeginReply: () => Promise<unknown> | unknown = () => ({ ok: true });
   const moCallbacks = new Set<() => void>();
 
   class FakeHtmlElement {
     attrs: Record<string, string> = {};
+    isConnected = true;
     constructor(public textContent: string) {}
     getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
     setAttribute(k: string, v: string): void { this.attrs[k] = v; }
@@ -513,9 +781,10 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     g.chrome = {
       runtime: {
         onMessage: { addListener(cb: Listener) { listener = cb; } },
-        sendMessage(msg: { type?: string; url?: string }) {
+        sendMessage(msg: { type?: string; url?: string; abort?: boolean }) {
           sent.push(msg);
           if (msg.type === "getBank") return Promise.resolve({ bank: emptyBank() });
+          if (msg.type === "submitBegin") return Promise.resolve(submitBeginReply());
           if (msg.type === "appliedSignal") {
             return Promise.resolve({ offer: { key: "gh:acme:1", company: "Acme", title: "Engineer" } });
           }
@@ -637,4 +906,477 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(afterNav).toEqual({ sent: true });
     expect(clickCount).toBe(4);
   }, 25_000);
+
+  test("concurrent submitThisPage calls produce at most one submitBegin and one click", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    submitButton.isConnected = true;
+    let releaseBegin!: () => void;
+    submitBeginReply = () => new Promise(resolve => { releaseBegin = () => resolve({ ok: true }); });
+    onButtonClick = () => {
+      // A real DOM change always queues a MutationObserver record; the submit observer counts only post-click deltas.
+      bodyText = "Thank you for your application!";
+      for (const cb of [...moCallbacks]) cb();
+    };
+
+    const p1 = callSubmitPage();
+    await new Promise(r => setTimeout(r, 10));
+    const p2 = callSubmitPage();
+    const r2 = await p2;
+    expect(r2.sent).toBe(false);
+    expect(r2.code).toBe("pending");
+    releaseBegin();
+    const r1 = await p1;
+    expect(r1).toEqual({ sent: true });
+    expect(sent.filter(m => m.type === "submitBegin").length).toBe(1);
+    expect(clickCount).toBe(1);
+    submitBeginReply = () => ({ ok: true });
+  });
+
+  test("DOM mutation or URL change during submitBegin aborts before click and releases pending lock", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    submitButton.isConnected = true;
+    const origHref = page.view.location.href;
+
+    // 1) Target detached during submitBegin
+    submitBeginReply = () => {
+      submitButton.isConnected = false;
+      return { ok: true };
+    };
+    const detachedRes = await callSubmitPage();
+    expect(detachedRes.sent).toBe(false);
+    expect(detachedRes.code).toBe("controls");
+    expect(clickCount).toBe(0);
+    expect(sent.some(m => m.type === "submitClear" && m.abort === true)).toBe(true);
+
+    // 2) URL changed during submitBegin
+    sent.length = 0;
+    submitButton.isConnected = true;
+    submitBeginReply = () => {
+      page.view.location.href = "https://jobs.example/acme/other-step";
+      return { ok: true };
+    };
+    const navRes = await callSubmitPage();
+    expect(navRes.sent).toBe(false);
+    expect(navRes.code).toBe("controls");
+    expect(clickCount).toBe(0);
+    expect(sent.some(m => m.type === "submitClear" && m.abort === true)).toBe(true);
+
+    page.view.location.href = origHref;
+    submitBeginReply = () => ({ ok: true });
+  });
+
+  test("pending rejection does not set submitUnconfirmed, and local submitUnconfirmed expires after SUBMIT_PENDING_TTL_MS", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    submitButton.isConnected = true;
+
+    // Frame rejected with code: "pending" must not lock itself locally as unconfirmed.
+    submitBeginReply = () => ({ ok: false, code: "pending", detail: "A submit is already in progress.", expires: Date.now() + SUBMIT_PENDING_TTL_MS });
+    const pendRes = await callSubmitPage();
+    expect(pendRes.sent).toBe(false);
+    expect(pendRes.code).toBe("pending");
+    expect(clickCount).toBe(0);
+
+    // Once the other frame finishes, this frame can submit immediately without needing an edit.
+    submitBeginReply = () => ({ ok: true });
+    onButtonClick = () => { bodyText = "Thank you for your application!"; for (const cb of [...moCallbacks]) cb(); };
+    const afterPend = await callSubmitPage();
+    expect(afterPend).toEqual({ sent: true });
+    expect(clickCount).toBe(1);
+
+    // Rejection with code: "unconfirmed" sets local submitUnconfirmed bounded by SUBMIT_PENDING_TTL_MS,
+    // which auto-expires when Date.now() >= submitUnconfirmedExpires.
+    const origNow = Date.now;
+    let fakeNow = origNow();
+    Date.now = () => fakeNow;
+    try {
+      bodyText = "Application form";
+      clickCount = 0;
+      submitBeginReply = () => ({ ok: false, code: "unconfirmed", detail: "Unconfirmed.", expires: fakeNow + SUBMIT_PENDING_TTL_MS });
+      const unconfRes = await callSubmitPage();
+      expect(unconfRes.sent).toBe(false);
+      expect(unconfRes.code).toBe("unconfirmed");
+
+      // Still locked before expiry (even if background would allow it).
+      submitBeginReply = () => ({ ok: true });
+      const stillLocked = await callSubmitPage();
+      expect(stillLocked.sent).toBe(false);
+      expect(stillLocked.code).toBe("unconfirmed");
+      expect(clickCount).toBe(0);
+
+      // Advance clock past SUBMIT_PENDING_TTL_MS -> local lock auto-expires.
+      fakeNow += SUBMIT_PENDING_TTL_MS;
+      onButtonClick = () => { bodyText = "Thank you for your application!"; for (const cb of [...moCallbacks]) cb(); };
+      const unlocked = await callSubmitPage();
+      expect(unlocked).toEqual({ sent: true });
+      expect(clickCount).toBe(1);
+    } finally {
+      Date.now = origNow;
+      submitBeginReply = () => ({ ok: true });
+    }
+  });
+});
+
+describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
+  // A form that already shows a confirmation phrase before the click ("You will get an email once your application
+  // has been submitted") must not count as confirmed when the click only toggles a class on that form or re-renders it.
+  const el = (text: string, kids: object[] = []) => {
+    const node: Record<string, unknown> = {
+      nodeType: 1, tagName: "DIV", textContent: text, innerText: text, childNodes: kids,
+      hasAttribute: () => false, getAttribute: () => null, parentElement: null,
+      ownerDocument: { defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) } },
+    };
+    return node;
+  };
+  const textNode = (t: string, parent: object) => ({ nodeType: 3, textContent: t, parentElement: parent });
+  function setup(bodyKids: () => object[]) {
+    const callbacks: Array<(records?: MutationRecord[]) => void> = [];
+    class RecordMO {
+      constructor(cb: (records?: MutationRecord[]) => void) { callbacks.push(cb); }
+      observe(): void {}
+      disconnect(): void {}
+      takeRecords(): MutationRecord[] { return []; }
+    }
+    const body = { nodeType: 1, tagName: "BODY", hasAttribute: () => false, getAttribute: () => null, parentElement: null,
+      get childNodes() { return bodyKids(); },
+      get textContent() { return ""; },
+      ownerDocument: { defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) } } };
+    const doc = { body, querySelectorAll: () => [] } as unknown as Document;
+    return { callbacks, doc, MO: RecordMO as unknown as typeof MutationObserver };
+  }
+  const NOTE = "We email you once your application has been submitted.";
+
+  test("a class toggle on a form that already shows the phrase does not confirm", async () => {
+    const form = el("");
+    form.childNodes = [textNode(NOTE, form)];
+    const { callbacks, doc, MO } = setup(() => [form]);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 80, pollMs: 0, MutationObserver: MO });
+    for (const cb of callbacks) cb([{ type: "attributes", attributeName: "class", target: form } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(false);
+  });
+
+  test("a re-render that adds the same pre-existing phrase does not confirm", async () => {
+    let form = el("");
+    form.childNodes = [textNode(NOTE, form)];
+    const { callbacks, doc, MO } = setup(() => [form]);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 80, pollMs: 0, MutationObserver: MO });
+    const fresh = el("");
+    fresh.childNodes = [textNode(NOTE, fresh)];
+    form = fresh;
+    for (const cb of callbacks) cb([{ type: "childList", addedNodes: [fresh], target: doc.body } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(false);
+  });
+
+  test("a new confirmation beside the pre-existing phrase still confirms", async () => {
+    const form = el("");
+    form.childNodes = [textNode(NOTE, form)];
+    let kids: object[] = [form];
+    const { callbacks, doc, MO } = setup(() => kids);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 500, pollMs: 0, MutationObserver: MO });
+    const banner = el("");
+    banner.childNodes = [textNode("Thank you for your application!", banner)];
+    kids = [form, banner];
+    for (const cb of callbacks) cb([{ type: "childList", addedNodes: [banner], target: doc.body } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(true);
+  });
+
+  test("a confirmation that replaces the pre-existing phrase confirms (same phrase count, different phrase)", async () => {
+    const form = el("");
+    form.childNodes = [textNode(NOTE, form)];
+    let kids: object[] = [form];
+    const { callbacks, doc, MO } = setup(() => kids);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 500, pollMs: 0, MutationObserver: MO });
+    const banner = el("");
+    banner.childNodes = [textNode("Thank you for your application!", banner)];
+    kids = [banner];
+    for (const cb of callbacks) cb([{ type: "childList", addedNodes: [banner], target: doc.body } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(true);
+  });
+
+  test("with no pre-existing phrase a revealed confirmation confirms", async () => {
+    const form = el("");
+    form.childNodes = [textNode("Application form", form)];
+    const { callbacks, doc, MO } = setup(() => [form]);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 500, pollMs: 0, MutationObserver: MO });
+    form.childNodes = [textNode("Your application has been submitted", form)];
+    for (const cb of callbacks) cb([{ type: "characterData", target: form.childNodes[0] } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(true);
+  });
+});
+
+describe("shared readback verifier (readback.ts)", () => {
+  function baseInfo(overrides: Partial<FieldInfo>): FieldInfo {
+    return {
+      kind: "text",
+      label: "Field",
+      name: "",
+      autocomplete: "",
+      automationId: "",
+      options: [],
+      required: false,
+      value: [],
+      ...overrides,
+    };
+  }
+
+  function makeEl(localName: string, init: Record<string, unknown> = {}): HTMLElement {
+    const attrs: Record<string, string> = {};
+    const el: Record<string, unknown> = {
+      nodeType: 1,
+      localName,
+      isConnected: true,
+      style: {},
+      attrs,
+      getAttribute(k: string) { return attrs[k] ?? null; },
+      setAttribute(k: string, v: string) { attrs[k] = String(v); },
+      removeAttribute(k: string) { delete attrs[k]; },
+      hasAttribute(k: string) { return k in attrs; },
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      parentElement: null,
+    };
+    Object.defineProperties(el, Object.getOwnPropertyDescriptors(init));
+    return el as unknown as HTMLElement;
+  }
+
+  function makeWorkdayFileInput(opts: {
+    files?: Array<{ name: string; size: number }>;
+    mark?: string;
+    itemCount: number;
+  }): FieldRef {
+    let items = opts.itemCount;
+    const group = {
+      querySelector: (sel: string) => (sel.includes("attachments-FileUpload") || sel.includes("select-files") ? {} : null),
+      querySelectorAll: (sel: string) => (sel.includes("file-upload-item") ? Array.from({ length: items }, () => ({})) : []),
+    };
+    const el = makeEl("input", {
+      type: "file",
+      files: opts.files ?? [],
+      closest: (sel: string) => (sel === "[role=group]" ? group : null),
+    });
+    if (opts.mark !== undefined) el.setAttribute("data-vani-file", opts.mark);
+    (el as unknown as { setItemCount: (n: number) => void }).setItemCount = (n: number) => { items = n; };
+    return {
+      info: baseInfo({ kind: "file", label: "Cover Letter", required: true }),
+      els: [el],
+      widget: "native",
+      manual: "",
+    };
+  }
+
+  test("Workday cover-letter file input passes when files[0] matches or when cleared with matching data-vani-file and uploadItems > 0, and fails when item is removed", () => {
+    const expected = { name: "Cover_Letter.pdf", size: 2048 };
+
+    // Direct files[0] match passes both fileAttached and evaluateCoverGate
+    const directRef = makeWorkdayFileInput({ files: [{ name: "Cover_Letter.pdf", size: 2048 }], itemCount: 0 });
+    expect(fileAttached(directRef.els[0]!, expected)).toBe(true);
+    expect(evaluateCoverGate([directRef], expected)).toBe("attached");
+
+    // Workday clears input.files and renders file-upload-item
+    const asyncRef = makeWorkdayFileInput({ files: [], mark: "Cover_Letter.pdf\t2048", itemCount: 1 });
+    expect(fileAttached(asyncRef.els[0]!, expected)).toBe(true);
+    expect(evaluateWrites([asyncRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: true }]);
+    expect(evaluateCoverGate([asyncRef], expected)).toBe("attached");
+
+    // User removes the upload item -> uploadItems === 0 -> missing and readback held: false
+    (asyncRef.els[0] as unknown as { setItemCount: (n: number) => void }).setItemCount(0);
+    expect(fileAttached(asyncRef.els[0]!, expected)).toBe(false);
+    expect(evaluateWrites([asyncRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: false }]);
+    expect(evaluateCoverGate([asyncRef], expected)).toBe("missing");
+
+    // Mismatched file name or byte size fails evaluateCoverGate
+    const wrongRef = makeWorkdayFileInput({ files: [], mark: "Resume.pdf\t2048", itemCount: 1 });
+    expect(evaluateCoverGate([wrongRef], expected)).toBe("missing");
+  });
+
+  test("drafted select, radio group, and ARIA choice fields use readRefValue and detect silent page resets", () => {
+    // 1. Native <select>
+    let selectedIndex = 1;
+    const selectEl = makeEl("select", {
+      multiple: false,
+      options: [{ value: "", text: "Select..." }, { value: "yes", text: "Yes" }, { value: "no", text: "No" }],
+      get selectedIndex() { return selectedIndex; },
+      get value() { return selectedIndex === 1 ? "yes" : selectedIndex === 2 ? "no" : ""; },
+    });
+    selectEl.setAttribute("data-vani-draft", "1");
+    selectEl.setAttribute(DRAFT_VALUE_ATTR, JSON.stringify(["Yes"]));
+    const selectRef: FieldRef = {
+      info: baseInfo({ kind: "select", label: "Work Authorization" }),
+      els: [selectEl],
+      widget: "native",
+      manual: "",
+    };
+    expect(evaluateWrites([selectRef], new WeakSet())).toEqual([{ label: "Work Authorization", held: true }]);
+    selectedIndex = 0; // silent ATS reset
+    expect(evaluateWrites([selectRef], new WeakSet())).toEqual([{ label: "Work Authorization", held: false }]);
+
+    // 2. Native radio group
+    const r1 = makeEl("input", { type: "radio", checked: true, value: "Full-time", labels: [] });
+    r1.setAttribute("aria-label", "Full-time");
+    const r2 = makeEl("input", { type: "radio", checked: false, value: "Contract", labels: [] });
+    r2.setAttribute("aria-label", "Contract");
+    r1.setAttribute("data-vani-draft", "1");
+    r1.setAttribute(DRAFT_VALUE_ATTR, JSON.stringify(["Full-time"]));
+    const radioRef: FieldRef = {
+      info: baseInfo({ kind: "radio", label: "Employment Type" }),
+      els: [r1, r2],
+      widget: "native",
+      manual: "",
+    };
+    expect(evaluateWrites([radioRef], new WeakSet())).toEqual([{ label: "Employment Type", held: true }]);
+    (r1 as unknown as { checked: boolean }).checked = false;
+    expect(evaluateWrites([radioRef], new WeakSet())).toEqual([{ label: "Employment Type", held: false }]);
+    // User switches selection to r2 -> tracked in userEdited -> held: true
+    (r2 as unknown as { checked: boolean }).checked = true;
+    expect(evaluateWrites([radioRef], new WeakSet([r2]))).toEqual([{ label: "Employment Type", held: true }]);
+
+    // 3. ARIA radio group
+    const a1 = makeEl("div", { textContent: "Remote" });
+    a1.setAttribute("aria-label", "Remote");
+    a1.setAttribute("aria-checked", "true");
+    a1.setAttribute("data-vani-draft", "1");
+    a1.setAttribute(DRAFT_VALUE_ATTR, JSON.stringify(["Remote"]));
+    const a2 = makeEl("div", { textContent: "Onsite" });
+    a2.setAttribute("aria-label", "Onsite");
+    a2.setAttribute("aria-checked", "false");
+    const ariaRef: FieldRef = {
+      info: baseInfo({ kind: "radio", label: "Work Mode" }),
+      els: [a1, a2],
+      widget: "aria-radio",
+      manual: "",
+    };
+    expect(evaluateWrites([ariaRef], new WeakSet())).toEqual([{ label: "Work Mode", held: true }]);
+    a1.setAttribute("aria-checked", "false");
+    a2.setAttribute("aria-checked", "true");
+    expect(evaluateWrites([ariaRef], new WeakSet())).toEqual([{ label: "Work Mode", held: false }]);
+  });
+
+  test("user-edited drafted text, textarea, and contenteditable return held: true while preserving draftOffer EDITED_NOTE and savedForReview", () => {
+    const ta = makeEl("textarea", { value: "Initial draft", maxLength: -1 });
+    ta.setAttribute("data-vani-draft", "1");
+    ta.setAttribute("data-vani-draft-text", "Initial draft");
+    const taRef: FieldRef = {
+      info: baseInfo({ kind: "textarea", label: "Why Acme?", value: ["Initial draft"], drafted: true, draftText: "Initial draft" }),
+      els: [ta],
+      widget: "native",
+      manual: "",
+    };
+
+    // Untouched draft matches
+    expect(evaluateWrites([taRef], new WeakSet())).toEqual([{ label: "Why Acme?", held: true }]);
+
+    // Silent page reset without user edit fails readback
+    (ta as unknown as { value: string }).value = "";
+    expect(evaluateWrites([taRef], new WeakSet())).toEqual([{ label: "Why Acme?", held: false }]);
+
+    // User edits the draft -> passes readback, keeps data-vani-draft="1" and data-vani-draft-text intact
+    (ta as unknown as { value: string }).value = "My edited answer about Acme.";
+    const edited = new WeakSet<Element>([ta]);
+    expect(evaluateWrites([taRef], edited)).toEqual([{ label: "Why Acme?", held: true }]);
+    expect(ta.getAttribute("data-vani-draft")).toBe("1");
+    expect(ta.getAttribute("data-vani-draft-text")).toBe("Initial draft");
+
+    // Suggest draftOffer still reports EDITED_NOTE and bank savedForReview stays true
+    const offer = draftOffer(
+      { ...taRef.info, value: ["My edited answer about Acme."], drafted: true, draftText: "Initial draft" },
+      "",
+      500,
+    );
+    expect(offer.note).toBe("You edited this draft. Nothing is replaced until you confirm.");
+    expect(savedForReview({ kind: "textarea", drafted: true }, ["My edited answer about Acme."], false, false)).toBe(true);
+
+    // Contenteditable edited via child node -> noteDraftUserEdit marks enclosing drafted host
+    const ce = makeEl("div", { textContent: "Draft cover body" });
+    ce.setAttribute("data-vani-draft", "1");
+    ce.setAttribute("data-vani-draft-text", "Draft cover body");
+    const child = makeEl("p", {
+      textContent: "Edited cover body",
+      closest: (sel: string) => (sel === "[data-vani-draft='1']" ? ce : null),
+    });
+    const ceRef: FieldRef = {
+      info: baseInfo({ kind: "textarea", label: "Cover Letter Body" }),
+      els: [ce],
+      widget: "contenteditable",
+      manual: "",
+    };
+    (ce as unknown as { textContent: string }).textContent = "Edited cover body";
+    noteDraftUserEdit(child);
+    expect(evaluateWrites([ceRef])).toEqual([{ label: "Cover Letter Body", held: true }]);
+
+    // Re-writing via clearDraftUserEdit resets user-edited status so a later silent reset blocks again
+    clearDraftUserEdit(ceRef);
+    expect(evaluateWrites([ceRef])).toEqual([{ label: "Cover Letter Body", held: false }]);
+
+    // insertDraft clears prior user-edited tracking when overwriting
+    const textInput = makeEl("input", {
+      type: "text",
+      value: "User text",
+      maxLength: -1,
+      focus: () => {},
+      blur: () => {},
+      dispatchEvent: () => true,
+      ownerDocument: { defaultView: { Event: class { constructor(public type: string) {} }, HTMLInputElement: Object } },
+    });
+    const textRef: FieldRef = {
+      info: baseInfo({ kind: "text", label: "Short Answer" }),
+      els: [textInput],
+      widget: "native",
+      manual: "",
+    };
+    noteDraftUserEdit(textInput);
+    const out = insertDraft(textRef, "Fresh draft", { overwrite: true });
+    expect(out.filled).toBe(true);
+    expect(evaluateWrites([textRef])).toEqual([{ label: "Short Answer", held: true }]);
+    (textInput as unknown as { value: string }).value = "";
+    expect(evaluateWrites([textRef])).toEqual([{ label: "Short Answer", held: false }]);
+  });
+});
+
+describe("observeSubmitConfirmation polls every scoped document against its baseline (integ3/ext3)", () => {
+  class NoopMO {
+    observe(): void {}
+    disconnect(): void {}
+  }
+  const docWith = (get: () => string): Document => ({ body: { get innerText() { return get(); } }, querySelectorAll: () => [] }) as unknown as Document;
+  const opts = (doc: Document, timeoutMs: number) => ({
+    docs: [doc],
+    startHref: "https://jobs.example/acme/apply",
+    href: () => "https://jobs.example/acme/apply",
+    timeoutMs,
+    pollMs: 10,
+    MutationObserver: NoopMO as unknown as typeof MutationObserver,
+  });
+
+  test("a form that already shows one phrase confirms when a second appears with no mutation record", async () => {
+    let text = "Once your application has been submitted we will email you.";
+    const obs = observeSubmitConfirmation(opts(docWith(() => text), 200));
+    text += " Thank you for your application!";
+    expect(await obs.wait()).toBe(true);
+  });
+
+  test("a confirmation that replaces the pre-existing phrase confirms with no mutation record", async () => {
+    let text = "Once your application has been submitted we will email you.";
+    const obs = observeSubmitConfirmation(opts(docWith(() => text), 200));
+    text = "Thank you for your application!";
+    expect(await obs.wait()).toBe(true);
+  });
+
+  test("the same pre-existing phrase re-rendered never confirms", async () => {
+    let text = "Once your application has been submitted we will email you.";
+    const obs = observeSubmitConfirmation(opts(docWith(() => text), 60));
+    text = "Once your application has been submitted we will email you. Please check the phone field.";
+    expect(await obs.wait()).toBe(false);
+  });
+
+  test("an empty or bodiless document never confirms", async () => {
+    const bare = { body: null, querySelectorAll: () => [] } as unknown as Document;
+    expect(await observeSubmitConfirmation(opts(bare, 40)).wait()).toBe(false);
+    expect(await observeSubmitConfirmation(opts(docWith(() => ""), 40)).wait()).toBe(false);
+  });
 });

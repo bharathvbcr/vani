@@ -91,13 +91,11 @@ func loadJarvisIdentityValues(ctx context.Context, cat contacts.Store) ([]string
 		}
 		return nil, fmt.Errorf("owner identity: jarvis list failed: %w", err)
 	}
-	var out []string
-	seen := map[string]bool{}
+	values := map[string]string{}
 	for _, k := range keys {
-		if !contacts.Known(k) || seen[k] {
+		if _, dup := values[k]; dup || !contacts.Known(k) {
 			continue
 		}
-		seen[k] = true
 		v, err := cat.Get(jctx, k)
 		if err != nil {
 			// A listed key whose value is not stored has nothing to redact; every
@@ -107,11 +105,11 @@ func loadJarvisIdentityValues(ctx context.Context, cat contacts.Store) ([]string
 			}
 			return nil, fmt.Errorf("owner identity: jarvis read failed for key %q", k)
 		}
-		if strings.TrimSpace(v) != "" {
-			out = append(out, v)
-		}
+		values[k] = v
 	}
-	return out, nil
+	// The same owner strings the per-command Jarvis read gives the scrubber:
+	// each value, the name parts and profile URLs without their scheme.
+	return jarvisContactStrings(values), nil
 }
 
 // HasIdentifying reports whether text contains any owner-identifying term from

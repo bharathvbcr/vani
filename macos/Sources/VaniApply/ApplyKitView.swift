@@ -51,10 +51,8 @@ struct ApplyKitView: View {
                 row(step)
             }
         }
-        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
+        .cardStyle()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Apply kit for \(job.shareSubject)")
         .sheet(isPresented: $drafting) {
@@ -100,7 +98,8 @@ struct ApplyKitView: View {
             }
             Spacer(minLength: 0)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Step \(step.number): \(step.title)")
     }
 
     private func marker(_ step: ApplyKit.Step) -> some View {

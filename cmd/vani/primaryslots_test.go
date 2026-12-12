@@ -185,8 +185,8 @@ func TestSlotFilterAsksNothingWhenNoSlotIsKept(t *testing.T) {
 		t.Fatalf("err %v, inner asked %v", err, inner.asked)
 	}
 	for n, rd := range a.Slots {
-		if rd.Reading != decide.NotAsked {
-			t.Errorf("slot %s reads %v", n, rd.Reading)
+		if rd.Reading != decide.NotAsked || rd.NotAskedReason != decide.ReasonSlotFiltered || !rd.IsStructuralNotAsked() {
+			t.Errorf("slot %s reads %+v, want NotAsked/slot_filtered", n, rd)
 		}
 	}
 }

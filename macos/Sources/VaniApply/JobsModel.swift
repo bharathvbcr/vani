@@ -630,7 +630,7 @@ final class JobsModel {
     /// This one write always re-lists: which postings the exclusion hides is vani's
     /// matching (company names normalised, and the config's other exclusion lists),
     /// over postings this page does not hold.
-    func excludeCompany(of job: Job, using exclusions: ExclusionsEditor) async {
+    func excludeCompany(of job: Job, using exclusions: ExclusionsEditor, feedback: FeedbackCoordinator? = nil) async {
         let index = jobs.firstIndex { $0.key == job.key }
         if let problem = await exclusions.add(job.company, to: \.companies) {
             actionError = problem
@@ -640,6 +640,19 @@ final class JobsModel {
         if selection == job.key, pageIndex.byKey[job.key] == nil {
             selection = index.flatMap { jobs.isEmpty ? nil : jobs[min($0, jobs.count - 1)].key }
         }
+        let company = job.company
+        feedback?.showUndo(message: "Excluded \u{201C}\(company)\u{201D}.") { [weak self] in
+            guard let self else { return }
+            await self.unexcludeCompany(company, using: exclusions)
+        }
+    }
+
+    func unexcludeCompany(_ company: String, using exclusions: ExclusionsEditor) async {
+        if let problem = await exclusions.remove(company, from: \.companies) {
+            actionError = problem
+            return
+        }
+        await refresh()
     }
 
     /// Takes the single-flight flag for an export, including the alert and the save panel

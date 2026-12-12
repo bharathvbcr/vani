@@ -19,12 +19,21 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // popup.js in the integrated build (484.9 KB and 168.6 KB). The fill lane (#152 contacts over AgentXPC and
   // frame-error classification, #159 async submit confirmation, #102 popup contact concurrency) and the crawler
   // lane then bring the integrated build to content.js 490.9 KB, popup.js 171.9 KB, background.js 120.2 KB
-  // (782.9 KB total), so each ceiling keeps ~10 KB headroom.
-  "content.js": 501 * KB,
-  "popup.js": 182 * KB,
-  "background.js": 130 * KB,
+  // (782.9 KB total), so each ceiling keeps ~10 KB headroom. Main at ef1a0d30 built content.js at 496.3 KB and
+  // background.js at 128.8 KB. The second Stitch batch (integrate/stitch-20261212b, 2026-12-12) adds the ext-ui lane
+  // (#270 measured tooltip placement, #278 notice announcements and focus restore, #291, #292 runtime lifecycle and
+  // deferred boot, #337 button states), the ext-visibility lane (#340 CSS visibility filter, #328 committed combobox
+  // values, the LinkedIn hidden-text walk), the ext-submit lane (#331 post-click mutation deltas and origin-pinned
+  // post-redirect checks, #334 submit revalidation and lock lifecycle) and the ext-session lane (#341 posting-scoped
+  // tab job context and the shared session map store, #354 port and contacts-lane budgets, #279 live contacts, #296
+  // pinned resume preview). Measured together (dist-chrome and dist-safari identical): content.js 529,004 B
+  // (516.6 KB), popup.js 180,013 B (175.8 KB), background.js 146,583 B (143.1 KB), total 855,600 B (835.6 KB).
+  // Each ceiling below is the measurement plus ~10 KB, rounded up to a whole KB.
+  "content.js": 527 * KB,
+  "popup.js": 186 * KB,
+  "background.js": 154 * KB,
 };
-const TOTAL_BUDGET_BYTES = 813 * KB;
+const TOTAL_BUDGET_BYTES = 846 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [
@@ -67,7 +76,9 @@ describe("built bundles", () => {
 
     test(`${dist} minified bundles stay under size ceilings`, () => {
       const limits: Record<string, number> = {
-        "content.js": 520 * 1024,
+        // content.js measured 529,004 B with the second Stitch batch (see BUDGET_BYTES): 520 KB left 3.4 KB, below
+        // the 527 KB budget, so this coarse ceiling moves to the next round 10 KB.
+        "content.js": 530 * 1024,
         "popup.js": 370 * 1024,
         "background.js": 170 * 1024,
         "content-boot.js": 2 * 1024,

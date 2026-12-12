@@ -687,3 +687,67 @@ describe("react, swift, spark and rust are skills only when they are not prose",
     expect(prose.score).toBe(plain.score);
   });
 });
+
+describe("on-site dealbreakers reuse workplace negation stripping", () => {
+  const ONSITE_DEALBREAKER = "Strictly On-site requirement";
+
+  for (const text of [
+    "No remote work for this position.",
+    "On-site only; remote work is not available.",
+    "Strictly in office; candidates cannot work remotely.",
+    "Must be willing to relocate (not remote).",
+    "Strictly on-site position at headquarters.",
+    "Onsite only role in Austin.",
+    "Must be willing to relocate to San Francisco.",
+  ]) {
+    test(`flags: ${text}`, () => {
+      expect(detectDealbreakers(text, DEFAULT_PROFILE)).toContain(ONSITE_DEALBREAKER);
+    });
+  }
+
+  for (const description of [
+    "Build Go, Rust, and Kubernetes services on GCP. No remote.",
+    "Build Go, Rust, and Kubernetes services on GCP. On-site only; remote work is not available.",
+    "Build Go, Rust, and Kubernetes services on GCP. Strictly in office; not eligible for remote work.",
+    "Build Go, Rust, and Kubernetes services on GCP. Must be willing to relocate (not remote).",
+  ]) {
+    test(`evaluateRelevance penalizes and marks mismatch_domain: ${description}`, () => {
+      const r = evaluateRelevance({
+        title: "Senior Backend Engineer",
+        company: "Acme Corp",
+        description,
+      });
+      expect(r.dealbreakers).toContain(ONSITE_DEALBREAKER);
+      expect(r.fit).toBe("mismatch_domain");
+      expect(r.score).toBeLessThan(60);
+    });
+  }
+
+  for (const text of [
+    "100% remote role anywhere in the US.",
+    "Remote, no on-site requirement.",
+    "Hybrid schedule: 2 days in office, 3 days remote.",
+    "Hybrid; remote work is not available.",
+    "On-site in Austin, TX.",
+  ]) {
+    test(`does not flag: ${text}`, () => {
+      expect(detectDealbreakers(text, DEFAULT_PROFILE)).not.toContain(ONSITE_DEALBREAKER);
+    });
+  }
+
+  test("bypasses on-site dealbreaker when preferredLocation is set or openToRemote is false", () => {
+    const text = "On-site only; no remote work offered. Must be willing to relocate.";
+    expect(detectDealbreakers(text, { ...DEFAULT_PROFILE, preferredLocation: "Austin, TX" })).toEqual([]);
+    expect(detectDealbreakers(text, { ...DEFAULT_PROFILE, openToRemote: false })).toEqual([]);
+
+    const withLocation = evaluateRelevance(
+      {
+        title: "Senior Backend Engineer",
+        description: `Build Go, Rust, and Kubernetes services on GCP. ${text}`,
+      },
+      { preferredLocation: "Austin, TX" },
+    );
+    expect(withLocation.dealbreakers).toEqual([]);
+    expect(withLocation.fit).toBe("strong_fit");
+  });
+});

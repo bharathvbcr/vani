@@ -531,6 +531,10 @@ type boardsReport struct {
 	// stalePrefixes is the complete set of stale board key prefixes computed
 	// from boardHealth without maxStaleListed truncation. Never written.
 	stalePrefixes map[string]bool
+	// stalePrefixesComputed records that stalePrefixes was computed in memory
+	// from boardHealth for this run, distinguishing zero stale boards from an
+	// uncomputed report. Never written.
+	stalePrefixesComputed bool
 }
 
 // boardReport is one board in one run.
@@ -548,6 +552,10 @@ type boardReport struct {
 	// bounded line (it names the board, a search term or a posting's path,
 	// never a description).
 	Error string `json:"error,omitempty"`
+	// BoardNotFound is true when the board's listing failed with
+	// srcutil.ErrBoardNotFound (the ATS answered 404 for the board itself).
+	// Additive.
+	BoardNotFound bool `json:"board_not_found,omitempty"`
 	// Deferred is new Workday rows past the detail cap: not stored, and their
 	// absence does not age them.
 	Deferred int `json:"deferred,omitempty"`
