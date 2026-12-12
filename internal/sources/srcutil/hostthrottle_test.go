@@ -609,3 +609,230 @@ func TestHostBlocked(t *testing.T) {
 		t.Errorf("other host: %v", err)
 	}
 }
+
+func TestAdmitHostBlockedCoolingProbeAndCancel(t *testing.T) {
+	const rawURL = "https://admit.test/jobs"
+
+	t.Run("no throttle and open host", func(t *testing.T) {
+		if err := AdmitHost(context.Background(), "admit.test", "GET", rawURL); err != nil {
+			t.Fatalf("no throttle: %v", err)
+		}
+		th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
+		run := WithHostThrottle(context.Background(), th)
+		if err := AdmitHost(run, "admit.test", "GET", rawURL); err != nil {
+			t.Fatalf("open host: %v", err)
+		}
+	})
+
+	t.Run("blocked host and loaded cooldown window", func(t *testing.T) {
+		noWait(t)
+		clk := &fakeClock{t: t0}
+		prior := map[string]HostCooldown{"admit.test": {Runs: 3, Last: t0.Add(-10 * time.Minute)}}
+		th := NewHostThrottle(prior, clk.now)
+		run := WithHostThrottle(context.Background(), th)
+		err := AdmitHost(run, "ADMIT.test", "GET", rawURL)
+		var rl *RateLimitedError
+		if !errors.Is(err, ErrRateLimited) || !errors.As(err, &rl) || !rl.noRequest || rl.Path != "/jobs" {
+			t.Fatalf("loaded cooldown window: got %v, want noRequest *RateLimitedError", err)
+		}
+
+		// Past window: probe fails 429 -> hostBlocked -> AdmitHost refuses.
+		late := &fakeClock{t: t0.Add(21 * time.Minute)}
+		th = NewHostThrottle(prior, late.now)
+		run = WithHostThrottle(context.Background(), th)
+		wantWhy(t, getFrom(run, newFakeHosts(always429), "admit.test"), "probed once")
+		err = AdmitHost(run, "admit.test", "GET", rawURL)
+		if !errors.Is(err, ErrRateLimited) || !errors.As(err, &rl) || !rl.noRequest || !strings.Contains(rl.Why, "probed once") {
+			t.Fatalf("hostBlocked: got %v, want blocked *RateLimitedError", err)
+		}
+	})
+
+	t.Run("waits out in-run cooling within retry budgets", func(t *testing.T) {
+		clk := &fakeClock{t: t0}
+		waits := clockedWait(t, clk)
+		noJitter(t)
+		th := NewHostThrottle(nil, clk.now)
+		run := WithHostThrottle(WithRunRetryBudget(context.Background(), RunRetryBudget), th)
+		wantWhy(t, getFrom(boardCtx(run), newFakeHosts(always429), "admit.test"), "")
+
+		// Insufficient budget refuses without waiting and keeps host cooling.
+		err := AdmitHost(WithRetryBudget(run, time.Second), "admit.test", "GET", rawURL)
+		var rl *RateLimitedError
+		if !errors.Is(err, ErrRateLimited) || !errors.As(err, &rl) || !strings.Contains(rl.Why, "retry budget is spent") {
+			t.Fatalf("insufficient budget: got %v", err)
+		}
+
+		// Sufficient budget waits out the cooldown and admits.
+		before := len(*waits)
+		if err := AdmitHost(boardCtx(run), "admit.test", "GET", rawURL); err != nil {
+			t.Fatalf("sufficient budget: %v", err)
+		}
+		if len(*waits) != before+1 || (*waits)[before] != inRunDefaultCool {
+			t.Fatalf("waits = %v, want one wait of %v", *waits, inRunDefaultCool)
+		}
+	})
+
+	t.Run("waits for active probe to settle into blocked or open", func(t *testing.T) {
+		noWait(t)
+		for _, tc := range []struct {
+			name      string
+			probeResp srctest.Reply
+			wantRL    bool
+		}{
+			{name: "probe_429_blocks", probeResp: srctest.Reply{Status: 429}, wantRL: true},
+			{name: "probe_200_opens", probeResp: ok200, wantRL: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				entered := make(chan struct{}, 1)
+				release := make(chan struct{})
+				d := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+					entered <- struct{}{}
+					<-release
+					return tc.probeResp, true
+				})
+				prior := map[string]HostCooldown{"admit.test": {Runs: 1, Last: t0.Add(-time.Hour)}}
+				th := NewHostThrottle(prior, (&fakeClock{t: t0}).now)
+				run := WithHostThrottle(context.Background(), th)
+
+				probeDone := make(chan error, 1)
+				go func() {
+					var v struct{ A int }
+					probeDone <- GetJSON(run, d, hostURL("admit.test"), &v)
+				}()
+				<-entered
+
+				admitDone := make(chan error, 1)
+				go func() {
+					admitDone <- AdmitHost(run, "admit.test", "GET", rawURL)
+				}()
+
+				select {
+				case err := <-admitDone:
+					t.Fatalf("AdmitHost returned %v while probe was still active", err)
+				case <-time.After(30 * time.Millisecond):
+				}
+
+				close(release)
+				<-probeDone
+
+				select {
+				case err := <-admitDone:
+					if tc.wantRL {
+						var rl *RateLimitedError
+						if !errors.Is(err, ErrRateLimited) || !errors.As(err, &rl) || !rl.noRequest {
+							t.Fatalf("AdmitHost after 429 probe = %v, want *RateLimitedError", err)
+						}
+					} else if err != nil {
+						t.Fatalf("AdmitHost after 200 probe = %v, want nil", err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("AdmitHost did not wake after probe settled")
+				}
+			})
+		}
+	})
+
+	t.Run("exits immediately on ctx.Done while waiting for probe", func(t *testing.T) {
+		noWait(t)
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		d := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+			entered <- struct{}{}
+			<-release
+			return ok200, true
+		})
+		prior := map[string]HostCooldown{"admit.test": {Runs: 1, Last: t0.Add(-time.Hour)}}
+		th := NewHostThrottle(prior, (&fakeClock{t: t0}).now)
+		run := WithHostThrottle(context.Background(), th)
+
+		probeDone := make(chan error, 1)
+		go func() {
+			var v struct{ A int }
+			probeDone <- GetJSON(run, d, hostURL("admit.test"), &v)
+		}()
+		<-entered
+
+		waitCtx, cancel := context.WithCancel(run)
+		admitDone := make(chan error, 1)
+		go func() {
+			admitDone <- AdmitHost(waitCtx, "admit.test", "GET", rawURL)
+		}()
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+
+		select {
+		case err := <-admitDone:
+			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrRateLimited) {
+				t.Fatalf("AdmitHost on cancel = %v, want context.Canceled only", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("AdmitHost did not exit on ctx.Done()")
+		}
+
+		close(release)
+		<-probeDone
+	})
+}
+
+func TestWatchHostSignalAndCleanup(t *testing.T) {
+	noWait(t)
+
+	// Nil throttle and empty host return a non-closed channel without panicking.
+	select {
+	case <-WatchHost(context.Background(), "watch.test"):
+		t.Fatal("WatchHost without throttle returned closed channel")
+	default:
+	}
+
+	clk := &fakeClock{t: t0}
+	prior := map[string]HostCooldown{"watch.test": {Runs: 1, Last: t0.Add(-time.Hour)}}
+	th := NewHostThrottle(prior, clk.now)
+	run := WithHostThrottle(context.Background(), th)
+
+	// Watcher cancels cleanly before host blocks, removing itself from th.watchers.
+	cancelCtx, cancel := context.WithCancel(run)
+	chCancel := th.WatchHost(cancelCtx, "WATCH.test")
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		th.mu.Lock()
+		n := len(th.watchers["watch.test"])
+		th.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("watcher was not cleaned up after ctx cancel: %d remaining", n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-chCancel:
+		t.Fatal("canceled watcher channel should not be closed")
+	default:
+	}
+
+	// Active watcher closes as soon as host enters hostBlocked.
+	activeCtx, cancelActive := context.WithCancel(run)
+	defer cancelActive()
+	ch := WatchHost(activeCtx, "watch.test")
+	select {
+	case <-ch:
+		t.Fatal("watcher closed before host was blocked")
+	default:
+	}
+
+	wantWhy(t, getFrom(run, newFakeHosts(always429), "watch.test"), "probed once")
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watcher was not closed when host entered hostBlocked")
+	}
+
+	// Watching an already-blocked host returns an already-closed channel immediately.
+	select {
+	case <-th.WatchHost(context.Background(), "watch.test"):
+	default:
+		t.Fatal("WatchHost on already-blocked host did not return closed channel")
+	}
+}
