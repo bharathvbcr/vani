@@ -414,6 +414,22 @@ func Set(dir string, rd Reading) error {
 	return write(dir, setEvent(rd))
 }
 
+// SetIfAbsent records rd only when rd.Key has no live reading in the store
+// under the write lock, and reports whether rd was written. When a reading
+// already exists for rd.Key (current or stale), nothing is written and
+// written is false with a nil error.
+func SetIfAbsent(dir string, rd Reading) (written bool, err error) {
+	err = writeWith(dir, setEvent(rd), func(r replayed) bool {
+		_, exists := r.m[rd.Key]
+		written = !exists
+		return written
+	})
+	if err != nil {
+		return false, err
+	}
+	return written, nil
+}
+
 // Clear removes k's manual reading at now and reports whether there was one.
 // Clearing a posting with no reading writes nothing.
 func Clear(dir string, k posting.Key, now time.Time) (had bool, err error) {

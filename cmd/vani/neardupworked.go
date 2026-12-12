@@ -68,17 +68,21 @@ type workedOn struct {
 	triage   map[posting.Key]bool                 // re-triage readings: protect the copy unless the survivor has its own
 	readings map[posting.Key]manualtriage.Reading // current re-triage readings eligible for carryover
 	// survMarks and survTriage are the marks and current readings read whole,
-	// which release a copy whose only work is a reading. survTriage is also
-	// updated under mu after a successful carryover.
-	survMarks, survTriage map[posting.Key]bool
-	resumes               *resumestore.Store
-	letters               string // the letters directory
+	// which release a copy whose only work is a reading. survHasReading tracks
+	// every survivor that already holds any reading (current or stale) in the
+	// store so repeated copies in the same run do not trigger redundant locked
+	// writes. survTriage and survHasReading are also updated under mu during
+	// carryover.
+	survMarks, survTriage, survHasReading map[posting.Key]bool
+	resumes                               *resumestore.Store
+	letters                               string // the letters directory
 
 	unread []string    // stores that could not be read: every posting is protected
 	stores []storeRead // what each line store gave
 
-	// setReading writes a carried-over reading; defaults to manualtriage.Set.
-	setReading func(dir string, rd manualtriage.Reading) error
+	// setReading conditionally writes a carried-over reading; defaults to
+	// manualtriage.SetIfAbsent.
+	setReading func(dir string, rd manualtriage.Reading) (bool, error)
 
 	mu         sync.Mutex
 	probed     map[posting.Key]bool
@@ -132,12 +136,13 @@ func readWorkedOn(stateDir string, recs []ledger.Record, labelDirs []string) *wo
 		keys:       map[posting.Key]bool{},
 		triage:     map[posting.Key]bool{},
 		readings:   map[posting.Key]manualtriage.Reading{},
-		survMarks:  map[posting.Key]bool{},
-		survTriage: map[posting.Key]bool{},
-		probed:     map[posting.Key]bool{},
-		probeFails: map[string]int{},
-		letters:    letterstore.Dir(stateDir),
-		setReading: manualtriage.Set,
+		survMarks:      map[posting.Key]bool{},
+		survTriage:     map[posting.Key]bool{},
+		survHasReading: map[posting.Key]bool{},
+		probed:         map[posting.Key]bool{},
+		probeFails:     map[string]int{},
+		letters:        letterstore.Dir(stateDir),
+		setReading:     manualtriage.SetIfAbsent,
 	}
 	w.readMarks(stateDir, true)
 	w.readLabels(stateDir, labelDirs)
@@ -243,6 +248,7 @@ func (w *workedOn) readManualTriage(stateDir string) {
 	dir := manualtriage.Dir(stateDir)
 	if r, err := manualtriage.Read(dir); err == nil {
 		for k, rd := range r {
+			w.survHasReading[k] = true
 			rec, ok := w.openRecs[k]
 			if !ok {
 				continue
@@ -391,10 +397,18 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 
 // carryOver transfers a current re-triage reading from a digested job-board
 // copy to its digested survivor when the copy has no mark, note, eval label,
-// resume, or cover letter, and the survivor has no current reading and no mark.
-// It returns true only after manualtriage.Set succeeds; any write error fails
-// closed, keeps the copy unfolded, and is recorded in note().
+// resume, or cover letter, and the survivor has no reading (current or stale)
+// and no mark. The transferred reading preserves rd.Text so that identical
+// rendered text stays Current on the survivor while different rendered text
+// surfaces honestly as TextChanged (stale) rather than forged Current.
+// It returns true only after manualtriage.SetIfAbsent writes a new reading;
+// any write error fails closed, keeps the copy unfolded, and is recorded in
+// note(). When a concurrent reading already exists on the survivor, nothing is
+// overwritten and carryOver returns false without recording a failure.
 func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
+	if posting.SourceOf(copy).Name == "" {
+		return false
+	}
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return false
 	}
@@ -403,7 +417,7 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		return false
 	}
 	w.mu.Lock()
-	hasSurv := w.survTriage[survivor]
+	hasSurv := w.survTriage[survivor] || w.survHasReading[survivor]
 	w.mu.Unlock()
 	if hasSurv {
 		return false
@@ -414,10 +428,10 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		return false
 	}
 	copyHash := w.textMemo.TextSHA256(copyRec.Posting)
-	survHash := w.textMemo.TextSHA256(survRec.Posting)
-	if copyHash != rd.Text || survHash != copyHash {
+	if copyHash != rd.Text {
 		return false
 	}
+	survHash := w.textMemo.TextSHA256(survRec.Posting)
 	transferred := manualtriage.Reading{
 		Key:    survivor,
 		Slots:  maps.Clone(rd.Slots),
@@ -426,28 +440,37 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		Text:   rd.Text,
 		Prompt: rd.Prompt,
 	}
-	// The rendered hash covers only the first jdtriage.MaxContextBytes of the
-	// description, while TextSHA256 is the raw description's hash: teacher
-	// provenance names the survivor's text only when the raw descriptions match.
-	if copyRec.Posting.Description == survRec.Posting.Description {
+	// Teacher provenance names the survivor's text only when both the rendered
+	// text hash and the raw description match.
+	if rd.Text == survHash && copyRec.Posting.Description == survRec.Posting.Description {
 		transferred.TextSHA256 = rd.TextSHA256
 		transferred.FixtureSHA = rd.FixtureSHA
 		transferred.PromptHash = rd.PromptHash
 	}
 	setFn := w.setReading
 	if setFn == nil {
-		setFn = manualtriage.Set
+		setFn = manualtriage.SetIfAbsent
 	}
-	if err := setFn(manualtriage.Dir(w.stateDir), transferred); err != nil {
+	written, err := setFn(manualtriage.Dir(w.stateDir), transferred)
+	if err != nil {
 		w.mu.Lock()
 		w.carryFails++
 		w.mu.Unlock()
 		return false
 	}
 	w.mu.Lock()
-	w.survTriage[survivor] = true
+	if w.survHasReading == nil {
+		w.survHasReading = map[posting.Key]bool{}
+	}
+	w.survHasReading[survivor] = true
+	if written && rd.Text == survHash {
+		if w.survTriage == nil {
+			w.survTriage = map[posting.Key]bool{}
+		}
+		w.survTriage[survivor] = true
+	}
 	w.mu.Unlock()
-	return true
+	return written
 }
 
 // probedWork reports whether a resume or letter was built for k, or whether
