@@ -250,7 +250,11 @@ type wired struct {
 	// guarded by mu (each entry by its own mu).
 	keychains map[string]*keychainCache
 	// jarvisLoaded and jarvisStrings cache the command's Jarvis contact strings
-	// (guarded by mu) so a single command reads Jarvis at most once.
+	// (guarded by mu) so a single command reads Jarvis at most once. jarvisLoad
+	// is held across the read itself, so concurrent first callers wait for the
+	// one read instead of each starting their own (the read is bounded by
+	// autofillJarvisTimeout, so the wait is too).
+	jarvisLoad    sync.Mutex
 	jarvisLoaded  bool
 	jarvisStrings []string
 	// live is shared with App. Nil on a wired value a test built by hand.
@@ -260,23 +264,34 @@ type wired struct {
 // jarvisOwnerStrings returns the Jarvis contact scrubbing strings for this
 // wired instance, loading them once on demand when not preloaded by the caller.
 func (w *wired) jarvisOwnerStrings(ctx context.Context) ([]string, error) {
-	w.mu.Lock()
-	if w.jarvisLoaded {
-		out := slices.Clone(w.jarvisStrings)
-		w.mu.Unlock()
+	if out, ok := w.cachedJarvisStrings(); ok {
 		return out, nil
 	}
-	w.mu.Unlock()
+	w.jarvisLoad.Lock()
+	defer w.jarvisLoad.Unlock()
+	if out, ok := w.cachedJarvisStrings(); ok { // another caller read it while this one waited
+		return out, nil
+	}
 	values, err := loadJarvisContactMap(ctx)
 	if err != nil {
-		return nil, err
+		return nil, err // not cached: the next caller retries, failing closed again if Jarvis is still down
 	}
 	out := jarvisContactStrings(values)
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.jarvisLoaded = true
 	w.jarvisStrings = slices.Clone(out)
-	w.mu.Unlock()
 	return out, nil
+}
+
+// cachedJarvisStrings returns a copy of the cached Jarvis strings, if loaded.
+func (w *wired) cachedJarvisStrings() ([]string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.jarvisLoaded {
+		return nil, false
+	}
+	return slices.Clone(w.jarvisStrings), true
 }
 
 // runReport is what the last runOnce left for the run record.
