@@ -553,9 +553,13 @@ func TestBoardPlaceFitWrittenAnotherWay(t *testing.T) {
 		{"Springfield, Missouri, USA", "Springfield (HQ)", false},    // the country rule: a place whose country cannot be told
 		{"Springfield, Missouri, USA", "Springfield, MO (HQ)", true}, // one state, by name and by code
 		{"Springfield, MO", "Springfield, Missouri (HQ)", true},
-		// A city named as its state, where the other side parsed no area: the
-		// state's own name is not taken for the city, so the copy is kept apart.
-		{"New York, New York, USA", "United States - NY New York", false},
+		// A city named as its state counts when the same place also names the
+		// state by its USPS code, but not when the state name appears alone or
+		// the code belongs to another place.
+		{"New York, New York, USA", "United States - NY New York", true},
+		{"New York, New York, USA", "United States - NY New York; San Francisco, CA", true},
+		{"New York, New York, USA", "US-NY-New York", true},
+		{"New York, New York, USA", "Albany, New York; Buffalo, NY", false},
 		{"San Francisco, California, USA", "New York City", false},
 		{"Hoboken, New Jersey, USA", "Jersey City, NJ", false},
 		{"Sunnyvale, California, USA", "San Francisco, CA - US", false},
