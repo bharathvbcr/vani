@@ -186,7 +186,7 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	}
 	var stopEarly func() bool
 	if runner != nil && runner.Notes != nil {
-		stopEarly = runner.Notes.Exhausted
+		stopEarly = func() bool { return runner.Notes.Exhausted() || runner.Notes.Paused() }
 	}
 	vis := w.visibilityOptions(now())
 	p := pipeline.AdvancePlan{
@@ -280,7 +280,13 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 	if runner == nil || runner.SkipExplain || runner.Notes == nil || runner.Notes.Spend == nil {
 		return pipeline.AdvanceReport{}, nil
 	}
+	if runner.Notes.Paused() {
+		return pipeline.AdvanceReport{}, nil
+	}
 	if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return pipeline.AdvanceReport{}, err
+		}
 		if !errors.Is(err, decide.ErrBudget) {
 			w.warnf("notes drain skipped: budget unreadable: %v", err)
 		}
@@ -304,10 +310,32 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 	}
 	rep, err := pipeline.Advance(ctx, plan, pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	if err != nil {
-		if plan.Workers > 1 {
-			rep.Workers = plan.Workers
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if plan.Workers > 1 {
+				rep.Workers = plan.Workers
+			}
+			pipeline.FillFunnelReport(&rep, runner, w.warnf)
+			return rep, err
 		}
-		pipeline.FillFunnelReport(&rep, runner, w.warnf)
+		if errors.Is(err, pipeline.ErrAdvanceFailing) {
+			msg := fmt.Sprintf("notes paused: notes drain failed (%v); continuing without paid notes for this run", err)
+			runner.Notes.Pause(msg)
+			if runner.Notes.OnPause == nil {
+				reason := runner.Notes.PauseReason()
+				if reason == "" {
+					reason = msg
+				}
+				w.warnf("%s", reason)
+				w.noteExplain(explainPaused, reason)
+			}
+		}
+	} else if runner.Notes.Paused() && runner.Notes.OnPause == nil {
+		reason := runner.Notes.PauseReason()
+		if reason == "" {
+			reason = pipeline.DeferPaused
+		}
+		w.warnf("%s", reason)
+		w.noteExplain(explainPaused, reason)
 	}
 	return rep, err
 }
