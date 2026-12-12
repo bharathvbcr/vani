@@ -243,7 +243,7 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
   const tipSection = between("// --- field tooltips", "// --- build or choose a resume");
   const wire = between("function wireTooltips(", "// --- build or choose a resume");
 
-  test("wireTooltips listens for pointerover, pointerout, focusin, focusout, and capture-phase Escape", () => {
+  test("wireTooltips listens for pointerover, pointerout, focusin, focusout, capture-phase Escape, scroll, and resize", () => {
     // Wired once per same-origin Document (#168 frames), so the listeners hang off the `doc` parameter.
     expect(wire).toContain("function wireTooltips(doc: Document)");
     expect(wire).toContain('doc.addEventListener("pointerover"');
@@ -253,14 +253,21 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
     expect(wire).toContain('doc.addEventListener("keydown"');
     expect(wire).toContain('e.key !== "Escape" || !tipEl');
     expect(wire).toContain("tipDismissedTarget = tipTarget");
+    expect(wire).toContain('doc.addEventListener("scroll", dismissOnMove, { capture: true, passive: true })');
+    expect(wire).toContain('doc.defaultView?.addEventListener("resize", dismissOnMove, { passive: true })');
+    expect(wire).toContain("if (tipEl) hideFieldTooltip();");
   });
 
-  test("showFieldTooltip passes matching ok/rev badge tone and wires hover persistence on the tooltip", () => {
+  test("showFieldTooltip passes matching ok/rev badge tone, measures bounds before placement, and wires hover persistence", () => {
     const show = between("function showFieldTooltip(", "function hideFieldTooltip(");
     expect(show).toContain('fillType === "ok" ? "ok" : "rev"');
     expect(show).toContain("tooltip(document,");
     expect(show).toContain('tipEl.addEventListener("pointerenter"');
     expect(show).toContain('tipEl.addEventListener("pointerleave"');
+    expect(show).toContain("u.placeTip(0, 0)");
+    expect(show).toContain("tipEl.getBoundingClientRect()");
+    expect(show).toContain("computeTipPosition(");
+    expect(show).toContain("u.placeTip(left, top)");
     expect(tipSection).toContain("scheduleHideTooltip");
   });
 

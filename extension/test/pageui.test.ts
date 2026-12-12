@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
+  boundControls, computeTipPosition, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
@@ -1331,6 +1331,80 @@ describe("accessible tooltips and closed shadow live region", () => {
     ui.announce("");
     expect(live.textContent).toBe("");
     ui.destroy();
+  });
+});
+
+describe("computeTipPosition", () => {
+  test("places the tooltip above the target with a 6px gap using measured height", () => {
+    const pos = computeTipPosition(
+      { left: 120, top: 200, bottom: 236 },
+      { width: 280, height: 84 },
+      { width: 1280, height: 800 },
+    );
+    expect(pos).toEqual({ left: 120, top: 110 });
+    expect(pos.top + 84).toBe(194); // 6px clear of target top (200)
+  });
+
+  test("flips below the target when space above is smaller than the 10px viewport margin", () => {
+    const pos = computeTipPosition(
+      { left: 120, top: 70, bottom: 104 },
+      { width: 280, height: 80 },
+      { width: 1280, height: 800 },
+    );
+    // 70 - 80 - 6 = -16 < 10 -> flip to 104 + 6 = 110
+    expect(pos).toEqual({ left: 120, top: 110 });
+  });
+
+  test("clamps top inside the bottom viewport margin when flipped or near the bottom edge", () => {
+    const flippedOverflow = computeTipPosition(
+      { left: 100, top: 40, bottom: 760 },
+      { width: 280, height: 80 },
+      { width: 1280, height: 800 },
+    );
+    // 40 - 80 - 6 = -46 < 10 -> flips to 766; 766 + 80 > 790 -> clamped to 800 - 80 - 10 = 710
+    expect(flippedOverflow).toEqual({ left: 100, top: 710 });
+
+    const tinyViewport = computeTipPosition(
+      { left: 100, top: 20, bottom: 40 },
+      { width: 280, height: 100 },
+      { width: 1280, height: 60 },
+    );
+    // Viewport shorter than tooltip: bottom clamp would go negative, so top clamps to 10px margin
+    expect(tinyViewport).toEqual({ left: 100, top: 10 });
+  });
+
+  test("clamps left inside right edge at 320px width and inside left margin", () => {
+    const rightClamped = computeTipPosition(
+      { left: 900, top: 200, bottom: 236 },
+      { width: 320, height: 72 },
+      { width: 1000, height: 800 },
+    );
+    // 900 + 320 = 1220 > 990 -> 1000 - 320 - 10 = 670
+    expect(rightClamped).toEqual({ left: 670, top: 122 });
+
+    const leftClamped = computeTipPosition(
+      { left: -24, top: 200, bottom: 236 },
+      { width: 320, height: 72 },
+      { width: 1000, height: 800 },
+    );
+    expect(leftClamped).toEqual({ left: 10, top: 122 });
+  });
+
+  test("falls back to 260x64 defaults when measured tooltip dimensions are zero or non-finite", () => {
+    const zeroSize = computeTipPosition(
+      { left: 800, top: 200, bottom: 236 },
+      { width: 0, height: 0 },
+      { width: 1000, height: 800 },
+    );
+    // Fallback width=260 -> 1000 - 260 - 10 = 730; fallback height=64 -> 200 - 64 - 6 = 130
+    expect(zeroSize).toEqual({ left: 730, top: 130 });
+
+    const nanSize = computeTipPosition(
+      { left: 100, top: 200, bottom: 236 },
+      { width: Number.NaN, height: -5 },
+      { width: 1000, height: 800 },
+    );
+    expect(nanSize).toEqual({ left: 100, top: 130 });
   });
 });
 
