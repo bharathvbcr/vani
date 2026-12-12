@@ -360,40 +360,41 @@ export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanO
  * One fill per tab, shared by the shortcut and the popup. Check-and-set is synchronous.
  * A frame reply, including the reply budget elapsing, does not clear it. A frame whose message
  * port has closed is not writing, so that frame is settled the same way a gone frame is.
- * fillSettled clears a frame that did write, and closing the tab clears the gate.
+ * fillSettled clears a frame that did write, and top-level navigation or closing the tab clears the gate.
  */
 
-const fillGates = new Map<number, { pending: Set<number>; sealed: boolean }>();
+type FillGate = { pending: Set<number>; sealed: boolean };
+const fillGates = new Map<number, FillGate>();
 
-function claimFillGate(tabId: number): boolean {
-  if (!Number.isInteger(tabId) || tabId < 0 || fillGates.has(tabId)) return false;
-  fillGates.set(tabId, { pending: new Set(), sealed: false });
-  return true;
+function claimFillGate(tabId: number): FillGate | null {
+  if (!Number.isInteger(tabId) || tabId < 0 || fillGates.has(tabId)) return null;
+  const gate: FillGate = { pending: new Set(), sealed: false };
+  fillGates.set(tabId, gate);
+  return gate;
 }
 
-function armFillFrames(tabId: number, frameIds: readonly number[]): void {
-  const g = fillGates.get(tabId);
-  if (!g) return;
+function armFillFrames(tabId: number, gate: FillGate, frameIds: readonly number[]): void {
+  if (fillGates.get(tabId) !== gate) return;
   const next = new Set<number>();
   for (const id of frameIds) if (Number.isInteger(id) && id >= 0) next.add(id);
-  g.pending = next;
+  gate.pending = next;
 }
 
-function settleFillFrame(tabId: number, frameId: number): void {
+function settleFillFrame(tabId: number, frameId: number, gate?: FillGate): void {
   const g = fillGates.get(tabId);
-  if (!g || !Number.isInteger(frameId)) return;
+  if (!g || (gate !== undefined && g !== gate) || !Number.isInteger(frameId)) return;
   g.pending.delete(frameId);
   if (g.sealed && g.pending.size === 0) fillGates.delete(tabId);
 }
 
-function sealFillGate(tabId: number): void {
-  const g = fillGates.get(tabId);
-  if (!g) return;
-  g.sealed = true;
-  if (g.pending.size === 0) fillGates.delete(tabId);
+function sealFillGate(tabId: number, gate: FillGate): void {
+  if (fillGates.get(tabId) !== gate) return;
+  gate.sealed = true;
+  if (gate.pending.size === 0) fillGates.delete(tabId);
 }
 
-function clearFillGate(tabId: number): void {
+function clearFillGate(tabId: number, gate?: FillGate): void {
+  if (gate !== undefined && fillGates.get(tabId) !== gate) return;
   fillGates.delete(tabId);
 }
 
@@ -464,35 +465,36 @@ async function markNoFields(tabId: number, on: boolean): Promise<void> {
 }
 
 /** `reopenFrame`: the one frame whose closed panel this fill brings back (a panel's own press); the popup and the shortcut set `msg.reopen` for all. */
-async function dispatchFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply>> {
+async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply>> {
   try {
     const r = await toFrames<FillReply>(msg, {
       registered: id => frameRegistry.list(id),
       tabId,
       timeoutMs,
-      beforeAsk: ids => armFillFrames(tabId, ids),
+      beforeAsk: ids => armFillFrames(tabId, gate, ids),
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...msg, reopen: id === reopenFrame }) }),
     });
-    for (const id of r.gone) settleFillFrame(tabId, id);
-    for (const id of r.transportFailed) settleFillFrame(tabId, id);
+    for (const id of r.gone) settleFillFrame(tabId, id, gate);
+    for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
   } catch (e) {
     // Nothing was left filling: a throw here is "could not start" or no tab, not a frame that timed out.
-    clearFillGate(tabId);
+    clearFillGate(tabId, gate);
     throw e;
   } finally {
-    sealFillGate(tabId);
+    sealFillGate(tabId, gate);
   }
 }
 
 async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply> | { error: string }> {
-  if (!claimFillGate(tabId)) return { error: FILL_BUSY };
+  const gate = claimFillGate(tabId);
+  if (!gate) return { error: FILL_BUSY };
   try {
-    return await dispatchFill(tabId, msg, timeoutMs, reopenFrame);
+    return await dispatchFill(tabId, gate, msg, timeoutMs, reopenFrame);
   } catch (e) {
-    clearFillGate(tabId);
+    clearFillGate(tabId, gate);
     return { error: e instanceof Error ? e.message : String(e) };
   }
 }
