@@ -281,4 +281,3 @@ func TestPersonalContactAndIdentifyingFieldsNeverReachDecideOrLLM(t *testing.T) 
 		t.Errorf("ok_fact = %+v, want drafted '5 years'", byID["ok_fact"])
 	}
 }
-
