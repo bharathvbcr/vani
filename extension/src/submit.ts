@@ -48,7 +48,8 @@ export interface SubmitTrackerDeps {
 
 export type SubmitBeginReply =
   | { ok: true }
-  | { ok: false; code: "unconfirmed" | "bad_request"; detail: string };
+  | { ok: false; code: "pending" | "unconfirmed"; detail: string; expires: number }
+  | { ok: false; code: "bad_request"; detail: string };
 
 export interface SubmitBeginMeta {
   frameId?: number;
@@ -115,7 +116,14 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   }
 
   async function write(m: Record<string, SubmitRecord>): Promise<void> {
-    const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_SUBMIT_RECORDS);
+    const keep = Object.entries(m)
+      .sort((a, b) => {
+        const rankA = a[1].status === "pending" ? 1 : 0;
+        const rankB = b[1].status === "pending" ? 1 : 0;
+        if (rankA !== rankB) return rankB - rankA;
+        return b[1].expires - a[1].expires;
+      })
+      .slice(0, MAX_SUBMIT_RECORDS);
     cache = Object.fromEntries(keep);
     try {
       await store.save(cache);
@@ -140,7 +148,8 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
         if (existing) {
           return {
             ok: false as const,
-            code: "unconfirmed" as const,
+            code: existing.status,
+            expires: existing.expires,
             detail: existing.status === "pending"
               ? "A submit is already in progress on this tab, so it will not be clicked again."
               : "The last submit was not confirmed, so it will not be clicked again.",

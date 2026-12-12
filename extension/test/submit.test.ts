@@ -100,10 +100,13 @@ describe("createSubmitTracker", () => {
     const t1 = createSubmitTracker({ now: () => clock, store });
 
     expect(await t1.begin(5, "https://a.example/apply", "https://a.example/job/1")).toEqual({ ok: true });
-    // Duplicate click while pending is blocked.
+    // Duplicate click while pending is blocked with code "pending" and its expiry timestamp.
     const dup = await t1.begin(5, "https://a.example/apply");
     expect(dup.ok).toBe(false);
-    if (!dup.ok) expect(dup.code).toBe("unconfirmed");
+    if (!dup.ok && dup.code !== "bad_request") {
+      expect(dup.code).toBe("pending");
+      expect(dup.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
+    }
 
     // Simulated MV3 service worker restart reads persisted state from session storage.
     const t2 = createSubmitTracker({ now: () => clock, store });
@@ -116,10 +119,15 @@ describe("createSubmitTracker", () => {
     expect(confirmed?.url).toBe("https://a.example/apply");
     expect(await t2.get(5)).toBeNull();
 
-    // Unconfirmed blocks duplicate clicks until cleared or TTL expires.
+    // Unconfirmed blocks duplicate clicks with code "unconfirmed" and expires until cleared or TTL expires.
     expect(await t2.begin(5, "https://a.example/apply")).toEqual({ ok: true });
     await t2.markUnconfirmed(5);
-    expect((await t2.begin(5, "https://a.example/apply")).ok).toBe(false);
+    const unconf = await t2.begin(5, "https://a.example/apply");
+    expect(unconf.ok).toBe(false);
+    if (!unconf.ok && unconf.code !== "bad_request") {
+      expect(unconf.code).toBe("unconfirmed");
+      expect(unconf.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
+    }
 
     // TTL expiry unlocks cleanly even after a service worker restart.
     clock += SUBMIT_PENDING_TTL_MS + 1;
@@ -142,6 +150,21 @@ describe("createSubmitTracker", () => {
     }
     expect(await t.get(1)).toBeNull();
     expect((await t.get(MAX_SUBMIT_RECORDS + 4))?.status).toBe("pending");
+  });
+
+  test("writing 32 newer unconfirmed records does not evict an active pending record", async () => {
+    let clock = 10_000;
+    const t = createSubmitTracker({ now: () => ++clock });
+    expect(await t.begin(1, "https://a.example/pending")).toEqual({ ok: true });
+    for (let i = 2; i <= MAX_SUBMIT_RECORDS + 1; i++) {
+      await t.markUnconfirmed(i, `https://a.example/u/${i}`);
+    }
+    const pendingRec = await t.get(1);
+    expect(pendingRec?.status).toBe("pending");
+    expect(pendingRec?.url).toBe("https://a.example/pending");
+    // The oldest unconfirmed record was evicted to stay within MAX_SUBMIT_RECORDS.
+    expect(await t.get(2)).toBeNull();
+    expect((await t.get(MAX_SUBMIT_RECORDS + 1))?.status).toBe("unconfirmed");
   });
 });
 
@@ -661,15 +684,17 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
   const g = globalThis as Record<string, unknown>;
   const saved = { chrome: g.chrome, HTMLElement: g.HTMLElement };
   const page = createFakePage("https://jobs.example/acme/apply", ["Full Name", "Email", "Phone"], null);
-  const sent: Array<{ type?: string; url?: string }> = [];
+  const sent: Array<{ type?: string; url?: string; abort?: boolean }> = [];
   let listener: Listener | undefined;
   let bodyText = "Application form";
   let clickCount = 0;
   let onButtonClick: () => void = () => {};
+  let submitBeginReply: () => Promise<unknown> | unknown = () => ({ ok: true });
   const moCallbacks = new Set<() => void>();
 
   class FakeHtmlElement {
     attrs: Record<string, string> = {};
+    isConnected = true;
     constructor(public textContent: string) {}
     getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
     setAttribute(k: string, v: string): void { this.attrs[k] = v; }
@@ -709,9 +734,10 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     g.chrome = {
       runtime: {
         onMessage: { addListener(cb: Listener) { listener = cb; } },
-        sendMessage(msg: { type?: string; url?: string }) {
+        sendMessage(msg: { type?: string; url?: string; abort?: boolean }) {
           sent.push(msg);
           if (msg.type === "getBank") return Promise.resolve({ bank: emptyBank() });
+          if (msg.type === "submitBegin") return Promise.resolve(submitBeginReply());
           if (msg.type === "appliedSignal") {
             return Promise.resolve({ offer: { key: "gh:acme:1", company: "Acme", title: "Engineer" } });
           }
@@ -833,4 +859,116 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(afterNav).toEqual({ sent: true });
     expect(clickCount).toBe(4);
   }, 25_000);
+
+  test("concurrent submitThisPage calls produce at most one submitBegin and one click", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    submitButton.isConnected = true;
+    let releaseBegin!: () => void;
+    submitBeginReply = () => new Promise(resolve => { releaseBegin = () => resolve({ ok: true }); });
+    onButtonClick = () => {
+      bodyText = "Thank you for your application!";
+    };
+
+    const p1 = callSubmitPage();
+    await new Promise(r => setTimeout(r, 10));
+    const p2 = callSubmitPage();
+    const r2 = await p2;
+    expect(r2.sent).toBe(false);
+    expect(r2.code).toBe("pending");
+    releaseBegin();
+    const r1 = await p1;
+    expect(r1).toEqual({ sent: true });
+    expect(sent.filter(m => m.type === "submitBegin").length).toBe(1);
+    expect(clickCount).toBe(1);
+    submitBeginReply = () => ({ ok: true });
+  });
+
+  test("DOM mutation or URL change during submitBegin aborts before click and releases pending lock", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    submitButton.isConnected = true;
+    const origHref = page.view.location.href;
+
+    // 1) Target detached during submitBegin
+    submitBeginReply = () => {
+      submitButton.isConnected = false;
+      return { ok: true };
+    };
+    const detachedRes = await callSubmitPage();
+    expect(detachedRes.sent).toBe(false);
+    expect(detachedRes.code).toBe("controls");
+    expect(clickCount).toBe(0);
+    expect(sent.some(m => m.type === "submitClear" && m.abort === true)).toBe(true);
+
+    // 2) URL changed during submitBegin
+    sent.length = 0;
+    submitButton.isConnected = true;
+    submitBeginReply = () => {
+      page.view.location.href = "https://jobs.example/acme/other-step";
+      return { ok: true };
+    };
+    const navRes = await callSubmitPage();
+    expect(navRes.sent).toBe(false);
+    expect(navRes.code).toBe("controls");
+    expect(clickCount).toBe(0);
+    expect(sent.some(m => m.type === "submitClear" && m.abort === true)).toBe(true);
+
+    page.view.location.href = origHref;
+    submitBeginReply = () => ({ ok: true });
+  });
+
+  test("pending rejection does not set submitUnconfirmed, and local submitUnconfirmed expires after SUBMIT_PENDING_TTL_MS", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    submitButton.isConnected = true;
+
+    // Frame rejected with code: "pending" must not lock itself locally as unconfirmed.
+    submitBeginReply = () => ({ ok: false, code: "pending", detail: "A submit is already in progress.", expires: Date.now() + SUBMIT_PENDING_TTL_MS });
+    const pendRes = await callSubmitPage();
+    expect(pendRes.sent).toBe(false);
+    expect(pendRes.code).toBe("pending");
+    expect(clickCount).toBe(0);
+
+    // Once the other frame finishes, this frame can submit immediately without needing an edit.
+    submitBeginReply = () => ({ ok: true });
+    onButtonClick = () => { bodyText = "Thank you for your application!"; };
+    const afterPend = await callSubmitPage();
+    expect(afterPend).toEqual({ sent: true });
+    expect(clickCount).toBe(1);
+
+    // Rejection with code: "unconfirmed" sets local submitUnconfirmed bounded by SUBMIT_PENDING_TTL_MS,
+    // which auto-expires when Date.now() >= submitUnconfirmedExpires.
+    const origNow = Date.now;
+    let fakeNow = origNow();
+    Date.now = () => fakeNow;
+    try {
+      bodyText = "Application form";
+      clickCount = 0;
+      submitBeginReply = () => ({ ok: false, code: "unconfirmed", detail: "Unconfirmed.", expires: fakeNow + SUBMIT_PENDING_TTL_MS });
+      const unconfRes = await callSubmitPage();
+      expect(unconfRes.sent).toBe(false);
+      expect(unconfRes.code).toBe("unconfirmed");
+
+      // Still locked before expiry (even if background would allow it).
+      submitBeginReply = () => ({ ok: true });
+      const stillLocked = await callSubmitPage();
+      expect(stillLocked.sent).toBe(false);
+      expect(stillLocked.code).toBe("unconfirmed");
+      expect(clickCount).toBe(0);
+
+      // Advance clock past SUBMIT_PENDING_TTL_MS -> local lock auto-expires.
+      fakeNow += SUBMIT_PENDING_TTL_MS;
+      onButtonClick = () => { bodyText = "Thank you for your application!"; };
+      const unlocked = await callSubmitPage();
+      expect(unlocked).toEqual({ sent: true });
+      expect(clickCount).toBe(1);
+    } finally {
+      Date.now = origNow;
+      submitBeginReply = () => ({ ok: true });
+    }
+  });
 });
