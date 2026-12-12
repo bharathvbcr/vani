@@ -24,11 +24,12 @@ func TestAdversarialDigestEmptyBucketsPrintNoHeading(t *testing.T) {
 	}
 }
 
-// Only coverage-unknown roles: that heading alone, never "Not ranked".
+// Only coverage-unknown roles: merged under Ranked roles, never "Not ranked",
+// while Shown.Section still records SectionCoverageUnknown.
 func TestAdversarialDigestOnlyCoverageUnknown(t *testing.T) {
 	recs := []ledger.Record{rec("gh:a:1", posting.Explained, "A", unknownAnn()), rec("gh:a:2", posting.Explained, "B", unknownAnn())}
 	md, keys, shown := RenderShown(recs, nil, day, Counts{}, Options{})
-	if !strings.Contains(md, "## Coverage unknown (2)") || strings.Contains(md, "Not ranked") || strings.Contains(md, "## Ranked") {
+	if !strings.Contains(md, "## Ranked roles (2)") || strings.Contains(md, "Not ranked") || strings.Contains(md, "## Coverage unknown") {
 		t.Errorf("md:\n%s", md)
 	}
 	if len(keys) != 2 || shown[0].Section != SectionCoverageUnknown || shown[1].Section != SectionCoverageUnknown {

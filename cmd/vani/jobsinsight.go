@@ -676,6 +676,30 @@ func (in *insight) RankedFit(i int, r ledger.Record) (string, bool) {
 	return s.Value, true
 }
 
+// RankedSlot is jobview.SlotRanker: the reading of slot the ranking reads for
+// r when it is not triage's (the owner's current manual reading, else the
+// escalation tier's reading of an unsure primary). An untriaged posting has
+// none: Rank does not score it.
+func (in *insight) RankedSlot(i int, r ledger.Record, slot string) (string, bool) {
+	if jobview.Untriaged(r) {
+		return "", false
+	}
+	if slot == "role_fit" {
+		return in.RankedFit(i, r)
+	}
+	s := in.rc.SlotFor(r, slot)
+	if s.Backend != jobinsight.BackendManual && s.Backend != jobinsight.ShadowEscalate {
+		return "", false
+	}
+	return s.Value, true
+}
+
+// IsUnsure is jobview.SlotRanker: whether r is still unsure after effective
+// manual and escalated triage readings.
+func (in *insight) IsUnsure(r ledger.Record) bool {
+	return in.rc.IsUnsure(r)
+}
+
 // Hits is the keyword hits Finish returns for r, without finishing a job.
 func (in *insight) Hits(r ledger.Record) []jobinsight.Hit {
 	if jobview.Untriaged(r) {
@@ -708,6 +732,9 @@ func (in *insight) Finish(j *jobview.Job, r ledger.Record, kwLimit int, paid boo
 	in.semanticInto(j, r)
 	j.ManualTriage = in.manual.view(r)
 	j.RankedFit, _ = in.RankedFit(-1, r)
+	if !in.IsUnsure(r) {
+		j.Unsure = ""
+	}
 	if !paid {
 		j.Pay = in.payOf(r)
 	}

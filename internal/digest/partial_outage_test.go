@@ -51,10 +51,25 @@ func TestRenderShownPartialOutage(t *testing.T) {
 	if !strings.Contains(md, "- Partial triage: remote, role\\_fit unavailable (`vani retriage --partial --include-digested` to retry)") {
 		t.Fatalf("digest missing explicit partial-triage notice:\n%s", md)
 	}
-	if strings.Index(md, "PartialRole") > strings.Index(md, "## Unsure") {
-		t.Fatalf("PartialRole should appear before ## Unsure:\n%s", md)
+	// Unsure roles share the one priority-ordered section (#92); only the
+	// semantically unsure ones carry a "Why unsure" line.
+	block := func(title string) string {
+		i := strings.Index(md, "### "+title)
+		if i < 0 {
+			t.Fatalf("%s missing:\n%s", title, md)
+		}
+		rest := md[i+4:]
+		if j := strings.Index(rest, "\n### "); j >= 0 {
+			rest = rest[:j]
+		}
+		return rest
 	}
-	if !strings.Contains(md, "## Unsure (2)") {
-		t.Fatalf("expected 2 roles in ## Unsure:\n%s", md)
+	if strings.Contains(block("PartialRole"), "Why unsure") {
+		t.Fatalf("outage-only role reads as unsure:\n%s", md)
+	}
+	for _, title := range []string{"SemanticUnsureRole", "BothRole"} {
+		if !strings.Contains(block(title), "Why unsure") {
+			t.Fatalf("%s lost its unsure reason:\n%s", title, md)
+		}
 	}
 }

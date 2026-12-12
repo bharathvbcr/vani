@@ -25,7 +25,7 @@ func inputsForOracle(r ledger.Record, c RankContext) Inputs {
 	in := Inputs{
 		RoleFit:      c.SlotFor(r, "role_fit"),
 		Seniority:    c.SlotFor(r, "seniority"),
-		Unsure:       IsUnsure(r),
+		Unsure:       c.IsUnsure(r),
 		HalfLifeDays: c.HalfLifeDays,
 		AgeDays:      -1,
 		AgeNeutral:   c.AgeNeutral[companyKey(r.Posting.Company)],
