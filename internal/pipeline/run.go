@@ -23,16 +23,24 @@ func (p DropPolicy) TitleDrops() func(string) bool {
 }
 
 // ListedDrops reports whether the policy drops a posting from what a board's
-// listing says of it (workday.Options.DropListed: title, company, location),
-// or is nil when the policy has neither exclusions nor title readings.
+// listing says of it (workday.Options.DropListed: title, company), or is nil
+// when the policy has neither exclusions nor title readings. Location
+// exclusions are deferred to post-detail triage because listing payloads can
+// omit country, extra locations, or remote status.
 func (p DropPolicy) ListedDrops() func(posting.Posting) bool {
 	if !p.Prefilters() {
 		return nil
 	}
 	return func(post posting.Posting) bool {
-		_, _, dropped := p.EvaluatePosting(post)
+		_, _, dropped := p.EvaluatePosting(listedEvaluationPosting(post))
 		return dropped
 	}
+}
+
+func listedEvaluationPosting(post posting.Posting) posting.Posting {
+	post.Location = ""
+	post.Remote = false
+	return post
 }
 
 // PrefilterDropper reports whether the runner would drop a record before

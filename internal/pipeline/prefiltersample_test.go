@@ -269,32 +269,76 @@ func TestPrefilterRuleNamesTheRuleNeverItsValue(t *testing.T) {
 }
 
 func TestListedDropsRecordedTellsRecWhatItDropsAndJudgesAsListedDropsDoes(t *testing.T) {
-	pol := DropPolicy{Exclude: func(p posting.Posting) (string, bool) {
-		if strings.Contains(strings.ToLower(p.Title), "intern") {
-			return `title matches "intern"`, true
-		}
-		if p.Location == "Lyon" {
-			return "location is outside only_locations", true
-		}
-		return "", false
-	}}
+	pol := DropPolicy{
+		Rules: titleRules,
+		Exclude: func(p posting.Posting) (string, bool) {
+			if strings.Contains(strings.ToLower(p.Title), "intern") {
+				return `title matches "intern"`, true
+			}
+			if strings.EqualFold(p.Company, "BlockedCo") {
+				return `company is "BlockedCo"`, true
+			}
+			if p.Location == "Lyon" || p.Remote {
+				return "location is outside only_locations", true
+			}
+			if p.Location == "Zzyzxville" {
+				return "location is outside only_locations (" + LocationUnrecognisedMark + ")", true
+			}
+			return "", false
+		},
+		ReadTitle: readsOn(map[string]TitleReading{
+			"Sales": {Slot: "role_fit", Value: "mismatch_domain"},
+		}),
+	}
 	var mu sync.Mutex
-	got := map[string]string{}
+	gotRule := map[string]string{}
+	gotPost := map[string]posting.Posting{}
 	drop := pol.ListedDropsRecorded(func(p posting.Posting, rule string) {
 		mu.Lock()
-		got[p.Title] = rule
+		gotRule[p.Title] = rule
+		gotPost[p.Title] = p
 		mu.Unlock()
 	})
 	plain := pol.ListedDrops()
 	for _, p := range []posting.Posting{
-		{Title: "Software Intern"}, {Title: "Engineer", Location: "Lyon"}, {Title: "Engineer", Location: "Austin"}, {},
+		{Title: "Software Intern", Company: "Acme", Location: "Lyon", Remote: true},
+		{Title: "Backend Engineer", Company: "BlockedCo", Location: "Paris, France", Remote: false},
+		{Title: "Sales Lead", Company: "Acme", Location: "Remote - US", Remote: true},
+		{Title: "Engineer", Company: "Acme", Location: "Lyon", Remote: false},
+		{Title: "Remote Engineer", Company: "Acme", Location: "", Remote: true},
+		{Title: "Town Engineer", Company: "Acme", Location: "Zzyzxville", Remote: false},
+		{Title: "Engineer", Company: "Acme", Location: "Austin", Remote: false},
+		{},
 	} {
 		if drop(p) != plain(p) {
 			t.Errorf("%+v: recorded %v, plain %v", p, drop(p), plain(p))
 		}
 	}
-	if len(got) != 2 || got["Software Intern"] != "exclude_title" || got["Engineer"] != "exclude_location" {
-		t.Errorf("recorded %v", got)
+	if len(gotRule) != 3 ||
+		gotRule["Software Intern"] != "exclude_title" ||
+		gotRule["Backend Engineer"] != "exclude_company" ||
+		gotRule["Sales Lead"] != "read_role_fit" {
+		t.Errorf("recorded rules %v", gotRule)
+	}
+	// Original unmasked Location and Remote metadata must reach rec for sampled drops.
+	if p := gotPost["Software Intern"]; p.Location != "Lyon" || !p.Remote {
+		t.Errorf("Software Intern recorded posting = %+v, want Location=Lyon Remote=true", p)
+	}
+	if p := gotPost["Backend Engineer"]; p.Location != "Paris, France" || p.Remote {
+		t.Errorf("Backend Engineer recorded posting = %+v, want Location=Paris, France Remote=false", p)
+	}
+	if p := gotPost["Sales Lead"]; p.Location != "Remote - US" || !p.Remote {
+		t.Errorf("Sales Lead recorded posting = %+v, want Location=Remote - US Remote=true", p)
+	}
+	// Post-detail triage (EvaluatePosting) must still drop out-of-location postings.
+	for _, p := range []posting.Posting{
+		{Title: "Engineer", Location: "Lyon"},
+		{Title: "Remote Engineer", Remote: true},
+		{Title: "Town Engineer", Location: "Zzyzxville"},
+	} {
+		if _, _, dropped := pol.EvaluatePosting(p); !dropped {
+			t.Errorf("EvaluatePosting(%+v) = false, want true for post-detail location exclusion", p)
+		}
 	}
 	if (DropPolicy{}).ListedDropsRecorded(func(posting.Posting, string) {}) != nil {
 		t.Error("a policy that prefilters nothing must give nil, as ListedDrops does (adapters test for nil)")
