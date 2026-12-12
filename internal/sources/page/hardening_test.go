@@ -1085,6 +1085,42 @@ func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 		}
 	})
 
+	t.Run("loading document title is weighed against the document, not a short extracted description", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Description: ".job-desc"}
+		body := strings.Repeat("Acme builds payment infrastructure for small businesses across many regions. ", 6)
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1"))},
+			goodURL: {
+				HTML:      []byte(`<html><head><title>Loading...</title></head><body><main><p>` + body + `</p><div class="job-desc">Build reliable services in Go.</div></main></body></html>`),
+				Extracted: map[string]string{"description": "Build reliable services in Go."},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if err != nil {
+			t.Fatalf("description-only extractor on a full page with a loading title failed: %v", err)
+		}
+		if len(got) != 1 || got[0].Description != "Build reliable services in Go." {
+			t.Fatalf("unexpected posting: %+v", got)
+		}
+	})
+
+	t.Run("loading document title on a short document still fails a description-only extractor", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Description: ".job-desc"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1"))},
+			goodURL: {
+				HTML:      []byte(`<html><head><title>Loading...</title></head><body><main><div class="job-desc">Build reliable services in Go.</div></main></body></html>`),
+				Extracted: map[string]string{"description": "Build reliable services in Go."},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+	})
+
 	t.Run("corroborated bot wall with generic CSS extractors fails with ErrBotChallenge", func(t *testing.T) {
 		b := board()
 		b.Extract = &sources.PageExtract{Title: "h1", Description: "p"}
