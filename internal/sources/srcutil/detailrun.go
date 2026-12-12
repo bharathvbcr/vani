@@ -91,10 +91,11 @@ type DetailStep struct {
 	GoneErr func(gone, fetch int) error
 	// BadRow, when set, reports whether a non-rate-limit, non-Gone error from
 	// Fetch is a malformed detail row (such as an empty title, invalid URL, or
-	// unparseable date) rather than a board or transport failure. Matching
-	// errors are passed to the step's Rows.Bad (requiring a BadRowSink and
-	// bounded by MaxGone(len(Plan.Fetch))); a rejection, or every fetched row
-	// being bad with nothing reused, fails the board through FetchErr.
+	// unparseable date) rather than a board or transport failure. When nil,
+	// Run checks IsBadRow(err) by default. Matching errors are passed to the
+	// step's Rows.Bad (requiring a BadRowSink and bounded by
+	// MaxGone(len(Plan.Fetch))); a rejection, or every fetched row being bad
+	// with nothing reused, fails the board through FetchErr.
 	BadRow func(error) bool
 	// FetchErr words the error for a failed request of row i that fails the
 	// board. Nil leaves the error as it is. It receives, when the miss bound
@@ -222,7 +223,7 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 				return false, d.GoneErr(res.Gone, len(d.Plan.Fetch))
 			}
 			return false, nil
-		case err != nil && ctx.Err() == nil && d.BadRow != nil && d.BadRow(err):
+		case err != nil && ctx.Err() == nil && d.isBadRow(err):
 			if ferr := bad.Bad(err); ferr != nil {
 				return false, d.fetchErr(i, ferr)
 			}
@@ -723,6 +724,15 @@ func (d DetailStep) leaveRest(res *DetailResult, reuse func(int), canHold bool, 
 		res.Unanswered++
 	}
 	return stored, nil
+}
+
+// isBadRow reports whether err is a row-level detail validation failure using
+// d.BadRow when set, or IsBadRow by default.
+func (d DetailStep) isBadRow(err error) bool {
+	if d.BadRow != nil {
+		return d.BadRow(err)
+	}
+	return IsBadRow(err)
 }
 
 // fetchErr is FetchErr's wording of err for row i, or err itself.

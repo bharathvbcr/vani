@@ -202,6 +202,7 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		WantStructuredData: true,
 		ExtractSchema:      buildExtractSchema(b.Extract),
 	}
+	rows := srcutil.NewRows(ctx, b, len(urls))
 	out := make([]posting.Posting, 0, len(urls))
 	for _, u := range urls {
 		if err := ctx.Err(); err != nil {
@@ -213,6 +214,12 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		}
 		p, keep, err := s.build(b, u, pd, seenAt)
 		if err != nil {
+			if errors.Is(err, ErrBotChallenge) {
+				if ferr := rows.Bad(err); ferr != nil {
+					return nil, ferr
+				}
+				continue
+			}
 			return nil, err
 		}
 		if !keep {
@@ -227,6 +234,9 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		}
 		p.Key = key
 		out = append(out, p)
+	}
+	if err := rows.Done(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
