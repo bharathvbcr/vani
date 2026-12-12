@@ -220,7 +220,9 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
     g.MutationObserver = class {
       private cb: () => void;
       constructor(cb: () => void) { this.cb = cb; }
-      observe() { moCallbacks.add(this.cb); }
+      // Only the submit observer (it observes doc.body) is woken by a click: content.ts's own DOM watcher would
+      // schedule a rescan that outlives this file and runs against the restored globals.
+      observe(target: unknown) { if (target === doc.body) moCallbacks.add(this.cb); }
       disconnect() { moCallbacks.delete(this.cb); }
     };
     g.chrome = {
