@@ -255,3 +255,23 @@ describe("sanitize-fixture attribute-name boundaries", () => {
     expect(res.stats.valuesCleared).toBe(0);
   });
 });
+
+describe("sanitize-fixture entity-encoded personal data", () => {
+  test("an entity-encoded email, phone or SSN is reported like the literal one", () => {
+    for (const encoded of [
+      "<p>Contact candidate&#64;private.invalid</p>",
+      "<p>Contact candidate&#x40;private.invalid</p>",
+      "<p>Contact candidate&commat;private.invalid</p>",
+      "<p>SSN 123&#45;45&#45;6789</p>",
+      "<p>Call 312&#45;555&#45;7788</p>",
+    ]) {
+      expect(scanFixtureViolations(encoded).some(v => v.kind === "pii")).toBe(true);
+      expect(() => sanitizeHtml(encoded)).toThrow(/pii/);
+    }
+  });
+
+  test("allowlisted encoded email passes and escaped markup stays inert text", () => {
+    expect(scanFixtureViolations("<p>legal&#64;acme.example</p>", { allowedEmails: ["legal@acme.example"] })).toEqual([]);
+    expect(scanFixtureViolations("<p>Use &lt;script&gt; tags carefully</p>")).toEqual([]);
+  });
+});
