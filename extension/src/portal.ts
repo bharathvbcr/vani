@@ -16,6 +16,7 @@ export type PortalId =
   | "icims"
   | "bamboohr"
   | "rippling"
+  | "successfactors"
   | "linkedin"
   | "indeed"
   | "glassdoor"
@@ -269,7 +270,42 @@ export function detectPortal(
     };
   }
 
-  // 10. Major Job Boards
+  // 10. SAP SuccessFactors
+  const isSuccessFactorsHost =
+    host === "successfactors.com" || host.endsWith(".successfactors.com") ||
+    host === "successfactors.eu" || host.endsWith(".successfactors.eu") ||
+    host === "sapsf.com" || host.endsWith(".sapsf.com") ||
+    host === "sapsf.eu" || host.endsWith(".sapsf.eu");
+  if (
+    isSuccessFactorsHost ||
+    q("iframe[src*='successfactors.com'], iframe[src*='successfactors.eu'], iframe[src*='sapsf.com'], iframe[src*='sapsf.eu'], #career_ns, .rcmApplication, [data-successfactors]") !== null
+  ) {
+    const hasListingLinks = qa("a[href*='career_job_req_id'], a[href*='jobId='], .jobTitle-link").length > 0;
+    const hasApplyForm =
+      q(".rcmApplication, input[type=file]") !== null ||
+      (q("form") !== null && !path.includes("/search") && !hasListingLinks) ||
+      path.includes("/apply") ||
+      url.searchParams.get("career_ns") === "job_application";
+    const isSinglePosting =
+      url.searchParams.has("career_job_req_id") ||
+      url.searchParams.has("jobId") ||
+      path.includes("/job/");
+    return {
+      id: "successfactors",
+      name: "SAP SuccessFactors",
+      badge: "SuccessFactors",
+      icon: "🏢",
+      isATS: true,
+      isJobBoard: !hasApplyForm && (hasListingLinks || (isSuccessFactorsHost && !isSinglePosting)),
+      isMultiStep: true,
+      tips: [
+        "SAP SuccessFactors applications span multiple pages and collapsible sections: click Fill on each step as you advance.",
+        "Forms inside embedded frames are detected automatically; review required dropdowns and profile fields before clicking Next.",
+      ],
+    };
+  }
+
+  // 11. Major Job Boards
   if (host.includes("linkedin.com")) {
     return {
       id: "linkedin",
