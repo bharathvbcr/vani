@@ -41,6 +41,7 @@ declare namespace chrome {
     const session: {
       get(keys: string | string[]): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
+      remove(keys: string | string[]): Promise<void>;
     } | undefined;
   }
   namespace tabs {
