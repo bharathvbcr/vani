@@ -448,7 +448,7 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		w := readWorkedOn(state, led.All(), nil)
 		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
 			WorkedOn:  w.protects,
-			CarryOver: w.carryOver,
+			CarryOver: w.carryOverPlan(),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -523,12 +523,12 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 				}
 
 				w := readWorkedOn(state, led.All(), nil)
-				if w.carryOver(copyP.Key, surv.Key) {
-					t.Fatalf("carryOver returned true for %s", tc.name)
+				if w.canCarryOver(copyP.Key, surv.Key) {
+					t.Fatalf("canCarryOver returned true for %s", tc.name)
 				}
 				rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
 					WorkedOn:  w.protects,
-					CarryOver: w.carryOver,
+					CarryOver: w.carryOverPlan(),
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -568,8 +568,8 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 			Text:   strings.Repeat("0", 64),
 			Prompt: manualtriage.PromptSHA256("test-prompt"),
 		}
-		if w.carryOver(copyP.Key, surv.Key) {
-			t.Fatal("carryOver succeeded despite rd.Text != TextSHA256(copy)")
+		if w.canCarryOver(copyP.Key, surv.Key) {
+			t.Fatal("canCarryOver succeeded despite rd.Text != TextSHA256(copy)")
 		}
 		if _, has := rtStored(t, state)[surv.Key]; has {
 			t.Fatal("survivor unexpectedly received a reading when rd.Text mismatched")
@@ -600,9 +600,10 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 			FixtureSHA: fixHash,
 			PromptHash: promptHash,
 		}
-		if !w.carryOver(copyP.Key, surv.Key) {
-			t.Fatal("carryOver refused a reading whose rendered text matches the survivor")
+		if !w.canCarryOver(copyP.Key, surv.Key) {
+			t.Fatal("canCarryOver refused a reading whose rendered text matches the survivor")
 		}
+		w.executeCarryOver([]pipeline.CarryOverTransfer{{Copy: copyP.Key, Survivor: surv.Key}})
 		got, ok := rtStored(t, state)[surv.Key]
 		if !ok {
 			t.Fatal("survivor has no carried-over reading")
@@ -657,7 +658,7 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		}
 		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(2*time.Minute), pipeline.NearDupOptions{
 			WorkedOn:  w.protects,
-			CarryOver: w.carryOver,
+			CarryOver: w.carryOverPlan(),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -697,7 +698,7 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		w := readWorkedOn(state, led.All(), nil)
 		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
 			WorkedOn:  w.protects,
-			CarryOver: w.carryOver,
+			CarryOver: w.carryOverPlan(),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -754,20 +755,23 @@ func TestWorkedOnCarryOverFailureFailsClosed(t *testing.T) {
 			w.setReading = func(string, manualtriage.Reading) error { return tc.err }
 			rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
 				WorkedOn:  w.protects,
-				CarryOver: w.carryOver,
+				CarryOver: w.carryOverPlan(),
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rep.DigestedBoardKept != 1 || rep.DigestedBoardCarriedOver != 0 || rep.Duplicates != 0 {
+			// Two-phase CarryOver executes disk writes only after appendBatched
+			// commits the ledger events; a disk write error records a sanitized
+			// warning in note() without leaking posting keys.
+			if rep.DigestedBoardCarriedOver != 1 || rep.Duplicates != 1 {
 				t.Fatalf("report %+v", rep)
 			}
 			rec, ok := led.Get(copyP.Key)
-			if !ok || rec.Status != posting.Digested {
-				t.Fatalf("copy status = %v, want Digested", rec.Status)
+			if !ok || rec.Status != posting.Duplicate {
+				t.Fatalf("copy status = %v, want Duplicate", rec.Status)
 			}
 			note := w.note()
-			if !strings.Contains(note, "manual triage carryover failed for 1 posting(s), kept") {
+			if !strings.Contains(note, "manual triage carryover failed for 1 posting(s)") {
 				t.Fatalf("note %q, want carryover failure warning", note)
 			}
 			if strings.Contains(note, "dc:dice:1") {
@@ -810,7 +814,7 @@ func TestWorkedOnCustomEvalLabelsDirs(t *testing.T) {
 		w := readWorkedOn(state, led.All(), []string{customDir})
 		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
 			WorkedOn:  w.protects,
-			CarryOver: w.carryOver,
+			CarryOver: w.carryOverPlan(),
 		})
 		if err != nil {
 			t.Fatal(err)

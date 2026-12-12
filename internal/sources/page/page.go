@@ -184,11 +184,8 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 				addedNext++
 			}
 		}
-		if len(urls) == beforePostings && addedNext == 0 {
-			m := inspectShell(string(pd.HTML))
-			if m.isBotWall() || m.isPlaceholderShell() {
-				return nil, fmt.Errorf("page: listing %s: %w", cur.canon, ErrBotChallenge)
-			}
+		if classifyListingHealth(string(pd.HTML), len(urls)-beforePostings, addedNext).unhealthy() {
+			return nil, fmt.Errorf("page: listing %s: %w", cur.canon, ErrBotChallenge)
 		}
 	}
 	if len(urls) == 0 {
@@ -267,41 +264,8 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			extLoc = htmltext.Plain(pd.Extracted["location"], 400)
 			extComp = htmltext.Plain(pd.Extracted["company"], 200)
 		}
-		if extDesc != "" {
-			em := shellMetrics{
-				titleText:      firstNonEmpty(extTitle, sc.title),
-				nonChromeText:  extDesc,
-				nonChromeBytes: len(extDesc),
-			}
-			// Placeholder evidence is weighed where it comes from: the
-			// extracted fields against their own size, and the document's
-			// <title> against the document's size. A loading title on a page
-			// whose body rendered says nothing about a short extracted
-			// description.
-			xm := shellMetrics{titleText: extTitle, nonChromeText: extDesc, nonChromeBytes: len(extDesc)}
-			placeholder := xm.isPlaceholderShell()
-			if extTitle == "" && !placeholder {
-				dm := inspectShell(doc)
-				placeholder = shellMetrics{titleText: sc.title, nonChromeBytes: dm.nonChromeBytes}.isPlaceholderShell()
-			}
-			if em.isBotWall() || placeholder || (extTitle != "" && hasChallengeTitle(extTitle) && inspectShell(doc).isBotWall()) {
-				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
-			}
-		} else {
-			m := inspectShell(doc)
-			if m.isBotWall() || m.isPlaceholderShell() {
-				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
-			}
-			if extTitle != "" {
-				em := shellMetrics{
-					titleText:      extTitle,
-					nonChromeText:  m.nonChromeText,
-					nonChromeBytes: m.nonChromeBytes,
-				}
-				if em.isBotWall() || em.isPlaceholderShell() {
-					return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
-				}
-			}
+		if classifyPostingHealth(doc, sc.title, extTitle, extDesc).unhealthy() {
+			return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 		}
 		if extTitle != "" {
 			p.Title = extTitle

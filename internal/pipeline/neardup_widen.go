@@ -188,7 +188,7 @@ func buildRelIndex(recs []*dupRec) relIndex {
 	minCutLen := 0
 	for _, r := range recs {
 		if r.cutOK {
-			if n, ok := titleCutRunes[r.rec.Key.ATS()]; ok && !slices.Contains(cutLens, n) {
+			if n := posting.CapabilitiesOf(r.rec.Key.ATS()).TitleCutRunes; n > 0 && !slices.Contains(cutLens, n) {
 				cutLens = append(cutLens, n)
 				if minCutLen == 0 || n < minCutLen {
 					minCutLen = n
@@ -333,12 +333,6 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 	return out, capped, skipped
 }
 
-// titleCutRunes is where a job board cuts the titles it serves, in runes,
-// for the cut-title rule. Himalayas serves titles cut at 80 characters (a
-// trailing space trimmed leaves 79); Vani's own adapter cuts only at
-// srcutil.MaxTitle (300), so the cut is the source's.
-var titleCutRunes = map[posting.ATS]int{posting.Himalayas: 80}
-
 // cutTitleHead is the folded first n runes of title (with whitespace collapsed
 // inside maxLooseTitleBytes) and whether title has more runes after them.
 func cutTitleHead(title string, n int) (string, bool) {
@@ -351,13 +345,13 @@ func cutTitleHead(title string, n int) (string, bool) {
 
 // cutTitleOf reports whether a's title is b's title as a's source cuts it: a
 // has a cut title the rule may read as one (a.cutOK, set by markCutTitles), b's
-// title is longer than the cut, and a's title is b's first titleCutRunes
+// title is longer than the cut, and a's title is b's first TitleCutRunes
 // runes, trimmed (spaces collapsed on both sides first, compared without
 // case). A title
 // that is merely a prefix ("... Engineer I" of "... Engineer II") is not a cut.
 func cutTitleOf(a, b *dupRec) bool {
-	n, ok := titleCutRunes[a.rec.Key.ATS()]
-	if !ok || !a.cutOK {
+	n := posting.CapabilitiesOf(a.rec.Key.ATS()).TitleCutRunes
+	if n <= 0 || !a.cutOK {
 		return false
 	}
 	head, longer := cutTitleHead(b.rec.Posting.Title, n)
@@ -379,10 +373,10 @@ func firstRunes(s string, n int) (string, bool) {
 func foldTitleText(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
 
 // isCutTitle reports whether title, from a posting under key k, has the
-// length its source cuts titles at (titleCutRunes).
+// length its source cuts titles at (posting.Capabilities.TitleCutRunes).
 func isCutTitle(k posting.Key, title string) bool {
-	n, ok := titleCutRunes[k.ATS()]
-	if !ok {
+	n := posting.CapabilitiesOf(k.ATS()).TitleCutRunes
+	if n <= 0 {
 		return false
 	}
 	rc := utf8.RuneCountInString(strings.TrimSpace(truncateBytes(title, maxLooseTitleBytes)))
@@ -419,12 +413,12 @@ func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 		}
 	}
 	for _, r := range recs {
-		if r.tier == tierEmployer || titleCutRunes[r.rec.Key.ATS()] == 0 {
+		if r.tier == tierEmployer || posting.CapabilitiesOf(r.rec.Key.ATS()).TitleCutRunes == 0 {
 			take(r.company, r.role)
 		}
 	}
 	for _, r := range closedRecs {
-		if tierOf(r.Key) != tierEmployer && titleCutRunes[r.Key.ATS()] != 0 {
+		if tierOfPosting(r.Posting) != tierEmployer && posting.CapabilitiesOf(r.Key.ATS()).TitleCutRunes != 0 {
 			continue
 		}
 		if co := looseCompany(r.Posting.Company); need[co] != nil {

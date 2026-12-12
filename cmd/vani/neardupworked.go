@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/letterstore"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
 )
@@ -80,10 +81,11 @@ type workedOn struct {
 	// setReading writes a carried-over reading; defaults to manualtriage.Set.
 	setReading func(dir string, rd manualtriage.Reading) error
 
-	mu         sync.Mutex
-	probed     map[posting.Key]bool
-	probeFails map[string]int // store -> postings it could not be asked about
-	carryFails int            // copies whose reading carryover write failed
+	mu          sync.Mutex
+	probed      map[posting.Key]bool
+	probeFails  map[string]int       // store -> postings it could not be asked about
+	plannedSurv map[posting.Key]bool // survivors with a planned carryover in this run
+	carryFails  int                  // copies whose reading carryover write failed
 }
 
 // storeRead is what reading one line store gave: Keys protected, Tolerated
@@ -384,39 +386,48 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 		return false
 	}
 	w.mu.Lock()
-	hasSurv := w.survTriage[survivor]
+	hasSurv := w.survTriage[survivor] || w.plannedSurv[survivor]
 	w.mu.Unlock()
 	return !hasSurv
 }
 
-// carryOver transfers a current re-triage reading from a digested job-board
-// copy to its digested survivor when the copy has no mark, note, eval label,
-// resume, or cover letter, and the survivor has no current reading and no mark.
-// It returns true only after manualtriage.Set succeeds; any write error fails
-// closed, keeps the copy unfolded, and is recorded in note().
-func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
+// carryOverPlan returns the two-phase CarryOverPlan for AnnotateNearDuplicates:
+// Plan checks transfer eligibility without mutating disk; Execute writes the
+// planned manualtriage readings only after appendBatched commits the ledger
+// events.
+func (w *workedOn) carryOverPlan() *pipeline.CarryOverPlan {
+	return &pipeline.CarryOverPlan{
+		Plan:    w.canCarryOver,
+		Execute: w.executeCarryOver,
+	}
+}
+
+// buildTransfer validates whether copy's current re-triage reading can be
+// carried over to survivor and returns the reading to write. It performs no
+// disk writes.
+func (w *workedOn) buildTransfer(copy, survivor posting.Key) (manualtriage.Reading, bool) {
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
-		return false
+		return manualtriage.Reading{}, false
 	}
 	rd, ok := w.readings[copy]
 	if !ok || w.survMarks[survivor] {
-		return false
+		return manualtriage.Reading{}, false
 	}
 	w.mu.Lock()
 	hasSurv := w.survTriage[survivor]
 	w.mu.Unlock()
 	if hasSurv {
-		return false
+		return manualtriage.Reading{}, false
 	}
 	copyRec, okCopy := w.openRecs[copy]
 	survRec, okSurv := w.openRecs[survivor]
 	if !okCopy || !okSurv || copyRec.BodyEvicted || survRec.BodyEvicted {
-		return false
+		return manualtriage.Reading{}, false
 	}
 	copyHash := w.textMemo.TextSHA256(copyRec.Posting)
 	survHash := w.textMemo.TextSHA256(survRec.Posting)
 	if copyHash != rd.Text || survHash != copyHash {
-		return false
+		return manualtriage.Reading{}, false
 	}
 	transferred := manualtriage.Reading{
 		Key:    survivor,
@@ -434,20 +445,54 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		transferred.FixtureSHA = rd.FixtureSHA
 		transferred.PromptHash = rd.PromptHash
 	}
+	return transferred, true
+}
+
+// canCarryOver is Phase 1 (read-only) of carryOverPlan: it reports whether
+// copy's current re-triage reading can be transferred to survivor without
+// mutating disk.
+func (w *workedOn) canCarryOver(copy, survivor posting.Key) bool {
+	w.mu.Lock()
+	alreadyPlanned := w.plannedSurv[survivor]
+	w.mu.Unlock()
+	if alreadyPlanned {
+		return false
+	}
+	if _, ok := w.buildTransfer(copy, survivor); !ok {
+		return false
+	}
+	w.mu.Lock()
+	if w.plannedSurv == nil {
+		w.plannedSurv = map[posting.Key]bool{}
+	}
+	w.plannedSurv[survivor] = true
+	w.mu.Unlock()
+	return true
+}
+
+// executeCarryOver is Phase 2 of carryOverPlan: called only after
+// appendBatched commits the ledger events, it writes each planned reading to
+// disk. Any write error is recorded in w.carryFails for note().
+func (w *workedOn) executeCarryOver(transfers []pipeline.CarryOverTransfer) {
 	setFn := w.setReading
 	if setFn == nil {
 		setFn = manualtriage.Set
 	}
-	if err := setFn(manualtriage.Dir(w.stateDir), transferred); err != nil {
+	for _, tr := range transfers {
+		transferred, ok := w.buildTransfer(tr.Copy, tr.Survivor)
+		if !ok {
+			continue
+		}
+		if err := setFn(manualtriage.Dir(w.stateDir), transferred); err != nil {
+			w.mu.Lock()
+			w.carryFails++
+			w.mu.Unlock()
+			continue
+		}
 		w.mu.Lock()
-		w.carryFails++
+		w.survTriage[tr.Survivor] = true
 		w.mu.Unlock()
-		return false
 	}
-	w.mu.Lock()
-	w.survTriage[survivor] = true
-	w.mu.Unlock()
-	return true
 }
 
 // probedWork reports whether a resume or letter was built for k, or whether

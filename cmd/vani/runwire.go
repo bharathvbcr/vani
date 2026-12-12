@@ -822,7 +822,7 @@ func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) 
 		nd, err = pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{
 			Protected:    protect,
 			WorkedOn:     worked.protects,
-			CarryOver:    worked.carryOver,
+			CarryOver:    worked.carryOverPlan(),
 			Similarity:   sim,
 			CachedVector: cachedVec,
 			SkipRepair:   true,

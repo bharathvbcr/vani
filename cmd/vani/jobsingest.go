@@ -75,9 +75,17 @@ type ingestJSON struct {
 
 // scrapeToken is the token of a batch that is not a saved pg board's own page.
 // config.ValidBoard refuses its suffix, so no board's absence pass can reach
-// those records.
+// those records. Employer hosts whose hyphenated slug would collide with a
+// registered aggregator suffix (such as "acme-dice.com" or "red-monster.com")
+// are disambiguated so key-only attribution stays employer tier.
 func scrapeToken(host string) string {
-	return hostSlugN(host, inbox.MaxTokenLen-len(config.ScrapeSuffix)) + config.ScrapeSuffix
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	slug := hostSlugN(host, inbox.MaxTokenLen-len(config.ScrapeSuffix))
+	if !posting.IsAggregatorHost(host) && posting.IsAggregatorScrapeSlug(slug) {
+		const disambig = "-site"
+		slug = hostSlugN(host, inbox.MaxTokenLen-len(config.ScrapeSuffix)-len(disambig)) + disambig
+	}
+	return slug + config.ScrapeSuffix
 }
 
 func (e *env) jobsIngest(args []string) error {
@@ -133,7 +141,8 @@ func (e *env) ingest() (*ingestJSON, error) {
 	// A batch folds under a token no board can have, unless its own page is the
 	// saved pg board: a board's full listing ages every record under its token
 	// that it does not list, so other scrapes must never share it.
-	token := scrapeToken(pageOrJobHost(req.Page, jobs))
+	sourceHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(pageOrJobHost(req.Page, jobs))), ".")
+	token := scrapeToken(sourceHost)
 
 	if req.SaveSearch {
 		res, board, err := e.saveSearch(req.Page, jobs, company)
@@ -161,7 +170,7 @@ func (e *env) ingest() (*ingestJSON, error) {
 		return out, nil
 	}
 
-	b := inbox.Batch{Token: token, Company: company, Page: req.Page, SaveSearch: req.SaveSearch, Jobs: jobs}
+	b := inbox.Batch{Token: token, SourceHost: sourceHost, Company: company, Page: req.Page, SaveSearch: req.SaveSearch, Jobs: jobs}
 	if _, err := inbox.Write(filepath.Join(e.stateDir, inbox.Dir), b); err != nil {
 		return nil, fmt.Errorf("jobs ingest: %w", err)
 	}

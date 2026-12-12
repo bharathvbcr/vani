@@ -82,7 +82,7 @@ func placeFitWidens(f placeFit) bool { return f == placeState || f == placeArea 
 // Anything else is a conflict. It reads internal/location's parse of each side
 // and is bounded as that parse is.
 func boardPlaceFit(board, employer posting.Posting) placeFit {
-	return placeFitOf(parsePlace(board), parsePlace(employer))
+	return placeContains(parsePlace(board), parsePlace(employer))
 }
 
 // placeParse is one posting's location as boardPlaceFit reads it, parsed once
@@ -142,17 +142,35 @@ func distinctStates(states []string) []string {
 	return out
 }
 
-// placeFitOf is boardPlaceFit on two parsed sides.
+// placeFitOf delegates to the directional placeContains(narrow, broad)
+// predicate (board-onto-employer fit).
 func placeFitOf(b, e *placeParse) placeFit {
-	if b.loose == e.loose {
+	return placeContains(b, e)
+}
+
+// placeContains is the directional place predicate for folding a narrower
+// posting (narrow, such as a job board's copy) onto a broader posting (broad,
+// such as an employer's posting). Unscoped-vs-scoped remote mismatches (both
+// sides remote, one with a RemoteScope and one without) return placeConflict.
+func placeContains(narrow, broad *placeParse) placeFit {
+	if narrow.loose == broad.loose {
 		return placeEqual
 	}
-	sb, se := b.side, e.side
+	if narrow.loc.Remote && broad.loc.Remote {
+		ns, bs := remoteScopeKey(narrow.loc.RemoteScope), remoteScopeKey(broad.loc.RemoteScope)
+		if (ns == "") != (bs == "") {
+			return placeConflict
+		}
+		if ns != "" && bs != "" && ns != bs {
+			return placeConflict
+		}
+	}
+	sb, se := narrow.side, broad.side
 	if sb.nothing() || se.nothing() {
 		return placeUnnamed
 	}
-	if b.loc.RemoteScope != "" && e.loc.RemoteScope != "" {
-		if bs, es := remoteScopeKey(b.loc.RemoteScope), remoteScopeKey(e.loc.RemoteScope); bs != "" && es != "" && bs != es {
+	if narrow.loc.RemoteScope != "" && broad.loc.RemoteScope != "" {
+		if bs, es := remoteScopeKey(narrow.loc.RemoteScope), remoteScopeKey(broad.loc.RemoteScope); bs != "" && es != "" && bs != es {
 			return placeConflict
 		}
 	}
@@ -164,9 +182,9 @@ func placeFitOf(b, e *placeParse) placeFit {
 			return placeCountry
 		}
 	}
-	kb, ke := b.keys, e.keys
+	kb, ke := narrow.keys, broad.keys
 	if len(kb) == 0 || len(ke) == 0 {
-		if len(kb) == 0 && len(ke) == 0 && b.loc.RemoteScope != "" && b.loc.RemoteScope == e.loc.RemoteScope {
+		if len(kb) == 0 && len(ke) == 0 && narrow.loc.RemoteScope != "" && narrow.loc.RemoteScope == broad.loc.RemoteScope {
 			return placeEqual
 		}
 		return placeConflict
@@ -177,7 +195,7 @@ func placeFitOf(b, e *placeParse) placeFit {
 	}
 	for _, k := range kb {
 		if _, found := slices.BinarySearch(ke, k); !found {
-			return writtenAnotherWay(b, e)
+			return writtenAnotherWay(narrow, broad)
 		}
 	}
 	return placeSubset
@@ -185,12 +203,12 @@ func placeFitOf(b, e *placeParse) placeFit {
 
 // crossBoardPlaceFit is the directional place test for a same-company pair
 // across two different job boards (subject folding onto survivor). Unlike a
-// blind symmetric placeFitOf, it rejects folding whenever the subject
+// blind symmetric placeContains, it rejects folding whenever the subject
 // introduces a city or state absent from the survivor; reverse placeState
 // matching is allowed only when the survivor names no finer city and every
 // parsed place in the subject belongs to a state named by the survivor.
 func crossBoardPlaceFit(subject, survivor *placeParse) placeFit {
-	if fit := placeFitOf(subject, survivor); fit != placeConflict {
+	if fit := placeContains(subject, survivor); fit != placeConflict {
 		return fit
 	}
 	if len(subject.loc.Places) == 0 || len(survivor.loc.Places) == 0 {
@@ -206,7 +224,7 @@ func crossBoardPlaceFit(subject, survivor *placeParse) placeFit {
 			return placeConflict
 		}
 	}
-	if placeFitOf(survivor, subject) == placeState {
+	if placeContains(survivor, subject) == placeState {
 		return placeState
 	}
 	return placeConflict
@@ -385,35 +403,59 @@ func placeNamesDistinctCity(p location.Place, pState, stateName string) bool {
 	return location.NormArea(p.Area) != stateName
 }
 
+// placeTokens splits s into normalized whole-word place tokens.
+func placeTokens(s string) []string {
+	return strings.Fields(location.NormArea(s))
+}
+
+// hasTokenSeq reports whether tokens contains seq as a contiguous token slice.
+func hasTokenSeq(tokens, seq []string) bool {
+	if len(seq) == 0 || len(seq) > len(tokens) {
+		return false
+	}
+	for i := 0; i <= len(tokens)-len(seq); i++ {
+		if slices.Equal(tokens[i:i+len(seq)], seq) {
+			return true
+		}
+	}
+	return false
+}
+
 // stateNamedWithCode reports whether y writes both the USPS code and the full
-// state name for state in the same place (in that place's Region, in an
-// unparsed hyphenated code Area, or in y.hay when y has only one place)
-// without already naming a distinct city in Area, indicating the state name
-// can stand for a city of the same name (e.g. "United States - NY New York"
-// or "US-NY-New York", but not "Buffalo, New York (NY)" or
+// state name for state as structured place tokens in the same place (in that
+// place's Region, in an unparsed hyphenated code Area, or in y's single-place
+// tokens) without already naming a distinct city in Area, indicating the state
+// name can stand for a city of the same name (e.g. "United States - NY New
+// York" or "US-NY-New York", but not "Buffalo, New York (NY)" or
 // "Albany, NY (New York) (HQ)").
 func stateNamedWithCode(y *placeParse, state, code, stateName string) bool {
-	codeWord, nameWord := " "+code+" ", " "+stateName+" "
+	codeSeq := []string{code}
+	nameSeq := strings.Fields(stateName)
+	if len(nameSeq) == 0 {
+		return false
+	}
 	for i, p := range y.loc.Places {
 		if y.states[i] != state || placeNamesDistinctCity(p, state, stateName) {
 			continue
 		}
 		if p.Region != "" {
-			reg := " " + location.NormArea(p.Region) + " "
-			if strings.Contains(reg, codeWord) && strings.Contains(reg, nameWord) {
+			toks := placeTokens(p.Region)
+			if hasTokenSeq(toks, codeSeq) && hasTokenSeq(toks, nameSeq) {
 				return true
 			}
 		}
 		if p.State == "" && isHyphenCodeArea(p.Area, state) {
-			area := " " + location.NormArea(p.Area) + " "
-			if strings.Contains(area, codeWord) && strings.Contains(area, nameWord) {
+			toks := placeTokens(p.Area)
+			if hasTokenSeq(toks, codeSeq) && hasTokenSeq(toks, nameSeq) {
 				return true
 			}
 		}
 	}
-	return len(y.loc.Places) == 1 && y.states[0] == state &&
-		!placeNamesDistinctCity(y.loc.Places[0], state, stateName) &&
-		strings.Contains(y.hay, codeWord) && strings.Contains(y.hay, nameWord)
+	if len(y.loc.Places) == 1 && y.states[0] == state && !placeNamesDistinctCity(y.loc.Places[0], state, stateName) {
+		toks := strings.Fields(y.hay)
+		return hasTokenSeq(toks, codeSeq) && hasTokenSeq(toks, nameSeq)
+	}
+	return false
 }
 
 // placeAccountsForArea reports whether parsed place q (with US state qState

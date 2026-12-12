@@ -1,6 +1,9 @@
 package posting
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // Source is where a job board that lists many employers got a posting, for
 // display: its name, and the note its terms ask a client to show beside its
@@ -57,19 +60,27 @@ var aggregatorHosts = []aggregatorHost{
 	{domain: "glassdoor.ie", slug: "glassdoor-ie", name: "Glassdoor"},
 }
 
-// IsAggregatorHost reports whether host is one of the known multi-employer job
-// sites or a subdomain of one.
-func IsAggregatorHost(host string) bool {
+// AggregatorSourceForHost returns the board Source for an exact hostname (or
+// subdomain of a registered aggregator in aggregatorHosts), or the zero Source
+// for non-aggregator hosts (including employer domains ending in "-dice.com"
+// or "-monster.com").
+func AggregatorSourceForHost(host string) Source {
 	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	if host == "" {
-		return false
+		return Source{}
 	}
 	for _, a := range aggregatorHosts {
 		if host == a.domain || strings.HasSuffix(host, "."+a.domain) {
-			return true
+			return Source{Name: a.name}
 		}
 	}
-	return false
+	return Source{}
+}
+
+// IsAggregatorHost reports whether host is one of the known multi-employer job
+// sites or a subdomain of one.
+func IsAggregatorHost(host string) bool {
+	return AggregatorSourceForHost(host).Name != ""
 }
 
 // aggregatorScrapeSource returns the board Source for slug (a scrape token with
@@ -128,6 +139,68 @@ func SourceOf(k Key) Source {
 		}
 	}
 	return Source{}
+}
+
+// SourceOfPosting is p's Source, preferring explicit exact-host attribution
+// (p.SourceHost via AggregatorSourceForHost) over lossy hyphenated key slugs.
+// For historical scrape records written before SourceHost existed, it checks
+// p.URL's exact host so known employer domains (such as "acme-dice.com" or
+// "red-monster.com") are never misclassified as aggregators, while falling
+// back safely to SourceOf(p.Key) for legacy aggregator keys.
+func SourceOfPosting(p Posting) Source {
+	if p.Key.ATS() != Page || !IsScrapeKey(p.Key) {
+		return SourceOf(p.Key)
+	}
+	if host := strings.TrimSpace(p.SourceHost); host != "" {
+		return AggregatorSourceForHost(host)
+	}
+	if u, err := url.Parse(strings.TrimSpace(p.URL)); err == nil && u.Hostname() != "" {
+		host := strings.ToLower(u.Hostname())
+		if src := AggregatorSourceForHost(host); src.Name != "" {
+			return src
+		}
+		if parts := strings.SplitN(string(p.Key), ":", 3); len(parts) == 3 {
+			slug := strings.TrimSuffix(strings.ToLower(parts[1]), ScrapeSuffix)
+			if slug != "" && slugifyHost(host) == slug {
+				return Source{}
+			}
+		}
+	}
+	return SourceOf(p.Key)
+}
+
+// OriginOf returns the OriginTier for key k: OriginJobBoard when CapabilitiesOf
+// declares DefaultOriginTier == OriginJobBoard or SourceOf(k) names a job
+// board, otherwise OriginEmployer.
+func OriginOf(k Key) OriginTier {
+	if CapabilitiesOf(k.ATS()).DefaultOriginTier == OriginJobBoard || SourceOf(k).Name != "" {
+		return OriginJobBoard
+	}
+	return OriginEmployer
+}
+
+// OriginOfPosting returns the OriginTier for posting p, using exact-host
+// attribution when available (SourceOfPosting).
+func OriginOfPosting(p Posting) OriginTier {
+	if CapabilitiesOf(p.Key.ATS()).DefaultOriginTier == OriginJobBoard || SourceOfPosting(p).Name != "" {
+		return OriginJobBoard
+	}
+	return OriginEmployer
+}
+
+func slugifyHost(host string) string {
+	var sb strings.Builder
+	dash := true
+	for _, r := range strings.ToLower(host) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			sb.WriteRune(r)
+			dash = false
+		} else if !dash {
+			sb.WriteByte('-')
+			dash = true
+		}
+	}
+	return strings.Trim(sb.String(), "-")
 }
 
 // SourceNotes is the distinct notes of keys' sources, in a fixed order (the
