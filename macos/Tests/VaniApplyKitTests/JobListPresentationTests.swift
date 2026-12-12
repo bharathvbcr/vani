@@ -25,6 +25,15 @@ final class JobListPresentationTests: XCTestCase {
         XCTAssertEqual(PostingGroups([job("x", "Café", "Chef"), job("y", "Cafe", "chef")]).groups, [["x", "y"]])
     }
 
+    func testOffPagePostingFindsSiblingsByRole() {
+        let g = PostingGroups([job("b", "Acme", "Dev"), job("c", "ACME", "dev"), job("z", "Zed", "Ops")])
+        let off = job("a", "Acme", "Dev")
+        XCTAssertEqual(g.others(of: off).map(\.key), ["b", "c"])
+        XCTAssertEqual(g.others(of: job("a", "Acme", "Other")), [])
+        XCTAssertEqual(g.others(of: job("a", "", "Dev")), [])
+        XCTAssertEqual(g.others(of: job("b", "Acme", "Dev")).map(\.key), ["c"], "on-page key keeps the indexed path")
+    }
+
     func testBlankCompanyOrTitleNeverGroups() {
         let g = PostingGroups([job("a", "Acme", "   "), job("b", "Acme", ""), job("c", "", "Dev"), job("d", " ", "Dev")])
         XCTAssertEqual(g.groups, [["a"], ["b"], ["c"], ["d"]])

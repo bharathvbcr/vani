@@ -105,7 +105,9 @@ final class CompanyLogoImagesTests: XCTestCase {
             return CompanyLogoImages.decodeCGImage(at: p)
         }
 
-        let loaded = try XCTUnwrap(await CompanyLogoImages.load(path))
+        let loadedResult = await CompanyLogoImages.load(path)
+
+        let loaded = try XCTUnwrap(loadedResult)
         XCTAssertTrue(loaded.isValid)
         XCTAssertEqual(loaded.size.width, 32)
         XCTAssertEqual(loaded.size.height, 32)
@@ -120,7 +122,9 @@ final class CompanyLogoImagesTests: XCTestCase {
             XCTFail("Expected .hit after load completes")
         }
 
-        let second = try XCTUnwrap(await CompanyLogoImages.load(path))
+        let secondResult = await CompanyLogoImages.load(path)
+
+        let second = try XCTUnwrap(secondResult)
         XCTAssertTrue(second === loaded)
         XCTAssertEqual(state.withLock { $0.calls }, 1, "Second load must hit cache without decoding again")
     }
@@ -136,14 +140,13 @@ final class CompanyLogoImagesTests: XCTestCase {
         }
 
         let collected = CollectedImages()
-        await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<16 {
-                group.addTask { @MainActor in
-                    let image = await CompanyLogoImages.load(path)
-                    collected.items.append(image)
-                }
+        let tasks = (0..<16).map { _ in
+            Task { @MainActor in
+                let image = await CompanyLogoImages.load(path)
+                collected.items.append(image)
             }
         }
+        for task in tasks { await task.value }
         let results = try collected.items.map { try XCTUnwrap($0) }
         XCTAssertEqual(results.count, 16)
 
@@ -200,9 +203,13 @@ final class CompanyLogoImagesTests: XCTestCase {
 
         CompanyLogoImages.reset(maxEntries: 3)
 
-        _ = try XCTUnwrap(await CompanyLogoImages.load(p1))
-        _ = try XCTUnwrap(await CompanyLogoImages.load(p2))
-        _ = try XCTUnwrap(await CompanyLogoImages.load(p3))
+        let p1Result = await CompanyLogoImages.load(p1)
+
+        _ = try XCTUnwrap(p1Result)
+        let p2Result = await CompanyLogoImages.load(p2)
+        _ = try XCTUnwrap(p2Result)
+        let p3Result = await CompanyLogoImages.load(p3)
+        _ = try XCTUnwrap(p3Result)
         XCTAssertEqual(CompanyLogoImages.count, 3)
 
         // Touch p1 so p2 becomes the least-recently-used entry.
@@ -213,7 +220,8 @@ final class CompanyLogoImagesTests: XCTestCase {
         }
 
         // Loading p4 should evict only p2, keeping p1, p3, and p4.
-        _ = try XCTUnwrap(await CompanyLogoImages.load(p4))
+        let p4Result = await CompanyLogoImages.load(p4)
+        _ = try XCTUnwrap(p4Result)
         XCTAssertEqual(CompanyLogoImages.count, 3)
 
         if case .uncached = CompanyLogoImages.cachedImage(for: p2) {
@@ -277,13 +285,12 @@ final class CompanyLogoImagesTests: XCTestCase {
         XCTAssertEqual(coldUncached, 1000)
 
         // Populate cache asynchronously off @MainActor across all 600 unique files.
-        await withTaskGroup(of: Void.self) { group in
-            for path in paths {
-                group.addTask { @MainActor in
-                    _ = await CompanyLogoImages.load(path)
-                }
+        let loads = paths.map { path in
+            Task { @MainActor in
+                _ = await CompanyLogoImages.load(path)
             }
         }
+        for load in loads { await load.value }
         XCTAssertEqual(CompanyLogoImages.count, uniqueCount, "All 600 unique logos must fit without thrashing")
 
         // After (warm): synchronous main-thread lookup for all 1,000 rows hits in O(1) without eviction.

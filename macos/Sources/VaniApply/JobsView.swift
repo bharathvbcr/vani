@@ -1681,7 +1681,7 @@ private struct JobDetailContent: View {
 
     /// Other postings in the list of the same company and title.
     private var otherPostings: [Job] {
-        jobs.pageIndex.postingGroups.others(of: job.key)
+        jobs.pageIndex.postingGroups.others(of: job)
     }
 
     private func otherPostingsCard(_ others: [Job]) -> some View {

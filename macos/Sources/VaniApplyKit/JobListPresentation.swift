@@ -13,6 +13,8 @@ public struct PostingGroups: Equatable, Sendable {
     private let groupMembers: [[Job]]
     /// Maps a job key to its index in `groupMembers`.
     private let groupIndexByKey: [String: Int]
+    /// Maps a normalized company/title role to its index in `groupMembers`, for a posting that is not on the page.
+    private let groupIndexByRole: [String: Int]
 
     /// Incremental builder shared by `PostingGroups.init` and `JobsPageIndex.init`
     /// so indexing runs in a single pass over the page's jobs.
@@ -20,6 +22,7 @@ public struct PostingGroups: Equatable, Sendable {
         private var out: [[String]] = []
         private var members: [[Job]] = []
         private var slotByGroupKey: [String: (out: Int, members: Int)] = [:]
+        private var roleByMemberSlot: [Int: String] = [:]
         private var normalizedCompanies: [String: String] = [:]
         private var normalizedTitles: [String: String] = [:]
 
@@ -56,24 +59,28 @@ public struct PostingGroups: Equatable, Sendable {
                 slotByGroupKey[k] = (out: outSlot, members: memberSlot)
                 out.append([job.key])
                 members.append([job])
+                roleByMemberSlot[memberSlot] = k
             }
         }
 
         func build() -> PostingGroups {
             var multiMembers: [[Job]] = []
             var indexByKey: [String: Int] = [:]
-            for all in members where all.count > 1 {
+            var indexByRole: [String: Int] = [:]
+            for (slot, all) in members.enumerated() where all.count > 1 {
                 let idx = multiMembers.count
                 multiMembers.append(all)
+                if let role = roleByMemberSlot[slot] { indexByRole[role] = idx }
                 for job in all {
                     indexByKey[job.key] = idx
                 }
             }
-            return PostingGroups(groups: out, groupMembers: multiMembers, groupIndexByKey: indexByKey)
+            return PostingGroups(groups: out, groupMembers: multiMembers, groupIndexByKey: indexByKey, groupIndexByRole: indexByRole)
         }
     }
 
-    private init(groups: [[String]], groupMembers: [[Job]], groupIndexByKey: [String: Int]) {
+    private init(groups: [[String]], groupMembers: [[Job]], groupIndexByKey: [String: Int], groupIndexByRole: [String: Int]) {
+        self.groupIndexByRole = groupIndexByRole
         self.groups = groups
         self.groupMembers = groupMembers
         self.groupIndexByKey = groupIndexByKey
@@ -95,6 +102,16 @@ public struct PostingGroups: Equatable, Sendable {
         guard let idx = groupIndexByKey[key] else { return [] }
         // A repeated key is one posting listed twice, not a sibling.
         return groupMembers[idx].filter { $0.key != key }
+    }
+
+    /// Like `others(of:)`, but a posting that is not on the page (an open detail a refresh or an
+    /// Insights link left outside the list) is matched by its normalized company and title.
+    public func others(of job: Job) -> [Job] {
+        if groupIndexByKey[job.key] != nil { return others(of: job.key) }
+        let c = JobListPresentation.normalized(job.company)
+        let t = JobListPresentation.normalized(job.title)
+        guard !c.isEmpty, !t.isEmpty, let idx = groupIndexByRole[c + "\u{1F}" + t] else { return [] }
+        return groupMembers[idx].filter { $0.key != job.key }
     }
 }
 
