@@ -3,7 +3,7 @@
 import { MAX_LABEL, OWN_TEXT_SKIP, collectFields, ownText, readRefValue, sameValues, scanForm } from "../src/extract";
 import { beginFill, clearMarks, fillAll, fillRef, insertDraft, undoFill } from "../src/fill";
 import { auditForm, noteFileChange } from "../src/formaudit";
-import { currentText, draftOffer, draftable, suggest } from "../src/suggest";
+import { askableChoice, currentText, draftOffer, draftable, suggest } from "../src/suggest";
 import { readJobInfo } from "../src/jobinfo";
 import { scrapePageJobs } from "../src/scraper";
 import { mergeCapture } from "../src/bank";
@@ -2254,6 +2254,212 @@ async function platformAgnosticUploadWidgets(): Promise<void> {
   }
 }
 
+async function ariaPressedButtons(): Promise<void> {
+  const box = document.createElement("div");
+  box.id = "aria-pressed-test";
+  box.innerHTML = `
+    <fieldset id="ap-spons-fs" aria-required="true">
+      <legend>Will you require visa sponsorship?</legend>
+      <button type="button" id="ap-yes" aria-pressed="false">Yes</button>
+      <button type="button" id="ap-no" aria-pressed="false">No</button>
+    </fieldset>
+    <div class="field">
+      <label>Work arrangement preference</label>
+      <div id="ap-work-grp" role="group" aria-required="true">
+        <span role="button" tabindex="0" id="ap-remote" aria-pressed="false">Remote</span>
+        <span role="button" tabindex="0" id="ap-hybrid" aria-pressed="false">Hybrid</span>
+        <span role="button" tabindex="0" id="ap-onsite" aria-pressed="false">On-site</span>
+      </div>
+    </div>
+    <div class="field">
+      <label>Relocation open?</label>
+      <div class="btn-row">
+        <button type="button" id="ap-reloc-yes" aria-pressed="true">Yes</button>
+        <button type="button" id="ap-reloc-no" aria-pressed="false">No</button>
+      </div>
+    </div>
+    <div class="field">
+      <button type="button" id="ap-solo" aria-pressed="false">Receive job alerts</button>
+    </div>
+    <div class="field">
+      <button type="button" id="ap-plain">Plain Helper Button</button>
+    </div>
+  `;
+  document.body.appendChild(box);
+  // Wire realistic click handlers (async toggle for ap-spons to verify waitFor within 400ms).
+  const sponsBtns = [q<HTMLButtonElement>(box, "#ap-yes"), q<HTMLButtonElement>(box, "#ap-no")];
+  for (const b of sponsBtns) {
+    b.addEventListener("click", () => {
+      setTimeout(() => {
+        for (const o of sponsBtns) o.setAttribute("aria-pressed", o === b ? "true" : "false");
+      }, 20);
+    });
+  }
+  const workBtns = [q<HTMLElement>(box, "#ap-remote"), q<HTMLElement>(box, "#ap-hybrid"), q<HTMLElement>(box, "#ap-onsite")];
+  for (const b of workBtns) {
+    b.addEventListener("click", () => {
+      for (const o of workBtns) o.setAttribute("aria-pressed", o === b ? "true" : "false");
+    });
+  }
+  let relocClicks = 0;
+  const relocBtns = [q<HTMLButtonElement>(box, "#ap-reloc-yes"), q<HTMLButtonElement>(box, "#ap-reloc-no")];
+  for (const b of relocBtns) {
+    b.addEventListener("click", () => {
+      relocClicks++;
+      for (const o of relocBtns) o.setAttribute("aria-pressed", o === b ? "true" : "false");
+    });
+  }
+  const soloBtn = q<HTMLButtonElement>(box, "#ap-solo");
+  soloBtn.addEventListener("click", () => {
+    soloBtn.setAttribute("aria-pressed", soloBtn.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  });
+
+  try {
+    const refs = scanForm(box).refs;
+    check("aria-pressed: scans 3 radio groups + 1 standalone checkbox, skips plain button",
+      refs.length === 4, `got ${refs.length}: ${refs.map(r => `${r.widget}:${r.info.label}`).join(" | ")}`);
+
+    const spons = refs.find(r => r.info.label === "Will you require visa sponsorship?");
+    const work = refs.find(r => r.info.label === "Work arrangement preference");
+    const reloc = refs.find(r => r.info.label === "Relocation open?");
+    const solo = refs.find(r => r.info.label === "Receive job alerts");
+
+    check("aria-pressed: fieldset button group is aria-radio with options and required",
+      spons?.widget === "aria-radio" && spons.info.kind === "radio" && spons.info.required === true && spons.info.options.join("|") === "Yes|No" && spons.info.value.length === 0,
+      JSON.stringify(spons?.info));
+    check("aria-pressed: role=group [role=button] group is aria-radio",
+      work?.widget === "aria-radio" && work.info.options.join("|") === "Remote|Hybrid|On-site" && work.info.required === true,
+      JSON.stringify(work?.info));
+    check("aria-pressed: direct parent button group reads pressed value",
+      reloc?.widget === "aria-radio" && reloc.info.value.join("|") === "Yes" && sameValues(readRefValue(reloc), reloc.info.value),
+      JSON.stringify(reloc?.info));
+    check("aria-pressed: standalone button maps to aria-checkbox",
+      solo?.widget === "aria-checkbox" && solo.info.kind === "checkbox" && solo.info.value.join("|") === "no" && sameValues(readRefValue(solo), solo.info.value),
+      JSON.stringify(solo?.info));
+
+    // Suggest automatically supports unanswered aria-pressed aria-radio groups (non-personal questions).
+    check("aria-pressed: askableChoice accepts unanswered aria-radio group",
+      askableChoice(work!)?.join("|") === "Remote|Hybrid|On-site" && askableChoice(reloc!) === null,
+      JSON.stringify({ work: askableChoice(work!), reloc: askableChoice(reloc!) }));
+
+    // Audit before fill: 2 required unselected groups -> empty_required.
+    const auditBefore = auditForm(refs);
+    check("aria-pressed: auditForm counts totalFields and flags unanswered required groups",
+      auditBefore.totalFields === 4 && auditBefore.missedCount === 2 && !auditBefore.isReadyToSubmit && auditBefore.missed.every(m => m.reason === "empty_required"),
+      JSON.stringify(auditBefore));
+
+    // Autofill aria-pressed radio groups & standalone toggle button.
+    const bank = mergeCapture(emptyBank(), [
+      { ...spons!.info, value: ["No"] },
+      { ...work!.info, value: ["Hybrid"] },
+      { ...reloc!.info, value: ["Yes"] },
+      { ...solo!.info, value: ["yes"] },
+    ], "jobs.ashbyhq.com", NOW()).bank;
+    beginFill();
+    const res = await fillAll(refs, bank, "jobs.ashbyhq.com");
+    const byL = new Map(res.map(r => [r.label, r]));
+    check("aria-pressed: fillAll clicks async aria-pressed button and confirms aria-pressed=true",
+      byL.get("Will you require visa sponsorship?")?.filled === true && q(box, "#ap-no").getAttribute("aria-pressed") === "true" && readRefValue(spons!).join("|") === "No",
+      JSON.stringify(byL.get("Will you require visa sponsorship?")));
+    check("aria-pressed: fillAll fills [role=button][aria-pressed] group",
+      byL.get("Work arrangement preference")?.filled === true && q(box, "#ap-hybrid").getAttribute("aria-pressed") === "true",
+      JSON.stringify(byL.get("Work arrangement preference")));
+    check("aria-pressed: fillAll skips already-pressed radio group without toggling it",
+      byL.get("Relocation open?")?.reason === "has_value" && relocClicks === 0,
+      JSON.stringify({ r: byL.get("Relocation open?"), relocClicks }));
+    check("aria-pressed: fillAll toggles standalone aria-pressed checkbox",
+      byL.get("Receive job alerts")?.filled === true && soloBtn.getAttribute("aria-pressed") === "true" && readRefValue(solo!).join("|") === "yes",
+      JSON.stringify(byL.get("Receive job alerts")));
+
+    // Audit after fill: all required groups answered -> ready to submit.
+    const auditAfter = auditForm(scanForm(box).refs);
+    check("aria-pressed: auditForm reports ready after filling required groups",
+      auditAfter.totalFields === 4 && auditAfter.missedCount === 0 && auditAfter.isReadyToSubmit,
+      JSON.stringify(auditAfter));
+
+    // Undo restores standalone aria-pressed checkbox back to false.
+    await undoFill();
+    check("aria-pressed: undoFill restores standalone aria-pressed checkbox",
+      soloBtn.getAttribute("aria-pressed") === "false",
+      `aria-pressed=${soloBtn.getAttribute("aria-pressed")}`);
+
+    // Tracker captures manual clicks on aria-pressed buttons and ignores plain buttons.
+    let mem = emptyBank();
+    let flushes = 0;
+    let lastSent: FieldInfo[] = [];
+    const tr = createTracker({
+      doc: document,
+      host: "jobs.ashbyhq.com",
+      getBank: async () => mem,
+      send: async fields => {
+        flushes++;
+        lastSent = fields;
+        const { bank: b, ...counts } = mergeCapture(mem, fields, "jobs.ashbyhq.com", NOW());
+        mem = b;
+        return counts;
+      },
+    });
+    const pendingBefore = tr.pendingCount();
+    q<HTMLButtonElement>(box, "#ap-plain").click();
+    await sleep(220);
+    check("aria-pressed: clicking unrelated plain button does not add pending capture",
+      tr.pendingCount() === pendingBefore, `before=${pendingBefore} after=${tr.pendingCount()}`);
+
+    q<HTMLButtonElement>(box, "#ap-yes").click();
+    await sleep(220);
+    check("aria-pressed: clicking button[aria-pressed] records pending capture",
+      tr.pendingCount() > pendingBefore, `pending=${tr.pendingCount()}`);
+    await tr.flush("manual-check");
+    check("aria-pressed: flush saves clicked aria-pressed answer",
+      flushes >= 1 && mem.answers["will you require visa sponsorship"]?.value.join("|") === "Yes",
+      JSON.stringify({ flushes, lastSent, keys: Object.keys(mem.answers) }));
+    tr.dispose();
+  } finally {
+    clearMarks(box);
+    box.remove();
+  }
+}
+
+async function ariaPressedGrouping(): Promise<void> {
+  const box = document.createElement("div");
+  box.id = "aria-pressed-grouping";
+  box.innerHTML = `
+    <fieldset id="apg-fs">
+      <legend>Team preferences</legend>
+      <div class="row"><span>Open to on-call?</span>
+        <button type="button" id="apg-call-yes" aria-pressed="false">Yes</button>
+        <button type="button" id="apg-call-no" aria-pressed="false">No</button>
+      </div>
+      <div class="row"><span>Open to travel?</span>
+        <button type="button" id="apg-travel-yes" aria-pressed="true">Yes</button>
+        <button type="button" id="apg-travel-no" aria-pressed="false">No</button>
+      </div>
+    </fieldset>
+    <form id="apg-form" onsubmit="return false">
+      <div class="row"><span>Newsletter format</span>
+        <button id="apg-sub-a" aria-pressed="false">Weekly</button>
+        <button id="apg-sub-b" aria-pressed="false">Monthly</button>
+      </div>
+    </form>
+  `;
+  document.body.appendChild(box);
+  let submits = 0;
+  q<HTMLFormElement>(box, "#apg-form").addEventListener("submit", e => { submits++; e.preventDefault(); });
+  try {
+    const refs = scanForm(box).refs;
+    const groups = refs.filter(r => r.widget === "aria-radio");
+    check("aria-pressed grouping: a fieldset holding two question rows is two choice fields, not one",
+      groups.length === 2 && groups.every(g => g.els.length === 2) && groups.some(g => g.info.value.join("|") === "Yes") && groups.some(g => g.info.value.length === 0),
+      refs.map(r => `${r.widget}:${r.info.label}:${r.info.options.join("/")}=${r.info.value.join("/")}`).join(" | "));
+    const form = q(box, "#apg-form");
+    check("aria-pressed grouping: a type-less <button aria-pressed> in a form (a submit button) is never a choice field",
+      !refs.some(r => r.els.some(e => form.contains(e))) && submits === 0,
+      refs.map(r => `${r.widget}:${r.info.label}`).join(" | "));
+  } finally {
+    box.remove();
+  }
+}
+
 async function main(): Promise<void> {
   for (const [name, fn] of [
     ["resume attach", resumeAttach],
@@ -2294,6 +2500,8 @@ async function main(): Promise<void> {
     ["dependent fields", dependentFields],
     ["dependent fields in a shadow root", dependentFieldsInShadow],
     ["platform-agnostic upload widgets", platformAgnosticUploadWidgets],
+    ["aria-pressed buttons", ariaPressedButtons],
+    ["aria-pressed grouping", ariaPressedGrouping],
   ] as const) {
     try { await fn(); } catch (e) { check(`${name} crashed`, false, e instanceof Error ? `${e.message}\n${e.stack}` : String(e)); }
   }

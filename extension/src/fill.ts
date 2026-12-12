@@ -17,7 +17,7 @@ import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./norm
 import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
-import { noteVaniAttach } from "./formaudit";
+import { hasUploadedPreview, noteVaniAttach } from "./formaudit";
 import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
@@ -1207,18 +1207,28 @@ export function isoFor(type: "date" | "month", saved: string): string | null {
   return p.d ? `${p.y}-${p.m}-${p.d}` : null; // a month with no day is not a date
 }
 
+function ariaStateAttr(el: Element): "aria-pressed" | "aria-checked" {
+  return el.getAttribute("aria-pressed") !== null ? "aria-pressed" : "aria-checked";
+}
+
+function isAriaOn(el: Element): boolean {
+  return el.getAttribute(ariaStateAttr(el)) === "true";
+}
+
 async function fillAriaRadio(ref: FieldRef, values: string[]): Promise<boolean> {
   const want = new Set(values.map(normalizeLabel));
   const i = ref.info.options.findIndex(o => want.has(normalizeLabel(o)));
   const el = ref.els[i];
   if (!el) return false;
-  if (el.getAttribute("aria-checked") !== "true") realClick(el);
-  return waitFor(() => el.getAttribute("aria-checked") === "true", 400, widgetRoots(el));
+  const attr = ariaStateAttr(el);
+  if (el.getAttribute(attr) !== "true") realClick(el);
+  return waitFor(() => el.getAttribute(attr) === "true", 400, widgetRoots(el));
 }
 
 async function fillAriaCheckbox(el: HTMLElement, values: string[]): Promise<boolean> {
   const want = values[0] === "yes";
-  const is = () => el.getAttribute("aria-checked") === "true";
+  const attr = ariaStateAttr(el);
+  const is = () => el.getAttribute(attr) === "true";
   if (is() !== want) realClick(el);
   return waitFor(() => is() === want, 400, widgetRoots(el));
 }
@@ -1254,18 +1264,25 @@ function matchDatePartOption(text: string, role: string, want: string): boolean 
   return t === want;
 }
 
-/** Whether a native <select> option matches the wanted date part by its text or value. */
-function matchDateSelectOption(o: HTMLOptionElement, role: string, want: string): boolean {
-  const t = o.text.trim();
-  const v = o.value.trim();
-  if (role === "month") { const n = Number(want); return n > 0 && (monthIndex(t) === n || monthIndex(v) === n); }
-  if (role === "day") { const n = Number(want); return (/^\d{1,2}$/.test(t) && Number(t) === n) || (/^\d{1,2}$/.test(v) && Number(v) === n); }
-  return t === want || v === want;
+/** Whether `text` names some date part for `role` (used to avoid falling back to `o.value` when `o.text` names a different part). */
+function isDatePartText(text: string, role: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (role === "month") return monthIndex(t) > 0;
+  if (role === "day") return /^\d{1,2}$/.test(t) && Number(t) >= 1 && Number(t) <= 31;
+  if (role === "year") return /^\d{4}$/.test(t);
+  return false;
+}
+
+/** Pick a native <select> option for a date part: visible text first, falling back to value only when text is not a different date part. */
+function matchDateSelectOption(options: readonly HTMLOptionElement[], role: string, want: string): HTMLOptionElement | undefined {
+  const byText = options.find(o => matchDatePartOption(o.text, role, want));
+  if (byText) return byText;
+  return options.find(o => !isDatePartText(o.text, role) && matchDatePartOption(o.value, role, want));
 }
 
 /** Whether a native date-part input kept `wrote`, allowing numeric/month reformatting (e.g. "05" -> "5"). */
-const datePartKept = (role: string) => (now: string, wrote: string, before: string): boolean => {
-  if (textKept(now, wrote, before)) return true;
+const datePartKept = (role: string) => (now: string, wrote: string): boolean => {
   if (role === "month") { const n = monthIndex(wrote); return n > 0 && monthIndex(now) === n; }
   if (role === "day" || role === "year") return /^\d+$/.test(now.trim()) && Number(now.trim()) === Number(wrote);
   return false;
@@ -1485,9 +1502,10 @@ async function putBackDate(ref: FieldRef, was: readonly string[], stop?: () => b
  * fillSplitDate's put-back after a failed write. A date that does not read back as it was before Fill holds a value nobody entered
  * (Fill's month over the old year, say): the tracker is told (putBackDone, not settled), unless the person is typing in it (theirs).
  */
-async function putBackAfterFail(ref: FieldRef, was: readonly string[], edited?: () => boolean): Promise<void> {
+async function putBackAfterFail(ref: FieldRef, was: readonly string[], edited?: () => boolean): Promise<boolean> {
   const back = await putBackDate(ref, was, edited);
   if (!back && !edited?.()) putBackDone(ref, false);
+  return back;
 }
 
 /** Whether one part of a split date reads `v`: a Workday part by its box and its input, a combobox by readWidgetValue, any other by its value. */
@@ -1511,11 +1529,29 @@ async function fillSplitDate(
   ref: FieldRef,
   saved: string,
   typing?: Pick<Typing, "edited" | "budget" | "excluding">,
-): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; code?: Detail; recheck?: () => boolean }> {
+): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; code?: Detail; retryable?: true; recheck?: () => boolean }> {
   const edited = typing?.edited;
   const p = parseDate(saved);
   if (!p) return { ok: false, partial: false };
   if (p.m === "" && ref.parts?.includes("month")) return { ok: false, partial: false }; // a year alone is no month and year: never half a date
+  // Static preflight before mutating any combobox part: fail early on detached controls, prompt inputs, missing <select> options, or tooLong inputs.
+  if (ref.els.some(isComboPart)) {
+    for (const [k, el] of ref.els.entries()) {
+      if (!el.isConnected) return { ok: false, partial: false, gone: true };
+      if (isPromptInput(el)) return { ok: false, partial: false, lost: true };
+      const role = ref.parts?.[k] ?? "";
+      const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
+      if (!want || isComboPart(el)) continue;
+      if (el.localName === "select") {
+        if (!matchDateSelectOption(Array.from((el as HTMLSelectElement).options), role, want)) {
+          return { ok: false, partial: false };
+        }
+        continue;
+      }
+      const tooBig = tooLong(el, want, "answer");
+      if (tooBig) return { ok: false, partial: false, long: tooBig };
+    }
+  }
   let any = false, partial = false;
   let long: string | undefined;
   const before = shownValues(ref);
@@ -1544,8 +1580,15 @@ async function fillSplitDate(
       );
       if (edited?.()) return { ok: false, partial, edited: true };
       if (r === false) {
-        await putBackAfterFail(ref, before, edited);
-        return { ok: false, partial, ...(seen.why === "kept_not" ? { lost: true as const } : {}), ...(seen.why ? { code: seen.why } : {}) };
+        const clean = await putBackAfterFail(ref, before, edited);
+        const retryable = clean && (seen.why === "list_empty" || seen.why === "no_option_matched");
+        return {
+          ok: false,
+          partial,
+          ...(seen.why === "kept_not" ? { lost: true as const } : {}),
+          ...(seen.why ? { code: seen.why } : {}),
+          ...(retryable ? { retryable: true as const } : {}),
+        };
       }
       if (r === "check") partial = true;
       checks.push(() => el.isConnected && readWidgetValue(el).some(v => matchDatePartOption(v, role, want)));
@@ -1554,7 +1597,7 @@ async function fillSplitDate(
     }
     if (el.localName === "select") {
       const s = el as HTMLSelectElement;
-      const o = Array.from(s.options).find(x => matchDateSelectOption(x, role, want));
+      const o = matchDateSelectOption(Array.from(s.options), role, want);
       if (!o) {
         await putBackAfterFail(ref, before, edited);
         return { ok: false, partial };
@@ -1600,16 +1643,23 @@ async function fillSplitDate(
     const beforeDialogs = dialogInput ? new Set(visibleDialogs(input)) : null;
     const kept = datePartKept(role);
     const w = await writeKept(input, want, kept);
-    if (dialogInput && beforeDialogs && dialogOpened(input, beforeDialogs)) key(input, "Escape");
+    const escaped = Boolean(dialogInput && beforeDialogs && dialogOpened(input, beforeDialogs));
+    if (escaped) {
+      key(input, "Escape");
+      await settle(input);
+    }
     if (edited?.()) return { ok: false, partial, edited: true };
     if (w.verdict !== "kept") {
       await putBackAfterFail(ref, before, edited);
       return w.verdict === "lost" ? { ok: false, partial, lost: true } : { ok: false, partial };
     }
-    const prevVal = before[k] ?? "";
     const checkInput = w.recheck
       ? () => input.isConnected && w.recheck!()
-      : () => input.isConnected && kept(input.value, want, prevVal);
+      : () => input.isConnected && kept(input.value, want);
+    if (escaped && !checkInput()) {
+      await putBackAfterFail(ref, before, edited);
+      return { ok: false, partial, lost: true };
+    }
     checks.push(checkInput);
     any = true;
   }
@@ -1680,8 +1730,8 @@ function hasValue(ref: FieldRef): boolean {
     case "split-phone": return (ref.els[1] as HTMLInputElement).value !== "";
     // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
     case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
-    case "aria-radio": return ref.els.some(e => e.getAttribute("aria-checked") === "true");
-    case "aria-checkbox": return first.getAttribute("aria-checked") === "true";
+    case "aria-radio": return ref.els.some(isAriaOn);
+    case "aria-checkbox": return isAriaOn(first);
     case "contenteditable": return (first.innerText || first.textContent || "").trim() !== "";
     default: break;
   }
@@ -1856,7 +1906,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
       if (r.ok) return { ok: true, review: r.partial, ...(r.long ? { detail: r.long } : {}), ...(r.recheck ? { recheck: r.recheck } : {}) };
       if (r.lost) return { ok: false, reason: "manual", detail: KEPT_NOT, ...(r.code ? { code: r.code } : {}) }; // the widget does not show it: for the person's hand, never "filled"
       if (r.gone) return { ok: false, reason: "detached" }; // a part left the page while Fill waited: nothing is claimed
-      if (r.code) return { ok: false, reason: "manual", code: r.code };
+      if (r.code) return { ok: false, reason: "manual", code: r.code, ...(r.retryable ? { retryable: true } : {}) };
       return r.long ? { ok: false, reason: "too_long", detail: r.long } : { ok: false, reason: "no_option" };
     }
     case "split-phone": return fillSplitPhone(ref, m.value[0] ?? "", typing.country);
@@ -1873,23 +1923,34 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
   const type = el.localName === "input" ? (el as HTMLInputElement).type : "";
   const dialogInput = isEditableDialogInput(el);
   const beforeDialogs = dialogInput ? new Set(visibleDialogs(el)) : null;
-  const dismissDialog = (): void => {
-    if (dialogInput && beforeDialogs && dialogOpened(el, beforeDialogs)) key(el, "Escape");
+  const dismissDialog = async (
+    res: Result,
+    kept?: (now: string, wrote: string, before: string) => boolean,
+    wrote?: string,
+    before?: string,
+  ): Promise<Result> => {
+    if (!dialogInput || !beforeDialogs || !dialogOpened(el, beforeDialogs)) return res;
+    key(el, "Escape");
+    await settle(el);
+    if (res.ok && kept && wrote !== undefined && (!el.isConnected || !kept((el as HTMLInputElement).value, wrote, before ?? ""))) {
+      return { ok: false, reason: "manual", detail: KEPT_NOT };
+    }
+    return res;
   };
   if (type === "date" || type === "month") {
     // The control only accepts its own ISO form and blanks anything else: write that, and read it back.
     const iso = isoFor(type, v);
     if (iso === null) return { ok: false, reason: "no_option" };
+    const before = (el as HTMLInputElement).value;
     const res = keptResult(await writeKept(el as HTMLInputElement, iso, sameKept));
-    dismissDialog();
-    return res;
+    return dismissDialog(res, sameKept, iso, before);
   }
   const long = tooLong(el, v, "answer");
   if (long) return { ok: false, reason: "too_long", detail: long };
-  if (v === "") { setText(el as HTMLInputElement, v); dismissDialog(); return { ok: true }; }
+  if (v === "") { setText(el as HTMLInputElement, v); return dismissDialog({ ok: true }); }
+  const before = (el as HTMLInputElement).value;
   const res = keptResult(await writeKept(el as HTMLInputElement, v, textKept));
-  dismissDialog();
-  return res;
+  return dismissDialog(res, textKept, v, before);
 }
 
 /** Fill one field with a chosen match (from matchField, or a suggestion the user picked). */
@@ -2016,8 +2077,9 @@ function restoreFor(ref: FieldRef): Restore | null {
     }
     case "aria-radio": return null;
     case "aria-checkbox": {
-      const was = el.getAttribute("aria-checked") === "true";
-      return () => { if ((el.getAttribute("aria-checked") === "true") !== was) realClick(el); };
+      const attr = ariaStateAttr(el);
+      const was = el.getAttribute(attr) === "true";
+      return () => { if ((el.getAttribute(attr) === "true") !== was) realClick(el); };
     }
     case "contenteditable": {
       const was = el.textContent ?? "";
@@ -2409,11 +2471,15 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   const before = widget ? uploadSnapshot(widget) : null;
   fire(el, "input");
   fire(el, "change");
-  if (!widget || !before) return "taken";
+  const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
+  if (!widget || !before) {
+    await settle(el);
+    if (kept() === 0 && !hasUploadedPreview(el)) return "refused";
+    return "taken";
+  }
   noteUploadSent(el);
   const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now()), el.ownerDocument);
   if (await (opts.excluding ? opts.excluding(wait) : wait)) return "taken";
-  const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
   if (kept() === 0) { forgetUploadSent(el); return "refused"; }
   return "unconfirmed";
 }
