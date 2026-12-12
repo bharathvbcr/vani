@@ -9,8 +9,9 @@ import VaniApplyKit
 // start `vani`, so the synchronous draft op answers "unsupported"; drafts and
 // suggestions go to the Vani Apply agent as jobs over XPC instead, and so do the
 // Jobs ops (jobFind/jobMark), which XPCAgentClient answers as a JobsBackend. The similar op
-// (Tessl embeddings through `vani answers similar`, SimilarLabels.swift) goes the same way: this sandbox
-// starts no process, so XPCAgentClient answers it as a SimilarBackend.
+// (Tessl embeddings through `vani answers similar`, SimilarLabels.swift) and contacts op
+// (`vani contacts` through Jarvis, Contacts.swift) go the same way: this sandbox starts no
+// process, so XPCAgentClient answers them as SimilarBackend and ContactsRunning.
 //
 // Messages arrive one at a time, so each goes through NativeLanes: a bank op is answered before
 // beginRequest returns, on the thread that delivered it, as it always was, and an op that waits on the

@@ -115,6 +115,17 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
         reply(r.reply, r.error)
     }
 
+    // Safari's route to Jarvis contacts (`vani contacts`). The payload is validated here (the agent trusts no caller),
+    // JarvisLocation is loaded from the store dir per call, and contact values are never logged.
+    func contacts(request: Data, reply: @escaping (Data?, String?) -> Void) {
+        touch()
+        jobsBackends.warm()
+        let r = ContactsOp.agentReply(request: request, storeDir: storeDir) {
+            DraftSettings.runner(loadingFrom: storeDir, vaniBinary: vaniBinary)
+        }
+        reply(r.reply, r.error)
+    }
+
     // Lets the app see whose copy of `vani` this agent runs, and take the job back.
     func identity(reply: @escaping (String) -> Void) {
         touch()
