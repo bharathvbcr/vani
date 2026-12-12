@@ -20,19 +20,19 @@ func fullManualSlots() map[string]string {
 func TestRankContextIsUnsureAndUnsureGate(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	baseAnn := map[string]string{
-		ledger.AnnRank:                "70",
-		ledger.AnnCoverage:            "70",
+		ledger.AnnRank:                    "70",
+		ledger.AnnCoverage:                "70",
 		ledger.AnnTriagePrefix + "unsure": `slot "sponsorship" abstained`,
-		"triage.role_fit":             "strong_fit",
-		"triage.role_fit.reading":     "answered",
-		"triage.role_fit.p":           "0.95",
-		"triage.work_mode":            "remote",
-		"triage.work_mode.reading":    "answered",
-		"triage.work_mode.p":          "0.95",
-		"triage.seniority":            "mid",
-		"triage.seniority.reading":    "answered",
-		"triage.seniority.p":          "0.95",
-		"triage.sponsorship.reading":  "abstained",
+		"triage.role_fit":                 "strong_fit",
+		"triage.role_fit.reading":         "answered",
+		"triage.role_fit.p":               "0.95",
+		"triage.work_mode":                "remote",
+		"triage.work_mode.reading":        "answered",
+		"triage.work_mode.p":              "0.95",
+		"triage.seniority":                "mid",
+		"triage.seniority.reading":        "answered",
+		"triage.seniority.p":              "0.95",
+		"triage.sponsorship.reading":      "abstained",
 	}
 	r := ledger.Record{
 		Key:         "gh:acme:1",

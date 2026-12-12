@@ -248,9 +248,9 @@ func TestPoolRetryBackoffShared(t *testing.T) {
 }
 
 // TestPoolPinnedToolsHash verifies:
-// 1. Explicit PinnedToolsHash mismatch rejects spawned worker with ErrToolsChanged.
-// 2. Unset PinnedToolsHash auto-pins to the first healthy worker's ToolsHash and
-//    rejects a subsequent worker reporting a different ToolsHash.
+//  1. Explicit PinnedToolsHash mismatch rejects spawned worker with ErrToolsChanged.
+//  2. Unset PinnedToolsHash auto-pins to the first healthy worker's ToolsHash and
+//     rejects a subsequent worker reporting a different ToolsHash.
 func TestPoolPinnedToolsHash(t *testing.T) {
 	// Case 1: explicit mismatch with real fake server binary.
 	t.Run("explicit_mismatch", func(t *testing.T) {

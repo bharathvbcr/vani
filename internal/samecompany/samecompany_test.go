@@ -699,4 +699,3 @@ func TestCompaniesID(t *testing.T) {
 		t.Errorf("ambiguous name-to-domain lookup = %q, want n:shared", got)
 	}
 }
-

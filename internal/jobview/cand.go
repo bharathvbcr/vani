@@ -77,12 +77,12 @@ type cand struct {
 	// reads (SlotRanker / FitRanker, else triage's): what the filters and stats
 	// read. st's slots stay triage's, as the Job's Triage map shows them.
 	fit, workMode, sponsorship, seniority string
-	closed   bool
-	markedAt time.Time
-	rk       Ranked
-	pay      float64 // payKey in --currency
-	hits     []jobinsight.Hit
-	similar  int
+	closed                                bool
+	markedAt                              time.Time
+	rk                                    Ranked
+	pay                                   float64 // payKey in --currency
+	hits                                  []jobinsight.Hit
+	similar                               int
 	// job is the whole Job when a plain Ranker enriched it (no PageRanker).
 	job *Job
 }

@@ -958,10 +958,10 @@ func TestDigestKnobsLoadFromJSON(t *testing.T) {
 		d    Digest
 		want string
 	}{
-		"top_open_max_age zero":    {Digest{TopOpenMaxAgeDays: &zero}, "digest.top_open_max_age_days 0"},
-		"top_open_max_age over":    {Digest{TopOpenMaxAgeDays: &over}, "digest.top_open_max_age_days 366"},
-		"partial_freshness zero":   {Digest{PartialFreshnessDays: &zero}, "digest.partial_freshness_days 0"},
-		"partial_freshness over":   {Digest{PartialFreshnessDays: &over}, "digest.partial_freshness_days 366"},
+		"top_open_max_age zero":  {Digest{TopOpenMaxAgeDays: &zero}, "digest.top_open_max_age_days 0"},
+		"top_open_max_age over":  {Digest{TopOpenMaxAgeDays: &over}, "digest.top_open_max_age_days 366"},
+		"partial_freshness zero": {Digest{PartialFreshnessDays: &zero}, "digest.partial_freshness_days 0"},
+		"partial_freshness over": {Digest{PartialFreshnessDays: &over}, "digest.partial_freshness_days 366"},
 	} {
 		cc := valid()
 		cc.Digest = tc.d

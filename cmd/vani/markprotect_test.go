@@ -32,7 +32,7 @@ func TestPrefilterOfProtectsMarkedLivePostings(t *testing.T) {
 		unrecognisedL = "Zzyzx, Nowhere"
 	)
 	rfAnn := map[string]string{
-		ledger.AnnTriagePrefix + "role_fit":                              "strong_fit",
+		ledger.AnnTriagePrefix + "role_fit":                                 "strong_fit",
 		ledger.AnnTriagePrefix + "role_fit" + ledger.AnnTriageSuffixReading: "answered",
 		ledger.AnnTriagePrefix + "role_fit" + ledger.AnnTriageSuffixBackend: "d1-ultra",
 	}

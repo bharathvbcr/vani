@@ -14,11 +14,11 @@ func TestPartialOutageAvoidsUnsureGate(t *testing.T) {
 	c := RankContext{Now: inT0}
 
 	baseAnn := map[string]string{
-		ledger.AnnCoverage:      "80",
-		ledger.AnnRank:          "80",
-		"triage.role_fit":       "strong_fit",
+		ledger.AnnCoverage:        "80",
+		ledger.AnnRank:            "80",
+		"triage.role_fit":         "strong_fit",
 		"triage.role_fit.reading": "answered",
-		"triage.role_fit.p":     "0.95",
+		"triage.role_fit.p":       "0.95",
 	}
 
 	clean := rec("gh:a:clean", "Acme", time.Hour, baseAnn)
@@ -52,12 +52,12 @@ func TestPartialOutageAvoidsUnsureGate(t *testing.T) {
 
 	// Semantic unsure record still takes UnsureGate (0.85).
 	semAnn := map[string]string{
-		ledger.AnnCoverage:      "80",
-		ledger.AnnRank:          "80",
-		"triage.role_fit":       "strong_fit",
+		ledger.AnnCoverage:        "80",
+		ledger.AnnRank:            "80",
+		"triage.role_fit":         "strong_fit",
 		"triage.role_fit.reading": "answered",
-		"triage.role_fit.p":     "0.95",
-		ledger.AnnTriageUnsure:  `slot "remote" failed`,
+		"triage.role_fit.p":       "0.95",
+		ledger.AnnTriageUnsure:    `slot "remote" failed`,
 	}
 	semUnsure := rec("gh:a:unsure", "Acme", time.Hour, semAnn)
 	semRes := c.ScoreOf(semUnsure)
