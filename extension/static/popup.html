@@ -1081,17 +1081,30 @@
   }
 
   /* Interactive Modal Dialogs */
-  .modal-overlay {
+  dialog.modal-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
-    backdrop-filter: blur(2px);
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    z-index: 100;
+  }
+  dialog.modal-overlay:not([open]) { display: none; }
+  dialog.modal-overlay[open] {
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 100;
   }
-  .modal-overlay[hidden] { display: none; }
+  dialog.modal-overlay::backdrop {
+    background: rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(2px);
+  }
   .modal-card {
     background: var(--bg);
     border: 1px solid var(--border);
@@ -1649,11 +1662,11 @@
   </section>
 
   <!-- Interactive Modal: Edit Answer -->
-  <div id="modal-edit" class="modal-overlay" hidden>
+  <dialog id="modal-edit" class="modal-overlay" aria-labelledby="modal-edit-title">
     <div class="modal-card">
       <div class="modal-title">
-        <span>Edit Answer</span>
-        <button id="modal-edit-close" class="sm" style="border:none; background:transparent;">✕</button>
+        <span id="modal-edit-title">Edit Answer</span>
+        <button id="modal-edit-close" type="button" class="sm" aria-label="Close Edit Answer dialog" style="border:none; background:transparent;">✕</button>
       </div>
       <div class="modal-field">
         <label for="edit-key">Question Key</label>
@@ -1670,18 +1683,18 @@
         </label>
       </div>
       <div class="modal-actions">
-        <button id="modal-edit-cancel">Cancel</button>
-        <button id="modal-edit-save" class="primary">Save Changes</button>
+        <button id="modal-edit-cancel" type="button">Cancel</button>
+        <button id="modal-edit-save" type="button" class="primary">Save Changes</button>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- Interactive Modal: Add Custom Answer -->
-  <div id="modal-add" class="modal-overlay" hidden>
+  <dialog id="modal-add" class="modal-overlay" aria-labelledby="modal-add-title">
     <div class="modal-card">
       <div class="modal-title">
-        <span>Add Saved Answer</span>
-        <button id="modal-add-close" class="sm" style="border:none; background:transparent;">✕</button>
+        <span id="modal-add-title">Add Saved Answer</span>
+        <button id="modal-add-close" type="button" class="sm" aria-label="Close Add Saved Answer dialog" style="border:none; background:transparent;">✕</button>
       </div>
       <div class="modal-field">
         <label for="add-label">Question or Field Label</label>
@@ -1698,11 +1711,11 @@
         </label>
       </div>
       <div class="modal-actions">
-        <button id="modal-add-cancel">Cancel</button>
-        <button id="modal-add-save" class="primary">Add to Bank</button>
+        <button id="modal-add-cancel" type="button">Cancel</button>
+        <button id="modal-add-save" type="button" class="primary">Add to Bank</button>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
