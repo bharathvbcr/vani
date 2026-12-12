@@ -651,9 +651,12 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 
 		w := readWorkedOn(state, led.All(), nil)
 		writes := 0
-		w.setReading = func(dir string, rd manualtriage.Reading) error {
-			writes++
-			return manualtriage.Set(dir, rd)
+		w.setReading = func(dir string, rd manualtriage.Reading) (bool, error) {
+			wrote, err := manualtriage.SetIfNoCurrent(dir, rd)
+			if wrote {
+				writes++
+			}
+			return wrote, err
 		}
 		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(2*time.Minute), pipeline.NearDupOptions{
 			WorkedOn:  w.protects,
@@ -709,6 +712,164 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 			t.Fatal("survivor unexpectedly received a carried-over reading for a noted copy")
 		}
 	})
+
+	t.Run("concurrent owner reading on survivor skips carryover and preserves owner reading", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		jd := neardupTestJD("concurrent owner")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		copyRd := manualtriage.Reading{
+			Key: copyP.Key, Model: rtSonnet, At: t1,
+			Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(copyP),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), copyRd); err != nil {
+			t.Fatal(err)
+		}
+
+		// Snapshot owner work before the concurrent owner re-triage on survivor.
+		w := readWorkedOn(state, led.All(), nil)
+
+		// Owner concurrently re-triages the survivor while NearDupStage is running.
+		ownerRd := manualtriage.Reading{
+			Key: surv.Key, Model: rtSonnet, At: t1.Add(30 * time.Second),
+			Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(surv),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), ownerRd); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardCarriedOver != 0 || rep.DigestedBoardKept != 1 || rep.Duplicates != 0 {
+			t.Fatalf("report %+v, want carriedOver=0 kept=1 duplicates=0", rep)
+		}
+		if n := w.note(); n != "" {
+			t.Fatalf("unexpected note: %q", n)
+		}
+		gotSurv := rtStored(t, state)[surv.Key]
+		if gotSurv.Slots["role_fit"] != "partial_fit" || gotSurv.Slots["seniority"] != "mid" {
+			t.Fatalf("concurrent owner reading was overwritten: %+v", gotSurv)
+		}
+		if w.protects(copyP.Key, surv.Key) {
+			t.Fatal("w.protects still protects copy after carryOver observed concurrent survivor reading")
+		}
+
+		// Next run sees the survivor's reading via workedOn.protects and folds
+		// the copy without inflating DigestedBoardCarriedOver.
+		w2 := readWorkedOn(state, led.All(), nil)
+		rep2, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(2*time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w2.protects,
+			CarryOver: w2.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep2.DigestedBoardDuplicates != 1 || rep2.DigestedBoardCarriedOver != 0 || rep2.DigestedBoardKept != 0 {
+			t.Fatalf("next run report %+v, want duplicates=1 carriedOver=0 kept=0", rep2)
+		}
+		gotSurv = rtStored(t, state)[surv.Key]
+		if gotSurv.Slots["role_fit"] != "partial_fit" || gotSurv.Slots["seniority"] != "mid" {
+			t.Fatalf("owner reading changed on next run: %+v", gotSurv)
+		}
+	})
+
+	t.Run("non-job-board copy is rejected by carryOver", func(t *testing.T) {
+		state := t.TempDir()
+		jd := neardupTestJD("employer copy")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		empCopy := posting.Posting{Key: "gh:acme:2", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		rd := manualtriage.Reading{
+			Key: empCopy.Key, Model: rtSonnet, At: t1,
+			Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(empCopy),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+			t.Fatal(err)
+		}
+		recs := []ledger.Record{
+			{Key: surv.Key, Status: posting.Digested, Posting: surv},
+			{Key: empCopy.Key, Status: posting.Digested, Posting: empCopy},
+		}
+		w := readWorkedOn(state, recs, nil)
+		if w.carryOver(empCopy.Key, surv.Key) {
+			t.Fatal("carryOver succeeded for a non-job-board employer copy")
+		}
+		if _, has := rtStored(t, state)[surv.Key]; has {
+			t.Fatal("survivor unexpectedly received a reading from an employer copy")
+		}
+		if n := w.note(); n != "" {
+			t.Fatalf("unexpected note: %q", n)
+		}
+	})
+
+	t.Run("stale reading on survivor is replaced by carryover", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		jd := neardupTestJD("stale survivor")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		staleSurv := manualtriage.Reading{
+			Key: surv.Key, Model: rtSonnet, At: t0,
+			Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   strings.Repeat("f", 64),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		copyRd := manualtriage.Reading{
+			Key: copyP.Key, Model: rtSonnet, At: t1,
+			Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(copyP),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), staleSurv); err != nil {
+			t.Fatal(err)
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), copyRd); err != nil {
+			t.Fatal(err)
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
+			t.Fatalf("report %+v, want duplicates=1 carriedOver=1 kept=0", rep)
+		}
+		got := rtStored(t, state)[surv.Key]
+		if got.StateOf(surv, false) != manualtriage.Current || got.Slots["role_fit"] != "strong_fit" {
+			t.Fatalf("stale survivor reading was not replaced: %+v", got)
+		}
+	})
 }
 
 // If manualtriage.Set returns ErrBusy, ErrFull, or any I/O error during
@@ -751,7 +912,7 @@ func TestWorkedOnCarryOverFailureFailsClosed(t *testing.T) {
 			}
 
 			w := readWorkedOn(state, led.All(), nil)
-			w.setReading = func(string, manualtriage.Reading) error { return tc.err }
+			w.setReading = func(string, manualtriage.Reading) (bool, error) { return false, tc.err }
 			rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
 				WorkedOn:  w.protects,
 				CarryOver: w.carryOver,
