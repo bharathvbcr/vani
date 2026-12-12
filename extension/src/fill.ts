@@ -2337,9 +2337,17 @@ function remember(ws: Written[]): void {
     if (w.during) { const target = markTarget(w.ref); unmark(target); marked.delete(target); continue; }
     // A draft inserted after Fill began writing (Draft while the pass held on another field) that still holds the field replaced
     // Fill's value: the field is the draft's, as insertDraft left it (tags, outline, no fill record). Not recorded as Fill's, and
-    // not Undo's to put back. One the page reverted is gone (draftSince): the field is recorded as any other, and its tags go below.
+    // not Undo's to put back. One the page reverted is gone (draftSince): its tags go. The field is Fill's again only if the page put
+    // back what Fill wrote (w.wrote); any other value is the page's, never recorded as Fill's (Undo would clear it as Fill's) and
+    // unoutlined. A write whose value was never read (no w.wrote) cannot show that, so it is left too.
     const d = w.draft0 !== undefined ? draftSince(w.ref.els, w.draft0) : undefined;
     if (d?.owns === true) continue;
+    if (d) {
+      dropDraft(d.ref);
+      let fills = false;
+      try { fills = w.wrote !== undefined && sameValues(readRefValue(w.ref), w.wrote.value); } catch { /* unreadable: not Fill's */ }
+      if (!fills) { const target = markTarget(w.ref); unmark(target); marked.delete(target); continue; }
+    }
     try {
       const now = readRefValue(w.ref);
       const theirs = w.wrote !== undefined && personSince(w.ref, w.wrote.seq) && !sameValues(now, w.wrote.value);

@@ -1320,6 +1320,34 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     expect(undoCount()).toBe(2);
   });
 
+  // Review of 0fe706b6 (CodeRabbit): a reverted draft only hands the field back to Fill when the page restored what Fill wrote. A page
+  // that puts some other value over the draft (its own state, an earlier answer) leaves a value Fill never wrote: recording it would
+  // make it Fill's answer, and Undo would then clear it as Fill's. The field is left alone: no record, no Undo entry, no draft tags.
+  test("a draft inserted while the pass holds, then replaced by the page with another value, is not recorded as Fill's", async () => {
+    fresh();
+    beginFill();
+    const a = textRef("Why us"), b = textRef("Colour");
+    const matches = new Map<FieldRef, Match | null>([[a.r, match("why us", ["Saved answer"])], [b.r, match("colour", ["Blue"])]]);
+    await fillAll([a.r, b.r], emptyBank(), "x.example", {
+      matches, early: r => r === a.r,
+      hold: async () => {
+        expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+        a.el.value = "The page's own"; // the page reverts the draft, but not to Fill's value
+      },
+    });
+    expect(a.el.value).toBe("The page's own");
+    expect(a.el.attrs["data-vani-draft"]).toBeUndefined();
+    expect(a.el.attrs["data-vani-draft-text"]).toBeUndefined();
+    expect(a.el.attrs[DRAFT_VALUE_ATTR]).toBeUndefined();
+    expect(held(a.r)).toBeUndefined();
+    expect(held(b.r)).toEqual({ key: "colour", review: false });
+    expect(undoCount()).toBe(1); // only the colour
+    expect(a.el.attrs["data-vani-fill"]).toBeUndefined(); // no stale draft outline on a field neither Fill nor the draft holds
+    const report = await undoFill();
+    expect(report.restored).toBe(1);
+    expect(a.el.value).toBe("The page's own"); // Undo never clears the page's value
+  });
+
   test("a page that puts the old value back while an overwrite Fill settles, with no draft, is still retried and recorded", async () => {
     fresh();
     beginFill();
