@@ -631,10 +631,84 @@ var (
 	// Benign leading tags and marketing prefixes that job boards prepend to an
 	// employer's title. Seniority, season, track, and clearance terms are never
 	// stripped.
-	normLeadBracket = regexp.MustCompile(`^\s*[(\[{]\s*(?:remote|hybrid|on-?site|onsite|urgent|hiring|now hiring|immediate|immediate hire|immediate need|hot job|featured|w2|full[- ]time)\s*[)\]}]\s*[-–—:|/]?\s*`)
-	normLeadSep     = regexp.MustCompile(`^\s*(?:urgent|hiring|now hiring|immediate|immediate hire|immediate need|hot job|featured|new|remote|hybrid|on-?site|onsite|wfh|work from home)\s*[-–—:|/]\s*`)
-	normLeadBare    = regexp.MustCompile(`^\s*(?:urgent|now hiring|immediate hire|immediate need|hot job)\s+`)
+	normLeadBracket     = regexp.MustCompile(`^\s*[(\[{]\s*(?:remote|hybrid|on-?site|onsite|urgent|hiring|now hiring|immediate|immediate hire|immediate need|hot job|featured|w2|full[- ]time)\s*[)\]}]\s*[-–—:|/]?\s*`)
+	normLeadSep         = regexp.MustCompile(`^\s*(?:urgent|hiring|now hiring|immediate|immediate hire|immediate need|hot job|featured|new|remote|hybrid|on-?site|onsite|wfh|work from home)\s*[-–—:|/]\s*`)
+	normLeadBare        = regexp.MustCompile(`^\s*(?:urgent|now hiring|immediate hire|immediate need|hot job)\s+`)
+	normLeadBracketMode = regexp.MustCompile(`^\s*[(\[{]\s*(remote|hybrid|on-?site|onsite)\s*[)\]}]\s*[-–—:|/]?\s*`)
+	normLeadSepMode     = regexp.MustCompile(`^\s*(remote|hybrid|on-?site|onsite|wfh|work from home)\s*[-–—:|/]\s*`)
 )
+
+const (
+	workModeRemote uint8 = 1 << iota
+	workModeHybrid
+	workModeOnsite
+)
+
+func workModeBit(tok string) uint8 {
+	switch tok {
+	case "remote", "wfh", "work from home":
+		return workModeRemote
+	case "hybrid":
+		return workModeHybrid
+	case "onsite", "on-site":
+		return workModeOnsite
+	default:
+		return 0
+	}
+}
+
+// titleWorkModes extracts the explicit work-mode qualifier bits (remote,
+// hybrid, onsite) that normRoleTitle strips from s.
+func titleWorkModes(s string) uint8 {
+	s = strings.ToLower(strings.TrimSpace(truncateBytes(s, maxLooseTitleBytes)))
+	if s == "" {
+		return 0
+	}
+	var modes uint8
+	for {
+		next := s
+		if next[0] == '(' || next[0] == '[' || next[0] == '{' {
+			if m := normLeadBracketMode.FindStringSubmatch(next); m != nil {
+				modes |= workModeBit(m[1])
+			}
+			next = normLeadBracket.ReplaceAllString(next, "")
+		}
+		if strings.ContainsAny(next, "-–—:|/") {
+			if m := normLeadSepMode.FindStringSubmatch(next); m != nil {
+				modes |= workModeBit(m[1])
+			}
+			next = normLeadSep.ReplaceAllString(next, "")
+		}
+		if next != "" && (next[0] == 'u' || next[0] == 'n' || next[0] == 'i' || next[0] == 'h') {
+			next = normLeadBare.ReplaceAllString(next, "")
+		}
+		next = strings.TrimSpace(next)
+		if next == s || next == "" {
+			break
+		}
+		s = next
+	}
+	if strings.ContainsAny(s, "([{") {
+		for _, m := range modeBracket.FindAllStringSubmatch(s, -1) {
+			modes |= workModeBit(m[1])
+		}
+	}
+	if strings.ContainsAny(s, "-–—|") {
+		if m := modeTail.FindStringSubmatch(s + " "); m != nil {
+			modes |= workModeBit(m[1])
+		}
+	}
+	return modes
+}
+
+// conflictingWorkMode reports whether two titles carry explicit, mutually
+// exclusive work-mode qualifiers (e.g. "Onsite: ..." vs "Remote: ..."). If
+// either title states no explicit work mode, or they share a mode, it returns
+// false so benign normalization is preserved.
+func conflictingWorkMode(a, b string) bool {
+	ma, mb := titleWorkModes(a), titleWorkModes(b)
+	return ma != 0 && mb != 0 && (ma&mb) == 0
+}
 
 // normRoleTitle deterministically normalizes a title for job-board-to-employer
 // widening: it strips benign board prefixes, work-mode tags, requisition IDs,
@@ -980,8 +1054,9 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 
 // agencyMatches finds bounded employer candidates ranked before job-board
 // posting a with identical roleTitle, compatible country partition, and
-// unrelated company name via shared rare 5-word shingles.
-func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex) []dupMatch {
+// unrelated company name via shared rare 5-word shingles extracted from the
+// first maxBytes of a's description.
+func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int) []dupMatch {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil
 	}
@@ -1006,33 +1081,27 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex) []dupMatch
 		return nil
 	}
 	var fpBuf [nearDupAgencyQueryFingerprints]uint64
-	fps := streamBottomKShingles(a.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0])
+	fps := streamBottomKShingles(a.rec.Posting.Description, maxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0])
 	if len(fps) == 0 {
 		return nil
 	}
 	var hits map[int]int
-	probe := func(hs []uint64) {
-		for _, h := range hs {
-			for _, part := range parts {
-				for _, j := range part.buckets[h] {
-					if j >= i || recs[j].rec.Key == a.rec.Key {
-						continue
-					}
-					if hits == nil {
-						hits = map[int]int{}
-					}
-					hits[j]++
+	for _, h := range fps {
+		for _, part := range parts {
+			for _, j := range part.buckets[h] {
+				if j >= i || recs[j].rec.Key == a.rec.Key {
+					continue
 				}
+				b := recs[j]
+				if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
+					continue
+				}
+				if hits == nil {
+					hits = map[int]int{}
+				}
+				hits[j]++
 			}
 		}
-	}
-	probe(fps)
-	// If the board posting wraps an employer posting past the 4 KiB window,
-	// also probe the full text up to NearDupFullTextMaxBytes when the window
-	// found no hits.
-	if len(hits) == 0 && len(a.rec.Posting.Description) > textsim.DefaultMaxBytes {
-		fullFps := streamBottomKShingles(a.rec.Posting.Description, NearDupFullTextMaxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0])
-		probe(fullFps)
 	}
 	if len(hits) == 0 {
 		return nil
@@ -1042,14 +1111,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex) []dupMatch
 	}
 	list := make([]candHit, 0, len(hits))
 	for j, n := range hits {
-		b := recs[j]
-		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
-			continue
-		}
 		list = append(list, candHit{j: j, n: n})
-	}
-	if len(list) == 0 {
-		return nil
 	}
 	slices.SortFunc(list, func(x, y candHit) int {
 		return cmp.Or(cmp.Compare(y.n, x.n), cmp.Compare(x.j, y.j))

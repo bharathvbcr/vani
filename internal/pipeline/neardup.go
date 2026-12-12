@@ -1049,7 +1049,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			onto := a.tier == tierJobBoard && b.tier == tierEmployer
 			crossBoard := a.tier == tierJobBoard && b.tier == tierJobBoard && a.rec.Key.ATS() != b.rec.Key.ATS()
 			widenPair := onto || crossBoard
-			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole
+			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole && !conflictingWorkMode(a.rec.Posting.Title, b.rec.Posting.Title)
 			samePlace := a.loc == b.loc
 			fit, fitRead := placeEqual, false
 			placeFits := func() bool {
@@ -1173,54 +1173,76 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	// rare-shingle index over employer postings under unrelated company names.
 	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
 		stop := func() bool {
-			if newest {
-				return d.pctx.Err() != nil
-			}
-			return d.expired()
+			return d.pctx.Err() != nil || d.expired()
 		}
 		if !d.agencyIndex.ensureRole(a.role, d.recs, stop) {
 			d.cut = true
 			return false
 		}
-		for _, tm := range agencyMatches(a, i, d.recs, d.agencyIndex) {
-			if !d.decide(tm.j, false) {
-				if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
-					d.cut = true
-					return false
-				}
-			}
-			if d.out[tm.j].demoted {
-				continue
-			}
-			b := d.recs[tm.j]
-			if a.role != b.role {
-				continue
-			}
-			fit := placeFitOf(a.place(), b.place())
-			if fit == placeConflict {
-				continue
-			}
-			a.text()
-			b.text()
-			if a.shingle == nil || b.shingle == nil {
-				skipped++
-				continue
-			}
-			compared++
-			m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), widen: widenAgency}
-			if a.loc != b.loc {
-				m.widened = true
-				if placeFitWidens(fit) {
-					m.widen |= widenPlace
-				}
-			}
-			if m.score < NearDupDuplicate {
-				if m.contain = containment(a, b); m.contain < NearDupDuplicate {
+		var tried map[int]bool
+		scoreAgency := func(cands []dupMatch, recordTried bool) bool {
+			for _, tm := range cands {
+				if tried[tm.j] {
 					continue
 				}
-				m.widen |= widenText
+				if recordTried {
+					if tried == nil {
+						tried = map[int]bool{}
+					}
+					tried[tm.j] = true
+				}
+				if !d.decide(tm.j, false) {
+					if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
+						d.cut = true
+						return false
+					}
+				}
+				if d.out[tm.j].demoted {
+					continue
+				}
+				b := d.recs[tm.j]
+				if a.role != b.role {
+					continue
+				}
+				fit := placeFitOf(a.place(), b.place())
+				if fit == placeConflict {
+					continue
+				}
+				a.text()
+				b.text()
+				if a.shingle == nil || b.shingle == nil {
+					skipped++
+					continue
+				}
+				compared++
+				m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), widen: widenAgency}
+				if a.loc != b.loc {
+					m.widened = true
+					if placeFitWidens(fit) {
+						m.widen |= widenPlace
+					}
+				}
+				if m.score < NearDupDuplicate {
+					if m.contain = containment(a, b); m.contain < NearDupDuplicate {
+						continue
+					}
+					m.widen |= widenText
+				}
+				addDup(m)
 			}
-			addDup(m)
+			return true
+		}
+		canRetry := len(a.rec.Posting.Description) > textsim.DefaultMaxBytes
+		if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes), canRetry) {
+			return false
+		}
+		// If the board posting wraps an employer posting past the 4 KiB window
+		// and the first-window pass yielded no duplicate, retry once over the
+		// bounded full text.
+		if !haveDup && canRetry {
+			if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes), false) {
+				return false
+			}
 		}
 	}
 	if newest && d.pctx.Err() != nil || !newest && d.expired() {
