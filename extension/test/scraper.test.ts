@@ -1157,3 +1157,83 @@ describe("capture location normalization at scrapePageJobs exit", () => {
     expect(buildIngestBatch(synthRes.jobs).skipped).toBe(0);
   });
 });
+
+// Ported from PR #384 (its bound landed as #364's normalizeCapturedLocation): multi-office locations stay within the ingest bound.
+describe("multi-office location bounds (PR #384)", () => {
+  test("JSON-LD posting with 20+ offices bounds location to <= 200 UTF-8 bytes and passes buildIngestBatch", () => {
+    const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+    const offices = [
+      { addressLocality: "São Paulo", addressRegion: "SP", addressCountry: "Brazil" },
+      { addressLocality: "München", addressRegion: "BY", addressCountry: "Germany" },
+      { addressLocality: "Zürich", addressRegion: "ZH", addressCountry: "Switzerland" },
+      { addressLocality: "東京", addressRegion: "Tokyo", addressCountry: "Japan" },
+      ...Array.from({ length: 20 }, (_, i) => ({
+        addressLocality: `Metropolitan Office City ${i + 1}`,
+        addressRegion: "CA",
+        addressCountry: "United States",
+      })),
+    ];
+    const jsonLd = {
+      "@context": "https://schema.org",
+      "@type": "JobPosting",
+      title: "Senior Distributed Systems Engineer",
+      description: "<p>Build global infrastructure across 24 offices.</p>",
+      hiringOrganization: { "@type": "Organization", name: "GlobalCorp" },
+      url: "https://careers.globalcorp.com/jobs/12345",
+      jobLocation: offices.map(address => ({ "@type": "Place", address })),
+    };
+    const doc = makeDoc([
+      el("script", { type: "application/ld+json" }, JSON.stringify(jsonLd)),
+    ], "Careers at GlobalCorp");
+
+    const res = scrapePageJobs(doc, "careers.globalcorp.com", undefined, "https://careers.globalcorp.com/jobs/12345");
+    expect(res.jobs).toHaveLength(1);
+    const job = res.jobs[0]!;
+    expect(utf8Bytes(job.location)).toBeLessThanOrEqual(200);
+    expect(job.location).toBe("São Paulo, SP, Brazil (+23 more)");
+
+    const batch = buildIngestBatch(res.jobs);
+    expect(batch.skipped).toBe(0);
+    expect(batch.jobs).toHaveLength(1);
+    expect(batch.jobs[0]!.location).toBe(job.location);
+  });
+
+  test("Ashby __appData posting with 20+ offices bounds location to <= 200 UTF-8 bytes and passes buildIngestBatch", () => {
+    const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+    const secondaryLocations = Array.from({ length: 22 }, (_, i) => ({
+      locationName: `International Engineering Hub — Office ${i + 1}, Europe`,
+    }));
+    const appData = {
+      organization: { name: "MultiOfficeCo", hostedJobsPageSlug: "multioffice" },
+      jobBoard: {
+        teams: [{ id: "t1", name: "Core Engineering" }],
+        jobPostings: [
+          {
+            id: "ashby-job-1",
+            title: "Staff Platform Engineer",
+            locationName: "San Francisco, CA",
+            secondaryLocations,
+            teamId: "t1",
+            employmentType: "FullTime",
+            workplaceType: "Hybrid",
+            isListed: true,
+          },
+        ],
+      },
+    };
+    const doc = makeDoc([
+      el("script", {}, `window.__appData = ${JSON.stringify(appData)};`),
+    ], "MultiOfficeCo Jobs");
+
+    const res = scrapePageJobs(doc, "jobs.ashbyhq.com", undefined, "https://jobs.ashbyhq.com/multioffice");
+    expect(res.jobs).toHaveLength(1);
+    const job = res.jobs[0]!;
+    expect(utf8Bytes(job.location)).toBeLessThanOrEqual(200);
+    expect(job.location).toBe("San Francisco, CA (+22 more)");
+
+    const batch = buildIngestBatch(res.jobs);
+    expect(batch.skipped).toBe(0);
+    expect(batch.jobs).toHaveLength(1);
+    expect(batch.jobs[0]!.location).toBe(job.location);
+  });
+});
