@@ -315,11 +315,11 @@ describe("attachResume routing", () => {
     expect(sentToTabs()).toEqual([]);
   });
 
-  test("a frame that throws yields no outcomes from it and never reaches another tab", async () => {
+  test("a frame that replies with an error yields no outcomes from it and never reaches another tab", async () => {
     reset();
     activeTabs = [{ id: 9 }];
     await ask({ type: "frameReady" }, { tab: { id: 12 }, frameId: 0, url: "https://a.example/" });
-    tabReply = () => { throw new Error("boom"); };
+    tabReply = () => ({ error: "boom" });
     const r = await sendAttach({}, { tab: { id: 12 }, frameId: 0, url: "https://a.example/" });
     expect(r.replies).toEqual([{ outcomes: [] }]);
     expect(sentToTabs().every(s => s.tabId === 12)).toBe(true);
