@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatJobDetails, postingKey, readJobInfo } from "../src/jobinfo";
+import { formatJobDetails, htmlToText, postingKey, readJobInfo } from "../src/jobinfo";
 
 interface MEl {
   tag: string;
@@ -439,5 +439,65 @@ describe("readJobInfo hidden-element filtering", () => {
     expect(info.description).not.toContain("TRANSPARENT TRAP");
     expect(info.description).not.toContain("HIDDEN ATTR TRAP");
     expect(info.description).not.toContain("SR ONLY TRAP");
+  });
+
+  test("htmlToText uses inert DOMParser when available and decodes entities in fallback without innerHTML", () => {
+    let createElementCalls = 0;
+    const noParserDoc = {
+      createElement: () => {
+        createElementCalls++;
+        throw new Error("createElement should not be called by htmlToText");
+      },
+    } as unknown as Document;
+
+    const fallbackText = htmlToText(
+      '<p>Build Go &amp; TypeScript &#x2014; fast &lt;10ms&gt; &quot;services&quot; &#39;today&#39;.</p>' +
+        '<span title="a > b" style="display: none">QUOTED GT TRAP</span>' +
+        "<p>Second paragraph.<br>Third line.</p>",
+      noParserDoc,
+    );
+    expect(createElementCalls).toBe(0);
+    expect(fallbackText).toBe("Build Go & TypeScript \u2014 fast <10ms> \"services\" 'today'.\nSecond paragraph.\nThird line.");
+
+    let parserCalls = 0;
+    const parserDoc = {
+      createElement: () => {
+        createElementCalls++;
+        throw new Error("createElement should not be called by htmlToText");
+      },
+      defaultView: {
+        DOMParser: class {
+          parseFromString(_input: string, mime: string) {
+            parserCalls++;
+            expect(mime).toBe("text/html");
+            const visibleP = {
+              nodeType: 1,
+              tagName: "P",
+              getAttribute: () => null,
+              childNodes: [{ nodeType: 3, textContent: "Parsed via DOMParser." }],
+            };
+            const hiddenSpan = {
+              nodeType: 1,
+              tagName: "SPAN",
+              getAttribute: (name: string) => (name === "style" ? "opacity: 0" : null),
+              childNodes: [{ nodeType: 3, textContent: "HIDDEN DOMPARSER TRAP" }],
+            };
+            return {
+              body: {
+                nodeType: 1,
+                tagName: "BODY",
+                getAttribute: () => null,
+                childNodes: [visibleP, hiddenSpan],
+              },
+            };
+          }
+        },
+      },
+    } as unknown as Document;
+
+    const parsedText = htmlToText("<p>Parsed via DOMParser.</p><span style='opacity:0'>HIDDEN</span>", parserDoc);
+    expect(parserCalls).toBe(1);
+    expect(createElementCalls).toBe(0);
+    expect(parsedText).toBe("Parsed via DOMParser.");
   });
 });
