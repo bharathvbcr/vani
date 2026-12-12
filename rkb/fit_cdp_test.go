@@ -552,6 +552,12 @@ func TestCDPRealChromeSetDensityVarsAndNavigate(t *testing.T) {
 
 	sess, err := startCDPSession()
 	if err != nil {
+		// Ubuntu 23.10+ (the hosted Linux runner) restricts unprivileged user namespaces, so a
+		// non-root Chrome aborts with "No usable sandbox". rkb keeps the sandbox on for non-root
+		// users by design (chromeCDPArgs), so this host cannot run the check at all: skip, never pass.
+		if strings.Contains(err.Error(), "No usable sandbox") {
+			t.Skipf("real Chrome cannot start its sandbox on this host: %v", err)
+		}
 		t.Fatalf("startCDPSession: %v", err)
 	}
 	defer func() { _ = sess.Close() }()
