@@ -63,7 +63,7 @@ func (e *env) cmdSource(args []string) error {
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout with check results and updated readiness tier")
 	query := fs.String("query", defaultVerifyQuery, "bounded search term for the read-only verification probe")
 	country := fs.String("country", defaultAdzunaCountry, "Adzuna country code (e.g. us, gb) when verifying ad")
-	if err := parse(fs, args[1:]); err != nil {
+	if err := parsePositional(fs, args[1:]); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -186,13 +186,22 @@ func verifySourceWith(ctx context.Context, ats posting.ATS, d egress.Doer, opts 
 	res.OK = allOK
 	at := nowFn().UTC()
 	if res.OK {
+		if opts.StateDir != "" {
+			// The promotion is the command's result: a probe that passed but
+			// could not record Verified leaves scheduled listing on the old
+			// tier, so it is reported as a failure, not a pass.
+			if err := saveBoardReadiness(opts.StateDir, ats, sources.ReadinessVerified, "live probe passed", at); err != nil {
+				res.OK = false
+				res.Error = fmt.Sprintf("probe passed but readiness was not saved: %v", err)
+				return res
+			}
+		}
 		res.Tier = sources.ReadinessVerified
 		res.VerifiedAt = at
-		if opts.StateDir != "" {
-			_ = saveBoardReadiness(opts.StateDir, ats, sources.ReadinessVerified, "live probe passed", at)
-		}
 	} else if res.Tier == sources.ReadinessQuarantined && opts.StateDir != "" {
-		_ = saveBoardReadiness(opts.StateDir, ats, sources.ReadinessQuarantined, res.Error, at)
+		if err := saveBoardReadiness(opts.StateDir, ats, sources.ReadinessQuarantined, res.Error, at); err != nil {
+			res.Error = strings.TrimSpace(res.Error + "; readiness was not saved: " + err.Error())
+		}
 	}
 	return res
 }

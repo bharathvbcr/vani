@@ -195,9 +195,9 @@ func TestVerifyHimalayasSuccessWithBearerKey(t *testing.T) {
 	}
 }
 
-func TestVerifyDiceSuccess(t *testing.T) {
-	stateDir := t.TempDir()
-	doer := funcDoer(func(req *http.Request) (*http.Response, error) {
+// diceOKDoer answers Dice's MCP initialize and search like a healthy board.
+func diceOKDoer() funcDoer {
+	return funcDoer(func(req *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(req.Body)
 		var rpc struct {
 			ID     any    `json:"id"`
@@ -221,6 +221,11 @@ func TestVerifyDiceSuccess(t *testing.T) {
 			return jsonResp(200, `{"jsonrpc":"2.0","id":`+string(idJSON)+`,"result":{"structuredContent":{"data":[{"guid":"dc-1","title":"Go Developer","companyName":"TechCo","detailsPageUrl":"https://www.dice.com/job-detail/dc-1"}],"metadata":{"page":1,"pageSize":5,"total":1,"totalPages":1}}}}`), nil
 		}
 	})
+}
+
+func TestVerifyDiceSuccess(t *testing.T) {
+	stateDir := t.TempDir()
+	doer := diceOKDoer()
 	res := verifySourceWith(context.Background(), posting.Dice, doer, verifyOptions{
 		StateDir: stateDir,
 	})

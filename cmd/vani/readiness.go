@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
+	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
@@ -83,8 +85,15 @@ func readinessOf(stateDir string, ats posting.ATS) (sources.BoardReadiness, bool
 	return sources.BoardReadiness{}, false
 }
 
+// readinessLockWait bounds how long saveBoardReadiness waits for another
+// command's read-modify-write of the readiness table.
+const readinessLockWait = 10 * time.Second
+
 // saveBoardReadiness persists one multi-employer board's readiness state to
-// <stateDir>/sources/readiness.json atomically.
+// <stateDir>/sources/readiness.json atomically. The read-modify-write runs
+// under <path>.lock, so two commands changing different boards at once both
+// keep their decision (the atomic rename alone prevents a torn file, not a
+// lost update).
 func saveBoardReadiness(stateDir string, ats posting.ATS, tier sources.ReadinessTier, reason string, at time.Time) error {
 	if !sources.IsMultiEmployerBoard(ats) {
 		return fmt.Errorf("readiness: %q is not a multi-employer job board", ats)
@@ -96,6 +105,16 @@ func saveBoardReadiness(stateDir string, ats posting.ATS, tier sources.Readiness
 	if path == "" {
 		return errors.New("readiness: state dir is empty")
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), readinessLockWait)
+	defer cancel()
+	lk, err := filelock.Acquire(ctx, path+".lock")
+	if err != nil {
+		return fmt.Errorf("readiness: lock: %w", err)
+	}
+	defer func() { _ = lk.Release() }()
 	st := readinessStore{Version: readinessFileVersion, Boards: map[string]readinessRecord{}}
 	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 && len(raw) <= maxReadinessBytes {
 		var prev readinessStore
@@ -108,9 +127,6 @@ func saveBoardReadiness(stateDir string, ats posting.ATS, tier sources.Readiness
 		rec.VerifiedAt = at.UTC()
 	}
 	st.Boards[string(ats)] = rec
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
