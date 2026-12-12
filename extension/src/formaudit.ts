@@ -2,6 +2,7 @@
 // Allows applicants to immediately spot what is missing before submitting and jump to it.
 import type { FieldRef } from "./extract";
 import { overLimit } from "./guards";
+import { resolveButtonGroupAdapter } from "./buttongroups";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -98,6 +99,12 @@ export function hasValue(ref: FieldRef): boolean {
         e.classList?.contains("checked") ||
         e.classList?.contains("is-checked")
     );
+  }
+
+  if (ref.widget === "button-group") {
+    const adapter = resolveButtonGroupAdapter(ref.adapterKey);
+    const group = ref.groupEl ?? el.parentElement ?? undefined;
+    return ref.els.some(e => adapter.isSelected(e, group));
   }
 
   if (ref.info.kind === "radio") {

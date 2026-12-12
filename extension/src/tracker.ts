@@ -17,6 +17,7 @@ import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
 import { PROMPT_POPUP, popupInput } from "./workdayprompt";
+import { matchesActiveAdapterClick } from "./buttongroups";
 
 /**
  * Fewer questions than this and a page is not treated as an application form:
@@ -223,7 +224,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   let missed = new WeakSet<object>();
 
   function rescan(): FormScan {
-    const scan = scanForm(d.doc, { strict: true });
+    const scan = scanForm(d.doc, { strict: true, host: d.host });
     wireRoots(scan.roots);
     index = new Map();
     for (const r of scan.refs) for (const e of r.els) index.set(e, r);
@@ -250,13 +251,17 @@ export function createTracker(d: TrackerDeps): Tracker {
     return out;
   }
 
+  function isAdapterClickTarget(o: Element): boolean {
+    return matchesActiveAdapterClick(o, d.host);
+  }
+
   /** The deepest scanned field that contains `o`: one event marks one field, never the fields around it. */
   function fieldOf(o: Element): FieldRef | undefined {
     const ancestors = ancestorsOf(o);
     const find = (): FieldRef | undefined => { for (const n of ancestors) { const r = index.get(n); if (r) return r; } return undefined; };
     const hit = find();
     if (hit) return hit;
-    if (!indexStale && (missed.has(o) || !o.closest?.(FIELDISH))) return undefined;
+    if (!indexStale && (missed.has(o) || (!o.closest?.(FIELDISH) && !isAdapterClickTarget(o)))) return undefined;
     rescan();
     const r = find();
     if (!r) missed.add(o);
@@ -763,7 +768,10 @@ export function createTracker(d: TrackerDeps): Tracker {
       else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
       return;
     }
-    if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], input[type=radio], input[type=checkbox], label")) commitSoon(150, true);
+    if (
+      t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], input[type=radio], input[type=checkbox], label") ||
+      isAdapterClickTarget(t)
+    ) commitSoon(150, true);
     // A date picked in a calendar popup outside its field (INFERRED for Workday's dateIcon popup, not read live): the click on the
     // day lands outside every field, so the date the person opened it from is re-read (snapshot reads operated widgets only).
     else if (wdTouched && t.closest("[role=dialog], [role=grid]")) commitSoon(150, true);

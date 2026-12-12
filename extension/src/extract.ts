@@ -14,8 +14,9 @@ import {
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
 import { hasHiddenOrDisabledAncestor, readsAsApplicationDoc, uploadRoot, uploadSeen, uploadWidget } from "./wdupload";
+import { activeAdaptersFor, ariaPressedAdapter, resolveButtonGroupAdapter } from "./buttongroups";
 
-export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
+export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "button-group" | "contenteditable" | "split-date" | "split-phone";
 
 export interface FieldRef {
   info: FieldInfo;
@@ -31,6 +32,10 @@ export interface FieldRef {
    * section, which is the number in the field's "(vani section n)" label. Never sent anywhere: FieldInfo is the wire shape.
    */
   entry?: EntryOf;
+  /** For "button-group" widgets: the resolved ButtonGroupAdapter key (e.g. "ashby", "aria-pressed"). */
+  adapterKey?: string;
+  /** For "button-group" widgets: the container element returned by the adapter. */
+  groupEl?: HTMLElement;
 }
 
 export interface EntryOf {
@@ -370,6 +375,8 @@ export const visibleForCapture = (el: HTMLElement): boolean => visibleEl(el, tru
 export interface ScanOptions {
   /** Capture's visibility test instead of fill's: a control must be seen, sized and on the page to count. */
   strict?: boolean;
+  /** Optional host override for site-scoped adapters (defaults to each root's document.location.hostname). */
+  host?: string;
 }
 
 /**
@@ -779,7 +786,7 @@ function isMultiWidget(el: HTMLElement): boolean {
 
 // --- the walk ----------------------------------------------------------------------
 
-interface Walk { cands: HTMLElement[]; roots: ParentNode[]; scanned: number; capped: boolean; t0: number }
+interface Walk { cands: HTMLElement[]; roots: ParentNode[]; rootEls: Map<ParentNode, HTMLElement[]>; scanned: number; capped: boolean; t0: number }
 
 function frameDoc(el: Element): Document | null {
   try { return (el as HTMLIFrameElement).contentDocument; } catch { return null; }
@@ -790,7 +797,9 @@ function walk(root: ParentNode, w: Walk, depth: number): void {
   w.roots.push(root);
   const own = (root as Element).shadowRoot; // scanning from a shadow host itself
   if (own && depth < MAX_DEPTH) walk(own, w, depth + 1);
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+  const all = Array.from(root.querySelectorAll<HTMLElement>("*"));
+  w.rootEls.set(root, all);
+  for (const el of all) {
     if (w.capped) return;
     if (++w.scanned > MAX_SCAN_NODES || ((w.scanned & 255) === 0 && performance.now() - w.t0 > MAX_SCAN_MS)) { w.capped = true; return; }
     if (el.matches(CANDIDATE)) w.cands.push(el);
@@ -814,7 +823,7 @@ function scopeId(o: object, s: Scopes): number {
 /** Every fillable question under root, in document order, plus how complete that is. */
 export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): FormScan {
   const visible = (el: HTMLElement): boolean => visibleEl(el, opts.strict === true);
-  const w: Walk = { cands: [], roots: [], scanned: 0, capped: false, t0: performance.now() };
+  const w: Walk = { cands: [], roots: [], rootEls: new Map(), scanned: 0, capped: false, t0: performance.now() };
   walk(root, w, 0);
 
   const owned = new Set<string>();
@@ -979,6 +988,76 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
     }
   }
   for (const f of finalize) { try { f(); } catch { /* group member detached */ } }
+
+  // Site-scoped button-group adapters (e.g. Ashby yes/no buttons, generic aria-pressed fallback).
+  for (const scanRoot of w.roots) {
+    const els = w.rootEls.get(scanRoot) ?? [];
+    let buttonCount = 0;
+    let ariaPressedCount = 0;
+    for (const e of els) {
+      if (e.localName === "button") {
+        buttonCount++;
+        const ap = e.getAttribute("aria-pressed");
+        if (ap === "true" || ap === "false") ariaPressedCount++;
+      }
+    }
+    if (buttonCount < 2) continue;
+    const adapters = activeAdaptersFor(scanRoot, opts.host, els);
+    for (const adapter of adapters) {
+      if (adapter === ariaPressedAdapter && ariaPressedCount < 2) continue;
+      let groups;
+      try { groups = adapter.findGroups(scanRoot); } catch { continue; }
+      for (const match of groups) {
+        try {
+          const buttons = match.buttons.filter(
+            b => !claimed.has(b) && b.isConnected && !((b as HTMLButtonElement).disabled === true) && b.getAttribute("aria-disabled") !== "true" && visible(b),
+          );
+          if (buttons.length < 2) continue;
+          if (full()) continue;
+          for (const b of buttons) claimed.add(b);
+          const first = buttons[0]!;
+          const info = base(first, "radio", "");
+          info.label = clean(match.label) || groupLabel(buttons);
+          info.name = match.name || match.group.id || info.name;
+          info.automationId =
+            match.automationId ||
+            match.group.getAttribute("data-automation-id") ||
+            match.group.getAttribute("data-qa") ||
+            match.group.getAttribute("data-testid") ||
+            info.automationId;
+          info.options = buttons.map(optionLabel);
+          info.required = info.required || adapter.isRequired(match.group);
+          info.value = buttons.filter(b => adapter.isSelected(b, match.group)).map(optionLabel);
+          const ref: FieldRef = {
+            info,
+            els: buttons,
+            widget: "button-group",
+            manual: "",
+            adapterKey: adapter.key,
+            groupEl: match.group,
+          };
+          // Preserve document order within the same root when compareDocumentPosition is available.
+          let inserted = false;
+          if (typeof match.group.compareDocumentPosition === "function") {
+            const rNode = typeof match.group.getRootNode === "function" ? match.group.getRootNode() : scanRoot;
+            for (let idx = 0; idx < out.length; idx++) {
+              const other = out[idx]!.els[0];
+              if (!other) continue;
+              const oRoot = typeof other.getRootNode === "function" ? other.getRootNode() : null;
+              if (oRoot === rNode && (match.group.compareDocumentPosition(other) & 4) !== 0) {
+                out.splice(idx, 0, ref);
+                inserted = true;
+                break;
+              }
+            }
+          }
+          if (!inserted) out.push(ref);
+        } catch {
+          // A button group removed or mutated mid-scan: skip it, keep the rest.
+        }
+      }
+    }
+  }
 
   const refs = mergeSplits(out);
   numberRefs(refs, panels);
@@ -1379,6 +1458,11 @@ export function readRefValue(ref: FieldRef): string[] {
     }
     case "combobox": return readWidgetValue(first);
     case "aria-radio": return els.filter(m => m.getAttribute("aria-checked") === "true").map(optionLabel);
+    case "button-group": {
+      const adapter = resolveButtonGroupAdapter(ref.adapterKey);
+      const group = ref.groupEl ?? first.parentElement ?? undefined;
+      return els.filter(m => adapter.isSelected(m, group)).map(optionLabel);
+    }
     case "aria-checkbox": return [first.getAttribute("aria-checked") === "true" ? "yes" : "no"];
     case "contenteditable": {
       const text = (first.innerText || first.textContent || "").trim();

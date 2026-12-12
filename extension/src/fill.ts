@@ -24,6 +24,7 @@ import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
+import { resolveButtonGroupAdapter } from "./buttongroups";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -1215,6 +1216,23 @@ async function fillAriaRadio(ref: FieldRef, values: string[]): Promise<boolean> 
   return waitFor(() => el.getAttribute("aria-checked") === "true", 400, widgetRoots(el));
 }
 
+async function fillButtonGroup(ref: FieldRef, values: string[]): Promise<boolean> {
+  const want = new Set(values.map(normalizeLabel));
+  let i = ref.info.options.findIndex(o => want.has(normalizeLabel(o)));
+  if (i < 0) {
+    for (const v of values) {
+      const mapped = mapChoiceFor(v, ref.info.options, ref.info.label);
+      if (mapped !== null) { i = ref.info.options.indexOf(mapped.option); break; }
+    }
+  }
+  const el = ref.els[i];
+  if (!el) return false;
+  const adapter = resolveButtonGroupAdapter(ref.adapterKey);
+  const group = ref.groupEl ?? el.parentElement ?? undefined;
+  if (!adapter.isSelected(el, group)) realClick(el);
+  return waitFor(() => adapter.isSelected(el, group), 400, widgetRoots(el));
+}
+
 async function fillAriaCheckbox(el: HTMLElement, values: string[]): Promise<boolean> {
   const want = values[0] === "yes";
   const is = () => el.getAttribute("aria-checked") === "true";
@@ -1680,6 +1698,11 @@ function hasValue(ref: FieldRef): boolean {
     // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
     case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
     case "aria-radio": return ref.els.some(e => e.getAttribute("aria-checked") === "true");
+    case "button-group": {
+      const adapter = resolveButtonGroupAdapter(ref.adapterKey);
+      const group = ref.groupEl ?? first.parentElement ?? undefined;
+      return ref.els.some(e => adapter.isSelected(e, group));
+    }
     case "aria-checkbox": return first.getAttribute("aria-checked") === "true";
     case "contenteditable": return (first.innerText || first.textContent || "").trim() !== "";
     default: break;
@@ -1699,6 +1722,7 @@ function hasValue(ref: FieldRef): boolean {
 /** The element a field's outline goes on. */
 function markTarget(ref: FieldRef): HTMLElement {
   const first = ref.els[0]!;
+  if (ref.widget === "button-group" && ref.groupEl) return ref.groupEl;
   if (ref.els.length > 1 && ref.widget !== "split-phone") return (first.closest("fieldset, [role=radiogroup], [role=group]") as HTMLElement | null) ?? first.parentElement ?? first;
   if (ref.widget === "split-phone" || ref.widget === "split-date") return first.parentElement ?? first;
   if (first.localName === "input" && ref.widget === "combobox") return first.parentElement ?? first;
@@ -1847,6 +1871,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
       return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}), ...(seen.why ? { code: seen.why } : {}), ...(retryable ? { retryable: true } : {}), ...options };
     }
     case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
+    case "button-group": return (await fillButtonGroup(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
     case "split-date": {
@@ -2013,7 +2038,8 @@ function restoreFor(ref: FieldRef): Restore | null {
       }
       return null;
     }
-    case "aria-radio": return null;
+    case "aria-radio":
+    case "button-group": return null;
     case "aria-checkbox": {
       const was = el.getAttribute("aria-checked") === "true";
       return () => { if ((el.getAttribute("aria-checked") === "true") !== was) realClick(el); };
@@ -2480,7 +2506,8 @@ async function insertCoverBody(ref: FieldRef, get: () => Promise<CoverFetch>, op
 }
 
 /** Widgets that open a list or wait on the page: filled after the plain fields, which settle at once. */
-const driven = (ref: FieldRef): boolean => ref.widget === "combobox" || ref.widget === "aria-radio" || ref.widget === "aria-checkbox";
+const driven = (ref: FieldRef): boolean =>
+  ref.widget === "combobox" || ref.widget === "aria-radio" || ref.widget === "aria-checkbox" || ref.widget === "button-group";
 
 /** What a later entry ("(vani section 2)") and a Workday prompt ("State Select One Required") add to a label: not part of its wording. */
 const PLACE_NOISE = /(?: vani section \d{1,2})?(?: select one)?(?: required)?$/;

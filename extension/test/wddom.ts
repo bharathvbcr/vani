@@ -186,7 +186,10 @@ export class FElement extends FNode {
   get tagName(): string { return this.localName.toUpperCase(); }
   get id(): string { return this.getAttribute("id") ?? ""; }
   get className(): string { return this.getAttribute("class") ?? ""; }
-  get classList(): string[] { return this.className.split(/\s+/).filter(Boolean); }
+  get classList(): string[] & { contains(c: string): boolean } {
+    const list = this.className.split(/\s+/).filter(Boolean);
+    return Object.assign(list, { contains: (c: string) => list.includes(c) });
+  }
   get children(): FElement[] { return this.childNodes.filter((n): n is FElement => n instanceof FElement); }
   get textContent(): string { return this.childNodes.map(n => (n instanceof FText ? n.data : (n as FElement).textContent)).join(""); }
   set textContent(t: string) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; if (t) this.append(new FText(this.ownerDocument, t)); }
