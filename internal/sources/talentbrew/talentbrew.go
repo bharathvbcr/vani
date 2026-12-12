@@ -167,6 +167,9 @@ type Stats struct {
 	// stored one was returned as stored, a new one was left for a later run
 	// like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad jobs returned a malformed detail and were skipped via Rows.Bad
+	// (reported to the BadRowSink as a shortfall).
+	Bad int `json:"bad,omitempty"`
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -535,7 +538,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}

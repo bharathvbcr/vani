@@ -121,6 +121,9 @@ type Stats struct {
 	// stored one was returned as stored, a new one was left for a later run
 	// like a deferred one, under the same guards as a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad rows returned a malformed detail and were skipped via Rows.Bad
+	// (reported to the BadRowSink as a shortfall).
+	Bad int `json:"bad,omitempty"`
 	// Stubs are listing rows with no path and no title, not counted in
 	// Listed (see isStub).
 	Stubs int `json:"stubs,omitempty"`
@@ -427,7 +430,7 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 			return nil
 		},
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -585,7 +588,7 @@ func otherHostForm(host, tenant string) string {
 func (s *source) detail(ctx context.Context, base, host, tenant, site string, row listedJob, b sources.Board, seen time.Time) (posting.Posting, error) {
 	path, err := escapePath(row.ExternalPath)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	var d detailResponse
 	if err := srcutil.GetJSONLimit(ctx, s.d, base+path, srcutil.MaxDetailBody, &d); err != nil {
@@ -600,21 +603,21 @@ func (s *source) detail(ctx context.Context, base, host, tenant, site string, ro
 	info := d.JobPostingInfo
 	key, err := posting.WorkdayKey(tenant, site, reqID(info.JobReqID, info.JobPostingID, row.ExternalPath, row.BulletFields))
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	title := srcutil.Title(info.Title)
 	if title == "" {
 		title = srcutil.Title(row.Title)
 	}
 	if title == "" {
-		return posting.Posting{}, errors.New("empty title")
+		return posting.Posting{}, srcutil.BadRow(errors.New("empty title"))
 	}
 	pubURL := info.ExternalURL
 	if pubURL == "" {
 		pubURL = "https://" + host + "/" + pagePrefix(host, url.PathEscape(tenant), url.PathEscape(site)) + path
 	}
 	if err := srcutil.CheckURL("externalUrl", pubURL); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	location := detailLocation(info.Location, info.AdditionalLocations)
 	if location == "" {

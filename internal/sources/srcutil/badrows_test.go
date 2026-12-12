@@ -107,3 +107,49 @@ func TestNilSinkIsNoSink(t *testing.T) {
 		t.Fatal("a nil sink must not skip rows")
 	}
 }
+
+type customRowErr struct{ field string }
+
+func (e *customRowErr) Error() string { return "bad " + e.field }
+
+func TestBadRowSentinelAndWrapping(t *testing.T) {
+	if BadRow(nil) != nil {
+		t.Fatal("BadRow(nil) must return nil")
+	}
+	if IsBadRow(nil) {
+		t.Fatal("IsBadRow(nil) must be false")
+	}
+	plain := errors.New("plain error")
+	if IsBadRow(plain) {
+		t.Fatal("IsBadRow(plain) must be false")
+	}
+	if !IsBadRow(ErrBadRow) {
+		t.Fatal("IsBadRow(ErrBadRow) must be true")
+	}
+
+	cause := &customRowErr{field: "title"}
+	wrapped := BadRow(cause)
+	if wrapped.Error() != cause.Error() {
+		t.Fatalf("Error() = %q, want %q", wrapped.Error(), cause.Error())
+	}
+	if !IsBadRow(wrapped) || !errors.Is(wrapped, ErrBadRow) {
+		t.Fatalf("wrapped error did not match ErrBadRow: %v", wrapped)
+	}
+	if !errors.Is(wrapped, cause) {
+		t.Fatal("errors.Is did not unwrap to cause")
+	}
+	var target *customRowErr
+	if !errors.As(wrapped, &target) || target != cause {
+		t.Fatalf("errors.As got %v, want %v", target, cause)
+	}
+	// Wrapping an already-bad-row error is idempotent.
+	if again := BadRow(wrapped); again != wrapped {
+		t.Fatalf("BadRow(BadRow(err)) re-wrapped: %T", again)
+	}
+	// Outer fmt.Errorf wrapping preserves IsBadRow.
+	outer := errors.Join(errors.New("context"), wrapped)
+	if !IsBadRow(outer) {
+		t.Fatal("outer wrapped error did not match IsBadRow")
+	}
+}
+

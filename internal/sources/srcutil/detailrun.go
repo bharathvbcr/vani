@@ -76,10 +76,12 @@ type DetailStep struct {
 	GoneErr func(gone, fetch int) error
 	// BadRow, when set, reports whether a non-rate-limit, non-Gone error from
 	// Fetch is a malformed detail row (such as an empty title, invalid URL, or
-	// unparseable date) rather than a board or transport failure. Matching
-	// errors are passed to the step's Rows.Bad (requiring a BadRowSink and
-	// bounded by MaxGone(len(Plan.Fetch))); a rejection, or every fetched row
-	// being bad with nothing reused, fails the board through FetchErr.
+	// unparseable date) rather than a board or transport failure. Errors
+	// wrapped with BadRow (matched by IsBadRow) are always classified as bad
+	// rows even when this hook is nil. Matching errors are passed to the step's
+	// Rows.Bad (requiring a BadRowSink and bounded by MaxGone(len(Plan.Fetch)));
+	// a rejection, or every fetched row being bad with nothing reused, fails
+	// the board through FetchErr.
 	BadRow func(error) bool
 	// FetchErr words the error for a failed request of row i that fails the
 	// board. Nil leaves the error as it is. It receives, when the miss bound
@@ -115,8 +117,8 @@ type DetailResult struct {
 	// BadRowSink as a shortfall, so the listing reads as short and their stored
 	// postings are kept, not aged.
 	Held int
-	// Bad rows returned a detail error matched by DetailStep.BadRow and were
-	// skipped via Rows.Bad (reported to the BadRowSink as a shortfall).
+	// Bad rows returned a detail error matched by IsBadRow or DetailStep.BadRow
+	// and were skipped via Rows.Bad (reported to the BadRowSink as a shortfall).
 	Bad int
 }
 
@@ -207,7 +209,7 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 				return false, d.GoneErr(res.Gone, len(d.Plan.Fetch))
 			}
 			return false, nil
-		case err != nil && ctx.Err() == nil && d.BadRow != nil && d.BadRow(err):
+		case err != nil && ctx.Err() == nil && d.isBadRow(err):
 			if ferr := bad.Bad(err); ferr != nil {
 				return false, d.fetchErr(i, ferr)
 			}
@@ -301,6 +303,12 @@ type detailFetchOut struct {
 	err error
 }
 
+// isBadRow reports whether err is classified as a malformed detail row, either
+// through the shared ErrBadRow sentinel or the step's custom BadRow predicate.
+func (d DetailStep) isBadRow(err error) bool {
+	return IsBadRow(err) || (d.BadRow != nil && d.BadRow(err))
+}
+
 // isTerminalErr reports whether err from Fetch ends the step immediately
 // (ErrRateLimited or any non-Gone, non-BadRow, non-Transient error) rather
 // than being absorbable in commit order.
@@ -314,7 +322,7 @@ func (d DetailStep) isTerminalErr(err error) bool {
 	if d.Gone != nil && errors.Is(err, d.Gone) {
 		return false
 	}
-	if d.BadRow != nil && d.BadRow(err) {
+	if d.isBadRow(err) {
 		return false
 	}
 	return !Transient(err)

@@ -77,6 +77,9 @@ type Stats struct {
 	// stored one was returned as stored, a new one was left for a later run
 	// like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad jobs returned a malformed detail and were skipped via Rows.Bad
+	// (reported to the BadRowSink as a shortfall).
+	Bad int `json:"bad,omitempty"`
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -258,7 +261,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("rippling %q: %w", b.Token, err) },
 	}.Run(ctx)
-	st.Reused, st.Fetched, st.Refreshed, st.Unlisted, st.Gone, st.Unanswered = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered
+	st.Reused, st.Fetched, st.Refreshed, st.Unlisted, st.Gone, st.Unanswered, st.Bad = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -291,11 +294,11 @@ func (d detail) posting(b sources.Board, list listJob, listPlaces []string, seen
 	}
 	id := strings.TrimSpace(list.UUID)
 	if got := strings.TrimSpace(d.UUID); got != "" && !strings.EqualFold(got, id) {
-		return posting.Posting{}, false, fmt.Errorf("detail uuid %q does not match %q", got, id)
+		return posting.Posting{}, false, srcutil.BadRow(fmt.Errorf("detail uuid %q does not match %q", got, id))
 	}
 	key, err := posting.RipplingKey(b.Token, id)
 	if err != nil {
-		return posting.Posting{}, false, err
+		return posting.Posting{}, false, srcutil.BadRow(err)
 	}
 	if !strings.HasPrefix(string(key), b.KeyPrefix()) {
 		return posting.Posting{}, false, fmt.Errorf("key %q is outside %q", key, b.KeyPrefix())
@@ -305,21 +308,21 @@ func (d detail) posting(b sources.Board, list listJob, listPlaces []string, seen
 		title = strings.TrimSpace(list.Name)
 	}
 	if title == "" {
-		return posting.Posting{}, false, errors.New("empty title")
+		return posting.Posting{}, false, srcutil.BadRow(errors.New("empty title"))
 	}
 	rawURL := strings.TrimSpace(d.URL)
 	if rawURL == "" {
 		rawURL = strings.TrimSpace(list.URL)
 	}
 	if rawURL == "" {
-		return posting.Posting{}, false, errors.New("empty url")
+		return posting.Posting{}, false, srcutil.BadRow(errors.New("empty url"))
 	}
 	if err := srcutil.CheckURL("url", rawURL); err != nil {
-		return posting.Posting{}, false, err
+		return posting.Posting{}, false, srcutil.BadRow(err)
 	}
 	posted, err := srcutil.ParseTime("createdOn", strings.TrimSpace(d.CreatedOn))
 	if err != nil {
-		return posting.Posting{}, false, err
+		return posting.Posting{}, false, srcutil.BadRow(err)
 	}
 	loc := joinParts("; ", d.Locations)
 	if loc == "" {

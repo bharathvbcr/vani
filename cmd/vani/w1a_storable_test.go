@@ -74,14 +74,15 @@ func TestW1aOneUnstorableRowDoesNotStopTheRun(t *testing.T) {
 	cases := []struct {
 		name        string
 		ats         posting.ATS
-		bad         func(p *posting.Posting)
+		bad         func(rows []posting.Posting)
 		wantOutcome string
 		wantStored  int
 		wantSkip    int
 	}{
-		{"future time is clamped", posting.Lever, func(p *posting.Posting) { p.PostedAt = farFuture }, boardRead, 3, 0},
-		{"oversized row is skipped and counted", posting.Lever, func(p *posting.Posting) { p.Location = huge }, boardRead, 2, 1},
-		{"oversized row fails a fail-the-board adapter", posting.Workday, func(p *posting.Posting) { p.Location = huge }, boardFailed, 0, 0},
+		{"future time is clamped", posting.Lever, func(rows []posting.Posting) { rows[1].PostedAt = farFuture }, boardRead, 3, 0},
+		{"oversized row is skipped and counted", posting.Lever, func(rows []posting.Posting) { rows[1].Location = huge }, boardRead, 2, 1},
+		{"oversized row on workday is skipped and counted", posting.Workday, func(rows []posting.Posting) { rows[1].Location = huge }, boardRead, 2, 1},
+		{"too many oversized rows fail the board without stopping the run", posting.Workday, func(rows []posting.Posting) { rows[0].Location = huge; rows[1].Location = huge }, boardFailed, 0, 0},
 	}
 	for _, parallel := range []int{1, 4} {
 		t.Run(fmt.Sprintf("parallel=%d", parallel), func(t *testing.T) {
@@ -99,7 +100,7 @@ func TestW1aOneUnstorableRowDoesNotStopTheRun(t *testing.T) {
 					srcs := map[posting.ATS]sources.Source{
 						tc.ats: w1aSrc(tc.ats, func(b sources.Board) []posting.Posting {
 							rows := boardPostings(b, 3)
-							tc.bad(&rows[1])
+							tc.bad(rows)
 							return rows
 						}),
 						posting.Greenhouse: w1aSrc(posting.Greenhouse, func(b sources.Board) []posting.Posting { return boardPostings(b, 2) }),
@@ -132,8 +133,8 @@ func TestW1aOneUnstorableRowDoesNotStopTheRun(t *testing.T) {
 					if got := len(w1aStoredKeys(l, a.KeyPrefix())); got != tc.wantStored {
 						t.Errorf("board A stored %d postings, want %d", got, tc.wantStored)
 					}
-					if sk.skipped["aco"] != tc.wantSkip {
-						t.Errorf("sink saw %d skipped rows for A, want %d", sk.skipped["aco"], tc.wantSkip)
+					if sk.skipped[a.Token] != tc.wantSkip {
+						t.Errorf("sink saw %d skipped rows for A, want %d", sk.skipped[a.Token], tc.wantSkip)
 					}
 				})
 			}
@@ -277,29 +278,62 @@ func TestW1aSeamAndAdapterSkipsAdd(t *testing.T) {
 	}
 }
 
-// Every adapter the docs list as keeping its board failure still fails its
-// board on one unstorable row, naming the row; an adapter that converts (and
-// Ashby, whose two paths cannot be told apart here) skips and counts it.
-func TestW1aFailTheBoardSetKeepsFailing(t *testing.T) {
-	failing := []posting.ATS{posting.Workable, posting.BambooHR, posting.Apple, posting.Eightfold, posting.Avature,
-		posting.Workday, posting.SmartRecruiters, posting.OracleHCM, posting.Rippling, posting.TalentBrew, posting.Page}
-	converting := []posting.ATS{posting.Greenhouse, posting.Lever, posting.Ashby, posting.Gem, posting.Jibe, posting.Google}
-	var sk w1aSink
-	ctx := srcutil.WithBadRowSink(context.Background(), sk.sink)
-	for _, ats := range failing {
+// Every adapter now uses uniform skip-and-count isolation in storableListing:
+// with a BadRowSink, an unstorable row within MaxGone is skipped and counted;
+// without a sink, every adapter still fails closed; and combined skips across
+// the adapter's detail step and storableListing enforce MaxGone together.
+func TestW1aAllAdaptersSkipAndCountUniformly(t *testing.T) {
+	allATS := []posting.ATS{
+		posting.Workable, posting.BambooHR, posting.Apple, posting.Eightfold, posting.Avature,
+		posting.Workday, posting.SmartRecruiters, posting.OracleHCM, posting.Rippling,
+		posting.TalentBrew, posting.Meta, posting.Jobvite, posting.Page,
+		posting.Greenhouse, posting.Lever, posting.Ashby, posting.Gem, posting.Jibe, posting.Google,
+	}
+	for _, ats := range allATS {
 		b := sources.Board{ATS: ats, Token: "t/s", Company: "X"}
 		rows := boardPostings(b, 20)
 		rows[6].URL = "javascript:alert(1)"
-		if _, err := storableListing(ctx, b, rows, srcutil.ListingCount{}); err == nil || !strings.Contains(err.Error(), "row 7 of 20") {
-			t.Errorf("%s: err %v, want a board error naming row 7", ats, err)
+
+		// With a BadRowSink, 1 bad row out of 20 is skipped and counted.
+		var sk w1aSink
+		ctx := srcutil.WithBadRowSink(context.Background(), sk.sink)
+		got, err := storableListing(ctx, b, rows, srcutil.ListingCount{})
+		if err != nil || len(got) != 19 || sk.skipped[b.Token] != 1 {
+			t.Errorf("%s (with sink): kept %d, err %v, skipped %d; want 19, nil, 1", ats, len(got), err, sk.skipped[b.Token])
+		}
+
+		// Without a BadRowSink, every adapter fails closed naming row 7.
+		if _, err := storableListing(context.Background(), b, rows, srcutil.ListingCount{}); err == nil || !strings.Contains(err.Error(), "row 7 of 20") {
+			t.Errorf("%s (no sink): err %v, want a board error naming row 7", ats, err)
 		}
 	}
-	for _, ats := range converting {
-		b := sources.Board{ATS: ats, Token: "t", Company: "X"}
-		rows := boardPostings(b, 20)
-		rows[6].URL = "javascript:alert(1)"
-		if got, err := storableListing(ctx, b, rows, srcutil.ListingCount{}); err != nil || len(got) != 19 {
-			t.Errorf("%s: kept %d, err %v, want the row skipped", ats, len(got), err)
+
+	// Combined MaxGone enforcement: 20 total listed rows (MaxGone(20)=2),
+	// 1 already skipped inside the adapter's DetailStep -> 1 more bad row at
+	// storableListing fits (combined 2 <= 2), 2 more bad rows fail (combined 3 > 2).
+	for _, ats := range []posting.ATS{posting.Workday, posting.BambooHR, posting.Page, posting.Apple} {
+		b := sources.Board{ATS: ats, Token: "comb/s", Company: "X"}
+		counted := srcutil.ListingCount{Total: 20, Skipped: 1, Used: true}
+
+		var sk w1aSink
+		ctx := srcutil.WithBadRowSink(context.Background(), sk.sink)
+		rows1 := boardPostings(b, 19)
+		rows1[2].URL = "javascript:alert(1)"
+		got, err := storableListing(ctx, b, rows1, counted)
+		if err != nil || len(got) != 18 || sk.skipped[b.Token] != 1 {
+			t.Errorf("%s (combined at bound): kept %d, err %v, skipped %d; want 18, nil, 1", ats, len(got), err, sk.skipped[b.Token])
+		}
+
+		sk = w1aSink{}
+		ctx = srcutil.WithBadRowSink(context.Background(), sk.sink)
+		rows2 := boardPostings(b, 19)
+		rows2[2].URL = "javascript:alert(1)"
+		rows2[3].URL = "javascript:alert(2)"
+		if _, err := storableListing(ctx, b, rows2, counted); err == nil {
+			t.Errorf("%s (combined over bound): want board error when adapter(1) + storable(2) > MaxGone(20)=2", ats)
+		}
+		if sk.skipped[b.Token] != 0 {
+			t.Errorf("%s (combined over bound): sink skipped %d, want 0", ats, sk.skipped[b.Token])
 		}
 	}
 }
