@@ -290,6 +290,10 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.Dice }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{Windowed: true}
+}
+
 // searchResult is search_jobs' structuredContent.
 type searchResult struct {
 	// Data is nil when the answer has none (missing or null): never an empty

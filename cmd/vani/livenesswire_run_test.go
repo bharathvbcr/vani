@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
 
 // runBoardsOffline runs the production board read (readBoards, as runOnce
@@ -22,12 +22,8 @@ import (
 func runBoardsOffline(t *testing.T, cfg config.Config, l *ledger.File) (*wired, error) {
 	t.Helper()
 	cfg.Watchlist = nil
-	d, err := egress.New(egress.Config{AllowedHosts: []string{"boards.example.com"}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
-	_, err = w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil)
+	_, err := w.readBoards(context.Background(), SourceDeps{Doer: srctest.New(nil)}, pipeline.DropPolicy{}, nil)
 	return w, err
 }
 
@@ -149,13 +145,9 @@ func TestRunReconcilerHasTheConfigsLivenessAndThePendingReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	warn := &bytes.Buffer{}
-	d, err := egress.New(egress.Config{AllowedHosts: []string{"boards.example.com"}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	cfg.Watchlist = nil
 	w = &wired{cfg: cfg, stateDir: stateDir, led: l, warn: warn, live: &liveNote{}}
-	if _, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
+	if _, err := w.readBoards(context.Background(), SourceDeps{Doer: srctest.New(nil)}, pipeline.DropPolicy{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(warn.String(), "pending reopens: 0 applied, 0 judged again and left dropped, 0 cleared unseen, 1 still waiting") {

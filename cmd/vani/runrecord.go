@@ -596,6 +596,9 @@ type boardReport struct {
 	// cancelled, or the ledger failed under it): its outcome says nothing
 	// about the board, so board health leaves it out. Never written.
 	endedRun bool
+	// notFound marks a board whose listing returned srcutil.ErrBoardNotFound
+	// so board health classifies it without relying only on error text. Never written.
+	notFound bool
 }
 
 // reconcileCounts is pipeline.Summary as the run record writes it.

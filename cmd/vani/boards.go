@@ -189,6 +189,7 @@ func listBoards(ctx context.Context, watchlist []sources.Board, srcs map[posting
 		}
 		if res.err != nil {
 			e.Outcome, e.Error = boardFailed, oneLine(res.err.Error(), maxBoardErrorRunes)
+			e.notFound = errors.Is(res.err, srcutil.ErrBoardNotFound)
 			next := "left unchanged"
 			if errors.Is(res.err, srcutil.ErrRateLimited) {
 				e.Outcome = boardRateLimited

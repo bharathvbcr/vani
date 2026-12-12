@@ -68,7 +68,7 @@ func TestReadBoardsJobBoardReportHooksAndReconciliation(t *testing.T) {
 		}
 		var warn bytes.Buffer
 		w := &wired{cfg: cfg, led: led, stateDir: stateDir, warn: &warn}
-		counts, err := w.readBoards(context.Background(), doer, pipeline.DropPolicy{}, nil)
+		counts, err := w.readBoards(context.Background(), SourceDeps{Doer: doer}, pipeline.DropPolicy{}, nil)
 		if err != nil {
 			t.Fatalf("readBoards failed when zr is quarantined: %v", err)
 		}
@@ -187,7 +187,7 @@ func TestReadBoardsJobBoardReportHooksAndReconciliation(t *testing.T) {
 		// Run 1 (t=0): seed all postings and verify Report hooks populated w.fetches.
 		var warn bytes.Buffer
 		w := &wired{cfg: cfg, led: led, stateDir: stateDir, warn: &warn}
-		counts, err := w.readBoards(context.Background(), doer, pipeline.DropPolicy{}, nil)
+		counts, err := w.readBoards(context.Background(), SourceDeps{Doer: doer}, pipeline.DropPolicy{}, nil)
 		if err != nil {
 			t.Fatalf("run 1 readBoards: %v", err)
 		}
@@ -224,7 +224,7 @@ func TestReadBoardsJobBoardReportHooksAndReconciliation(t *testing.T) {
 		hmDrop, dcDrop, adDrop = true, true, true
 		curNow = base.Add(1 * time.Hour)
 		w2 := &wired{cfg: cfg, led: led, stateDir: stateDir, warn: &bytes.Buffer{}}
-		if _, err := w2.readBoards(context.Background(), doer, pipeline.DropPolicy{}, nil); err != nil {
+		if _, err := w2.readBoards(context.Background(), SourceDeps{Doer: doer}, pipeline.DropPolicy{}, nil); err != nil {
 			t.Fatalf("run 2 readBoards: %v", err)
 		}
 
@@ -232,7 +232,7 @@ func TestReadBoardsJobBoardReportHooksAndReconciliation(t *testing.T) {
 		// All three absent search-board postings MUST remain open (Live).
 		curNow = base.Add(48 * time.Hour)
 		w3 := &wired{cfg: cfg, led: led, stateDir: stateDir, warn: &bytes.Buffer{}}
-		if _, err := w3.readBoards(context.Background(), doer, pipeline.DropPolicy{}, nil); err != nil {
+		if _, err := w3.readBoards(context.Background(), SourceDeps{Doer: doer}, pipeline.DropPolicy{}, nil); err != nil {
 			t.Fatalf("run 3 readBoards: %v", err)
 		}
 		hmMissKey, err := posting.HimalayasKey("himalayas", "hmco", "hm-miss")
@@ -258,12 +258,12 @@ func TestReadBoardsJobBoardReportHooksAndReconciliation(t *testing.T) {
 		// postings close as Dead.
 		curNow = base.Add(8 * 24 * time.Hour)
 		w4 := &wired{cfg: cfg, led: led, stateDir: stateDir, warn: &bytes.Buffer{}}
-		if _, err := w4.readBoards(context.Background(), doer, pipeline.DropPolicy{}, nil); err != nil {
+		if _, err := w4.readBoards(context.Background(), SourceDeps{Doer: doer}, pipeline.DropPolicy{}, nil); err != nil {
 			t.Fatalf("run 4 readBoards: %v", err)
 		}
 		curNow = base.Add(8*24*time.Hour + time.Hour)
 		w5 := &wired{cfg: cfg, led: led, stateDir: stateDir, warn: &bytes.Buffer{}}
-		if _, err := w5.readBoards(context.Background(), doer, pipeline.DropPolicy{}, nil); err != nil {
+		if _, err := w5.readBoards(context.Background(), SourceDeps{Doer: doer}, pipeline.DropPolicy{}, nil); err != nil {
 			t.Fatalf("run 5 readBoards: %v", err)
 		}
 		for _, k := range []posting.Key{
