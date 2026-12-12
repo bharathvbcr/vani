@@ -1215,7 +1215,10 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				}
 			}
 			if m.score < NearDupDuplicate {
-				if m.contain = containment(a, b); m.contain < NearDupDuplicate {
+				if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
+					continue
+				}
+				if m.contain = agencyContainment(a, b); m.contain < NearDupDuplicate {
 					continue
 				}
 				m.widen |= widenText
@@ -1255,7 +1258,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		case d.opt.Protected != nil && d.opt.Protected(a.rec.Key):
 			protected = true
 		case digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key):
-			if d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
+			if digestedBoard && d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
 				carriedOver = true
 			} else {
 				protected = true

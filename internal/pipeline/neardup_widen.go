@@ -538,6 +538,54 @@ func (d *dupRec) bodyShingles() []uint64 {
 // the employer posting.
 const NearDupExcerptBodyShare = 0.50
 
+// NearDupAgencyBodyShare is the minimum fraction of an employer's non-opening
+// body shingles that must appear in an unrelated-company board posting's full
+// text for an agency containment fold to pass.
+const NearDupAgencyBodyShare = 0.70
+
+// agencyContainment is containment for unrelated-company agency matches: in
+// addition to containment >= NearDupDuplicate, the employer must have a
+// non-opening body and at least NearDupAgencyBodyShare of its body shingles
+// must appear in the board posting's full text so short opening templates
+// cannot hide distinct openings.
+func agencyContainment(board, emp *dupRec) float64 {
+	c := containment(board, emp)
+	if c < NearDupDuplicate {
+		return 0
+	}
+	empBody := emp.bodyShingles()
+	if len(empBody) == 0 {
+		return 0
+	}
+	if sortedShareIn(empBody, board.fullText()) < NearDupAgencyBodyShare {
+		return 0
+	}
+	return c
+}
+
+// sortedShareIn returns the fraction of sorted unique needles found in sorted
+// unique haystack in linear time.
+func sortedShareIn(needles, haystack []uint64) float64 {
+	if len(needles) == 0 || len(haystack) == 0 {
+		return 0
+	}
+	hits := 0
+	i, j := 0, 0
+	for i < len(needles) && j < len(haystack) {
+		switch {
+		case needles[i] == haystack[j]:
+			hits++
+			i++
+			j++
+		case needles[i] < haystack[j]:
+			i++
+		default:
+			j++
+		}
+	}
+	return float64(hits) / float64(len(needles))
+}
+
 // containment is the larger share of one side's window shingles found in the
 // other side's whole text, for a job board's copy (board) of an employer's
 // posting (emp): 1 when the employer's text sits whole inside a board's
@@ -1040,11 +1088,24 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex) []dupMatch
 	type candHit struct {
 		j, n int
 	}
+	boardIsStaffing := isStaffingCompany(a.company)
+	var boardTitleWords, boardDescWords []string
+	var boardWordsReady bool
 	list := make([]candHit, 0, len(hits))
 	for j, n := range hits {
 		b := recs[j]
 		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
 			continue
+		}
+		if !boardIsStaffing {
+			if !boardWordsReady {
+				boardTitleWords = textsim.Words(a.rec.Posting.Title, maxLooseTitleBytes)
+				boardDescWords = textsim.Words(a.sourceDesc(), NearDupFullTextMaxBytes)
+				boardWordsReady = true
+			}
+			if !mentionsEmployerWords(boardTitleWords, b.company) && !mentionsEmployerWords(boardDescWords, b.company) {
+				continue
+			}
 		}
 		list = append(list, candHit{j: j, n: n})
 	}
@@ -1062,4 +1123,149 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex) []dupMatch
 		out[k] = dupMatch{j: ch.j}
 	}
 	return out
+}
+
+// staffingBrands are well-known staffing/recruiting agency names (in
+// looseCompany form) that do not always include "staffing" or "recruiting".
+var staffingBrands = map[string]bool{
+	"actalent": true, "adecco": true, "aerotek": true, "akkodis": true,
+	"allegis": true, "apex systems": true, "aquent": true, "aston carter": true,
+	"beacon hill": true, "brooksource": true, "collabera": true, "cybercoders": true,
+	"dexian": true, "disys": true, "eliassen": true, "experis": true,
+	"harvey nash": true, "hays": true, "heidrick": true, "insight global": true,
+	"jefferson frank": true, "jobot": true, "judge group": true, "kelly": true,
+	"kforce": true, "korn ferry": true, "lhh": true, "manpower": true,
+	"manpowergroup": true, "mason frank": true, "mastech": true, "michael page": true,
+	"modis": true, "mondo": true, "nigel frank": true, "randstad": true,
+	"robert half": true, "russell reynolds": true, "signature consultants": true,
+	"spencer stuart": true, "spherion": true, "teksystems": true, "vaco": true,
+	"yoh": true,
+}
+
+// staffingTokens are single words in a looseCompany name that strongly
+// indicate a staffing or recruiting agency.
+var staffingTokens = map[string]bool{
+	"workforce": true, "manpower": true, "personnel": true,
+}
+
+// staffingPhrases are two-word phrases in a looseCompany name that indicate a
+// staffing, recruiting, or executive search firm.
+var staffingPhrases = map[string]bool{
+	"employment agency": true, "employment group": true, "employment services": true, "employment solutions": true,
+	"executive search": true, "human capital": true,
+	"placement agency": true, "placement group": true, "placement partners": true, "placement services": true,
+	"search group": true, "search partners": true,
+	"talent acquisition": true, "talent advisors": true, "talent agency": true, "talent consulting": true,
+	"talent group": true, "talent network": true, "talent partners": true, "talent search": true,
+	"talent services": true, "talent solutions": true,
+	"technical search": true,
+}
+
+// isStaffingCompany reports whether a looseCompany name carries a recognized
+// staffing or recruiting agency indicator.
+func isStaffingCompany(company string) bool {
+	if company == "" {
+		return false
+	}
+	if staffingBrands[company] {
+		return true
+	}
+	ws := strings.Fields(company)
+	for _, w := range ws {
+		if staffingTokens[w] || strings.Contains(w, "staffing") || strings.Contains(w, "recruit") || strings.Contains(w, "headhunt") {
+			return true
+		}
+	}
+	for i := 0; i+1 < len(ws); i++ {
+		if staffingPhrases[ws[i]+" "+ws[i+1]] {
+			return true
+		}
+	}
+	for brand := range staffingBrands {
+		if strings.Contains(brand, " ") && strings.Contains(" "+company+" ", " "+brand+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// genericEmployerNames are common English or job-description words (>= 4
+// runes) that must not by themselves count as positive employer-mention
+// evidence in an unrelated job-board posting.
+var genericEmployerNames = map[string]bool{
+	"agency": true, "american": true, "analytics": true, "base": true, "bench": true,
+	"block": true, "build": true, "capital": true, "career": true, "careers": true,
+	"check": true, "clear": true, "cloud": true, "code": true, "company": true,
+	"core": true, "craft": true, "data": true, "design": true, "digital": true,
+	"direct": true, "drive": true, "energy": true, "enterprise": true, "fast": true,
+	"finance": true, "first": true, "flow": true, "focus": true, "force": true,
+	"front": true, "future": true, "general": true, "global": true, "great": true,
+	"grid": true, "group": true, "growth": true, "guide": true, "health": true,
+	"human": true, "ideas": true, "impact": true, "index": true, "inner": true,
+	"input": true, "layer": true, "learning": true, "level": true, "light": true,
+	"linear": true, "link": true, "local": true, "logic": true, "market": true,
+	"match": true, "media": true, "meta": true, "mobile": true, "model": true,
+	"modern": true, "money": true, "national": true, "network": true, "networks": true,
+	"next": true, "north": true, "notion": true, "online": true, "open": true,
+	"order": true, "other": true, "owner": true, "paper": true, "partners": true,
+	"parts": true, "path": true, "peace": true, "peak": true, "people": true,
+	"place": true, "plain": true, "plant": true, "platform": true, "plus": true,
+	"point": true, "power": true, "press": true, "price": true, "prime": true,
+	"print": true, "private": true, "proof": true, "public": true, "pulse": true,
+	"quest": true, "quick": true, "range": true, "rapid": true, "ratio": true,
+	"reach": true, "ready": true, "real": true, "research": true, "right": true,
+	"round": true, "route": true, "safe": true, "scale": true, "security": true,
+	"sense": true, "serve": true, "services": true, "shape": true, "share": true,
+	"shift": true, "short": true, "sight": true, "simple": true, "skill": true,
+	"smart": true, "social": true, "software": true, "solid": true, "solutions": true,
+	"source": true, "south": true, "space": true, "spark": true, "speed": true,
+	"spring": true, "square": true, "stack": true, "stage": true, "stand": true,
+	"standard": true, "star": true, "start": true, "state": true, "store": true,
+	"story": true, "studio": true, "studios": true, "style": true, "super": true,
+	"swift": true, "systems": true, "table": true, "talent": true, "target": true,
+	"team": true, "tech": true, "terms": true, "think": true, "title": true,
+	"today": true, "tools": true, "total": true, "touch": true, "track": true,
+	"trade": true, "train": true, "trend": true, "true": true, "trust": true,
+	"union": true, "united": true, "unity": true, "upper": true, "urban": true,
+	"value": true, "vault": true, "ventures": true, "video": true, "views": true,
+	"vision": true, "vital": true, "voice": true, "watch": true, "water": true,
+	"wave": true, "whole": true, "wise": true, "work": true, "world": true,
+	"worth": true, "write": true, "yield": true, "young": true, "zoom": true,
+}
+
+// mentionsEmployerWords reports whether empCompany (in looseCompany form)
+// appears as a contiguous word sequence in hay, guarded against short or
+// generic employer names so common words do not create false agency evidence.
+func mentionsEmployerWords(hay []string, empCompany string) bool {
+	if empCompany == "" || len(hay) == 0 {
+		return false
+	}
+	needle := strings.Fields(empCompany)
+	if len(needle) == 0 || len(needle) > len(hay) {
+		return false
+	}
+	if len(needle) == 1 {
+		if utf8.RuneCountInString(needle[0]) < relatedPrefixRunes || genericEmployerNames[needle[0]] {
+			return false
+		}
+	} else {
+		distinctive := false
+		for _, w := range needle {
+			if utf8.RuneCountInString(w) >= relatedPrefixRunes && !genericEmployerNames[w] {
+				distinctive = true
+				break
+			}
+		}
+		if !distinctive {
+			return false
+		}
+	}
+	first := needle[0]
+	limit := len(hay) - len(needle)
+	for i := 0; i <= limit; i++ {
+		if hay[i] == first && slices.Equal(hay[i:i+len(needle)], needle) {
+			return true
+		}
+	}
+	return false
 }

@@ -413,18 +413,21 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	if !okCopy || !okSurv || copyRec.BodyEvicted || survRec.BodyEvicted {
 		return false
 	}
-	transferred := manualtriage.Reading{
-		Key:    survivor,
-		Slots:  maps.Clone(rd.Slots),
-		Model:  rd.Model,
-		At:     rd.At,
-		Text:   w.textMemo.TextSHA256(survRec.Posting),
-		Prompt: rd.Prompt,
+	copyHash := w.textMemo.TextSHA256(copyRec.Posting)
+	survHash := w.textMemo.TextSHA256(survRec.Posting)
+	if copyHash != rd.Text || survHash != copyHash {
+		return false
 	}
-	if survRec.Posting.Description == copyRec.Posting.Description {
-		transferred.TextSHA256 = rd.TextSHA256
-		transferred.FixtureSHA = rd.FixtureSHA
-		transferred.PromptHash = rd.PromptHash
+	transferred := manualtriage.Reading{
+		Key:        survivor,
+		Slots:      maps.Clone(rd.Slots),
+		Model:      rd.Model,
+		At:         rd.At,
+		Text:       rd.Text,
+		Prompt:     rd.Prompt,
+		TextSHA256: rd.TextSHA256,
+		FixtureSHA: rd.FixtureSHA,
+		PromptHash: rd.PromptHash,
 	}
 	setFn := w.setReading
 	if setFn == nil {
