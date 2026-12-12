@@ -105,14 +105,17 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 		}
 		pre := ledger.AnnTriagePrefix + slot
 		sr := decide.SlotReading{Reading: decide.Reading(v), Value: a[pre]}
+		var detailParts []string
 		if sr.Reading == decide.NotAsked {
-			if reason := a[pre+ledger.AnnTriageSuffixReason]; reason != "" {
+			if reason := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixReason]); decide.IsStructuralNotAskedReason(reason) {
 				sr.NotAskedReason = decide.NotAskedReason(reason)
+				detailParts = append(detailParts, reason)
 			}
 		}
 		if b := a[pre+ledger.AnnTriageSuffixBackend]; b != "" {
-			sr.Detail = "backend=" + b
+			detailParts = append(detailParts, "backend="+b)
 		}
+		sr.Detail = strings.Join(detailParts, ";")
 		if p, err := strconv.ParseFloat(a[pre+ledger.AnnTriageSuffixP], 64); err == nil {
 			sr.Jev = &decide.JevCalib{Probability: p}
 		}

@@ -28,22 +28,32 @@ func outageReading(rd decide.Reading) bool {
 }
 
 // Unread reports whether r was triaged without any backend reading it: it has
-// at least one "triage.<slot>.reading" annotation and every one of them is an
-// outage reading ("unavailable" or "not_asked"). Such a record carries no
-// decision, only an outage. One real reading, a refusal, a failed (unusable)
-// reading or a value that is not a known reading makes it not unread.
+// at least one non-structural outage reading ("unavailable", or "not_asked"
+// without a structural "triage.<slot>.reason") and no non-outage primary slot
+// reading. A record whose slots are all structural skips is settled, not
+// unread. One real reading, a refusal, a failed (unusable) reading or a value
+// that is not a known reading makes it not unread.
 func Unread(r ledger.Record) bool {
-	n := 0
+	hasOutage := false
 	for k, v := range r.Annotations {
-		if !strings.HasPrefix(k, ledger.AnnTriagePrefix) || !strings.HasSuffix(k, ledger.AnnTriageSuffixReading) {
+		slot, ok := strings.CutPrefix(k, ledger.AnnTriagePrefix)
+		if !ok {
 			continue
 		}
-		n++
-		if !outageReading(decide.Reading(v)) {
+		slot, ok = strings.CutSuffix(slot, ledger.AnnTriageSuffixReading)
+		if !ok || slot == "" {
+			continue
+		}
+		rd := decide.Reading(v)
+		if rd == decide.NotAsked && decide.IsStructuralNotAskedReason(strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+slot+ledger.AnnTriageSuffixReason])) {
+			continue
+		}
+		if !outageReading(rd) {
 			return false
 		}
+		hasOutage = true
 	}
-	return n > 0
+	return hasOutage
 }
 
 // retriageable are the statuses a record can reach after an unread triage
@@ -78,11 +88,11 @@ func PartialOutage(r ledger.Record) bool {
 			continue
 		}
 		slot, ok = strings.CutSuffix(slot, ledger.AnnTriageSuffixReading)
-		if !ok || slot == "" || strings.Contains(slot, ".") {
+		if !ok || slot == "" {
 			continue
 		}
 		rd := decide.Reading(v)
-		if rd == decide.NotAsked && decide.IsStructuralNotAskedReason(r.Annotations[ledger.AnnTriagePrefix+slot+ledger.AnnTriageSuffixReason]) {
+		if rd == decide.NotAsked && decide.IsStructuralNotAskedReason(strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+slot+ledger.AnnTriageSuffixReason])) {
 			continue
 		}
 		if outageReading(rd) {

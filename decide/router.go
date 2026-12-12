@@ -180,6 +180,12 @@ type shadowResult struct {
 	err error
 }
 
+// authDisabler is an optional interface implemented by backends (such as jev)
+// that disable themselves upon ErrAuth before returning to Router.Route.
+type authDisabler interface {
+	AuthDisabled() bool
+}
+
 // Route is Decide with the per-slot backend map.
 func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 	if err := ValidateQuestion(q); err != nil {
@@ -210,14 +216,24 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 		if len(pending) == 0 || ctx.Err() != nil {
 			break
 		}
-		if disabled := r.isDisabled(i); disabled || !b.Serves(q.Task) {
-			reason := ReasonNotServed
-			if disabled {
-				reason = ReasonAuth
+		unserved := !b.Serves(q.Task)
+		disabled := r.isDisabled(i)
+		if !disabled {
+			if ad, ok := b.(authDisabler); ok && ad.AuthDisabled() {
+				r.disable(i)
+				disabled = true
+			}
+		}
+		if unserved || disabled {
+			// An auth-disabled backend is a transient outage even when it also
+			// reports Serves=false (a rejected key turns Serves off): auth wins.
+			reason := ReasonAuth
+			if unserved && !disabled {
+				reason = ReasonNotServed
 			}
 			for _, s := range pending {
 				if prev, has := final[s.Name]; !has || (prev.Reading == NotAsked && prev.IsStructuralNotAsked() && !IsStructuralNotAskedReason(string(reason))) {
-					final[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: reason}
+					final[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: reason, Detail: string(reason)}
 					owner[s.Name] = b.Name()
 				}
 			}
@@ -244,9 +260,9 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 			rd, present := ans.Slots[s.Name]
 			rd = sanitize(s, rd, present)
 			// A backend that declined to ask (NotAsked) must not overwrite a
-			// more informative earlier reading, and a structural skip must not
+			// more informative earlier reading, and a later NotAsked must not
 			// mask an earlier transient NotAsked (such as budget or auth).
-			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && (prev.Reading != NotAsked || (!prev.IsStructuralNotAsked() && rd.IsStructuralNotAsked())) {
+			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && (prev.Reading != NotAsked || !prev.IsStructuralNotAsked()) {
 				still = append(still, s)
 				continue
 			}

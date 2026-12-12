@@ -389,6 +389,9 @@ func (b *Backend) Name() string { return b.name }
 // Serves is true for any task until the credentials have been rejected.
 func (b *Backend) Serves(string) bool { return !b.disabled.Load() }
 
+// AuthDisabled reports whether the backend disabled itself after an auth error.
+func (b *Backend) AuthDisabled() bool { return b.disabled.Load() }
+
 // ChargeErrors counts successful calls whose cost could not be recorded.
 func (b *Backend) ChargeErrors() int64 { return b.chargeErrors.Load() }
 
