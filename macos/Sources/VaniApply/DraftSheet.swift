@@ -64,8 +64,8 @@ struct DraftSheet: View {
             if let status {
                 Text(status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            if let errorMessage {
-                InlineErrorBanner(message: errorMessage) { errorMessage = nil }
+            if let message = errorMessage {
+                InlineErrorBanner(message: message) { errorMessage = nil }
             }
             Text("Draft (edit before saving)").font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $draft).frame(minHeight: 150).border(.separator)

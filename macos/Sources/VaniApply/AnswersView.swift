@@ -139,8 +139,8 @@ struct AnswerEditor: View {
             Text(caption)
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let saveError {
-                InlineErrorBanner(message: saveError) { saveError = nil }
+            if let message = saveError {
+                InlineErrorBanner(message: message) { saveError = nil }
             }
         } footer: {
             HStack {
@@ -225,8 +225,8 @@ struct AddAnswerSheet: View {
                     }
                 }
             }
-            if let saveError {
-                InlineErrorBanner(message: saveError) { saveError = nil }
+            if let message = saveError {
+                InlineErrorBanner(message: message) { saveError = nil }
             }
             HStack {
                 Spacer()
