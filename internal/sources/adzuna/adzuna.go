@@ -232,6 +232,10 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.Adzuna }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{Windowed: true}
+}
+
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
