@@ -78,11 +78,16 @@ func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Du
 // not learn, for the non-2xx/4xx status message.
 func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
 	host = strings.ToLower(host)
+	robotsURL := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
+	if err := srcutil.HostBlocked(ctx, host, http.MethodGet, robotsURL); err != nil {
+		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+	}
 	if cache := robotsCacheFrom(ctx); cache != nil {
 		body, found, err = cache.do(ctx, host, func(fetchCtx context.Context) ([]byte, bool, error) {
 			return readRobotsUncached(fetchCtx, d, host, timeout, unknown)
 		})
-		if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) && !strings.Contains(err.Error(), "page: robots.txt for ") {
+		if err != nil && !strings.Contains(err.Error(), "page: robots.txt for ") &&
+			(errors.Is(err, srcutil.ErrRateLimited) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))) {
 			return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 		}
 		return body, found, err

@@ -475,3 +475,131 @@ func TestRobotsCacheBoundsMaxHostsAndMaxBytes(t *testing.T) {
 		}
 	})
 }
+
+func markHost429(t *testing.T, ctx context.Context, host, retryAfter string) {
+	t.Helper()
+	d429 := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+		hdr := http.Header{}
+		if retryAfter != "" {
+			hdr.Set("Retry-After", retryAfter)
+		}
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     hdr,
+			Body:       io.NopCloser(strings.NewReader("rate limited")),
+			Request:    req,
+		}, nil
+	}}
+	_, err := srcutil.GetExchange(srcutil.WithRetryBudget(ctx, 0), d429, "https://"+host+"/api", nil, "", 1<<10, func(code int) bool {
+		return code >= 200 && code < 300
+	})
+	if !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("markHost429(%s): got %v, want ErrRateLimited", host, err)
+	}
+}
+
+func TestRobotsCacheHonoursHostThrottleBlocked(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+	cache := NewRobotsCache(16, 1<<20)
+	d := robotsReply(http.StatusOK, "User-agent: *\nDisallow: /private/\n")
+	ctx := WithRobotsCache(srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget), th), cache)
+
+	// Prime the cache with a 200 response.
+	if ok, err := RobotsAllows(ctx, d, "blocked.example.com", "/jobs/"); err != nil || !ok {
+		t.Fatalf("prime RobotsAllows: got %v, %v; want true, nil", ok, err)
+	}
+	if n := len(d.requests()); n != 1 {
+		t.Fatalf("requests after prime = %d, want 1", n)
+	}
+
+	// Mark the host blocked in HostThrottle (Retry-After > maxInRunCool).
+	markHost429(t, ctx, "blocked.example.com", "3600")
+
+	allowed, err := RobotsAllows(ctx, d, "blocked.example.com", "/jobs/")
+	var rl *srcutil.RateLimitedError
+	if allowed || !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("cached RobotsAllows on blocked host: got %v, %v; want false, *srcutil.RateLimitedError", allowed, err)
+	}
+	paths, err := RobotsAllowsPaths(ctx, d, "blocked.example.com", "/jobs/", "/private/x")
+	rl = nil
+	if paths != nil || !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("cached RobotsAllowsPaths on blocked host: got %v, %v; want nil, *srcutil.RateLimitedError", paths, err)
+	}
+	// Direct cache.do call must also enforce HostBlocked without invoking fn.
+	fnCalled := false
+	_, _, err = cache.do(ctx, "blocked.example.com", func(context.Context) ([]byte, bool, error) {
+		fnCalled = true
+		return nil, false, nil
+	})
+	rl = nil
+	if fnCalled || !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("cache.do on blocked host: fnCalled=%v err=%v; want false, *srcutil.RateLimitedError", fnCalled, err)
+	}
+	if n := len(d.requests()); n != 1 {
+		t.Fatalf("blocked host triggered extra HTTP requests: got %d, want 1", n)
+	}
+}
+
+func TestRobotsCacheHonoursHostThrottleCooling(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		waits []time.Duration
+	)
+	t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+		mu.Lock()
+		waits = append(waits, d)
+		mu.Unlock()
+		return ctx.Err()
+	}))
+
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+	cache := NewRobotsCache(16, 1<<20)
+	d := robotsReply(http.StatusOK, "User-agent: *\nDisallow: /private/\n")
+	base := WithRobotsCache(srcutil.WithHostThrottle(context.Background(), th), cache)
+	budgeted := srcutil.WithRetryBudget(base, srcutil.BoardRetryBudget)
+	noBudget := srcutil.WithRetryBudget(base, 0)
+
+	// Prime cache for both hosts.
+	if ok, err := RobotsAllows(budgeted, d, "cool-one.example.com", "/jobs/"); err != nil || !ok {
+		t.Fatalf("prime cool-one: got %v, %v", ok, err)
+	}
+	if ok, err := RobotsAllows(budgeted, d, "cool-two.example.com", "/jobs/"); err != nil || !ok {
+		t.Fatalf("prime cool-two: got %v, %v", ok, err)
+	}
+	if n := len(d.requests()); n != 2 {
+		t.Fatalf("requests after prime = %d, want 2", n)
+	}
+
+	// Mark both hosts cooling in HostThrottle (Retry-After: 15 <= maxInRunCool).
+	markHost429(t, base, "cool-one.example.com", "15")
+	markHost429(t, base, "cool-two.example.com", "15")
+
+	// With zero retry budget, cooling hosts refuse immediately with *RateLimitedError.
+	var rl *srcutil.RateLimitedError
+	if ok, err := RobotsAllows(noBudget, d, "cool-one.example.com", "/jobs/"); ok || !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("cooling RobotsAllows with zero budget: got %v, %v; want false, *srcutil.RateLimitedError", ok, err)
+	}
+	rl = nil
+	if got, err := RobotsAllowsPaths(noBudget, d, "cool-two.example.com", "/jobs/", "/private/x"); got != nil || !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("cooling RobotsAllowsPaths with zero budget: got %v, %v; want nil, *srcutil.RateLimitedError", got, err)
+	}
+	if len(waits) != 0 {
+		t.Fatalf("zero-budget calls waited %v, want none", waits)
+	}
+
+	// With retry budget, RobotsAllows waits out cooling and serves the cached entry with no extra HTTP request.
+	if ok, err := RobotsAllows(budgeted, d, "cool-one.example.com", "/private/x"); err != nil || ok {
+		t.Fatalf("cooling RobotsAllows with budget: got %v, %v; want false (disallowed), nil", ok, err)
+	}
+	if got, err := RobotsAllowsPaths(budgeted, d, "cool-two.example.com", "/jobs/", "/private/x"); err != nil || len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("cooling RobotsAllowsPaths with budget: got %v, %v; want [true false], nil", got, err)
+	}
+	if len(waits) != 2 || waits[0] != 15*time.Second || waits[1] != 15*time.Second {
+		t.Fatalf("waits = %v, want [15s 15s]", waits)
+	}
+	if n := len(d.requests()); n != 2 {
+		t.Fatalf("cooling cached reads triggered extra HTTP requests: got %d, want 2", n)
+	}
+}

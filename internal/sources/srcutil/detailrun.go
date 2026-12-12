@@ -466,6 +466,9 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 				case <-done:
 					return
 				}
+				if ctx.Err() == nil && d.isTerminalErr(err) {
+					cutAfter(n)
+				}
 			}
 		}()
 	}

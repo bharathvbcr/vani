@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // span is one inner run, start to end.
@@ -395,5 +397,106 @@ func TestPacedResetKeepsTheSchedule(t *testing.T) {
 	defer cancel()
 	if _, err := p.Load(ctx, "https://careers.example.com/a"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("load right after a Reset: %v; the host's rest must survive the Reset", err)
+	}
+}
+
+func TestPacedHonoursHostThrottleBlocked(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+	ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget), th)
+
+	inner := &timingBrowser{}
+	d := robotsReply(200, "User-agent: *\nCrawl-delay: 0\n")
+	p := mustRobotsPaced(t, inner, d, 0)
+
+	// Prime p.intervals["blocked.example.com"].
+	if _, err := p.Load(ctx, "https://blocked.example.com/jobs/1"); err != nil {
+		t.Fatalf("prime Load: %v", err)
+	}
+	if spans, _ := inner.recorded(); len(spans) != 1 {
+		t.Fatalf("spans after prime = %d, want 1", len(spans))
+	}
+
+	// Mark the host blocked in HostThrottle.
+	markHost429(t, ctx, "blocked.example.com", "3600")
+
+	var rl *srcutil.RateLimitedError
+	if _, err := p.Load(ctx, "https://blocked.example.com/jobs/2"); !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("Load on blocked host: err = %v, want *srcutil.RateLimitedError", err)
+	}
+	rl = nil
+	if _, err := p.LoadPage(ctx, "https://blocked.example.com/jobs/3", LoadOptions{}); !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("LoadPage on blocked host: err = %v, want *srcutil.RateLimitedError", err)
+	}
+	if spans, _ := inner.recorded(); len(spans) != 1 {
+		t.Fatalf("blocked host called underlying browser: spans = %d, want 1", len(spans))
+	}
+}
+
+func TestPacedHonoursHostThrottleCooling(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		waits []time.Duration
+	)
+	t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+		mu.Lock()
+		waits = append(waits, d)
+		mu.Unlock()
+		return ctx.Err()
+	}))
+
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+	base := srcutil.WithHostThrottle(context.Background(), th)
+	budgeted := srcutil.WithRetryBudget(base, srcutil.BoardRetryBudget)
+	noBudget := srcutil.WithRetryBudget(base, 0)
+
+	inner := &timingBrowser{}
+	d := robotsReply(200, "User-agent: *\nCrawl-delay: 0\n")
+	p := mustRobotsPaced(t, inner, d, 0)
+
+	// Prime p.intervals for both hosts.
+	if _, err := p.Load(budgeted, "https://cool-load.example.com/1"); err != nil {
+		t.Fatalf("prime cool-load: %v", err)
+	}
+	if _, err := p.LoadPage(budgeted, "https://cool-page.example.com/1", LoadOptions{}); err != nil {
+		t.Fatalf("prime cool-page: %v", err)
+	}
+	if spans, _ := inner.recorded(); len(spans) != 2 {
+		t.Fatalf("spans after prime = %d, want 2", len(spans))
+	}
+
+	// Mark both hosts cooling in HostThrottle.
+	markHost429(t, base, "cool-load.example.com", "12")
+	markHost429(t, base, "cool-page.example.com", "12")
+
+	// Without retry budget, both refuse before calling the underlying browser.
+	var rl *srcutil.RateLimitedError
+	if _, err := p.Load(noBudget, "https://cool-load.example.com/2"); !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("cooling Load with zero budget: err = %v, want *srcutil.RateLimitedError", err)
+	}
+	rl = nil
+	if _, err := p.LoadPage(noBudget, "https://cool-page.example.com/2", LoadOptions{}); !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("cooling LoadPage with zero budget: err = %v, want *srcutil.RateLimitedError", err)
+	}
+	if spans, _ := inner.recorded(); len(spans) != 2 {
+		t.Fatalf("zero-budget cooling called underlying browser: spans = %d, want 2", len(spans))
+	}
+	if len(waits) != 0 {
+		t.Fatalf("zero-budget cooling waited %v, want none", waits)
+	}
+
+	// With retry budget, both wait out cooling before calling the underlying browser.
+	if _, err := p.Load(budgeted, "https://cool-load.example.com/3"); err != nil {
+		t.Fatalf("cooling Load with budget: %v", err)
+	}
+	if _, err := p.LoadPage(budgeted, "https://cool-page.example.com/3", LoadOptions{}); err != nil {
+		t.Fatalf("cooling LoadPage with budget: %v", err)
+	}
+	if len(waits) != 2 || waits[0] != 12*time.Second || waits[1] != 12*time.Second {
+		t.Fatalf("waits = %v, want [12s 12s]", waits)
+	}
+	if spans, _ := inner.recorded(); len(spans) != 4 {
+		t.Fatalf("spans after cooling loads = %d, want 4", len(spans))
 	}
 }
