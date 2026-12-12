@@ -233,15 +233,17 @@ func TestEvaluatePostingProtected(t *testing.T) {
 	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Engineer Intern"}, protectOne); ok {
 		t.Errorf("protected exclusion-only dropped: (%v, %q, %v)", a, why, ok)
 	}
-	// Protected key skips exclusion but falls through to EvaluateTitle.
-	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Staff Intern"}, protectOne); !ok || a.Backend != TitleBackend || strings.HasPrefix(why, "excluded: ") {
+	// Protected key skips exclusion but falls through to EvaluateTitle (a
+	// staff_plus title reading drops only on description text, #94).
+	staffDesc := "Requires 10+ years of engineering experience."
+	if a, why, ok := p.EvaluatePostingProtected(key, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectOne); !ok || a.Backend != TitleBackend || strings.HasPrefix(why, "excluded: ") {
 		t.Errorf("protected exclusion+title: (%v, %q, %v)", a, why, ok)
 	}
 	// Fail-open protect (all keys true) skips exclusions for every key, while EvaluateTitle still runs.
 	if _, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Engineer Intern"}, protectAll); ok {
 		t.Error("fail-open protect dropped exclusion-only posting")
 	}
-	if a, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Staff Intern"}, protectAll); !ok || a.Backend != TitleBackend {
+	if a, _, ok := p.EvaluatePostingProtected(other, posting.Posting{Title: "Staff Intern", Description: staffDesc}, protectAll); !ok || a.Backend != TitleBackend {
 		t.Errorf("fail-open protect did not run EvaluateTitle: (%v, %v)", a, ok)
 	}
 }

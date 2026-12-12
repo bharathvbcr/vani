@@ -188,7 +188,9 @@ func TestPrefilterDropperProtectedMatchesRunnerAndOutageAccounting(t *testing.T)
 	}
 	markedRec := ledger.Record{Key: markedKey, Status: posting.Live, Posting: posting.Posting{Key: markedKey, Title: "Engineer Intern"}}
 	unmarkedRec := ledger.Record{Key: unmarkedKey, Status: posting.Live, Posting: posting.Posting{Key: unmarkedKey, Title: "Engineer Intern"}}
-	bothRec := ledger.Record{Key: bothKey, Status: posting.Live, Posting: posting.Posting{Key: bothKey, Title: "Staff Intern"}}
+	bothRec := ledger.Record{Key: bothKey, Status: posting.Live, Posting: posting.Posting{Key: bothKey, Title: "Staff Intern",
+		// A staff_plus title reading drops only on description text (#94).
+		Description: "Requires 10+ years of engineering experience."}}
 	scoredRec := unmarkedRec
 	scoredRec.Status = posting.Scored
 
