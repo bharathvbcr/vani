@@ -213,7 +213,13 @@ function fillsSent(): Array<{ tabId: number; msg: unknown; frameId: number | und
   return tabSent.filter(s => (s.msg as { type?: string }).type === "fill");
 }
 
+const addedCtors: string[] = [];
+
 beforeAll(async () => {
+  // A popup scan draws selects and inputs: give the bare harness the DOM constructors its instanceof checks read.
+  for (const n of ["HTMLSelectElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLButtonElement", "HTMLElement"]) {
+    if (!(n in g)) { g[n] = class {}; addedCtors.push(n); }
+  }
   g.browser = undefined;
   g.window = g;
   g.addEventListener = () => undefined;
@@ -259,6 +265,13 @@ beforeAll(async () => {
       sendMessage: async (tabId: number, msg: unknown, opts?: { frameId?: number }) => {
         const frameId = opts?.frameId;
         tabSent.push({ tabId, msg, frameId });
+        if ((msg as { type?: string }).type === "scan") {
+          return {
+            fields: 1, matched: 1, host: "a.example", disabled: false,
+            coverage: { found: 1, known: 1, fillable: 1, unknown: 0, manual: 0, skipped: 0, capped: false, unread: 0, unknownLabels: [], unknownListed: 0, questions: [], manualLabels: [], manualQuestions: [], held: [] },
+            portal: { id: "general", name: "General", badge: "", isJobBoard: false },
+          };
+        }
         if ((msg as { type?: string }).type === "fill" && hangFills) {
           return new Promise(resolve => { hangers.push({ resolve }); });
         }
@@ -283,6 +296,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  for (const n of addedCtors.splice(0)) delete g[n];
   g.chrome = saved.chrome;
   g.browser = saved.browser;
   g.document = saved.document;
@@ -379,10 +393,15 @@ describe("shortcut, popup, and the per-tab gate", () => {
   });
 
   test("after the budget the popup button is enabled and a second click still does not send", async () => {
-    installFastBudget();
     activeTabs = [{ id: 4, url: "https://a.example/role" }];
     hangFills = true;
     await register(4, 0);
+    // The popup has seen a form on this tab, so Fill is enabled again once the click is done (busy() restores
+    // the button from page state, not to a blanket enabled).
+    await makeEl("#btn-rescan").onclick!();
+    await ticks(12);
+    expect(makeEl("#fill").disabled).toBe(false);
+    installFastBudget();
     tabSent.length = 0;
     const fillBtn = makeEl("#fill");
     makeEl("#overwrite").checked = false;
