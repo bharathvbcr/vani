@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
@@ -30,7 +31,12 @@ import (
 
 // maxGraphQLBody caps one job-board response. A package variable so a test
 // can shrink it. The posting-API list keeps GetJSON's board cap.
-var maxGraphQLBody int64 = 2 << 20
+var (
+	maxGraphQLBody int64 = 2 << 20
+	// detailFanOut is how many job-board detail requests are in flight at once.
+	// A variable only so tests and benchmarks can compare sequential vs fan-out.
+	detailFanOut = 4
+)
 
 // ErrBoardNotFound is returned when Ashby has no such job board.
 var ErrBoardNotFound = srcutil.ErrBoardNotFound
@@ -407,9 +413,12 @@ func (s *source) listJobBoard(ctx context.Context, b sources.Board) ([]posting.P
 	if opt != nil && opt.DetailReport != nil {
 		defer func() { opt.DetailReport(b, st) }()
 	}
-	formFailures := 0
+	var formFailures atomic.Int32
 	res, err := srcutil.DetailStep{
 		Board: b, Rows: len(jobs), Plan: pl, CanDefer: hasStored,
+		// readDetail is safe to run concurrently (formFailures is atomic); the
+		// step commits answers in Plan.Fetch order and recovers worker panics.
+		Concurrency: detailFanOut,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			j := jobs[i]
 			id := strings.TrimSpace(j.ID)
@@ -462,7 +471,7 @@ func listedPosting(b sources.Board, j boardJob, teams map[string]string) posting
 // application form until formFailures reaches maxFormFailures for this board.
 // A reply that errors with no posting at all may be the form's doing, so it is
 // asked once more without the form: the form is not worth the posting.
-func (s *source) readDetail(ctx context.Context, b sources.Board, id string, formFailures *int) (postingPayload, error) {
+func (s *source) readDetail(ctx context.Context, b sources.Board, id string, formFailures *atomic.Int32) (postingPayload, error) {
 	post := func(withForm bool) (d postingPayload, err error) {
 		req := gqlRequest{
 			OperationName: jobPostingOp,
@@ -480,13 +489,23 @@ func (s *source) readDetail(ctx context.Context, b sources.Board, id string, for
 		}
 		return d, nil
 	}
-	withForm := *formFailures < maxFormFailures
+	// formFailures counts the board's form failures plus the with-form reads
+	// in flight, so concurrent reads never send more than maxFormFailures
+	// failing with-form requests: a read reserves a slot, and gives it back
+	// unless the form is what failed.
+	withForm := formFailures.Add(1) <= maxFormFailures
+	if !withForm {
+		formFailures.Add(-1)
+	}
 	detail, err := post(withForm)
+	formFailed := err == nil && withForm && gqlMessage(detail.Errors) != "" && detail.Data.JobPosting == nil
+	if withForm && !formFailed {
+		formFailures.Add(-1)
+	}
 	if err != nil {
 		return detail, err
 	}
-	if withForm && gqlMessage(detail.Errors) != "" && detail.Data.JobPosting == nil {
-		*formFailures++
+	if formFailed {
 		if detail, err = post(false); err != nil {
 			return detail, err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -51,6 +52,13 @@ type DetailStep struct {
 	// CanDefer is whether a new row may be left out when its request misses
 	// (see DetailMisses).
 	CanDefer bool
+	// Concurrency bounds how many Fetch calls may be in flight at once.
+	// Values <= 1 (the zero-value default) run the sequential loop unchanged.
+	// Callers enabling Concurrency > 1 must provide a concurrency-safe Fetch
+	// function; all other hooks (Reuse, LeftOut, Accepted, GoneErr, FetchErr,
+	// DoneErr) and DetailResult mutations still run on the coordinator
+	// goroutine in Plan.Fetch order.
+	Concurrency int
 
 	// Fetch requests row i's detail and builds its posting. A nil posting with
 	// a nil error is an answered row the board does not list (Skipped).
@@ -169,34 +177,29 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 	limitedAt := -1 // the Plan.Fetch index whose request was rate limited
 	var limited error
 	cutStored := 0 // stored rows returned as stored after it
-fetch:
-	for n, i := range d.Plan.Fetch {
-		if err := ctx.Err(); err != nil {
-			return res, err
-		}
-		p, err := d.Fetch(ctx, i)
+	commit := func(n, i int, p *posting.Posting, err error) (stop bool, ferr error) {
 		switch {
 		case err != nil && ctx.Err() == nil && errors.Is(err, ErrRateLimited):
 			stored, lerr := d.leaveRest(&res, reuse, bad.CanHold(), n, err)
 			if lerr != nil {
-				return res, lerr
+				return false, lerr
 			}
 			limitedAt, limited, cutStored = n, err, stored
-			break fetch
+			return true, nil
 		case err != nil && d.Gone != nil && errors.Is(err, d.Gone):
 			// Closed between the listing and its detail; leaving it out is the
 			// truth. Many at once is the detail endpoint failing, not postings
 			// closing, and would empty a healthy board.
 			if res.Gone++; res.Gone > allowed || (res.Gone == len(d.Plan.Fetch) && res.Reused == 0) {
-				return res, d.GoneErr(res.Gone, len(d.Plan.Fetch))
+				return false, d.GoneErr(res.Gone, len(d.Plan.Fetch))
 			}
-			continue
+			return false, nil
 		case err != nil && ctx.Err() == nil && d.BadRow != nil && d.BadRow(err):
 			if ferr := bad.Bad(err); ferr != nil {
-				return res, d.fetchErr(i, ferr)
+				return false, d.fetchErr(i, ferr)
 			}
 			res.Bad++
-			continue
+			return false, nil
 		case err != nil:
 			// A partial listing would age healthy postings as absent, so only a
 			// transient miss the plan can absorb is left for a later run.
@@ -205,7 +208,7 @@ fetch:
 				if d.FetchErr != nil {
 					err = d.FetchErr(i, err)
 				}
-				return res, err
+				return false, err
 			}
 			if d.Plan.unusableAt(n) {
 				res.Held++
@@ -215,15 +218,15 @@ fetch:
 				res.LeftOut++
 				if d.LeftOut != nil {
 					if err := d.LeftOut(i, err); err != nil {
-						return res, err
+						return false, err
 					}
 				}
 			}
 			res.Unanswered++
-			continue
+			return false, nil
 		case p == nil:
 			res.Skipped++
-			continue
+			return false, nil
 		case n >= d.Plan.New:
 			res.Refreshed++
 		default:
@@ -231,10 +234,30 @@ fetch:
 		}
 		if d.Accepted != nil {
 			if err := d.Accepted(n, i, *p); err != nil {
-				return res, err
+				return false, err
 			}
 		}
 		res.Slots[i] = p
+		return false, nil
+	}
+	if d.Concurrency <= 1 || len(d.Plan.Fetch) <= 1 {
+		for n, i := range d.Plan.Fetch {
+			if err := ctx.Err(); err != nil {
+				return res, err
+			}
+			p, err := d.Fetch(ctx, i)
+			stop, ferr := commit(n, i, p, err)
+			if ferr != nil {
+				return res, ferr
+			}
+			if stop {
+				break
+			}
+		}
+	} else {
+		if err := d.runConcurrent(ctx, commit); err != nil {
+			return res, err
+		}
 	}
 	if limited != nil && res.Fetched+res.Refreshed+res.Skipped+res.Reused+cutStored == 0 {
 		// Nothing answered and nothing stored to show: the board has no
@@ -251,6 +274,127 @@ fetch:
 		err = bad.Done()
 	}
 	return res, err
+}
+
+type detailFetchOut struct {
+	n   int
+	p   *posting.Posting
+	err error
+}
+
+// runConcurrent fans Fetch calls across min(d.Concurrency, len(d.Plan.Fetch))
+// workers and delivers their answers to commit on the coordinator goroutine in
+// exact Plan.Fetch order. Any stop or error cancels the worker context
+// immediately and waits for all workers to finish before returning.
+func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *posting.Posting, err error) (bool, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	workers := min(d.Concurrency, len(d.Plan.Fetch))
+	workCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	jobs := make(chan int)
+	results := make(chan detailFetchOut, workers)
+
+	var (
+		feederWG, workerWG sync.WaitGroup
+		panicMu            sync.Mutex
+		panicVal           any
+		panicked           bool
+	)
+	cleaned := false
+	cleanup := func() {
+		if cleaned {
+			return
+		}
+		cleaned = true
+		cancel()
+		close(done)
+		workerWG.Wait()
+		feederWG.Wait()
+	}
+	defer cleanup()
+
+	feederWG.Add(1)
+	go func() {
+		defer feederWG.Done()
+		defer close(jobs)
+		for n := range d.Plan.Fetch {
+			select {
+			case jobs <- n:
+			case <-workCtx.Done():
+				return
+			}
+		}
+	}()
+
+	for range workers {
+		workerWG.Add(1)
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					panicMu.Lock()
+					if !panicked {
+						panicVal = r
+						panicked = true
+					}
+					panicMu.Unlock()
+					cancel()
+				}
+				workerWG.Done()
+			}()
+			for n := range jobs {
+				if workCtx.Err() != nil {
+					return
+				}
+				p, err := d.Fetch(workCtx, d.Plan.Fetch[n])
+				select {
+				case results <- detailFetchOut{n: n, p: p, err: err}:
+				case <-done:
+					return
+				}
+			}
+		}()
+	}
+
+	go func() {
+		workerWG.Wait()
+		close(results)
+	}()
+
+	var retErr error
+	pending := make(map[int]detailFetchOut)
+	for next := 0; next < len(d.Plan.Fetch); {
+		r, ok := pending[next]
+		if !ok {
+			got, open := <-results
+			if !open {
+				retErr = ctx.Err()
+				break
+			}
+			pending[got.n] = got
+			continue
+		}
+		delete(pending, next)
+		if err := ctx.Err(); err != nil {
+			retErr = err
+			break
+		}
+		stop, ferr := commit(next, d.Plan.Fetch[next], r.p, r.err)
+		if ferr != nil {
+			retErr = ferr
+			break
+		}
+		if stop {
+			break
+		}
+		next++
+	}
+	cleanup()
+	if panicked {
+		panic(panicVal)
+	}
+	return retErr
 }
 
 // leaveRest leaves Plan.Fetch[n:] for a later run after the request for
