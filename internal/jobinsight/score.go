@@ -293,6 +293,11 @@ type Weights struct {
 	// FreshFloor is the freshness of a very old posting and of one whose
 	// age is unknown; HalfLifeDays halves the rest.
 	FreshFloor, HalfLifeDays float64
+	// FreshWeight bounds how much freshness scales the score in the dampened
+	// blend: (1 - FreshWeight) + FreshWeight*fresh. Outside (0, 1] means
+	// DefaultFreshWeight, so freshness favors recent postings among comparable
+	// matches without burying strong-fit undated roles beneath weak dated ones.
+	FreshWeight float64
 	// UnknownAgeDays is the age an undated posting is assumed to have had when
 	// Vani first saw it; the days since then are added (Inputs.SeenDays). Zero or
 	// unusable means unknownAgeHalfLives half-lives, so it follows the half-life
@@ -359,6 +364,13 @@ const (
 	// the worst case; 21, the in-sample sweep's pick, collapsed for an owner
 	// who wants very recent postings.
 	DefaultScoreHalfLifeDays = 10.0
+	// DefaultFreshWeight is the default weight of freshness in the dampened
+	// freshness blend: (1 - FreshWeight) + FreshWeight*fresh. At 0.70 with
+	// FreshFloor 0.35, the effective freshness multiplier stays in [0.545, 1.0],
+	// so strong-fit undated roles (match >= 0.85) strictly outrank mediocre
+	// Day-0 roles (match <= 0.45) even when SeenKnown is false, while preserving
+	// the recency trade-off for stale dated postings.
+	DefaultFreshWeight = 0.70
 	// DefaultNeutralFresh is the freshness an undated posting of an age-neutral
 	// employer holds: that of one about a week old at the default half-life (0.25
 	// floor + 0.75 x 2^-0.5 = 0.78), above the 0.34 the live ledger's dated
@@ -392,7 +404,7 @@ func DefaultWeights() Weights {
 		KBMatch:      0.15,
 		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
 		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
-		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
+		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, FreshWeight: DefaultFreshWeight, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
 		// Thin evidence shrinks toward the prior hard: a posting known only by its
 		// semantic score reads well below one with every part known at that value.
@@ -404,6 +416,22 @@ func DefaultWeights() Weights {
 // to have when first seen (Weights.UnknownAgeDays unset): 2^-1 puts its
 // freshness at 0.35 + 0.65*0.50 = 0.675 at the default floor.
 const unknownAgeHalfLives = 1.0
+
+// freshWeight returns w.FreshWeight when it lies in (0, 1], otherwise
+// DefaultFreshWeight so unset or hostile values stay bounded.
+func (w Weights) freshWeight() float64 {
+	if w.FreshWeight > 0 && w.FreshWeight <= 1 {
+		return w.FreshWeight
+	}
+	return DefaultFreshWeight
+}
+
+// FreshBlend maps a raw freshness factor in [0, 1] to the dampened score
+// multiplier (1 - fw) + fw*fresh, keeping freshness within a capped band.
+func (w Weights) FreshBlend(fresh float64) float64 {
+	fw := w.freshWeight()
+	return (1 - fw) + fw*clamp01(fresh)
+}
 
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

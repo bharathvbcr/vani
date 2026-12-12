@@ -8,6 +8,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -35,6 +36,10 @@ type orderSettings struct {
 	titleRank func(string) int
 	// escalateBelowP is jobinsight.RankContext.EscalateBelowP.
 	escalateBelowP float64
+	// weights and marks are jobinsight.RankContext.Weights and Marks, so the
+	// Score order uses fitted weights and saved/applied company marks.
+	weights *jobinsight.Weights
+	marks   map[posting.Key]marks.Mark
 	// usFirst puts postings in the US (jobview.InUS) before the rest
 	// (withUSFirst).
 	usFirst bool
@@ -91,6 +96,17 @@ func withEscalation(belowP float64) orderOption {
 	return func(s *orderSettings) { s.escalateBelowP = belowP }
 }
 
+// withRankWeights passes the config's fitted weights (rankWeights) to the Score
+// order; nil means DefaultWeights.
+func withRankWeights(w *jobinsight.Weights) orderOption {
+	return func(s *orderSettings) { s.weights = w }
+}
+
+// withRankMarks passes the company marks (readMarksForRank) to the Score order.
+func withRankMarks(m map[posting.Key]marks.Mark) orderOption {
+	return func(s *orderSettings) { s.marks = m }
+}
+
 // withUSFirst puts postings whose location is in the United States
 // (jobview.InUS) ahead of the rest when on (advance_us_first, --us-first). A
 // title the title signals exclude (rank below 0) still goes after every other
@@ -129,12 +145,9 @@ func withUSFirst(on bool) orderOption {
 func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opts ...orderOption) map[posting.Key]float64 {
 	set := settingsOf(opts)
 	at := now()
-	var rc jobinsight.RankContext
+	var sc rankScorer
 	if set.scoreOrder {
-		rc = jobinsight.NewRankContext(all, nil, at)
-		rc.Semantic, rc.AgeNeutral = set.semantic, set.ageNeutral
-		rc.DropRules, rc.TitleRank = set.rules, set.titleRank
-		rc.EscalateBelowP = set.escalateBelowP
+		sc = newAdvanceRankScorer(all, set, at)
 	}
 	firstCrawl := map[string]time.Time{}
 	for _, r := range all {
@@ -165,7 +178,7 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 			o.fresh = time.Time{} // unknown ages tie, in ledger order
 		}
 		if set.scoreOrder {
-			o.score = jobinsight.Score(jobinsight.InputsFor(r, rc)).Score
+			o.score = sc.OrderOf(r).Score
 			scores[r.Key] = o.score
 		}
 		if set.usFirst {

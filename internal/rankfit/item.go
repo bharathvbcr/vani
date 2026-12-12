@@ -152,16 +152,26 @@ func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Ta
 	return it, nil
 }
 
-// blend is how ScoreWith turns shares into match, from the base weights.
+// blend is how ScoreWith turns shares into match and freshness into its
+// dampened multiplier, from the base weights.
 type blend struct {
-	prior      float64
-	knownMatch bool
-	shrink     float64
+	prior       float64
+	knownMatch  bool
+	shrink      float64
+	freshWeight float64
 }
 
 func blendOf(w jobinsight.Weights) blend {
+	fw := w.FreshWeight
+	if !(fw > 0 && fw <= 1) {
+		fw = jobinsight.DefaultFreshWeight
+	}
 	return blend{prior: min(max(w.UnknownPrior, 0), 1), knownMatch: w.KnownMatch,
-		shrink: w.MatchShrink}
+		shrink: w.MatchShrink, freshWeight: fw}
+}
+
+func (b blend) freshBlend(fresh float64) float64 {
+	return (1 - b.freshWeight) + b.freshWeight*min(max(fresh, 0), 1)
 }
 
 // logFloor keeps log(match), log(gate) and log(fresh) finite at 0.

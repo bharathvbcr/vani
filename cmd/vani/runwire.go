@@ -14,10 +14,8 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/inbox"
-	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/localserver"
-	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -213,34 +211,7 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	if len(todo) <= 1 {
 		return
 	}
-	mk, merr := marks.Read(marks.Dir(w.stateDir))
-	if merr != nil {
-		if w.warn != nil {
-			w.warnf("notes drain: marks unreadable, continuing without marks: %v", merr)
-		}
-		mk = nil
-	}
-	var rc jobinsight.RankContext
-	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, mk); err == nil && in != nil {
-		rc = in.rc
-	} else {
-		var marked map[posting.Key]marks.Mark
-		if len(mk) > 0 {
-			marked = make(map[posting.Key]marks.Mark, len(mk))
-			for k, e := range mk {
-				marked[k] = e.Mark
-			}
-		}
-		rc = jobinsight.NewRankContext(all, marked, now())
-		rc.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
-		rc.DropRules, rc.TitleRank = rankRules(w.cfg)
-		rc.EscalateBelowP = rankEscalateBelowP(w.cfg)
-		weights, _, warn := rankWeights(w.cfg)
-		rc.Weights = weights
-		if warn != "" && w.warn != nil {
-			w.warnf("notes drain: %s", warn)
-		}
-	}
+	sc := newRankScorer(w.cfg, w.stateDir, all, w.warnf)
 	type rankKey struct {
 		known bool
 		rel   float64
@@ -248,7 +219,7 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	}
 	keys := make(map[posting.Key]rankKey, len(todo))
 	for _, r := range todo {
-		res := rc.OrderOf(r)
+		res := sc.OrderOf(r)
 		keys[r.Key] = rankKey{
 			known: res.RelevanceKnown > 0,
 			rel:   res.Relevance,

@@ -4,9 +4,7 @@ import (
 	"sync"
 
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
-	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/decide"
 )
@@ -39,30 +37,25 @@ func buildFunnel(cfg config.Config, scoring bool, notes *decide.DailyCap, releva
 func notesRelevance(cfg config.Config, stateDir string, all func() []ledger.Record, warnf func(string, ...any)) func(ledger.Record) (float64, bool) {
 	var (
 		once sync.Once
-		in   *insight
+		sc   rankScorer
+		ok   bool
 	)
 	return func(r ledger.Record) (float64, bool) {
 		once.Do(func() {
-			mk, merr := marks.Read(marks.Dir(stateDir))
-			if merr != nil {
-				if warnf != nil {
-					warnf("notes relevance: marks unreadable, continuing without marks: %v", merr)
-				}
-				mk = nil
-			}
 			var err error
-			in, err = newInsightFor(cfg, nil, stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all()}, mk)
+			sc, err = newInsightRankScorer(cfg, stateDir, all(), warnf)
 			if err != nil {
 				if warnf != nil {
 					warnf("notes relevance unavailable, notes deferred: %v", err)
 				}
-				in = nil
+				return
 			}
+			ok = true
 		})
-		if in == nil {
+		if !ok {
 			return 0, false
 		}
-		res := in.rc.OrderOf(r)
+		res := sc.OrderOf(r)
 		return res.Relevance, res.RelevanceKnown > 0
 	}
 }
