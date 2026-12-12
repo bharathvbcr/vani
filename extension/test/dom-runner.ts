@@ -2469,6 +2469,9 @@ async function ariaPressedGrouping(): Promise<void> {
       refs.map(r => `${r.widget}:${r.info.label}`).join(" | "));
   } finally {
     box.remove();
+  }
+}
+
 function makePortalBasicsBank(): Bank {
   return mergeCapture(emptyBank(), basicsFields({
     first: "Test",
