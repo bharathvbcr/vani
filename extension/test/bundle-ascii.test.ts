@@ -20,7 +20,10 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // frame-error classification, #159 async submit confirmation, #102 popup contact concurrency) and the crawler
   // lane then bring the integrated build to content.js 490.9 KB, popup.js 171.9 KB, background.js 120.2 KB
   // (782.9 KB total), so each ceiling keeps ~10 KB headroom.
-  "content.js": 501 * KB,
+  // The ext-visibility lane (#340 shared CSS visibility filter with computed-style checks, #328 committed combobox
+  // values, the LinkedIn hidden-text walk) takes content.js from 496.3 KB (main ef1a0d30) to 502.2 KB: 512 KB keeps
+  // the same ~10 KB headroom.
+  "content.js": 512 * KB,
   "popup.js": 182 * KB,
   "background.js": 130 * KB,
 };
