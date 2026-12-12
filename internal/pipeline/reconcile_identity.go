@@ -281,7 +281,7 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 	}
 	if weakKey(p.Key) {
 		if fk, err := posting.FallbackKey(p.Company, p.Title, p.Location); err == nil {
-			if k, found := idx.atsTwinSharing(p, fk); found {
+			if k, found := idx.atsTwinSharing(p, fk, policy); found {
 				return k, "", true
 			}
 		}
@@ -319,16 +319,18 @@ func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
 }
 
 // urlTwin is rule 1. Two of p's links naming different records name none.
-// An employer-tier ATS posting beats a job-board record that does not retain
+// An employer-tier posting beats a job-board record that does not retain
 // immutable survivor status under policy (markURLTwins demotes non-terminal
-// job-board records when p is written live; unworked Digested job-board records
-// wait for handoff in AnnotateNearDuplicates).
+// job-board records when an ATS-keyed p is written live; unworked Digested
+// job-board records wait for handoff in AnnotateNearDuplicates). That holds for
+// a weakly keyed employer careers page too: it stays live beside such a record
+// rather than folding onto it, as wrong-way repair would reopen it (PR #379).
 func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	found, ok := urlClaim(p, idx)
 	if !ok {
 		return "", false
 	}
-	if !weakKey(p.Key) && tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
+	if tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
 		return "", false
 	}
 	return found, true

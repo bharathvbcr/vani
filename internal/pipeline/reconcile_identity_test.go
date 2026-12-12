@@ -717,3 +717,172 @@ func TestMarkURLTwinsReparentsDuplicateChildren(t *testing.T) {
 	wantDuplicate(t, l, childKey, emp.Key)
 	wantDuplicate(t, l, grandKey, emp.Key)
 }
+
+// Weak-keyed employer postings (pg:...) do not fold onto non-terminal,
+// unprotected job-board records in urlTwin or rule 3 (atsTwinSharing), while
+// still folding onto employer ATS records and settled (Digested/Protected)
+// job-board survivors. Weak-keyed job-board scrapes still fold onto job-board
+// records.
+func TestWeakKeyEmployerURLTwinRespectsJobBoardPrecedence(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	const sharedURL = "https://acme.example/careers/jobs/12345"
+
+	dcJob := func(t *testing.T, id, title, loc string) posting.Posting {
+		t.Helper()
+		k, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{
+			Key: k, ATS: posting.Dice, Company: "Acme", Title: title, Location: loc,
+			URL: sharedURL, Description: words("duty", 100),
+		}
+	}
+
+	pgJob := func(t *testing.T, title, loc, desc string) posting.Posting {
+		t.Helper()
+		k, err := posting.PageKey(pageBoard.Token, sharedURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{
+			Key: k, ATS: posting.Page, Company: "Acme", Title: title, Location: loc,
+			URL: sharedURL, Description: desc,
+		}
+	}
+
+	t.Run("pg employer does not fold onto Live unprotected job-board copy (same url and tuple)", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+
+		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
+		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, pg.Key, jb.Key)
+
+		// NearDupStage reports zero wrong-way repairs and folds the job-board copy onto pg.
+		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{})
+		if rep.WrongWayRepaired != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0", rep)
+		}
+		wantLive(t, l, pg.Key)
+		wantDuplicate(t, l, jb.Key, pg.Key)
+	})
+
+	// Restated under survivorPolicy (#320): an unworked Digested job-board
+	// record does not retain survivor status, so the pg employer page stays
+	// live beside it (the handoff completes once pg is Digested); a Digested
+	// record the owner worked on does retain it, and pg folds onto it.
+	t.Run("pg employer stays live beside unworked Digested job-board record", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
+			t.Fatal(err)
+		}
+
+		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
+		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, pg.Key)
+		wantStatus(t, l, jb.Key, posting.Digested)
+
+		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{})
+		if rep.WrongWayRepaired != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0", rep)
+		}
+		wantLive(t, l, pg.Key)
+		wantStatus(t, l, jb.Key, posting.Digested)
+	})
+
+	t.Run("pg employer folds onto WorkedOn Digested job-board survivor and yields WrongWayRepaired=0", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
+			t.Fatal(err)
+		}
+
+		worked := func(copyKey, _ posting.Key) bool { return copyKey == jb.Key }
+		rc := NewReconciler(l)
+		rc.WorkedOn(worked)
+		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
+		s, err := rc.Reconcile(ctx, pageBoard, []posting.Posting{pg}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantDuplicate(t, l, pg.Key, jb.Key)
+
+		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{WorkedOn: worked})
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		}
+		wantDuplicate(t, l, pg.Key, jb.Key)
+	})
+
+	t.Run("pg employer folds onto Protected Live job-board survivor and yields WrongWayRepaired=0", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+
+		protect := func(k posting.Key) bool { return k == jb.Key }
+		rc := NewReconciler(l)
+		rc.Protect(protect)
+		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
+		s, err := rc.Reconcile(ctx, pageBoard, []posting.Posting{pg}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantDuplicate(t, l, pg.Key, jb.Key)
+
+		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{Protected: protect})
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		}
+		wantDuplicate(t, l, pg.Key, jb.Key)
+	})
+
+	t.Run("pg employer still folds onto employer ATS within tierEmployer", func(t *testing.T) {
+		l := openLedger(t)
+		gh := ghJob(t, "12345", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, board, t0, gh)
+
+		pg := pgJob(t, "Staff Engineer", "Remote", "d")
+		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, gh.Key)
+		wantDuplicate(t, l, pg.Key, gh.Key)
+	})
+
+	t.Run("pg job-board scrape still folds onto Live job-board copy", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+
+		liBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"}
+		li := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: sharedURL, Description: "d",
+		}
+		s := reconcileOne(t, l, liBoard, t0.Add(time.Hour), li)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, jb.Key)
+		wantDuplicate(t, l, li.Key, jb.Key)
+	})
+}
