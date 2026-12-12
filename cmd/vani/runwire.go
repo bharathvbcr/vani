@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/localserver"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -207,19 +208,40 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 }
 
 // orderNotesDrain sorts budget-deferred scored postings by relevance
-// descending, then jobinsight.Score descending, preserving ledger order on ties.
+// descending, then Score descending, preserving ledger order on ties.
 func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	if len(todo) <= 1 {
 		return
 	}
-	var rc jobinsight.RankContext
-	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, nil); err == nil && in != nil {
-		rc = in.rc
+	var me map[posting.Key]marks.Entry
+	if m, err := marks.Read(marks.Dir(w.stateDir)); err != nil {
+		w.warnf("notes drain: marks unreadable: %s", oneLine(err.Error(), 200))
 	} else {
-		rc = jobinsight.NewRankContext(all, nil, now())
+		me = m
+	}
+	var rc jobinsight.RankContext
+	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, me); err == nil && in != nil {
+		rc = in.rc
+		if w.cfg.RankWeightsFile != "" && strings.Contains(in.info.Warning, "rank_weights_file") {
+			w.warnf("notes drain: %s", oneLine(in.info.Warning, 300))
+		}
+	} else {
+		var mk map[posting.Key]marks.Mark
+		if len(me) > 0 {
+			mk = make(map[posting.Key]marks.Mark, len(me))
+			for k, e := range me {
+				mk[k] = e.Mark
+			}
+		}
+		rc = jobinsight.NewRankContext(all, mk, now())
 		rc.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 		rc.DropRules, rc.TitleRank = rankRules(w.cfg)
 		rc.EscalateBelowP = rankEscalateBelowP(w.cfg)
+		weights, _, warn := rankWeights(w.cfg)
+		if warn != "" {
+			w.warnf("notes drain: %s", oneLine(warn, 300))
+		}
+		rc.Weights = weights
 	}
 	type rankKey struct {
 		known bool
@@ -228,7 +250,7 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	}
 	keys := make(map[posting.Key]rankKey, len(todo))
 	for _, r := range todo {
-		res := jobinsight.Score(jobinsight.InputsFor(r, rc))
+		res := rc.ScoreOf(r)
 		keys[r.Key] = rankKey{
 			known: res.RelevanceKnown > 0,
 			rel:   res.Relevance,
@@ -363,7 +385,10 @@ func (w *wired) runOnce(ctx context.Context) error {
 		Plan: func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy, protect) },
 		Warm: func(ctx context.Context) {
 			w.noteLive(runProgress{Stage: progressWarm})
-			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropperProtected(protect))
+			w.mu.Lock()
+			usFirst := w.tuned.USFirst || w.cfg.AdvanceUSFirst
+			w.mu.Unlock()
+			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropperProtected(protect), w.titleRank(), usFirst)
 		},
 		DrainNotes: func(ctx context.Context) (pipeline.AdvanceReport, error) {
 			return w.drainDeferredNotes(ctx, runner)

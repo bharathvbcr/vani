@@ -285,6 +285,9 @@ func (w *wired) noteLive(p runProgress) {
 // backends warn from their own goroutines, so lines are written under warnMu,
 // whole.
 func (w *wired) warnf(format string, a ...any) {
+	if w.warn == nil {
+		return
+	}
 	line := fmt.Sprintf("vani: "+format+"\n", a...)
 	w.warnMu.Lock()
 	defer w.warnMu.Unlock()
