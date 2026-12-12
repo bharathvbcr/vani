@@ -331,3 +331,30 @@ describe("platform-agnostic uploadWidget detector", () => {
     }
   });
 });
+
+describe("uploadWidget: a form's submit button is never an upload trigger", () => {
+  const build = (btnAttrs: Record<string, string>, inForm: boolean) => {
+    const doc = new Doc();
+    const field = doc.el("div", { class: "field" });
+    const btn = doc.el("button", btnAttrs, "Upload application");
+    const inp = fileInput(doc, {}, false);
+    field.append(btn, inp);
+    if (inForm) doc.body.append(doc.el("form").append(field));
+    else doc.body.append(field);
+    return { inp, field };
+  };
+
+  test("a button with no type, or an invalid one, inside a form submits it: the dormant input stays out", () => {
+    expect(uploadWidget(build({}, true).inp as unknown as Element)).toBeNull();
+    expect(uploadWidget(build({ type: "bogus" }, true).inp as unknown as Element)).toBeNull();
+    expect(uploadWidget(build({ type: "submit" }, true).inp as unknown as Element)).toBeNull();
+    expect(uploadWidget(build({ type: "reset" }, false).inp as unknown as Element)).toBeNull();
+  });
+
+  test("an explicit type=button upload control stays eligible, in or out of a form", () => {
+    const a = build({ type: "button" }, true);
+    expect(uploadWidget(a.inp as unknown as Element)).toBe(a.field as unknown as HTMLElement);
+    const b = build({}, false);
+    expect(uploadWidget(b.inp as unknown as Element)).toBe(b.field as unknown as HTMLElement);
+  });
+});

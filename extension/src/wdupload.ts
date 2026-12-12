@@ -165,13 +165,23 @@ function hasUploadCue(n: Element): boolean {
   return UPLOAD_CUE.test(bag);
 }
 
+/**
+ * A native button that submits or resets its form when clicked. A missing or invalid `type` is the submit state, so a
+ * plain <button>Upload application</button> inside a form is a submit control, never an upload trigger. A button with no
+ * form owner cannot submit anything.
+ */
+function submitsForm(n: Element): boolean {
+  const raw = (n.getAttribute("type") ?? "").trim().toLowerCase();
+  if (raw === "button") return false;
+  if (raw === "reset") return true;
+  const owner = (n as HTMLButtonElement).form ?? n.closest?.("form") ?? null;
+  return owner !== null;
+}
+
 function isUploadTrigger(n: Element, containerHasCue: boolean): boolean {
   if (!isTriggerVisible(n)) return false;
   const tag = n.localName;
-  if (tag === "button") {
-    const t = (n.getAttribute("type") ?? "").toLowerCase();
-    if (t === "submit" || t === "reset") return false;
-  }
+  if (tag === "button" && submitsForm(n)) return false;
   const text = `${n.textContent ?? ""} ${n.getAttribute("aria-label") ?? ""} ${n.getAttribute("title") ?? ""}`.slice(0, 300).trim();
   if (tag === "a") {
     const href = (n.getAttribute("href") ?? "").trim();
@@ -186,10 +196,7 @@ function isDropzoneContainer(cur: Element): boolean {
   if (!isTriggerVisible(cur)) return false;
   const tag = cur.localName;
   if (tag === "label") return true;
-  if (tag === "button") {
-    const t = (cur.getAttribute("type") ?? "").toLowerCase();
-    return t !== "submit" && t !== "reset";
-  }
+  if (tag === "button") return !submitsForm(cur);
   if (tag === "a" || cur.getAttribute("role") === "button") return isUploadTrigger(cur, true);
   const text = (cur.textContent ?? "").slice(0, 300);
   if (DROPZONE_TEXT.test(text)) return true;
