@@ -83,9 +83,15 @@ type description struct {
 	Value string `xml:"value"`
 }
 
-func host(token string) string { return token + ".jobs.personio.com" }
+func boardHost(token, region string) (string, error) {
+	suffix, ok := sources.TenantHostSuffixFor(posting.Personio, region)
+	if !ok {
+		return "", fmt.Errorf("region %q is not supported for personio", region)
+	}
+	return token + suffix, nil
+}
 
-func feedURL(token string) string { return "https://" + host(token) + "/xml?language=en" }
+func feedURL(h string) string { return "https://" + h + "/xml?language=en" }
 
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {
 	if err := ctx.Err(); err != nil {
@@ -94,7 +100,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckTenant(b, posting.Personio); err != nil {
 		return nil, err
 	}
-	raw, err := srcutil.GetBodyLimit(ctx, s.d, feedURL(b.Token), feedAccept, maxFeedBody)
+	h, err := boardHost(b.Token, b.Region)
+	if err != nil {
+		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
+	}
+	raw, err := srcutil.GetBodyLimit(ctx, s.d, feedURL(h), feedAccept, maxFeedBody)
 	if err != nil {
 		if errors.Is(err, ErrBoardNotFound) {
 			err = fmt.Errorf("%w (no such site, or its XML feed is switched off)", err)
@@ -116,7 +126,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		p, err := pos.posting(b, seen)
+		p, err := pos.posting(b, h, seen)
 		if err != nil {
 			if ferr := rows.Bad(err); ferr != nil {
 				return nil, fmt.Errorf("personio %q: position %d: %w", b.Token, i, ferr)
@@ -135,7 +145,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return out, nil
 }
 
-func (pos position) posting(b sources.Board, seen time.Time) (posting.Posting, error) {
+func (pos position) posting(b sources.Board, h string, seen time.Time) (posting.Posting, error) {
 	id := strings.TrimSpace(pos.ID)
 	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
 		return posting.Posting{}, fmt.Errorf("id %q is not a number", id)
@@ -169,7 +179,7 @@ func (pos position) posting(b sources.Board, seen time.Time) (posting.Posting, e
 		Location:    srcutil.JoinDistinct("; ", offices...),
 		Remote:      remote,
 		Department:  srcutil.Title(pos.Department),
-		URL:         "https://" + host(b.Token) + "/job/" + id,
+		URL:         "https://" + h + "/job/" + id,
 		PostedAt:    posted.UTC(),
 		Description: pos.description(remote, hybrid),
 		SeenAt:      seen,

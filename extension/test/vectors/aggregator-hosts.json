@@ -1,0 +1,190 @@
+{
+  "_comment": "Canonical registry of multi-employer job aggregator hosts shared by internal/posting/source.go (Go) and extension/src/jobsites.ts (TypeScript). Both runtimes match each domain and any subdomain of it (case-insensitive, optional trailing dot).",
+  "sites": [
+    {
+      "id": "linkedin",
+      "name": "LinkedIn",
+      "domains": [
+        "linkedin.com",
+        "linkedin.cn"
+      ]
+    },
+    {
+      "id": "glassdoor",
+      "name": "Glassdoor",
+      "domains": [
+        "glassdoor.com",
+        "glassdoor.co.in",
+        "glassdoor.co.uk",
+        "glassdoor.ca",
+        "glassdoor.com.au",
+        "glassdoor.sg",
+        "glassdoor.de",
+        "glassdoor.fr",
+        "glassdoor.ie",
+        "glassdoor.nl",
+        "glassdoor.ch",
+        "glassdoor.at",
+        "glassdoor.be",
+        "glassdoor.es",
+        "glassdoor.it",
+        "glassdoor.com.br",
+        "glassdoor.com.mx",
+        "glassdoor.com.ar",
+        "glassdoor.com.hk",
+        "glassdoor.co.nz"
+      ]
+    },
+    {
+      "id": "naukri",
+      "name": "Naukri",
+      "domains": [
+        "naukri.com"
+      ]
+    },
+    {
+      "id": "indeed",
+      "name": "Indeed",
+      "domains": [
+        "indeed.com",
+        "indeed.co.uk",
+        "indeed.ca",
+        "indeed.co.in",
+        "indeed.com.au",
+        "indeed.de",
+        "indeed.fr",
+        "indeed.nl",
+        "indeed.es",
+        "indeed.it",
+        "indeed.ch",
+        "indeed.at",
+        "indeed.be",
+        "indeed.ie",
+        "indeed.co.jp",
+        "indeed.com.sg",
+        "indeed.com.br",
+        "indeed.com.mx",
+        "indeed.com.hk",
+        "indeed.com.my",
+        "indeed.com.ph",
+        "indeed.com.pk",
+        "indeed.co.za",
+        "indeed.co.nz",
+        "indeed.pl",
+        "indeed.pt",
+        "indeed.se",
+        "indeed.dk",
+        "indeed.no",
+        "indeed.fi",
+        "indeed.ae",
+        "indeed.co.kr"
+      ]
+    },
+    {
+      "id": "monster",
+      "name": "Monster",
+      "domains": [
+        "monster.com",
+        "monster.co.uk",
+        "monster.ca",
+        "monster.de",
+        "monster.fr",
+        "monster.nl",
+        "monster.es",
+        "monster.it",
+        "monster.ch",
+        "monster.at",
+        "monster.be",
+        "monster.ie",
+        "monster.se",
+        "monster.fi",
+        "monster.lu",
+        "monster.com.sg",
+        "monster.com.my",
+        "monster.com.hk",
+        "monster.com.ph",
+        "monster.co.in",
+        "monster.com.au"
+      ]
+    },
+    {
+      "id": "ziprecruiter",
+      "name": "ZipRecruiter",
+      "domains": [
+        "ziprecruiter.com",
+        "ziprecruiter.co.uk",
+        "ziprecruiter.ca",
+        "ziprecruiter.com.au",
+        "ziprecruiter.co.nz"
+      ]
+    },
+    {
+      "id": "wellfound",
+      "name": "Wellfound",
+      "domains": [
+        "wellfound.com"
+      ]
+    },
+    {
+      "id": "dice",
+      "name": "Dice",
+      "domains": [
+        "dice.com",
+        "dice.co.uk"
+      ]
+    },
+    {
+      "id": "simplyhired",
+      "name": "SimplyHired",
+      "domains": [
+        "simplyhired.com",
+        "simplyhired.co.uk",
+        "simplyhired.ca",
+        "simplyhired.co.in",
+        "simplyhired.com.au",
+        "simplyhired.de",
+        "simplyhired.fr",
+        "simplyhired.es",
+        "simplyhired.it",
+        "simplyhired.nl",
+        "simplyhired.be",
+        "simplyhired.ch",
+        "simplyhired.at",
+        "simplyhired.ie",
+        "simplyhired.se",
+        "simplyhired.pt",
+        "simplyhired.com.br",
+        "simplyhired.com.mx",
+        "simplyhired.co.jp",
+        "simplyhired.co.za"
+      ]
+    }
+  ],
+  "reject": [
+    "",
+    "  ",
+    "notlinkedin.com",
+    "linkedin.com.evil.io",
+    "linkedin.co",
+    "notindeed.com",
+    "indeed.co.uk.evil.test",
+    "indeed.com.evil.test",
+    "glassdoor-jobs.com",
+    "glassdoor.com.evil.io",
+    "myglassdoor.com",
+    "naukri.co",
+    "notnaukri.com",
+    "naukri.com.evil.io",
+    "naukrigulf.com",
+    "evilnaukri.com",
+    "my-dice.com",
+    "notdice.com",
+    "dice.co.uk.evil.test",
+    "monster.co.uk.evil.test",
+    "ziprecruiter.co.uk.evil.test",
+    "simplyhired.co.uk.evil.test",
+    "boards.greenhouse.io",
+    "jobs.lever.co",
+    "careers.acme.com"
+  ]
+}

@@ -36,40 +36,98 @@ type aggregatorHost struct {
 // aggregatorHosts is the single registry of multi-employer job sites whose
 // browser-scraped pages are attributed to the job board rather than an
 // employer, and whose pages Vani does not fetch on a schedule. Subdomains of
-// each domain match too (extension/src/jobsites.ts names the same sites).
-var aggregatorHosts = []aggregatorHost{
-	{domain: "linkedin.com", slug: "linkedin-com", name: "LinkedIn"},
-	{domain: "indeed.com", slug: "indeed-com", name: "Indeed"},
-	{domain: "glassdoor.com", slug: "glassdoor-com", name: "Glassdoor"},
-	{domain: "ziprecruiter.com", slug: "ziprecruiter-com", name: "ZipRecruiter"},
-	{domain: "wellfound.com", slug: "wellfound-com", name: "Wellfound"},
-	{domain: "dice.com", slug: "dice-com", name: "Dice"},
-	{domain: "monster.com", slug: "monster-com", name: "Monster"},
-	{domain: "simplyhired.com", slug: "simplyhired-com", name: "SimplyHired"},
-	{domain: "naukri.com", slug: "naukri-com", name: "Naukri"},
-	{domain: "glassdoor.co.in", slug: "glassdoor-co-in", name: "Glassdoor"},
-	{domain: "glassdoor.co.uk", slug: "glassdoor-co-uk", name: "Glassdoor"},
-	{domain: "glassdoor.ca", slug: "glassdoor-ca", name: "Glassdoor"},
-	{domain: "glassdoor.com.au", slug: "glassdoor-com-au", name: "Glassdoor"},
-	{domain: "glassdoor.sg", slug: "glassdoor-sg", name: "Glassdoor"},
-	{domain: "glassdoor.de", slug: "glassdoor-de", name: "Glassdoor"},
-	{domain: "glassdoor.fr", slug: "glassdoor-fr", name: "Glassdoor"},
-	{domain: "glassdoor.ie", slug: "glassdoor-ie", name: "Glassdoor"},
+// each domain match too. Held in lockstep with extension/src/jobsites.ts via
+// extension/test/vectors/aggregator-hosts.json.
+var aggregatorHosts = buildAggregatorHosts([]struct {
+	name    string
+	domains []string
+}{
+	{name: "LinkedIn", domains: []string{
+		"linkedin.com", "linkedin.cn",
+	}},
+	{name: "Glassdoor", domains: []string{
+		"glassdoor.com", "glassdoor.co.in", "glassdoor.co.uk", "glassdoor.ca",
+		"glassdoor.com.au", "glassdoor.sg", "glassdoor.de", "glassdoor.fr",
+		"glassdoor.ie", "glassdoor.nl", "glassdoor.ch", "glassdoor.at",
+		"glassdoor.be", "glassdoor.es", "glassdoor.it", "glassdoor.com.br",
+		"glassdoor.com.mx", "glassdoor.com.ar", "glassdoor.com.hk", "glassdoor.co.nz",
+	}},
+	{name: "Naukri", domains: []string{
+		"naukri.com",
+	}},
+	{name: "Indeed", domains: []string{
+		"indeed.com", "indeed.co.uk", "indeed.ca", "indeed.co.in",
+		"indeed.com.au", "indeed.de", "indeed.fr", "indeed.nl",
+		"indeed.es", "indeed.it", "indeed.ch", "indeed.at",
+		"indeed.be", "indeed.ie", "indeed.co.jp", "indeed.com.sg",
+		"indeed.com.br", "indeed.com.mx", "indeed.com.hk", "indeed.com.my",
+		"indeed.com.ph", "indeed.com.pk", "indeed.co.za", "indeed.co.nz",
+		"indeed.pl", "indeed.pt", "indeed.se", "indeed.dk",
+		"indeed.no", "indeed.fi", "indeed.ae", "indeed.co.kr",
+	}},
+	{name: "Monster", domains: []string{
+		"monster.com", "monster.co.uk", "monster.ca", "monster.de",
+		"monster.fr", "monster.nl", "monster.es", "monster.it",
+		"monster.ch", "monster.at", "monster.be", "monster.ie",
+		"monster.se", "monster.fi", "monster.lu", "monster.com.sg",
+		"monster.com.my", "monster.com.hk", "monster.com.ph", "monster.co.in",
+		"monster.com.au",
+	}},
+	{name: "ZipRecruiter", domains: []string{
+		"ziprecruiter.com", "ziprecruiter.co.uk", "ziprecruiter.ca",
+		"ziprecruiter.com.au", "ziprecruiter.co.nz",
+	}},
+	{name: "Wellfound", domains: []string{
+		"wellfound.com",
+	}},
+	{name: "Dice", domains: []string{
+		"dice.com", "dice.co.uk",
+	}},
+	{name: "SimplyHired", domains: []string{
+		"simplyhired.com", "simplyhired.co.uk", "simplyhired.ca", "simplyhired.co.in",
+		"simplyhired.com.au", "simplyhired.de", "simplyhired.fr", "simplyhired.es",
+		"simplyhired.it", "simplyhired.nl", "simplyhired.be", "simplyhired.ch",
+		"simplyhired.at", "simplyhired.ie", "simplyhired.se", "simplyhired.pt",
+		"simplyhired.com.br", "simplyhired.com.mx", "simplyhired.co.jp", "simplyhired.co.za",
+	}},
+})
+
+func buildAggregatorHosts(groups []struct {
+	name    string
+	domains []string
+}) []aggregatorHost {
+	var out []aggregatorHost
+	for _, g := range groups {
+		for _, d := range g.domains {
+			out = append(out, aggregatorHost{
+				domain: d,
+				slug:   strings.ReplaceAll(d, ".", "-"),
+				name:   g.name,
+			})
+		}
+	}
+	return out
+}
+
+// AggregatorSourceOfHost returns the board Source for host if it is one of the
+// known multi-employer job sites or a subdomain of one, else the zero Source.
+func AggregatorSourceOfHost(host string) Source {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		return Source{}
+	}
+	for _, a := range aggregatorHosts {
+		if host == a.domain || strings.HasSuffix(host, "."+a.domain) {
+			return Source{Name: a.name}
+		}
+	}
+	return Source{}
 }
 
 // IsAggregatorHost reports whether host is one of the known multi-employer job
 // sites or a subdomain of one.
 func IsAggregatorHost(host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if host == "" {
-		return false
-	}
-	for _, a := range aggregatorHosts {
-		if host == a.domain || strings.HasSuffix(host, "."+a.domain) {
-			return true
-		}
-	}
-	return false
+	return AggregatorSourceOfHost(host).Name != ""
 }
 
 // aggregatorScrapeSource returns the board Source for slug (a scrape token with
@@ -128,6 +186,19 @@ func SourceOf(k Key) Source {
 		}
 	}
 	return Source{}
+}
+
+// SourceOfPosting is the Source of a posting with key k and optional
+// sourceHost (Posting.SourceHost). For browser-scraped Page postings that
+// carry SourceHost, classification uses the real hostname via
+// AggregatorSourceOfHost rather than the flattened scrape slug (preventing
+// hosts like "my-dice.com" from being misclassified as Dice). Legacy records
+// without SourceHost fall back to SourceOf(k).
+func SourceOfPosting(k Key, sourceHost string) Source {
+	if k.ATS() == Page && strings.TrimSpace(sourceHost) != "" {
+		return AggregatorSourceOfHost(sourceHost)
+	}
+	return SourceOf(k)
 }
 
 // SourceNotes is the distinct notes of keys' sources, in a fixed order (the

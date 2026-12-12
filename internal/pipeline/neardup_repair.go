@@ -23,7 +23,7 @@ const maxWrongWayChainHops = 16
 // This avoids reopening postings whose survivor already died/dropped or chains
 // that ultimately point onto a closed or dead employer posting.
 func wrongWayJobBoardSurvivor(led ledger.Ledger, of posting.Key) (ledger.Record, bool) {
-	if of == "" || tierOf(of) != tierJobBoard {
+	if of == "" {
 		return ledger.Record{}, false
 	}
 	var visited map[posting.Key]bool
@@ -34,16 +34,16 @@ func wrongWayJobBoardSurvivor(led ledger.Ledger, of posting.Key) (ledger.Record,
 			return ledger.Record{}, false
 		}
 		if !closed(surv.Status) {
-			if tierOf(surv.Key) == tierJobBoard {
+			if tierOfPosting(surv.Key, surv.Posting.SourceHost) == tierJobBoard {
 				return surv, true
 			}
 			return ledger.Record{}, false
 		}
-		if surv.Status != posting.Duplicate || tierOf(surv.Key) != tierJobBoard {
+		if surv.Status != posting.Duplicate || tierOfPosting(surv.Key, surv.Posting.SourceHost) != tierJobBoard {
 			return ledger.Record{}, false
 		}
 		next := posting.Key(surv.Annotations[DuplicateOfKey])
-		if next == "" || tierOf(next) != tierJobBoard {
+		if next == "" {
 			return ledger.Record{}, false
 		}
 		if visited == nil {
@@ -118,12 +118,12 @@ func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Re
 	var evs []ledger.Event
 	var seen map[posting.Key]bool
 	for _, r := range all {
-		if r.Status != posting.Duplicate || tierOf(r.Key) != tierEmployer {
+		if r.Status != posting.Duplicate || tierOfPosting(r.Key, r.Posting.SourceHost) != tierEmployer {
 			continue
 		}
 		of := posting.Key(r.Annotations[DuplicateOfKey])
 		surv, ok := wrongWayJobBoardSurvivor(led, of)
-		if !ok || identityTier(surv.Key, surv.Status, protected) != tierJobBoard {
+		if !ok || identityTierFor(surv.Key, surv.Status, surv.Posting.SourceHost, protected) != tierJobBoard {
 			continue
 		}
 		if seen == nil {
