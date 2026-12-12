@@ -7,6 +7,8 @@ import { classify } from "./classify";
 import { genericFollowUp, intentOf } from "./intents";
 import { autocompleteKey, contactOf, normalizeLabel } from "./normalize";
 import { bankIndexFor } from "./bankindex";
+import { personalShape, sensitiveWording } from "./legal";
+import { holdsIdentifying } from "./privacy";
 
 /** How many unmatched fields on one page may ask the model. */
 export const MAX_CONTACT_ASKS = 8;
@@ -124,15 +126,22 @@ export function savedCountry(bank: Bank): string {
 
 /**
  * A text field Fill may ask the model about. Known contact labels are resolved
- * in code. Work authorization, consent, self-identification and secrets are not.
+ * in code. Work authorization, consent, self-identification, secrets,
+ * contact-shaped labels, and labels holding owner identifying words are not.
  */
-export function mayAskContactKey(field: Pick<FieldInfo, "kind" | "label" | "name" | "autocomplete">): boolean {
+export function mayAskContactKey(
+  field: Pick<FieldInfo, "kind" | "label" | "name" | "autocomplete">,
+  idents: readonly string[] = [],
+): boolean {
+  if (field.label.trim() === "") return false;
   if (jarvisKeyOf(field)) return false;
   if (field.kind !== "text" && field.kind !== "email" && field.kind !== "tel" && field.kind !== "url") return false;
   if (classify(field) !== "standard") return false;
+  if (sensitiveWording(field.label)) return false;
   if (SECRET_EXTRA.test(normalizeLabel(field.label))) return false;
   if (intentOf(field.label) || genericFollowUp(field.label)) return false;
   if (CONSENT.test(normalizeLabel(field.label))) return false;
+  if (personalShape(field.label) || holdsIdentifying(field.label, idents)) return false;
   return true;
 }
 
