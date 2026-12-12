@@ -11,11 +11,70 @@ const HIDDEN_CLASS_TOKENS: ReadonlySet<string> = new Set([
 
 const ZERO_NUMBER_OR_PERCENT = /^[+-]?(?:0+(?:\.0*)?|\.0+)(?:e[+-]?\d+)?%?$/i;
 const ZERO_LENGTH_OR_PERCENT = /^[+-]?(?:0+(?:\.0*)?|\.0+)(?:%|px|em|rem|pt|pc|in|cm|mm|q|ex|ch|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|cqw|cqh|cqi|cqb|cqmin|cqmax)?$/i;
+const NUMBER_OR_PERCENT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?$/i;
+const LENGTH_OR_PERCENT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:%|px|em|rem|pt|pc|in|cm|mm|q|ex|ch|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|cqw|cqh|cqi|cqb|cqmin|cqmax)?$/i;
 const PERCENT_VALUE = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))%$/;
 const TRAILING_IMPORTANT = /\s*!\s*important\s*$/i;
 const HEX_TRANSPARENT = /^#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)$/i;
 const FUNC_COLOR_COMMA = /^(?:rgba|hsla)\(([^)]+)\)$/;
-const FUNC_COLOR_SLASH = /^(?:rgba?|hsla?|hwb|ok?lab|ok?lch)\(([^)]+)\)$/;
+const FUNC_COLOR_SLASH = /^(?:rgba?|hsla?|hwb|(?:ok)?lab|(?:ok)?lch)\(([^)]+)\)$/;
+const CSS_GLOBAL_KEYWORDS: ReadonlySet<string> = new Set(["inherit", "initial", "unset", "revert", "revert-layer"]);
+const CSS_DISPLAY_TOKENS: ReadonlySet<string> = new Set([
+  "none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid",
+  "flow", "flow-root", "contents", "table", "inline-table", "table-row", "table-cell",
+  "table-caption", "table-column", "table-column-group", "table-header-group",
+  "table-footer-group", "table-row-group", "list-item", "ruby", "ruby-base", "ruby-text",
+  "ruby-base-container", "ruby-text-container", "run-in", "-webkit-box", "-webkit-inline-box",
+  "-webkit-flex", "-webkit-inline-flex",
+]);
+const CSS_VISIBILITY_VALUES: ReadonlySet<string> = new Set(["visible", "hidden", "collapse"]);
+const CSS_OVERFLOW_TOKENS: ReadonlySet<string> = new Set(["visible", "hidden", "clip", "scroll", "auto", "overlay"]);
+const CSS_FONT_SIZE_KEYWORDS: ReadonlySet<string> = new Set([
+  "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large",
+  "smaller", "larger", "math",
+]);
+const CSS_SIZE_KEYWORDS: ReadonlySet<string> = new Set([
+  "auto", "none", "max-content", "min-content", "fit-content", "stretch", "-webkit-fill-available",
+]);
+const CSS_MATH_OR_VAR = /^(?:var|calc|min|max|clamp)\(/;
+
+function isValidCssValueForVisibilityProp(prop: string, val: string): boolean {
+  if (CSS_GLOBAL_KEYWORDS.has(val) || val.startsWith("var(")) return true;
+  switch (prop) {
+    case "display": {
+      const tokens = val.split(" ");
+      return tokens.length >= 1 && tokens.length <= 3 && tokens.every(t => CSS_DISPLAY_TOKENS.has(t));
+    }
+    case "visibility":
+      return CSS_VISIBILITY_VALUES.has(val);
+    case "opacity":
+      return NUMBER_OR_PERCENT.test(val) || CSS_MATH_OR_VAR.test(val);
+    case "font-size":
+      return LENGTH_OR_PERCENT.test(val) || CSS_FONT_SIZE_KEYWORDS.has(val) || CSS_MATH_OR_VAR.test(val);
+    case "overflow": {
+      const tokens = val.split(" ");
+      return tokens.length >= 1 && tokens.length <= 2 && tokens.every(t => CSS_OVERFLOW_TOKENS.has(t));
+    }
+    case "overflow-x":
+    case "overflow-y":
+      return CSS_OVERFLOW_TOKENS.has(val);
+    case "width":
+    case "max-width":
+    case "min-width":
+    case "height":
+    case "max-height":
+    case "min-height":
+      return LENGTH_OR_PERCENT.test(val) || CSS_SIZE_KEYWORDS.has(val) || CSS_MATH_OR_VAR.test(val) || val.startsWith("fit-content(");
+    case "clip":
+      return val === "auto" || /^rect\([^)]+\)$/.test(val);
+    case "clip-path":
+    case "-webkit-clip-path":
+      return val === "none" || /^(?:url|inset|circle|ellipse|polygon|path|rect|xywh)\(/.test(val) ||
+        /^(?:margin|border|padding|content|fill|stroke|view)-box(?:\s|$)/.test(val);
+    default:
+      return true;
+  }
+}
 
 /**
  * Strip CSS comments (`/* ... *\/`, including unclosed comments) in one linear pass
@@ -73,6 +132,8 @@ export function parseInlineStyle(styleText: string): Map<string, string> {
   let start = 0;
   let quote = "";
   let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
 
   const commit = (rawDecl: string): void => {
     const colon = rawDecl.indexOf(":");
@@ -86,6 +147,7 @@ export function parseInlineStyle(styleText: string): Map<string, string> {
     if (!rawVal) return;
     if (importantProps.has(prop) && !isImportant) return;
     const val = rawVal.replace(/\s+/g, " ").toLowerCase();
+    if (!isValidCssValueForVisibilityProp(prop, val)) return;
     result.set(prop, val);
     if (isImportant) importantProps.add(prop);
   };
@@ -112,7 +174,23 @@ export function parseInlineStyle(styleText: string): Map<string, string> {
       if (parenDepth > 0) parenDepth--;
       continue;
     }
-    if (ch === ";" && parenDepth === 0) {
+    if (ch === "{") {
+      braceDepth++;
+      continue;
+    }
+    if (ch === "}") {
+      if (braceDepth > 0) braceDepth--;
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth++;
+      continue;
+    }
+    if (ch === "]") {
+      if (bracketDepth > 0) bracketDepth--;
+      continue;
+    }
+    if (ch === ";" && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
       commit(cleaned.slice(start, i));
       start = i + 1;
     }
@@ -212,14 +290,22 @@ function isZeroOverflowClipped(styles: Map<string, string>): boolean {
   const clipsY = oy === "hidden" || oy === "clip";
 
   if (clipsX) {
-    const w = styles.get("width") ?? "";
-    const mw = styles.get("max-width") ?? "";
-    if ((w && isZeroLengthOrPercent(w)) || (mw && isZeroLengthOrPercent(mw))) return true;
+    const minW = styles.get("min-width") ?? "";
+    const hasPositiveMinW = Boolean(minW && minW !== "auto" && minW !== "none" && !isZeroLengthOrPercent(minW));
+    if (!hasPositiveMinW) {
+      const w = styles.get("width") ?? "";
+      const mw = styles.get("max-width") ?? "";
+      if ((w && isZeroLengthOrPercent(w)) || (mw && isZeroLengthOrPercent(mw))) return true;
+    }
   }
   if (clipsY) {
-    const h = styles.get("height") ?? "";
-    const mh = styles.get("max-height") ?? "";
-    if ((h && isZeroLengthOrPercent(h)) || (mh && isZeroLengthOrPercent(mh))) return true;
+    const minH = styles.get("min-height") ?? "";
+    const hasPositiveMinH = Boolean(minH && minH !== "auto" && minH !== "none" && !isZeroLengthOrPercent(minH));
+    if (!hasPositiveMinH) {
+      const h = styles.get("height") ?? "";
+      const mh = styles.get("max-height") ?? "";
+      if ((h && isZeroLengthOrPercent(h)) || (mh && isZeroLengthOrPercent(mh))) return true;
+    }
   }
   return false;
 }
@@ -271,7 +357,7 @@ export function isHiddenAttributes(attrs: StaticVisibilityAttrs): boolean {
   if (attrs.hidden || attrs.inert) return true;
   if (attrs.ariaHidden && attrs.ariaHidden.trim().toLowerCase() === "true") return true;
   if (attrs.className) {
-    for (const token of attrs.className.toLowerCase().split(/\s+/)) {
+    for (const token of attrs.className.split(/\s+/)) {
       if (token && HIDDEN_CLASS_TOKENS.has(token)) return true;
     }
   }
@@ -296,4 +382,32 @@ export function isHiddenElement(el: Element | null | undefined): boolean {
     className: el.getAttribute("class"),
     style: el.getAttribute("style"),
   });
+}
+
+export const VOID_HTML_TAGS: ReadonlySet<string> = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+]);
+
+const MAY_HAVE_VISIBILITY_ATTR = /\b(?:hidden|inert|aria-hidden|class|style)\b/i;
+
+/** Parses visibility-relevant attributes from an HTML opening tag's raw attribute slice. */
+export function isHiddenRawHtmlTag(rawAttrs: string, decode: (s: string) => string): boolean {
+  if (!rawAttrs || !MAY_HAVE_VISIBILITY_ATTR.test(rawAttrs)) return false;
+  let hidden = false;
+  let inert = false;
+  let ariaHidden: string | null = null;
+  let className: string | null = null;
+  let style: string | null = null;
+
+  const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+  for (const m of rawAttrs.matchAll(attrRe)) {
+    const k = m[1]!.toLowerCase();
+    const rawVal = m[2] ?? m[3] ?? m[4] ?? "";
+    if (k === "hidden") hidden = true;
+    else if (k === "inert") inert = true;
+    else if (k === "aria-hidden" && ariaHidden === null) ariaHidden = decode(rawVal);
+    else if (k === "class" && className === null) className = decode(rawVal);
+    else if (k === "style" && style === null) style = decode(rawVal);
+  }
+  return isHiddenAttributes({ hidden, inert, ariaHidden, className, style });
 }

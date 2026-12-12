@@ -85,12 +85,21 @@ describe("isHiddenElement", () => {
     expect(isHiddenElement(mockEl({ style: "color: rgb(255 255 255 / 0%)" }))).toBe(true);
     expect(isHiddenElement(mockEl({ style: "color: #0000" }))).toBe(true);
     expect(isHiddenElement(mockEl({ style: "color: #ffffff00" }))).toBe(true);
+    expect(isHiddenElement(mockEl({ style: "color: lab(50% 40 59 / 0)" }))).toBe(true);
+    expect(isHiddenElement(mockEl({ style: "color: lch(50% 40 59 / 0%)" }))).toBe(true);
+    expect(isHiddenElement(mockEl({ style: "color: oklab(0.5 0.1 0.1 / 0)" }))).toBe(true);
+    expect(isHiddenElement(mockEl({ style: "color: oklch(0.5 0.1 120 / 0%)" }))).toBe(true);
     expect(isHiddenElement(mockEl({ style: "clip: rect(0, 0, 0, 0)" }))).toBe(true);
     expect(isHiddenElement(mockEl({ style: "clip: rect(1px, 1px, 1px, 1px)" }))).toBe(true);
     expect(isHiddenElement(mockEl({ style: "clip-path: inset(50%)" }))).toBe(true);
     expect(isHiddenElement(mockEl({ style: "clip-path: circle(0px)" }))).toBe(true);
     expect(isHiddenElement(mockEl({ style: "width: 0; overflow: hidden" }))).toBe(true);
     expect(isHiddenElement(mockEl({ style: "max-height: 0px; overflow-y: clip" }))).toBe(true);
+    expect(isHiddenElement(mockEl({ style: "display: none; display: banana" }))).toBe(true);
+    expect(isHiddenElement(mockEl({ style: "visibility: hidden; visibility: nope" }))).toBe(true);
+    expect(isHiddenElement(mockEl({ style: "opacity: 0; opacity: bogus" }))).toBe(true);
+    expect(isHiddenElement(mockEl({ style: "display: none; --x: {; display: block};" }))).toBe(true);
+    expect(isHiddenElement(mockEl({ style: "display: none; --y: [; display: block];" }))).toBe(true);
   });
 
   test("returns false for hyphenated properties, custom properties, non-zero values, and gradient text", () => {
@@ -103,9 +112,13 @@ describe("isHiddenElement", () => {
     expect(isHiddenElement(mockEl({ style: "color: transparent; background-clip: text" }))).toBe(false);
     expect(isHiddenElement(mockEl({ style: "color: transparent; -webkit-background-clip: text" }))).toBe(false);
     expect(isHiddenElement(mockEl({ style: "color: rgba(0, 0, 0, 0.8)" }))).toBe(false);
+    expect(isHiddenElement(mockEl({ style: "color: lab(50% 40 59 / 0.5)" }))).toBe(false);
     expect(isHiddenElement(mockEl({ style: "overflow: hidden; width: 100%" }))).toBe(false);
+    expect(isHiddenElement(mockEl({ style: "overflow: hidden; width: 0; min-width: 120px" }))).toBe(false);
+    expect(isHiddenElement(mockEl({ style: "overflow-y: clip; height: 0; min-height: 2rem" }))).toBe(false);
     expect(isHiddenElement(mockEl({ "aria-hidden": "false" }))).toBe(false);
     expect(isHiddenElement(mockEl({ class: "job-description not-sr-only" }))).toBe(false);
+    expect(isHiddenElement(mockEl({ class: "SR-ONLY Visually-Hidden" }))).toBe(false);
     expect(isHiddenElement(null)).toBe(false);
     expect(isHiddenElement(undefined)).toBe(false);
   });

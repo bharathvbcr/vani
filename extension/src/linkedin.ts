@@ -13,6 +13,7 @@ import {
   extractWorkplaceType,
 } from "./relevance";
 import type { ScrapedJob } from "./scraper";
+import { isHiddenElement } from "./visibility";
 
 const LINKEDIN_HOST = /(^|\.)linkedin\.com$/i;
 const MAX_LINKEDIN_CARDS = 500;
@@ -308,6 +309,7 @@ function walkDescriptionNode(node: Node, budget: { left: number }, depth: number
   const el = node as unknown as Element;
   const tag = tagOf(el);
   if (SKIP_DESC_TAGS.has(tag)) return;
+  if (isHiddenElement(el)) return;
   if (attrOf(el, "data-testid") === "expandable-text-button") return;
   if (isOverlayRoot(el)) return;
   if (tag === "br") {

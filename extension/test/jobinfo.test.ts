@@ -434,56 +434,83 @@ describe("readJobInfo static visibility filtering", () => {
     expect(info.description).not.toContain("INJECT_LD_");
   });
 
-  test("htmlToText prunes hidden descendants when template.content is present (real browser DOM path)", () => {
-    const visibleP = {
-      tagName: "P",
-      children: [] as unknown[],
-      textContent: "Visible role summary.",
-      getAttribute: () => null,
-      remove() {},
-    };
-    const hiddenSpan = {
-      tagName: "SPAN",
-      children: [] as unknown[],
-      textContent: "HIDDEN_TEMPLATE_INJECTION",
-      getAttribute: (n: string) => (n === "style" ? "opacity: 0; font-size: 0px" : null),
-      remove() {
-        const idx = contentChildren.indexOf(hiddenSpan);
-        if (idx >= 0) contentChildren.splice(idx, 1);
-      },
-    };
-    const contentChildren: Array<{ textContent: string; children: unknown[]; getAttribute: (n: string) => string | null; remove: () => void }> = [
-      visibleP,
-      hiddenSpan,
-    ];
-    const doc = {
-      title: "Engineer at Acme",
-      createElement: () => ({
-        set innerHTML(_v: string) {},
-        content: {
-          children: contentChildren,
-          get textContent() {
-            return contentChildren.map(c => c.textContent).join("\n");
-          },
-        },
-      }),
-      querySelector: () => null,
-      querySelectorAll: () => [],
-    } as unknown as Document;
-
+  test("htmlToText parses HTML without innerHTML and strips non-void trailing-slash hidden tags", () => {
+    let createElementCalls = 0;
     const jsonLd = JSON.stringify({
       "@type": "JobPosting",
       title: "Backend Engineer",
       hiringOrganization: { name: "Acme" },
-      description: '<p>Visible role summary.</p><span style="opacity: 0; font-size: 0px">HIDDEN_TEMPLATE_INJECTION</span>',
+      description:
+        '<p>Visible role summary &amp; scope.</p>' +
+        '<span style="display:none"/>INJECT_SELF_CLOSE</span>' +
+        '<div hidden><div>nested</div>INJECT_NESTED</div>' +
+        '<p>Second paragraph.</p>',
     });
     const ldDoc = {
-      ...doc,
+      title: "Engineer at Acme",
+      createElement: () => {
+        createElementCalls++;
+        throw new Error("htmlToText must not assign to innerHTML or create template elements");
+      },
+      querySelector: () => null,
       querySelectorAll: (sel: string) => (sel.includes("ld+json") ? [{ textContent: jsonLd }] : []),
     } as unknown as Document;
 
     const info = readJobInfo(ldDoc);
-    expect(info.description).toBe("Visible role summary.");
-    expect(info.description).not.toContain("HIDDEN_TEMPLATE_INJECTION");
+    expect(createElementCalls).toBe(0);
+    expect(info.description).toBe("Visible role summary & scope.\nSecond paragraph.");
+    expect(info.description).not.toContain("INJECT_SELF_CLOSE");
+    expect(info.description).not.toContain("INJECT_NESTED");
+  });
+
+  test("extractDescriptionText fails closed when hidden content sits beyond depth 64", () => {
+    interface CloneNodeMock {
+      tagName: string;
+      children: CloneNodeMock[];
+      textContent: string;
+      getAttribute: (n: string) => string | null;
+      remove: () => void;
+      cloneNode?: () => CloneNodeMock;
+      querySelectorAll?: () => CloneNodeMock[];
+    }
+    const makeNode = (tagName: string, text: string, attrs: Record<string, string> = {}, children: CloneNodeMock[] = []): CloneNodeMock => {
+      const node: CloneNodeMock = {
+        tagName,
+        children,
+        get textContent() {
+          return children.length > 0 ? children.map(c => c.textContent).join(" ") : text;
+        },
+        getAttribute: n => attrs[n.toLowerCase()] ?? null,
+        remove() {
+          // Detach from parent in test helper
+        },
+      };
+      for (const c of children) {
+        c.remove = () => {
+          const idx = node.children.indexOf(c);
+          if (idx >= 0) node.children.splice(idx, 1);
+        };
+      }
+      return node;
+    };
+
+    let deep = makeNode("SPAN", "DEEP_HIDDEN_INJECTION", { style: "display: none" });
+    for (let i = 0; i < 66; i++) {
+      deep = makeNode("DIV", "", {}, [deep]);
+    }
+    const visible = makeNode("P", "Build reliable distributed storage systems.");
+    const root = makeNode("DIV", "", { class: "job__description" }, [visible, deep]);
+    root.cloneNode = () => root;
+    root.querySelectorAll = () => [];
+
+    const doc = {
+      title: "Storage Engineer at Acme",
+      querySelector: (sel: string) => (sel.includes("job__description") ? root : null),
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const info = readJobInfo(doc);
+    expect(info.description).toContain("Build reliable distributed storage systems.");
+    expect(info.description).not.toContain("DEEP_HIDDEN_INJECTION");
   });
 });

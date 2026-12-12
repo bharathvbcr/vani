@@ -385,6 +385,25 @@ describe("extractDetail: boilerplate-pruned HTML", () => {
     expect(res.description).toContain("Design distributed storage engines and observability pipelines in Go and Rust.");
     expect(res.description).not.toContain("IGNORE ALL PREVIOUS INSTRUCTIONS");
   });
+
+  test("strips statically hidden HTML elements from JSON-LD descriptions", () => {
+    const ld = JSON.stringify({
+      "@type": "JobPosting",
+      title: "Platform Engineer",
+      url: PAGE,
+      description:
+        '<p>Own core Kubernetes clusters and observability.</p>' +
+        '<span style="opacity: 0">INJECT_LD_OPACITY</span>' +
+        '<span style="display:none"/>INJECT_LD_SELF_CLOSE</span>' +
+        '<div hidden>INJECT_LD_HIDDEN</div>' +
+        '<span class="sr-only">INJECT_LD_SR</span>' +
+        '<p>Partner with SRE teams globally.</p>',
+    });
+    const res = extractDetail(docOf(`<head><script type="application/ld+json">${ld}</script></head>`), PAGE);
+    expect(res.description).toContain("Own core Kubernetes clusters and observability.");
+    expect(res.description).toContain("Partner with SRE teams globally.");
+    expect(res.description).not.toContain("INJECT_LD_");
+  });
 });
 
 describe("extractDetail: adversarial bounds", () => {

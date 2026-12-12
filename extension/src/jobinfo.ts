@@ -7,7 +7,7 @@ import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
 import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
-import { isHiddenAttributes, isHiddenElement } from "./visibility";
+import { isHiddenElement, isHiddenRawHtmlTag, VOID_HTML_TAGS } from "./visibility";
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -16,50 +16,51 @@ function text(x: unknown): string {
   return typeof x === "string" ? x : "";
 }
 
-// Tags after which a line ends, so "<b>Title:</b></p>AI Engineer" or adjacent cells do not run together.
-const LINE_END = /<\s*(br|\/p|\/li|\/h[1-6]|\/div|\/tr|\/td|\/th|\/section|\/ul|\/ol|\/dd|\/dt)\s*\/?>/gi;
+// Block/line-ending tags that separate lines when flattening HTML to text.
+const LINE_END_CLOSING_TAGS: ReadonlySet<string> = new Set([
+  "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "div", "tr", "td", "th", "section", "ul", "ol", "dd", "dt",
+  "article", "blockquote", "pre", "table",
+]);
+const RAW_NOT_PROSE_TAGS: ReadonlySet<string> = new Set([
+  "script", "style", "noscript", "template", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+]);
 
 /**
- * Drops script, style, noscript and template elements, whose text is code or a fallback
- * and never posting prose (textContent would include it). One pass: a lazy regex over the
- * same text is quadratic on unclosed tags, which page content controls. An unclosed one
- * runs to the end, as a browser reads it.
+ * Removes statically hidden descendant elements from a DOM container.
+ * Fails closed when depth or node traversal limits are reached by removing uninspected subtrees
+ * so hidden text cannot survive past traversal bounds.
  */
-function stripNotProse(html: string): string {
-  const open = /<(script|style|noscript|template)\b/gi;
-  const lower = html.toLowerCase();
-  let out = "", from = 0;
-  for (let m = open.exec(html); m; m = open.exec(html)) {
-    out += html.slice(from, m.index) + " ";
-    const close = lower.indexOf(`</${m[1]!.toLowerCase()}`, open.lastIndex);
-    if (close < 0) return out;
-    const end = lower.indexOf(">", close);
-    from = end < 0 ? html.length : end + 1;
-    open.lastIndex = from;
-  }
-  return out + html.slice(from);
-}
-
-const VOID_HTML_TAGS: ReadonlySet<string> = new Set([
-  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
-]);
-const MAY_HAVE_VISIBILITY_ATTR = /\b(?:hidden|inert|aria-hidden|class|style)\b/i;
-
-/** Removes statically hidden descendant elements from a DOM container or template fragment. */
 function pruneHiddenDescendants(root: ParentNode): void {
   const stack: Array<{ parent: ParentNode; depth: number }> = [{ parent: root, depth: 0 }];
   let visited = 0;
-  while (stack.length > 0 && visited < 20_000) {
+  let truncated = false;
+  while (stack.length > 0) {
     const cur = stack.pop()!;
-    if (cur.depth > 64) continue;
     const kids = cur.parent.children;
     if (!kids || kids.length === 0) continue;
+    if (cur.depth >= 64) {
+      for (const child of Array.from(kids)) child.remove?.();
+      continue;
+    }
     for (const child of Array.from(kids)) {
-      if (++visited > 20_000) break;
+      if (truncated || ++visited > 20_000) {
+        truncated = true;
+        child.remove?.();
+        continue;
+      }
       if (isHiddenElement(child)) {
         child.remove?.();
       } else {
         stack.push({ parent: child, depth: cur.depth + 1 });
+      }
+    }
+    if (truncated) {
+      while (stack.length > 0) {
+        const rem = stack.pop()!;
+        const remKids = rem.parent.children;
+        if (remKids) {
+          for (const child of Array.from(remKids)) child.remove?.();
+        }
       }
     }
   }
@@ -83,34 +84,14 @@ function findTagEnd(html: string, lt: number): number {
   return -1;
 }
 
-/** Parses visibility-relevant attributes from an HTML opening tag's raw attribute slice. */
-function isHiddenRawTag(rawAttrs: string): boolean {
-  if (!rawAttrs || !MAY_HAVE_VISIBILITY_ATTR.test(rawAttrs)) return false;
-  let hidden = false;
-  let inert = false;
-  let ariaHidden: string | null = null;
-  let className: string | null = null;
-  let style: string | null = null;
-
-  const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-  for (const m of rawAttrs.matchAll(attrRe)) {
-    const k = m[1]!.toLowerCase();
-    const rawVal = m[2] ?? m[3] ?? m[4] ?? "";
-    if (k === "hidden") hidden = true;
-    else if (k === "inert") inert = true;
-    else if (k === "aria-hidden" && ariaHidden === null) ariaHidden = decodeEntities(rawVal);
-    else if (k === "class" && className === null) className = decodeEntities(rawVal);
-    else if (k === "style" && style === null) style = decodeEntities(rawVal);
-  }
-  return isHiddenAttributes({ hidden, inert, ariaHidden, className, style });
-}
-
 /**
- * Single-pass HTML fallback filter used when `template.content` is unavailable (e.g. minimal mock DOMs).
- * Strips elements whose attributes/classes/inline styles satisfy `isHiddenAttributes`.
+ * HTML in a JSON-LD or rendered description, flattened to text in a single linear pass
+ * without assigning to `innerHTML` or running/loading anything. Drops comments, non-prose
+ * raw elements (script/style/noscript/template/...), and statically hidden subtrees.
  */
-function stripHiddenHtml(html: string): string {
-  if (!MAY_HAVE_VISIBILITY_ATTR.test(html)) return html;
+export function htmlToText(html: string, _doc?: Document): string {
+  if (!html) return "";
+  const lower = html.toLowerCase();
   const parts: string[] = [];
   let i = 0;
   let skipTag = "";
@@ -120,10 +101,17 @@ function stripHiddenHtml(html: string): string {
   while (i < len) {
     const lt = html.indexOf("<", i);
     if (lt < 0) {
-      if (!skipTag) parts.push(html.slice(i));
+      if (!skipTag) parts.push(decodeEntities(html.slice(i)));
       break;
     }
-    if (!skipTag && lt > i) parts.push(html.slice(i, lt));
+    if (!skipTag && lt > i) parts.push(decodeEntities(html.slice(i, lt)));
+
+    const nextCh = html[lt + 1] ?? "";
+    if (!/[A-Za-z/!?]/.test(nextCh)) {
+      if (!skipTag) parts.push("<");
+      i = lt + 1;
+      continue;
+    }
 
     if (html.startsWith("<!--", lt)) {
       const end = html.indexOf("-->", lt + 4);
@@ -139,7 +127,6 @@ function stripHiddenHtml(html: string): string {
     const closing = inner.startsWith("/");
     const nameMatch = /^\/?\s*([a-zA-Z][a-zA-Z0-9:-]*)/.exec(inner);
     if (!nameMatch) {
-      if (!skipTag) parts.push(html.slice(lt, gt + 1));
       i = gt + 1;
       continue;
     }
@@ -155,24 +142,35 @@ function stripHiddenHtml(html: string): string {
             parts.push(" ");
           }
         }
-      } else {
-        parts.push(html.slice(lt, gt + 1));
+      } else if (LINE_END_CLOSING_TAGS.has(tag)) {
+        parts.push("\n");
       }
       i = gt + 1;
       continue;
     }
 
-    const selfClosing = /\/\s*$/.test(inner) || VOID_HTML_TAGS.has(tag);
+    if (RAW_NOT_PROSE_TAGS.has(tag)) {
+      const close = lower.indexOf(`</${tag}`, gt + 1);
+      if (!skipTag) parts.push(" ");
+      if (close < 0) break;
+      const end = html.indexOf(">", close);
+      if (end < 0) break;
+      i = end + 1;
+      continue;
+    }
+
+    // In HTML5, only void elements are self-closing; trailing `/` on non-void tags is ignored.
+    const isVoid = VOID_HTML_TAGS.has(tag);
     if (skipTag) {
-      if (tag === skipTag && !selfClosing) skipDepth++;
+      if (tag === skipTag && !isVoid) skipDepth++;
       i = gt + 1;
       continue;
     }
 
     const rawAttrs = inner.slice(nameMatch[0].length).replace(/\/\s*$/, "");
-    if (isHiddenRawTag(rawAttrs)) {
+    if (isHiddenRawHtmlTag(rawAttrs, decodeEntities)) {
       parts.push(" ");
-      if (!selfClosing) {
+      if (!isVoid) {
         skipTag = tag;
         skipDepth = 1;
       }
@@ -180,27 +178,11 @@ function stripHiddenHtml(html: string): string {
       continue;
     }
 
-    parts.push(html.slice(lt, gt + 1));
+    if (tag === "br") parts.push("\n");
     i = gt + 1;
   }
 
-  return parts.join("");
-}
-
-/** HTML in a JSON-LD description, flattened to text without running or loading anything. */
-export function htmlToText(html: string, doc: Document): string {
-  const t = doc.createElement("template") as HTMLTemplateElement; // inert: no scripts run, no images load
-  const cleaned = stripNotProse(html).replace(LINE_END, "$&\n");
-  t.innerHTML = cleaned;
-  let raw: string;
-  if (t.content) {
-    pruneHiddenDescendants(t.content);
-    raw = t.content.textContent ?? "";
-  } else {
-    t.innerHTML = stripHiddenHtml(cleaned);
-    raw = t.textContent ?? "";
-  }
-  return raw.replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+  return parts.join("").replace(/[ \t\f\v]+/g, " ").replace(/ *\n\s*/g, "\n").trim();
 }
 
 function postings(node: unknown, out: Record<string, unknown>[], depth = 0): void {
@@ -342,14 +324,17 @@ export function routeChanged(href: string, loadedHref: string | undefined): bool
   return (pageKey(href) ?? href) !== (pageKey(loadedHref) ?? loadedHref);
 }
 
-const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", shy: "",
+  rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—", hellip: "…", bull: "•", middot: "·",
+};
 
-/** The few HTML entities a JSON-LD title carries, decoded so "R&amp;D" compares equal to "R&D". */
+/** HTML character references decoded in one pass, so "R&amp;D" compares equal to "R&D". */
 function decodeEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,6});/gi, (m, e: string) => {
+  return s.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,8});/gi, (m, e: string) => {
     if (e[0] !== "#") return ENTITIES[e.toLowerCase()] ?? m;
     const cp = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-    return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : m;
   });
 }
 
