@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -879,3 +880,119 @@ func TestBadDetailRowsSkippedWithSinkAndRateLimitKeepsReadPostings(t *testing.T)
 		}
 	}
 }
+
+func TestDropListedOmitsLocationAndRemote(t *testing.T) {
+	// Fixture list has:
+	//   76: "Software Developer (Freelance)" (remote, no city/state)
+	//   88: "Technology Lead" (Karachi, Sindh; detail adds addressCountry "Pakistan")
+	//  111: "Flutter Developer" (Karachi, Sindh; detail adds addressCountry "Pakistan")
+	d := fixtureSite(t)
+	ex := config.Exclude{
+		OnlyLocations: []string{"Pakistan"},
+		Titles:        []string{"flutter"},
+	}
+	var seen []posting.Posting
+	var stats srcutil.DetailStats
+	w := &waits{}
+	s := NewWith(d, Options{
+		Wait: w.wait,
+		DropListed: func(p posting.Posting) bool {
+			seen = append(seen, p)
+			_, drop := ex.Match(p)
+			return drop
+		},
+		Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+	}).(*source)
+	s.now = func() time.Time { return fixedNow }
+
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSeen := []posting.Posting{
+		{ATS: posting.BambooHR, Company: board.Company, Title: "Software Developer (Freelance)", Department: "Development & Technology"},
+		{ATS: posting.BambooHR, Company: board.Company, Title: "Technology Lead", Department: "Technology"},
+		{ATS: posting.BambooHR, Company: board.Company, Title: "Flutter Developer"},
+	}
+	if len(seen) != len(wantSeen) {
+		t.Fatalf("DropListed saw %d rows, want %d", len(seen), len(wantSeen))
+	}
+	for i, want := range wantSeen {
+		if seen[i] != want {
+			t.Errorf("DropListed row %d:\n got %+v\nwant %+v", i, seen[i], want)
+		}
+	}
+	// Job 111 ("Flutter Developer") was dropped before its detail request;
+	// jobs 76 and 88 were fetched.
+	wantURLs := []string{listEndpoint, detailBase + "76/detail", detailBase + "88/detail"}
+	if u := d.URLs(); strings.Join(u, " ") != strings.Join(wantURLs, " ") {
+		t.Fatalf("requested %v, want %v", u, wantURLs)
+	}
+	if stats.Prefiltered != 1 || stats.Fetched != 2 || len(got) != 2 {
+		t.Fatalf("stats=%+v len(got)=%d", stats, len(got))
+	}
+	// After detail fetch, job 88 has addressCountry "Pakistan" and is kept by only_locations.
+	var found88 bool
+	for _, p := range got {
+		if p.Key == "bh:sortitt:88" {
+			found88 = true
+			if p.Location != "Karachi, Sindh, Pakistan" {
+				t.Errorf("job 88 location = %q, want %q", p.Location, "Karachi, Sindh, Pakistan")
+			}
+			if why, drop := ex.Match(p); drop {
+				t.Errorf("job 88 dropped post-fetch (%s), want kept under only_locations", why)
+			}
+		}
+	}
+	if !found88 {
+		t.Fatalf("job 88 missing from returned postings: %+v", got)
+	}
+}
+
+func TestDropListedDefersRemoteExclusionForPlaceScopedPosting(t *testing.T) {
+	// A list row marked remote with city/state must not be dropped at list time
+	// under exclude.locations=["remote"] before detail supplies the full place.
+	list := `{"meta":{"totalCount":2},"result":[` +
+		`{"id":"1","jobOpeningName":"Backend Engineer","departmentLabel":"Eng","employmentStatusLabel":"Full-Time","isRemote":true,"locationType":"1","location":{"city":"Austin","state":"TX"}},` +
+		`{"id":"2","jobOpeningName":"Sales Intern","departmentLabel":"Sales","employmentStatusLabel":"Full-Time","isRemote":false,"locationType":"0","location":{"city":"Austin","state":"TX"}}` +
+		`]}`
+	details := map[string]string{
+		"1": detailJSON("1", `,"location":{"city":"Austin","state":"TX","addressCountry":"United States"}`),
+		"2": detailJSON("2", `,"location":{"city":"Austin","state":"TX","addressCountry":"United States"}`),
+	}
+	ex := config.Exclude{
+		Locations: []string{"remote"},
+		Titles:    []string{"intern"},
+	}
+	d := site(list, details, nil)
+	w := &waits{}
+	s := NewWith(d, Options{
+		Wait: w.wait,
+		DropListed: func(p posting.Posting) bool {
+			if p.Location != "" || p.Remote {
+				t.Errorf("DropListed saw Location=%q Remote=%v, want empty Location and Remote=false", p.Location, p.Remote)
+			}
+			_, drop := ex.Match(p)
+			return drop
+		},
+	}).(*source)
+	s.now = func() time.Time { return fixedNow }
+
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantURLs := []string{listEndpoint, detailBase + "1/detail"}
+	if u := d.URLs(); strings.Join(u, " ") != strings.Join(wantURLs, " ") {
+		t.Fatalf("requested %v, want %v", u, wantURLs)
+	}
+	if len(got) != 1 || got[0].Key != "bh:sortitt:1" || !got[0].Remote || got[0].Location != "Austin, TX, United States" {
+		t.Fatalf("got %+v", got)
+	}
+	// Post-fetch, place-scoped remote in Austin, TX, United States is judged by
+	// its place, not dropped by exclude.locations=["remote"].
+	if why, drop := ex.Match(got[0]); drop {
+		t.Errorf("place-scoped remote posting dropped post-fetch: %s", why)
+	}
+}
+
