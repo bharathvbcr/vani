@@ -905,7 +905,7 @@ function ensurePanel(reopen = false): void {
   extraEl.className = "extra";
   extraEl.append(relEl, missedBox, scrapeBox, listWrap);
   u.dock.append(h.el, extraEl);
-  u.drag(h.dragHandle);
+  u.drag(h.dragHandle, h.move);
   syncExtras();
   syncUndo();
 }
