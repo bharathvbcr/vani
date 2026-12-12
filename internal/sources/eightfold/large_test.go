@@ -451,3 +451,97 @@ func TestShortIsZeroWhenDetailFails(t *testing.T) {
 		t.Fatalf("stats %+v; want 1 report with Short == 0 on detail failure", *stats)
 	}
 }
+
+// Later pages reporting a lower count never shrink the pagination floor:
+// a zero count on pg > 0 still reads every served row, truncation past
+// shortfall(count) fails closed before any detail request, and a drop within
+// shortfall(count) succeeds with positive Stats.Short.
+func TestShrinkingCountFloor(t *testing.T) {
+	t.Run("count drops to zero on later pages while rows continue", func(t *testing.T) {
+		s, f, stats := sized(t, ids(25), 25, nil)
+		page := 0
+		s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+				if page > 0 {
+					f.count["t"] = 0
+				}
+				page++
+			}
+			return f.handle(r)
+		})
+		ps, err := s.List(context.Background(), board("t"))
+		if err != nil {
+			t.Fatalf("zero count on later page failed: %v", err)
+		}
+		st := (*stats)[0]
+		if len(ps) != 25 || st.Listed != 25 || st.Short != 0 {
+			t.Fatalf("got %d postings, stats %+v; want 25 listed and Short 0", len(ps), st)
+		}
+		if !accounted(st) {
+			t.Errorf("unaccounted: %+v", st)
+		}
+	})
+	t.Run("count shrinks with rows truncated past shortfall fails closed", func(t *testing.T) {
+		// Initial count=25 => shortfall(25)=1; page 1 shrinks count and rows to 15 (10 missing).
+		s, f, _ := sized(t, ids(25), 25, nil)
+		asked := detailCounter(s)
+		inner := s.d.(*srctest.Doer).Handler
+		page := 0
+		s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+				if page == 1 {
+					f.positions["t"] = ids(15)
+					f.count["t"] = 15
+				}
+				page++
+			}
+			return inner(r)
+		})
+		ps, err := s.List(context.Background(), board("t"))
+		if !errors.Is(err, ErrShape) || ps != nil {
+			t.Fatalf("got %d postings, err %v; want ErrShape and no postings", len(ps), err)
+		}
+		if len(*asked) != 0 {
+			t.Errorf("%d details asked after truncated shrinking count", len(*asked))
+		}
+	})
+	t.Run("count shrinks within shortfall with matching fewer rows reports Short", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			initial   int
+			shrunk    int
+			wantShort int
+			wantRet   int
+		}{
+			{name: "shrink by 1", initial: 25, shrunk: 24, wantShort: 1, wantRet: 24},
+			{name: "shrink by 2", initial: 200, shrunk: 198, wantShort: 2, wantRet: MaxDetails},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s, f, stats := sized(t, ids(tc.initial), tc.initial, nil)
+				page := 0
+				s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+					if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+						if page == 1 {
+							f.positions["t"] = ids(tc.shrunk)
+							f.count["t"] = tc.shrunk
+						}
+						page++
+					}
+					return f.handle(r)
+				})
+				ps, err := s.List(context.Background(), board("t"))
+				if err != nil {
+					t.Fatalf("shrink within shortfall failed: %v", err)
+				}
+				st := (*stats)[0]
+				if len(ps) != tc.wantRet || st.Listed != tc.shrunk || st.Short != tc.wantShort {
+					t.Fatalf("got %d postings, stats %+v; want %d returned, %d listed, Short %d",
+						len(ps), st, tc.wantRet, tc.shrunk, tc.wantShort)
+				}
+				if !accounted(st) {
+					t.Errorf("unaccounted: %+v", st)
+				}
+			})
+		}
+	})
+}
