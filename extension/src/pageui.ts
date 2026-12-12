@@ -398,7 +398,9 @@ export const PRIMARY_SELECTOR = [
   '[data-automation-id*="pagefooter" i] button'
 ].join(", ");
 /** Every button-like control that could carry primary wording (Next, Continue, Submit...): read for its wording before its rectangle. */
-export const WORDED_SELECTOR = 'button, input[type="button" i], [role="button"]';
+// Image submit inputs (<input type="image" aria-label="Submit">) are read by wording here too: the secondary BUTTON_SELECTOR
+// pass can be skipped, so a primary action must never be findable only through it.
+export const WORDED_SELECTOR = 'button, input[type="button" i], input[type="image" i], [role="button"]';
 export const BUTTON_SELECTOR = 'button, input[type="button" i], input[type="reset" i], input[type="image" i], [role="button"], a[href]';
 export const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
 /** On-screen elements weighed per pass (the bound); the most elements one pass walks (a wording read each); and the rectangle reads one check makes in all, on screen or not. */

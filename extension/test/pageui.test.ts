@@ -912,6 +912,17 @@ describe("scanControls", () => {
   });
 });
 
+describe("primary passes cover every control the skipped secondary pass could rate primary", () => {
+  test("image submit inputs are in a primary pass, so skipping BUTTON_SELECTOR never hides them", () => {
+    const parts = (s: string) => s.split(",").map(p => p.trim());
+    const primaryPasses = new Set([...parts(PRIMARY_SELECTOR), ...parts(WORDED_SELECTOR)]);
+    // Reset inputs never submit, and links are only tie-breakers when styled as buttons.
+    const secondaryOnly = parts(BUTTON_SELECTOR).filter(p => !primaryPasses.has(p));
+    expect(secondaryOnly.sort()).toEqual(['a[href]', 'input[type="reset" i]']);
+    expect(parts(WORDED_SELECTOR)).toContain('input[type="image" i]');
+  });
+});
+
 describe("scanBars and visibility lifecycle", () => {
   test("scanBars calls getComputedStyle at most once per shared ancestor across all six hit-test points", () => {
     const { doc } = fakeDoc();
