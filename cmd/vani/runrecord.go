@@ -225,25 +225,29 @@ type nearDupSummary struct {
 	// counts the job-board postings whose related-company candidates were
 	// capped, and RelatedSkipped those whose related-company lookup the
 	// generic-name guard cut (not "no match"). Additive.
-	Subjects                int `json:"subjects,omitempty"`
-	DigestedBoardSubjects   int `json:"digested_board_subjects,omitempty"`
-	DigestedBoardDuplicates int `json:"digested_board_duplicates,omitempty"`
-	DigestedBoardKept       int `json:"digested_board_kept,omitempty"`
-	DigestedBoardWaiting    int `json:"digested_board_waiting,omitempty"`
-	PlaceWidened            int `json:"place_widened,omitempty"`
-	PlaceFitWidened         int `json:"place_fit_widened,omitempty"`
-	CompanyWidened          int `json:"company_widened,omitempty"`
-	TextWidened             int `json:"text_widened,omitempty"`
-	TitleWidened            int `json:"title_widened,omitempty"`
-	AgencyFolds             int `json:"agency_folds,omitempty"`
-	ExcerptFolds            int `json:"excerpt_folds,omitempty"`
-	ExactRoleRescued        int `json:"exact_role_rescued,omitempty"`
-	RelatedCapped           int `json:"related_capped,omitempty"`
-	RelatedSkipped          int `json:"related_skipped,omitempty"`
-	WrongWayRepaired        int `json:"wrong_way_repaired,omitempty"`
+	Subjects                   int `json:"subjects,omitempty"`
+	DigestedBoardSubjects      int `json:"digested_board_subjects,omitempty"`
+	DigestedBoardDuplicates    int `json:"digested_board_duplicates,omitempty"`
+	DigestedBoardKept          int `json:"digested_board_kept,omitempty"`
+	DigestedBoardWaiting       int `json:"digested_board_waiting,omitempty"`
+	DigestedEmployerSubjects   int `json:"digested_employer_subjects,omitempty"`
+	DigestedEmployerDuplicates int `json:"digested_employer_duplicates,omitempty"`
+	DigestedEmployerKept       int `json:"digested_employer_kept,omitempty"`
+	DigestedEmployerWaiting    int `json:"digested_employer_waiting,omitempty"`
+	PlaceWidened               int `json:"place_widened,omitempty"`
+	PlaceFitWidened            int `json:"place_fit_widened,omitempty"`
+	CompanyWidened             int `json:"company_widened,omitempty"`
+	TextWidened                int `json:"text_widened,omitempty"`
+	TitleWidened               int `json:"title_widened,omitempty"`
+	AgencyFolds                int `json:"agency_folds,omitempty"`
+	ExcerptFolds               int `json:"excerpt_folds,omitempty"`
+	ExactRoleRescued           int `json:"exact_role_rescued,omitempty"`
+	RelatedCapped              int `json:"related_capped,omitempty"`
+	RelatedSkipped             int `json:"related_skipped,omitempty"`
+	WrongWayRepaired           int `json:"wrong_way_repaired,omitempty"`
 	// WorkedOnUnread names the owner's-work checks that could not run (a store
-	// not read protected every digested job-board posting). A check that could
-	// not run makes the run need attention; it is not a pass. Additive.
+	// not read protected every digested posting). A check that could not run
+	// makes the run need attention; it is not a pass. Additive.
 	WorkedOnUnread string `json:"worked_on_unread,omitempty"`
 	// WorkedOnTolerated names the owner's-work stores read in part by key
 	// (a line another schema wrote, or a store its own reader refused): every
@@ -270,7 +274,9 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		Partial: nd.Partial, SimilarityErrors: nd.SimilarityErrors, SimilaritySkipped: nd.SimilaritySkipped,
 		SimilarityFirstError: oneLine(nd.SimilarityFirstError, maxStageNote), SimilarityNoData: nd.SimilarityNoData,
 		Subjects: nd.Subjects, DigestedBoardSubjects: nd.DigestedBoardSubjects, DigestedBoardDuplicates: nd.DigestedBoardDuplicates,
-		DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting, PlaceWidened: nd.PlaceWidened,
+		DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting,
+		DigestedEmployerSubjects: nd.DigestedEmployerSubjects, DigestedEmployerDuplicates: nd.DigestedEmployerDuplicates,
+		DigestedEmployerKept: nd.DigestedEmployerKept, DigestedEmployerWaiting: nd.DigestedEmployerWaiting, PlaceWidened: nd.PlaceWidened,
 		PlaceFitWidened: nd.PlaceFitWidened, CompanyWidened: nd.CompanyWidened, TextWidened: nd.TextWidened, TitleWidened: nd.TitleWidened,
 		AgencyFolds: nd.AgencyFolds, ExcerptFolds: nd.ExcerptFolds, ExactRoleRescued: nd.ExactRoleRescued,
 		RelatedCapped: nd.RelatedCapped, RelatedSkipped: nd.RelatedSkipped, WrongWayRepaired: nd.WrongWayRepaired,

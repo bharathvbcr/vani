@@ -233,9 +233,9 @@ func TestNearDupNeverDemotesAMarkedOrDigestedPosting(t *testing.T) {
 			t.Fatalf("annotations %v", got)
 		}
 	})
-	// An employer's digested posting was already shown: it is indexed (a
-	// survivor for later postings) but never demoted or annotated, even when it
-	// is the later of two identical postings.
+	// An employer's digested posting was already shown: it is a fold-only
+	// subject that waits when its only strict match is not yet digested, so it
+	// is neither demoted nor annotated.
 	t.Run("digested", func(t *testing.T) {
 		l := openLedger(t)
 		first := ndAdd(t, l, "1", "Acme", "Engineer", "Remote", jd, t0)
@@ -245,7 +245,7 @@ func TestNearDupNeverDemotesAMarkedOrDigestedPosting(t *testing.T) {
 		}
 		before := l.All()
 		rep := annotate(t, l, t1, NearDupOptions{})
-		if rep.Records != 2 || rep.Subjects != 1 || rep.Examined != 1 || rep.Written != 0 || !reflect.DeepEqual(l.All(), before) {
+		if rep.Records != 2 || rep.Subjects != 2 || rep.DigestedEmployerSubjects != 1 || rep.DigestedEmployerWaiting != 1 || rep.Examined != 2 || rep.Written != 0 || !reflect.DeepEqual(l.All(), before) {
 			t.Fatalf("report %+v", rep)
 		}
 		wantLive(t, l, first)
@@ -553,8 +553,11 @@ func TestNearDupTitleMatchesPrioritizesLocationBeforeCap(t *testing.T) {
 				t0.Add(time.Duration(decoys+1)*time.Second), posting.Digested)
 			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Software Engineer", tc.copyLoc, jd, t1, posting.Digested)
 			rep := annotate(t, l, t1, NearDupOptions{})
-			if rep.CandidatesCapped != 1 || rep.Duplicates != 1 {
-				t.Fatalf("report %+v, want 1 capped and 1 duplicate", rep)
+			// The copy's lookup is capped; since PR #180 the digested employer
+			// decoys are subjects too (subjDigestedEmployer) and the later ones
+			// cap their own lookups, so the count is at least 1.
+			if rep.CandidatesCapped < 1 || rep.Duplicates != 1 {
+				t.Fatalf("report %+v, want the copy's lookup capped and 1 duplicate", rep)
 			}
 			wantDuplicate(t, l, copyK, twin)
 			if got := rec(t, l, copyK).Annotations[AnnDupMethod]; got != tc.wantMethod {

@@ -146,7 +146,7 @@ func TestNearDupOpenPostingsAreDecidedBeforeDigestedOnes(t *testing.T) {
 	shown := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t0.Add(time.Minute), posting.Digested)
 	fresh := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
 	rep, err := AnnotateNearDuplicates(ctx, l, t1, NearDupOptions{Deadline: -time.Second})
-	if err != nil || !rep.Partial || rep.Examined != 1 || rep.Subjects != 2 || rep.DigestedBoardDuplicates != 0 {
+	if err != nil || !rep.Partial || rep.Examined != 2 || rep.Subjects != 3 || rep.DigestedBoardDuplicates != 0 {
 		t.Fatalf("spent deadline: %+v %v", rep, err)
 	}
 	wantDuplicate(t, l, fresh, own)
@@ -400,25 +400,28 @@ func TestNearDupAsksWorkedOnOnlyForWouldBeDuplicates(t *testing.T) {
 }
 
 // decideOrder: the open subjects newest first seen first, then the digested
-// job-board subjects newest first; a tie on first seen goes to the larger
-// key, and a repeated key with the same first seen to the later index. A
-// posting that is not a subject is left out.
+// job-board subjects newest first, then the digested employer subjects newest
+// first; a tie on first seen goes to the larger key, and a repeated key with
+// the same first seen to the later index. A posting that is not a subject is
+// left out.
 func TestDecideOrder(t *testing.T) {
 	r := func(k string, at time.Time, s subjKind) *dupRec {
 		return &dupRec{rec: ledger.Record{Key: posting.Key(k), FirstSeen: at}, subj: s}
 	}
 	recs := []*dupRec{
-		r("gh:acme:1", t0, notSubject),                          // 0
-		r("gh:acme:2", t0, subjOpen),                            // 1
-		r("gh:acme:3", t1, subjOpen),                            // 2
-		r("dc:dice:1", t0, subjDigestedBoard),                   // 3
-		r("gh:acme:4", t1, subjOpen),                            // 4: ties 2 on first seen, larger key
-		r("dc:dice:2", t1, subjDigestedBoard),                   // 5
-		r("dc:dice:2", t1, subjDigestedBoard),                   // 6: a repeated key
-		r("gh:acme:5", t0.Add(time.Minute), notSubject),         // 7
-		r("dc:dice:0", t0.Add(-time.Minute), subjDigestedBoard), // 8
+		r("gh:acme:1", t0, notSubject),                             // 0
+		r("gh:acme:2", t0, subjOpen),                               // 1
+		r("gh:acme:3", t1, subjOpen),                               // 2
+		r("dc:dice:1", t0, subjDigestedBoard),                      // 3
+		r("gh:acme:4", t1, subjOpen),                               // 4: ties 2 on first seen, larger key
+		r("dc:dice:2", t1, subjDigestedBoard),                      // 5
+		r("dc:dice:2", t1, subjDigestedBoard),                      // 6: a repeated key
+		r("gh:acme:5", t0.Add(time.Minute), subjDigestedEmployer),  // 7
+		r("dc:dice:0", t0.Add(-time.Minute), subjDigestedBoard),    // 8
+		r("gh:acme:6", t1, subjDigestedEmployer),                   // 9
+		r("gh:acme:0", t0.Add(-time.Minute), subjDigestedEmployer), // 10
 	}
-	if got, want := decideOrder(recs), []int{4, 2, 1, 6, 5, 3, 8}; !reflect.DeepEqual(got, want) {
+	if got, want := decideOrder(recs), []int{4, 2, 1, 6, 5, 3, 8, 9, 7, 10}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("order %v, want %v", got, want)
 	}
 	if got := decideOrder(nil); len(got) != 0 {
@@ -451,7 +454,7 @@ func TestNearDupRealDeadlineCutsBeforeTheDigestedSubjects(t *testing.T) {
 		return false
 	}
 	rep, err := AnnotateNearDuplicates(ctx, l, t1, NearDupOptions{Deadline: deadline, Protected: protected})
-	if err != nil || !rep.Partial || rep.Examined != 2 || rep.Duplicates != 2 || rep.DigestedBoardDuplicates != 0 || rep.Written != 2 {
+	if err != nil || !rep.Partial || rep.Examined != 3 || rep.Duplicates != 2 || rep.DigestedBoardDuplicates != 0 || rep.Written != 2 {
 		t.Fatalf("cut run: %+v %v", rep, err)
 	}
 	wantDuplicate(t, l, newest, own)
