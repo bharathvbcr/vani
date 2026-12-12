@@ -94,7 +94,7 @@ beforeAll(async () => {
     scripting: { executeScript: async () => [] },
     commands: { onCommand: on },
   };
-  await import("../src/background");
+  await import("../src/background.ts?draft-suggest-jarvis");
 });
 
 afterAll(() => {
