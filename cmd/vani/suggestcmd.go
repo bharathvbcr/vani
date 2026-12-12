@@ -18,7 +18,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/suggest"
-	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
@@ -92,8 +91,12 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if err != nil {
 		return nil, codeConfig, err
 	}
+	hasIdentifying, code, err := e.loadIdentifyingMatcher(ctx, cfg, "suggest")
+	if err != nil {
+		return nil, code, err
+	}
 	var d pageDrafter
-	dr, code, err := e.drafterWith(ctx, cfg, p, 0)
+	dr, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, hasIdentifying)
 	switch {
 	case err == nil:
 		d = dr
@@ -106,15 +109,11 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	default:
 		return nil, code, err
 	}
-	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
-	if err != nil {
-		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
-	}
 	router, err := suggestDecider(w, p)
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, HasIdentifying: ownerWordsMatcher(words), Record: e.recordOutcome}.Run(ctx, req)
+	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, HasIdentifying: hasIdentifying, Record: e.recordOutcome}.Run(ctx, req)
 	if err != nil {
 		code := draft.CodeProvider
 		if errors.Is(err, suggest.ErrBadRequest) {

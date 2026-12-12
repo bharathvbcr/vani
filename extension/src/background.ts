@@ -15,7 +15,9 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, senderContext } from "./messages";
+import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
+import { loadReviewContacts, readGet } from "./contacts";
+import { bankIdentifyingWords } from "./privacy";
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -25,7 +27,7 @@ import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
-import { budgeted } from "./nativewait";
+import { askWithin, budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import {
   CONFIRM_WAIT_MS,
@@ -121,6 +123,25 @@ function contactsImported(reply: unknown): boolean {
   const r = replyRecord(reply);
   if (r === null || typeof r.code === "string" || typeof r.error === "string") return false;
   return Array.isArray(r.stored) ? r.stored.length > 0 : r.stored === true;
+}
+
+const CONTAINMENT_CONTACTS_BUDGET_MS = 15_000;
+
+/**
+ * Load Jarvis catalog contacts at the background trust boundary using only `contacts.get`.
+ * Fails closed when Jarvis is configured and unreachable; returns `{ ok: true, contacts: {} }` when Jarvis is absent.
+ */
+async function loadBackgroundContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
+  const until = Date.now() + CONTAINMENT_CONTACTS_BUDGET_MS;
+  return loadReviewContacts(async key => {
+    if (contactsUnsupported) return readGet(contactsUnsupported);
+    const reply = await askWithin(until, budgetMs => {
+      const call = budgeted(native, budgetMs);
+      return call({ op: "contacts", request: { op: "get", key } }, 8_000);
+    });
+    if (isContactsUnsupported(reply)) contactsUnsupported = reply;
+    return readGet(reply);
+  });
 }
 
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -1096,20 +1117,48 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "draft": {
       // Messages cross a trust boundary (a compromised page can't send these,
-      // but a buggy content script can): re-check the shape here and scrub
-      // contact-shaped tokens before leaving the browser.
+      // but a buggy content script can): re-check the shape here and enforce
+      // bank + Jarvis identifying-word scrubbing before leaving the browser.
+      let held: Bank;
+      try {
+        held = await loadBank();
+      } catch {
+        return { ok: false, code: "unavailable", error: "Draft cancelled: could not read your saved answers." };
+      }
+      const loadedContacts = await loadBackgroundContacts();
+      if (!loadedContacts.ok) {
+        return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
+      }
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
       const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
       const r = await draft(safe.question, safe.job,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
-        typeof msg.attempt === "number" ? msg.attempt : 0);
+        typeof msg.attempt === "number" ? msg.attempt : 0,
+        held,
+        loadedContacts.contacts);
       // The user sees our explanation; the host's own text is kept only where it adds detail.
-      if (!r.ok && r.code !== "provider" && r.code !== "bad_request") return { ...r, error: draftHelp(r) };
+      if (!r.ok && r.code !== "provider" && r.code !== "bad_request" && r.code !== "unavailable") return { ...r, error: draftHelp(r) };
       return r;
     }
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
+      if (msg.kind === "draft" || msg.kind === "suggest") {
+        let held: Bank;
+        try {
+          held = await loadBank();
+        } catch {
+          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your saved answers.`, code: "unavailable" };
+        }
+        const loadedContacts = await loadBackgroundContacts();
+        if (!loadedContacts.ok) {
+          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
+        }
+        const idents = bankIdentifyingWords(held, loadedContacts.contacts);
+        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
+        if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
+        return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request });
+      }
       return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) });
     }
     case "jobPoll":
