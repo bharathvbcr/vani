@@ -672,10 +672,10 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 		wait := backoff(attempt)
 		ra, hasRA := retryAfter(hdr, now())
 		switch {
-		case stretch:
-			wait = maxRetryWait
 		case hasRA && ra > maxRetryWait:
 			return Exchange{}, giveUp(fmt.Sprintf("asked to retry after %s, over the %s limit", ra.Round(time.Second), maxRetryWait))
+		case stretch:
+			wait = maxRetryWait
 		case hasRA && ra > 0:
 			wait = ra
 		case hasRA && attempt == 0:
