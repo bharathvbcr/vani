@@ -323,4 +323,3 @@ func TestDigestSuppressesDeferredScrapes(t *testing.T) {
 		t.Fatalf("deferred scrape appeared in digest markdown:\n%s", md)
 	}
 }
-

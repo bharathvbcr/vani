@@ -561,4 +561,3 @@ func (e *evictedLedger) Append(ctx context.Context, ev ledger.Event) error {
 	}
 	return e.Ledger.Append(ctx, ev)
 }
-

@@ -436,4 +436,3 @@ func TestExpireScrapesDeferralStaysPartialStaleInVisibilityAndAdvance(t *testing
 		t.Fatalf("Advance paused = %d (live %d), want 1 (live 1)", advRep.Paused, advRep.PausedLive)
 	}
 }
-
