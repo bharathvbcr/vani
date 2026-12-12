@@ -277,7 +277,9 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   };
   const first = await ask();
   if (first.result.asked > 0) return first.result;
-  if (opts.idempotent === false && first.probedCount > 0) return first.result;
+  // A non-idempotent request that a live frame may have taken is never resent; with no frame answering, that is a failure,
+  // not an empty success (a Save would otherwise report "Saved 0 answers").
+  if (opts.idempotent === false && first.probedCount > 0) throw new Error("the page's frame went away before answering; not resent");
   await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files: ["content.js"] }), timeoutMs, "starting Vani on the page");
   const second = await ask();
   if (second.result.asked === 0) throw new Error("Vani could not start on this page");

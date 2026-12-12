@@ -355,10 +355,10 @@ describe("attachResume and tabId across frames", () => {
     const calls2 = fakeChrome([
       { id: 0, script: true, reply: async () => { throw new Error("Unrecognized browser disconnect"); } },
     ]);
-    const r2 = await toFrames<CaptureReply>({ type: "capture" }, { ...none, idempotent: false });
+    // No frame answered, so the call fails loud instead of returning an empty result a caller would read as success.
+    await expect(toFrames<CaptureReply>({ type: "capture" }, { ...none, idempotent: false })).rejects.toThrow(/not resent/);
     expect(calls2.injected).toBe(0);
     expect(calls2.sent).toEqual([0]);
-    expect(r2.gone).toEqual([0]);
 
     // A fresh page with no live frames still injects content.js once and sends.
     const calls3 = fakeChrome([
