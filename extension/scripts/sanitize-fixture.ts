@@ -81,8 +81,13 @@ const CREDIT_CARD_RE = /\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6011)[ -]?\d{4}[ -]?\
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const PHONE_RE = /(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)/g;
 
+// An attribute name starts after whitespace, a quote or the tag's own name, never after "-" or ":": `\b` alone lets
+// "value" match inside "data-value" or "aria-value", which read (and cleared) the wrong attribute.
+const ATTR_START = String.raw`(?<![\w:-])`;
+
 function attrValue(tag: string, name: string): string | null {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>"'=]+))`, "i");
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`${ATTR_START}${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>"'=]+))`, "i");
   const m = tag.match(re);
   return m ? (m[1] ?? m[2] ?? m[3] ?? "") : null;
 }
@@ -221,7 +226,7 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
       const val = attrValue(tag, "value");
       if (val !== null && val.length > 0) {
         stats.valuesCleared++;
-        return tag.replace(/\bvalue\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, 'value=""');
+        return tag.replace(/(?<![\w:-])value\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, 'value=""');
       }
     }
     return tag;

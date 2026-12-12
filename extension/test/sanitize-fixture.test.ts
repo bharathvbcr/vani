@@ -230,3 +230,28 @@ describe("sanitize-fixture", () => {
     }
   });
 });
+
+describe("sanitize-fixture attribute-name boundaries", () => {
+  test("a data-value attribute before value neither hides nor absorbs the real prefilled value", () => {
+    const emptyFirst = `<form><input type="text" name="full_name" data-value="" value="Jane Candidate"></form>`;
+    expect(scanFixtureViolations(emptyFirst).some(v => v.kind === "pii")).toBe(true);
+    const a = sanitizeHtml(emptyFirst, { rejectViolations: false });
+    expect(a.html).not.toContain("Jane Candidate");
+    expect(a.html).toContain('data-value=""');
+    expect(a.violations).toEqual([]);
+
+    const fullFirst = `<form><input type="text" name="full_name" data-value="opt-1" value="Jane Candidate"></form>`;
+    const b = sanitizeHtml(fullFirst, { rejectViolations: false });
+    expect(b.html).not.toContain("Jane Candidate");
+    expect(b.html).toContain('data-value="opt-1"');
+    expect(b.violations).toEqual([]);
+  });
+
+  test("choice inputs keep their value even next to data-value", () => {
+    const raw = `<form><input type="radio" name="relocate" data-value="r" value="yes"><input type="checkbox" name="agree" aria-value="1" value="on"></form>`;
+    const res = sanitizeHtml(raw);
+    expect(res.html).toContain('value="yes"');
+    expect(res.html).toContain('value="on"');
+    expect(res.stats.valuesCleared).toBe(0);
+  });
+});
