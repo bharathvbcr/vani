@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/letterstore"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
@@ -405,8 +406,10 @@ func neardupSeedPosting(t *testing.T, led *ledger.File, p posting.Posting, st po
 
 // End-to-end carryover through AnnotateNearDuplicates: a digested job-board
 // copy holding only a current re-triage reading transfers it to its digested
-// employer survivor and folds, clearing provenance hashes when descriptions
-// differ and preserving them when they match.
+// employer survivor and folds, preserving rd.Text verbatim, keeping teacher
+// provenance and marking survTriage only when rendered hashes match, and
+// surfacing stale carried-over readings as text_changed so RankContext.SlotFor
+// ignores them.
 func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Hour)
@@ -414,7 +417,7 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 	fixHash := strings.Repeat("b", 64)
 	promptHash := strings.Repeat("c", 64)
 
-	runCase := func(t *testing.T, copyDesc, survDesc string, wantProv bool) {
+	runCase := func(t *testing.T, copyLoc, copyDesc, survLoc, survDesc string, wantCurrent bool) {
 		t.Helper()
 		state := t.TempDir()
 		led, err := ledger.Open(filepath.Join(state, "ledger"))
@@ -423,9 +426,15 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		}
 		defer led.Close()
 
-		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: survDesc}
-		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: copyDesc}
-		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: survLoc, Description: survDesc}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: copyLoc, Description: copyDesc}
+		if err := led.Append(context.Background(), ledger.Event{
+			V: ledger.SchemaVersion, At: t0, Key: surv.Key, Status: posting.Digested, Posting: &surv,
+			Annotations: map[string]string{ledger.AnnTriagePrefix + "role_fit": "partial_fit"},
+			Reason:      "seed",
+		}); err != nil {
+			t.Fatal(err)
+		}
 		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
 
 		orig := manualtriage.Reading{
@@ -467,31 +476,77 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		if !ok {
 			t.Fatalf("survivor %s has no carried-over reading", surv.Key)
 		}
-		if got.Key != surv.Key || got.Text != manualtriage.TextSHA256(surv) || got.Model != orig.Model || !got.At.Equal(orig.At) || got.Prompt != orig.Prompt {
+		if got.Key != surv.Key || got.Text != orig.Text || got.Model != orig.Model || !got.At.Equal(orig.At) || got.Prompt != orig.Prompt {
 			t.Fatalf("carried reading mismatch:\ngot  %+v\norig %+v", got, orig)
 		}
 		if got.Slots["role_fit"] != "strong_fit" || got.Slots["seniority"] != "senior" {
 			t.Fatalf("slots not preserved: %v", got.Slots)
 		}
-		if wantProv {
+		survRec, ok := led.Get(surv.Key)
+		if !ok {
+			t.Fatalf("missing survivor %s", surv.Key)
+		}
+		ms, manualFn, warn := manualReadings(state)
+		if warn != "" {
+			t.Fatalf("manualReadings warn: %q", warn)
+		}
+		rc := jobinsight.RankContext{Manual: manualFn}
+		slot := rc.SlotFor(survRec, "role_fit")
+		view := ms.view(survRec)
+		if view == nil {
+			t.Fatalf("manualReadingSet.view(%s) = nil", surv.Key)
+		}
+		w.mu.Lock()
+		hasSurvTriage := w.survTriage[surv.Key]
+		w.mu.Unlock()
+		if wantCurrent {
+			if got.StateOf(surv, false) != manualtriage.Current {
+				t.Fatalf("expected Current state, got %q", got.StateOf(surv, false))
+			}
 			if got.TextSHA256 != provHash || got.FixtureSHA != fixHash || got.PromptHash != promptHash {
 				t.Fatalf("expected provenance preserved, got %+v", got)
 			}
+			if !hasSurvTriage {
+				t.Fatal("expected survTriage marked true for current carried-over reading")
+			}
+			if slot.Backend != jobinsight.BackendManual || slot.Value != "strong_fit" {
+				t.Fatalf("SlotFor = %+v, want manual strong_fit", slot)
+			}
+			if !view.Current || view.StaleReason != "" {
+				t.Fatalf("view = %+v, want Current=true StaleReason=''", view)
+			}
 		} else {
+			if got.StateOf(surv, false) != manualtriage.TextChanged {
+				t.Fatalf("expected TextChanged state, got %q", got.StateOf(surv, false))
+			}
 			if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
-				t.Fatalf("expected provenance cleared when descriptions differ, got %+v", got)
+				t.Fatalf("expected provenance cleared when rendered text differs, got %+v", got)
+			}
+			if hasSurvTriage {
+				t.Fatal("survTriage unexpectedly marked true for stale carried-over reading")
+			}
+			if slot.Backend == jobinsight.BackendManual || slot.Value != "partial_fit" {
+				t.Fatalf("SlotFor = %+v, want stale manual reading ignored (fallback partial_fit)", slot)
+			}
+			if view.Current || view.StaleReason != string(manualtriage.TextChanged) {
+				t.Fatalf("view = %+v, want Current=false StaleReason=%q", view, manualtriage.TextChanged)
 			}
 		}
 	}
 
-	t.Run("identical descriptions preserve provenance", func(t *testing.T) {
+	t.Run("identical rendered text preserves hash, currency, and provenance", func(t *testing.T) {
 		jd := neardupTestJD("exact match")
-		runCase(t, jd, jd, true)
+		runCase(t, "Remote", jd, "Remote", jd, true)
 	})
 
-	t.Run("different descriptions clear provenance", func(t *testing.T) {
+	t.Run("different descriptions preserve copy hash, clear provenance, and mark text_changed", func(t *testing.T) {
 		base := neardupTestJD("")
-		runCase(t, base+" Apply via Dice today.", base, false)
+		runCase(t, "Remote", base+" Apply via Dice today.", "Remote", base, false)
+	})
+
+	t.Run("different locations with identical description clear provenance and mark text_changed", func(t *testing.T) {
+		jd := neardupTestJD("exact body")
+		runCase(t, "United States", jd, "Denver, CO", jd, false)
 	})
 
 	t.Run("two copies targeting same survivor do not overwrite", func(t *testing.T) {

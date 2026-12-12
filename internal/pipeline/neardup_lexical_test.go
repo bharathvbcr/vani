@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -202,47 +203,79 @@ func TestNearDupExcerptContainmentAndBoilerplateDefense(t *testing.T) {
 	})
 }
 
-// Staffing-agency copies under unrelated company names fold onto employer
-// postings via the bounded text-first rare-shingle index with dup.method set
-// to board-text-fit and dup.widened including agency.
+// Staffing-agency matches under unrelated company names are annotated as
+// duplicate candidates (AnnDupCandidateOf, AnnDupScore, and AnnDupContainment
+// when matched by containment) and never demoted to posting.Duplicate (Rule 7).
 func TestNearDupStaffingAgencyTextFirstMatch(t *testing.T) {
 	jd := words("duty", 120)
 
-	t.Run("staffing agency copy folds with board-text-fit and agency tag", func(t *testing.T) {
-		l := openLedger(t)
-		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
-		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "United States", jd, t1, posting.Digested)
+	for _, st := range []posting.Status{posting.Live, posting.Digested} {
+		t.Run("staffing agency "+string(st)+" copy is annotated as candidate", func(t *testing.T) {
+			l := openLedger(t)
+			own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "United States", jd, t1, st)
 
-		rep := annotate(t, l, t1, NearDupOptions{})
-		if rep.Duplicates != 1 || rep.AgencyFolds != 1 || rep.CompanyWidened != 0 {
-			t.Fatalf("report %+v", rep)
-		}
-		wantDuplicate(t, l, copyK, own)
-		r := rec(t, l, copyK)
-		if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit || r.Annotations[AnnDupWidened] != "agency" {
-			t.Fatalf("annotations %v, want method=%q widened=%q", r.Annotations, DupMethodBoardTextFit, "agency")
-		}
-		rerunWritesNothing(t, l, NearDupOptions{})
-	})
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.CompanyWidened != 0 || rep.Candidates != 1 {
+				t.Fatalf("report %+v", rep)
+			}
+			r := wantStatus(t, l, copyK, st)
+			if r.Annotations[AnnDupCandidateOf] != string(own) || r.Annotations[AnnDupScore] != "1.00" {
+				t.Fatalf("annotations %v, want candidate_of=%q score=1.00", r.Annotations, own)
+			}
+			if r.Annotations[AnnDupMethod] != "" || r.Annotations[AnnDupContainment] != "" {
+				t.Fatalf("unexpected fold/containment annotations %v", r.Annotations)
+			}
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+	}
 
-	t.Run("staffing agency wrapped text folds with text,agency", func(t *testing.T) {
+	t.Run("staffing agency wrapped text annotates candidate with containment", func(t *testing.T) {
 		l := openLedger(t)
 		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
 		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Austin, Texas, USA", words("agencywrap", 80)+jd, t1, posting.Digested)
 
 		rep := annotate(t, l, t1, NearDupOptions{})
-		if rep.Duplicates != 1 || rep.AgencyFolds != 1 || rep.TextWidened != 1 {
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.TextWidened != 0 || rep.Candidates != 1 {
 			t.Fatalf("report %+v", rep)
 		}
-		wantDuplicate(t, l, copyK, own)
-		r := rec(t, l, copyK)
-		if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit || !strings.Contains(r.Annotations[AnnDupWidened], "agency") || !strings.Contains(r.Annotations[AnnDupWidened], "text") {
-			t.Fatalf("annotations %v", r.Annotations)
+		r := wantStatus(t, l, copyK, posting.Digested)
+		if r.Annotations[AnnDupCandidateOf] != string(own) || r.Annotations[AnnDupScore] == "" || r.Annotations[AnnDupContainment] == "" {
+			t.Fatalf("annotations %v, want candidate_of=%q score and containment populated", r.Annotations, own)
+		}
+		if r.Annotations[AnnDupMethod] != "" {
+			t.Fatalf("unexpected dup.method %q", r.Annotations[AnnDupMethod])
 		}
 		rerunWritesNothing(t, l, NearDupOptions{})
 	})
 
-	t.Run("cross-country, unplaceable region, conflicting city, seniority, and low overlap never fold", func(t *testing.T) {
+	t.Run("staffing agency candidate remains eligible for optional similarity scoring", func(t *testing.T) {
+		for _, st := range []posting.Status{posting.Live, posting.Digested} {
+			t.Run(string(st), func(t *testing.T) {
+				l := openLedger(t)
+				own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
+				copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "United States", jd, t1, st)
+				calls := 0
+				opt := NearDupOptions{
+					Similarity: func(context.Context, string, string) (float64, bool, error) {
+						calls++
+						return 0.935, true, nil
+					},
+				}
+				rep := annotate(t, l, t1, opt)
+				if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Candidates != 1 || calls != 1 {
+					t.Fatalf("report %+v calls=%d", rep, calls)
+				}
+				r := wantStatus(t, l, copyK, st)
+				if r.Annotations[AnnDupCandidateOf] != string(own) || r.Annotations[AnnDupScore] != "1.00" || r.Annotations[AnnDupCosine] != "0.935" {
+					t.Fatalf("annotations %v", r.Annotations)
+				}
+				rerunWritesNothing(t, l, opt)
+			})
+		}
+	})
+
+	t.Run("cross-country, unplaceable region, conflicting city, seniority, and low overlap never match", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, empLoc, boardTitle, boardLoc, boardDesc string
 		}{
@@ -258,10 +291,11 @@ func TestNearDupStaffingAgencyTextFirstMatch(t *testing.T) {
 				ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", tc.empLoc, jd, t0, posting.Digested)
 				copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", tc.boardTitle, tc.boardLoc, tc.boardDesc, t1, posting.Digested)
 				rep := annotate(t, l, t1, NearDupOptions{})
-				if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
-					t.Fatalf("%s folded unexpectedly: %+v", tc.name, rep)
+				if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Candidates != 0 {
+					t.Fatalf("%s matched unexpectedly: %+v", tc.name, rep)
 				}
 				wantStatus(t, l, copyK, posting.Digested)
+				wantNoDupAnnotations(t, l, copyK)
 			})
 		}
 	})
@@ -276,7 +310,7 @@ func TestNearDupStaffingAgencyTextFirstMatch(t *testing.T) {
 		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "StaffingCo", "Engineer", "Austin, TX", boiler, t1, posting.Digested)
 		rep := annotate(t, l, t1, NearDupOptions{})
 		// All shingles in boiler exceeded nearDupAgencyMaxBucket and were dropped.
-		if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Compared != 0 {
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Candidates != 0 || rep.Compared != 0 {
 			t.Fatalf("wide boilerplate bucket was not dropped: %+v", rep)
 		}
 		wantStatus(t, l, copyK, posting.Digested)
@@ -284,8 +318,8 @@ func TestNearDupStaffingAgencyTextFirstMatch(t *testing.T) {
 }
 
 // Protected, WorkedOn, and undigested-survivor guards hold across all newly
-// widened fold paths (exact-role rescue, normalized role, non-opening excerpt,
-// and staffing-agency board-text-fit).
+// widened fold paths (exact-role rescue, normalized role, and non-opening
+// excerpt).
 func TestNearDupGuardsHoldForAllNewPaths(t *testing.T) {
 	jd := words("duty", 120)
 	fullEmp := words("intro", 220) + words("rolebody", 140) + words("tail", 540)
@@ -299,7 +333,6 @@ func TestNearDupGuardsHoldForAllNewPaths(t *testing.T) {
 		{"exact-role rescue", "Acme", "Software Engineer (ML Platform)", jd, "Acme", "Software Engineer - ML Platform", jd, true},
 		{"normalized role", "Acme", "Senior Software Engineer", jd, "Acme", "URGENT: Sr. Software Engineer", jd, true},
 		{"non-opening excerpt", "Acme", "Engineer", fullEmp, "Acme", "Engineer", words("rolebody", 140), true},
-		{"staffing agency", "Acme", "Senior Software Engineer", jd, "Apex Staffing Partners", "Senior Software Engineer", jd, false},
 	}
 
 	for _, p := range paths {

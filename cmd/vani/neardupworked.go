@@ -418,10 +418,11 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		Slots:  maps.Clone(rd.Slots),
 		Model:  rd.Model,
 		At:     rd.At,
-		Text:   w.textMemo.TextSHA256(survRec.Posting),
+		Text:   rd.Text,
 		Prompt: rd.Prompt,
 	}
-	if survRec.Posting.Description == copyRec.Posting.Description {
+	survText := w.textMemo.TextSHA256(survRec.Posting)
+	if w.textMemo.TextSHA256(copyRec.Posting) == survText {
 		transferred.TextSHA256 = rd.TextSHA256
 		transferred.FixtureSHA = rd.FixtureSHA
 		transferred.PromptHash = rd.PromptHash
@@ -436,9 +437,11 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		w.mu.Unlock()
 		return false
 	}
-	w.mu.Lock()
-	w.survTriage[survivor] = true
-	w.mu.Unlock()
+	if transferred.StateOfText(survText) == manualtriage.Current {
+		w.mu.Lock()
+		w.survTriage[survivor] = true
+		w.mu.Unlock()
+	}
 	return true
 }
 

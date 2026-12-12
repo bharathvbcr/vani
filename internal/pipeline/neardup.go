@@ -1171,6 +1171,8 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	// Text-first staffing-agency lookup: when a job-board subject has no same-
 	// or related-company duplicate yet, search the bounded (role, country)
 	// rare-shingle index over employer postings under unrelated company names.
+	// Unrelated-company matches are recorded as duplicate candidates only
+	// (never demoted to Duplicate, Rule 7).
 	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
 		stop := func() bool {
 			if newest {
@@ -1220,7 +1222,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				}
 				m.widen |= widenText
 			}
-			addDup(m)
+			if better(m, cand, haveCand) {
+				cand, haveCand = m, true
+			}
 		}
 	}
 	if newest && d.pctx.Err() != nil || !newest && d.expired() {
@@ -1255,7 +1259,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		case d.opt.Protected != nil && d.opt.Protected(a.rec.Key):
 			protected = true
 		case digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key):
-			if d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
+			if digestedBoard && d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
 				carriedOver = true
 			} else {
 				protected = true

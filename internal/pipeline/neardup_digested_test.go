@@ -173,6 +173,33 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 			t.Fatalf("report %+v", rep)
 		}
 	})
+
+	t.Run("digested employer copy never invokes carryover", func(t *testing.T) {
+		l := openLedger(t)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		calls := 0
+		rep := annotate(t, l, t1, NearDupOptions{
+			WorkedOn:  allWorked,
+			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+		})
+		if calls != 0 {
+			t.Fatalf("CarryOver called %d times for a digestedEmployer copy", calls)
+		}
+		wantStatus(t, l, own, posting.Digested)
+		wantStatus(t, l, copyK, posting.Digested)
+		if rep.DigestedEmployerKept != 1 || rep.DigestedEmployerDuplicates != 0 || rep.DigestedBoardCarriedOver != 0 || rep.Duplicates != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantNoDupAnnotations(t, l, copyK)
+		rerunWritesNothing(t, l, NearDupOptions{
+			WorkedOn:  allWorked,
+			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+		})
+		if calls != 0 {
+			t.Fatalf("CarryOver called %d times on rerun for a digestedEmployer copy", calls)
+		}
+	})
 }
 
 // A digested job-board posting takes a similarity reading when remaining budget
