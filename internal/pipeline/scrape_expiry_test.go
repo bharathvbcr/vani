@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -491,4 +492,275 @@ func TestExpireScrapesAdversarialStampsAndLegacyFallback(t *testing.T) {
 			t.Fatalf("legacy day 32: %+v, want Expired=1", rep)
 		}
 	})
+}
+
+func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
+	// Long neutral description suitable for KeepAcrossEdit (>= 0.90 5-word Jaccard, no sensitive edits).
+	baseDesc := words("duty", 110) + " analytics platform."
+
+	day20 := t0.Add(20 * 24 * time.Hour)
+	day35 := t0.Add(35 * 24 * time.Hour)
+	day51 := day20.Add(31 * 24 * time.Hour)
+	day52 := day51.Add(24 * time.Hour)
+
+	assertFreshUntilDay50 := func(t *testing.T, l ledger.Ledger, key posting.Key) {
+		t.Helper()
+		r := rec(t, l, key)
+		if got := r.Annotations[ScrapeSeenAtKey]; got != stampOf(day20) {
+			t.Fatalf("ScrapeSeenAtKey = %q, want %q", got, stampOf(day20))
+		}
+		// Day 35 (15 days after day20 re-scrape, 35 days after t0): still fresh.
+		rep, err := ExpireScrapes(ctx, l, day35, ScrapeExpiryOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Expired != 0 || rep.Deferred != 0 {
+			t.Fatalf("day 35 after day-20 re-scrape: %+v, want Expired=0 Deferred=0", rep)
+		}
+		// Day 51 (31 days after day20): deferred; Day 52: expired.
+		rep, err = ExpireScrapes(ctx, l, day51, ScrapeExpiryOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Deferred != 1 || rep.Expired != 0 {
+			t.Fatalf("day 51: %+v, want Deferred=1 Expired=0", rep)
+		}
+		rep, err = ExpireScrapes(ctx, l, day52, ScrapeExpiryOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Expired != 1 {
+			t.Fatalf("day 52: %+v, want Expired=1", rep)
+		}
+	}
+
+	t.Run("kept_edit", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6001", "Backend Engineer")
+		p.Description = baseDesc
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+		if got := rec(t, l, p.Key).Annotations[ScrapeSeenAtKey]; got != stampOf(t0) {
+			t.Fatalf("initial ScrapeSeenAtKey = %q, want %q", got, stampOf(t0))
+		}
+		// Add derived triage annotations so keepAcrossEdit applies.
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: p.Key, Status: posting.Digested,
+			Annotations: map[string]string{ledger.AnnTriagePrefix + "role_fit": "strong_fit"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Minor non-sensitive edit on day 20 hits keptEvent.
+		edited := p
+		edited.Description = strings.Replace(baseDesc, "analytics platform", "analytics engine", 1)
+		rc = NewReconciler(l)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{edited}, day20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Kept != 1 {
+			t.Fatalf("kept summary = %+v, want Kept=1", s)
+		}
+		assertFreshUntilDay50(t, l, p.Key)
+	})
+
+	t.Run("rendered", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6002", "Backend Engineer")
+		p.Description = "Build distributed systems."
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+		rerendered := p
+		rerendered.Description = "Pay range: USD 120000 – 150000 per year\n\nBuild distributed systems."
+		rc = NewReconciler(l)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{rerendered}, day20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Rerendered != 1 {
+			t.Fatalf("rendered summary = %+v, want Rerendered=1", s)
+		}
+		assertFreshUntilDay50(t, l, p.Key)
+	})
+
+	t.Run("re_dated", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6003", "Backend Engineer")
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+		redated := p
+		redated.PostedAt = t0.Add(-24 * time.Hour)
+		rc = NewReconciler(l)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{redated}, day20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Redated != 1 {
+			t.Fatalf("re-dated summary = %+v, want Redated=1", s)
+		}
+		assertFreshUntilDay50(t, l, p.Key)
+	})
+
+	t.Run("restore_open_and_dropped", func(t *testing.T) {
+		dir := t.TempDir()
+		l := reopenLedger(t, dir, nil)
+		b, openPost := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6004", "Open Restored")
+		openPost.Description = w1dText
+		_, dropPost := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6005", "Drop Restored")
+		dropPost.Description = w1dText
+
+		rc := NewReconciler(l)
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{openPost, dropPost}, t0); err != nil {
+			t.Fatal(err)
+		}
+		// Mark openPost Digested (still open, and eligible for body eviction on reopen)
+		// and dropPost Dropped.
+		openAt := t0.Add(time.Hour)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: openAt, Key: openPost.Key, Status: posting.Digested,
+			Reason: "digested",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		dropAt := t0.Add(2 * time.Hour)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: dropAt, Key: dropPost.Key, Status: posting.Dropped,
+			Annotations: map[string]string{ScrapeSeenAtKey: ""}, Reason: "dropped",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Reopen to evict dropPost's body and garble events.jsonl so dropPost hits restore via disk.
+		l = reopenLedger(t, dir, l)
+		path := dir + "/events.jsonl"
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(raw), w1dText, w1dGarbled)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := rec(t, l, dropPost.Key); !r.BodyEvicted {
+			t.Fatal("setup: dropPost body not evicted")
+		}
+		// Wrap l so openPost also presents an unreadable evicted body to ReconcilePartial.
+		wrapped := &evictedLedger{Ledger: l, evicted: map[posting.Key]bool{openPost.Key: true}}
+
+		rc = NewReconciler(wrapped)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{openPost, dropPost}, day20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Refreshed != 2 {
+			t.Fatalf("restore summary = %+v, want Refreshed=2", s)
+		}
+
+		// Open restored scrape preserves LastEvent == openAt and stamps ScrapeSeenAtKey == day20.
+		openRec := rec(t, l, openPost.Key)
+		if !openRec.LastEvent.Equal(openAt) {
+			t.Fatalf("open restore LastEvent = %s, want %s", openRec.LastEvent, openAt)
+		}
+		if got := openRec.Annotations[ScrapeSeenAtKey]; got != stampOf(day20) {
+			t.Fatalf("open restore ScrapeSeenAtKey = %q, want %q", got, stampOf(day20))
+		}
+		// SurfaceVisibility sees the fresh ScrapeSeenAtKey even though LastEvent is t0.
+		if got := SurfaceVisibility(openRec, VisibilityOptions{Now: day20.Add(5 * 24 * time.Hour), PartialFreshnessTTL: DefaultPartialFreshnessTTL}); got != VisibleOK {
+			t.Fatalf("open restore SurfaceVisibility = %q, want VisibleOK", got)
+		}
+
+		// Dropped restored scrape preserves LastEvent == dropAt and does NOT stamp ScrapeSeenAtKey.
+		dropRec := rec(t, l, dropPost.Key)
+		if !dropRec.LastEvent.Equal(dropAt) {
+			t.Fatalf("dropped restore LastEvent = %s, want %s", dropRec.LastEvent, dropAt)
+		}
+		if got := dropRec.Annotations[ScrapeSeenAtKey]; got != "" {
+			t.Fatalf("dropped restore ScrapeSeenAtKey = %q, want empty", got)
+		}
+
+		assertFreshUntilDay50(t, l, openPost.Key)
+	})
+
+	t.Run("changed_and_refresh_fields", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6006", "Backend Engineer")
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+		// Substantive change on day 10.
+		day10 := t0.Add(10 * 24 * time.Hour)
+		changed := p
+		changed.Description = "Completely new role description about distributed databases."
+		rc = NewReconciler(l)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{changed}, day10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Changed != 1 {
+			t.Fatalf("changed summary = %+v, want Changed=1", s)
+		}
+		if got := rec(t, l, p.Key).Annotations[ScrapeSeenAtKey]; got != stampOf(day10) {
+			t.Fatalf("changed ScrapeSeenAtKey = %q, want %q", got, stampOf(day10))
+		}
+		// Display field refresh on day 20.
+		refreshed := changed
+		refreshed.Location = "New York, NY"
+		rc = NewReconciler(l)
+		s, err = rc.ReconcilePartial(ctx, b, []posting.Posting{refreshed}, day20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Refreshed != 1 {
+			t.Fatalf("refreshFields summary = %+v, want Refreshed=1", s)
+		}
+		assertFreshUntilDay50(t, l, p.Key)
+	})
+
+	t.Run("unchanged_within_ordinary_hold_is_idempotent", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6007", "Backend Engineer")
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+		// Re-scrape 10 hours later (< OrdinaryHold): no event appended.
+		rc = NewReconciler(l)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0.Add(10*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Unchanged != 1 || s.Refreshed != 0 {
+			t.Fatalf("within OrdinaryHold summary = %+v, want Unchanged=1 Refreshed=0", s)
+		}
+		r := rec(t, l, p.Key)
+		if !r.LastEvent.Equal(t0) || r.Annotations[ScrapeSeenAtKey] != stampOf(t0) {
+			t.Fatalf("within OrdinaryHold mutated record: LastEvent=%s ScrapeSeenAtKey=%q", r.LastEvent, r.Annotations[ScrapeSeenAtKey])
+		}
+	})
+}
+
+type evictedLedger struct {
+	ledger.Ledger
+	evicted map[posting.Key]bool
+}
+
+func (e *evictedLedger) Get(k posting.Key) (ledger.Record, bool) {
+	r, ok := e.Ledger.Get(k)
+	if ok && e.evicted[k] {
+		r.Posting.Description = ""
+		r.BodyEvicted = true
+	}
+	return r, ok
+}
+
+func (e *evictedLedger) Append(ctx context.Context, ev ledger.Event) error {
+	if ev.Posting != nil {
+		delete(e.evicted, ev.Key)
+	}
+	return e.Ledger.Append(ctx, ev)
 }

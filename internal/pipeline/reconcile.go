@@ -275,12 +275,8 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 
 		switch {
 		case !known:
-			ann := map[string]string{DescHashKey: hash}
-			if !full {
-				ann[ScrapeSeenAtKey] = stampOf(now)
-			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
-				Annotations: ann, Reason: "new"}
+				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
 			var orig posting.Key
 			if o, why, ok := twinOf(p, now, idx, rc.protected); ok {
 				orig = o
@@ -293,6 +289,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				s.Duplicate++
 				s.ListedDuplicate++
 			}
+			stampScrapeSighting(&e, full, now)
 			if orig != "" {
 				if reparents := reparentEvents(l, idx, p.Key, orig, now, nil); len(reparents) > 0 {
 					evs := make([]ledger.Event, 0, 1+len(reparents))
@@ -333,9 +330,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				// A near-identical edit that touches no authorization, work-mode or
 				// seniority sentence: the triage still stands.
 				e := keptEvent(rec, p, hash, now, score)
-				if !full {
-					e.Annotations[ScrapeSeenAtKey] = stampOf(now)
-				}
+				stampScrapeSighting(&e, full, now)
 				if err := l.Append(ctx, e); err != nil {
 					return s, err
 				}
@@ -345,11 +340,12 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			ann := clearMissMarks(staleAnnotations(rec.Annotations))
 			ann[DescHashKey] = hash
 			ann[DiedFromKey] = ""
-			if !full {
-				ann[ScrapeSeenAtKey] = stampOf(now)
+			if rec.Annotations[ScrapeSeenAtKey] != "" {
+				ann[ScrapeSeenAtKey] = ""
 			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: ann, Reason: "changed"}
+			stampScrapeSighting(&e, full, now)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -396,20 +392,19 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				st = from
 			}
 			ann := clearMissMarks(map[string]string{DescHashKey: hash, DiedFromKey: ""})
-			if !full {
-				ann[ScrapeSeenAtKey] = stampOf(now)
+			if rec.Annotations[ScrapeSeenAtKey] != "" {
+				ann[ScrapeSeenAtKey] = ""
 			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: st, Posting: &relist,
 				Annotations: ann, Reason: "reappeared"}
+			stampScrapeSighting(&e, full, now)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
 			s.Reappeared++
 		case rec.MissedRuns > 0:
 			e := reappearedEvent(rec, relist, hash, rendered, now)
-			if !full {
-				e.Annotations[ScrapeSeenAtKey] = stampOf(now)
-			}
+			stampScrapeSighting(&e, full, now)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -426,9 +421,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			// The ledger takes an equal stamp (validate checks only that it is set).
 			e := ledger.Event{V: ledger.SchemaVersion, At: rec.LastEvent, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
-			if !full && !closed(rec.Status) {
-				e.Annotations = map[string]string{ScrapeSeenAtKey: stampOf(now)}
-			}
+			stampScrapeSighting(&e, full, now)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -438,12 +431,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			// (so the digest shows it) and keeps its status and annotations.
 			// A dropped posting is shown nowhere and gets no event: its last
 			// event dates the drop the digest footer counts.
-			ann := map[string]string{DescHashKey: hash}
-			if !full {
-				ann[ScrapeSeenAtKey] = stampOf(now)
-			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
-				Annotations: ann, Reason: "re-rendered"}
+				Annotations: map[string]string{DescHashKey: hash}, Reason: "re-rendered"}
+			stampScrapeSighting(&e, full, now)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -455,9 +445,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			// moved, as relative phrases drift a day between runs.
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "re-dated"}
-			if !full {
-				e.Annotations = map[string]string{ScrapeSeenAtKey: stampOf(now)}
-			}
+			stampScrapeSighting(&e, full, now)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -471,14 +459,15 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			relist.Title = rec.Posting.Title
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
-			if !full {
-				e.Annotations = map[string]string{ScrapeSeenAtKey: stampOf(now)}
+			if rec.Annotations[ScrapeSeenAtKey] != "" {
+				e.Annotations = map[string]string{ScrapeSeenAtKey: ""}
 			}
+			stampScrapeSighting(&e, full, now)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
 			s.Refreshed++
-		case !full && !closed(rec.Status) && weakKey(p.Key):
+		case !full && !closed(rec.Status) && posting.IsScrapeKey(p.Key):
 			// A re-scraped open posting with unchanged text and fields: record
 			// a fresh sighting once at least OrdinaryHold has passed since its
 			// last sighting, so re-scraping resets the staleness window while
@@ -486,7 +475,8 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			seenAt, ok := scrapeSighting(rec, now)
 			if !ok || !now.Before(seenAt.Add(OrdinaryHold)) {
 				e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status,
-					Annotations: map[string]string{ScrapeSeenAtKey: stampOf(now)}, Reason: "re-scraped"}
+					Reason: "re-scraped"}
+				stampScrapeSighting(&e, full, now)
 				if err := l.Append(ctx, e); err != nil {
 					return s, err
 				}
@@ -519,6 +509,18 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	a, err := ageAbsent(ctx, l, rc.live, open, seen, clock, now, short)
 	s.addAbsence(a)
 	return s, err
+}
+
+// stampScrapeSighting sets ScrapeSeenAtKey to stampOf(now) on e when it is an
+// event for an open pg:*-scrape:* posting reconciled via ReconcilePartial.
+func stampScrapeSighting(e *ledger.Event, full bool, now time.Time) {
+	if full || closed(e.Status) || !posting.IsScrapeKey(e.Key) {
+		return
+	}
+	if e.Annotations == nil {
+		e.Annotations = map[string]string{}
+	}
+	e.Annotations[ScrapeSeenAtKey] = stampOf(now)
 }
 
 // reappearedEvent is what a listing writes for rec, which had missed runs:

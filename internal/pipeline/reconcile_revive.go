@@ -162,9 +162,7 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 		}
 	}
 	ev := reviveEvent(rec, p, hash, now, twin, why)
-	if !full {
-		ev.Annotations[ScrapeSeenAtKey] = stampOf(now)
-	}
+	stampScrapeSighting(&ev, full, now)
 	if twin != "" {
 		if reparents := reparentEvents(l, idx, rec.Key, twin, now, nil); len(reparents) > 0 {
 			evs := make([]ledger.Event, 0, 1+len(reparents))

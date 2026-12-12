@@ -119,17 +119,28 @@ export function basicsValues(bank: Bank | null, contacts?: Readonly<Record<strin
     // Self-identification stays out of the popup while self-ID is off (Fill ignores it then too).
     if (b.group === "self_id" && !bank?.settings.captureSelfId) { out[b.id] = ""; continue; }
     const want = intentOf(b.label);
+    const stamp = (a: (typeof answers)[number]) => Date.parse(a.updatedAt) || 0;
     let latest: (typeof answers)[number] | undefined;
     for (const a of answers) {
-      if (
-        (!latest || a.updatedAt > latest.updatedAt || (a.updatedAt === latest.updatedAt && a.key === want)) &&
-        [a.key, ...a.labels].some(l => intentOf(l) === want)
-      ) {
+      if (a.sensitivity === "secret" || (a.sensitivity === "self_id" && !bank?.settings.captureSelfId)) continue;
+      if (![a.key, ...a.labels].some(l => intentOf(l) === want)) continue;
+      if (!latest) { latest = a; continue; }
+      const diff = stamp(a) - stamp(latest);
+      if (diff > 0) {
         latest = a;
+      } else if (diff === 0) {
+        const aExact = a.key === want, lExact = latest.key === want;
+        if (aExact !== lExact) {
+          if (aExact) latest = a;
+        } else if (a.uses !== latest.uses) {
+          if (a.uses > latest.uses) latest = a;
+        } else if (a.key < latest.key) {
+          latest = a;
+        }
       }
     }
     if (latest && intentByKey(want)?.answer === "yesno" && latest.value.length === 1) {
-      const pol = polarityOf(latest.value[0]!);
+      const pol = polarityOf(latest.value[0]!, latest.labels.at(-1) ?? latest.key);
       out[b.id] = pol ? canonicalYesNo(pol.polarity) : latest.value[0]!;
     } else {
       out[b.id] = latest?.value.join(", ") ?? "";

@@ -171,7 +171,7 @@ func TestReconcilePartialRefusesForeignKeys(t *testing.T) {
 
 // Every partial-ingest sighting branch stamps ScrapeSeenAtKey with stampOf(now)
 // and restores VisibleOK when re-scraped after going stale.
-func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
+func TestReconcilePartialScrapeSeenAtLifecycle(t *testing.T) {
 	ctx := context.Background()
 	l := openLedger(t)
 	b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6001", "Staff Engineer")
