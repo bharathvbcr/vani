@@ -397,9 +397,6 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 // w.survTriage[survivor] and returns false without counting a failure. Any
 // write error fails closed, keeps the copy unfolded, and is recorded in note().
 func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
-	if posting.SourceOf(copy).Name == "" {
-		return false
-	}
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return false
 	}
@@ -416,6 +413,11 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	copyRec, okCopy := w.openRecs[copy]
 	survRec, okSurv := w.openRecs[survivor]
 	if !okCopy || !okSurv || copyRec.BodyEvicted || survRec.BodyEvicted {
+		return false
+	}
+	// Only a job-board copy hands its reading on, classified the way the
+	// near-dup stage tiers it (key plus SourceHost), not by key alone.
+	if posting.SourceOfPosting(copy, copyRec.Posting.SourceHost).Name == "" {
 		return false
 	}
 	copyHash := w.textMemo.TextSHA256(copyRec.Posting)

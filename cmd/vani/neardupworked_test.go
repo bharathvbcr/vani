@@ -1538,3 +1538,52 @@ func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
 		}
 	})
 }
+
+// carryOver's job-board guard classifies the copy the way the near-dup stage
+// does (posting.SourceOfPosting with the record's SourceHost), not by key
+// alone: a scraped page whose real host is not an aggregator is an employer
+// posting even when its flattened scrape slug resembles one.
+func TestWorkedOnCarryOverGuardUsesSourceHost(t *testing.T) {
+	t1 := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+	jd := neardupTestJD("source host guard")
+	surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+	for _, tc := range []struct {
+		name       string
+		key        posting.Key
+		sourceHost string
+		want       bool
+	}{
+		{"slug looks like Dice but host is an employer site", "pg:my-dice-com-scrape:1", "my-dice.com", false},
+		{"aggregator host on a scraped page", "pg:www-indeed-com-scrape:1", "www.indeed.com", true},
+		{"legacy scraped aggregator without SourceHost", "pg:www-indeed-com-scrape:2", "", true},
+		{"employer ATS key", "gh:acme:2", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.sourceHost != "" && posting.SourceOf(tc.key).Name == "" && !tc.want {
+				t.Fatalf("fixture %s does not exercise the key-only classification", tc.key)
+			}
+			state := t.TempDir()
+			cp := posting.Posting{Key: tc.key, ATS: tc.key.ATS(), SourceHost: tc.sourceHost, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+			rd := manualtriage.Reading{
+				Key: cp.Key, Model: rtSonnet, At: t1,
+				Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+				Text:   manualtriage.TextSHA256(cp),
+				Prompt: manualtriage.PromptSHA256("p"),
+			}
+			if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+				t.Fatal(err)
+			}
+			recs := []ledger.Record{
+				{Key: surv.Key, Status: posting.Digested, Posting: surv},
+				{Key: cp.Key, Status: posting.Digested, Posting: cp},
+			}
+			w := readWorkedOn(state, recs, nil)
+			if got := w.carryOver(cp.Key, surv.Key); got != tc.want {
+				t.Fatalf("carryOver(%s, host %q) = %v, want %v", cp.Key, tc.sourceHost, got, tc.want)
+			}
+			if _, has := rtStored(t, state)[surv.Key]; has != tc.want {
+				t.Fatalf("survivor has carried reading = %v, want %v", has, tc.want)
+			}
+		})
+	}
+}
