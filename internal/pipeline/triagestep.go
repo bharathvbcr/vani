@@ -64,7 +64,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	// An exclusion, or a title reading that a drop rule drops, ends triage
 	// before any backend is asked; every other title reading is discarded and
 	// the backends read the posting as before.
-	if ans, reason, dropped := r.Policy.EvaluatePosting(p); dropped {
+	if ans, reason, dropped := r.Policy.EvaluatePostingProtected(key, p, r.Protect); dropped {
 		return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
 	}
 	if r.descriptionTooShort(p) {

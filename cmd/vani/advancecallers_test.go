@@ -164,6 +164,6 @@ func strIdx(s, sub string) int { return strings.Index(s, sub) }
 
 // runPlan is the daily run's advance cap and whether it skips the phase.
 func runPlan(w *wired) (limit int, skip bool) {
-	p := w.advancePlan(kindRun, pipeline.DropPolicy{})
+	p := w.advancePlan(kindRun, pipeline.DropPolicy{}, nil)
 	return p.Limit, p.Skip
 }

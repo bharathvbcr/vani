@@ -107,7 +107,7 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 //	            US first: the tuned --us-first   US first: advance_us_first
 //	            or advance_us_first
 //	FillFunnel  yes (the run record + warnings)    yes (warnings; it keeps no record)
-func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeline.AdvancePlan {
+func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protect func(posting.Key) bool) pipeline.AdvancePlan {
 	w.mu.Lock()
 	limit, workers := w.cfg.AdvanceLimit(), w.cfg.AdvanceWorkers()
 	capOverride, workersOverride, listOnly := w.tuned.Advance, w.tuned.Workers, w.tuned.ListOnly
@@ -117,7 +117,7 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 	w.mu.Unlock()
 	rank := w.titleRank()
 	p := baseAdvancePlan(kind, limit, workers, w.warnf)
-	p.TitleDrop = policy.PrefilterDropper()
+	p.TitleDrop = policy.PrefilterDropperProtected(protect)
 	switch kind {
 	case kindRun:
 		if capOverride > 0 {
@@ -184,6 +184,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 		},
 		Boards: func(ctx context.Context) (pipeline.BoardCounts, error) {
 			protect = w.markProtector()
+			runner.Protect = protect
 			return w.readBoards(ctx, d, runner.Policy, protect)
 		},
 		NearDups: func(ctx context.Context) error {
@@ -199,10 +200,10 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressLogos})
 			w.refreshLogos(ctx)
 		},
-		Plan: func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy) },
+		Plan: func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy, protect) },
 		Warm: func(ctx context.Context) {
 			w.noteLive(runProgress{Stage: progressWarm})
-			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropper())
+			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropperProtected(protect))
 		},
 		Deps: func() pipeline.AdvanceDeps {
 			return pipeline.AdvanceDeps{Records: w.led.All(), Advance: runner.Advance, Runner: runner}
@@ -784,7 +785,9 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 		return nil
 	}
 	defer stop()
-	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
+	protect := w.markProtector()
+	runner.Protect = protect
+	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy, protect), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	w.warnShadowNotes(runner)
 	if err != nil {
 		st.Error = err.Error()

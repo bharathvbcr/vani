@@ -723,14 +723,19 @@ func (in *insight) Finish(j *jobview.Job, r ledger.Record, kwLimit int, paid boo
 // a triage reading, and a score computed without one would look like a rank.
 func (in *insight) enrichUntriaged(j *jobview.Job, r ledger.Record) {
 	j.Logo = in.logos.path(r.Key, r.Posting.Company)
-	// Marked postings are never dropped by exclusions (hideExcluded, protectMarked).
 	// A posting held without its text is judged only by rules that read none.
-	if in.drop == nil || (r.BodyEvicted && in.dropReadsText) || j.Mark != marks.None {
+	if in.drop == nil || (r.BodyEvicted && in.dropReadsText) {
 		return
+	}
+	// Marked postings are never dropped by exclusions (hideExcluded, protectMarked),
+	// though deterministic title rules still run at triage.
+	var protect func(posting.Key) bool
+	if j.Mark != marks.None {
+		protect = func(posting.Key) bool { return true }
 	}
 	// The kind is the backend the policy names, not its reason text, which
 	// carries the rule.
-	if a, _, dropped := in.drop.EvaluatePosting(r.Posting); dropped {
+	if a, _, dropped := in.drop.EvaluatePostingProtected(r.Key, r.Posting, protect); dropped {
 		j.PrefilterDrop = "title"
 		if a.Backend == pipeline.ExcludeBackend {
 			j.PrefilterDrop = "excluded"
