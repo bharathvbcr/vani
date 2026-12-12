@@ -72,7 +72,11 @@ beforeAll(async () => {
   await settle();
 });
 
-afterAll(() => {
+afterAll(async () => {
+  // A trusted input event (the draft user-edit tests) arms content.ts's 300 ms live-input rescan. Let it run against
+  // this fake page: restored first, it fires during a later file with that file's document and fails a test there.
+  await new Promise(r => setTimeout(r, 450));
+  await settle();
   page.restore();
   g.chrome = saved.chrome;
 });
