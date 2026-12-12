@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { renderTokenCss } from "../src/tokens";
 
 const root = join(import.meta.dir, "..");
 const KB = 1024;
@@ -63,6 +64,12 @@ describe("built bundles", () => {
         expect({ f, high }).toEqual({ f, high: -1 });
         expect({ f, err: parseAs1252(bytes) }).toEqual({ f, err: null });
       }
+    });
+
+    test(`${dist} emits tokens.css matching renderTokenCss(":root")`, () => {
+      const css = readFileSync(join(root, dist, "tokens.css"), "utf8");
+      expect(css).toBe(renderTokenCss(":root"));
+      expect(/[^\x00-\x7f]/.test(css)).toBe(false);
     });
 
     test(`${dist} minified bundles stay under size ceilings`, () => {
