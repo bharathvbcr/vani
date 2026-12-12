@@ -90,12 +90,29 @@ describe("a host that answers contacts unsupported is asked once", () => {
     expect(contactCalls() - before).toBe(1);
   });
 
-  test("import still reaches the host even after noJarvis is cached", async () => {
+  test("import still reaches the host even after noJarvis is cached; only a successful import clears the cache", async () => {
+    const importMsg = { type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] };
+    // An import that is itself refused, or stores nothing, leaves the cached reply in place.
+    for (const refused of [unsupported(false), { stored: [], failed: ["email"] }, { error: "x", code: "unreachable" }]) {
+      nativeReply = () => refused;
+      const before = contactCalls();
+      await ask(importMsg, popup);
+      expect(contactCalls() - before).toBe(1);
+      nativeReply = () => { throw new Error("the host must not be asked while the cache holds"); };
+      expect(await ask(get, page)).toEqual(unsupported(false));
+    }
     nativeReply = () => ({ stored: ["email"], failed: [] });
     const before = contactCalls();
-    await ask({ type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] }, popup);
+    await ask(importMsg, popup);
     expect(natives.slice(-1).map(n => n.request?.op)).toEqual(["import"]);
     expect(contactCalls() - before).toBe(1);
+    // Jarvis answered the import, so contacts are asked again.
+    nativeReply = () => ({ status: "ok", value: "synthetic@example.test" });
+    expect(await ask(get, page)).toEqual({ status: "ok", value: "synthetic@example.test" });
+    expect(contactCalls() - before).toBe(2);
+    // Re-seed the cache for the tests that follow on this module instance.
+    nativeReply = () => unsupported(false);
+    await ask(get, page);
   });
 
   test("list or put receiving unsupported(false) first caches noJarvis for all of list, get, put, and choose", async () => {

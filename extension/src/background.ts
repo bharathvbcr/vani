@@ -110,6 +110,13 @@ function isContactsUnsupported(reply: unknown): boolean {
   return r !== null && r.code === "unsupported";
 }
 
+/** An import reply that stored at least one value and carries no error code: the host has contacts now. */
+function contactsImported(reply: unknown): boolean {
+  const r = replyRecord(reply);
+  if (r === null || typeof r.code === "string" || typeof r.error === "string") return false;
+  return Array.isArray(r.stored) ? r.stored.length > 0 : r.stored === true;
+}
+
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
   try {
     return await currentNativeTransport()(msg, ms);
@@ -728,7 +735,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
       // A host that answers "unsupported" (with or without jarvis_owns_contacts) answers every list, get, put and choose the
-      // same way: once it has, they are answered here with the same reply. An import still reaches the host.
+      // same way: once it has, they are answered here with the same reply. An import still reaches the host, and a successful
+      // import clears the cached reply (Jarvis may have been configured since).
       const cacheUnsupported = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
       if (contactsUnsupported && cacheUnsupported) return contactsUnsupported;
       const ms = msg.op === "choose" ? 45_000 : 8_000;
@@ -741,6 +749,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
       const reply = await call({ op: "contacts", request }, ms);
       if (cacheUnsupported && isContactsUnsupported(reply)) contactsUnsupported = reply;
+      else if (msg.op === "import" && contactsImported(reply)) contactsUnsupported = undefined;
       return reply;
     }
     case "contactsCopied": {
