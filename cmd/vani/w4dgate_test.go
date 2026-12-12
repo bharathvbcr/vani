@@ -69,13 +69,13 @@ func TestW4dReadGateIsBeats(t *testing.T) {
 // Shares with no held-out result at all (a platt-only write drops it) stay
 // unused, with the same message; the calibration the file also carries ranks.
 func TestW4dUncheckedSharesAreNotUsed(t *testing.T) {
-	cal := map[string]jobinsight.Calibration{"d1-ultra": {B: 1.5}}
+	cal := map[string]map[string]jobinsight.Calibration{"d1-ultra": {"role_fit": {B: 1.5}}}
 	hand := jobinsight.DefaultWeights()
 	for name, rep := range map[string]*rankfit.Report{"no report": nil, "report without weights": {Labels: 9}} {
 		t.Run(name, func(t *testing.T) {
 			cfg := gateFile(t, "w.json", rankfit.File{Shares: &gateShares, Calibration: cal, Report: rep})
 			w, used, warn := rankWeights(cfg)
-			if w == nil || w.Keyword != hand.Keyword || w.Calibration["d1-ultra"].B != 1.5 {
+			if w == nil || w.Keyword != hand.Keyword || w.Calibration[jobinsight.CalibrationKey{Backend: "d1-ultra", Slot: "role_fit"}].B != 1.5 {
 				t.Fatalf("shares used unchecked or calibration lost: %+v", w)
 			}
 			if used != "fitted 2026-10-18 (calibration only; shares refused)" || !strings.Contains(warn, w4dGateMsg) {
@@ -122,7 +122,7 @@ func TestW4dStatusSaysWhichPartsAreInUse(t *testing.T) {
 		txt, _ := mustCode(t, 0, "status")
 		return m, txt
 	}
-	cal := map[string]jobinsight.Calibration{"d1-ultra": {B: 1.5}}
+	cal := map[string]map[string]jobinsight.Calibration{"d1-ultra": {"role_fit": {B: 1.5}}}
 
 	// Shares that fail the gate: shares not in use with the reason, calibration in use.
 	cfg := gateFile(t, "w.json", rankfit.File{Shares: &gateShares, Calibration: cal,

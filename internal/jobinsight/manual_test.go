@@ -91,7 +91,7 @@ func TestManualReadingScoresAndSaysSo(t *testing.T) {
 	}
 
 	w := DefaultWeights()
-	w.Calibration = map[string]Calibration{BackendManual: {A: 0, B: 2, UsesP: false}}
+	w.Calibration = map[CalibrationKey]Calibration{{Backend: BackendManual, Slot: roleFitName}: {A: 0, B: 2, UsesP: false}}
 	c.Weights = &w
 	if f := factorOf(t, c.ScoreOf(r), "fit"); f.Conf <= DefaultWeights().AnsweredConf || f.Backend != BackendManual {
 		t.Fatalf("a calibration for the manual backend was not used: %+v", f)

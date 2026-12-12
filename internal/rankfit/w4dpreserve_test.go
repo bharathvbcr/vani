@@ -11,11 +11,11 @@ import (
 
 func TestW4dIgnoredPathsSaySheWhere(t *testing.T) {
 	f, err := w4dLoad(t, w4dFile(`"shares":`+w4dShares,
-		`"report":{"labels":5,"top":1,"platt":{"d1":{"n":3,"extra":2}},"weights":{"held_out_pairs":9,"newer":true,"strata":[{"stratum":"a","zz":1}]}}`))
+		`"report":{"labels":5,"top":1,"platt":{"d1":{"role_fit":{"n":3,"extra":2}}},"weights":{"held_out_pairs":9,"newer":true,"strata":[{"stratum":"a","zz":1}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"platt.d1.extra", "top", "weights.newer", "weights.strata[].zz"}
+	want := []string{"platt.d1.role_fit.extra", "top", "weights.newer", "weights.strata[].zz"}
 	got := slices.Clone(f.ReportIgnoredPaths)
 	slices.Sort(got)
 	if !slices.Equal(got, want) {

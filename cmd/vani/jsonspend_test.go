@@ -197,7 +197,7 @@ func TestRankfitWritesJSON(t *testing.T) {
 	o, errOut := mustCode(t, 0, "--json", "rankfit", "--part", "platt")
 	var r rankfitReply
 	decodeOne(t, o, &r)
-	if r.DryRun || !r.Written || r.Path != weightsPath(stateDir) || r.PlattUsable["d1-ultra"] == 0 || r.PlattUsable["jev"] == 0 || r.Error != "" {
+	if r.DryRun || !r.Written || r.Path != weightsPath(stateDir) || r.PlattUsable["d1-ultra"]["work_mode"] == 0 || r.PlattUsable["jev"]["work_mode"] == 0 || r.Error != "" {
 		t.Fatalf("reply %s", o)
 	}
 	if strings.Contains(errOut, "{") {
@@ -214,7 +214,7 @@ func TestRankfitWritesJSON(t *testing.T) {
 	o, _ = mustCode(t, 0, "--json", "rankfit", "--part", "platt", "--dry-run")
 	var dry rankfitReply
 	decodeOne(t, o, &dry)
-	if !dry.DryRun || dry.Written || dry.PlattUsable["d1-ultra"] != r.PlattUsable["d1-ultra"] {
+	if !dry.DryRun || dry.Written || dry.PlattUsable["d1-ultra"]["work_mode"] != r.PlattUsable["d1-ultra"]["work_mode"] {
 		t.Errorf("dry run %s", o)
 	}
 	if _, err := os.Stat(r.Path); !os.IsNotExist(err) {

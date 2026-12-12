@@ -242,21 +242,26 @@ func recordedScores(s feedback.Scores) bool { return len(s.Factors) > 0 }
 
 // PlattSamples sets each labelled triage slot (internal/eval, read only)
 // against the reading the ledger holds for it: one sample per answered slot
-// reading, grouped by the backend recorded for it (as written: a legacy name
-// calibrates separately). A label of eval.Skip, an unanswered reading, or a
-// posting not in recs gives none. missing counts the labelled postings recs
-// does not hold.
-func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) (byBackend map[string][]PlattSample, missing int) {
+// reading, grouped by backend and slot name (from jdtriage.Slots). Records
+// whose triage readings were inherited from another posting (eval.Inherited)
+// are skipped and counted in inherited. A label of eval.Skip, an unanswered
+// reading, or a posting not in recs gives none. missing counts the labelled
+// postings recs does not hold.
+func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) (byBackendSlot map[string]map[string][]PlattSample, missing, inherited int) {
 	byKey := make(map[posting.Key]*ledger.Record, len(recs))
 	for i := range recs {
 		byKey[recs[i].Key] = &recs[i]
 	}
-	byBackend = map[string][]PlattSample{}
+	byBackendSlot = map[string]map[string][]PlattSample{}
 	for _, k := range slices.Sorted(maps.Keys(labels)) {
 		e := labels[k]
 		r, ok := byKey[k]
 		if !ok {
 			missing++
+			continue
+		}
+		if eval.Inherited(*r) {
+			inherited++
 			continue
 		}
 		for _, sl := range jdtriage.Slots {
@@ -275,18 +280,24 @@ func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) (byBa
 				p, err := strconv.ParseFloat(raw, 64)
 				s.P, s.HasP = p, err == nil
 			}
-			byBackend[backend] = append(byBackend[backend], s)
+			bySlot := byBackendSlot[backend]
+			if bySlot == nil {
+				bySlot = map[string][]PlattSample{}
+				byBackendSlot[backend] = bySlot
+			}
+			bySlot[sl.Name] = append(bySlot[sl.Name], s)
 		}
 	}
-	return byBackend, missing
+	return byBackendSlot, missing, inherited
 }
 
 // Report is what a rankfit run rested on and found, kept in the file it wrote.
 // It holds counts and numbers only: no drop class, rule value or posting text.
 type Report struct {
-	Labels       int                 `json:"labels"`
-	Targets      TargetCounts        `json:"targets"`
-	Platt        map[string]PlattFit `json:"platt,omitempty"`
-	PlattRefused map[string]int      `json:"platt_refused,omitempty"`
-	Weights      *FitResult          `json:"weights,omitempty"`
+	Labels         int                                `json:"labels"`
+	Targets        TargetCounts                       `json:"targets"`
+	PlattInherited int                                `json:"platt_inherited,omitempty"`
+	Platt          map[string]map[string]PlattFit     `json:"platt,omitempty"`
+	PlattRefused   map[string]map[string]PlattRefusal `json:"platt_refused,omitempty"`
+	Weights        *FitResult                         `json:"weights,omitempty"`
 }

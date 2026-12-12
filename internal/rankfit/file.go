@@ -86,9 +86,9 @@ type File struct {
 	// FittedAt is when the file was last fitted, of any part: a platt-only or a
 	// weights-only fit refreshes it over the part it kept, and --spare-seniority
 	// leaves it alone. It is not the age of the shares or of the calibration.
-	FittedAt    time.Time                         `json:"fitted_at"`
-	Shares      *Shares                           `json:"shares,omitempty"`
-	Calibration map[string]jobinsight.Calibration `json:"calibration,omitempty"`
+	FittedAt    time.Time                                    `json:"fitted_at"`
+	Shares      *Shares                                      `json:"shares,omitempty"`
+	Calibration map[string]map[string]jobinsight.Calibration `json:"calibration,omitempty"`
 	// SpareSeniorityMismatch is jobinsight.Weights.SpareSeniorityMismatch:
 	// seniority readings at which a mismatch_seniority role_fit is not a
 	// mismatch. Set by the owner (`vani rankfit --spare-seniority`), never by a
@@ -164,15 +164,26 @@ func (f File) Validate() error {
 			return partErr("shares", errors.New("rankfit: every share is 0"))
 		}
 	}
-	if len(f.Calibration) > MaxCalibrations {
-		return partErr("calibration", fmt.Errorf("rankfit: %d calibrations, max %d", len(f.Calibration), MaxCalibrations))
-	}
-	for name, c := range f.Calibration {
-		if strings.TrimSpace(name) == "" || len(name) > MaxBackendNameBytes || strings.ContainsFunc(name, unicode.IsControl) {
-			return partErr("calibration", fmt.Errorf("rankfit: calibration backend name %q is empty, too long or has a control character", name))
+	validSlots := jdtriage.SlotValues()
+	totalCal := 0
+	for backend, slots := range f.Calibration {
+		if strings.TrimSpace(backend) == "" || len(backend) > MaxBackendNameBytes || strings.ContainsFunc(backend, unicode.IsControl) {
+			return partErr("calibration", fmt.Errorf("rankfit: calibration backend name %q is empty, too long or has a control character", backend))
 		}
-		if !c.Valid() {
-			return partErr("calibration", fmt.Errorf("rankfit: calibration for %q is not finite or exceeds |%g|", name, jobinsight.MaxCalibrationCoef))
+		if len(slots) == 0 {
+			return partErr("calibration", fmt.Errorf("rankfit: calibration backend %q has no slots", backend))
+		}
+		for slot, c := range slots {
+			if _, ok := validSlots[slot]; !ok {
+				return partErr("calibration", fmt.Errorf("rankfit: calibration backend %q has unknown triage slot %q", backend, slot))
+			}
+			totalCal++
+			if totalCal > MaxCalibrations {
+				return partErr("calibration", fmt.Errorf("rankfit: more than %d calibrations", MaxCalibrations))
+			}
+			if !c.Valid() {
+				return partErr("calibration", fmt.Errorf("rankfit: calibration for %q slot %q is invalid (must be finite, 0 <= A <= %g, |B| <= %g)", backend, slot, jobinsight.MaxCalibrationCoef, jobinsight.MaxCalibrationCoef))
+			}
 		}
 	}
 	return nil
@@ -353,9 +364,13 @@ func (f File) Apply(base jobinsight.Weights) jobinsight.Weights {
 	if len(f.Calibration) > 0 {
 		w.Calibration = maps.Clone(base.Calibration)
 		if w.Calibration == nil {
-			w.Calibration = make(map[string]jobinsight.Calibration, len(f.Calibration))
+			w.Calibration = make(map[jobinsight.CalibrationKey]jobinsight.Calibration)
 		}
-		maps.Copy(w.Calibration, f.Calibration)
+		for backend, slots := range f.Calibration {
+			for slot, c := range slots {
+				w.Calibration[jobinsight.CalibrationKey{Backend: backend, Slot: slot}] = c
+			}
+		}
 	}
 	if len(f.SpareSeniorityMismatch) > 0 {
 		w.SpareSeniorityMismatch = slices.Clone(f.SpareSeniorityMismatch)
@@ -387,12 +402,12 @@ func checkSpareSeniority(levels []string) error {
 // fileEnc is File as written: File's fields in File's order, with the report
 // held raw so Write can put back one that carried fields this binary dropped.
 type fileEnc struct {
-	V                      int                               `json:"v"`
-	FittedAt               time.Time                         `json:"fitted_at"`
-	Shares                 *Shares                           `json:"shares,omitempty"`
-	Calibration            map[string]jobinsight.Calibration `json:"calibration,omitempty"`
-	SpareSeniorityMismatch []string                          `json:"spare_seniority_mismatch,omitempty"`
-	Report                 json.RawMessage                   `json:"report,omitempty"`
+	V                      int                                          `json:"v"`
+	FittedAt               time.Time                                    `json:"fitted_at"`
+	Shares                 *Shares                                      `json:"shares,omitempty"`
+	Calibration            map[string]map[string]jobinsight.Calibration `json:"calibration,omitempty"`
+	SpareSeniorityMismatch []string                                     `json:"spare_seniority_mismatch,omitempty"`
+	Report                 json.RawMessage                              `json:"report,omitempty"`
 }
 
 // Write validates f and writes it to path atomically, creating its directory.

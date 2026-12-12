@@ -185,7 +185,7 @@ func (c RankContext) ScoreWith(r ledger.Record, w Weights) Result {
 func TestEscalationReadingIsCalibratableByName(t *testing.T) {
 	r := escRec(escAnn("role_fit", "mismatch_domain", 0.3, "strong_fit", "answered", ShadowEscalate))
 	w := DefaultWeights()
-	w.Calibration = map[string]Calibration{ShadowEscalate: {A: 0, B: 2, UsesP: false}}
+	w.Calibration = map[CalibrationKey]Calibration{{Backend: ShadowEscalate, Slot: roleFitName}: {A: 0, B: 2, UsesP: false}}
 	f := factorOf(t, escCtx(0.5).ScoreWith(r, w), "fit")
 	if want := 1 / (1 + math.Exp(-2)); math.Abs(f.Conf-want) > 1e-9 {
 		t.Fatalf("conf %v, want the calibration's %v", f.Conf, want)

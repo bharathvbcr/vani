@@ -13,9 +13,9 @@ import (
 func w1cMergeCur() rankfit.File {
 	return rankfit.File{V: rankfit.FileVersion, FittedAt: jobsT0,
 		Shares:      &rankfit.Shares{Fit: 0.2, Coverage: 0.5, Semantic: 0.2, Keyword: 0.01, Title: 0.05, Employer: 0.04, KBMatch: 0.1},
-		Calibration: map[string]jobinsight.Calibration{"lappi": {B: 0.7}},
+		Calibration: map[string]map[string]jobinsight.Calibration{"lappi": {"role_fit": {B: 0.7}}},
 		Report: &rankfit.Report{Weights: &rankfit.FitResult{HeldOutPairs: 50, FitAccuracy: 0.8, HandAccuracy: 0.7},
-			Platt: map[string]rankfit.PlattFit{"lappi": {N: 30}}}}
+			Platt: map[string]map[string]rankfit.PlattFit{"lappi": {"role_fit": {N: 30}}}}}
 }
 
 // A platt-only write keeps the shares but drops their held-out result: it was
@@ -24,8 +24,8 @@ func w1cMergeCur() rankfit.File {
 func TestW1cMergePlattOnlyDropsTheSharesHeldOutResult(t *testing.T) {
 	cur := w1cMergeCur()
 	fitted := rankfit.File{V: rankfit.FileVersion, FittedAt: jobsT0.Add(1),
-		Calibration: map[string]jobinsight.Calibration{"lappi": {B: 0.9}},
-		Report:      &rankfit.Report{Platt: map[string]rankfit.PlattFit{"lappi": {N: 40}}}}
+		Calibration: map[string]map[string]jobinsight.Calibration{"lappi": {"role_fit": {B: 0.9}}},
+		Report:      &rankfit.Report{Platt: map[string]map[string]rankfit.PlattFit{"lappi": {"role_fit": {N: 40}}}}}
 	got, err := mergeRankfitPart(cur, true, fitted, true, false, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestW1cMergeWeightsOnlyRefusesAChangedCalibration(t *testing.T) {
 	cur := w1cMergeCur()
 	fitted := rankfit.File{V: rankfit.FileVersion, FittedAt: jobsT0.Add(1), Shares: cur.Shares,
 		Report: &rankfit.Report{Weights: &rankfit.FitResult{HeldOutPairs: 10}}}
-	other := map[string]jobinsight.Calibration{"lappi": {B: 0.1}}
+	other := map[string]map[string]jobinsight.Calibration{"lappi": {"role_fit": {B: 0.1}}}
 	if _, err := mergeRankfitPart(cur, true, fitted, false, true, other); err == nil {
 		t.Error("merged over a calibration the fit was not evaluated under")
 	}
@@ -77,7 +77,7 @@ func TestW1cFitBaseWeightsOnlyCarriesTheFilesCalibration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if base.Calibration["lappi"] != (jobinsight.Calibration{B: 0.7}) || seen["lappi"].B != 0.7 {
+	if base.Calibration[jobinsight.CalibrationKey{Backend: "lappi", Slot: "role_fit"}] != (jobinsight.Calibration{B: 0.7}) || seen["lappi"]["role_fit"].B != 0.7 {
 		t.Errorf("base calibration %+v, seen %+v; want the file's", base.Calibration, seen)
 	}
 	hand, _, _ := rankfitFitBase(path, true)

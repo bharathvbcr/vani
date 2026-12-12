@@ -11,19 +11,20 @@ import (
 
 func fitConf(t *testing.T, w Weights, s Slot) float64 {
 	t.Helper()
-	return w.conf(s)
+	return w.conf(roleFitName, s)
 }
 
-// A backend's calibration replaces AnsweredConf (no p) and the raw p (on p);
-// a backend it does not name, an invalid calibration, or a p fit read without
-// p keeps the hand rule.
+// A (backend, slot)'s calibration replaces AnsweredConf (no p) and the raw p
+// (on p); a pair it does not name, an invalid calibration (including negative
+// slope A < 0), or a p fit read without p keeps the hand rule.
 func TestCalibrationReplacesConfidence(t *testing.T) {
 	w := DefaultWeights()
-	w.Calibration = map[string]Calibration{
-		"claude":   {B: math.Log(0.9 / 0.1)},          // intercept: .9
-		"d1-ultra": {A: 0.5, B: 0, UsesP: true},       // halves the logit
-		"runaway":  {A: 1, B: math.NaN()},             // never used
-		"too big":  {A: MaxCalibrationCoef + 1, B: 0}, // never used
+	w.Calibration = map[CalibrationKey]Calibration{
+		{Backend: "claude", Slot: "role_fit"}:   {B: math.Log(0.9 / 0.1)},          // intercept: .9
+		{Backend: "d1-ultra", Slot: "role_fit"}: {A: 0.5, B: 0, UsesP: true},       // halves the logit
+		{Backend: "runaway", Slot: "role_fit"}:  {A: 1, B: math.NaN()},             // never used
+		{Backend: "too big", Slot: "role_fit"}:  {A: MaxCalibrationCoef + 1, B: 0}, // never used
+		{Backend: "neg", Slot: "role_fit"}:      {A: -0.5, B: 0, UsesP: true},      // negative slope: never used
 	}
 	near := func(name string, got, want float64) {
 		t.Helper()
@@ -39,6 +40,7 @@ func TestCalibrationReplacesConfidence(t *testing.T) {
 	near("uncalibrated backend: raw p", fitConf(t, w, Slot{Value: "strong_fit", Answered: true, HasP: true, P: 0.44, Backend: "lappi"}), 0.44)
 	near("runaway calibration: raw p", fitConf(t, w, Slot{Value: "strong_fit", Answered: true, HasP: true, P: 0.44, Backend: "runaway"}), 0.44)
 	near("oversized calibration: hand rule", fitConf(t, w, Slot{Value: "strong_fit", Answered: true, Backend: "too big"}), w.AnsweredConf)
+	near("negative slope calibration: raw p", fitConf(t, w, Slot{Value: "strong_fit", Answered: true, HasP: true, P: 0.44, Backend: "neg"}), 0.44)
 	near("no backend recorded", fitConf(t, w, Slot{Value: "strong_fit", Answered: true}), w.AnsweredConf)
 	near("not answered", fitConf(t, w, Slot{Value: "strong_fit", Backend: "claude"}), 0)
 	// p of exactly 0 and 1 stay finite.
@@ -55,6 +57,70 @@ func TestCalibrationReplacesConfidence(t *testing.T) {
 	in := Inputs{RoleFit: Slot{Value: "strong_fit", Answered: true, Backend: "claude"}, AgeKnown: true}
 	if hand, cal := Score(in), ScoreWith(in, w); !(cal.Match > hand.Match) {
 		t.Errorf("calibrated match %v not above hand %v", cal.Match, hand.Match)
+	}
+}
+
+// Calibration.Valid rejects negative slope A < 0, ensuring higher raw p never
+// produces lower calibrated confidence.
+func TestCalibrationRejectsNegativeSlope(t *testing.T) {
+	for _, c := range []Calibration{
+		{A: -0.001, B: 0, UsesP: true},
+		{A: -1.5, B: 0.2, UsesP: true},
+		{A: -0.1, B: 0, UsesP: false},
+	} {
+		if c.Valid() {
+			t.Errorf("%+v: Valid() = true, want false", c)
+		}
+		if _, ok := c.Conf(0.8, true); ok {
+			t.Errorf("%+v: Conf() returned ok = true, want false", c)
+		}
+	}
+	// A == 0 is valid (intercept-only fallback).
+	if c := (Calibration{A: 0, B: 0.5, UsesP: false}); !c.Valid() {
+		t.Errorf("%+v: Valid() = false, want true", c)
+	}
+}
+
+// BlendOf resolves calibration by (backend, slot): each triage slot uses only
+// its own curve, uncalibrated slots fall back to the hand rule, and KBMatch
+// never inherits any triage slot's curve.
+func TestBlendOfPerSlotCalibrationAndKBMatchIsolation(t *testing.T) {
+	w := DefaultWeights()
+	w.Calibration = map[CalibrationKey]Calibration{
+		{Backend: "d1-ultra", Slot: "role_fit"}:  {B: math.Log(0.9 / 0.1)}, // 0.9
+		{Backend: "d1-ultra", Slot: "work_mode"}: {B: math.Log(0.2 / 0.8)}, // 0.2
+		{Backend: "d1-ultra", Slot: ""}:          {B: math.Log(0.1 / 0.9)}, // empty slot must never apply
+	}
+	in := Inputs{
+		RoleFit: Slot{Value: "strong_fit", Answered: true, HasP: true, P: 0.6, Backend: "d1-ultra"},
+		KBMatch: Slot{Value: "core", Answered: true, HasP: true, P: 0.6, Backend: "d1-ultra"},
+		Penalties: []Penalty{
+			{Name: "work_mode", Slot: Slot{Value: "onsite", Answered: true, HasP: true, P: 0.6, Backend: "d1-ultra"}},
+			{Name: "seniority", Slot: Slot{Value: "staff", Answered: true, HasP: true, P: 0.6, Backend: "d1-ultra"}},
+		},
+		AgeKnown: true,
+	}
+	res := ScoreWith(in, w)
+	var fitC, kbC float64
+	for _, f := range res.Factors {
+		switch f.Name {
+		case "fit":
+			fitC = f.Conf
+		case "kb_match":
+			kbC = f.Conf
+		}
+	}
+	if math.Abs(fitC-0.9) > 1e-12 {
+		t.Errorf("role_fit conf = %.12f, want 0.9 (role_fit curve)", fitC)
+	}
+	// KBMatch must keep raw p (0.6), never inheriting role_fit (0.9) or empty-slot (0.1).
+	if math.Abs(kbC-0.6) > 1e-12 {
+		t.Errorf("kb_match conf = %.12f, want 0.6 (uncalibrated raw p)", kbC)
+	}
+	// Gate: work_mode penalty uses 0.2 curve, seniority (uncalibrated) uses raw p 0.6.
+	wantGate := (1 - w.PenaltyStrength*0.2) * (1 - w.PenaltyStrength*0.6)
+	if math.Abs(res.Gate-wantGate) > 1e-12 {
+		t.Errorf("gate = %.12f, want %.12f (work_mode calibrated 0.2, seniority raw 0.6)", res.Gate, wantGate)
 	}
 }
 

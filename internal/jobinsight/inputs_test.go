@@ -96,7 +96,7 @@ func TestDisagreeConfSkipsEscalation(t *testing.T) {
 	w := DefaultWeights()
 	conf := func(ann map[string]string) (float64, Slot) {
 		s := InputsFor(rec("gh:a:1", "Acme", time.Hour, ann), RankContext{Now: inT0}).RoleFit
-		return w.conf(s), s
+		return w.conf(roleFitName, s), s
 	}
 	baseline, _ := conf(base)
 	lappi, ls := conf(with("triage.role_fit.disagree", "true", "triage.role_fit.shadow_backend", "lappi"))

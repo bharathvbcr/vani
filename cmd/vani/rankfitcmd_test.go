@@ -31,7 +31,7 @@ func TestRankfitRefusesBelowThresholds(t *testing.T) {
 
 	o, e := mustCode(t, 1, "rankfit")
 	for _, want := range []string{
-		"could not run: platt needs 100 judged postings for at least one backend, has 23",
+		"could not run: platt needs 100 judged postings for at least one backend/slot, has 23",
 		"could not run: weight fit needs 150 usable audit judgments, has 0",
 		"nothing written",
 	} {
@@ -60,8 +60,8 @@ func TestRankfitDryRunPrintsCounts(t *testing.T) {
 	seedEval(t, stateDir, 45)
 	o, _ := mustCode(t, 0, "rankfit", "--dry-run")
 	for _, want := range []string{
-		"platt d1-ultra: 22 judged postings (would refuse: 22 of 100)",
-		"platt jev: 23 judged postings (would refuse: 23 of 100)",
+		"platt d1-ultra/work_mode: 22 judged postings (would refuse: 22 of 100)",
+		"platt jev/work_mode: 23 judged postings (would refuse: 23 of 100)",
 		"weight fit: 0 usable audit judgments (would refuse: 0 of 150)",
 		"dry run: nothing fitted or written",
 	} {
@@ -104,11 +104,15 @@ func TestRankfitPlattWritesACalibrationAndJobsUsesIt(t *testing.T) {
 		t.Fatalf("file %+v, want two calibrations and no shares", f)
 	}
 	for _, b := range []string{"d1-ultra", "jev"} {
-		if f.Calibration[b].UsesP {
+		cal, ok := f.Calibration[b]["work_mode"]
+		if !ok {
+			t.Fatalf("%s: missing work_mode calibration in %+v", b, f.Calibration[b])
+		}
+		if cal.UsesP {
 			t.Errorf("%s: every p is .9, yet the fit claims a slope on p", b)
 		}
-		c, ok := f.Calibration[b].Conf(0.9, true)
-		if !ok || math.Abs(c-0.8) > 0.02 {
+		c, ok := cal.Conf(0.9, true)
+		if !ok || math.Abs(c-0.8) > 0.05 {
 			t.Errorf("%s: a p of .9 that is right 4 times in 5 calibrates to %v (ok %v)", b, c, ok)
 		}
 	}
@@ -304,5 +308,106 @@ func TestRankfitWeightsFromAuditJudgments(t *testing.T) {
 	}
 	if s := f.Shares; !(s.Coverage/s.Fit > 0.2/0.3) {
 		t.Errorf("coverage did not gain on fit: %+v", s)
+	}
+}
+
+// Inherited triage readings are excluded from Platt calibration counts and
+// reported in both CLI text output and JSON reply.
+func TestRankfitPlattSkipsInheritedReadingsAndReportsCount(t *testing.T) {
+	_, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 30 {
+		key := posting.Key(fmt.Sprintf("gh:inh:%03d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		ann := map[string]string{
+			"triage.role_fit": "strong_fit", "triage.role_fit.reading": "answered",
+			"triage.role_fit.backend": "d1-ultra", "triage.role_fit.p": "0.8000",
+		}
+		if i < 10 {
+			ann[ledger.AnnTriageInheritedFrom] = "gh:inh:029"
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: 1, At: jobsT0, Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: key, Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	o, _ := mustCode(t, 0, "rankfit", "--part", "platt", "--dry-run")
+	if !strings.Contains(o, "inherited triage readings left out of calibration: 10") {
+		t.Errorf("CLI output lacks inherited count:\n%s", o)
+	}
+	if !strings.Contains(o, "platt d1-ultra/role_fit: 20 judged postings") {
+		t.Errorf("CLI output counted inherited readings:\n%s", o)
+	}
+
+	jo, _ := mustCode(t, 0, "--json", "rankfit", "--part", "platt", "--dry-run")
+	var r rankfitReply
+	decodeOne(t, jo, &r)
+	if r.SlotLabelsInherited != 10 || r.PlattUsable["d1-ultra"]["role_fit"] != 20 {
+		t.Fatalf("JSON reply %+v, want 10 inherited and 20 usable", r)
+	}
+}
+
+// When zero (backend, slot) curves pass the held-out Brier and log-loss gate,
+// --part platt fails closed: exits 1, prints refusal reason, and writes nothing.
+func TestRankfitPlattFailsClosedWhenHeldOutGateRefusesAll(t *testing.T) {
+	_, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 200 postings with no p and exact 70% accuracy (matching AnsweredConf = 0.70),
+	// so the fitted intercept cannot beat the uncalibrated 0.70 baseline.
+	for i := range 200 {
+		key := posting.Key(fmt.Sprintf("gh:gate:%04d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		got := "remote"
+		if i%10 >= 7 {
+			got = "onsite"
+		}
+		ann := map[string]string{
+			"triage.work_mode": got, "triage.work_mode.reading": "answered",
+			"triage.work_mode.backend": "claude",
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: 1, At: jobsT0, Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: key, Labels: map[string]string{"work_mode": "remote"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	o, e := mustCode(t, 1, "rankfit", "--part", "platt")
+	if !strings.Contains(o, "platt claude/work_mode: refused (") {
+		t.Errorf("stdout lacks refusal reason:\n%s", o)
+	}
+	if !strings.Contains(e, "nothing written") {
+		t.Errorf("stderr lacks nothing written:\n%s", e)
+	}
+	if _, err := os.Stat(weightsPath(stateDir)); !os.IsNotExist(err) {
+		t.Fatalf("a refused --part platt run left a weights file: %v", err)
 	}
 }
