@@ -93,5 +93,15 @@ await buildTarget(distChrome, { ...base, permissions, key, background: { service
 await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"], persistent: false } });
 
 await rm(distTest, { recursive: true, force: true });
-await bundle(["test/dom-runner.ts", "test/workdayprompt-runner.ts", "test/workdayentries-runner.ts", "test/workdayresume-runner.ts", "test/dockavoid-runner.ts"], distTest, false);
+await bundle([
+  "test/dom-runner.ts",
+  "test/workdayprompt-runner.ts",
+  "test/workdayentries-runner.ts",
+  "test/workdayresume-runner.ts",
+  "test/dockavoid-runner.ts",
+  "test/leverform-runner.ts",
+  "test/ashbyform-runner.ts",
+  "test/icimsform-runner.ts",
+  "test/successfactorsform-runner.ts",
+], distTest, false);
 console.log(`built ${distChrome}, ${distSafari} and ${distTest}${unminified ? " (unminified)" : ""}`);

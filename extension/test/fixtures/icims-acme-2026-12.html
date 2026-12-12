@@ -1,0 +1,70 @@
+<!-- Sanitized icims application form fixture (careers-acme.icims.com), captured 2026-12-11 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Candidate Profile - Acme Careers</title>
+  
+  
+</head>
+<body>
+  <div class="iCIMS_MainWrapper">
+    <h1 class="iCIMS_Header">Apply for Platform Engineer</h1>
+    <form id="icims_candidate_form" class="iCIMS_Form" action="#" method="post">
+      
+      <div class="iCIMS_FieldRow field">
+        <label for="icims_resume">Resume<span aria-hidden="true">*</span></label>
+        <div class="icims-upload" id="icims-resume-box">
+          <button type="button">Upload from Computer</button>
+          <input id="icims_resume" name="resume" type="file" required style="visibility:hidden">
+        </div>
+      </div>
+      <div class="iCIMS_FieldRow field">
+        <label for="rcf_first_name">First Name<span aria-hidden="true">*</span></label>
+        <input id="rcf_first_name" name="PersonProfileFields.FirstName" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="iCIMS_FieldRow field">
+        <label for="rcf_last_name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="rcf_last_name" name="PersonProfileFields.LastName" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="iCIMS_FieldRow field">
+        <label for="rcf_email">Email<span aria-hidden="true">*</span></label>
+        <input id="rcf_email" name="PersonProfileFields.Email" type="email" autocomplete="email" required value="">
+      </div>
+      <div class="iCIMS_FieldRow field">
+        <label for="rcf_phone">Phone</label>
+        <input id="rcf_phone" name="PersonProfileFields.Phone" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="iCIMS_FieldRow field">
+        <label for="rcf_city">City</label>
+        <input id="rcf_city" name="PersonProfileFields.City" type="text" autocomplete="address-level2" value="">
+      </div>
+      <div class="iCIMS_FieldRow field">
+        <label for="rcf_linkedin">LinkedIn Profile</label>
+        <input id="rcf_linkedin" name="PersonProfileFields.LinkedIn" type="url" value="">
+      </div>
+      <div class="iCIMS_FieldRow field">
+        <label for="rcf_spons">Will you now or in the future require visa sponsorship?</label>
+        <select id="rcf_spons" name="ScreeningQuestions.Sponsorship">
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="iCIMS_FieldRow field">
+        <label for="rcf_reloc">Are you open to relocation?</label>
+        <select id="rcf_reloc" name="ScreeningQuestions.Relocation">
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="iCIMS_FieldRow field">
+        <label for="rcf_why">Why do you want to work at Acme?</label>
+        <textarea id="rcf_why" name="ScreeningQuestions.Motivation"></textarea>
+      </div>
+      <button type="submit" id="icims_submit">Submit Profile</button>
+    </form>
+  </div>
+</body>
+</html>

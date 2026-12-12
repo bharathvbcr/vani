@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vani SAP SuccessFactors form tests</title>
+  <style>
+    body { font: 13px system-ui, sans-serif; margin: 16px; color: #1f2937; }
+    pre { background: #f4f4f4; padding: 8px; border-radius: 4px; overflow: auto; }
+    .rcmApplication { max-width: 700px; border: 1px solid #d1d5db; border-radius: 6px; padding: 16px; background: #fff; }
+    .sf-section { border: 1px solid #d1d5db; border-radius: 4px; margin: 12px 0; overflow: hidden; }
+    .sf-section-toggle { width: 100%; text-align: left; padding: 10px 12px; background: #f3f4f6; border: none; font-weight: 600; cursor: pointer; display: flex; justify-content: space-between; }
+    .sf-section-body { padding: 12px; border-top: 1px solid #e5e7eb; }
+    .field { margin: 10px 0; }
+    .field label, .field .label { display: block; font-weight: 600; margin-bottom: 3px; }
+    .field input[type=text], .field input[type=email], .field input[type=tel], .field input[type=url], .field select { width: 100%; max-width: 420px; padding: 6px 8px; border: 1px solid #9ca3af; border-radius: 4px; box-sizing: border-box; }
+    .sf-upload { border: 1px dashed #6b7280; border-radius: 4px; padding: 10px; max-width: 420px; background: #f9fafb; }
+    .uploaded { margin-top: 6px; padding: 4px 8px; background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 4px; display: inline-block; }
+  </style>
+</head>
+<body>
+<h1>Vani SAP SuccessFactors form tests</h1>
+<pre id="results">running…</pre>
+<!--
+  Synthetic SAP SuccessFactors application form harness for offline browser regression tests (100% synthetic labels and neutral test values).
+  VERIFIED FROM CODEBASE (extension/src/portal.ts, extension/test/dom-runner.ts):
+    - Portal detection markers (portal.ts:L273-L307): #career_ns, .rcmApplication, [data-successfactors].
+    - Idiom: multi-page applications with collapsible sections and required dropdowns.
+    - Hidden Resume upload idiom (dom-runner.ts:L2143-L2151): .sf-upload holding a visible Browse button (aria-label="Upload Resume")
+      and a display:none aria-hidden="true" tabindex="-1" file input.
+  INFERRED / SYNTHETIC BEHAVIOR (not captured from a live SAP SuccessFactors tenant):
+    - Collapsible accordion sections toggle hidden/display:none via button[aria-expanded]; collapsed sections hide their required
+      fields from scanForm and auditForm until expanded.
+    - Attaching a file renders an .uploaded preview element inside .sf-upload and logs change:sf-resume:<count>.
+  window.__mount(mode) renders the form in one of these deterministic modes:
+    clean             My Information and Documents sections expanded; Additional Questions collapsed (negative visibility guardrail
+                      until expanded via toggle button or window.__toggleSection);
+    all_collapsed     all sections start collapsed (0 fields scanned, 0 audit misses) until expanded;
+    invalid_required  all sections expanded with invalid email (aria-invalid="true"), empty required dropdown, and missing resume;
+    existing          My Information pre-filled and Resume already shows .uploaded file item (data-file-attached="1").
+  The paired runner (test/successfactorsform-runner.ts) drives real scanForm, fillAll, undoFill, and auditForm against this page.
+-->
+<div id="mount"></div>
+<script>
+window.__log = [];
+
+window.__toggleSection = (secId, expand) => {
+  const btn = document.querySelector('.sf-section-toggle[aria-controls="' + secId + '"]');
+  const body = document.getElementById(secId);
+  if (!btn || !body) return;
+  const next = typeof expand === "boolean" ? expand : btn.getAttribute("aria-expanded") !== "true";
+  btn.setAttribute("aria-expanded", String(next));
+  body.hidden = !next;
+  window.__log.push("toggle:" + secId + ":" + next);
+};
+
+window.__mount = (mode = "clean") => {
+  const mount = document.getElementById("mount");
+  mount.innerHTML = "";
+  window.__log.length = 0;
+
+  const openInfo = mode !== "all_collapsed";
+  const openDocs = mode !== "all_collapsed";
+  const openExtra = mode === "invalid_required";
+
+  const wrapper = document.createElement("div");
+  wrapper.id = "career_ns";
+  wrapper.setAttribute("data-successfactors", "1");
+  wrapper.innerHTML = `
+    <form class="rcmApplication" id="sf-app" action="#">
+      <h2>Example Manufacturing — Application (Step 1 of 2)</h2>
+
+      <div class="sf-section">
+        <button type="button" class="sf-section-toggle" aria-expanded="${openInfo}" aria-controls="sf-sec-info">
+          <span>My Information</span><span>▾</span>
+        </button>
+        <div id="sf-sec-info" class="sf-section-body" ${openInfo ? "" : "hidden"}>
+          <div class="field"><label for="sf-fn">First Name *</label><input id="sf-fn" name="firstName" type="text" autocomplete="given-name" required></div>
+          <div class="field"><label for="sf-ln">Last Name *</label><input id="sf-ln" name="lastName" type="text" autocomplete="family-name" required></div>
+          <div class="field"><label for="sf-em">Email Address *</label><input id="sf-em" name="email" type="email" autocomplete="email" required></div>
+          <div class="field"><label for="sf-ph">Phone Number</label><input id="sf-ph" name="phone" type="tel" autocomplete="tel"></div>
+          <div class="field">
+            <label for="sf-country">Country/Region *</label>
+            <select id="sf-country" name="country" required>
+              <option value="">Select...</option>
+              <option value="US">United States</option>
+              <option value="CA">Canada</option>
+              <option value="GB">United Kingdom</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="sf-section">
+        <button type="button" class="sf-section-toggle" aria-expanded="${openDocs}" aria-controls="sf-sec-docs">
+          <span>Documents</span><span>▾</span>
+        </button>
+        <div id="sf-sec-docs" class="sf-section-body" ${openDocs ? "" : "hidden"}>
+          <div class="field">
+            <div class="label">Resume / CV *</div>
+            <div class="sf-upload" id="sf-resume-box">
+              <button type="button" aria-label="Upload Resume">Browse</button>
+              <input id="sf-resume" name="resume_${mode}" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+              <div id="sf-resume-preview"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sf-section">
+        <button type="button" class="sf-section-toggle" aria-expanded="${openExtra}" aria-controls="sf-sec-extra">
+          <span>Work Authorization &amp; Additional Questions</span><span>▾</span>
+        </button>
+        <div id="sf-sec-extra" class="sf-section-body" ${openExtra ? "" : "hidden"}>
+          <div class="field">
+            <label for="sf-auth">Are you legally authorized to work in the United States? *</label>
+            <select id="sf-auth" name="workAuth" required>
+              <option value="">Select...</option>
+              <option value="yes">Yes</option>
+              <option value="no">No</option>
+            </select>
+          </div>
+          <div class="field">
+            <fieldset>
+              <legend>Do you require visa sponsorship now or in the future?</legend>
+              <label style="display:inline;font-weight:400"><input type="radio" name="sf_spons" value="yes" required> Yes</label>
+              <label style="display:inline;font-weight:400;margin-left:10px"><input type="radio" name="sf_spons" value="no"> No</label>
+            </fieldset>
+          </div>
+          <div class="field"><label for="sf-linkedin">LinkedIn Profile</label><input id="sf-linkedin" name="linkedin" type="url"></div>
+        </div>
+      </div>
+
+      <!-- Negative visibility guardrail: inert hidden drawer must never be scanned or flagged -->
+      <div id="sf-inert-drawer" inert style="display:none">
+        <div class="field"><label for="sf-neg-inert">Inert Internal Code</label><input id="sf-neg-inert" type="text" required></div>
+      </div>
+
+      <button type="submit">Save and Continue</button>
+    </form>
+  `;
+  mount.append(wrapper);
+
+  for (const btn of wrapper.querySelectorAll(".sf-section-toggle")) {
+    btn.addEventListener("click", () => window.__toggleSection(btn.getAttribute("aria-controls")));
+  }
+
+  const resumeInput = wrapper.querySelector("#sf-resume");
+  const preview = wrapper.querySelector("#sf-resume-preview");
+  const showUploaded = (name) => {
+    preview.innerHTML = "";
+    const item = document.createElement("div");
+    item.className = "uploaded";
+    item.textContent = name;
+    preview.append(item);
+  };
+
+  resumeInput.addEventListener("change", () => {
+    const count = resumeInput.files ? resumeInput.files.length : 0;
+    window.__log.push("change:sf-resume:" + count);
+    if (count > 0) {
+      resumeInput.setAttribute("data-file-attached", "1");
+      showUploaded(resumeInput.files[0].name);
+    }
+  });
+
+  if (mode === "existing") {
+    wrapper.querySelector("#sf-fn").value = "Existing";
+    wrapper.querySelector("#sf-em").value = "existing@example.invalid";
+    resumeInput.setAttribute("data-file-attached", "1");
+    const dt = new DataTransfer();
+    dt.items.add(new File(["%PDF-1.4\n%existing\n%%EOF\n"], "Existing_CV.pdf", { type: "application/pdf" }));
+    resumeInput.files = dt.files;
+    showUploaded("Existing_CV.pdf");
+  } else if (mode === "invalid_required") {
+    const em = wrapper.querySelector("#sf-em");
+    em.value = "invalid-email";
+    em.setAttribute("aria-invalid", "true");
+  }
+};
+</script>
+<script>
+  // ?plain: the page alone for manual inspection; without it the in-page runner runs.
+  if (!location.search.includes("plain")) {
+    const s = document.createElement("script");
+    s.src = "../dist-test/successfactorsform-runner.js";
+    document.body.append(s);
+  } else {
+    window.__mount("clean");
+    document.getElementById("results").textContent = "plain mode (manual inspection)";
+  }
+</script>
+</body>
+</html>
