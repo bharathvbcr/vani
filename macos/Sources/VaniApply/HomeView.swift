@@ -182,11 +182,9 @@ private struct Header: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
-            Button(action: refresh) {
-                if refreshing { ProgressView().controlSize(.small) } else { Label("Refresh", systemImage: "arrow.clockwise") }
-            }
-            .disabled(refreshing)
-            .help("Read roles, pipeline status and answers again")
+            AccessibleBusyButton("Refresh", busyLabel: "Refreshing", systemImage: "arrow.clockwise", isBusy: refreshing, action: refresh)
+                .disabled(refreshing)
+                .help("Read roles, pipeline status and answers again")
         }
     }
 
@@ -450,17 +448,17 @@ private struct RoleRow: View {
             }
             Spacer(minLength: 8)
             if let r = job.priority ?? job.relevance, r.isFinite {
-                Text("\(Int(min(max(r, 0), 100).rounded()))")
+                let score = Int(min(max(r, 0), 100).rounded())
+                Text("\(score)")
                     .font(.caption.weight(.semibold)).monospacedDigit()
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(.tint.opacity(0.15), in: Capsule())
+                    .accessibilityLabel(job.priority != nil ? "Priority \(score) out of 100" : "Relevance \(score) out of 100")
                     .help(job.priority != nil ? "Priority: relevance discounted by age" : "Relevance to your target summary")
             }
-            Button(action: save) {
-                if saving { ProgressView().controlSize(.small) } else { Label("Save", systemImage: "bookmark") }
-            }
-            .disabled(busy)
-            .help("Save this role")
+            AccessibleBusyButton("Save", busyLabel: "Saving", systemImage: "bookmark", isBusy: saving, action: save)
+                .disabled(busy)
+                .help("Save this role")
             Button(action: open) { Label("Open", systemImage: "arrow.right.circle") }
                 .help("Open in Jobs")
         }

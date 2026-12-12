@@ -138,6 +138,8 @@ private struct Cards: View {
                 Text(session.position).foregroundStyle(.secondary).monospacedDigit()
             }
             ProgressView(value: Double(session.answered), total: Double(max(session.picks.count, 1)))
+                .accessibilityLabel("Audit progress")
+                .accessibilityValue("\(session.answered) of \(session.picks.count) answered")
             if let card = model.card {
                 CardBody(card: card)
             } else if let err = model.cardError {
@@ -148,7 +150,9 @@ private struct Cards: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView()
+                    .accessibilityLabel("Loading posting")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             HStack(spacing: 10) {
                 ForEach(AuditVerdict.allCases, id: \.self) { v in
@@ -157,6 +161,8 @@ private struct Cards: View {
                     } label: {
                         Text("\(v.title)  \(String(v.shortcut).uppercased())").frame(maxWidth: .infinity)
                     }
+                    .accessibilityLabel(v.title)
+                    .accessibilityHint("Keyboard shortcut \(String(v.shortcut).uppercased())")
                     .keyboardShortcut(KeyEquivalent(v.shortcut), modifiers: [])
                     .controlSize(.large)
                     .disabled(model.card == nil || model.saving)
@@ -189,11 +195,15 @@ private struct ReasonRow: View {
                     } label: {
                         Text("\(r.title)  \(String(r.shortcut))").frame(maxWidth: .infinity)
                     }
+                    .accessibilityLabel(r.title)
+                    .accessibilityHint("Keyboard shortcut \(String(r.shortcut))")
                     .keyboardShortcut(KeyEquivalent(r.shortcut), modifiers: [])
                 }
                 Button("No reason") { Task { await model.giveReason(nil) } }
+                    .accessibilityHint("Keyboard shortcut Return")
                     .keyboardShortcut(.return, modifiers: [])
                 Button("Cancel", role: .cancel) { model.cancelReason() }
+                    .accessibilityHint("Keyboard shortcut Escape")
                     .keyboardShortcut(.escape, modifiers: [])
             }
             .disabled(model.saving)

@@ -90,6 +90,7 @@ struct ContentView: View {
                     if s == .pipeline, let badge = pipelineBadge {
                         Spacer()
                         Image(systemName: badge.symbol).foregroundStyle(badge.color)
+                            .accessibilityLabel(badge.help)
                             .help(badge.help)
                     }
                 }

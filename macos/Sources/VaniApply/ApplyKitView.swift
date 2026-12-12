@@ -100,7 +100,8 @@ struct ApplyKitView: View {
             }
             Spacer(minLength: 0)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Step \(step.number): \(step.title)")
     }
 
     private func marker(_ step: ApplyKit.Step) -> some View {

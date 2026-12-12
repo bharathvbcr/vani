@@ -87,10 +87,11 @@ struct ResumeCoveragePanel: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: v.headline).font(.headline).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button { Task { await editor.loadCoverage(force: true) } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless)
-                    .help("Measure again.")
-                    .accessibilityIdentifier("studio.coverage.refresh")
+                AccessibleIconButton("Refresh coverage", systemImage: "arrow.clockwise", help: "Measure again.") {
+                    Task { await editor.loadCoverage(force: true) }
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("studio.coverage.refresh")
             }
             Text(verbatim: v.scopeLine).font(.caption).foregroundStyle(.secondary)
             Text(verbatim: v.sourceLine).font(.caption).foregroundStyle(.secondary)

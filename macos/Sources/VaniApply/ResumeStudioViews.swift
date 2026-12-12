@@ -141,11 +141,14 @@ struct ResumeStudioTopBar: View {
                     .help(editor.pool?.base == nil ? "Your base selection is not known: the knowledge base could not be checked."
                           : "Start over from your base selection.")
                     .accessibilityIdentifier("studio.reset")
-                Button { Task { await editor.reload(version: editor.shownVersion, check: true, keepDraft: editor.isDirty) } } label: {
-                    Image(systemName: "arrow.clockwise")
+                AccessibleIconButton(
+                    "Refresh",
+                    systemImage: "arrow.clockwise",
+                    help: "Ask Vani again: the versions, the knowledge base check and the posting's keywords. Your draft is kept."
+                ) {
+                    Task { await editor.reload(version: editor.shownVersion, check: true, keepDraft: editor.isDirty) }
                 }
                 .disabled(editor.step != nil)
-                .help("Ask Vani again: the versions, the knowledge base check and the posting's keywords. Your draft is kept.")
                 .accessibilityIdentifier("studio.refresh")
             }
         }
@@ -351,10 +354,24 @@ private struct ResumeSectionBlock: View {
                 if section.isEmpty { Text("not on the page").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 if editor.reorderable.contains(section.title) {
-                    Button { editor.moveSection(section.title, by: -1) } label: { Image(systemName: "chevron.up") }
-                        .buttonStyle(.borderless).disabled(!editor.canEdit).help("Move this section up among the project sections.")
-                    Button { editor.moveSection(section.title, by: 1) } label: { Image(systemName: "chevron.down") }
-                        .buttonStyle(.borderless).disabled(!editor.canEdit).help("Move this section down among the project sections.")
+                    AccessibleIconButton(
+                        "Move \(section.title) section up",
+                        systemImage: "chevron.up",
+                        help: "Move this section up among the project sections."
+                    ) {
+                        editor.moveSection(section.title, by: -1)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!editor.canEdit)
+                    AccessibleIconButton(
+                        "Move \(section.title) section down",
+                        systemImage: "chevron.down",
+                        help: "Move this section down among the project sections."
+                    ) {
+                        editor.moveSection(section.title, by: 1)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!editor.canEdit)
                 }
                 if section.kind == .entries { addEntryMenu }
                 if section.kind == .bullets { SwapButton(editor: editor, place: .summary(section.title), title: "Add bullet") }
@@ -401,25 +418,40 @@ private struct ResumeEntryBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            let entryTitle = entry.overrides.title.isEmpty ? (pool?.title ?? entry.id) : entry.overrides.title
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: entry.overrides.title.isEmpty ? (pool?.title ?? entry.id) : entry.overrides.title).font(.subheadline.weight(.semibold))
+                    Text(verbatim: entryTitle).font(.subheadline.weight(.semibold))
                     let sub = [entry.overrides.org.isEmpty ? pool?.org ?? "" : entry.overrides.org,
                                entry.overrides.dates.isEmpty ? pool?.dates ?? "" : entry.overrides.dates].filter { !$0.isEmpty }.joined(separator: " · ")
                     if !sub.isEmpty { Text(verbatim: sub).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
                 SwapButton(editor: editor, place: .entry(entry.id), title: "Swap")
-                Button { showOverrides.toggle() } label: { Image(systemName: showOverrides ? "slider.horizontal.3" : "slider.horizontal.3") }
-                    .buttonStyle(.borderless)
-                    .help("Override this entry's title, organization, stack, lead line or dates for this resume.")
-                    .accessibilityIdentifier("studio.overrides.\(entry.id)")
-                Button { editor.moveEntry(entry.id, by: -1) } label: { Image(systemName: "chevron.up") }
-                    .buttonStyle(.borderless).disabled(!editor.canEdit).help("Move this entry up.")
-                Button { editor.moveEntry(entry.id, by: 1) } label: { Image(systemName: "chevron.down") }
-                    .buttonStyle(.borderless).disabled(!editor.canEdit).help("Move this entry down.")
-                Button { editor.removeEntry(entry.id) } label: { Image(systemName: "xmark.circle") }
-                    .buttonStyle(.borderless).disabled(!editor.canEdit).help("Take this entry off the page.")
+                AccessibleIconButton(
+                    "Override \(entryTitle) fields",
+                    systemImage: "slider.horizontal.3",
+                    help: "Override this entry's title, organization, stack, lead line or dates for this resume."
+                ) {
+                    showOverrides.toggle()
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("studio.overrides.\(entry.id)")
+                AccessibleIconButton("Move \(entryTitle) up", systemImage: "chevron.up", help: "Move this entry up.") {
+                    editor.moveEntry(entry.id, by: -1)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!editor.canEdit)
+                AccessibleIconButton("Move \(entryTitle) down", systemImage: "chevron.down", help: "Move this entry down.") {
+                    editor.moveEntry(entry.id, by: 1)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!editor.canEdit)
+                AccessibleIconButton("Remove \(entryTitle)", systemImage: "xmark.circle", help: "Take this entry off the page.") {
+                    editor.removeEntry(entry.id)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!editor.canEdit)
             }
             ForEach(editor.issues(for: .entry(entry.id))) { IssueText(issue: $0) }
             if showOverrides || !entry.overrides.isEmpty { overrides }
@@ -500,6 +532,14 @@ private struct BulletGroups: View {
                     Button("Move up") { editor.moveGroup(in: place, from: index, toOffset: index - 1) }.disabled(index == 0)
                     Button("Move down") { editor.moveGroup(in: place, from: index, toOffset: index + 2) }.disabled(index >= groups.count - 1)
                 }
+                .accessibilityAction(named: "Move up") {
+                    guard editor.canEdit, index > 0 else { return }
+                    editor.moveGroup(in: place, from: index, toOffset: index - 1)
+                }
+                .accessibilityAction(named: "Move down") {
+                    guard editor.canEdit, index < groups.count - 1 else { return }
+                    editor.moveGroup(in: place, from: index, toOffset: index + 2)
+                }
                 .help(range.count > 1 ? "Drag to reorder. The bullets that continue this one move with it." : "Drag to reorder within this entry.")
             }
         }
@@ -535,11 +575,19 @@ private struct BulletRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if attached { Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.secondary).help("Continues the bullet above: it moves and switches with it.") }
-                Toggle("", isOn: Binding(get: { row.included }, set: { editor.setIncluded(row.id, $0, in: place) }))
+                if attached {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Continues previous bullet")
+                        .help("Continues the bullet above: it moves and switches with it.")
+                }
+                let bulletLabel = "Include bullet: \(bullet?.text ?? row.id)"
+                Toggle(bulletLabel, isOn: Binding(get: { row.included }, set: { editor.setIncluded(row.id, $0, in: place) }))
                     .labelsHidden()
                     .toggleStyle(.checkbox)
                     .disabled(!editor.canEdit)
+                    .accessibilityLabel(bulletLabel)
                     .help(row.included ? "On the page. Uncheck to leave it off (it keeps its place)." : "Off the page. Check to put it back.")
                 Text(verbatim: bullet?.text ?? row.id)
                     .font(.callout)
