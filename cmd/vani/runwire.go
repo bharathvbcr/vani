@@ -443,7 +443,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 // readBoards assembles the board sources of a run and lists and reconciles every
 // configured board through them. The careers-page browser and its proxy live
 // for this listing only. The board report is kept for the run record.
-func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
+func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
 	// A board taken off the watchlist is never listed again, so its open
 	// postings close here, before the ledger is snapshotted for the listing.
 	removed, err := w.closeRemovedBoards(ctx, now())
@@ -713,12 +713,17 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 			w.noteBoardFetch(b, detailFetch(st))
 		},
 	})
-	// Apple renders its details pages slowly (appleTimeout): its source gets a
-	// client of its own with a longer timeout, under the same allowlist, so
-	// every other host keeps egress's default.
-	ad, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
-	if err != nil {
-		return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
+	// Apple renders its details pages slowly (appleTimeout): when d is a real
+	// *egress.Client, its source gets a client of its own with a longer
+	// timeout under the same allowlist so every other host keeps egress's
+	// default. When d is an injected test Doer, Apple uses d directly.
+	var ad egress.Doer = d
+	if c, ok := d.(*egress.Client); ok && c != nil {
+		var err error
+		ad, err = egress.New(appleEgressConfig(w.cfg.AllowedHosts))
+		if err != nil {
+			return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
+		}
 	}
 	srcs[posting.Apple] = apple.NewWith(ad, apple.Options{
 		Stored:   storedFor,
@@ -730,13 +735,26 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	})
 	var pageErr error
 	if w.hasPageBoard() {
-		src, stop, err := w.pageSource(ctx, d)
+		var (
+			src  sources.Source
+			stop func()
+			err  error
+		)
+		if w.pageSourceFn != nil {
+			src, stop, err = w.pageSourceFn(ctx, d)
+		} else if c, ok := d.(*egress.Client); ok && c != nil {
+			src, stop, err = w.pageSource(ctx, c)
+		} else {
+			err = errors.New("careers-page source requires *egress.Client")
+		}
 		if err != nil {
 			// Page boards are skipped with a warning below; API boards still run.
 			w.warnf("careers-page boards disabled: %v", err)
 			pageErr = err
 		} else {
-			defer stop()
+			if stop != nil {
+				defer stop()
+			}
 			srcs[posting.Page] = src
 		}
 	}

@@ -552,6 +552,10 @@ type boardReport struct {
 	// bounded line (it names the board, a search term or a posting's path,
 	// never a description).
 	Error string `json:"error,omitempty"`
+	// BoardNotFound is true when the board's listing failed with
+	// srcutil.ErrBoardNotFound (the ATS answered 404 for the board itself).
+	// Additive.
+	BoardNotFound bool `json:"board_not_found,omitempty"`
 	// Deferred is new Workday rows past the detail cap: not stored, and their
 	// absence does not age them.
 	Deferred int `json:"deferred,omitempty"`
