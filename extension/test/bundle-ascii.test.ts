@@ -20,9 +20,12 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // frame-error classification, #159 async submit confirmation, #102 popup contact concurrency) and the crawler
   // lane then bring the integrated build to content.js 490.9 KB, popup.js 171.9 KB, background.js 120.2 KB
   // (782.9 KB total), so each ceiling keeps ~10 KB headroom.
-  "content.js": 501 * KB,
+  // The ext-submit integration (#331 post-click mutation deltas and origin-pinned post-redirect checks, #334
+  // submit revalidation and lock lifecycle) brings content.js to 501.1 KB and background.js to 130.1 KB
+  // (dist-chrome, 2026-12-12), so those two ceilings move up to keep headroom; the total ceiling is unchanged.
+  "content.js": 506 * KB,
   "popup.js": 182 * KB,
-  "background.js": 130 * KB,
+  "background.js": 134 * KB,
 };
 const TOTAL_BUDGET_BYTES = 813 * KB;
 
