@@ -270,7 +270,7 @@
     background: var(--surface-active);
     transform: translateY(1px);
   }
-  button:focus-visible, summary:focus-visible, .btn-file-upload:focus-within {
+  button:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, .btn-file-upload:focus-within {
     outline: 2px solid var(--accent-text);
     outline-offset: 2px;
   }
@@ -802,12 +802,11 @@
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 6px;
-    outline: none;
     width: 100%;
     transition: border-color 0.15s ease;
   }
   .grid input:focus, .grid select:focus {
-    border-color: var(--ok);
+    border-color: var(--accent-text);
     box-shadow: 0 0 0 2px var(--ok-bg);
   }
 
@@ -833,10 +832,9 @@
     color: var(--text);
     font: inherit;
     font-size: 12px;
-    outline: none;
   }
   input[type=search]:focus {
-    border-color: var(--ok);
+    border-color: var(--accent-text);
     box-shadow: 0 0 0 2px var(--ok-bg);
   }
   .search-icon {
@@ -1112,7 +1110,6 @@
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
-    outline: none;
   }
   .modal-field textarea {
     min-height: 80px;
