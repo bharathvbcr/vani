@@ -2407,12 +2407,12 @@ function wireTooltips(doc: Document): void {
 // Real-time reactivity as user types or selects options in form controls
 let liveInputTimer: ReturnType<typeof setTimeout> | undefined;
 function onLiveInput(ev?: Event): void {
-  // Only a trusted user edit outside an active fill lifts this frame's unconfirmed lock and asks the background to clear its record (#195).
-  // Typing in Vani's own panel is not an edit of the application (#159).
+  // Only a trusted user edit outside an active fill lifts the unconfirmed lock and asks the background to clear its record (#195).
+  // Untrusted events, extension fillActing()/fillClaimHeld() writes, and typing in Vani's own panel must not clear the lock (#159).
   const target = ev?.target;
   const fromPanel = typeof Node !== "undefined" && target instanceof Node && !!panelH?.el?.contains?.(target);
-  if (submitUnconfirmed && !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillActing()) {
-    clearSubmitUnconfirmed();
+  if (submitMayBeUnconfirmed && !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillActing()) {
+    submitMayBeUnconfirmed = false;
     void send({ type: "submitClear" }).catch(() => undefined);
   }
   clearTimeout(liveInputTimer);
@@ -2640,14 +2640,10 @@ const resumeOffer = createResumeOffer({
 
 // --- wiring -------------------------------------------------------------------
 
-let submitUnconfirmed = false;
-let submitUnconfirmedUrl: string | null = null;
+/** Synchronous re-entrancy guard for this frame's submitThisPage; the background owns the authoritative tab lock. */
 let submitInFlight = false;
-
-function clearSubmitUnconfirmed(): void {
-  submitUnconfirmed = false;
-  submitUnconfirmedUrl = null;
-}
+/** Lightweight non-authoritative hint set when this tab receives an unconfirmed outcome, so normal typing does not spam submitClear. */
+let submitMayBeUnconfirmed = false;
 
 function controlText(el: Element): string {
   const input = el as HTMLInputElement;
@@ -2720,37 +2716,64 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
   if (submitInFlight) {
     return { sent: false, code: "unconfirmed", detail: "A submit is already in progress." };
   }
-  if (submitUnconfirmed && submitUnconfirmedUrl !== null && location.href !== submitUnconfirmedUrl) {
-    clearSubmitUnconfirmed();
-  }
-  const scan = scanForm(document);
-  const refs = scan.refs;
-  const audit = auditForm(refs);
-  const decision = decideSubmit({
-    armed: true,
-    missed: audit.missedCount,
-    finals: finalLabels(scan.roots),
-    writes: writesOf(refs),
-    cover: await coverGate(refs),
-    unconfirmed: submitUnconfirmed,
-  });
-  if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
-  const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
-  if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
-  let began: { ok?: boolean; code?: string; detail?: string } | undefined;
-  try {
-    began = await send<{ ok?: boolean; code?: string; detail?: string }>({ type: "submitBegin", url: location.href });
-  } catch { /* background unavailable; fall back to local guard */ }
-  if (began && began.ok === false) {
-    if (began.code === "unconfirmed") {
-      submitUnconfirmed = true;
-      submitUnconfirmedUrl = location.href;
-    }
-    return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
-  }
-  const startHref = location.href;
   submitInFlight = true;
   try {
+    const startHref = location.href;
+    let scan = scanForm(document);
+    const refs = scan.refs;
+    const audit = auditForm(refs);
+    const decision = decideSubmit({
+      armed: true,
+      missed: audit.missedCount,
+      finals: finalLabels(scan.roots),
+      writes: writesOf(refs),
+      cover: await coverGate(refs),
+      unconfirmed: false,
+    });
+    if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
+    const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
+    if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+
+    let began: { ok?: boolean; attemptId?: string; code?: string; detail?: string } | undefined;
+    try {
+      began = await send<{ ok?: boolean; attemptId?: string; code?: string; detail?: string }>({ type: "submitBegin", url: startHref });
+    } catch { /* background unavailable */ }
+    if (began && began.ok === false) {
+      if (began.code === "unconfirmed") submitMayBeUnconfirmed = true;
+      return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
+    }
+    const attemptId = typeof began?.attemptId === "string" && began.attemptId.length > 0 ? began.attemptId : undefined;
+    const cancelPending = async (): Promise<void> => {
+      if (!attemptId) return;
+      try { await send({ type: "submitCancel", attemptId }); } catch { /* ignore */ }
+    };
+
+    // Revalidate navigation, target connectedness, and submit gates after async coverGate / submitBegin awaits.
+    scan = scanForm(document);
+    const reAudit = auditForm(scan.refs);
+    const reCover = await coverGate(scan.refs);
+    if (location.href !== startHref) {
+      await cancelPending();
+      return { sent: false, code: "controls", detail: "The page navigated before submit could be clicked." };
+    }
+    const reDecision = decideSubmit({
+      armed: true,
+      missed: reAudit.missedCount,
+      finals: finalLabels(scan.roots),
+      writes: writesOf(scan.refs),
+      cover: reCover,
+      unconfirmed: false,
+    });
+    if (!reDecision.click) {
+      await cancelPending();
+      return { sent: false, code: reDecision.code, detail: reDecision.detail };
+    }
+    const reTarget = findSubmitTarget(scan.roots, reDecision.label, appliedFinal, controlText);
+    if (target.isConnected === false || !reTarget || reTarget !== target) {
+      await cancelPending();
+      return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+    }
+
     target.setAttribute("data-vani-suppress-applied", "1");
     try {
       target.click();
@@ -2764,15 +2787,16 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       || await waitForSubmitConfirmation({ doc: document, win: window, roots: scan.roots, startHref, timeoutMs: CONFIRM_WAIT_MS })
       || confirmedInDocuments(document, scan.roots, looksConfirmed);
     if (confirmed) {
-      clearSubmitUnconfirmed();
+      submitMayBeUnconfirmed = false;
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
-      try { await send({ type: "submitConfirm", url: location.href }); } catch { /* ignore */ }
+      if (attemptId) {
+        try { await send({ type: "submitConfirm", attemptId, url: location.href }); } catch { /* ignore */ }
+      }
       if (window.top === window) void applied?.resume();
       return { sent: true };
     }
-    submitUnconfirmed = true;
-    submitUnconfirmedUrl = location.href;
-    void send({ type: "submitUnconfirmed" }).catch(() => undefined);
+    submitMayBeUnconfirmed = true;
+    if (attemptId) void send({ type: "submitUnconfirmed", attemptId }).catch(() => undefined);
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } finally {
     submitInFlight = false;
@@ -2800,8 +2824,10 @@ if (!window.__vaniApply && !coveredByParent()) {
     onStep: reason => {
       if (reason === "route change") {
         panelDismissed = false; // a new page: a panel the owner closed may come back
-        if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
-        clearSubmitUnconfirmed();
+        if (submitMayBeUnconfirmed) {
+          submitMayBeUnconfirmed = false;
+          void send({ type: "submitClear" }).catch(() => undefined);
+        }
         resetUploadedFields();
       }
       reportStep("step", reason === "route change");

@@ -45,7 +45,7 @@ beforeAll(async () => {
             formNote: "Requires security clearance.",
           });
         }
-        if (msg.type === "submitBegin") return Promise.resolve({ ok: true });
+        if (msg.type === "submitBegin") return Promise.resolve({ ok: true, attemptId: "ctx-attempt-1" });
         if (msg.type === "submitConfirm") return Promise.resolve({ ok: true });
         if (msg.type === "appliedPending") return Promise.resolve({ offer: null });
         if (msg.type === "similar") return Promise.resolve({ error: "down" });

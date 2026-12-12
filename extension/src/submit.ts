@@ -9,6 +9,8 @@ import { collectSameOriginDocuments, visibleText } from "./iframes";
 export const SUBMIT_REDIRECT_WAIT_MS = 10_000;
 /** How long a pending or unconfirmed submit record stays live before expiring automatically. */
 export const SUBMIT_PENDING_TTL_MS = 15_000;
+/** How long a confirmed submit record stays live so late runTabSubmit checks still observe confirmation. */
+export const SUBMIT_CONFIRMED_GRACE_MS = 10_000;
 /** Bounded number of tabs kept in the submit tracker's session table. */
 export const MAX_SUBMIT_RECORDS = 32;
 /** How long submitThisPage waits on the same document for async XHR confirmation text. */
@@ -16,10 +18,12 @@ export const CONFIRM_WAIT_MS = 4_000;
 /** How long checkConfirm waits on a post-redirect document for client-rendered confirmation text. */
 export const POST_REDIRECT_CONFIRM_WAIT_MS = 2_500;
 
-export type SubmitStatus = "pending" | "unconfirmed";
+export type SubmitStatus = "pending" | "unconfirmed" | "confirmed";
 
 export interface SubmitRecord {
   status: SubmitStatus;
+  /** Unique token identifying this submit attempt so stale transitions are ignored. */
+  attemptId: string;
   /** The frame or page URL where the submit click was initiated. */
   url: string;
   /** The tab's top-level URL when the submit click was initiated, if known. */
@@ -40,12 +44,14 @@ export interface SubmitStore {
 export interface SubmitTrackerDeps {
   now?(): number;
   ttlMs?: number;
+  confirmedGraceMs?: number;
+  nextId?(): string;
   waitMs?: number;
   store?: SubmitStore;
 }
 
 export type SubmitBeginReply =
-  | { ok: true }
+  | { ok: true; attemptId: string }
   | { ok: false; code: "unconfirmed" | "bad_request"; detail: string };
 
 export interface SubmitTracker {
@@ -53,26 +59,36 @@ export interface SubmitTracker {
   begin(tabId: number | undefined, url: string, tabURL?: string, frameId?: number): Promise<SubmitBeginReply>;
   /** Current live record for `tabId`, or null when absent or expired. */
   get(tabId: number | undefined): Promise<SubmitRecord | null>;
-  /** Transition the tab's record to unconfirmed with a bounded TTL so duplicate clicks remain blocked until cleared or expired. */
-  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string, frameId?: number): Promise<void>;
-  /** Atomically clear and return the tab's live record once confirmation is detected. */
-  confirm(tabId: number | undefined): Promise<SubmitRecord | null>;
+  /** Transition the matching pending attempt to unconfirmed with a bounded TTL so duplicate clicks remain blocked until cleared or expired. */
+  markUnconfirmed(tabId: number | undefined, attemptId: string, url?: string, tabURL?: string, frameId?: number): Promise<boolean>;
+  /** Transition the matching live attempt to confirmed for a short grace window and return the confirmed record, or null on mismatch. */
+  confirm(tabId: number | undefined, attemptId: string): Promise<SubmitRecord | null>;
+  /** Release a matching pending attempt that aborted before clicking Submit. */
+  cancel(tabId: number | undefined, attemptId: string): Promise<boolean>;
   /** Clear any record for `tabId` (navigated to another posting, or closed the tab). With `onlyUnconfirmed`
-   *  (a field edit), a pending record is kept: an edit in one frame must not lift another frame's in-flight lock. */
+   *  (a field edit), only an unconfirmed record is cleared: pending and confirmed records are kept. */
   clear(tabId: number | undefined, opts?: { onlyUnconfirmed?: boolean }): Promise<void>;
 }
 
 /**
- * Per-tab pending/unconfirmed submit state, modeled on applied.ts createBroker().
+ * Per-tab submit state machine (`pending` -> `confirmed` | `unconfirmed`), keyed by unique attempt tokens.
  * Backed by chrome.storage.session when available so full-page redirects and service worker restarts
- * preserve the lock while always expiring cleanly after `ttlMs`.
+ * preserve the state while always expiring cleanly after `ttlMs` / `confirmedGraceMs`.
  */
 export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   const now = d.now ?? Date.now;
   const ttlMs = d.ttlMs ?? SUBMIT_PENDING_TTL_MS;
+  const confirmedGraceMs = d.confirmedGraceMs ?? SUBMIT_CONFIRMED_GRACE_MS;
   const waitMs = d.waitMs !== undefined
     ? Math.max(0, Math.min(d.waitMs, ttlMs))
     : Math.min(SUBMIT_REDIRECT_WAIT_MS, Math.floor((ttlMs * 2) / 3));
+  let seq = 0;
+  const nextId = d.nextId ?? (() => {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    return `sub-${now()}-${++seq}-${Math.random().toString(36).slice(2, 10)}`;
+  });
   let memory: Record<string, SubmitRecord> = {};
   const store: SubmitStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
   let cache: Record<string, SubmitRecord> = {};
@@ -96,7 +112,10 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
     for (const [k, e] of Object.entries(m ?? {})) {
       if (
         e &&
-        (e.status === "pending" || e.status === "unconfirmed") &&
+        (e.status === "pending" || e.status === "unconfirmed" || e.status === "confirmed") &&
+        typeof e.attemptId === "string" &&
+        e.attemptId.length > 0 &&
+        (e.frameId === undefined || Number.isInteger(e.frameId)) &&
         typeof e.url === "string" &&
         typeof e.expires === "number" &&
         e.expires > t
@@ -108,7 +127,14 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   }
 
   async function write(m: Record<string, SubmitRecord>): Promise<void> {
-    const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_SUBMIT_RECORDS);
+    const entries = Object.entries(m);
+    const priority = entries
+      .filter(([, r]) => r.status === "pending" || r.status === "confirmed")
+      .sort((a, b) => b[1].expires - a[1].expires);
+    const unconfirmed = entries
+      .filter(([, r]) => r.status === "unconfirmed")
+      .sort((a, b) => b[1].expires - a[1].expires);
+    const keep = [...priority, ...unconfirmed].slice(0, MAX_SUBMIT_RECORDS);
     cache = Object.fromEntries(keep);
     try {
       await store.save(cache);
@@ -125,7 +151,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       return locked(async () => {
         const m = await read();
         const existing = m[k];
-        if (existing) {
+        if (existing && existing.status !== "confirmed") {
           return {
             ok: false as const,
             code: "unconfirmed" as const,
@@ -134,10 +160,12 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
               : "The last submit was not confirmed, so it will not be clicked again.",
           };
         }
+        const attemptId = nextId();
         const t = now();
         const fid = validFrameId(frameId);
         m[k] = {
           status: "pending",
+          attemptId,
           url,
           ...(tabURL ? { tabURL } : {}),
           ...(fid !== undefined ? { frameId: fid } : {}),
@@ -145,7 +173,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
           expires: t + ttlMs,
         };
         await write(m);
-        return { ok: true as const };
+        return { ok: true as const, attemptId };
       });
     },
     async get(tabId) {
@@ -153,34 +181,53 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       if (k === null) return null;
       return locked(async () => (await read())[k] ?? null);
     },
-    async markUnconfirmed(tabId, url, tabURL, frameId) {
+    async markUnconfirmed(tabId, attemptId, url, tabURL, frameId) {
       const k = slot(tabId);
-      if (k === null) return;
-      await locked(async () => {
+      if (k === null || !attemptId) return false;
+      return locked(async () => {
         const m = await read();
         const prev = m[k];
-        const fid = validFrameId(frameId) ?? validFrameId(prev?.frameId);
+        if (!prev || prev.status !== "pending" || prev.attemptId !== attemptId) return false;
+        const fid = validFrameId(frameId) ?? validFrameId(prev.frameId);
         m[k] = {
           status: "unconfirmed",
-          url: url ?? prev?.url ?? "",
-          ...(tabURL ?? prev?.tabURL ? { tabURL: tabURL ?? prev?.tabURL } : {}),
+          attemptId: prev.attemptId,
+          url: url ?? prev.url,
+          ...(tabURL ?? prev.tabURL ? { tabURL: tabURL ?? prev.tabURL } : {}),
           ...(fid !== undefined ? { frameId: fid } : {}),
           expires: now() + ttlMs,
         };
         await write(m);
+        return true;
       });
     },
-    async confirm(tabId) {
+    async confirm(tabId, attemptId) {
       const k = slot(tabId);
-      if (k === null) return null;
+      if (k === null || !attemptId) return null;
       return locked(async () => {
         const m = await read();
-        const prev = m[k] ?? null;
-        if (prev) {
-          delete m[k];
-          await write(m);
-        }
-        return prev;
+        const prev = m[k];
+        if (!prev || prev.attemptId !== attemptId || prev.status === "confirmed") return null;
+        const next: SubmitRecord = {
+          ...prev,
+          status: "confirmed",
+          expires: now() + confirmedGraceMs,
+        };
+        m[k] = next;
+        await write(m);
+        return next;
+      });
+    },
+    async cancel(tabId, attemptId) {
+      const k = slot(tabId);
+      if (k === null || !attemptId) return false;
+      return locked(async () => {
+        const m = await read();
+        const prev = m[k];
+        if (!prev || prev.status !== "pending" || prev.attemptId !== attemptId) return false;
+        delete m[k];
+        await write(m);
+        return true;
       });
     },
     async clear(tabId, opts) {
@@ -188,7 +235,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       if (k === null) return;
       await locked(async () => {
         const m = await read();
-        if (k in m && !(opts?.onlyUnconfirmed && m[k]!.status === "pending")) {
+        if (k in m && !(opts?.onlyUnconfirmed && m[k]!.status !== "unconfirmed")) {
           delete m[k];
           await write(m);
         }

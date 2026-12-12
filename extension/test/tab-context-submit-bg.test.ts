@@ -250,8 +250,10 @@ describe("redirect-aware submit tracking", () => {
   test("unconfirmed submit blocks duplicate clicks until cleared by edit, navigation, or TTL expiry", async () => {
     const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
     await ask({ type: "frameReady" }, frameSender);
-    await ask({ type: "submitBegin", url: APPLY_URL }, frameSender);
-    await ask({ type: "submitUnconfirmed" }, frameSender);
+    const b1 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId: string };
+    expect(b1.ok).toBe(true);
+    expect(typeof b1.attemptId).toBe("string");
+    expect(await ask({ type: "submitUnconfirmed", attemptId: b1.attemptId }, frameSender)).toEqual({ ok: true });
 
     // Duplicate click from popup is blocked without asking any frame.
     tabSent = [];
@@ -262,11 +264,11 @@ describe("redirect-aware submit tracking", () => {
 
     // Clearing via submitClear (applicant edited a field) unlocks.
     await ask({ type: "submitClear" }, frameSender);
-    const beganAgain = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
+    const beganAgain = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId: string };
     expect(beganAgain.ok).toBe(true);
 
     // Mark unconfirmed again, then navigate to a different posting -> clears lock.
-    await ask({ type: "submitUnconfirmed" }, frameSender);
+    expect(await ask({ type: "submitUnconfirmed", attemptId: beganAgain.attemptId }, frameSender)).toEqual({ ok: true });
     for (const cb of updatedCbs) cb(7, { url: "https://careers.acme.com/jobs/99/apply" });
     await new Promise(r => setTimeout(r, 10));
     const afterNav = await ask({ type: "submitBegin", url: "https://careers.acme.com/jobs/99/apply" }, { ...frameSender, url: "https://careers.acme.com/jobs/99/apply" }) as { ok: boolean };
@@ -276,6 +278,108 @@ describe("redirect-aware submit tracking", () => {
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const afterExpiry = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
     expect(afterExpiry.ok).toBe(true);
+  });
+
+  test("stale or missing attemptId is rejected without mutating active submit state", async () => {
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    const b1 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId: string };
+    expect(b1.ok).toBe(true);
+
+    // Missing attemptId is refused at message validation.
+    expect(await ask({ type: "submitConfirm" }, frameSender)).toEqual({ error: "malformed submitConfirm message" });
+    expect(await ask({ type: "submitUnconfirmed" }, frameSender)).toEqual({ error: "malformed submitUnconfirmed message" });
+    expect(await ask({ type: "submitCancel" }, frameSender)).toEqual({ error: "malformed submitCancel message" });
+
+    // Mismatched attemptId is ignored without mutating the active pending attempt.
+    expect(await ask({ type: "submitConfirm", attemptId: "stale-id" }, frameSender)).toEqual({ ok: false });
+    expect(await ask({ type: "submitUnconfirmed", attemptId: "stale-id" }, frameSender)).toEqual({ ok: false });
+    expect(await ask({ type: "submitCancel", attemptId: "stale-id" }, frameSender)).toEqual({ ok: false });
+
+    // Matching cancel releases the pending lock cleanly.
+    expect(await ask({ type: "submitCancel", attemptId: b1.attemptId }, frameSender)).toEqual({ ok: true });
+    const b2 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
+    expect(b2.ok).toBe(true);
+  });
+
+  test("slow notifyAppliedAfterConfirm does not delay submitConfirm and late toFrames failure still returns { sent: true } from confirmed grace window", async () => {
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    // Simulate a very slow native jobFind (holds callback until released).
+    let releaseNative: (() => void) | undefined;
+    const origSendNative = (g.chrome as { runtime: { sendNativeMessage: unknown } }).runtime.sendNativeMessage;
+    (g.chrome as { runtime: { sendNativeMessage: (app: string, m: Record<string, unknown>, cb: (r: unknown) => void) => void } }).runtime.sendNativeMessage = (_app, m, cb) => {
+      nativeSent.push(m);
+      if (m.op === "jobFind") {
+        releaseNative = () => cb(JSON.parse(JSON.stringify(TRACKED)));
+        return;
+      }
+      cb({ found: false });
+    };
+
+    try {
+      // Frame begins, confirms via submitConfirm, and then its channel closes/fails before replying to submitPage.
+      tabReply = (_tabId, msg) => {
+        const m = msg as { type?: string };
+        if (m.type === "submitPage") {
+          return (async () => {
+            const b = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId: string };
+            const t0 = Date.now();
+            const c = await ask({ type: "submitConfirm", attemptId: b.attemptId, url: APPLY_URL }, frameSender);
+            expect(c).toEqual({ ok: true });
+            // submitConfirm must reply immediately without waiting for slow native jobFind.
+            expect(Date.now() - t0).toBeLessThan(200);
+            throw new Error("The message port closed before a response was received.");
+          })();
+        }
+        if (m.type === "appliedShow") return { shown: true };
+        return undefined;
+      };
+
+      const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+      expect(res).toEqual({ sent: true });
+    } finally {
+      releaseNative?.();
+      (g.chrome as { runtime: { sendNativeMessage: unknown } }).runtime.sendNativeMessage = origSendNative;
+    }
+  });
+
+  test("pre-redirect complete event does not satisfy redirect waiter until a post-attempt loading -> complete transition occurs", async () => {
+    tabsById = [{ id: 7, url: CONFIRM_URL }];
+    nativeReply = m => (m.op === "jobFind" && m.url === APPLY_URL ? TRACKED : { found: false });
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    let checkConfirmCalls = 0;
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          // A stray pre-redirect `complete` event fires before any post-attempt `loading` event.
+          for (const cb of updatedCbs) cb(7, { status: "complete" });
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") {
+        checkConfirmCalls++;
+        return { confirmed: true };
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 30));
+    // The stray pre-redirect `complete` must NOT have triggered checkConfirm yet.
+    expect(checkConfirmCalls).toBe(0);
+
+    // Now the actual post-attempt redirect fires loading -> complete.
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_URL });
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+
+    const res = await submitPromise;
+    expect(res).toEqual({ sent: true });
+    expect(checkConfirmCalls).toBe(1);
   });
 
   test("cross-origin ATS iframe reload wakes pendingSubmitWaiters via frameReady, prioritizes submitting frame, and confirms", async () => {
@@ -350,7 +454,7 @@ describe("redirect-aware submit tracking", () => {
     expect(checkedFrames).toContain(6);
     expect(tabSent.some(s => (s.msg as { type?: string }).type === "appliedShow")).toBe(true);
     expect(jobMarks().length).toBe(0);
-    // Lock was cleared on confirmation.
+    // Lock was cleared on confirmation (grace-window confirmed record does not block a new submitBegin).
     const nextBegin = await ask({ type: "submitBegin", url: ATS_IFRAME }, iframeSender) as { ok: boolean };
     expect(nextBegin.ok).toBe(true);
   });
