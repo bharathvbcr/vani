@@ -25,7 +25,7 @@ var rankfitParts = []string{"all", "platt", "weights"}
 
 // errRankfitNoGain is a weight fit that ran but did not beat the hand weights
 // on the held-out pairs: nothing is written.
-var errRankfitNoGain = errors.New("rankfit: the fitted shares do not clearly beat the hand weights on the held-out judged pairs (too few pairs, or the gain interval does not clear 0); nothing written (--part platt keeps a calibration alone)")
+var errRankfitNoGain = errors.New("rankfit: the fitted shares do not clearly beat the hand weights on the held-out judged pairs (too few pairs, the gain interval does not clear 0, or the scored stratum regressed); nothing written (--part platt keeps a calibration alone)")
 
 // cmdRankfit learns Score's constants from judged labels (internal/rankfit):
 // per-backend Platt calibration from the eval slot labels, and the shares from
@@ -455,7 +455,12 @@ func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entr
 		fmt.Fprintf(w, "  stratum %-12s %6d pairs: fitted %.4f, hand %.4f\n", s.Stratum, s.Pairs, s.FitAccuracy, s.HandAccuracy)
 	}
 	if res.Stratified {
-		fmt.Fprintf(w, "scored-stratum pairs: %d (a gain needs %d)\n", res.ScoredPairs, rankfit.MinScoredStratumPairs)
+		if res.ScoredPairs > 0 {
+			fmt.Fprintf(w, "scored-stratum pairs: %d (a gain needs %d); scored-stratum gain interval (95%%, %d item resamples): [%+.4f, %+.4f] (needs >= 0)\n",
+				res.ScoredPairs, rankfit.MinScoredStratumPairs, res.Resamples, res.ScoredGainLo, res.ScoredGainHi)
+		} else {
+			fmt.Fprintf(w, "scored-stratum pairs: %d (a gain needs %d)\n", res.ScoredPairs, rankfit.MinScoredStratumPairs)
+		}
 	}
 	hand, fit := res.Hand.Array(), res.Shares.Array()
 	for i, n := range rankfit.PartNames {
