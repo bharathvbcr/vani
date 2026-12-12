@@ -199,7 +199,7 @@ func profileResults(q string) srctest.Reply {
 			fhJob{"greenhouse", "acme:2", "https://boards.greenhouse.io/acme/jobs/2", "Acme", "Sales Manager"},
 			fhJob{"lever", "b1", "https://jobs.lever.co/beta/b1", "Beta", "LLM Engineer"},
 			fhJob{"greenhouse", "badco:1", "https://boards.greenhouse.io/badco/jobs/1", "BadCo", "Inference Engineer"},
-			fhJob{"jazzhr", "j1", "https://x.applytojob.com/apply/j1", "Jazz", "Inference Engineer"},
+			fhJob{"loxo", "l1", "https://x.app.loxo.co/job/l1", "LoxoCo", "Inference Engineer"},
 		)}
 	case "Rust":
 		return srctest.Reply{Status: 200, Body: fhBody(50,
@@ -258,7 +258,7 @@ func TestDiscoverProfileMergesAndKeepsOnlyOnProfileTitles(t *testing.T) {
 	if len(doc.Boards) != 4 || len(doc.Boards[0].FoundBy) != 2 || len(doc.Boards[1].FoundBy) != 2 || len(doc.Boards[2].FoundBy) != 1 {
 		t.Errorf("boards %+v", doc.Boards)
 	}
-	if !slices.Contains(doc.Unreadable, unreadableJSON{Source: "jazzhr", Reason: freehire.ReasonNoAdapter, Count: 1}) {
+	if !slices.Contains(doc.Unreadable, unreadableJSON{Source: "loxo", Reason: freehire.ReasonNoAdapter, Count: 1}) {
 		t.Errorf("unreadable %+v", doc.Unreadable)
 	}
 	// The text form says the same.
@@ -269,7 +269,7 @@ func TestDiscoverProfileMergesAndKeepsOnlyOnProfileTitles(t *testing.T) {
 		"7 on-profile result(s), 5 distinct across searches; 4 off-profile title(s) left out by your title rules",
 		"  2 search(es)    1  gh  acme  Acme  [new]",
 		"      e.g. Inference Engineer",
-		"jazzhr  " + freehire.ReasonNoAdapter,
+		"loxo  " + freehire.ReasonNoAdapter,
 	} {
 		if !strings.Contains(o, want) {
 			t.Errorf("text lacks %q:\n%s", want, o)

@@ -82,6 +82,13 @@ const (
 	// from api.manatal.com). The token is the career-page slug and the key id
 	// is the job's hash.
 	Manatal ATS = "mn"
+	// JazzHR is a JazzHR careers site ({token}.applytojob.com). The token is
+	// the subdomain and the key id is the job's alphanumeric id (case-escaped).
+	JazzHR ATS = "jz"
+	// ICIMS is a classic iCIMS careers portal ({token}.icims.com). The token
+	// is the subdomain (e.g. careers-simventions) and the key id is the numeric
+	// job id.
+	ICIMS ATS = "ic"
 	// TikTok is TikTok's careers site (lifeattiktok.com). The token is
 	// "tiktok", the one site the adapter knows.
 	TikTok ATS = "tt"
@@ -119,6 +126,52 @@ const (
 	// Other marks a posting with no ATS identity; its key is the fallback hash.
 	Other ATS = "x"
 )
+
+// AllATS lists every concrete ATS constant (every ATS except Other).
+// Exhaustive registry and validation tests iterate this list so no new ATS
+// can be added without updating the adapter registry.
+var AllATS = []ATS{
+	Greenhouse,
+	Lever,
+	Ashby,
+	Workday,
+	Amazon,
+	Google,
+	Apple,
+	Eightfold,
+	Jibe,
+	Gem,
+	SmartRecruiters,
+	IBM,
+	Avature,
+	DEShaw,
+	Atlassian,
+	Meta,
+	Jobvite,
+	OracleHCM,
+	Rippling,
+	Workable,
+	Recruitee,
+	Pinpoint,
+	BambooHR,
+	Personio,
+	Breezy,
+	Teamtailor,
+	HireHive,
+	HiBob,
+	Manatal,
+	JazzHR,
+	ICIMS,
+	TikTok,
+	TalentBrew,
+	Himalayas,
+	RemoteOK,
+	ZipRecruiter,
+	Dice,
+	Adzuna,
+	Feed,
+	Page,
+}
 
 // Posting is one job posting as a source reported it. Description is
 // untrusted text: it is shown, hashed and classified, never executed or

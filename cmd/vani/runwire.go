@@ -39,6 +39,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/himalayas"
 	"github.com/bharathvbcr/Vani/internal/sources/hirehive"
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
+	"github.com/bharathvbcr/Vani/internal/sources/icims"
+	"github.com/bharathvbcr/Vani/internal/sources/jazzhr"
 	"github.com/bharathvbcr/Vani/internal/sources/jibe"
 	"github.com/bharathvbcr/Vani/internal/sources/jobvite"
 	"github.com/bharathvbcr/Vani/internal/sources/lever"
@@ -616,6 +618,36 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return pipeline.BoardCounts{}, err
 	}
 	srcs[posting.Jobvite] = jv
+	// Classic iCIMS sitemaps name job pages only: bounded as TalentBrew and
+	// Jobvite are, at icims.MaxDetails pages a board a run.
+	ic, err := icims.NewWith(d, icims.Options{
+		Stored:     storedFor,
+		Unusable:   unusable.has,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st icims.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, icimsFetch(st))
+		},
+	})
+	if err != nil {
+		return pipeline.BoardCounts{}, err
+	}
+	srcs[posting.ICIMS] = ic
+	// JazzHR /apply lists titles and links without descriptions: bounded at
+	// jazzhr.MaxDetails detail pages a board a run.
+	jz, err := jazzhr.NewWith(d, jazzhr.Options{
+		Stored:     storedFor,
+		Unusable:   unusable.has,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st jazzhr.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, jazzhrFetch(st))
+		},
+	})
+	if err != nil {
+		return pipeline.BoardCounts{}, err
+	}
+	srcs[posting.JazzHR] = jz
 	// Eightfold costs a detail request per position too: stored postings are
 	// reused (re-read on their turn) and new ones the title rule drops are
 	// never fetched, so a run asks for its search pages and the new details.
@@ -1262,6 +1294,8 @@ func apiSources(d egress.Doer) map[posting.ATS]sources.Source {
 		posting.HireHive:        hirehive.New(d),
 		posting.HiBob:           hibob.New(d),
 		posting.Manatal:         manatal.New(d),
+		posting.JazzHR:          jazzhr.New(d),
+		posting.ICIMS:           icims.New(d),
 		posting.TikTok:          tiktok.New(d),
 		posting.TalentBrew:      talentbrew.New(d),
 		posting.Himalayas:       himalayas.New(d),
