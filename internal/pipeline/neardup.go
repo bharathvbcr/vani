@@ -162,6 +162,10 @@ type NearDupOptions struct {
 	// Deadline bounds the stage; zero is NearDupDeadline, and a negative value
 	// is an already-expired deadline (for tests).
 	Deadline time.Duration
+	// clock is the stage's reading of the time for its deadline and its
+	// similarity budgets (time.Now when nil). Tests set it to move time from
+	// inside the work they cut short.
+	clock func() time.Time
 	// SkipRepair skips the wrong-way fold repair pass at the start of
 	// AnnotateNearDuplicates. Set this when the caller already ran
 	// RepairWrongWayFolds before reading owner-work state.
@@ -700,7 +704,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	if err := ctx.Err(); err != nil {
 		return rep, err
 	}
-	compareStart := time.Now()
+	compareStart := opt.now()
 	deadlineAt := compareStart.Add(deadline)
 	sctx, cancel := context.WithDeadline(ctx, deadlineAt)
 	defer cancel()
@@ -711,7 +715,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// NearDupTitleMin), bounded to at most half the stage deadline. That bounds
 	// the pre-warm only; it does not reserve time for decide, which guarantees
 	// the newest posting its own way (see decide).
-	if sctx.Err() == nil && time.Now().Before(deadlineAt) && len(order) >= 32 && deadline > 0 {
+	if sctx.Err() == nil && opt.now().Before(deadlineAt) && len(order) >= 32 && deadline > 0 {
 		if workers := min(runtime.GOMAXPROCS(0), 8, len(order)); workers > 1 {
 			wctx, wcancel := context.WithTimeout(sctx, min(deadline/2, 500*time.Millisecond))
 			var next atomic.Int64
@@ -802,7 +806,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 			}
 		}
 	}
-	rep.CompareTook, rep.SimilarityTook = time.Since(compareStart), d.simSpent
+	rep.CompareTook, rep.SimilarityTook = opt.now().Sub(compareStart), d.simSpent
 	if d.cut {
 		if err := ctx.Err(); err != nil {
 			return rep, err
@@ -1610,7 +1614,15 @@ func (d *nearDup) decide(i int, newest bool) bool {
 // whatever the scheduler did with sctx's timer, or by sctx (the caller's
 // context ended, or its timer fired).
 func (d *nearDup) expired() bool {
-	return !time.Now().Before(d.deadlineAt) || d.sctx.Err() != nil
+	return !d.opt.now().Before(d.deadlineAt) || d.sctx.Err() != nil
+}
+
+// now is the stage's clock (NearDupOptions.clock), time.Now by default.
+func (o *NearDupOptions) now() time.Time {
+	if o.clock != nil {
+		return o.clock()
+	}
+	return time.Now()
 }
 
 // candidates is posting i's title matches ranked before it, from the pre-warm when it
@@ -1682,9 +1694,9 @@ func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) 
 		base = d.pctx
 	}
 	cctx, cancel := context.WithTimeout(base, d.simBudget-d.simSpent)
-	start := time.Now()
+	start := d.opt.now()
 	cos, has, err := d.opt.Similarity(cctx, a, b)
-	d.simSpent += time.Since(start)
+	d.simSpent += d.opt.now().Sub(start)
 	budgetCut := cctx.Err() != nil
 	cancel()
 	taken := err == nil && has
@@ -1808,9 +1820,9 @@ func (d *nearDup) digestedCosine(a, b string) (cos float64, read, ok, skipped bo
 		return 0, false, true, true
 	}
 	cctx, cancel := context.WithTimeout(d.sctx, d.digestedSimBudget-d.digestedSimSpent)
-	start := time.Now()
+	start := d.opt.now()
 	cos, has, err := d.opt.Similarity(cctx, a, b)
-	elapsed := time.Since(start)
+	elapsed := d.opt.now().Sub(start)
 	d.digestedSimSpent += elapsed
 	d.simSpent += elapsed
 	budgetCut := cctx.Err() != nil
@@ -1876,9 +1888,9 @@ func suffixNorms(v []float32) (tail1, tail2 float64) {
 // the stage deadline expires during index construction or scan.
 func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, ok bool) {
 	a := d.recs[i]
-	start := time.Now()
+	start := d.opt.now()
 	defer func() {
-		elapsed := time.Since(start)
+		elapsed := d.opt.now().Sub(start)
 		d.digestedSimSpent += elapsed
 		d.simSpent += elapsed
 	}()
@@ -1898,7 +1910,7 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 					d.cut = true
 					return -1, 0, false, false
 				}
-				if d.digestedSimSpent+time.Since(start) >= d.digestedSimBudget {
+				if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
 					d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
 					d.rep.DigestedSimilaritySkipped++
 					return -1, 0, false, true
@@ -1918,7 +1930,7 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 			d.cut = true
 			return -1, 0, false, false
 		}
-		if d.digestedSimSpent+time.Since(start) >= d.digestedSimBudget {
+		if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
 			d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
 			d.rep.DigestedSimilaritySkipped++
 			return -1, 0, false, true
@@ -1938,7 +1950,7 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 				abortedDeadline = true
 				return false
 			}
-			if d.digestedSimSpent+time.Since(start) >= d.digestedSimBudget {
+			if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
 				abortedBudget = true
 				return false
 			}

@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -165,7 +166,10 @@ func TestNearDupDigestedSimilarityBreaker(t *testing.T) {
 
 // When the stage deadline expires during employer vector index construction,
 // semanticCandidate aborts cleanly at the 64-record cadence, marks the stage
-// Partial with PartialInSimilarity, and never serves an incomplete index.
+// Partial with PartialInSimilarity, and never serves an incomplete index. The
+// deadline is spent from inside the build (the stage clock jumps past it at
+// the tenth employer vector read), so no wall-clock race decides where it
+// lands.
 func TestNearDupDigestedSemanticBuildDeadlineAbort(t *testing.T) {
 	l := openLedger(t)
 	const nEmp = 200
@@ -177,25 +181,30 @@ func TestNearDupDigestedSemanticBuildDeadlineAbort(t *testing.T) {
 	d1 := ndPut(t, l, boardKey(t, "dc", "dice-1"), "StaffingA", "Unmatched A", "Seattle, WA, USA", words("dicea", 80), t1, posting.Digested)
 	d2 := ndPut(t, l, boardKey(t, "dc", "dice-2"), "StaffingB", "Unmatched B", "Seattle, WA, USA", words("diceb", 80), t1.Add(time.Minute), posting.Digested)
 
-	var calls atomic.Int32
-	cached := func(_, _ string) ([]float32, bool) {
-		calls.Add(1)
-		time.Sleep(1 * time.Millisecond)
+	clk := newStepClock()
+	var empCalls int
+	cached := func(title, _ string) ([]float32, bool) {
+		if strings.HasPrefix(title, "Role ") {
+			if empCalls++; empCalls == 10 {
+				clk.jump(10 * time.Hour)
+			}
+		}
 		return []float32{1, 0, 0}, true
 	}
 	rep := annotate(t, l, t1, NearDupOptions{
-		Deadline:                 40 * time.Millisecond,
-		DigestedSimilarityBudget: 10 * time.Second,
+		Deadline:                 time.Hour,
+		DigestedSimilarityBudget: 100 * time.Hour,
 		CachedVector:             cached,
+		clock:                    clk.now,
 	})
 	if !rep.Partial || !rep.PartialInSimilarity {
 		t.Fatalf("want Partial=true PartialInSimilarity=true, got %+v", rep)
 	}
-	if rep.DigestedSemanticCandidates != 0 {
-		t.Fatalf("partial build must not return a candidate: %+v", rep)
+	if rep.DigestedSemanticCandidates != 0 || rep.DigestedSimilaritySkipped != 0 {
+		t.Fatalf("partial build must neither return a candidate nor count a skip: %+v", rep)
 	}
-	if got := calls.Load(); got >= nEmp {
-		t.Fatalf("build loop did not abort early on deadline: calls=%d (nEmp=%d)", got, nEmp)
+	if empCalls != 63 {
+		t.Fatalf("build read %d employer vectors, want 63 (stopped at the first cadence check, before record 63, after the deadline)", empCalls)
 	}
 	for _, k := range []posting.Key{d1, d2} {
 		if r := rec(t, l, k); r.Annotations[AnnDupCandidateOf] != "" {
@@ -204,11 +213,22 @@ func TestNearDupDigestedSemanticBuildDeadlineAbort(t *testing.T) {
 	}
 }
 
+// stepClock is a stage clock (NearDupOptions.clock) that runs with the wall
+// clock and jumps forward when a test says, so a deadline or budget runs out
+// at a chosen point of the work rather than when the machine gets there.
+type stepClock struct{ off atomic.Int64 }
+
+func newStepClock() *stepClock { return &stepClock{} }
+
+func (c *stepClock) now() time.Time        { return time.Now().Add(time.Duration(c.off.Load())) }
+func (c *stepClock) jump(by time.Duration) { c.off.Add(int64(by)) }
+
 // When DigestedSimilarityBudget is exhausted during employer vector index
 // construction (while the stage deadline has not expired), semanticCandidate
 // aborts cleanly without making the stage Partial, increments
 // DigestedSimilaritySkipped, and leaves subsequent digested postings skipped
-// without rebuilding or serving an incomplete index.
+// without rebuilding or serving an incomplete index. The budget is spent from
+// inside the build (the stage clock jumps past it at the tenth employer read).
 func TestNearDupDigestedSemanticBuildBudgetExhaustion(t *testing.T) {
 	l := openLedger(t)
 	const nEmp = 200
@@ -220,16 +240,21 @@ func TestNearDupDigestedSemanticBuildBudgetExhaustion(t *testing.T) {
 	d1 := ndPut(t, l, boardKey(t, "dc", "dice-1"), "StaffingA", "Unmatched A", "Austin, TX, USA", words("dicea", 80), t1, posting.Digested)
 	d2 := ndPut(t, l, boardKey(t, "dc", "dice-2"), "StaffingB", "Unmatched B", "Austin, TX, USA", words("diceb", 80), t1.Add(time.Minute), posting.Digested)
 
-	var calls atomic.Int32
-	cached := func(_, _ string) ([]float32, bool) {
-		calls.Add(1)
-		time.Sleep(1 * time.Millisecond)
+	clk := newStepClock()
+	var empCalls int
+	cached := func(title, _ string) ([]float32, bool) {
+		if strings.HasPrefix(title, "Role ") {
+			if empCalls++; empCalls == 10 {
+				clk.jump(2 * time.Hour)
+			}
+		}
 		return []float32{1, 0, 0}, true
 	}
 	rep := annotate(t, l, t1, NearDupOptions{
-		Deadline:                 5 * time.Second,
-		DigestedSimilarityBudget: 20 * time.Millisecond,
+		Deadline:                 100 * time.Hour,
+		DigestedSimilarityBudget: time.Hour,
 		CachedVector:             cached,
+		clock:                    clk.now,
 	})
 	if rep.Partial || rep.PartialInSimilarity {
 		t.Fatalf("budget exhaustion should not make stage partial: %+v", rep)
@@ -240,8 +265,8 @@ func TestNearDupDigestedSemanticBuildBudgetExhaustion(t *testing.T) {
 	if rep.DigestedSimilaritySkipped != 2 {
 		t.Fatalf("DigestedSimilaritySkipped = %d, want 2 (build abort + second posting skip)", rep.DigestedSimilaritySkipped)
 	}
-	if got := calls.Load(); got >= nEmp {
-		t.Fatalf("build loop did not abort early on budget: calls=%d (nEmp=%d)", got, nEmp)
+	if empCalls != 63 {
+		t.Fatalf("build read %d employer vectors, want 63 (stopped at the first cadence check, before record 63, after the budget)", empCalls)
 	}
 	for _, k := range []posting.Key{d1, d2} {
 		if r := rec(t, l, k); r.Annotations[AnnDupCandidateOf] != "" {
