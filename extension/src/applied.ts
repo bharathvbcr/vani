@@ -17,7 +17,7 @@
 //                    the user sees the question), mark only the job that was offered,
 //                    only when asked
 //   createAppliedFlow the content script's side: ask, show, accept or dismiss
-import { createLock } from "./guards";
+import { createSessionMapStore } from "./sessionstore";
 import type { PageToBackground } from "./messages";
 
 /** internal/joburl.MaxBytes: a longer page URL is not sent, never cut. */
@@ -93,11 +93,51 @@ export function workdaySharedPath(segs: readonly string[]): { tenant: string; si
 /** Workday's language-region path prefix (en-US, fr-CA). A site called "ext" or "careers" never has this shape. */
 const WORKDAY_LOCALE = /^[a-z]{2}-[A-Z]{2}$/;
 
+const WORKDAY_GEO_POSTAL = " AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR US FR IT ES SE FI PL MX BR KR TH MY PK UA TR GR HR EE LT SK CZ TW ";
+const WORKDAY_UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const WORKDAY_DIGITS = /^[0-9]{6,64}$/;
+const WORKDAY_PREFIX_ID = /^([A-Z]{1,4})(?:([-_])([0-9]{2,})|([0-9]{3,}))(?:([-_])([0-9]{1,6}))?$/;
+
+/**
+ * Whether an intermediate Workday path segment (between /job or /details and the
+ * final slug) carries a requisition or posting identifier, excluding location
+ * tokens (city names, state/country codes, postal codes). Mirrors
+ * internal/joburl.workdaySegmentIsID in O(seg.length) with no backtracking.
+ */
+function workdaySegmentIsID(seg: string): boolean {
+  if (seg.length < 4 || seg.length > 64) return false;
+  if (WORKDAY_UUID.test(seg) && /[0-9]/.test(seg)) return true;
+  if (WORKDAY_DIGITS.test(seg)) return true;
+  const m = WORKDAY_PREFIX_ID.exec(seg);
+  if (!m) return false;
+  const [, prefix, sep, d1Sep, , sep2, d2] = m;
+  if (prefix!.length === 2 && sep === "-" && d1Sep!.length === 5 && (!d2 || (sep2 === "-" && d2.length === 4)) && WORKDAY_GEO_POSTAL.includes(` ${prefix} `)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * One escaped path segment with its percent-encoded unreserved characters (RFC 3986 2.3: ALPHA,
+ * DIGIT, "-", ".", "_", "~") decoded and the hex of every escape it keeps upper-cased, so
+ * JR%2D1001 and JR-1001 are one segment to the ID check and to the key, while an encoded "/", ","
+ * or "%" stays encoded. The URL parser keeps the escapes a page used, so two routes of one posting
+ * can spell a segment differently. Mirrors internal/joburl.canonicalSegment.
+ */
+function canonicalSegment(seg: string): string {
+  return seg.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => {
+    const c = String.fromCharCode(parseInt(hex, 16));
+    return /^[A-Za-z0-9._~-]$/.test(c) ? c : `%${hex.toUpperCase()}`;
+  });
+}
+
 /**
  * One key per posting. Same as pageKey except on Workday, where one posting has several routes
  * (/site/job/Location/Title_ID, /en-US/site/job/..., /en-US/site/details/Title_ID from a search,
  * and its /apply/... pages, whose location may be encoded differently): they fold to
- * scheme://host/site/job/Title_ID, so a per-job resume chosen on one is found on the others.
+ * scheme://host/site/job/[idSegs/]Title_ID[?id=...], preserving any ID-bearing intermediate path
+ * segment and job-naming query parameters so distinct requisitions stay separate while route
+ * variants of one posting share a per-job resume key.
  *
  * pageKey itself stays route-specific: it is what jobFind sends to internal/joburl, which compares
  * it with the ledger's own URLs, so changing it is a change to that shared contract.
@@ -105,28 +145,67 @@ const WORKDAY_LOCALE = /^[a-z]{2}-[A-Z]{2}$/;
 export function postingKey(raw: unknown): string | null {
   const page = pageKey(raw);
   if (page === null) return null;
+  const p = workdayPostingParts(page, true);
+  if (p === null) return page;
+  return `${p.base}/${[...p.posting.slice(0, -1).filter(workdaySegmentIsID), p.slug].join("/")}${p.search}`;
+}
+
+/**
+ * The postingKey main computed before Workday ID segments and job-naming queries were kept (5e6e8e0e):
+ * scheme://host/site/job/Title_ID, nothing else. Resumes the Mac app saved before then are bound under it,
+ * so resume.ts reads it as a fallback. It is never written: it folds same-title requisitions into one key.
+ * Off Workday it is pageKey, as main's was. Vectors: legacy_posting_cases in test/vectors/joburl.json.
+ */
+export function legacyPostingKey(raw: unknown): string | null {
+  const page = pageKey(raw);
+  if (page === null) return null;
+  const p = workdayPostingParts(page, false);
+  return p === null ? page : `${p.base}/${p.slug}`;
+}
+
+/**
+ * `key` with each path segment canonical (canonicalSegment), the rest as written: how a legacy key, which kept the escapes its
+ * page used (legacyPostingKey), compares with one derived from a current postingKey, whose segments are canonical already.
+ * Unchanged when it has no escape or is not a URL.
+ */
+export function canonicalKeyPath(key: string): string {
+  if (!key.includes("%")) return key;
+  let u: URL;
+  try { u = new URL(key); } catch { return key; }
+  const path = u.pathname.split("/").map(canonicalSegment).join("/");
+  return `${u.protocol}//${u.host}${path}${u.search}`;
+}
+
+/**
+ * A Workday posting page's parts: `base` is scheme://host/site/job; null for any other page.
+ * `canonical` applies canonicalSegment to each path segment (postingKey); legacyPostingKey passes
+ * false so it reproduces main's key, which kept a segment's escapes as the page wrote them.
+ */
+function workdayPostingParts(page: string, canonical: boolean): { base: string; posting: string[]; slug: string; search: string } | null {
   const u = new URL(page);
   const shared = isWorkdaySharedHost(u.hostname);
-  if (!shared && !WORKDAY_HOST.test(u.hostname)) return page;
+  if (!shared && !WORKDAY_HOST.test(u.hostname)) return null;
+  // Main's legacy key took the segments as the page spelled them; the current key canonicalizes their escapes.
   let segs = u.pathname.split("/").filter(Boolean);
+  if (canonical) segs = segs.map(canonicalSegment);
   if (segs.length > 0 && WORKDAY_LOCALE.test(segs[0]!)) segs.shift();
   // On the shared host the site is recruiting/{tenant}/{site}; elsewhere it is the first segment.
   let site: string | undefined;
   if (shared) {
     const s = workdaySharedPath(segs);
-    if (s === null) return page;
+    if (s === null) return null;
     site = segs.slice(0, 3).join("/");
     segs = s.rest;
   } else {
     site = segs.shift();
   }
   const [kind, ...rest] = segs;
-  if (site === undefined || (kind !== "job" && kind !== "details")) return page;
+  if (site === undefined || (kind !== "job" && kind !== "details")) return null;
   const apply = rest.findIndex(s => s.toLowerCase() === "apply");
   const posting = apply < 0 ? rest : rest.slice(0, apply);
   const slug = posting.at(-1);
-  if (slug === undefined) return page;
-  return `${u.protocol}//${u.host}/${site}/job/${slug}`;
+  if (slug === undefined) return null;
+  return { base: `${u.protocol}//${u.host}/${site}/job`, posting, slug, search: u.search };
 }
 
 /**
@@ -247,27 +326,19 @@ export interface Broker {
 
 export function createBroker(d: BrokerDeps): Broker {
   const now = d.now ?? Date.now;
-  let memory: Record<string, StoredOffer> = {};
-  const store: OfferStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
-  let cache: Record<string, StoredOffer> = {};
   /** Reads and writes of the table run one at a time; a native call never holds the lock. */
-  const locked = createLock();
-
-  async function read(): Promise<Record<string, StoredOffer>> {
-    let m: Record<string, StoredOffer>;
-    try { m = await store.load(); } catch { m = cache; } // storage failing must not lose the offers this worker holds
-    const live: Record<string, StoredOffer> = {};
-    for (const [k, e] of Object.entries(m ?? {})) {
-      if (e && typeof e.expires === "number" && e.expires > now() && e.offer && typeof e.offer.key === "string") live[k] = e;
-    }
-    return live;
-  }
-
-  async function write(m: Record<string, StoredOffer>): Promise<void> {
-    const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_OFFERS);
-    cache = Object.fromEntries(keep);
-    try { await store.save(cache); } catch { /* the in-memory copy still serves this worker */ }
-  }
+  const table = createSessionMapStore<StoredOffer>({
+    store: d.store,
+    maxEntries: MAX_OFFERS,
+    sanitize: raw => {
+      const e = raw as Partial<StoredOffer> | null;
+      if (e && typeof e.expires === "number" && e.expires > now() && e.offer && typeof e.offer.key === "string") {
+        return e as StoredOffer;
+      }
+      return null;
+    },
+    sortKey: e => e.expires,
+  });
 
   const slot = (tabId: number | undefined): string | null => (tabId === undefined || !Number.isInteger(tabId) ? null : String(tabId));
 
@@ -282,7 +353,7 @@ export function createBroker(d: BrokerDeps): Broker {
         return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
       }
       if (!outcome.ok) return { error: outcome.error, code: outcome.code };
-      await locked(async () => {
+      await table.withLock(async ({ read, write }) => {
         const m = await read();
         delete m[k];
         if (outcome.ok && outcome.offer) m[k] = { offer: outcome.offer, expires: now() + OFFER_TTL_MS };
@@ -293,11 +364,11 @@ export function createBroker(d: BrokerDeps): Broker {
     async pending(tabId) {
       const k = slot(tabId);
       if (k === null) return null;
-      return locked(async () => (await read())[k]?.offer ?? null);
+      return (await table.get(k))?.offer ?? null;
     },
     async mark(tabId) {
       const k = slot(tabId);
-      const offer = k === null ? null : await locked(async () => (await read())[k]?.offer ?? null);
+      const offer = k === null ? null : (await table.get(k))?.offer ?? null;
       if (k === null || !offer) return { error: "there is nothing to mark", code: "no_offer" };
       let r: unknown;
       try { r = await d.native({ op: "jobMark", key: offer.key }); } catch {
@@ -305,7 +376,7 @@ export function createBroker(d: BrokerDeps): Broker {
       }
       const o = typeof r === "object" && r !== null ? r as Record<string, unknown> : {};
       if (o.ok === true && o.mark === "applied" && o.key === offer.key) {
-        await locked(async () => {
+        await table.withLock(async ({ read, write }) => {
           const m = await read();
           if (m[k]?.offer.key === offer.key) delete m[k]; // a newer offer for this tab stays
           await write(m);
@@ -318,7 +389,7 @@ export function createBroker(d: BrokerDeps): Broker {
     async dismiss(tabId) {
       const k = slot(tabId);
       if (k === null) return;
-      await locked(async () => {
+      await table.withLock(async ({ read, write }) => {
         const m = await read();
         delete m[k];
         await write(m);

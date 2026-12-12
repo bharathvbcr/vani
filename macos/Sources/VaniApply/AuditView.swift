@@ -6,6 +6,7 @@ import VaniApplyKit
 /// the answers are the labels `vani relevance` measures the ranking against.
 struct AuditView: View {
     @Environment(AuditModel.self) private var model
+    @State private var showDrawOptions = false
 
     var body: some View {
         @Bindable var model = model
@@ -40,24 +41,35 @@ struct AuditView: View {
         .navigationTitle("Audit")
         .toolbar {
             ToolbarItem {
-                Stepper("Disagreement picks: \(model.disagree)", value: $model.disagree, in: 0...model.maxDisagree)
-                    .help("Postings a teacher model wants that the engine dropped or ranked low, added to the next draw. Vani skips them, and says why, until the teacher has read the postings. Their answers stay out of every estimate.")
-                    .disabled(model.loading)
-            }
-            ToolbarItem {
-                Stepper("Near your yeses: \(model.neighbours)", value: $model.neighbours, in: 0...model.maxNeighbours)
-                    .help("Postings nearest the ones you answered yes, added to the next draw. Vani skips them, and says why, until nearness orders your answers better than titles do. With the disagreement picks, at most \(AuditClient.maxDisagree). Their answers stay out of every estimate.")
-                    .disabled(model.loading)
-            }
-            ToolbarItem {
-                Stepper("Engineering picks: \(model.engineering)", value: $model.engineering, in: 0...AuditClient.maxEngineering)
-                    .help("Random engineering-titled postings, kept and dropped, added to the next draw. Their answers score the auditor but stay out of the ranking estimates and the weight fit.")
-                    .disabled(model.loading)
-            }
-            ToolbarItem {
-                Button("Vani's Defaults") { model.useVaniDefaults() }
-                    .help("Forget the picks set here and use vani's own defaults: \(AuditClient.defaultDisagree) disagreement, \(AuditClient.defaultNeighbours) near your yeses, \(AuditClient.defaultEngineering) engineering. Every one is on by default.")
-                    .disabled(model.loading || model.chosen.isEmpty)
+                Button {
+                    showDrawOptions.toggle()
+                } label: {
+                    Label("Draw options", systemImage: "slider.horizontal.3")
+                }
+                .help("Configure disagreement, near-yes, and engineering picks for the next draw")
+                .popover(isPresented: $showDrawOptions, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Draw options").font(.headline)
+                        Stepper("Disagreement picks: \(model.disagree)", value: $model.disagree, in: 0...model.maxDisagree)
+                            .help("Postings a teacher model wants that the engine dropped or ranked low, added to the next draw. Vani skips them, and says why, until the teacher has read the postings. Their answers stay out of every estimate.")
+                            .disabled(model.loading)
+                        Stepper("Near your yeses: \(model.neighbours)", value: $model.neighbours, in: 0...model.maxNeighbours)
+                            .help("Postings nearest the ones you answered yes, added to the next draw. Vani skips them, and says why, until nearness orders your answers better than titles do. With the disagreement picks, at most \(AuditClient.maxDisagree). Their answers stay out of every estimate.")
+                            .disabled(model.loading)
+                        Stepper("Engineering picks: \(model.engineering)", value: $model.engineering, in: 0...AuditClient.maxEngineering)
+                            .help("Random engineering-titled postings, kept and dropped, added to the next draw. Their answers score the auditor but stay out of the ranking estimates and the weight fit.")
+                            .disabled(model.loading)
+                        Divider()
+                        HStack {
+                            Spacer()
+                            Button("Vani's Defaults") { model.useVaniDefaults() }
+                                .help("Forget the picks set here and use vani's own defaults: \(AuditClient.defaultDisagree) disagreement, \(AuditClient.defaultNeighbours) near your yeses, \(AuditClient.defaultEngineering) engineering. Every one is on by default.")
+                                .disabled(model.loading || model.chosen.isEmpty)
+                        }
+                    }
+                    .padding(16)
+                    .frame(minWidth: 280)
+                }
             }
         }
         .task { if model.session == nil, !model.loading { await model.start() } }
@@ -72,7 +84,7 @@ struct AuditView: View {
         if let err = model.loadError {
             Message(title: "The audit could not be read", detail: err, button: "Try Again") { Task { await model.start() } }
         } else if model.loading, model.session == nil {
-            ProgressView("Drawing this week's postings…").padding(40)
+            ProgressView("Drawing this week's postings…").paneColumn(maxWidth: 760)
         } else if let s = model.session {
             if s.picks.isEmpty {
                 Message(title: "Nothing to audit", detail: "Every posting in the scored and dropped pools has an answer already.", button: "Check Again") { Task { await model.start() } }
@@ -82,7 +94,7 @@ struct AuditView: View {
                 Cards(session: s, seed: model.seed)
             }
         } else {
-            ProgressView().padding(40)
+            ProgressView().paneColumn(maxWidth: 760)
         }
     }
 }
@@ -94,12 +106,12 @@ private struct Message: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.title3).fontWeight(.semibold)
-            Text(detail).foregroundStyle(.secondary).textSelection(.enabled).multilineTextAlignment(.center)
+            Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
             Button(button, action: action)
         }
-        .padding(40)
+        .paneColumn(maxWidth: 760)
     }
 }
 
@@ -109,7 +121,7 @@ private struct Done: View {
     let again: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Audit done").font(.title3).fontWeight(.semibold)
             Text("\(session.answered) answered" + (seed.map { " (draw \($0))" } ?? ""))
                 .foregroundStyle(.secondary)
@@ -120,7 +132,7 @@ private struct Done: View {
             }
             Button("Check for More", action: again)
         }
-        .padding(40)
+        .paneColumn(maxWidth: 760)
     }
 }
 
@@ -138,6 +150,8 @@ private struct Cards: View {
                 Text(session.position).foregroundStyle(.secondary).monospacedDigit()
             }
             ProgressView(value: Double(session.answered), total: Double(max(session.picks.count, 1)))
+                .accessibilityLabel("Audit progress")
+                .accessibilityValue("\(session.answered) of \(session.picks.count) answered")
             if let card = model.card {
                 CardBody(card: card)
             } else if let err = model.cardError {
@@ -148,7 +162,9 @@ private struct Cards: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView()
+                    .accessibilityLabel("Loading posting")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             HStack(spacing: 10) {
                 ForEach(AuditVerdict.allCases, id: \.self) { v in
@@ -157,6 +173,8 @@ private struct Cards: View {
                     } label: {
                         Text("\(v.title)  \(String(v.shortcut).uppercased())").frame(maxWidth: .infinity)
                     }
+                    .accessibilityLabel(v.title)
+                    .accessibilityHint("Keyboard shortcut \(String(v.shortcut).uppercased())")
                     .keyboardShortcut(KeyEquivalent(v.shortcut), modifiers: [])
                     .controlSize(.large)
                     .disabled(model.card == nil || model.saving)
@@ -168,8 +186,7 @@ private struct Cards: View {
             Text("Would you apply to this posting? Vani's own reading is hidden so it cannot sway you.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(20)
-        .frame(maxWidth: 760, maxHeight: .infinity, alignment: .topLeading)
+        .paneColumn(maxWidth: 760, fillHeight: true)
     }
 }
 
@@ -182,20 +199,25 @@ private struct ReasonRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("\(verdict.title): what kept it from a yes?").font(.subheadline).fontWeight(.medium)
-            HStack(spacing: 8) {
+            WrapLayout(spacing: 8) {
                 ForEach(AuditReason.allCases, id: \.self) { r in
                     Button {
                         Task { await model.giveReason(r) }
                     } label: {
-                        Text("\(r.title)  \(String(r.shortcut))").frame(maxWidth: .infinity)
+                        Text("\(r.title)  \(String(r.shortcut))")
                     }
+                    .accessibilityLabel(r.title)
+                    .accessibilityHint("Keyboard shortcut \(String(r.shortcut))")
                     .keyboardShortcut(KeyEquivalent(r.shortcut), modifiers: [])
                 }
                 Button("No reason") { Task { await model.giveReason(nil) } }
+                    .accessibilityHint("Keyboard shortcut Return")
                     .keyboardShortcut(.return, modifiers: [])
                 Button("Cancel", role: .cancel) { model.cancelReason() }
+                    .accessibilityHint("Keyboard shortcut Escape")
                     .keyboardShortcut(.escape, modifiers: [])
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .disabled(model.saving)
         }
         .padding(10)

@@ -199,18 +199,94 @@ const (
 	sawAnswer
 )
 
-// HostThrottle is the memory of throttled hosts for one run. It is safe for
-// concurrent use.
+var (
+	closedCh      = func() chan struct{} { ch := make(chan struct{}); close(ch); return ch }()
+	neverClosedCh = make(chan struct{})
+)
+
+type hostWatcher struct {
+	ch   chan struct{}
+	stop func() bool
+}
+
+// HostThrottle is the memory of throttled hosts and rate-limit families for one
+// run. Hosts belonging to a registered RateFamily share one entry in families;
+// all other hosts are tracked by lowercase hostname in hosts up to
+// maxThrottleHosts. It is safe for concurrent use.
 type HostThrottle struct {
-	mu    sync.Mutex
-	clock func() time.Time
-	hosts map[string]*hostEntry
+	mu       sync.Mutex
+	clock    func() time.Time
+	hosts    map[string]*hostEntry
+	families map[string]*hostEntry
+	// watchers holds channels closed when an entry transitions to
+	// hostBlocked, keyed by watchKey (the host, or its rate-limit family, so a
+	// family's block wakes the watchers of every host in it). Entries are
+	// removed on block or when the watcher's context ends.
+	watchers map[string]map[*hostWatcher]struct{}
 	// silent is the hosts whose request failed transiently again after its
 	// transport retry (Transient, no answer twice): later requests to them are
 	// sent once, with no transport retry, until one is answered. It says nothing
 	// of a rate limit, so it never refuses or delays a request. Bounded by
 	// maxThrottleHosts; past it a host keeps the usual retry.
 	silent map[string]struct{}
+}
+
+// watchKey is the key host's throttle entry is kept under: its rate-limit
+// family's (prefixed, so no host name can collide with it) or the host's own.
+func watchKey(host string) string {
+	host = strings.ToLower(host)
+	if fam := RateFamily(host); fam != "" {
+		return "family:" + fam
+	}
+	return host
+}
+
+// entryLocked returns the throttle entry for host, resolving registered
+// rate-limit families before falling back to per-host state. Caller holds t.mu.
+func (t *HostThrottle) entryLocked(host string) *hostEntry {
+	host = strings.ToLower(host)
+	if fam := RateFamily(host); fam != "" {
+		return t.families[fam]
+	}
+	return t.hosts[host]
+}
+
+// getOrCreateLocked returns the throttle entry for host, creating one if
+// absent. Family entries live in t.families and do not count toward
+// maxThrottleHosts; non-family hosts return nil once t.hosts reaches
+// maxThrottleHosts. Caller holds t.mu.
+func (t *HostThrottle) getOrCreateLocked(host string) *hostEntry {
+	host = strings.ToLower(host)
+	if fam := RateFamily(host); fam != "" {
+		e := t.families[fam]
+		if e == nil {
+			e = &hostEntry{}
+			t.families[fam] = e
+		}
+		return e
+	}
+	e := t.hosts[host]
+	if e == nil {
+		if len(t.hosts) >= maxThrottleHosts {
+			return nil // too many hosts to track: the rest keep the usual retries
+		}
+		e = &hostEntry{}
+		t.hosts[host] = e
+	}
+	return e
+}
+
+// makeHostEntry builds a loaded hostEntry from a persisted cooldown at at.
+func makeHostEntry(c HostCooldown, at time.Time) *hostEntry {
+	e := &hostEntry{phase: hostProbe, prior: min(c.Runs, MaxCooldownRuns), last: c.Last}
+	e.stated = boundStated(c.Until, c.Last, at)
+	if !c.Last.After(at) {
+		e.until = c.Last.Add(probeGap(e.prior))
+		if e.stated.After(e.until) {
+			e.until = e.stated
+		}
+	}
+	return e
 }
 
 // NewHostThrottle returns a throttle seeded with the cooldowns of earlier runs
@@ -220,24 +296,61 @@ type HostThrottle struct {
 // back) is probed at once, stated time or not, since the window it asks for
 // cannot be told.
 func NewHostThrottle(prior map[string]HostCooldown, clock func() time.Time) *HostThrottle {
-	t := &HostThrottle{clock: clock, hosts: map[string]*hostEntry{}}
+	t := &HostThrottle{
+		clock:    clock,
+		hosts:    map[string]*hostEntry{},
+		families: map[string]*hostEntry{},
+	}
 	if t.clock == nil {
 		t.clock = func() time.Time { return now() }
 	}
 	at := t.clock()
-	for h, c := range prior {
-		if c.Runs < 1 || len(t.hosts) >= maxThrottleHosts {
+	// First pass: load explicit family cooldown entries so they always take
+	// precedence over any legacy per-tenant host records for the same family.
+	for k, c := range prior {
+		if c.Runs < 1 || !isKnownFamily(k) {
 			continue
 		}
-		e := &hostEntry{phase: hostProbe, prior: min(c.Runs, MaxCooldownRuns), last: c.Last}
-		e.stated = boundStated(c.Until, c.Last, at)
-		if !c.Last.After(at) {
-			e.until = c.Last.Add(probeGap(e.prior))
-			if e.stated.After(e.until) {
-				e.until = e.stated
+		t.families[k] = makeHostEntry(c, at)
+	}
+	// Second pass: load non-family hosts (bounded by maxThrottleHosts) and
+	// fold any legacy family-member hostnames into t.families.
+	legacyFam := map[string]HostCooldown{}
+	// legacyUntil is the latest unexpired stated reopening time among a
+	// family's legacy records, whichever record's Last wins: a tenant that
+	// named a time keeps it when a later-limited tenant named none.
+	legacyUntil := map[string]time.Time{}
+	for k, c := range prior {
+		if c.Runs < 1 || isKnownFamily(k) {
+			continue
+		}
+		if fam := RateFamily(k); fam != "" {
+			if _, ok := t.families[fam]; ok {
+				continue
+			}
+			if u := boundStated(c.Until, c.Last, at); u.After(legacyUntil[fam]) {
+				legacyUntil[fam] = u
+			}
+			prev, seen := legacyFam[fam]
+			if !seen || c.Last.After(prev.Last) || (c.Last.Equal(prev.Last) && c.Runs > prev.Runs) {
+				legacyFam[fam] = c
+			}
+			continue
+		}
+		if len(t.hosts) >= maxThrottleHosts {
+			continue
+		}
+		t.hosts[strings.ToLower(k)] = makeHostEntry(c, at)
+	}
+	for fam, c := range legacyFam {
+		e := makeHostEntry(c, at)
+		if u := legacyUntil[fam]; u.After(e.stated) {
+			e.stated = u
+			if u.After(e.until) {
+				e.until = u
 			}
 		}
-		t.hosts[h] = e
+		t.families[fam] = e
 	}
 	return t
 }
@@ -248,20 +361,27 @@ func WithHostThrottle(ctx context.Context, t *HostThrottle) context.Context {
 	return context.WithValue(ctx, throttleKey{}, t)
 }
 
-// Cooldowns is what to leave for the next run: each host whose latest answer
-// this run was a 429, counted once more than the run before; hosts the run
-// never reached keep the cooldown they had; a host that answered is dropped.
+// Cooldowns is what to leave for the next run: each host or family whose latest
+// answer this run was a 429, counted once more than the run before; hosts and
+// families the run never reached keep the cooldown they had; one that answered
+// is dropped.
 func (t *HostThrottle) Cooldowns() map[string]HostCooldown {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := map[string]HostCooldown{}
-	for h, e := range t.hosts {
+	add := func(k string, e *hostEntry) {
 		switch {
 		case e.seen == sawLimit:
-			out[h] = HostCooldown{Runs: min(e.prior+1, MaxCooldownRuns), Last: e.limitedAt, Until: e.stated}
+			out[k] = HostCooldown{Runs: min(e.prior+1, MaxCooldownRuns), Last: e.limitedAt, Until: e.stated}
 		case e.seen == noEvidence && e.prior > 0:
-			out[h] = HostCooldown{Runs: e.prior, Last: e.last, Until: e.stated}
+			out[k] = HostCooldown{Runs: e.prior, Last: e.last, Until: e.stated}
 		}
+	}
+	for h, e := range t.hosts {
+		add(h, e)
+	}
+	for fam, e := range t.families {
+		add(fam, e)
 	}
 	return out
 }
@@ -310,6 +430,20 @@ func refusal(host, method, path, why string) *RateLimitedError {
 // and reserves nothing, so a request made outside DoJSON (a robots.txt read)
 // can keep the rule that a blocked host is asked for nothing more this run.
 func HostBlocked(ctx context.Context, host, method, rawURL string) error {
+	return admitHost(ctx, host, method, rawURL, false)
+}
+
+// AdmitHost is HostBlocked with probe awareness: it refuses blocked hosts and
+// hosts inside a loaded cooldown window with *RateLimitedError, waits out
+// in-run cooling within retry budgets, and waits on any active probe channel
+// until the probe settles (exiting immediately on ctx.Done()). It sends and
+// reserves nothing, making it the unified admission gate for non-DoJSON callers
+// such as cached robots.txt reads and paced browser navigations.
+func AdmitHost(ctx context.Context, host, method, rawURL string) error {
+	return admitHost(ctx, host, method, rawURL, true)
+}
+
+func admitHost(ctx context.Context, host, method, rawURL string, waitProbe bool) error {
 	t, _ := ctx.Value(throttleKey{}).(*HostThrottle)
 	if t == nil {
 		return nil
@@ -321,7 +455,7 @@ func HostBlocked(ctx context.Context, host, method, rawURL string) error {
 	}
 	for {
 		t.mu.Lock()
-		e := t.hosts[host]
+		e := t.entryLocked(host)
 		switch {
 		case e == nil || e.phase == hostOpen:
 			t.mu.Unlock()
@@ -330,6 +464,18 @@ func HostBlocked(ctx context.Context, host, method, rawURL string) error {
 			why := e.why
 			t.mu.Unlock()
 			return refusal(host, method, path, why)
+		case waitProbe && e.probing != nil:
+			wait := e.probing
+			t.mu.Unlock()
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("sources: %s %s: waiting for the probe of %s: %w", method, path, host, err)
+			}
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return fmt.Errorf("sources: %s %s: waiting for the probe of %s: %w", method, path, host, ctx.Err())
+			}
 		case e.probing == nil && e.cooling && t.clock().Before(e.until):
 			if e.coolingWait != nil {
 				wait := e.coolingWait
@@ -363,6 +509,74 @@ func HostBlocked(ctx context.Context, host, method, rawURL string) error {
 	}
 }
 
+// WatchHost returns a channel that is closed when host enters hostBlocked in t
+// (or is already closed if host is currently blocked). Watcher registration is
+// automatically removed when ctx is canceled, leaking no goroutines or entries.
+func (t *HostThrottle) WatchHost(ctx context.Context, host string) <-chan struct{} {
+	if t == nil || host == "" {
+		return neverClosedCh
+	}
+	host = strings.ToLower(host)
+	key := watchKey(host)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e := t.entryLocked(host); e != nil && e.phase == hostBlocked {
+		return closedCh
+	}
+	if ctx.Err() != nil {
+		return neverClosedCh
+	}
+	w := &hostWatcher{ch: make(chan struct{})}
+	if t.watchers == nil {
+		t.watchers = map[string]map[*hostWatcher]struct{}{}
+	}
+	ws := t.watchers[key]
+	if ws == nil {
+		ws = map[*hostWatcher]struct{}{}
+		t.watchers[key] = ws
+	}
+	ws[w] = struct{}{}
+	w.stop = context.AfterFunc(ctx, func() {
+		t.removeWatcher(key, w)
+	})
+	return w.ch
+}
+
+// WatchHost returns a channel that is closed when host enters hostBlocked in
+// ctx's HostThrottle, or a never-closing channel when ctx carries no throttle.
+func WatchHost(ctx context.Context, host string) <-chan struct{} {
+	t, _ := ctx.Value(throttleKey{}).(*HostThrottle)
+	return t.WatchHost(ctx, host)
+}
+
+func (t *HostThrottle) removeWatcher(key string, w *hostWatcher) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ws := t.watchers[key]; ws != nil {
+		delete(ws, w)
+		if len(ws) == 0 {
+			delete(t.watchers, key)
+		}
+	}
+}
+
+// notifyBlockedLocked wakes the watchers of host's entry (every host of its
+// rate-limit family when it has one). Caller holds t.mu.
+func (t *HostThrottle) notifyBlockedLocked(host string) {
+	key := watchKey(host)
+	ws := t.watchers[key]
+	if len(ws) == 0 {
+		return
+	}
+	delete(t.watchers, key)
+	for w := range ws {
+		if w.stop != nil {
+			w.stop()
+		}
+		close(w.ch)
+	}
+}
+
 // coolWait waits out the in-run cooldown e had (until deadline, wait from now
 // when the caller looked, with t.mu released), charged to ctx's retry budgets,
 // and then opens the host to a probe: the next request through admit is it. A
@@ -375,7 +589,7 @@ func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, 
 	defer func() {
 		t.mu.Lock()
 		if waited {
-			if cur := t.hosts[host]; cur == e && e.until.Equal(deadline) {
+			if cur := t.entryLocked(host); cur == e && e.until.Equal(deadline) {
 				e.until = time.Time{} // waited: the next request through is the probe
 			}
 		}
@@ -411,7 +625,7 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 	refuse := func(why string) error { return refusal(host, method, path, why) }
 	for {
 		t.mu.Lock()
-		e := t.hosts[host]
+		e := t.entryLocked(host)
 		if e == nil || e.phase == hostOpen {
 			t.mu.Unlock()
 			return "", nil
@@ -455,6 +669,7 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 		case t.clock().Before(e.until):
 			e.phase = hostBlocked
 			e.why = e.coolingWhy()
+			t.notifyBlockedLocked(host)
 			why := e.why
 			t.mu.Unlock()
 			return "", refuse(why)
@@ -476,10 +691,11 @@ func (e *hostEntry) settle() {
 
 // answered records a 200 from host: it is open again and its cooldown is gone.
 func (t *HostThrottle) answered(host string) {
+	host = strings.ToLower(host)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.silent, host)
-	if e := t.hosts[host]; e != nil {
+	if e := t.entryLocked(host); e != nil {
 		e.settle()
 		if e.coolingWait != nil {
 			close(e.coolingWait)
@@ -544,13 +760,9 @@ func (t *HostThrottle) limited(host string, probe bool) { t.limitedBy(host, prob
 func (t *HostThrottle) limitedBy(host string, probe bool, rl *RateLimitedError) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e := t.hosts[host]
+	e := t.getOrCreateLocked(host)
 	if e == nil {
-		if len(t.hosts) >= maxThrottleHosts {
-			return // too many hosts to track: the rest keep the usual retries
-		}
-		e = &hostEntry{}
-		t.hosts[host] = e
+		return // too many hosts to track: the rest keep the usual retries
 	}
 	at := t.clock()
 	e.seen, e.limitedAt = sawLimit, at
@@ -570,12 +782,18 @@ func (t *HostThrottle) limitedBy(host string, probe bool, rl *RateLimitedError) 
 	if probe {
 		e.settle()
 		e.cool(at, rl)
+		if e.phase == hostBlocked {
+			t.notifyBlockedLocked(host)
+		}
 		return
 	}
 	if e.phase == hostOpen {
 		e.phase = hostProbe
 		e.until, e.cooling, e.fails = time.Time{}, false, 0
 		e.cool(at, rl)
+		if e.phase == hostBlocked {
+			t.notifyBlockedLocked(host)
+		}
 	}
 }
 
@@ -608,7 +826,7 @@ func (t *HostThrottle) inconclusive(host string, probe bool) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if e := t.hosts[host]; e != nil {
+	if e := t.entryLocked(host); e != nil {
 		e.settle()
 	}
 }
@@ -622,7 +840,7 @@ func hostLimitedWhy(ctx context.Context, host string) (string, bool) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e := t.hosts[strings.ToLower(host)]
+	e := t.entryLocked(host)
 	if e == nil || e.phase == hostOpen {
 		return "", false
 	}

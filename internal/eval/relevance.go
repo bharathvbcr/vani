@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -14,10 +15,11 @@ import (
 // DefaultPrecisionKs are the k of the precision@k tables.
 var DefaultPrecisionKs = []int{5, 10, 20}
 
-// PositiveReadings are the role_fit readings that say "worth applying to": the
-// reliability table scores a backend's probability of one of them against the
-// owner's would_apply. A reading outside this set says nothing about how likely
-// the owner is to want the posting, so it is counted but not scored.
+// PositiveReadings are the role_fit / domain_fit readings that say "worth
+// applying to": the reliability table scores a backend's probability of one of
+// them against the owner's would_apply. A reading outside this set says nothing
+// about how likely the owner is to want the posting, so it is counted but not
+// scored.
 var PositiveReadings = map[string]bool{"strong_fit": true, "partial_fit": true}
 
 const (
@@ -94,13 +96,19 @@ type BackendRow struct {
 	Backend string `json:"backend"`
 	// Judged are the owner-judged postings this backend answered role_fit for;
 	// Positive of them read as PositiveReadings, and Scored of those carry a p.
-	Judged   int                             `json:"judged"`
-	Positive int                             `json:"positive"`
-	Scored   int                             `json:"scored"`
-	Count                                    // would_apply among Scored
-	SumP     float64                         `json:"sum_p"`
-	SumSq    float64                         `json:"sum_sq"` // sum of (p - wanted)^2
-	Bins     [reliabilityBins]ReliabilityBin `json:"bins"`
+	// MismatchSeniority, SparedSeniority, and MismatchDomain are tracked
+	// separately so calibration starvation is visible without inflating
+	// PositiveReadings or distorting Brier scores and Wilson intervals.
+	Judged            int                             `json:"judged"`
+	Positive          int                             `json:"positive"`
+	MismatchSeniority int                             `json:"mismatch_seniority,omitempty"`
+	SparedSeniority   int                             `json:"spared_seniority,omitempty"`
+	MismatchDomain    int                             `json:"mismatch_domain,omitempty"`
+	Scored            int                             `json:"scored"`
+	Count                                             // would_apply among Scored
+	SumP              float64                         `json:"sum_p"`
+	SumSq             float64                         `json:"sum_sq"` // sum of (p - wanted)^2
+	Bins              [reliabilityBins]ReliabilityBin `json:"bins"`
 }
 
 // Brier is the mean squared error of p as a forecast of "wanted"; ok is false
@@ -233,14 +241,29 @@ func strata(m map[string]*Count, byDecile bool) []StratumRow {
 	return out
 }
 
+// fitAnnotationPrefix returns the ledger triage annotation prefix for a
+// record's fit reading: domain_fit when answered with a valid domain_fit value,
+// otherwise role_fit when answered.
+func fitAnnotationPrefix(ann map[string]string) (string, bool) {
+	dfPre := ledger.AnnTriagePrefix + jdtriage.SlotDomainFit
+	if ann[dfPre+ledger.AnnTriageSuffixReading] == "answered" && jdtriage.ValidDomainFit(ann[dfPre]) {
+		return dfPre, true
+	}
+	rfPre := ledger.AnnTriagePrefix + "role_fit"
+	if ann[rfPre+ledger.AnnTriageSuffixReading] == "answered" {
+		return rfPre, true
+	}
+	return "", false
+}
+
 func backendRows(judged, hit map[posting.Key]bool, recs []ledger.Record, names Names) []BackendRow {
 	rows := map[string]*BackendRow{}
 	for _, r := range recs {
 		if !judged[r.Key] {
 			continue
 		}
-		pre := ledger.AnnTriagePrefix + "role_fit"
-		if r.Annotations[pre+ledger.AnnTriageSuffixReading] != "answered" {
+		pre, ok := fitAnnotationPrefix(r.Annotations)
+		if !ok {
 			continue
 		}
 		backend, _ := names.primary(r.Annotations[pre+ledger.AnnTriageSuffixBackend])
@@ -256,7 +279,19 @@ func backendRows(judged, hit map[posting.Key]bool, recs []ledger.Record, names N
 			rows[backend] = row
 		}
 		row.Judged++
-		if !PositiveReadings[r.Annotations[pre]] {
+		val := r.Annotations[pre]
+		switch val {
+		case "mismatch_seniority":
+			row.MismatchSeniority++
+			senPre := ledger.AnnTriagePrefix + "seniority"
+			if r.Annotations[senPre+ledger.AnnTriageSuffixReading] == "answered" &&
+				sparedLevel(names.SparedSeniority, r.Annotations[senPre]) {
+				row.SparedSeniority++
+			}
+		case "mismatch_domain":
+			row.MismatchDomain++
+		}
+		if !PositiveReadings[val] {
 			continue
 		}
 		row.Positive++
@@ -339,6 +374,21 @@ func (r Relevance) Markdown() string {
 			brier = fmt.Sprintf("%.3f", v)
 		}
 		fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s | %s |\n", row.Backend, row.Judged, row.Positive, row.Scored, row.Count, meanP, brier)
+	}
+	hasMismatch := false
+	for _, row := range r.Backends {
+		if row.MismatchSeniority > 0 || row.SparedSeniority > 0 || row.MismatchDomain > 0 {
+			hasMismatch = true
+			break
+		}
+	}
+	if hasMismatch {
+		b.WriteString("\nMismatch breakdown by backend (excluded from positive readings, Brier, and Wilson intervals above so calibration starvation stays visible):\n\n")
+		b.WriteString("| backend | judged | positive | spared mismatch_seniority | unspared mismatch_seniority | mismatch_domain |\n|---|---|---|---|---|---|\n")
+		for _, row := range r.Backends {
+			unspared := row.MismatchSeniority - row.SparedSeniority
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d |\n", row.Backend, row.Judged, row.Positive, row.SparedSeniority, unspared, row.MismatchDomain)
+		}
 	}
 	for _, row := range r.Backends {
 		if row.N == 0 {

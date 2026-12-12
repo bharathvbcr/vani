@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/jobcategory"
+	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
 
@@ -61,6 +63,27 @@ func (w *wired) decisionJev(c jev.Config, endpoint string) (jev.Config, error) {
 	return c, nil
 }
 
+// triageExtraSlots returns the additive slots appended to triage questions via
+// jdtriage.Triager.ExtraSlots: always category, plus domain_fit when enabled.
+func triageExtraSlots(d config.Decide) []decide.Slot {
+	slots := []decide.Slot{jobcategory.DecideSlot()}
+	if d.DomainFit {
+		slots = append(slots, jdtriage.DomainFitSlot())
+	}
+	return slots
+}
+
+// triageDescriptions returns the slot -> option -> description map for
+// decision-model backends: unified triage + category, plus domain_fit when
+// enabled.
+func triageDescriptions(d config.Decide) map[string]map[string]string {
+	desc := jobcategory.UnifiedDescriptions()
+	if d.DomainFit {
+		desc[jdtriage.SlotDomainFit] = jdtriage.DomainFitDescriptions()
+	}
+	return desc
+}
+
 // triageInstructions is the per-slot question map for the run's unified
 // triage question: nil for OpenRouter, whose Liquid model was validated on the
 // combined prompt (its requests stay byte-identical), and every slot's own
@@ -70,7 +93,11 @@ func triageInstructions(d config.Decide) map[string]string {
 	if d.ProviderID() == config.DecisionOpenRouter {
 		return nil
 	}
-	return jobcategory.UnifiedInstructions()
+	instr := jobcategory.UnifiedInstructions()
+	if d.DomainFit {
+		instr[jdtriage.SlotDomainFit] = jdtriage.DomainFitPrompt
+	}
+	return instr
 }
 
 // decisionWhere names where the decision model is asked, for a dry run's

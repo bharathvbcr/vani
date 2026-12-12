@@ -1,6 +1,7 @@
 package rkbresume
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -39,5 +40,53 @@ func TestJobTextAndKeywordTextAlignWithTransportScrubber(t *testing.T) {
 	plainJT := jobText(req)
 	if strings.Contains(plainJT, "ada@example.com") || strings.Contains(plainJT, "415-555-0199") {
 		t.Errorf("jobText(req) leaked contact shape: %q", plainJT)
+	}
+}
+
+func TestBuildScrubsExtraOwnerStringsInPromptAndRKBOutput(t *testing.T) {
+	fx := newFixture(t)
+	jarvisName := "Zqjarvisgiven Zqjarvisfamily"
+	jarvisAddr := "742 Zqevergreen Terrace"
+	jarvisURL := "linkedin.com/in/zqjarvishandle"
+
+	// Make rkb fail lint once with a message echoing Jarvis-only PII so we also
+	// verify b.scrub cleans rkb output before retry feedback or error reporting.
+	lintCalls := 0
+	fx.rkb.lint = func(sel string) (int, string) {
+		lintCalls++
+		if lintCalls == 1 {
+			return 1, "ERROR: echoed " + jarvisName + " at " + jarvisAddr + " (" + jarvisURL + ")\n"
+		}
+		return 0, ""
+	}
+
+	reply := validReply()
+	fx.provider.replies = []string{reply, reply}
+	fx.cfg.ExtraOwnerStrings = []string{jarvisName, "Zqjarvisgiven", "Zqjarvisfamily", jarvisAddr, jarvisURL}
+
+	req := Request{
+		Company:     "Acme Corp",
+		Title:       "Staff Go Engineer",
+		Description: testJD + "\nLogged-in banner: " + jarvisName + ", " + jarvisAddr + ", https://www." + jarvisURL + ".",
+	}
+	res, err := Build(context.Background(), fx.cfg, req)
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	if res.Source != SourceTailored {
+		t.Fatalf("Source = %q, want %q (reason %q)", res.Source, SourceTailored, res.Reason)
+	}
+	if len(fx.provider.reqs) < 2 {
+		t.Fatalf("expected initial + retry model turns, got %d", len(fx.provider.reqs))
+	}
+	for i, r := range fx.provider.reqs {
+		for _, m := range r.Messages {
+			text := m.Text()
+			for _, forbidden := range []string{"Zqjarvisgiven", "Zqjarvisfamily", jarvisAddr, jarvisURL} {
+				if strings.Contains(text, forbidden) {
+					t.Errorf("turn %d message leaked Jarvis ExtraOwnerString %q: %s", i, forbidden, text)
+				}
+			}
+		}
 	}
 }

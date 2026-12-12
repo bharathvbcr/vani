@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   DISMISS_QUIET_MS, ID_PARAMS, MAX_URL_BYTES, type AppliedUi, type Offer,
-  createAppliedFlow, isFinalSubmit, offerSubject, pageKey, parseFind, parseFindKey, postingKey,
+  createAppliedFlow, isFinalSubmit, legacyPostingKey, offerSubject, pageKey, parseFind, parseFindKey, postingKey,
 } from "../src/applied";
 import type { ToBackground } from "../src/messages";
 import vectors from "./vectors/joburl.json";
@@ -128,6 +128,46 @@ describe("postingKey", () => {
     for (const h of ["https://myworkdayjobs.com.evil.example", "https://evilmyworkdayjobs.com", "https://x.myworkdayjobs.com.evil.example"]) {
       const u = `${h}/en-US/UTstaff/job/AUSTIN-TX/${SLUG}`;
       expect(postingKey(u)).toBe(pageKey(u));
+    }
+  });
+
+  test("preserves job-naming query parameters and intermediate requisition IDs while dropping postal/location tokens", () => {
+    expect(postingKey(`${H}/en-US/UTstaff/job/AUSTIN-TX/Software-Engineer?req_id=1001&utm_source=x`)).toBe(`${H}/UTstaff/job/Software-Engineer?req_id=1001`);
+    expect(postingKey(`${H}/UTstaff/details/Software-Engineer?req_id=2002`)).toBe(`${H}/UTstaff/job/Software-Engineer?req_id=2002`);
+    expect(postingKey(`${H}/UTstaff/job/JR-1001/Senior-Software-Engineer`)).toBe(`${H}/UTstaff/job/JR-1001/Senior-Software-Engineer`);
+    expect(postingKey(`${H}/en-US/UTstaff/job/AUSTIN-TX/JR-1001/Senior-Software-Engineer/apply/applyManually`)).toBe(`${H}/UTstaff/job/JR-1001/Senior-Software-Engineer`);
+    expect(postingKey(`${H}/UTstaff/job/JR-2002/Senior-Software-Engineer`)).toBe(`${H}/UTstaff/job/JR-2002/Senior-Software-Engineer`);
+    for (const loc of ["Austin-78701", "TX-78701", "78701", "CA-94105-1234", "London-EC2A-2BA", "Toronto-M5V-3L9", "2-Locations"]) {
+      expect(postingKey(`${H}/en-US/UTstaff/job/${loc}/${SLUG}`)).toBe(ONE);
+    }
+  });
+
+  // internal/joburl replays the same workday_cases vectors, so Go and TS cannot drift apart.
+  for (const c of vectors.workday_cases) {
+    test(`workday vector: ${JSON.stringify(c.in)} -> ${JSON.stringify(c.out)}`, () => {
+      expect(postingKey(c.in)).toBe(c.out);
+    });
+  }
+});
+
+describe("legacyPostingKey: the posting key before Workday ID segments were kept (read-only fallback)", () => {
+  // Outputs computed by main's own applied.ts; ResumePageKeyTests replays the same list in Swift.
+  for (const c of vectors.legacy_posting_cases) {
+    test(`legacy vector: ${JSON.stringify(c.in)} -> ${JSON.stringify(c.out)}`, () => {
+      expect(legacyPostingKey(c.in)).toBe(c.out);
+    });
+  }
+
+  test("same-title requisitions shared the old key, a different title never did", () => {
+    const H = "https://acme.wd5.myworkdayjobs.com/careers/job";
+    expect(legacyPostingKey(`${H}/JR-1001/Engineer`)).toBe(legacyPostingKey(`${H}/JR-2002/Engineer`));
+    expect(legacyPostingKey(`${H}/JR-1001/Engineer`)).not.toBe(legacyPostingKey(`${H}/JR-2002/Designer`));
+    expect(postingKey(`${H}/JR-1001/Engineer`)).not.toBe(postingKey(`${H}/JR-2002/Engineer`));
+  });
+
+  test("refuses what postingKey refuses", () => {
+    for (const bad of [undefined, null, 42, "", "chrome://extensions", "javascript:alert(1)", "https://x".padEnd(5000, "a")]) {
+      expect(legacyPostingKey(bad)).toBeNull();
     }
   });
 });

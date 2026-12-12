@@ -33,8 +33,8 @@ import (
 // It is an attention item, never a failure: only held postings dying fails a
 // run.
 const (
-	minZeroReads    = 3
-	zeroListingSpan = 7 * 24 * time.Hour
+	minZeroReads    = 2
+	zeroListingSpan = 48 * time.Hour
 )
 
 // zeroBoard is a watched board whose good reads keep listing nothing.
@@ -207,6 +207,13 @@ func (e *env) runZeroLines(rep *boardsReport, at time.Time) []string {
 			read = append(read, sources.Board{ATS: posting.ATS(it.ATS), Token: it.Token, Company: it.Company})
 		}
 	}
-	boards, n, note := e.zeroBoardsOf(zeroCandidatesOf(doc, read, at), nil)
-	return zeroBoardLines(boards, n, note)
+	if !needsLedgerCheck(doc, read, at) {
+		return nil
+	}
+	snap, err := statusLedgerRead(filepath.Join(e.stateDir, "ledger"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return zeroBoardLines(nil, 0, oneLine("boards that list nothing not checked: the ledger could not be read: "+err.Error(), 300))
+	}
+	eval := evaluateBoardHealth(doc, read, snap.Records, true, at)
+	return zeroBoardLines(eval.ListsNothing, eval.ListsNothingCount, "")
 }

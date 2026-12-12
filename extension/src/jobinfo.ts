@@ -7,6 +7,7 @@ import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
 import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { isHiddenLive, isHiddenStatic } from "./visibility";
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -43,7 +44,13 @@ function stripNotProse(html: string): string {
 export function htmlToText(html: string, doc: Document): string {
   const t = doc.createElement("template") as HTMLTemplateElement; // inert: no scripts run, no images load
   t.innerHTML = stripNotProse(html).replace(LINE_END, "$&\n");
-  const raw = (t.content?.textContent || t.textContent) ?? "";
+  const root = t.content;
+  if (root && typeof root.querySelectorAll === "function") {
+    for (const el of Array.from(root.querySelectorAll("*"))) {
+      if (isHiddenStatic(el) && typeof el.remove === "function") el.remove();
+    }
+  }
+  const raw = root ? (root.textContent ?? "") : (t.textContent ?? "");
   return raw.replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
 }
 
@@ -80,27 +87,45 @@ const EXCLUDED_TAGS: ReadonlySet<string> = new Set([
 ]);
 const EXCLUDED_ROLES: ReadonlySet<string> = new Set(["form", "textbox", "navigation", "banner", "contentinfo"]);
 const ACCOUNT_CHROME_ATTR = /(?:^|[\s_-])(?:account(?:[-_ ]?(?:menu|bar|header|nav|info|badge|banner|dropdown|panel|controls))?|user[-_ ]?(?:menu|nav|info|bar|badge|avatar|profile)|profile[-_ ]?(?:menu|dropdown|badge|nav|bar)|signed[-_ ]?in|logged[-_ ]?in|sign[-_ ]?(?:in|out)|log[-_ ]?(?:in|out)|candidate[-_ ]?menu|applicant[-_ ]?menu)(?:$|[\s_-])/i;
-const EXCLUDED_DESCRIPTION_SELECTOR = [
-  "form", "input", "textarea", "select", "option", "optgroup", "fieldset", "button",
-  "script", "style", "noscript", "template",
-  "nav", "header", "footer",
-  '[role="form"]', '[role="textbox"]', '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
-  '[contenteditable]:not([contenteditable="false" i])',
-  '[id="account" i]', '[id*="account-menu" i]', '[id*="accountMenu" i]', '[id*="account-bar" i]', '[id*="accountBar" i]',
-  '[id*="user-menu" i]', '[id*="userMenu" i]', '[id*="user-profile" i]', '[id*="userProfile" i]', '[id*="logged-in" i]', '[id*="signed-in" i]',
-  '[class*="account-menu" i]', '[class*="accountMenu" i]', '[class*="account-bar" i]', '[class*="accountBar" i]',
-  '[class*="account-header" i]', '[class*="account-nav" i]', '[class*="account-info" i]', '[class*="account-badge" i]', '[class*="account-banner" i]', '[class*="account-dropdown" i]',
-  '[class*="user-menu" i]', '[class*="userMenu" i]', '[class*="user-nav" i]', '[class*="user-info" i]', '[class*="user-profile" i]', '[class*="userProfile" i]',
-  '[class*="profile-menu" i]', '[class*="profile-dropdown" i]', '[class*="profile-badge" i]',
-  '[class*="logged-in" i]', '[class*="signed-in" i]',
-  '[data-automation-id*="account" i]', '[data-automation-id*="signIn" i]', '[data-automation-id*="userMenu" i]', '[data-automation-id*="profile" i]',
-  '[data-testid*="account" i]', '[data-testid*="user-menu" i]', '[data-testid*="userMenu" i]', '[data-testid*="profile-menu" i]',
-  '[aria-label*="account" i]', '[aria-label*="user menu" i]', '[aria-label*="profile menu" i]', '[aria-label*="signed in" i]',
-].join(", ");
+const LIVE_BLOCK_TAGS: ReadonlySet<string> = new Set([
+  "br", "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "div", "tr", "td", "th",
+  "section", "ul", "ol", "dd", "dt", "article", "blockquote", "pre", "table",
+]);
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+const MAX_LIVE_NODES = 10_000;
+const MAX_LIVE_DEPTH = 48;
 
 function elementTag(el: Element): string {
   const raw = (el as unknown as { tagName?: string; tag?: string }).tagName ?? (el as unknown as { tag?: string }).tag ?? "";
   return raw.toLowerCase();
+}
+
+// Attribute substrings (compared lowercased) that mark account chrome even where ACCOUNT_CHROME_ATTR's token
+// boundaries miss them ("accountSettingsButton", "mainUserProfileCard"). They are the substrings the fallback's
+// former clone-and-remove selector matched, kept so the per-element walk excludes everything that selector did.
+const ACCOUNT_CHROME_SUBSTRINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["id", ["account-menu", "accountmenu", "account-bar", "accountbar", "user-menu", "usermenu", "user-profile", "userprofile", "logged-in", "signed-in"]],
+  ["class", [
+    "account-menu", "accountmenu", "account-bar", "accountbar", "account-header", "account-nav", "account-info", "account-badge",
+    "account-banner", "account-dropdown", "user-menu", "usermenu", "user-nav", "user-info", "user-profile", "userprofile",
+    "profile-menu", "profile-dropdown", "profile-badge", "logged-in", "signed-in",
+  ]],
+  ["data-automation-id", ["account", "signin", "usermenu", "profile"]],
+  ["data-testid", ["account", "user-menu", "usermenu", "profile-menu"]],
+  ["aria-label", ["account", "user menu", "profile menu", "signed in"]],
+];
+
+function isAccountChrome(el: Element): boolean {
+  if ((el.getAttribute?.("id") ?? "").toLowerCase() === "account") return true;
+  for (const [attr, subs] of ACCOUNT_CHROME_SUBSTRINGS) {
+    const val = el.getAttribute?.(attr);
+    if (!val) continue;
+    if (ACCOUNT_CHROME_ATTR.test(val)) return true;
+    const lower = val.toLowerCase();
+    if (subs.some(s => lower.includes(s))) return true;
+  }
+  return false;
 }
 
 function isExcludedElement(el: Element): boolean {
@@ -109,51 +134,120 @@ function isExcludedElement(el: Element): boolean {
   if (role && EXCLUDED_ROLES.has(role)) return true;
   const ce = el.getAttribute?.("contenteditable");
   if (ce !== null && ce !== undefined && ce.toLowerCase() !== "false") return true;
-  for (const attr of ["id", "class", "data-automation-id", "data-testid", "aria-label"]) {
-    const val = el.getAttribute?.(attr);
-    if (val && ACCOUNT_CHROME_ATTR.test(val)) return true;
-  }
-  return false;
+  return isAccountChrome(el);
 }
 
-function collectSafeMockText(el: Element, chunks: string[], budget: { rem: number }): void {
-  if (budget.rem <= 0 || isExcludedElement(el)) return;
-  const kids = (el as unknown as { children?: readonly Element[] }).children;
-  if (Array.isArray(kids) && kids.length > 0) {
-    for (const child of kids) {
-      collectSafeMockText(child, chunks, budget);
-      if (budget.rem <= 0) return;
-    }
-    return;
-  }
-  const t = (el.textContent ?? "").slice(0, budget.rem);
-  if (t) {
-    chunks.push(t);
-    budget.rem -= t.length;
-  }
+function normalizeLiveText(raw: string): string {
+  return raw.replace(/[ \t\f\v]+/g, " ").replace(/ *\n\s*/g, "\n").trim();
 }
 
 /**
- * Extracts prose text from a fallback description container after removing interactive
- * form elements (<form>, <input>, <textarea>, <select>, ...) and logged-in account chrome.
+ * Walks live DOM nodes with a bounded node and character budget, skipping excluded
+ * form/chrome nodes and elements hidden statically or via computed style.
  */
-function extractDescriptionText(el: Element | null, doc: Document): string {
-  if (!el || isExcludedElement(el)) return "";
-  if (typeof el.cloneNode === "function") {
-    const clone = el.cloneNode(true) as Element;
-    if (typeof clone.querySelectorAll === "function") {
-      for (const bad of Array.from(clone.querySelectorAll(EXCLUDED_DESCRIPTION_SELECTOR))) {
-        bad.remove();
+function walkLiveText(root: Element | null, doc: Document): string {
+  if (!root) return "";
+  const view = doc.defaultView ?? null;
+  if (isExcludedElement(root) || isHiddenLive(root, view)) return "";
+
+  const rootChildNodes = (root as { childNodes?: ArrayLike<Node> }).childNodes;
+  const rootChildren = (root as { children?: ArrayLike<Element> }).children;
+  if ((!rootChildNodes || rootChildNodes.length === 0) && (!rootChildren || rootChildren.length === 0)) {
+    const html = (root as { innerHTML?: unknown }).innerHTML;
+    if (typeof html === "string" && html.includes("<")) {
+      return htmlToText(html.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+    }
+    return normalizeLiveText((root.textContent ?? "").slice(0, MAX_RENDERED_CHARS * 2)).slice(0, MAX_RENDERED_CHARS);
+  }
+
+  const chunks: string[] = [];
+  const budget = { nodes: MAX_LIVE_NODES, chars: MAX_RENDERED_CHARS * 2 };
+
+  const pushBreak = (): void => {
+    if (budget.chars <= 0 || chunks.length === 0) return;
+    const last = chunks[chunks.length - 1]!;
+    if (!last.endsWith("\n")) {
+      chunks.push("\n");
+      budget.chars--;
+    }
+  };
+
+  const walk = (node: Node, depth: number): void => {
+    if (depth > MAX_LIVE_DEPTH || budget.nodes <= 0 || budget.chars <= 0) return;
+    budget.nodes--;
+
+    const nt = node.nodeType;
+    if (nt === TEXT_NODE) {
+      const t = (node.textContent ?? "").slice(0, budget.chars);
+      if (t) {
+        chunks.push(t);
+        budget.chars -= t.length;
+      }
+      return;
+    }
+    if (nt !== ELEMENT_NODE && nt !== undefined) return;
+
+    const el = node as Element;
+    if (depth > 0 && (isExcludedElement(el) || isHiddenLive(el, view))) return;
+
+    const tag = elementTag(el);
+    if (tag === "br") {
+      chunks.push("\n");
+      budget.chars--;
+      return;
+    }
+
+    const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
+    const children = (el as { children?: ArrayLike<Element> }).children;
+    if (childNodes && childNodes.length > 0) {
+      for (let i = 0; i < childNodes.length; i++) {
+        if (budget.nodes <= 0 || budget.chars <= 0) break;
+        walk(childNodes[i]!, depth + 1);
+      }
+    } else if (children && children.length > 0) {
+      for (let i = 0; i < children.length; i++) {
+        if (budget.nodes <= 0 || budget.chars <= 0) break;
+        const before = chunks.length;
+        walk(children[i]! as unknown as Node, depth + 1);
+        if (chunks.length > before && budget.chars > 0) {
+          const last = chunks[chunks.length - 1]!;
+          if (!last.endsWith("\n") && !last.endsWith(" ")) {
+            chunks.push(" ");
+            budget.chars--;
+          }
+        }
+      }
+    } else {
+      const html = (el as { innerHTML?: unknown }).innerHTML;
+      if (typeof html === "string" && html.includes("<")) {
+        const t = htmlToText(html.slice(0, budget.chars * 4), doc).slice(0, budget.chars);
+        if (t) {
+          chunks.push(t);
+          budget.chars -= t.length;
+        }
+      } else {
+        const t = (el.textContent ?? "").slice(0, budget.chars);
+        if (t) {
+          chunks.push(t);
+          budget.chars -= t.length;
+        }
       }
     }
-    if (typeof clone.innerHTML === "string" && clone.innerHTML !== "") {
-      return htmlToText(clone.innerHTML.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
-    }
-    return clean((clone.textContent ?? "").slice(0, MAX_RENDERED_CHARS * 2)).slice(0, MAX_RENDERED_CHARS);
-  }
-  const chunks: string[] = [];
-  collectSafeMockText(el, chunks, { rem: MAX_RENDERED_CHARS * 2 });
-  return clean(chunks.join(" ")).slice(0, MAX_RENDERED_CHARS);
+
+    if (LIVE_BLOCK_TAGS.has(tag)) pushBreak();
+  };
+
+  walk(root as unknown as Node, 0);
+  return normalizeLiveText(chunks.join("")).slice(0, MAX_RENDERED_CHARS);
+}
+
+/**
+ * Extracts prose text from a fallback description container after skipping interactive
+ * form elements (<form>, <input>, <textarea>, <select>, ...), logged-in account chrome,
+ * and hidden DOM elements.
+ */
+function extractDescriptionText(el: Element | null, doc: Document): string {
+  return walkLiveText(el, doc);
 }
 
 function findDescriptionBody(doc: Document): Element | null {
@@ -255,9 +349,7 @@ function ends(s: string): string {
 }
 
 function renderedText(el: Element | null, doc: Document): string {
-  if (!el) return "";
-  // Bounded before parsing; block boundaries become line breaks and script/style text is dropped (htmlToText).
-  return htmlToText((el.innerHTML ?? "").slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+  return walkLiveText(el, doc);
 }
 
 /** A title and enough description to rate: anything less is not a posting read from this page. */

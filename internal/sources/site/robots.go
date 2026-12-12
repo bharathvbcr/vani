@@ -3,9 +3,11 @@ package site
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -14,7 +16,17 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 )
 
-const robotsProductAgent = "vani"
+const (
+	robotsProductAgent = "vani"
+	// MaxCrawlDelaySeconds is the upper bound on robots.txt Crawl-delay
+	// (docs/LEGAL.md: a Crawl-delay above 10s fails the host closed).
+	MaxCrawlDelaySeconds = 10.0
+)
+
+// ErrCrawlDelayTooLong is returned when robots.txt specifies a Crawl-delay > 10s.
+var ErrCrawlDelayTooLong = errors.New("site: robots.txt Crawl-delay exceeds 10s")
+
+var robotsDelayRE = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
 
 type compiledRule struct {
 	allow bool
@@ -23,14 +35,15 @@ type compiledRule struct {
 }
 
 type robotsPolicy struct {
-	fetched  bool
-	rules    []compiledRule
-	sitemaps []string
+	fetched    bool
+	rules      []compiledRule
+	sitemaps   []string
+	crawlDelay time.Duration
 }
 
 // fetchRobots reads https://<domain>/robots.txt once under MaxRobotsBytes.
 // 4xx means no robots.txt (allowed); 5xx, non-2xx/4xx status, timeout,
-// network error, or oversized body fails closed.
+// network error, oversized body, or Crawl-delay > 10s fails closed.
 func fetchRobots(
 	ctx context.Context,
 	d egress.Doer,
@@ -53,10 +66,13 @@ func fetchRobots(
 
 	switch {
 	case resp.status >= 200 && resp.status < 300:
-		policy, notes := parseRobots(resp.body, domain)
+		policy, notes, err := parseRobots(resp.body, domain)
+		if err != nil {
+			return robotsPolicy{}, nil, fmt.Errorf("site: robots.txt for %s: %w", domain, err)
+		}
 		policy.fetched = true
 		return policy, notes, nil
-	case resp.status >= 400 && resp.status < 500:
+	case resp.status >= 400 && resp.status < 500 && resp.status != 429:
 		note := fmt.Sprintf("robots.txt for %s returned HTTP %d (treating as absent)", domain, resp.status)
 		return robotsPolicy{fetched: false}, []string{note}, nil
 	default:
@@ -69,9 +85,9 @@ type rawRobotsRule struct {
 	val string
 }
 
-// parseRobots implements RFC 9309 group selection ("vani" falling back to "*")
-// and extracts clean same-domain https Sitemap directives.
-func parseRobots(body []byte, domain string) (robotsPolicy, []string) {
+// parseRobots implements RFC 9309 group selection ("vani" falling back to "*"),
+// enforces Crawl-delay <= 10s, and extracts clean same-domain https Sitemap directives.
+func parseRobots(body []byte, domain string) (robotsPolicy, []string, error) {
 	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
 	var (
 		named, star []rawRobotsRule
@@ -119,9 +135,6 @@ func parseRobots(body []byte, domain string) (robotsPolicy, []string) {
 			}
 		case "allow", "disallow", "crawl-delay":
 			inAgents = false
-			if key == "crawl-delay" {
-				continue
-			}
 			r := rawRobotsRule{key: key, val: val}
 			if curNamed {
 				named = append(named, r)
@@ -136,8 +149,25 @@ func parseRobots(body []byte, domain string) (robotsPolicy, []string) {
 	if sawNamed {
 		applicable = named
 	}
+	var maxDelay float64
 	rules := make([]compiledRule, 0, len(applicable))
 	for _, r := range applicable {
+		if r.key == "crawl-delay" {
+			if !robotsDelayRE.MatchString(r.val) {
+				return robotsPolicy{}, nil, fmt.Errorf("malformed Crawl-delay %q", truncNote(r.val))
+			}
+			secs, err := strconv.ParseFloat(r.val, 64)
+			if err != nil {
+				return robotsPolicy{}, nil, fmt.Errorf("malformed Crawl-delay %q: %w", truncNote(r.val), err)
+			}
+			if secs > MaxCrawlDelaySeconds {
+				return robotsPolicy{}, nil, fmt.Errorf("%w (%gs > %gs)", ErrCrawlDelayTooLong, secs, MaxCrawlDelaySeconds)
+			}
+			if secs > maxDelay {
+				maxDelay = secs
+			}
+			continue
+		}
 		if r.val == "" {
 			continue
 		}
@@ -153,9 +183,10 @@ func parseRobots(body []byte, domain string) (robotsPolicy, []string) {
 	}
 
 	return robotsPolicy{
-		rules:    rules,
-		sitemaps: sitemaps,
-	}, notes
+		rules:      rules,
+		sitemaps:   sitemaps,
+		crawlDelay: time.Duration(maxDelay * float64(time.Second)),
+	}, notes, nil
 }
 
 func (p robotsPolicy) allowed(rawPath string) bool {

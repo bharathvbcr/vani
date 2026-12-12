@@ -14,7 +14,12 @@ import (
 // them. config cannot import pipeline, so TestLivenessDefaultsAgree pins the two
 // sets of defaults equal.
 func livenessOf(cfg config.Config) pipeline.Liveness {
-	return pipeline.Liveness{MassShare: cfg.Liveness.Share(), MassMinOpen: cfg.Liveness.MinOpen(), MassHold: cfg.Liveness.Hold()}
+	return pipeline.Liveness{
+		MassShare:       cfg.Liveness.Share(),
+		MassMinOpen:     cfg.Liveness.MinOpen(),
+		MassHold:        cfg.Liveness.Hold(),
+		SearchBoardHold: cfg.Liveness.SearchBoardHold(),
+	}
 }
 
 // newBoardReconciler is the one place a Reconciler that ages postings is made
@@ -43,5 +48,9 @@ func (w *wired) runReconciler(protect func(posting.Key) bool, at time.Time) (rec
 		return nil, nil, err
 	}
 	rec.Protect(protect)
+	if w.stateDir != "" {
+		worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+		rec.WorkedOn(worked.protects)
+	}
 	return rec, w.reopenOnSighting(rec, at), nil
 }

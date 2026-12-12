@@ -299,25 +299,32 @@ const HYBRID_SIGNAL = new RegExp([
 ].join("|"));
 const REMOTE_SIGNAL = /\b(?:remote(?:ly)?|work from anywhere|wfh|telecommut\w*|telework\w*)\b/;
 const STRICT_ONSITE_SIGNAL = /\b(?:strictly (?:on-site|in office)|on-site only|onsite only)\b/;
+const RELOCATE_REQUIRED = /\bmust be willing to relocate\b/;
 const ONSITE_SIGNAL = /\b(?:on-site|onsite|in-office|in office|in person|in-person|office-based)\b/;
 
-/** Extract workplace type (Remote / Hybrid / On-site) from text. */
-export function extractWorkplaceType(text: string): "Remote" | "Hybrid" | "On-site" | "Unknown" {
-  let t = text.toLowerCase().replace(/[’‘]/g, "'");
+/** Strip negated workplace phrases from lower-cased, apostrophe-normalized text. */
+function stripNegatedWorkplaceModes(t: string): { cleaned: string; remoteRuledOut: boolean } {
   // A mode the posting rules out must not count as a mode it offers ("Fully remote (no hybrid)"
   // is remote; "on-site; remote work is not available" is on-site). Ruled-out phrases are removed
   // before the signals below are read, and a ruled-out remote is kept as an on-site signal.
+  let cleaned = t;
   let remoteRuledOut = false;
-  t = t.replace(NEGATED_WORKPLACE_MODE, m => {
+  cleaned = cleaned.replace(NEGATED_WORKPLACE_MODE, m => {
     if (/remote|wfh|work from home/.test(m)) remoteRuledOut = true;
     return " ";
   });
   for (const unavailable of REMOTE_UNAVAILABLE) {
-    t = t.replace(unavailable, () => {
+    cleaned = cleaned.replace(unavailable, () => {
       remoteRuledOut = true;
       return " ";
     });
   }
+  return { cleaned, remoteRuledOut };
+}
+
+/** Extract workplace type (Remote / Hybrid / On-site) from text. */
+export function extractWorkplaceType(text: string): "Remote" | "Hybrid" | "On-site" | "Unknown" {
+  const { cleaned: t, remoteRuledOut } = stripNegatedWorkplaceModes(text.toLowerCase().replace(/[’‘]/g, "'"));
   // Hybrid first (hybrid postings often contain words like remote and office)
   if (HYBRID_SIGNAL.test(t)) return "Hybrid";
   if (remoteRuledOut || STRICT_ONSITE_SIGNAL.test(t)) return "On-site";
@@ -401,7 +408,12 @@ export function detectDealbreakers(text: string, profile: UserTargetProfile): st
 
   // Location / Remote restrictions
   if (profile.openToRemote && !profile.preferredLocation) {
-    if (/\b(must be willing to relocate|no remote|on-site only|strictly in office)\b/.test(t) && !/\bremote\b/.test(t)) {
+    const { cleaned, remoteRuledOut } = stripNegatedWorkplaceModes(t);
+    if (
+      (remoteRuledOut || STRICT_ONSITE_SIGNAL.test(cleaned) || RELOCATE_REQUIRED.test(cleaned)) &&
+      !HYBRID_SIGNAL.test(cleaned) &&
+      !REMOTE_SIGNAL.test(cleaned)
+    ) {
       dealbreakers.push("Strictly On-site requirement");
     }
   }

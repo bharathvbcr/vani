@@ -8,7 +8,7 @@
 // No DOM and no chrome.* here: content.ts draws the bar and supplies the pieces.
 import type { JobInfo } from "./draft";
 import type { FillOutcome } from "./fill";
-import { MAX_RESUME_BYTES, type RecentResume, type ResumeFetch, buildResumeJobRequest, buildResumeRequest, checkResumeName, isPdf, parseBuiltResume, toBase64 } from "./resume";
+import { MAX_RESUME_BYTES, type RecentResume, type ResumeFetch, buildResumeJobRequest, buildResumeRequest, checkResumeName, isPdf, parseBuiltResume, resumeKey, toBase64 } from "./resume";
 
 export type OfferAction = "recent" | "build" | "choose" | "view" | "dismiss";
 
@@ -33,19 +33,21 @@ export type TrackedJob = { key: string | null; ambiguous?: boolean } | { error: 
 
 export interface OfferDeps {
   ui: OfferUi;
+  /** The current page URL when an action starts or finishes. */
+  currentUrl(): string;
   job(): JobInfo;
   /** Ask Vani which tracked posting this page is. Never throws. */
-  find(): Promise<TrackedJob>;
+  find(url: string): Promise<TrackedJob>;
   /** Run the agent job; resolves with vani's reply or a failure object. Never throws. */
   build(job: BuildJob, onTick: (elapsedMs: number) => void): Promise<unknown>;
   /** Let the owner pick a PDF (a file input clicked from the button press); null on Cancel. */
   pick(): Promise<PickedFile | null>;
   /** Bind the PDF to this job page in the Mac app. */
-  save(name: string, pdf: string): Promise<{ error?: string }>;
+  save(url: string, name: string, pdf: string): Promise<{ error?: string }>;
   /** The resume the Mac app bound most recently, for any job: name and date only. Null when there is none or it could not be asked. Never throws. */
   recent(): Promise<RecentResume | null>;
   /** Bind that resume to this job in the Mac app and fetch it (the same reply as this job's own resume); a reason when it could not. */
-  useRecent(): Promise<ResumeFetch>;
+  useRecent(url: string): Promise<ResumeFetch>;
   /** Attach it to the page's resume box now. */
   attach(r: Extract<ResumeFetch, { ok: true }>): Promise<FillOutcome[]>;
   /**
@@ -80,18 +82,34 @@ export function createResumeOffer(d: OfferDeps) {
   const ask = (text: string, actions: OfferAction[], label?: string): void => { shown++; d.ui.ask(text, actions, label); };
 
   /** `kept` closes the bar's line with where the build went: a saved version, or the reason none was saved. */
-  async function finish(r: ResumeFetch, what: string, kept = "", alreadyBound = false): Promise<void> {
+  async function finish(
+    r: ResumeFetch,
+    what: string,
+    startUrl: string,
+    startKey: string | null,
+    kept = "",
+    alreadyBound = false,
+  ): Promise<void> {
     if (!r.ok) { ask(`${what} failed: ${r.detail}`, ["build", "choose", "dismiss"]); return; }
     d.ui.busy(`Attaching ${r.name}…`);
     let saved = "";
     // The recent resume was bound to this job by the Mac app in the same call that returned it: saving it again would only rewrite the binding.
     if (!alreadyBound) {
       try {
-        const s = await d.save(r.name, toBase64(r.bytes));
+        const s = await d.save(startUrl, r.name, toBase64(r.bytes));
         if (s.error) saved = ` It was not saved for this job (${s.error}), so the next Fill will ask again.`;
       } catch (e) {
         saved = ` It was not saved for this job (${e instanceof Error ? e.message : String(e)}).`;
       }
+    }
+    if (resumeKey(d.currentUrl()) !== startKey) {
+      ready = r;
+      if (saved) {
+        ask(`${r.name} was not attached because this page changed to a different job.${kept}${saved}`, ["view", "dismiss"]);
+      } else {
+        ask(`Saved ${r.name} for the previous job without touching this page.${kept}`, ["view", "dismiss"]);
+      }
+      return;
     }
     const out = await d.attach(r);
     ready = r;
@@ -127,12 +145,14 @@ export function createResumeOffer(d: OfferDeps) {
     async useRecent(): Promise<void> {
       if (working) return;
       working = true;
+      const startUrl = d.currentUrl();
+      const startKey = resumeKey(startUrl);
       try {
         d.ui.busy("Attaching your most recent resume…");
         let r: ResumeFetch;
-        try { r = await d.useRecent(); } catch (e) { r = { ok: false, reason: "resume_unavailable", detail: e instanceof Error ? e.message : String(e) }; }
+        try { r = await d.useRecent(startUrl); } catch (e) { r = { ok: false, reason: "resume_unavailable", detail: e instanceof Error ? e.message : String(e) }; }
         if (!r.ok && r.reason === "no_resume") r = { ok: false, reason: "no_resume", detail: "there is no earlier resume to reuse" };
-        await finish(r, "Attaching the recent resume", " It was chosen for another job and is now this job's resume; check it fits this posting.", true);
+        await finish(r, "Attaching the recent resume", startUrl, startKey, " It was chosen for another job and is now this job's resume; check it fits this posting.", true);
       } finally {
         working = false;
       }
@@ -141,10 +161,12 @@ export function createResumeOffer(d: OfferDeps) {
     async build(): Promise<void> {
       if (working) return;
       working = true;
+      const startUrl = d.currentUrl();
+      const startKey = resumeKey(startUrl);
       try {
         d.ui.busy("Checking whether Vani tracks this job…");
         let found: TrackedJob;
-        try { found = await d.find(); } catch (e) { found = { error: e instanceof Error ? e.message : String(e) }; }
+        try { found = await d.find(startUrl); } catch (e) { found = { error: e instanceof Error ? e.message : String(e) }; }
         const key = "error" in found ? null : found.key;
         // A check that could not run is not "untracked": the build still goes statelessly, and the bar says the check failed.
         const notSaved = "error" in found
@@ -166,7 +188,7 @@ export function createResumeOffer(d: OfferDeps) {
         const reply = await d.build(job, ms => d.ui.busy(`Building ${what} in your template… ${Math.round(ms / 1000)} s`));
         const built = parseBuiltResume(reply);
         const kept = !key ? notSaved : ` Saved in Vani as ${built.ok && built.version ? `v${built.version}` : "a version"} of this job's resume.`;
-        await finish(built, "Building the resume", kept);
+        await finish(built, "Building the resume", startUrl, startKey, kept);
       } finally {
         working = false;
       }
@@ -175,6 +197,8 @@ export function createResumeOffer(d: OfferDeps) {
     async choose(): Promise<void> {
       if (working) return;
       working = true;
+      const startUrl = d.currentUrl();
+      const startKey = resumeKey(startUrl);
       try {
         const f = await d.pick();
         if (!f) return;
@@ -184,7 +208,7 @@ export function createResumeOffer(d: OfferDeps) {
         else if (!f.bytes || f.size > MAX_RESUME_BYTES || f.bytes.length > MAX_RESUME_BYTES) r = { ok: false, reason: "resume_unavailable", detail: `the file is over ${MAX_RESUME_BYTES / 1024} KB` };
         else if (!isPdf(f.bytes)) r = { ok: false, reason: "resume_unavailable", detail: "that file is not a PDF" };
         else r = { ok: true, name, bytes: f.bytes, pickedAt: new Date().toISOString() };
-        await finish(r, "Choosing the PDF");
+        await finish(r, "Choosing the PDF", startUrl, startKey);
       } finally {
         working = false;
       }
@@ -207,6 +231,13 @@ export function createResumeOffer(d: OfferDeps) {
     dismiss(): void {
       dismissed = true;
       d.ui.hide();
+    },
+
+    resetForRoute(_nextUrl?: string): void {
+      dismissed = false;
+      ready = null;
+      shown++;
+      if (!working) d.ui.hide();
     },
   };
 }

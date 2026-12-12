@@ -155,11 +155,11 @@ describe("popup.html home page UI and UX structure", () => {
   });
 
   test("renders #modal-edit and #modal-add as native <dialog> elements with accessible titles and close buttons", () => {
-    expect(html).toContain('<dialog id="modal-edit" class="modal-overlay" aria-labelledby="modal-edit-title">');
+    expect(html).toContain('<dialog id="modal-edit" class="modal-overlay" aria-modal="true" aria-labelledby="modal-edit-title">');
     expect(html).toContain('<span id="modal-edit-title">Edit Answer</span>');
     expect(html).toContain('id="modal-edit-close" type="button" class="sm" aria-label="Close Edit Answer dialog"');
 
-    expect(html).toContain('<dialog id="modal-add" class="modal-overlay" aria-labelledby="modal-add-title">');
+    expect(html).toContain('<dialog id="modal-add" class="modal-overlay" aria-modal="true" aria-labelledby="modal-add-title">');
     expect(html).toContain('<span id="modal-add-title">Add Saved Answer</span>');
     expect(html).toContain('id="modal-add-close" type="button" class="sm" aria-label="Close Add Saved Answer dialog"');
 
@@ -288,6 +288,24 @@ describe("popup ARIA and keyboard accessibility", () => {
 
     expect(renderJobSrc).toContain('toggleBtn.setAttribute("aria-expanded", "false")');
     expect(renderJobSrc).toContain('toggleBtn.setAttribute("aria-expanded", String(expanded))');
+  });
+
+  test("popup.ts gates Track and Save crawl outcomes on sendStatus via isCrawlSendOk so failed/partial sends never flash Sent or style status as ok", () => {
+    expect(script).toContain("isCrawlSendOk");
+    const trackStart = script.indexOf("trackBtn.onclick = async () => {");
+    const trackEnd = script.indexOf("const openBtn =", trackStart);
+    const trackSrc = script.slice(trackStart, trackEnd);
+    expect(trackSrc).toContain("sendStatus?: CrawlSendStatus");
+    expect(trackSrc).toContain("isCrawlSendOk(reply)");
+    expect(trackSrc).toContain('status(r.ok ? `Vani: ${r.text}.` : r.text, r.ok ? "ok" : "error")');
+    expect(trackSrc).toContain('if (r.ok) flashCopied(trackBtn, "Sent")');
+
+    const saveStart = script.indexOf('if (isLinkedInHost(scrapedHost || host) && jobs.some(j => !j.description))');
+    const saveEnd = script.indexOf("syncCrawlButtons(false);", saveStart);
+    const saveSrc = script.slice(saveStart, saveEnd);
+    expect(saveSrc).toContain("sendStatus?: CrawlSendStatus");
+    expect(saveSrc).toContain("const ok = isCrawlSendOk(reply);");
+    expect(saveSrc).toContain('status(ok ? `Vani: ${text}` : text, ok ? "ok" : "error")');
   });
 });
 

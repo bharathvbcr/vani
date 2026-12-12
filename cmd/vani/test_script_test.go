@@ -203,7 +203,7 @@ func TestTestScriptDerivesEverySkipCapableClass(t *testing.T) {
 	// Every class declared in a Swift test file that throws XCTSkip, read independently of the script.
 	var want []string
 	classRe := regexp.MustCompile(`class ([A-Za-z0-9_]+) *: *[A-Za-z0-9_]+`)
-	window := map[string]bool{"JobsGapsPanelTests": true, "JobsControlsTests": true, "JobsBackToTopTests": true, "JobsTabInvisibleTests": true, "JobsTabHost": true}
+	window := map[string]bool{"JobsGapsPanelTests": true, "JobsControlsTests": true, "JobsBackToTopTests": true, "JobsTabInvisibleTests": true, "AccessibilityRegressionTests": true, "JobsTabHost": true}
 	_ = filepath.WalkDir("../../macos/Tests", func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".swift") {
 			return nil
@@ -234,6 +234,46 @@ func TestTestScriptDerivesEverySkipCapableClass(t *testing.T) {
 	}
 	if !got["ResumeStudioViewsTests"] {
 		t.Error("ResumeStudioViewsTests (a StudioFakeCase subclass with two XCTSkips) is missing")
+	}
+}
+
+// A class that drives the Jobs tab through JobsTabSession launches the JobsTabHost window process, which macOS
+// makes the active app. It must be named in WINDOW_TESTS, or a default run (no --ui) runs it in the parallel
+// pass and takes the keyboard on the owner's screen. Read independently of the script: every test class in a
+// Swift file that constructs a JobsTabSession.
+func TestTestScriptWindowTestsCoverEveryJobsTabSessionClass(t *testing.T) {
+	script, err := os.ReadFile(testScript(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^WINDOW_TESTS='([^']*)'`).FindSubmatch(script)
+	if m == nil {
+		t.Fatal("scripts/test.sh has no WINDOW_TESTS='...' line")
+	}
+	listed := map[string]bool{}
+	for _, c := range strings.Split(string(m[1]), "|") {
+		listed[c] = true
+	}
+	classRe := regexp.MustCompile(`class ([A-Za-z0-9_]+) *: *XCTestCase`)
+	found := 0
+	_ = filepath.WalkDir("../../macos/Tests", func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".swift") {
+			return nil
+		}
+		b, rerr := os.ReadFile(p)
+		if rerr != nil || !strings.Contains(string(b), "JobsTabSession(") {
+			return nil
+		}
+		for _, c := range classRe.FindAllStringSubmatch(string(b), -1) {
+			found++
+			if !listed[c[1]] {
+				t.Errorf("%s (%s) drives the Jobs tab window but is not in WINDOW_TESTS: a default run would launch the host and take focus", c[1], filepath.Base(p))
+			}
+		}
+		return nil
+	})
+	if found < 4 {
+		t.Fatalf("found only %d JobsTabSession test classes in macos/Tests: the check did not run", found)
 	}
 }
 

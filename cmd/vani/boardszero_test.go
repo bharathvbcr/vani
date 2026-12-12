@@ -114,15 +114,15 @@ func TestBoardListingNothingIsNamedOnlyWhenItIsLongAndLedgerEmpty(t *testing.T) 
 		days []zeroDay
 		want bool
 	}{
-		{"seven days exactly", zeros(0, 7), true},
-		{"just under seven days", append(zeros(0, 5), zeroDay{d: 6}), false},
-		{"first day", zeros(0, 0), false},
+		{"48 hours exactly (2 reads)", []zeroDay{{d: 0}, {d: 2}}, true},
+		{"just under 48 hours (1 day)", zeros(0, 1), false},
+		{"first day (1 read)", zeros(0, 0), false},
 		{"zero for one day then five", append(zeros(0, 0), zeroDay{d: 1, n: 5}), false},
-		{"zeros, then a listing, then too few zeros", append(append(zeros(0, 7), zeroDay{d: 8, n: 5}), zeros(9, 10)...), false},
-		{"zeros, a listing, then five days of zeros", append(append(zeros(0, 3), zeroDay{d: 4, n: 5}), zeros(5, 10)...), false},
-		{"a listing, then a week of zeros", append([]zeroDay{{d: 0, n: 5}}, zeros(1, 8)...), true},
-		{"a failed read between zeros neither counts nor resets", append(append(zeros(0, 3), zeroDay{d: 4, failed: true}), zeros(5, 8)...), true},
-		{"an unknown count is not a zero", append(append(zeros(0, 3), zeroDay{d: 4, n: -1}), zeros(5, 9)...), false},
+		{"zeros, then a listing, then too few zeros", append(append(zeros(0, 3), zeroDay{d: 4, n: 5}), zeros(5, 6)...), false},
+		{"zeros, a listing, then 48h of zeros", append(append(zeros(0, 3), zeroDay{d: 4, n: 5}), zeros(5, 7)...), true},
+		{"a listing, then 48h of zeros", append([]zeroDay{{d: 0, n: 5}}, []zeroDay{{d: 1}, {d: 3}}...), true},
+		{"a failed read between zeros neither counts nor resets", []zeroDay{{d: 0}, {d: 1, failed: true}, {d: 2}}, true},
+		{"an unknown count resets the streak", []zeroDay{{d: 0}, {d: 1}, {d: 2, n: -1}, {d: 3}}, false},
 	}
 	for _, c := range cases {
 		state := zeroRun(t, b, c.days)

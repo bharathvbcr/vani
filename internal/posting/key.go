@@ -153,14 +153,31 @@ func MetaKey(board, jobID string) (Key, error) { return build(Meta, board, jobID
 // letter ("ohor_afwq"): two ids that differ only in case keep two keys. Jobvite
 // ids are letters and digits, so "_" cannot come from the id itself.
 func JobviteKey(board, jobID string) (Key, error) {
+	return build(Jobvite, board, escapeUpper(jobID))
+}
+
+// JazzHRKey is jz:{subdomain}:{id}, the id in a JazzHR job page's path
+// (/apply/{id}/{slug}). Like Jobvite's, JazzHR ids are mixed-case letters and
+// digits ("aGh6pP1Lol"), so upper-case letters are escaped with "_".
+func JazzHRKey(board, jobID string) (Key, error) {
+	return build(JazzHR, board, escapeUpper(jobID))
+}
+
+// ICIMSKey is ic:{subdomain}:{id}, the numeric job id in a classic iCIMS
+// portal URL (/jobs/{id}/{slug}/job).
+func ICIMSKey(board, jobID string) (Key, error) {
+	return build(ICIMS, board, jobID)
+}
+
+func escapeUpper(s string) string {
 	var b strings.Builder
-	for _, r := range jobID {
+	for _, r := range s {
 		if r >= 'A' && r <= 'Z' {
 			b.WriteByte('_')
 		}
 		b.WriteRune(r)
 	}
-	return build(Jobvite, board, b.String())
+	return b.String()
 }
 
 // HimalayasKey is hm:himalayas:{company_slug}:{job_slug}, the two slugs of the
@@ -258,7 +275,7 @@ func (k Key) ATS() ATS {
 	switch a := ATS(head); a {
 	case Greenhouse, Lever, Ashby, Workday, Amazon, Google, Apple, Eightfold, Jibe,
 		Gem, SmartRecruiters, IBM, Avature, DEShaw, Atlassian, Meta, Jobvite, OracleHCM, Rippling, Workable,
-		Recruitee, Pinpoint, BambooHR, Personio, Breezy, Teamtailor, HireHive, HiBob, Manatal, TikTok, TalentBrew, Himalayas, RemoteOK, ZipRecruiter, Dice, Adzuna, Feed, Page, Other:
+		Recruitee, Pinpoint, BambooHR, Personio, Breezy, Teamtailor, HireHive, HiBob, Manatal, TikTok, TalentBrew, Himalayas, RemoteOK, ZipRecruiter, Dice, Adzuna, JazzHR, ICIMS, Feed, Page, Other:
 		return a
 	}
 	return ""

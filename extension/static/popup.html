@@ -15,12 +15,16 @@
     --rev-dark: #d97706;
     --rev-bg: rgba(245, 158, 11, 0.12);
     --rev-border: rgba(245, 158, 11, 0.28);
+    --rev-glow: rgba(245, 158, 11, 0.6);
     --ai: #6d28d9;
+    --ai-hover: #5b21b6;
+    --ai-active: #4c1d95;
     --ai-text: #6d28d9;
     --ai-bg: rgba(139, 92, 246, 0.12);
     --ai-border: rgba(139, 92, 246, 0.28);
     --danger: #ef4444;
     --danger-fill: #b91c1c;
+    --danger-active: #991b1b;
     --danger-bg: rgba(239, 68, 68, 0.12);
     --danger-border: rgba(239, 68, 68, 0.28);
     --bg: #ffffff;
@@ -32,18 +36,24 @@
     --border-hover: #cbd5e1;
     --text: #0f172a;
     --muted: #475569;
+    --toast-bg: #0f172a;
+    --toast-text: #f8fafc;
+    --toast-border: #334155;
     --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05);
     --shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
     --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);
+    --radius-xs: 4px;
     --radius-sm: 6px;
     --radius: 10px;
     --radius-lg: 14px;
     --accent: #047857;
     --accent-hover: #065f46;
+    --accent-active: #064e3b;
     --accent-text: #047857;
     --rev-text: #92400e;
     --danger-text: #b91c1c;
     --kbd-bg: rgba(0, 0, 0, 0.28);
+    --kbd-border: rgba(255, 255, 255, 0.35);
     --s1: 4px;
     --s2: 8px;
     --s3: 12px;
@@ -52,9 +62,13 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --accent-hover: #065f46;
+      --accent-active: #064e3b;
       --accent-text: #34d399;
       --rev-text: #fbbf24;
+      --ai-hover: #5b21b6;
+      --ai-active: #4c1d95;
       --ai-text: #c4b5fd;
+      --danger-active: #991b1b;
       --danger-text: #f87171;
       --bg: #090d16;
       --surface: #0f172a;
@@ -65,6 +79,9 @@
       --border-hover: #314468;
       --text: #f8fafc;
       --muted: #94a3b8;
+      --toast-bg: #f8fafc;
+      --toast-text: #0f172a;
+      --toast-border: #cbd5e1;
       --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
       --shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
       --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.6);
@@ -260,7 +277,7 @@
   .badge-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }
 
   /* Buttons */
-  button {
+  :where(button) {
     font: inherit;
     font-size: 12px;
     font-weight: 500;
@@ -276,11 +293,11 @@
     gap: 6px;
     transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
   }
-  button:hover:not(:disabled) {
+  :where(button:hover:not(:disabled)) {
     background: var(--surface-hover);
     border-color: var(--border-hover);
   }
-  button:active:not(:disabled) {
+  :where(button:active:not(:disabled)) {
     background: var(--surface-active);
     transform: translateY(1px);
   }
@@ -308,10 +325,22 @@
     background: var(--accent-hover);
     border-color: var(--accent-hover);
   }
+  button.primary:active:not(:disabled) {
+    background: var(--accent-active);
+    border-color: var(--accent-active);
+  }
   button.accent {
     background: var(--ai);
     color: #fff;
     border-color: var(--ai);
+  }
+  button.accent:hover:not(:disabled) {
+    background: var(--ai-hover);
+    border-color: var(--ai-hover);
+  }
+  button.accent:active:not(:disabled) {
+    background: var(--ai-active);
+    border-color: var(--ai-active);
   }
   button.danger {
     background: var(--danger-bg);
@@ -321,6 +350,12 @@
   button.danger:hover:not(:disabled) {
     background: var(--danger-fill);
     color: #fff;
+    border-color: var(--danger-fill);
+  }
+  button.danger:active:not(:disabled) {
+    background: var(--danger-active);
+    color: #fff;
+    border-color: var(--danger-active);
   }
   button.sm {
     padding: 3px 8px;
@@ -410,6 +445,7 @@
     color: #fff;
   }
   .hero-cta:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .hero-cta:active:not(:disabled) { background: var(--accent-active); border-color: var(--accent-active); }
   .hero-cta .kbd { background: var(--kbd-bg); border-color: rgba(255, 255, 255, 0.4); color: #fff; }
   .hero-cta:disabled { cursor: progress; }
   .tool-btn { padding: 0 var(--s3); font-weight: 600; }
@@ -492,7 +528,21 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .job-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .job-meta-actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+  }
   #job-company-text {
+    flex: 1;
+    min-width: 0;
     font-size: 11.5px;
     font-weight: 600;
     color: var(--muted);
@@ -568,8 +618,8 @@
     width: 0%;
     transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
   }
-  .rel-bar-fill.fill-ok { background: linear-gradient(90deg, #10b981, #059669); }
-  .rel-bar-fill.fill-rev { background: linear-gradient(90deg, #f59e0b, #d97706); }
+  .rel-bar-fill.fill-ok { background: linear-gradient(90deg, var(--ok), var(--ok-dark)); }
+  .rel-bar-fill.fill-rev { background: linear-gradient(90deg, var(--rev), var(--rev-dark)); }
   .rel-bar-fill.fill-muted { background: var(--muted); }
   #rel-dealbreaker {
     color: var(--danger-text);
@@ -748,6 +798,8 @@
     background: var(--surface-card);
     font-weight: 600;
   }
+  .quick-btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-hover); }
+  .quick-btn:active:not(:disabled) { background: var(--surface-active); }
   .quick-btn .ico { width: 18px; height: 18px; color: var(--accent-text); }
   .shortcuts { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s1) var(--s4); font-size: 11px; color: var(--muted); }
   .shortcuts kbd {
@@ -1207,8 +1259,9 @@
     bottom: 12px;
     left: 50%;
     transform: translateX(-50%);
-    background: #0f172a;
-    color: #fff;
+    background: var(--toast-bg);
+    color: var(--toast-text);
+    border: 1px solid var(--toast-border);
     padding: 6px 14px;
     border-radius: 9999px;
     font-size: 11px;
@@ -1312,7 +1365,7 @@
       </div>
       <div class="job-meta-row">
         <span id="job-company-text" class="muted"></span>
-        <div style="display:flex;gap:4px;">
+        <div class="job-meta-actions">
           <button id="copy-job-title" class="sm" title="Copy job title only">Copy Title</button>
           <button id="copy-job-desc" class="sm" title="Copy job description only">Copy Description</button>
         </div>
@@ -1721,7 +1774,7 @@
   </section>
 
   <!-- Interactive Modal: Edit Answer -->
-  <dialog id="modal-edit" class="modal-overlay" aria-labelledby="modal-edit-title">
+  <dialog id="modal-edit" class="modal-overlay" aria-modal="true" aria-labelledby="modal-edit-title">
     <div class="modal-card">
       <div class="modal-title">
         <span id="modal-edit-title">Edit Answer</span>
@@ -1750,7 +1803,7 @@
   </dialog>
 
   <!-- Interactive Modal: Add Custom Answer -->
-  <dialog id="modal-add" class="modal-overlay" aria-labelledby="modal-add-title">
+  <dialog id="modal-add" class="modal-overlay" aria-modal="true" aria-labelledby="modal-add-title">
     <div class="modal-card">
       <div class="modal-title">
         <span id="modal-add-title">Add Saved Answer</span>

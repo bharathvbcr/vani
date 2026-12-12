@@ -85,3 +85,40 @@ func TestRankfitSpareSeniorityWritesKeepsAndClears(t *testing.T) {
 		t.Error("the unreadable file was overwritten")
 	}
 }
+
+func TestRankfitSpareSeniorityNeutralizeAndCheckShadow(t *testing.T) {
+	state := auditedState(t)
+	path := filepath.Join(state, "rank", "weights.json")
+
+	// Flags requiring --spare-seniority are refused alone or with "none".
+	mustCode(t, 2, "rankfit", "--neutralize-spared-fit")
+	mustCode(t, 2, "rankfit", "--check-shadow")
+	mustCode(t, 2, "rankfit", "--spare-seniority", "none", "--neutralize-spared-fit")
+
+	// Valid promotion with --neutralize-spared-fit and --check-shadow succeeds
+	// when there is zero negative AUC regression.
+	o, _ := mustCode(t, 0, "rankfit", "--spare-seniority", "mid,senior", "--neutralize-spared-fit", "--check-shadow", "--json")
+	if !strings.Contains(o, `"neutralize_spared_fit":true`) || !strings.Contains(o, `"shadow_checked":true`) || !strings.Contains(o, `"shadow_no_regression":true`) || !strings.Contains(o, `"written":true`) {
+		t.Fatalf("unexpected promote json: %s", o)
+	}
+	f, err := rankfit.Load(path)
+	if err != nil || !f.NeutralizeSparedFit || !slices.Equal(f.SpareSeniorityMismatch, []string{"mid", "senior"}) {
+		t.Fatalf("loaded weights: %+v %v", f, err)
+	}
+
+	// checkShadowRegression detects negative AUC regression on any computable mode.
+	ok, reg := checkShadowRegression([]shadowAUC{
+		{Mode: "yes_or_maybe", OK: true, Base: 0.75, Spare: 0.75},
+		{Mode: "engineering", OK: true, Base: 0.80, Spare: 0.70},
+		{Mode: "maybes_excluded", OK: false, Base: 0.90, Spare: 0.10},
+	})
+	if ok || len(reg) != 1 || reg[0] != "engineering" {
+		t.Errorf("checkShadowRegression = (%v, %v), want (false, [engineering])", ok, reg)
+	}
+	ok2, reg2 := checkShadowRegression([]shadowAUC{
+		{Mode: "yes_or_maybe", OK: true, Base: 0.70, Spare: 0.75},
+	})
+	if !ok2 || len(reg2) != 0 {
+		t.Errorf("checkShadowRegression positive = (%v, %v), want (true, nil)", ok2, reg2)
+	}
+}

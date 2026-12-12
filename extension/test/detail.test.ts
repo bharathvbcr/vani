@@ -359,6 +359,54 @@ describe("extractDetail: boilerplate-pruned HTML", () => {
     expect(res.description).toContain("low-latency distributed storage services");
     expect(res.description).not.toContain("HIDDEN PROMPT INJECTION PAYLOAD");
   });
+
+  test("drops opacity:0, font-size:0, color:transparent, .sr-only, inert, and zero-clip traps", () => {
+    const html = `
+      <body>
+        <main>
+          <p>Design fault-tolerant distributed storage systems in Go and Rust.</p>
+          <span style="opacity: 0">OPACITY_TRAP</span>
+          <span style="font-size: 0px">FONTSIZE_TRAP</span>
+          <span style="color: transparent">TRANSPARENT_TRAP</span>
+          <span class="sr-only">SR_ONLY_TRAP</span>
+          <div inert>INERT_TRAP</div>
+          <div style="clip-path: inset(50%)">CLIPPATH_TRAP</div>
+          <div style="clip: rect(0, 0, 0, 0); overflow: hidden">CLIPRECT_TRAP</div>
+          <span style="color: transparent; background-clip: text">Gradient Badge</span>
+        </main>
+      </body>
+    `;
+    const res = extractDetail(docOf(html), PAGE);
+    expect(res.description).toContain("Design fault-tolerant distributed storage systems in Go and Rust.");
+    expect(res.description).toContain("Gradient Badge");
+    for (const trap of [
+      "OPACITY_TRAP",
+      "FONTSIZE_TRAP",
+      "TRANSPARENT_TRAP",
+      "SR_ONLY_TRAP",
+      "INERT_TRAP",
+      "CLIPPATH_TRAP",
+      "CLIPRECT_TRAP",
+    ]) {
+      expect(res.description).not.toContain(trap);
+    }
+  });
+
+  test("preserves visible containers styled with backface-visibility:hidden or CSS custom properties", () => {
+    const html = `
+      <body>
+        <main style="backface-visibility: hidden; -webkit-backface-visibility: hidden">
+          <div style="--display: none; --visibility: hidden">
+            <h2>Staff Infrastructure Engineer</h2>
+            <p>Build reliable observability pipelines and distributed query engines in Go.</p>
+          </div>
+        </main>
+      </body>
+    `;
+    const res = extractDetail(docOf(html), PAGE);
+    expect(res.description).toContain("Staff Infrastructure Engineer");
+    expect(res.description).toContain("Build reliable observability pipelines and distributed query engines in Go.");
+  });
 });
 
 describe("extractDetail: adversarial bounds", () => {

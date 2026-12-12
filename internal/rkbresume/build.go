@@ -374,8 +374,11 @@ func (b *builder) load(ctx context.Context) *Error {
 	b.base = base
 	b.fp.BaseSelection = base.sha
 	hdrs := headerStrings(base, b.bankPath)
-	b.scrub = newScrubber(hdrs)
-	b.frameScrub = llmbackend.NewScrubber(hdrs)
+	ownerStrings := make([]string, 0, len(b.cfg.ExtraOwnerStrings)+len(hdrs))
+	ownerStrings = append(ownerStrings, b.cfg.ExtraOwnerStrings...)
+	ownerStrings = append(ownerStrings, hdrs...)
+	b.scrub = newScrubber(ownerStrings)
+	b.frameScrub = llmbackend.NewScrubber(ownerStrings)
 	claims, err := kbsync.RKB{Binary: b.cfg.RKB, CodeRoot: b.cfg.CodeRoot, Timeout: exportTimeout, Runner: claimsRunner{b.cfg.Runner, b.env, b.scrub}}.Claims(ctx)
 	if err != nil {
 		if ctx.Err() != nil {

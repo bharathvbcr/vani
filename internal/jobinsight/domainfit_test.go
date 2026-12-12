@@ -1,0 +1,190 @@
+package jobinsight
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/posting"
+)
+
+func TestUseDomainFitDisabledPreservesBitForBitParity(t *testing.T) {
+	w := DefaultWeights()
+	if w.UseDomainFit {
+		t.Fatal("DefaultWeights().UseDomainFit must be false by default")
+	}
+	base := Inputs{
+		RoleFit:     Slot{Value: "mismatch_seniority", Answered: true, P: 0.92, HasP: true, Backend: "d1-ultra"},
+		Seniority:   Slot{Value: "senior", Answered: true, P: 0.90, HasP: true},
+		Coverage:    75,
+		HasCoverage: true,
+		AgeKnown:    true,
+		AgeDays:     2,
+		Penalties:   []Penalty{{Name: "seniority", Slot: Slot{Value: "senior", Answered: true, P: 0.90, HasP: true}}},
+	}
+	withDF := base
+	withDF.DomainFit = Slot{Value: "strong_fit", Answered: true, P: 0.95, HasP: true, Backend: "d1-ultra"}
+
+	gotBase := ScoreWith(base, w)
+	gotWithDF := ScoreWith(withDF, w)
+	if math.Float64bits(gotBase.Score) != math.Float64bits(gotWithDF.Score) ||
+		math.Float64bits(gotBase.Relevance) != math.Float64bits(gotWithDF.Relevance) ||
+		math.Float64bits(gotBase.Match) != math.Float64bits(gotWithDF.Match) ||
+		math.Float64bits(gotBase.Gate) != math.Float64bits(gotWithDF.Gate) {
+		t.Fatalf("UseDomainFit=false did not preserve bit-for-bit parity:\nbase=%+v\nwithDF=%+v", gotBase, gotWithDF)
+	}
+}
+
+func TestUseDomainFitScoresDomainAndLeavesLevelToSeniorityPenalties(t *testing.T) {
+	w := DefaultWeights()
+	w.UseDomainFit = true
+
+	// Senior role whose work matches TargetSummary: v2 role_fit says mismatch_seniority,
+	// while domain_fit says strong_fit.
+	in := Inputs{
+		RoleFit:     Slot{Value: "mismatch_seniority", Answered: true, P: 0.95, HasP: true},
+		DomainFit:   Slot{Value: "strong_fit", Answered: true, P: 0.90, HasP: true},
+		Seniority:   Slot{Value: "senior", Answered: true, P: 0.90, HasP: true},
+		Coverage:    70,
+		HasCoverage: true,
+		AgeKnown:    true,
+		AgeDays:     1,
+	}
+	rOff := ScoreWith(in, DefaultWeights())
+	rOn := ScoreWith(in, w)
+	if !(rOn.Gate == 1.0 && rOff.Gate < 1.0) {
+		t.Fatalf("expected domain_fit strong_fit to avoid mismatch_seniority gate: off.Gate=%v on.Gate=%v", rOff.Gate, rOn.Gate)
+	}
+	if !(rOn.Score > rOff.Score && rOn.Relevance > rOff.Relevance) {
+		t.Fatalf("expected domain_fit strong_fit to outrank mismatch_seniority: off=%+v on=%+v", rOff, rOn)
+	}
+
+	// Adding an explicit seniority penalty applies cleanly to gate (once, not doubled).
+	inWithSenPen := in
+	inWithSenPen.Penalties = []Penalty{{Name: "seniority", Slot: Slot{Value: "senior", Answered: true, P: 0.50, HasP: true}}}
+	rPen := ScoreWith(inWithSenPen, w)
+	wantGate := 1 - w.PenaltyStrength*0.50
+	if math.Abs(rPen.Gate-wantGate) > 1e-9 {
+		t.Fatalf("seniority penalty gate = %v, want %v", rPen.Gate, wantGate)
+	}
+
+	// domain_fit mismatch_domain gates via Mismatch and leaves additive fit conf = 0.
+	inMis := in
+	inMis.DomainFit = Slot{Value: "mismatch_domain", Answered: true, P: 0.90, HasP: true}
+	rMis := ScoreWith(inMis, w)
+	wantMisGate := 1 - w.Mismatch*0.90
+	if math.Abs(rMis.Gate-wantMisGate) > 1e-9 {
+		t.Fatalf("mismatch_domain gate = %v, want %v", rMis.Gate, wantMisGate)
+	}
+	if rMis.Factors[0].Name != "fit" || rMis.Factors[0].Conf != 0 {
+		t.Fatalf("mismatch_domain fit factor should have conf=0 (gated once): %+v", rMis.Factors[0])
+	}
+
+	// Ordering across the 4 domain_fit options: strong_fit > partial_fit > adjacent > mismatch_domain.
+	opts := []string{"strong_fit", "partial_fit", "adjacent", "mismatch_domain"}
+	var prev float64 = 101
+	for _, opt := range opts {
+		cur := in
+		cur.DomainFit.Value = opt
+		res := ScoreWith(cur, w)
+		if !(res.Relevance < prev) {
+			t.Errorf("expected monotonic relevance decrease at %s: prev=%v cur=%v", opt, prev, res.Relevance)
+		}
+		prev = res.Relevance
+	}
+}
+
+func TestUseDomainFitAdversarialFallbacks(t *testing.T) {
+	wOff := DefaultWeights()
+	wOn := DefaultWeights()
+	wOn.UseDomainFit = true
+
+	base := Inputs{
+		RoleFit:     Slot{Value: "partial_fit", Answered: true, P: 0.85, HasP: true},
+		Coverage:    60,
+		HasCoverage: true,
+		AgeKnown:    true,
+		AgeDays:     3,
+	}
+	want := ScoreWith(base, wOff)
+
+	cases := []struct {
+		name string
+		df   Slot
+	}{
+		{"missing domain_fit", Slot{}},
+		{"partial outage unavailable", Slot{Value: "strong_fit", Answered: false, P: 0.95, HasP: true}},
+		{"malformed mismatch_seniority", Slot{Value: "mismatch_seniority", Answered: true, P: 0.95, HasP: true}},
+		{"malformed unknown value", Slot{Value: "totally_bogus", Answered: true, P: 0.95, HasP: true}},
+		{"malformed empty value", Slot{Value: "", Answered: true, P: 0.95, HasP: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := base
+			in.DomainFit = tc.df
+			got := ScoreWith(in, wOn)
+			if math.Float64bits(got.Score) != math.Float64bits(want.Score) ||
+				math.Float64bits(got.Gate) != math.Float64bits(want.Gate) {
+				t.Errorf("%s: expected fallback to role_fit:\ngot =%+v\nwant=%+v", tc.name, got, want)
+			}
+		})
+	}
+}
+
+func TestInputsForReadsDomainFitAndManualOverride(t *testing.T) {
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	r := ledger.Record{
+		Key:       "gh:acme:1",
+		Status:    posting.Scored,
+		FirstSeen: now,
+		Annotations: map[string]string{
+			"triage.role_fit":           "mismatch_seniority",
+			"triage.role_fit.reading":   "answered",
+			"triage.role_fit.p":         "0.91",
+			"triage.domain_fit":         "strong_fit",
+			"triage.domain_fit.reading": "answered",
+			"triage.domain_fit.p":       "0.88",
+			"triage.domain_fit.backend": "d1.3-ultra",
+			"triage.seniority":          "senior",
+			"triage.seniority.reading":  "answered",
+			"triage.seniority.p":        "0.92",
+		},
+	}
+	rc := NewRankContext([]ledger.Record{r}, nil, now)
+	in := InputsFor(r, rc)
+	if !in.DomainFit.Answered || in.DomainFit.Value != "strong_fit" || !in.DomainFit.HasP || in.DomainFit.P != 0.88 {
+		t.Fatalf("InputsFor DomainFit = %+v", in.DomainFit)
+	}
+
+	// Manual reading overrides domain_fit when valid, ignores malformed values.
+	rc.Manual = func(_ ledger.Record, slot string) (string, bool) {
+		if slot == jdtriage.SlotDomainFit {
+			return "partial_fit", true
+		}
+		return "", false
+	}
+	inMan := InputsFor(r, rc)
+	if inMan.DomainFit.Backend != BackendManual || inMan.DomainFit.Value != "partial_fit" {
+		t.Fatalf("manual DomainFit = %+v", inMan.DomainFit)
+	}
+	w := DefaultWeights()
+	w.UseDomainFit = true
+	b := BlendOf(inMan, w)
+	if bk, rd := b.FitReading(); bk != BackendManual || rd != "partial_fit" {
+		t.Fatalf("FitReading = (%q, %q), want (%q, %q)", bk, rd, BackendManual, "partial_fit")
+	}
+
+	// Malformed manual value for domain_fit (e.g. mismatch_seniority) is rejected.
+	rc.Manual = func(_ ledger.Record, slot string) (string, bool) {
+		if slot == jdtriage.SlotDomainFit {
+			return "mismatch_seniority", true
+		}
+		return "", false
+	}
+	inBadMan := InputsFor(r, rc)
+	if inBadMan.DomainFit.Backend == BackendManual {
+		t.Fatalf("malformed manual domain_fit should not be accepted: %+v", inBadMan.DomainFit)
+	}
+}

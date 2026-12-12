@@ -520,3 +520,52 @@ func TestStatedUntilClockSetBackBetweenRuns(t *testing.T) {
 		t.Fatalf("after the clock went back: %d requests, err %v; want the one probe, answered", n, err)
 	}
 }
+
+// Folding legacy per-tenant records into their family keeps an unexpired
+// stated reopening time even when a later record (the one whose Last wins)
+// names none: tenant A said "not before t0+50m", tenant B was limited later
+// without a time, and the family must not be probed before A's time.
+func TestLegacyFamilyMergeKeepsStatedUntil(t *testing.T) {
+	noWait(t)
+	clk := &fakeClock{t: t0}
+	th := NewHostThrottle(map[string]HostCooldown{
+		"a.wd5.myworkdayjobs.com": {Runs: 1, Last: t0.Add(-10 * time.Minute), Until: t0.Add(50 * time.Minute)},
+		"b.wd1.myworkdayjobs.com": {Runs: 1, Last: t0.Add(-5 * time.Minute)},
+	}, clk.now)
+	f := newFakeHosts(always429)
+	ctx := WithHostThrottle(t.Context(), th)
+	if err := getFrom(ctx, f, "a.wd5.myworkdayjobs.com"); err == nil {
+		t.Fatal("a request before the stated time was answered")
+	}
+	if n := f.count("a.wd5.myworkdayjobs.com") + f.count("b.wd1.myworkdayjobs.com"); n != 0 {
+		t.Errorf("%d requests sent before the stated time, want 0", n)
+	}
+	c := th.Cooldowns()["Workday"]
+	if c.Runs != 1 || !c.Last.Equal(t0.Add(-5*time.Minute)) || !c.Until.Equal(t0.Add(50*time.Minute)) {
+		t.Errorf("Workday cooldown %+v, want runs 1, B's last, A's until", c)
+	}
+
+	// Neither record states a time: the latest record wins as before, and
+	// its one probe goes out.
+	th = NewHostThrottle(map[string]HostCooldown{
+		"a.wd5.myworkdayjobs.com": {Runs: 1, Last: t0.Add(-10 * time.Minute)},
+		"b.wd1.myworkdayjobs.com": {Runs: 1, Last: t0.Add(-5 * time.Minute)},
+	}, clk.now)
+	f = newFakeHosts(always429)
+	_ = getFrom(WithHostThrottle(t.Context(), th), f, "a.wd5.myworkdayjobs.com")
+	if f.count("a.wd5.myworkdayjobs.com") != 1 {
+		t.Errorf("%d requests without a stated time, want the one probe", f.count("a.wd5.myworkdayjobs.com"))
+	}
+	if c := th.Cooldowns()["Workday"]; !c.Until.IsZero() {
+		t.Errorf("Workday cooldown %+v, want no stated time", c)
+	}
+
+	// A stated time already past is not carried.
+	th = NewHostThrottle(map[string]HostCooldown{
+		"a.wd5.myworkdayjobs.com": {Runs: 1, Last: t0.Add(-90 * time.Minute), Until: t0.Add(-time.Minute)},
+		"b.wd1.myworkdayjobs.com": {Runs: 1, Last: t0.Add(-5 * time.Minute)},
+	}, clk.now)
+	if c := th.Cooldowns()["Workday"]; !c.Until.IsZero() {
+		t.Errorf("Workday cooldown %+v, want an expired stated time dropped", c)
+	}
+}

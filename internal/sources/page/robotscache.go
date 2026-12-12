@@ -3,8 +3,13 @@ package page
 import (
 	"container/list"
 	"context"
+	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 const (
@@ -106,6 +111,10 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 		return nil, false, err
 	}
 	host = strings.ToLower(host)
+	robotsURL := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
+	if err := srcutil.AdmitHost(ctx, host, http.MethodGet, robotsURL); err != nil {
+		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+	}
 
 	c.mu.Lock()
 	c.initLocked()
@@ -131,10 +140,13 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 			body, found, err := fn(fetchCtx)
 			c.mu.Lock()
 			f.body, f.found, f.err = body, found, err
-			if err == nil {
-				c.putLocked(host, body, found)
-			}
+			// Only the host's current flight publishes: a flight detached when
+			// its callers all cancelled may finish after a replacement cached a
+			// newer policy, which its older read must not overwrite.
 			if c.inflight[host] == f {
+				if err == nil {
+					c.putLocked(host, body, found)
+				}
 				delete(c.inflight, host)
 			}
 			close(f.done)
@@ -155,6 +167,9 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 		c.mu.Lock()
 		f.waiters--
 		if f.waiters == 0 {
+			if c.inflight[host] == f {
+				delete(c.inflight, host)
+			}
 			f.cancel()
 		}
 		c.mu.Unlock()

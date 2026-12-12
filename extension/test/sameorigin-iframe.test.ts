@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow } from "../src/iframes";
+import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "../src/iframes";
 import { isFinalSubmit } from "../src/applied";
 import { looksConfirmed } from "../src/submit";
 
@@ -148,6 +148,36 @@ describe("same-origin iframe submission and confirmation", () => {
     const unconfirmedTop = fakeRoot([], "Company Careers Shell", [crossOriginFrame]);
     expect(confirmedInDocuments(unconfirmedTop as unknown as Document, [unconfirmedTop, unconfirmedIframe], looksConfirmed)).toBe(false);
   });
+
+  test("scopedSubmitDocuments returns only the submit target's document and its ancestors, excluding sibling iframes", () => {
+    const topDoc = { nodeType: 9 } as unknown as Document;
+    const outerFrameEl = { ownerDocument: topDoc };
+    const outerDoc = { nodeType: 9, defaultView: { frameElement: outerFrameEl } } as unknown as Document;
+    const innerFrameEl = { ownerDocument: outerDoc };
+    const innerDoc = { nodeType: 9, defaultView: { frameElement: innerFrameEl } } as unknown as Document;
+    const siblingFrameEl = { ownerDocument: topDoc };
+    const siblingDoc = { nodeType: 9, defaultView: { frameElement: siblingFrameEl } } as unknown as Document;
+
+    const topBtn = { ownerDocument: topDoc } as unknown as Element;
+    expect(scopedSubmitDocuments(topDoc, topBtn)).toEqual([topDoc]);
+
+    const innerBtn = { ownerDocument: innerDoc } as unknown as Element;
+    const scoped = scopedSubmitDocuments(topDoc, innerBtn);
+    expect(scoped).toEqual([innerDoc, outerDoc, topDoc]);
+    expect(scoped).not.toContain(siblingDoc);
+
+    // Cross-origin frameElement throw and null target still safely return the reachable documents.
+    const crossDoc = {
+      nodeType: 9,
+      defaultView: {
+        get frameElement() {
+          throw new Error("SecurityError");
+        },
+      },
+    } as unknown as Document;
+    expect(scopedSubmitDocuments(topDoc, { ownerDocument: crossDoc } as unknown as Element)).toEqual([crossDoc, topDoc]);
+    expect(scopedSubmitDocuments(topDoc, null)).toEqual([topDoc]);
+  });
 });
 
 describe("content.ts same-origin iframe wiring pins", () => {
@@ -168,7 +198,10 @@ describe("content.ts same-origin iframe wiring pins", () => {
     expect(content).toContain("frameRectInWindow(target, window)");
     expect(content).toContain("finals: finalLabels(scan.roots)");
     expect(content).toContain("findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText)");
-    expect(content).toContain("confirmedInDocuments(document, scan.roots, looksConfirmed)");
+    // The clicked control is the one re-found after submitBegin (#334), so the scope follows it.
+    expect(content).toContain("scopedSubmitDocuments(document, freshTarget)");
+    expect(content).toContain("observeSubmitConfirmation(");
+    expect(content).not.toContain("confirmedInDocuments");
     expect(content).not.toContain("instanceof HTMLElement");
   });
 });
