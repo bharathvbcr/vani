@@ -45,6 +45,77 @@ flowchart TD
     N8N -.->|vani.event lines| VANI_RUN
 ```
 
+## Stitch batches #228-#382 integration (2026-12-12, PR #383): what is left
+
+Batches 2 and 3 (lanes integ2/* and integ3/*) landed through PR #383 on top of #301; competing PRs were resolved to one winner per group and the rest closed as superseded. Rejected: #376 (new `agg-<host>-scrape` / `emp-<host>-scrape` tokens re-key every re-ingested aggregator scrape into a second Live record with no migration, the misclassification it targets is already fixed for new records by #310's `Posting.SourceHost`, and it defers CarryOver until after the Duplicate event). Review-round fixes made in #383: `vani source verify <adapter>` accepted no argument; readiness save was unlocked and its error discarded; native-port short-deadline tombstones could wedge the reply window; a fast-clock sighting pinned `LastSeenAt` in the future and skipped expiry (`ledger.MaxSeenAhead`); `jarvisOwnerStrings` read Jarvis once per concurrent caller.
+
+CI: GitGuardian flags PR #383 on `cmd/vani/windowreconcile_test.go` (commit 37bad62a, from #305): a CLI hint containing a synthetic board token, not a secret. The owner can mark it a false positive in the GitGuardian dashboard.
+
+Verified in code, not fixed (larger, or a design call), by area:
+
+Ranking / rankfit
+- `NeutralizeSparedFit`: `jobinsight/blend.go` zeroes the fit weight for a spared posting, but `rankfit.ItemFrom` / `ItemFromScores` still count fit in `logMatch`'s denominator, so the fitter and the live scorer disagree (inferred from code, not reproduced). A fix needs a per-item exclusion in `feedback.Scores`, a recorded-format change, so it needs the owner. Off by default; it matters once `rankfit spare` turns it on.
+- Digest ranking omits the keyword part: `internal/digest/digest.go` never sets `RankContext.Target`, `Hits`, `BelowStaff`, so the digest and `vani jobs` can order differently when a target summary is set. Porting means moving hit extraction into the #355 factory.
+- Warm-order paths now read the kbmatch store through `newRankContext` (an rkb run bounded by `boundedKBContext` per `warmOrderFor` call when the store is non-empty); cost not measured.
+- #304 legacy audit-cell names: `rankfitPoolCounts` does not map them to current cells (inferred; check `zero_pool_skipped` on a state clone before trusting a live fit). #304 also pools the current ledger, not the draw-time pool. #323 refuses calibration on held-out Brier/log-loss against raw p, so a well-calibrated backend gets none (by design). #345's per-stratum bootstrap intervals for mixed/dropped are not carried.
+
+Triage / decide
+- #267: `eval.TeacherViewOf` and `eval.backendRows` prefer an answered domain_fit regardless of `use_domain_fit`, so audit cells and the reliability table switch slots silently (and mix domain_fit p with role_fit p). Owner call whether they should follow `Weights.UseDomainFit`. #268's `SummarizeTeacherViews` can then disagree with the view for rows carrying domain_fit.
+- #268 `relevance --what-if-triage` spends real OpenRouter money when opted in; not exercised live.
+- Two opt-in knobs now address the seniority anchor (domain_fit and `neutralize_spared_fit`); once shadows pick a winner, remove the loser.
+
+Pipeline / dedup / location
+- #253 bumps `ledger.checkpointFormat` 1 to 2: the existing checkpoint is rebuilt from events.jsonl once, and the new fields are ignored by an older reader. Its legacy seeding treats any Posting-carrying, non-dropped event without `SeenAt` as a sighting; only `pendingreopen.go` writes such events today (it could set `SeenAt` explicitly).
+- #320 policy change: an arriving employer posting whose identity link names an unworked Digested job-board record now stays Live (it was folded as a Duplicate) and is triaged again, which costs decision calls; the handoff completes in AnnotateNearDuplicates.
+- `survivorPolicy.canDemote` still classifies the copy by key, not `SourceHost`, so a Digested, WorkedOn copy on an aggregator-lookalike host could be carried over as a job-board copy (untested). Legacy scrape keys with no SourceHost still classify by suffix (`pg:acme-dice-com-scrape:*` reads as Dice); a legacy-only fix is a possible follow-up.
+- #366 changes Workday posting keys: `joburl.WorkdayPosting`, the extension `postingKey` and Swift `ResumePageKey.postingKey` now keep ID-bearing intermediate segments and the job-naming query (vectors: `workday_cases` in `extension/test/vectors/joburl.json`). A per-job resume saved under the old key for such a URL may not be found from the extension (inferred, not tested). `workdaySegmentIsID` uses a fixed prefix list, so `IN-560001` reads as an ID and two routes of one posting may not fold (safe direction, untested).
+- #353 BambooHR rows carry city/state at listing time; an `exclude.locations` entry ambiguous as a country or US state (e.g. "Georgia") could drop before detail confirms the country (untested).
+- #374: a literal requisition id copied into an unrelated company's template still counts as evidence for a terminal fold; the `agencyIndex.ensureRole` comment says a cross-employer shingle "cannot trigger folding" but the code removes it from the index.
+- Still open from #301: the survivor reading is not rechecked inside the write transaction (neardupworked carryover).
+- #329: a posting deferred while notes are paused gets one extra "notes paused" ledger event and is picked up by the main pass, not the relevance-ordered drain (by design). #287's alternative (notes after scoring, explains not counted against `advance_per_run`) was not evaluated.
+
+Ledger
+- A fast-clock sighting is now replaced when more than `ledger.MaxSeenAhead` (1 h) past its event's `At`; this assumes every writer sets `At` and `SeenAt` together (true today for non-test writers in internal/pipeline).
+- CodeRabbit architecture note left alone: the downgrade readability of `SeenAt` for the old annotation reader (an older vani ignores the field and may not see modern sightings).
+
+Sources / srcutil / page
+- #316's page-challenge DOM signals (reCAPTCHA iframes, `meta refresh`, a "challenge" class) are a false-positive class; if status/final-URL plumbing lands later it must not treat them as walls on its own, nor run ahead of the size bound. The 795-line goneparity/badrowparity tests (#316) and about 400 lines of #368's were not ported to `srcutil.MarkBadRow` (coverage only).
+- #368's removal of `failsBoardOnBadRow` (cmd/vani/boards.go) would reverse the documented "accepted as is" skip-and-count rule: owner decision. Dice's "no description" is now a bad row (ported).
+- Himalayas approximate `totalCount` (treated as exact) is still open; any change must reconcile the 1% shortfall and `MaxGone` (10%) together (#375's 10% was not taken).
+- #370's `RotateStarved` (family-fair interleave of starved boards) was not landed; wants evidence that one family's starved block crowds out others. #365's AIMD gate on Workday is redundant with the family pace (inferred, not measured).
+- #367: Workday is the only rate-limit family (Oracle HCM, Eightfold, Avature, Recruitee and BambooHR were reverted for lack of recorded evidence); `maxStatedQuiet` stays 6 h and `maxFamilyPaceEvery` 2 s so a daily run still probes every host. `cooldown.json` gains an optional `families` map (version stays 1). One Workday tenant's 429 now cools the whole family for the run.
+- `detailDrainWindow` (#351) is a mutable package variable that tests override; a future `t.Parallel()` would race.
+- Two registries (`sources.AdapterSpec` and `cmd/vani.SourceRegistry`): a new ATS needs both, caught only by the parity tests. `internal/sources/resolve` keeps its own robots parser beside `site/robots.go`. #348's `Windowed` capability for Dice and Adzuna is read by nothing.
+- #322's `BoardFromURL` does not refuse a port, userinfo or oversized path, and search params are not checked for control characters or length (callers check https and `config.ValidBoard`).
+- `jobs ingest --save-search` now maps Workable, Rippling and per-tenant pages to native adapters (#322); the base sent them to a pg board on purpose because the page URL keeps the filters. Owner to confirm.
+- #363's Oracle HCM site verification is not taken: the candidate-experience site may answer 200 for any site path (unverified; needs one live check). #298's Workable shortcode path (`/<seg>/j/<4+ alnum>`) is not limited to Workable hosts (errs toward keeping links).
+- `vani source verify` opens its own egress client for the probed host, outside `allowed_hosts` (manual, opt-in). A probe failing on a previously verified board does not quarantine it (existing design).
+
+Boards / liveness / health
+- Empty-board and lists-nothing thresholds stay at main's values (3 reads over 7 days); #305's 2 reads over 48 h was held back as an unexplained policy change. Owner decision.
+- "Gone" duration: #305 wanted a gone reading to stick until a good read; #348 pins that not_found rolls off after 5 later non-404 attempts. The merge keeps #348's rule for records with a ring and `GoneSince` as the date and as the signal for ringless records. Owner call.
+- #378's opt-in gone-board auto-expiry (`liveness.gone_404_auto_close`) is not ported (it was written against the pre-#348 health record and claims health version 2 for a different layout); a new engine rule that closes postings, so owner decision. Five boards are still gone, so their postings stay open. #382's configurable board share is not on the branch.
+- Dead after the unified evaluator: `readBoardHealthView` / `boardHealthView`, and production callers of `zeroCandidatesOf`, `untrackedOf`, `env.zeroBoardsOf`. Clean up with a second signal (`devmap_dead_symbols`).
+
+Privacy
+- A standalone letterhead first or last name is not redacted unless it is in Jarvis or identifying-words.txt (main's behaviour; #228's generic word split was reverted). A proper fix lists name parts from the cover header's `name` key.
+- `rkbresume`'s scrubber still truncates silently at `maxScrubItems` (256) instead of failing closed (`llmbackend` frameScrub does fail closed). `suggest` still reads Jarvis twice.
+- #286's extension half (a second scrubbing layer plus a 15 s Jarvis read before every draft and job start) was not landed; owner decision.
+
+Extension
+- Bundle size: ceilings raised to content 527 KB, popup 186 KB, background 154 KB, total 846 KB (content.js 516.6 KB measured; four lanes added about 20 KB). A size review is due.
+- #296 picker: `resumeInfo` no longer sends `tabId` and the picker no longer adopts `info.key`, so a resume bound only under an embedded ATS iframe's key shows "not found" and Put/Delete target the top key.
+- Submit: no attempt tokens (#338's idea would need the local guard kept); `submitClear {abort:true}` clears whatever record the tab holds. An ancestor attribute change makes `confirmationFromMutations` read the ancestor's whole text (baseline covers pre-existing phrases). The confirmation poll reads every scoped document every 200 ms for up to 8 s (not profiled). `confirmedInDocuments` is deprecated and test-only.
+- Visibility: detail.ts `plainText` (JSON-LD descriptions) still keeps hidden elements (#325's tag-attribute skip was not ported); #340's `isHiddenLive` can empty a posting hidden behind a collapsed panel and drops `opacity: 0` text mid-fade; #328's `fillMulti` clears its own typed query on failure.
+- UI: #270 may close the tooltip that `jumpToField` opens (scroll after focus; code reading only); #291's `.stack` scroll under `pointer-events:none` is not browser-verified; #292 deferred boot does not recheck `disabledHosts` when a recorded iframe navigated to another host; #278 left redundant focus-visible rules.
+- #361 leaves `data-vani-draft` on an edited field, so it is not learned (the safer choice; learning edited drafts needs an explicit rule, not #381's strip-on-keystroke). Safari background `persistent: false` (from #352) was not taken.
+- CodeRabbit architecture note left alone: the SPA confirmation fallback in background.ts is not bound to the submit's evidence.
+
+macOS
+- #285 fails open: JobMenu, RetriageSection, ModelSettingsSection and StoreErrorBanner act without confirmation when no `FeedbackCoordinator` is in the environment (production injects it in ContentView; test hosts such as JobsTabHost do not). It also routes every `AppModel.change` error to the topmost scoped sheet, and re-implements `ExclusionLists.fold` inline.
+- CodeRabbit architecture note left alone: Jobs undo is keyed by company name.
+- #293's scatter `accessibilityRepresentation` builds one Button per plotted point (bounded by the capped page), and its AccessibilityRegressionTests have never been run here. #354's Swift lane tests and the 18 UI tests were not run (UI needs `--ui`).
+
 ## Stitch batch #211-#266 integration (2026-12-12, PR #301): what is left
 
 56 Stitch Loop PRs: 29 landed through PR #301 (7 topic lanes, best of each competing group), 24 closed as superseded with a pointer comment, 3 left open: #228 (its accent table drops 10 mappings and its scrubber rewrite conflicts with #235; redo on top of #301), and two contract changes that need the owner, #253 (ledger `Event.SeenAt` / `Record.LastSeenAt`, `checkpointFormat` bump) and #262 (exported `decide.NotAskedReason`, new `SlotReading` JSON field). Fixed in #301 before merging: #235's owner-string word boundaries let owner text glued by `_` or digits through the transport scrubber (now only an adjacent ASCII letter suppresses a match); #266 stopped counting outages on slot names with a dot.
