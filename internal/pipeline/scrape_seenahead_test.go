@@ -10,9 +10,10 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
-// One run with the clock 40 days fast, then a corrected re-scrape: expiry and
+// One run with the clock 3 days fast, then a corrected re-scrape: expiry and
 // visibility read the corrected sighting instead of rejecting a future one
-// (review on #383, internal/ledger/file.go).
+// (review on #383, internal/ledger/file.go). The ledger tests the fast stamp
+// against its own clock, here the real one, so the times are set around it.
 func TestCorrectedRescrapeRepairsAFutureSighting(t *testing.T) {
 	ctx := context.Background()
 	l, err := ledger.Open(filepath.Join(t.TempDir(), "ledger"))
@@ -21,10 +22,10 @@ func TestCorrectedRescrapeRepairsAFutureSighting(t *testing.T) {
 	}
 	defer l.Close()
 	const key = posting.Key("pg:ext-scrape:ahead")
-	t0 := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	fixed := time.Now().UTC()
+	t0 := fixed.Add(-24 * time.Hour)
 	p := posting.Posting{Key: key, Title: "Platform Engineer"}
-	fixed := t0.Add(24 * time.Hour)
-	for _, at := range []time.Time{t0, t0.Add(40 * 24 * time.Hour), fixed} {
+	for _, at := range []time.Time{t0, fixed.Add(3 * 24 * time.Hour), fixed} {
 		e := ledger.Event{V: ledger.SchemaVersion, At: at, SeenAt: at, Key: key, Status: posting.Live}
 		if at.Equal(t0) {
 			e.Posting = &p
