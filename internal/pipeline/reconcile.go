@@ -180,8 +180,11 @@ func (rc *Reconciler) ReconcileUnreadable(ctx context.Context, b sources.Board, 
 // marks forgotten. It reports no mass absence (Summary.Mass and MassMarked stay
 // unset): its holds show in Missed, Held and ShortDead. Pending reopens it
 // leaves out are not aged by it. A mark an earlier listing of another kind left
-// (a true mass absence, unreadable rows) keeps its cause: a windowed listing
-// never downgrades it.
+// for unreadable rows keeps its cause. A true-mass mark it finds on a posting
+// it leaves out is taken as one written before the board was read as a window
+// (a windowed listing is never a true mass absence): it becomes an expected
+// closure (MassShortKey "short") and keeps its hold, so it dies as ShortDead,
+// not as a mass death that fails the run.
 func (rc *Reconciler) ReconcileWindow(ctx context.Context, b sources.Board, listed []posting.Posting, now time.Time) (Summary, error) {
 	return rc.reconcile(ctx, b, listed, now, true, shortWindow)
 }

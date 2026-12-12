@@ -444,7 +444,7 @@ func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting
 		if !ok || closed(cur.Status) {
 			continue
 		}
-		e, o := absenceEvent(lv, cur, mass, trueMass, unreadable, baseHold, now)
+		e, o := absenceEvent(lv, cur, mass, trueMass, unreadable, kind == shortWindow, baseHold, now)
 		switch o.outcome {
 		case absentDead:
 			w.dead++
@@ -509,8 +509,10 @@ type absenceResult struct {
 // does so by the mass rule itself, not only because it was a short listing;
 // unreadable that the listing skipped rows it could not read, which may be
 // the posting itself: such a listing kills nothing (the posting is held), and
-// what it marked dies only on a later listing that skipped nothing.
-func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreadable bool, baseHold time.Duration, now time.Time) (ledger.Event, absenceResult) {
+// what it marked dies only on a later listing that skipped nothing; windowed
+// that the listing is a window (ReconcileWindow), which turns a true-mass mark
+// left by a listing of another kind into an expected closure (shortOnly).
+func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreadable, windowed bool, baseHold time.Duration, now time.Time) (ledger.Event, absenceResult) {
 	misses := cur.MissedRuns + 1
 	ongoing := cur.MissedRuns > 0
 	first, ok := readStamp(cur, MissedSinceKey, now)
@@ -534,6 +536,15 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 		shortOnly = !trueMass && !unreadable // marked by a short listing alone
 	} else if trueMass || unreadable {
 		shortOnly = false // a true mass absence, or unreadable rows, upgrade the cause: it fails the run if they die
+	} else if windowed && massSince != "" && !unread {
+		// A windowed listing is never a true mass absence, so a true-mass mark
+		// on a posting it still leaves out came from a listing of another kind:
+		// on a board read as a window that is a mark written before the board
+		// was read as one (Remote OK before the window fix). Such a posting is
+		// held for its mark's MassHold as before, then dies as an expected
+		// closure (ShortDead), not as a mass death that fails the run. An
+		// unreadable-rows mark keeps its cause.
+		shortOnly = true
 	}
 	// Unreadable rows mark the episode until a true mass absence takes it over;
 	// the cause is kept through later short or complete listings.
