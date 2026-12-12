@@ -213,7 +213,11 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 	ans := decide.Answer{Backend: Name, Slots: make(map[string]decide.SlotReading, len(q.Slots))}
 	if q.Task != fieldtriage.Task && q.Task != ContactKeyTask {
 		for _, s := range q.Slots {
-			ans.Slots[s.Name] = decide.SlotReading{Reading: decide.NotAsked, Detail: "not_served"}
+			ans.Slots[s.Name] = decide.SlotReading{
+				Reading:        decide.NotAsked,
+				NotAskedReason: decide.ReasonNotServed,
+				Detail:         string(decide.ReasonNotServed),
+			}
 		}
 		return ans, nil
 	}

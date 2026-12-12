@@ -575,7 +575,7 @@ func TestBudgetRefusalIsNotAskedWithoutNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	for n, rd := range a.Slots {
-		if rd.Reading != decide.NotAsked || rd.Detail != "budget" {
+		if rd.Reading != decide.NotAsked || rd.NotAskedReason != decide.ReasonBudget || rd.Detail != "budget" || rd.IsStructuralNotAsked() {
 			t.Errorf("%s = %+v", n, rd)
 		}
 	}

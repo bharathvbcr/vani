@@ -511,3 +511,152 @@ func TestBackendsListsTheChainInOrder(t *testing.T) {
 		t.Fatal("empty router lists backends")
 	}
 }
+
+func TestNotAskedReasonClassification(t *testing.T) {
+	structural := []NotAskedReason{
+		ReasonNoRoute,
+		ReasonTaskNotTrained,
+		ReasonNoBackend,
+		ReasonSlotFiltered,
+		ReasonNotServed,
+	}
+	for _, r := range structural {
+		if !IsStructuralNotAskedReason(string(r)) {
+			t.Errorf("IsStructuralNotAskedReason(%q) = false, want true", r)
+		}
+		sr := SlotReading{Reading: NotAsked, NotAskedReason: r, Detail: string(r) + ";backend=lappi"}
+		if !sr.IsStructuralNotAsked() {
+			t.Errorf("SlotReading(%q).IsStructuralNotAsked() = false, want true", r)
+		}
+		// Non-NotAsked readings must never report IsStructuralNotAsked() == true.
+		for _, nonNotAsked := range []Reading{Answered, Abstained, Refused, Failed, Unavailable} {
+			bad := SlotReading{Reading: nonNotAsked, NotAskedReason: r, Detail: string(r)}
+			if bad.IsStructuralNotAsked() {
+				t.Errorf("Reading=%s with NotAskedReason=%q reported IsStructuralNotAsked() == true", nonNotAsked, r)
+			}
+		}
+	}
+
+	nonStructural := []NotAskedReason{ReasonBudget, ReasonAuth, "", "unknown_reason"}
+	for _, r := range nonStructural {
+		if IsStructuralNotAskedReason(string(r)) {
+			t.Errorf("IsStructuralNotAskedReason(%q) = true, want false", r)
+		}
+		sr := SlotReading{Reading: NotAsked, NotAskedReason: r, Detail: string(r)}
+		if sr.IsStructuralNotAsked() {
+			t.Errorf("SlotReading(%q).IsStructuralNotAsked() = true, want false", r)
+		}
+	}
+}
+
+func TestRouterPreservesAndEmitsTypedNotAskedReasons(t *testing.T) {
+	// 1. Backend-supplied NotAskedReason survives backend=<name> tagging on Detail.
+	lappi := &fakeBackend{name: "lappi", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		return Answer{Backend: "lappi", Slots: map[string]SlotReading{
+			"a": {Reading: Answered, Value: "a1"},
+			"b": {Reading: NotAsked, NotAskedReason: ReasonNoRoute, Detail: string(ReasonNoRoute)},
+		}}, nil
+	}}
+	ra, err := NewRouter(lappi).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotB := ra.Slots["b"]
+	if gotB.Reading != NotAsked || gotB.NotAskedReason != ReasonNoRoute || !gotB.IsStructuralNotAsked() {
+		t.Fatalf("b = %+v, want NotAsked with ReasonNoRoute", gotB)
+	}
+	if gotB.Detail != "no_route;backend=lappi" {
+		t.Fatalf("b.Detail = %q, want %q", gotB.Detail, "no_route;backend=lappi")
+	}
+
+	// 2. Unserved backend emits ReasonNotServed.
+	unserved := answering("unserved", nil)
+	unserved.serves = false
+	ra, err = NewRouter(unserved).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.NotAskedReason != ReasonNotServed || !got.IsStructuralNotAsked() || got.Detail != "not_served;backend=unserved" {
+		t.Fatalf("unserved a = %+v", got)
+	}
+
+	// 3. ErrAuth-disabled backend emits ReasonAuth on subsequent calls (non-structural).
+	authFail := &fakeBackend{name: "jev", serves: true, fn: func(context.Context, Question) (Answer, error) {
+		return Answer{}, fmt.Errorf("401: %w", ErrAuth)
+	}}
+	r := NewRouter(authFail)
+	if _, err := r.Route(context.Background(), twoSlots()); err != nil {
+		t.Fatal(err)
+	}
+	ra, err = r.Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.NotAskedReason != ReasonAuth || got.IsStructuralNotAsked() || got.Detail != "auth;backend=jev" {
+		t.Fatalf("disabled a = %+v, want NotAsked with ReasonAuth (non-structural)", got)
+	}
+
+	// 4. Empty router emits ReasonNoBackend.
+	ra, err = NewRouter().Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.NotAskedReason != ReasonNoBackend || !got.IsStructuralNotAsked() {
+		t.Fatalf("empty router a = %+v, want NotAsked with ReasonNoBackend", got)
+	}
+
+	// 5. Structural NotAsked from a later backend does not mask an earlier transient NotAsked.
+	budgetCap := &fakeBackend{name: "jev", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		m := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			m[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: ReasonBudget, Detail: string(ReasonBudget)}
+		}
+		return Answer{Backend: "jev", Slots: m}, nil
+	}}
+	filtered := &fakeBackend{name: "lappi", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		m := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			m[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: ReasonSlotFiltered, Detail: string(ReasonSlotFiltered)}
+		}
+		return Answer{Backend: "lappi", Slots: m}, nil
+	}}
+	ra, err = NewRouter(budgetCap, filtered).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.NotAskedReason != ReasonBudget || got.IsStructuralNotAsked() {
+		t.Fatalf("budget masked by slot_filtered: a = %+v", got)
+	}
+}
+
+type authDisablingBackend struct {
+	fakeBackend
+	authDisabled bool
+}
+
+func (b *authDisablingBackend) AuthDisabled() bool { return b.authDisabled }
+
+// When a backend disables itself on ErrAuth (turning Serves off) before the
+// router's own disabled map is updated by the first goroutine, a concurrent
+// request must still record ReasonAuth rather than ReasonNotServed and must
+// override an earlier structural NotAsked.
+func TestRouterConcurrentAuthDisabledBeatsUnservedAndEarlierStructuralSkip(t *testing.T) {
+	earlier := &fakeBackend{name: "lappi", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		m := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			m[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: ReasonNoRoute, Detail: string(ReasonNoRoute)}
+		}
+		return Answer{Backend: "lappi", Slots: m}, nil
+	}}
+	concurrentAuth := &authDisablingBackend{
+		fakeBackend:  fakeBackend{name: "jev", serves: false},
+		authDisabled: true,
+	}
+	ra, err := NewRouter(earlier, concurrentAuth).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.NotAskedReason != ReasonAuth || got.IsStructuralNotAsked() || got.Detail != "auth;backend=jev" {
+		t.Fatalf("concurrent auth-disabled a = %+v, want NotAsked/ReasonAuth", got)
+	}
+}

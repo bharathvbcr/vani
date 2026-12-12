@@ -58,16 +58,52 @@ type JevCalib struct {
 	Probability float64 `json:"probability"`
 }
 
+// NotAskedReason explains why a slot reading is NotAsked. Structural reasons
+// mean no retry can change the outcome (the backend chain has no route, no
+// trained task, no backend, filtered out the slot, or does not serve the
+// task); transient reasons (budget, auth) can change on a later run.
+type NotAskedReason string
+
+const (
+	ReasonNoRoute        NotAskedReason = "no_route"
+	ReasonTaskNotTrained NotAskedReason = "task_not_trained"
+	ReasonNoBackend      NotAskedReason = "no_backend"
+	ReasonSlotFiltered   NotAskedReason = "slot_filtered"
+	ReasonNotServed      NotAskedReason = "not_served"
+	ReasonBudget         NotAskedReason = "budget"
+	ReasonAuth           NotAskedReason = "auth"
+)
+
+// IsStructuralNotAskedReason reports whether reason names a structural
+// NotAsked skip that no retry can change. Empty and unknown reasons return
+// false so legacy or transient NotAsked readings remain outages.
+func IsStructuralNotAskedReason(reason string) bool {
+	switch NotAskedReason(reason) {
+	case ReasonNoRoute, ReasonTaskNotTrained, ReasonNoBackend, ReasonSlotFiltered, ReasonNotServed:
+		return true
+	default:
+		return false
+	}
+}
+
 // SlotReading is one slot's outcome. Exactly one calibration pointer is set
 // when Reading is Answered and the backend reports calibration; there is
 // deliberately no shared "confidence" number, because the backends' numbers
 // mean different things.
 type SlotReading struct {
-	Reading Reading     `json:"reading"`
-	Value   string      `json:"value,omitempty"`
-	Lappi   *LappiCalib `json:"lappi,omitzero"`
-	Jev     *JevCalib   `json:"jev,omitzero"`
-	Detail  string      `json:"detail,omitempty"` // refusal kind, error class; never model text
+	Reading        Reading        `json:"reading"`
+	Value          string         `json:"value,omitempty"`
+	Lappi          *LappiCalib    `json:"lappi,omitzero"`
+	Jev            *JevCalib      `json:"jev,omitzero"`
+	NotAskedReason NotAskedReason `json:"not_asked_reason,omitempty"`
+	Detail         string         `json:"detail,omitempty"` // refusal kind, error class; never model text
+}
+
+// IsStructuralNotAsked reports whether sr is a NotAsked reading whose reason
+// is structural (no retry can change it). Non-NotAsked readings always return
+// false, even if NotAskedReason is populated.
+func (sr SlotReading) IsStructuralNotAsked() bool {
+	return sr.Reading == NotAsked && IsStructuralNotAskedReason(string(sr.NotAskedReason))
 }
 
 // Answer is a backend's reply to a whole Question.
