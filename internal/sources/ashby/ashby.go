@@ -86,7 +86,7 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 func (s *source) ATS() posting.ATS { return posting.Ashby }
 
 type response struct {
-	Jobs []job `json:"jobs"`
+	Jobs srcutil.DecodedSlice[job] `json:"jobs"`
 }
 
 type job struct {
@@ -168,7 +168,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	out := make([]posting.Posting, 0, len(resp.Jobs))
 	ids := make([]string, 0, len(resp.Jobs))
 	rows := srcutil.NewRows(ctx, b, len(resp.Jobs))
-	for i, j := range resp.Jobs {
+	for i, r := range resp.Jobs {
+		if r.Err != nil {
+			if ferr := rows.Bad(r.Err); ferr != nil {
+				return nil, fmt.Errorf("ashby %q: job %d: %w", b.Token, i, ferr)
+			}
+			continue
+		}
+		j := r.Value
 		// An unlisted job is reachable by link but not published on the board.
 		if j.IsListed != nil && !*j.IsListed {
 			continue

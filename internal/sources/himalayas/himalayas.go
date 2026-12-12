@@ -103,8 +103,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now, wai
 func (*source) ATS() posting.ATS { return posting.Himalayas }
 
 type response struct {
-	TotalCount *int  `json:"totalCount"`
-	Jobs       []job `json:"jobs"`
+	TotalCount *int                      `json:"totalCount"`
+	Jobs       srcutil.DecodedSlice[job] `json:"jobs"`
 }
 
 type job struct {
@@ -158,7 +158,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			return nil, fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, err)
 		}
 		rows.Add(len(jobs))
-		for _, j := range jobs {
+		for _, r := range jobs {
+			if r.Err != nil {
+				if ferr := rows.Bad(r.Err); ferr != nil {
+					return nil, fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, ferr)
+				}
+				continue
+			}
+			j := r.Value
 			p, keep, err := j.posting(b, seen)
 			if err != nil {
 				if ferr := rows.Bad(err); ferr != nil {
@@ -213,8 +220,8 @@ func pageURL(term string, filters map[string][]string, page int) string {
 // totalCount still extends it: rows shifted onto a page already read are
 // dropped as repeats once their GUID validates, and a page that adds nothing
 // while target is still unmet is ErrShape.
-func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]job, error) {
-	var out []job
+func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]srcutil.DecodedRow[job], error) {
+	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
 	want := 0 // what page 1 promised
 	maxPages := limit/pageSize + 2
@@ -239,12 +246,14 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 		}
 		added := 0
 		for _, j := range resp.Jobs {
-			guid := strings.TrimSpace(j.GUID)
-			if guidRE.MatchString(guid) {
-				if ids[guid] {
-					continue // paging shifted under a changing listing
+			if j.Err == nil {
+				guid := strings.TrimSpace(j.Value.GUID)
+				if guidRE.MatchString(guid) {
+					if ids[guid] {
+						continue // paging shifted under a changing listing
+					}
+					ids[guid] = true
 				}
-				ids[guid] = true
 			}
 			out = append(out, j)
 			added++
