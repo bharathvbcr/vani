@@ -178,3 +178,27 @@ func TestScrubbingProviderInterceptsStreamWithoutMutatingCallerAndForwardsContra
 		t.Error("PriceOf returned false")
 	}
 }
+
+// An owner string that is part of a contact (a header domain such as "ada.dev")
+// must not break the contact before it is redacted: the local part of
+// jordan.rivera@ada.dev is identifying on its own.
+func TestScrubRedactsWholeContactWhenOwnerStringOverlapsIt(t *testing.T) {
+	s := NewScrubber([]string{"ada.dev"})
+	for _, in := range []string{
+		"reach jordan.rivera@ada.dev today",
+		"reach JORDAN.RIVERA@ADA.DEV today",
+		"site ada.dev, mail jordan.rivera@ada.dev",
+	} {
+		got := s.Scrub(in)
+		if strings.Contains(strings.ToLower(got), "jordan.rivera") || strings.Contains(strings.ToLower(got), "ada.dev") {
+			t.Errorf("Scrub(%q) = %q: contact or owner string survived", in, got)
+		}
+		if again := s.Scrub(got); again != got {
+			t.Errorf("Scrub not idempotent: %q then %q", got, again)
+		}
+	}
+	frame := BeginMarker + "contact jordan.rivera@ada.dev" + EndMarker
+	if got := s.ScrubFrames(frame); strings.Contains(got, "jordan.rivera") {
+		t.Errorf("ScrubFrames leaked the local part: %q", got)
+	}
+}

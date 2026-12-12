@@ -85,10 +85,16 @@ func (s *Scrubber) Scrub(text string) string {
 	if text == "" {
 		return text
 	}
+	// Contacts first: an owner string can be part of a contact (a header domain such as
+	// "ada.dev"), and replacing it first would leave "jordan.rivera@[redacted]", which the
+	// contact shapes no longer match, so the identifying local part would reach the model.
+	text = fieldtriage.ScrubContacts(text, RedactedMask)
 	if s != nil && s.ownerRE != nil {
 		text = s.ownerRE.ReplaceAllLiteralString(text, RedactedMask)
+		// An owner replacement can join neighbouring text into a new contact shape.
+		text = fieldtriage.ScrubContacts(text, RedactedMask)
 	}
-	return fieldtriage.ScrubContacts(text, RedactedMask)
+	return text
 }
 
 // ScrubUntrusted redacts contact shapes (emails and phone numbers) from
