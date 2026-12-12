@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources/rowstest"
+	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
 
 func TestBadRows(t *testing.T) {
@@ -22,37 +25,32 @@ func TestBadRows(t *testing.T) {
 	bad := func(k string, v any) string {
 		j := synth(tmpl, "B"+rowstest.Index)
 		j[k] = v
-		return marshal(j)
+		return marshal(map[string]any{"data": j})
 	}
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
-			var rows []map[string]any
-			if err := json.Unmarshal([]byte(payload), &rows); err != nil {
-				t.Fatal(err)
-			}
-			f := &site{t: t, rows: map[query][]map[string]any{{term: "x"}: rows}}
-			s, _ := newSource(f)
+			d := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+				return srctest.Reply{Status: 200, Body: []byte(payload)}, true
+			})
+			s := &source{d: d, now: func() time.Time { return fixedNow }, wait: func(context.Context, time.Duration) error { return nil }}
 			return s.List(ctx, board("x"))
 		},
 		Payload: func(n int, badRows map[int]string) string {
-			rows := make([]any, n)
+			rows := make([]string, n)
 			for i := range rows {
-				rows[i] = synth(tmpl, fmt.Sprintf("R%d", i))
+				rows[i] = marshal(map[string]any{"data": synth(tmpl, fmt.Sprintf("R%d", i))})
 				if raw, ok := badRows[i]; ok {
-					var j any
-					if err := json.Unmarshal([]byte(raw), &j); err != nil {
-						t.Fatal(err)
-					}
-					rows[i] = j
+					rows[i] = raw
 				}
 			}
-			return marshal(rows)
+			return fmt.Sprintf(`{"jobs":[%s],"totalCount":%d,"count":%d}`, strings.Join(rows, ","), n, n)
 		},
 		BadRows: map[string]string{
 			"empty title":       bad("title", " "),
 			"bad posted_date":   bad("posted_date", "yesterday"),
 			"other client":      bad("client_code", "intel"),
 			"offsite canonical": bad("meta_data", map[string]any{"canonical_url": "https://evil.example/jobs/5"}),
+			"category a string": bad("category", "Engineering"),
 		},
 	})
 }

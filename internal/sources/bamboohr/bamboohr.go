@@ -100,9 +100,12 @@ type Options struct {
 	// srcutil.DetailRow.Unusable). Nil marks none.
 	Unusable func(k posting.Key) bool
 	// DropListed reports whether the engine drops a posting from what a list
-	// row says before any detail request. Nil drops nothing.
+	// row says of it: its title, the board's company, and its department.
+	// Location and remote are omitted because /careers/list omits country. A
+	// new row it drops is neither fetched nor returned. Nil drops nothing.
 	DropListed func(p posting.Posting) bool
 	// DropListedRemoteKnown, when set, is called instead of DropListed with
+	// the list row's city/state location and remote status plus
 	// remoteKnown=true when the list row already carries a recognised
 	// locationType ("0", "1" or "2") and false when remote status must wait
 	// for the detail endpoint. Nil falls back to DropListed.
@@ -299,7 +302,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		if !ok && s.opt != nil {
 			if s.opt.DropListedRemoteKnown != nil {
-				plan[i].Drop = s.opt.DropListedRemoteKnown(listedPosting(b, j), workSite(string(j.LocationType)) != "")
+				plan[i].Drop = s.opt.DropListedRemoteKnown(listedPostingWithLocation(b, j), workSite(string(j.LocationType)) != "")
 			} else if s.opt.DropListed != nil {
 				plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
 			}
@@ -363,19 +366,29 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return srcutil.Postings(res.Slots), nil
 }
 
-// listedPosting is what a careers/list row says of its job before any detail:
-// the fields DropListed may judge.
+// listedPosting is what a careers/list row reliably says of its job before any
+// detail: the fields DropListed may judge (title, company, and department).
+// Location and Remote are omitted because /careers/list omits country, so
+// location and remote exclusions wait for /careers/{id}/detail.
 func listedPosting(b sources.Board, j listJob) posting.Posting {
-	site := workSite(string(j.LocationType))
-	remote := site == "remote" || (site == "" && j.IsRemote != nil && *j.IsRemote)
 	return posting.Posting{
 		ATS:        posting.BambooHR,
 		Company:    b.Company,
 		Title:      srcutil.Title(j.Name),
-		Location:   srcutil.JoinDistinct(", ", j.Location.City, j.Location.State),
-		Remote:     remote,
 		Department: srcutil.Title(j.DepartmentLabel),
 	}
+}
+
+// listedPostingWithLocation is what a careers/list row says of its job before
+// any detail, including its city/state location (without country) and remote
+// status for completeness-aware DropListedRemoteKnown callers.
+func listedPostingWithLocation(b sources.Board, j listJob) posting.Posting {
+	site := workSite(string(j.LocationType))
+	remote := site == "remote" || (site == "" && j.IsRemote != nil && *j.IsRemote)
+	p := listedPosting(b, j)
+	p.Location = srcutil.JoinDistinct(", ", j.Location.City, j.Location.State)
+	p.Remote = remote
+	return p
 }
 
 // posting maps one detail. Malformed detail fields (empty or invalid
