@@ -162,7 +162,7 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 		}
 	}
 	ev := reviveEvent(rec, p, hash, now, twin, why)
-	stampScrapeSighting(&ev, full, now)
+	clearLegacyScrapeSeenAt(&ev, rec)
 	if twin != "" {
 		if reparents := reparentEvents(l, idx, rec.Key, twin, now, nil); len(reparents) > 0 {
 			evs := make([]ledger.Event, 0, 1+len(reparents))
@@ -231,7 +231,7 @@ func reviveEvent(rec ledger.Record, p posting.Posting, hash string, now time.Tim
 			ann[DuplicateFromKey] = string(posting.Live)
 		}
 	}
-	e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: rec.Key, Status: st, Posting: &p, Annotations: ann}
+	e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: rec.Key, Status: st, Posting: &p, Annotations: ann}
 	gone := rec.Annotations[DuplicateOfKey]
 	if gone != "" {
 		e.Reason = "survivor " + gone + " gone: revived"

@@ -39,7 +39,7 @@ import (
 
 const (
 	// checkpointFormat changes whenever the encoded layout or its meaning does.
-	checkpointFormat = 1
+	checkpointFormat = 2
 	// checkpointSamples bounds the lines checked on top of the last one.
 	checkpointSamples = 32
 	// maxCheckpointBytes bounds a checkpoint read: a file larger than this is
