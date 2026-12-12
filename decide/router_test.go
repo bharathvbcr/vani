@@ -213,6 +213,21 @@ func TestRouterBackendErrorFallsThroughAndAuthDisables(t *testing.T) {
 	}
 }
 
+// A rejected key can turn Serves off (jev does); the disabled backend is still
+// an auth outage, not a structural not_served skip.
+func TestRouterAuthDisabledBeatsUnserved(t *testing.T) {
+	b := &fakeBackend{name: "remote", serves: true, fn: func(context.Context, Question) (Answer, error) {
+		return Answer{}, ErrAuth
+	}}
+	r := NewRouter(b)
+	_, _ = r.Route(context.Background(), twoSlots()) // disables b
+	b.serves = false
+	ra, _ := r.Route(context.Background(), twoSlots())
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.Detail != "auth;backend=remote" {
+		t.Errorf("disabled and unserved: a = %+v", got)
+	}
+}
+
 func TestRouterContainsBackendPanic(t *testing.T) {
 	p := &fakeBackend{name: "p", serves: true, fn: func(context.Context, Question) (Answer, error) { panic("boom") }}
 	good := answering("good", map[string]string{"a": "a1", "b": "b1"})

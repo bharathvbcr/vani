@@ -324,6 +324,25 @@ func TestApplyExclusionsFallbackStopsOnNonBodyErrorAndCancel(t *testing.T) {
 			t.Fatalf("ch=%+v appendCalls=%d, want Reopened=1 appendCalls=1", ch, appendCalls)
 		}
 	})
+
+	t.Run("cancellation on the last fallback append is not reported as success", func(t *testing.T) {
+		l, keys := setupDropped(t, 1)
+		cctx, cancel := context.WithCancel(ctx)
+		hl := &hookLedger{
+			Ledger: l,
+			onBatch: func(context.Context, []ledger.Event) error {
+				return fmt.Errorf("ledger: reopening %s: %w", keys[0], ledger.ErrBodyUnavailable)
+			},
+			onAppend: func(context.Context, ledger.Event) error {
+				cancel()
+				return fmt.Errorf("ledger: reopening %s: %w", keys[0], ledger.ErrBodyUnavailable)
+			},
+		}
+		_, err := ApplyExclusions(cctx, hl, t0.Add(2*time.Hour), DropPolicy{}, nil, nil, nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
 }
 
 // When a description exclusion is active and an evicted body becomes

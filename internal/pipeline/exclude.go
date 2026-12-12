@@ -171,6 +171,8 @@ func ApplyExclusions(ctx context.Context, l ledger.Ledger, now time.Time, p Drop
 					return ch, cerr
 				}
 				switch aerr := l.Append(ctx, e); {
+				case aerr != nil && ctx.Err() != nil:
+					return ch, ctx.Err()
 				case aerr == nil:
 					ch.Reopened++
 				case errors.Is(aerr, ledger.ErrBodyUnavailable):

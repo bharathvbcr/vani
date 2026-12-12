@@ -209,9 +209,12 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 			break
 		}
 		unserved := !b.Serves(q.Task)
-		if unserved || r.isDisabled(i) {
+		disabled := r.isDisabled(i)
+		if unserved || disabled {
+			// An auth-disabled backend is a transient outage even when it also
+			// reports Serves=false (a rejected key turns Serves off): auth wins.
 			detail := "auth"
-			if unserved {
+			if unserved && !disabled {
 				detail = "not_served"
 			}
 			for _, s := range pending {
