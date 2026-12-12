@@ -385,6 +385,13 @@ async function main(): Promise<void> {
     const wrTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayresume.html result");
     const wrResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/workdayresume.html", wrTitle.startsWith("PASS"), wrTitle + (wrTitle.startsWith("PASS") ? "" : `\n${wrResults}`));
+    // 5c'''. Synthetic ATS portal harnesses: Lever, Ashby, iCIMS, and SAP SuccessFactors.
+    for (const harness of ["leverform.html", "ashbyform.html", "icimsform.html", "successfactorsform.html"]) {
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/${harness}` }, pg);
+      const hTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, `test/${harness} result`);
+      const hResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+      check(`test/${harness}`, hTitle.startsWith("PASS"), hTitle + (hTitle.startsWith("PASS") ? "" : `\n${hResults}`));
+    }
     // 5d. The dock keeps clear of Next behind a sticky footer, folds when dragged over it, and returns (test/dockavoid.html).
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/dockavoid.html` }, pg);
     const dkTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 90_000, "test/dockavoid.html result");
