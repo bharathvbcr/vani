@@ -21,10 +21,11 @@ export const PAGE_CSS = [
   "* { box-sizing: border-box; }",
   "[hidden] { display: none !important; }",
   ".stack { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex; flex-direction: column;",
-  "  align-items: flex-end; gap: var(--s2); width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 24px);",
+  "  align-items: flex-end; gap: var(--s2); width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px);",
+  "  overflow-y: auto; overscroll-behavior: contain;",
   "  font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; letter-spacing: -0.005em;",
   "  color: var(--text); pointer-events: none; }",
-  ".stack > * { pointer-events: auto; width: 100%; }",
+  ".stack > * { pointer-events: auto; width: 100%; flex-shrink: 0; }",
   ".stack { transition: right 0.2s cubic-bezier(0.4, 0, 0.2, 1), bottom 0.2s cubic-bezier(0.4, 0, 0.2, 1); }",
   ".stack[data-drag] { transition: none; }",
   // The dock holds the panel and its cards; a folded panel (the pill) is as wide as its header, at the stack's edge.
@@ -66,28 +67,35 @@ export const PAGE_CSS = [
   ".badge-ai { background: var(--ai-bg); color: var(--ai-text); border: 1px solid var(--ai-border); }",
   ".badge-muted { background: var(--surface-active); color: var(--muted); border: 1px solid var(--border); }",
   ".badge-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }",
-  "button { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);",
+  ":where(button) { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);",
   "  background: var(--surface); color: var(--text); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;",
-  "  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1); }",
-  "button:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-hover); }",
-  "button:active:not(:disabled) { background: var(--surface-active); transform: translateY(1px); }",
-  "button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
+  "  max-width: 100%; overflow-wrap: anywhere; transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1); }",
+  ":where(button:hover:not(:disabled)) { background: var(--surface-hover); border-color: var(--border-hover); }",
+  ":where(button:active:not(:disabled)) { background: var(--surface-active); transform: translateY(1px); }",
+  "button:focus-visible, summary:focus-visible, a.stitle:focus-visible, .ssave input[type=\"checkbox\"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
   "button:disabled { opacity: 0.5; cursor: default; }",
   "button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }",
   "button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }",
+  "button.primary:active:not(:disabled) { background: var(--accent-active); border-color: var(--accent-active); }",
   "button.accent { background: var(--ai); color: #fff; border-color: var(--ai); }",
+  "button.accent:hover:not(:disabled) { background: var(--ai-hover); border-color: var(--ai-hover); }",
+  "button.accent:active:not(:disabled) { background: var(--ai-active); border-color: var(--ai-active); }",
   "button.danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }",
-  "button.danger:hover:not(:disabled) { background: var(--danger-fill); color: #fff; }",
-  "button.sm { padding: 3px 8px; font-size: 11px; border-radius: 5px; }",
+  "button.danger:hover:not(:disabled) { background: var(--danger-fill); color: #fff; border-color: var(--danger-fill); }",
+  "button.danger:active:not(:disabled) { background: var(--danger-active); color: #fff; border-color: var(--danger-active); }",
+  "button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-sm); }",
   ".icon-btn { width: 28px; height: 28px; padding: 0; background: var(--bg); color: var(--muted); }",
   ".icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }",
-  ".link-btn { padding: 0; border: none; background: none; color: var(--accent-text); font-size: 11px; }",
+  ".link-btn { min-width: 24px; min-height: 24px; padding: 2px 4px; border: none; background: none; color: var(--accent-text); font-size: 11px; justify-content: flex-start; text-align: left; }",
   ".link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }",
-  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); border: 1px solid rgba(255, 255, 255, 0.35);",
+  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);",
   "  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }",
   "details.card > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); cursor: pointer; list-style: none; }",
   "details.card > summary::-webkit-details-marker { display: none; }",
-  "details.card > ul { margin: var(--s2) 0 0; padding: 0; list-style: none; max-height: 240px; overflow-y: auto; }",
+  "details.card > summary > .card-title { flex: 1; }",
+  "details.card > summary::after { content: \"\"; width: 6px; height: 6px; flex: none; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.15s ease; }",
+  "details.card[open] > summary::after { transform: rotate(45deg); }",
+  "details.card > ul { margin: var(--s2) 0 0; padding: var(--s1); list-style: none; max-height: 240px; overflow-y: auto; }",
   "details.card li { padding: 3px 0; font-size: 12px; color: var(--text); overflow-wrap: anywhere; }",
   "details.card li.more { color: var(--muted); }",
   ".notice { display: flex; flex-direction: column; gap: var(--s2); }",
@@ -95,7 +103,7 @@ export const PAGE_CSS = [
   ".tip { position: fixed; max-width: min(320px, calc(100vw - 16px)); background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius);",
   "  padding: var(--s2) var(--s3); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: var(--s1); align-items: flex-start; }",
   ".tip p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }",
-  "@media (prefers-reduced-motion: reduce) { button, .stack { transition: none; } }",
+  "@media (prefers-reduced-motion: reduce) { button, details.card > summary::after, .stack { transition: none; } }",
   // Rules for the rows the panel's lists hold (questions, drafts, review, scraped jobs) and the overlay.
   ".extra { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }",
   ".extra > :empty { display: none; }",
@@ -117,9 +125,11 @@ export const PAGE_CSS = [
   ".sjob-main { min-width: 0; flex: 1; }",
   ".stitle { display: block; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }",
   "a.stitle:hover { text-decoration: underline; }",
+  "a.stitle:focus-visible { border-radius: var(--radius-xs); outline: 2px solid var(--accent-text); outline-offset: 1px; }",
   ".ssub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
   ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
+  ".ssave input[type=\"checkbox\"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
   ".overlay > .tip { pointer-events: auto; }",
   ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }",
   "dialog.rv-back { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; }",
@@ -127,7 +137,7 @@ export const PAGE_CSS = [
   "dialog.rv-back[open] { display: flex; align-items: center; justify-content: center; }",
   "dialog.rv-back::backdrop { background: rgba(0, 0, 0, 0.5); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
-  ".rv-bar { display: flex; align-items: center; gap: var(--s2); }",
+  ".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }",
   ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }"
 ].join("\n");
 
@@ -438,17 +448,18 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
   const seen = new Set<Element>();
-  let reads = 0;
-  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number): void => {
+  let secondaryReads = 0;
+  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number, shared: boolean): void => {
     let onScreen = 0;
+    let passReads = 0;
     const n = Math.min(list.length, MAX_LOOKED_AT);
-    for (let i = 0; i < n && onScreen < MAX_EXAMINED && reads < readCap && out.length < MAX_AVOID_CONTROLS; i++) {
+    for (let i = 0; i < n && onScreen < MAX_EXAMINED && (shared ? secondaryReads : passReads) < readCap && out.length < MAX_AVOID_CONTROLS; i++) {
       const el = list[i]!;
       if (seen.has(el) || el === host || host.contains(el)) continue;
       const primary = primaryOf(el);
       if (wordedOnly && !primary) continue;
       const r = el.getBoundingClientRect();
-      reads++;
+      if (shared) secondaryReads++; else passReads++;
       seen.add(el);
       if (!(r.width >= 4 && r.height >= 4) || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue;
       onScreen++;
@@ -458,16 +469,16 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
       out.push({ box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, weight: primary ? PRIMARY_WEIGHT : base });
     }
   };
-  pass(Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)), CONTROL_WEIGHT, false, MAX_PRIMARY_RECT_READS);
-  pass(Array.from(doc.querySelectorAll(WORDED_SELECTOR)), CONTROL_WEIGHT, true, MAX_PRIMARY_RECT_READS);
+  pass(Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)), CONTROL_WEIGHT, false, MAX_PRIMARY_RECT_READS, false);
+  pass(Array.from(doc.querySelectorAll(WORDED_SELECTOR)), CONTROL_WEIGHT, true, MAX_PRIMARY_RECT_READS, false);
   if (opts?.primaryOnly) return out;
   if (opts?.currentBox) {
     const maxArea = vw * vh * MAX_CONTROL_SHARE;
     const primaries = boundControls(out).filter(c => (c.box.right - c.box.left) * (c.box.bottom - c.box.top) <= maxArea);
     if (overlapOf(opts.currentBox, primaries).primary <= 0) return out;
   }
-  pass(Array.from(doc.querySelectorAll(BUTTON_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS);
-  pass(Array.from(doc.querySelectorAll(FIELD_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS);
+  pass(Array.from(doc.querySelectorAll(BUTTON_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS, true);
+  pass(Array.from(doc.querySelectorAll(FIELD_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS, true);
   return out;
 }
 
@@ -541,6 +552,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   let full: { width: number; height: number } | null = null;
   let lastChange = 0;
   let destroyed = false;
+  let dirty = true;
   writeRules();
 
   const setSide = (side: Side): void => {
@@ -552,6 +564,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const setYield = (on: boolean): void => {
     if (yielded === on) return;
     yielded = on;
+    dirty = true;
     if (on) stack.setAttribute("data-yield", "");
     else stack.removeAttribute("data-yield");
     // The header button says what a click does: while folded by the kit, it expands.
@@ -569,13 +582,21 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const live = !!view && typeof view.requestAnimationFrame === "function" && typeof MutationObserver === "function" && typeof ResizeObserver === "function";
   const stops: Array<() => void> = [];
 
-  /** The union of what the dock shows: its notices and cards. */
+  /** The union of what the dock shows: its notices and cards, clamped to the visible stack box. */
   const footprint = (): { width: number; height: number } | null => {
     let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
     for (const el of [...Array.from(notices.children), ...Array.from(dock.children)]) {
       const q = el.getBoundingClientRect();
       if (!(q.width > 0 && q.height > 0)) continue;
       l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
+    }
+    if (!(r > l && b > t)) return null;
+    const sr = stack.getBoundingClientRect();
+    if (sr.width > 0 && sr.height > 0) {
+      l = Math.max(l, sr.left);
+      t = Math.max(t, sr.top);
+      r = Math.min(r, sr.right);
+      b = Math.min(b, sr.bottom);
     }
     return r > l && b > t ? { width: r - l, height: b - t } : null;
   };
@@ -602,6 +623,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     if (destroyed) return;
     if (!host.isConnected) { ui.destroy(); return; } // a host the page removed: its observers and timer go with it
     if (dragging || !view || doc.hidden) return;
+    dirty = false;
     const vw = doc.documentElement.clientWidth || view.innerWidth;
     const vh = doc.documentElement.clientHeight || view.innerHeight;
     const size = footprint();
@@ -660,7 +682,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       }
       if (held || folded || yielded) return;
       // A panel being typed in keeps its focus, so it is asked again later; a button's focus moves to the header button.
-      if (typing()) { later(SAFETY_MS); return; }
+      if (typing()) { dirty = true; later(SAFETY_MS); return; }
       if (change()) { keepFocus(); setYield(true); }
       return;
     }
@@ -682,6 +704,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   };
   /** A scroll or resize fires continuously: look at most once per SCROLL_CHECK_MS, and once more when it stops. */
   const throttled = (): void => {
+    dirty = true;
     if (destroyed || doc.hidden) return;
     const wait = lastRun + SCROLL_CHECK_MS - Date.now();
     if (wait <= 0) schedule(); else later(wait);
@@ -695,15 +718,22 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const opt = { capture: true, passive: true } as const;
     view.addEventListener("scroll", throttled, opt);
     view.addEventListener("resize", throttled, opt);
-    const onVisibility = (): void => { if (!doc.hidden) schedule(); };
+    const onVisibility = (): void => { if (!doc.hidden) { dirty = true; schedule(); } };
     doc.addEventListener("visibilitychange", onVisibility);
+    // The safety interval only looks again when something marked the layout dirty, so the shifts no MutationObserver
+    // sees still have to: an image or frame loading (load does not bubble, so capture it at the document), and a CSS
+    // transition or animation ending. Each is throttled like a scroll.
+    const SHIFTS = ["load", "transitionend", "animationend"] as const;
+    for (const t of SHIFTS) doc.addEventListener(t, throttled, opt);
     stops.push(() => {
       view.removeEventListener("scroll", throttled, opt);
       view.removeEventListener("resize", throttled, opt);
       doc.removeEventListener("visibilitychange", onVisibility);
+      for (const t of SHIFTS) doc.removeEventListener(t, throttled, opt);
     });
     let debounce: number | undefined;
     const pageChanged = new MutationObserver(() => {
+      dirty = true;
       if (destroyed || doc.hidden || debounce !== undefined) return;
       debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
     });
@@ -711,12 +741,13 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     watch();
     stops.push(() => { pageChanged.disconnect(); if (debounce !== undefined) view.clearTimeout(debounce); });
     // The dock's own size: notices and cards come and go, and the panel folds.
-    const ownChanged = new MutationObserver(schedule);
+    const markAndSchedule = (): void => { dirty = true; schedule(); };
+    const ownChanged = new MutationObserver(markAndSchedule);
     ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
-    const resized = new ResizeObserver(schedule);
+    const resized = new ResizeObserver(markAndSchedule);
     resized.observe(stack);
     stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
-    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden && footprint()) schedule(); }, SAFETY_MS);
+    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (dirty && !doc.hidden && footprint()) schedule(); }, SAFETY_MS);
     stops.push(() => view.clearInterval(safety));
     stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
     schedule();
@@ -833,6 +864,44 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   (doc.documentElement ?? doc.body).append(host);
   mounted.set(doc, ui);
   return ui;
+}
+
+export interface TipRect { left: number; top: number; bottom: number }
+export interface TipSize { width: number; height: number }
+export interface TipViewport { width: number; height: number }
+
+export const TIP_MARGIN = 10;
+export const TIP_GAP = 6;
+export const TIP_DEFAULT_WIDTH = 260;
+export const TIP_DEFAULT_HEIGHT = 64;
+
+/**
+ * Place a fixed-position tooltip above `rect` (or below when space above is too small),
+ * clamped inside `viewport` with a 10px margin using the tooltip's measured bounds.
+ */
+export function computeTipPosition(
+  rect: TipRect,
+  tip: TipSize,
+  viewport: TipViewport,
+): { left: number; top: number } {
+  const tipWidth = Number.isFinite(tip.width) && tip.width > 0 ? tip.width : TIP_DEFAULT_WIDTH;
+  const tipHeight = Number.isFinite(tip.height) && tip.height > 0 ? tip.height : TIP_DEFAULT_HEIGHT;
+  const vw = Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 0;
+  const vh = Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 0;
+  const rectLeft = Number.isFinite(rect.left) ? rect.left : 0;
+  const rectTop = Number.isFinite(rect.top) ? rect.top : 0;
+  const rectBottom = Number.isFinite(rect.bottom) ? rect.bottom : rectTop;
+
+  let left = rectLeft;
+  if (vw > 0 && left + tipWidth > vw - TIP_MARGIN) left = vw - tipWidth - TIP_MARGIN;
+  if (left < TIP_MARGIN) left = TIP_MARGIN;
+
+  let top = rectTop - tipHeight - TIP_GAP;
+  if (top < TIP_MARGIN) top = rectBottom + TIP_GAP;
+  if (vh > 0 && top + tipHeight > vh - TIP_MARGIN) top = vh - tipHeight - TIP_MARGIN;
+  if (top < TIP_MARGIN) top = TIP_MARGIN;
+
+  return { left, top };
 }
 
 // ---- panel ----
@@ -1069,7 +1138,6 @@ export interface NoticeAction { label: string; onClick: () => void }
 
 export function notice(doc: Document, text: string, primary?: NoticeAction, secondary?: NoticeAction): HTMLElement {
   const el = make(doc, "div", "card notice");
-  el.setAttribute("role", "status");
   el.append(make(doc, "p", "", text));
   if (primary || secondary) {
     const actions = make(doc, "div", "card-actions");
@@ -1104,16 +1172,48 @@ export interface NoticeStack {
   has(key: string): boolean;
 }
 
+function activeInRoot(node: Node): Element | null {
+  const root = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+  if (root && "activeElement" in root) {
+    const active = (root as Document | ShadowRoot).activeElement;
+    if (active) return active;
+  }
+  return node.ownerDocument?.activeElement ?? null;
+}
+
+function buttonLabel(el: Element): string {
+  return (el.getAttribute?.("aria-label") ?? el.textContent ?? "").trim();
+}
+
 /** `layer` is asked for each time a card is put, so a host the page removed and the kit mounted again is the one used. */
 export function createNoticeStack(layer: () => HTMLElement): NoticeStack {
   const slots = new Map<string, HTMLElement>();
   return {
     put(key, card) {
-      slots.get(key)?.remove();
+      const prev = slots.get(key);
+      let hadFocus = false;
+      let focusedLabel = "";
+      if (prev) {
+        const active = activeInRoot(prev);
+        if (active && typeof prev.contains === "function" && prev.contains(active)) {
+          hadFocus = true;
+          focusedLabel = buttonLabel(active);
+        }
+        prev.remove();
+      }
       slots.delete(key);
       if (!card) return;
       layer().append(card);
       slots.set(key, card);
+      if (hadFocus && typeof card.querySelectorAll === "function") {
+        const enabled = Array.from(card.querySelectorAll<HTMLButtonElement>("button")).filter(
+          b => !b.disabled && !b.hasAttribute?.("disabled") && !b.hasAttribute?.("hidden")
+        );
+        const target = (focusedLabel ? enabled.find(b => buttonLabel(b) === focusedLabel) : undefined) ?? enabled[0];
+        if (target && typeof target.focus === "function") {
+          target.focus({ preventScroll: true });
+        }
+      }
     },
     has: key => slots.has(key)
   };

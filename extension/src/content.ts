@@ -46,7 +46,7 @@ import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
-  fillShortcutLabel,
+  computeTipPosition, fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
 import { auditForm, hasUploadedPreview, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
@@ -827,10 +827,16 @@ function getUi(): Ui {
   return u;
 }
 
-/** Tear down the shadow host, timers, and observers once dock, notices, and overlay are all empty. */
+/**
+ * True while a focused field's status is announced: the live region has to outlive its tooltip then. Other announcements
+ * (a notice's text) are left in the live region after their card goes and must not keep an empty host alive.
+ */
+let fieldAnnounced = false;
+
+/** Tear down the shadow host, timers, and observers once dock, notices and overlay are empty and no field status is announced. */
 function destroyIdleUi(): void {
   if (!ui) return;
-  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0) return;
+  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0 || fieldAnnounced) return;
   ui.destroy();
   ui = null;
 }
@@ -932,6 +938,10 @@ const rawNoticePut = notices.put;
 notices.put = (key, card) => {
   rawNoticePut(key, card);
   if (!card) destroyIdleUi();
+  else if (key !== "resume") {
+    const text = card.querySelector("p")?.textContent?.trim();
+    if (text) getUi().announce(text);
+  }
 };
 
 function putNotice(key: string, card: HTMLElement | null): void {
@@ -2310,17 +2320,20 @@ function announceFieldStatus(target: HTMLElement): void {
   if (!fillType || !why) return;
   const label = fillType === "ok" ? "Confident" : "Review";
   getUi().announce(label + ": " + why);
+  fieldAnnounced = true;
 }
 
 function clearFieldAnnouncement(): void {
+  fieldAnnounced = false;
   ui?.announce("");
+  destroyIdleUi();
 }
 
 function showFieldTooltip(target: HTMLElement): void {
   const fillType = target.getAttribute("data-vani-fill");
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
-  hideFieldTooltip();
+  hideFieldTooltip(true);
   const u = getUi();
   const tone: BadgeTone = fillType === "ok" ? "ok" : "rev";
   tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why, tone);
@@ -2334,24 +2347,25 @@ function showFieldTooltip(target: HTMLElement): void {
     if (!tipTarget?.contains(tipTarget.ownerDocument.activeElement)) scheduleHideTooltip();
   });
   u.overlay.append(tipEl);
+  u.placeTip(0, 0);
+  const measured = tipEl.getBoundingClientRect();
   const rect = frameRectInWindow(target, window);
-  const tipWidth = 260;
-  let left = rect.left;
-  if (left + tipWidth > window.innerWidth) left = window.innerWidth - tipWidth - 10;
-  if (left < 10) left = 10;
-  let top = rect.top - 34;
-  if (top < 10) top = rect.bottom + 6;
+  const { left, top } = computeTipPosition(
+    rect,
+    { width: measured.width, height: measured.height },
+    { width: window.innerWidth, height: window.innerHeight },
+  );
   u.placeTip(left, top);
 }
 
-function hideFieldTooltip(): void {
+function hideFieldTooltip(replacing = false): void {
   cancelHideTooltip();
   tipHovered = false;
   tipTarget = null;
   if (!tipEl) return;
   tipEl.remove();
   tipEl = null;
-  destroyIdleUi();
+  if (!replacing) destroyIdleUi();
 }
 
 const tooltipDocs = new WeakSet<Document>();
@@ -2382,9 +2396,8 @@ function wireTooltips(doc: Document): void {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
     if (!target || target === tipDismissedTarget) return;
     cancelHideTooltip();
+    if (!(tipTarget === target && tipEl)) showFieldTooltip(target);
     announceFieldStatus(target);
-    if (tipTarget === target && tipEl) return;
-    showFieldTooltip(target);
   }, true);
   doc.addEventListener("focusout", (e: FocusEvent) => {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
@@ -2402,6 +2415,11 @@ function wireTooltips(doc: Document): void {
     clearFieldAnnouncement();
     e.stopPropagation();
   }, true);
+  const dismissOnMove = (): void => {
+    if (tipEl) hideFieldTooltip();
+  };
+  doc.addEventListener("scroll", dismissOnMove, { capture: true, passive: true });
+  doc.defaultView?.addEventListener("resize", dismissOnMove, { passive: true });
 }
 
 // Real-time reactivity as user types or selects options in form controls
@@ -2457,22 +2475,34 @@ function resumeCard(text: string, actions: readonly OfferAction[], disabled: boo
   return noticeCard(text, actions.map(a => ({ label: a === "recent" ? resumeRecentLabel : RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled, trusted: true })));
 }
 
+let lastResumeBusy = "";
+
 const resumeUi: OfferUi = {
   ask(text, actions, recentLabel) {
     clearTimeout(resumeHide);
+    lastResumeBusy = "";
     resumeActions = actions;
     if (recentLabel) resumeRecentLabel = recentLabel;
     putNotice("resume", resumeCard(text, actions, false));
+    getUi().announce(text);
   },
   busy(text) {
     putNotice("resume", resumeCard(text, resumeActions, true));
+    const base = text.replace(/\s+\d+\s*s$/, "");
+    if (base && base !== lastResumeBusy) {
+      lastResumeBusy = base;
+      getUi().announce(text);
+    }
   },
   done(text) {
+    lastResumeBusy = "";
     putNotice("resume", noticeCard(text));
+    getUi().announce(text);
     clearTimeout(resumeHide);
     resumeHide = setTimeout(() => resumeUi.hide(), 8000);
   },
   hide() {
+    lastResumeBusy = "";
     clearTimeout(resumeHide);
     putNotice("resume", null);
   },
@@ -2528,6 +2558,12 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   u.overlay.append(back);
   const modal = createModalController(back, {
     captureEscape: true,
+    fallbackFocus: () =>
+      ui?.notices.querySelector<HTMLElement>("button:not([disabled])")
+      ?? panelH?.minimize
+      ?? panelH?.close
+      ?? ui?.dock.querySelector<HTMLElement>("button:not([disabled])")
+      ?? null,
     onClose: () => {
       URL.revokeObjectURL(url);
       back.remove();
@@ -2930,3 +2966,5 @@ if (!window.__vaniApply && !coveredByParent()) {
 
   void scheduleScan();
 }
+
+export const __tooltipTest = { wireTooltips, getUi: () => ui, putNotice: (key: string, card: HTMLElement | null) => notices.put(key, card) };

@@ -19,10 +19,14 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // popup.js in the integrated build (484.9 KB and 168.6 KB). The fill lane (#152 contacts over AgentXPC and
   // frame-error classification, #159 async submit confirmation, #102 popup contact concurrency) and the crawler
   // lane then bring the integrated build to content.js 490.9 KB, popup.js 171.9 KB, background.js 120.2 KB
-  // (782.9 KB total), so each ceiling keeps ~10 KB headroom.
-  "content.js": 501 * KB,
+  // (782.9 KB total), so each ceiling keeps ~10 KB headroom. Main at ef1a0d30 built content.js at 496.3 KB; the
+  // ext-ui lane (#270 measured tooltip placement, #278 notice announcements and focus restore, #291, #292 runtime
+  // lifecycle, #337 button states) brings it to 501.1 KB, so the content.js ceiling moves to 512 KB. background.js
+  // was 128.8 KB on that main; #292's deferred boot (re-inject frames when their host is enabled again) brings it to
+  // 130.8 KB, so its ceiling moves to 140 KB.
+  "content.js": 512 * KB,
   "popup.js": 182 * KB,
-  "background.js": 130 * KB,
+  "background.js": 140 * KB,
 };
 const TOTAL_BUDGET_BYTES = 813 * KB;
 

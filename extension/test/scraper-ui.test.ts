@@ -64,7 +64,7 @@ describe("Jobs tab", () => {
     const at = content.indexOf("function renderScrapedDrawer(");
     const drawer = content.slice(at, content.indexOf("/** The save row's crawl button", at));
     // The jobs are a list inside a details card; pageui's rule gives that list its height and scroll, and the save row is a sibling after it.
-    expect(PAGE_CSS).toContain("details.card > ul { margin: var(--s2) 0 0; padding: 0; list-style: none; max-height: 240px; overflow-y: auto; }");
+    expect(PAGE_CSS).toContain("details.card > ul { margin: var(--s2) 0 0; padding: var(--s1); list-style: none; max-height: 240px; overflow-y: auto; }");
     expect(drawer).toContain('list.className = "u"');
     expect(drawer).toContain('saveRow.className = "ssave"');
     expect(drawer).toContain("card.append(list, saveRow)");
