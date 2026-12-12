@@ -155,6 +155,7 @@ describe("attack: page messages carry no url or tabId", () => {
     const sym = { type: "jobRow", [Symbol("url")]: "https://evil.example/" };
     await ask(sym, top);
     for (const m of nativeSent) expect(JSON.stringify(m)).not.toContain("evil.example");
+    nativeSent = []; // the jobRow above may make a legitimate jobFind on a cold cache; the refusals below must send nothing
     expect(refused(await ask({ type: "resumePreview", key: "x" }, top))).toBe(true);
     expect(refused(await ask({ type: "resumePreview", key: undefined }, sub))).toBe(true);
     for (const s of [top, sub]) {

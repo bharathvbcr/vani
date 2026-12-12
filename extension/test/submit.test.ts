@@ -133,6 +133,41 @@ describe("createSubmitTracker", () => {
   });
 });
 
+describe("createSubmitTracker review fixes (#195)", () => {
+  test("a field-edit clear keeps a pending record but lifts an unconfirmed one", async () => {
+    let clock = 1000;
+    const t = createSubmitTracker({ now: () => clock });
+    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    await t.clear(7, { onlyUnconfirmed: true });
+    expect((await t.get(7))?.status).toBe("pending");
+    expect((await t.begin(7, "https://a.example/apply")).ok).toBe(false);
+    await t.markUnconfirmed(7);
+    await t.clear(7, { onlyUnconfirmed: true });
+    expect(await t.get(7)).toBeNull();
+    clock += 1;
+    // A navigation or tab close still clears a pending record.
+    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    await t.clear(7);
+    expect(await t.get(7)).toBeNull();
+  });
+
+  test("a failed save keeps the reservation visible even when a later load succeeds with older state", async () => {
+    let persisted: Record<string, SubmitRecord> = {};
+    let failSave = true;
+    const store: SubmitStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { if (failSave) throw new Error("quota"); persisted = structuredClone(v); },
+    };
+    const t = createSubmitTracker({ now: () => 1000, store });
+    expect(await t.begin(3, "https://a.example/apply")).toEqual({ ok: true });
+    // The store never saw the record, but the worker must not admit a second submit.
+    expect((await t.begin(3, "https://a.example/apply")).ok).toBe(false);
+    failSave = false;
+    await t.markUnconfirmed(3);
+    expect(persisted["3"]?.status).toBe("unconfirmed");
+  });
+});
+
 describe("waitForConfirmation", () => {
   test("returns true immediately when confirmation text is already visible", async () => {
     const doc = { body: { innerText: "Thank you for your application!" } } as unknown as Document;

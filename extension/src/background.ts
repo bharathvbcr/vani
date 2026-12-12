@@ -1327,7 +1327,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true };
     }
     case "submitClear": {
-      await submitTracker.clear(ctx.tabId);
+      // A field edit lifts an unconfirmed lock only; a submit still pending in another frame stays locked.
+      await submitTracker.clear(ctx.tabId, { onlyUnconfirmed: true });
       return { ok: true };
     }
     case "attachResume": {

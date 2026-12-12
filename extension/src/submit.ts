@@ -49,8 +49,9 @@ export interface SubmitTracker {
   markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string): Promise<void>;
   /** Atomically clear and return the tab's live record once confirmation is detected. */
   confirm(tabId: number | undefined): Promise<SubmitRecord | null>;
-  /** Clear any record for `tabId` (user edited a field, navigated to another posting, or closed the tab). */
-  clear(tabId: number | undefined): Promise<void>;
+  /** Clear any record for `tabId` (navigated to another posting, or closed the tab). With `onlyUnconfirmed`
+   *  (a field edit), a pending record is kept: an edit in one frame must not lift another frame's in-flight lock. */
+  clear(tabId: number | undefined, opts?: { onlyUnconfirmed?: boolean }): Promise<void>;
 }
 
 /**
@@ -64,6 +65,8 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   let memory: Record<string, SubmitRecord> = {};
   const store: SubmitStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
   let cache: Record<string, SubmitRecord> = {};
+  /** True while the last save failed: the store then lags this worker's state, so reads serve the cache. */
+  let unsaved = false;
   const locked = createLock();
 
   const slot = (tabId: number | undefined): string | null =>
@@ -71,7 +74,10 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
 
   async function read(): Promise<Record<string, SubmitRecord>> {
     let m: Record<string, SubmitRecord>;
-    try { m = await store.load(); } catch { m = cache; }
+    if (unsaved) m = cache;
+    else {
+      try { m = await store.load(); } catch { m = cache; }
+    }
     const live: Record<string, SubmitRecord> = {};
     const t = now();
     for (const [k, e] of Object.entries(m ?? {})) {
@@ -91,7 +97,12 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   async function write(m: Record<string, SubmitRecord>): Promise<void> {
     const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_SUBMIT_RECORDS);
     cache = Object.fromEntries(keep);
-    try { await store.save(cache); } catch { /* the in-memory copy still serves this worker */ }
+    try {
+      await store.save(cache);
+      unsaved = false;
+    } catch {
+      unsaved = true; // the in-memory copy serves this worker's reads until a save succeeds
+    }
   }
 
   return {
@@ -153,12 +164,12 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
         return prev;
       });
     },
-    async clear(tabId) {
+    async clear(tabId, opts) {
       const k = slot(tabId);
       if (k === null) return;
       await locked(async () => {
         const m = await read();
-        if (k in m) {
+        if (k in m && !(opts?.onlyUnconfirmed && m[k]!.status === "pending")) {
           delete m[k];
           await write(m);
         }
