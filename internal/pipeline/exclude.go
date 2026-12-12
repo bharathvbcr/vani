@@ -139,6 +139,15 @@ func ApplyExclusions(ctx context.Context, l ledger.Ledger, now time.Time, p Drop
 			Annotations: map[string]string{AnnExcluded: ch.Reasons[i]}, Reason: ch.Reasons[i]})
 	}
 	for _, r := range letBack(&ch, recs, p, now, sc) {
+		if r.BodyEvicted {
+			// Immediate reopens read the evicted body back during AppendBatch;
+			// verify readability first so one unreadable record does not fail
+			// the whole batch and abort the run when needsDesc is false.
+			if r = ledger.Full(l, r); r.BodyEvicted {
+				ch.BodyUnavailable++
+				continue
+			}
+		}
 		evs = append(evs, reopenEvent(r, now, reasonExclusionDrop))
 	}
 	ch.Reopened = len(evs) - len(ch.Drop)
