@@ -12,8 +12,8 @@ import (
 
 // Event is one immutable ledger line.
 type Event struct {
-	V      int            `json:"v"` // schema version, currently 1
-	At     time.Time      `json:"at"`
+	V  int       `json:"v"` // schema version, currently 1
+	At time.Time `json:"at"`
 	// SeenAt is set when the event records an external sighting of the posting
 	// on a board or scraped page. Non-sighting pipeline mutations leave it zero
 	// so fold advances LastEvent without moving LastSeenAt.
