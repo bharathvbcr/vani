@@ -13,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
+	"github.com/bharathvbcr/Vani/internal/sources/apple"
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
@@ -79,6 +80,7 @@ func TestAdapterStatsReachTheBoardFetch(t *testing.T) {
 		"smartrecruiters": {smartRecruitersFetch(smartrecruiters.Stats{Deferred: 2, Gone: 3, Short: 5}), boardFetch{Deferred: 2, Gone: 3, Short: 5}},
 		"eightfold":       {eightfoldFetch(eightfold.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Short: 5, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Short: 5, Unanswered: 1}},
 		"oraclehcm":       {oracleFetch(oraclehcm.Stats{Deferred: 2, Gone: 3, Short: 5}), boardFetch{Deferred: 2, Gone: 3, Short: 5}},
+		"apple":           {appleFetch(apple.Stats{Deferred: 2, Gone: 3, Short: 5, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Short: 5, Unanswered: 1}},
 		"ibm":             {ibmFetch(ibm.Stats{Listed: 9, Short: 5}), boardFetch{Short: 5}},
 		"dice":            {diceFetch(dice.Stats{Listed: 9, Deferred: 2, Gone: 3, Prefiltered: 4, Tolerated: 5, Unanswered: 1, Windowed: true}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Short: 5, Unanswered: 1, Windowed: true}},
 		// Tolerated reaches Short; the other counted-versus-read diagnostics are for the run log only.
