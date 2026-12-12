@@ -2340,15 +2340,28 @@ export function placeOrder(seq: readonly number[], levels: readonly number[]): n
  * after it, and a state to just after the last country or county (placeOrder). `opts.matches` (from coverageOf) lets
  * the page's matches be computed once: a ref found in it is not matched again.
  */
+/** Single-element native text or textarea control that writeSupplied can write directly. */
+function isPlainNativeText(ref: FieldRef): boolean {
+  if (ref.els.length !== 1 || (ref.widget !== "native" && ref.widget !== undefined)) return false;
+  const el = ref.els[0];
+  if (!el) return false;
+  if (el.localName === "textarea") return true;
+  if (el.localName !== "input") return false;
+  if (ref.info.kind === "radio" || ref.info.kind === "checkbox") return false;
+  const type = ((el as HTMLInputElement).type || "").toLowerCase();
+  return type !== "radio" && type !== "checkbox" && type !== "date" && type !== "month" && type !== "file" && type !== "password";
+}
+
 /** Write a contact value the host supplied. The outline names the key, never the value. */
-async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: string): Promise<{ outcome: FillOutcome; written?: Written }> {
+async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: string, overwrite = false): Promise<{ outcome: FillOutcome; written?: Written }> {
   const label = ref.info.label;
   const no = (outcome: FillOutcome) => ({ outcome });
   if (ref.manual) return no({ label, filled: false, reason: "manual", key });
   if (ref.els.some(e => !e.isConnected)) return no({ label, filled: false, reason: "detached", key });
   const el = ref.els[0];
   if (!el || ref.els.length !== 1 || (ref.widget !== "native" && ref.widget !== undefined)) return no({ label, filled: false, reason: "manual", key });
-  if (hasValue(ref)) return no({ label, filled: false, reason: "has_value", key });
+  if (el.localName !== "input" && el.localName !== "textarea") return no({ label, filled: false, reason: "manual", key });
+  if (!overwrite && hasValue(ref)) return no({ label, filled: false, reason: "has_value", key });
   fillTouching(ref);
   const seq0 = personSeq;
   let before: string[] = [];
@@ -2359,7 +2372,12 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
     mark(ref, true, long);
     return no({ label, filled: false, reason: "too_long", detail: long, key });
   }
-  const kept = keptResult(await writeKept(el as HTMLInputElement, text, textKept));
+  let kept: ReturnType<typeof keptResult>;
+  try {
+    kept = keptResult(await writeKept(el as HTMLInputElement | HTMLTextAreaElement, text, textKept));
+  } catch {
+    return no({ label, filled: false, reason: "manual", code: "fill_error", key });
+  }
   if (!kept.ok) return no({ label, filled: false, reason: kept.reason ?? "manual", ...(kept.detail ? { detail: kept.detail } : {}), key });
   mark(ref, review, review ? "a model chose this contact key" : "contact");
   return {
@@ -2416,10 +2434,10 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
       const got = await opts.contacts.get(catalog);
       if (calls) { calls.get++; calls.getMs += Math.max(0, now() - t0); }
       if (got.status === "value" && got.text) {
-        // A dropdown or search-as-you-type picker takes the contact as one of its own options, chosen and read back
-        // like a saved answer; typing it into the picker's box would leave nothing selected.
-        const t = ref.widget === "native" || ref.widget === undefined
-          ? await writeSupplied(ref, got.text, false, catalog)
+        // A dropdown, native select, or non-text control takes the contact through fillTracked (setSelect, setGroup, etc.)
+        // like a saved answer; writeSupplied only handles plain single-element native text and textarea inputs.
+        const t = isPlainNativeText(ref)
+          ? await writeSupplied(ref, got.text, false, catalog, opts.overwrite === true)
           : await fillTracked(ref, contactMatch(ref.info, catalog, got.text), opts);
         if (t.written) written.push(t.written);
         return t.outcome;
@@ -2452,7 +2470,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
         if (choice.absent) { jarvisAbsent = true; if (budget) budget.absent = true; }
       }
       if (choice.status === "filled" && choice.text && choice.key) {
-        const t = await writeSupplied(ref, choice.text, true, choice.key);
+        const t = await writeSupplied(ref, choice.text, true, choice.key, opts.overwrite === true);
         if (t.written) written.push(t.written);
         return t.outcome;
       }
@@ -2472,7 +2490,11 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
     const seq = [false, true].flatMap(wave => refs.flatMap((r, i) => take(i) && driven(r) === wave ? [i] : []));
     for (const i of placeOrder(seq, levels)) {
       const t0 = now();
-      out[i] = await one(refs[i]!);
+      try {
+        out[i] = await one(refs[i]!);
+      } catch {
+        out[i] = { label: refs[i]!.info.label, filled: false, reason: "manual", code: "fill_error" };
+      }
       ms[i] = Math.max(0, now() - t0);
       if (!wroteFirst && out[i]!.filled) {
         wroteFirst = true;
