@@ -250,7 +250,9 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 // drainDeferredNotes runs the bounded pre-advance drain pass over scored
 // postings deferred by an earlier day's notes budget. When the notes budget is
 // already exhausted or cannot be read, it fails closed and skips the pass with
-// zero postings attempted.
+// zero postings attempted. Non-cancellation errors from pipeline.Advance are
+// logged as warnings and absorbed so the main advance phase still runs; context
+// cancellation is propagated to abort the run.
 func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner) (pipeline.AdvanceReport, error) {
 	if err := ctx.Err(); err != nil {
 		return pipeline.AdvanceReport{}, err
@@ -259,6 +261,9 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 		return pipeline.AdvanceReport{}, nil
 	}
 	if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return pipeline.AdvanceReport{}, ctxErr
+		}
 		if !errors.Is(err, decide.ErrBudget) {
 			w.warnf("notes drain skipped: budget unreadable: %v", err)
 		}
@@ -277,13 +282,18 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 		return pipeline.AdvanceReport{}, nil
 	}
 	rep, err := pipeline.Advance(ctx, plan, pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
-	if err != nil {
+	if ctxErr := ctx.Err(); ctxErr != nil {
 		if plan.Workers > 1 {
 			rep.Workers = plan.Workers
 		}
 		pipeline.FillFunnelReport(&rep, runner, w.warnf)
+		return rep, ctxErr
 	}
-	return rep, err
+	if err != nil {
+		w.warnf("notes drain failed (continuing to main advance): %v", err)
+		return rep, nil
+	}
+	return rep, nil
 }
 
 // visibilityOptions builds the pipeline visibility options for this wired app
