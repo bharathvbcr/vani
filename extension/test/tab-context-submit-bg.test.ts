@@ -2,7 +2,7 @@
 // and redirect-aware submit tracking (in-page confirmation, full-page POST redirect, unconfirmed lock,
 // passive Mark Applied resumption without auto-marking, and TTL auto-expiry across worker restarts).
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { SUBMIT_PENDING_TTL_MS } from "../src/submit";
+import { SUBMIT_PENDING_TTL_MS, SUBMIT_REDIRECT_WAIT_MS } from "../src/submit";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 type UpdatedCb = (tabId: number, info: { status?: string; url?: string }) => void;
@@ -276,6 +276,112 @@ describe("redirect-aware submit tracking", () => {
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const afterExpiry = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
     expect(afterExpiry.ok).toBe(true);
+  });
+
+  test("cross-origin ATS iframe reload wakes pendingSubmitWaiters via frameReady, prioritizes submitting frame, and confirms", async () => {
+    const HOST_URL = "https://careers.acme.com/jobs/42";
+    const ATS_IFRAME = "https://boards.greenhouse.io/acme/jobs/42";
+    const ATS_CONFIRM = "https://boards.greenhouse.io/acme/jobs/42/confirmation";
+    tabsById = [{ id: 7, url: HOST_URL }];
+    nativeReply = m => (m.op === "jobFind" && (m.url === ATS_IFRAME || m.url === HOST_URL) ? TRACKED : { found: false });
+
+    const topSender = { tab: { id: 7, url: HOST_URL }, frameId: 0, url: HOST_URL, origin: "https://careers.acme.com" };
+    const iframeSender = { tab: { id: 7, url: HOST_URL }, frameId: 4, url: ATS_IFRAME, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, topSender);
+    await ask({ type: "frameReady" }, iframeSender);
+
+    const checkedFrames: number[] = [];
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        if (frameId === 0) return { sent: false, code: "controls", detail: "Expected one submit control, found none." };
+        return ask({ type: "submitBegin", url: ATS_IFRAME }, iframeSender).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") {
+        checkedFrames.push(frameId);
+        return { confirmed: frameId === 4 };
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+
+    // Static host page never fires tabs.onUpdated; only the cross-origin ATS iframe reloads and sends frameReady.
+    await ask({ type: "frameReady" }, { ...iframeSender, url: ATS_CONFIRM });
+
+    const res = await submitPromise;
+    expect(res).toEqual({ sent: true });
+    // Priority query hit frame 4 first and confirmed without needing to query frame 0.
+    expect(checkedFrames).toEqual([4]);
+    expect(tabSent.some(s => (s.msg as { type?: string }).type === "appliedShow")).toBe(true);
+    expect(jobMarks().length).toBe(0);
+  });
+
+  test("frameReady confirms a pending iframe submit even when no waiter is active (popup closed / worker restarted)", async () => {
+    const HOST_URL = "https://careers.acme.com/jobs/42";
+    const ATS_IFRAME = "https://jobs.lever.co/acme/42";
+    tabsById = [{ id: 7, url: HOST_URL }];
+    nativeReply = m => (m.op === "jobFind" && m.url === ATS_IFRAME ? { ...TRACKED, url: ATS_IFRAME } : { found: false });
+
+    const iframeSender = { tab: { id: 7, url: HOST_URL }, frameId: 5, url: ATS_IFRAME, origin: "https://jobs.lever.co" };
+    await ask({ type: "submitBegin", url: ATS_IFRAME }, iframeSender);
+
+    // Submitting frameId 5 is gone; reload creates a new frameId 6 that reports frameReady and confirms.
+    const checkedFrames: number[] = [];
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "checkConfirm") {
+        checkedFrames.push(frameId);
+        if (frameId === 5) throw new Error("Could not establish connection. Receiving end does not exist.");
+        return { confirmed: frameId === 6 };
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    await ask({ type: "frameReady" }, { ...iframeSender, frameId: 6, url: `${ATS_IFRAME}/thanks` });
+    await new Promise(r => setTimeout(r, 30));
+
+    expect(checkedFrames[0]).toBe(5);
+    expect(checkedFrames).toContain(6);
+    expect(tabSent.some(s => (s.msg as { type?: string }).type === "appliedShow")).toBe(true);
+    expect(jobMarks().length).toBe(0);
+    // Lock was cleared on confirmation.
+    const nextBegin = await ask({ type: "submitBegin", url: ATS_IFRAME }, iframeSender) as { ok: boolean };
+    expect(nextBegin.ok).toBe(true);
+  });
+
+  test("slow redirect exceeding waitUntil reads live pending record, marks unconfirmed, and blocks duplicate clicks", async () => {
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          // Advance virtual clock near waitUntil so the wait window elapses quickly while still < expires.
+          clock += SUBMIT_REDIRECT_WAIT_MS - 25;
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") return { confirmed: false };
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {}) as { sent: boolean; code?: string };
+    expect(res.sent).toBe(false);
+    expect(res.code).toBe("unconfirmed");
+
+    // Duplicate click is now blocked by the unconfirmed lock with a fresh TTL.
+    tabSent = [];
+    const dup = await ask({ type: "submitPage", armed: true, tabId: 7 }, {}) as { sent: boolean; code?: string };
+    expect(dup.sent).toBe(false);
+    expect(dup.code).toBe("unconfirmed");
+    expect(tabSent.length).toBe(0);
   });
 
   test("Chrome 102+ message channel closed during submitPage does not re-inject content.js or resend submitPage", async () => {
