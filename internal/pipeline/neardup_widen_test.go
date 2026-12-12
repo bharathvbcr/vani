@@ -811,3 +811,147 @@ func TestNearDupCutTitleLookupIsForEmployerPostings(t *testing.T) {
 		}
 	}
 }
+
+// A Himalayas 80-character title cut inside an unclosed bracket still finds an
+// identical 80-character employer title: titleMatches keeps the higher overlap
+// of the served title and the words before the open bracket.
+func TestNearDupOpenBracketExactTwinFolds(t *testing.T) {
+	jd := words("duty", 100)
+	src := "Gadget Modeling Engineer, Synthetic Inference Fabric (Senior Staff Principal Lead Architect)"
+	cut := cutTitle(t, src, 80)
+	if !strings.HasSuffix(cut, "(Senior Staff Principal Lea") {
+		t.Fatalf("cut %q", cut)
+	}
+	l := openLedger(t)
+	own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", cut, "Santa Clara, CA", jd, t0, posting.Digested)
+	copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", cut, "Santa Clara, CA", jd, t1, posting.Digested)
+	rep := annotate(t, l, t1, NearDupOptions{})
+	wantDuplicate(t, l, copyK, own)
+	if r := rec(t, l, copyK); r.Annotations[AnnDupMethod] != DupMethodShingle || r.Annotations[AnnDupWidened] != "" {
+		t.Fatalf("annotations %v", r.Annotations)
+	}
+	if rep.Duplicates != 1 || rep.TitleWidened != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+	rerunWritesNothing(t, l, NearDupOptions{})
+}
+
+// A Himalayas cut title folds onto a longer employer title under a related
+// company name, carrying both company and title in dup.widened, and never
+// writes dup.candidate_of or dup.sibling_of when waiting or kept.
+func TestNearDupRelatedCompanyCutTitleFolds(t *testing.T) {
+	jd := words("duty", 100)
+	full := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2027"
+	spaced := "Widget System Software Engineer, Rendering and Pipeline Tune - Campus Graduates 2027 Start"
+	bracket := "Gadget Modeling Engineer, Synthetic Inference Fabric and Layout (Senior / Principal)"
+	for _, tc := range []struct {
+		name, kind, coBoard, coEmp, copyTitle, ownTitle string
+		copyLoc, ownLoc, copyText, ownText              string
+		wantWidened                                     string
+	}{
+		{"80 runes, related company", "hm", "Acme Systems", "Acme", cutTitle(t, full, 80), full,
+			"Santa Clara, CA", "Santa Clara, CA", jd, jd, "company,title"},
+		{"79 runes trimmed, related company", "hm", "Acme Systems", "Acme", cutTitle(t, spaced, 80), spaced,
+			"Santa Clara, CA", "Santa Clara, CA", jd, jd, "company,title"},
+		{"cut inside bracket, related company", "hm", "Acme Systems", "Acme", cutTitle(t, bracket, 80), bracket,
+			"Santa Clara, CA", "Santa Clara, CA", jd, jd, "company,title"},
+		{"all four widenings at once", "hm", "Snapchat", "Snap", cutTitle(t, full, 80), full,
+			"Washington, USA", "Bellevue, Washington; Sunnyvale, California", words("wrapper", 60) + jd, jd, "company,place,text,title"},
+		{"Dice 80-rune prefix under related company does not fold", "dc", "Acme Systems", "Acme", cutTitle(t, full, 80), full,
+			"Santa Clara, CA", "Santa Clara, CA", jd, jd, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			own := ndPut(t, l, boardKey(t, "gh", "1"), tc.coEmp, tc.ownTitle, tc.ownLoc, tc.ownText, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, tc.kind, "1"), tc.coBoard, tc.copyTitle, tc.copyLoc, tc.copyText, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if tc.wantWidened == "" {
+				if rep.Duplicates != 0 || rep.TitleWidened != 0 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantStatus(t, l, copyK, posting.Digested)
+				wantNoDupAnnotations(t, l, copyK)
+				return
+			}
+			wantWidened(t, l, copyK, own, tc.wantWidened)
+			if rep.Duplicates != 1 || rep.CompanyWidened != 1 || rep.TitleWidened != 1 {
+				t.Fatalf("report %+v", rep)
+			}
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+	}
+	t.Run("waiting and worked-on write no candidate or sibling annotation", func(t *testing.T) {
+		all := func(posting.Key, posting.Key) bool { return true }
+		for _, tc := range []struct {
+			name      string
+			ownStatus posting.Status
+			opt       NearDupOptions
+			wantWait  bool
+			wantKept  bool
+		}{
+			{"survivor not digested", posting.Live, NearDupOptions{}, true, false},
+			{"worked on", posting.Digested, NearDupOptions{WorkedOn: all}, false, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				ndPut(t, l, boardKey(t, "gh", "1"), "Acme", full, "Santa Clara, CA", jd, t0, tc.ownStatus)
+				copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme Systems", cutTitle(t, full, 80), "Santa Clara, CA", jd, t1, posting.Digested)
+				rep := annotate(t, l, t1, tc.opt)
+				if rep.Duplicates != 0 || (rep.DigestedBoardWaiting == 1) != tc.wantWait || (rep.DigestedBoardKept == 1) != tc.wantKept {
+					t.Fatalf("report %+v", rep)
+				}
+				wantStatus(t, l, copyK, posting.Digested)
+				wantNoDupAnnotations(t, l, copyK)
+				rerunWritesNothing(t, l, tc.opt)
+			})
+		}
+	})
+}
+
+// relatedMatches reads both exact-role and cut-title groups for a related
+// company without double-counting that company against NearDupRelatedMaxNames,
+// deduplicates returned indices, and shares NearDupMaxCandidates across both.
+func TestRelatedMatchesCutTitleIndex(t *testing.T) {
+	full := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2027"
+	cut := cutTitle(t, full, 80)
+	mk := func(k posting.Key, co, title string) *dupRec {
+		return &dupRec{
+			rec:     ledger.Record{Key: k, Posting: posting.Posting{Title: title}},
+			company: looseCompany(co), role: roleTitle(title), tier: tierOf(k),
+		}
+	}
+	recs := []*dupRec{
+		mk(boardKey(t, "gh", "1"), "Acme", cut),
+		mk(boardKey(t, "gh", "2"), "Acme", full),
+		mk(boardKey(t, "gh", "3"), "Acme Labs", full),
+		mk(boardKey(t, "hm", "1"), "Acme Systems", cut),
+	}
+	markCutTitles(recs, nil)
+	if !recs[3].cutOK {
+		t.Fatal("expected cutOK on Himalayas posting")
+	}
+	idx := buildRelIndex(recs)
+	got, capped, skipped := relatedMatches(recs[3], 3, recs, idx)
+	var js []int
+	for _, m := range got {
+		js = append(js, m.j)
+	}
+	if !reflect.DeepEqual(js, []int{0, 1, 2}) || capped || skipped {
+		t.Fatalf("relatedMatches = %v capped %v skipped %v, want [0 1 2] false false", js, capped, skipped)
+	}
+
+	// Shared NearDupMaxCandidates across exact-role and cut-title groups.
+	var many []*dupRec
+	half := NearDupMaxCandidates/2 + 5
+	for i := range half {
+		many = append(many, mk(boardKey(t, "gh", fmt.Sprintf("e%d", i)), "Acme", cut))
+		many = append(many, mk(boardKey(t, "gh", fmt.Sprintf("c%d", i)), "Acme", full))
+	}
+	subj := mk(boardKey(t, "hm", "x"), "Acme Systems", cut)
+	many = append(many, subj)
+	markCutTitles(many, nil)
+	got, capped, skipped = relatedMatches(subj, len(many)-1, many, buildRelIndex(many))
+	if len(got) != NearDupMaxCandidates || !capped || skipped || got[0].j != 0 || got[len(got)-1].j != NearDupMaxCandidates-1 {
+		t.Fatalf("shared cap: len=%d capped=%v skipped=%v", len(got), capped, skipped)
+	}
+}

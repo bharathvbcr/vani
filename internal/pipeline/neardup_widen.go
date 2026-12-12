@@ -124,21 +124,24 @@ func squashPrefix(s string) string {
 	return q
 }
 
-// relKey is a related-company index key: a role title and either one word of
-// the company ("w" kind) or its squashPrefix ("p" kind).
+// relKey is a related-company index key: a role title (or, when cut is true,
+// a folded cut-title head) and either one word of the company ("w" kind) or
+// its squashPrefix ("p" kind).
 type relKey struct {
 	role, part string
 	prefix     bool
+	cut        bool
 }
 
-// relKeys are a company's index keys under role.
-func relKeys(role, company string) []relKey {
+// relKeys are a company's index keys under role (exact role when cut is false,
+// folded cut-title head when cut is true).
+func relKeys(role, company string, cut bool) []relKey {
 	ws := strings.Fields(company)
 	ks := make([]relKey, 0, len(ws)+1)
 	for _, w := range ws {
-		ks = append(ks, relKey{role: role, part: w})
+		ks = append(ks, relKey{role: role, part: w, cut: cut})
 	}
-	return append(ks, relKey{role: role, part: squashPrefix(company), prefix: true})
+	return append(ks, relKey{role: role, part: squashPrefix(company), prefix: true, cut: cut})
 }
 
 // NearDupRelatedMaxNames is the most distinct employer names a related-company
@@ -169,31 +172,57 @@ type relIndex struct {
 }
 
 // buildRelIndex indexes the employer postings of recs (in rank order) by role
-// and company part, for relatedMatches. Every related pair shares a key: two
+// and company part, for relatedMatches. When any record has cutOK, employer
+// titles longer than a needed titleCutRunes length are also indexed by their
+// folded cut-title head with cut: true. Every related pair shares a key: two
 // names with a word in common share that word, and two equal or
 // prefix-related once squashed share the squashPrefix. Each key holds at most
 // NearDupRelatedMaxNames groups; its group lookup is bounded by that.
 func buildRelIndex(recs []*dupRec) relIndex {
 	ix := relIndex{groups: map[relKey][]relGroup{}, wide: map[relKey]bool{}}
+	var cutLens []int
+	minCutLen := 0
+	for _, r := range recs {
+		if r.cutOK {
+			if n, ok := titleCutRunes[r.rec.Key.ATS()]; ok && !slices.Contains(cutLens, n) {
+				cutLens = append(cutLens, n)
+				if minCutLen == 0 || n < minCutLen {
+					minCutLen = n
+				}
+			}
+		}
+	}
+	add := func(k relKey, i int, company string) {
+		if ix.wide[k] {
+			return
+		}
+		gs := ix.groups[k]
+		switch n := slices.IndexFunc(gs, func(g relGroup) bool { return g.name == company }); {
+		case n >= 0:
+			if l := gs[n].idx; l[len(l)-1] != i {
+				gs[n].idx = append(l, i)
+			}
+		case len(gs) >= NearDupRelatedMaxNames:
+			ix.wide[k] = true
+			delete(ix.groups, k)
+		default:
+			ix.groups[k] = append(gs, relGroup{name: company, idx: []int{i}})
+		}
+	}
 	for i, r := range recs {
 		if r.tier != tierEmployer || r.company == "" || r.role == "" {
 			continue
 		}
-		for _, k := range relKeys(r.role, r.company) {
-			if ix.wide[k] {
-				continue
-			}
-			gs := ix.groups[k]
-			switch n := slices.IndexFunc(gs, func(g relGroup) bool { return g.name == r.company }); {
-			case n >= 0:
-				if l := gs[n].idx; l[len(l)-1] != i {
-					gs[n].idx = append(l, i)
+		for _, k := range relKeys(r.role, r.company, false) {
+			add(k, i, r.company)
+		}
+		if len(cutLens) > 0 && len(r.rec.Posting.Title) > minCutLen {
+			for _, n := range cutLens {
+				if head, longer := cutTitleHead(r.rec.Posting.Title, n); longer && head != "" {
+					for _, k := range relKeys(head, r.company, true) {
+						add(k, i, r.company)
+					}
 				}
-			case len(gs) >= NearDupRelatedMaxNames:
-				ix.wide[k] = true
-				delete(ix.groups, k)
-			default:
-				ix.groups[k] = append(gs, relGroup{name: r.company, idx: []int{i}})
 			}
 		}
 	}
@@ -201,50 +230,71 @@ func buildRelIndex(recs []*dupRec) relIndex {
 }
 
 // relatedMatches are the employer postings ranked before job-board posting a
-// with a's role under a related company name (relatedCompany), in rank order,
-// at most NearDupMaxCandidates of them; capped says some were left out. Any
-// other posting has none. skipped says the guard left some of the lookup out:
-// a wide index key, or a name related to more than NearDupRelatedMaxNames
-// employer names, which then returns no match at all. Every loop is bounded
-// before its per-entry work: a's keys, at most NearDupRelatedMaxNames names a
-// key, one relatedCompany per name, and at most NearDupMaxCandidates+1
-// postings a name. The cap keeps the highest ranked rather than the closest:
-// with at most NearDupRelatedMaxNames names of one role, a capped list is one
-// employer posting the role more than NearDupMaxCandidates times.
+// with a's role (or, when a.cutOK is true, whose title is longer than a's cut
+// and starts with it) under a related company name (relatedCompany), in rank
+// order, at most NearDupMaxCandidates of them; capped says some were left out.
+// Any other posting has none. skipped says the guard left some of the lookup
+// out: a wide index key, or a name related to more than NearDupRelatedMaxNames
+// employer names across both lookups, which then returns no match at all.
+// Every loop is bounded before its per-entry work: a's keys, at most
+// NearDupRelatedMaxNames names a key, one relatedCompany per name, and at most
+// NearDupMaxCandidates+1 postings a name. The cap keeps the highest ranked
+// rather than the closest: with at most NearDupRelatedMaxNames names of one
+// role, a capped list is one employer posting the role more than
+// NearDupMaxCandidates times.
 func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
 	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
 		return nil, false, false
 	}
-	var names []string
-	related := 0
-	for _, k := range relKeys(a.role, a.company) {
-		if ix.wide[k] {
-			skipped = true
-			continue
+	var relNames, nonRelNames []string
+	scan := func(keys []relKey) bool {
+		var passNames []string
+		for _, k := range keys {
+			if ix.wide[k] {
+				skipped = true
+				continue
+			}
+			for _, g := range ix.groups[k] {
+				if slices.Contains(passNames, g.name) {
+					continue
+				}
+				passNames = append(passNames, g.name)
+				if slices.Contains(nonRelNames, g.name) {
+					continue
+				}
+				if !slices.Contains(relNames, g.name) {
+					if !relatedCompany(a.company, g.name) {
+						nonRelNames = append(nonRelNames, g.name)
+						continue
+					}
+					if len(relNames) >= NearDupRelatedMaxNames {
+						return true
+					}
+					relNames = append(relNames, g.name)
+				}
+				for n, j := range g.idx {
+					if j >= i || n > NearDupMaxCandidates {
+						break
+					}
+					if recs[j].rec.Key == a.rec.Key {
+						continue // never its own survivor (a key listed twice)
+					}
+					out = append(out, dupMatch{j: j})
+				}
+			}
 		}
-		for _, g := range ix.groups[k] {
-			if slices.Contains(names, g.name) {
-				continue
-			}
-			names = append(names, g.name)
-			if !relatedCompany(a.company, g.name) {
-				continue
-			}
-			if related++; related > NearDupRelatedMaxNames {
-				return nil, false, true
-			}
-			for n, j := range g.idx {
-				if j >= i || n > NearDupMaxCandidates {
-					break
-				}
-				if recs[j].rec.Key == a.rec.Key {
-					continue // never its own survivor (a key listed twice)
-				}
-				out = append(out, dupMatch{j: j})
-			}
+		return false
+	}
+	if scan(relKeys(a.role, a.company, false)) {
+		return nil, false, true
+	}
+	if a.cutOK {
+		if key := foldTitleText(a.rec.Posting.Title); key != "" && scan(relKeys(key, a.company, true)) {
+			return nil, false, true
 		}
 	}
 	slices.SortFunc(out, func(x, y dupMatch) int { return cmp.Compare(x.j, y.j) })
+	out = slices.CompactFunc(out, func(x, y dupMatch) bool { return x.j == y.j })
 	if len(out) > NearDupMaxCandidates {
 		return out[:NearDupMaxCandidates], true, skipped
 	}
@@ -257,6 +307,16 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 // srcutil.MaxTitle (300), so the cut is the source's.
 var titleCutRunes = map[posting.ATS]int{posting.Himalayas: 80}
 
+// cutTitleHead is the folded first n runes of title (with whitespace collapsed
+// inside maxLooseTitleBytes) and whether title has more runes after them.
+func cutTitleHead(title string, n int) (string, bool) {
+	head, longer := firstRunes(strings.Join(strings.Fields(truncateBytes(title, maxLooseTitleBytes)), " "), n)
+	if !longer {
+		return "", false
+	}
+	return foldTitleText(head), true
+}
+
 // cutTitleOf reports whether a's title is b's title as a's source cuts it: a
 // has a cut title the rule may read as one (a.cutOK, set by markCutTitles), b's
 // title is longer than the cut, and a's title is b's first titleCutRunes
@@ -268,8 +328,8 @@ func cutTitleOf(a, b *dupRec) bool {
 	if !ok || !a.cutOK {
 		return false
 	}
-	head, longer := firstRunes(strings.Join(strings.Fields(truncateBytes(b.rec.Posting.Title, maxLooseTitleBytes)), " "), n)
-	return longer && foldTitleText(head) == foldTitleText(a.rec.Posting.Title)
+	head, longer := cutTitleHead(b.rec.Posting.Title, n)
+	return longer && head == foldTitleText(a.rec.Posting.Title)
 }
 
 // firstRunes is s's first n runes, and whether s has more.

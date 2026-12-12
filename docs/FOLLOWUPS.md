@@ -318,8 +318,9 @@ search API) and `ro` (Remote OK API). Left:
       present). Related: a revived copy can be retargeted to an exact-identity twin that is not
       digested, and a text edit at that retarget too large to be kept across (`KeepAcrossEdit`) clears
       `duplicate_from`, so a copy whose replacement is later dropped does not come back.
-    - A Himalayas title cut inside an open bracket is compared on the words before the bracket,
-      so an employer title of the same 80 characters is not a candidate (a missed fold).
+    - Fixed: a Himalayas title cut inside an open bracket now scores employer postings on the better
+      of its served title and its words before the bracket, so an identical 80-character employer
+      title is still found as a candidate.
     - Two places with the same city and different remote scopes ("Remote - US", "Remote - Canada")
       have equal place keys.
     - Containment counts shingles, so a text that repeats one token passes on one shingle.
@@ -347,9 +348,11 @@ search API) and `ro` (Remote OK API). Left:
     of the 517 related-company folds). `BenchmarkNearDupStageGenericFirstWord` (every name "Company N") now
     takes 0.23 s, is not partial and folds 1,300. A copy whose employer is related to a third
     name through a shared word is not folded by the relation.
-  - A Himalayas title cut at 80 characters folds only onto a same-company employer posting whose
-    title it is cut from and whose loose title overlaps by 0.8; all 8 such copies on the copy fold.
-    A cut title under a related company name is not looked for. A natural title of exactly 80
+  - A Himalayas title cut at 80 characters folds onto a same-company employer posting (whose loose
+    title overlaps by 0.8) or a related-company employer posting (indexed by its folded cut-title
+    head, sharing `NearDupRelatedMaxNames` and `NearDupMaxCandidates`) whose title it is cut from;
+    all 8 same-company copies on the copy fold, and related-company cut titles now fold under the
+    same single-role and guard checks. A natural title of exactly 80
     characters whose employer twin Vani does not watch ("... Engineer I" when only "... Engineer
     II" is listed) still folds onto the longer title: no rule can tell the two apart.
   - The country rule keeps apart what it cannot place: of the 16 folds the earlier rule made that it
