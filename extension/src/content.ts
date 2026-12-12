@@ -932,6 +932,10 @@ const rawNoticePut = notices.put;
 notices.put = (key, card) => {
   rawNoticePut(key, card);
   if (!card) destroyIdleUi();
+  else if (key !== "resume") {
+    const text = card.querySelector("p")?.textContent?.trim();
+    if (text) getUi().announce(text);
+  }
 };
 
 function putNotice(key: string, card: HTMLElement | null): void {
@@ -2425,22 +2429,34 @@ function resumeCard(text: string, actions: readonly OfferAction[], disabled: boo
   return noticeCard(text, actions.map(a => ({ label: a === "recent" ? resumeRecentLabel : RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled, trusted: true })));
 }
 
+let lastResumeBusy = "";
+
 const resumeUi: OfferUi = {
   ask(text, actions, recentLabel) {
     clearTimeout(resumeHide);
+    lastResumeBusy = "";
     resumeActions = actions;
     if (recentLabel) resumeRecentLabel = recentLabel;
     putNotice("resume", resumeCard(text, actions, false));
+    getUi().announce(text);
   },
   busy(text) {
     putNotice("resume", resumeCard(text, resumeActions, true));
+    const base = text.replace(/\s+\d+\s*s$/, "");
+    if (base && base !== lastResumeBusy) {
+      lastResumeBusy = base;
+      getUi().announce(text);
+    }
   },
   done(text) {
+    lastResumeBusy = "";
     putNotice("resume", noticeCard(text));
+    getUi().announce(text);
     clearTimeout(resumeHide);
     resumeHide = setTimeout(() => resumeUi.hide(), 8000);
   },
   hide() {
+    lastResumeBusy = "";
     clearTimeout(resumeHide);
     putNotice("resume", null);
   },
@@ -2496,6 +2512,12 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   u.overlay.append(back);
   const modal = createModalController(back, {
     captureEscape: true,
+    fallbackFocus: () =>
+      ui?.notices.querySelector<HTMLElement>("button:not([disabled])")
+      ?? panelH?.minimize
+      ?? panelH?.close
+      ?? ui?.dock.querySelector<HTMLElement>("button:not([disabled])")
+      ?? null,
     onClose: () => {
       URL.revokeObjectURL(url);
       back.remove();

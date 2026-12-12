@@ -285,5 +285,19 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
     expect(popupHtml).toContain("Dashed amber outline means review it before you submit.");
     expect(popupHtml).toContain("Solid green outline = match, dashed amber outline = review.");
   });
+
+  test("resumeUi announces transitions via getUi().announce while filtering per-second build ticks", () => {
+    const resumeSection = between("const resumeUi: OfferUi = {", "let resumeView:");
+    expect(resumeSection).toContain("getUi().announce(text)");
+    expect(resumeSection).toContain("lastResumeBusy");
+    expect(resumeSection).toContain("/\\s+\\d+\\s*s$/");
+  });
+
+  test("showResumeOverlay passes deterministic fallbackFocus to createModalController", () => {
+    const overlay = between("function showResumeOverlay(", "/** A file input");
+    expect(overlay).toContain("fallbackFocus:");
+    expect(overlay).toContain('ui?.notices.querySelector<HTMLElement>("button:not([disabled])")');
+    expect(overlay).toContain("panelH?.minimize");
+  });
 });
 
