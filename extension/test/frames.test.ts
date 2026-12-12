@@ -454,6 +454,15 @@ describe("content script replies", () => {
     });
   });
 
+  test("checkConfirm returns the handler result and defaults to false on error or missing handler", async () => {
+    const withHandler = subframe({ checkConfirm: async () => ({ confirmed: true }) });
+    expect(await ask(withHandler, { type: "checkConfirm" })).toEqual({ async: true, replies: [{ confirmed: true }] });
+    const failing = subframe({ checkConfirm: () => { throw new Error("boom"); } });
+    expect(await ask(failing, { type: "checkConfirm" })).toEqual({ async: true, replies: [{ confirmed: false }] });
+    const missing = subframe();
+    expect(await ask(missing, { type: "checkConfirm" })).toEqual({ async: true, replies: [{ confirmed: false }] });
+  });
+
   test("a message that is not one of ours is answered with an error and runs nothing", async () => {
     let ran = 0;
     const l = subframe({ fill: async () => { ran++; return EMPTY_FILL; }, scan: async () => { ran++; return NO_FIELDS; } });

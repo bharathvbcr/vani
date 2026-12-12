@@ -340,6 +340,7 @@ describe("attack: rights", () => {
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
+    submitPage: { type: "submitPage", armed: true },
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
     const popupOnly = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].every(s => !isPageKind(s)));

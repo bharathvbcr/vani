@@ -2,6 +2,219 @@
 // turns it on, and it clicks at most one final-submit control. It does not
 // type a password, a captcha, or an agreement.
 import { isFinalSubmit } from "./applied";
+import { createLock } from "./guards";
+
+/** How long a pending or unconfirmed submit record stays live before expiring automatically. */
+export const SUBMIT_PENDING_TTL_MS = 15_000;
+/** Bounded number of tabs kept in the submit tracker's session table. */
+export const MAX_SUBMIT_RECORDS = 32;
+/** How long submitThisPage waits on the same document for async XHR confirmation text. */
+export const CONFIRM_WAIT_MS = 4_000;
+/** How long checkConfirm waits on a post-redirect document for client-rendered confirmation text. */
+export const POST_REDIRECT_CONFIRM_WAIT_MS = 2_500;
+
+export type SubmitStatus = "pending" | "unconfirmed";
+
+export interface SubmitRecord {
+  status: SubmitStatus;
+  /** The frame or page URL where the submit click was initiated. */
+  url: string;
+  /** The tab's top-level URL when the submit click was initiated, if known. */
+  tabURL?: string;
+  /** Epoch ms when this record expires so a restarted MV3 worker never leaves a tab locked. */
+  expires: number;
+}
+
+export interface SubmitStore {
+  load(): Promise<Record<string, SubmitRecord>>;
+  save(records: Record<string, SubmitRecord>): Promise<void>;
+}
+
+export interface SubmitTrackerDeps {
+  now?(): number;
+  ttlMs?: number;
+  store?: SubmitStore;
+}
+
+export type SubmitBeginReply =
+  | { ok: true }
+  | { ok: false; code: "unconfirmed" | "bad_request"; detail: string };
+
+export interface SubmitTracker {
+  /** Record a pending submit for `tabId` before clicking the submit control; refuses duplicate clicks while live. */
+  begin(tabId: number | undefined, url: string, tabURL?: string): Promise<SubmitBeginReply>;
+  /** Current live record for `tabId`, or null when absent or expired. */
+  get(tabId: number | undefined): Promise<SubmitRecord | null>;
+  /** Transition the tab's record to unconfirmed with a bounded TTL so duplicate clicks remain blocked until cleared or expired. */
+  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string): Promise<void>;
+  /** Atomically clear and return the tab's live record once confirmation is detected. */
+  confirm(tabId: number | undefined): Promise<SubmitRecord | null>;
+  /** Clear any record for `tabId` (user edited a field, navigated to another posting, or closed the tab). */
+  clear(tabId: number | undefined): Promise<void>;
+}
+
+/**
+ * Per-tab pending/unconfirmed submit state, modeled on applied.ts createBroker().
+ * Backed by chrome.storage.session when available so full-page redirects and service worker restarts
+ * preserve the lock while always expiring cleanly after `ttlMs`.
+ */
+export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
+  const now = d.now ?? Date.now;
+  const ttlMs = d.ttlMs ?? SUBMIT_PENDING_TTL_MS;
+  let memory: Record<string, SubmitRecord> = {};
+  const store: SubmitStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
+  let cache: Record<string, SubmitRecord> = {};
+  const locked = createLock();
+
+  const slot = (tabId: number | undefined): string | null =>
+    tabId === undefined || !Number.isInteger(tabId) || tabId < 0 ? null : String(tabId);
+
+  async function read(): Promise<Record<string, SubmitRecord>> {
+    let m: Record<string, SubmitRecord>;
+    try { m = await store.load(); } catch { m = cache; }
+    const live: Record<string, SubmitRecord> = {};
+    const t = now();
+    for (const [k, e] of Object.entries(m ?? {})) {
+      if (
+        e &&
+        (e.status === "pending" || e.status === "unconfirmed") &&
+        typeof e.url === "string" &&
+        typeof e.expires === "number" &&
+        e.expires > t
+      ) {
+        live[k] = e;
+      }
+    }
+    return live;
+  }
+
+  async function write(m: Record<string, SubmitRecord>): Promise<void> {
+    const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_SUBMIT_RECORDS);
+    cache = Object.fromEntries(keep);
+    try { await store.save(cache); } catch { /* the in-memory copy still serves this worker */ }
+  }
+
+  return {
+    async begin(tabId, url, tabURL) {
+      const k = slot(tabId);
+      if (k === null) return { ok: false, code: "bad_request", detail: "No tab for submit." };
+      return locked(async () => {
+        const m = await read();
+        const existing = m[k];
+        if (existing) {
+          return {
+            ok: false as const,
+            code: "unconfirmed" as const,
+            detail: existing.status === "pending"
+              ? "A submit is already in progress on this tab, so it will not be clicked again."
+              : "The last submit was not confirmed, so it will not be clicked again.",
+          };
+        }
+        m[k] = {
+          status: "pending",
+          url,
+          ...(tabURL ? { tabURL } : {}),
+          expires: now() + ttlMs,
+        };
+        await write(m);
+        return { ok: true as const };
+      });
+    },
+    async get(tabId) {
+      const k = slot(tabId);
+      if (k === null) return null;
+      return locked(async () => (await read())[k] ?? null);
+    },
+    async markUnconfirmed(tabId, url, tabURL) {
+      const k = slot(tabId);
+      if (k === null) return;
+      await locked(async () => {
+        const m = await read();
+        const prev = m[k];
+        m[k] = {
+          status: "unconfirmed",
+          url: url ?? prev?.url ?? "",
+          ...(tabURL ?? prev?.tabURL ? { tabURL: tabURL ?? prev?.tabURL } : {}),
+          expires: now() + ttlMs,
+        };
+        await write(m);
+      });
+    },
+    async confirm(tabId) {
+      const k = slot(tabId);
+      if (k === null) return null;
+      return locked(async () => {
+        const m = await read();
+        const prev = m[k] ?? null;
+        if (prev) {
+          delete m[k];
+          await write(m);
+        }
+        return prev;
+      });
+    },
+    async clear(tabId) {
+      const k = slot(tabId);
+      if (k === null) return;
+      await locked(async () => {
+        const m = await read();
+        if (k in m) {
+          delete m[k];
+          await write(m);
+        }
+      });
+    },
+  };
+}
+
+/** Visible body text of a document, safely read even in minimal fake DOMs. */
+function documentText(doc: Document): string {
+  const b = doc.body as { innerText?: string; textContent?: string | null } | null | undefined;
+  return b?.innerText || b?.textContent || "";
+}
+
+/**
+ * Check immediately and then observe DOM mutations for up to `timeoutMs` for visible
+ * confirmation text (handles both synchronous updates and async XHR responses).
+ */
+export function waitForConfirmation(
+  doc: Document,
+  timeoutMs = CONFIRM_WAIT_MS,
+  opts?: { pollMs?: number },
+): Promise<boolean> {
+  if (looksConfirmed(documentText(doc))) return Promise.resolve(true);
+  if (timeoutMs <= 0) return Promise.resolve(false);
+  return new Promise<boolean>(resolve => {
+    let settled = false;
+    let observer: MutationObserver | undefined;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    const finish = (confirmed: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (poll !== undefined) clearInterval(poll);
+      try { observer?.disconnect(); } catch { /* ignore */ }
+      resolve(confirmed);
+    };
+    const check = (): void => {
+      if (looksConfirmed(documentText(doc))) finish(true);
+    };
+    const timer = setTimeout(() => { check(); finish(false); }, timeoutMs);
+    const root = doc.documentElement ?? doc.body;
+    if (typeof MutationObserver === "function" && root) {
+      try {
+        observer = new MutationObserver(check);
+        observer.observe(root, { childList: true, subtree: true, characterData: true });
+      } catch {
+        observer = undefined;
+      }
+    }
+    if (!observer) {
+      const step = Math.max(10, Math.min(opts?.pollMs ?? 50, timeoutMs));
+      poll = setInterval(check, step);
+    }
+  });
+}
 
 export interface SubmitGate {
   /** The popup checkbox. Off is not a click. */

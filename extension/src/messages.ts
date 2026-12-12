@@ -90,7 +90,15 @@ export type PageToBackground =
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean }
   /** The content fill() returned or threw. The sender's frame only. */
-  | { type: "fillSettled" };
+  | { type: "fillSettled" }
+  /** Record a pending submit for the sender's tab before clicking Submit. */
+  | { type: "submitBegin"; url?: string }
+  /** Confirmation text appeared on the sender's page after an explicit submit. */
+  | { type: "submitConfirm"; url?: string }
+  /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
+  | { type: "submitUnconfirmed" }
+  /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated). */
+  | { type: "submitClear" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -128,7 +136,9 @@ export type ExtensionToBackground =
    * Fill the active tab (or `tabId`) from the popup. The background claims the tab's fill gate, then asks each frame.
    * Refused, with no frames asked, when that tab already has a fill in flight.
    */
-  | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number };
+  | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
+  /** Explicit Submit this page from the popup, coordinated by the background across redirects. */
+  | { type: "submitPage"; armed: true; tabId?: number };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -144,6 +154,8 @@ export type ToContent =
   | { type: "stillFilling" }
   /** The owner turned Submit this page on. Fill, Draft and scan do not send it. */
   | { type: "submitPage"; armed: true }
+  /** Check whether the loaded post-redirect document shows visible confirmation text. */
+  | { type: "checkConfirm" }
   | { type: "capture" }
   | { type: "clearMarks" }
   /** To the top frame only: a form in a frame found a job to ask about, so show the question here. */
@@ -242,6 +254,11 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   fillSettled: () => true,
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
+  submitPage: m => optBool(m.armed) && optTabId(m),
+  submitBegin: () => true,
+  submitConfirm: () => true,
+  submitUnconfirmed: () => true,
+  submitClear: () => true,
 };
 
 /**
@@ -308,7 +325,7 @@ export function senderContext(sender: SenderLike, ownURL: string, named?: unknow
 export const MAX_JOB_URL = 2048;
 
 /** The only page messages that may carry a `url`: the page being viewed, which the browser's sender.url misses after history.pushState. */
-export const PAGE_URL_TYPES: ReadonlySet<string> = new Set(["appliedSignal", "jobRow", "jobKey"]);
+export const PAGE_URL_TYPES: ReadonlySet<string> = new Set(["appliedSignal", "jobRow", "jobKey", "submitBegin", "submitConfirm"]);
 
 /**
  * The page URL a page sender's message names: {} when it names none (or is not a PAGE_URL_TYPES message, which
@@ -389,6 +406,11 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   fillSettled: PAGE,
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,
+  submitPage: POPUP,
+  submitBegin: PAGE,
+  submitConfirm: PAGE,
+  submitUnconfirmed: PAGE,
+  submitClear: PAGE,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -431,6 +453,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   noFields: () => true,
   stillFilling: () => true,
   submitPage: m => m.armed === true,
+  checkConfirm: () => true,
   capture: () => true,
   clearMarks: () => true,
   appliedShow: () => true,

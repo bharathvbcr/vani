@@ -20,13 +20,20 @@ import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, f
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
-import { type OfferStore, type StoredOffer, createBroker, parseFindKey } from "./applied";
-import { parseFindRow } from "./jobrow";
-import { createFindCache } from "./jobfind";
+import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
+import { type FindRow, parseFindRow } from "./jobrow";
+import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
 import { runCover } from "./cover";
 import { budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
+import {
+  CONFIRM_WAIT_MS,
+  POST_REDIRECT_CONFIRM_WAIT_MS,
+  type SubmitRecord,
+  type SubmitStore,
+  createSubmitTracker,
+} from "./submit";
 
 const draft = createDrafter();
 
@@ -314,7 +321,288 @@ const offerStore: OfferStore | undefined = chrome.storage.session
   }
   : undefined;
 /** Every jobFind of this worker (the panel's row, the resume offer's key, the Submit signal) goes through one lookup per page. Exported for the tests to clear. */
-export const findCache = createFindCache({ native: url => native({ op: "jobFind", url }) });
+const rawFindCache = createFindCache({ native: url => native({ op: "jobFind", url }) });
+
+// Per-tab resolved jobRow context kept in chrome.storage.session so multi-step /apply
+// navigations without a posting ID retain repeat-apply and form-note visibility.
+const TAB_JOB_KEY = "vani.tabJobContext";
+const TAB_JOB_TTL_MS = 30 * 60_000;
+const MAX_TAB_JOBS = 64;
+/** Maximum fallback jobFind probes per tab on a jobRow miss (caps native process spawns). */
+const MAX_JOB_ROW_PROBES = 4;
+
+interface TabJobEntry {
+  result: FindRow | { error: string };
+  url: string;
+  origin: string;
+  tabOrigin: string | null;
+  expires: number;
+}
+
+const tabJobLock = createLock();
+let tabJobMemory: Record<string, TabJobEntry> = {};
+
+function originOfURL(u: string | undefined): string | null {
+  try {
+    const o = new URL(u ?? "").origin;
+    return o && o !== "null" ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadTabJobs(): Promise<Record<string, TabJobEntry>> {
+  let raw: unknown;
+  try {
+    raw = chrome.storage.session ? (await chrome.storage.session.get(TAB_JOB_KEY))[TAB_JOB_KEY] : tabJobMemory;
+  } catch {
+    raw = tabJobMemory;
+  }
+  const live: Record<string, TabJobEntry> = {};
+  const t = Date.now();
+  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const e = v as Partial<TabJobEntry> | null;
+      if (e && typeof e.url === "string" && typeof e.origin === "string" && typeof e.expires === "number" && e.expires > t && e.result && typeof e.result === "object") {
+        live[k] = e as TabJobEntry;
+      }
+    }
+  }
+  return live;
+}
+
+async function saveTabJobs(m: Record<string, TabJobEntry>): Promise<void> {
+  const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_TAB_JOBS);
+  tabJobMemory = Object.fromEntries(keep);
+  if (chrome.storage.session) {
+    try { await chrome.storage.session.set({ [TAB_JOB_KEY]: tabJobMemory }); } catch { /* memory fallback */ }
+  }
+}
+
+async function saveTabJobContext(tabId: number | undefined, url: string, tabURL: string | undefined, result: FindRow | { error: string }): Promise<void> {
+  if (tabId === undefined || !Number.isInteger(tabId) || tabId < 0) return;
+  const origin = originOfURL(url);
+  if (!origin) return;
+  const tabOrigin = originOfURL(tabURL);
+  await tabJobLock(async () => {
+    const m = await loadTabJobs();
+    m[String(tabId)] = { result, url, origin, tabOrigin, expires: Date.now() + TAB_JOB_TTL_MS };
+    await saveTabJobs(m);
+  });
+}
+
+async function readTabJobContext(tabId: number | undefined, url: string, tabURL: string | undefined): Promise<FindRow | { error: string } | null> {
+  if (tabId === undefined || !Number.isInteger(tabId) || tabId < 0) return null;
+  const entry = await tabJobLock(async () => (await loadTabJobs())[String(tabId)] ?? null);
+  if (!entry) return null;
+  const origins = new Set([originOfURL(url), originOfURL(tabURL)].filter((x): x is string => x !== null));
+  if (origins.has(entry.origin) || (entry.tabOrigin !== null && origins.has(entry.tabOrigin))) {
+    return entry.result;
+  }
+  return null;
+}
+
+export async function clearTabJobContext(tabId?: number): Promise<void> {
+  await tabJobLock(async () => {
+    if (tabId === undefined) {
+      await saveTabJobs({});
+      return;
+    }
+    const m = await loadTabJobs();
+    const k = String(tabId);
+    if (k in m) {
+      delete m[k];
+      await saveTabJobs(m);
+    }
+  });
+}
+
+export const findCache = {
+  find: rawFindCache.find,
+  clear() {
+    rawFindCache.clear();
+    tabJobMemory = {};
+    void clearTabJobContext();
+  },
+};
+
+function isFoundJobReply(reply: unknown): boolean {
+  const r = replyRecord(reply);
+  return r !== null && r.found === true && typeof r.job === "object" && r.job !== null;
+}
+
+/**
+ * Resolve a tab's jobRow: try the sender's browser-verified URL first, then fall back to
+ * `ctx.tabURL` and registered frame URLs (capped and deduplicated via findCache), and finally
+ * the tab's cached posting context for multi-step /apply flows.
+ */
+async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise<FindRow | { error: string }> {
+  const first = await findCache.find(primaryUrl);
+  if (isFoundJobReply(first)) {
+    const parsed = parseFindRow(first);
+    await saveTabJobContext(ctx.tabId, primaryUrl, ctx.tabURL, parsed);
+    return parsed;
+  }
+  if (isFindFailure(first)) return parseFindRow(first);
+
+  if (ctx.tabId !== undefined) {
+    const seen = new Set<string>([pageKey(primaryUrl) ?? primaryUrl]);
+    const candidates: string[] = [];
+    const addCandidate = (raw: string | undefined): void => {
+      if (!raw || raw.length > MAX_JOB_URL || candidates.length >= MAX_JOB_ROW_PROBES) return;
+      if (!raw.startsWith("https://") && !raw.startsWith("http://")) return;
+      const k = pageKey(raw) ?? raw;
+      if (seen.has(k)) return;
+      seen.add(k);
+      candidates.push(raw);
+    };
+    addCandidate(ctx.tabURL);
+    try {
+      const pages = await frameRegistry.pages(ctx.tabId);
+      for (const p of pages) addCandidate(p);
+    } catch { /* ignore frame registry read error */ }
+
+    for (const candidate of candidates) {
+      const reply = await findCache.find(candidate);
+      if (isFoundJobReply(reply)) {
+        const parsed = parseFindRow(reply);
+        await saveTabJobContext(ctx.tabId, candidate, ctx.tabURL, parsed);
+        return parsed;
+      }
+      if (isFindFailure(reply)) break;
+    }
+
+    const cached = await readTabJobContext(ctx.tabId, primaryUrl, ctx.tabURL);
+    if (cached) return cached;
+  }
+
+  return parseFindRow(first);
+}
+
+// Pending/unconfirmed explicit submit records per tab in chrome.storage.session so full-page
+// HTTP POST redirects and MV3 service worker restarts stay coordinated and auto-expire cleanly.
+const SUBMIT_PENDING_KEY = "vani.submitPending";
+const submitStore: SubmitStore | undefined = chrome.storage.session
+  ? {
+    load: async () => {
+      const r = (await chrome.storage.session!.get(SUBMIT_PENDING_KEY))[SUBMIT_PENDING_KEY];
+      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, SubmitRecord> : {};
+    },
+    save: records => chrome.storage.session!.set({ [SUBMIT_PENDING_KEY]: records }),
+  }
+  : undefined;
+
+export const submitTracker = createSubmitTracker({ store: submitStore });
+
+/** Tabs currently in the middle of a top-level load (status === "loading"). */
+const tabLoading = new Set<number>();
+/** Active popup submitPage requests waiting for a tab's post-redirect document to finish loading. */
+const pendingSubmitWaiters = new Map<number, () => void>();
+
+/**
+ * Create the passive Mark Applied offer for a confirmed submission and ask the top frame
+ * to display it via applied.resume() without automatically marking the job Applied.
+ */
+async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<string | undefined>): Promise<{ shownInTop: boolean }> {
+  if (tabId === undefined) return { shownInTop: false };
+  const seen = new Set<string>();
+  for (const raw of urls) {
+    if (!raw) continue;
+    const k = pageKey(raw);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    const r = await applied.signal(tabId, raw, { fresh: true });
+    if ("offer" in r && r.offer) {
+      void badge(tabId, true);
+      const shownInTop = await askTopToShow(tabId);
+      return { shownInTop };
+    }
+    if ("error" in r) break;
+  }
+  return { shownInTop: false };
+}
+
+/** Check the loaded post-redirect document for visible confirmation text and resolve pending submit state. */
+async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+  const rec = await submitTracker.get(tabId);
+  if (!rec || rec.status !== "pending") return null;
+  let confirmed = false;
+  try {
+    const r = await toFrames<{ confirmed: boolean }>(
+      { type: "checkConfirm" },
+      { registered: async () => [0], tabId, frameId: 0, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS + 1_500 },
+    );
+    confirmed = r.answered.some(a => a.reply.confirmed === true);
+  } catch {
+    confirmed = false;
+  }
+  if (confirmed) {
+    const done = await submitTracker.confirm(tabId);
+    if (done) {
+      const tab = await namedTab(tabId);
+      await notifyAppliedAfterConfirm(tabId, [done.url, done.tabURL, tab?.url]);
+    }
+    return { sent: true };
+  }
+  await submitTracker.markUnconfirmed(tabId);
+  return {
+    sent: false,
+    code: "unconfirmed",
+    detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again.",
+  };
+}
+
+async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string; error?: string }> {
+  const existing = await submitTracker.get(tabId);
+  if (existing) {
+    return {
+      sent: false,
+      code: "unconfirmed",
+      detail: existing.status === "pending"
+        ? "A submit is already in progress on this tab, so it will not be clicked again."
+        : "The last submit was not confirmed, so it will not be clicked again.",
+    };
+  }
+  // Register a waiter before fanning out so a fast redirect completing during toFrames still wakes us.
+  let loadCompleted = false;
+  let wakeWaiter: (() => void) | undefined;
+  const onLoadDone = (): void => {
+    loadCompleted = true;
+    wakeWaiter?.();
+  };
+  pendingSubmitWaiters.set(tabId, onLoadDone);
+  try {
+    const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
+      { type: "submitPage", armed: true },
+      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000 },
+    );
+    const sentReply = r.answered.map(a => a.reply).find(x => x?.sent === true);
+    if (sentReply) return { sent: true };
+
+    const pending = await submitTracker.get(tabId);
+    if (pending?.status === "pending") {
+      // The frame clicked Submit and unloaded during a full-page HTTP POST redirect.
+      const remaining = Math.max(250, pending.expires - Date.now());
+      if (!loadCompleted) {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, remaining);
+          wakeWaiter = () => { clearTimeout(timer); resolve(); };
+          if (loadCompleted) { clearTimeout(timer); resolve(); }
+        });
+      }
+      const post = await checkPostRedirectConfirm(tabId);
+      if (post) return post;
+    }
+
+    const reply = r.answered.map(a => a.reply).find(x => x && (typeof x.code === "string" || typeof x.error === "string"));
+    if (reply) return { sent: false, ...(reply.code ? { code: reply.code } : {}), ...(reply.detail ? { detail: reply.detail } : {}), ...(reply.error ? { error: reply.error } : {}) };
+    return { sent: false, error: r.failed[0]?.error ?? "Submit did not get an answer from the page" };
+  } catch (e) {
+    return { sent: false, error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    if (pendingSubmitWaiters.get(tabId) === onLoadDone) pendingSubmitWaiters.delete(tabId);
+  }
+}
 
 /**
  * The broker's native calls. A Submit signal asks for a current answer, so its jobFind skips a remembered reply (and
@@ -548,11 +836,44 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 
 // Navigation clears a tab's badge; put it back while the question waits, and forget a closed tab's.
 chrome.tabs.onUpdated.addListener((tabId, info) => {
+  // Clear an unconfirmed submit lock when the applicant navigates to a different posting.
+  if (typeof info.url === "string" && info.url !== "") {
+    const nextKey = pageKey(info.url);
+    void submitTracker.get(tabId).then(rec => {
+      if (rec && rec.status === "unconfirmed" && nextKey !== pageKey(rec.tabURL ?? rec.url)) {
+        return submitTracker.clear(tabId);
+      }
+      return undefined;
+    }, () => undefined);
+  }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
-  if (info.status === "loading") { void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
-  if (info.status === "complete") void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
+  if (info.status === "loading") { tabLoading.add(tabId); void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
+  if (info.status === "complete") {
+    tabLoading.delete(tabId);
+    void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
+    const waiter = pendingSubmitWaiters.get(tabId);
+    if (waiter) {
+      waiter();
+    } else {
+      // If the popup closed or the MV3 service worker restarted during a redirect, still check the landed page.
+      void submitTracker.get(tabId).then(rec => {
+        if (rec?.status === "pending") return checkPostRedirectConfirm(tabId);
+        return undefined;
+      }, () => undefined);
+    }
+  }
 });
-chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); noFieldsTabs.delete(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
+chrome.tabs.onRemoved.addListener(tabId => {
+  clearFillGate(tabId);
+  tabLoading.delete(tabId);
+  const waiter = pendingSubmitWaiters.get(tabId);
+  if (waiter) { pendingSubmitWaiters.delete(tabId); waiter(); }
+  noFieldsTabs.delete(tabId);
+  void applied.dismiss(tabId);
+  void frameRegistry.forget(tabId);
+  void submitTracker.clear(tabId);
+  void clearTabJobContext(tabId);
+});
 
 /**
  * Count one more fill on each answer used (once per occurrence in `keys`). With the Mac app that is a
@@ -813,7 +1134,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobRow": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
-      return parseFindRow(await findCache.find(url));
+      return resolveTabJobRow(ctx, url);
     }
     case "jobKey": {
       // The same jobFind as jobRow, read for the posting's key (which every tracked job has, scored or not).
@@ -978,6 +1299,36 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         : await runTabFill(tabId, { type: "fill", overwrite: msg.overwrite, typeahead: msg.typeahead, reopen: true });
       // Every frame's outcomes carry its own labels, and a frame may be of another origin: the page that asked gets counts only.
       return fromPage && "answered" in r ? { counts: countsOf(r) } : r;
+    }
+    case "submitPage": {
+      if (msg.armed !== true) return { sent: false, code: "off", detail: "Submit this page is off." };
+      let tabId = ctx.tabId;
+      if (tabId === undefined) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        tabId = tab?.id;
+      }
+      if (tabId === undefined) return { sent: false, error: "no active tab" };
+      if (!Number.isSafeInteger(tabId) || tabId < 0) return { sent: false, error: "no tab" };
+      return runTabSubmit(tabId);
+    }
+    case "submitBegin": {
+      const url = jobPageURL(ctx, msg);
+      if (typeof url !== "string") return { ok: false, code: "bad_request", detail: url.error };
+      return submitTracker.begin(ctx.tabId, url, ctx.tabURL);
+    }
+    case "submitConfirm": {
+      const url = pageURL(ctx, msg);
+      const rec = await submitTracker.confirm(ctx.tabId);
+      const { shownInTop } = await notifyAppliedAfterConfirm(ctx.tabId, [url, ctx.tabURL, rec?.url, rec?.tabURL]);
+      return { ok: true, shownInTop };
+    }
+    case "submitUnconfirmed": {
+      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL);
+      return { ok: true };
+    }
+    case "submitClear": {
+      await submitTracker.clear(ctx.tabId);
+      return { ok: true };
     }
     case "attachResume": {
       // Only a content script sends this (sender policy), and it acts for its own tab: never the active one,
