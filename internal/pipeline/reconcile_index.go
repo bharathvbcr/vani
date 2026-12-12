@@ -139,42 +139,65 @@ func dropKey[K comparable](m map[K][]posting.Key, id K, k posting.Key) {
 // refresh re-reads every key written since the last refresh, so the index
 // again equals a fresh scan of the ledger.
 func (x *ledgerIndex) refresh(l ledger.Ledger) {
+	if len(x.touched) == 0 {
+		return
+	}
+	var (
+		keysAdded  bool
+		dropEvents []time.Time
+		addEvents  []time.Time
+	)
 	for k := range x.touched {
 		r, ok := l.Get(k)
 		if !ok {
 			continue // the write failed and the ledger never had it
 		}
+		in := infoOf(r)
 		if old, had := x.info[k]; had {
 			x.remove(k)
-			x.events = dropTime(x.events, old.last)
+			if !old.last.Equal(in.last) {
+				if !old.last.IsZero() {
+					dropEvents = append(dropEvents, old.last)
+				}
+				if !in.last.IsZero() {
+					addEvents = append(addEvents, in.last)
+				}
+			}
 		} else {
-			x.keys = insertSorted(x.keys, k)
+			x.keys = append(x.keys, k)
+			keysAdded = true
+			if !in.last.IsZero() {
+				addEvents = append(addEvents, in.last)
+			}
 		}
-		in := infoOf(r)
 		x.add(k, in)
-		x.events = insertTime(x.events, in.last)
 	}
 	clear(x.touched)
-}
 
-// insertTime adds t to the sorted ts (a zero time is not history).
-func insertTime(ts []time.Time, t time.Time) []time.Time {
-	if t.IsZero() {
-		return ts
+	if len(dropEvents) > 0 {
+		slices.SortFunc(dropEvents, time.Time.Compare)
+		w, d := 0, 0
+		for _, ev := range x.events {
+			for d < len(dropEvents) && dropEvents[d].Compare(ev) < 0 {
+				d++
+			}
+			if d < len(dropEvents) && dropEvents[d].Compare(ev) == 0 {
+				d++
+				continue
+			}
+			x.events[w] = ev
+			w++
+		}
+		clear(x.events[w:])
+		x.events = x.events[:w]
 	}
-	i, _ := slices.BinarySearchFunc(ts, t, time.Time.Compare)
-	return slices.Insert(ts, i, t)
-}
-
-// dropTime removes one instant equal to t from the sorted ts.
-func dropTime(ts []time.Time, t time.Time) []time.Time {
-	if t.IsZero() {
-		return ts
+	if len(addEvents) > 0 {
+		x.events = append(x.events, addEvents...)
+		slices.SortFunc(x.events, time.Time.Compare)
 	}
-	if i, found := slices.BinarySearchFunc(ts, t, time.Time.Compare); found {
-		return slices.Delete(ts, i, i+1)
+	if keysAdded {
+		slices.Sort(x.keys)
 	}
-	return ts
 }
 
 // dupRoot follows duplicate_of hops from k while each target is Duplicate in
