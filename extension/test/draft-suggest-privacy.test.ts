@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { buildDraftRequest } from "../src/draft";
 import { bankIdentifyingWords, isPersonalOption, isPersonalQuestion, scrubJobInfo } from "../src/privacy";
-import { askableChoice, draftEnabled, draftOffer, splitUnknown, type FieldRef } from "../src/suggest";
+import type { FieldRef } from "../src/extract";
+import { askableChoice, draftEnabled, draftOffer, splitUnknown } from "../src/suggest";
 import { buildSuggestRequest } from "../src/suggestjob";
-import type { Answer, Bank, FieldInfo } from "../src/vault";
+import type { Answer, Bank, FieldInfo } from "../src/types";
 
 function ans(key: string, value: string, labels: string[] = [key]): Answer {
   return {
