@@ -10,6 +10,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/textsim"
 )
 
 // Stage 7 of the near-duplicate stage: a job board's copy of an employer's
@@ -1148,4 +1149,79 @@ func TestBuildRelIndexExcludesJobBoards(t *testing.T) {
 	if got, capped, skipped := relatedMatches(recs[1], 1, recs, idx); len(got) != 0 || capped || skipped {
 		t.Fatalf("relatedMatches returned %v capped=%v skipped=%v for cross-board pair", got, capped, skipped)
 	}
+}
+
+// A job-board repost with a preamble past textsim.DefaultMaxBytes still folds
+// onto its employer twin when ineligible employers (same company, related
+// company, or conflicting location) share preamble shingles, including when
+// more than nearDupAgencyMaxCandidates conflicting-location employers match.
+func TestNearDupAgencyFullTextProbeIgnoresIneligiblePreambleHits(t *testing.T) {
+	jd := words("employerduty", 140)
+	shared := words("sharedpreamble", 160)
+	preamble := shared + words("agencypreamble", 450)
+	decoyDesc := shared + words("decoybody", 450)
+	if len(preamble) <= textsim.DefaultMaxBytes {
+		t.Fatalf("preamble is %d bytes, want > %d", len(preamble), textsim.DefaultMaxBytes)
+	}
+	decoyFPs := streamBottomKShingles(decoyDesc, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, nil)
+	queryFPs := agencyQueryFingerprints(preamble+jd, textsim.DefaultMaxBytes)
+	sharedFP := false
+	for _, h := range decoyFPs {
+		for _, q := range queryFPs {
+			if h == q {
+				sharedFP = true
+				break
+			}
+		}
+	}
+	if !sharedFP {
+		t.Fatal("fixture decoy and board preamble share no first-window agency fingerprint")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		decoyCo  string
+		decoyLoc string
+		boardCo  string
+	}{
+		{"same-company employer shares preamble", "Apex Staffing Partners", "Austin, TX", "Apex Staffing Partners"},
+		{"related-company employer shares preamble", "Apex Staffing", "Austin, TX", "Apex Staffing Partners"},
+		{"placeConflict employer shares preamble", "Globex", "Seattle, WA", "Apex Staffing Partners"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			ndPut(t, l, boardKey(t, "gh", "decoy"), tc.decoyCo, "Senior Software Engineer", tc.decoyLoc, decoyDesc, t0, posting.Digested)
+			own := ndPut(t, l, boardKey(t, "gh", "own"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0.Add(time.Minute), posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), tc.boardCo, "Senior Software Engineer", "Austin, TX", preamble+jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+				t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+			}
+			wantDuplicate(t, l, copyK, own)
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+	}
+
+	t.Run("placeConflict employers above candidate cap do not crowd out twin", func(t *testing.T) {
+		l := openLedger(t)
+		var wrapped strings.Builder
+		const distractors = nearDupAgencyMaxCandidates + 4
+		for i := range distractors {
+			seg := words(fmt.Sprintf("conflictseg%dw", i), 380)
+			ndPut(t, l, boardKey(t, "gh", fmt.Sprintf("d%d", i)), fmt.Sprintf("ConflictCo%d", i), "Senior Software Engineer", "Seattle, WA", seg, t0.Add(time.Duration(i)*time.Second), posting.Digested)
+			wrapped.WriteString(seg)
+		}
+		own := ndPut(t, l, boardKey(t, "gh", "own"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0.Add(time.Hour), posting.Digested)
+		wrapped.WriteString(jd)
+		if wrapped.Len() <= textsim.DefaultMaxBytes {
+			t.Fatalf("wrapped description is %d bytes, want > %d", wrapped.Len(), textsim.DefaultMaxBytes)
+		}
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Austin, TX", wrapped.String(), t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+			t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+		}
+		wantDuplicate(t, l, copyK, own)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
 }
