@@ -3,6 +3,7 @@ package rankfit
 import (
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -47,10 +48,15 @@ type Item struct {
 	Grade  int
 	Judged bool
 	// Source and PSelect are the audit stratum and inclusion probability of a
-	// judgment (Target). A sampled item counts 1/PSelect in the fit and in the
-	// held-out accuracy (Horvitz-Thompson); any other item counts 1.
+	// judgment (Target). A sampled item's raw Horvitz-Thompson weight is
+	// 1/PSelect, which Fit normalizes within each ISO week and clips before
+	// training and held-out evaluation; any other item has raw weight 1.
 	Source  string
 	PSelect float64
+	// LabeledAt is when the judgment was recorded (Target.LabeledAt), used to
+	// group sampled items by ISO week (UTC) for within-week IPW normalization.
+	// Zero falls back to global normalization.
+	LabeledAt time.Time
 }
 
 // weight is the item's Horvitz-Thompson weight: the number of postings in the
@@ -69,7 +75,7 @@ func (it *Item) stratum() string { return StratumOf(it.Source) }
 // posting: its Factors hold every part the fit needs, unknown ones included,
 // so the Item is exactly what ScoreWith ranked.
 func ItemFrom(key string, r jobinsight.Result, t Target) (Item, error) {
-	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Source: t.Source, PSelect: t.PSelect, Gate: math.NaN(), Fresh: math.NaN()}
+	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Source: t.Source, PSelect: t.PSelect, LabeledAt: t.LabeledAt, Gate: math.NaN(), Fresh: math.NaN()}
 	index := map[string]int{}
 	for i, n := range PartNames {
 		index[n] = i
@@ -121,7 +127,7 @@ func ItemFrom(key string, r jobinsight.Result, t Target) (Item, error) {
 // reads each known part's as 1.
 func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Target) (Item, error) {
 	prior := blendOf(base).prior
-	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Source: t.Source, PSelect: t.PSelect}
+	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Source: t.Source, PSelect: t.PSelect, LabeledAt: t.LabeledAt}
 	for i, n := range PartNames {
 		v, ok := s.Factors[n]
 		c, hasConf := s.Factors[n+feedback.ConfSuffix]

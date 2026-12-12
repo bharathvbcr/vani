@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
@@ -39,6 +40,10 @@ type Target struct {
 	// weight 1.
 	Source  string
 	PSelect float64
+	// LabeledAt is when the judgment was recorded (eval.Entry.LabeledAt).
+	// Sampled items are normalized within their ISO week (UTC); a zero value
+	// falls back to global normalization.
+	LabeledAt time.Time
 }
 
 // Sampled reports whether source names an audit stratum, so the label carries
@@ -193,7 +198,7 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 			}
 			continue
 		}
-		t := Target{Judged: true, Scores: scores(k), Source: e.Source, PSelect: e.PSelect}
+		t := Target{Judged: true, Scores: scores(k), Source: e.Source, PSelect: e.PSelect, LabeledAt: e.LabeledAt}
 		switch v {
 		case "yes":
 			t.Grade = GradeYes

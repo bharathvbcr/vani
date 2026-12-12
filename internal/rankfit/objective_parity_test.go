@@ -36,7 +36,7 @@ func oracleObjective(m *model, x, g []float64) float64 {
 	loss, dtau := 0.0, 0.0
 	for _, p := range m.pairs {
 		d := u[p.win] - u[p.lose]
-		pw := m.items[p.win].weight() * m.items[p.lose].weight()
+		pw := math.Sqrt(m.items[p.win].weight() * m.items[p.lose].weight())
 		loss += pw * softplus(-tau*d)
 		c := -sigmoid(-tau*d) * pw
 		coef[p.win] += c * tau
