@@ -87,7 +87,10 @@ describe("page url on appliedSignal, jobRow and jobKey (single-page boards)", ()
       const url = s === top ? PUSHED : "https://x.myworkdayjobs.com/embed/job/9";
       const r = await ask({ type, url }, s);
       expect([type, refused(r)]).toEqual([type, false]);
-      expect([type, lookups().map(m => m.url)]).toEqual([type, [url]]);
+      // The pushed URL is looked up first. A cross-origin subframe whose own URL misses then probes the embedding
+      // page (#195); a top frame never probes its own stale load URL.
+      const fallback = s === sub && type === "jobRow" ? ["https://top.example/"] : [];
+      expect([type, lookups().map(m => m.url)]).toEqual([type, [url, ...fallback]]);
     }
   });
 

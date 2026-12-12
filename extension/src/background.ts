@@ -448,9 +448,14 @@ async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise
   if (ctx.tabId !== undefined) {
     const seen = new Set<string>([pageKey(primaryUrl) ?? primaryUrl]);
     const candidates: string[] = [];
+    // Only another origin's page (the posting that embeds a cross-origin ATS frame) is probed. A URL on the
+    // sender's own origin is either this document's stale load URL (a single-page board's pushState) or a frame's
+    // registration from before an SPA route change, and either can name a different posting than the one shown.
+    const ownOrigin = originOfURL(primaryUrl);
     const addCandidate = (raw: string | undefined): void => {
       if (!raw || raw.length > MAX_JOB_URL || candidates.length >= MAX_JOB_ROW_PROBES) return;
       if (!raw.startsWith("https://") && !raw.startsWith("http://")) return;
+      if (ownOrigin !== null && originOfURL(raw) === ownOrigin) return;
       const k = pageKey(raw) ?? raw;
       if (seen.has(k)) return;
       seen.add(k);
