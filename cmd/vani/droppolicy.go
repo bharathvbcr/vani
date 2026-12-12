@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 // dropPolicy is the configured drop rules, the exclusions, and the title
@@ -15,6 +16,13 @@ func dropPolicy(cfg config.Config, openRouter string) pipeline.DropPolicy {
 	p := pipeline.DropPolicy{Rules: rules, OpenRouter: openRouter}
 	if x := cfg.Exclude.Clone(); !x.Empty() {
 		p.Exclude, p.ExcludeUnreadable, p.ExcludeReadsDescriptions = x.Match, x.LocationUnreadable, x.ReadsDescriptions
+		p.ExcludeListed = func(post posting.Posting, caps pipeline.ListedLocationCaps) (string, bool) {
+			return x.MatchListed(post, config.ListedLocationCaps{
+				MissingCountry:        caps.MissingCountry,
+				MayHaveExtraLocations: caps.MayHaveExtraLocations,
+				MayBeRemote:           caps.MayBeRemote,
+			})
+		}
 	}
 	if s := cfg.TitleSignals; len(s.Read) > 0 {
 		p.ReadTitle = func(title string) []pipeline.TitleReading {

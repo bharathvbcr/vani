@@ -104,6 +104,12 @@ type Options struct {
 	// Location and remote are omitted because /careers/list omits country. A
 	// new row it drops is neither fetched nor returned. Nil drops nothing.
 	DropListed func(p posting.Posting) bool
+	// DropListedRemoteKnown, when set, is called instead of DropListed with
+	// the list row's city/state location and remote status plus
+	// remoteKnown=true when the list row already carries a recognised
+	// locationType ("0", "1" or "2") and false when remote status must wait
+	// for the detail endpoint. Nil falls back to DropListed.
+	DropListedRemoteKnown func(p posting.Posting, remoteKnown bool) bool
 	// Report, when set, receives each listed board's detail counts.
 	Report func(sources.Board, srcutil.DetailStats)
 }
@@ -294,8 +300,12 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			Stored:   ok,
 			Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key),
 		}
-		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
+		if !ok && s.opt != nil {
+			if s.opt.DropListedRemoteKnown != nil {
+				plan[i].Drop = s.opt.DropListedRemoteKnown(listedPostingWithLocation(b, j), workSite(string(j.LocationType)) != "")
+			} else if s.opt.DropListed != nil {
+				plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
@@ -367,6 +377,18 @@ func listedPosting(b sources.Board, j listJob) posting.Posting {
 		Title:      srcutil.Title(j.Name),
 		Department: srcutil.Title(j.DepartmentLabel),
 	}
+}
+
+// listedPostingWithLocation is what a careers/list row says of its job before
+// any detail, including its city/state location (without country) and remote
+// status for completeness-aware DropListedRemoteKnown callers.
+func listedPostingWithLocation(b sources.Board, j listJob) posting.Posting {
+	site := workSite(string(j.LocationType))
+	remote := site == "remote" || (site == "" && j.IsRemote != nil && *j.IsRemote)
+	p := listedPosting(b, j)
+	p.Location = srcutil.JoinDistinct(", ", j.Location.City, j.Location.State)
+	p.Remote = remote
+	return p
 }
 
 // posting maps one detail. Malformed detail fields (empty or invalid
