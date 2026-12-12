@@ -530,6 +530,8 @@ export const submitTracker = createSubmitTracker({ store: submitStore });
 const tabLoading = new Set<number>();
 /** Active popup submitPage requests waiting for a tab's post-redirect document to finish loading. */
 const pendingSubmitWaiters = new Map<number, () => void>();
+/** Deduplicates concurrent post-redirect confirmation checks per tab (e.g. tabs.onUpdated + frameReady). */
+const inFlightConfirmChecks = new Map<number, Promise<{ sent: boolean; code?: string; detail?: string } | null>>();
 
 /**
  * Create the passive Mark Applied offer for a confirmed submission and ask the top frame
@@ -554,20 +556,44 @@ async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<
   return { shownInTop: false };
 }
 
-/** Check the loaded post-redirect document for visible confirmation text and resolve pending submit state. */
-async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+/** Check the loaded post-redirect frames for visible confirmation text and resolve pending submit state. */
+async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
   const rec = await submitTracker.get(tabId);
   if (!rec || rec.status !== "pending") return null;
+  const timeoutMs = POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
   let confirmed = false;
-  try {
-    const r = await toFrames<{ confirmed: boolean }>(
-      { type: "checkConfirm" },
-      { registered: async () => [0], tabId, frameId: 0, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS + 1_500 },
-    );
-    confirmed = r.answered.some(a => a.reply.confirmed === true);
-  } catch {
-    confirmed = false;
+
+  // Prioritize the recorded submitting frame first so iframe confirmations resolve without waiting on other frames.
+  if (rec.frameId !== undefined) {
+    try {
+      const primary = await toFrames<{ confirmed: boolean }>(
+        { type: "checkConfirm" },
+        { registered: async () => [rec.frameId!], tabId, frameId: rec.frameId, timeoutMs },
+      );
+      confirmed = primary.answered.some(a => a.reply.confirmed === true);
+    } catch {
+      confirmed = false;
+    }
   }
+
+  if (!confirmed) {
+    try {
+      const registered = await frameRegistry.list(tabId).catch((): number[] => []);
+      const others = [...new Set([...registered, 0])].filter(id => id !== rec.frameId);
+      if (others.length > 0) {
+        const results = await Promise.all(others.map(frameId =>
+          toFrames<{ confirmed: boolean }>(
+            { type: "checkConfirm" },
+            { registered: async () => [frameId], tabId, frameId, timeoutMs },
+          ).catch(() => null),
+        ));
+        confirmed = results.some(r => r?.answered.some(a => a.reply.confirmed === true) === true);
+      }
+    } catch {
+      confirmed = false;
+    }
+  }
+
   if (confirmed) {
     const done = await submitTracker.confirm(tabId);
     if (done) {
@@ -576,12 +602,22 @@ async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean;
     }
     return { sent: true };
   }
-  await submitTracker.markUnconfirmed(tabId);
+  await submitTracker.markUnconfirmed(tabId, rec.url, rec.tabURL, rec.frameId);
   return {
     sent: false,
     code: "unconfirmed",
     detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again.",
   };
+}
+
+function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+  const existing = inFlightConfirmChecks.get(tabId);
+  if (existing) return existing;
+  const p = runPostRedirectConfirm(tabId).finally(() => {
+    if (inFlightConfirmChecks.get(tabId) === p) inFlightConfirmChecks.delete(tabId);
+  });
+  inFlightConfirmChecks.set(tabId, p);
+  return p;
 }
 
 async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string; error?: string }> {
@@ -606,16 +642,18 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
   try {
     const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
       { type: "submitPage", armed: true },
-      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000 },
+      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000, idempotent: false },
     );
     const sentReply = r.answered.map(a => a.reply).find(x => x?.sent === true);
     if (sentReply) return { sent: true };
 
     const pending = await submitTracker.get(tabId);
     if (pending?.status === "pending") {
-      // The frame clicked Submit and unloaded during a full-page HTTP POST redirect.
-      const remaining = Math.max(250, pending.expires - Date.now());
-      if (!loadCompleted) {
+      // The frame clicked Submit and unloaded during a full-page or iframe HTTP POST redirect.
+      // Wait up to waitUntil (strictly before expires) so slow redirects still transition to unconfirmed.
+      const deadline = pending.waitUntil ?? pending.expires;
+      const remaining = Math.max(0, deadline - Date.now());
+      if (!loadCompleted && remaining > 0) {
         await new Promise<void>(resolve => {
           const timer = setTimeout(resolve, remaining);
           wakeWaiter = () => { clearTimeout(timer); resolve(); };
@@ -683,14 +721,61 @@ export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanO
  * fillSettled clears a frame that did write, and top-level navigation or closing the tab clears the gate.
  */
 
-type FillGate = { pending: Set<number>; sealed: boolean };
+/** Hard upper bound on a fill gate (well above FRAME_REPLY_MS) so an unreachable frame can never hold a tab gate indefinitely. */
+export const FILL_GATE_TTL_MS = 120_000;
+
+type FillGate = { pending: Set<number>; sealed: boolean; createdAt: number; probing?: Promise<void> };
 const fillGates = new Map<number, FillGate>();
 
+function isFillGateExpired(gate: FillGate, now = Date.now()): boolean {
+  return now - gate.createdAt >= FILL_GATE_TTL_MS;
+}
+
 function claimFillGate(tabId: number): FillGate | null {
-  if (!Number.isInteger(tabId) || tabId < 0 || fillGates.has(tabId)) return null;
-  const gate: FillGate = { pending: new Set(), sealed: false };
+  if (!Number.isInteger(tabId) || tabId < 0) return null;
+  const existing = fillGates.get(tabId);
+  if (existing) {
+    if (!isFillGateExpired(existing)) return null;
+    fillGates.delete(tabId);
+  }
+  const gate: FillGate = { pending: new Set(), sealed: false, createdAt: Date.now() };
   fillGates.set(tabId, gate);
   return gate;
+}
+
+/**
+ * On-demand liveness probe against pending frames of a sealed gate before refusing a new fill with FILL_BUSY.
+ * Settles any frame that is gone, transport-failed, or reports `shown: false`. Frames that are still actively
+ * filling (`shown: true`), time out, or return an unrecognized reply remain protected.
+ */
+async function probeSealedGate(tabId: number, gate: FillGate): Promise<void> {
+  if (gate.probing) return gate.probing;
+  const ids = [...gate.pending];
+  if (ids.length === 0) {
+    clearFillGate(tabId, gate);
+    return;
+  }
+  const probe = (async () => {
+    try {
+      const r = await fanOut(
+        ids,
+        frameId => chrome.tabs.sendMessage(tabId, { type: "stillFilling" } satisfies ToContent, { frameId }),
+        (x: unknown): x is { shown: boolean } => ACCEPT.stillFilling(x),
+        STILL_FILLING_MS,
+      );
+      for (const id of r.gone) settleFillFrame(tabId, id, gate);
+      for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
+      for (const a of r.answered) {
+        if (a.reply.shown === false) settleFillFrame(tabId, a.frameId, gate);
+      }
+    } catch { /* a probe error never clears a live gate */ }
+  })();
+  gate.probing = probe;
+  try {
+    await probe;
+  } finally {
+    if (gate.probing === probe) gate.probing = undefined;
+  }
 }
 
 function armFillFrames(tabId: number, gate: FillGate, frameIds: readonly number[]): void {
@@ -791,11 +876,13 @@ async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, tim
       registered: id => frameRegistry.list(id),
       tabId,
       timeoutMs,
+      idempotent: false,
       beforeAsk: ids => armFillFrames(tabId, gate, ids),
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...msg, reopen: id === reopenFrame }) }),
     });
     for (const id of r.gone) settleFillFrame(tabId, id, gate);
     for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
+    for (const id of r.replyFailed) settleFillFrame(tabId, id, gate);
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
@@ -809,8 +896,15 @@ async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, tim
 }
 
 async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply> | { error: string }> {
-  const gate = claimFillGate(tabId);
-  if (!gate) return { error: FILL_BUSY };
+  let gate = claimFillGate(tabId);
+  if (!gate) {
+    const existing = fillGates.get(tabId);
+    if (existing?.sealed) {
+      await probeSealedGate(tabId, existing);
+      gate = claimFillGate(tabId);
+    }
+    if (!gate) return { error: FILL_BUSY };
+  }
   try {
     return await dispatchFill(tabId, gate, msg, timeoutMs, reopenFrame);
   } catch (e) {
@@ -1246,7 +1340,19 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // Only a content script is in a frame; the popup has no tab and no frameId.
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      settleFillFrame(ctx.tabId, ctx.frameId);
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
+      // If a submit is pending on this tab (e.g. an embedded ATS iframe reloaded inside a static host page),
+      // wake an active waiter or check confirmation directly (e.g. after popup close or MV3 worker restart).
+      const pending = await submitTracker.get(ctx.tabId);
+      if (pending?.status === "pending") {
+        const waiter = pendingSubmitWaiters.get(ctx.tabId);
+        if (waiter) {
+          waiter();
+        } else {
+          void checkPostRedirectConfirm(ctx.tabId).catch(() => undefined);
+        }
+      }
       return { ok: true };
     }
     case "frames": {
@@ -1387,7 +1493,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "submitBegin": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return { ok: false, code: "bad_request", detail: url.error };
-      return submitTracker.begin(ctx.tabId, url, ctx.tabURL);
+      return submitTracker.begin(ctx.tabId, url, ctx.tabURL, ctx.frameId);
     }
     case "submitConfirm": {
       const url = pageURL(ctx, msg);
@@ -1396,7 +1502,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true, shownInTop };
     }
     case "submitUnconfirmed": {
-      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL);
+      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL, ctx.frameId);
       return { ok: true };
     }
     case "submitClear": {
@@ -1422,7 +1528,9 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         pdf: msg.pdf,
         pickedAt: msg.pickedAt.slice(0, 40),
       }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
-      return { outcomes: mergeFill(r) };
+      return r.transportFailed.length > 0
+        ? { outcomes: mergeFill(r), transportFailed: r.transportFailed, failed: r.failed }
+        : { outcomes: mergeFill(r) };
     }
     default:
       // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.
