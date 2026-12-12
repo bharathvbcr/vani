@@ -60,10 +60,10 @@ func TestProviderWrapsExternalAdapterWithScrubbing(t *testing.T) {
 	userText := trustedEvidence + "\n" + llmbackend.BeginMarker + "\n" + untrusted + "\n" + llmbackend.EndMarker + "\nTrusted footer."
 
 	req := llm.Request{
-		Model:    "claude-opus-5-5",
+		Model:     "claude-opus-5-5",
 		MaxTokens: 64,
-		System:   trustedSystem,
-		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userText}}}},
+		System:    trustedSystem,
+		Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userText}}}},
 	}
 	llmbackend.Shape(p, &req)
 	if _, err := llmbackend.Turn(ctx, p, req); err != nil {
@@ -108,12 +108,24 @@ func TestRedTeamDraftSuggestAndResumeScrubUntrustedPII(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = d.Draft(ctx, draft.Request{
+		// The draft gate (internal/draft/privacy.go) refuses a question that itself carries
+		// contact data before any provider call; the transport scrub is the layer behind it.
+		if _, err := d.Draft(ctx, draft.Request{
 			Question: "Why do you want to join Acme? (Ada Lovelace / applicant@example.com)",
+			Job:      draft.Job{Company: "Acme", Title: "Staff Go Engineer", Description: "Build distributed storage systems in Go."},
+			MaxWords: 120,
+		}); err == nil {
+			t.Fatal("Draft accepted a question carrying contact data")
+		}
+		if len(mock.reqs) != 0 {
+			t.Fatalf("a refused question still reached the provider (%d requests)", len(mock.reqs))
+		}
+		_, err = d.Draft(ctx, draft.Request{
+			Question: "Why do you want to join Acme?",
 			Job: draft.Job{
 				Company:     "Acme",
 				Title:       "Staff Go Engineer",
-				Description: "Build distributed storage systems in Go. Leaked form: Ada Lovelace, ada.owner@example.com, +1 415-555-0199, 650-555-0142.",
+				Description: "Build distributed storage systems in Go.\nLeaked form: Ada Lovelace, ada.owner@example.com, +1 415-555-0199, 650-555-0142.",
 			},
 			MaxWords: 120,
 		})
@@ -168,15 +180,29 @@ func TestRedTeamDraftSuggestAndResumeScrubUntrustedPII(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = d.Answer(ctx, draft.AnswerRequest{
-			Job: draft.Job{
-				Company:     "Acme",
-				Title:       "Staff Go Engineer",
-				Description: "Distributed storage in Go. Leaked: Ada Lovelace, leak@personal.io, 650-555-0142.",
-			},
+		leakyJob := draft.Job{
+			Company:     "Acme",
+			Title:       "Staff Go Engineer",
+			Description: "Distributed storage in Go. Leaked: Ada Lovelace, leak@personal.io, 650-555-0142.",
+		}
+		// A label or option that itself carries contact data is refused before any provider call.
+		if _, err := d.Answer(ctx, draft.AnswerRequest{
+			Job: leakyJob,
 			Questions: []draft.Question{{
 				Label:   "Do you have distributed storage experience? (Ada Lovelace / leak@personal.io)",
 				Options: []string{"Yes", "No (call 415-555-0199)"},
+			}},
+		}); err == nil {
+			t.Fatal("Answer accepted a question carrying contact data")
+		}
+		if len(ansMock.reqs) != 0 {
+			t.Fatalf("a refused question still reached the provider (%d requests)", len(ansMock.reqs))
+		}
+		_, err = d.Answer(ctx, draft.AnswerRequest{
+			Job: leakyJob,
+			Questions: []draft.Question{{
+				Label:   "Do you have distributed storage experience?",
+				Options: []string{"Yes", "No"},
 			}},
 		})
 		if err != nil {
