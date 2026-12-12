@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -355,3 +356,98 @@ func TestNotesDrainExplainerFailureReturnsError(t *testing.T) {
 		t.Fatalf("rep = %+v, want Failed=2 Stopped=none_advanced", rep)
 	}
 }
+
+func TestNotesDrainSkipsUnverifiedPostingsAndSkipsAdvanceWhenNoneActive(t *testing.T) {
+	oldNow := now
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now = func() time.Time { return fixed }
+	t.Cleanup(func() { now = oldNow })
+
+	cfg := config.Default()
+	cfg.AdvanceConcurrency = 1
+	cfg.Watchlist = []sources.Board{
+		{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"},
+		{ATS: posting.SmartRecruiters, Token: "ServiceNow", Company: "ServiceNow"},
+	}
+	w, _ := openWired(t, cfg)
+	w.boards = &boardsReport{
+		stalePrefixes:         map[string]bool{"sr:servicenow:": true},
+		stalePrefixesComputed: true,
+	}
+
+	at := fixed.Add(-24 * time.Hour)
+	// 1. Absent deferred posting (MissedRuns == 1).
+	seedLedgerRecord(t, w.led, "gh:acme:absent", posting.Scored, "95.0", pipeline.DeferBudget, at)
+	if err := w.led.Append(context.Background(), ledger.Event{
+		V:           ledger.SchemaVersion,
+		At:          at.Add(2 * time.Minute),
+		Key:         "gh:acme:absent",
+		Status:      posting.Scored,
+		Annotations: map[string]string{ledger.MissedRunsKey: "1"},
+		Reason:      "missed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Mass-held deferred posting.
+	seedLedgerRecord(t, w.led, "gh:acme:held", posting.Scored, "94.0", pipeline.DeferBudget, at)
+	if err := w.led.Append(context.Background(), ledger.Event{
+		V:      ledger.SchemaVersion,
+		At:     at.Add(2 * time.Minute),
+		Key:    "gh:acme:held",
+		Status: posting.Scored,
+		Annotations: map[string]string{
+			ledger.MissedRunsKey:        "3",
+			pipeline.MassMissedSinceKey: at.Format(time.RFC3339),
+		},
+		Reason: "mass-held",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Stale-board deferred posting.
+	seedLedgerRecord(t, w.led, "sr:servicenow:stale", posting.Scored, "93.0", pipeline.DeferBudget, at)
+	// 4. Expired partial-ingest deferred posting (> 14d default TTL).
+	seedLedgerRecord(t, w.led, "pg:indeed-scrape:old", posting.Scored, "92.0", pipeline.DeferBudget, fixed.Add(-20*24*time.Hour))
+
+	capUSD := newNotesBudgetCap(t, w.stateDir, 1.00)
+	ex := &recordingExplainer{spend: capUSD, costUSD: 0.05}
+	runner := &pipeline.Runner{
+		Ledger:    w.led,
+		Explainer: ex,
+		Funnel:    buildFunnel(cfg, false, capUSD, notesRelevance(cfg, w.stateDir, w.led.All, w.warnf)),
+	}
+
+	var progressCalls int
+	w.live = &liveNote{fn: func(runProgress) { progressCalls++ }}
+
+	// When no deferred postings are active, drainDeferredNotes skips pipeline.Advance entirely.
+	rep, err := w.drainDeferredNotes(context.Background(), runner)
+	if err != nil {
+		t.Fatalf("drainDeferredNotes (all unverified): %v", err)
+	}
+	if rep != (pipeline.AdvanceReport{}) {
+		t.Fatalf("expected zero AdvanceReport when Advance is skipped, got %+v", rep)
+	}
+	if len(ex.keys()) != 0 {
+		t.Fatalf("expected 0 explained postings, got %v", ex.keys())
+	}
+	if progressCalls != 0 {
+		t.Fatalf("expected pipeline.Advance to be skipped (0 progress calls), got %d", progressCalls)
+	}
+
+	// Add one active deferred posting: only it is explained, while the 4 unverified stay paused.
+	seedLedgerRecord(t, w.led, "gh:acme:active", posting.Scored, "91.0", pipeline.DeferBudget, at)
+	rep, err = w.drainDeferredNotes(context.Background(), runner)
+	if err != nil {
+		t.Fatalf("drainDeferredNotes (with 1 active): %v", err)
+	}
+	if !slices.Equal(ex.keys(), []posting.Key{"gh:acme:active"}) {
+		t.Fatalf("explained = %v, want [gh:acme:active]", ex.keys())
+	}
+	if rep.Eligible != 1 || rep.Attempted != 1 || rep.Paused != 4 || rep.PausedScored != 4 {
+		t.Fatalf("rep = %+v, want Eligible=1 Attempted=1 Paused=4 PausedScored=4", rep)
+	}
+	if progressCalls == 0 {
+		t.Fatal("expected pipeline.Advance to emit progress when an active deferred posting exists")
+	}
+}
+

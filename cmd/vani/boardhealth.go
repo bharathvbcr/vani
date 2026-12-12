@@ -415,9 +415,6 @@ func stalePrefixesOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time
 			}
 		}
 	}
-	if len(out) == 0 {
-		return nil
-	}
 	return out
 }
 
