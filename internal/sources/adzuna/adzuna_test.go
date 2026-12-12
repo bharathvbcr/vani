@@ -266,7 +266,7 @@ func TestKeyOnlyOnTheWire(t *testing.T) {
 	st := Stats{}
 	kd := &keyDoer{inner: d, src: s, id: testID, key: testKey, sec: newSecrets(testID, testKey), st: &st}
 	rec := &recorder{next: kd}
-	rows, _, err := search(context.Background(), rec, "gb", "machine learning", url.Values{}, MaxPostings)
+	rows, _, _, err := search(context.Background(), rec, "gb", "machine learning", url.Values{}, MaxPostings)
 	if err != nil || len(rows) != 70 {
 		t.Fatalf("got %d rows, %v", len(rows), err)
 	}
@@ -1178,4 +1178,91 @@ func TestStoredAdvertKeepsItsLink(t *testing.T) {
 	if fresh[0].URL == first[0].URL {
 		t.Fatal("the test's token did not change the link; it proves nothing")
 	}
+}
+
+func TestReportShortfall(t *testing.T) {
+	serveTerms := func(spec map[string][2]int) *srctest.Doer {
+		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			_, p, q := wire(t, r)
+			term := q.Get("what")
+			pair, ok := spec[term]
+			if !ok {
+				return srctest.Reply{Status: 500}, true
+			}
+			total, listed := pair[0], pair[1]
+			start := (p - 1) * pageSize
+			if start >= listed {
+				return srctest.Reply{Status: 200, Body: pageBody(total, nil)}, true
+			}
+			end := min(listed, start+pageSize)
+			var rows []string
+			offset := 0
+			if term == "data" {
+				offset = 1000
+			}
+			for i := start; i < end; i++ {
+				rows = append(rows, rowJSON(idFor(offset+i)))
+			}
+			return srctest.Reply{Status: 200, Body: pageBody(total, rows)}, true
+		})
+	}
+
+	t.Run("tolerated empty trailing page sets Stats.Short", func(t *testing.T) {
+		var reports []Stats
+		d := serveTerms(map[string][2]int{"machine learning": {60, 59}})
+		got, err := newSource(t, d, Options{Report: func(_ sources.Board, st Stats) { reports = append(reports, st) }}).
+			List(context.Background(), board)
+		if err != nil || len(got) != 59 {
+			t.Fatalf("got %d postings, err %v; want 59", len(got), err)
+		}
+		if len(reports) != 1 || reports[0].Listed != 59 || reports[0].Short != 1 || reports[0].Windowed {
+			t.Fatalf("reports = %+v, want Listed=59 Short=1 Windowed=false", reports)
+		}
+	})
+
+	t.Run("multi-term shortfalls sum across terms", func(t *testing.T) {
+		var reports []Stats
+		b := board
+		b.Searches = []string{"data"}
+		d := serveTerms(map[string][2]int{
+			"machine learning": {60, 59},   // 1 short
+			"data":             {205, 203}, // 2 short
+		})
+		got, err := newSource(t, d, Options{Report: func(_ sources.Board, st Stats) { reports = append(reports, st) }}).
+			List(context.Background(), b)
+		if err != nil || len(got) != 262 {
+			t.Fatalf("got %d postings, err %v; want 262", len(got), err)
+		}
+		if len(reports) != 1 || reports[0].Listed != 262 || reports[0].Short != 3 {
+			t.Fatalf("reports = %+v, want Listed=262 Short=3", reports)
+		}
+	})
+
+	t.Run("full listing sets Stats.Short to zero", func(t *testing.T) {
+		var reports []Stats
+		d := pager(t, func(string) int { return 60 }, func(_ string, i int) string { return rowJSON(idFor(i)) })
+		got, err := newSource(t, d, Options{Report: func(_ sources.Board, st Stats) { reports = append(reports, st) }}).
+			List(context.Background(), board)
+		if err != nil || len(got) != 60 {
+			t.Fatalf("got %d postings, err %v; want 60", len(got), err)
+		}
+		if len(reports) != 1 || reports[0].Short != 0 {
+			t.Fatalf("reports = %+v, want Short=0", reports)
+		}
+	})
+
+	t.Run("windowed board preserves Windowed alongside Short", func(t *testing.T) {
+		var reports []Stats
+		b := board
+		b.Filters = map[string][]string{"max_days_old": {"14"}}
+		d := serveTerms(map[string][2]int{"machine learning": {60, 59}})
+		got, err := newSource(t, d, Options{Report: func(_ sources.Board, st Stats) { reports = append(reports, st) }}).
+			List(context.Background(), b)
+		if err != nil || len(got) != 59 {
+			t.Fatalf("got %d postings, err %v; want 59", len(got), err)
+		}
+		if len(reports) != 1 || !reports[0].Windowed || reports[0].Short != 1 {
+			t.Fatalf("reports = %+v, want Windowed=true Short=1", reports)
+		}
+	})
 }

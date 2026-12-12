@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 func TestDetailStepConcurrentOverlapAndOrder(t *testing.T) {
@@ -262,6 +263,577 @@ func TestDetailStepConcurrentCancelsWorkersOnMissRefusal(t *testing.T) {
 	case <-canceled:
 	default:
 		t.Fatal("in-flight worker context was not canceled on DetailMisses refusal")
+	}
+}
+
+func TestDetailStepConcurrentBoundsDispatchWindowWhenHeadStalls(t *testing.T) {
+	const total = 12
+	const concurrency = 4
+	pl := DetailPlan{New: total}
+	for i := range total {
+		pl.Fetch = append(pl.Fetch, i)
+	}
+
+	var (
+		started    atomic.Int32
+		earlyDone  atomic.Int32
+		threeReady = make(chan struct{})
+		release0   = make(chan struct{})
+		once       sync.Once
+	)
+
+	d := DetailStep{
+		Rows: total, Plan: pl, CanDefer: true, Concurrency: concurrency,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			started.Add(1)
+			if i == 0 {
+				<-release0
+				return &posting.Posting{Key: "fetched-0"}, nil
+			}
+			if i < concurrency {
+				if earlyDone.Add(1) == concurrency-1 {
+					once.Do(func() { close(threeReady) })
+				}
+			}
+			return &posting.Posting{Key: posting.Key(fmt.Sprint("fetched-", i))}, nil
+		},
+	}
+
+	type runOut struct {
+		res DetailResult
+		err error
+	}
+	done := make(chan runOut, 1)
+	go func() {
+		res, err := d.Run(context.Background())
+		done <- runOut{res, err}
+	}()
+
+	select {
+	case <-threeReady:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for indices 1..3 to finish")
+	}
+	// Give the feeder a window to over-dispatch if it were unbounded.
+	time.Sleep(25 * time.Millisecond)
+	if got := started.Load(); got > concurrency {
+		close(release0)
+		t.Fatalf("started %d fetches while index 0 stalled, want <= %d", got, concurrency)
+	}
+
+	close(release0)
+	out := <-done
+	if out.err != nil {
+		t.Fatalf("Run error: %v", out.err)
+	}
+	if out.res.Fetched != total {
+		t.Fatalf("Fetched = %d, want %d", out.res.Fetched, total)
+	}
+	for i := range total {
+		want := posting.Key(fmt.Sprint("fetched-", i))
+		if out.res.Slots[i] == nil || out.res.Slots[i].Key != want {
+			t.Fatalf("slot[%d] = %v, want %s", i, out.res.Slots[i], want)
+		}
+	}
+}
+
+func TestDetailStepConcurrentCancelsStalledHeadOnOutOfOrderRateLimit(t *testing.T) {
+	t.Run("head_stalled", func(t *testing.T) {
+		pl := DetailPlan{
+			New:   4,
+			Fetch: []int{0, 1, 2, 3, 4, 5, 6, 7},
+			Reuse: []int{8, 9},
+		}
+		var (
+			started      atomic.Int32
+			headStarted  = make(chan struct{})
+			headCanceled = make(chan struct{}, 1)
+			pastStarted  = make(chan struct{})
+			pastCanceled = make(chan struct{})
+			startOnce    sync.Once
+			pastOnce     sync.Once
+			leftCount    int
+		)
+
+		d := DetailStep{
+			Rows: 10, Plan: pl, CanDefer: true, Concurrency: 4,
+			Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+				started.Add(1)
+				switch i {
+				case 0:
+					// The head is in flight when row 1's rate limit arrives. It
+					// answers once a request past the limit was canceled, and its
+					// answer is kept: it came before the limit.
+					close(headStarted)
+					<-pastCanceled
+					if ctx.Err() != nil {
+						headCanceled <- struct{}{}
+						return nil, ctx.Err()
+					}
+					return &posting.Posting{Key: "fetched-0"}, nil
+				case 1:
+					// Limited once a request past it is in flight, so the limit
+					// has one to cancel.
+					<-headStarted
+					<-pastStarted
+					return nil, stepLimited()
+				default:
+					startOnce.Do(func() { close(pastStarted) })
+					<-ctx.Done()
+					pastOnce.Do(func() { close(pastCanceled) })
+					return nil, ctx.Err()
+				}
+			},
+			Reuse: func(i int) posting.Posting {
+				return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+			},
+			LeftOut: func(int, error) error {
+				leftCount++
+				return nil
+			},
+			FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+		}
+
+		res, err := d.Run(context.Background())
+		if err != nil {
+			t.Fatalf("rate limit with stored rows should keep partial listing: %v", err)
+		}
+		select {
+		case <-headCanceled:
+			t.Fatal("in-flight head index 0, before the rate limit, was canceled")
+		default:
+		}
+		if got := started.Load(); got > 4 {
+			t.Fatalf("started %d fetches, want <= 4", got)
+		}
+		if res.Fetched != 1 || res.Refreshed != 0 || res.Reused != 2 || res.Unanswered != 7 || res.LeftOut != 3 || leftCount != 3 {
+			t.Fatalf("result %+v, leftCount %d", res, leftCount)
+		}
+		want := "fetched-0 - - - stored-4 stored-5 stored-6 stored-7 stored-8 stored-9"
+		if got := keysOf(res.Slots); got != want {
+			t.Fatalf("slots = %s, want %s", got, want)
+		}
+	})
+
+	t.Run("head_succeeds_next_stalled", func(t *testing.T) {
+		pl := DetailPlan{
+			New:   4,
+			Fetch: []int{0, 1, 2, 3, 4, 5, 6, 7},
+			Reuse: []int{8, 9},
+		}
+		var (
+			started       atomic.Int32
+			row0Committed = make(chan struct{})
+			row1Started   = make(chan struct{})
+			row1Canceled  = make(chan struct{}, 1)
+			pastStarted   = make(chan struct{})
+			pastCanceled  = make(chan struct{})
+			startOnce     sync.Once
+			pastOnce      sync.Once
+			leftCount     int
+		)
+
+		d := DetailStep{
+			Rows: 10, Plan: pl, CanDefer: true, Concurrency: 4,
+			Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+				started.Add(1)
+				switch i {
+				case 0:
+					return &posting.Posting{Key: "fetched-0"}, nil
+				case 1:
+					close(row1Started)
+					<-pastCanceled
+					if ctx.Err() != nil {
+						row1Canceled <- struct{}{}
+						return nil, ctx.Err()
+					}
+					return &posting.Posting{Key: "fetched-1"}, nil
+				case 2:
+					<-row0Committed
+					<-row1Started
+					<-pastStarted
+					return nil, stepLimited()
+				default:
+					startOnce.Do(func() { close(pastStarted) })
+					<-ctx.Done()
+					pastOnce.Do(func() { close(pastCanceled) })
+					return nil, ctx.Err()
+				}
+			},
+			Accepted: func(_, i int, _ posting.Posting) error {
+				if i == 0 {
+					close(row0Committed)
+				}
+				return nil
+			},
+			Reuse: func(i int) posting.Posting {
+				return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+			},
+			LeftOut: func(int, error) error {
+				leftCount++
+				return nil
+			},
+			FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+		}
+
+		res, err := d.Run(context.Background())
+		if err != nil {
+			t.Fatalf("rate limit with partial listing should succeed: %v", err)
+		}
+		select {
+		case <-row1Canceled:
+			t.Fatal("in-flight row 1, before the rate limit, was canceled")
+		default:
+		}
+		if got := started.Load(); got > 5 {
+			t.Fatalf("started %d fetches, want <= 5 (window of 4 plus one after row 0 committed)", got)
+		}
+		if res.Fetched != 2 || res.Refreshed != 0 || res.Reused != 2 || res.Unanswered != 6 || res.LeftOut != 2 || leftCount != 2 {
+			t.Fatalf("result %+v, leftCount %d", res, leftCount)
+		}
+		want := "fetched-0 fetched-1 - - stored-4 stored-5 stored-6 stored-7 stored-8 stored-9"
+		if got := keysOf(res.Slots); got != want {
+			t.Fatalf("slots = %s, want %s", got, want)
+		}
+	})
+}
+
+func TestDetailStepConcurrentCancelsStalledHeadOnOutOfOrderFatalError(t *testing.T) {
+	boom := errors.New("HTTP 500")
+	pl := DetailPlan{New: 8, Fetch: []int{0, 1, 2, 3, 4, 5, 6, 7}}
+	var (
+		started      atomic.Int32
+		headStarted  = make(chan struct{})
+		headCanceled = make(chan struct{}, 1)
+		pastStarted  = make(chan struct{})
+		pastCanceled = make(chan struct{})
+		startOnce    sync.Once
+		pastOnce     sync.Once
+		accepted     []int
+	)
+
+	d := DetailStep{
+		Rows: 8, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			started.Add(1)
+			switch i {
+			case 0:
+				close(headStarted)
+				<-pastCanceled
+				if ctx.Err() != nil {
+					headCanceled <- struct{}{}
+					return nil, fmt.Errorf("head canceled: %w", ctx.Err())
+				}
+				return &posting.Posting{Key: "fetched-0"}, nil
+			case 1:
+				return &posting.Posting{Key: "fetched-1"}, nil
+			case 2:
+				<-headStarted
+				<-pastStarted
+				return nil, boom
+			default:
+				startOnce.Do(func() { close(pastStarted) })
+				<-ctx.Done()
+				pastOnce.Do(func() { close(pastCanceled) })
+				return nil, ctx.Err()
+			}
+		},
+		Accepted: func(_, i int, _ posting.Posting) error {
+			accepted = append(accepted, i)
+			return nil
+		},
+		FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+	}
+
+	_, err := d.Run(context.Background())
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+	if errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, must not report victim context.Canceled", err)
+	}
+	if want := "row 2: HTTP 500"; err.Error() != want {
+		t.Fatalf("err = %q, want %q", err.Error(), want)
+	}
+	select {
+	case <-headCanceled:
+		t.Fatal("in-flight head index 0, before the fatal error, was canceled")
+	default:
+	}
+	if !slices.Equal(accepted, []int{0, 1}) {
+		t.Fatalf("accepted %v, want [0 1]: the rows before the fatal error are committed in order", accepted)
+	}
+	if got := started.Load(); got > 4 {
+		t.Fatalf("started %d fetches, want <= 4", got)
+	}
+}
+
+func TestDetailStepConcurrentGenuineContextCanceledStillFails(t *testing.T) {
+	pl := DetailPlan{New: 6, Fetch: []int{0, 1, 2, 3, 4, 5}}
+	headStarted := make(chan struct{})
+	headCanceled := make(chan struct{}, 1)
+	pastStarted := make(chan struct{})
+	pastCanceled := make(chan struct{})
+	var startOnce, pastOnce sync.Once
+
+	d := DetailStep{
+		Rows: 6, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			switch i {
+			case 0:
+				close(headStarted)
+				<-pastCanceled
+				if ctx.Err() != nil {
+					headCanceled <- struct{}{}
+					return nil, ctx.Err()
+				}
+				return &posting.Posting{Key: "fetched-0"}, nil
+			case 1:
+				<-headStarted
+				<-pastStarted
+				return nil, context.Canceled
+			default:
+				startOnce.Do(func() { close(pastStarted) })
+				<-ctx.Done()
+				pastOnce.Do(func() { close(pastCanceled) })
+				return nil, ctx.Err()
+			}
+		},
+		FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+	}
+
+	_, err := d.Run(context.Background())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want genuine context.Canceled", err)
+	}
+	if want := "row 1: context canceled"; err.Error() != want {
+		t.Fatalf("err = %q, want %q", err.Error(), want)
+	}
+	select {
+	case <-headCanceled:
+		t.Fatal("in-flight head index 0, before the genuine cancel, was canceled")
+	default:
+	}
+}
+
+func TestDetailStepConcurrentNonTerminalOutOfOrderErrorsDoNotCancel(t *testing.T) {
+	const total = 20
+	errBad := errors.New("malformed detail")
+	pl := DetailPlan{New: total}
+	for i := range total {
+		pl.Fetch = append(pl.Fetch, i)
+	}
+
+	var (
+		nonTermDone atomic.Int32
+		allReturned = make(chan struct{})
+		once        sync.Once
+	)
+	noteDone := func() {
+		if nonTermDone.Add(1) == 3 {
+			once.Do(func() { close(allReturned) })
+		}
+	}
+
+	ctx := WithBadRowSink(context.Background(), func(sources.Board, int, string) {})
+	d := DetailStep{
+		Rows: total, Plan: pl, CanDefer: true, Concurrency: 4,
+		Gone:    errRowGone,
+		GoneErr: func(gone, fetch int) error { return fmt.Errorf("%d of %d gone", gone, fetch) },
+		BadRow:  func(err error) bool { return errors.Is(err, errBad) },
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			switch i {
+			case 0:
+				select {
+				case <-allReturned:
+				case <-ctx.Done():
+					return nil, fmt.Errorf("head canceled prematurely: %w", ctx.Err())
+				}
+				// Give the coordinator a moment to process results 1..3.
+				time.Sleep(15 * time.Millisecond)
+				if err := ctx.Err(); err != nil {
+					return nil, fmt.Errorf("head canceled prematurely: %w", err)
+				}
+				return &posting.Posting{Key: "fetched-0"}, nil
+			case 1:
+				noteDone()
+				return nil, errRowGone
+			case 2:
+				noteDone()
+				return nil, errBad
+			case 3:
+				noteDone()
+				return nil, stepTimeout()
+			default:
+				return &posting.Posting{Key: posting.Key(fmt.Sprint("fetched-", i))}, nil
+			}
+		},
+	}
+
+	res, err := d.Run(ctx)
+	if err != nil {
+		t.Fatalf("non-terminal out-of-order errors should not fail step: %v", err)
+	}
+	if res.Gone != 1 || res.Bad != 1 || res.Unanswered != 1 || res.Fetched != total-3 {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+// A rate limit at row 2 arrives while rows 0 and 1, before it, are still in
+// flight (row 0) or already answered (row 1). Their answers are kept, as the
+// sequential loop keeps them; only the request past the limit (row 3) is
+// canceled, and none after it starts. Before the cut was limited to the rows
+// past the terminal one, the limit canceled row 0, the step was cut at row 0
+// and both answers were discarded (Fetched 0).
+func TestDetailStepConcurrentKeepsAnswersBeforeTerminalRow(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     func() error
+		wantErr string
+	}{
+		{name: "rate_limited", err: func() error { return stepLimited() }},
+		{name: "fatal", err: func() error { return errors.New("HTTP 500") }, wantErr: "row 2: HTTP 500"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pl := DetailPlan{New: 4, Fetch: []int{0, 1, 2, 3, 4, 5, 6, 7}, Reuse: []int{8, 9}}
+			var (
+				started      atomic.Int32
+				row1Answered = make(chan struct{})
+				row3Started  = make(chan struct{})
+				row3Canceled = make(chan struct{})
+				row0Canceled atomic.Bool
+				accepted     []int
+				leftCount    int
+			)
+			d := DetailStep{
+				Rows: 10, Plan: pl, CanDefer: true, Concurrency: 4,
+				Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+					started.Add(1)
+					switch i {
+					case 0:
+						// Answers only after the terminal row was seen and row 3
+						// canceled for it: whether row 0 is kept must not depend
+						// on that order.
+						<-row3Canceled
+						if err := ctx.Err(); err != nil {
+							row0Canceled.Store(true)
+							return nil, err
+						}
+						return &posting.Posting{Key: "fetched-0"}, nil
+					case 1:
+						defer close(row1Answered)
+						return &posting.Posting{Key: "fetched-1"}, nil
+					case 2:
+						// Terminal once row 3, past it, is in flight, so there is
+						// a request past it to cancel.
+						<-row1Answered
+						<-row3Started
+						return nil, tc.err()
+					case 3:
+						close(row3Started)
+						<-ctx.Done()
+						close(row3Canceled)
+						return nil, ctx.Err()
+					default:
+						t.Errorf("row %d requested past the terminal row", i)
+						return nil, errors.New("unexpected request")
+					}
+				},
+				Reuse: func(i int) posting.Posting {
+					return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+				},
+				Accepted: func(_, i int, _ posting.Posting) error {
+					accepted = append(accepted, i)
+					return nil
+				},
+				LeftOut:  func(int, error) error { leftCount++; return nil },
+				FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+			}
+			res, err := d.Run(context.Background())
+			if row0Canceled.Load() {
+				t.Fatal("row 0, in flight before the terminal row 2, was canceled")
+			}
+			if !slices.Equal(accepted, []int{0, 1}) {
+				t.Fatalf("accepted %v, want [0 1]", accepted)
+			}
+			if got := started.Load(); got != 4 {
+				t.Fatalf("started %d fetches, want 4 (the window; nothing past the terminal row)", got)
+			}
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("rate limit with answers kept should keep the listing: %v", err)
+			}
+			if res.Fetched != 2 || res.Reused != 2 || res.Unanswered != 6 || res.LeftOut != 2 || leftCount != 2 {
+				t.Fatalf("result %+v, leftCount %d", res, leftCount)
+			}
+			want := "fetched-0 fetched-1 - - stored-4 stored-5 stored-6 stored-7 stored-8 stored-9"
+			if got := keysOf(res.Slots); got != want {
+				t.Fatalf("slots = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// The concurrent step's outcome is the sequential loop's for the same answers,
+// whatever order they arrive in: every row answers after a delay drawn from
+// the seed (so rows finish out of order), and one row is rate limited or
+// fails.
+func TestDetailStepConcurrentMatchesSequentialWhateverTheOrder(t *testing.T) {
+	const rows = 12
+	type outcome struct {
+		res  DetailResult
+		keys string
+		err  string
+	}
+	run := func(conc, seed, terminal int, fatal bool) outcome {
+		pl := DetailPlan{New: rows / 2, Reuse: []int{rows, rows + 1}}
+		for i := range rows {
+			pl.Fetch = append(pl.Fetch, i)
+		}
+		d := DetailStep{
+			Rows: rows + 2, Plan: pl, CanDefer: true, Concurrency: conc,
+			Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+				delay := time.Duration((seed*7919+i*104729)%5) * time.Millisecond
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				if i == terminal {
+					if fatal {
+						return nil, errors.New("HTTP 500")
+					}
+					return nil, stepLimited()
+				}
+				return &posting.Posting{Key: posting.Key(fmt.Sprint("fetched-", i))}, nil
+			},
+			Reuse: func(i int) posting.Posting {
+				return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+			},
+			FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+		}
+		res, err := d.Run(context.Background())
+		o := outcome{res: res, keys: keysOf(res.Slots)}
+		o.res.Slots = nil
+		if err != nil {
+			o.err = err.Error()
+		}
+		return o
+	}
+	for seed := range 40 {
+		terminal := seed % rows
+		fatal := seed%3 == 0
+		want := run(1, seed, terminal, fatal)
+		for _, conc := range []int{2, 4} {
+			if got := run(conc, seed, terminal, fatal); got.keys != want.keys || got.err != want.err || fmt.Sprint(got.res) != fmt.Sprint(want.res) {
+				t.Fatalf("seed %d, terminal row %d (fatal %v), concurrency %d:\n got %+v\nwant %+v", seed, terminal, fatal, conc, got, want)
+			}
+		}
 	}
 }
 

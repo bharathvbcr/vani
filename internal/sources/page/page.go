@@ -235,8 +235,8 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 // JobPosting chosen for this page is expired. A page with no chosen
 // JobPosting prefers Lightpanda structuredData, then owner-declared Extract
 // CSS fields validated against bot-wall and placeholder-shell signals, and
-// finally falls back to its <title> and MainText body after rejecting
-// unresolved bot walls or loading placeholder shells with ErrBotChallenge.
+// finally rejects unresolved bot walls or loading placeholder shells before
+// falling back to its <title> and MainText body.
 func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) (posting.Posting, bool, error) {
 	doc := string(pd.HTML)
 	sc := scanHTML(doc)
@@ -260,30 +260,44 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			p.Company = jp.company
 		}
 	} else {
-		var extractedTitle, extractedDesc string
+		var extTitle, extDesc, extLoc, extComp string
 		if len(pd.Extracted) > 0 {
-			extractedTitle = htmltext.Plain(pd.Extracted["title"], srcutil.MaxTitle)
-			extractedDesc = htmltext.Plain(pd.Extracted["description"], srcutil.MaxDescription)
-			if extractedTitle != "" {
-				p.Title = extractedTitle
-			}
-			if extractedDesc != "" {
-				p.Description = extractedDesc
-			}
-			if loc := htmltext.Plain(pd.Extracted["location"], 400); loc != "" {
-				p.Location = loc
-			}
-			if comp := htmltext.Plain(pd.Extracted["company"], 200); comp != "" {
-				p.Company = comp
-			}
+			extTitle = htmltext.Plain(pd.Extracted["title"], srcutil.MaxTitle)
+			extDesc = htmltext.Plain(pd.Extracted["description"], srcutil.MaxDescription)
+			extLoc = htmltext.Plain(pd.Extracted["location"], 400)
+			extComp = htmltext.Plain(pd.Extracted["company"], 200)
 		}
-		m := inspectShell(doc)
-		if extractedTitle != "" || extractedDesc != "" {
-			if isExtractedBotWall(m, extractedTitle, extractedDesc) {
+		dm := inspectShell(doc)
+		if extDesc != "" {
+			if isExtractedBotWall(dm, sc.title, extTitle, extDesc) {
 				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
-		} else if m.isBotWall() || m.isPlaceholderShell() {
-			return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
+		} else {
+			if dm.isBotWall() || dm.isPlaceholderShell() {
+				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
+			}
+			if extTitle != "" {
+				em := shellMetrics{
+					titleText:      extTitle,
+					nonChromeText:  dm.nonChromeText,
+					nonChromeBytes: dm.nonChromeBytes,
+				}
+				if em.isBotWall() || em.isPlaceholderShell() {
+					return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
+				}
+			}
+		}
+		if extTitle != "" {
+			p.Title = extTitle
+		}
+		if extDesc != "" {
+			p.Description = extDesc
+		}
+		if extLoc != "" {
+			p.Location = extLoc
+		}
+		if extComp != "" {
+			p.Company = extComp
 		}
 		if p.Description == "" {
 			body := doc
