@@ -74,10 +74,10 @@ func TestPreAdvanceWarmOrderFollowsScore(t *testing.T) {
 	older := semRec("gh:a:older", "Platform Engineer", infraDesc+" Older.")
 	older.Posting.PostedAt = now().AddDate(0, 0, -4)
 	recs := []ledger.Record{fresher, older}
-	if got := docKeys(preAdvanceDocs(recs, nil, warmOrder(cfg)...)); !slices.Equal(got, []string{"gh:a:older", "gh:a:fresher"}) {
+	if got := docKeys(preAdvanceDocs(recs, nil, nil, warmOrder(cfg)...)); !slices.Equal(got, []string{"gh:a:older", "gh:a:fresher"}) {
 		t.Errorf("pre-advance warm order %v", got)
 	}
-	if got := docKeys(preAdvanceDocs(recs, nil)); !slices.Equal(got, []string{"gh:a:fresher", "gh:a:older"}) {
+	if got := docKeys(preAdvanceDocs(recs, nil, nil)); !slices.Equal(got, []string{"gh:a:fresher", "gh:a:older"}) {
 		t.Errorf("with no rank options the order stays freshest first, got %v", got)
 	}
 
