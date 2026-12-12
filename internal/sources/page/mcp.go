@@ -343,7 +343,7 @@ func loadPage(ctx context.Context, p *mcpProc, rawURL string, opts LoadOptions) 
 	}
 	if strings.TrimSpace(opts.WaitSelector) == "" {
 		m := inspectShell(string(htmlBytes))
-		if m.isShell() || m.isBotWall() {
+		if m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
 			if _, _, err := callOptionalTool(ctx, p, "waitForState", map[string]any{
 				"state":   "networkidle",
 				"timeout": waitTimeoutMs,

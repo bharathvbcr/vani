@@ -882,6 +882,31 @@ func TestMCPLoadPageBotWallTriggersHydrationWait(t *testing.T) {
 	}
 }
 
+// A title-only loading shell (a link, so not a bare shell, and no challenge
+// phrase) still gets the one hydration wait before build judges it.
+func TestMCPLoadPagePlaceholderTitleTriggersHydrationWait(t *testing.T) {
+	loading := `<html><head><title>Loading...</title></head><body><main><a href="/help">Help</a></main></body></html>`
+	m := inspectShell(loading)
+	if m.isShell() || m.isBotWall() || !m.isPlaceholderShell() {
+		t.Fatalf("precondition: shell=%v botWall=%v placeholder=%v, want false false true", m.isShell(), m.isBotWall(), m.isPlaceholderShell())
+	}
+	hydrated := `<html><head><title>Staff Engineer</title></head><body><main><h1>Staff Engineer</h1><p>` + strings.Repeat("Build distributed systems in Go. ", 8) + `</p></main></body></html>`
+	b, log := fakeLP(t, map[string]fakePage{
+		pageA: {HTML: loading, HydrateHTML: hydrated},
+	}, 5*time.Second)
+	pd, err := b.LoadPage(context.Background(), pageA, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pd.HTML) != hydrated {
+		t.Fatalf("HTML = %q, want the hydrated page", pd.HTML)
+	}
+	wantCalls := []string{"goto " + pageA, "html", "waitForState", "html"}
+	if got := toolCalls(t, log); !slices.Equal(got, wantCalls) {
+		t.Fatalf("calls = %q, want %q", got, wantCalls)
+	}
+}
+
 func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 	const (
 		goodURL = "https://careers.example.com/jobs/good-1"
