@@ -307,9 +307,15 @@ func (r *Runner) scoreAnnotations(ctx context.Context, rec ledger.Record) (map[s
 	if r.Scorer == nil {
 		return nil, fmt.Errorf("%w: scorer", ErrStageMissing)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	gap, err := r.Scorer.Gap(ctx, rec.Posting.Description, "")
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: gap %s: %w", rec.Key, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	sc, err := r.Scorer.Score(ctx, rec.Posting.Description, "")
 	if err != nil {

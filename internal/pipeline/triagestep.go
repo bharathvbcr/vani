@@ -27,9 +27,10 @@ type Funnel struct {
 	MinDescriptionRunes int
 	// Notes gates the paid notes call. nil asks for every scored posting.
 	Notes *NotesGate
-	// ScoreFirst runs DevPrism before triage, so coverage is known by the time
-	// the posting is triaged. It is never a gate: a failed score does not stop
-	// triage, and a low or zero coverage does not drop or skip anything.
+	// ScoreFirst runs DevPrism concurrently with triage so coverage is known by
+	// the time a kept posting is triaged without blocking triage dispatch. It
+	// is never a gate: a failed score does not stop triage, and a low or zero
+	// coverage does not drop or skip anything.
 	ScoreFirst bool
 }
 
@@ -52,6 +53,46 @@ func (r *Runner) descriptionTooShort(p posting.Posting) bool {
 		n += utf8.RuneCountInString(c)
 	}
 	return n == 0 || n < r.MinDescriptionRunes
+}
+
+// preScoreHandle tracks a background preScore goroutine launched to overlap
+// with triage. Every handle is resolved via wait (for kept postings) or abort
+// (for dropped postings, errors, or panics) before Runner.read returns.
+type preScoreHandle struct {
+	cancel context.CancelFunc
+	done   <-chan map[string]string
+	waited bool
+}
+
+func (r *Runner) startPreScore(ctx context.Context, rec ledger.Record) *preScoreHandle {
+	if !r.ScoreFirst || r.SkipScoring || r.Scorer == nil || strings.TrimSpace(rec.Posting.Description) == "" {
+		return nil
+	}
+	preCtx, cancel := context.WithCancel(ctx)
+	done := make(chan map[string]string, 1)
+	go func() {
+		done <- r.preScore(preCtx, rec)
+	}()
+	return &preScoreHandle{cancel: cancel, done: done}
+}
+
+func (h *preScoreHandle) wait() map[string]string {
+	if h == nil || h.waited {
+		return nil
+	}
+	h.waited = true
+	res := <-h.done
+	h.cancel()
+	return res
+}
+
+func (h *preScoreHandle) abort() {
+	if h == nil || h.waited {
+		return
+	}
+	h.waited = true
+	h.cancel()
+	<-h.done
 }
 
 // read decides what triage says about a live posting, in order: a title read
@@ -84,7 +125,6 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	if ans, reason, dropped := r.Policy.EvaluatePostingProtected(key, p, r.Protect); dropped {
 		return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
 	}
-	pre := r.preScore(ctx, rec)
 
 	var (
 		k      string
@@ -106,6 +146,10 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
+				var pre map[string]string
+				if st != posting.Dropped {
+					pre = r.preScore(ctx, rec)
+				}
 				return readResult{ans: cached, status: st, reason: reason, ann: ann, pre: pre}, nil
 			}
 		}
@@ -115,6 +159,13 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 			defer func() { r.Cache.finish(k, key, ans, ok) }()
 		}
 	}
+
+	// Overlap DevPrism scoring with the triage call so parallel workers do not
+	// serialize behind DevPrism before dispatching triage, and cancel promptly
+	// if triage drops the posting or fails.
+	pre := r.startPreScore(ctx, rec)
+	defer pre.abort()
+
 	var err error
 	ans, err = r.Triager.Triage(ctx, p)
 	if err != nil {
@@ -133,19 +184,28 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	// reading to that exact text. A copied reading above is not bound here, and
 	// Advance forgets an earlier binding it does not set.
 	bindText(ann, p, ledger.AnnTriageDescSHA256, ledger.AnnTriageTitleSHA256, ledger.AnnTriageLocationSHA256)
-	return readResult{ans: ans, status: st, reason: reason, semanticUnsure: semantic, ann: ann, pre: pre}, nil
+	if st == posting.Dropped {
+		return readResult{ans: ans, status: st, reason: reason, ann: ann}, nil
+	}
+	return readResult{ans: ans, status: st, reason: reason, semanticUnsure: semantic, ann: ann, pre: pre.wait()}, nil
 }
 
-// preScore runs DevPrism ahead of triage when ScoreFirst is set. It returns
-// the scoring annotations, or nil when scoring is off or failed; a failure is
-// counted and never stops triage, and the score stage tries again later.
+// preScore runs DevPrism ahead of or concurrently with triage when ScoreFirst
+// is set. It returns the scoring annotations, or nil when scoring is off,
+// cancelled, or failed; a non-cancellation failure is counted and never stops
+// triage, and the score stage tries again later.
 func (r *Runner) preScore(ctx context.Context, rec ledger.Record) map[string]string {
 	if !r.ScoreFirst || r.SkipScoring || r.Scorer == nil || strings.TrimSpace(rec.Posting.Description) == "" {
 		return nil
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	ann, err := r.scoreAnnotations(ctx, rec)
 	if err != nil {
-		r.FailOpen.Note(CausePrescoreFailed)
+		if ctx.Err() == nil {
+			r.FailOpen.Note(CausePrescoreFailed)
+		}
 		return nil
 	}
 	return ann
