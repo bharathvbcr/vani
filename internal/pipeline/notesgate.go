@@ -162,11 +162,15 @@ func (g *NotesGate) RecordSuccess() {
 	g.mu.Unlock()
 }
 
-// RecordFailure notes a non-cancellation explainer failure and pauses paid
-// notes for the rest of the run once MaxConsecutiveNotesFailed failures occur
-// in a row. It returns true if this call tripped the paused state.
+// RecordFailure notes an explainer failure and pauses paid notes for the rest
+// of the run once MaxConsecutiveNotesFailed failures occur in a row. It returns
+// true if this call tripped the paused state. The caller decides what is
+// cancellation, by the run's own context: an error that wraps
+// context.DeadlineExceeded is often one call's own timeout (http.Client.Timeout
+// reports it so) while the run goes on, which is an outage like a 503, so the
+// error's type is not read here.
 func (g *NotesGate) RecordFailure(err error) bool {
-	if g == nil || err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if g == nil || err == nil {
 		return false
 	}
 	g.mu.Lock()

@@ -359,15 +359,9 @@ func TestNotesGatePausedState(t *testing.T) {
 	if g.Paused() {
 		t.Fatal("fresh NotesGate reported paused")
 	}
-	// Context cancellation never pauses the gate.
-	for range MaxConsecutiveNotesFailed + 1 {
-		if g.RecordFailure(context.Canceled) || g.RecordFailure(context.DeadlineExceeded) {
-			t.Fatal("context cancellation should not pause NotesGate")
-		}
-	}
-	if g.Paused() {
-		t.Fatal("NotesGate paused on context cancellation")
-	}
+	// Cancellation is the caller's call (the run's context, read by Runner):
+	// TestExplainerErrorAfterRunCancelDoesNotPauseNotes. A per-call timeout is
+	// a failure: TestMainAdvanceExplainerTimeoutsPauseNotes.
 	// Non-consecutive failures reset by RecordSuccess do not pause.
 	for range MaxConsecutiveNotesFailed - 1 {
 		if g.RecordFailure(errors.New("503")) {
@@ -547,4 +541,73 @@ func TestRunStageOrderWithDrainNotes(t *testing.T) {
 	if drainCalled {
 		t.Fatal("DrainNotes ran when plan.Skip was true")
 	}
+}
+
+// A per-call timeout (http.Client.Timeout, which errors.Is
+// context.DeadlineExceeded) while the run's own context is live is an explainer
+// outage like a 503: it must pause paid notes, not run into StopFailStreak and
+// fail the whole run. Only the run's context ending is cancellation.
+func TestMainAdvanceExplainerTimeoutsPauseNotes(t *testing.T) {
+	l := openLedger(t)
+	total := MaxConsecutiveFailed + 5
+	posts := make([]posting.Posting, 0, total)
+	for i := range total {
+		posts = append(posts, dupPost(t, fmt.Sprintf("live-%d", i+1), "Remote", longDesc+fmt.Sprintf(" #%d", i+1)))
+	}
+	reconcileFunnel(t, l, posts...)
+	g := &NotesGate{MinRelevance: 10, Relevance: fromRank, Spend: fakeSpend{}, SpendKey: "notes"}
+	ex := &failingExplainer{err: fmt.Errorf("openrouter: Post \"https://example.invalid\": %w (Client.Timeout exceeded while awaiting headers)", context.DeadlineExceeded)}
+	r := &Runner{
+		Ledger:    l,
+		Triager:   &fakeTriager{ans: okAns("remote", 0.99)},
+		Scorer:    fakeScorer{},
+		Explainer: ex,
+		Now:       func() time.Time { return t0 },
+		Funnel:    Funnel{Notes: g},
+	}
+	rep, err := Advance(ctx, AdvancePlan{Limit: total, Workers: 1, FillFunnel: true},
+		AdvanceDeps{Records: l.All(), Advance: r.Advance, Runner: r})
+	if err != nil {
+		t.Fatalf("Advance returned %v, want nil (explainer timeouts should pause notes)", err)
+	}
+	if !g.Paused() || ex.calls.Load() != MaxConsecutiveNotesFailed {
+		t.Fatalf("paused=%v explainer calls=%d, want true and %d", g.Paused(), ex.calls.Load(), MaxConsecutiveNotesFailed)
+	}
+	if rep.Notes.Paused != total-MaxConsecutiveNotesFailed {
+		t.Fatalf("rep.Notes.Paused = %d, want %d", rep.Notes.Paused, total-MaxConsecutiveNotesFailed)
+	}
+}
+
+// The run's own context ending is never an explainer failure: the gate stays
+// unpaused however many in-flight calls return the context's error.
+func TestExplainerErrorAfterRunCancelDoesNotPauseNotes(t *testing.T) {
+	l := openLedger(t)
+	p := dupPost(t, "live-1", "Remote", longDesc)
+	reconcileFunnel(t, l, p)
+	g := &NotesGate{MinRelevance: 10, Relevance: fromRank, Spend: fakeSpend{}, SpendKey: "notes"}
+	cctx, cancel := context.WithCancel(ctx)
+	ex := &cancelingExplainer{cancel: cancel}
+	r := &Runner{
+		Ledger:    l,
+		Triager:   &fakeTriager{ans: okAns("remote", 0.99)},
+		Scorer:    fakeScorer{},
+		Explainer: ex,
+		Now:       func() time.Time { return t0 },
+		Funnel:    Funnel{Notes: g},
+	}
+	for range MaxConsecutiveNotesFailed + 1 {
+		_ = r.Advance(cctx, p.Key)
+	}
+	if g.Paused() {
+		t.Fatal("NotesGate paused on the run's own cancellation")
+	}
+}
+
+// cancelingExplainer ends the run's context and answers with its error, as an
+// in-flight call does when the run is stopped.
+type cancelingExplainer struct{ cancel context.CancelFunc }
+
+func (e *cancelingExplainer) Explain(ctx context.Context, _ ledger.Record) (string, error) {
+	e.cancel()
+	return "", ctx.Err()
 }
