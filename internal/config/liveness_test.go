@@ -9,8 +9,8 @@ import (
 
 func TestLivenessDefaultsAndBounds(t *testing.T) {
 	var l Liveness
-	if l.Share() != DefaultMassShare || l.MinOpen() != DefaultMassMinOpen || l.Hold() != 14*24*time.Hour {
-		t.Fatalf("defaults wrong: %v %d %s", l.Share(), l.MinOpen(), l.Hold())
+	if l.Share() != DefaultMassShare || l.MinOpen() != DefaultMassMinOpen || l.Hold() != 14*24*time.Hour || l.ScrapeExpiry() != 30*24*time.Hour {
+		t.Fatalf("defaults wrong: %v %d %s %s", l.Share(), l.MinOpen(), l.Hold(), l.ScrapeExpiry())
 	}
 	zero, neg, nan, big, ok := 0.0, -0.1, math.NaN(), 1.01, 1.0
 	for _, tc := range []struct {
@@ -27,6 +27,8 @@ func TestLivenessDefaultsAndBounds(t *testing.T) {
 		{"hold under the ordinary hold", Liveness{MassHoldHours: MinMassHoldHours - 1}, "mass_hold_hours"},
 		{"negative hold", Liveness{MassHoldHours: -5}, "mass_hold_hours"},
 		{"hold over a year", Liveness{MassHoldHours: MaxMassHoldHours + 1}, "mass_hold_hours"},
+		{"negative scrape expiry", Liveness{ScrapeExpiryDays: -1}, "scrape_expiry_days"},
+		{"scrape expiry over a year", Liveness{ScrapeExpiryDays: MaxScrapeExpiryDays + 1}, "scrape_expiry_days"},
 	} {
 		var got []string
 		tc.l.validate(func(format string, a ...any) { got = append(got, format) })
@@ -35,7 +37,7 @@ func TestLivenessDefaultsAndBounds(t *testing.T) {
 		}
 	}
 	var got []string
-	Liveness{MassShare: &ok, MassMinOpen: 1, MassHoldHours: MinMassHoldHours}.validate(func(format string, a ...any) { got = append(got, format) })
+	Liveness{MassShare: &ok, MassMinOpen: 1, MassHoldHours: MinMassHoldHours, ScrapeExpiryDays: MinScrapeExpiryDays}.validate(func(format string, a ...any) { got = append(got, format) })
 	if len(got) != 0 {
 		t.Fatalf("the edges of the ranges are valid: %v", got)
 	}

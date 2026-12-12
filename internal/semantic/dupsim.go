@@ -168,3 +168,87 @@ func NewTitledSimilarity(e Embedder, c *VectorCache, titles *TitleIndex) func(ct
 		return cos, true, nil
 	}
 }
+
+// CachedDupVector returns the cached KindSimilarity unit vector for a posting's
+// DupText(title, description) without calling an embedder. It returns nil, false
+// on a cache miss, a blank description, or a nil cache/empty model id.
+func CachedDupVector(c *VectorCache, model, title, description string) ([]float32, bool) {
+	if c == nil || model == "" || isBlank(description) {
+		return nil, false
+	}
+	return c.Get(model, KindSimilarity, DupText(title, description))
+}
+
+// NewCachedDupVectorLookup returns a cache-only vector lookup keyed to e's
+// model id and c, or nil when e or c is nil or e has no model id.
+func NewCachedDupVectorLookup(e Embedder, c *VectorCache) func(title, description string) ([]float32, bool) {
+	if e == nil || c == nil {
+		return nil
+	}
+	model := e.Model()
+	if model == "" {
+		return nil
+	}
+	return func(title, description string) ([]float32, bool) {
+		return CachedDupVector(c, model, title, description)
+	}
+}
+
+// WarmDupVectors pre-populates c (semantic-vectors.json) with KindSimilarity
+// vectors of DupText(d.Title, d.Description) for up to max uncached docs
+// (capped at MaxWarmDocs; max <= 0 defaults to MaxWarmDocs). Cached and blank
+// docs do not count against max. Finished batches are saved before returning so
+// an interrupted warm resumes from where it stopped.
+func WarmDupVectors(ctx context.Context, e Embedder, c *VectorCache, docs []Doc, max int) (Report, error) {
+	var rep Report
+	if e == nil {
+		rep.Unavailable = true
+		rep.Err = "no embedder"
+		return rep, fmt.Errorf("%w: no embedder", ErrUnavailable)
+	}
+	if c == nil {
+		return rep, fmt.Errorf("%w: no vector cache", ErrCache)
+	}
+	model := e.Model()
+	if model == "" {
+		rep.Err = "embedder has no model identity"
+		return rep, fmt.Errorf("%w: embedder has no model identity", ErrEmbed)
+	}
+	if max <= 0 || max > MaxWarmDocs {
+		max = MaxWarmDocs
+	}
+	var toEmbed []string
+	seen := map[string]bool{}
+	for _, d := range docs {
+		if isBlank(d.Description) {
+			rep.Skipped++
+			continue
+		}
+		text := DupText(d.Title, d.Description)
+		if seen[text] {
+			continue
+		}
+		seen[text] = true
+		if _, ok := c.Get(model, KindSimilarity, text); ok {
+			rep.Cached++
+			continue
+		}
+		if len(toEmbed) >= max {
+			rep.Skipped++
+			continue
+		}
+		toEmbed = append(toEmbed, text)
+	}
+	var err error
+	if len(toEmbed) > 0 {
+		_, err = embedDistinct(ctx, e, c, toEmbed, KindSimilarity, &rep)
+	}
+	if serr := c.Save(); serr != nil && rep.Err == "" {
+		rep.Err = serr.Error()
+		if err == nil {
+			err = serr
+		}
+	}
+	return rep, err
+}
+

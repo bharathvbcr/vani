@@ -394,6 +394,12 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	if err != nil {
 		return pipeline.BoardCounts{}, err // the warn lines name what closed
 	}
+	// Browser-scraped postings (pg:*-scrape:*) are folded through
+	// ReconcilePartial with no absence pass, so unrefreshed, unmarked scrapes
+	// expire here before boards and near-duplicates run.
+	if err := w.expireScrapes(ctx, protect, now()); err != nil {
+		return pipeline.BoardCounts{}, err
+	}
 	// Snapshot the sorted ledger once so concurrent detail-fetching boards
 	// (Workday, SmartRecruiters, Oracle HCM, Rippling, TalentBrew, Avature)
 	// binary-search their prefix in O(log N) instead of cloning and sorting
@@ -743,6 +749,37 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	return pipeline.BoardCounts{Configured: boards.Configured, Read: boards.Read}, err
 }
 
+// expireScrapes closes open, unmarked, unworked-on browser-scraped postings
+// (pg:*-scrape:*) whose latest sighting exceeds the configured staleness
+// window. It logs aggregate counts and clock/store warnings only, never
+// posting titles, URLs, or personal data.
+func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) bool, at time.Time) error {
+	w.mu.Lock()
+	maxAge := w.cfg.Liveness.ScrapeExpiry()
+	labelDirs := w.cfg.EvalLabelsDirs
+	w.mu.Unlock()
+	worked := readWorkedOn(w.stateDir, w.led.All(), labelDirs)
+	rep, err := pipeline.ExpireScrapes(ctx, w.led, at, pipeline.ScrapeExpiryOptions{
+		MaxAge:    maxAge,
+		Protected: protect,
+		WorkedOn:  func(k posting.Key) bool { return worked.protects(k, "") },
+	})
+	if note := worked.note(); note != "" {
+		w.warnf("scrape expiry: %s", note)
+	}
+	if err != nil {
+		return fmt.Errorf("scrape expiry: %w", err)
+	}
+	if rep.ClockBehind {
+		w.warnf("scrape expiry: skipped (clock behind newest ledger event %s)", rep.ClockAhead.UTC().Format(time.RFC3339))
+		return nil
+	}
+	if rep.Expired > 0 || rep.Deferred > 0 {
+		w.warnf("scrape expiry: %d expired, %d deferred, %d protected (%d open)", rep.Expired, rep.Deferred, rep.Protected, rep.Open)
+	}
+	return nil
+}
+
 // annotateNearDups runs the near-duplicate stage over the ledger, with the
 // embedding cosine as its optional second opinion (nearDupSimilarity). The
 // shingle rules decide every status; the cosine is only an annotation, and
@@ -751,9 +788,9 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 // digested job-board posting, and a store it could not read guards them all
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
-	sim, finish := w.nearDupSimilarity(ctx)
-	worked := readWorkedOn(w.stateDir)
-	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, Similarity: sim})
+	sim, cachedVec, finish := w.nearDupSemantic(ctx)
+	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, CarryOver: worked.carryOver, Similarity: sim, CachedVector: cachedVec})
 	finish() // saves the vector cache once, whatever the stage returned
 	if err != nil {
 		err = fmt.Errorf("near-duplicates: %w", err)

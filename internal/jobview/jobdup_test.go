@@ -80,3 +80,33 @@ func TestJobJSONOmitsDuplicateFieldsWhenThereAreNone(t *testing.T) {
 		}
 	}
 }
+
+func TestToJobCarriesDupCosineAndVeto(t *testing.T) {
+	j := ToJob(dupRecord(posting.Digested, map[string]string{
+		pipeline.AnnDupCandidateOf: "gh:acme:1",
+		pipeline.AnnDupCosine:      "0.934",
+		pipeline.AnnDupVeto:        "seniority",
+	}), marks.Entry{})
+	if j.DupCandidateOf != "gh:acme:1" || j.DupCosine == nil || *j.DupCosine != 0.934 || j.DupVeto != "seniority" {
+		t.Fatalf("unexpected dup fields: %+v", j)
+	}
+	b, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"dup_candidate_of":"gh:acme:1"`, `"dup_cosine":0.934`, `"dup_veto":"seniority"`} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("%s missing from %s", want, b)
+		}
+	}
+	// Out-of-range or NaN cosine is dropped cleanly.
+	for _, bad := range []string{"1.5", "-1.2", "NaN", "bad"} {
+		jBad := ToJob(dupRecord(posting.Digested, map[string]string{
+			pipeline.AnnDupCandidateOf: "gh:acme:1",
+			pipeline.AnnDupCosine:      bad,
+		}), marks.Entry{})
+		if jBad.DupCosine != nil {
+			t.Fatalf("cosine %q should be dropped, got %v", bad, *jBad.DupCosine)
+		}
+	}
+}

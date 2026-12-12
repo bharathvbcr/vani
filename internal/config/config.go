@@ -92,6 +92,10 @@ type Config struct {
 	// TracksDir holds track decider files (<id>.json). Empty means
 	// <state dir>/tracks.
 	TracksDir string `json:"tracks_dir,omitempty"`
+	// EvalLabelsDirs are extra eval label directories (each holding
+	// labels.jsonl, as passed to `vani label --labels`) whose labeled postings
+	// the near-duplicate stage protects alongside <state dir>/eval/labels.
+	EvalLabelsDirs []string `json:"eval_labels_dirs,omitempty"`
 	// EmployerPreferences are employer attributes (employer.Attributes) the
 	// active track favours. They boost rank only, never change a posting's
 	// status, and never enter a model prompt: they imply work authorization.
@@ -228,6 +232,9 @@ type Semantic struct {
 
 // MaxRankPenalties bounds Config.RankPenalties.
 const MaxRankPenalties = 32
+
+// MaxEvalLabelsDirs bounds Config.EvalLabelsDirs.
+const MaxEvalLabelsDirs = 32
 
 // MaxAgeNeutralCompanies and MaxAgeNeutralNameBytes bound
 // Config.AgeNeutralCompanies.
@@ -1579,6 +1586,21 @@ func (c Config) Validate() error {
 		if p != "" && !filepath.IsAbs(p) {
 			add("%s %q must be an absolute path", name, p)
 		}
+	}
+	if n := len(c.EvalLabelsDirs); n > MaxEvalLabelsDirs {
+		add("eval_labels_dirs lists %d directories, at most %d", n, MaxEvalLabelsDirs)
+	}
+	seenLabelDir := map[string]bool{}
+	for i, p := range c.EvalLabelsDirs {
+		switch {
+		case !filepath.IsAbs(p):
+			add("eval_labels_dirs[%d] %q must be an absolute path", i, p)
+		case strings.ContainsFunc(p, unicode.IsControl):
+			add("eval_labels_dirs[%d] contains a control character", i)
+		case seenLabelDir[filepath.Clean(p)]:
+			add("eval_labels_dirs[%d] lists %q twice", i, p)
+		}
+		seenLabelDir[filepath.Clean(p)] = true
 	}
 	if maxMS := int(page.MaxInterval / time.Millisecond); c.PageIntervalMS < 0 || c.PageIntervalMS > maxMS {
 		add("page_interval_ms %d must be within 0..%d", c.PageIntervalMS, maxMS)

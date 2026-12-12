@@ -89,6 +89,12 @@ func toJobOracle(r ledger.Record, entry marks.Entry) Job {
 			}
 		}
 	}
+	if s := ann[pipeline.AnnDupCosine]; s != "" {
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f >= -1 && f <= 1 {
+			j.DupCosine = &f
+		}
+	}
+	j.DupVeto = CleanText(ann[pipeline.AnnDupVeto], FieldRunes, false)
 	return j
 }
 

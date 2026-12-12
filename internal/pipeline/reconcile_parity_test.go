@@ -97,6 +97,9 @@ func indexEqual(t *testing.T, got, want *ledgerIndex) {
 	if !reflect.DeepEqual(got.byURL, want.byURL) {
 		t.Fatalf("index links\ngot  %v\nwant %v", got.byURL, want.byURL)
 	}
+	if !reflect.DeepEqual(got.dupChildren, want.dupChildren) {
+		t.Fatalf("index dupChildren\ngot  %v\nwant %v", got.dupChildren, want.dupChildren)
+	}
 	if !slices.EqualFunc(got.events, want.events, time.Time.Equal) {
 		t.Fatalf("index events\ngot  %v\nwant %v", got.events, want.events)
 	}
@@ -279,6 +282,9 @@ func TestReconcilerMatchesAFreshScanPerBoard(t *testing.T) {
 			}
 			for _, r := range subject.All() {
 				orig, ok := subject.Get(posting.Key(r.Annotations[DuplicateOfKey]))
+				if r.Status == posting.Duplicate && ok && orig.Status == posting.Duplicate {
+					t.Fatalf("multi-hop duplicate chain: %s -> %s -> %s", r.Key, orig.Key, orig.Annotations[DuplicateOfKey])
+				}
 				if r.Status != posting.Duplicate || !ok || weakKey(r.Key) || weakKey(orig.Key) {
 					continue
 				}
@@ -286,6 +292,96 @@ func TestReconcilerMatchesAFreshScanPerBoard(t *testing.T) {
 					viaURL++
 				} else {
 					viaRole++
+				}
+			}
+		})
+	}
+}
+
+// Reconciler matches the brute-force identity oracle when job-board ATSes
+// (Dice, Himalayas) compete with employer ATSes (Greenhouse, Lever) under both
+// shared URLs (rule 1) and shared requisition IDs (rule 2), including digested
+// job-board survivors.
+func TestReconcilerJobBoardIdentityParity(t *testing.T) {
+	boards := []sources.Board{
+		{ATS: posting.Dice, Token: "dice", Company: "Dice"},
+		{ATS: posting.Himalayas, Token: "ml", Company: "Himalayas"},
+		{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"},
+		{ATS: posting.Lever, Token: "acmelv", Company: "Acme"},
+	}
+	mkPost := func(t *testing.T, b sources.Board, n int, title, loc, url string) posting.Posting {
+		t.Helper()
+		var k posting.Key
+		var err error
+		switch b.ATS {
+		case posting.Dice:
+			k, err = posting.DiceKey(b.Token, fmt.Sprintf("guid-%d", n))
+		case posting.Himalayas:
+			k, err = posting.HimalayasKey(b.Token, "acme", fmt.Sprintf("job-%d", n))
+		case posting.Greenhouse:
+			k, err = posting.GreenhouseKey(b.Token, fmt.Sprint(n))
+		case posting.Lever:
+			k, err = posting.LeverKey(b.Token, fmt.Sprintf("id-%d", n))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{Key: k, ATS: b.ATS, Company: "Acme", Title: title, Location: loc, URL: url, Description: "desc"}
+	}
+
+	var world []parityPosting
+	// Role 1: shares URL across Dice and Greenhouse (rule 1).
+	url1 := "https://boards.greenhouse.io/acme/jobs/1001"
+	world = append(world,
+		parityPosting{board: 0, p: mkPost(t, boards[0], 1, "Platform Lead", "Berlin", url1)},
+		parityPosting{board: 2, p: mkPost(t, boards[2], 1, "Staff Engineer", "Remote", url1)},
+	)
+	// Role 2: shares tuple + req_id across Himalayas, Dice, Greenhouse, Lever (rule 2).
+	for bIdx, host := range []string{"www.dice.com", "himalayas.app", "boards.greenhouse.io", "jobs.lever.co"} {
+		u := roleLink(host, fmt.Sprintf("20%d", bIdx), "Backend Engineer", "Remote")
+		world = append(world, parityPosting{board: bIdx, p: mkPost(t, boards[bIdx], 2, "Backend Engineer", "Remote", u)})
+	}
+
+	for seed := uint64(1); seed <= 8; seed++ {
+		t.Run(fmt.Sprintf("seed_%d", seed), func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(seed, seed*7))
+			subject, oracle := openLedger(t), openLedger(t)
+			rc := NewReconciler(subject)
+			now := t0
+			for run := range 6 {
+				now = now.Add(24 * time.Hour)
+				// Occasionally digest a live job-board record before the next run.
+				if run == 2 {
+					for _, r := range subject.All() {
+						if r.Status == posting.Live && tierOf(r.Key) == tierJobBoard && rng.IntN(2) == 0 {
+							ev := ledger.Event{V: ledger.SchemaVersion, At: now.Add(-time.Hour), Key: r.Key, Status: posting.Digested}
+							if err := subject.Append(ctx, ev); err != nil {
+								t.Fatal(err)
+							}
+							if err := oracle.Append(ctx, ev); err != nil {
+								t.Fatal(err)
+							}
+							rc = NewReconciler(subject) // external write between runs
+						}
+					}
+				}
+				order := rng.Perm(len(boards))
+				for _, bi := range order {
+					var listed []posting.Posting
+					for _, pp := range world {
+						if pp.board == bi && rng.IntN(3) != 0 {
+							listed = append(listed, pp.p)
+						}
+					}
+					got, gerr := rc.Reconcile(ctx, boards[bi], listed, now)
+					want, werr := oracleReconcile(ctx, oracle, boards[bi], listed, now, 0)
+					if (werr == nil) != (gerr == nil) || got != want {
+						t.Fatalf("run %d board %s: summary %+v %v, oracle %+v %v", run, boards[bi].Token, got, gerr, want, werr)
+					}
+					if g, w := subject.All(), oracle.All(); !reflect.DeepEqual(g, w) {
+						t.Fatalf("run %d board %s: ledgers differ\ngot  %+v\nwant %+v", run, boards[bi].Token, g, w)
+					}
+					indexEqual(t, rc.index(), buildIndex(subject))
 				}
 			}
 		})

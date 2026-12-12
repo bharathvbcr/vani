@@ -122,6 +122,18 @@ func TestValidateRules(t *testing.T) {
 				c.KB.Selections = append(c.KB.Selections, fakepath.Abs(fmt.Sprintf("/b/resumes/%d.json", i)))
 			}
 		}, "at most"},
+		{"relative eval_labels_dirs", func(c *Config) { c.EvalLabelsDirs = []string{"eval/jd_triage"} }, "eval_labels_dirs[0]"},
+		{"duplicate eval_labels_dirs", func(c *Config) {
+			c.EvalLabelsDirs = []string{fakepath.Abs("/repo/eval/jd_triage"), fakepath.Abs("/repo/eval/../eval/jd_triage")}
+		}, "twice"},
+		{"control char in eval_labels_dirs", func(c *Config) {
+			c.EvalLabelsDirs = []string{fakepath.Abs("/repo/eval/\x00labels")}
+		}, "control character"},
+		{"too many eval_labels_dirs", func(c *Config) {
+			for i := 0; i <= MaxEvalLabelsDirs; i++ {
+				c.EvalLabelsDirs = append(c.EvalLabelsDirs, fakepath.Abs(fmt.Sprintf("/repo/eval/%d", i)))
+			}
+		}, "at most"},
 		{"negative price", func(c *Config) { c.LLM.OutputNanoUSDPerToken = -1 }, "needs input_nano_usd_per_token"},
 		{"drop rule", func(c *Config) { c.DropRules = []DropRule{{Slot: "", MinOpenRouterProb: 2}} }, "drop_rules[0]"},
 		{"drop rule slot typo", func(c *Config) {
