@@ -364,6 +364,38 @@ func (w Words) OwnerOnly() Words {
 	}
 }
 
+// WithOwnerTerms returns a copy of w with extra owner identifying terms added,
+// matched with the same loose owner-term rules as WordsFile. Terms with no
+// visible characters after folding are ignored.
+func (w Words) WithOwnerTerms(extra []string) Words {
+	if len(extra) == 0 {
+		return w
+	}
+	owner := slices.Clone(w.owner)
+	added := 0
+	for _, raw := range extra {
+		t := wordsLine(raw)
+		if t == "" {
+			continue
+		}
+		if _, ok := newOwnerTerm(t); !ok {
+			continue
+		}
+		owner = append(owner, t)
+		added++
+	}
+	if added == 0 {
+		return w
+	}
+	return Words{
+		builtin:  slices.Clone(w.builtin),
+		owner:    owner,
+		c:        compile(w.builtin, owner),
+		Personal: true,
+		Missing:  w.Missing,
+	}
+}
+
 // Found returns the terms of w that occur in s, as Redact would find them: the
 // check Check applies to a track's target summary, and any other text bound for
 // a provider. It folds and matches exactly as Redact does (match.go), so it

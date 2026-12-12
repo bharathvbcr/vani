@@ -43,7 +43,6 @@ var autofillHome = os.UserHomeDir
 func loadAutofillContacts(ctx context.Context) ([]autofill.Answer, error) {
 	return loadJarvisContacts(ctx, "autofill")
 }
-
 // autofillReply is the one JSON object `vani autofill` writes.
 type autofillReply struct {
 	Provider string `json:"provider,omitempty"`
@@ -117,11 +116,13 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 	// The CLI bounds itself at the configured timeout; this bounds the whole run.
 	ctx, stop := context.WithTimeout(ctx, time.Duration(cfg.Autofill.EffectiveTimeoutSeconds()+30)*time.Second)
 	defer stop()
-	extraContacts, err := loadAutofillContacts(ctx)
+	jarvisValues, err := loadJarvisContactMap(ctx)
 	if err != nil {
-		return autofillReply{Provider: name}, jarvisio.CodeUnavailable, err
+		return autofillReply{Provider: name}, jarvisio.CodeUnavailable, fmt.Errorf("autofill: %w", err)
 	}
-	ask, model, code, err := e.autofillAsker(ctx, cfg, name, req.Model)
+	extraContacts := autofill.ContactAnswers(jarvisValues)
+	jarvisStrings := jarvisContactStrings(jarvisValues)
+	ask, model, code, err := e.autofillAsker(ctx, cfg, name, req.Model, jarvisStrings)
 	out := autofillReply{Provider: name, Model: model}
 	if err != nil {
 		return out, code, err
@@ -156,7 +157,7 @@ func autofillCode(err error) string {
 // autofillAsker builds the model call for one provider name: a CLI run on the
 // owner's own login, or the configured Manvi provider metered by the llm cap.
 // It returns the model the call runs on ("" when the CLI chooses).
-func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model string) (autofill.Asker, string, string, error) {
+func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model string, jarvisStrings []string) (autofill.Asker, string, string, error) {
 	home, _ := autofillHome()
 	switch name {
 	case config.AutofillClaudeCode, config.AutofillAntigravity:
@@ -180,7 +181,8 @@ func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model 
 		if err != nil {
 			return nil, model, agentcli.CodeOf(err), err
 		}
-		p = llmbackend.WrapScrubbing(p, cover.LetterheadLines(cfg.KB.BaseSelection, cfg.KB.Bank))
+		ownerStrings := combineOwnerStrings(jarvisStrings, cover.LetterheadLines(cfg.KB.BaseSelection, cfg.KB.Bank))
+		p = llmbackend.WrapScrubbing(p, ownerStrings)
 		return turnAsker(p, model, func(ctx context.Context) context.Context { return ctx }), model, "", nil
 	case config.AutofillManvi:
 		if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
@@ -189,7 +191,7 @@ func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model 
 		if model == "" {
 			model = cfg.LLM.Model
 		}
-		w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+		w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisStrings}
 		p, err := autofillManviProvider(ctx, w)
 		if err != nil {
 			return nil, model, codeConfig, err
@@ -291,7 +293,7 @@ func (e *env) autofillProbe(live bool) error {
 func (e *env) autofillPing(ctx context.Context, cfg config.Config, name string) (bool, string) {
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	ask, _, _, err := e.autofillAsker(ctx, cfg, name, "")
+	ask, _, _, err := e.autofillAsker(ctx, cfg, name, "", nil)
 	if err != nil {
 		return false, err.Error()
 	}

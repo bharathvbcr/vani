@@ -6,10 +6,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/contacts"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/rkbresume"
 )
 
@@ -68,5 +73,66 @@ func TestResumeConfigRefusesAnUnsetKnowledgeBaseWithTheConfigCode(t *testing.T) 
 	var ce *codedError
 	if err == nil || !errors.As(err, &ce) || ce.code != codeConfig {
 		t.Fatalf("err = %v, want a coded %q error", err, codeConfig)
+	}
+}
+
+func TestResumeConfigPopulatesExtraOwnerStringsFromJarvisAndFailsClosed(t *testing.T) {
+	f := &fakeResumeRKB{pages: 2, pdf: testPDF}
+	p := &draftLLM{text: resumeReply1}
+	resumeSetup(t, "", f, resumePriced{p})
+	e := &env{configPath: os.Getenv("VANI_CONFIG"), stateDir: os.Getenv("VANI_STATE_DIR"), stdout: io.Discard, stderr: io.Discard}
+
+	jarvis := &countingJarvisStore{
+		inner: &afJarvisStore{
+			keys: []string{"given_name", "family_name", "address", "linkedin"},
+			values: map[string]string{
+				"given_name":  "Zqjarvisgiven",
+				"family_name": "Zqjarvisfamily",
+				"address":     "742 Zqevergreen Terrace",
+				"linkedin":    "https://www.linkedin.com/in/zqjarvishandle",
+			},
+		},
+	}
+	setFakeJarvis(t, jarvis, 0)
+
+	w, err := e.resumeConfig(context.Background(), true)
+	if err != nil {
+		t.Fatalf("resumeConfig: %v", err)
+	}
+	for _, want := range []string{
+		"Zqjarvisgiven Zqjarvisfamily",
+		"Zqjarvisgiven",
+		"Zqjarvisfamily",
+		"742 Zqevergreen Terrace",
+		"linkedin.com/in/zqjarvishandle",
+	} {
+		if !slices.Contains(w.RC.ExtraOwnerStrings, want) {
+			t.Errorf("ExtraOwnerStrings missing %q: %v", want, w.RC.ExtraOwnerStrings)
+		}
+	}
+	if got := jarvis.listCalls.Load(); got != 1 {
+		t.Errorf("jarvis List calls = %d, want 1", got)
+	}
+
+	// Fail closed when Jarvis errors or times out.
+	for _, tc := range []struct {
+		name    string
+		store   contacts.Store
+		timeout time.Duration
+	}{
+		{"list_error", &afJarvisStore{listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis unavailable"}}, 0},
+		{"timeout", &afJarvisStore{block: true}, 25 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setFakeJarvis(t, tc.store, tc.timeout)
+			_, err := e.resumeConfig(context.Background(), true)
+			var ce *codedError
+			if err == nil || !errors.As(err, &ce) || ce.code != jarvisio.CodeUnavailable {
+				t.Fatalf("err = %v, want coded %q error", err, jarvisio.CodeUnavailable)
+			}
+			if strings.Contains(err.Error(), "Zqjarvisgiven") {
+				t.Errorf("error leaked contact value: %v", err)
+			}
+		})
 	}
 }

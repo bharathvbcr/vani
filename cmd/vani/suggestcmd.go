@@ -18,7 +18,9 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
+	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
@@ -94,23 +96,28 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	ctx, cancel := signalContext()
 	defer cancel()
 
+	jarvisValues, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return nil, jarvisio.CodeUnavailable, fmt.Errorf("suggest: %w", err)
+	}
 	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
 	if err != nil {
 		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
 	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
+	}
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident, jarvisLoaded: true, jarvisStrings: jarvisContactStrings(jarvisValues)}
 	// One metered provider for triage and drafts: one budget ledger per process.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	jarvisMatch, code, err := e.loadIdentifyingMatcher(ctx, cfg, "suggest")
-	if err != nil {
-		return nil, code, err
-	}
+	jarvisMatch := identifyingMatcherFrom(words, jarvisValues)
 	// Owner identity (track words, letterhead, Jarvis catalog via loadOwnerIdentity)
-	// and the Jarvis contact identifying words (loadIdentifyingMatcher) both gate
-	// the drafts and the engine: a field either one flags is not sent.
+	// and the Jarvis contact identifying words both gate the drafts and the engine:
+	// a field either one flags is not sent.
 	hasIdentifying := combineIdentifyingMatchers(jarvisMatch, ident.HasIdentifying)
 	var d pageDrafter
 	dr, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, hasIdentifying)
@@ -175,7 +182,7 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 			return nil, fmt.Errorf("suggest: %w", err)
 		}
 	}
-	sc := ident.Scrubber()
+	sc := ident.ScrubberWith(w.jarvisStrings)
 	var backends []decide.Backend
 	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(fmbackend.New(fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), sc, llmbackend.ScrubModeAuto), w.warnf, nil))
 	if w.cfg.DecisionConfigured() {

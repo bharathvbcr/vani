@@ -249,8 +249,34 @@ type wired struct {
 	// keychains caches each model key read from the Keychain, by service;
 	// guarded by mu (each entry by its own mu).
 	keychains map[string]*keychainCache
+	// jarvisLoaded and jarvisStrings cache the command's Jarvis contact strings
+	// (guarded by mu) so a single command reads Jarvis at most once.
+	jarvisLoaded  bool
+	jarvisStrings []string
 	// live is shared with App. Nil on a wired value a test built by hand.
 	live *liveNote
+}
+
+// jarvisOwnerStrings returns the Jarvis contact scrubbing strings for this
+// wired instance, loading them once on demand when not preloaded by the caller.
+func (w *wired) jarvisOwnerStrings(ctx context.Context) ([]string, error) {
+	w.mu.Lock()
+	if w.jarvisLoaded {
+		out := slices.Clone(w.jarvisStrings)
+		w.mu.Unlock()
+		return out, nil
+	}
+	w.mu.Unlock()
+	values, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := jarvisContactStrings(values)
+	w.mu.Lock()
+	w.jarvisLoaded = true
+	w.jarvisStrings = slices.Clone(out)
+	w.mu.Unlock()
+	return out, nil
 }
 
 // runReport is what the last runOnce left for the run record.

@@ -13,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/draft"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/Vani/internal/track"
@@ -123,12 +124,21 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	jarvisValues, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return draft.Result{}, jarvisio.CodeUnavailable, fmt.Errorf("draft: %w", err)
+	}
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisContactStrings(jarvisValues)}
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return draft.Result{}, codeConfig, err
 	}
-	d, code, err := e.drafterWith(ctx, cfg, p, 0)
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return draft.Result{}, codeConfig, fmt.Errorf("draft: %w", err)
+	}
+	hasIdentifying := identifyingMatcherFrom(words, jarvisValues)
+	d, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, hasIdentifying)
 	if err != nil {
 		return draft.Result{}, code, err
 	}
@@ -144,9 +154,9 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	return res, "", nil
 }
 
-// drafterWith loads the knowledge-base evidence (when configured) and builds a
-// drafter on p. timeout 0 is the package default. On failure it returns the
-// reply code to report.
+// drafterWith loads Jarvis contacts and knowledge-base evidence (when
+// configured) and builds a drafter on p. timeout 0 is the package default. On
+// failure it returns the reply code to report.
 func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration) (*draft.Drafter, string, error) {
 	hasIdentifying, code, err := e.loadIdentifyingMatcher(ctx, cfg, "draft")
 	if err != nil {
@@ -156,7 +166,7 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 }
 
 // drafterWithIdentifying builds a drafter with a preloaded identifying-word
-// matcher so callers such as `vani suggest` share one Jarvis contact load.
+// matcher so callers such as `vani draft` and `vani suggest` share one Jarvis contact load.
 func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration, hasIdentifying func(string) bool) (*draft.Drafter, string, error) {
 	// Whichever way cfg was built, its note is checked before a prompt can be.
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
@@ -180,10 +190,11 @@ func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p l
 	return d, "", nil
 }
 
-// ownerWordsMatcher returns a predicate matching only the owner's identifying
-// terms from track.WordsFile, or nil when no owner terms are configured.
-func ownerWordsMatcher(words track.Words) func(string) bool {
-	owner := words.OwnerOnly()
+// ownerWordsMatcher returns a predicate matching the owner's identifying terms
+// from track.WordsFile and Jarvis contacts (values, stripped profile URLs, and
+// name tokens), or nil when neither supplies any terms.
+func ownerWordsMatcher(words track.Words, jarvisContacts map[string]string) func(string) bool {
+	owner := words.OwnerOnly().WithOwnerTerms(jarvisContactStrings(jarvisContacts))
 	if !owner.Personal {
 		return nil
 	}

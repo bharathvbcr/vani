@@ -23,6 +23,7 @@ const jarvisIdentityTimeout = 5 * time.Second
 // Raw values collected here must never be logged, printed, or persisted.
 type ownerIdentity struct {
 	trackOwner track.Words
+	terms      []string
 	scrubber   *llmbackend.Scrubber
 	failClosed bool
 }
@@ -54,6 +55,7 @@ func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, 
 	}
 	return &ownerIdentity{
 		trackOwner: words.OwnerOnly(),
+		terms:      terms,
 		scrubber:   llmbackend.NewScrubber(terms),
 	}, nil
 }
@@ -145,4 +147,19 @@ func (o *ownerIdentity) Scrubber() *llmbackend.Scrubber {
 		return llmbackend.NewFailClosedScrubber()
 	}
 	return o.scrubber
+}
+
+// ScrubberWith returns a Scrubber combining o's owner terms with extra terms
+// (such as Jarvis contact strings), preserving fail-closed overflow behavior.
+func (o *ownerIdentity) ScrubberWith(extra []string) *llmbackend.Scrubber {
+	if len(extra) == 0 {
+		return o.Scrubber()
+	}
+	if o == nil {
+		return llmbackend.NewScrubber(extra)
+	}
+	if o.failClosed || o.scrubber.Overflow() {
+		return llmbackend.NewFailClosedScrubber()
+	}
+	return llmbackend.NewScrubber(combineOwnerStrings(extra, o.terms))
 }
