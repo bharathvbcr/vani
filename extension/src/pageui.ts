@@ -69,10 +69,10 @@ export const PAGE_CSS = [
   ".badge-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }",
   ":where(button) { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);",
   "  background: var(--surface); color: var(--text); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;",
-  "  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1); }",
+  "  max-width: 100%; overflow-wrap: anywhere; transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1); }",
   ":where(button:hover:not(:disabled)) { background: var(--surface-hover); border-color: var(--border-hover); }",
   ":where(button:active:not(:disabled)) { background: var(--surface-active); transform: translateY(1px); }",
-  "button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
+  "button:focus-visible, summary:focus-visible, a.stitle:focus-visible, .ssave input[type=\"checkbox\"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
   "button:disabled { opacity: 0.5; cursor: default; }",
   "button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }",
   "button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }",
@@ -83,16 +83,19 @@ export const PAGE_CSS = [
   "button.danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }",
   "button.danger:hover:not(:disabled) { background: var(--danger-fill); color: #fff; border-color: var(--danger-fill); }",
   "button.danger:active:not(:disabled) { background: var(--danger-active); color: #fff; border-color: var(--danger-active); }",
-  "button.sm { padding: 3px 8px; font-size: 11px; border-radius: 5px; }",
+  "button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-sm); }",
   ".icon-btn { width: 28px; height: 28px; padding: 0; background: var(--bg); color: var(--muted); }",
   ".icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }",
-  ".link-btn { padding: 0; border: none; background: none; color: var(--accent-text); font-size: 11px; }",
+  ".link-btn { min-width: 24px; min-height: 24px; padding: 2px 4px; border: none; background: none; color: var(--accent-text); font-size: 11px; justify-content: flex-start; text-align: left; }",
   ".link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }",
-  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); border: 1px solid rgba(255, 255, 255, 0.35);",
+  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);",
   "  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }",
   "details.card > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); cursor: pointer; list-style: none; }",
   "details.card > summary::-webkit-details-marker { display: none; }",
-  "details.card > ul { margin: var(--s2) 0 0; padding: 0; list-style: none; max-height: 240px; overflow-y: auto; }",
+  "details.card > summary > .card-title { flex: 1; }",
+  "details.card > summary::after { content: \"\"; width: 6px; height: 6px; flex: none; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.15s ease; }",
+  "details.card[open] > summary::after { transform: rotate(45deg); }",
+  "details.card > ul { margin: var(--s2) 0 0; padding: var(--s1); list-style: none; max-height: 240px; overflow-y: auto; }",
   "details.card li { padding: 3px 0; font-size: 12px; color: var(--text); overflow-wrap: anywhere; }",
   "details.card li.more { color: var(--muted); }",
   ".notice { display: flex; flex-direction: column; gap: var(--s2); }",
@@ -100,7 +103,7 @@ export const PAGE_CSS = [
   ".tip { position: fixed; max-width: min(320px, calc(100vw - 16px)); background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius);",
   "  padding: var(--s2) var(--s3); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: var(--s1); align-items: flex-start; }",
   ".tip p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }",
-  "@media (prefers-reduced-motion: reduce) { button, .stack { transition: none; } }",
+  "@media (prefers-reduced-motion: reduce) { button, details.card > summary::after, .stack { transition: none; } }",
   // Rules for the rows the panel's lists hold (questions, drafts, review, scraped jobs) and the overlay.
   ".extra { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }",
   ".extra > :empty { display: none; }",
@@ -122,9 +125,11 @@ export const PAGE_CSS = [
   ".sjob-main { min-width: 0; flex: 1; }",
   ".stitle { display: block; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }",
   "a.stitle:hover { text-decoration: underline; }",
+  "a.stitle:focus-visible { border-radius: var(--radius-xs); outline: 2px solid var(--accent-text); outline-offset: 1px; }",
   ".ssub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
   ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
+  ".ssave input[type=\"checkbox\"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
   ".overlay > .tip { pointer-events: auto; }",
   ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }",
   "dialog.rv-back { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; }",
@@ -132,7 +137,7 @@ export const PAGE_CSS = [
   "dialog.rv-back[open] { display: flex; align-items: center; justify-content: center; }",
   "dialog.rv-back::backdrop { background: rgba(0, 0, 0, 0.5); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
-  ".rv-bar { display: flex; align-items: center; gap: var(--s2); }",
+  ".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }",
   ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }"
 ].join("\n");
 
@@ -1127,7 +1132,6 @@ export interface NoticeAction { label: string; onClick: () => void }
 
 export function notice(doc: Document, text: string, primary?: NoticeAction, secondary?: NoticeAction): HTMLElement {
   const el = make(doc, "div", "card notice");
-  el.setAttribute("role", "status");
   el.append(make(doc, "p", "", text));
   if (primary || secondary) {
     const actions = make(doc, "div", "card-actions");
@@ -1162,16 +1166,48 @@ export interface NoticeStack {
   has(key: string): boolean;
 }
 
+function activeInRoot(node: Node): Element | null {
+  const root = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+  if (root && "activeElement" in root) {
+    const active = (root as Document | ShadowRoot).activeElement;
+    if (active) return active;
+  }
+  return node.ownerDocument?.activeElement ?? null;
+}
+
+function buttonLabel(el: Element): string {
+  return (el.getAttribute?.("aria-label") ?? el.textContent ?? "").trim();
+}
+
 /** `layer` is asked for each time a card is put, so a host the page removed and the kit mounted again is the one used. */
 export function createNoticeStack(layer: () => HTMLElement): NoticeStack {
   const slots = new Map<string, HTMLElement>();
   return {
     put(key, card) {
-      slots.get(key)?.remove();
+      const prev = slots.get(key);
+      let hadFocus = false;
+      let focusedLabel = "";
+      if (prev) {
+        const active = activeInRoot(prev);
+        if (active && typeof prev.contains === "function" && prev.contains(active)) {
+          hadFocus = true;
+          focusedLabel = buttonLabel(active);
+        }
+        prev.remove();
+      }
       slots.delete(key);
       if (!card) return;
       layer().append(card);
       slots.set(key, card);
+      if (hadFocus && typeof card.querySelectorAll === "function") {
+        const enabled = Array.from(card.querySelectorAll<HTMLButtonElement>("button")).filter(
+          b => !b.disabled && !b.hasAttribute?.("disabled") && !b.hasAttribute?.("hidden")
+        );
+        const target = (focusedLabel ? enabled.find(b => buttonLabel(b) === focusedLabel) : undefined) ?? enabled[0];
+        if (target && typeof target.focus === "function") {
+          target.focus({ preventScroll: true });
+        }
+      }
     },
     has: key => slots.has(key)
   };
