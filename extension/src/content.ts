@@ -59,7 +59,8 @@ import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRec
 import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
 import { isHttpUrl } from "./joblink";
-import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
+import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeOpen, parseResumeRecent, toBase64 } from "./resume";
+import type { ResumeBuildStatusReply, StartBuildReply } from "./resumesession";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
 import { TYPEAHEAD_KEY, TYPE_CITY_KEY, emptyBank, type Match, parseTypeCity, parseTypeahead } from "./types";
 import {
@@ -2546,6 +2547,7 @@ function pickPdf(): Promise<PickedFile | null> {
 
 const resumeOffer = createResumeOffer({
   ui: resumeUi,
+  url: () => location.href,
   job: () => jobInfo(),
   find: async () => {
     try {
@@ -2566,6 +2568,52 @@ const resumeOffer = createResumeOffer({
       onTick,
     }, kind === "resumeJob" ? RESUME_KEYED_TIMEOUT_MS : RESUME_JOB_TIMEOUT_MS);
     return r.ok ? r.reply : { error: r.error, code: r.code };
+  },
+  startBuild: async ({ kind, request }, { url, what, notSaved }) => {
+    const r = await send<StartBuildReply | undefined>({
+      type: "resumeBuildStart",
+      kind,
+      request,
+      url,
+      what,
+      notSaved,
+    });
+    return r && typeof r === "object" && "ok" in r
+      ? r
+      : { ok: false, error: "the extension's background did not answer", code: "unreachable" };
+  },
+  buildStatus: async (url, opts) => {
+    const r = await send<ResumeBuildStatusReply | undefined>({
+      type: "resumeBuildStatus",
+      url,
+      ...(opts?.consume ? { consume: true } : {}),
+    });
+    return r && typeof r === "object" && "found" in r ? r : null;
+  },
+  fetchSaved: async url => {
+    try {
+      return parseResumeGet(await send<unknown>({ type: "resumeGet", url }));
+    } catch {
+      return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
+    }
+  },
+  openSaved: async () => {
+    let why = "Preview did not open";
+    try {
+      const parsed = parseResumeOpen(await send<unknown>({ type: "resumePreview", url: location.href }));
+      if ("ok" in parsed) {
+        closeResumeOverlay();
+        return {};
+      }
+      why = "error" in parsed ? parsed.error : "Preview did not open";
+    } catch (e) {
+      why = e instanceof Error ? e.message : String(e);
+    }
+    try {
+      const got = parseResumeGet(await send<unknown>({ type: "resumeGet", url: location.href }));
+      if (got.ok) showResumeOverlay(got.name, got.bytes);
+    } catch { /* ignore */ }
+    return { error: why };
   },
   pick: pickPdf,
   recent: async () => {
@@ -2757,6 +2805,7 @@ if (!window.__vaniApply && !coveredByParent()) {
         panelDismissed = false; // a new page: a panel the owner closed may come back
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
+        void resumeOffer.onRouteChange(location.href);
       }
       reportStep("step", reason === "route change");
     },
@@ -2881,4 +2930,5 @@ if (!window.__vaniApply && !coveredByParent()) {
   });
 
   void scheduleScan();
+  void resumeOffer.onRouteChange(location.href);
 }

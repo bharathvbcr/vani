@@ -95,6 +95,7 @@ describe("adversarial: sender shapes", () => {
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
     jobRow: { url: own }, jobKey: { url: own }, bootContent: {}, frameReady: {}, resumeGet: { url: own }, resumePreview: {},
     resumeShow: { name: "R.pdf", pdf: pdfOf(32) }, attachResume: { name: "R.pdf", pdf: pdfOf(32), pickedAt: "" },
+    resumeBuildStart: { kind: "resume", request: {} }, resumeBuildStatus: {}, resumeSessionStatus: { tabId: 5 },
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
   };
 

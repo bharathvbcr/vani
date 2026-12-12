@@ -185,6 +185,81 @@ describe("picker.ts resume mode", () => {
     });
     expect(sent).toEqual([]);
   });
+
+  test("source-tab drift never mutates shownKey automatically, shows drift banner, and rebinds atomically only on click", async () => {
+    const JOB_B = "https://boards.greenhouse.io/acme/jobs/99999";
+    const { doc, get } = makeFakeDoc();
+    const sent: ExtensionToBackground[] = [];
+    const replaced: string[] = [];
+    let drifted = true;
+
+    const ctrl = await initPicker({
+      doc,
+      search: `?mode=resume&url=${encodeURIComponent(JOB_URL)}&tabId=11&title=Staff+Engineer`,
+      send: async msg => {
+        sent.push(msg);
+        if (msg.type === "resumeInfo") {
+          // Even if a buggy response tried to echo another key, picker must stay pinned to validJobKey.
+          if (msg.url === JOB_URL) {
+            return { found: true, name: "JobA_Resume.pdf", bytes: PDF_BYTES.length, pickedAt: "2026-12-09T00:00:00Z", key: JOB_B } as never;
+          }
+          return { found: false } as never;
+        }
+        if (msg.type === "resumeSessionStatus") {
+          return (drifted
+            ? { drifted: true, tabClosed: false, currentUrl: JOB_B, currentKey: JOB_B, currentTitle: "Principal Engineer" }
+            : { drifted: false, tabClosed: false, currentUrl: JOB_B, currentKey: JOB_B, currentTitle: "Principal Engineer" }) as never;
+        }
+        return { ok: true } as never;
+      },
+      confirmFn: () => true,
+      closeTab: () => {},
+      replaceUrl: path => { replaced.push(path); },
+    });
+
+    // resumeInfo is queried strictly by pinned url (never tabId)
+    expect(sent.filter(m => m.type === "resumeInfo")).toEqual([{ type: "resumeInfo", url: JOB_URL }]);
+    // Header pill stays pinned to Job A
+    expect(get("context-value").textContent).toBe("boards.greenhouse.io · Staff Engineer");
+    // Drift banner and switch button are visible
+    expect(get("resume-banner").hidden).toBe(false);
+    expect(get("resume-banner").dataset.tone).toBe("info");
+    expect(get("resume-banner-text").textContent).toContain("Principal Engineer");
+    expect(get("resume-banner-action").hidden).toBe(false);
+    expect(get("resume-banner-action").textContent).toBe("Switch to new job");
+
+    // Uploading while drifted STILL saves under pinned Job A, never Job B
+    await ctrl.handleResumeFile({
+      name: "Still_JobA.pdf",
+      size: PDF_BYTES.length,
+      arrayBuffer: async () => PDF_BYTES.buffer,
+    });
+    const putsBeforeSwitch = sent.filter(m => m.type === "resumePut");
+    expect(putsBeforeSwitch.length).toBe(1);
+    expect((putsBeforeSwitch[0] as { url: string }).url).toBe(JOB_URL);
+
+    // Refresh again so drift banner is shown, then click Switch to new job
+    await ctrl.refreshResume();
+    expect(get("resume-banner-action").hidden).toBe(false);
+    drifted = false;
+    get("resume-banner-action").onclick!();
+    await new Promise(r => setTimeout(r, 0));
+
+    // Header pill and URL atomically rebind to Job B
+    expect(get("context-value").textContent).toBe("boards.greenhouse.io · Principal Engineer");
+    expect(replaced.at(-1)).toContain(encodeURIComponent(JOB_B));
+    expect(get("resume-banner-action").hidden).toBe(true);
+
+    // Subsequent upload now targets Job B
+    await ctrl.handleResumeFile({
+      name: "Now_JobB.pdf",
+      size: PDF_BYTES.length,
+      arrayBuffer: async () => PDF_BYTES.buffer,
+    });
+    const putsAfterSwitch = sent.filter(m => m.type === "resumePut");
+    expect(putsAfterSwitch.length).toBe(2);
+    expect((putsAfterSwitch[1] as { url: string }).url).toBe(JOB_B);
+  });
 });
 
 describe("picker.ts import mode", () => {
