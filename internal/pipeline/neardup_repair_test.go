@@ -232,6 +232,36 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 			})
 		}
 	})
+
+	// From PR #379, restated under survivorPolicy (#320): WorkedOn guards a
+	// Digested job-board survivor, and it is asked about (survivor, employer).
+	t.Run("WorkedOn Digested job-board survivor of a historical fold stays Duplicate", func(t *testing.T) {
+		l := openLedger(t)
+		jb := ndPut(t, l, posting.Key("dc:dice:100"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Digested)
+		emp := ndPut(t, l, posting.Key("gh:acme:12345"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t1, Key: emp, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(jb)},
+			Reason:      "folded onto job board",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var gotCopy, gotSurv posting.Key
+		worked := func(copyKey, survKey posting.Key) bool {
+			gotCopy, gotSurv = copyKey, survKey
+			return copyKey == jb
+		}
+		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{WorkedOn: worked})
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		}
+		if gotCopy != jb || gotSurv != emp {
+			t.Fatalf("WorkedOn called with (%s, %s), want (%s, %s)", gotCopy, gotSurv, jb, emp)
+		}
+		wantDuplicate(t, l, emp, jb)
+		wantStatus(t, l, jb, posting.Digested)
+	})
 }
 
 // When the owner marked or worked on (e.g. drafted a resume for) the digested

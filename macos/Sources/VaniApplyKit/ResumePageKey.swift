@@ -51,6 +51,75 @@ public enum ResumePageKey {
         return "\(parts.scheme)://\(hostPort)\(path)\(query)"
     }
 
+    private static let workdayGeoPostalPrefixes: Set<String> = [
+        "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI",
+        "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN",
+        "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH",
+        "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA",
+        "WV", "WI", "WY", "PR",
+        "US", "FR", "IT", "ES", "SE", "FI", "PL", "MX", "BR", "KR", "TH", "MY",
+        "PK", "UA", "TR", "GR", "HR", "EE", "LT", "SK", "CZ", "TW",
+    ]
+
+    /// Whether an intermediate Workday path segment (between /job or /details and
+    /// the final slug) carries a requisition or posting identifier, excluding
+    /// location tokens (city names, state/country codes, postal codes). Mirrors
+    /// internal/joburl.workdaySegmentIsID and applied.ts workdaySegmentIsID.
+    private static func workdaySegmentIsID(_ seg: String) -> Bool {
+        let bytes = Array(seg.utf8)
+        let n = bytes.count
+        guard n >= 4, n <= 64 else { return false }
+        if n == 36, bytes[8] == 45, bytes[13] == 45, bytes[18] == 45, bytes[23] == 45 {
+            var digits = 0
+            var ok = true
+            for i in 0..<n {
+                if i == 8 || i == 13 || i == 18 || i == 23 { continue }
+                let b = bytes[i]
+                if b >= 48 && b <= 57 {
+                    digits += 1
+                } else if (b >= 65 && b <= 70) || (b >= 97 && b <= 102) {
+                    // hex
+                } else {
+                    ok = false
+                    break
+                }
+            }
+            if ok && digits > 0 { return true }
+        }
+        if bytes.allSatisfy({ $0 >= 48 && $0 <= 57 }) {
+            return n >= 6
+        }
+        var i = 0
+        while i < n, bytes[i] >= 65, bytes[i] <= 90 { i += 1 }
+        guard i >= 1, i <= 4, i < n else { return false }
+        let prefix = String(decoding: bytes[0..<i], as: UTF8.self)
+        var sep: UInt8 = 0
+        if bytes[i] == 45 || bytes[i] == 95 {
+            sep = bytes[i]
+            i += 1
+        }
+        let d1Start = i
+        while i < n, bytes[i] >= 48, bytes[i] <= 57 { i += 1 }
+        let d1 = i - d1Start
+        if (sep != 0 && d1 < 2) || (sep == 0 && d1 < 3) { return false }
+        var d2 = 0
+        var sep2: UInt8 = 0
+        if i < n {
+            guard bytes[i] == 45 || bytes[i] == 95 else { return false }
+            sep2 = bytes[i]
+            i += 1
+            let d2Start = i
+            while i < n, bytes[i] >= 48, bytes[i] <= 57 { i += 1 }
+            d2 = i - d2Start
+            guard d2 >= 1, d2 <= 6, i == n else { return false }
+        }
+        if prefix.count == 2, sep == 45, d1 == 5, (d2 == 0 || (sep2 == 45 && d2 == 4)),
+           workdayGeoPostalPrefixes.contains(prefix) {
+            return false
+        }
+        return true
+    }
+
     /// One key per posting. The pageKey string itself when the page is not a Workday
     /// posting, so a caller can compare it without a second serialisation.
     public static func postingKey(_ raw: String) -> String? {
@@ -75,8 +144,11 @@ public enum ResumePageKey {
         let cut = rest.firstIndex { $0.lowercased() == "apply" } ?? rest.count
         let posting = Array(rest.prefix(cut))
         guard let slug = posting.last, !slug.isEmpty else { return page }
+        var kept = posting.dropLast().filter { workdaySegmentIsID($0) }
+        kept.append(slug)
         let hostPort = parts.port.map { "\(parts.host):\($0)" } ?? parts.host
-        return "\(parts.scheme)://\(hostPort)/\(site)/job/\(slug)"
+        let query = parts.query.isEmpty ? "" : "?\(parts.query)"
+        return "\(parts.scheme)://\(hostPort)/\(site)/job/\(kept.joined(separator: "/"))\(query)"
     }
 
     // MARK: - Parsing

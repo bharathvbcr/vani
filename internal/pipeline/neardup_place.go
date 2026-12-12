@@ -176,31 +176,57 @@ func directionalPlaceFit(subject, survivor *placeParse, crossBoard bool) placeFi
 	if len(subject.loc.Places) == 0 || len(survivor.loc.Places) == 0 {
 		return placeConflict
 	}
-	stateOnlySurvivor := true
-	for i, p := range survivor.loc.Places {
-		if p.Area != "" || survivor.states[i] == "" {
-			stateOnlySurvivor = false
-			break
-		}
+	if placeFitsStateSurvivor(subject, survivor) {
+		return placeState
 	}
-	if stateOnlySurvivor {
-		allInSurvivorStates := true
-		for _, st := range subject.states {
-			if st == "" || !slices.Contains(survivor.states, st) {
-				allInSurvivorStates = false
-				break
-			}
-		}
-		if allInSurvivorStates && placeFitOf(survivor, subject) == placeState {
-			return placeState
-		}
-	}
-	if len(subject.keys) == 1 && len(subject.loc.Places) == 1 {
+	if len(subject.keys) == 1 && len(subject.loc.Places) == 1 && addsNoCountry(subject, survivor) {
 		if rev := placeFitOf(survivor, subject); rev == placeState || rev == placeArea {
 			return rev
 		}
 	}
 	return placeConflict
+}
+
+// placeFitsStateSurvivor is the cross-board "state then city" fit: every
+// place subj names lies in a US state that surv names as a state-only place
+// (no area), and subj adds no country surv does not name, no unknown country
+// and no remote scope that conflicts with surv's. surv may name other places
+// too; each of subj's states must still be covered by a state-only place.
+func placeFitsStateSurvivor(subj, surv *placeParse) bool {
+	if !addsNoCountry(subj, surv) || remoteScopesConflict(subj, surv) {
+		return false
+	}
+	for _, st := range subj.states {
+		if st == "" {
+			return false
+		}
+		covered := false
+		for j, p := range surv.loc.Places {
+			if p.Area == "" && surv.states[j] == st {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
+}
+
+// addsNoCountry reports whether subj, folded onto surv, brings no country
+// surv does not name: neither side names an unknown country (a remote region
+// such as Europe) and every country subj names, surv names too.
+func addsNoCountry(subj, surv *placeParse) bool {
+	if subj.side.unknownCountry || surv.side.unknownCountry {
+		return false
+	}
+	for _, c := range subj.side.countries {
+		if !slices.Contains(surv.side.countries, c) {
+			return false
+		}
+	}
+	return true
 }
 
 // placeFitOf is boardPlaceFit on two parsed sides.

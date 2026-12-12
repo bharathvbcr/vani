@@ -324,17 +324,25 @@ func TestIdentityURL(t *testing.T) {
 		"https://boards.greenhouse.io/acme/jobs/4012345/apply":                  "https://boards.greenhouse.io/acme/jobs/4012345",
 		"https://acme.example/careers/apply?gh_jid=77&utm_source=x":             "https://acme.example/careers?gh_jid=77",
 		"https://acme.example/careers/apply":                                    "", // base has no posting id
-		// Workday route folding requires an ID in the folded slug and no query-string job ID.
+		// Workday route folding preserves query-string job IDs and intermediate requisition IDs,
+		// and requires a posting ID outside the site segment.
 		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer_JR123/apply/applyManually": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123",
 		"https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Software-Engineer_JR123":                                 "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123",
 		"https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/job/Austin-TX/Senior-Engineer_JR123/apply":             "https://wd5.myworkdaysite.com/recruiting/acme/careers/job/Senior-Engineer_JR123",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Senior-Software-Engineer":                          "",
+		"https://acme.wd5.myworkdayjobs.com/en-GB/External/job/London-UK/Senior-Software-Engineer":                          "",
 		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer":                           "",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer":                                           "",
 		"https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/job/Austin-TX/Senior-Engineer/apply":                   "",
-		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101",
-		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202",
-		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7":                        "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Software-Engineer?req_id=R101",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Software-Engineer?req_id=R202",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7":                        "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123?jid=7",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer":                                   "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Senior-Software-Engineer/apply":             "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Senior-Software-Engineer":                                   "https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Senior-Software-Engineer",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer":                                     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer",
+		"https://acme.wd5.myworkdayjobs.com/External/job/JR-1001/Senior-Software-Engineer_JR123":                            "https://acme.wd5.myworkdayjobs.com/External/job/JR-1001/Senior-Software-Engineer_JR123",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/details/JR-1001/Senior-Software-Engineer_JR123/apply":            "https://acme.wd5.myworkdayjobs.com/External/job/JR-1001/Senior-Software-Engineer_JR123",
 		"https://acme.wd5.myworkdayjobs.com/careers/login":                                                                  "",
 		// A numeric Workday site names a board, not a posting: only the posting
 		// segments (location and slug) can carry the id.
@@ -535,6 +543,59 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 			})
 		}
 	})
+	// From PR #362: a job-board posting that arrives after a weakly keyed
+	// employer page with the same tuple and link does not demote that page
+	// (markWeakTwins); wrong-way repair would only reopen it.
+	t.Run("live_job_board_arriving_after_weak_employer_page_does_not_demote_it", func(t *testing.T) {
+		l := openLedger(t)
+		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
+		pg := posting.Posting{
+			Key: posting.Key("pg:acme:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: sharedURL, Description: "d",
+		}
+		jb := dcJob(t, "100", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, acmePageBoard, t0, pg)
+		s := reconcileOne(t, l, dcBoard, t0.Add(time.Hour), jb)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, pg.Key, jb.Key)
+	})
+
+	t.Run("live_job_board_arriving_after_weak_job_board_scrape_still_demotes_it", func(t *testing.T) {
+		l := openLedger(t)
+		liBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"}
+		li := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: sharedURL, Description: "d",
+		}
+		jb := dcJob(t, "100", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, liBoard, t0, li)
+		reconcileOne(t, l, dcBoard, t0.Add(time.Hour), jb)
+		wantLive(t, l, jb.Key)
+		wantDuplicate(t, l, li.Key, jb.Key)
+	})
+
+	t.Run("weak_employer_page_still_folds_onto_live_employer_ats", func(t *testing.T) {
+		l := openLedger(t)
+		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
+		emp := ghJob(t, "12345", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, board, t0, emp)
+
+		pg := posting.Posting{
+			Key: posting.Key("pg:acme:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Platform Lead", Location: "Berlin",
+			URL: sharedURL, Description: "d",
+		}
+		s := reconcileOne(t, l, acmePageBoard, t0.Add(time.Hour), pg)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, pg.Key, emp.Key)
+	})
 }
 
 func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
@@ -559,6 +620,12 @@ func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
 			wantFold: true,
 		},
 		{
+			name:     "Workday ID-less generic slug across countries never folds",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Senior-Software-Engineer",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/en-GB/External/job/London-UK/Senior-Software-Engineer",
+			wantFold: false,
+		},
+		{
 			name:     "Workday ID-less generic slug across locations never folds",
 			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer",
 			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Seattle/Software-Engineer",
@@ -572,9 +639,35 @@ func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
 		},
 		{
 			name:     "Workday distinct query IDs never fold",
-			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101",
-			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=1001",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=2002",
 			wantFold: false,
+		},
+		{
+			name:     "Workday same query ID folds across routes",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Software-Engineer?req_id=1001",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/details/Software-Engineer?req_id=1001",
+			wantFold: true,
+		},
+		{
+			name:     "Workday distinct intermediate requisition ID segments never fold",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Senior-Software-Engineer",
+			wantFold: false,
+		},
+		{
+			// Ported from PR #380: a slug id shared by two requisitions does not
+			// fold them when their intermediate id segments differ.
+			name:     "Workday distinct intermediate ID segments with slug ID never fold",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/External/job/JR-1001/Senior-Software-Engineer_JR123",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/External/job/JR-2002/Senior-Software-Engineer_JR123",
+			wantFold: false,
+		},
+		{
+			name:     "Workday same intermediate requisition ID segment folds across routes",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Senior-Software-Engineer/apply/applyManually",
+			wantFold: true,
 		},
 		{
 			name:     "Workday slug ID with distinct query jid never folds",
@@ -676,4 +769,173 @@ func TestMarkURLTwinsReparentsDuplicateChildren(t *testing.T) {
 	wantDuplicate(t, l, jbKey, emp.Key)
 	wantDuplicate(t, l, childKey, emp.Key)
 	wantDuplicate(t, l, grandKey, emp.Key)
+}
+
+// Weak-keyed employer postings (pg:...) do not fold onto non-terminal,
+// unprotected job-board records in urlTwin or rule 3 (atsTwinSharing), while
+// still folding onto employer ATS records and settled (Digested/Protected)
+// job-board survivors. Weak-keyed job-board scrapes still fold onto job-board
+// records.
+func TestWeakKeyEmployerURLTwinRespectsJobBoardPrecedence(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	const sharedURL = "https://acme.example/careers/jobs/12345"
+
+	dcJob := func(t *testing.T, id, title, loc string) posting.Posting {
+		t.Helper()
+		k, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{
+			Key: k, ATS: posting.Dice, Company: "Acme", Title: title, Location: loc,
+			URL: sharedURL, Description: words("duty", 100),
+		}
+	}
+
+	pgJob := func(t *testing.T, title, loc, desc string) posting.Posting {
+		t.Helper()
+		k, err := posting.PageKey(pageBoard.Token, sharedURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{
+			Key: k, ATS: posting.Page, Company: "Acme", Title: title, Location: loc,
+			URL: sharedURL, Description: desc,
+		}
+	}
+
+	t.Run("pg employer does not fold onto Live unprotected job-board copy (same url and tuple)", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+
+		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
+		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, pg.Key, jb.Key)
+
+		// NearDupStage reports zero wrong-way repairs and folds the job-board copy onto pg.
+		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{})
+		if rep.WrongWayRepaired != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0", rep)
+		}
+		wantLive(t, l, pg.Key)
+		wantDuplicate(t, l, jb.Key, pg.Key)
+	})
+
+	// Restated under survivorPolicy (#320): an unworked Digested job-board
+	// record does not retain survivor status, so the pg employer page stays
+	// live beside it (the handoff completes once pg is Digested); a Digested
+	// record the owner worked on does retain it, and pg folds onto it.
+	t.Run("pg employer stays live beside unworked Digested job-board record", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
+			t.Fatal(err)
+		}
+
+		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
+		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, pg.Key)
+		wantStatus(t, l, jb.Key, posting.Digested)
+
+		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{})
+		if rep.WrongWayRepaired != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0", rep)
+		}
+		wantLive(t, l, pg.Key)
+		wantStatus(t, l, jb.Key, posting.Digested)
+	})
+
+	t.Run("pg employer folds onto WorkedOn Digested job-board survivor and yields WrongWayRepaired=0", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
+			t.Fatal(err)
+		}
+
+		worked := func(copyKey, _ posting.Key) bool { return copyKey == jb.Key }
+		rc := NewReconciler(l)
+		rc.WorkedOn(worked)
+		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
+		s, err := rc.Reconcile(ctx, pageBoard, []posting.Posting{pg}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantDuplicate(t, l, pg.Key, jb.Key)
+
+		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{WorkedOn: worked})
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		}
+		wantDuplicate(t, l, pg.Key, jb.Key)
+	})
+
+	t.Run("pg employer folds onto Protected Live job-board survivor and yields WrongWayRepaired=0", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+
+		protect := func(k posting.Key) bool { return k == jb.Key }
+		rc := NewReconciler(l)
+		rc.Protect(protect)
+		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
+		s, err := rc.Reconcile(ctx, pageBoard, []posting.Posting{pg}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantDuplicate(t, l, pg.Key, jb.Key)
+
+		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{Protected: protect})
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		}
+		wantDuplicate(t, l, pg.Key, jb.Key)
+	})
+
+	t.Run("pg employer still folds onto employer ATS within tierEmployer", func(t *testing.T) {
+		l := openLedger(t)
+		gh := ghJob(t, "12345", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, board, t0, gh)
+
+		pg := pgJob(t, "Staff Engineer", "Remote", "d")
+		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, gh.Key)
+		wantDuplicate(t, l, pg.Key, gh.Key)
+	})
+
+	t.Run("pg job-board scrape still folds onto Live job-board copy", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "100", "Staff Engineer", "Remote")
+		reconcileOne(t, l, dcBoard, t0, jb)
+
+		liBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"}
+		li := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: sharedURL, Description: "d",
+		}
+		s := reconcileOne(t, l, liBoard, t0.Add(time.Hour), li)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, jb.Key)
+		wantDuplicate(t, l, li.Key, jb.Key)
+	})
 }

@@ -752,6 +752,11 @@ func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx 
 	var evs, reparents []ledger.Event
 	seen := map[posting.Key]bool{}
 	for _, k := range idx.weak[fk] {
+		if tierOfPosting(k, idx.info[k].sourceHost) < tierOfPosting(p.Key, p.SourceHost) {
+			// An employer page is not demoted onto a job-board posting: that
+			// would be a wrong-way fold, which NearDupStage reopens (PR #362).
+			continue
+		}
 		if !sharesIdentity(p, idx.info[k]) {
 			continue // the tuple alone is not proof (reconcile_requisition.go)
 		}

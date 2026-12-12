@@ -3,12 +3,14 @@ package pipeline
 import (
 	"cmp"
 	"context"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/joburl"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 // Exact identity across sources. Reconcile keys a posting by its own ATS, so
@@ -27,11 +29,10 @@ const minIDDigits = 3
 // joburl form (tracking parameters, fragment and default port gone, Greenhouse
 // hosts folded) with http read as https, application sub-page tails stripped
 // (joburl.ApplyBase), and Workday routes folded (joburl.WorkdayPosting) when
-// the normalized URL carries no job-naming query parameter that WorkdayPosting
-// would drop and the posting slug itself carries a posting id. On a Workday
-// route only the posting segments count (workdayIdentity): the site segment
-// names a board, so a numeric site such as recruiting/acme/1234 is not an id.
-// ok is false for a
+// the folded posting carries a job-naming query parameter or a posting id
+// segment after /job/. On a Workday route only the query and posting segments
+// count (workdayIdentity): the site segment names a board, so a numeric site
+// such as recruiting/acme/1234 is not an id. ok is false for a
 // link that does not parse, and for one that names no posting: a careers
 // homepage is shared by every job a company lists, so only a link whose path
 // holds an id segment (at least minIDDigits digits or a structured short
@@ -45,10 +46,8 @@ func identityURL(raw string) (string, bool) {
 	if base, ok := joburl.ApplyBase(n); ok {
 		n = base
 	}
-	if !strings.Contains(n, "?") {
-		if wd, ok := joburl.WorkdayPosting(n); ok {
-			return workdayIdentity(n, wd)
-		}
+	if wd, ok := joburl.WorkdayPosting(n); ok {
+		return workdayIdentity(n, wd)
 	}
 	if !carriesID(n) {
 		return "", false
@@ -57,35 +56,57 @@ func identityURL(raw string) (string, bool) {
 }
 
 // workdayIdentity is identityURL for a recognised Workday posting route: n is
-// the normalised link with no query, wd its WorkdayPosting fold. A slug that
-// carries an id gives the folded URL. Otherwise n keeps its literal form only
-// when one of its posting segments (those after the job or details segment
-// that follows the site) carries an id; the locale, tenant and site segments
-// never do, since every posting on the board shares them.
+// the normalised link, wd its WorkdayPosting fold. When wd keeps a job-naming
+// query parameter or any posting segment after /job/ carries an id, the folded
+// URL is returned. Otherwise n keeps its literal form only when one of its
+// posting segments (those after the job or details segment that follows the
+// site) carries an id; the locale, tenant and site segments never do, since
+// every posting on the board shares them.
 func workdayIdentity(n, wd string) (string, bool) {
-	slugAt := strings.LastIndex(wd, "/job/")
-	if slugAt < 0 {
+	rest, query, _ := strings.Cut(wd, "?")
+	if query != "" {
+		return wd, true // joburl keeps only job-naming parameters (gh_jid, req_id, ...)
+	}
+	scheme, afterScheme, ok := strings.Cut(rest, "://")
+	if !ok {
 		return "", false
 	}
-	if segmentID(wd[slugAt+len("/job/"):], true) {
-		return wd, true
+	host, wdPath, ok := strings.Cut(afterScheme, "/")
+	if !ok {
+		return "", false
 	}
-	// wd[:slugAt] is scheme://host/site; n holds the same site path, possibly
+	u, err := url.Parse(scheme + "://" + host)
+	if err != nil {
+		return "", false
+	}
+	siteLen := 1
+	if sources.WorkdaySiteHost(u.Hostname()) {
+		siteLen = 3
+	}
+	wdSegs := strings.Split(wdPath, "/")
+	if len(wdSegs) < siteLen+2 || wdSegs[siteLen] != "job" {
+		return "", false
+	}
+	for _, seg := range wdSegs[siteLen+1:] {
+		if segmentID(seg, true) {
+			return wd, true
+		}
+	}
+	// wdSegs[:siteLen] is the site path; n holds the same site path, possibly
 	// after a locale segment, followed by job/ or details/.
-	_, afterScheme, _ := strings.Cut(wd[:slugAt], "://")
-	_, sitePath, _ := strings.Cut(afterScheme, "/")
-	_, nAfterScheme, _ := strings.Cut(n, "://")
+	sitePath := strings.Join(wdSegs[:siteLen], "/")
+	nRest, _, _ := strings.Cut(n, "?")
+	_, nAfterScheme, _ := strings.Cut(nRest, "://")
 	_, nPath, _ := strings.Cut(nAfterScheme, "/")
 	segs := strings.Split(nPath, "/")
-	siteSegs := strings.Split(sitePath, "/")
-	for i := 0; i+len(siteSegs) < len(segs); i++ {
-		if strings.Join(segs[i:i+len(siteSegs)], "/") != sitePath {
+	for i := 0; i+siteLen < len(segs); i++ {
+		if strings.Join(segs[i:i+siteLen], "/") != sitePath {
 			continue
 		}
-		if route := segs[i+len(siteSegs)]; route != "job" && route != "details" {
+		if route := segs[i+siteLen]; route != "job" && route != "details" {
 			continue
 		}
-		for _, seg := range segs[i+len(siteSegs)+1:] {
+		for _, seg := range segs[i+siteLen+1:] {
 			if segmentID(seg, true) {
 				return n, true
 			}
@@ -260,7 +281,7 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 	}
 	if weakKey(p.Key) {
 		if fk, err := posting.FallbackKey(p.Company, p.Title, p.Location); err == nil {
-			if k, found := idx.atsTwinSharing(p, fk); found {
+			if k, found := idx.atsTwinSharing(p, fk, policy); found {
 				return k, "", true
 			}
 		}
@@ -298,16 +319,18 @@ func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
 }
 
 // urlTwin is rule 1. Two of p's links naming different records name none.
-// An employer-tier ATS posting beats a job-board record that does not retain
+// An employer-tier posting beats a job-board record that does not retain
 // immutable survivor status under policy (markURLTwins demotes non-terminal
-// job-board records when p is written live; unworked Digested job-board records
-// wait for handoff in AnnotateNearDuplicates).
+// job-board records when an ATS-keyed p is written live; unworked Digested
+// job-board records wait for handoff in AnnotateNearDuplicates). That holds for
+// a weakly keyed employer careers page too: it stays live beside such a record
+// rather than folding onto it, as wrong-way repair would reopen it (PR #379).
 func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	found, ok := urlClaim(p, idx)
 	if !ok {
 		return "", false
 	}
-	if !weakKey(p.Key) && tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
+	if tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
 		return "", false
 	}
 	return found, true

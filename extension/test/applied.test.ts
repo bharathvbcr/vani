@@ -130,6 +130,24 @@ describe("postingKey", () => {
       expect(postingKey(u)).toBe(pageKey(u));
     }
   });
+
+  test("preserves job-naming query parameters and intermediate requisition IDs while dropping postal/location tokens", () => {
+    expect(postingKey(`${H}/en-US/UTstaff/job/AUSTIN-TX/Software-Engineer?req_id=1001&utm_source=x`)).toBe(`${H}/UTstaff/job/Software-Engineer?req_id=1001`);
+    expect(postingKey(`${H}/UTstaff/details/Software-Engineer?req_id=2002`)).toBe(`${H}/UTstaff/job/Software-Engineer?req_id=2002`);
+    expect(postingKey(`${H}/UTstaff/job/JR-1001/Senior-Software-Engineer`)).toBe(`${H}/UTstaff/job/JR-1001/Senior-Software-Engineer`);
+    expect(postingKey(`${H}/en-US/UTstaff/job/AUSTIN-TX/JR-1001/Senior-Software-Engineer/apply/applyManually`)).toBe(`${H}/UTstaff/job/JR-1001/Senior-Software-Engineer`);
+    expect(postingKey(`${H}/UTstaff/job/JR-2002/Senior-Software-Engineer`)).toBe(`${H}/UTstaff/job/JR-2002/Senior-Software-Engineer`);
+    for (const loc of ["Austin-78701", "TX-78701", "78701", "CA-94105-1234", "London-EC2A-2BA", "Toronto-M5V-3L9", "2-Locations"]) {
+      expect(postingKey(`${H}/en-US/UTstaff/job/${loc}/${SLUG}`)).toBe(ONE);
+    }
+  });
+
+  // internal/joburl replays the same workday_cases vectors, so Go and TS cannot drift apart.
+  for (const c of vectors.workday_cases) {
+    test(`workday vector: ${JSON.stringify(c.in)} -> ${JSON.stringify(c.out)}`, () => {
+      expect(postingKey(c.in)).toBe(c.out);
+    });
+  }
 });
 
 describe("isFinalSubmit", () => {

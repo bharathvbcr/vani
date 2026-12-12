@@ -1,6 +1,8 @@
 package joburl
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -14,11 +16,13 @@ func TestWorkdayPostingFoldsRoutes(t *testing.T) {
 		host + "/careers/job/Austin/Engineer_JR1",
 		host + "/en-US/careers/job/Austin/Engineer_JR1",
 		host + "/careers/job/Austin-TX/Engineer_JR1",
+		host + "/careers/job/Austin-78701/Engineer_JR1",
+		host + "/careers/job/TX-78701/Engineer_JR1",
+		host + "/careers/job/78701/Engineer_JR1",
 		host + "/careers/job/Engineer_JR1",
 		host + "/fr-FR/careers/details/Engineer_JR1",
 		host + "/careers/details/Engineer_JR1/apply",
 		host + "/en-US/careers/job/Austin/Engineer_JR1/APPLY/applyManually",
-		host + "/careers/job/Austin/Engineer_JR1?jid=7",
 	} {
 		if got, ok := WorkdayPosting(in); !ok || got != want {
 			t.Errorf("WorkdayPosting(%q) = %q, %v; want %q", in, got, ok, want)
@@ -26,6 +30,57 @@ func TestWorkdayPostingFoldsRoutes(t *testing.T) {
 	}
 	if got, ok := WorkdayPosting("http://acme.wd5.myworkdayjobs.com:8080/en-US/careers/job/A/B"); !ok || got != "http://acme.wd5.myworkdayjobs.com:8080/careers/job/B" {
 		t.Errorf("scheme and port are kept: %q %v", got, ok)
+	}
+}
+
+func TestWorkdayPostingPreservesQueryAndIntermediateIDs(t *testing.T) {
+	const host = "https://acme.wd5.myworkdayjobs.com"
+	for in, want := range map[string]string{
+		host + "/careers/job/Austin/Engineer_JR1?jid=7":                                     host + "/careers/job/Engineer_JR1?jid=7",
+		host + "/en-US/careers/job/Austin-TX/Senior-Software-Engineer?req_id=1001":          host + "/careers/job/Senior-Software-Engineer?req_id=1001",
+		host + "/en-US/careers/job/Austin-TX/Senior-Software-Engineer?req_id=2002":          host + "/careers/job/Senior-Software-Engineer?req_id=2002",
+		host + "/careers/details/Senior-Software-Engineer?req_id=1001":                      host + "/careers/job/Senior-Software-Engineer?req_id=1001",
+		host + "/careers/job/JR-1001/Senior-Software-Engineer":                              host + "/careers/job/JR-1001/Senior-Software-Engineer",
+		host + "/careers/job/JR-2002/Senior-Software-Engineer":                              host + "/careers/job/JR-2002/Senior-Software-Engineer",
+		host + "/en-US/careers/job/Austin-TX/JR-1001/Senior-Software-Engineer/apply":        host + "/careers/job/JR-1001/Senior-Software-Engineer",
+		host + "/careers/job/Austin-78701/REQ_42/Senior-Software-Engineer":                  host + "/careers/job/REQ_42/Senior-Software-Engineer",
+		host + "/careers/job/London-EC2A-2BA/R0047006-1/Senior-Software-Engineer":           host + "/careers/job/R0047006-1/Senior-Software-Engineer",
+		host + "/careers/job/123456/Senior-Software-Engineer":                               host + "/careers/job/123456/Senior-Software-Engineer",
+		host + "/careers/job/942e0930-5641-4c9a-9f8e-0123456789ab/Senior-Software-Engineer": host + "/careers/job/942e0930-5641-4c9a-9f8e-0123456789ab/Senior-Software-Engineer",
+	} {
+		if got, ok := WorkdayPosting(in); !ok || got != want {
+			t.Errorf("WorkdayPosting(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+}
+
+func TestWorkdayPostingSharedVectors(t *testing.T) {
+	raw, err := os.ReadFile("../../extension/test/vectors/joburl.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		WorkdayCases []struct {
+			In  string `json:"in"`
+			Out string `json:"out"`
+		} `json:"workday_cases"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil || len(v.WorkdayCases) < 10 {
+		t.Fatalf("workday vectors: %d cases, %v", len(v.WorkdayCases), err)
+	}
+	for _, c := range v.WorkdayCases {
+		norm, err := Normalize(c.In)
+		if err != nil {
+			t.Errorf("Normalize(%q) unexpected error: %v", c.In, err)
+			continue
+		}
+		got := norm
+		if wd, ok := WorkdayPosting(norm); ok {
+			got = wd
+		}
+		if got != c.Out {
+			t.Errorf("WorkdayPosting(Normalize(%q)) = %q; want %q", c.In, got, c.Out)
+		}
 	}
 }
 

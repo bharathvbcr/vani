@@ -51,7 +51,7 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 	// Rule 1: a link exactly one live ATS-keyed record carries. An employer-tier
 	// ATS posting beats a non-terminal, unprotected job-board record.
 	if found, ok := bruteURLClaim(p, existing); ok {
-		if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) >= identityTier(found.Key, found.Status, found.Posting.SourceHost, p.Key, survivorPolicy{}) {
+		if tierOfPosting(p.Key, p.SourceHost) >= identityTier(found.Key, found.Status, found.Posting.SourceHost, p.Key, survivorPolicy{}) {
 			return found.Key, "same url", true
 		}
 	}
@@ -87,10 +87,17 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 					if cur == "" {
 						continue
 					}
-					if rootRec, exists := byKey[cur]; !exists || rootRec.Status == posting.Dead {
+					rootRec, exists := byKey[cur]
+					if !exists || rootRec.Status == posting.Dead {
+						continue
+					}
+					if tierOfPosting(p.Key, p.SourceHost) < identityTier(cur, rootRec.Status, rootRec.Posting.SourceHost, p.Key, survivorPolicy{}) {
 						continue
 					}
 					return cur, "", true
+				}
+				if tierOfPosting(p.Key, p.SourceHost) < identityTier(r.Key, r.Status, r.Posting.SourceHost, p.Key, survivorPolicy{}) {
+					continue
 				}
 				return r.Key, "", true
 			}
