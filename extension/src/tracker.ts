@@ -183,9 +183,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   const domMs = d.domMs ?? 800;
   const domMaxWait = d.domMaxWaitMs ?? 3000;
   const pending = new Map<string, FieldInfo>();
-  const wired = new WeakSet<object>();
-  const observers = new Map<Document | ShadowRoot, MutationObserver>();
-  const rootCleanups = new Map<Document | ShadowRoot, Array<() => void>>();
+  type RootHandle = { observer?: MutationObserver; cleanups: Array<() => void> };
+  const roots = new Map<Document | ShadowRoot, RootHandle>();
   const cleanups: Array<() => void> = [];
   const seen = new WeakSet<Event>();
   let lastBank: Bank | null = null;
@@ -782,27 +781,29 @@ export function createTracker(d: TrackerDeps): Tracker {
     return sr.isConnected === false || sr.host?.isConnected === false || sr.ownerDocument?.defaultView === null;
   }
 
+  function observedCount(): number {
+    let n = 0;
+    for (const h of roots.values()) if (h.observer) n++;
+    return n;
+  }
+
   function pruneObservers(): void {
-    for (const [r, mo] of observers) {
+    for (const [r, handle] of roots) {
       if (!isStaleRoot(r)) continue;
-      mo.disconnect();
-      observers.delete(r);
-      const offs = rootCleanups.get(r);
-      if (offs) {
-        for (const c of offs) c();
-        rootCleanups.delete(r);
-      }
+      handle.observer?.disconnect();
+      for (const c of handle.cleanups) c();
+      roots.delete(r);
     }
   }
 
   function wireRoot(root: Document | ShadowRoot): void {
-    if (wired.has(root)) return;
-    wired.add(root);
-    const rootOff: Array<() => void> = [];
-    rootCleanups.set(root, rootOff);
+    pruneObservers();
+    if (roots.has(root)) return;
+    const handle: RootHandle = { cleanups: [] };
+    roots.set(root, handle);
     const on = (type: string, fn: (e: Event) => void, capture = true) => {
       root.addEventListener(type, fn, capture);
-      rootOff.push(() => root.removeEventListener(type, fn, capture));
+      handle.cleanups.push(() => root.removeEventListener(type, fn, capture));
     };
     // Provenance first: a user event marks and reads the one field it landed in; the bubble pass reads it again
     // once the page's own handlers (an input mask) have run.
@@ -823,11 +824,10 @@ export function createTracker(d: TrackerDeps): Tracker {
       markDom();
       commitSoon(50);
     }); // a frame finished loading: invalidate index, rescan, wire it
-    pruneObservers();
-    if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
+    if (observedCount() < MAX_OBSERVED_ROOTS) {
       const mo = new MutationObserver(() => { indexStale = true; missed = new WeakSet(); markDom(); });
       mo.observe(root, { childList: true, subtree: true });
-      observers.set(root, mo);
+      handle.observer = mo;
     }
     try {
       d.onRoot?.(root);
@@ -867,7 +867,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     commit(field) { fold(forCapture(field)); },
     retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
-    observedRoots: () => observers.size,
+    observedRoots: () => observedCount(),
     dispose() {
       disposed = true;
       offPass();
@@ -875,10 +875,11 @@ export function createTracker(d: TrackerDeps): Tracker {
       deferred.clear();
       clearTimeout(commitTimer);
       clock.clearTimer(domTimer);
-      for (const o of observers.values()) o.disconnect();
-      observers.clear();
-      for (const offs of rootCleanups.values()) for (const c of offs) c();
-      rootCleanups.clear();
+      for (const handle of roots.values()) {
+        handle.observer?.disconnect();
+        for (const c of handle.cleanups) c();
+      }
+      roots.clear();
       for (const c of cleanups) c();
     },
   };

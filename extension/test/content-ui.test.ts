@@ -264,11 +264,117 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
     expect(tipSection).toContain("scheduleHideTooltip");
   });
 
-  test("focusin announces status and reason in the closed shadow live region, and focusout or Escape clears it", () => {
-    expect(tipSection).toContain("getUi().announce(");
-    expect(tipSection).toContain('ui?.announce("")');
+  test("focusin updates tooltip before announcing in the standalone live region, and focusout or Escape clears it", () => {
+    expect(tipSection).toContain("getLiveRegion().announce(");
+    expect(tipSection).toContain('liveRegion?.announce("")');
     expect(wire).toContain("announceFieldStatus(target)");
     expect(wire).toContain("clearFieldAnnouncement()");
+    const focusin = between('doc.addEventListener("focusin"', 'doc.addEventListener("focusout"');
+    expect(focusin.indexOf("showFieldTooltip(target)")).toBeGreaterThan(0);
+    expect(focusin.indexOf("showFieldTooltip(target)")).toBeLessThan(focusin.indexOf("announceFieldStatus(target)"));
+  });
+
+  test("announceFieldStatus keeps the aria-live node connected across hideFieldTooltip and destroyIdleUi while stopping idle dock observers", async () => {
+    const { mountLiveRegion, mountUi, tooltip } = await import("../src/pageui");
+    const listeners = new Map<string, Set<() => void>>();
+    const mos: Array<{ target: unknown; subtree: boolean; cb: () => void; disconnected: boolean }> = [];
+    const ros: Array<{ disconnected: boolean }> = [];
+    const notify = (node: unknown) => {
+      for (const m of [...mos]) if (!m.disconnected && (m.target === node || m.subtree)) m.cb();
+    };
+    class Node {
+      attrs = new Map<string, string>();
+      children: Node[] = [];
+      parent: Node | null = null;
+      shadow: Node | null = null;
+      own = "";
+      constructor(public tagName: string) {}
+      get isConnected(): boolean { let n: Node | null = this; while (n?.parent) n = n.parent; return n?.tagName === "#document-root"; }
+      get textContent(): string { return this.own + this.children.map(c => c.textContent).join(""); }
+      set textContent(v: string) { this.own = v; this.children = []; }
+      setAttribute(k: string, v: string): void { this.attrs.set(k, String(v)); }
+      removeAttribute(k: string): void { this.attrs.delete(k); }
+      hasAttribute(k: string): boolean { return this.attrs.has(k); }
+      getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
+      append(...nodes: Node[]): void { for (const n of nodes) { n.parent = this; this.children.push(n); } notify(this); }
+      remove(): void { const p = this.parent; if (p) p.children = p.children.filter(c => c !== this); this.parent = null; if (p) notify(p); }
+      attachShadow(): Node { this.shadow = new Node("#shadow-root"); this.shadow.parent = this; return this.shadow; }
+      addEventListener(): void {}
+      removeEventListener(): void {}
+    }
+    const root = new Node("#document-root");
+    const body = new Node("body");
+    root.append(body);
+    const view = {
+      innerWidth: 1280, innerHeight: 800,
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      addEventListener: (t: string, f: () => void) => { (listeners.get(t) ?? listeners.set(t, new Set()).get(t)!).add(f); },
+      removeEventListener: (t: string, f: () => void) => { listeners.get(t)?.delete(f); },
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      setInterval: () => { throw new Error("setInterval must not be called"); },
+      clearInterval: () => {},
+      getComputedStyle: () => ({ position: "static" }),
+    };
+    const doc = {
+      documentElement: root, body, defaultView: view, hidden: false,
+      createElement: (t: string) => new Node(t),
+      createElementNS: (_ns: string, t: string) => new Node(t),
+      addEventListener: () => {}, removeEventListener: () => {},
+      querySelectorAll: () => [], elementsFromPoint: () => [],
+    } as unknown as Document;
+
+    const realMO = (globalThis as Record<string, unknown>)["MutationObserver"];
+    const realRO = (globalThis as Record<string, unknown>)["ResizeObserver"];
+    (globalThis as Record<string, unknown>)["MutationObserver"] = class {
+      rec: { target: unknown; subtree: boolean; cb: () => void; disconnected: boolean };
+      constructor(cb: () => void) { this.rec = { target: null, subtree: false, cb, disconnected: false }; mos.push(this.rec); }
+      observe(target: unknown, opts?: { subtree?: boolean }) { this.rec.target = target; this.rec.subtree = !!opts?.subtree; }
+      disconnect() { this.rec.disconnected = true; }
+    };
+    (globalThis as Record<string, unknown>)["ResizeObserver"] = class {
+      rec = { disconnected: false };
+      constructor(_cb: () => void) { ros.push(this.rec); }
+      observe() {}
+      disconnect() { this.rec.disconnected = true; }
+    };
+    try {
+      let ui: ReturnType<typeof mountUi> | null = mountUi(doc);
+      const live = mountLiveRegion(doc);
+      // Tooltip-only overlay mounts without starting dock layout observers.
+      const tip = tooltip(doc, "Confident", "Matched email", "ok");
+      ui.overlay.append(tip);
+      expect(listeners.get("scroll")?.size ?? 0).toBe(0);
+      expect(ros.length).toBe(0);
+
+      // Announce field status, then hide tooltip and run destroyIdleUi().
+      live.announce("Confident: Matched email");
+      expect((live.live as unknown as Node).isConnected).toBe(true);
+      expect(live.live.textContent).toBe("Confident: Matched email");
+
+      // Simulate hideFieldTooltip() -> destroyIdleUi()
+      tip.remove();
+      if (ui.dock.children.length === 0 && ui.notices.children.length === 0 && ui.overlay.children.length === 0) {
+        ui.destroy();
+        ui = null;
+      }
+
+      // Dock host and all its observers are torn down, while the aria-live node stays connected with its announcement.
+      expect(ui).toBeNull();
+      expect(listeners.get("scroll")?.size ?? 0).toBe(0);
+      expect(mos.every(m => m.disconnected)).toBe(true);
+      expect((live.host as unknown as Node).isConnected).toBe(true);
+      expect((live.live as unknown as Node).isConnected).toBe(true);
+      expect(live.live.textContent).toBe("Confident: Matched email");
+
+      live.announce("");
+      expect(live.live.textContent).toBe("");
+      live.destroy();
+    } finally {
+      (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
+      (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
+    }
   });
 
   test("fill.ts uses 2px solid #2e8b57 for ok and 2px dashed #b45309 for review, and unmark clears outlines", () => {

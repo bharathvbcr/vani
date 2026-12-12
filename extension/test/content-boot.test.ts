@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BOOT_ATTEMPTS, type BootWindow, bootContent, coveredByParent } from "../src/content-boot";
+import {
+  BOOT_ATTEMPTS,
+  SETTINGS_REV_KEY,
+  type BootStorageEvents,
+  type BootWindow,
+  type StorageChangeListener,
+  bootContent,
+  coveredByParent,
+} from "../src/content-boot";
 import { checkSender, checkToBackground, senderContext } from "../src/messages";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -154,6 +162,102 @@ describe("content-boot retries a failed injection", () => {
 
   test("a send that throws synchronously ends quietly", () => {
     expect(bootContent(top(), () => { throw new Error("Extension context invalidated."); }, 1)).toBe(true);
+  });
+});
+
+describe("content-boot standby listener for disabled hosts", () => {
+  const top = (): BootWindow => { const w: BootWindow = { parent: {} }; w.parent = w; return w; };
+  const settle = (ms = 10) => new Promise(r => setTimeout(r, ms));
+
+  function mockStorageEvents() {
+    const listeners = new Set<StorageChangeListener>();
+    const storage: BootStorageEvents = {
+      addListener(cb) { listeners.add(cb); },
+      removeListener(cb) { listeners.delete(cb); },
+    };
+    const emit = (changes: Record<string, unknown>, areaName: string) => {
+      for (const fn of [...listeners]) fn(changes, areaName);
+    };
+    return { storage, listeners, emit };
+  }
+
+  test("disabled frame enters standby, ignores unrelated changes, wakes on vaniSettingsRev, and removes listener after injection", async () => {
+    const { storage, listeners, emit } = mockStorageEvents();
+    let calls = 0;
+    let enabled = false;
+    const w = top();
+    bootContent(w, () => {
+      calls++;
+      return Promise.resolve(enabled ? { ok: true, injected: true } : { ok: true, injected: false, disabled: true });
+    }, 1, storage);
+    await settle();
+    expect(calls).toBe(1);
+    expect(listeners.size).toBe(1);
+
+    // Unrelated local key and non-local areas are ignored.
+    emit({ vaniContactsCopied: { oldValue: false, newValue: true } }, "local");
+    emit({ [SETTINGS_REV_KEY]: { oldValue: 1, newValue: 2 } }, "sync");
+    emit({ [SETTINGS_REV_KEY]: { oldValue: 1, newValue: 2 } }, "session");
+    await settle();
+    expect(calls).toBe(1);
+    expect(listeners.size).toBe(1);
+
+    // A vaniSettingsRev bump while still disabled re-checks and stays in standby.
+    emit({ [SETTINGS_REV_KEY]: { oldValue: 0, newValue: 1 } }, "local");
+    await settle();
+    expect(calls).toBe(2);
+    expect(listeners.size).toBe(1);
+
+    // Re-enabling the host wakes the frame, injects content.js, and removes the listener.
+    enabled = true;
+    emit({ [SETTINGS_REV_KEY]: { oldValue: 1, newValue: 2 } }, "local");
+    await settle();
+    expect(calls).toBe(3);
+    expect(listeners.size).toBe(0);
+
+    // Subsequent revisions do not re-invoke bootContent.
+    emit({ [SETTINGS_REV_KEY]: { oldValue: 2, newValue: 3 } }, "local");
+    await settle();
+    expect(calls).toBe(3);
+  });
+
+  test("standby listener detaches without calling bootContent if __vaniApply was set externally", async () => {
+    const { storage, listeners, emit } = mockStorageEvents();
+    let calls = 0;
+    const w = top();
+    bootContent(w, () => {
+      calls++;
+      return Promise.resolve({ ok: true, injected: false, disabled: true });
+    }, 1, storage);
+    await settle();
+    expect(calls).toBe(1);
+    expect(listeners.size).toBe(1);
+
+    w.__vaniApply = true;
+    emit({ [SETTINGS_REV_KEY]: { oldValue: 0, newValue: 1 } }, "local");
+    await settle();
+    expect(calls).toBe(1);
+    expect(listeners.size).toBe(0);
+  });
+
+  test("background setSettings increments numeric vaniSettingsRev only when disabledHosts updates", async () => {
+    const selfIdOnly = await ask({ type: "setSettings", settings: { captureSelfId: true } }, {});
+    expect(selfIdOnly.replies).toEqual([{ ok: true }]);
+    expect(local[SETTINGS_REV_KEY]).toBeUndefined();
+
+    const disableRes = await ask(
+      { type: "setSettings", settings: { disabledHosts: ["boards.greenhouse.io"] } },
+      {},
+    );
+    expect(disableRes.replies).toEqual([{ ok: true }]);
+    expect(local[SETTINGS_REV_KEY]).toBe(1);
+
+    const reenableRes = await ask(
+      { type: "setSettings", settings: { disabledHosts: [] } },
+      {},
+    );
+    expect(reenableRes.replies).toEqual([{ ok: true }]);
+    expect(local[SETTINGS_REV_KEY]).toBe(2);
   });
 });
 

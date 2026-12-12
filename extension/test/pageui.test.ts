@@ -3,10 +3,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
+  boundControls, decideDock, isPrimaryLabel, mountLiveRegion, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
+
+let notifyMutate: ((node: FakeNode) => void) | null = null;
+let notifyResize: ((node: FakeNode) => void) | null = null;
 
 // bun has no DOM, so this is the small slice of one that pageui.ts uses.
 class FakeNode {
@@ -16,11 +19,13 @@ class FakeNode {
   parent: FakeNode | null = null;
   shadow: FakeNode | null = null;
   own = "";
-  rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  private _rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
   activeElement: FakeNode | null = null;
   focused = 0;
   constructor(public tagName: string) {}
-  getBoundingClientRect() { return this.rect; }
+  get rect() { return this._rect; }
+  set rect(v: { left: number; top: number; right: number; bottom: number; width: number; height: number }) { this._rect = v; notifyResize?.(this); }
+  getBoundingClientRect() { return this._rect; }
   focus(): void { this.focused++; }
   contains(n: FakeNode | null): boolean { return n === this || this.children.some(c => c.contains(n)); }
   /** ".cls" and "tag[attr]" parts, descendant-combined with a space. */
@@ -45,8 +50,8 @@ class FakeNode {
   hasAttribute(k: string): boolean { return this.attrs.has(k); }
   closest(sel: string): FakeNode | null { let n: FakeNode | null = this; while (n) { if (sel.startsWith(".") && (n.attrs.get("class") ?? "").split(" ").includes(sel.slice(1))) return n; n = n.parent; } return null; }
   getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
-  append(...nodes: FakeNode[]): void { for (const n of nodes) { n.parent = this; this.children.push(n); } }
-  remove(): void { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null; }
+  append(...nodes: FakeNode[]): void { for (const n of nodes) { n.parent = this; this.children.push(n); } notifyMutate?.(this); }
+  remove(): void { const p = this.parent; if (p) p.children = p.children.filter(c => c !== this); this.parent = null; if (p) notifyMutate?.(p); }
   attachShadow(): FakeNode { this.shadow = new FakeNode("#shadow-root"); this.shadow.parent = this; return this.shadow; }
   addEventListener(t: string, fn: (e: unknown) => void): void { this.listeners.set(t, [...(this.listeners.get(t) ?? []), fn]); }
   removeEventListener(): void {}
@@ -837,10 +842,32 @@ function livePage(vw = 1280, vh = 800) {
   const realNow = Date.now;
   const realMO = (globalThis as Record<string, unknown>)["MutationObserver"];
   const realRO = (globalThis as Record<string, unknown>)["ResizeObserver"];
-  class Obs { constructor(_cb: () => void) {} observe(): void {} disconnect(): void {} }
+  const realIO = (globalThis as Record<string, unknown>)["IntersectionObserver"];
+  const prevMutate = notifyMutate;
+  const prevResize = notifyResize;
+  const mos: Array<{ target: FakeNode | null; subtree: boolean; cb: () => void; disconnected: boolean }> = [];
+  const ros: Array<{ target: FakeNode | null; cb: () => void; disconnected: boolean }> = [];
+  class MockMO {
+    rec: { target: FakeNode | null; subtree: boolean; cb: () => void; disconnected: boolean };
+    constructor(cb: () => void) { this.rec = { target: null, subtree: false, cb, disconnected: false }; mos.push(this.rec); }
+    observe(target: FakeNode, opts?: { subtree?: boolean }): void { this.rec.target = target; this.rec.subtree = !!opts?.subtree; }
+    disconnect(): void { this.rec.disconnected = true; }
+  }
+  class MockRO {
+    rec: { target: FakeNode | null; cb: () => void; disconnected: boolean };
+    constructor(cb: () => void) { this.rec = { target: null, cb, disconnected: false }; ros.push(this.rec); }
+    observe(target: FakeNode): void { this.rec.target = target; }
+    disconnect(): void { this.rec.disconnected = true; }
+  }
+  notifyMutate = (node: FakeNode) => {
+    for (const m of [...mos]) if (!m.disconnected && m.target && (m.target === node || (m.subtree && m.target.contains(node)))) m.cb();
+  };
+  notifyResize = (node: FakeNode) => {
+    for (const r of [...ros]) if (!r.disconnected && r.target && (r.target === node || r.target.contains(node))) r.cb();
+  };
   Date.now = () => now;
-  (globalThis as Record<string, unknown>)["MutationObserver"] = Obs;
-  (globalThis as Record<string, unknown>)["ResizeObserver"] = Obs;
+  (globalThis as Record<string, unknown>)["MutationObserver"] = MockMO;
+  (globalThis as Record<string, unknown>)["ResizeObserver"] = MockRO;
   const advance = (ms: number): void => {
     for (let left = ms; left > 0;) {
       const step = Math.min(left, 16);
@@ -852,12 +879,15 @@ function livePage(vw = 1280, vh = 800) {
     }
   };
   return {
-    doc, root, lists, queries, view, advance, listeners, timeouts, intervals,
+    doc, root, lists, queries, view, advance, listeners, timeouts, intervals, mos, ros,
     scroll: (): void => { for (const f of [...(listeners.get("scroll") ?? [])]) f(); },
     end: (): void => {
       Date.now = realNow;
+      notifyMutate = prevMutate;
+      notifyResize = prevResize;
       (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
       (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
+      (globalThis as Record<string, unknown>)["IntersectionObserver"] = realIO;
     },
   };
 }
@@ -944,21 +974,55 @@ describe("the kit, running", () => {
     } finally { pg.end(); }
   });
 
-  test("a host the page removes: its listeners and timer go away by themselves, and the next mount is a fresh one", () => {
+  test("a host the page removes: zero setInterval timers, observers destroy it automatically, and the next mount is a fresh one", () => {
     const pg = livePage();
     try {
       const ui = mountUi(pg.doc);
+      // Dock observers stay stopped while dock and notices are empty, and zero setInterval timers are registered.
+      expect(pg.intervals.size).toBe(0);
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
       pg.advance(100);
       expect(pg.listeners.get("scroll")?.size).toBe(1);
-      expect(pg.intervals.size).toBe(1);
+      expect(pg.intervals.size).toBe(0);
       ui.host.remove();
-      pg.advance(1700);
       expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
       expect(pg.listeners.get("resize")?.size ?? 0).toBe(0);
       expect(pg.intervals.size).toBe(0);
+      expect(pg.mos.every(m => m.disconnected)).toBe(true);
       const again = mountUi(pg.doc);
       expect(again).not.toBe(ui);
       expect(again.host.isConnected).toBe(true);
+    } finally { pg.end(); }
+  });
+
+  test("IntersectionObserver watches discovered primary controls when available and triggers throttled checks", () => {
+    const pg = livePage();
+    const observed = new Set<unknown>();
+    let ioCallback: (() => void) | null = null;
+    let ioDisconnected = 0;
+    class MockIO {
+      constructor(cb: () => void) { ioCallback = cb; }
+      observe(el: unknown): void { observed.add(el); }
+      unobserve(el: unknown): void { observed.delete(el); }
+      disconnect(): void { ioDisconnected++; observed.clear(); }
+    }
+    (pg.view as unknown as Record<string, unknown>)["IntersectionObserver"] = MockIO;
+    try {
+      const { ui, p } = crowded(pg);
+      pg.advance(100);
+      expect(pg.intervals.size).toBe(0);
+      expect(observed.size).toBe(4);
+      const before = pg.queries.primary;
+      pg.advance(SCROLL_CHECK_MS + 10);
+      ioCallback!();
+      pg.advance(32);
+      expect(pg.queries.primary).toBeGreaterThan(before);
+      asNode(p.el).remove();
+      expect(ioDisconnected).toBe(1);
+      expect(observed.size).toBe(0);
+      ui.destroy();
     } finally { pg.end(); }
   });
 
@@ -1149,6 +1213,20 @@ describe("scanControls", () => {
     } finally { pg.end(); }
   });
 
+  test("PRIMARY_SELECTOR and WORDED_SELECTOR use independent read budgets so dense primary matches never starve worded buttons", () => {
+    const pg = livePage();
+    try {
+      const offscreenSubmits = Array.from({ length: 450 }, (_, i) =>
+        btn("Submit " + i, 10, 5000 + i, 80, 20, "BUTTON", { type: "submit" }),
+      );
+      const wordedNext = btn("Next", 1100, 700, 120, 40, "BUTTON", { type: "button" });
+      pg.lists.primary.push(...offscreenSubmits);
+      pg.lists.worded.push(wordedNext);
+      const found = scan(pg);
+      expect(found).toEqual([{ box: { left: 1100, top: 700, right: 1220, bottom: 740 }, weight: PRIMARY_WEIGHT }]);
+    } finally { pg.end(); }
+  });
+
   test("skips BUTTON_SELECTOR and FIELD_SELECTOR queries when currentBox has zero primary overlap", () => {
     const pg = livePage();
     try {
@@ -1239,17 +1317,13 @@ describe("scanBars and visibility lifecycle", () => {
     const d = pg.doc as unknown as Record<string, unknown>;
     d["addEventListener"] = (t: string, fn: () => void) => { (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn); };
     d["removeEventListener"] = (t: string, fn: () => void) => { docListeners.get(t)?.delete(fn); };
-    let moDisconnected = 0;
-    let roDisconnected = 0;
-    const realMO = (globalThis as Record<string, unknown>)["MutationObserver"];
-    const realRO = (globalThis as Record<string, unknown>)["ResizeObserver"];
-    class TrackMO { constructor(_cb: () => void) {} observe(): void {} disconnect(): void { moDisconnected++; } }
-    class TrackRO { constructor(_cb: () => void) {} observe(): void {} disconnect(): void { roDisconnected++; } }
-    (globalThis as Record<string, unknown>)["MutationObserver"] = TrackMO;
-    (globalThis as Record<string, unknown>)["ResizeObserver"] = TrackRO;
     try {
       d["hidden"] = true;
       const ui = mountUi(pg.doc);
+      expect(pg.intervals.size).toBe(0);
+      // Dock observers stay stopped while dock and notices are empty.
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
+      expect(docListeners.get("visibilitychange")?.size ?? 0).toBe(0);
       const p = panel(pg.doc, opts());
       ui.dock.append(p.el);
       asNode(p.el).rect = rectAt(884, 584, 380, 200);
@@ -1262,23 +1336,26 @@ describe("scanBars and visibility lifecycle", () => {
       pg.advance(32);
       expect(pg.queries.primary).toBe(1);
 
-      // Emptying the dock pauses safety-interval scans.
+      // Emptying the dock stops dock observers immediately.
       asNode(p.el).remove();
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
+      expect(pg.listeners.get("resize")?.size ?? 0).toBe(0);
+      expect(docListeners.get("visibilitychange")?.size ?? 0).toBe(0);
       const beforeEmpty = pg.queries.primary;
       pg.advance(3200);
       expect(pg.queries.primary).toBe(beforeEmpty);
 
-      // destroy() cleans up timers, both MutationObservers, ResizeObserver, scroll, resize, and visibilitychange.
+      // destroy() cleans up remaining observers (hostWatcher + ownChanged).
       ui.destroy();
       expect(pg.intervals.size).toBe(0);
       expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
       expect(pg.listeners.get("resize")?.size ?? 0).toBe(0);
       expect(docListeners.get("visibilitychange")?.size ?? 0).toBe(0);
-      expect(moDisconnected).toBe(2);
-      expect(roDisconnected).toBe(1);
+      expect(pg.mos.length).toBe(3);
+      expect(pg.mos.every(m => m.disconnected)).toBe(true);
+      expect(pg.ros.length).toBe(1);
+      expect(pg.ros.every(r => r.disconnected)).toBe(true);
     } finally {
-      (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
-      (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
       pg.end();
     }
   });
@@ -1331,6 +1408,30 @@ describe("accessible tooltips and closed shadow live region", () => {
     ui.announce("");
     expect(live.textContent).toBe("");
     ui.destroy();
+  });
+
+  test("mountLiveRegion provides a standalone polite live region that survives mountUi destroy", () => {
+    const { doc, root } = fakeDoc();
+    const ui = mountUi(doc);
+    const live = mountLiveRegion(doc);
+    expect(mountLiveRegion(doc)).toBe(live);
+    expect(root.children.filter(c => c.attrs.has("data-vani-live")).length).toBe(1);
+    expect(asNode(live.live).getAttribute("role")).toBe("status");
+    expect(asNode(live.live).getAttribute("aria-live")).toBe("polite");
+    expect(asNode(live.live).getAttribute("aria-atomic")).toBe("true");
+    expect(asNode(live.live).html()).not.toContain("style=");
+
+    live.announce("Confident: Matched email");
+    ui.destroy();
+    expect(asNode(ui.host).isConnected).toBe(false);
+    expect(asNode(live.host).isConnected).toBe(true);
+    expect(asNode(live.live).isConnected).toBe(true);
+    expect(asNode(live.live).textContent).toBe("Confident: Matched email");
+
+    live.announce("");
+    expect(asNode(live.live).textContent).toBe("");
+    live.destroy();
+    expect(asNode(live.host).isConnected).toBe(false);
   });
 });
 
