@@ -1,7 +1,9 @@
 package pipeline
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -107,5 +109,45 @@ func TestAtsBoardWorkdayIncludesTheSite(t *testing.T) {
 	}
 	if newAgencyEvidenceCheck(board).matches(mkEmp("Students")) {
 		t.Error("a link to acme/External counted as evidence for an acme/Students posting")
+	}
+}
+
+// Candidates with positive repost evidence take the candidate slots before
+// ones that only share the board posting's preamble, so a short repost that
+// names its employer is not crowded out by earlier same-city decoys.
+func TestAgencyMatchesPrefersEvidenceBeforeTheCap(t *testing.T) {
+	const title = "Senior Software Engineer"
+	var recs []*dupRec
+	var board strings.Builder
+	const decoys = nearDupAgencyMaxCandidates + 4
+	for i := range decoys {
+		d := words(fmt.Sprintf("seg%dw", i), 380)
+		recs = append(recs, agencyEvidenceRec(boardKey(t, "gh", fmt.Sprint(i)), fmt.Sprintf("Decoy%d", i), title, d))
+		board.WriteString(d)
+	}
+	emp := words("employerseg", 380)
+	recs = append(recs, agencyEvidenceRec(boardKey(t, "gh", "emp"), "Acme", title, emp))
+	empJ := len(recs) - 1
+	board.WriteString(emp)
+	board.WriteString(" posted for Acme")
+	recs = append(recs, agencyEvidenceRec(boardKey(t, "dc", "1"), "Jobs Hub", title, board.String()))
+	bi := len(recs) - 1
+	recs[bi].subj = subjDigestedBoard
+	a := recs[bi]
+
+	ix := newAgencyIndex(recs)
+	if !ix.ensureRole(a.role, recs, nil) {
+		t.Fatal("ensureRole stopped without a stop func")
+	}
+	ev := newAgencyEvidenceCheck(a)
+	got := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, ev.matches)
+	if len(got) == 0 || len(got) > nearDupAgencyMaxCandidates {
+		t.Fatalf("returned %d candidates, want 1..%d", len(got), nearDupAgencyMaxCandidates)
+	}
+	if !slices.ContainsFunc(got, func(m dupMatch) bool { return m.j == empJ }) {
+		t.Fatalf("employer %d with repost evidence was cut by the candidate cap", empJ)
+	}
+	if len(got) != nearDupAgencyMaxCandidates {
+		t.Fatalf("returned %d candidates, want the cap %d filled with evidence-less fallbacks", len(got), nearDupAgencyMaxCandidates)
 	}
 }

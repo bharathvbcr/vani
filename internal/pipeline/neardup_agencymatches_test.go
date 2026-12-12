@@ -58,7 +58,7 @@ func TestAgencyMatchesFiltersCompanyAndSkipBeforeTheCap(t *testing.T) {
 		return out
 	}
 
-	first := js(agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil))
+	first := js(agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, nil))
 	if len(first) == 0 || len(first) > nearDupAgencyMaxCandidates {
 		t.Fatalf("first pass returned %d candidates, want 1..%d", len(first), nearDupAgencyMaxCandidates)
 	}
@@ -70,11 +70,11 @@ func TestAgencyMatchesFiltersCompanyAndSkipBeforeTheCap(t *testing.T) {
 	for j := range distractors {
 		skip[j] = true
 	}
-	retry := js(agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, skip))
+	retry := js(agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, skip, nil))
 	if !slices.Equal(retry, []int{empJ}) {
 		t.Fatalf("retry with every distractor skipped = %v, want only the employer [%d]", retry, empJ)
 	}
-	if got := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, map[int]bool{empJ: true, sameJ: true}); slices.ContainsFunc(got, func(m dupMatch) bool { return m.j == empJ || m.j == sameJ }) {
+	if got := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, map[int]bool{empJ: true, sameJ: true}, nil); slices.ContainsFunc(got, func(m dupMatch) bool { return m.j == empJ || m.j == sameJ }) {
 		t.Fatalf("skipped or same-company candidate returned: %v", js(got))
 	}
 }
@@ -112,7 +112,7 @@ func TestAgencyMatchesFiltersPlaceConflictBeforeTheCap(t *testing.T) {
 	if !ix.ensureRole(a.role, recs, nil) {
 		t.Fatal("ensureRole stopped without a stop func")
 	}
-	got := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil)
+	got := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, nil)
 	if len(got) != 1 || got[0].j != empJ {
 		t.Fatalf("agencyMatches with %d placeConflict distractors = %v, want only [%d]", distractors, got, empJ)
 	}

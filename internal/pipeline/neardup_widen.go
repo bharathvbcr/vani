@@ -1178,8 +1178,12 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // so a long varied wrapper cannot supply all of them. Candidates in skip (ones
 // a caller already scored), same- or related-company postings, and
 // conflicting-location postings are left out before the
-// nearDupAgencyMaxCandidates cap.
-func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool) []dupMatch {
+// nearDupAgencyMaxCandidates cap. When more candidates remain than the cap
+// and prefer is set, the ones prefer accepts (positive repost evidence) take
+// the slots first, so candidates that only share a's preamble cannot crowd
+// out an evidenced employer; the rest of the cap still goes to evidence-less
+// candidates, in hit order, for candidate annotations.
+func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec) bool) []dupMatch {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil
 	}
@@ -1245,6 +1249,21 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	slices.SortFunc(list, func(x, y candHit) int {
 		return cmp.Or(cmp.Compare(y.n, x.n), cmp.Compare(x.j, y.j))
 	})
+	if len(list) > nearDupAgencyMaxCandidates && prefer != nil {
+		// Stable partition: evidenced candidates first, each group in hit
+		// order. list is bounded by the query fingerprints times
+		// nearDupAgencyMaxBucket, so prefer runs a bounded number of times.
+		evidenced := make([]candHit, 0, len(list))
+		var rest []candHit
+		for _, ch := range list {
+			if prefer(recs[ch.j]) {
+				evidenced = append(evidenced, ch)
+			} else {
+				rest = append(rest, ch)
+			}
+		}
+		list = append(evidenced, rest...)
+	}
 	if len(list) > nearDupAgencyMaxCandidates {
 		list = list[:nearDupAgencyMaxCandidates]
 	}
