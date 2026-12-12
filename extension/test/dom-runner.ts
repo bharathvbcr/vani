@@ -2,8 +2,8 @@
 // test/dom.html. Writes PASS/FAIL lines into #results and sets document.title.
 import { MAX_LABEL, OWN_TEXT_SKIP, collectFields, ownText, readRefValue, sameValues, scanForm } from "../src/extract";
 import { beginFill, clearMarks, fillAll, fillRef, insertDraft, undoFill } from "../src/fill";
-import { auditForm, noteFileChange } from "../src/formaudit";
-import { currentText, draftOffer, draftable, suggest } from "../src/suggest";
+import { auditForm, noteFileChange, resetUploadedFields } from "../src/formaudit";
+import { askableChoice, currentText, draftOffer, draftable, suggest } from "../src/suggest";
 import { readJobInfo } from "../src/jobinfo";
 import { scrapePageJobs } from "../src/scraper";
 import { mergeCapture } from "../src/bank";
@@ -18,6 +18,7 @@ import { carryMatches, observeRoots, runRounds, waitForQuiet } from "../src/roun
 import { type SimilarRequest, matchAll, settleBySimilarity } from "../src/similar";
 import type { ResumeFetch } from "../src/resume";
 import { panel } from "../src/pageui";
+import { detectPortal } from "../src/portal";
 
 const lines: string[] = [];
 let failed = 0;
@@ -115,7 +116,9 @@ async function core(): Promise<void> {
   check("fuzzy fills marked for review", val("input[name='cards[yrs]']") === "6" && q(lv, "input[name='cards[yrs]']").getAttribute("data-vani-fill") === "review",
     JSON.stringify(outcomes.find(o => o.label.startsWith("How many years"))));
   const reworded = outcomes.find(o => o.label.startsWith("Do you require visa sponsorship"));
-  check("a reworded sponsorship question fills from the other wording by intent, confidently", reworded?.filled === true && reworded.via === "intent" && reworded.review === false, JSON.stringify(reworded));
+  // Sponsorship is a legal question (legal.ts): since #232 (19660c61, "legal review gates") a saved plain "No" mapped onto a
+  // reworded option ("No, I will not") fills but is held for review, as choicemap.test.ts pins for mapChoiceFor and matchField.
+  check("a reworded sponsorship question fills from the other wording by intent, held for review as a legal question", reworded?.filled === true && reworded.via === "intent" && reworded.review === true, JSON.stringify(reworded));
   check("confident fills marked ok", document.querySelectorAll("[data-vani-fill=ok]").length >= 2);
   check("never submitted", submits === 0, `submits ${submits}`);
 
@@ -2020,7 +2023,16 @@ async function fillOwnTrustedEvents(): Promise<void> {
       let done = false;
       const pass = fillAll(scanForm(box).refs, saved, host, { overwrite: true }).then(o => { done = true; return o; });
       if (phase === "while the pass runs") {
-        for (let i = 0; i < 400 && !cb.checked && !done; i++) await new Promise(r => setTimeout(r, 5));
+        await new Promise<void>(resolve => {
+          if (cb.checked || done) { resolve(); return; }
+          const onChange = () => resolve();
+          cb.addEventListener("change", onChange, { once: true });
+          const poll = () => {
+            if (cb.checked || done) { cb.removeEventListener("change", onChange); resolve(); return; }
+            setTimeout(poll, 5);
+          };
+          setTimeout(poll, 5);
+        });
         const during = !done;
         await t.flush("route change");
         check(`fill's trusted events (${phase}): the capture ran inside the pass, after its click`, during && cb.checked, JSON.stringify({ during, checked: cb.checked }));
@@ -2080,6 +2092,8 @@ async function platformAgnosticUploadWidgets(): Promise<void> {
       check("upload widgets (Greenhouse hidden): attachResume attaches PDF and outlines visible group",
         inp.files?.length === 1 && out.some(o => o.label === "Resume/CV" && o.filled) && group?.getAttribute("data-vani-fill") === "review",
         `${inp.files?.length} ${group?.getAttribute("data-vani-fill")}`);
+      inp.files = new DataTransfer().files;
+      noteFileChange({ target: inp, isTrusted: true } as unknown as Event);
     } else {
       check("upload widgets (Greenhouse): iframe loaded", false);
     }
@@ -2181,6 +2195,11 @@ async function platformAgnosticUploadWidgets(): Promise<void> {
     </form>
   `;
   document.body.append(box);
+  // This page is one origin and path for every section, and formaudit remembers an upload per page by field identity:
+  // earlier sections' attaches to a field named or id'd "resume" (resumeAttach, the Greenhouse cases above) would read
+  // lever-resume as attached.
+  // These widgets are a fresh page's, so start from no remembered uploads (as ashbyform-runner's mount() does).
+  resetUploadedFields();
 
   try {
     const refs = scanForm(box).refs;
@@ -2254,6 +2273,440 @@ async function platformAgnosticUploadWidgets(): Promise<void> {
   }
 }
 
+async function ariaPressedButtons(): Promise<void> {
+  const box = document.createElement("div");
+  box.id = "aria-pressed-test";
+  box.innerHTML = `
+    <fieldset id="ap-spons-fs" aria-required="true">
+      <legend>Will you require visa sponsorship?</legend>
+      <button type="button" id="ap-yes" aria-pressed="false">Yes</button>
+      <button type="button" id="ap-no" aria-pressed="false">No</button>
+    </fieldset>
+    <div class="field">
+      <label>Work arrangement preference</label>
+      <div id="ap-work-grp" role="group" aria-required="true">
+        <span role="button" tabindex="0" id="ap-remote" aria-pressed="false">Remote</span>
+        <span role="button" tabindex="0" id="ap-hybrid" aria-pressed="false">Hybrid</span>
+        <span role="button" tabindex="0" id="ap-onsite" aria-pressed="false">On-site</span>
+      </div>
+    </div>
+    <div class="field">
+      <label>Relocation open?</label>
+      <div class="btn-row">
+        <button type="button" id="ap-reloc-yes" aria-pressed="true">Yes</button>
+        <button type="button" id="ap-reloc-no" aria-pressed="false">No</button>
+      </div>
+    </div>
+    <div class="field">
+      <button type="button" id="ap-solo" aria-pressed="false">Receive job alerts</button>
+    </div>
+    <div class="field">
+      <button type="button" id="ap-plain">Plain Helper Button</button>
+    </div>
+  `;
+  document.body.appendChild(box);
+  // Wire realistic click handlers (async toggle for ap-spons to verify waitFor within 400ms).
+  const sponsBtns = [q<HTMLButtonElement>(box, "#ap-yes"), q<HTMLButtonElement>(box, "#ap-no")];
+  for (const b of sponsBtns) {
+    b.addEventListener("click", () => {
+      setTimeout(() => {
+        for (const o of sponsBtns) o.setAttribute("aria-pressed", o === b ? "true" : "false");
+      }, 20);
+    });
+  }
+  const workBtns = [q<HTMLElement>(box, "#ap-remote"), q<HTMLElement>(box, "#ap-hybrid"), q<HTMLElement>(box, "#ap-onsite")];
+  for (const b of workBtns) {
+    b.addEventListener("click", () => {
+      for (const o of workBtns) o.setAttribute("aria-pressed", o === b ? "true" : "false");
+    });
+  }
+  let relocClicks = 0;
+  const relocBtns = [q<HTMLButtonElement>(box, "#ap-reloc-yes"), q<HTMLButtonElement>(box, "#ap-reloc-no")];
+  for (const b of relocBtns) {
+    b.addEventListener("click", () => {
+      relocClicks++;
+      for (const o of relocBtns) o.setAttribute("aria-pressed", o === b ? "true" : "false");
+    });
+  }
+  const soloBtn = q<HTMLButtonElement>(box, "#ap-solo");
+  soloBtn.addEventListener("click", () => {
+    soloBtn.setAttribute("aria-pressed", soloBtn.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  });
+
+  try {
+    const refs = scanForm(box).refs;
+    check("aria-pressed: scans 3 radio groups + 1 standalone checkbox, skips plain button",
+      refs.length === 4, `got ${refs.length}: ${refs.map(r => `${r.widget}:${r.info.label}`).join(" | ")}`);
+
+    const spons = refs.find(r => r.info.label === "Will you require visa sponsorship?");
+    const work = refs.find(r => r.info.label === "Work arrangement preference");
+    const reloc = refs.find(r => r.info.label === "Relocation open?");
+    const solo = refs.find(r => r.info.label === "Receive job alerts");
+
+    check("aria-pressed: fieldset button group is aria-radio with options and required",
+      spons?.widget === "aria-radio" && spons.info.kind === "radio" && spons.info.required === true && spons.info.options.join("|") === "Yes|No" && spons.info.value.length === 0,
+      JSON.stringify(spons?.info));
+    check("aria-pressed: role=group [role=button] group is aria-radio",
+      work?.widget === "aria-radio" && work.info.options.join("|") === "Remote|Hybrid|On-site" && work.info.required === true,
+      JSON.stringify(work?.info));
+    check("aria-pressed: direct parent button group reads pressed value",
+      reloc?.widget === "aria-radio" && reloc.info.value.join("|") === "Yes" && sameValues(readRefValue(reloc), reloc.info.value),
+      JSON.stringify(reloc?.info));
+    check("aria-pressed: standalone button maps to aria-checkbox",
+      solo?.widget === "aria-checkbox" && solo.info.kind === "checkbox" && solo.info.value.join("|") === "no" && sameValues(readRefValue(solo), solo.info.value),
+      JSON.stringify(solo?.info));
+
+    // Suggest automatically supports unanswered aria-pressed aria-radio groups (non-personal questions).
+    check("aria-pressed: askableChoice accepts unanswered aria-radio group",
+      askableChoice(work!)?.join("|") === "Remote|Hybrid|On-site" && askableChoice(reloc!) === null,
+      JSON.stringify({ work: askableChoice(work!), reloc: askableChoice(reloc!) }));
+
+    // Audit before fill: 2 required unselected groups -> empty_required.
+    const auditBefore = auditForm(refs);
+    check("aria-pressed: auditForm counts totalFields and flags unanswered required groups",
+      auditBefore.totalFields === 4 && auditBefore.missedCount === 2 && !auditBefore.isReadyToSubmit && auditBefore.missed.every(m => m.reason === "empty_required"),
+      JSON.stringify(auditBefore));
+
+    // Autofill aria-pressed radio groups & standalone toggle button.
+    const bank = mergeCapture(emptyBank(), [
+      { ...spons!.info, value: ["No"] },
+      { ...work!.info, value: ["Hybrid"] },
+      { ...reloc!.info, value: ["Yes"] },
+      { ...solo!.info, value: ["yes"] },
+    ], "jobs.ashbyhq.com", NOW()).bank;
+    beginFill();
+    const res = await fillAll(refs, bank, "jobs.ashbyhq.com");
+    const byL = new Map(res.map(r => [r.label, r]));
+    check("aria-pressed: fillAll clicks async aria-pressed button and confirms aria-pressed=true",
+      byL.get("Will you require visa sponsorship?")?.filled === true && q(box, "#ap-no").getAttribute("aria-pressed") === "true" && readRefValue(spons!).join("|") === "No",
+      JSON.stringify(byL.get("Will you require visa sponsorship?")));
+    check("aria-pressed: fillAll fills [role=button][aria-pressed] group",
+      byL.get("Work arrangement preference")?.filled === true && q(box, "#ap-hybrid").getAttribute("aria-pressed") === "true",
+      JSON.stringify(byL.get("Work arrangement preference")));
+    check("aria-pressed: fillAll skips already-pressed radio group without toggling it",
+      byL.get("Relocation open?")?.reason === "has_value" && relocClicks === 0,
+      JSON.stringify({ r: byL.get("Relocation open?"), relocClicks }));
+    check("aria-pressed: fillAll toggles standalone aria-pressed checkbox",
+      byL.get("Receive job alerts")?.filled === true && soloBtn.getAttribute("aria-pressed") === "true" && readRefValue(solo!).join("|") === "yes",
+      JSON.stringify(byL.get("Receive job alerts")));
+
+    // Audit after fill: all required groups answered -> ready to submit.
+    const auditAfter = auditForm(scanForm(box).refs);
+    check("aria-pressed: auditForm reports ready after filling required groups",
+      auditAfter.totalFields === 4 && auditAfter.missedCount === 0 && auditAfter.isReadyToSubmit,
+      JSON.stringify(auditAfter));
+
+    // Undo restores standalone aria-pressed checkbox back to false.
+    await undoFill();
+    check("aria-pressed: undoFill restores standalone aria-pressed checkbox",
+      soloBtn.getAttribute("aria-pressed") === "false",
+      `aria-pressed=${soloBtn.getAttribute("aria-pressed")}`);
+
+    // Tracker captures manual clicks on aria-pressed buttons and ignores plain buttons.
+    let mem = emptyBank();
+    let flushes = 0;
+    let lastSent: FieldInfo[] = [];
+    const tr = createTracker({
+      doc: document,
+      host: "jobs.ashbyhq.com",
+      getBank: async () => mem,
+      send: async fields => {
+        flushes++;
+        lastSent = fields;
+        const { bank: b, ...counts } = mergeCapture(mem, fields, "jobs.ashbyhq.com", NOW());
+        mem = b;
+        return counts;
+      },
+    });
+    const pendingBefore = tr.pendingCount();
+    q<HTMLButtonElement>(box, "#ap-plain").click();
+    await sleep(220);
+    check("aria-pressed: clicking unrelated plain button does not add pending capture",
+      tr.pendingCount() === pendingBefore, `before=${pendingBefore} after=${tr.pendingCount()}`);
+
+    q<HTMLButtonElement>(box, "#ap-yes").click();
+    await sleep(220);
+    check("aria-pressed: clicking button[aria-pressed] records pending capture",
+      tr.pendingCount() > pendingBefore, `pending=${tr.pendingCount()}`);
+    await tr.flush("manual-check");
+    check("aria-pressed: flush saves clicked aria-pressed answer",
+      flushes >= 1 && mem.answers["will you require visa sponsorship"]?.value.join("|") === "Yes",
+      JSON.stringify({ flushes, lastSent, keys: Object.keys(mem.answers) }));
+    tr.dispose();
+  } finally {
+    clearMarks(box);
+    box.remove();
+  }
+}
+
+async function ariaPressedGrouping(): Promise<void> {
+  const box = document.createElement("div");
+  box.id = "aria-pressed-grouping";
+  box.innerHTML = `
+    <fieldset id="apg-fs">
+      <legend>Team preferences</legend>
+      <div class="row"><span>Open to on-call?</span>
+        <button type="button" id="apg-call-yes" aria-pressed="false">Yes</button>
+        <button type="button" id="apg-call-no" aria-pressed="false">No</button>
+      </div>
+      <div class="row"><span>Open to travel?</span>
+        <button type="button" id="apg-travel-yes" aria-pressed="true">Yes</button>
+        <button type="button" id="apg-travel-no" aria-pressed="false">No</button>
+      </div>
+    </fieldset>
+    <form id="apg-form" onsubmit="return false">
+      <div class="row"><span>Newsletter format</span>
+        <button id="apg-sub-a" aria-pressed="false">Weekly</button>
+        <button id="apg-sub-b" aria-pressed="false">Monthly</button>
+      </div>
+    </form>
+  `;
+  document.body.appendChild(box);
+  let submits = 0;
+  q<HTMLFormElement>(box, "#apg-form").addEventListener("submit", e => { submits++; e.preventDefault(); });
+  try {
+    const refs = scanForm(box).refs;
+    const groups = refs.filter(r => r.widget === "aria-radio");
+    check("aria-pressed grouping: a fieldset holding two question rows is two choice fields, not one",
+      groups.length === 2 && groups.every(g => g.els.length === 2) && groups.some(g => g.info.value.join("|") === "Yes") && groups.some(g => g.info.value.length === 0) &&
+        JSON.stringify(groups.map(g => g.info.label)) === JSON.stringify(["Open to on-call?", "Open to travel?"]),
+      refs.map(r => `${r.widget}:${r.info.label}:${r.info.options.join("/")}=${r.info.value.join("/")}`).join(" | "));
+    const form = q(box, "#apg-form");
+    check("aria-pressed grouping: a type-less <button aria-pressed> in a form (a submit button) is never a choice field",
+      !refs.some(r => r.els.some(e => form.contains(e))) && submits === 0,
+      refs.map(r => `${r.widget}:${r.info.label}`).join(" | "));
+  } finally {
+    box.remove();
+  }
+}
+
+function makePortalBasicsBank(): Bank {
+  return mergeCapture(emptyBank(), basicsFields({
+    first: "Test",
+    last: "Applicant",
+    email: "applicant@example.invalid",
+    phone: "+1 555 555 0100",
+    city: "Testville",
+    country: "United States",
+    linkedin: "https://www.linkedin.com/in/test-applicant",
+    github: "https://github.com/test-applicant",
+    website: "https://example.invalid",
+    "visa-sponsorship": "No",
+    "open-to-relocation": "Yes",
+  }), BASICS_HOST, NOW()).bank;
+}
+
+function makeFixtureResumeSource(): () => Promise<ResumeFetch> {
+  const pdf = new TextEncoder().encode("%PDF-1.4\n%neutral portal fixture pdf\n%%EOF\n");
+  return async () => ({ ok: true, name: "Resume_Test.pdf", bytes: pdf, pickedAt: "2026-12-11T12:00:00Z" });
+}
+
+async function loadFixtureFrame(relPath: string): Promise<{ frame: HTMLIFrameElement; doc: Document | null }> {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "width:960px;height:700px";
+  const loaded = frameLoaded(frame);
+  frame.src = relPath;
+  document.body.append(frame);
+  await loaded;
+  return { frame, doc: loadedDocument(frame) };
+}
+
+async function leverFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixtures/lever-acme-2026-12.html");
+  if (!doc) {
+    check("lever fixture: iframe document loaded", false, "no document");
+    frame.remove();
+    return;
+  }
+  try {
+    const portal = detectPortal(doc, "https://jobs.lever.co/acme/1234/apply");
+    check("lever fixture: detectPortal identifies Lever apply form",
+      portal.id === "lever" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("lever fixture: scanForm discovers all 13 form fields with labels",
+      refs.length === 13 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    await fillAll(refs, makePortalBasicsBank(), "jobs.lever.co", { resume: makeFixtureResumeSource() });
+    const resume = doc.getElementById("resume-upload-input") as HTMLInputElement;
+    const fn = doc.getElementById("lever-first-name") as HTMLInputElement;
+    const ln = doc.getElementById("lever-last-name") as HTMLInputElement;
+    const em = doc.getElementById("lever-email") as HTMLInputElement;
+    const li = doc.getElementById("lever-linkedin") as HTMLInputElement;
+    const gh = doc.getElementById("lever-github") as HTMLInputElement;
+    const reloc = doc.getElementById("lever-relocate") as HTMLSelectElement;
+    const sponsNo = doc.querySelector<HTMLInputElement>("input[name='cards[spons][field0]'][value='No']");
+    const why = doc.getElementById("lever-why") as HTMLTextAreaElement;
+    const gender = doc.getElementById("lever-gender") as HTMLSelectElement;
+
+    check("lever fixture: fillAll populates contact, links, work-auth, and attaches resume",
+      fn.value === "Test" && ln.value === "Applicant" && em.value === "applicant@example.invalid" &&
+      li.value === "https://www.linkedin.com/in/test-applicant" && gh.value === "https://github.com/test-applicant" &&
+      reloc.value === "Yes" && sponsNo?.checked === true && resume.files?.length === 1,
+      JSON.stringify({ fn: fn.value, ln: ln.value, em: em.value, li: li.value, gh: gh.value, reloc: reloc.value, sponsNo: sponsNo?.checked, files: resume.files?.length }));
+    check("lever fixture: motivation essay and self-ID stay untouched",
+      why.value === "" && gender.value === "", JSON.stringify({ why: why.value, gender: gender.value }));
+    check("lever fixture: auditForm clears unattached_file after resume attach",
+      auditForm(refs).missed.filter(m => m.reason === "unattached_file").length === 0);
+  } finally {
+    clearMarks(doc);
+    frame.remove();
+  }
+}
+
+async function ashbyFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixtures/ashby-acme-2026-12.html");
+  if (!doc) {
+    check("ashby fixture: iframe document loaded", false, "no document");
+    frame.remove();
+    return;
+  }
+  try {
+    // Lightweight widget stubs for Ashby's React combobox and ARIA radiogroup.
+    const combo = doc.getElementById("ashby-country") as HTMLInputElement;
+    const list = doc.getElementById("ashby-country-list") as HTMLElement;
+    const singleVal = doc.getElementById("ashby-country-value") as HTMLElement;
+    const countries = ["United States", "Canada", "United Kingdom"];
+    const renderOptions = (query: string) => {
+      list.innerHTML = "";
+      for (const c of countries.filter(x => x.toLowerCase().includes(query.toLowerCase()))) {
+        const opt = doc.createElement("div");
+        opt.setAttribute("role", "option");
+        opt.textContent = c;
+        opt.addEventListener("click", () => {
+          singleVal.textContent = c;
+          combo.value = "";
+          combo.setAttribute("aria-expanded", "false");
+          list.hidden = true;
+        });
+        list.append(opt);
+      }
+      list.hidden = false;
+      combo.setAttribute("aria-expanded", "true");
+    };
+    combo.addEventListener("focus", () => renderOptions(combo.value));
+    combo.addEventListener("click", () => renderOptions(combo.value));
+    combo.addEventListener("input", () => renderOptions(combo.value));
+    for (const radio of Array.from(doc.querySelectorAll<HTMLElement>("[role=radiogroup] [role=radio]"))) {
+      radio.addEventListener("click", () => {
+        const group = radio.closest("[role=radiogroup]");
+        group?.querySelectorAll("[role=radio]").forEach(r => r.setAttribute("aria-checked", "false"));
+        radio.setAttribute("aria-checked", "true");
+      });
+    }
+
+    const portal = detectPortal(doc, "https://jobs.ashbyhq.com/acme/1234/application");
+    check("ashby fixture: detectPortal identifies Ashby apply form",
+      portal.id === "ashby" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("ashby fixture: scanForm discovers all fields with clean labels",
+      refs.length >= 10 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    await fillAll(refs, makePortalBasicsBank(), "jobs.ashbyhq.com", { resume: makeFixtureResumeSource() });
+    const autofill = doc.getElementById("ashby-autofill") as HTMLInputElement;
+    const resume = doc.getElementById("_systemfield_resume") as HTMLInputElement;
+    const fn = doc.getElementById("_systemfield_first_name") as HTMLInputElement;
+    const ln = doc.getElementById("_systemfield_last_name") as HTMLInputElement;
+    const em = doc.getElementById("_systemfield_email") as HTMLInputElement;
+    const li = doc.getElementById("ashby-linkedin") as HTMLInputElement;
+    const sponsNo = Array.from(doc.querySelectorAll<HTMLElement>("[role=radiogroup] [role=radio]")).find(r => r.textContent?.trim() === "No");
+    const why = doc.getElementById("ashby-why") as HTMLTextAreaElement;
+    const gender = doc.getElementById("ashby-gender") as HTMLSelectElement;
+
+    check("ashby fixture: fillAll populates contact, combobox, ARIA radiogroup, and real resume",
+      fn.value === "Test" && ln.value === "Applicant" && em.value === "applicant@example.invalid" &&
+      li.value === "https://www.linkedin.com/in/test-applicant" && singleVal.textContent === "United States" &&
+      sponsNo?.getAttribute("aria-checked") === "true" && resume.files?.length === 1,
+      JSON.stringify({ fn: fn.value, ln: ln.value, em: em.value, country: singleVal.textContent, sponsNo: sponsNo?.getAttribute("aria-checked"), files: resume.files?.length }));
+    check("ashby fixture: autofill-from-resume dropzone is never given the resume",
+      autofill.files?.length === 0, `autofill files=${autofill.files?.length}`);
+    check("ashby fixture: motivation essay and self-ID stay untouched",
+      why.value === "" && gender.value === "", JSON.stringify({ why: why.value, gender: gender.value }));
+  } finally {
+    clearMarks(doc);
+    frame.remove();
+  }
+}
+
+async function icimsFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixtures/icims-acme-2026-12.html");
+  if (!doc) {
+    check("icims fixture: iframe document loaded", false, "no document");
+    frame.remove();
+    return;
+  }
+  try {
+    const portal = detectPortal(doc, "https://careers-acme.icims.com/jobs/1234/candidate");
+    check("icims fixture: detectPortal identifies iCIMS candidate form",
+      portal.id === "icims" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("icims fixture: scanForm discovers all 10 form fields with labels",
+      refs.length === 10 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    await fillAll(refs, makePortalBasicsBank(), "careers-acme.icims.com", { resume: makeFixtureResumeSource() });
+    const resume = doc.getElementById("icims_resume") as HTMLInputElement;
+    const fn = doc.getElementById("rcf_first_name") as HTMLInputElement;
+    const ln = doc.getElementById("rcf_last_name") as HTMLInputElement;
+    const em = doc.getElementById("rcf_email") as HTMLInputElement;
+    const city = doc.getElementById("rcf_city") as HTMLInputElement;
+    const spons = doc.getElementById("rcf_spons") as HTMLSelectElement;
+    const reloc = doc.getElementById("rcf_reloc") as HTMLSelectElement;
+    const why = doc.getElementById("rcf_why") as HTMLTextAreaElement;
+
+    check("icims fixture: fillAll populates contact, city, work-auth, and attaches resume",
+      fn.value === "Test" && ln.value === "Applicant" && em.value === "applicant@example.invalid" &&
+      city.value === "Testville" && spons.value === "No" && reloc.value === "Yes" && resume.files?.length === 1,
+      JSON.stringify({ fn: fn.value, ln: ln.value, em: em.value, city: city.value, spons: spons.value, reloc: reloc.value, files: resume.files?.length }));
+    check("icims fixture: motivation essay stays untouched", why.value === "", why.value);
+  } finally {
+    clearMarks(doc);
+    frame.remove();
+  }
+}
+
+async function successFactorsFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixtures/successfactors-acme-2026-12.html");
+  if (!doc) {
+    check("successfactors fixture: iframe document loaded", false, "no document");
+    frame.remove();
+    return;
+  }
+  try {
+    const portal = detectPortal(doc, "https://career4.successfactors.com/career?career_ns=job_application&career_job_req_id=9001");
+    check("successfactors fixture: detectPortal identifies SAP SuccessFactors apply form",
+      portal.id === "successfactors" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("successfactors fixture: scanForm discovers all 10 form fields with labels",
+      refs.length === 10 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    await fillAll(refs, makePortalBasicsBank(), "career4.successfactors.com", { resume: makeFixtureResumeSource() });
+    const resume = doc.getElementById("sf_resume") as HTMLInputElement;
+    const fn = doc.getElementById("sf_first_name") as HTMLInputElement;
+    const ln = doc.getElementById("sf_last_name") as HTMLInputElement;
+    const em = doc.getElementById("sf_email") as HTMLInputElement;
+    const country = doc.getElementById("sf_country") as HTMLSelectElement;
+    const sponsNo = doc.querySelector<HTMLInputElement>("input[name='sponsorship'][value='No']");
+    const reloc = doc.getElementById("sf_reloc") as HTMLSelectElement;
+    const why = doc.getElementById("sf_why") as HTMLTextAreaElement;
+
+    check("successfactors fixture: fillAll populates profile, country, work-auth, and attaches resume",
+      fn.value === "Test" && ln.value === "Applicant" && em.value === "applicant@example.invalid" &&
+      country.value === "United States" && sponsNo?.checked === true && reloc.value === "Yes" && resume.files?.length === 1,
+      JSON.stringify({ fn: fn.value, ln: ln.value, em: em.value, country: country.value, sponsNo: sponsNo?.checked, reloc: reloc.value, files: resume.files?.length }));
+    check("successfactors fixture: motivation essay stays untouched", why.value === "", why.value);
+  } finally {
+    clearMarks(doc);
+    frame.remove();
+  }
+}
+
 async function main(): Promise<void> {
   for (const [name, fn] of [
     ["resume attach", resumeAttach],
@@ -2294,6 +2747,12 @@ async function main(): Promise<void> {
     ["dependent fields", dependentFields],
     ["dependent fields in a shadow root", dependentFieldsInShadow],
     ["platform-agnostic upload widgets", platformAgnosticUploadWidgets],
+    ["aria-pressed buttons", ariaPressedButtons],
+    ["aria-pressed grouping", ariaPressedGrouping],
+    ["lever fixture", leverFixture],
+    ["ashby fixture", ashbyFixture],
+    ["icims fixture", icimsFixture],
+    ["successfactors fixture", successFactorsFixture],
   ] as const) {
     try { await fn(); } catch (e) { check(`${name} crashed`, false, e instanceof Error ? `${e.message}\n${e.stack}` : String(e)); }
   }

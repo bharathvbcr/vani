@@ -138,7 +138,8 @@ func (c *Client) Open(ctx context.Context) error {
 	var res struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
-	hdr, err := c.initialize(ctx, params, &res)
+	handshakeCtx := srcutil.WithKeepHostProbe(ctx)
+	hdr, err := c.initialize(handshakeCtx, params, &res)
 	if err != nil {
 		return err
 	}
@@ -155,7 +156,7 @@ func (c *Client) Open(ctx context.Context) error {
 		}
 		c.session = sid
 	}
-	if err := c.notifyInitialized(ctx); err != nil {
+	if err := c.notifyInitialized(handshakeCtx); err != nil {
 		return err
 	}
 	c.open = true
