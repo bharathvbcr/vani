@@ -344,9 +344,15 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		defer feederWG.Done()
 		defer close(jobs)
 		for n := range d.Plan.Fetch {
+			if workCtx.Err() != nil {
+				return
+			}
 			select {
 			case <-slots:
 			case <-workCtx.Done():
+				return
+			}
+			if workCtx.Err() != nil {
 				return
 			}
 			select {
@@ -373,9 +379,6 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 				workerWG.Done()
 			}()
 			for n := range jobs {
-				if workCtx.Err() != nil {
-					return
-				}
 				p, err := d.Fetch(workCtx, d.Plan.Fetch[n])
 				select {
 				case results <- detailFetchOut{n: n, p: p, err: err}:
@@ -445,7 +448,9 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 			break
 		}
 		next++
-		slots <- struct{}{}
+		if earlyStopN < 0 {
+			slots <- struct{}{}
+		}
 	}
 	cleanup()
 	if panicked {
