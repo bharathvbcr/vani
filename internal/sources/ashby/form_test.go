@@ -834,3 +834,66 @@ func TestFormsSourceFallbackPathReadsFormsInTheDetail(t *testing.T) {
 		t.Fatalf("%d detail requests", n)
 	}
 }
+
+// When jobs.ashbyhq.com is in a 30s HostThrottle in-run cooldown (longer than
+// formRequestTimeout), formReader.read stops cleanly without failing the board
+// listing, spends zero retry budget, and leaves the host's cooldown intact.
+func TestFormReadStopsOnHostThrottleCooldownWithoutSpendingBudget(t *testing.T) {
+	th := srcutil.NewHostThrottle(nil, time.Now)
+	// Seed a 30s in-run cooldown on jobs.ashbyhq.com without sleeping: Retry-After 30
+	// with a 1s board budget fails fast and records the 30s cooldown on the throttle.
+	seedDoer := srctest.New(map[string]srctest.Reply{
+		graphQLURL(jobPostingOp): {Status: 429, Header: http.Header{"Retry-After": {"30"}}},
+	})
+	seedCtx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), time.Second), th)
+	var unused any
+	if err := srcutil.GetJSON(seedCtx, seedDoer, graphQLURL(jobPostingOp), &unused); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("seed cooldown: got %v, want ErrRateLimited", err)
+	}
+
+	var ids []string
+	for i := range 10 {
+		ids = append(ids, fmt.Sprintf("p%d", i))
+	}
+	fd := &formDoer{body: apiBody(ids...), fallback: formReply("p0", sponsorForm)}
+	var stats FormStats
+	s := newFormSource(t, fd, FormOptions{Report: func(_ sources.Board, st FormStats) { stats = st }})
+
+	runCtx := srcutil.WithHostThrottle(srcutil.WithRunRetryBudget(context.Background(), srcutil.RunRetryBudget), th)
+	boardCtx := srcutil.WithRetryBudget(runCtx, srcutil.BoardRetryBudget)
+
+	start := time.Now()
+	got, err := s.List(boardCtx, board)
+	if err != nil {
+		t.Fatalf("List failed on form rate limit: %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("List took %v; expected immediate refusal without sleeping", time.Since(start))
+	}
+	if len(got) != len(ids) {
+		t.Fatalf("listed %d postings, want %d", len(got), len(ids))
+	}
+	for _, p := range got {
+		if p.Form != nil {
+			t.Fatalf("unexpected form on %s: %+v", p.Key, p.Form)
+		}
+	}
+	if len(fd.posts) != 0 {
+		t.Fatalf("sent %d form requests during cooldown, want 0", len(fd.posts))
+	}
+	if stats.Fetched != 0 || stats.Failed != 0 || stats.Skipped != len(ids) || !strings.Contains(stats.FirstError, "rate limited") {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+	if left, ok := srcutil.RetryBudgetLeft(boardCtx); !ok || left != srcutil.BoardRetryBudget {
+		t.Errorf("board retry budget left %v (ok=%v); want %v (zero spent)", left, ok, srcutil.BoardRetryBudget)
+	}
+	if left, ok := srcutil.RunRetryBudgetLeft(boardCtx); !ok || left != srcutil.RunRetryBudget {
+		t.Errorf("run retry budget left %v (ok=%v); want %v (zero spent)", left, ok, srcutil.RunRetryBudget)
+	}
+	// Verify the cooldown window (e.until) is still intact on the throttle.
+	checkCtx := srcutil.WithRetryBudget(runCtx, time.Second)
+	err = srcutil.HostBlocked(checkCtx, "jobs.ashbyhq.com", http.MethodPost, graphQLURL(jobPostingOp))
+	if !errors.Is(err, srcutil.ErrRateLimited) || !strings.Contains(err.Error(), "cooling for") {
+		t.Fatalf("expected cooldown to remain intact on jobs.ashbyhq.com, got %v", err)
+	}
+}

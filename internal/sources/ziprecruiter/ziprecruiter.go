@@ -235,9 +235,9 @@ func (*source) Capabilities() sources.BoardCapabilities {
 
 // reply is search_jobs' structuredContent, the fields Vani reads.
 type reply struct {
-	Status       string `json:"status"`
-	ErrorMessage string `json:"errorMessage"`
-	Results      []row  `json:"results"`
+	Status       string                    `json:"status"`
+	ErrorMessage string                    `json:"errorMessage"`
+	Results      srcutil.DecodedSlice[row] `json:"results"`
 	Meta         *struct {
 		Count *float64 `json:"count"`
 		Total *float64 `json:"total"`
@@ -316,7 +316,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 
 	st := Stats{Windowed: true}
-	var listed []row
+	var listed []srcutil.DecodedRow[row]
 	have := map[string]bool{}
 	for _, term := range terms {
 		got, total, err := search(ctx, c, pace, q, term, &st.Requests)
@@ -325,11 +325,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		st.Matched += total
 		for _, r := range got {
-			if k := strings.TrimSpace(r.ListingKey); k != "" {
-				if have[k] {
-					continue // another term served it
+			if r.Err == nil {
+				if k := strings.TrimSpace(r.Value.ListingKey); k != "" {
+					if have[k] {
+						continue // another term served it
+					}
+					have[k] = true
 				}
-				have[k] = true
 			}
 			listed = append(listed, r)
 		}
@@ -348,8 +350,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	rows := srcutil.NewRows(ctx, b, len(listed))
 	keys := map[posting.Key]bool{}
 	out := make([]posting.Posting, 0, len(listed))
-	for _, r := range listed {
-		p, err := r.posting(b, currency, seen)
+	for _, dr := range listed {
+		if dr.Err != nil {
+			if ferr := rows.Bad(fmt.Errorf("%w: %w", ErrShape, dr.Err)); ferr != nil {
+				return nil, fmt.Errorf("ziprecruiter %q: %w", b.Token, ferr)
+			}
+			continue
+		}
+		p, err := dr.Value.posting(b, currency, seen)
 		if errors.Is(err, errNoCompany) {
 			st.NoCompany++
 			continue
@@ -377,8 +385,8 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // short page, or one that repeats rows already read, which is how an offset
 // past the window answers), or NO_RESULTS. total is the first call's
 // meta.total. requests counts the calls made.
-func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query, term string, requests *int) ([]row, int, error) {
-	var out []row
+func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query, term string, requests *int) ([]srcutil.DecodedRow[row], int, error) {
+	var out []srcutil.DecodedRow[row]
 	seen := map[string]bool{}
 	total := 0
 	for offset := 0; offset <= MaxOffset; offset += PageSize {
@@ -402,12 +410,14 @@ func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query
 		}
 		added := 0
 		for _, r := range rep.Results {
-			k := strings.TrimSpace(r.ListingKey)
-			if k != "" && seen[k] {
-				continue // paging shifted, or an offset past the window
-			}
-			if k != "" {
-				seen[k] = true
+			if r.Err == nil {
+				k := strings.TrimSpace(r.Value.ListingKey)
+				if k != "" && seen[k] {
+					continue // paging shifted, or an offset past the window
+				}
+				if k != "" {
+					seen[k] = true
+				}
 			}
 			out = append(out, r)
 			added++

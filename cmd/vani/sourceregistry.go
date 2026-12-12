@@ -298,7 +298,15 @@ var SourceRegistry = []sourceRegistration{
 			})
 		},
 	},
-	{ATS: posting.Himalayas, Simple: himalayas.New},
+	{
+		ATS:    posting.Himalayas,
+		Simple: himalayas.New,
+		Build: func(env sourceBuildEnv) (sources.Source, error) {
+			return himalayas.NewWith(env.deps.Doer, himalayas.Options{
+				Report: func(b sources.Board, st himalayas.Stats) { env.w.noteBoardFetch(b, himalayasFetch(st)) },
+			}), nil
+		},
+	},
 	{
 		ATS:    posting.RemoteOK,
 		Simple: remoteok.New,
