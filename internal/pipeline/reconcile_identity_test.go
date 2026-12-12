@@ -324,11 +324,17 @@ func TestIdentityURL(t *testing.T) {
 		"https://boards.greenhouse.io/acme/jobs/4012345/apply":                  "https://boards.greenhouse.io/acme/jobs/4012345",
 		"https://acme.example/careers/apply?gh_jid=77&utm_source=x":             "https://acme.example/careers?gh_jid=77",
 		"https://acme.example/careers/apply":                                    "", // base has no posting id
-		// Workday route folding (including slug with no digits and shared host).
+		// Workday route folding requires an ID in the folded slug and no query-string job ID.
 		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer_JR123/apply/applyManually": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123",
 		"https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Software-Engineer_JR123":                                 "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123",
-		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer":                           "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer",
-		"https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/job/Austin-TX/Senior-Engineer/apply":                   "https://wd5.myworkdaysite.com/recruiting/acme/careers/job/Senior-Engineer",
+		"https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/job/Austin-TX/Senior-Engineer_JR123/apply":             "https://wd5.myworkdaysite.com/recruiting/acme/careers/job/Senior-Engineer_JR123",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer":                           "",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer":                                           "",
+		"https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/job/Austin-TX/Senior-Engineer/apply":                   "",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7":                        "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer":                                     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer",
 		"https://acme.wd5.myworkdayjobs.com/careers/login":                                                                  "",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/apply":                                                              "",
 		// Structured short alphanumeric posting IDs (< 3 digits).
@@ -501,16 +507,34 @@ func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
 		wantFold bool
 	}{
 		{
-			name:     "Workday locale + apply tail against details route",
-			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/details/Staff-Engineer",
-			urlB:     "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Staff-Engineer/apply/applyManually?utm_source=dice",
+			name:     "Workday locale + apply tail against details route with ID",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/details/Staff-Engineer_JR123",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Staff-Engineer_JR123/apply/applyManually?utm_source=dice",
 			wantFold: true,
 		},
 		{
-			name:     "shared myworkdaysite host across routes",
-			urlA:     "https://wd5.myworkdaysite.com/recruiting/acme/careers/job/Staff-Engineer",
-			urlB:     "https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/details/Austin-TX/Staff-Engineer/apply",
+			name:     "shared myworkdaysite host across routes with ID",
+			urlA:     "https://wd5.myworkdaysite.com/recruiting/acme/careers/job/Staff-Engineer_JR123",
+			urlB:     "https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/details/Austin-TX/Staff-Engineer_JR123/apply",
 			wantFold: true,
+		},
+		{
+			name:     "Workday ID-less generic slug across locations never folds",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Seattle/Software-Engineer",
+			wantFold: false,
+		},
+		{
+			name:     "Workday distinct query IDs never fold",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202",
+			wantFold: false,
+		},
+		{
+			name:     "Workday slug ID with distinct query jid never folds",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Staff-Engineer_JR123?jid=7",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Staff-Engineer_JR123?jid=8",
+			wantFold: false,
 		},
 		{
 			name:     "Ashby /application tail against base posting",
@@ -559,4 +583,51 @@ func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
 			}
 		})
 	}
+}
+
+// When an employer ATS posting beats a job-board record via shared URL
+// (markURLTwins), existing Duplicate children of that job-board record are
+// reparented directly to the employer survivor in the same batch, leaving zero
+// multi-hop duplicate_of chains.
+func TestMarkURLTwinsReparentsDuplicateChildren(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	hmBoard := sources.Board{ATS: posting.Himalayas, Token: "ml", Company: "Himalayas"}
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/4012345"
+
+	l := openLedger(t)
+	jbKey, err := posting.DiceKey("dice", "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jb := posting.Posting{Key: jbKey, ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer", Location: "Remote", URL: sharedURL, Description: "d"}
+	reconcileOne(t, l, dcBoard, t0, jb)
+
+	// Child folded onto jb via shared URL.
+	childKey := boardKey(t, "hm", "h1")
+	child := posting.Posting{Key: childKey, ATS: posting.Himalayas, Company: "Acme", Title: "Platform Lead", Location: "Berlin", URL: sharedURL, Description: "d"}
+	reconcileOne(t, l, hmBoard, t0.Add(time.Minute), child)
+	wantDuplicate(t, l, childKey, jbKey)
+
+	// Transitive grandchild pointing at child (e.g. from legacy state).
+	grandKey := posting.Key("pg:www-indeed-com-scrape:9")
+	grand := posting.Posting{Key: grandKey, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer", Location: "Remote", URL: "https://indeed.example/9", Description: "d"}
+	if err := l.Append(ctx, ledger.Event{
+		V: ledger.SchemaVersion, At: t0.Add(2 * time.Minute), Key: grandKey, Status: posting.Duplicate, Posting: &grand,
+		Annotations: map[string]string{DuplicateOfKey: string(childKey)},
+		Reason:      "legacy child",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Employer ATS posting arrives with the same URL: markURLTwins demotes jb
+	// and reparents both child and grandchild directly onto emp in one batch.
+	emp := ghJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
+	s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+	if s.New != 1 || s.Duplicate != 1 {
+		t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+	}
+	wantLive(t, l, emp.Key)
+	wantDuplicate(t, l, jbKey, emp.Key)
+	wantDuplicate(t, l, childKey, emp.Key)
+	wantDuplicate(t, l, grandKey, emp.Key)
 }
