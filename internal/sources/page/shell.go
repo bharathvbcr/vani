@@ -141,8 +141,119 @@ var botWallTitlePhrases = []string{
 	"captcha challenge",
 }
 
+// challengeDOMIDs, challengeDOMClasses, and challengeDOMSrcs identify DOM-level
+// WAF and bot-challenge widgets (Cloudflare Turnstile/Interstitial, PerimeterX,
+// DataDome, Akamai Bot Manager, reCAPTCHA/hCaptcha) independently of visible
+// prose.
+var (
+	challengeDOMIDs = []string{
+		"cf-challenge-running",
+		"challenge-form",
+		"challenge-stage",
+		"px-captcha",
+		"sec-overlay",
+		"sec-cpt-container",
+		"dd-captcha",
+	}
+	challengeDOMClasses = []string{
+		"cf-turnstile",
+		"g-recaptcha",
+		"h-captcha",
+	}
+	challengeDOMSrcs = []string{
+		"challenges.cloudflare.com/turnstile",
+		"/cdn-cgi/challenge-platform/",
+		"geo.captcha-delivery.com",
+	}
+)
+
+// pageHealth classifies whether a fetched page is healthy content or an
+// unresolved bot-challenge / loading-placeholder shell.
+type pageHealth uint8
+
+const (
+	pageHealthy pageHealth = iota
+	pageBotChallenge
+	pagePlaceholderShell
+)
+
+func (h pageHealth) unhealthy() bool { return h != pageHealthy }
+
+// classifyListingHealth classifies a listing page snapshot after link
+// collection. A listing page that yielded at least one posting or pagination
+// link is healthy; an empty listing page is checked for DOM challenge markers,
+// bot-wall indicators, and loading placeholder shells.
+func classifyListingHealth(doc string, matchedLinks, addedNext int) pageHealth {
+	if matchedLinks > 0 || addedNext > 0 {
+		return pageHealthy
+	}
+	m := inspectShell(doc)
+	if m.isBotWall() {
+		return pageBotChallenge
+	}
+	if m.isPlaceholderShell() {
+		return pagePlaceholderShell
+	}
+	return pageHealthy
+}
+
+// classifyPostingHealth classifies a posting page that had no JobPosting
+// JSON-LD or structured data. It weighs DOM challenge markers, extraction
+// completeness (extTitle, extDesc), and corroborated text indicators so short
+// legitimate security postings pass while genuine WAF interstitials and
+// loading shells fail fast.
+func classifyPostingHealth(doc, docTitle, extTitle, extDesc string) pageHealth {
+	if extDesc != "" {
+		em := shellMetrics{
+			titleText:      firstNonEmpty(extTitle, docTitle),
+			nonChromeText:  extDesc,
+			nonChromeBytes: len(extDesc),
+		}
+		if em.isBotWall() {
+			return pageBotChallenge
+		}
+		xm := shellMetrics{titleText: extTitle, nonChromeText: extDesc, nonChromeBytes: len(extDesc)}
+		if xm.isPlaceholderShell() {
+			return pagePlaceholderShell
+		}
+		dm := inspectShell(doc)
+		if dm.hasChallengeDOM && dm.nonChromeBytes <= botWallMaxBytes {
+			return pageBotChallenge
+		}
+		if extTitle == "" && (shellMetrics{titleText: docTitle, nonChromeBytes: dm.nonChromeBytes}).isPlaceholderShell() {
+			return pagePlaceholderShell
+		}
+		if extTitle != "" && hasChallengeTitle(extTitle) && dm.isBotWall() {
+			return pageBotChallenge
+		}
+		return pageHealthy
+	}
+	m := inspectShell(doc)
+	if m.isBotWall() {
+		return pageBotChallenge
+	}
+	if m.isPlaceholderShell() {
+		return pagePlaceholderShell
+	}
+	if extTitle != "" {
+		em := shellMetrics{
+			titleText:      extTitle,
+			nonChromeText:  m.nonChromeText,
+			nonChromeBytes: m.nonChromeBytes,
+		}
+		if em.isBotWall() {
+			return pageBotChallenge
+		}
+		if em.isPlaceholderShell() {
+			return pagePlaceholderShell
+		}
+	}
+	return pageHealthy
+}
+
 type shellMetrics struct {
 	hasLink          bool
+	hasChallengeDOM  bool
 	totalBytes       int
 	chromeBytes      int
 	mainArticleBytes int
@@ -181,6 +292,7 @@ func inspectShell(doc string) shellMetrics {
 		footerDepth      int
 		mainDepth        int
 		hasLink          bool
+		hasChallengeDOM  bool
 		totalBytes       int
 		chromeBytes      int
 		mainArticleBytes int
@@ -192,6 +304,7 @@ func inspectShell(doc string) shellMetrics {
 	finish := func() shellMetrics {
 		return shellMetrics{
 			hasLink:          hasLink,
+			hasChallengeDOM:  hasChallengeDOM,
 			totalBytes:       totalBytes,
 			chromeBytes:      chromeBytes,
 			mainArticleBytes: mainArticleBytes,
@@ -315,9 +428,13 @@ func inspectShell(doc string) shellMetrics {
 			k++
 		}
 		name := htmltext.LowerASCII(doc[i+1 : k])
-		attrs, end, ok := parseAttrs(doc, k, name == "a")
+		wantAttrs := name == "a" || name == "div" || name == "form" || name == "iframe" || name == "script" || name == "input"
+		attrs, end, ok := parseAttrs(doc, k, wantAttrs)
 		if !ok {
 			break
+		}
+		if !hasChallengeDOM && wantAttrs && name != "a" && isChallengeDOMElement(name, attrs) {
+			hasChallengeDOM = true
 		}
 		sc := selfClosed(doc, k, end)
 		switch name {
@@ -411,6 +528,9 @@ func (m shellMetrics) isPlaceholderShell() bool {
 func (m shellMetrics) isBotWall() bool {
 	if m.nonChromeBytes > botWallMaxBytes {
 		return false
+	}
+	if m.hasChallengeDOM {
+		return true
 	}
 	if hasStrongBotWallPhrase(m.nonChromeText) || hasStrongBotWallPhrase(m.titleText) {
 		return true
@@ -551,6 +671,35 @@ func countDistinctAmbiguousBotWallPhrases(a, b string) int {
 		}
 	}
 	return n
+}
+
+func isChallengeDOMElement(name string, attrs map[string]string) bool {
+	if id := strings.ToLower(strings.TrimSpace(attrs["id"])); id != "" {
+		for _, marker := range challengeDOMIDs {
+			if id == marker {
+				return true
+			}
+		}
+	}
+	if cls := strings.ToLower(attrs["class"]); cls != "" {
+		for _, tok := range strings.Fields(cls) {
+			for _, marker := range challengeDOMClasses {
+				if tok == marker {
+					return true
+				}
+			}
+		}
+	}
+	if name == "script" || name == "iframe" {
+		if src := strings.ToLower(strings.TrimSpace(attrs["src"])); src != "" {
+			for _, marker := range challengeDOMSrcs {
+				if strings.Contains(src, marker) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func hasChallengeTitle(s string) bool {

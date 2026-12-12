@@ -95,22 +95,40 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 	all := func(posting.Key) bool { return true }
 	allWorked := func(posting.Key, posting.Key) bool { return true }
 
-	t.Run("carryover succeeds", func(t *testing.T) {
+	t.Run("carryover succeeds after commit", func(t *testing.T) {
 		l := openLedger(t)
 		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
 		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
-		var got [2]posting.Key
-		calls := 0
+		var planned [2]posting.Key
+		var executed []CarryOverTransfer
+		planCalls := 0
+		var statusDuringPlan, statusDuringExecute posting.Status
 		rep := annotate(t, l, t1, NearDupOptions{
 			WorkedOn: allWorked,
-			CarryOver: func(c, s posting.Key) bool {
-				calls++
-				got = [2]posting.Key{c, s}
-				return true
+			CarryOver: &CarryOverPlan{
+				Plan: func(c, s posting.Key) bool {
+					planCalls++
+					planned = [2]posting.Key{c, s}
+					statusDuringPlan = rec(t, l, copyK).Status
+					return true
+				},
+				Execute: func(transfers []CarryOverTransfer) {
+					statusDuringExecute = rec(t, l, copyK).Status
+					executed = append(executed, transfers...)
+				},
 			},
 		})
-		if calls != 1 || got != [2]posting.Key{copyK, own} {
-			t.Fatalf("CarryOver calls=%d got=%v, want 1 (%s, %s)", calls, got, copyK, own)
+		if planCalls != 1 || planned != [2]posting.Key{copyK, own} {
+			t.Fatalf("CarryOver.Plan calls=%d got=%v, want 1 (%s, %s)", planCalls, planned, copyK, own)
+		}
+		if statusDuringPlan != posting.Digested {
+			t.Fatalf("copy status during Plan = %v, want Digested (before commit)", statusDuringPlan)
+		}
+		if statusDuringExecute != posting.Duplicate {
+			t.Fatalf("copy status during Execute = %v, want Duplicate (after appendBatched commit)", statusDuringExecute)
+		}
+		if len(executed) != 1 || executed[0] != (CarryOverTransfer{Copy: copyK, Survivor: own}) {
+			t.Fatalf("CarryOver.Execute = %+v, want [{%s %s}]", executed, copyK, own)
 		}
 		wantDuplicate(t, l, copyK, own)
 		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
@@ -118,23 +136,51 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 		}
 	})
 
-	t.Run("carryover fails closed", func(t *testing.T) {
+	t.Run("carryover fails closed when Plan returns false", func(t *testing.T) {
 		l := openLedger(t)
 		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
 		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
-		calls := 0
+		planCalls, execCalls := 0, 0
 		rep := annotate(t, l, t1, NearDupOptions{
-			WorkedOn:  allWorked,
-			CarryOver: func(posting.Key, posting.Key) bool { calls++; return false },
+			WorkedOn: allWorked,
+			CarryOver: &CarryOverPlan{
+				Plan:    func(posting.Key, posting.Key) bool { planCalls++; return false },
+				Execute: func([]CarryOverTransfer) { execCalls++ },
+			},
 		})
-		if calls != 1 {
-			t.Fatalf("CarryOver calls=%d, want 1", calls)
+		if planCalls != 1 || execCalls != 0 {
+			t.Fatalf("CarryOver planCalls=%d execCalls=%d, want 1, 0", planCalls, execCalls)
 		}
 		wantStatus(t, l, copyK, posting.Digested)
 		if rep.DigestedBoardDuplicates != 0 || rep.DigestedBoardCarriedOver != 0 || rep.DigestedBoardKept != 1 {
 			t.Fatalf("report %+v", rep)
 		}
 		wantNoDupAnnotations(t, l, own)
+	})
+
+	t.Run("ledger commit failure skips Execute", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		planCalls, execCalls := 0, 0
+		_, err := AnnotateNearDuplicates(context.Background(), l, t1, NearDupOptions{
+			WorkedOn: allWorked,
+			CarryOver: &CarryOverPlan{
+				Plan: func(posting.Key, posting.Key) bool {
+					planCalls++
+					// Close the ledger before appendBatched runs so the commit fails.
+					_ = l.Close()
+					return true
+				},
+				Execute: func([]CarryOverTransfer) { execCalls++ },
+			},
+		})
+		if err == nil {
+			t.Fatal("AnnotateNearDuplicates succeeded despite closed ledger")
+		}
+		if planCalls != 1 || execCalls != 0 {
+			t.Fatalf("CarryOver planCalls=%d execCalls=%d, want 1, 0", planCalls, execCalls)
+		}
 	})
 
 	t.Run("protected skips carryover", func(t *testing.T) {
@@ -145,7 +191,10 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 		rep := annotate(t, l, t1, NearDupOptions{
 			Protected: all,
 			WorkedOn:  allWorked,
-			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+			CarryOver: &CarryOverPlan{
+				Plan:    func(posting.Key, posting.Key) bool { calls++; return true },
+				Execute: func([]CarryOverTransfer) { calls++ },
+			},
 		})
 		if calls != 0 {
 			t.Fatalf("CarryOver called %d times for a Protected copy", calls)
@@ -162,8 +211,11 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
 		calls := 0
 		rep := annotate(t, l, t1, NearDupOptions{
-			WorkedOn:  allWorked,
-			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+			WorkedOn: allWorked,
+			CarryOver: &CarryOverPlan{
+				Plan:    func(posting.Key, posting.Key) bool { calls++; return true },
+				Execute: func([]CarryOverTransfer) { calls++ },
+			},
 		})
 		if calls != 0 {
 			t.Fatalf("CarryOver called %d times while waiting", calls)
@@ -180,8 +232,11 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 		empCopy := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
 		calls := 0
 		opt := NearDupOptions{
-			WorkedOn:  allWorked,
-			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+			WorkedOn: allWorked,
+			CarryOver: &CarryOverPlan{
+				Plan:    func(posting.Key, posting.Key) bool { calls++; return true },
+				Execute: func([]CarryOverTransfer) { calls++ },
+			},
 		}
 		rep := annotate(t, l, t1, opt)
 		if calls != 0 {

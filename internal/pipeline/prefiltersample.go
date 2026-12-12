@@ -161,7 +161,7 @@ func (p DropPolicy) ListedDropsRecorded(rec func(post posting.Posting, rule stri
 		return nil
 	}
 	return func(post posting.Posting) bool {
-		_, reason, dropped := p.EvaluatePosting(post)
+		_, reason, dropped := p.EvaluatePosting(listedEvalPosting(post))
 		if dropped && rec != nil {
 			rec(post, PrefilterRule(reason))
 		}

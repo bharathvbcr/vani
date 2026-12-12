@@ -22,15 +22,33 @@ func (p DropPolicy) TitleDrops() func(string) bool {
 	}
 }
 
+// listedEvalPosting returns the listing-row view of post that prefiltering may
+// evaluate. Sources whose Capabilities declare ListProvidesCountry == false
+// (such as BambooHR, whose /careers/list omits country) skip location-country
+// exclusions during list planning and evaluate them after detail hydration.
+func listedEvalPosting(post posting.Posting) posting.Posting {
+	ats := post.ATS
+	if ats == "" && post.Key != "" {
+		ats = post.Key.ATS()
+	}
+	if ats != "" && !posting.CapabilitiesOf(ats).ListProvidesCountry {
+		post.Location = ""
+		post.Remote = false
+	}
+	return post
+}
+
 // ListedDrops reports whether the policy drops a posting from what a board's
 // listing says of it (workday.Options.DropListed: title, company, location),
 // or is nil when the policy has neither exclusions nor title readings.
+// Location-country exclusions are skipped for sources whose Capabilities
+// declare ListProvidesCountry == false.
 func (p DropPolicy) ListedDrops() func(posting.Posting) bool {
 	if !p.Prefilters() {
 		return nil
 	}
 	return func(post posting.Posting) bool {
-		_, _, dropped := p.EvaluatePosting(post)
+		_, _, dropped := p.EvaluatePosting(listedEvalPosting(post))
 		return dropped
 	}
 }

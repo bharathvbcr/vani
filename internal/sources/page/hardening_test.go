@@ -1274,3 +1274,87 @@ func TestListRejectsDenialTitleWithSiteSuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestStructuredPageHealthClassifier(t *testing.T) {
+	const postURL = "https://careers.example.com/jobs/sec-1"
+	t.Run("DOM challenge markers fail fast with ErrBotChallenge", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			doc  string
+		}{
+			{
+				name: "cloudflare cf-challenge-running",
+				doc:  `<html><head><title>Careers</title></head><body><div id="cf-challenge-running">Checking</div></body></html>`,
+			},
+			{
+				name: "cloudflare turnstile class",
+				doc:  `<html><head><title>Careers</title></head><body><div class="cf-turnstile"></div></body></html>`,
+			},
+			{
+				name: "perimeterx px-captcha",
+				doc:  `<html><head><title>Careers</title></head><body><div id="px-captcha"></div></body></html>`,
+			},
+			{
+				name: "datadome iframe src",
+				doc:  `<html><head><title>Careers</title></head><body><iframe src="https://geo.captcha-delivery.com/captcha/"></iframe></body></html>`,
+			},
+			{
+				name: "akamai sec-overlay",
+				doc:  `<html><head><title>Careers</title></head><body><div id="sec-overlay"></div></body></html>`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if h := classifyPostingHealth(tc.doc, "Careers", "", ""); h != pageBotChallenge {
+					t.Fatalf("classifyPostingHealth = %d, want pageBotChallenge", h)
+				}
+				r := &fakeRichBrowser{pages: map[string]PageDoc{
+					listURL: {HTML: []byte(listing("/jobs/sec-1"))},
+					postURL: {HTML: []byte(tc.doc)},
+				}}
+				got, err := newSrc(r).List(context.Background(), board())
+				if !errors.Is(err, ErrBotChallenge) || got != nil {
+					t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+				}
+			})
+		}
+	})
+
+	t.Run("short security postings mentioning bot-wall terms do not trigger ErrBotChallenge", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			title string
+			body  string
+		}{
+			{
+				name:  "bot protection engineer",
+				title: "Senior Security Engineer - Bot Protection",
+				body:  "Design and operate bot protection telemetry for our global edge network.",
+			},
+			{
+				name:  "ddos protection engineer",
+				title: "Infrastructure Engineer - DDoS Protection",
+				body:  "Build automated DDoS protection rules and edge rate limiters in Go.",
+			},
+			{
+				name:  "captcha anti-abuse engineer",
+				title: "Trust & Safety Engineer",
+				body:  "Improve CAPTCHA fallback rates and reduce friction for legitimate users.",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				doc := `<html><head><title>` + tc.title + `</title></head><body><main><h1>` + tc.title + `</h1><p>` + tc.body + `</p></main></body></html>`
+				if h := classifyPostingHealth(doc, tc.title, "", ""); h != pageHealthy {
+					t.Fatalf("classifyPostingHealth = %d, want pageHealthy", h)
+				}
+				r := &fakeRichBrowser{pages: map[string]PageDoc{
+					listURL: {HTML: []byte(listing("/jobs/sec-1"))},
+					postURL: {HTML: []byte(doc)},
+				}}
+				got, err := newSrc(r).List(context.Background(), board())
+				if err != nil || len(got) != 1 {
+					t.Fatalf("got=%d err=%v, want 1 posting and nil err", len(got), err)
+				}
+			})
+		}
+	})
+}

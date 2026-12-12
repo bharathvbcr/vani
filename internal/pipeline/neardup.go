@@ -112,6 +112,25 @@ const (
 	maxLooseCompanyBytes = 256
 )
 
+// CarryOverTransfer is one planned work transfer from a demoted digested
+// job-board copy to its digested survivor, collected during decide and
+// executed only after appendBatched commits the ledger events.
+type CarryOverTransfer struct {
+	Copy, Survivor posting.Key
+}
+
+// CarryOverPlan is the two-phase transfer contract for digested job-board
+// duplicates protected by WorkedOn. Plan runs during decide without mutating
+// disk; Execute runs only after appendBatched commits ledger events.
+type CarryOverPlan struct {
+	// Plan reports whether copy's work can be transferred to survivor without
+	// mutating disk.
+	Plan func(copy, survivor posting.Key) bool
+	// Execute performs the planned transfers on disk after appendBatched
+	// commits the ledger events.
+	Execute func(transfers []CarryOverTransfer)
+}
+
 // NearDupOptions configures AnnotateNearDuplicates; the zero value is valid.
 type NearDupOptions struct {
 	// Protected names postings that must never be demoted (the user's marks).
@@ -129,13 +148,11 @@ type NearDupOptions struct {
 	// could not read what the owner worked on passes one that protects every
 	// posting.
 	WorkedOn func(copy, survivor posting.Key) bool
-	// CarryOver, when set, is called for a digested job-board duplicate that
-	// WorkedOn protected (and Protected did not) to try carrying its work (such
-	// as a current re-triage reading) over to survivor so the copy can fold.
-	// Returning true folds the copy and counts it under
-	// DigestedBoardCarriedOver; returning false fails closed and keeps the copy
-	// under DigestedBoardKept.
-	CarryOver func(copy, survivor posting.Key) bool
+	// CarryOver, when set, plans work transfers (such as a current re-triage
+	// reading) during decide for digested job-board duplicates that WorkedOn
+	// protected (and Protected did not), and executes those transfers on disk
+	// only after appendBatched commits the ledger events.
+	CarryOver *CarryOverPlan
 	// Similarity is an optional second opinion on a candidate pair (an embedding
 	// cosine over the two descriptions). It only annotates (AnnDupCosine): no
 	// status depends on it. Nil means not configured, and the report says so. An
@@ -621,7 +638,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	recs := make([]*dupRec, len(raw))
 	buildRec := func(i int) {
 		r := raw[i]
-		tier := tierOf(r.Key)
+		tier := tierOfPosting(r.Posting)
 		pl := parsePlace(r.Posting)
 		recs[i] = &dupRec{
 			rec: r, company: looseCompany(r.Posting.Company),
@@ -828,6 +845,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// non-Duplicate root (with a cycle guard), leaving zero Duplicate records
 	// pointing to another Duplicate.
 	var evs []ledger.Event
+	var transfers []CarryOverTransfer
 	written := map[posting.Key]bool{}
 	demotedTo := map[posting.Key]posting.Key{}
 	for _, o := range d.out {
@@ -835,6 +853,9 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 			written[o.event.Key] = true
 			evs = append(evs, *o.event)
 			if o.demoted {
+				if o.carryOver != nil {
+					transfers = append(transfers, *o.carryOver)
+				}
 				root := posting.Key(o.event.Annotations[DuplicateOfKey])
 				demotedTo[o.event.Key] = root
 				if len(dupChildren[o.event.Key]) > 0 {
@@ -877,6 +898,9 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	}
 	n, err := appendBatched(ctx, led, evs)
 	rep.Written += n
+	if err == nil && len(transfers) > 0 && opt.CarryOver != nil && opt.CarryOver.Execute != nil {
+		opt.CarryOver.Execute(transfers)
+	}
 	return rep, err
 }
 
@@ -908,8 +932,9 @@ func resolveDupRoot(child, start posting.Key, dups map[posting.Key]ledger.Record
 // nearDupOutcome is what the decide phase concluded for one posting: the
 // event to write, or nil when its annotations already say it.
 type nearDupOutcome struct {
-	demoted bool
-	event   *ledger.Event
+	demoted   bool
+	event     *ledger.Event
+	carryOver *CarryOverTransfer
 }
 
 // nearDup is one run's decide phase.
@@ -1093,7 +1118,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					if crossBoard {
 						fit = crossBoardPlaceFit(a.place(), b.place())
 					} else {
-						fit = placeFitOf(a.place(), b.place())
+						fit = placeContains(a.place(), b.place())
 					}
 					fitRead = true
 				}
@@ -1239,7 +1264,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				if a.role != b.role || conflictingModes(a, b) {
 					continue
 				}
-				fit := placeFitOf(a.place(), b.place())
+				fit := placeContains(a.place(), b.place())
 				if fit == placeConflict {
 					continue
 				}
@@ -1316,8 +1341,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		case d.opt.Protected != nil && d.opt.Protected(a.rec.Key):
 			protected = true
 		case digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key):
-			if digestedBoard && d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
+			if digestedBoard && d.opt.CarryOver != nil && d.opt.CarryOver.Plan != nil && d.opt.CarryOver.Plan(a.rec.Key, d.recs[dup.j].rec.Key) {
 				carriedOver = true
+				o.carryOver = &CarryOverTransfer{Copy: a.rec.Key, Survivor: d.recs[dup.j].rec.Key}
 			} else {
 				protected = true
 			}

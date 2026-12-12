@@ -17,16 +17,18 @@ import (
 // never demotes or annotates an employer's posting.
 
 const (
-	tierEmployer int8 = 0 // an employer's own board (an ATS, a careers page, a feed)
-	tierJobBoard int8 = 1 // a job board that lists many employers
+	tierEmployer int8 = int8(posting.OriginEmployer) // an employer's own board (an ATS, a careers page, a feed)
+	tierJobBoard int8 = int8(posting.OriginJobBoard) // a job board that lists many employers
 )
 
 // tierOf is k's tier.
 func tierOf(k posting.Key) int8 {
-	if posting.SourceOf(k).Name != "" {
-		return tierJobBoard
-	}
-	return tierEmployer
+	return int8(posting.OriginOf(k))
+}
+
+// tierOfPosting is p's tier, using exact-host attribution when available.
+func tierOfPosting(p posting.Posting) int8 {
+	return int8(posting.OriginOfPosting(p))
 }
 
 // subjKind is what the stage may do to an indexed (open) posting.

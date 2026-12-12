@@ -3,7 +3,6 @@ package pipeline
 import (
 	"cmp"
 	"context"
-	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/joburl"
@@ -19,190 +18,10 @@ import (
 // company|title|location tuple. Anything less than that stays two records:
 // the same company and title in two cities is two requisitions.
 
-// minIDDigits is how many digits a path segment needs to count as a job id. A
-// segment such as "v2" or "web3" names a section of a site, not a posting.
-const minIDDigits = 3
-
-// identityURL reduces a posting link to the form identity is compared on: the
-// joburl form (tracking parameters, fragment and default port gone, Greenhouse
-// hosts folded) with http read as https, application sub-page tails stripped
-// (joburl.ApplyBase), and Workday routes folded (joburl.WorkdayPosting) when
-// the normalized URL carries no job-naming query parameter that WorkdayPosting
-// would drop and the posting slug itself carries a posting id. On a Workday
-// route only the posting segments count (workdayIdentity): the site segment
-// names a board, so a numeric site such as recruiting/acme/1234 is not an id.
-// ok is false for a
-// link that does not parse, and for one that names no posting: a careers
-// homepage is shared by every job a company lists, so only a link whose path
-// holds an id segment (at least minIDDigits digits or a structured short
-// alphanumeric posting id) or one that keeps a job-naming parameter counts.
+// identityURL delegates to joburl.Identity so host-specific route folding and
+// posting-ID verification stay in one contract.
 func identityURL(raw string) (string, bool) {
-	n, err := joburl.Normalize(raw)
-	if err != nil {
-		return "", false
-	}
-	n = "https://" + strings.TrimPrefix(strings.TrimPrefix(n, "https://"), "http://")
-	if base, ok := joburl.ApplyBase(n); ok {
-		n = base
-	}
-	if !strings.Contains(n, "?") {
-		if wd, ok := joburl.WorkdayPosting(n); ok {
-			return workdayIdentity(n, wd)
-		}
-	}
-	if !carriesID(n) {
-		return "", false
-	}
-	return n, true
-}
-
-// workdayIdentity is identityURL for a recognised Workday posting route: n is
-// the normalised link with no query, wd its WorkdayPosting fold. A slug that
-// carries an id gives the folded URL. Otherwise n keeps its literal form only
-// when one of its posting segments (those after the job or details segment
-// that follows the site) carries an id; the locale, tenant and site segments
-// never do, since every posting on the board shares them.
-func workdayIdentity(n, wd string) (string, bool) {
-	slugAt := strings.LastIndex(wd, "/job/")
-	if slugAt < 0 {
-		return "", false
-	}
-	if segmentID(wd[slugAt+len("/job/"):], true) {
-		return wd, true
-	}
-	// wd[:slugAt] is scheme://host/site; n holds the same site path, possibly
-	// after a locale segment, followed by job/ or details/.
-	_, afterScheme, _ := strings.Cut(wd[:slugAt], "://")
-	_, sitePath, _ := strings.Cut(afterScheme, "/")
-	_, nAfterScheme, _ := strings.Cut(n, "://")
-	_, nPath, _ := strings.Cut(nAfterScheme, "/")
-	segs := strings.Split(nPath, "/")
-	siteSegs := strings.Split(sitePath, "/")
-	for i := 0; i+len(siteSegs) < len(segs); i++ {
-		if strings.Join(segs[i:i+len(siteSegs)], "/") != sitePath {
-			continue
-		}
-		if route := segs[i+len(siteSegs)]; route != "job" && route != "details" {
-			continue
-		}
-		for _, seg := range segs[i+len(siteSegs)+1:] {
-			if segmentID(seg, true) {
-				return n, true
-			}
-		}
-		return "", false
-	}
-	return "", false
-}
-
-// carriesID reports whether a normalised link names one posting.
-func carriesID(n string) bool {
-	rest, query, _ := strings.Cut(n, "?")
-	if query != "" {
-		return true // joburl keeps only job-naming parameters (gh_jid, req_id, ...)
-	}
-	_, afterScheme, _ := strings.Cut(rest, "://")
-	_, path, _ := strings.Cut(afterScheme, "/")
-	for k, seg := range strings.Split(path, "/") {
-		// A short alphanumeric token counts only below the first path segment:
-		// the first names a board, team or company (jobs.ashbyhq.com/Team17 is
-		// a board homepage shared by every job it lists).
-		if segmentID(seg, k > 0) {
-			return true
-		}
-	}
-	return false
-}
-
-// segmentID reports whether one path segment is a posting id: at least
-// minIDDigits digits, or, when allowShort, a structured short alphanumeric id.
-func segmentID(seg string, allowShort bool) bool {
-	digits := 0
-	for _, r := range seg {
-		if r >= '0' && r <= '9' {
-			digits++
-		}
-	}
-	return digits >= minIDDigits || allowShort && isShortAlnumID(seg)
-}
-
-// minShortAlnumIDLen is the shortest compact alphanumeric path segment that
-// can count as a posting id when it has fewer than minIDDigits digits.
-const minShortAlnumIDLen = 6
-
-// isShortAlnumID reports whether seg is a structured short alphanumeric
-// posting id with fewer than minIDDigits digits (such as a Workable uppercase
-// shortcode, a mixed-case base62/nanoid token, an interleaved alphanumeric id,
-// an uppercase prefix-number req id like "JR-12", or a low-digit UUID), while
-// rejecting generic path segments such as "v2", "web3", "k8s", "i18n", "12",
-// "en-us", "phase2", "base64", or "level-2".
-func isShortAlnumID(seg string) bool {
-	if len(seg) < 4 {
-		return false
-	}
-	var digits, upper, lower, seps, transitions int
-	allHex := true
-	lastKind := 0 // 1 = digit, 2 = letter
-	for i := range len(seg) {
-		c := seg[i]
-		switch {
-		case c >= '0' && c <= '9':
-			digits++
-			if lastKind == 2 {
-				transitions++
-			}
-			lastKind = 1
-		case c >= 'A' && c <= 'Z':
-			upper++
-			if c > 'F' {
-				allHex = false
-			}
-			if lastKind == 1 {
-				transitions++
-			}
-			lastKind = 2
-		case c >= 'a' && c <= 'z':
-			lower++
-			if c > 'f' {
-				allHex = false
-			}
-			if lastKind == 1 {
-				transitions++
-			}
-			lastKind = 2
-		case c == '-' || c == '_':
-			seps++
-			if c == '_' {
-				allHex = false
-			}
-		default:
-			return false
-		}
-	}
-	letters := upper + lower
-	if digits == 0 || letters == 0 {
-		return false
-	}
-	if seps == 0 {
-		if len(seg) < minShortAlnumIDLen {
-			return false
-		}
-		// Mixed-case token (base62/nanoid), all-uppercase token (Workable
-		// shortcode), or lowercase token with interleaved digits.
-		return (upper > 0 && lower > 0) || lower == 0 || (digits >= 2 && transitions >= 2)
-	}
-	// Low-digit hyphenated hex UUID-like id.
-	if allHex && letters+digits >= 16 {
-		return true
-	}
-	// Structured uppercase prefix + separator + at least two digits (e.g. "JR-12", "REQ_42").
-	if seps == 1 && lower == 0 && digits >= 2 && upper >= 1 && upper <= 4 {
-		sep := strings.IndexAny(seg, "-_")
-		if sep == upper && len(seg)-sep-1 == digits {
-			return true
-		}
-	}
-	return false
+	return joburl.Identity(raw)
 }
 
 // urlKeys are the identity links of a posting (its URL and its ApplyURL), each
@@ -314,29 +133,51 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, protected func(posting.Key) bo
 	return found, true
 }
 
+// demoteAndReparent demotes each non-terminal, unprotected key in targets to a
+// Duplicate of survivor and reparents any existing Duplicate descendants of
+// each target directly onto survivor in the same appendBatched transaction.
+func demoteAndReparent(ctx context.Context, l ledger.Ledger, idx *ledgerIndex, targets []posting.Key, survivor posting.Key, reason string, now time.Time, protected func(posting.Key) bool) (int, error) {
+	if len(targets) == 0 {
+		return 0, nil
+	}
+	var evs, reparents []ledger.Event
+	seen := map[posting.Key]bool{}
+	for _, k := range targets {
+		r, ok := l.Get(k)
+		if !ok || r.Status.Terminal() || protected != nil && protected(k) {
+			continue
+		}
+		evs = append(evs, ledger.Event{
+			V:           ledger.SchemaVersion,
+			At:          now,
+			Key:         k,
+			Status:      posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(survivor)},
+			Reason:      "duplicate of " + string(survivor) + " (" + reason + ")",
+		})
+		reparents = append(reparents, reparentEvents(l, idx, k, survivor, now, seen)...)
+	}
+	demoted := len(evs)
+	if demoted == 0 {
+		return 0, nil
+	}
+	evs = append(evs, reparents...)
+	n, err := appendBatched(ctx, l, evs)
+	return min(n, demoted), err
+}
+
 // markURLTwins is rule 1 from the other side: an employer-tier ATS posting p
 // written live beats a non-terminal, unprotected job-board record that shares
 // its identity link, demoting that job-board record to p's duplicate.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, protected func(posting.Key) bool) (int, error) {
-	if weakKey(p.Key) || tierOf(p.Key) != tierEmployer {
+	if weakKey(p.Key) || tierOfPosting(p) != tierEmployer {
 		return 0, nil
 	}
 	claim, ok := urlClaim(p, idx)
-	if !ok || tierOf(p.Key) >= identityTier(claim, idx.info[claim].status, protected) {
+	if !ok || tierOfPosting(p) >= identityTier(claim, idx.info[claim].status, protected) {
 		return 0, nil
 	}
-	r, ok := l.Get(claim)
-	if !ok || r.Status.Terminal() || protected != nil && protected(claim) {
-		return 0, nil
-	}
-	evs := []ledger.Event{{
-		V: ledger.SchemaVersion, At: now, Key: claim, Status: posting.Duplicate,
-		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
-		Reason:      "duplicate of " + string(p.Key) + " (same url)",
-	}}
-	evs = append(evs, reparentEvents(l, idx, claim, p.Key, now, nil)...)
-	n, err := appendBatched(ctx, l, evs)
-	return min(n, 1), err
+	return demoteAndReparent(ctx, l, idx, []posting.Key{claim}, p.Key, "same url", now, protected)
 }
 
 // crossCandidates are the live records under a different ATS with p's tuple
@@ -394,19 +235,5 @@ func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, ran
 	if survivor, ok := crossSurvivor(p, rank, idx, protected); !ok || survivor != p.Key {
 		return 0, nil
 	}
-	var evs, reparents []ledger.Event
-	seen := map[posting.Key]bool{}
-	for _, k := range crossCandidates(p, idx) {
-		r, ok := l.Get(k)
-		if !ok || r.Status.Terminal() || protected != nil && protected(k) {
-			continue
-		}
-		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
-			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key) + " (same role on another ats)"})
-		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
-	}
-	demoted := len(evs)
-	evs = append(evs, reparents...)
-	n, err := appendBatched(ctx, l, evs)
-	return min(n, demoted), err
+	return demoteAndReparent(ctx, l, idx, crossCandidates(p, idx), p.Key, "same role on another ats", now, protected)
 }

@@ -175,3 +175,90 @@ func TestSourceNotesAreDistinctAndOrdered(t *testing.T) {
 		t.Fatal("notes for no job-board rows")
 	}
 }
+
+func TestSourceOfPostingExactHostAttribution(t *testing.T) {
+	// Employer domains ending in -dice.com or -monster.com stay employer tier
+	// when explicit SourceHost is set, even if a legacy hyphenated key slug
+	// ends in -dice-com or -monster-com.
+	for _, tc := range []struct {
+		name       string
+		p          Posting
+		wantSource string
+		wantOrigin OriginTier
+	}{
+		{
+			name:       "explicit employer host ending in -dice.com",
+			p:          Posting{Key: "pg:acme-dice-com-scrape:abc", URL: "https://acme-dice.com/jobs/1", SourceHost: "acme-dice.com"},
+			wantSource: "",
+			wantOrigin: OriginEmployer,
+		},
+		{
+			name:       "explicit employer host ending in -monster.com",
+			p:          Posting{Key: "pg:careers-red-monster-com-scrape:abc", URL: "https://careers.red-monster.com/jobs/1", SourceHost: "careers.red-monster.com"},
+			wantSource: "",
+			wantOrigin: OriginEmployer,
+		},
+		{
+			name:       "explicit aggregator host www.dice.com",
+			p:          Posting{Key: "pg:www-dice-com-scrape:abc", URL: "https://www.dice.com/job-detail/1", SourceHost: "www.dice.com"},
+			wantSource: "Dice",
+			wantOrigin: OriginJobBoard,
+		},
+		{
+			name:       "explicit aggregator host jobs.monster.com",
+			p:          Posting{Key: "pg:jobs-monster-com-scrape:abc", URL: "https://jobs.monster.com/job/1", SourceHost: "jobs.monster.com"},
+			wantSource: "Monster",
+			wantOrigin: OriginJobBoard,
+		},
+		{
+			name:       "legacy record without SourceHost whose URL is employer -dice.com",
+			p:          Posting{Key: "pg:acme-dice-com-scrape:abc", URL: "https://acme-dice.com/jobs/1"},
+			wantSource: "",
+			wantOrigin: OriginEmployer,
+		},
+		{
+			name:       "legacy record without SourceHost whose URL is employer -monster.com",
+			p:          Posting{Key: "pg:red-monster-com-scrape:abc", URL: "https://red-monster.com/jobs/1"},
+			wantSource: "",
+			wantOrigin: OriginEmployer,
+		},
+		{
+			name:       "legacy aggregator scrape key without SourceHost or URL",
+			p:          Posting{Key: "pg:www-indeed-com-scrape:abc"},
+			wantSource: "Indeed",
+			wantOrigin: OriginJobBoard,
+		},
+		{
+			name:       "legacy aggregator scrape key with aggregator URL",
+			p:          Posting{Key: "pg:www-linkedin-com-scrape:abc", URL: "https://www.linkedin.com/jobs/view/123"},
+			wantSource: "LinkedIn",
+			wantOrigin: OriginJobBoard,
+		},
+		{
+			name:       "non-scrape ATS job board",
+			p:          Posting{Key: "hm:himalayas:acme:eng"},
+			wantSource: "Himalayas",
+			wantOrigin: OriginJobBoard,
+		},
+		{
+			name:       "non-scrape employer ATS",
+			p:          Posting{Key: "gh:acme:123"},
+			wantSource: "",
+			wantOrigin: OriginEmployer,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SourceOfPosting(tc.p).Name; got != tc.wantSource {
+				t.Errorf("SourceOfPosting(%+v).Name = %q, want %q", tc.p, got, tc.wantSource)
+			}
+			if got := OriginOfPosting(tc.p); got != tc.wantOrigin {
+				t.Errorf("OriginOfPosting(%+v) = %d, want %d", tc.p, got, tc.wantOrigin)
+			}
+		})
+	}
+	for _, host := range []string{"acme-dice.com", "red-monster.com", "my-indeed.com", "sub.acme-dice.com"} {
+		if IsAggregatorHost(host) || AggregatorSourceForHost(host).Name != "" {
+			t.Errorf("host %q misclassified as aggregator", host)
+		}
+	}
+}
