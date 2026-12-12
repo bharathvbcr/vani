@@ -129,6 +129,9 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 	if len(f.SpareSeniorityMismatch) > 0 {
 		r.parts = append(r.parts, rankPart{Part: "spare_seniority_mismatch", InUse: true})
 	}
+	if f.NeutralizeSparedFit {
+		r.parts = append(r.parts, rankPart{Part: "neutralize_spared_fit", InUse: true})
+	}
 	if f.Report != nil {
 		// The report is provenance; the gate above reads it, ranking does not.
 		p := rankPart{Part: "report", InUse: true}

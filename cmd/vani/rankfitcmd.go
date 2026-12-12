@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -44,16 +45,21 @@ func (e *env) cmdRankfit(args []string) error {
 	dry := fs.Bool("dry-run", false, "print the label counts and what would run; fit and write nothing")
 	silverPrior := fs.Bool("silver-prior", false, "with the weight fit: pull it toward shares fitted to the would_apply auditor's answers instead of the hand weights; held out are only owner judgments made after the exemplar freeze, and the gold gate decides as before")
 	spare := fs.String("spare-seniority", "", "set the seniority readings (comma list, e.g. mid,senior) at which a mismatch_seniority role_fit is not a mismatch, in the weights file, and fit nothing; \"none\" clears it")
+	neutralize := fs.Bool("neutralize-spared-fit", false, "with --spare-seniority: zero the fit part weight on spared mismatch_seniority postings so remaining signals renormalize without shrinking toward UnknownPrior")
+	checkShadow := fs.Bool("check-shadow", false, "with --spare-seniority: verify zero negative AUC regression on owner labels before writing")
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout: the counts, what ran or would, and the fit")
 	if err := parse(fs, args); err != nil {
 		return err
+	}
+	if (*neutralize || *checkShadow) && *spare == "" {
+		return usagef("rankfit: --neutralize-spared-fit and --check-shadow require --spare-seniority")
 	}
 	if *spare != "" {
 		path := *out
 		if path == "" {
 			path = filepath.Join(e.stateDir, "rank", "weights.json")
 		}
-		return e.rankfitSpareSeniority(path, *spare, *dry, *asJSON)
+		return e.rankfitSpareSeniority(path, *labels, *spare, *neutralize, *checkShadow, *dry, *asJSON)
 	}
 	if !slices.Contains(rankfitParts, *part) {
 		return usagef("rankfit: --part must be one of %s", strings.Join(rankfitParts, ", "))
@@ -312,7 +318,7 @@ func mergeRankfitPart(cur rankfit.File, exists bool, fitted rankfit.File, doPlat
 // (a file that cannot be read is an error, never overwritten), set the list,
 // keep everything else, write it back validated. "none" clears the list; a
 // file left with nothing in it is refused rather than written empty.
-func (e *env) rankfitSpareSeniority(path, list string, dry, asJSON bool) error {
+func (e *env) rankfitSpareSeniority(path, labelsDir, list string, neutralize, checkShadow, dry, asJSON bool) error {
 	var levels []string
 	if strings.TrimSpace(list) != "none" {
 		for _, v := range strings.Split(list, ",") {
@@ -323,23 +329,65 @@ func (e *env) rankfitSpareSeniority(path, list string, dry, asJSON bool) error {
 		if len(levels) == 0 {
 			return usagef("rankfit: --spare-seniority wants a comma list of seniority readings, or none")
 		}
+	} else if neutralize {
+		return usagef("rankfit: --neutralize-spared-fit cannot be used with --spare-seniority none")
+	}
+	var shadowChecked bool
+	var shadowNoRegression bool
+	var shadowRegressed []eval.LabelMode
+	if checkShadow {
+		s, err := e.openEvalStore(labelsDir)
+		if err != nil {
+			return err
+		}
+		done, _, err := s.Labels()
+		if err != nil {
+			return fmt.Errorf("rankfit --check-shadow: labels unreadable: %w", err)
+		}
+		sampled, _ := eval.WithoutSelectedOnReading(done)
+		recs, err := e.ledgerRecords()
+		if err != nil {
+			return fmt.Errorf("rankfit --check-shadow: ledger unreadable: %w", err)
+		}
+		setup, err := e.newShadowSetup(ledger.Snapshot{Records: recs})
+		if err != nil {
+			return fmt.Errorf("rankfit --check-shadow: %w", err)
+		}
+		baseRel := setup.scores(setup.base, resultRelevance)
+		w := setup.base
+		w.SpareSeniorityMismatch = slices.Clone(levels)
+		w.NeutralizeSparedFit = neutralize
+		sv := compareArms("candidate", setup.recs, sampled, setup.eng, baseRel, setup.scores(w, resultRelevance))
+		shadowChecked = true
+		shadowNoRegression, shadowRegressed = checkShadowRegression(sv.AUC)
+		if !shadowNoRegression {
+			modes := make([]string, len(shadowRegressed))
+			for i, m := range shadowRegressed {
+				modes[i] = string(m)
+			}
+			return fmt.Errorf("rankfit --check-shadow: refused promotion due to negative AUC regression in %s; nothing written", strings.Join(modes, ", "))
+		}
 	}
 	setLevels := func(cur *rankfit.File, exists bool) error {
 		if !exists {
 			*cur = rankfit.File{V: rankfit.FileVersion, FittedAt: now().UTC()}
 		}
 		cur.SpareSeniorityMismatch = levels
+		cur.NeutralizeSparedFit = neutralize
 		if err := cur.Validate(); err != nil {
 			return usagef("%v", err)
 		}
 		return nil
 	}
 	reply := struct {
-		Path    string   `json:"path"`
-		Spared  []string `json:"spared"`
-		DryRun  bool     `json:"dry_run"`
-		Written bool     `json:"written"`
-	}{Path: path, Spared: nonNil(levels), DryRun: dry}
+		Path               string   `json:"path"`
+		Spared             []string `json:"spared"`
+		NeutralizeFit      bool     `json:"neutralize_spared_fit,omitempty"`
+		ShadowChecked      bool     `json:"shadow_checked,omitempty"`
+		ShadowNoRegression bool     `json:"shadow_no_regression,omitempty"`
+		DryRun             bool     `json:"dry_run"`
+		Written            bool     `json:"written"`
+	}{Path: path, Spared: nonNil(levels), NeutralizeFit: neutralize, ShadowChecked: shadowChecked, ShadowNoRegression: shadowNoRegression, DryRun: dry}
 	if dry {
 		// A dry run checks the same file the same way, under no lock and with no write.
 		f, err := rankfit.Load(path)
@@ -363,11 +411,11 @@ func (e *env) rankfitSpareSeniority(path, list string, dry, asJSON bool) error {
 	return e.reply(asJSON, reply, nil, func() {
 		switch {
 		case dry:
-			fmt.Fprintf(e.stdout, "dry run: would set spared seniority to %v in %s\n", nonNil(levels), path)
+			fmt.Fprintf(e.stdout, "dry run: would set spared seniority to %v (neutralize_spared_fit=%v) in %s\n", nonNil(levels), neutralize, path)
 		case len(levels) == 0:
 			fmt.Fprintf(e.stdout, "cleared spared seniority in %s\n", path)
 		default:
-			fmt.Fprintf(e.stdout, "spared seniority %v written to %s\nto rank by it, set rank_weights_file to that path in the config\n", levels, path)
+			fmt.Fprintf(e.stdout, "spared seniority %v (neutralize_spared_fit=%v) written to %s\nto rank by it, set rank_weights_file to that path in the config\n", levels, neutralize, path)
 		}
 	})
 }
