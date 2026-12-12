@@ -27,11 +27,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -42,8 +45,13 @@ import (
 const (
 	// Token is the one board token: the API is one site.
 	Token     = "himalayas"
-	site      = "https://himalayas.app"
+	apiHost   = "himalayas.app"
+	site      = "https://" + apiHost
 	searchURL = site + "/jobs/api/search"
+	// maxAPIKey bounds an API key in bytes.
+	maxAPIKey = 256
+	// redacted replaces a leaked API key in error text.
+	redacted = "REDACTED"
 	// MaxPostings is the default board limit when Board.MaxPostings is zero,
 	// the union of its terms. At 20 rows a page it is 50 requests a term; a
 	// board may raise or lower it up to sources.MaxPostingsCeiling.
@@ -78,6 +86,11 @@ func shortfall(count int) int { return max(1, count/100) }
 // ErrShape is a response whose layout is not the one this source knows.
 var ErrShape = errors.New("himalayas: unexpected search response")
 
+// ErrBadCredentials is an API key that cannot be sent in an Authorization
+// header: whitespace or control characters inside, invalid UTF-8, or over
+// maxAPIKey bytes. The value is never included in the error.
+var ErrBadCredentials = errors.New("himalayas: invalid api key")
+
 // slug is one path segment of a job page: lower-case letters and digits,
 // with '-' and '_' inside (never first or last), at most 300 characters. A
 // guid on 2026-11-17 held only '-'; a 2026-12-06 read held a job slug with '_'
@@ -108,6 +121,11 @@ type Stats struct {
 
 // Options are what NewWith adds to New.
 type Options struct {
+	// Credentials, when set, returns the owner's optional Himalayas API key
+	// for Authorization: Bearer <key>. Returning an empty string with a nil
+	// error falls back to keyless mode. The token is sent only to
+	// https://himalayas.app and is never included in logs or errors.
+	Credentials func(context.Context) (string, error)
 	// Report, when set, receives a listed board's counts; a board that fails
 	// is not reported.
 	Report func(sources.Board, Stats)
@@ -168,6 +186,19 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err != nil {
 		return nil, fmt.Errorf("himalayas %q: %w", b.Token, err)
 	}
+	var token string
+	if s.opt.Credentials != nil {
+		raw, err := s.opt.Credentials(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("himalayas %q: credentials: %w", b.Token, err)
+		}
+		token = strings.TrimSpace(raw)
+		if token != "" {
+			if err := checkAPIKey(token); err != nil {
+				return nil, fmt.Errorf("himalayas %q: %w", b.Token, err)
+			}
+		}
+	}
 	seen := s.now()
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
 	var out []posting.Posting
@@ -175,9 +206,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	short := 0
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
-		jobs, missed, err := s.search(ctx, pace, term, b.Filters, limit)
+		jobs, missed, err := s.search(ctx, pace, term, b.Filters, limit, token)
 		if err != nil {
-			return nil, fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, err)
+			return nil, redactErr(fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, err), token)
 		}
 		short += missed
 		rows.Add(len(jobs))
@@ -246,7 +277,7 @@ func pageURL(term string, filters map[string][]string, page int) string {
 // totalCount still extends it: rows shifted onto a page already read are
 // dropped as repeats once their GUID validates, and a page that adds nothing
 // while target is still unmet is ErrShape.
-func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]srcutil.DecodedRow[job], int, error) {
+func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int, token string) ([]srcutil.DecodedRow[job], int, error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
 	want := 0 // what page 1 promised
@@ -255,9 +286,11 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 		if err := pace.Wait(ctx); err != nil {
 			return nil, 0, err
 		}
+		reqURL := pageURL(term, filters, page)
+		hdr := authHeader(reqURL, token)
 		var resp response
-		if err := srcutil.GetJSON(ctx, s.d, pageURL(term, filters, page), &resp); err != nil {
-			return nil, 0, err
+		if err := srcutil.DoJSON(ctx, s.d, http.MethodGet, reqURL, nil, hdr, &resp); err != nil {
+			return nil, 0, redactErr(err, token)
 		}
 		if resp.TotalCount == nil || *resp.TotalCount < 0 || resp.Jobs == nil {
 			return nil, 0, fmt.Errorf("%w: page %d has no totalCount or jobs list", ErrShape, page)
@@ -378,4 +411,56 @@ func (j job) description() string {
 	flags = append(flags, "remote")
 	lead, room := srcutil.Lead(srcutil.PayLine(j.Currency, j.MinSalary, j.MaxSalary, j.SalaryPeriod), srcutil.RoleLine(flags...))
 	return lead + srcutil.Sections(room, srcutil.Section{HTML: j.Description})
+}
+
+func checkAPIKey(key string) error {
+	if len(key) > maxAPIKey || !utf8.ValidString(key) {
+		return ErrBadCredentials
+	}
+	for _, r := range key {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r > unicode.MaxASCII {
+			return ErrBadCredentials
+		}
+	}
+	return nil
+}
+
+// authHeader returns the Authorization: Bearer header only when token is
+// non-empty and rawURL targets https://himalayas.app. Any other scheme or host
+// receives nil so the token can never be sent elsewhere.
+func authHeader(rawURL, token string) http.Header {
+	if token == "" {
+		return nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), apiHost) {
+		return nil
+	}
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+token)
+	return h
+}
+
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redactErr replaces any occurrence of token in err's message with REDACTED
+// while preserving Unwrap for errors.Is / errors.As.
+func redactErr(err error, token string) error {
+	if err == nil || token == "" {
+		return err
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, token) {
+		return err
+	}
+	return &redactedError{
+		msg: strings.ReplaceAll(msg, token, redacted),
+		err: err,
+	}
 }

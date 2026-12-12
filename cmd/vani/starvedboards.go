@@ -31,30 +31,16 @@ func starvedKey(ats, token string) string {
 
 func boardStarvedKey(b sources.Board) string { return starvedKey(string(b.ATS), b.Token) }
 
-// starvedFirst is watchlist with the boards named in keys moved to the front,
-// each group in watchlist order. It returns watchlist itself when nothing
-// moves, and never changes it.
+// starvedFirst is watchlist with the boards named in keys moved to the front
+// using family-aware fair rotation (srcutil.RotateStarved): boards within a
+// rate-limit family rotate in starvation order, multiple starved families
+// interleave round-robin so no family starves another, and independent boards
+// keep watchlist order. It returns watchlist itself when nothing moves, and
+// never mutates it.
 func starvedFirst(watchlist []sources.Board, keys []string) []sources.Board {
-	if len(keys) == 0 {
-		return watchlist
-	}
-	starved := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		starved[k] = true
-	}
-	front := make([]sources.Board, 0, len(watchlist))
-	var rest []sources.Board
-	for _, b := range watchlist {
-		if starved[boardStarvedKey(b)] {
-			front = append(front, b)
-		} else {
-			rest = append(rest, b)
-		}
-	}
-	if len(front) == 0 || len(rest) == 0 {
-		return watchlist
-	}
-	return append(front, rest...)
+	return srcutil.RotateStarved(watchlist, keys, boardStarvedKey, func(b sources.Board) string {
+		return srcutil.RateFamily(listFetchHost(b))
+	})
 }
 
 // nextStarved is what to leave for the next run: the boards this run rate

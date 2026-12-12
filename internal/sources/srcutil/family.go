@@ -28,6 +28,21 @@ var rateFamilies = []struct {
 	suffixes []string
 }{
 	{"Workday", []string{".myworkdayjobs.com", ".myworkdaysite.com"}},
+	{"OracleHCM", []string{".oraclecloud.com"}},
+	{"Eightfold", []string{".eightfold.ai"}},
+	{"Avature", []string{".avature.net"}},
+	{"Recruitee", []string{".recruitee.com"}},
+	{"BambooHR", []string{".bamboohr.com"}},
+}
+
+// isKnownFamily reports whether name is one of the configured rateFamilies.
+func isKnownFamily(name string) bool {
+	for _, f := range rateFamilies {
+		if f.name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // RateFamily is the name of the rate-limit family host belongs to, or "" for a
@@ -87,32 +102,40 @@ const (
 	// FamilyPaceEvery is the gap a family starts the run with: one host's
 	// egress pace (egress.Config.PerHostInterval's default), shared.
 	FamilyPaceEvery = time.Second
-	// maxFamilyPaceEvery bounds the slowing. Its value is a judgement, not a
-	// measured limit: at two seconds a run's ~1150 Workday requests would
-	// take about 38 minutes, the most a run should spend on one family. A
-	// family still limited at this pace is left to the per-host throttle and
-	// the family's retry budget, which end its boards as rate limited (and
-	// stop sending, so a refused family costs far less than the bound).
-	maxFamilyPaceEvery = 2 * time.Second
+	// maxFamilyPaceEvery bounds AIMD multiplicative slowing on repeated 429s
+	// (1s -> 2s -> 4s -> 8s -> 16s).
+	maxFamilyPaceEvery = 16 * time.Second
+	// aimdRecoveryStreak is how many consecutive 200 OKs without a 429 are
+	// needed to step the pace down additively and mark a degraded family
+	// recovered for concurrency scaling.
+	aimdRecoveryStreak = 8
+	// aimdAdditiveStep is how much each sustained recovery window narrows the
+	// AIMD pace interval back toward FamilyPaceEvery.
+	aimdAdditiveStep = 500 * time.Millisecond
 )
 
 // FamilyPace spaces the requests to one rate-limit family's hosts: each
 // request reserves the next slot of one shared schedule, every Every apart,
-// and waits for it. A 429 from a family host doubles the gap, up to
-// maxFamilyPaceEvery. It is safe for concurrent use; a nil *FamilyPace
-// paces nothing.
+// and waits for it. A 429 from a family host doubles the gap via AIMD up to
+// maxFamilyPaceEvery; sustained 200 OKs narrow it additively back toward
+// FamilyPaceEvery. It is safe for concurrent use; a nil *FamilyPace paces
+// nothing.
 type FamilyPace struct {
-	name   string
-	mu     sync.Mutex
-	every  time.Duration
-	next   time.Time
-	slowed int
+	name        string
+	mu          sync.Mutex
+	every       time.Duration
+	next        time.Time
+	slowed      int
+	cleanStreak int
+	degraded    bool
 }
 
-// NewFamilyPace returns the pace of family name, starting at every (at least
-// a millisecond, so a zero or negative gap cannot turn the pace off).
+// NewFamilyPace returns the pace of family name, starting at every (clamped to
+// [time.Millisecond, maxFamilyPaceEvery], so a zero, negative, or oversized
+// gap cannot turn the pace off or stall indefinitely).
 func NewFamilyPace(name string, every time.Duration) *FamilyPace {
-	return &FamilyPace{name: name, every: max(every, time.Millisecond)}
+	clamped := min(max(every, time.Millisecond), maxFamilyPaceEvery)
+	return &FamilyPace{name: name, every: clamped}
 }
 
 // With returns ctx with requests to p's family's hosts paced by p. A nil p
@@ -140,6 +163,63 @@ func (p *FamilyPace) Slowed() int {
 	return p.slowed
 }
 
+// Degraded reports whether the family is actively slowed and has not yet
+// achieved sustained recovery.
+func (p *FamilyPace) Degraded() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.degraded
+}
+
+func (p *FamilyPace) markDegraded() {
+	p.mu.Lock()
+	p.degraded = true
+	p.cleanStreak = 0
+	p.mu.Unlock()
+}
+
+// Limited records a 429 for p's family: resets recovery progress, marks the
+// family degraded, and doubles the gap up to maxFamilyPaceEvery.
+func (p *FamilyPace) Limited() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cleanStreak = 0
+	p.degraded = true
+	if p.every < maxFamilyPaceEvery {
+		p.every = min(p.every*2, maxFamilyPaceEvery)
+		p.slowed++
+	}
+}
+
+// Answered records a successful 200 OK for p's family. After
+// aimdRecoveryStreak consecutive successes without a 429, it narrows the pace
+// additively toward FamilyPaceEvery and clears the degraded flag.
+func (p *FamilyPace) Answered() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cleanStreak++
+	if p.cleanStreak < aimdRecoveryStreak {
+		return
+	}
+	p.cleanStreak = 0
+	if p.every > FamilyPaceEvery {
+		p.every = max(p.every-aimdAdditiveStep, FamilyPaceEvery)
+	}
+	p.degraded = false
+}
+
+func (p *FamilyPace) wait(ctx context.Context) error {
+	p.mu.Lock()
+	at := now()
+	slot := at
+	if p.next.After(at) {
+		slot = p.next
+	}
+	p.next = slot.Add(p.every)
+	p.mu.Unlock()
+	return sleep(ctx, slot.Sub(at))
+}
+
 type familyPaceKey struct{}
 
 // familyPace is ctx's FamilyPace when host belongs to its family, else nil.
@@ -154,35 +234,30 @@ func familyPace(ctx context.Context, host string) *FamilyPace {
 }
 
 // paceFamily waits for the next slot of host's family schedule, when ctx
-// paces that family; ctx ending ends the wait with its error. The wait is
-// spacing, not waiting to retry, so no retry budget pays for it.
+// carries an EdgeController or paces that family; ctx ending ends the wait
+// with its error. The wait is spacing, not waiting to retry, so no retry
+// budget pays for it.
 func paceFamily(ctx context.Context, host string) error {
+	if ec := edgeController(ctx); ec != nil {
+		return ec.pace(ctx, host)
+	}
 	p := familyPace(ctx, host)
 	if p == nil {
 		return nil
 	}
-	p.mu.Lock()
-	at := now()
-	slot := at
-	if p.next.After(at) {
-		slot = p.next
-	}
-	p.next = slot.Add(p.every)
-	p.mu.Unlock()
-	return sleep(ctx, slot.Sub(at))
+	return p.wait(ctx)
 }
 
 // familyLimited widens host's family gap after a 429 from host, when ctx
-// paces that family.
+// carries an EdgeController or paces that family.
 func familyLimited(ctx context.Context, host string) {
+	if ec := edgeController(ctx); ec != nil {
+		ec.noteFamilyLimit(host)
+		return
+	}
 	p := familyPace(ctx, host)
 	if p == nil {
 		return
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.every < maxFamilyPaceEvery {
-		p.every = min(p.every*2, maxFamilyPaceEvery)
-		p.slowed++
-	}
+	p.Limited()
 }

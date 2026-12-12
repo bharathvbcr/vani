@@ -522,23 +522,36 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 	if d == nil {
 		return Exchange{}, errors.New("sources: no http doer configured")
 	}
+	ec := edgeController(ctx)
 	th, _ := ctx.Value(throttleKey{}).(*HostThrottle)
 	var host, path string
 	if u, err := url.Parse(rawURL); err == nil {
 		host = strings.ToLower(u.Hostname())
 		path = u.Path
 	}
-	if th == nil || host == "" {
+	if (ec == nil && th == nil) || host == "" {
 		return fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, "", ok, rateLimited)
 	}
-	probeWhy, err := th.admit(ctx, host, method, rawURL)
+	var (
+		probeWhy string
+		err      error
+	)
+	if ec != nil {
+		probeWhy, err = ec.admit(ctx, host, method, rawURL)
+	} else {
+		probeWhy, err = th.admit(ctx, host, method, rawURL)
+	}
 	if err != nil {
 		return Exchange{}, err
 	}
 	out, err := fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, probeWhy, ok, rateLimited)
 	var rl *RateLimitedError
 	if err != nil && answeredHTTP(err) {
-		th.heard(host)
+		if ec != nil {
+			ec.heard(host)
+		} else {
+			th.heard(host)
+		}
 	}
 	switch {
 	case err == nil:
@@ -546,15 +559,32 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 			// A CDN-cached /robots.txt 200 or an MCP handshake reply does not
 			// prove a rate-limited API host has reopened; leave any probe state
 			// for the board's own request while still clearing silent.
-			th.heard(host)
-			th.inconclusive(host, probeWhy != "")
+			if ec != nil {
+				ec.heard(host)
+				ec.inconclusive(host, probeWhy != "")
+			} else {
+				th.heard(host)
+				th.inconclusive(host, probeWhy != "")
+			}
 		} else {
-			th.answered(host)
+			if ec != nil {
+				ec.answered(host)
+			} else {
+				th.answered(host)
+			}
 		}
 	case errors.As(err, &rl) && !rl.noRequest:
-		th.limitedBy(host, probeWhy != "", rl)
+		if ec != nil {
+			ec.limitedBy(host, probeWhy != "", rl)
+		} else {
+			th.limitedBy(host, probeWhy != "", rl)
+		}
 	default:
-		th.inconclusive(host, probeWhy != "")
+		if ec != nil {
+			ec.inconclusive(host, probeWhy != "")
+		} else {
+			th.inconclusive(host, probeWhy != "")
+		}
 	}
 	return out, err
 }

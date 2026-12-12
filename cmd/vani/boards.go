@@ -91,9 +91,9 @@ type reconcileFunc func(ctx context.Context, b sources.Board, listed []posting.P
 // reaches the ledger: a board that is not asked is a board that failed.
 func listBoards(ctx context.Context, watchlist []sources.Board, srcs map[posting.ATS]sources.Source, pageErr error,
 	reconcile reconcileFunc, warnf func(string, ...any), cooldownFile string) (boardsReport, error) {
-	throttle, saveThrottle := openHostThrottle(cooldownFile, warnf)
+	edge, saveEdge := openEdgeController(cooldownFile, warnf)
 	starved, saveStarved := openStarved(starvedFile(cooldownFile), warnf)
-	watchlist = starvedFirst(watchlist, starved) // boards a throttled host refused last run go first
+	watchlist = starvedFirst(watchlist, starved) // boards a throttled host or family refused last run go first
 	ctx, stop := context.WithCancel(ctx)
 	// Cooldowns are saved after in-flight fetches return, so a 429 seen by a
 	// board the run then stops is still remembered. Stop unblocks those fetches.
@@ -103,14 +103,14 @@ func listBoards(ctx context.Context, watchlist []sources.Board, srcs map[posting
 	var triedMu sync.Mutex
 	waiting := false
 	var launcherDone chan struct{}
-	defer saveThrottle()
+	defer saveEdge()
 	defer func() {
 		stop()
 		if waiting {
 			<-launcherDone
 		}
 	}()
-	ctx = srcutil.WithHostThrottle(srcutil.WithRunRetryBudget(ctx, srcutil.RunRetryBudget), throttle)
+	ctx = srcutil.WithEdgeController(srcutil.WithRunRetryBudget(ctx, srcutil.RunRetryBudget), edge)
 	ctx = page.WithRobotsCache(ctx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
 	tried := make([]boardReport, 0, len(watchlist))
 	snapshot := func() []boardReport {
@@ -135,7 +135,7 @@ func listBoards(ctx context.Context, watchlist []sources.Board, srcs map[posting
 	for i := range results {
 		results[i] = make(chan listFetch, 1)
 	}
-	gate := newListGate(boardListParallel)
+	gate := newListGateWithEdge(boardListParallel, edge)
 	launcherDone = make(chan struct{})
 	waiting = true
 	go func() {
@@ -511,32 +511,40 @@ func launchBoardFetches(ctx context.Context, watchlist []sources.Board, srcs map
 }
 
 // listGate hands out fetch slots. The host slot is taken first, then the
-// host's rate-limit family slot when it has one, then the shared pool, so a
-// board waiting on a busy host or family does not hold a pool slot.
+// host's rate-limit family slot when it has one (dynamically bounded by
+// EdgeController from familyListParallel down to 1 when degraded), then the
+// shared pool, so a board waiting on a busy host or family does not hold a
+// pool slot.
 type listGate struct {
-	parallel int
-	global   chan struct{}
-	page     chan struct{}
-	inFlight atomic.Int32
-	mu       sync.Mutex
-	hosts    map[string]chan struct{}
-	families map[string]chan struct{}
-	budgets  map[string]*srcutil.SharedRetryBudget
-	paces    map[string]*srcutil.FamilyPace
+	parallel     int
+	global       chan struct{}
+	page         chan struct{}
+	edge         *srcutil.EdgeController
+	inFlight     atomic.Int32
+	mu           sync.Mutex
+	hosts        map[string]chan struct{}
+	familyActive map[string]int
+	budgets      map[string]*srcutil.SharedRetryBudget
+	paces        map[string]*srcutil.FamilyPace
 }
 
 func newListGate(parallel int) *listGate {
+	return newListGateWithEdge(parallel, nil)
+}
+
+func newListGateWithEdge(parallel int, edge *srcutil.EdgeController) *listGate {
 	if parallel < 1 {
 		parallel = 1
 	}
 	return &listGate{
-		parallel: parallel,
-		global:   make(chan struct{}, parallel),
-		page:     make(chan struct{}, pageListParallel),
-		hosts:    map[string]chan struct{}{},
-		families: map[string]chan struct{}{},
-		budgets:  map[string]*srcutil.SharedRetryBudget{},
-		paces:    map[string]*srcutil.FamilyPace{},
+		parallel:     parallel,
+		global:       make(chan struct{}, parallel),
+		page:         make(chan struct{}, pageListParallel),
+		edge:         edge,
+		hosts:        map[string]chan struct{}{},
+		familyActive: map[string]int{},
+		budgets:      map[string]*srcutil.SharedRetryBudget{},
+		paces:        map[string]*srcutil.FamilyPace{},
 	}
 }
 
@@ -544,17 +552,18 @@ func (g *listGate) active() int {
 	return max(int(g.inFlight.Load()), 0)
 }
 
-// tryAcquire takes the host slot and then the pool without waiting. The caller
-// parks the board when ok is false and tries a later one, so a busy host does
-// not fill the pool with waiters.
+// tryAcquire takes the host slot, the family slot (respecting EdgeController's
+// dynamic concurrency limit), and then the pool without waiting. The caller
+// parks the board when ok is false and tries a later one, so a busy host or
+// throttled family does not fill the pool with waiters.
 func (g *listGate) tryAcquire(b sources.Board) (release func(), ok bool) {
 	name := listFetchHost(b)
 	host := g.host(name)
 	if !tryTake(host) {
 		return nil, false
 	}
-	family := g.family(srcutil.RateFamily(name))
-	if family != nil && !tryTake(family) {
+	fam := srcutil.RateFamily(name)
+	if fam != "" && !g.tryTakeFamily(fam) {
 		giveSlot(host)
 		return nil, false
 	}
@@ -563,8 +572,8 @@ func (g *listGate) tryAcquire(b sources.Board) (release func(), ok bool) {
 		pool = g.page
 	}
 	if !tryTake(pool) {
-		if family != nil {
-			giveSlot(family)
+		if fam != "" {
+			g.giveFamily(fam)
 		}
 		giveSlot(host)
 		return nil, false
@@ -573,33 +582,44 @@ func (g *listGate) tryAcquire(b sources.Board) (release func(), ok bool) {
 	return func() {
 		g.inFlight.Add(-1)
 		giveSlot(pool)
-		if family != nil {
-			giveSlot(family)
+		if fam != "" {
+			g.giveFamily(fam)
 		}
 		giveSlot(host)
 	}, true
 }
 
-// family is the slot pool of rate-limit family name, nil for "" (no family).
-func (g *listGate) family(name string) chan struct{} {
-	if name == "" {
-		return nil
+func (g *listGate) familyLimit(name string) int {
+	if g.edge != nil {
+		return g.edge.FamilyConcurrency(name, familyListParallel)
 	}
+	return familyListParallel
+}
+
+func (g *listGate) tryTakeFamily(name string) bool {
+	limit := g.familyLimit(name)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	ch := g.families[name]
-	if ch == nil {
-		ch = make(chan struct{}, familyListParallel)
-		g.families[name] = ch
+	if g.familyActive[name] >= limit {
+		return false
 	}
-	return ch
+	g.familyActive[name]++
+	return true
+}
+
+func (g *listGate) giveFamily(name string) {
+	g.mu.Lock()
+	if g.familyActive[name] > 0 {
+		g.familyActive[name]--
+	}
+	g.mu.Unlock()
 }
 
 // withFamily returns ctx carrying what b's rate-limit family shares, each made
 // on first use: its retry budget, under ctx's (the run's), so the family's
 // boards share familyRetryBudget of it, and its request pace
-// (srcutil.FamilyPace), so they send as one host would. A board in no family
-// gets ctx.
+// (srcutil.FamilyPace) when no EdgeController is attached (EdgeController paces
+// family requests directly). A board in no family gets ctx.
 func (g *listGate) withFamily(ctx context.Context, b sources.Board) context.Context {
 	name := srcutil.RateFamily(listFetchHost(b))
 	if name == "" {
@@ -611,18 +631,30 @@ func (g *listGate) withFamily(ctx context.Context, b sources.Board) context.Cont
 		fb = srcutil.NewSharedRetryBudget(ctx, familyRetryBudget, name+" family")
 		g.budgets[name] = fb
 	}
-	fp := g.paces[name]
-	if fp == nil {
-		fp = srcutil.NewFamilyPace(name, srcutil.FamilyPaceEvery)
-		g.paces[name] = fp
+	var fp *srcutil.FamilyPace
+	if g.edge == nil {
+		fp = g.paces[name]
+		if fp == nil {
+			fp = srcutil.NewFamilyPace(name, srcutil.FamilyPaceEvery)
+			g.paces[name] = fp
+		}
 	}
 	g.mu.Unlock()
-	return fp.With(fb.With(ctx))
+	if fp != nil {
+		return fp.With(fb.With(ctx))
+	}
+	return fb.With(ctx)
 }
 
 // noteFamilyPaces says, once the run's fetches are done, which families a 429
 // slowed and to what gap, so a run whose family boards read slowly says why.
 func (g *listGate) noteFamilyPaces(warnf func(string, ...any)) {
+	if g.edge != nil {
+		for _, s := range g.edge.SlowedFamilies() {
+			warnf("%s family: %d rate-limited answer(s) slowed its requests to one every %s", s.Name, s.Slowed, s.Every)
+		}
+		return
+	}
 	g.mu.Lock()
 	names := make([]string, 0, len(g.paces))
 	for name := range g.paces {
@@ -777,32 +809,38 @@ func emitListing(ctx context.Context, phase string, index, total int, b sources.
 // variable only so tests can set it.
 var boardsClock = time.Now
 
-// openHostThrottle loads the cooldowns the last run left in path (none when path
-// is empty) and returns the run's throttle and the function that writes the
-// cooldowns back. A file that cannot be used is a warning, not a failed run, and
-// the write replaces it. Nothing is written when nothing changed.
-func openHostThrottle(path string, warnf func(string, ...any)) (*srcutil.HostThrottle, func()) {
-	var prior map[string]srcutil.HostCooldown
+// openEdgeController loads the host cooldowns and family states the last run
+// left in path (none when path is empty), transparently migrating v1 files,
+// and returns the run's EdgeController and the function that writes the state
+// back as cooldown.json v2. A file that cannot be used is a warning, not a
+// failed run, and the write replaces it. Nothing is written when nothing
+// changed and no migration occurred.
+func openEdgeController(path string, warnf func(string, ...any)) (*srcutil.EdgeController, func()) {
+	var prior srcutil.EdgeState
+	var migrated bool
 	var loadWarn string
 	if path != "" {
-		prior, loadWarn = srcutil.LoadCooldowns(path, boardsClock())
+		prior, migrated, loadWarn = srcutil.LoadEdgeState(path, boardsClock())
 		if loadWarn != "" {
 			warnf("%s", loadWarn)
 		}
 	}
-	throttle := srcutil.NewHostThrottle(prior, boardsClock)
-	return throttle, func() {
+	edge := srcutil.NewEdgeController(prior, boardsClock)
+	return edge, func() {
 		if path == "" {
 			return
 		}
-		after := throttle.Cooldowns()
-		same := maps.EqualFunc(prior, after, func(a, b srcutil.HostCooldown) bool {
+		after := edge.State()
+		sameHosts := maps.EqualFunc(prior.Hosts, after.Hosts, func(a, b srcutil.HostCooldown) bool {
 			return a.Runs == b.Runs && a.Last.Equal(b.Last) && a.Until.Equal(b.Until)
 		})
-		if same && loadWarn == "" {
+		sameFamilies := maps.EqualFunc(prior.Families, after.Families, func(a, b srcutil.FamilyState) bool {
+			return a.Runs == b.Runs && a.Last.Equal(b.Last) && a.Until.Equal(b.Until) && a.Pace == b.Pace
+		})
+		if sameHosts && sameFamilies && !migrated && loadWarn == "" {
 			return
 		}
-		if err := srcutil.SaveCooldowns(path, after, boardsClock()); err != nil {
+		if err := srcutil.SaveEdgeState(path, after, boardsClock()); err != nil {
 			warnf("host cooldowns not saved: %v", err)
 		}
 	}

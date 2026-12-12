@@ -72,13 +72,13 @@ func TestLoadCooldownsToleratesCorruption(t *testing.T) {
 		wantHost bool // ok.test survives
 		warns    string
 	}{
-		"empty file":      {"", false, "not a version 1"},
-		"binary garbage":  {"\x00\x01\x02{{{", false, "not a version 1"},
-		"truncated json":  {`{"version":1,"hosts":{` + good, false, "not a version 1"},
-		"wrong version":   {`{"version":2,"hosts":{` + good + `}}`, false, "not a version 1"},
-		"array":           {`[1,2,3]`, false, "not a version 1"},
+		"empty file":      {"", false, "not a version 1 or 2"},
+		"binary garbage":  {"\x00\x01\x02{{{", false, "not a version 1 or 2"},
+		"truncated json":  {`{"version":1,"hosts":{` + good, false, "not a version 1 or 2"},
+		"wrong version":   {`{"version":3,"hosts":{` + good + `}}`, false, "not a version 1 or 2"},
+		"array":           {`[1,2,3]`, false, "not a version 1 or 2"},
 		"null hosts":      {`{"version":1,"hosts":null}`, false, ""},
-		"hosts is string": {`{"version":1,"hosts":"x"}`, false, "not a version 1"},
+		"hosts is string": {`{"version":1,"hosts":"x"}`, false, "not a version 1 or 2"},
 		"bad entries dropped": {`{"version":1,"hosts":{` + good + `,
 			"zero.test":{"runs":0,"last":"2026-10-22T11:00:00Z"},
 			"neg.test":{"runs":-5,"last":"2026-10-22T11:00:00Z"},

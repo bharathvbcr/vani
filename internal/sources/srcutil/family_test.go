@@ -11,8 +11,20 @@ func TestRateFamily(t *testing.T) {
 		"nvidia.wd5.myworkdayjobs.com":     "Workday",
 		"Postman.WD108.MyWorkdayJobs.com.": "Workday",
 		"wd1.myworkdaysite.com":            "Workday",
+		"jpmc.fa.oraclecloud.com":          "OracleHCM",
+		"EEHO.fa.us2.oraclecloud.com":      "OracleHCM",
+		"acme.eightfold.ai":                "Eightfold",
+		"careers.avature.net":              "Avature",
+		"syrve.recruitee.com":              "Recruitee",
+		"syrve.bamboohr.com":               "BambooHR",
 		"myworkdayjobs.com":                "", // the edge itself names no tenant
+		"oraclecloud.com":                  "",
+		"eightfold.ai":                     "",
+		"avature.net":                      "",
+		"recruitee.com":                    "",
+		"bamboohr.com":                     "",
 		"evilmyworkdayjobs.com":            "", // a suffix, not a label boundary
+		"apply.careers.microsoft.com":      "", // vanity host, not *.eightfold.ai
 		"boards-api.greenhouse.io":         "",
 		"":                                 "",
 	} {
