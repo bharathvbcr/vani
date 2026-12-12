@@ -14,7 +14,7 @@ func dropPolicy(cfg config.Config, openRouter string) pipeline.DropPolicy {
 	}
 	p := pipeline.DropPolicy{Rules: rules, OpenRouter: openRouter}
 	if x := cfg.Exclude.Clone(); !x.Empty() {
-		p.Exclude, p.ExcludeUnreadable = x.Match, x.LocationUnreadable
+		p.Exclude, p.ExcludeUnreadable, p.ExcludeReadsDescriptions = x.Match, x.LocationUnreadable, x.ReadsDescriptions
 	}
 	if s := cfg.TitleSignals; len(s.Read) > 0 {
 		p.ReadTitle = func(title string) []pipeline.TitleReading {
