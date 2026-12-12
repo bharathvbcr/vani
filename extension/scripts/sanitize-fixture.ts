@@ -81,8 +81,13 @@ const CREDIT_CARD_RE = /\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6011)[ -]?\d{4}[ -]?\
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const PHONE_RE = /(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)/g;
 
+// An attribute name starts after whitespace, a quote or the tag's own name, never after "-" or ":": `\b` alone lets
+// "value" match inside "data-value" or "aria-value", which read (and cleared) the wrong attribute.
+const ATTR_START = String.raw`(?<![\w:-])`;
+
 function attrValue(tag: string, name: string): string | null {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>"'=]+))`, "i");
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`${ATTR_START}${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>"'=]+))`, "i");
   const m = tag.match(re);
   return m ? (m[1] ?? m[2] ?? m[3] ?? "") : null;
 }
@@ -97,6 +102,9 @@ const NAMED_ENTITIES: Record<string, string> = {
   gt: ">",
   quot: '"',
   apos: "'",
+  commat: "@",
+  period: ".",
+  plus: "+",
 };
 
 function decodeHtmlEntities(input: string): string {
@@ -221,7 +229,7 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
       const val = attrValue(tag, "value");
       if (val !== null && val.length > 0) {
         stats.valuesCleared++;
-        return tag.replace(/\bvalue\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, 'value=""');
+        return tag.replace(/(?<![\w:-])value\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, 'value=""');
       }
     }
     return tag;
@@ -379,32 +387,37 @@ export function scanFixtureViolations(html: string, opts: ScanViolationOptions =
     }
   }
 
+  // Secrets and PII are read from the text a browser would show: `candidate&#64;example.com` renders as an address, so
+  // the scan decodes character references first. Only these checks use the decoded text; the active-markup checks above
+  // keep reading the raw HTML, where an escaped `&lt;script&gt;` is inert text.
+  const text = decodeHtmlEntities(html);
+
   // 4. Secrets (JWT, AWS keys, GitHub tokens, API keys, Bearer tokens) — scanned across full HTML including comments.
   for (const { name, re } of SECRET_PATTERNS) {
     re.lastIndex = 0;
-    if (re.test(html)) {
+    if (re.test(text)) {
       violations.push({ kind: "secret", detail: `contains ${name} pattern` });
     }
   }
 
   // 5. PII patterns (SSN, credit card, phone number, email address) — scanned across full HTML including comments.
   SSN_RE.lastIndex = 0;
-  if (SSN_RE.test(html)) {
+  if (SSN_RE.test(text)) {
     violations.push({ kind: "pii", detail: "contains SSN-like pattern" });
   }
   CREDIT_CARD_RE.lastIndex = 0;
-  if (CREDIT_CARD_RE.test(html)) {
+  if (CREDIT_CARD_RE.test(text)) {
     violations.push({ kind: "pii", detail: "contains credit-card-like pattern" });
   }
   PHONE_RE.lastIndex = 0;
-  for (const m of html.matchAll(PHONE_RE)) {
+  for (const m of text.matchAll(PHONE_RE)) {
     // Allow RFC-style synthetic 555-01xx numbers only if explicitly present; otherwise reject.
     if (!/555[-.\s]?01\d{2}/.test(m[0])) {
       violations.push({ kind: "pii", detail: `contains phone number pattern ${JSON.stringify(m[0])}` });
     }
   }
   EMAIL_RE.lastIndex = 0;
-  for (const m of html.matchAll(EMAIL_RE)) {
+  for (const m of text.matchAll(EMAIL_RE)) {
     const email = m[0].toLowerCase();
     if (!allowedEmails.has(email)) {
       violations.push({ kind: "pii", detail: `contains email address ${JSON.stringify(m[0])}` });

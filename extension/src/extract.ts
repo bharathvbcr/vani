@@ -516,6 +516,21 @@ function pressedGroupOf(el: Element): Element {
   return all.every(b => parentOf(b) === parent) ? container : parent;
 }
 
+/** A choice row's own wording: its text outside the member buttons (a [role=button] one included) and other controls. */
+function rowText(row: Element, members: Element[]): string {
+  let text = "";
+  for (const n of Array.from(row.childNodes)) {
+    if (n.nodeType === Node.ELEMENT_NODE) {
+      const e = n as Element;
+      if (e.matches(OWN_TEXT_SKIP) || members.some(m => e === m || e.contains(m))) continue;
+      text += " " + ownText(e);
+    } else if (n.nodeType === Node.TEXT_NODE) {
+      text += (n as CharacterData).data;
+    }
+  }
+  return withoutAnnouncement(text);
+}
+
 /** Whether an ARIA radio, checkbox, switch, or toggle button is currently selected/pressed. */
 function isAriaOn(el: Element): boolean {
   return el.getAttribute("aria-pressed") !== null
@@ -990,7 +1005,11 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
               r.info.value = [isAriaOn(single) ? "yes" : "no"];
               return;
             }
-            r.info.label = groupLabel(r.els);
+            // A row pressedGroupOf split out of a wider fieldset/group asks its own question; the enclosing legend is the
+            // section heading, which every row would otherwise share (and capture would save each answer under).
+            const enclosing = r.els[0]!.closest("fieldset, [role=radiogroup], [role=group]");
+            const rowQuestion = enclosing && enclosing !== group ? rowText(group, r.els) : "";
+            r.info.label = rowQuestion || groupLabel(r.els);
             r.info.name = group.id || r.info.name;
             r.info.options = r.els.map(optionLabel);
             r.info.value = r.els.filter(isAriaOn).map(optionLabel);
