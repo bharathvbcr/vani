@@ -3,6 +3,11 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,5 +160,289 @@ func TestNearDupDigestedSimilarityBreaker(t *testing.T) {
 	})
 	if rep.Partial || calls != NearDupSimilarityBreaker || !rep.SimilarityBreakerOpen || rep.SimilarityErrors != NearDupSimilarityBreaker || rep.DigestedSimilaritySkipped != 5-NearDupSimilarityBreaker {
 		t.Fatalf("calls=%d report=%+v", calls, rep)
+	}
+}
+
+// When the stage deadline expires during employer vector index construction,
+// semanticCandidate aborts cleanly at the 64-record cadence, marks the stage
+// Partial with PartialInSimilarity, and never serves an incomplete index.
+func TestNearDupDigestedSemanticBuildDeadlineAbort(t *testing.T) {
+	l := openLedger(t)
+	const nEmp = 200
+	for i := range nEmp {
+		ndPut(t, l, boardKey(t, "gh", fmt.Sprintf("emp-%03d", i)), fmt.Sprintf("EmpCo%d", i),
+			fmt.Sprintf("Role %d", i), "Seattle, WA, USA", words(fmt.Sprintf("empword%d", i), 80),
+			t0.Add(time.Duration(i)*time.Second), posting.Digested)
+	}
+	d1 := ndPut(t, l, boardKey(t, "dc", "dice-1"), "StaffingA", "Unmatched A", "Seattle, WA, USA", words("dicea", 80), t1, posting.Digested)
+	d2 := ndPut(t, l, boardKey(t, "dc", "dice-2"), "StaffingB", "Unmatched B", "Seattle, WA, USA", words("diceb", 80), t1.Add(time.Minute), posting.Digested)
+
+	var calls atomic.Int32
+	cached := func(_, _ string) ([]float32, bool) {
+		calls.Add(1)
+		time.Sleep(1 * time.Millisecond)
+		return []float32{1, 0, 0}, true
+	}
+	rep := annotate(t, l, t1, NearDupOptions{
+		Deadline:                 40 * time.Millisecond,
+		DigestedSimilarityBudget: 10 * time.Second,
+		CachedVector:             cached,
+	})
+	if !rep.Partial || !rep.PartialInSimilarity {
+		t.Fatalf("want Partial=true PartialInSimilarity=true, got %+v", rep)
+	}
+	if rep.DigestedSemanticCandidates != 0 {
+		t.Fatalf("partial build must not return a candidate: %+v", rep)
+	}
+	if got := calls.Load(); got >= nEmp {
+		t.Fatalf("build loop did not abort early on deadline: calls=%d (nEmp=%d)", got, nEmp)
+	}
+	for _, k := range []posting.Key{d1, d2} {
+		if r := rec(t, l, k); r.Annotations[AnnDupCandidateOf] != "" {
+			t.Fatalf("posting %s got partial candidate annotation: %v", k, r.Annotations)
+		}
+	}
+}
+
+// When DigestedSimilarityBudget is exhausted during employer vector index
+// construction (while the stage deadline has not expired), semanticCandidate
+// aborts cleanly without making the stage Partial, increments
+// DigestedSimilaritySkipped, and leaves subsequent digested postings skipped
+// without rebuilding or serving an incomplete index.
+func TestNearDupDigestedSemanticBuildBudgetExhaustion(t *testing.T) {
+	l := openLedger(t)
+	const nEmp = 200
+	for i := range nEmp {
+		ndPut(t, l, boardKey(t, "gh", fmt.Sprintf("emp-%03d", i)), fmt.Sprintf("EmpCo%d", i),
+			fmt.Sprintf("Role %d", i), "Austin, TX, USA", words(fmt.Sprintf("empword%d", i), 80),
+			t0.Add(time.Duration(i)*time.Second), posting.Digested)
+	}
+	d1 := ndPut(t, l, boardKey(t, "dc", "dice-1"), "StaffingA", "Unmatched A", "Austin, TX, USA", words("dicea", 80), t1, posting.Digested)
+	d2 := ndPut(t, l, boardKey(t, "dc", "dice-2"), "StaffingB", "Unmatched B", "Austin, TX, USA", words("diceb", 80), t1.Add(time.Minute), posting.Digested)
+
+	var calls atomic.Int32
+	cached := func(_, _ string) ([]float32, bool) {
+		calls.Add(1)
+		time.Sleep(1 * time.Millisecond)
+		return []float32{1, 0, 0}, true
+	}
+	rep := annotate(t, l, t1, NearDupOptions{
+		Deadline:                 5 * time.Second,
+		DigestedSimilarityBudget: 20 * time.Millisecond,
+		CachedVector:             cached,
+	})
+	if rep.Partial || rep.PartialInSimilarity {
+		t.Fatalf("budget exhaustion should not make stage partial: %+v", rep)
+	}
+	if rep.DigestedSemanticCandidates != 0 {
+		t.Fatalf("aborted build must not return a candidate: %+v", rep)
+	}
+	if rep.DigestedSimilaritySkipped != 2 {
+		t.Fatalf("DigestedSimilaritySkipped = %d, want 2 (build abort + second posting skip)", rep.DigestedSimilaritySkipped)
+	}
+	if got := calls.Load(); got >= nEmp {
+		t.Fatalf("build loop did not abort early on budget: calls=%d (nEmp=%d)", got, nEmp)
+	}
+	for _, k := range []posting.Key{d1, d2} {
+		if r := rec(t, l, k); r.Annotations[AnnDupCandidateOf] != "" {
+			t.Fatalf("posting %s got candidate annotation after budget abort: %v", k, r.Annotations)
+		}
+	}
+}
+
+func makeUnitVec(r *rand.Rand, dim int) []float32 {
+	v := make([]float32, dim)
+	var sum float64
+	for i := range v {
+		x := r.NormFloat64()
+		v[i] = float32(x)
+		sum += float64(v[i]) * float64(v[i])
+	}
+	inv := float32(1 / math.Sqrt(sum))
+	for i := range v {
+		v[i] *= inv
+	}
+	return v
+}
+
+func blendUnitVec(base, noise []float32, alpha float64) []float32 {
+	out := make([]float32, len(base))
+	beta := math.Sqrt(max(0, 1-alpha*alpha))
+	var sum float64
+	for i := range base {
+		out[i] = float32(alpha*float64(base[i]) + beta*float64(noise[i]))
+		sum += float64(out[i]) * float64(out[i])
+	}
+	inv := float32(1 / math.Sqrt(sum))
+	for i := range out {
+		out[i] *= inv
+	}
+	return out
+}
+
+// Indexed country/state/unnamed/other/loose bucketing plus Cauchy-Schwarz
+// suffix-norm pruning on 768-dim vectors must match a brute-force scan across
+// all employers bit-for-bit on candidate selection and formatted cosine.
+func TestNearDupDigestedSemanticBucketEquivalence(t *testing.T) {
+	l := openLedger(t)
+	rng := rand.New(rand.NewPCG(42, 99))
+	const dim = 768
+
+	empLocs := []string{
+		"Seattle, WA, USA",
+		"Austin, TX, USA",
+		"New York, NY, USA",
+		"United States",
+		"Remote - US",
+		"Seattle, WA; Austin, TX",
+		"Seattle, WA; Toronto, Canada",
+		"London, United Kingdom",
+		"Toronto, Canada",
+		"London, United Kingdom; Berlin, Germany",
+		"Remote",
+		"",
+		"Remote - Europe",
+		"Atlantis",
+		"Remote - Americas",
+		"Austin, TX; Atlantis",
+	}
+	type item struct {
+		key   posting.Key
+		title string
+		loc   string
+		vec   []float32
+		place *placeParse
+	}
+	var emps []item
+	vecs := map[string][]float32{}
+	for idx, loc := range empLocs {
+		for copyNum := range 2 {
+			id := idx*2 + copyNum
+			title := fmt.Sprintf("EmpTitle %d", id)
+			v := makeUnitVec(rng, dim)
+			vecs[title] = v
+			k := ndPut(t, l, boardKey(t, "gh", fmt.Sprintf("emp-%03d", id)),
+				fmt.Sprintf("EmpCo%d", id), title, loc, words(fmt.Sprintf("empbody%d", id), 80),
+				t0.Add(time.Duration(id)*time.Second), posting.Digested)
+			emps = append(emps, item{
+				key:   k,
+				title: title,
+				loc:   loc,
+				vec:   v,
+				place: parsePlace(posting.Posting{Location: loc}),
+			})
+		}
+	}
+
+	diceLocs := []string{
+		"Seattle, WA, USA",
+		"Austin, TX, USA",
+		"San Francisco, CA, USA",
+		"United States",
+		"Seattle, WA; Austin, TX",
+		"Toronto, Canada",
+		"London, United Kingdom",
+		"Remote",
+		"",
+		"Remote - Europe",
+		"Atlantis",
+		"Austin, TX; Atlantis",
+		"UnknownCity",
+	}
+	var dices []item
+	for i, loc := range diceLocs {
+		title := fmt.Sprintf("DiceTitle %d", i)
+		// Blend with a target employer vector so many pairs cross 0.88 while
+		// others stay near or below the threshold.
+		target := emps[(i*3)%len(emps)].vec
+		noise := makeUnitVec(rng, dim)
+		alpha := 0.94
+		if i%3 == 1 {
+			alpha = 0.89
+		} else if i%3 == 2 {
+			alpha = 0.70
+		}
+		v := blendUnitVec(target, noise, alpha)
+		vecs[title] = v
+		k := ndPut(t, l, boardKey(t, "dc", fmt.Sprintf("dice-%03d", i)),
+			fmt.Sprintf("StaffCo%d", i), title, loc, words(fmt.Sprintf("dicebody%d", i), 80),
+			t1.Add(time.Duration(i)*time.Second), posting.Digested)
+		dices = append(dices, item{
+			key:   k,
+			title: title,
+			loc:   loc,
+			vec:   v,
+			place: parsePlace(posting.Posting{Location: loc}),
+		})
+	}
+
+	rep := annotate(t, l, t1, NearDupOptions{
+		CachedVector: func(title, _ string) ([]float32, bool) {
+			v, ok := vecs[title]
+			return v, ok
+		},
+	})
+	if rep.Partial {
+		t.Fatalf("unexpected partial run: %+v", rep)
+	}
+
+	// Verify every Dice posting against brute-force scan over all employers.
+	for _, d := range dices {
+		wantKey := ""
+		wantCos := ""
+		bestIdx := -1
+		bestCos := 0.0
+		for j, e := range emps {
+			if placeFitOf(d.place, e.place) == placeConflict {
+				continue
+			}
+			cos := dot32(d.vec, e.vec)
+			if math.IsNaN(cos) || cos < NearDupSemanticCandidateCos {
+				continue
+			}
+			if bestIdx < 0 || cos > bestCos || (cos == bestCos && j < bestIdx) {
+				bestIdx, bestCos = j, cos
+			}
+		}
+		if bestIdx >= 0 {
+			wantKey = string(emps[bestIdx].key)
+			wantCos = strconv.FormatFloat(bestCos, 'f', 3, 64)
+		}
+		got := rec(t, l, d.key)
+		if got.Annotations[AnnDupCandidateOf] != wantKey || got.Annotations[AnnDupCosine] != wantCos {
+			t.Errorf("dice %s (loc=%q): got (%q, %q), brute-force want (%q, %q)",
+				d.key, d.loc, got.Annotations[AnnDupCandidateOf], got.Annotations[AnnDupCosine], wantKey, wantCos)
+		}
+	}
+}
+
+// Exact tie-breaks must still pick the lowest-ranked employer (earliest FirstSeen)
+// even when a higher-ranked employer appears in an earlier bucket (e.g. unnamed
+// or byLoose) and when employers span multiple state buckets.
+func TestNearDupDigestedSemanticTieBreakAcrossBuckets(t *testing.T) {
+	l := openLedger(t)
+	rng := rand.New(rand.NewPCG(7, 11))
+	sharedVec := makeUnitVec(rng, 768)
+
+	// Earlier employer (lower rank j) is in multi-state bucket (TX + WA).
+	empEarly := ndPut(t, l, boardKey(t, "gh", "emp-early"), "EarlyCo", "Systems Engineer", "Austin, TX; Seattle, WA", words("earlyemp", 80), t0, posting.Digested)
+	// Later employer (higher rank j) is in unnamed bucket (visited before byState).
+	ndPut(t, l, boardKey(t, "gh", "emp-late-unnamed"), "LateCo1", "Systems Engineer B", "Remote", words("lateemp1", 80), t0.Add(time.Minute), posting.Digested)
+	// Another later employer matches byLoose exactly (visited before byState).
+	ndPut(t, l, boardKey(t, "gh", "emp-late-loose"), "LateCo2", "Systems Engineer C", "Seattle, WA; Austin, TX", words("lateemp2", 80), t0.Add(2*time.Minute), posting.Digested)
+
+	dice := ndPut(t, l, boardKey(t, "dc", "dice-tie"), "StaffCo", "Platform Dev", "Seattle, WA; Austin, TX", words("dicetie", 80), t1, posting.Digested)
+
+	rep := annotate(t, l, t1, NearDupOptions{
+		CachedVector: func(_, _ string) ([]float32, bool) {
+			return sharedVec, true
+		},
+	})
+	if rep.Partial || rep.DigestedSemanticCandidates != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	got := rec(t, l, dice)
+	if got.Annotations[AnnDupCandidateOf] != string(empEarly) {
+		t.Fatalf("tie-break picked %q, want earliest employer %q", got.Annotations[AnnDupCandidateOf], empEarly)
 	}
 }

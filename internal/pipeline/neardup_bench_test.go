@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/semantic"
 )
 
 // nearDupBenchLedger is a synthetic ledger shaped like the live one: about
@@ -122,6 +124,124 @@ func benchNearDupStage(b *testing.B, l *eventLedger) {
 	b.ReportMetric(float64(rep.Subjects), "subjects")
 	b.ReportMetric(float64(rep.DigestedBoardDuplicates), "board-folds")
 	b.ReportMetric(float64(rep.DigestedEmployerDuplicates), "employer-folds")
+	if rep.Partial {
+		b.ReportMetric(1, "partial")
+	}
+}
+
+// BenchmarkNearDupDigestedSemanticCandidate benchmarks Phase 2 cached semantic
+// candidate lookup with 768-dimensional vectors stored in semantic.VectorCache
+// and accessed via semantic.NewCachedDupVectorLookup under NearDupDeadline.
+func BenchmarkNearDupDigestedSemanticCandidate(b *testing.B) {
+	const (
+		nEmp  = 2000
+		nDice = 500
+		dim   = 768
+	)
+	rng := rand.New(rand.NewPCG(101, 202))
+	unitVec := func() []float32 {
+		v := make([]float32, dim)
+		var sum float64
+		for i := range v {
+			x := rng.NormFloat64()
+			v[i] = float32(x)
+			sum += float64(v[i]) * float64(v[i])
+		}
+		inv := float32(1 / math.Sqrt(sum))
+		for i := range v {
+			v[i] *= inv
+		}
+		return v
+	}
+
+	vc, err := semantic.OpenVectorCache(b.TempDir(), nEmp+nDice+100)
+	if err != nil {
+		b.Fatal(err)
+	}
+	emb := semantic.NewFakeEmbedder(dim, nil)
+	model := emb.Model()
+
+	empLocs := []string{
+		"Seattle, WA, USA", "Austin, TX, USA", "New York, NY, USA",
+		"San Francisco, CA, USA", "Boston, MA, USA", "Denver, CO, USA",
+		"Chicago, IL, USA", "Atlanta, GA, USA", "United States",
+		"London, United Kingdom", "Toronto, Canada", "Remote",
+	}
+	base := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	var recs []ledger.Record
+	empVecs := make([][]float32, nEmp)
+	for i := range nEmp {
+		k, err := posting.GreenhouseKey(fmt.Sprintf("emp%d", i), fmt.Sprint(i))
+		if err != nil {
+			b.Fatal(err)
+		}
+		title := fmt.Sprintf("Employer Role %d", i)
+		desc := fmt.Sprintf("Employer description %d %s", i, strings.Repeat("alpha ", 40))
+		loc := empLocs[i%len(empLocs)]
+		recs = append(recs, ledger.Record{
+			Key: k, Status: posting.Digested, FirstSeen: base.Add(time.Duration(i) * time.Minute),
+			Posting: posting.Posting{Key: k, ATS: k.ATS(), Company: fmt.Sprintf("EmpCo%d", i), Title: title, Location: loc, Description: desc},
+		})
+		v := unitVec()
+		empVecs[i] = v
+		if err := vc.Put(model, semantic.KindSimilarity, semantic.DupText(title, desc), v); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for i := range nDice {
+		k, err := posting.DiceKey("dice", fmt.Sprintf("guid-%d", i))
+		if err != nil {
+			b.Fatal(err)
+		}
+		title := fmt.Sprintf("Board Role %d", i)
+		desc := fmt.Sprintf("Board description %d %s", i, strings.Repeat("beta ", 40))
+		loc := empLocs[i%len(empLocs)]
+		recs = append(recs, ledger.Record{
+			Key: k, Status: posting.Digested, FirstSeen: base.Add(time.Duration(nEmp+i) * time.Minute),
+			Posting: posting.Posting{Key: k, ATS: k.ATS(), Company: fmt.Sprintf("Staffing%d", i), Title: title, Location: loc, Description: desc},
+		})
+		var v []float32
+		if i%10 == 0 {
+			// Near-duplicate of a same-location employer posting.
+			target := empVecs[i%nEmp]
+			noise := unitVec()
+			v = make([]float32, dim)
+			var sum float64
+			for d := range dim {
+				v[d] = float32(0.95*float64(target[d]) + 0.31225*float64(noise[d]))
+				sum += float64(v[d]) * float64(v[d])
+			}
+			inv := float32(1 / math.Sqrt(sum))
+			for d := range dim {
+				v[d] *= inv
+			}
+		} else {
+			v = unitVec()
+		}
+		if err := vc.Put(model, semantic.KindSimilarity, semantic.DupText(title, desc), v); err != nil {
+			b.Fatal(err)
+		}
+	}
+	l := &eventLedger{recs: recs}
+	lookup := semantic.NewCachedDupVectorLookup(emb, vc)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	var rep NearDupReport
+	for b.Loop() {
+		l.evs = nil
+		rep, err = AnnotateNearDuplicates(ctx, l, time.Now(), NearDupOptions{
+			Deadline:     NearDupDeadline,
+			CachedVector: lookup,
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(rep.CompareTook.Microseconds())/1000, "compare-ms")
+	b.ReportMetric(float64(rep.SimilarityTook.Microseconds())/1000, "sim-ms")
+	b.ReportMetric(float64(rep.DigestedSemanticCandidates), "semantic-cands")
+	b.ReportMetric(float64(rep.DigestedSimilaritySkipped), "sim-skipped")
 	if rep.Partial {
 		b.ReportMetric(1, "partial")
 	}

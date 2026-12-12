@@ -458,3 +458,66 @@ func TestVectorCacheHasAndModels(t *testing.T) {
 		t.Errorf("Models(\"\") = %v, want 2", got)
 	}
 }
+
+func TestVectorCacheGetReadOnly(t *testing.T) {
+	c := openVC(t, t.TempDir(), 0)
+	if v, ok := c.GetReadOnly("m", KindSimilarity, "missing"); ok || v != nil {
+		t.Fatalf("missing key: v=%v ok=%v", v, ok)
+	}
+	if v, ok := c.GetReadOnly("", KindSimilarity, "x"); ok || v != nil {
+		t.Fatalf("empty model: v=%v ok=%v", v, ok)
+	}
+	if err := c.Put("m", KindSimilarity, "hello", []float32{3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	v1, ok := c.GetReadOnly("m", KindSimilarity, "hello")
+	if !ok || len(v1) != 2 {
+		t.Fatalf("GetReadOnly: v=%v ok=%v", v1, ok)
+	}
+	v2, ok := c.GetReadOnly("m", KindSimilarity, "hello")
+	if !ok || &v1[0] != &v2[0] {
+		t.Fatal("GetReadOnly copied the vector instead of returning the cached slice")
+	}
+	copied, ok := c.Get("m", KindSimilarity, "hello")
+	if !ok || &copied[0] == &v1[0] {
+		t.Fatal("Get did not return a defensive copy")
+	}
+
+	// CachedDupVectorReadOnly returns zero-copy slice and handles edge inputs.
+	if _, ok := CachedDupVectorReadOnly(nil, "m", "T", "desc"); ok {
+		t.Fatal("nil cache hit")
+	}
+	if _, ok := CachedDupVectorReadOnly(c, "", "T", "desc"); ok {
+		t.Fatal("empty model hit")
+	}
+	if _, ok := CachedDupVectorReadOnly(c, "m", "T", "   "); ok {
+		t.Fatal("blank desc hit")
+	}
+	if err := c.Put("m", KindSimilarity, DupText("Eng", "Build Go services."), []float32{1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	r1, ok := CachedDupVectorReadOnly(c, "m", "Eng", "Build Go services.")
+	r2, ok2 := CachedDupVectorReadOnly(c, "m", "Eng", "Build Go services.")
+	if !ok || !ok2 || &r1[0] != &r2[0] {
+		t.Fatalf("CachedDupVectorReadOnly did not return zero-copy slice: ok=%v ok2=%v", ok, ok2)
+	}
+
+	// Concurrent readers and writers must be race-free under RWMutex.
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := range 50 {
+				if g == 0 {
+					_ = c.Put("m", KindSimilarity, fmt.Sprintf("k-%d", i), hotVec(8, i))
+				} else {
+					_, _ = c.GetReadOnly("m", KindSimilarity, "hello")
+					_ = c.Has("m", KindSimilarity, "hello")
+					_ = c.Len()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
