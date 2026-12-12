@@ -1,0 +1,180 @@
+<!-- https://jobs.lever.co/northwind/00000000-0000-4000-8000-000000000001/apply sanitized application form fixture:
+     markup and labels only (no personal data, tracking scripts, auth tokens, or external assets). Test data for test/dom-runner.ts. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Northwind — Senior Software Engineer — Lever</title>
+  <style>
+    body { font: 14px/1.45 system-ui, -apple-system, sans-serif; color: #1f2937; background: #f9fafb; margin: 0; padding: 24px; }
+    .lever-job { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 24px 28px; }
+    .posting-headline h2 { margin: 0 0 4px; font-size: 22px; }
+    .posting-categories { color: #6b7280; font-size: 13px; margin-bottom: 20px; }
+    .section-title { font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #4b5563; margin: 24px 0 12px; border-bottom: 1px solid #e5e7eb; padding-bottom: 6px; }
+    .application-question { display: grid; grid-template-columns: 220px 1fr; gap: 12px; align-items: start; margin: 12px 0; }
+    .application-label { font-weight: 500; padding-top: 6px; }
+    .required { color: #dc2626; margin-left: 2px; }
+    .application-field input[type="text"],
+    .application-field input[type="email"],
+    .application-field input[type="tel"],
+    .application-field input[type="url"],
+    .application-field select,
+    .application-field textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 5px; font: inherit; }
+    .application-field textarea { min-height: 84px; }
+    .application-file-input { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border: 1px dashed #9ca3af; border-radius: 5px; color: #1d4ed8; text-decoration: none; background: #f8fafc; cursor: pointer; }
+    .lever-portfolio-btn { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid #d1d5db; border-radius: 5px; background: #f9fafb; cursor: pointer; }
+    .radio-group { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+    .postings-btn-wrapper { margin-top: 24px; padding-top: 16px; border-top: 1px solid #e5e7eb; }
+    .postings-btn { background: #1d4ed8; color: #fff; border: 0; border-radius: 5px; padding: 10px 20px; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main class="lever-job" data-qa="lever-application">
+    <div class="posting-headline">
+      <h2>Senior Software Engineer</h2>
+      <div class="posting-categories">Austin, TX / Engineering / Full-time</div>
+    </div>
+
+    <form id="lever-application-form" class="application-form" action="#" method="post" novalidate>
+      <div class="section-title">Submit your application</div>
+
+      <div class="application-question">
+        <div class="application-label">Resume/CV<span class="required" aria-hidden="true">*</span></div>
+        <div class="application-field">
+          <a class="application-file-input" id="lever-resume-box" href="#">
+            <span>Attach Resume/CV</span>
+            <input id="resume-upload-input" name="resume" type="file" accept=".pdf,.doc,.docx" required style="visibility:hidden;position:absolute;width:1px;height:1px">
+          </a>
+        </div>
+      </div>
+
+      <div class="application-question">
+        <div class="application-label">Portfolio</div>
+        <div class="application-field">
+          <label class="lever-portfolio-btn" id="lever-portfolio-box">
+            Attach Portfolio
+            <input id="portfolio-upload-input" name="portfolio" type="file" accept=".pdf" style="display:none">
+          </label>
+        </div>
+      </div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-first-name">First Name<span class="required" aria-hidden="true">*</span></label>
+        <div class="application-field"><input id="lever-first-name" name="firstName" type="text" autocomplete="given-name" required></div>
+      </div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-last-name">Last Name<span class="required" aria-hidden="true">*</span></label>
+        <div class="application-field"><input id="lever-last-name" name="lastName" type="text" autocomplete="family-name" required></div>
+      </div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-email">Email<span class="required" aria-hidden="true">*</span></label>
+        <div class="application-field"><input id="lever-email" name="email" type="email" autocomplete="email" required></div>
+      </div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-phone">Phone</label>
+        <div class="application-field"><input id="lever-phone" name="phone" type="tel" autocomplete="tel"></div>
+      </div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-location">Current location</label>
+        <div class="application-field"><input id="lever-location" name="location" type="text"></div>
+      </div>
+
+      <div class="section-title">Links</div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-linkedin">LinkedIn URL</label>
+        <div class="application-field"><input id="lever-linkedin" name="urls[LinkedIn]" type="url"></div>
+      </div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-github">GitHub URL</label>
+        <div class="application-field"><input id="lever-github" name="urls[GitHub]" type="url"></div>
+      </div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-portfolio-url">Portfolio URL</label>
+        <div class="application-field"><input id="lever-portfolio-url" name="urls[Portfolio]" type="url"></div>
+      </div>
+
+      <div class="section-title">Application Questions</div>
+
+      <div class="application-question custom-question">
+        <div class="application-label" id="lever-spons-label">Will you now or in the future require employment visa sponsorship?<span class="required" aria-hidden="true">*</span></div>
+        <div class="application-field">
+          <div class="radio-group" role="radiogroup" aria-labelledby="lever-spons-label">
+            <label><input type="radio" name="cards[c1a2b3][field0]" value="Yes" required> Yes</label>
+            <label><input type="radio" name="cards[c1a2b3][field0]" value="No"> No</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="application-question custom-question">
+        <label class="application-label" for="lever-auth">Are you legally authorized to work in the United States?<span class="required" aria-hidden="true">*</span></label>
+        <div class="application-field">
+          <select id="lever-auth" name="cards[c1a2b3][field1]" required>
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="application-question custom-question">
+        <label class="application-label" for="lever-reloc">Are you open to relocation for this role?</label>
+        <div class="application-field">
+          <select id="lever-reloc" name="cards[c1a2b3][field2]">
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="application-question custom-question">
+        <label class="application-label" for="lever-start">When is the earliest you would want to start working with us?</label>
+        <div class="application-field"><input id="lever-start" name="cards[c1a2b3][field3]" type="text"></div>
+      </div>
+
+      <div class="application-question custom-question">
+        <label class="application-label" for="lever-why">Why Northwind?</label>
+        <div class="application-field"><textarea id="lever-why" name="comments"></textarea></div>
+      </div>
+
+      <div class="section-title">U.S. Equal Employment Opportunity (Voluntary)</div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-gender">Gender</label>
+        <div class="application-field">
+          <select id="lever-gender" name="eeo[gender]">
+            <option value="">Select...</option>
+            <option value="Female">Female</option>
+            <option value="Male">Male</option>
+            <option value="Non-binary">Non-binary</option>
+            <option value="Decline to self-identify">Decline to self-identify</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="application-question">
+        <label class="application-label" for="lever-veteran">Veteran Status</label>
+        <div class="application-field">
+          <select id="lever-veteran" name="eeo[veteran]">
+            <option value="">Select...</option>
+            <option value="I am not a protected veteran">I am not a protected veteran</option>
+            <option value="I identify as one or more of the classifications of a protected veteran">I identify as one or more of the classifications of a protected veteran</option>
+            <option value="Decline to self-identify">Decline to self-identify</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="postings-btn-wrapper">
+        <button type="submit" id="btn-submit" class="postings-btn template-btn-submit">Submit application</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

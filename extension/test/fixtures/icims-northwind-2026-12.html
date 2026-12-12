@@ -1,0 +1,151 @@
+<!-- https://careers-northwind.icims.com/jobs/1042/candidate sanitized application form fixture:
+     markup and nested iCIMS iframe only (no personal data, tracking scripts, auth tokens, or external assets).
+     Test data for test/dom-runner.ts. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Northwind Careers — Backend Engineer — iCIMS</title>
+  <style>
+    body { font: 14px/1.45 system-ui, -apple-system, sans-serif; color: #1f2937; background: #f3f4f6; margin: 0; padding: 20px; }
+    .iCIMS_MainWrapper { max-width: 780px; margin: 0 auto; background: #fff; border: 1px solid #d1d5db; border-radius: 8px; padding: 20px 24px; }
+    .iCIMS_Header { border-bottom: 1px solid #e5e7eb; padding-bottom: 12px; margin-bottom: 16px; }
+    .iCIMS_Header h1 { margin: 0 0 6px; font-size: 20px; }
+    .iCIMS_Steps { display: flex; gap: 12px; font-size: 12px; color: #4b5563; }
+    .iCIMS_Steps .active { font-weight: 700; color: #1d4ed8; }
+    #icims_content_iframe { width: 100%; height: 680px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; }
+  </style>
+</head>
+<body>
+  <div class="iCIMS_MainWrapper" data-icims-portal="true">
+    <header class="iCIMS_Header">
+      <h1>Northwind — Backend Engineer (Req #1042)</h1>
+      <div class="iCIMS_Steps" role="navigation" aria-label="Application Steps">
+        <span>1. Upload Resume</span>
+        <span class="active" aria-current="step">2. Candidate Profile</span>
+        <span>3. Review &amp; Submit</span>
+      </div>
+    </header>
+
+    <!-- Nested same-origin frame matching iCIMS's icims_content_iframe idiom (populated offline from the template below). -->
+    <iframe id="icims_content_iframe" name="icims_content_iframe" title="iCIMS Content iFrame"></iframe>
+  </div>
+
+  <template id="icims-frame-template">
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <title>iCIMS Candidate Application</title>
+      <style>
+        body { font: 14px/1.45 system-ui, -apple-system, sans-serif; color: #1f2937; margin: 16px; }
+        .iCIMS_FieldRow { margin: 12px 0; }
+        .iCIMS_FieldLabel { display: block; font-weight: 500; margin-bottom: 4px; }
+        .required { color: #dc2626; margin-left: 2px; }
+        input[type="text"], input[type="email"], input[type="tel"], input[type="url"], select, textarea {
+          width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font: inherit;
+        }
+        textarea { min-height: 76px; }
+        .icims-upload { border: 1px dashed #9ca3af; border-radius: 5px; padding: 10px 12px; background: #f8fafc; }
+        .icims-submit-row { margin-top: 20px; padding-top: 12px; border-top: 1px solid #e5e7eb; }
+        .iCIMS_PrimaryButton { background: #1d4ed8; color: #fff; border: 0; border-radius: 5px; padding: 9px 18px; font-weight: 600; cursor: pointer; }
+      </style>
+    </head>
+    <body>
+      <form id="icims_form" class="iCIMS_Form" action="#" method="post" novalidate>
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-resume" id="icims-resume-label">Resume<span class="required" aria-hidden="true">*</span></label>
+          <div class="icims-upload" id="icims-resume-box">
+            <button type="button">Upload from Computer</button>
+            <input id="icims-resume" name="resume_file" type="file" accept=".pdf,.doc,.docx" required style="visibility:hidden;position:absolute;width:1px;height:1px">
+          </div>
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-first-name">First Name<span class="required" aria-hidden="true">*</span></label>
+          <input id="icims-first-name" name="rcf_first_name" type="text" autocomplete="given-name" required>
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-last-name">Last Name<span class="required" aria-hidden="true">*</span></label>
+          <input id="icims-last-name" name="rcf_last_name" type="text" autocomplete="family-name" required>
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-email">Email<span class="required" aria-hidden="true">*</span></label>
+          <input id="icims-email" name="rcf_email" type="email" autocomplete="email" required>
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-phone">Phone</label>
+          <input id="icims-phone" name="rcf_phone" type="tel" autocomplete="tel">
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-linkedin">LinkedIn Profile</label>
+          <input id="icims-linkedin" name="rcf_linkedin" type="url">
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-auth">Are you legally authorized to work in the United States?<span class="required" aria-hidden="true">*</span></label>
+          <select id="icims-auth" name="rcf_work_auth" required>
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <fieldset>
+            <legend>Do you require visa sponsorship?<span class="required" aria-hidden="true">*</span></legend>
+            <label><input type="radio" name="rcf_sponsorship" value="Yes" required> Yes</label>
+            <label><input type="radio" name="rcf_sponsorship" value="No"> No</label>
+          </fieldset>
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-reloc">Are you open to relocation for this role?</label>
+          <select id="icims-reloc" name="rcf_relocation">
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-start">When is the earliest you would want to start working with us?</label>
+          <input id="icims-start" name="rcf_start_date" type="text">
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-why">Why Northwind?</label>
+          <textarea id="icims-why" name="rcf_why_company"></textarea>
+        </div>
+
+        <div class="iCIMS_FieldRow">
+          <label class="iCIMS_FieldLabel" for="icims-gender">Gender</label>
+          <select id="icims-gender" name="rcf_eeo_gender">
+            <option value="">Select...</option>
+            <option value="Female">Female</option>
+            <option value="Male">Male</option>
+            <option value="Decline to self-identify">Decline to self-identify</option>
+          </select>
+        </div>
+
+        <div class="icims-submit-row">
+          <button type="submit" id="icims-submit" class="iCIMS_PrimaryButton">Submit Application</button>
+        </div>
+      </form>
+    </body>
+    </html>
+  </template>
+
+  <script>
+    (function () {
+      var tpl = document.getElementById("icims-frame-template");
+      var frame = document.getElementById("icims_content_iframe");
+      if (tpl && frame) frame.srcdoc = tpl.innerHTML;
+    })();
+  </script>
+</body>
+</html>

@@ -124,6 +124,22 @@ const FORM = `<!doctype html><title>Apply</title><form id="app" action="#">
 <label for="why">Why do you want to work at Acme?</label><textarea id="why" name="why"></textarea>
 </form>`;
 
+const ICIMS_EMBED_FORM = `<!doctype html><title>iCIMS Apply</title><div class="iCIMS_MainWrapper"><form id="icims_form" class="iCIMS_Form" action="#">
+<label for="fn">First Name</label><input id="fn" name="first_name" autocomplete="given-name">
+<label for="ln">Last Name</label><input id="ln" name="last_name" autocomplete="family-name">
+<label for="em">Email</label><input id="em" name="email" type="email" autocomplete="email">
+<label for="ph">Phone</label><input id="ph" name="phone" type="tel" autocomplete="tel">
+<label for="why">Why do you want to work at Northwind?</label><textarea id="why" name="why"></textarea>
+</form></div>`;
+
+const SF_EMBED_FORM = `<!doctype html><title>SAP SuccessFactors Apply</title><div id="career_ns" class="rcmApplication" data-successfactors="true"><form id="sf_form" action="#">
+<label for="fn">First Name</label><input id="fn" name="firstName" autocomplete="given-name">
+<label for="ln">Last Name</label><input id="ln" name="lastName" autocomplete="family-name">
+<label for="em">Email</label><input id="em" name="contactEmail" type="email" autocomplete="email">
+<label for="ph">Phone</label><input id="ph" name="cellPhone" type="tel" autocomplete="tel">
+<label for="why">Why do you want to work at Northwind?</label><textarea id="why" name="why"></textarea>
+</form></div>`;
+
 const setValues = (v: Record<string, string>) => `(() => {
   for (const [id, value] of Object.entries(${JSON.stringify(v)})) {
     const el = document.getElementById(id);
@@ -155,22 +171,41 @@ async function main(): Promise<void> {
     manifest.host_permissions = [...(manifest.host_permissions ?? []), "http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
-    // --- pages: a company page on 127.0.0.1 embedding a "Greenhouse" form over https ---
+    // --- pages: company pages on 127.0.0.1 embedding Greenhouse, iCIMS, and SAP SuccessFactors forms over https ---
     sh("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=boards.greenhouse.io",
+      "-addext", "subjectAltName=DNS:boards.greenhouse.io,DNS:careers.icims.com,DNS:career4.successfactors.com",
       "-keyout", join(tmp, "key.pem"), "-out", join(tmp, "cert.pem")]);
     const gh = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       tls: { cert: Bun.file(join(tmp, "cert.pem")), key: Bun.file(join(tmp, "key.pem")) },
-      fetch: () => new Response(FORM, { headers: { "content-type": "text/html" } }),
+      fetch(req) {
+        const u = new URL(req.url);
+        const host = (req.headers.get("host") ?? u.hostname).toLowerCase();
+        if (host.includes("icims.com") || u.pathname.startsWith("/jobs/1042/")) {
+          return new Response(ICIMS_EMBED_FORM, { headers: { "content-type": "text/html" } });
+        }
+        if (host.includes("successfactors.com") || u.pathname.startsWith("/career")) {
+          return new Response(SF_EMBED_FORM, { headers: { "content-type": "text/html" } });
+        }
+        return new Response(FORM, { headers: { "content-type": "text/html" } });
+      },
     });
     servers.push(gh);
     const frameUrl = `https://boards.greenhouse.io:${gh.port}/embed/job_app?for=acme&token=1`;
+    const icimsFrameUrl = `https://careers.icims.com:${gh.port}/jobs/1042/candidate`;
+    const sfFrameUrl = `https://career4.successfactors.com:${gh.port}/career?company=northwind&career_ns=job_application&career_job_req_id=2048`;
     const site = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       async fetch(req) {
         const path = decodeURIComponent(new URL(req.url).pathname);
         if (path === "/company.html") {
           return new Response(`<!doctype html><title>Acme careers</title><h1>Acme careers</h1><iframe src="${frameUrl}" width="800" height="600"></iframe>`, { headers: { "content-type": "text/html" } });
+        }
+        if (path === "/company-icims.html") {
+          return new Response(`<!doctype html><title>Northwind careers (iCIMS)</title><h1>Northwind careers</h1><iframe src="${icimsFrameUrl}" width="800" height="600"></iframe>`, { headers: { "content-type": "text/html" } });
+        }
+        if (path === "/company-sf.html") {
+          return new Response(`<!doctype html><title>Northwind careers (SAP SuccessFactors)</title><h1>Northwind careers</h1><iframe src="${sfFrameUrl}" width="800" height="600"></iframe>`, { headers: { "content-type": "text/html" } });
         }
         const file = normalize(join(root, path)); // test/dom.html and dist-test/, as test/serve.ts serves them
         if (!file.startsWith(root + "/")) return new Response("forbidden", { status: 403 });
@@ -180,12 +215,15 @@ async function main(): Promise<void> {
     });
     servers.push(site);
     const companyUrl = `http://127.0.0.1:${site.port}/company.html`;
+    const icimsCompanyUrl = `http://127.0.0.1:${site.port}/company-icims.html`;
+    const sfCompanyUrl = `http://127.0.0.1:${site.port}/company-sf.html`;
 
     // --- Chrome ---
     chrome = spawn(chromePath, [
       "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
       `--user-data-dir=${join(tmp, "profile")}`, "--no-first-run", "--no-default-browser-check", "--disable-sync",
-      "--site-per-process", "--ignore-certificate-errors", "--host-resolver-rules=MAP boards.greenhouse.io 127.0.0.1, MAP wd5.myworkdayjobs.com 127.0.0.1",
+      "--site-per-process", "--ignore-certificate-errors",
+      "--host-resolver-rules=MAP boards.greenhouse.io 127.0.0.1, MAP wd5.myworkdayjobs.com 127.0.0.1, MAP careers.icims.com 127.0.0.1, MAP career4.successfactors.com 127.0.0.1",
       "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
     let stderr = "";
@@ -323,26 +361,71 @@ async function main(): Promise<void> {
     check("a removed iframe is gone, not a frame that did not answer", JSON.stringify(afterRemove.gone) === JSON.stringify([iframeId]) && afterRemove.asked === 1 && (afterRemove.failed as unknown[]).length === 0,
       { asked: afterRemove.asked, gone: afterRemove.gone, failed: afterRemove.failed });
 
-    // 4. The popup's import input: Cancel, then the same file again.
+    // 3b. Cross-origin iframe embeds for iCIMS and SAP SuccessFactors (matching the Greenhouse embed check above).
+    for (const embed of [
+      { label: "iCIMS", portalId: "icims", pageUrl: icimsCompanyUrl, url: icimsFrameUrl },
+      { label: "SAP SuccessFactors", portalId: "successfactors", pageUrl: sfCompanyUrl, url: sfFrameUrl },
+    ]) {
+      const seenIframes = new Set(
+        cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg && ((m.params as Json).targetInfo as Json).type === "iframe")
+          .map(m => (m.params as Json).sessionId as string),
+      );
+      await cdp.send("Page.navigate", { url: embed.pageUrl }, pg);
+      const embAttached = await cdp.event(
+        m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
+          ((m.params as Json).targetInfo as Json).type === "iframe" &&
+          !seenIframes.has((m.params as Json).sessionId as string),
+        STEP_MS,
+        `the cross-origin ${embed.label} iframe target`,
+      );
+      const embFr = (embAttached.params as Json).sessionId as string;
+      await cdp.send("Runtime.enable", {}, embFr);
+      const embHref = await until(() => cdp.eval<string>(embFr, "document.readyState === 'complete' && location.href"), STEP_MS, `the ${embed.label} iframe document`);
+      check(`the iframe is the https ${embed.label} form`, embHref === embed.url, embHref);
+      const embCtx = await cdp.event(isVani(embFr), STEP_MS, `the content script in the cross-origin ${embed.label} iframe`);
+      const embCtxId = ((embCtx.params as Json).context as Json).id as number;
+      const embBooted = await until(() => cdp.eval<boolean>(embFr, "window.__vaniApply === true", embCtxId), STEP_MS, `content.js injected into cross-origin ${embed.label} iframe`);
+      check(`manifest content script runs in the cross-origin ${embed.label} iframe`, embBooted === true, "window.__vaniApply in its isolated world");
+      await cdp.eval(embFr, setValues(EMPTY));
+      const embFill = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+      const embFilled = (embFill.outcomes as Array<{ label: string; filled: boolean }>).filter(o => o.filled).map(o => o.label).sort();
+      const embAfter = await cdp.eval<Json>(embFr, readValues);
+      check(`Fill populates the cross-origin ${embed.label} iframe`,
+        JSON.stringify(embFilled) === JSON.stringify(["Email", "First Name", "Last Name", "Phone"]) &&
+        embAfter.fn === VALUES.fn && embAfter.ln === VALUES.ln && embAfter.em === VALUES.em && embAfter.ph === VALUES.ph && embAfter.why === "",
+        { embFilled, embAfter });
+      const embScan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const embScanFrames = embScan.answered as Array<{ frameId: number; reply: { fields: number; matched: number; portal?: { id?: string } } }>;
+      check(`Scan detects ${embed.label} portal and counts its fields`,
+        embScanFrames.length === 1 && embScanFrames[0]!.reply.fields === 5 && embScanFrames[0]!.reply.matched === 4 &&
+        embScanFrames[0]!.reply.portal?.id === embed.portalId,
+        embScan);
+    }
+
+    // 4. The dedicated picker tab's import input (picker.html?mode=import): Cancel, then the same file again.
     const bank = exportBank(mergeCapture(emptyBank(), [{ kind: "text", label: "City", name: "city", autocomplete: "", automationId: "", options: [], required: false, value: ["Testville"] }], "x.example", new Date()).bank);
     const bankFile = join(tmp, "answers.json");
     await writeFile(bankFile, bank);
+    const { targetId: pickerTarget } = await cdp.send("Target.createTarget", { url: `chrome-extension://${extId}/picker.html?mode=import` }) as { targetId: string };
+    const { sessionId: pk } = await cdp.send("Target.attachToTarget", { targetId: pickerTarget, flatten: true }) as { sessionId: string };
+    await until(() => cdp.eval<boolean>(pk, "document.readyState === 'complete' && !!document.querySelector('#import-file')"), STEP_MS, "picker loaded");
+    await cdp.eval(pk, `window.__changes = 0; window.confirm = () => false; document.querySelector("#import-file").addEventListener("change", () => window.__changes++); true`);
+    const { root: doc } = await cdp.send("DOM.getDocument", {}, pk) as { root: { nodeId: number } };
+    const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: doc.nodeId, selector: "#import-file" }, pk) as { nodeId: number };
+    await cdp.send("DOM.setFileInputFiles", { nodeId, files: [bankFile] }, pk);
+    const cancelled = await until(() => cdp.eval<Json>(pk, `window.__changes === 1 && { changes: __changes, value: document.querySelector("#import-file").value }`), STEP_MS, "first change");
+    check("import: Cancel leaves the input empty", cancelled.value === "", cancelled);
+    await cdp.eval(pk, "window.confirm = () => true; true");
+    await cdp.send("DOM.setFileInputFiles", { nodeId, files: [bankFile] }, pk);
+    const imported = await until(() => cdp.eval<Json>(pk, `window.__changes === 2 && document.querySelector("#import-banner-text").textContent.startsWith("Import") && { changes: __changes, value: document.querySelector("#import-file").value, status: document.querySelector("#import-banner-text").textContent }`), STEP_MS, "the same file chosen again fires change");
+    check("import: the same file chosen again after Cancel imports", imported.status === "Imported 1 answers." && imported.value === "", imported);
+    await cdp.send("DOM.setFileInputFiles", { nodeId, files: [bankFile] }, pk);
+    const again = await until(() => cdp.eval<Json>(pk, `window.__changes === 3 && { changes: __changes, value: document.querySelector("#import-file").value }`), STEP_MS, "the same file chosen a third time fires change");
+    check("import: the same file again after an import fires change again", again.value === "", again);
+
     const { targetId: popupTarget } = await cdp.send("Target.createTarget", { url: `chrome-extension://${extId}/popup.html` }) as { targetId: string };
     const { sessionId: pp } = await cdp.send("Target.attachToTarget", { targetId: popupTarget, flatten: true }) as { sessionId: string };
-    await until(() => cdp.eval<boolean>(pp, "document.readyState === 'complete' && !!document.querySelector('#import')"), STEP_MS, "popup loaded");
-    await cdp.eval(pp, `window.__changes = 0; window.confirm = () => false; document.querySelector("#import").addEventListener("change", () => window.__changes++); true`);
-    const { root: doc } = await cdp.send("DOM.getDocument", {}, pp) as { root: { nodeId: number } };
-    const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: doc.nodeId, selector: "#import" }, pp) as { nodeId: number };
-    await cdp.send("DOM.setFileInputFiles", { nodeId, files: [bankFile] }, pp);
-    const cancelled = await until(() => cdp.eval<Json>(pp, `window.__changes === 1 && { changes: __changes, value: document.querySelector("#import").value }`), STEP_MS, "first change");
-    check("import: Cancel leaves the input empty", cancelled.value === "", cancelled);
-    await cdp.eval(pp, "window.confirm = () => true; true");
-    await cdp.send("DOM.setFileInputFiles", { nodeId, files: [bankFile] }, pp);
-    const imported = await until(() => cdp.eval<Json>(pp, `window.__changes === 2 && document.querySelector("#status").textContent.startsWith("Import") && { changes: __changes, value: document.querySelector("#import").value, status: document.querySelector("#status").textContent }`), STEP_MS, "the same file chosen again fires change");
-    check("import: the same file chosen again after Cancel imports", imported.status === "Imported 1 answers." && imported.value === "", imported);
-    await cdp.send("DOM.setFileInputFiles", { nodeId, files: [bankFile] }, pp);
-    const again = await until(() => cdp.eval<Json>(pp, `window.__changes === 3 && { changes: __changes, value: document.querySelector("#import").value }`), STEP_MS, "the same file chosen a third time fires change");
-    check("import: the same file again after an import fires change again", again.value === "", again);
+    await until(() => cdp.eval<boolean>(pp, "document.readyState === 'complete' && !!document.querySelector('#basic-save')"), STEP_MS, "popup loaded");
     // Your basics: typed in the popup, saved as ordinary answers under the keys Fill looks up.
     const typedBasics = { first: VALUES.fn, email: VALUES.em, linkedin: "https://www.linkedin.com/in/test-applicant", "visa-sponsorship": "No" };
     await cdp.eval(pp, `(() => {
@@ -365,6 +448,32 @@ async function main(): Promise<void> {
     const title = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/dom.html result");
     const results = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/dom.html", title.startsWith("PASS"), title + (title.startsWith("PASS") ? "" : `\n${results}`));
+
+    // 5a. Offline console-error verification for every sanitized HTML fixture in test/fixtures/manifest.json.
+    await cdp.send("Log.enable", {}, pg);
+    const fixtureManifest = JSON.parse(await readFile(join(root, "test/fixtures/manifest.json"), "utf8")) as {
+      portals: Array<{ portalId: string; fixtures: string[] }>;
+    };
+    for (const entry of fixtureManifest.portals) {
+      for (const rel of entry.fixtures) {
+        if (!rel.startsWith("fixtures/")) continue;
+        const beforeErrs = cdp.seen(m => m.sessionId === pg && (
+          (m.method === "Runtime.consoleAPICalled" && (m.params as Json).type === "error") ||
+          m.method === "Runtime.exceptionThrown" ||
+          (m.method === "Log.entryAdded" && ((m.params as Json).entry as Json).level === "error")
+        )).length;
+        const fixUrl = `http://127.0.0.1:${site.port}/test/${rel}`;
+        await cdp.send("Page.navigate", { url: fixUrl }, pg);
+        await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(fixUrl)} && document.readyState === "complete"`), STEP_MS, `${rel} loaded`);
+        await Bun.sleep(150);
+        const afterErrs = cdp.seen(m => m.sessionId === pg && (
+          (m.method === "Runtime.consoleAPICalled" && (m.params as Json).type === "error") ||
+          m.method === "Runtime.exceptionThrown" ||
+          (m.method === "Log.entryAdded" && ((m.params as Json).entry as Json).level === "error")
+        )).slice(beforeErrs);
+        check(`offline fixture loads with zero console errors (${entry.portalId}: ${rel})`, afterErrs.length === 0, afterErrs);
+      }
+    }
     // 5b. Workday's search-and-pick prompts against a page that behaves as a live one was observed to (test/workdayprompt.html).
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/workdayprompt.html` }, pg);
     const wdTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayprompt.html result");

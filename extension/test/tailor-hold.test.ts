@@ -85,12 +85,25 @@ describe("invented open answers are not the applicant's words", () => {
 
   test("submit and send controls on the form fixtures are not clicked or filled", () => {
     const dir = import.meta.dir;
-    const greenhouse = readFileSync(join(dir, "fixtures/greenhouse-anthropic-2026-10.html"), "utf8");
+    const manifest = JSON.parse(readFileSync(join(dir, "fixtures/manifest.json"), "utf8")) as {
+      portals: Array<{ portalId: string; primaryFormFixture: string; hasSubmitControl: boolean }>;
+    };
+    expect(manifest.portals.length).toBeGreaterThanOrEqual(6);
     const revolut = readFileSync(join(dir, "fixtures/revolutpeople-biorce-2026-10.html"), "utf8");
-    const greenhouseControls = submitControls(greenhouse);
-    expect(greenhouseControls.length).toBeGreaterThan(0);
-    expect(greenhouseControls.some(c => /submit application/i.test(c))).toBe(true);
     expect(submitControls(revolut)).toEqual([]);
+
+    const allSubmitControls: Array<{ portalId: string; control: string }> = [];
+    for (const entry of manifest.portals) {
+      const html = readFileSync(join(dir, entry.primaryFormFixture), "utf8");
+      const controls = submitControls(html);
+      if (entry.hasSubmitControl) {
+        expect(controls.length, `${entry.portalId} (${entry.primaryFormFixture}) should have a submit control`).toBeGreaterThan(0);
+        expect(controls.some(c => /submit/i.test(c)), `${entry.portalId} submit control should read Submit`).toBe(true);
+        for (const control of controls) allSubmitControls.push({ portalId: entry.portalId, control });
+      }
+    }
+    expect(allSubmitControls.length).toBeGreaterThanOrEqual(5);
+
     const content = readFileSync(join(dir, "../src/content.ts"), "utf8");
     const popup = readFileSync(join(dir, "../src/popup.ts"), "utf8");
     const fill = readFileSync(join(dir, "../src/fill.ts"), "utf8");
@@ -104,13 +117,13 @@ describe("invented open answers are not the applicant's words", () => {
     expect(popup).not.toContain("generateTailoredDraft");
     expect(fill).not.toContain("requestSubmit");
     expect(fill).not.toContain('type="submit"');
-    for (const control of greenhouseControls) {
+    for (const { portalId, control } of allSubmitControls) {
       for (const kind of KINDS) {
         const offer = openAnswerFill({ label: LABELS[kind], companyName: "Northwind" });
-        expect(offer.filled).toBe(false);
-        expect(offer.text).toBe("");
-        expect(control.includes("Submit")).toBe(true);
-        expect(offer.text).not.toBe("Submit application");
+        expect(offer.filled, `${portalId}:${kind}`).toBe(false);
+        expect(offer.text, `${portalId}:${kind}`).toBe("");
+        expect(/submit/i.test(control), `${portalId} control`).toBe(true);
+        expect(offer.text).not.toMatch(/submit application/i);
       }
     }
   });

@@ -1,0 +1,236 @@
+<!-- https://career4.successfactors.com/career?company=northwind&career_ns=job_application&career_job_req_id=2048
+     sanitized application form fixture: markup, collapsible section toggles, and embedded frame only
+     (no personal data, tracking scripts, auth tokens, or external assets). Test data for test/dom-runner.ts. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Northwind — Cloud Infrastructure Engineer — SAP SuccessFactors</title>
+  <style>
+    body { font: 14px/1.45 system-ui, -apple-system, sans-serif; color: #1f2937; background: #f3f4f6; margin: 0; padding: 20px; }
+    #career_ns { max-width: 780px; margin: 0 auto; background: #fff; border: 1px solid #d1d5db; border-radius: 8px; padding: 20px 24px; }
+    .sf-header { border-bottom: 1px solid #e5e7eb; padding-bottom: 12px; margin-bottom: 16px; }
+    .sf-header h1 { margin: 0 0 4px; font-size: 20px; }
+    .sf-step-bar { font-size: 12px; color: #4b5563; }
+    .sf-section { border: 1px solid #e5e7eb; border-radius: 6px; margin-bottom: 14px; overflow: hidden; }
+    .sf-section-toggle { width: 100%; text-align: left; background: #f8fafc; border: 0; border-bottom: 1px solid #e5e7eb; padding: 10px 14px; font-weight: 600; font-size: 14px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
+    .sf-section-body { padding: 14px; }
+    .sf-field { margin: 10px 0; }
+    .sf-field label, .sf-label { display: block; font-weight: 500; margin-bottom: 4px; }
+    .required { color: #dc2626; margin-left: 2px; }
+    input[type="text"], input[type="email"], input[type="tel"], input[type="url"], select, textarea {
+      width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font: inherit;
+    }
+    textarea { min-height: 76px; }
+    .sf-upload { border: 1px dashed #9ca3af; border-radius: 5px; padding: 10px 12px; background: #f8fafc; }
+    #sf-embedded-frame { width: 100%; height: 220px; border: 1px solid #e5e7eb; border-radius: 5px; background: #fff; }
+    .sf-actions { margin-top: 18px; padding-top: 14px; border-top: 1px solid #e5e7eb; display: flex; justify-content: flex-end; }
+    .sf-btn-primary { background: #0a6ed1; color: #fff; border: 0; border-radius: 5px; padding: 9px 18px; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="career_ns" class="rcmApplication" data-successfactors="true">
+    <header class="sf-header">
+      <h1>Cloud Infrastructure Engineer</h1>
+      <div class="sf-step-bar">Step 2 of 3 · Job Application · Northwind</div>
+    </header>
+
+    <form id="sf-application-form" action="#" method="post" novalidate>
+      <!-- Section 1: My Documents (expanded) -->
+      <section class="sf-section">
+        <button type="button" class="sf-section-toggle" id="sf-toggle-docs" aria-expanded="true" aria-controls="sf-sec-docs">
+          <span>My Documents</span><span aria-hidden="true">-</span>
+        </button>
+        <div id="sf-sec-docs" class="sf-section-body">
+          <div class="sf-field">
+            <div class="sf-label">Resume / CV<span class="required" aria-hidden="true">*</span></div>
+            <div class="sf-upload" id="sf-resume-box">
+              <button type="button" aria-label="Upload Resume">Browse</button>
+              <input id="sf-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required style="display:none" aria-hidden="true" tabindex="-1">
+            </div>
+          </div>
+          <div class="sf-field">
+            <div class="sf-label">Cover Letter</div>
+            <div class="sf-upload" id="sf-cover-box">
+              <button type="button" aria-label="Upload Cover Letter">Browse</button>
+              <input id="sf-cover" name="coverLetter" type="file" accept=".pdf,.doc,.docx" style="display:none" aria-hidden="true" tabindex="-1">
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Profile Information (expanded) -->
+      <section class="sf-section">
+        <button type="button" class="sf-section-toggle" id="sf-toggle-profile" aria-expanded="true" aria-controls="sf-sec-profile">
+          <span>Profile Information</span><span aria-hidden="true">-</span>
+        </button>
+        <div id="sf-sec-profile" class="sf-section-body">
+          <div class="sf-field">
+            <label for="sf-first-name">First Name<span class="required" aria-hidden="true">*</span></label>
+            <input id="sf-first-name" name="firstName" type="text" autocomplete="given-name" required>
+          </div>
+          <div class="sf-field">
+            <label for="sf-last-name">Last Name<span class="required" aria-hidden="true">*</span></label>
+            <input id="sf-last-name" name="lastName" type="text" autocomplete="family-name" required>
+          </div>
+          <div class="sf-field">
+            <label for="sf-email">Email<span class="required" aria-hidden="true">*</span></label>
+            <input id="sf-email" name="contactEmail" type="email" autocomplete="email" required>
+          </div>
+          <div class="sf-field">
+            <label for="sf-phone">Phone</label>
+            <input id="sf-phone" name="cellPhone" type="tel" autocomplete="tel">
+          </div>
+          <div class="sf-field">
+            <label for="sf-country">Country</label>
+            <select id="sf-country" name="country" autocomplete="country-name">
+              <option value="">Select...</option>
+              <option value="US">United States</option>
+              <option value="CA">Canada</option>
+              <option value="GB">United Kingdom</option>
+            </select>
+          </div>
+          <div class="sf-field">
+            <label for="sf-linkedin">LinkedIn Profile</label>
+            <input id="sf-linkedin" name="linkedinUrl" type="url">
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Job-Specific Questions (starts collapsed to exercise collapsible section toggle stub) -->
+      <section class="sf-section">
+        <button type="button" class="sf-section-toggle" id="sf-toggle-questions" aria-expanded="false" aria-controls="sf-sec-questions">
+          <span>Job-Specific Questions</span><span aria-hidden="true">+</span>
+        </button>
+        <div id="sf-sec-questions" class="sf-section-body" hidden>
+          <div class="sf-field">
+            <label for="sf-spons">Do you require visa sponsorship?<span class="required" aria-hidden="true">*</span></label>
+            <select id="sf-spons" name="q_visa_sponsorship" required>
+              <option value="">Select...</option>
+              <option value="Yes">Yes</option>
+              <option value="No">No</option>
+            </select>
+          </div>
+          <div class="sf-field">
+            <fieldset>
+              <legend>Are you open to relocation for this role?</legend>
+              <label><input type="radio" name="q_relocation" value="Yes"> Yes</label>
+              <label><input type="radio" name="q_relocation" value="No"> No</label>
+            </fieldset>
+          </div>
+          <div class="sf-field">
+            <label for="sf-start">When is the earliest you would want to start working with us?</label>
+            <input id="sf-start" name="q_start_date" type="text">
+          </div>
+          <div class="sf-field">
+            <label for="sf-interviewed">Have you ever interviewed at Northwind before?</label>
+            <select id="sf-interviewed" name="q_interviewed_before">
+              <option value="">Select...</option>
+              <option value="Yes">Yes</option>
+              <option value="No">No</option>
+            </select>
+          </div>
+          <div class="sf-field">
+            <label for="sf-why">Why Northwind?</label>
+            <textarea id="sf-why" name="q_why_company"></textarea>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 4: Embedded Additional Questions Frame (SuccessFactors embedded frame idiom) -->
+      <section class="sf-section">
+        <button type="button" class="sf-section-toggle" id="sf-toggle-embedded" aria-expanded="true" aria-controls="sf-sec-embedded">
+          <span>Work Arrangement</span><span aria-hidden="true">-</span>
+        </button>
+        <div id="sf-sec-embedded" class="sf-section-body">
+          <iframe id="sf-embedded-frame" title="SAP SuccessFactors Embedded Questions"></iframe>
+        </div>
+      </section>
+
+      <!-- Section 5: Equal Opportunity (expanded) -->
+      <section class="sf-section">
+        <button type="button" class="sf-section-toggle" id="sf-toggle-eeo" aria-expanded="true" aria-controls="sf-sec-eeo">
+          <span>Equal Opportunity (Voluntary)</span><span aria-hidden="true">-</span>
+        </button>
+        <div id="sf-sec-eeo" class="sf-section-body">
+          <div class="sf-field">
+            <label for="sf-gender">Gender</label>
+            <select id="sf-gender" name="eeo_gender">
+              <option value="">Select...</option>
+              <option value="Female">Female</option>
+              <option value="Male">Male</option>
+              <option value="Decline to self-identify">Decline to self-identify</option>
+            </select>
+          </div>
+          <div class="sf-field">
+            <label for="sf-veteran">Veteran Status</label>
+            <select id="sf-veteran" name="eeo_veteran">
+              <option value="">Select...</option>
+              <option value="I am not a protected veteran">I am not a protected veteran</option>
+              <option value="Decline to self-identify">Decline to self-identify</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <div class="sf-actions">
+        <button type="submit" id="sf-submit" class="sf-btn-primary">Submit Application</button>
+      </div>
+    </form>
+  </div>
+
+  <template id="sf-embedded-template">
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <title>Work Arrangement</title>
+      <style>
+        body { font: 14px/1.45 system-ui, -apple-system, sans-serif; color: #1f2937; margin: 12px; }
+        .sf-field { margin: 10px 0; }
+        label { display: block; font-weight: 500; margin-bottom: 4px; }
+        input[type="text"], select { width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font: inherit; }
+      </style>
+    </head>
+    <body>
+      <form id="sf-embedded-form" action="#" novalidate>
+        <div class="sf-field">
+          <label for="sf-inperson">Are you open to working in-person in one of our offices?</label>
+          <select id="sf-inperson" name="q_in_person">
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+        <div class="sf-field">
+          <label for="sf-work-address">What is the address from which you plan on working?</label>
+          <input id="sf-work-address" name="q_work_location" type="text">
+        </div>
+      </form>
+    </body>
+    </html>
+  </template>
+
+  <script>
+    // Minimal interaction stub for SuccessFactors collapsible sections and offline embedded frame.
+    (function () {
+      document.querySelectorAll(".sf-section-toggle").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var targetId = btn.getAttribute("aria-controls");
+          var body = targetId ? document.getElementById(targetId) : null;
+          if (!body) return;
+          var nextExpanded = btn.getAttribute("aria-expanded") !== "true";
+          btn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+          body.hidden = !nextExpanded;
+          var indicator = btn.querySelector('[aria-hidden="true"]');
+          if (indicator) indicator.textContent = nextExpanded ? "-" : "+";
+        });
+      });
+
+      var tpl = document.getElementById("sf-embedded-template");
+      var frame = document.getElementById("sf-embedded-frame");
+      if (tpl && frame) frame.srcdoc = tpl.innerHTML;
+    })();
+  </script>
+</body>
+</html>

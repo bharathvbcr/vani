@@ -18,6 +18,7 @@ import { carryMatches, observeRoots, runRounds, waitForQuiet } from "../src/roun
 import { type SimilarRequest, matchAll, settleBySimilarity } from "../src/similar";
 import type { ResumeFetch } from "../src/resume";
 import { panel } from "../src/pageui";
+import { detectPortal } from "../src/portal";
 
 const lines: string[] = [];
 let failed = 0;
@@ -1629,6 +1630,359 @@ async function greenhouseResumeFixture(): Promise<void> {
   frame.remove();
 }
 
+/** Shared helper for portal HTML fixture tests: loads an iframe by URL and returns its document. */
+async function loadFixtureFrame(id: string, src: string): Promise<{ frame: HTMLIFrameElement; doc: Document | null }> {
+  const frame = document.createElement("iframe");
+  frame.id = id;
+  frame.style.cssText = "width:960px;height:720px;border:1px solid #888";
+  const loaded = frameLoaded(frame);
+  frame.src = src;
+  document.body.append(frame);
+  await loaded;
+  return { frame, doc: loadedDocument(frame) };
+}
+
+/** Standard synthetic basics bank used across portal fixture scan/match/fill checks. */
+function portalBasicsBank(): Bank {
+  const basics = basicsFields({
+    first: "Test",
+    last: "Applicant",
+    email: "applicant@example.invalid",
+    phone: "+1 555 555 0100",
+    country: "United States",
+    linkedin: "https://www.linkedin.com/in/test-applicant",
+    github: "https://github.com/test-applicant",
+    website: "https://example.invalid",
+    "authorized-to-work": "Yes",
+    "visa-sponsorship": "No",
+    "open-to-relocation": "Yes",
+    "open-to-working-in-person": "Yes",
+    "interviewed-here-before": "No",
+    "earliest-start-date": "In two weeks",
+    "where-youll-work-from": "Testville, TX",
+  });
+  return mergeCapture(emptyBank(), [
+    ...basics,
+    { kind: "select", label: "Skills", name: "skills", autocomplete: "", automationId: "", options: ["Go", "TypeScript", "Kubernetes", "Rust"], required: false, multi: true, value: ["Go", "Rust"] },
+    { kind: "text", label: "Portfolio URL", name: "urls[Portfolio]", autocomplete: "", automationId: "", options: [], required: false, value: ["https://example.invalid/portfolio"] },
+  ], BASICS_HOST, NOW()).bank;
+}
+
+const FIXTURE_PDF = new TextEncoder().encode("%PDF-1.4\n%neutral test file\n%%EOF\n");
+const fixtureResumeSource = () => async (): Promise<ResumeFetch> => ({
+  ok: true,
+  name: "Resume_Test.pdf",
+  bytes: FIXTURE_PDF,
+  pickedAt: "2026-12-11T12:00:00Z",
+});
+
+// Sanitized Lever application form fixture (test/fixtures/lever-northwind-2026-12.html):
+// card questions, URL fields, hidden resume upload widget, portfolio upload exclusion, and submit safety.
+async function leverFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixture-lever", "fixtures/lever-northwind-2026-12.html");
+  if (!doc) {
+    check("lever fixture: loaded", false, "iframe document did not load");
+    frame.remove();
+    return;
+  }
+  let frameSubmits = 0;
+  doc.addEventListener("submit", e => { frameSubmits++; e.preventDefault(); }, true);
+  try {
+    const portal = detectPortal(doc, "https://jobs.lever.co/northwind/00000000-0000-4000-8000-000000000001/apply");
+    check("lever fixture: detectPortal identifies lever ATS", portal.id === "lever" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("lever fixture: scans all 17 fields with non-empty labels", refs.length === 17 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    const wantIntents: Record<string, string> = {
+      "Will you now or in the future require employment visa sponsorship?": "visa sponsorship",
+      "Are you legally authorized to work in the United States?": "authorized to work",
+      "Are you open to relocation for this role?": "open to relocation",
+      "When is the earliest you would want to start working with us?": "earliest start date",
+      "Current location": "where youll work from",
+    };
+    const wrongIntents = Object.entries(wantIntents)
+      .filter(([q, key]) => { const l = labels.find(x => x.startsWith(q)); return !l || intentOf(l) !== key; })
+      .map(([q]) => q);
+    check("lever fixture: recurring card questions resolve to expected intents", wrongIntents.length === 0, wrongIntents.join("; "));
+    const whyLabel = labels.find(l => l.startsWith("Why Northwind"));
+    check("lever fixture: Why Northwind is a motivation essay", !!whyLabel && motivationEssay(whyLabel), String(whyLabel));
+
+    const bank = portalBasicsBank();
+    const unmatched = refs.filter(r => r.info.kind !== "file" && !matchField(r.info, bank, "jobs.lever.co")).map(r => r.info.label);
+    check("lever fixture: only motivation essay and self-ID questions are unmatched",
+      JSON.stringify(unmatched) === JSON.stringify(["Why Northwind?", "Gender", "Veteran Status"]),
+      JSON.stringify(unmatched));
+
+    const out = await fillAll(refs, bank, "jobs.lever.co", { resume: fixtureResumeSource() });
+    const val = (id: string) => (doc.getElementById(id) as HTMLInputElement | HTMLSelectElement).value;
+    const resumeEl = doc.getElementById("resume-upload-input") as HTMLInputElement;
+    const portfolioEl = doc.getElementById("portfolio-upload-input") as HTMLInputElement;
+    const sponsNo = doc.querySelector<HTMLInputElement>('input[name="cards[c1a2b3][field0]"][value="No"]')!;
+    check("lever fixture: fillAll writes contact, URL, and card fields",
+      val("lever-first-name") === "Test" &&
+      val("lever-last-name") === "Applicant" &&
+      val("lever-email") === "applicant@example.invalid" &&
+      val("lever-linkedin") === "https://www.linkedin.com/in/test-applicant" &&
+      val("lever-github") === "https://github.com/test-applicant" &&
+      val("lever-portfolio-url") === "https://example.invalid/portfolio" &&
+      val("lever-auth") === "Yes" &&
+      val("lever-reloc") === "Yes" &&
+      sponsNo.checked === true,
+      JSON.stringify({ fn: val("lever-first-name"), li: val("lever-linkedin"), gh: val("lever-github"), auth: val("lever-auth"), sponsNo: sponsNo.checked }));
+    check("lever fixture: resume attaches PDF, outlines visible box, and portfolio file stays empty",
+      resumeEl.files?.length === 1 && resumeEl.files[0]!.name === "Resume_Test.pdf" &&
+      portfolioEl.files?.length === 0 &&
+      doc.getElementById("lever-resume-box")?.getAttribute("data-vani-fill") === "review" &&
+      out.some(o => o.filled && o.review && /resume/i.test(o.label)),
+      JSON.stringify({ resumeFiles: resumeEl.files?.length, portfolioFiles: portfolioEl.files?.length, mark: doc.getElementById("lever-resume-box")?.getAttribute("data-vani-fill") }));
+    check("lever fixture: never triggers submit", frameSubmits === 0, `frameSubmits=${frameSubmits}`);
+  } finally {
+    clearMarks(doc);
+    frame.remove();
+  }
+}
+
+// Sanitized Ashby application form fixture (test/fixtures/ashby-northwind-2026-12.html):
+// React comboboxes, multi-select pills, autofill-from-resume exclusion, cover letter exclusion, and resume upload.
+async function ashbyFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixture-ashby", "fixtures/ashby-northwind-2026-12.html");
+  if (!doc) {
+    check("ashby fixture: loaded", false, "iframe document did not load");
+    frame.remove();
+    return;
+  }
+  let frameSubmits = 0;
+  doc.addEventListener("submit", e => { frameSubmits++; e.preventDefault(); }, true);
+  try {
+    const portal = detectPortal(doc, "https://jobs.ashbyhq.com/northwind/00000000-0000-4000-8000-000000000002/application");
+    check("ashby fixture: detectPortal identifies ashby ATS", portal.id === "ashby" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("ashby fixture: scans >=15 fields with no blank labels", refs.length >= 15 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    const countryRef = refs.find(r => r.info.label === "Country");
+    const skillsRef = refs.find(r => r.info.label === "Skills");
+    check("ashby fixture: React combobox and multi-select pill widget are detected",
+      countryRef?.widget === "combobox" && skillsRef?.widget === "combobox" && skillsRef.info.multi === true,
+      JSON.stringify({ country: countryRef?.widget, skills: skillsRef?.widget, multi: skillsRef?.info.multi }));
+
+    const wantIntents: Record<string, string> = {
+      "Do you require visa sponsorship?": "visa sponsorship",
+      "Are you open to relocation for this role?": "open to relocation",
+      "When is the earliest you would want to start working with us?": "earliest start date",
+    };
+    const wrongIntents = Object.entries(wantIntents)
+      .filter(([q, key]) => { const l = labels.find(x => x.startsWith(q)); return !l || intentOf(l) !== key; })
+      .map(([q]) => q);
+    check("ashby fixture: recurring questions resolve to expected intents", wrongIntents.length === 0, wrongIntents.join("; "));
+    const whyLabel = labels.find(l => l.startsWith("Why Northwind"));
+    check("ashby fixture: Why Northwind is a motivation essay", !!whyLabel && motivationEssay(whyLabel), String(whyLabel));
+
+    const bank = portalBasicsBank();
+    const out = await fillAll(refs, bank, "jobs.ashbyhq.com", { resume: fixtureResumeSource() });
+    const countryShown = doc.querySelector('[data-ashby-combo="single"] .select__single-value')?.textContent?.trim();
+    const sponsShown = doc.querySelectorAll('[data-ashby-combo="single"] .select__single-value')[1]?.textContent?.trim();
+    const skillPills = Array.from(doc.querySelectorAll(".select__multi-value__label")).map(n => n.textContent?.trim()).sort();
+    const relocYes = doc.querySelector('[role="radiogroup"] [role="radio"]')?.getAttribute("aria-checked");
+    check("ashby fixture: fillAll drives React comboboxes, multi-select pills, and ARIA radios",
+      (doc.getElementById("ashby-first-name") as HTMLInputElement).value === "Test" &&
+      countryShown === "United States" &&
+      sponsShown === "No" &&
+      JSON.stringify(skillPills) === JSON.stringify(["Go", "Rust"]) &&
+      relocYes === "true",
+      JSON.stringify({ countryShown, sponsShown, skillPills, relocYes }));
+
+    const autofillEl = doc.getElementById("ashby-autofill") as HTMLInputElement;
+    const resumeEl = doc.getElementById("ashby-resume") as HTMLInputElement;
+    const coverEl = doc.getElementById("ashby-cover") as HTMLInputElement;
+    const ashbyResumeMark = doc.querySelector('#ashby-resume-box[data-vani-fill="review"], label[for="ashby-resume"][data-vani-fill="review"]');
+    check("ashby fixture: resume attaches PDF while autofill-from-resume and cover letter stay empty",
+      resumeEl.files?.length === 1 && resumeEl.files[0]!.name === "Resume_Test.pdf" &&
+      autofillEl.files?.length === 0 && coverEl.files?.length === 0 &&
+      ashbyResumeMark !== null &&
+      out.some(o => /resume/i.test(o.label) && o.filled && o.review),
+      JSON.stringify({ resume: resumeEl.files?.length, autofill: autofillEl.files?.length, cover: coverEl.files?.length, mark: ashbyResumeMark?.tagName ?? null, labels: out.filter(o => o.filled).map(o => o.label) }));
+    check("ashby fixture: never triggers submit", frameSubmits === 0, `frameSubmits=${frameSubmits}`);
+  } finally {
+    clearMarks(doc);
+    frame.remove();
+  }
+}
+
+// Sanitized iCIMS application form fixture (test/fixtures/icims-northwind-2026-12.html):
+// nested same-origin iframe, field scan/match/fill across frame boundary, and hidden resume upload.
+async function icimsFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixture-icims", "fixtures/icims-northwind-2026-12.html");
+  if (!doc) {
+    check("icims fixture: loaded", false, "iframe document did not load");
+    frame.remove();
+    return;
+  }
+  // Wait for the nested iCIMS content iframe populated from its inline template.
+  const nested = doc.getElementById("icims_content_iframe") as HTMLIFrameElement | null;
+  if (nested && !nested.contentDocument?.getElementById("icims_form")) {
+    await frameLoaded(nested);
+  }
+  const innerDoc = nested ? loadedDocument(nested) : null;
+  if (!innerDoc) {
+    check("icims fixture: nested content iframe loaded", false, "nested iframe document did not load");
+    frame.remove();
+    return;
+  }
+  let frameSubmits = 0;
+  innerDoc.addEventListener("submit", e => { frameSubmits++; e.preventDefault(); }, true);
+  try {
+    const portal = detectPortal(doc, "https://careers-northwind.icims.com/jobs/1042/candidate");
+    check("icims fixture: detectPortal identifies icims ATS", portal.id === "icims" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("icims fixture: scanForm traverses nested iframe and finds all 12 fields", refs.length === 12 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    const wantIntents: Record<string, string> = {
+      "Are you legally authorized to work in the United States?": "authorized to work",
+      "Do you require visa sponsorship?": "visa sponsorship",
+      "Are you open to relocation for this role?": "open to relocation",
+      "When is the earliest you would want to start working with us?": "earliest start date",
+    };
+    const wrongIntents = Object.entries(wantIntents)
+      .filter(([q, key]) => { const l = labels.find(x => x.startsWith(q)); return !l || intentOf(l) !== key; })
+      .map(([q]) => q);
+    check("icims fixture: nested iframe questions resolve to expected intents", wrongIntents.length === 0, wrongIntents.join("; "));
+    const whyLabel = labels.find(l => l.startsWith("Why Northwind"));
+    check("icims fixture: Why Northwind is a motivation essay", !!whyLabel && motivationEssay(whyLabel), String(whyLabel));
+
+    const bank = portalBasicsBank();
+    const unmatched = refs.filter(r => r.info.kind !== "file" && !matchField(r.info, bank, "careers-northwind.icims.com")).map(r => r.info.label);
+    check("icims fixture: only motivation essay and self-ID questions are unmatched",
+      JSON.stringify(unmatched) === JSON.stringify(["Why Northwind?", "Gender"]),
+      JSON.stringify(unmatched));
+
+    await fillAll(refs, bank, "careers-northwind.icims.com", { resume: fixtureResumeSource() });
+    const val = (id: string) => (innerDoc.getElementById(id) as HTMLInputElement | HTMLSelectElement).value;
+    const resumeEl = innerDoc.getElementById("icims-resume") as HTMLInputElement;
+    const sponsNo = innerDoc.querySelector<HTMLInputElement>('input[name="rcf_sponsorship"][value="No"]')!;
+    check("icims fixture: fillAll fills nested iframe contact, select, and radio fields",
+      val("icims-first-name") === "Test" &&
+      val("icims-last-name") === "Applicant" &&
+      val("icims-email") === "applicant@example.invalid" &&
+      val("icims-auth") === "Yes" &&
+      val("icims-reloc") === "Yes" &&
+      sponsNo.checked === true,
+      JSON.stringify({ fn: val("icims-first-name"), auth: val("icims-auth"), reloc: val("icims-reloc"), sponsNo: sponsNo.checked }));
+    const icimsResumeMark = innerDoc.querySelector('#icims-resume-box[data-vani-fill="review"], #icims-resume-box [data-vani-fill="review"], #icims-resume-label[data-vani-fill="review"]');
+    check("icims fixture: resume attaches PDF inside nested iframe and outlines visible box",
+      resumeEl.files?.length === 1 && resumeEl.files[0]!.name === "Resume_Test.pdf" &&
+      icimsResumeMark !== null,
+      JSON.stringify({ files: resumeEl.files?.length, mark: icimsResumeMark?.id ?? null }));
+    check("icims fixture: never triggers submit", frameSubmits === 0, `frameSubmits=${frameSubmits}`);
+  } finally {
+    clearMarks(doc);
+    clearMarks(innerDoc);
+    frame.remove();
+  }
+}
+
+// Sanitized SAP SuccessFactors application form fixture (test/fixtures/successfactors-northwind-2026-12.html):
+// collapsible sections with inline toggle stub, embedded same-origin frame, and hidden resume upload.
+async function successFactorsFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixture-sf", "fixtures/successfactors-northwind-2026-12.html");
+  if (!doc) {
+    check("successfactors fixture: loaded", false, "iframe document did not load");
+    frame.remove();
+    return;
+  }
+  const embedded = doc.getElementById("sf-embedded-frame") as HTMLIFrameElement | null;
+  if (embedded && !embedded.contentDocument?.getElementById("sf-embedded-form")) {
+    await frameLoaded(embedded);
+  }
+  const innerDoc = embedded ? loadedDocument(embedded) : null;
+  if (!innerDoc) {
+    check("successfactors fixture: embedded frame loaded", false, "embedded iframe document did not load");
+    frame.remove();
+    return;
+  }
+  let frameSubmits = 0;
+  doc.addEventListener("submit", e => { frameSubmits++; e.preventDefault(); }, true);
+  try {
+    const portal = detectPortal(doc, "https://career4.successfactors.com/career?company=northwind&career_ns=job_application&career_job_req_id=2048");
+    check("successfactors fixture: detectPortal identifies successfactors ATS", portal.id === "successfactors" && portal.isATS && !portal.isJobBoard && portal.isMultiStep, JSON.stringify(portal));
+
+    // Before expanding the collapsed Job-Specific Questions section, its fields are hidden from scanForm.
+    const collapsedRefs = scanForm(doc).refs;
+    check("successfactors fixture: collapsed section fields are hidden before toggle",
+      collapsedRefs.length === 12 && !collapsedRefs.some(r => r.info.label.startsWith("Do you require visa sponsorship")),
+      `${collapsedRefs.length}: ${collapsedRefs.map(r => r.info.label).join(" | ")}`);
+
+    // Toggle the collapsible section open using the inline interaction stub.
+    const toggleBtn = doc.getElementById("sf-toggle-questions") as HTMLButtonElement;
+    toggleBtn.click();
+    check("successfactors fixture: section toggle expands Job-Specific Questions",
+      toggleBtn.getAttribute("aria-expanded") === "true" && doc.getElementById("sf-sec-questions")?.hidden === false);
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("successfactors fixture: after expanding section, scans all 17 fields across main doc and embedded frame",
+      refs.length === 17 && !labels.includes(""),
+      `${refs.length}: ${labels.join(" | ")}`);
+
+    const wantIntents: Record<string, string> = {
+      "Do you require visa sponsorship?": "visa sponsorship",
+      "Are you open to relocation for this role?": "open to relocation",
+      "When is the earliest you would want to start working with us?": "earliest start date",
+      "Have you ever interviewed at Northwind before?": "interviewed here before",
+      "Are you open to working in-person in one of our offices?": "open to working in person",
+      "What is the address from which you plan on working?": "where youll work from",
+    };
+    const wrongIntents = Object.entries(wantIntents)
+      .filter(([q, key]) => { const l = labels.find(x => x.startsWith(q)); return !l || intentOf(l) !== key; })
+      .map(([q]) => q);
+    check("successfactors fixture: section and embedded-frame questions resolve to expected intents", wrongIntents.length === 0, wrongIntents.join("; "));
+    const whyLabel = labels.find(l => l.startsWith("Why Northwind"));
+    check("successfactors fixture: Why Northwind is a motivation essay", !!whyLabel && motivationEssay(whyLabel), String(whyLabel));
+
+    const bank = portalBasicsBank();
+    const unmatched = refs.filter(r => r.info.kind !== "file" && !matchField(r.info, bank, "career4.successfactors.com")).map(r => r.info.label);
+    check("successfactors fixture: only motivation essay and self-ID questions are unmatched",
+      JSON.stringify(unmatched) === JSON.stringify(["Why Northwind?", "Gender", "Veteran Status"]),
+      JSON.stringify(unmatched));
+
+    await fillAll(refs, bank, "career4.successfactors.com", { resume: fixtureResumeSource() });
+    const val = (d: Document, id: string) => (d.getElementById(id) as HTMLInputElement | HTMLSelectElement).value;
+    const resumeEl = doc.getElementById("sf-resume") as HTMLInputElement;
+    const coverEl = doc.getElementById("sf-cover") as HTMLInputElement;
+    const relocYes = doc.querySelector<HTMLInputElement>('input[name="q_relocation"][value="Yes"]')!;
+    check("successfactors fixture: fillAll fills profile, expanded section, and embedded frame fields",
+      val(doc, "sf-first-name") === "Test" &&
+      val(doc, "sf-country") === "US" &&
+      val(doc, "sf-spons") === "No" &&
+      relocYes.checked === true &&
+      val(doc, "sf-interviewed") === "No" &&
+      val(innerDoc, "sf-inperson") === "Yes" &&
+      val(innerDoc, "sf-work-address") === "Testville, TX",
+      JSON.stringify({
+        fn: val(doc, "sf-first-name"),
+        country: val(doc, "sf-country"),
+        spons: val(doc, "sf-spons"),
+        inperson: val(innerDoc, "sf-inperson"),
+        addr: val(innerDoc, "sf-work-address"),
+      }));
+    check("successfactors fixture: resume attaches PDF while cover letter stays empty",
+      resumeEl.files?.length === 1 && resumeEl.files[0]!.name === "Resume_Test.pdf" &&
+      coverEl.files?.length === 0 &&
+      doc.getElementById("sf-resume-box")?.getAttribute("data-vani-fill") === "review",
+      JSON.stringify({ resume: resumeEl.files?.length, cover: coverEl.files?.length, mark: doc.getElementById("sf-resume-box")?.getAttribute("data-vani-fill") }));
+    check("successfactors fixture: never triggers submit", frameSubmits === 0, `frameSubmits=${frameSubmits}`);
+  } finally {
+    clearMarks(doc);
+    clearMarks(innerDoc);
+    frame.remove();
+  }
+}
+
 async function greenhouseScraperFixture(): Promise<void> {
   const frame = document.createElement("iframe");
   frame.style.cssText = "width:900px;height:400px";
@@ -2294,6 +2648,10 @@ async function main(): Promise<void> {
     ["dependent fields", dependentFields],
     ["dependent fields in a shadow root", dependentFieldsInShadow],
     ["platform-agnostic upload widgets", platformAgnosticUploadWidgets],
+    ["lever fixture", leverFixture],
+    ["ashby fixture", ashbyFixture],
+    ["icims fixture", icimsFixture],
+    ["successfactors fixture", successFactorsFixture],
   ] as const) {
     try { await fn(); } catch (e) { check(`${name} crashed`, false, e instanceof Error ? `${e.message}\n${e.stack}` : String(e)); }
   }

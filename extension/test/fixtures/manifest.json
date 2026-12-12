@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "baseDir": "extension/test",
+  "portals": [
+    {
+      "portalId": "greenhouse",
+      "name": "Greenhouse",
+      "manifestHostPatterns": [
+        "https://boards.greenhouse.io/*",
+        "https://job-boards.greenhouse.io/*",
+        "https://boards.eu.greenhouse.io/*",
+        "https://job-boards.eu.greenhouse.io/*"
+      ],
+      "sampleUrl": "https://job-boards.greenhouse.io/anthropic/jobs/4981828008",
+      "primaryFormFixture": "fixtures/greenhouse-anthropic-2026-10.html",
+      "fixtures": [
+        "fixtures/greenhouse-anthropic-2026-10.html"
+      ],
+      "minFields": 25,
+      "expectedIntents": [
+        "visa sponsorship",
+        "open to relocation",
+        "open to working in person",
+        "earliest start date",
+        "interviewed here before",
+        "where youll work from"
+      ],
+      "hasResumeUpload": true,
+      "hasSubmitControl": true
+    },
+    {
+      "portalId": "workday",
+      "name": "Workday",
+      "manifestHostPatterns": [
+        "https://*.myworkdayjobs.com/*",
+        "https://*.myworkdaysite.com/*"
+      ],
+      "sampleUrl": "https://wd5.myworkdayjobs.com/en-US/northwind/job/Austin/Engineer_R100/apply",
+      "primaryFormFixture": "workdayresume.html",
+      "fixtures": [
+        "workdayprompt.html",
+        "workdayentries.html",
+        "workdayresume.html"
+      ],
+      "minFields": 1,
+      "expectedIntents": [],
+      "hasResumeUpload": true,
+      "hasSubmitControl": false
+    },
+    {
+      "portalId": "lever",
+      "name": "Lever",
+      "manifestHostPatterns": [
+        "https://jobs.lever.co/*",
+        "https://jobs.eu.lever.co/*"
+      ],
+      "sampleUrl": "https://jobs.lever.co/northwind/00000000-0000-4000-8000-000000000001/apply",
+      "primaryFormFixture": "fixtures/lever-northwind-2026-12.html",
+      "fixtures": [
+        "fixtures/lever-northwind-2026-12.html"
+      ],
+      "minFields": 17,
+      "expectedIntents": [
+        "visa sponsorship",
+        "authorized to work",
+        "open to relocation",
+        "earliest start date",
+        "where youll work from"
+      ],
+      "hasResumeUpload": true,
+      "hasSubmitControl": true
+    },
+    {
+      "portalId": "ashby",
+      "name": "Ashby",
+      "manifestHostPatterns": [
+        "https://jobs.ashbyhq.com/*"
+      ],
+      "sampleUrl": "https://jobs.ashbyhq.com/northwind/00000000-0000-4000-8000-000000000002/application",
+      "primaryFormFixture": "fixtures/ashby-northwind-2026-12.html",
+      "fixtures": [
+        "fixtures/ashby-northwind-2026-12.html"
+      ],
+      "minFields": 15,
+      "expectedIntents": [
+        "visa sponsorship",
+        "open to relocation",
+        "earliest start date"
+      ],
+      "hasResumeUpload": true,
+      "hasSubmitControl": true
+    },
+    {
+      "portalId": "icims",
+      "name": "iCIMS",
+      "manifestHostPatterns": [
+        "https://*.icims.com/*"
+      ],
+      "sampleUrl": "https://careers-northwind.icims.com/jobs/1042/candidate",
+      "primaryFormFixture": "fixtures/icims-northwind-2026-12.html",
+      "fixtures": [
+        "fixtures/icims-northwind-2026-12.html"
+      ],
+      "minFields": 12,
+      "expectedIntents": [
+        "authorized to work",
+        "visa sponsorship",
+        "open to relocation",
+        "earliest start date"
+      ],
+      "hasResumeUpload": true,
+      "hasSubmitControl": true
+    },
+    {
+      "portalId": "successfactors",
+      "name": "SAP SuccessFactors",
+      "manifestHostPatterns": [
+        "https://*.successfactors.com/*",
+        "https://*.successfactors.eu/*",
+        "https://*.sapsf.com/*",
+        "https://*.sapsf.eu/*"
+      ],
+      "sampleUrl": "https://career4.successfactors.com/career?company=northwind&career_ns=job_application&career_job_req_id=2048",
+      "primaryFormFixture": "fixtures/successfactors-northwind-2026-12.html",
+      "fixtures": [
+        "fixtures/successfactors-northwind-2026-12.html"
+      ],
+      "minFields": 17,
+      "expectedIntents": [
+        "visa sponsorship",
+        "open to relocation",
+        "earliest start date",
+        "interviewed here before",
+        "open to working in person",
+        "where youll work from"
+      ],
+      "hasResumeUpload": true,
+      "hasSubmitControl": true
+    }
+  ]
+}

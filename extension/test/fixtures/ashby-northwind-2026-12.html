@@ -1,0 +1,269 @@
+<!-- https://jobs.ashbyhq.com/northwind/00000000-0000-4000-8000-000000000002/application sanitized application form fixture:
+     markup, labels, and minimal React-like combobox/multi-select pill stubs only (no personal data, tracking scripts, auth tokens, or external assets).
+     Test data for test/dom-runner.ts. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Northwind — Staff Platform Engineer — Ashby</title>
+  <style>
+    body { font: 14px/1.45 system-ui, -apple-system, sans-serif; color: #111827; background: #f8fafc; margin: 0; padding: 24px; }
+    .ashby-application-form-container { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 24px 28px; }
+    .ashby-job-posting-heading { margin: 0 0 6px; font-size: 22px; }
+    .ashby-subtitle { color: #64748b; font-size: 13px; margin-bottom: 20px; }
+    .ashby-application-form-field-entry { margin: 14px 0; }
+    .ashby-application-form-question-title { display: block; font-weight: 500; margin-bottom: 6px; }
+    .required { color: #dc2626; margin-left: 2px; }
+    input[type="text"], input[type="email"], input[type="tel"], input[type="url"], select, textarea {
+      width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit;
+    }
+    textarea { min-height: 80px; }
+    .dropzone, .ashby-upload-widget { border: 1px dashed #94a3b8; border-radius: 6px; padding: 12px 14px; background: #f8fafc; }
+    .select-container { position: relative; }
+    .select__control { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 38px; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; }
+    .select__value-container { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1; }
+    .select__single-value { font-size: 14px; color: #111827; }
+    .select__multi-value { display: inline-flex; align-items: center; gap: 4px; background: #e0f2fe; color: #0369a1; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+    .select__multi-value__remove { cursor: pointer; font-weight: 700; }
+    .select__control input[role="combobox"] { border: 0; outline: none; flex: 1; min-width: 80px; padding: 4px; width: auto; }
+    [role="listbox"] { border: 1px solid #cbd5e1; border-radius: 6px; margin-top: 4px; background: #fff; box-shadow: 0 4px 12px rgba(15, 23, 42, .08); }
+    [role="option"] { padding: 7px 10px; cursor: pointer; }
+    [role="option"]:hover, [role="option"][aria-selected="true"] { background: #eff6ff; }
+    .ashby-application-form-submit-button { margin-top: 20px; background: #4f46e5; color: #fff; border: 0; border-radius: 6px; padding: 10px 20px; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main class="ashby-application-form-container" data-ashby-embed="true">
+    <h1 class="ashby-job-posting-heading">Staff Platform Engineer</h1>
+    <div class="ashby-subtitle">Northwind · Remote (US) · Full-time</div>
+
+    <form id="ashby-form" class="ashby-application-form" action="#" method="post" novalidate>
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-autofill">Autofill from resume</label>
+        <div class="dropzone" id="ashby-autofill-box" role="button" tabindex="0">
+          Drag and drop your resume here to autofill
+          <input id="ashby-autofill" type="file" accept=".pdf,.doc,.docx" style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-resume">Resume<span class="required" aria-hidden="true">*</span></label>
+        <div class="ashby-upload-widget" id="ashby-resume-box">
+          <button type="button">Upload File</button>
+          <input id="ashby-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-cover">Cover Letter</label>
+        <div class="dropzone" id="ashby-cover-box" role="button" tabindex="0">
+          Drag and drop your cover letter here
+          <input id="ashby-cover" name="coverLetter" type="file" accept=".pdf,.doc,.docx" style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-first-name">First Name<span class="required" aria-hidden="true">*</span></label>
+        <input id="ashby-first-name" name="_systemfield_first_name" type="text" autocomplete="given-name" required>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-last-name">Last Name<span class="required" aria-hidden="true">*</span></label>
+        <input id="ashby-last-name" name="_systemfield_last_name" type="text" autocomplete="family-name" required>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-email">Email<span class="required" aria-hidden="true">*</span></label>
+        <input id="ashby-email" name="_systemfield_email" type="email" autocomplete="email" required>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-phone">Phone</label>
+        <input id="ashby-phone" name="_systemfield_phone" type="tel" autocomplete="tel">
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-linkedin">LinkedIn</label>
+        <input id="ashby-linkedin" name="linkedin_url" type="url">
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-website">Website</label>
+        <input id="ashby-website" name="website_url" type="url">
+      </div>
+
+      <!-- Ashby React single-select combobox -->
+      <div class="ashby-application-form-field-entry select-container" data-ashby-combo="single">
+        <label id="ashby-country-label" class="ashby-application-form-question-title" for="ashby-country">Country<span class="required" aria-hidden="true">*</span></label>
+        <div class="select__control">
+          <div class="select__value-container">
+            <div class="select__single-value"></div>
+            <input id="ashby-country" name="country" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ashby-country-list" aria-labelledby="ashby-country-label" autocomplete="off" placeholder="Select country...">
+          </div>
+        </div>
+        <div id="ashby-country-list" role="listbox" hidden>
+          <div role="option" aria-selected="false">United States</div>
+          <div role="option" aria-selected="false">Canada</div>
+          <div role="option" aria-selected="false">United Kingdom</div>
+          <div role="option" aria-selected="false">Germany</div>
+        </div>
+      </div>
+
+      <!-- Ashby React single-select combobox for visa sponsorship -->
+      <div class="ashby-application-form-field-entry select-container" data-ashby-combo="single">
+        <label id="ashby-spons-label" class="ashby-application-form-question-title" for="ashby-spons">Do you require visa sponsorship?<span class="required" aria-hidden="true">*</span></label>
+        <div class="select__control">
+          <div class="select__value-container">
+            <div class="select__single-value"></div>
+            <input id="ashby-spons" name="visa_sponsorship" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ashby-spons-list" aria-labelledby="ashby-spons-label" autocomplete="off" placeholder="Select...">
+          </div>
+        </div>
+        <div id="ashby-spons-list" role="listbox" hidden>
+          <div role="option" aria-selected="false">Yes</div>
+          <div role="option" aria-selected="false">No</div>
+        </div>
+      </div>
+
+      <!-- Ashby React multi-select pill input -->
+      <div class="ashby-application-form-field-entry select-container" data-ashby-combo="multi">
+        <label id="ashby-skills-label" class="ashby-application-form-question-title" for="ashby-skills">Skills</label>
+        <div class="select__control">
+          <div class="select__value-container select__value-container--is-multi">
+            <input id="ashby-skills" name="skills" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ashby-skills-list" aria-labelledby="ashby-skills-label" autocomplete="off" placeholder="Select skills...">
+          </div>
+        </div>
+        <div id="ashby-skills-list" role="listbox" aria-multiselectable="true" hidden>
+          <div role="option" aria-selected="false">Go</div>
+          <div role="option" aria-selected="false">TypeScript</div>
+          <div role="option" aria-selected="false">Kubernetes</div>
+          <div role="option" aria-selected="false">Rust</div>
+        </div>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <div id="ashby-reloc-label" class="ashby-application-form-question-title">Are you open to relocation for this role?</div>
+        <div role="radiogroup" aria-labelledby="ashby-reloc-label">
+          <div role="radio" aria-checked="false" tabindex="0">Yes</div>
+          <div role="radio" aria-checked="false" tabindex="0">No</div>
+        </div>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-start">When is the earliest you would want to start working with us?</label>
+        <input id="ashby-start" name="earliest_start" type="text">
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-why">Why Northwind?</label>
+        <textarea id="ashby-why" name="why_northwind"></textarea>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-gender">Gender</label>
+        <select id="ashby-gender" name="gender">
+          <option value="">Select...</option>
+          <option value="Female">Female</option>
+          <option value="Male">Male</option>
+          <option value="Decline to self-identify">Decline to self-identify</option>
+        </select>
+      </div>
+
+      <div class="ashby-application-form-field-entry">
+        <label class="ashby-application-form-question-title" for="ashby-veteran">Veteran Status</label>
+        <select id="ashby-veteran" name="veteran_status">
+          <option value="">Select...</option>
+          <option value="I am not a protected veteran">I am not a protected veteran</option>
+          <option value="Decline to self-identify">Decline to self-identify</option>
+        </select>
+      </div>
+
+      <button type="submit" id="ashby-submit" class="ashby-application-form-submit-button">Submit Application</button>
+    </form>
+  </main>
+
+  <script>
+    // Minimal interaction stub for Ashby React comboboxes, multi-select pills, and ARIA radio groups.
+    (function () {
+      document.querySelectorAll("[data-ashby-combo]").forEach(function (container) {
+        var mode = container.getAttribute("data-ashby-combo");
+        var input = container.querySelector('input[role="combobox"]');
+        var list = document.getElementById(input.getAttribute("aria-controls"));
+        var valueBox = container.querySelector(".select__value-container");
+        var singleVal = container.querySelector(".select__single-value");
+        var options = Array.prototype.slice.call(list.querySelectorAll('[role="option"]'));
+
+        function openList() {
+          list.hidden = false;
+          input.setAttribute("aria-expanded", "true");
+        }
+        function closeList() {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }
+        function filterList() {
+          var q = (input.value || "").trim().toLowerCase();
+          options.forEach(function (opt) {
+            opt.hidden = q !== "" && opt.textContent.toLowerCase().indexOf(q) === -1;
+          });
+        }
+
+        input.addEventListener("mousedown", openList);
+        input.addEventListener("click", openList);
+        input.addEventListener("focus", openList);
+        input.addEventListener("input", function () { openList(); filterList(); });
+        input.addEventListener("keydown", function (e) {
+          if (e.key === "Escape") closeList();
+          if (e.key === "ArrowDown") openList();
+        });
+
+        options.forEach(function (opt) {
+          opt.addEventListener("click", function () {
+            var label = opt.textContent.trim();
+            if (mode === "single") {
+              options.forEach(function (o) { o.setAttribute("aria-selected", o === opt ? "true" : "false"); });
+              if (singleVal) singleVal.textContent = label;
+              input.value = "";
+              closeList();
+            } else {
+              var existing = Array.prototype.slice.call(valueBox.querySelectorAll(".select__multi-value__label"))
+                .some(function (el) { return el.textContent.trim() === label; });
+              if (!existing) {
+                var pill = document.createElement("div");
+                pill.className = "select__multi-value pill";
+                var text = document.createElement("div");
+                text.className = "select__multi-value__label";
+                text.textContent = label;
+                var rm = document.createElement("div");
+                rm.className = "select__multi-value__remove";
+                rm.setAttribute("role", "button");
+                rm.setAttribute("aria-label", "Remove " + label);
+                rm.textContent = "x";
+                rm.addEventListener("click", function () {
+                  pill.remove();
+                  opt.setAttribute("aria-selected", "false");
+                });
+                pill.appendChild(text);
+                pill.appendChild(rm);
+                valueBox.insertBefore(pill, input);
+                opt.setAttribute("aria-selected", "true");
+              }
+              input.value = "";
+              filterList();
+              closeList();
+            }
+          });
+        });
+      });
+
+      document.querySelectorAll('[role="radiogroup"]').forEach(function (group) {
+        var radios = Array.prototype.slice.call(group.querySelectorAll('[role="radio"]'));
+        radios.forEach(function (radio) {
+          radio.addEventListener("click", function () {
+            radios.forEach(function (r) { r.setAttribute("aria-checked", r === radio ? "true" : "false"); });
+          });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
