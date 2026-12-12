@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
 )
@@ -75,14 +76,28 @@ const (
 	TeacherRejects
 )
 
-// TeacherViewOf is how the disagreement cells read one teacher row's role_fit
-// slot: TeacherWants for an answered reading among PositiveReadings,
+// TeacherViewOf is how the disagreement cells read one teacher row's fit slot:
+// domain_fit when answered with a valid domain_fit option, otherwise role_fit.
+// It returns TeacherWants for an answered reading among PositiveReadings,
 // TeacherRejects for any other answered reading but adjacent (a near miss is
-// no disagreement), TeacherUnread for a row without the slot, an unanswered
+// no disagreement), and TeacherUnread for a row without the slot, an unanswered
 // reading or an empty value.
 func TeacherViewOf(row TeacherRow) TeacherView {
-	sl, ok := row.Slots["role_fit"]
+	if sl, ok := row.Slots[jdtriage.SlotDomainFit]; ok && sl.Reading == string(decide.Answered) && jdtriage.ValidDomainFit(sl.Value) {
+		return TeacherViewOfSlot(row, jdtriage.SlotDomainFit)
+	}
+	return TeacherViewOfSlot(row, "role_fit")
+}
+
+// TeacherViewOfSlot reads a specific fit slot ("domain_fit" or "role_fit") from
+// row as a TeacherView. For domain_fit, values outside jdtriage.ValidDomainFit
+// are treated as TeacherUnread.
+func TeacherViewOfSlot(row TeacherRow, slot string) TeacherView {
+	sl, ok := row.Slots[slot]
 	if !ok || sl.Reading != string(decide.Answered) || sl.Value == "" {
+		return TeacherUnread
+	}
+	if slot == jdtriage.SlotDomainFit && !jdtriage.ValidDomainFit(sl.Value) {
 		return TeacherUnread
 	}
 	switch {

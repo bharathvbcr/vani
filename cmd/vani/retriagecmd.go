@@ -13,7 +13,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
-	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -257,8 +256,9 @@ func writeLeftDropped(e *env, got pipeline.PolicyReopen, dry bool) {
 // and the boards still on the watchlist.
 func reopenScope(cfg config.Config) pipeline.ReopenScope {
 	opts := jdtriage.SlotValues()
-	extra := jobcategory.DecideSlot()
-	opts[extra.Name] = extra.Options
+	for _, extra := range triageExtraSlots(cfg.Decide) {
+		opts[extra.Name] = extra.Options
+	}
 	return pipeline.ReopenScope{ModelID: triageModelID(cfg), Options: opts, Watched: pipeline.WatchedBy(cfg.Watchlist)}
 }
 

@@ -148,10 +148,12 @@ func (e *env) cmdRelevance(args []string) error {
 	eng := engineeringOf(b.snap)
 	sens := buildSensitivity(sampled, b.snap.Records, store, status, names, items, itemsErr, base, eng)
 	out.Sensitivity = &sens
-	// One setup (the open pool's Score inputs under the live weights) for both shadows.
+	// One setup (the open pool's Score inputs under the live weights) for all shadows.
 	setup, setupErr := e.newShadowSetup(b.snap)
 	shadow := buildSeniorityShadow(sampled, setup, setupErr)
 	out.SeniorityShadow = &shadow
+	dfShadow := buildDomainFitShadow(sampled, setup, setupErr, store, names)
+	out.DomainFitShadow = &dfShadow
 	weights := buildWeightShadow(sampled, setup, setupErr)
 	out.WeightShadow = &weights
 	if *whatIf != "" {
@@ -184,6 +186,7 @@ func (e *env) cmdRelevance(args []string) error {
 		}
 		fmt.Fprint(e.stdout, sens.Markdown())
 		fmt.Fprint(e.stdout, shadow.Markdown())
+		fmt.Fprint(e.stdout, dfShadow.Markdown())
 		fmt.Fprint(e.stdout, weights.Markdown())
 		if out.SummaryWhatIf != nil {
 			fmt.Fprint(e.stdout, out.SummaryWhatIf.Markdown())
@@ -290,6 +293,9 @@ type relevanceReply struct {
 	// SeniorityShadow is what sparing mismatch_seniority at some levels would
 	// do to the judged postings' order (measurement only).
 	SeniorityShadow *seniorityShadow `json:"seniority_shadow,omitempty"`
+	// DomainFitShadow compares the additive seniority-free domain_fit slot
+	// against v2 role_fit on owner would_apply labels (measurement only).
+	DomainFitShadow *domainFitShadow `json:"domain_fit_shadow,omitempty"`
 	// WeightShadow is what other additive weights or match shrink would do to
 	// the judged open postings' order, with the open pool's part coverage
 	// (measurement only).
