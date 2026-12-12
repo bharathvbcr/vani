@@ -9,7 +9,12 @@ final class ResumePageKeyTests: XCTestCase {
             let `in`: String
             let out: String?
         }
+        struct WorkdayCase: Decodable {
+            let `in`: String
+            let out: String
+        }
         let cases: [Case]
+        let workday_cases: [WorkdayCase]
     }
 
     func load() throws -> File {
@@ -26,6 +31,10 @@ final class ResumePageKeyTests: XCTestCase {
         for c in v.cases {
             XCTAssertEqual(ResumePageKey.pageKey(c.in), c.out, c.in)
             XCTAssertEqual(ResumePageKey.postingKey(c.in), c.out, "postingKey \(c.in)")
+        }
+        XCTAssertGreaterThan(v.workday_cases.count, 10, "workday vector list looks truncated")
+        for c in v.workday_cases {
+            XCTAssertEqual(ResumePageKey.postingKey(c.in), c.out, "workday postingKey \(c.in)")
         }
     }
 
