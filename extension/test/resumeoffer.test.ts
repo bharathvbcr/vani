@@ -364,3 +364,79 @@ describe("the one-click recent resume", () => {
     expect(calls).toBe(1);
   });
 });
+
+describe("per-posting dismissal and SPA route sync", () => {
+  const JOB_A = "https://boards.greenhouse.io/acme/jobs/1001";
+  const JOB_B = "https://boards.greenhouse.io/acme/jobs/2002";
+
+  test("dismissals are keyed by postingKey: Job A dismissed, Job B offered, return to Job A stays dismissed", async () => {
+    let href = JOB_A;
+    const h = harness({ url: () => href });
+
+    // Job A offered and dismissed
+    expect(h.offer.offerAfterFill(noResume)).toBe(true);
+    h.offer.dismiss();
+    expect(h.offer.dismissedFor(JOB_A)).toBe(true);
+    expect(h.offer.offerAfterFill(noResume)).toBe(false);
+
+    // SPA route change to Job B: offer is shown because Job B was not dismissed
+    href = JOB_B;
+    await h.offer.onRouteChange(JOB_B);
+    expect(h.offer.dismissedFor(JOB_B)).toBe(false);
+    expect(h.offer.offerAfterFill(noResume)).toBe(true);
+    expect(h.log.at(-1)).toBe(`ask: ${OFFER_TEXT}`);
+
+    // SPA route change back to Job A: hides Job B's bar and keeps Job A dismissed
+    href = JOB_A;
+    await h.offer.onRouteChange(JOB_A);
+    expect(h.log.at(-1)).toBe("hide");
+    expect(h.offer.dismissedFor(JOB_A)).toBe(true);
+    expect(h.offer.offerAfterFill(noResume)).toBe(false);
+  });
+
+  test("onRouteChange hides stale bar for Job A and attaches completed pending build when returning to Job A", async () => {
+    let href = JOB_A;
+    let statusA: "running" | "completed" = "running";
+    let consumed = false;
+    const fetchedUrls: string[] = [];
+
+    const h = harness({
+      url: () => href,
+      pollWait: async () => {
+        // Navigate away to Job B during the build poll
+        href = JOB_B;
+        await h.offer.onRouteChange(JOB_B);
+      },
+      startBuild: async () => ({ ok: true, postingKey: JOB_A, agentJobId: "job-a-1", status: "running" }),
+      buildStatus: async (url, opts) => {
+        if (url === JOB_A) {
+          if (opts?.consume) consumed = true;
+          return statusA === "running"
+            ? { found: true, postingKey: JOB_A, status: "running", kind: "resume", elapsedMs: 5000, what: "a resume for this job (not saved as a version)" }
+            : { found: true, postingKey: JOB_A, status: "completed", kind: "resume", name: "Resume_JobA.pdf", pickedAt: "2026-12-11T00:00:00Z", attached: false, pendingNotice: !consumed, notSaved: " Vani does not track this posting, so this resume was not saved as a version." };
+        }
+        return { found: false };
+      },
+      fetchSaved: async url => {
+        fetchedUrls.push(url);
+        return { ok: true, name: "Resume_JobA.pdf", bytes: PDF, pickedAt: "2026-12-11T00:00:00Z" };
+      },
+    });
+
+    await h.offer.build();
+    // Navigating to Job B hid Job A's busy bar and never attached to Job B
+    expect(h.log.at(-1)).toBe("hide");
+    expect(h.attached).toEqual([]);
+
+    // Background finishes Job A while user is on Job B, then user returns to Job A
+    statusA = "completed";
+    href = JOB_A;
+    await h.offer.onRouteChange(JOB_A);
+
+    expect(consumed).toBe(true);
+    expect(fetchedUrls).toEqual([JOB_A]);
+    expect(h.attached.length).toBe(1);
+    expect(h.attached[0]).toMatchObject({ ok: true, name: "Resume_JobA.pdf" });
+    expect(h.log.at(-1)).toMatch(/^ask: Attached Resume_JobA\.pdf \(yellow\)\./);
+  });
+});

@@ -341,6 +341,7 @@ describe("attack: rights", () => {
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
+    resumeSessionStatus: { type: "resumeSessionStatus", tabId: 3, expectedKey: "https://a.example/" },
     submitPage: { type: "submitPage", armed: true },
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
@@ -460,7 +461,7 @@ describe("attack round 2: an empty page URL is no URL", () => {
 
 describe("attack round 2: every tabId a popup names is checked as strictly as chrome.tabs.get needs", () => {
   const bad = [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2, 1e300, "3", null, {}];
-  for (const type of ["appliedSignal", "appliedPending", "appliedMark", "appliedDismiss", "frames"]) {
+  for (const type of ["appliedSignal", "appliedPending", "appliedMark", "appliedDismiss", "frames", "resumeSessionStatus"]) {
     test(type + " refuses a malformed tabId at the shape check", async () => {
       for (const tabId of bad) {
         expect([type, String(tabId), "error" in checkToBackground({ type, tabId })]).toEqual([type, String(tabId), true]);
@@ -473,4 +474,43 @@ describe("attack round 2: every tabId a popup names is checked as strictly as ch
       for (const tabId of [undefined, 0, 7]) expect([type, tabId, "error" in checkToBackground({ type, tabId })]).toEqual([type, tabId, false]);
     });
   }
+});
+
+describe("attack: resume session coordinator messages", () => {
+  const buildReq = { type: "resumeBuildStart", kind: "resume", request: { job: { company: "A", title: "T", description: "D" } } };
+
+  test("resumeBuildStart and resumeBuildStatus are page-only and block popup, extensionTab, and unknown senders", async () => {
+    for (const msg of [buildReq, { type: "resumeBuildStatus" }]) {
+      for (const s of [popup, extTab, { url: "https://evil.example/" }]) {
+        const r = await ask(msg, s);
+        expect(refused(r), msg.type).toBe(true);
+      }
+    }
+    expect(nativeSent).toEqual([]);
+  });
+
+  test("resumeBuildStart and resumeBuildStatus refuse cross-origin url and any tabId from pages", async () => {
+    for (const msg of [
+      { ...buildReq, url: "https://evil.example/jobs/1" },
+      { ...buildReq, tabId: 9 },
+      { type: "resumeBuildStatus", url: "https://evil.example/jobs/1" },
+      { type: "resumeBuildStatus", tabId: 9 },
+    ]) {
+      for (const s of [top, sub]) {
+        const r = await ask(msg, s);
+        expect(refused(r), JSON.stringify(msg)).toBe(true);
+      }
+    }
+    expect(nativeSent).toEqual([]);
+  });
+
+  test("resumeSessionStatus is popup/extensionTab-only and never leaks PDF bytes", async () => {
+    tabsById = [{ id: 3, url: "https://a.example/jobs/2" }];
+    for (const s of [top, sub, { url: "https://evil.example/" }]) {
+      expect(refused(await ask({ type: "resumeSessionStatus", tabId: 3, expectedKey: "https://a.example/jobs/1" }, s))).toBe(true);
+    }
+    const ok = await ask({ type: "resumeSessionStatus", tabId: 3, expectedKey: "https://a.example/jobs/1" }, extTab);
+    expect(ok.replies[0]).toMatchObject({ drifted: true, currentKey: "https://a.example/jobs/2" });
+    expect("pdf" in (ok.replies[0] as Record<string, unknown>)).toBe(false);
+  });
 });

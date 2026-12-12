@@ -3,6 +3,7 @@
 // before onchange runs; this extension tab stays open and uses the existing extensionTab sender rights
 // (messages.ts) to send resumePut / resumeInfo / resumePreview / resumeDelete / replaceBank directly.
 import type { ExtensionToBackground } from "./messages";
+import { isRecord } from "./guards";
 import { MAX_RESUME_BYTES, checkResumeName, isPdf, parseResumeInfo, parseResumeOpen, resumeKey, toBase64 } from "./resume";
 import { MAX_BANK_BYTES, parseBank } from "./bank";
 
@@ -73,8 +74,9 @@ export interface PickerController {
 export async function initPicker(env: PickerEnv): Promise<PickerController> {
   const { doc, send, confirmFn, closeTab } = env;
   const params = parsePickerParams(env.search);
-  const jobUrl = params.url;
-  const validJobKey = jobUrl ? resumeKey(jobUrl) : null;
+  let jobUrl = params.url;
+  let validJobKey = jobUrl ? resumeKey(jobUrl) : null;
+  let jobTitle = params.title;
   let shownKey: string | null = validJobKey;
   let mode: PickerMode = params.mode;
 
@@ -100,6 +102,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   const removeResumeBtn = byId<HTMLButtonElement>("remove-resume-btn");
   const resumeBanner = byId("resume-banner");
   const resumeBannerText = byId("resume-banner-text");
+  const resumeBannerAction = byId<HTMLButtonElement>("resume-banner-action");
   const closeTabBtn = byId<HTMLButtonElement>("close-tab-btn");
 
   const importDropzone = byId("import-dropzone");
@@ -109,10 +112,27 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   const importBannerText = byId("import-banner-text");
   const closeImportTabBtn = byId<HTMLButtonElement>("close-import-tab-btn");
 
-  function setBanner(el: HTMLElement, textEl: HTMLElement, msg: string, tone: "ok" | "error" | "info"): void {
+  function setBanner(
+    el: HTMLElement,
+    textEl: HTMLElement,
+    msg: string,
+    tone: "ok" | "error" | "info",
+    action?: { label: string; onClick: () => void },
+  ): void {
     textEl.textContent = msg;
     el.dataset.tone = tone;
     el.hidden = !msg;
+    if (el === resumeBanner && resumeBannerAction) {
+      if (action) {
+        resumeBannerAction.textContent = action.label;
+        resumeBannerAction.onclick = action.onClick;
+        resumeBannerAction.hidden = false;
+      } else {
+        resumeBannerAction.textContent = "";
+        resumeBannerAction.onclick = null;
+        resumeBannerAction.hidden = true;
+      }
+    }
   }
 
   function syncModeUi(): void {
@@ -123,7 +143,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     if (isResume) {
       doc.title = "Vani Apply — Attach Job Resume (PDF)";
       contextLabel.textContent = "Bound to job posting:";
-      contextValue.textContent = validJobKey ? formatJobContext(jobUrl, params.title) : "No job posting bound";
+      contextValue.textContent = validJobKey ? formatJobContext(jobUrl, jobTitle) : "No job posting bound";
       contextPill.hidden = false;
       switcherTitle.textContent = "Backup & Restore";
       switcherLinkText.textContent = "Switch to Import answers (JSON) mode";
@@ -146,11 +166,61 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   function setMode(next: PickerMode): void {
     mode = next;
     syncModeUi();
-    env.replaceUrl?.(buildPickerPath({ mode, url: jobUrl, tabId: params.tabId, title: params.title }));
+    env.replaceUrl?.(buildPickerPath({ mode, url: jobUrl, tabId: params.tabId, title: jobTitle }));
     if (mode === "resume" && validJobKey) void refreshResume();
   }
 
-  async function refreshResume(): Promise<void> {
+  function rebindTarget(nextUrl: string, nextKey: string, nextTitle?: string): void {
+    jobUrl = nextUrl;
+    validJobKey = nextKey;
+    shownKey = nextKey;
+    jobTitle = nextTitle;
+    syncModeUi();
+    env.replaceUrl?.(buildPickerPath({ mode, url: jobUrl, tabId: params.tabId, title: jobTitle }));
+    setBanner(resumeBanner, resumeBannerText, "", "info");
+    void refreshResume();
+  }
+
+  async function checkSourceTabDrift(): Promise<void> {
+    if (params.tabId === undefined || !validJobKey) return;
+    let raw: unknown;
+    try {
+      raw = await send<unknown>({
+        type: "resumeSessionStatus",
+        tabId: params.tabId,
+        expectedKey: validJobKey,
+      });
+    } catch {
+      return;
+    }
+    if (!isRecord(raw) || raw.drifted !== true) return;
+    const nextUrl = typeof raw.currentUrl === "string" ? raw.currentUrl : null;
+    const nextKey = typeof raw.currentKey === "string" && resumeKey(raw.currentKey) === raw.currentKey ? raw.currentKey : null;
+    const nextTitle = typeof raw.currentTitle === "string" && raw.currentTitle.trim() !== "" ? raw.currentTitle.trim().slice(0, 140) : undefined;
+    const pinnedLabel = formatJobContext(jobUrl, jobTitle);
+    if (nextUrl && nextKey) {
+      const nextLabel = formatJobContext(nextUrl, nextTitle);
+      setBanner(
+        resumeBanner,
+        resumeBannerText,
+        `Source tab navigated to ${nextLabel}. Still pinned to ${pinnedLabel}.`,
+        "info",
+        {
+          label: "Switch to new job",
+          onClick: () => rebindTarget(nextUrl, nextKey, nextTitle),
+        },
+      );
+    } else {
+      setBanner(
+        resumeBanner,
+        resumeBannerText,
+        `Source tab left this posting. Still pinned to ${pinnedLabel}.`,
+        "info",
+      );
+    }
+  }
+
+  async function refreshResume(opts: { preserveBanner?: boolean } = {}): Promise<void> {
     if (!jobUrl || !validJobKey) {
       choosePdfBtn.disabled = true;
       attachmentRow.hidden = true;
@@ -160,16 +230,15 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     choosePdfBtn.disabled = false;
     let info;
     try {
-      info = parseResumeInfo(await send<unknown>(
-        params.tabId === undefined
-          ? { type: "resumeInfo", url: jobUrl }
-          : { type: "resumeInfo", url: jobUrl, tabId: params.tabId },
-      ));
+      // Query by pinned jobUrl only (never pass tabId here) so source-tab navigation cannot silently swap shownKey.
+      info = parseResumeInfo(await send<unknown>({ type: "resumeInfo", url: jobUrl }));
     } catch (e) {
       info = { error: e instanceof Error ? e.message : String(e) };
     }
     shownKey = validJobKey;
+    let hasError = false;
     if ("error" in info) {
+      hasError = true;
       attachmentRow.hidden = true;
       const msg = /reachable/.test(info.error)
         ? "Needs the Vani Apply Mac app, which keeps the resume."
@@ -181,10 +250,12 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
         setBanner(resumeBanner, resumeBannerText, "More than one resume is saved on this page.", "info");
       }
     } else {
-      shownKey = info.key ?? validJobKey;
       const datePart = info.pickedAt ? `, chosen ${info.pickedAt.slice(0, 10)}` : "";
       resumeFileName.textContent = `${info.name} (${kb(info.bytes)}${datePart})`;
       attachmentRow.hidden = false;
+    }
+    if (!hasError && !opts.preserveBanner) {
+      await checkSourceTabDrift();
     }
   }
 
@@ -232,7 +303,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       resumeFileName.textContent = `${checkedName} (${kb(bytes.length)})`;
       attachmentRow.hidden = false;
       setBanner(resumeBanner, resumeBannerText, "Resume attached for this job posting.", "ok");
-      await refreshResume();
+      await refreshResume({ preserveBanner: true });
     } catch (e) {
       setBanner(resumeBanner, resumeBannerText, `Not attached: ${e instanceof Error ? e.message : String(e)}`, "error");
     } finally {
@@ -294,10 +365,10 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     viewResumeBtn.disabled = true;
     try {
       const key = shownKey ?? validJobKey;
+      // Omit tabId so preview opens the pinned posting key even if the source tab drifted.
       const r = parseResumeOpen(await send<unknown>({
         type: "resumePreview",
         key,
-        ...(params.tabId !== undefined ? { tabId: params.tabId } : {}),
       }));
       if ("ok" in r) {
         setBanner(resumeBanner, resumeBannerText, `Opened ${r.name} in Preview.`, "ok");
@@ -333,7 +404,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       }
       attachmentRow.hidden = true;
       setBanner(resumeBanner, resumeBannerText, "Resume removed from this job posting.", "info");
-      await refreshResume();
+      await refreshResume({ preserveBanner: true });
     } catch (e) {
       setBanner(resumeBanner, resumeBannerText, `Not removed: ${e instanceof Error ? e.message : String(e)}`, "error");
     } finally {
@@ -403,6 +474,10 @@ if (onPickerPage && typeof document !== "undefined" && typeof chrome !== "undefi
       replaceUrl: path => {
         try { window.history.replaceState(null, "", path); } catch { /* ignore */ }
       },
+    }).then(ctrl => {
+      window.addEventListener("focus", () => {
+        if (ctrl.getMode() === "resume") void ctrl.refreshResume();
+      });
     });
   }
 }

@@ -26,6 +26,11 @@ import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey 
 import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
+import {
+  type ResumeBuildSession,
+  type ResumeSessionStore,
+  createResumeSessionCoordinator,
+} from "./resumesession";
 import { coverKey, runCover } from "./cover";
 import { askWithin, budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
@@ -185,10 +190,11 @@ const NOTE_MS = 1_000;
 const BADGE_MS = 4_000;
 
 /** The tab the popup named, read here. A missing tab is null. The message's own URL is not used. */
-async function namedTab(tabId: number): Promise<{ id: number; url: string } | null> {
+async function namedTab(tabId: number): Promise<{ id: number; url: string; title?: string } | null> {
   try {
     const t = await chrome.tabs.get(tabId);
-    return { id: tabId, url: typeof t?.url === "string" ? t.url : "" };
+    const title = typeof t?.title === "string" && t.title.trim() !== "" ? t.title.trim().slice(0, 140) : undefined;
+    return { id: tabId, url: typeof t?.url === "string" ? t.url : "", ...(title ? { title } : {}) };
   } catch {
     return null;
   }
@@ -305,12 +311,16 @@ async function popupResumeInfo(tabId: number): Promise<unknown> {
 }
 
 /** The popup's View. No key: the active tab, then its one embed. A key that is no longer on the tab opens nothing. */
-async function popupResumePreview(key: string | undefined, tabId: number | undefined): Promise<unknown> {
+async function popupResumePreview(key: string | undefined, tabId: number | undefined, senderKind?: SenderContext["kind"]): Promise<unknown> {
+  const claimed = key && key.length > 0 ? key : undefined;
+  const open = async (url: string) => withoutResumeBytes(await runResume({ type: "resumeOpen", url }, native));
+  // The pinned picker extension tab omits tabId so it can preview its pinned posting key even if the source tab drifted.
+  if (tabId === undefined && claimed && senderKind === "extensionTab" && resumeKey(claimed) === claimed) {
+    return open(claimed);
+  }
   const tab = tabId !== undefined ? await namedTab(tabId) : await activeTab();
   if (!tab) return { found: false };
   const topKey = resumeKey(tab.url);
-  const claimed = key && key.length > 0 ? key : undefined;
-  const open = async (url: string) => withoutResumeBytes(await runResume({ type: "resumeOpen", url }, native));
   const finish = async (reply: unknown) => {
     await confirmOpened(tab.id, reply);
     return reply;
@@ -525,6 +535,37 @@ const submitStore: SubmitStore | undefined = chrome.storage.session
   : undefined;
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
+
+// Job-scoped resume tailoring sessions persisted in chrome.storage.session so multi-minute
+// builds survive SPA navigations, full-page loads, and MV3 service worker restarts.
+const RESUME_SESSIONS_KEY = "vani.resumeSessions";
+const resumeSessionStore: ResumeSessionStore | undefined = chrome.storage.session
+  ? {
+    load: async () => {
+      const r = (await chrome.storage.session!.get(RESUME_SESSIONS_KEY))[RESUME_SESSIONS_KEY];
+      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, ResumeBuildSession> : {};
+    },
+    save: records => chrome.storage.session!.set({ [RESUME_SESSIONS_KEY]: records }),
+  }
+  : undefined;
+
+export const resumeSessions = createResumeSessionCoordinator({
+  store: resumeSessionStore,
+  startJob: (kind, request) => native({ op: "jobStart", kind, request: sanitizeJobStartPayload(kind, request) }),
+  pollJob: job => native({ op: "jobResult", job }),
+  saveResume: (url, name, pdf) => runResume({ type: "resumePut", url, name, pdf }, native),
+  getTabUrl: async tabId => (await namedTab(tabId))?.url ?? null,
+  attachToTab: async (tabId, origin, file) => {
+    const r = await toFrames<FillReply>({
+      type: "attachResume",
+      name: file.name,
+      pdf: file.pdf,
+      pickedAt: file.pickedAt.slice(0, 40),
+    }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
+    return mergeFill(r);
+  },
+});
+void resumeSessions.recover().catch(() => undefined);
 
 /** Tabs currently in the middle of a top-level load (status === "loading"). */
 const tabLoading = new Set<number>();
@@ -1430,7 +1471,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         if (frame !== 0 && top && isMissingResume(r) && resumeKey(top)) return open(top);
         return withoutResumeBytes(r);
       }
-      return popupResumePreview(claimed(msg, "key"), ctx.tabId);
+      return popupResumePreview(claimed(msg, "key"), ctx.tabId, ctx.kind);
     }
     case "resumeShow": {
       // The page already holds this PDF (it just built or chose it). Check it before the host sees it.
@@ -1531,6 +1572,49 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return r.transportFailed.length > 0
         ? { outcomes: mergeFill(r), transportFailed: r.transportFailed, failed: r.failed }
         : { outcomes: mergeFill(r) };
+    }
+    case "resumeBuildStart": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) return { ok: false, error: "no tab", code: "bad_request" };
+      const origin = ctx.origin;
+      if (origin === null) return { ok: false, error: "no origin", code: "bad_request" };
+      const url = jobPageURL(ctx, msg);
+      if (typeof url !== "string") return { ok: false, error: url.error, code: url.code };
+      return resumeSessions.startBuild({
+        tabId,
+        originUrl: url,
+        origin,
+        kind: msg.kind,
+        request: msg.request,
+        ...(msg.what !== undefined ? { what: msg.what } : {}),
+        ...(msg.notSaved !== undefined ? { notSaved: msg.notSaved } : {}),
+      });
+    }
+    case "resumeBuildStatus": {
+      const url = jobPageURL(ctx, msg);
+      if (typeof url !== "string") return { found: false, error: url.error, code: url.code };
+      return resumeSessions.getStatus(url, { consume: msg.consume === true });
+    }
+    case "resumeSessionStatus": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) {
+        return { drifted: false, tabClosed: false, currentUrl: null, currentKey: null, currentTitle: null };
+      }
+      const tab = await namedTab(tabId);
+      if (!tab) {
+        return { drifted: false, tabClosed: true, currentUrl: null, currentKey: null, currentTitle: null };
+      }
+      const currentUrl = tab.url || null;
+      const currentKey = currentUrl ? resumeKey(currentUrl) : null;
+      const expectedKey = typeof msg.expectedKey === "string" && msg.expectedKey.length > 0 ? msg.expectedKey : undefined;
+      const drifted = expectedKey !== undefined && currentKey !== expectedKey;
+      return {
+        drifted,
+        tabClosed: false,
+        currentUrl,
+        currentKey,
+        currentTitle: tab.title ?? null,
+      };
     }
     default:
       // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.

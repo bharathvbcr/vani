@@ -87,6 +87,10 @@ export type PageToBackground =
   | { type: "resumePreview"; url?: string }
   | { type: "resumeShow"; name: string; pdf: string }
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
+  /** Start a background-managed resume tailoring build scoped to the sender's posting key. */
+  | { type: "resumeBuildStart"; kind: "resume" | "resumeJob"; request: object; url?: string; what?: string; notSaved?: string }
+  /** Query (and optionally consume pending completion notice for) a background resume build on the sender's posting key. */
+  | { type: "resumeBuildStatus"; url?: string; consume?: boolean }
   /**
    * The in-page panel's Fill: the tab-wide fill, for the sender's own tab (the browser says which; the message names none).
    * The reply carries counts only (FillCounts), never another frame's outcomes or labels. A fill already in flight in the tab refuses it.
@@ -135,6 +139,8 @@ export type ExtensionToBackground =
   | { type: "resumePut"; url: string; name: string; pdf: string }
   | { type: "resumeDelete"; url: string }
   | { type: "resumePreview"; key?: string; tabId?: number }
+  /** Query whether a source tab has navigated away from the picker's pinned posting key. Never returns PDF bytes. */
+  | { type: "resumeSessionStatus"; tabId?: number; expectedKey?: string }
   /**
    * Fill the active tab (or `tabId`) from the popup. The background claims the tab's fill gate, then asks each frame.
    * Refused, with no frames asked, when that tab already has a fill in flight.
@@ -255,6 +261,12 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumePreview: m => (m.key === undefined || (typeof m.key === "string" && m.key.length <= 2048)) && optTabId(m),
   resumeShow: m => typeof m.name === "string" && typeof m.pdf === "string",
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
+  resumeBuildStart: m => (m.kind === "resume" || m.kind === "resumeJob")
+    && isRecord(m.request)
+    && (m.what === undefined || (typeof m.what === "string" && m.what.length <= 200))
+    && (m.notSaved === undefined || (typeof m.notSaved === "string" && m.notSaved.length <= 400)),
+  resumeBuildStatus: m => optBool(m.consume),
+  resumeSessionStatus: m => optTabId(m) && (m.expectedKey === undefined || (typeof m.expectedKey === "string" && m.expectedKey.length <= MAX_JOB_URL)),
   fillSettled: () => true,
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
   submitPage: m => optBool(m.armed) && optTabId(m),
@@ -331,6 +343,7 @@ export const MAX_JOB_URL = 2048;
 export const PAGE_URL_TYPES: ReadonlySet<string> = new Set([
   "appliedSignal", "jobRow", "jobKey",
   "coverGet", "resumeGet", "resumePut", "resumeUseRecent", "resumePreview",
+  "resumeBuildStart", "resumeBuildStatus",
   "submitBegin", "submitConfirm",
 ]);
 
@@ -410,6 +423,9 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   resumePreview: ANY,
   resumeShow: PAGE,
   attachResume: PAGE,
+  resumeBuildStart: PAGE,
+  resumeBuildStatus: PAGE,
+  resumeSessionStatus: POPUP,
   fillSettled: PAGE,
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,

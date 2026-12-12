@@ -290,9 +290,17 @@
     border-radius: var(--radius);
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
     gap: 10px;
     font-size: 13px;
     font-weight: 500;
+  }
+  .banner-action {
+    flex: none;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
   }
   .banner[data-tone="ok"] {
     background: var(--ok-bg);
@@ -400,6 +408,7 @@
 
       <div id="resume-banner" class="banner" role="status" aria-live="polite" data-tone="ok" hidden>
         <span id="resume-banner-text"></span>
+        <button type="button" id="resume-banner-action" class="banner-action" hidden></button>
       </div>
 
       <div class="card-footer">
