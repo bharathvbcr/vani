@@ -129,6 +129,11 @@ const (
 	// before it can kill: a daily run kills on its second miss, two runs an hour
 	// apart cannot.
 	OrdinaryHold = 20 * time.Hour
+	// SearchBoardOrdinaryHold is the ordinary absence hold for search-backed
+	// boards whose results move across runs (Dice: 42% of closed postings
+	// returned after a median 67h away), preventing false-closure churn while
+	// still aging genuinely closed postings out after a week.
+	SearchBoardOrdinaryHold = 7 * 24 * time.Hour
 	// MaxStampAhead is how far past now a stamp or an event may sit and still
 	// agree with the clock.
 	MaxStampAhead = time.Hour
@@ -372,11 +377,21 @@ type absence struct {
 	clockAhead         time.Time
 }
 
+// ordinaryHoldFor returns the ordinary absence hold for a board's ATS:
+// SearchBoardOrdinaryHold (7 days) for search-backed boards with high result
+// churn (Dice), and OrdinaryHold (20 hours) for all other boards.
+func ordinaryHoldFor(ats posting.ATS) time.Duration {
+	if ats == posting.Dice {
+		return SearchBoardOrdinaryHold
+	}
+	return OrdinaryHold
+}
+
 // ageAbsent is the absence pass of a full listing: open is the board's open
 // keys before the listing, seen the keys it listed, clock what the ledger says
 // about now. It writes the miss, hold and death events in one batched append;
 // its counts say what was written, so a pass that failed reports none of them.
-func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting.Key, seen map[posting.Key]bool, clock clockEvidence, now time.Time, kind shortKind) (absence, error) {
+func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting.Key, seen map[posting.Key]bool, clock clockEvidence, now time.Time, kind shortKind, ordinaryHold time.Duration) (absence, error) {
 	lv = lv.resolved()
 	var a absence
 	a.open = len(open)
@@ -403,7 +418,8 @@ func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting
 	// window is legitimate, so it is never a true mass absence.
 	short := kind != shortNone
 	unreadable := kind == shortUnreadable
-	trueMass := kind != shortWindow && massAbsence(lv, len(open), len(absent)) && (!short || len(absent) == len(open))
+	windowed := kind == shortWindow
+	trueMass := !windowed && massAbsence(lv, len(open), len(absent)) && (!short || len(absent) == len(open))
 	mass := short || trueMass
 
 	var w absence
@@ -416,7 +432,7 @@ func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting
 		if !ok || closed(cur.Status) {
 			continue
 		}
-		e, o := absenceEvent(lv, cur, mass, trueMass, unreadable, now)
+		e, o := absenceEvent(lv, cur, mass, trueMass, unreadable, windowed, ordinaryHold, now)
 		switch o.outcome {
 		case absentDead:
 			w.dead++
@@ -481,8 +497,14 @@ type absenceResult struct {
 // does so by the mass rule itself, not only because it was a short listing;
 // unreadable that the listing skipped rows it could not read, which may be
 // the posting itself: such a listing kills nothing (the posting is held), and
-// what it marked dies only on a later listing that skipped nothing.
-func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreadable bool, now time.Time) (ledger.Event, absenceResult) {
+// what it marked dies only on a later listing that skipped nothing; windowed
+// that the listing is a windowed one (ReconcileWindow), which downgrades any
+// pre-existing legacy mass-absence mark (MassShortKey == "") to shortOnly so
+// expiration counts as shortDead rather than failing the run as massDead.
+func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreadable, windowed bool, ordinaryHold time.Duration, now time.Time) (ledger.Event, absenceResult) {
+	if ordinaryHold <= 0 {
+		ordinaryHold = OrdinaryHold
+	}
 	misses := cur.MissedRuns + 1
 	ongoing := cur.MissedRuns > 0
 	first, ok := readStamp(cur, MissedSinceKey, now)
@@ -506,6 +528,11 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 		shortOnly = !trueMass && !unreadable // marked by a short listing alone
 	} else if trueMass || unreadable {
 		shortOnly = false // a true mass absence, or unreadable rows, upgrade the cause: it fails the run if they die
+	} else if windowed && massSince != "" && !unread {
+		// Downgrade pre-existing legacy mass-absence marks (MassShortKey == "")
+		// on windowed boards (e.g. Remote OK before the window fix) to shortOnly
+		// so they expire as shortDead rather than failing the run as massDead.
+		shortOnly = true
 	}
 	// Unreadable rows mark the episode until a true mass absence takes it over;
 	// the cause is kept through later short or complete listings.
@@ -517,8 +544,8 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 	case massSince != "" && unread:
 		short = massUnreadableValue
 	}
-	hold := OrdinaryHold
-	if massSince != "" {
+	hold := ordinaryHold
+	if massSince != "" && lv.MassHold > hold {
 		hold = lv.MassHold
 	}
 	ann := map[string]string{
@@ -553,7 +580,7 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 		if massSince != "" {
 			e.Reason = fmt.Sprintf("absent from board %d times over %s, mass absence", misses, hold)
 		} else {
-			e.Reason = fmt.Sprintf("absent from board %d times over %s", misses, OrdinaryHold)
+			e.Reason = fmt.Sprintf("absent from board %d times over %s", misses, hold)
 		}
 		res.outcome = absentDead
 	case unreadableHeld:

@@ -212,3 +212,73 @@ func TestPublishDigestExcludesPausedFromFooterCountsAndSurfaces(t *testing.T) {
 		t.Fatalf("missing paused footer summary:\n%s", md)
 	}
 }
+
+func TestStalePrefixesOfEmptyReturnsNonNilAndSkipsDiskFallback(t *testing.T) {
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	b := sources.Board{ATS: posting.SmartRecruiters, Token: "ServiceNow", Company: "ServiceNow"}
+	wl := []sources.Board{b}
+
+	// Zero stale boards: stalePrefixesOf must return a non-nil empty map.
+	freshDoc := boardHealthDoc{
+		Version: boardHealthVersion,
+		Updated: at,
+		Boards: map[string]boardHealthRec{
+			boardHealthKey(string(b.ATS), b.Token): {
+				LastOK:  at,
+				Outcome: boardRead,
+			},
+		},
+	}
+	got := stalePrefixesOf(freshDoc, wl, at)
+	if got == nil {
+		t.Fatal("stalePrefixesOf returned nil for zero stale boards, want non-nil empty map")
+	}
+	if len(got) != 0 {
+		t.Fatalf("stalePrefixesOf returned %v, want empty map", got)
+	}
+
+	// Disk still holds stale health.json (simulating a saveBoardHealth failure
+	// after the board recovered in memory).
+	dir := t.TempDir()
+	staleDoc := boardHealthDoc{
+		Version: boardHealthVersion,
+		Updated: at.Add(-48 * time.Hour),
+		Boards: map[string]boardHealthRec{
+			boardHealthKey(string(b.ATS), b.Token): {
+				LastOK:    at.Add(-48 * time.Hour),
+				FailSince: at.Add(-40 * time.Hour),
+				Fails:     3,
+				Outcome:   boardFailed,
+			},
+		},
+	}
+	if err := saveBoardHealth(boardHealthPath(dir), staleDoc); err != nil {
+		t.Fatalf("saveBoardHealth: %v", err)
+	}
+
+	// When board health was computed this run (non-nil empty stalePrefixes),
+	// visibilityOptions must NOT fall back to the stale on-disk health.json.
+	w := &wired{
+		stateDir: dir,
+		cfg:      config.Config{Watchlist: wl},
+		boards:   &boardsReport{stalePrefixes: got},
+		warn:     io.Discard,
+	}
+	vis := w.visibilityOptions(at)
+	if len(vis.StaleBoards) != 0 {
+		t.Fatalf("visibilityOptions fell back to stale disk health: StaleBoards = %v, want empty", vis.StaleBoards)
+	}
+
+	// Contrast: when board health was never computed (w.boards == nil or
+	// stalePrefixes == nil), visibilityOptions falls back to on-disk health.json.
+	wNoHealth := &wired{
+		stateDir: dir,
+		cfg:      config.Config{Watchlist: wl},
+		warn:     io.Discard,
+	}
+	visFallback := wNoHealth.visibilityOptions(at)
+	if !visFallback.StaleBoards[b.KeyPrefix()] {
+		t.Fatalf("expected disk fallback when health not computed, got StaleBoards = %v", visFallback.StaleBoards)
+	}
+}
+

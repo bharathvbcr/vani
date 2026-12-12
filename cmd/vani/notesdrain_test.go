@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -355,3 +356,80 @@ func TestNotesDrainExplainerFailureReturnsError(t *testing.T) {
 		t.Fatalf("rep = %+v, want Failed=2 Stopped=none_advanced", rep)
 	}
 }
+
+func TestDrainNotesPlanPausesUnverifiedPostings(t *testing.T) {
+	oldNow := now
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now = func() time.Time { return fixed }
+	t.Cleanup(func() { now = oldNow })
+
+	staleBoard := sources.Board{ATS: posting.SmartRecruiters, Token: "ServiceNow"}
+	okBoard := sources.Board{ATS: posting.Greenhouse, Token: "acme"}
+	cfg := config.Default()
+	cfg.AdvanceConcurrency = 1
+	cfg.Watchlist = []sources.Board{okBoard, staleBoard}
+	w, _ := openWired(t, cfg)
+	w.boards = &boardsReport{stalePrefixes: map[string]bool{staleBoard.KeyPrefix(): true}}
+
+	// 1. Active budget-deferred scored posting -> should advance.
+	seedLedgerRecord(t, w.led, "gh:acme:active", posting.Scored, "90.0", pipeline.DeferBudget, fixed.Add(-24*time.Hour))
+
+	// 2. Absent posting (MissedRuns > 0) -> should be paused.
+	seedLedgerRecord(t, w.led, "gh:acme:absent", posting.Scored, "92.0", pipeline.DeferBudget, fixed.Add(-24*time.Hour))
+	if err := w.led.Append(context.Background(), ledger.Event{
+		V: ledger.SchemaVersion, At: fixed.Add(-2 * time.Hour), Key: "gh:acme:absent", Status: posting.Scored,
+		Annotations: map[string]string{ledger.MissedRunsKey: "1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Mass-held posting (MassMissedSinceKey != "") -> should be paused.
+	seedLedgerRecord(t, w.led, "gh:acme:held", posting.Scored, "93.0", pipeline.DeferBudget, fixed.Add(-24*time.Hour))
+	if err := w.led.Append(context.Background(), ledger.Event{
+		V: ledger.SchemaVersion, At: fixed.Add(-2 * time.Hour), Key: "gh:acme:held", Status: posting.Scored,
+		Annotations: map[string]string{
+			ledger.MissedRunsKey:        "2",
+			pipeline.MassMissedSinceKey: fixed.Add(-48 * time.Hour).Format(time.RFC3339),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Stale-board posting -> should be paused.
+	seedLedgerRecord(t, w.led, "sr:servicenow:stale", posting.Scored, "94.0", pipeline.DeferBudget, fixed.Add(-24*time.Hour))
+
+	// 5. Partial-stale scrape posting (older than DefaultPartialFreshnessTTL) -> should be paused.
+	seedLedgerRecord(t, w.led, "pg:www-indeed-com-scrape:old", posting.Scored, "95.0", pipeline.DeferBudget, fixed.Add(-20*24*time.Hour))
+
+	capUSD := newNotesBudgetCap(t, w.stateDir, 10.00)
+	ex := &recordingExplainer{spend: capUSD, costUSD: 0.01}
+	runner := &pipeline.Runner{
+		Ledger:    w.led,
+		Explainer: ex,
+		Funnel:    buildFunnel(cfg, false, capUSD, notesRelevance(cfg, w.stateDir, w.led.All, w.warnf)),
+	}
+
+	plan := w.drainNotesPlan(runner)
+	if plan.Visibility == nil {
+		t.Fatal("drainNotesPlan returned nil Visibility")
+	}
+
+	rep, err := w.drainDeferredNotes(context.Background(), runner)
+	if err != nil {
+		t.Fatalf("drainDeferredNotes: %v", err)
+	}
+	wantExplained := []posting.Key{"gh:acme:active"}
+	if !slices.Equal(ex.keys(), wantExplained) {
+		t.Fatalf("explained = %v, want %v", ex.keys(), wantExplained)
+	}
+	if rep.Eligible != 1 || rep.Attempted != 1 || rep.Paused != 4 || rep.PausedScored != 4 {
+		t.Fatalf("rep = %+v, want Eligible=1 Attempted=1 Paused=4 PausedScored=4", rep)
+	}
+	for _, k := range []posting.Key{"gh:acme:absent", "gh:acme:held", "sr:servicenow:stale", "pg:www-indeed-com-scrape:old"} {
+		rec, ok := w.led.Get(k)
+		if !ok || rec.Status != posting.Scored || rec.Annotations[pipeline.AnnNotesDeferred] != pipeline.DeferBudget {
+			t.Fatalf("paused record %s was unexpectedly mutated: %+v", k, rec)
+		}
+	}
+}
+

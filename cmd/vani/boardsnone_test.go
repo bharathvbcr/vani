@@ -10,6 +10,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 )
 
 func noneRec(b sources.Board, id int, st posting.Status, ann map[string]string, missed int) ledger.Record {
@@ -102,3 +103,21 @@ func TestEmptyBoardsAreBounded(t *testing.T) {
 		t.Fatalf("no tried boards: %v %d", got, n)
 	}
 }
+
+func TestUnknownReadsEmptyNoteMatchesAuditedAdapters(t *testing.T) {
+	if !smartrecruiters.UnknownCompanyReadsEmpty {
+		t.Fatal("smartrecruiters.UnknownCompanyReadsEmpty must be true")
+	}
+	if note := unknownReadsEmptyNote[posting.SmartRecruiters]; note == "" {
+		t.Fatal("unknownReadsEmptyNote missing entry for SmartRecruiters")
+	}
+	srLine := emptyBoardLine(emptyBoard{ATS: string(posting.SmartRecruiters), Token: "ServiceNow", Company: "ServiceNow", Closed: 5})
+	if !strings.Contains(srLine, unknownReadsEmptyNote[posting.SmartRecruiters]) {
+		t.Fatalf("SmartRecruiters emptyBoardLine missing note: %q", srLine)
+	}
+	ghLine := emptyBoardLine(emptyBoard{ATS: string(posting.Greenhouse), Token: "acme", Company: "Acme", Closed: 5})
+	if strings.Contains(ghLine, "unknown company") {
+		t.Fatalf("Greenhouse emptyBoardLine unexpectedly carried unknown-company note: %q", ghLine)
+	}
+}
+

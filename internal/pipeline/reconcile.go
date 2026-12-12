@@ -506,7 +506,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			open = append(open, k)
 		}
 	}
-	a, err := ageAbsent(ctx, l, rc.live, open, seen, clock, now, short)
+	a, err := ageAbsent(ctx, l, rc.live, open, seen, clock, now, short, ordinaryHoldFor(b.ATS))
 	s.addAbsence(a)
 	return s, err
 }
