@@ -107,30 +107,43 @@ export function scopedSubmitDocuments(topDoc: Document, target: Element | null):
 }
 
 /**
- * @deprecated Unscoped raw-text scan across all same-origin iframes. Use `scopedSubmitDocuments`
- * with post-click mutation observation instead.
+ * Read visible text from a DOM node without falling back to `textContent` when `innerText` is
+ * supported (even if `innerText` is `""`, e.g. when all markup is hidden).
+ * Minimal fake DOMs in unit tests that omit `innerText` fall back to `textContent`.
  */
-export function confirmedInDocuments(
+export function visibleText(node: { innerText?: unknown; textContent?: unknown } | null | undefined): string {
+  if (!node) return "";
+  if ("innerText" in node && typeof node.innerText === "string") return node.innerText;
+  return typeof node.textContent === "string" ? node.textContent : "";
+}
+
+/** Collect the top document and any accessible same-origin child iframe documents without duplicates. */
+export function collectSameOriginDocuments(
   topDoc: Document,
-  roots: readonly ParentNode[],
-  isConfirmed: (text: string) => boolean,
-): boolean {
-  const checked = new Set<Document>();
-  const checkDoc = (doc: Document | null | undefined): boolean => {
-    if (!doc || checked.has(doc)) return false;
-    checked.add(doc);
-    const body = doc.body;
-    const text = body?.innerText || body?.textContent || "";
-    return isConfirmed(text);
+  roots: readonly ParentNode[] = [],
+): Document[] {
+  const docs: Document[] = [];
+  const seen = new Set<Document>();
+  const add = (doc: Document | null | undefined): void => {
+    if (!doc || seen.has(doc)) return;
+    seen.add(doc);
+    docs.push(doc);
   };
-  if (checkDoc(topDoc)) return true;
+  add(topDoc);
   for (const r of roots) {
-    if (r.nodeType === 9 && checkDoc(r as Document)) return true;
+    if (r && r.nodeType === 9) add(r as Document);
   }
-  for (const r of [topDoc, ...roots]) {
+  const queue: ParentNode[] = [topDoc, ...roots];
+  const visitedRoots = new Set<ParentNode>();
+  let steps = 0;
+  while (queue.length > 0 && steps < 64) {
+    const r = queue.shift()!;
+    if (!r || visitedRoots.has(r)) continue;
+    visitedRoots.add(r);
+    steps++;
     let frames: Element[];
     try {
-      frames = Array.from(r.querySelectorAll("iframe, frame"));
+      frames = Array.from(r.querySelectorAll?.("iframe, frame") ?? []);
     } catch {
       continue;
     }
@@ -141,8 +154,26 @@ export function confirmedInDocuments(
       } catch {
         continue;
       }
-      if (checkDoc(childDoc)) return true;
+      if (childDoc && !seen.has(childDoc)) {
+        add(childDoc);
+        queue.push(childDoc);
+      }
     }
+  }
+  return docs;
+}
+
+/**
+ * @deprecated Unscoped raw-text scan across all same-origin iframes. Use `scopedSubmitDocuments`
+ * with post-click mutation observation instead.
+ */
+export function confirmedInDocuments(
+  topDoc: Document,
+  roots: readonly ParentNode[],
+  isConfirmed: (text: string) => boolean,
+): boolean {
+  for (const doc of collectSameOriginDocuments(topDoc, roots)) {
+    if (isConfirmed(visibleText(doc.body))) return true;
   }
   return false;
 }

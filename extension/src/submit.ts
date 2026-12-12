@@ -3,7 +3,10 @@
 // type a password, a captcha, or an agreement.
 import { isFinalSubmit } from "./applied";
 import { createLock } from "./guards";
+import { collectSameOriginDocuments, visibleText } from "./iframes";
 
+/** How long runTabSubmit waits for a post-redirect load before checking confirmation. Strictly shorter than SUBMIT_PENDING_TTL_MS. */
+export const SUBMIT_REDIRECT_WAIT_MS = 10_000;
 /** How long a pending or unconfirmed submit record stays live before expiring automatically. */
 export const SUBMIT_PENDING_TTL_MS = 15_000;
 /** Bounded number of tabs kept in the submit tracker's session table. */
@@ -25,6 +28,8 @@ export interface SubmitRecord {
   frameId?: number;
   /** The submitting frame's origin, if known. */
   origin?: string;
+  /** Epoch ms when the redirect wait window ends (strictly before `expires` so slow redirects still transition to `unconfirmed`). */
+  waitUntil?: number;
   /** Epoch ms when this record expires so a restarted MV3 worker never leaves a tab locked. */
   expires: number;
 }
@@ -37,6 +42,7 @@ export interface SubmitStore {
 export interface SubmitTrackerDeps {
   now?(): number;
   ttlMs?: number;
+  waitMs?: number;
   store?: SubmitStore;
 }
 
@@ -51,11 +57,11 @@ export interface SubmitBeginMeta {
 
 export interface SubmitTracker {
   /** Record a pending submit for `tabId` before clicking the submit control; refuses duplicate clicks while live. */
-  begin(tabId: number | undefined, url: string, tabURL?: string, meta?: SubmitBeginMeta): Promise<SubmitBeginReply>;
+  begin(tabId: number | undefined, url: string, tabURL?: string, meta?: SubmitBeginMeta | number): Promise<SubmitBeginReply>;
   /** Current live record for `tabId`, or null when absent or expired. */
   get(tabId: number | undefined): Promise<SubmitRecord | null>;
   /** Transition the tab's record to unconfirmed with a bounded TTL so duplicate clicks remain blocked until cleared or expired. */
-  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string): Promise<void>;
+  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string, frameId?: number): Promise<void>;
   /** Atomically clear and return the tab's live record once confirmation is detected. */
   confirm(tabId: number | undefined): Promise<SubmitRecord | null>;
   /** Clear any record for `tabId` (navigated to another posting, or closed the tab). With `onlyUnconfirmed`
@@ -71,6 +77,9 @@ export interface SubmitTracker {
 export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   const now = d.now ?? Date.now;
   const ttlMs = d.ttlMs ?? SUBMIT_PENDING_TTL_MS;
+  const waitMs = d.waitMs !== undefined
+    ? Math.max(0, Math.min(d.waitMs, ttlMs))
+    : Math.min(SUBMIT_REDIRECT_WAIT_MS, Math.floor((ttlMs * 2) / 3));
   let memory: Record<string, SubmitRecord> = {};
   const store: SubmitStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
   let cache: Record<string, SubmitRecord> = {};
@@ -80,6 +89,8 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
 
   const slot = (tabId: number | undefined): string | null =>
     tabId === undefined || !Number.isInteger(tabId) || tabId < 0 ? null : String(tabId);
+  const validFrameId = (frameId: number | undefined): number | undefined =>
+    frameId !== undefined && Number.isInteger(frameId) && frameId >= 0 ? frameId : undefined;
 
   async function read(): Promise<Record<string, SubmitRecord>> {
     let m: Record<string, SubmitRecord>;
@@ -118,10 +129,11 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
     async begin(tabId, url, tabURL, meta) {
       const k = slot(tabId);
       if (k === null) return { ok: false, code: "bad_request", detail: "No tab for submit." };
-      const frameId = typeof meta?.frameId === "number" && Number.isInteger(meta.frameId) && meta.frameId >= 0
-        ? meta.frameId
+      const rawFrameId = typeof meta === "number" ? meta : meta?.frameId;
+      const fid = validFrameId(rawFrameId);
+      const origin = typeof meta === "object" && meta !== null && typeof meta.origin === "string" && meta.origin.length > 0
+        ? meta.origin
         : undefined;
-      const origin = typeof meta?.origin === "string" && meta.origin.length > 0 ? meta.origin : undefined;
       return locked(async () => {
         const m = await read();
         const existing = m[k];
@@ -134,13 +146,15 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
               : "The last submit was not confirmed, so it will not be clicked again.",
           };
         }
+        const t = now();
         m[k] = {
           status: "pending",
           url,
           ...(tabURL ? { tabURL } : {}),
-          ...(frameId !== undefined ? { frameId } : {}),
+          ...(fid !== undefined ? { frameId: fid } : {}),
           ...(origin ? { origin } : {}),
-          expires: now() + ttlMs,
+          waitUntil: t + waitMs,
+          expires: t + ttlMs,
         };
         await write(m);
         return { ok: true as const };
@@ -151,17 +165,18 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       if (k === null) return null;
       return locked(async () => (await read())[k] ?? null);
     },
-    async markUnconfirmed(tabId, url, tabURL) {
+    async markUnconfirmed(tabId, url, tabURL, frameId) {
       const k = slot(tabId);
       if (k === null) return;
       await locked(async () => {
         const m = await read();
         const prev = m[k];
+        const fid = validFrameId(frameId) ?? validFrameId(prev?.frameId);
         m[k] = {
           status: "unconfirmed",
           url: url ?? prev?.url ?? "",
           ...(tabURL ?? prev?.tabURL ? { tabURL: tabURL ?? prev?.tabURL } : {}),
-          ...(prev?.frameId !== undefined ? { frameId: prev.frameId } : {}),
+          ...(fid !== undefined ? { frameId: fid } : {}),
           ...(prev?.origin ? { origin: prev.origin } : {}),
           expires: now() + ttlMs,
         };
@@ -370,7 +385,7 @@ function renderedText(root: Node): string {
         return;
       }
       const el = node as HTMLElement;
-      const text = el.innerText || el.textContent || "";
+      const text = visibleText(el);
       if (text) out.push(text);
     }
   };
@@ -603,7 +618,13 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
 export interface WaitConfirmationOptions {
   doc: Document;
   win?: Window;
-  startHref: string;
+  /** Optional same-origin roots (e.g. from scanForm) to inspect alongside `doc` and any same-origin child iframes. */
+  roots?: readonly ParentNode[];
+  /**
+   * The URL before clicking Submit. When provided, confirmation URLs only match after the URL changes from `startHref`.
+   * When omitted (e.g. post-redirect `checkConfirm` on a newly loaded document), the current URL itself is checked.
+   */
+  startHref?: string;
   href?: () => string;
   timeoutMs?: number;
   pollMs?: number;
@@ -611,19 +632,112 @@ export interface WaitConfirmationOptions {
 }
 
 /**
- * Observes post-click DOM mutations and SPA URL changes for a bounded window after clicking Submit,
- * resolving true as soon as confirmation appears or false on timeout.
+ * Observes post-click DOM mutation deltas and SPA URL transitions when `startHref` is provided,
+ * or inspects rendered DOM text, same-origin child iframes, and confirmation URLs for a bounded
+ * window on post-redirect checks when `startHref` is omitted.
  */
 export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promise<boolean> {
-  return observeSubmitConfirmation({
-    docs: [opts.doc],
-    win: opts.win,
-    startHref: opts.startHref,
-    href: opts.href,
-    timeoutMs: opts.timeoutMs,
-    pollMs: opts.pollMs,
-    MutationObserver: opts.MutationObserver,
-  }).wait();
+  if (opts.startHref !== undefined) {
+    return observeSubmitConfirmation({
+      docs: opts.roots ? collectSameOriginDocuments(opts.doc, opts.roots) : [opts.doc],
+      win: opts.win,
+      startHref: opts.startHref,
+      href: opts.href,
+      timeoutMs: opts.timeoutMs,
+      pollMs: opts.pollMs,
+      MutationObserver: opts.MutationObserver,
+    }).wait();
+  }
+
+  const timeoutMs = opts.timeoutMs ?? SUBMIT_CONFIRM_TIMEOUT_MS;
+  const pollMs = opts.pollMs ?? SUBMIT_CONFIRM_POLL_MS;
+  const getHref = opts.href ?? (() => opts.win?.location?.href ?? (typeof location !== "undefined" ? location.href : ""));
+
+  const check = (): boolean => {
+    const docs = collectSameOriginDocuments(opts.doc, opts.roots);
+    for (const d of docs) {
+      if (hasConfirmationInDom(d)) return true;
+      if (d !== opts.doc) {
+        try {
+          const childHref = d.location?.href;
+          if (typeof childHref === "string" && looksConfirmedUrl(childHref)) return true;
+        } catch { /* ignore */ }
+      }
+    }
+    const curHref = getHref();
+    return Boolean(curHref && looksConfirmedUrl(curHref));
+  };
+
+  if (check()) return Promise.resolve(true);
+  if (timeoutMs <= 0) return Promise.resolve(false);
+
+  return new Promise<boolean>(resolve => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
+    const observers: MutationObserver[] = [];
+    const cleanups: Array<() => void> = [];
+
+    const finish = (confirmed: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(pollTimer);
+      for (const observer of observers) {
+        try { observer.disconnect(); } catch { /* ignore */ }
+      }
+      for (const fn of cleanups) fn();
+      resolve(confirmed);
+    };
+
+    const onUpdate = (): void => {
+      if (check()) finish(true);
+    };
+
+    const win = opts.win ?? (typeof window !== "undefined" ? window : undefined);
+    const MO = opts.MutationObserver
+      ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
+      ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
+    if (MO) {
+      for (const d of collectSameOriginDocuments(opts.doc, opts.roots)) {
+        const root = d.body ?? d.documentElement ?? d;
+        if (!root) continue;
+        try {
+          const observer = new MO(() => onUpdate());
+          observer.observe(root, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: CONFIRM_ATTR_FILTER,
+          });
+          observers.push(observer);
+        } catch {
+          // Fall back to route listeners and polling if the root cannot be observed.
+        }
+      }
+    }
+
+    if (win?.addEventListener) {
+      for (const ev of ["popstate", "hashchange"]) {
+        win.addEventListener(ev, onUpdate);
+        cleanups.push(() => win.removeEventListener?.(ev, onUpdate));
+      }
+      const nav = (win as unknown as { navigation?: EventTarget }).navigation;
+      if (nav?.addEventListener) {
+        nav.addEventListener("navigate", onUpdate);
+        cleanups.push(() => nav.removeEventListener?.("navigate", onUpdate));
+      }
+    }
+
+    if (pollMs > 0 && pollMs < timeoutMs) {
+      pollTimer = setInterval(onUpdate, pollMs);
+    }
+
+    timer = setTimeout(() => {
+      finish(check());
+    }, timeoutMs);
+  });
 }
 
 /** Labels this action must not click. isFinalSubmit is false for all of them. */

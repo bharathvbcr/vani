@@ -5,6 +5,7 @@ import {
   MAX_SUBMIT_RECORDS,
   SUBMIT_CONFIRM_TIMEOUT_MS,
   SUBMIT_PENDING_TTL_MS,
+  SUBMIT_REDIRECT_WAIT_MS,
   type SubmitRecord,
   type SubmitStore,
   confirmationFromMutations,
@@ -19,7 +20,9 @@ import {
   waitForSubmitConfirmation,
 } from "../src/submit";
 import { isFinalSubmit } from "../src/applied";
-import { FRAME_REPLY_MS } from "../src/frames";
+import { byFill } from "../src/extract";
+import { FRAME_REPLY_MS, releaseFillClaim, tryClaimFill } from "../src/frames";
+import { confirmedInDocuments, visibleText } from "../src/iframes";
 import { emptyBank } from "../src/types";
 import { createFakePage } from "./fakepage";
 
@@ -215,6 +218,32 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(unconfirmed?.frameId).toBe(4);
     expect(unconfirmed?.origin).toBe("https://embed.ats.example");
   });
+
+  test("separates redirect waitUntil from lock expires and records submitting frameId", async () => {
+    let clock = 50_000;
+    const t = createSubmitTracker({ now: () => clock });
+    expect(SUBMIT_REDIRECT_WAIT_MS).toBeLessThan(SUBMIT_PENDING_TTL_MS);
+    expect(await t.begin(9, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", 4)).toEqual({ ok: true });
+    const rec = await t.get(9);
+    expect(rec?.status).toBe("pending");
+    expect(rec?.frameId).toBe(4);
+    expect(rec?.waitUntil).toBe(clock + SUBMIT_REDIRECT_WAIT_MS);
+    expect(rec?.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
+
+    // Past the redirect wait window, the pending record is still live so checkPostRedirectConfirm can transition it.
+    clock += SUBMIT_REDIRECT_WAIT_MS + 1;
+    const stillLive = await t.get(9);
+    expect(stillLive?.status).toBe("pending");
+    expect(stillLive?.frameId).toBe(4);
+
+    // Transitioning to unconfirmed grants a fresh lock TTL and preserves frameId.
+    await t.markUnconfirmed(9);
+    const unconfirmed = await t.get(9);
+    expect(unconfirmed?.status).toBe("unconfirmed");
+    expect(unconfirmed?.frameId).toBe(4);
+    expect(unconfirmed?.waitUntil).toBeUndefined();
+    expect(unconfirmed?.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
+  });
 });
 
 describe("waitForConfirmation", () => {
@@ -361,6 +390,48 @@ describe("async submit confirmation observer", () => {
     expect(hasConfirmationInDom(docWith(region({ role: "status" }, hiddenParent)))).toBe(false);
     // The same region, rendered, still confirms.
     expect(hasConfirmationInDom(docWith(region({ role: "status" }, null, { display: "block", visibility: "visible" })))).toBe(true);
+  });
+
+  test("hidden confirmation templates with empty innerText never produce false positive confirmations", async () => {
+    const hiddenDoc = {
+      body: { innerText: "", textContent: "Thank you for your application! Your application has been submitted." },
+      querySelectorAll: () => [{ innerText: "", textContent: "Thank you for your application!" }],
+    } as unknown as Document;
+
+    expect(visibleText(hiddenDoc.body)).toBe("");
+    expect(hasConfirmationInDom(hiddenDoc)).toBe(false);
+    expect(confirmedInDocuments(hiddenDoc, [hiddenDoc], looksConfirmed)).toBe(false);
+    expect(await waitForConfirmation(hiddenDoc, 0)).toBe(false);
+    expect(await waitForSubmitConfirmation({ doc: hiddenDoc, startHref: "https://jobs.example/apply", href: () => "https://jobs.example/apply", timeoutMs: 0 })).toBe(false);
+
+    // Minimal fake DOMs that omit innerText remain supported via explicit property detection.
+    const minimalDoc = { body: { textContent: "Thank you for your application!" }, querySelectorAll: () => [] } as unknown as Document;
+    expect(visibleText(minimalDoc.body)).toBe("Thank you for your application!");
+    expect(hasConfirmationInDom(minimalDoc)).toBe(true);
+    expect(confirmedInDocuments(minimalDoc, [minimalDoc], looksConfirmed)).toBe(true);
+  });
+
+  test("waitForSubmitConfirmation inspects same-origin child iframes and post-redirect confirmation URLs", async () => {
+    const childDoc = {
+      nodeType: 9,
+      body: { innerText: "Thank you for your application!" },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    const topDoc = {
+      nodeType: 9,
+      body: { innerText: "Company careers wrapper" },
+      querySelectorAll: (sel: string) => (sel.includes("iframe") ? [{ contentDocument: childDoc }] : []),
+    } as unknown as Document;
+
+    expect(await waitForSubmitConfirmation({ doc: topDoc, href: () => "https://company.example/careers", timeoutMs: 0 })).toBe(true);
+
+    // Post-redirect confirmation URL (startHref omitted) confirms even when body text is minimal.
+    const blankDoc = { body: { innerText: "" }, querySelectorAll: () => [] } as unknown as Document;
+    expect(await waitForSubmitConfirmation({
+      doc: blankDoc,
+      href: () => "https://boards.greenhouse.io/acme/jobs/123/confirmation",
+      timeoutMs: 0,
+    })).toBe(true);
   });
 
   test("waitForSubmitConfirmation resolves immediately on async DOM mutation and cleans up", async () => {
@@ -701,8 +772,35 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(blocked.code).toBe("unconfirmed");
     expect(clickCount).toBe(1);
 
-    // Editing a field clears submitUnconfirmed and allows retry.
-    for (const fn of page.docListeners.input ?? []) fn({ type: "input", target: {} });
+    // Synthetic page events and events during active fills (fillClaimHeld or byFill/fillActing) must NOT clear submitUnconfirmed.
+    for (const fn of page.docListeners.input ?? []) fn({ type: "input", isTrusted: false, target: {} });
+    for (const fn of page.docListeners.change ?? []) fn({ type: "change", target: {} });
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(0);
+    expect((await callSubmitPage()).code).toBe("unconfirmed");
+    expect(clickCount).toBe(1);
+
+    const trusted = (type: "input" | "change") => ({ type, isTrusted: true, target: {}, composedPath: () => [] });
+
+    expect(tryClaimFill()).toBe(true);
+    try {
+      for (const fn of page.docListeners.input ?? []) fn(trusted("input"));
+    } finally {
+      releaseFillClaim();
+    }
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(0);
+    expect((await callSubmitPage()).code).toBe("unconfirmed");
+    expect(clickCount).toBe(1);
+
+    byFill(() => {
+      for (const fn of page.docListeners.change ?? []) fn(trusted("change"));
+    });
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(0);
+    expect((await callSubmitPage()).code).toBe("unconfirmed");
+    expect(clickCount).toBe(1);
+
+    // A trusted manual edit outside active fills clears submitUnconfirmed and allows retry.
+    for (const fn of page.docListeners.input ?? []) fn(trusted("input"));
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(1);
     onButtonClick = () => {
       setTimeout(() => {
         bodyText = "Your application has been submitted";
