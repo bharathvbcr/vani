@@ -68,13 +68,13 @@ export async function runCrawlToVani(
   signal: AbortSignal,
   onStatus: (text: string) => void,
   opts?: { maxPages?: number; onlyUrls?: readonly string[] },
-): Promise<{ text: string; report: CrawlReport }> {
+): Promise<{ ok: boolean; text: string; report: CrawlReport }> {
   const host = (() => { try { return new URL(deps.pageUrl).hostname; } catch { return ""; } })();
   const blocked = unreadSite(host);
   if (blocked) {
     // No page is read, clicked through or fetched on a site whose terms forbid it.
     const report: CrawlReport = { mode: "pages", jobs: [], listed: 0, requests: 0, parts: 0, shortened: 0, complete: false, notes: [unreadSiteText(blocked)] };
-    return { text: `${unreadSiteText(blocked)} Nothing was sent.`, report };
+    return { ok: false, text: `${unreadSiteText(blocked)} Nothing was sent.`, report };
   }
   const scrape =(d: Document, url: string): PageScrape => {
     const r = scrapePageJobs(d, host, deps.profile, url);
@@ -111,11 +111,11 @@ export async function runCrawlToVani(
   const read = opts?.maxPages === 1 && report.complete
     ? `Read ${report.jobs.length} job${report.jobs.length === 1 ? "" : "s"} with full descriptions.`
     : describeCrawl(report);
-  if (signal.aborted) return { text: `Stopped. ${read} Nothing was sent.`, report };
-  if (report.jobs.length === 0) return { text: `${read} Nothing to send.`, report };
+  if (signal.aborted) return { ok: false, text: `Stopped. ${read} Nothing was sent.`, report };
+  if (report.jobs.length === 0) return { ok: false, text: `${read} Nothing to send.`, report };
 
   const pageUrl = scrubPageUrl(deps.pageUrl);
-  if (!pageUrl) return { text: `${read} This page has no web address Vani can use, so nothing was sent.`, report };
+  if (!pageUrl) return { ok: false, text: `${read} This page has no web address Vani can use, so nothing was sent.`, report };
   const tooBig = report.mode === "workday" && Math.max(report.expected ?? 0, report.listed) > DAEMON_WORKDAY_MAX;
   const save = saveSearch && pageUrl.startsWith("https://") && !tooBig;
   const page = { url: pageUrl, title: bytes(deps.pageTitle) <= MAX_PAGE_TITLE_BYTES ? deps.pageTitle : "" };
@@ -123,11 +123,12 @@ export async function runCrawlToVani(
   const sent = await sendCrawl(report, page, save, deps.send, signal);
   // Each part is a sentence of its own; its own closing stop is dropped so none ends in "..".
   const bare = (s: string) => s.replace(/[.\s]+$/, "");
-  const vani = bare(describeSend(sent).text);
+  const said = describeSend(sent);
+  const vani = bare(said.text);
   const notSaved = !saveSearch || save ? ""
     : tooBig ? ` The search was not saved: this board has over ${DAEMON_WORKDAY_MAX} jobs, more than Vani's daily Workday listing reads; narrow it with a search or filter and crawl again to save it.`
       : " The search was not saved (the page is not https).";
-  return { text: `${read} Vani: ${vani}.${sent.leftOut ? ` ${bare(sent.leftOut)}.` : ""}${notSaved}`, report };
+  return { ok: said.ok, text: `${read} Vani: ${vani}.${sent.leftOut ? ` ${bare(sent.leftOut)}.` : ""}${notSaved}`, report };
 }
 
 let running: AbortController | null = null;
@@ -191,7 +192,7 @@ export async function runLockedCrawl(
   try {
     const r = await runCrawlToVani(deps, saveSearch, ac.signal, say, opts);
     notifyCrawlState(r.text);
-    const ok = !ac.signal.aborted && r.report.jobs.length > 0 && !r.text.includes("does not read");
+    const ok = !ac.signal.aborted && r.ok;
     return { ok, text: r.text, report: r.report };
   } catch (e: unknown) {
     const msg = `The crawl failed: ${e instanceof Error ? e.message : String(e)}`;

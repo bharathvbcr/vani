@@ -14,7 +14,7 @@
 // Page content is untrusted: it only ever becomes data in an ingest batch, bounded by ingest.ts.
 
 import { ID_PARAMS, isWorkdaySharedHost, workdaySharedPath } from "./applied";
-import { clipBytes, excerpt, extractDetail, plainText } from "./detail";
+import { clipBytes, excerpt, extractDetail, formatBoundedLocations, plainText } from "./detail";
 import { isRecord } from "./guards";
 import { type IngestOutcome, type IngestPage, type IngestSource, MAX_INGEST_JOBS, MAX_SNIPPET, buildIngestBatch, describeIngest, isIngestReply, leftOutText, prepareIngest, sendable } from "./ingest";
 import { findLinkedInCardButton, findLinkedInNextButton, findLinkedInScrollContainer, isLinkedInHost, linkedInJobId, readLinkedInDetail } from "./linkedin";
@@ -555,9 +555,7 @@ function readDetail(raw: unknown, b: WorkdayBoard): Detail | null {
   const info = isRecord(raw) && isRecord(raw.jobPostingInfo) ? raw.jobPostingInfo : null;
   if (!info) return null;
   const places = [clean(info.location), ...(Array.isArray(info.additionalLocations) ? info.additionalLocations.slice(0, 200).map(clean) : [])].filter(Boolean);
-  let location = places.join("; ");
-  if (bytes(location) > MAX_LOCATION_BYTES) location = places.length > 1 ? `${places[0]} (+${places.length - 1} more)` : places[0] ?? "";
-  if (bytes(location) > MAX_LOCATION_BYTES) location = clipBytes(location, MAX_LOCATION_BYTES);
+  const location = formatBoundedLocations(places, MAX_LOCATION_BYTES);
   const start = typeof info.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(info.startDate) ? `${info.startDate}T00:00:00Z` : undefined;
   const text = plainText(typeof info.jobDescription === "string" ? info.jobDescription : "");
   return {
@@ -1316,7 +1314,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
 
           // Check whether this posting's full JD is already loaded in the right-hand pane.
           const currentDetail = readLinkedInDetail(doc, liveUrl());
-          if (currentDetail && currentDetail.description && currentDetail.jobId === id) {
+          if (currentDetail && currentDetail.description && currentDetail.jobId === id && currentDetail.jobIdSource === "dom") {
             const ex = excerpt(currentDetail.description, MAX_SNIPPET);
             if (ex.shortened) shortened++;
             const company = currentDetail.company || item.j.company;
@@ -1385,7 +1383,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
             if (options.signal?.aborted) break;
             if (budgetHit(false)) break;
             const d = readLinkedInDetail(doc, liveUrl());
-            if (d && d.description && (d.jobId === id || (d.jobId === "" && d.description !== prevDesc))) {
+            if (d && d.description && ((d.jobIdSource === "dom" && d.jobId === id) || (d.jobIdSource !== "dom" && d.description !== prevDesc))) {
               matched = d;
               break;
             }
