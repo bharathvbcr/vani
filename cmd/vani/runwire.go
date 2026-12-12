@@ -790,7 +790,7 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
 	sim, cachedVec, finish := w.nearDupSemantic(ctx)
 	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
-	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, CarryOver: worked.carryOver, Similarity: sim, CachedVector: cachedVec})
+	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, CarryOver: worked.carryOver, OnRepaired: worked.refresh, Similarity: sim, CachedVector: cachedVec})
 	finish() // saves the vector cache once, whatever the stage returned
 	if err != nil {
 		err = fmt.Errorf("near-duplicates: %w", err)

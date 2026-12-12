@@ -136,6 +136,11 @@ type NearDupOptions struct {
 	// DigestedBoardCarriedOver; returning false fails closed and keeps the copy
 	// under DigestedBoardKept.
 	CarryOver func(copy, survivor posting.Key) bool
+	// OnRepaired, when set, is called with the records reopened by
+	// repairWrongWayFolds before Stage 7 indexes and compares postings, so
+	// callers that pre-snapshot open records (such as WorkedOn) can refresh
+	// owner-work protection for reopened postings.
+	OnRepaired func(map[posting.Key]ledger.Record)
 	// Similarity is an optional second opinion on a candidate pair (an embedding
 	// cosine over the two descriptions). It only annotates (AnnDupCosine): no
 	// status depends on it. Nil means not configured, and the report says so. An
@@ -546,11 +551,14 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	setupStart := time.Now()
 
 	all := led.All()
-	repaired, repairedN, err := repairWrongWayFolds(ctx, led, all, now)
+	repaired, repairedN, err := repairWrongWayFolds(ctx, led, all, now, opt)
 	rep.WrongWayRepaired = repairedN
 	rep.Written += repairedN
 	if err != nil {
 		return rep, err
+	}
+	if len(repaired) > 0 && opt.OnRepaired != nil {
+		opt.OnRepaired(repaired)
 	}
 
 	// Every open posting is indexed: it can be a survivor. Which of them the

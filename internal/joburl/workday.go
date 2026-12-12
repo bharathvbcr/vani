@@ -71,3 +71,60 @@ func WorkdayPosting(norm string) (string, bool) {
 	}
 	return scheme + "://" + host + "/" + strings.Join(segs[:site], "/") + "/job/" + posting[len(posting)-1], true
 }
+
+// WorkdayIdentity folds a normalised Workday posting URL for exact-identity
+// matching. Unlike WorkdayPosting, it folds only when the final path slug
+// carries a valid job ID (so two distinct requisitions with ID-less title slugs
+// in different locations never collapse) and preserves any job-naming query
+// parameters kept by Normalize.
+func WorkdayIdentity(norm string) (string, bool) {
+	folded, ok := WorkdayPosting(norm)
+	if !ok {
+		return "", false
+	}
+	i := strings.LastIndexByte(folded, '/')
+	if i < 0 || !workdaySlugHasID(folded[i+1:]) {
+		return "", false
+	}
+	if _, query, hasQuery := strings.Cut(norm, "?"); hasQuery && query != "" {
+		return folded + "?" + query, true
+	}
+	return folded, true
+}
+
+// workdaySlugHasID reports whether a Workday final path slug carries a job ID
+// (at least 3 digits anywhere in the slug, or a structured uppercase-prefix
+// requisition suffix with at least 2 digits after '_').
+func workdaySlugHasID(slug string) bool {
+	digits := 0
+	for i := range len(slug) {
+		if c := slug[i]; c >= '0' && c <= '9' {
+			digits++
+		}
+	}
+	if digits >= 3 {
+		return true
+	}
+	// Accept a structured uppercase-prefix requisition suffix after '_' with at
+	// least two digits (e.g. "Engineer_JR12", "Engineer_JR-12", "Engineer_AB12CD").
+	i := strings.LastIndexByte(slug, '_')
+	if i < 0 || i+1 >= len(slug) {
+		return false
+	}
+	suf := slug[i+1:]
+	var sDigits, sUpper, sHyphens int
+	for j := range len(suf) {
+		c := suf[j]
+		switch {
+		case c >= '0' && c <= '9':
+			sDigits++
+		case c >= 'A' && c <= 'Z':
+			sUpper++
+		case c == '-':
+			sHyphens++
+		default:
+			return false
+		}
+	}
+	return sDigits >= 2 && sUpper >= 1 && sHyphens <= 1
+}

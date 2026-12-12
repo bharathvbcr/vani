@@ -893,3 +893,183 @@ func TestWorkedOnProtectsDigestedEmployerPostings(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkedOnRefreshReopenedEmployerAndFailClosed(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	var jdb strings.Builder
+	for i := range 120 {
+		fmt.Fprintf(&jdb, "platform%d ", i)
+	}
+	jd := jdb.String()
+	const (
+		boardK posting.Key = "pg:www-linkedin-com-scrape:1"
+		empK   posting.Key = "gh:acme:10"
+		olderE posting.Key = "gh:acme:09"
+	)
+	postFor := func(k posting.Key) posting.Posting {
+		ats := posting.Greenhouse
+		if k == boardK {
+			ats = posting.Page
+		}
+		return posting.Posting{Key: k, ATS: ats, Company: "Acme", Title: "Staff Engineer", Location: "Austin, TX", Description: jd}
+	}
+	setReading := func(t *testing.T, state string, k posting.Key) {
+		t.Helper()
+		rd := manualtriage.Reading{
+			Key: k, Model: rtSonnet, At: jobsT0,
+			Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(postFor(k)),
+			Prompt: manualtriage.PromptSHA256("earlier"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("OnRepaired refreshes manual triage protection for reopened digested employer", func(t *testing.T) {
+		state := t.TempDir()
+		setReading(t, state, empK)
+		led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Seed: olderE (Digested), boardK (Digested, unworked-on), empK (wrong-way Duplicate of boardK with DuplicateFromKey=Digested).
+		for _, ev := range []struct {
+			k  posting.Key
+			at time.Time
+		}{{olderE, t0}, {boardK, t0.Add(time.Minute)}, {empK, t1}} {
+			p := postFor(ev.k)
+			if err := led.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: ev.at, Key: ev.k, Status: posting.Digested, Posting: &p}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := led.Append(context.Background(), ledger.Event{
+			V: ledger.SchemaVersion, At: t1, Key: empK, Status: posting.Duplicate,
+			Annotations: map[string]string{
+				pipeline.DuplicateOfKey:   string(boardK),
+				pipeline.DuplicateFromKey: string(posting.Digested),
+			},
+			Reason: "historical wrong-way fold",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Snapshot workedOn BEFORE repair: empK is closed so openRecs/triage/survTriage/readings omit it.
+		w := readWorkedOn(state, led.All(), nil)
+		if w.protects(empK, olderE) {
+			t.Fatal("empK should not be in workedOn before OnRepaired runs")
+		}
+
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Hour), pipeline.NearDupOptions{
+			WorkedOn:   w.protects,
+			OnRepaired: w.refresh,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.WrongWayRepaired != 1 || rep.DigestedEmployerKept != 1 {
+			t.Fatalf("expected WrongWayRepaired=1 DigestedEmployerKept=1, got %+v", rep)
+		}
+		// Because OnRepaired refreshed empK's manual triage reading, empK must be protected
+		// from folding onto olderE (DigestedEmployerKept=1).
+		gotEmp, _ := led.Get(empK)
+		if gotEmp.Status != posting.Digested {
+			t.Fatalf("reopened empK was not protected by refreshed manual triage: status=%s rep=%+v", gotEmp.Status, rep)
+		}
+		if !w.protects(empK, olderE) {
+			t.Fatal("workedOn should protect empK against olderE after refresh")
+		}
+		if _, ok := w.openRecs[empK]; !ok {
+			t.Fatal("empK missing from openRecs after refresh")
+		}
+		if !w.survTriage[empK] || !w.triage[empK] {
+			t.Fatal("empK missing from triage/survTriage after refresh")
+		}
+		if _, ok := w.readings[empK]; !ok {
+			t.Fatal("empK missing from readings after refresh")
+		}
+	})
+
+	t.Run("unreadable owner-work store prevents reopening onto digested board copy", func(t *testing.T) {
+		state := t.TempDir()
+		writeStoreFile(t, filepath.Join(marks.Dir(state), "marks.jsonl"), "{}\n")
+		led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range []struct {
+			k  posting.Key
+			at time.Time
+		}{{boardK, t0}, {empK, t1}} {
+			p := postFor(ev.k)
+			if err := led.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: ev.at, Key: ev.k, Status: posting.Digested, Posting: &p}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := led.Append(context.Background(), ledger.Event{
+			V: ledger.SchemaVersion, At: t1, Key: empK, Status: posting.Duplicate,
+			Annotations: map[string]string{pipeline.DuplicateOfKey: string(boardK)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Hour), pipeline.NearDupOptions{
+			WorkedOn:   w.protects,
+			CarryOver:  w.carryOver,
+			OnRepaired: w.refresh,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.WrongWayRepaired != 0 {
+			t.Fatalf("unreadable store reopened employer duplicate: %+v", rep)
+		}
+		gotEmp, _ := led.Get(empK)
+		if gotEmp.Status != posting.Duplicate {
+			t.Fatalf("empK status = %s, want Duplicate", gotEmp.Status)
+		}
+	})
+
+	t.Run("refresh fails closed on manualtriage.Read error", func(t *testing.T) {
+		state := t.TempDir()
+		w := readWorkedOn(state, nil, nil)
+		if w.note() != "" {
+			t.Fatalf("unexpected initial note: %q", w.note())
+		}
+		// Corrupt manual triage with an unreadable line before refresh.
+		writeStoreFile(t, manualtriage.File(manualtriage.Dir(state)), "{\"key\":\"not a key\"}\n")
+		p := postFor(empK)
+		w.refresh(map[posting.Key]ledger.Record{
+			empK: {Key: empK, Status: posting.Digested, Posting: p},
+		})
+		if !w.protects(boardK, empK) || !w.protects(empK, olderE) {
+			t.Fatal("refresh did not fail closed on unreadable manual triage store")
+		}
+		if note := w.note(); !strings.Contains(note, "manual triage") {
+			t.Fatalf("note %q should name manual triage", note)
+		}
+	})
+
+	t.Run("concurrent refresh and protects/carryOver are race-free", func(t *testing.T) {
+		state := t.TempDir()
+		setReading(t, state, empK)
+		w := readWorkedOn(state, nil, nil)
+		rec := ledger.Record{Key: empK, Status: posting.Digested, Posting: postFor(empK)}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for range 20 {
+				w.refresh(map[posting.Key]ledger.Record{empK: rec})
+			}
+		}()
+		for range 40 {
+			_ = w.protects(empK, olderE)
+			_ = w.carryOver(empK, olderE)
+			_ = w.note()
+			_ = w.tolerated()
+		}
+		<-done
+	})
+}

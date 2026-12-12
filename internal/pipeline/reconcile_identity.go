@@ -26,12 +26,13 @@ const minIDDigits = 3
 // identityURL reduces a posting link to the form identity is compared on: the
 // joburl form (tracking parameters, fragment and default port gone, Greenhouse
 // hosts folded) with http read as https, application sub-page tails stripped
-// (joburl.ApplyBase), and Workday routes folded (joburl.WorkdayPosting). ok is
-// false for a link that does not parse, and for one that names no posting: a
-// careers homepage is shared by every job a company lists, so only a
-// Workday-folded posting URL, a link whose path holds an id segment (at least
-// minIDDigits digits or a structured short alphanumeric posting id), or one
-// that keeps a job-naming parameter counts.
+// (joburl.ApplyBase), and ID-bearing Workday routes folded
+// (joburl.WorkdayIdentity). ok is false for a link that does not parse, and for
+// one that names no posting: a careers homepage is shared by every job a
+// company lists, so only a Workday-folded posting URL with a job id, a link
+// whose path holds an id segment (at least minIDDigits digits or a structured
+// short alphanumeric posting id), or one that keeps a job-naming parameter
+// counts.
 func identityURL(raw string) (string, bool) {
 	n, err := joburl.Normalize(raw)
 	if err != nil {
@@ -41,7 +42,7 @@ func identityURL(raw string) (string, bool) {
 	if base, ok := joburl.ApplyBase(n); ok {
 		n = base
 	}
-	if wd, ok := joburl.WorkdayPosting(n); ok {
+	if wd, ok := joburl.WorkdayIdentity(n); ok {
 		return wd, true
 	}
 	if !carriesID(n) {
@@ -167,12 +168,13 @@ func urlKeys(p posting.Posting) []string {
 }
 
 // identityTier is the exact-identity survivor tier of an existing record:
-// tierJobBoard for a non-terminal, unprotected job-board record (which an
-// employer-tier ATS posting beats), and tierEmployer for an employer record or
-// a settled/protected job-board record (which exact-identity never demotes or
-// flips).
-func identityTier(k posting.Key, status posting.Status, protected func(posting.Key) bool) int8 {
-	if tierOf(k) == tierJobBoard && !status.Terminal() && (protected == nil || !protected(k)) {
+// tierJobBoard for an unprotected job-board record (so an employer-tier ATS
+// posting is not folded onto it; markURLTwins and markCrossTwins still spare
+// terminal records, letting Stage 7 upgrade unworked-on Digested job-board
+// copies after the employer posting is digested), and tierEmployer for an
+// employer record or a protected job-board record.
+func identityTier(k posting.Key, _ posting.Status, protected func(posting.Key) bool) int8 {
+	if tierOf(k) == tierJobBoard && (protected == nil || !protected(k)) {
 		return tierJobBoard
 	}
 	return tierEmployer
@@ -278,12 +280,14 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	if !ok || r.Status.Terminal() || protected != nil && protected(claim) {
 		return 0, nil
 	}
-	ev := ledger.Event{
+	evs := []ledger.Event{{
 		V: ledger.SchemaVersion, At: now, Key: claim, Status: posting.Duplicate,
 		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
 		Reason:      "duplicate of " + string(p.Key) + " (same url)",
-	}
-	return appendBatched(ctx, l, []ledger.Event{ev})
+	}}
+	evs = append(evs, reparentEvents(l, idx, claim, p.Key, now, nil)...)
+	n, err := appendBatched(ctx, l, evs)
+	return min(n, 1), err
 }
 
 // crossCandidates are the live records under a different ATS with p's tuple

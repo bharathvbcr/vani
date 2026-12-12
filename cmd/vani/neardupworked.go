@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -287,7 +288,68 @@ func (w *workedOn) readByKey(sr *storeRead, path string, maxBytes int64, into ma
 
 func (w *workedOn) fail(sr *storeRead, why string) {
 	sr.Unread = true
-	w.unread = append(w.unread, why)
+	if !slices.Contains(w.unread, why) {
+		w.unread = append(w.unread, why)
+	}
+}
+
+// refresh merges reopened records (from Stage 7 wrong-way fold repair) into
+// openRecs and re-checks their manual triage readings into triage, survTriage,
+// and readings so reopened employer postings receive manual-triage protection
+// before Stage 7 comparisons begin. On a manualtriage.Read error it falls back
+// to key-only reading and fails closed into unread on unreadable/malformed
+// stores, matching readManualTriage. It is safe for concurrent use.
+func (w *workedOn) refresh(repaired map[posting.Key]ledger.Record) {
+	if len(repaired) == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.openRecs == nil {
+		w.openRecs = make(map[posting.Key]ledger.Record, len(repaired))
+	}
+	added := make([]posting.Key, 0, len(repaired))
+	for k, rec := range repaired {
+		if rec.Status == posting.Dead || rec.Status == posting.Duplicate || rec.Status == posting.Dropped {
+			continue
+		}
+		w.openRecs[k] = rec
+		added = append(added, k)
+	}
+	if len(added) == 0 {
+		return
+	}
+	dir := manualtriage.Dir(w.stateDir)
+	r, err := manualtriage.Read(dir)
+	if err != nil {
+		sr := storeRead{Name: "manual triage", KeyOnly: true}
+		w.readByKey(&sr, manualtriage.File(dir), manualtriage.MaxFileBytes, w.triage)
+		w.replaceStoreRead(sr)
+		return
+	}
+	for _, k := range added {
+		rd, ok := r[k]
+		if !ok {
+			continue
+		}
+		rec := w.openRecs[k]
+		if rd.StateWith(rec.Posting, rec.BodyEvicted, &w.textMemo) != manualtriage.Current {
+			continue
+		}
+		w.triage[k] = true
+		w.survTriage[k] = true
+		w.readings[k] = rd
+	}
+}
+
+func (w *workedOn) replaceStoreRead(sr storeRead) {
+	for i := range w.stores {
+		if w.stores[i].Name == sr.Name {
+			w.stores[i] = sr
+			return
+		}
+	}
+	w.stores = append(w.stores, sr)
 }
 
 // keysByLine reads the "key" of each line of a JSON-lines file, whatever else
@@ -377,15 +439,19 @@ func readBoundedLine(r *bufio.Reader, max int) (line string, tooLong bool, err e
 // resume and letter probes are made once per copy and kept. It is safe for
 // concurrent use.
 func (w *workedOn) protects(copy, survivor posting.Key) bool {
-	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
-		return true
-	}
-	if !w.triage[copy] || w.survMarks[survivor] {
-		return false
-	}
 	w.mu.Lock()
+	unread := len(w.unread) > 0
+	keyProtected := w.keys[copy]
+	triageCopy := w.triage[copy]
+	survMark := w.survMarks[survivor]
 	hasSurv := w.survTriage[survivor]
 	w.mu.Unlock()
+	if unread || keyProtected || w.probedWork(copy) {
+		return true
+	}
+	if !triageCopy || survMark {
+		return false
+	}
 	return !hasSurv
 }
 
@@ -395,21 +461,21 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 // It returns true only after manualtriage.Set succeeds; any write error fails
 // closed, keeps the copy unfolded, and is recorded in note().
 func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
-	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
-		return false
-	}
-	rd, ok := w.readings[copy]
-	if !ok || w.survMarks[survivor] {
-		return false
-	}
 	w.mu.Lock()
+	unread := len(w.unread) > 0
+	keyProtected := w.keys[copy]
+	rd, ok := w.readings[copy]
+	survMark := w.survMarks[survivor]
 	hasSurv := w.survTriage[survivor]
-	w.mu.Unlock()
-	if hasSurv {
-		return false
-	}
 	copyRec, okCopy := w.openRecs[copy]
 	survRec, okSurv := w.openRecs[survivor]
+	w.mu.Unlock()
+	if unread || keyProtected || w.probedWork(copy) {
+		return false
+	}
+	if !ok || survMark || hasSurv {
+		return false
+	}
 	if !okCopy || !okSurv || copyRec.BodyEvicted || survRec.BodyEvicted {
 		return false
 	}
@@ -518,6 +584,8 @@ func (w *workedOn) note() string {
 // them. It is not a failure (every posting they name is protected), and is
 // empty when every store read cleanly.
 func (w *workedOn) tolerated() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	var parts []string
 	for _, s := range w.stores {
 		switch {
