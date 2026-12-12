@@ -974,3 +974,77 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     }
   });
 });
+
+describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
+  // A form that already shows a confirmation phrase before the click ("You will get an email once your application
+  // has been submitted") must not count as confirmed when the click only toggles a class on that form or re-renders it.
+  const el = (text: string, kids: object[] = []) => {
+    const node: Record<string, unknown> = {
+      nodeType: 1, tagName: "DIV", textContent: text, innerText: text, childNodes: kids,
+      hasAttribute: () => false, getAttribute: () => null, parentElement: null,
+      ownerDocument: { defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) } },
+    };
+    return node;
+  };
+  const textNode = (t: string, parent: object) => ({ nodeType: 3, textContent: t, parentElement: parent });
+  function setup(bodyKids: () => object[]) {
+    const callbacks: Array<(records?: MutationRecord[]) => void> = [];
+    class RecordMO {
+      constructor(cb: (records?: MutationRecord[]) => void) { callbacks.push(cb); }
+      observe(): void {}
+      disconnect(): void {}
+      takeRecords(): MutationRecord[] { return []; }
+    }
+    const body = { nodeType: 1, tagName: "BODY", hasAttribute: () => false, getAttribute: () => null, parentElement: null,
+      get childNodes() { return bodyKids(); },
+      get textContent() { return ""; },
+      ownerDocument: { defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) } } };
+    const doc = { body, querySelectorAll: () => [] } as unknown as Document;
+    return { callbacks, doc, MO: RecordMO as unknown as typeof MutationObserver };
+  }
+  const NOTE = "We email you once your application has been submitted.";
+
+  test("a class toggle on a form that already shows the phrase does not confirm", async () => {
+    const form = el("");
+    form.childNodes = [textNode(NOTE, form)];
+    const { callbacks, doc, MO } = setup(() => [form]);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 80, pollMs: 0, MutationObserver: MO });
+    for (const cb of callbacks) cb([{ type: "attributes", attributeName: "class", target: form } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(false);
+  });
+
+  test("a re-render that adds the same pre-existing phrase does not confirm", async () => {
+    let form = el("");
+    form.childNodes = [textNode(NOTE, form)];
+    const { callbacks, doc, MO } = setup(() => [form]);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 80, pollMs: 0, MutationObserver: MO });
+    const fresh = el("");
+    fresh.childNodes = [textNode(NOTE, fresh)];
+    form = fresh;
+    for (const cb of callbacks) cb([{ type: "childList", addedNodes: [fresh], target: doc.body } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(false);
+  });
+
+  test("a new confirmation beside the pre-existing phrase still confirms", async () => {
+    const form = el("");
+    form.childNodes = [textNode(NOTE, form)];
+    let kids: object[] = [form];
+    const { callbacks, doc, MO } = setup(() => kids);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 500, pollMs: 0, MutationObserver: MO });
+    const banner = el("");
+    banner.childNodes = [textNode("Thank you for your application!", banner)];
+    kids = [form, banner];
+    for (const cb of callbacks) cb([{ type: "childList", addedNodes: [banner], target: doc.body } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(true);
+  });
+
+  test("with no pre-existing phrase a revealed confirmation confirms", async () => {
+    const form = el("");
+    form.childNodes = [textNode("Application form", form)];
+    const { callbacks, doc, MO } = setup(() => [form]);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 500, pollMs: 0, MutationObserver: MO });
+    form.childNodes = [textNode("Your application has been submitted", form)];
+    for (const cb of callbacks) cb([{ type: "characterData", target: form.childNodes[0] } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(true);
+  });
+});

@@ -314,11 +314,13 @@ const SUBMIT_CONFIRM_POLL_MS = 200;
 const CONFIRM_ATTR_FILTER = ["hidden", "aria-hidden", "style", "class", "role", "aria-live"];
 const CONFIRM_ATTR_SET = new Set(CONFIRM_ATTR_FILTER);
 const MAX_RENDERED_NODES = 10_000;
+/** The confirmation phrases looksConfirmed matches; renderedConfirmationCount counts the same ones. */
+const CONFIRMED_SOURCE = "thank you for (?:your |the )?application|application (?:has been |was )?(?:submitted|received)|we(?:'ve| have) received your application|your application (?:has been |was )?submitted";
 const CONFIRMED_ROUTE_RE = /(?:^|[\/_-])(confirmation|confirmed|thank-?you|thanks|submitted|application-?(?:received|submitted|complete|completed))(?:$|[\/_.-])/;
 
 /** Visible confirmation text. A page that does not say this is unconfirmed, not sent. */
 export function looksConfirmed(text: string): boolean {
-  return /thank you for (?:your |the )?application|application (?:has been |was )?(?:submitted|received)|we(?:'ve| have) received your application|your application (?:has been |was )?submitted/i.test(text);
+  return new RegExp(CONFIRMED_SOURCE, "i").test(text);
 }
 
 /** A URL pathname or SPA hash route (`#/` or `#!/`) that names a post-submit confirmation route. */
@@ -442,6 +444,15 @@ export function confirmationFromMutations(records: readonly MutationRecord[]): b
   return false;
 }
 
+const CONFIRMED_COUNT_RE = new RegExp(CONFIRMED_SOURCE, "gi");
+
+/** How many confirmation phrases the document's rendered body text shows (bounded by renderedText's node cap). */
+function renderedConfirmationCount(doc: Document): number {
+  const body = doc.body;
+  if (!body) return 0;
+  return renderedText(body).match(CONFIRMED_COUNT_RE)?.length ?? 0;
+}
+
 /** Checks rendered document text and rendered ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
 export function hasConfirmationInDom(doc: Document): boolean {
   if (doc.body && looksConfirmed(renderedText(doc.body))) return true;
@@ -495,8 +506,18 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   const observers: MutationObserver[] = [];
+  const observerDocs = new Map<MutationObserver, Document>();
   const unobservedDocs: Document[] = [];
   const cleanups: Array<() => void> = [];
+  // Rendered confirmation phrases each document already shows before the click. A page that says "once your
+  // application has been submitted" on the form itself must not confirm when a click re-renders or restyles that
+  // text: with a non-zero baseline a delta counts only if the document now shows more phrases than before.
+  const baselines = new Map<Document, number>();
+  for (const doc of opts.docs) if (doc && !baselines.has(doc)) baselines.set(doc, renderedConfirmationCount(doc));
+  const isNew = (doc: Document): boolean => {
+    const before = baselines.get(doc) ?? 0;
+    return before === 0 || renderedConfirmationCount(doc) > before;
+  };
 
   const stop = (): void => {
     if (stopped) return;
@@ -507,6 +528,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
       try { obs.disconnect(); } catch { /* ignore */ }
     }
     observers.length = 0;
+    observerDocs.clear();
     for (const fn of cleanups) fn();
     cleanups.length = 0;
   };
@@ -526,7 +548,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
     if (stopped) return;
     if (checkUrl()) { resolveConfirmed(); return; }
     for (const doc of unobservedDocs) {
-      if (hasConfirmationInDom(doc)) { resolveConfirmed(); return; }
+      if (hasConfirmationInDom(doc) && isNew(doc)) { resolveConfirmed(); return; }
     }
   };
 
@@ -535,7 +557,8 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
       if (typeof obs.takeRecords === "function") {
         try {
           const pending = obs.takeRecords();
-          if (pending.length > 0 && confirmationFromMutations(pending)) return true;
+          const doc = observerDocs.get(obs);
+          if (pending.length > 0 && confirmationFromMutations(pending) && (!doc || isNew(doc))) return true;
         } catch { /* ignore */ }
       }
     }
@@ -556,8 +579,8 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
         const obs = new MO((records?: MutationRecord[]) => {
           if (stopped) return;
           if (Array.isArray(records) && records.length > 0) {
-            if (confirmationFromMutations(records)) resolveConfirmed();
-          } else if (hasConfirmationInDom(doc) || checkUrl()) {
+            if (confirmationFromMutations(records) && isNew(doc)) resolveConfirmed();
+          } else if ((hasConfirmationInDom(doc) && isNew(doc)) || checkUrl()) {
             // Compatibility fallback for fake MutationObserver harnesses that omit MutationRecord arrays.
             resolveConfirmed();
           }
@@ -570,6 +593,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
           attributeFilter: CONFIRM_ATTR_FILTER,
         });
         observers.push(obs);
+        observerDocs.set(obs, doc);
         attached = true;
       } catch {
         attached = false;
@@ -616,7 +640,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
         }
 
         timer = setTimeout(() => {
-          const ok = confirmed || checkUrl() || drainObservers() || unobservedDocs.some(d => hasConfirmationInDom(d));
+          const ok = confirmed || checkUrl() || drainObservers() || unobservedDocs.some(d => hasConfirmationInDom(d) && isNew(d));
           finish(ok);
         }, timeoutMs);
       });
