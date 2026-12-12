@@ -47,6 +47,30 @@ func noReading(a decide.Answer) bool {
 	return true
 }
 
+// partialOutageSlots returns the sorted slot names in a that had an outage
+// reading (Unavailable or NotAsked) when at least one other slot in a had a
+// non-outage reading. It returns nil when every slot was an outage (noReading)
+// or when no slot was an outage.
+func partialOutageSlots(a decide.Answer) []string {
+	if len(a.Slots) == 0 {
+		return nil
+	}
+	var outaged []string
+	hasNonOutage := false
+	for name, sr := range a.Slots {
+		if outageReading(sr.Reading) {
+			outaged = append(outaged, name)
+		} else {
+			hasNonOutage = true
+		}
+	}
+	if len(outaged) == 0 || !hasNonOutage {
+		return nil
+	}
+	sort.Strings(outaged)
+	return outaged
+}
+
 // Triager asks the decision backends about a posting. Its answer only
 // annotates; the DropPolicy decides what happens.
 type Triager interface {
@@ -188,8 +212,13 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 					ann[ledger.AnnEmployer] = info.Badge
 				}
 			}
-			if st == posting.Unsure {
-				ann["triage.unsure"] = reason
+			if st == posting.Unsure && rd.semanticUnsure {
+				ann[ledger.AnnTriageUnsure] = reason
+			}
+			if st != posting.Dropped {
+				if slots := partialOutageSlots(rd.ans); len(slots) > 0 {
+					ann[ledger.AnnTriagePartialOutage] = strings.Join(slots, ",")
+				}
 			}
 			switch {
 			case rd.ans.Backend == ExcludeBackend:
@@ -643,7 +672,8 @@ func effectiveSlotValue(slot, value, description string) string {
 // Evaluate maps an answer to Dropped, Unsure or Triaged with a reason that
 // names the slot and value. A confident drop wins over an uncertain slot.
 func (p DropPolicy) Evaluate(a decide.Answer) (posting.Status, string) {
-	return p.EvaluateForDescription(a, "")
+	st, reason, _ := p.evaluate(a, "")
+	return st, reason
 }
 
 // EvaluateForDescription is Evaluate with the posting's description available
@@ -651,15 +681,30 @@ func (p DropPolicy) Evaluate(a decide.Answer) (posting.Status, string) {
 // answer is never modified (Rule 7): any senior/mid substitution applies only
 // while matching p.Rules.
 func (p DropPolicy) EvaluateForDescription(a decide.Answer, description string) (posting.Status, string) {
-	var unsure []string
+	st, reason, _ := p.evaluate(a, description)
+	return st, reason
+}
+
+// evaluate is EvaluateForDescription, also reporting whether an Unsure verdict
+// came from semantic uncertainty (missing slot, Abstained, Refused, Failed, or
+// unknown reading) rather than purely from outage readings (Unavailable,
+// NotAsked). Rule 7: a posting with a missing or outaged ruled slot is never
+// dropped on that slot.
+func (p DropPolicy) evaluate(a decide.Answer, description string) (status posting.Status, reason string, semanticUnsure bool) {
+	var semantic, outage []string
 	for _, rule := range p.Rules {
 		sr, ok := a.Slots[rule.Slot]
 		if !ok {
-			unsure = append(unsure, fmt.Sprintf("slot %q missing from answer", rule.Slot))
+			semantic = append(semantic, fmt.Sprintf("slot %q missing from answer", rule.Slot))
 			continue
 		}
 		if sr.Reading != decide.Answered {
-			unsure = append(unsure, fmt.Sprintf("slot %q %s", rule.Slot, sr.Reading))
+			msg := fmt.Sprintf("slot %q %s", rule.Slot, sr.Reading)
+			if outageReading(sr.Reading) {
+				outage = append(outage, msg)
+			} else {
+				semantic = append(semantic, msg)
+			}
 			continue
 		}
 		val := effectiveSlotValue(rule.Slot, sr.Value, description)
@@ -667,14 +712,23 @@ func (p DropPolicy) EvaluateForDescription(a decide.Answer, description string) 
 			continue
 		}
 		if why, ok := p.calibrated(slotBackend(a, sr), sr, rule); ok {
-			return posting.Dropped, fmt.Sprintf("slot %q = %q: %s", rule.Slot, val, why)
+			return posting.Dropped, fmt.Sprintf("slot %q = %q: %s", rule.Slot, val, why), false
 		}
 	}
-	if len(unsure) > 0 {
-		sort.Strings(unsure)
-		return posting.Unsure, unsure[0]
+	if len(semantic) > 0 {
+		sort.Strings(semantic)
+		return posting.Unsure, semantic[0], true
 	}
-	return posting.Triaged, "triaged"
+	if len(outage) > 0 {
+		sort.Strings(outage)
+		for _, sr := range a.Slots {
+			if sr.Reading != decide.Answered && !outageReading(sr.Reading) {
+				return posting.Unsure, outage[0], true
+			}
+		}
+		return posting.Unsure, outage[0], false
+	}
+	return posting.Triaged, "triaged", false
 }
 
 // calibrated reports whether the backend's own calibration clears the rule.

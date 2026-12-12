@@ -208,11 +208,23 @@ func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time
 
 func companyKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
-// IsUnsure reports whether triage could not decide this posting. The pipeline
-// keeps scoring unsure postings, so after scoring their status is Scored or
-// Explained and the flag lives on as the "triage.unsure" annotation.
+// IsPartialOutage reports whether triage recorded a partial outage
+// ("triage.partial_outage"): some slots were unavailable or not_asked while at
+// least one other slot had a non-outage reading.
+func IsPartialOutage(r ledger.Record) bool {
+	return strings.TrimSpace(r.Annotations[ledger.AnnTriagePartialOutage]) != ""
+}
+
+// IsUnsure reports whether triage could not semantically decide this posting.
+// The pipeline keeps scoring unsure postings, so after scoring their status is
+// Scored or Explained and the flag lives on as the "triage.unsure" annotation.
+// An outage-only partial triage (status Unsure with triage.partial_outage and
+// no triage.unsure) is not semantically unsure.
 func IsUnsure(r ledger.Record) bool {
-	return r.Status == posting.Unsure || strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+"unsure"]) != ""
+	if strings.TrimSpace(r.Annotations[ledger.AnnTriageUnsure]) != "" {
+		return true
+	}
+	return r.Status == posting.Unsure && !IsPartialOutage(r)
 }
 
 // parseFloat reads a float annotation strictly: surrounding space is allowed,
@@ -325,10 +337,11 @@ func InputsFor(r ledger.Record, c RankContext) Inputs {
 func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 	ann := r.Annotations
 	in := Inputs{
-		RoleFit:   c.SlotFor(r, "role_fit"),
-		Seniority: c.SlotFor(r, seniorityName),
-		Unsure:    IsUnsure(r),
-		AgeDays:   -1,
+		RoleFit:       c.SlotFor(r, "role_fit"),
+		Seniority:     c.SlotFor(r, seniorityName),
+		Unsure:        IsUnsure(r),
+		PartialOutage: IsPartialOutage(r),
+		AgeDays:       -1,
 	}
 
 	rank, hasRank := parseFloat(ann[ledger.AnnRank])

@@ -176,8 +176,17 @@ type Inputs struct {
 	// out of the blend entirely, so they score exactly as without it.
 	KBMatch Slot
 
-	// Unsure is true when triage could not decide and kept the posting.
+	// Unsure is true when triage could not semantically decide and kept the
+	// posting (missing slot, Abstained, Refused, Failed). Outage-only partial
+	// triage sets PartialOutage without Unsure.
 	Unsure bool
+
+	// PartialOutage is true when triage recorded a partial outage
+	// (triage.partial_outage) — at least one slot was Unavailable or NotAsked
+	// alongside at least one non-outage reading. Outage-only partial triage
+	// avoids UnsureGate (0.85); note that when role_fit itself is unavailable,
+	// its 0.30 fit weight is still absent (fitConf == 0) until retried.
+	PartialOutage bool
 
 	// Penalties are the drop rules this posting matched but was kept by.
 	Penalties []Penalty

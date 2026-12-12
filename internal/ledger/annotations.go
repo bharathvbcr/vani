@@ -61,6 +61,11 @@ const (
 	AnnTriageInheritedFrom = AnnTriagePrefix + "inherited_from"
 	// AnnTriageUnsure is the unsure reason ("triage.unsure").
 	AnnTriageUnsure = "triage.unsure"
+	// AnnTriagePartialOutage lists the comma-separated, sorted slot names whose
+	// reading was an outage (Unavailable or NotAsked) when at least one other
+	// slot had a non-outage reading ("triage.partial_outage"). It starts with
+	// AnnTriagePrefix, so a clean re-triage or reopen forgets it automatically.
+	AnnTriagePartialOutage = AnnTriagePrefix + "partial_outage"
 	// AnnTriageKept holds the score a posting had when its description changed
 	// in a near-identical way and its triage was kept ("triage.kept_across_edit").
 	// It starts with AnnTriagePrefix, so the next real change forgets it.

@@ -98,6 +98,9 @@ func BlendOf(in Inputs, w Weights) Blend {
 	var b Blend
 	parts := &b.parts
 
+	// When role_fit is unavailable (for example during a partial remote outage),
+	// fitConf is 0 so the posting still loses the 0.30 fit weight (w.Fit) until
+	// retried via `vani retriage --partial`.
 	fitConf := w.conf(in.RoleFit)
 	base, ok := w.fitValue(in.RoleFit.Value)
 	if !ok || w.sparesLevel(in) {
@@ -246,6 +249,8 @@ func BlendOf(in Inputs, w Weights) Blend {
 	if excluded {
 		gate *= clamp01(w.ExcludedTitle)
 	}
+	// UnsureGate (0.85) applies only to semantic uncertainty (in.Unsure).
+	// Outage-only partial triage (in.PartialOutage && !in.Unsure) avoids it.
 	if in.Unsure {
 		gate *= clamp01(w.UnsureGate)
 	}
