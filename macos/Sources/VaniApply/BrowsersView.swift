@@ -33,7 +33,7 @@ struct BrowsersView: View {
                         TextField("Chrome Extension ID", text: $idDraft)
                             .labelsHidden()
                             .font(.body.monospaced())
-                            .frame(width: 300)
+                            .frame(minWidth: 160, maxWidth: 360)
                             .accessibilityLabel("Chrome Extension ID")
                         Button("Use") { model.extensionID = idDraft }
                             .disabled(!ChromeConnector.isValidExtensionID(idDraft) || idDraft == model.extensionID)

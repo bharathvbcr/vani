@@ -246,20 +246,22 @@ private struct RunNowSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                if let banner = presentation.banner {
-                    Text(banner).font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text("Run the pipeline now").font(.headline)
-                Text("These choices apply to this run only. Your config and the daily run stay as they are.")
-                    .font(.callout).foregroundStyle(.secondary)
+        AdaptiveSheetContainer(
+            minWidth: 460,
+            idealWidth: 580,
+            minHeight: 360,
+            idealHeight: 500,
+            scrollsBody: false
+        ) {
+            if let banner = presentation.banner {
+                Text(banner).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 8)
+            Text("Run the pipeline now").font(.headline)
+            Text("These choices apply to this run only. Your config and the daily run stay as they are.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } content: {
             Form {
                 Section("Boards") {
                     Picker("Boards", selection: $allBoards) {
@@ -299,43 +301,26 @@ private struct RunNowSheet: View {
                 }
             }
             .formStyle(.grouped)
-            .frame(maxHeight: .infinity)
-            VStack(alignment: .leading, spacing: 8) {
-                Divider()
-                if let problem {
-                    Text(problem).font(.callout).foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(alignment: .center) {
-                    Text(presentation.footnote)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button("Start Run") {
-                        start(options)
-                        dismiss()
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(problem != nil)
-                }
+        } footer: {
+            if let problem {
+                Text(problem).font(.callout).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 16)
-            .background(.background)
+            HStack(alignment: .center) {
+                Text(presentation.footnote)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Start Run") {
+                    start(options)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(problem != nil)
+            }
         }
-        .frame(width: 580, height: sheetHeight)
         .task { await loadBoards() }
-    }
-
-    /// Tall enough for the descriptions. The form scrolls once a banner or the
-    /// board list needs more, and the buttons stay below that scroll.
-    private var sheetHeight: CGFloat {
-        let base: CGFloat = 800
-        let withBanner = presentation.banner == nil ? base : base + 100
-        let withBoards = allBoards ? withBanner : withBanner + 180
-        return min(withBoards, 900)
     }
 
     private var options: ManualRunOptions {

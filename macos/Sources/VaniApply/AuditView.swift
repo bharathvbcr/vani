@@ -6,6 +6,7 @@ import VaniApplyKit
 /// the answers are the labels `vani relevance` measures the ranking against.
 struct AuditView: View {
     @Environment(AuditModel.self) private var model
+    @State private var showDrawOptions = false
 
     var body: some View {
         @Bindable var model = model
@@ -40,24 +41,35 @@ struct AuditView: View {
         .navigationTitle("Audit")
         .toolbar {
             ToolbarItem {
-                Stepper("Disagreement picks: \(model.disagree)", value: $model.disagree, in: 0...model.maxDisagree)
-                    .help("Postings a teacher model wants that the engine dropped or ranked low, added to the next draw. Vani skips them, and says why, until the teacher has read the postings. Their answers stay out of every estimate.")
-                    .disabled(model.loading)
-            }
-            ToolbarItem {
-                Stepper("Near your yeses: \(model.neighbours)", value: $model.neighbours, in: 0...model.maxNeighbours)
-                    .help("Postings nearest the ones you answered yes, added to the next draw. Vani skips them, and says why, until nearness orders your answers better than titles do. With the disagreement picks, at most \(AuditClient.maxDisagree). Their answers stay out of every estimate.")
-                    .disabled(model.loading)
-            }
-            ToolbarItem {
-                Stepper("Engineering picks: \(model.engineering)", value: $model.engineering, in: 0...AuditClient.maxEngineering)
-                    .help("Random engineering-titled postings, kept and dropped, added to the next draw. Their answers score the auditor but stay out of the ranking estimates and the weight fit.")
-                    .disabled(model.loading)
-            }
-            ToolbarItem {
-                Button("Vani's Defaults") { model.useVaniDefaults() }
-                    .help("Forget the picks set here and use vani's own defaults: \(AuditClient.defaultDisagree) disagreement, \(AuditClient.defaultNeighbours) near your yeses, \(AuditClient.defaultEngineering) engineering. Every one is on by default.")
-                    .disabled(model.loading || model.chosen.isEmpty)
+                Button {
+                    showDrawOptions.toggle()
+                } label: {
+                    Label("Draw options", systemImage: "slider.horizontal.3")
+                }
+                .help("Configure disagreement, near-yes, and engineering picks for the next draw")
+                .popover(isPresented: $showDrawOptions, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Draw options").font(.headline)
+                        Stepper("Disagreement picks: \(model.disagree)", value: $model.disagree, in: 0...model.maxDisagree)
+                            .help("Postings a teacher model wants that the engine dropped or ranked low, added to the next draw. Vani skips them, and says why, until the teacher has read the postings. Their answers stay out of every estimate.")
+                            .disabled(model.loading)
+                        Stepper("Near your yeses: \(model.neighbours)", value: $model.neighbours, in: 0...model.maxNeighbours)
+                            .help("Postings nearest the ones you answered yes, added to the next draw. Vani skips them, and says why, until nearness orders your answers better than titles do. With the disagreement picks, at most \(AuditClient.maxDisagree). Their answers stay out of every estimate.")
+                            .disabled(model.loading)
+                        Stepper("Engineering picks: \(model.engineering)", value: $model.engineering, in: 0...AuditClient.maxEngineering)
+                            .help("Random engineering-titled postings, kept and dropped, added to the next draw. Their answers score the auditor but stay out of the ranking estimates and the weight fit.")
+                            .disabled(model.loading)
+                        Divider()
+                        HStack {
+                            Spacer()
+                            Button("Vani's Defaults") { model.useVaniDefaults() }
+                                .help("Forget the picks set here and use vani's own defaults: \(AuditClient.defaultDisagree) disagreement, \(AuditClient.defaultNeighbours) near your yeses, \(AuditClient.defaultEngineering) engineering. Every one is on by default.")
+                                .disabled(model.loading || model.chosen.isEmpty)
+                        }
+                    }
+                    .padding(16)
+                    .frame(minWidth: 280)
+                }
             }
         }
         .task { if model.session == nil, !model.loading { await model.start() } }
@@ -187,12 +199,12 @@ private struct ReasonRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("\(verdict.title): what kept it from a yes?").font(.subheadline).fontWeight(.medium)
-            HStack(spacing: 8) {
+            WrapLayout(spacing: 8) {
                 ForEach(AuditReason.allCases, id: \.self) { r in
                     Button {
                         Task { await model.giveReason(r) }
                     } label: {
-                        Text("\(r.title)  \(String(r.shortcut))").frame(maxWidth: .infinity)
+                        Text("\(r.title)  \(String(r.shortcut))")
                     }
                     .accessibilityLabel(r.title)
                     .accessibilityHint("Keyboard shortcut \(String(r.shortcut))")
@@ -205,6 +217,7 @@ private struct ReasonRow: View {
                     .accessibilityHint("Keyboard shortcut Escape")
                     .keyboardShortcut(.escape, modifiers: [])
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .disabled(model.saving)
         }
         .padding(10)

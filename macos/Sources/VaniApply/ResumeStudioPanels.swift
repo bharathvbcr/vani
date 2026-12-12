@@ -441,14 +441,11 @@ struct RedraftSheet: View {
     let editor: ResumeStudioEditor
 
     var body: some View {
-        Group {
-            if let pending = jobs.resume.confirmingInStudio(editor.key) {
-                ResumeConfirmContent(key: pending.key, dry: pending.dry)
-            } else {
-                RedraftFormView(editor: editor)
-            }
+        if let pending = jobs.resume.confirmingInStudio(editor.key) {
+            ResumeConfirmContent(key: pending.key, dry: pending.dry)
+        } else {
+            RedraftFormView(editor: editor)
         }
-        .frame(width: 520)
     }
 }
 
@@ -459,12 +456,12 @@ struct RedraftFormView: View {
     private var phase: ResumeStudioModel.Phase { jobs.resume.phase.key == editor.key ? jobs.resume.phase : .idle }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        AdaptiveSheetContainer(minWidth: 440, idealWidth: 520, minHeight: 340, idealHeight: 480) {
             Text("Redraft v\(editor.shownVersion ?? 0)").font(.headline)
             if let name = editor.jobName { Text(verbatim: name).foregroundStyle(.secondary).lineLimit(2) }
             Text("\(ResumeWords.modelName) picks the bullets again, starting from this version as saved. The cost is shown next; nothing is spent until you confirm it.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Divider()
+        } content: {
             if let targets = editor.redraftTargets {
                 scopePicker(targets)
                 locks(targets)
@@ -475,6 +472,7 @@ struct RedraftFormView: View {
                 Label(p, systemImage: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
                     .accessibilityIdentifier("redraft.problem")
             }
+        } footer: {
             HStack {
                 if case .estimating = phase {
                     ProgressView().controlSize(.small)
@@ -491,7 +489,6 @@ struct RedraftFormView: View {
                     .accessibilityIdentifier("redraft.estimate")
             }
         }
-        .padding(20)
     }
 
     private var askBlocked: String? {

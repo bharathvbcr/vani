@@ -114,8 +114,9 @@ struct AnswerEditor: View {
     @State private var revealed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        AdaptiveSheetContainer(minWidth: 420, idealWidth: 500, minHeight: 300, idealHeight: 420) {
             Text(answer.key).font(.headline)
+        } content: {
             if answer.labels.count > 1 {
                 DisclosureGroup("Seen as \(answer.labels.count) wordings") {
                     ForEach(answer.labels, id: \.self) { Text($0).foregroundStyle(.secondary) }
@@ -134,7 +135,10 @@ struct AnswerEditor: View {
                     .border(.separator)
                     .accessibilityLabel(answer.kind.isChoice ? "Choices, one per line" : "Answer")
             }
-            Text(caption).font(.caption).foregroundStyle(.secondary)
+            Text(caption)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } footer: {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -147,8 +151,6 @@ struct AnswerEditor: View {
                     .disabled(answer.sensitivity == .selfID && !revealed)
             }
         }
-        .padding(20)
-        .frame(width: 480)
         .onAppear { text = Editing.text(of: answer) }
     }
 

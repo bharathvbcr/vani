@@ -23,8 +23,9 @@ struct DraftSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        AdaptiveSheetContainer(minWidth: 460, idealWidth: 620, minHeight: 360, idealHeight: 500) {
             Text("Draft an answer with Claude").font(.headline)
+        } content: {
             Form {
                 TextField("Question", text: $question, prompt: Text("Why do you want to work here?"))
                 TextField("Company", text: $company)
@@ -64,8 +65,11 @@ struct DraftSheet: View {
             }
             Text("Draft (edit before saving)").font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $draft).frame(minHeight: 150).border(.separator)
+        } footer: {
             HStack {
-                Text("Saved drafts fill yellow, for you to review on each form.").font(.caption).foregroundStyle(.secondary)
+                Text("Saved drafts fill yellow, for you to review on each form.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Close", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save as Answer") {
@@ -77,8 +81,6 @@ struct DraftSheet: View {
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.storeError != nil)
             }
         }
-        .padding(20)
-        .frame(width: 620)
     }
 
     private func run() async {
