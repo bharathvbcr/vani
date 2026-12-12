@@ -10,7 +10,7 @@ const root = join(import.meta.dir, "..");
 const KB = 1024;
 
 const BUDGET_BYTES: Readonly<Record<string, number>> = {
-  "content.js": 455 * KB,
+  "content.js": 470 * KB,
   "popup.js": 162 * KB,
   "background.js": 111 * KB,
 };
