@@ -210,7 +210,8 @@ final class ImportBankReadCapTests: XCTestCase {
                            signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-18T00:00:00.000Z", review: false)
         try Editing.exportData(Bank(answers: ["city": added])).write(to: incoming)
 
-        let pending = try XCTUnwrap(await model.prepareImport(from: incoming))
+        let prepared = await model.prepareImport(from: incoming)
+        let pending = try XCTUnwrap(prepared)
         let committed = await model.commitImport(pending)
         XCTAssertTrue(committed)
         XCTAssertTrue(model.hasPreImportBackup)
@@ -234,7 +235,8 @@ final class ImportBankReadCapTests: XCTestCase {
                            signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-18T00:00:00.000Z", review: false)
         try Editing.exportData(Bank(answers: ["city": added])).write(to: incoming)
 
-        let pending = try XCTUnwrap(await model.prepareImport(from: incoming))
+        let prepared = await model.prepareImport(from: incoming)
+        let pending = try XCTUnwrap(prepared)
         // Another browser writes while the confirmation dialog is open.
         let concurrent = Answer(key: "other", labels: ["other"], kind: .text, value: ["yes"], sensitivity: .standard,
                                 signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-18T00:00:00.000Z", review: false)
