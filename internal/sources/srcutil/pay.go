@@ -148,9 +148,11 @@ func SourceText(desc string) string {
 // 150000 per year", that jobinsight.ParsePay reads back. Adapters put it at
 // the top of the description, so the description cap never cuts it. It is
 // empty when the range is unusable: no three-letter currency, no positive
-// finite amount, or a bottom above the top. interval is the board's own
-// word; one that names no known period is left out (ParsePay then reads a
-// year-sized amount as per year).
+// finite amount, a bottom above the top, or an amount that overflows when
+// scaled. interval is the board's own word; biweekly and semimonthly
+// intervals are annualized to "per year" (26x and 24x), and one that names
+// no known period is left out (ParsePay then reads a year-sized amount as
+// per year).
 func PayLine(currency string, lo, hi *float64, interval string) string {
 	cur := strings.ToUpper(strings.TrimSpace(currency))
 	if len(cur) != 3 || strings.IndexFunc(cur, func(r rune) bool { return r < 'A' || r > 'Z' }) >= 0 {
@@ -168,30 +170,146 @@ func PayLine(currency string, lo, hi *float64, interval string) string {
 	if *lo > *hi {
 		return ""
 	}
-	num := func(v float64) string { return strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64) }
-	line := PayLinePrefix + cur + " " + num(*lo)
-	if *hi != *lo {
-		line += " – " + num(*hi)
+	period, scale := payPeriod(interval)
+	minVal, maxVal := *lo*scale, *hi*scale
+	if math.IsInf(minVal, 0) || math.IsInf(maxVal, 0) {
+		return ""
 	}
-	if p := payPeriod(interval); p != "" {
-		line += " per " + p
+	num := func(v float64) string {
+		if !math.IsInf(v*100, 0) {
+			v = math.Round(v*100) / 100
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	}
+	line := PayLinePrefix + cur + " " + num(minVal)
+	if maxVal != minVal {
+		line += " – " + num(maxVal)
+	}
+	if period != "" {
+		line += " per " + period
 	}
 	return line
 }
 
-func payPeriod(interval string) string {
-	s := strings.ToLower(interval)
-	switch {
-	case strings.Contains(s, "hour"):
+func payPeriod(interval string) (string, float64) {
+	tokens := strings.FieldsFunc(strings.ToLower(interval), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	var period string
+	scale := 1.0
+	record := func(p string, s float64) bool {
+		if period != "" && (period != p || scale != s) {
+			return false
+		}
+		period, scale = p, s
+		return true
+	}
+	for i, tok := range tokens {
+		prev := ""
+		if i > 0 {
+			prev = tokens[i-1]
+		}
+		switch tok {
+		case "biweekly", "biweek", "biweeks":
+			if prev != "" && isIntervalRejectModifier(prev) {
+				return "", 1
+			}
+			if !record("year", 26) {
+				return "", 1
+			}
+			continue
+		case "semimonthly", "semimonth", "semimonths":
+			if prev != "" && isIntervalRejectModifier(prev) {
+				return "", 1
+			}
+			if !record("year", 24) {
+				return "", 1
+			}
+			continue
+		}
+		unit := singlePayUnit(tok)
+		if unit == "" {
+			continue
+		}
+		switch {
+		case prev == "bi":
+			if unit == "week" {
+				if !record("year", 26) {
+					return "", 1
+				}
+			} else {
+				return "", 1
+			}
+		case prev == "semi":
+			if unit == "month" {
+				if !record("year", 24) {
+					return "", 1
+				}
+			} else {
+				return "", 1
+			}
+		case isASCIIUint(prev):
+			switch {
+			case prev == "1":
+				if !record(unit, 1) {
+					return "", 1
+				}
+			case prev == "2" && (tok == "week" || tok == "weeks"):
+				if !record("year", 26) {
+					return "", 1
+				}
+			default:
+				return "", 1
+			}
+		case isIntervalRejectModifier(prev):
+			return "", 1
+		default:
+			if !record(unit, 1) {
+				return "", 1
+			}
+		}
+	}
+	if period == "" {
+		return "", 1
+	}
+	return period, scale
+}
+
+func singlePayUnit(tok string) string {
+	switch tok {
+	case "hour", "hours", "hourly":
 		return "hour"
-	case strings.Contains(s, "year"), strings.Contains(s, "annual"):
+	case "year", "years", "yearly", "annual", "annually":
 		return "year"
-	case strings.Contains(s, "month"):
+	case "month", "months", "monthly":
 		return "month"
-	case strings.Contains(s, "week"):
+	case "week", "weeks", "weekly":
 		return "week"
-	case strings.Contains(s, "day"), strings.Contains(s, "daily"):
+	case "day", "days", "daily":
 		return "day"
 	}
 	return ""
+}
+
+func isASCIIUint(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isIntervalRejectModifier(tok string) bool {
+	if isASCIIUint(tok) {
+		return tok != "1"
+	}
+	switch tok {
+	case "bi", "semi", "half", "other", "twice", "two", "three", "four", "five", "six":
+		return true
+	}
+	return false
 }
