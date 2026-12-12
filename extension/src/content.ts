@@ -827,10 +827,16 @@ function getUi(): Ui {
   return u;
 }
 
-/** Tear down the shadow host, timers, and observers once dock, notices, overlay, and live region are all empty. */
+/**
+ * True while a focused field's status is announced: the live region has to outlive its tooltip then. Other announcements
+ * (a notice's text) are left in the live region after their card goes and must not keep an empty host alive.
+ */
+let fieldAnnounced = false;
+
+/** Tear down the shadow host, timers, and observers once dock, notices and overlay are empty and no field status is announced. */
 function destroyIdleUi(): void {
   if (!ui) return;
-  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0 || (ui.live.textContent ?? "") !== "") return;
+  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0 || fieldAnnounced) return;
   ui.destroy();
   ui = null;
 }
@@ -2314,9 +2320,11 @@ function announceFieldStatus(target: HTMLElement): void {
   if (!fillType || !why) return;
   const label = fillType === "ok" ? "Confident" : "Review";
   getUi().announce(label + ": " + why);
+  fieldAnnounced = true;
 }
 
 function clearFieldAnnouncement(): void {
+  fieldAnnounced = false;
   ui?.announce("");
   destroyIdleUi();
 }
@@ -2959,4 +2967,4 @@ if (!window.__vaniApply && !coveredByParent()) {
   void scheduleScan();
 }
 
-export const __tooltipTest = { wireTooltips, getUi: () => ui };
+export const __tooltipTest = { wireTooltips, getUi: () => ui, putNotice: (key: string, card: HTMLElement | null) => notices.put(key, card) };

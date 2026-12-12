@@ -312,6 +312,10 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
       hasAttribute(k: string): boolean { return this.attrs.has(k); }
       getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
       getBoundingClientRect() { return this.rect; }
+      querySelector(sel: string): MiniNode | null {
+        for (const c of this.children) { if (c.tagName === sel) return c; const d = c.querySelector(sel); if (d) return d; }
+        return null;
+      }
       closest(sel: string): MiniNode | null {
         if (sel === "[data-vani-fill]") {
           let n: MiniNode | null = this;
@@ -397,6 +401,30 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
       expect(ui3!.live.textContent).toBe("");
       expect(ui3!.host.isConnected).toBe(false);
       expect(__tooltipTest.getUi()).toBeNull();
+
+      // A notice is announced through the live region; clearing the last notice still tears down the idle UI
+      // (the announcement left in the live region must not pin an empty host, its observers and its timers).
+      const card = new MiniNode("div");
+      const para = new MiniNode("p");
+      para.textContent = "Applied to Acme?";
+      card.append(para);
+      __tooltipTest.putNotice("applied", card as unknown as HTMLElement);
+      const ui4 = __tooltipTest.getUi();
+      expect(ui4).not.toBeNull();
+      expect(ui4!.live.textContent).toBe("Applied to Acme?");
+      __tooltipTest.putNotice("applied", null);
+      expect(ui4!.host.isConnected).toBe(false);
+      expect(__tooltipTest.getUi()).toBeNull();
+
+      // While a field's status is announced (focus kept, pointer left), the UI stays even with nothing shown.
+      fire("focusin", { target: fieldB }); // fieldA was dismissed with Escape above
+      const ui5 = __tooltipTest.getUi();
+      expect(ui5).not.toBeNull();
+      __tooltipTest.putNotice("applied", card as unknown as HTMLElement);
+      __tooltipTest.putNotice("applied", null);
+      expect(ui5!.host.isConnected).toBe(true);
+      fire("focusout", { target: fieldB, relatedTarget: null });
+      expect(ui5!.host.isConnected).toBe(false);
     } finally {
       g.window = saved.window;
       g.document = saved.document;
