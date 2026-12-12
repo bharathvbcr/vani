@@ -329,23 +329,43 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 // fit quietly rescoring a posting whose record is broken.
 func recordedScores(s feedback.Scores) bool { return len(s.Factors) > 0 }
 
+// PlattSampleSet holds non-inherited triage slot readings partitioned both by
+// backend (for pooled fallback fitting) and by (backend, slot) for all
+// jdtriage.Slots, along with counts of labelled postings that were missing
+// from the ledger or skipped because their triage reading was inherited.
+type PlattSampleSet struct {
+	ByBackend map[string][]PlattSample
+	BySlot    map[string]map[string][]PlattSample
+	Missing   int
+	Inherited int
+}
+
 // PlattSamples sets each labelled triage slot (internal/eval, read only)
 // against the reading the ledger holds for it: one sample per answered slot
 // reading, grouped by the backend recorded for it (as written: a legacy name
-// calibrates separately). A label of eval.Skip, an unanswered reading, or a
-// posting not in recs gives none. missing counts the labelled postings recs
-// does not hold.
-func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) (byBackend map[string][]PlattSample, missing int) {
+// calibrates separately) and partitioned by (backend, slot) for jdtriage.Slots.
+// Ledger records whose triage reading was inherited from a near-duplicate
+// (eval.Inherited) are excluded and counted in Inherited. A label of eval.Skip,
+// an unanswered reading, or a posting not in recs gives none. Missing counts
+// the labelled postings recs does not hold.
+func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) PlattSampleSet {
 	byKey := make(map[posting.Key]*ledger.Record, len(recs))
 	for i := range recs {
 		byKey[recs[i].Key] = &recs[i]
 	}
-	byBackend = map[string][]PlattSample{}
+	out := PlattSampleSet{
+		ByBackend: map[string][]PlattSample{},
+		BySlot:    map[string]map[string][]PlattSample{},
+	}
 	for _, k := range slices.Sorted(maps.Keys(labels)) {
 		e := labels[k]
 		r, ok := byKey[k]
 		if !ok {
-			missing++
+			out.Missing++
+			continue
+		}
+		if eval.Inherited(*r) {
+			out.Inherited++
 			continue
 		}
 		for _, sl := range jdtriage.Slots {
@@ -359,23 +379,31 @@ func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) (byBa
 			if got == "" || backend == "" || strings.TrimSpace(a[pre+ledger.AnnTriageSuffixReading]) != "answered" {
 				continue
 			}
-			s := PlattSample{Key: k, Correct: got == want}
+			s := PlattSample{Key: k, Slot: sl.Name, Correct: got == want}
 			if raw := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixP]); raw != "" {
 				p, err := strconv.ParseFloat(raw, 64)
 				s.P, s.HasP = p, err == nil
 			}
-			byBackend[backend] = append(byBackend[backend], s)
+			out.ByBackend[backend] = append(out.ByBackend[backend], s)
+			if out.BySlot[backend] == nil {
+				out.BySlot[backend] = map[string][]PlattSample{}
+			}
+			out.BySlot[backend][sl.Name] = append(out.BySlot[backend][sl.Name], s)
 		}
 	}
-	return byBackend, missing
+	return out
 }
 
 // Report is what a rankfit run rested on and found, kept in the file it wrote.
 // It holds counts and numbers only: no drop class, rule value or posting text.
 type Report struct {
-	Labels       int                 `json:"labels"`
-	Targets      TargetCounts        `json:"targets"`
-	Platt        map[string]PlattFit `json:"platt,omitempty"`
-	PlattRefused map[string]int      `json:"platt_refused,omitempty"`
-	Weights      *FitResult          `json:"weights,omitempty"`
+	Labels             int                                `json:"labels"`
+	Targets            TargetCounts                       `json:"targets"`
+	PlattInherited     int                                `json:"platt_inherited,omitempty"`
+	Platt              map[string]PlattFit                `json:"platt,omitempty"`
+	PlattSlots         map[string]map[string]PlattFit     `json:"platt_slots,omitempty"`
+	PlattFallbackSlots map[string]map[string]PlattMetrics `json:"platt_fallback_slots,omitempty"`
+	PlattRefused       map[string]int                     `json:"platt_refused,omitempty"`
+	PlattSlotsRefused  map[string]map[string]int          `json:"platt_slots_refused,omitempty"`
+	Weights            *FitResult                         `json:"weights,omitempty"`
 }

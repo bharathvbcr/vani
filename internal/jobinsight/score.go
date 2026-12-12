@@ -1,6 +1,10 @@
 package jobinsight
 
-import "math"
+import (
+	"math"
+
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+)
 
 // Score is the one owner of how a posting is ordered for a person: the Jobs
 // views' default and priority sorts, the Mac app's Home list (which reads
@@ -51,9 +55,17 @@ const MaxCalibrationCoef = 50.0
 // calibrationPClamp keeps logit(p) finite for a reading of p 0 or 1.
 const calibrationPClamp = 1e-6
 
-// Valid reports whether c can be used: both coefficients finite and bounded.
+// CalibrationKey identifies a slot-specific calibration by backend and triage
+// slot name (one of jdtriage.Slots).
+type CalibrationKey struct {
+	Backend string
+	Slot    string
+}
+
+// Valid reports whether c can be used: both coefficients finite, A non-negative
+// (no confidence inversion), and both bounded by MaxCalibrationCoef.
 func (c Calibration) Valid() bool {
-	return finite(c.A) && finite(c.B) && math.Abs(c.A) <= MaxCalibrationCoef && math.Abs(c.B) <= MaxCalibrationCoef
+	return finite(c.A) && finite(c.B) && c.A >= 0 && c.A <= MaxCalibrationCoef && math.Abs(c.B) <= MaxCalibrationCoef
 }
 
 // Conf is the calibrated confidence of an answered reading with probability p
@@ -265,10 +277,14 @@ type Weights struct {
 	UnknownPrior float64
 	// AnsweredConf is the confidence of an answered reading with no decision-model p.
 	AnsweredConf float64
-	// Calibration, keyed by Slot.Backend, replaces AnsweredConf and the raw p
-	// for the backends it names (a rank weights file's Platt fits). A backend
-	// it does not name, or cannot read, keeps the rule above.
+	// Calibration, keyed by Slot.Backend, holds backend-level triage fallback
+	// calibrations (a rank weights file's pooled Platt fits). It is consulted
+	// only for known triage slots (jdtriage.Slots) when SlotCalibration has no
+	// curve for (backend, slot), never for KBMatch or other non-triage slots.
 	Calibration map[string]Calibration
+	// SlotCalibration, keyed by (Slot.Backend, slot), holds slot-specific Platt
+	// calibrations. Weights.calibrated checks it before falling back to Calibration.
+	SlotCalibration map[CalibrationKey]Calibration
 	// DisagreeConf multiplies a reading's confidence when the shadow
 	// backend disagreed, unless that shadow was ShadowEscalate.
 	DisagreeConf float64
@@ -408,9 +424,19 @@ const unknownAgeHalfLives = 1.0
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
+// isTriageSlot reports whether slot is one of jdtriage.Slots.
+func isTriageSlot(slot string) bool {
+	for _, sl := range jdtriage.Slots {
+		if sl.Name == slot {
+			return true
+		}
+	}
+	return false
+}
+
 // conf is how far a slot's reading is trusted, in [0,1].
-func (w Weights) conf(s Slot) float64 {
-	c, calibrated := w.calibrated(s)
+func (w Weights) conf(slot string, s Slot) float64 {
+	c, calibrated := w.calibrated(slot, s)
 	switch {
 	case calibrated:
 	case s.HasP && finite(s.P):
@@ -424,11 +450,19 @@ func (w Weights) conf(s Slot) float64 {
 	return c
 }
 
-// calibrated is s's confidence under its backend's Calibration; ok is false
-// when there is none for it or it cannot read s.
-func (w Weights) calibrated(s Slot) (float64, bool) {
+// calibrated is s's confidence under its (backend, slot) Calibration, falling
+// back to the backend-level triage Calibration only for known triage slots
+// (jdtriage.Slots). At most two map lookups run on the scoring path; KBMatch
+// and other non-triage slots never read triage calibration.
+func (w Weights) calibrated(slot string, s Slot) (float64, bool) {
+	if !s.Answered || s.Backend == "" || !isTriageSlot(slot) {
+		return 0, false
+	}
+	if cal, ok := w.SlotCalibration[CalibrationKey{Backend: s.Backend, Slot: slot}]; ok {
+		return cal.Conf(s.P, s.HasP)
+	}
 	cal, ok := w.Calibration[s.Backend]
-	if !ok || !s.Answered || s.Backend == "" {
+	if !ok {
 		return 0, false
 	}
 	return cal.Conf(s.P, s.HasP)
