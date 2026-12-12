@@ -410,6 +410,85 @@ func TestRateLimitBudgetPaysForOneLongerAttempt(t *testing.T) {
 	}
 }
 
+// A fifth 429 with Retry-After over maxRetryWait gives up at once instead of
+// taking the stretch wait, saving the 30s of budget and keeping the stated
+// Retry-After on the returned RateLimitedError.
+func TestRateLimitStretchHonoursLongRetryAfter(t *testing.T) {
+	var v struct{ A int }
+	noJitter(t)
+	clock := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
+	old := now
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = old })
+
+	short := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+	shortTotal := 30 * time.Second
+
+	for name, tc := range map[string]struct {
+		header string
+		wantRA time.Duration
+	}{
+		"seconds just over cap": {"31", 31 * time.Second},
+		"seconds long quota":    {"3600", time.Hour},
+		"http-date over cap":    {clock.Add(time.Hour).UTC().Format(http.TimeFormat), time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			waits := noWait(t)
+			replies := append(tooMany(maxAttempts-1, nil), srctest.Reply{Status: 429, Header: retryAfterHdr(tc.header)})
+			d := seq(t, replies...)
+			ctx := WithRetryBudget(WithRunRetryBudget(context.Background(), RunRetryBudget), BoardRetryBudget)
+			rl := rateLimited(t, GetJSON(ctx, d, u, &v))
+			if len(d.Requests()) != maxAttempts || rl.Attempts != maxAttempts {
+				t.Fatalf("got %d requests (attempts %d), want %d", len(d.Requests()), rl.Attempts, maxAttempts)
+			}
+			if !slices.Equal(*waits, short) {
+				t.Errorf("waits %v, want %v (no 30s stretch)", *waits, short)
+			}
+			if !strings.Contains(rl.Why, "over the 30s limit") {
+				t.Errorf("why %q, want over-limit reason", rl.Why)
+			}
+			if !rl.hasRA || rl.ra != tc.wantRA {
+				t.Errorf("hasRA=%v ra=%v, want true %v", rl.hasRA, rl.ra, tc.wantRA)
+			}
+			if left, ok := RetryBudgetLeft(ctx); !ok || left != BoardRetryBudget-shortTotal {
+				t.Errorf("board budget left %v (ok=%v), want %v", left, ok, BoardRetryBudget-shortTotal)
+			}
+			if left, ok := RunRetryBudgetLeft(ctx); !ok || left != RunRetryBudget-shortTotal {
+				t.Errorf("run budget left %v (ok=%v), want %v", left, ok, RunRetryBudget-shortTotal)
+			}
+		})
+	}
+
+	// Absent, malformed, non-positive, past, or <= maxRetryWait Retry-After on
+	// the fifth 429 still takes the 30s stretch wait and sends the 6th request.
+	wantStretch := append(append([]time.Duration{}, short...), maxRetryWait)
+	okReply := srctest.Reply{Status: 200, Body: []byte(`{"A":7}`)}
+	for name, hdr := range map[string]http.Header{
+		"absent":          nil,
+		"malformed":       retryAfterHdr("soon"),
+		"negative":        retryAfterHdr("-5"),
+		"zero":            retryAfterHdr("0"),
+		"past http-date":  retryAfterHdr(clock.Add(-time.Hour).UTC().Format(http.TimeFormat)),
+		"under cap":       retryAfterHdr("10"),
+		"at cap seconds":  retryAfterHdr("30"),
+		"at cap httpdate": retryAfterHdr(clock.Add(maxRetryWait).UTC().Format(http.TimeFormat)),
+	} {
+		t.Run("stretch/"+name, func(t *testing.T) {
+			waits := noWait(t)
+			replies := append(tooMany(maxAttempts-1, nil), srctest.Reply{Status: 429, Header: hdr}, okReply)
+			d := seq(t, replies...)
+			ctx := WithRetryBudget(context.Background(), BoardRetryBudget)
+			v.A = 0
+			if err := GetJSON(ctx, d, u, &v); err != nil || v.A != 7 {
+				t.Fatalf("err=%v v=%+v, want success after stretch", err, v)
+			}
+			if len(d.Requests()) != maxAttempts+1 || !slices.Equal(*waits, wantStretch) {
+				t.Errorf("%d requests, waits %v, want %d requests and %v", len(d.Requests()), *waits, maxAttempts+1, wantStretch)
+			}
+		})
+	}
+}
+
 // Retry-After: 0 is one immediate retry on the first refusal. The next
 // refusal uses the backoff for that attempt (attempt 1 is 4s with jitter
 // off), so five answers of zero are not five immediate requests.

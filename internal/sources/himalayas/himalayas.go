@@ -208,13 +208,15 @@ func pageURL(term string, filters map[string][]string, page int) string {
 
 // search pages one term to its total. A total over limit fails before
 // any further page; terms that overlap are judged on their union by List.
-// Each page's totalCount is the
-// latest word on the size of a listing that changes while it is read: rows
-// shifted onto a page already read are dropped as repeats, and a page that
-// adds nothing while the total is still unmet is ErrShape.
+// Page 1's totalCount is a floor on the walk (target = max(want, total)), so a
+// later page with a lower totalCount cannot truncate the listing while a higher
+// totalCount still extends it: rows shifted onto a page already read are
+// dropped as repeats once their GUID validates, and a page that adds nothing
+// while target is still unmet is ErrShape.
 func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]job, error) {
 	var out []job
 	ids := map[string]bool{}
+	want := 0 // what page 1 promised
 	maxPages := limit/pageSize + 2
 	for page := 1; page <= maxPages; page++ {
 		if err := pace.Wait(ctx); err != nil {
@@ -228,16 +230,22 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 			return nil, fmt.Errorf("%w: page %d has no totalCount or jobs list", ErrShape, page)
 		}
 		total := *resp.TotalCount
+		if page == 1 {
+			want = total
+		}
 		if total > limit {
 			return nil, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the country, seniority and employment_type filters",
 				srcutil.ErrTooManyPostings, total, limit)
 		}
 		added := 0
 		for _, j := range resp.Jobs {
-			if ids[j.GUID] {
-				continue // paging shifted under a changing listing
+			guid := strings.TrimSpace(j.GUID)
+			if guidRE.MatchString(guid) {
+				if ids[guid] {
+					continue // paging shifted under a changing listing
+				}
+				ids[guid] = true
 			}
-			ids[j.GUID] = true
 			out = append(out, j)
 			added++
 		}
@@ -247,14 +255,15 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 				return nil, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
-		if len(out) >= total {
+		target := max(want, total)
+		if len(out) >= target {
 			return out, nil
 		}
-		if len(resp.Jobs) == 0 && total-len(out) <= shortfall(total) {
+		if len(resp.Jobs) == 0 && target-len(out) <= shortfall(target) {
 			return out, nil
 		}
 		if added == 0 {
-			return nil, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, len(out), total)
+			return nil, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, len(out), target)
 		}
 	}
 	return nil, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
