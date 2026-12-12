@@ -1464,12 +1464,11 @@
       <div class="card-head">
         <h2 class="card-title">Job resume</h2>
         <div class="card-actions">
-          <label class="btn-file-upload">
+          <button type="button" id="resume-pick" class="sm">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-clip"/></svg><span>Attach PDF</span>
-            <input type="file" id="resume-pick" accept="application/pdf,.pdf">
-          </label>
+          </button>
           <button type="button" id="resume-view" class="sm primary" hidden title="Open this job's resume in Preview">View resume</button>
-          <button id="resume-remove" class="sm danger" hidden title="Remove attached resume">Remove</button>
+          <button type="button" id="resume-remove" class="sm danger" hidden title="Remove attached resume">Remove</button>
         </div>
       </div>
       <div class="resume-file-info">
@@ -1711,8 +1710,7 @@
     <div class="section-card">
       <h2 class="section-card-title">Backup & Restore</h2>
       <div class="row">
-        <button id="export">Export answers (JSON)</button>
-        <input type="file" id="import" accept="application/json" style="display:none;" aria-hidden="true">
+        <button type="button" id="export">Export answers (JSON)</button>
         <button type="button" id="import-btn">Import answers (JSON)</button>
       </div>
     </div>

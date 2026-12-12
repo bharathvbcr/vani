@@ -1,11 +1,14 @@
-// MV3 CSP drops inline handlers. The import control is a hidden file input (#import);
-// #import-btn only opens it from script. These checks read the files on disk — no browser.
+// MV3 CSP drops inline handlers. Import and resume picking open the dedicated extension tab
+// (picker.html) via chrome.tabs.create instead of opening native file inputs inside the popup.
+// These checks read the files on disk — no browser.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const html = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf8");
+const pickerHtml = readFileSync(join(import.meta.dir, "../static/picker.html"), "utf8");
 const ts = readFileSync(join(import.meta.dir, "../src/popup.ts"), "utf8");
+const pickerTs = readFileSync(join(import.meta.dir, "../src/picker.ts"), "utf8");
 
 const INLINE = /onclick|onload|onerror|javascript:/i;
 
@@ -28,12 +31,14 @@ function wrappingLabel(markup: string, id: string): string | null {
 }
 
 describe("import picker binding", () => {
-  test("popup.html has no onclick, onload, onerror, or javascript: (any case)", () => {
+  test("popup.html and picker.html have no onclick, onload, onerror, or javascript: (any case)", () => {
     expect(inlineHits(html)).toEqual([]);
     expect(INLINE.test(html)).toBe(false);
+    expect(inlineHits(pickerHtml)).toEqual([]);
+    expect(INLINE.test(pickerHtml)).toBe(false);
   });
 
-  test("an uppercase ONCLICK fixture fails the case-insensitive check; the real file passes", () => {
+  test("an uppercase ONCLICK fixture fails the case-insensitive check; the real files pass", () => {
     const hostile = [
       '<button type="button" id="import-btn" ONCLICK="document.getElementById(\'import\').click()">Import</button>',
       '<body ONLOAD="steal()">',
@@ -52,59 +57,47 @@ describe("import picker binding", () => {
       "javascript:",
     ]);
     expect(inlineHits(html)).toEqual([]);
+    expect(inlineHits(pickerHtml)).toEqual([]);
   });
 
-  test("#import-btn is type=button and its onclick clicks #import", () => {
+  test("#import-btn is a standalone type=button (not inside a label) that opens picker.html in import mode", () => {
     const btn = startTag(html, "import-btn");
     expect(btn).not.toBeNull();
     expect(btn).toMatch(/^<button\b/i);
     expect(btn).toMatch(/\btype="button"/);
+    expect(wrappingLabel(html, "import-btn")).toBeNull();
+    expect(startTag(html, "import")).toBeNull();
+    expect(html.match(/\bid="import-btn"/g)).toEqual(['id="import-btn"']);
+
     expect(ts.split('$("#import-btn").onclick').length - 1).toBe(1);
-    expect(ts).toContain('$("#import-btn").onclick = () => { $("#import").click(); };');
+    const start = ts.indexOf('$("#import-btn").onclick');
+    const body = ts.slice(start, ts.indexOf("buildBasics();", start));
+    expect(body).toContain("chrome.tabs.create");
+    expect(body).toContain('mode: "import"');
   });
 
-  test("the hidden file input is still #import and its onchange clears input.value", () => {
-    const input = startTag(html, "import");
+  test("picker.html holds the JSON file input and picker.ts clears input.value before replaceBank", () => {
+    const input = startTag(pickerHtml, "import-file");
     expect(input).not.toBeNull();
     expect(input).toMatch(/^<input\b/i);
     expect(input).toMatch(/\btype="file"/);
-    expect(input).toMatch(/\bstyle="[^"]*display:\s*none/);
-    expect(html.match(/\bid="import"/g)).toEqual(['id="import"']);
-    expect(html.match(/\bid="import-btn"/g)).toEqual(['id="import-btn"']);
+    expect(input).toMatch(/\baccept="application\/json,\.json"/);
 
-    const start = ts.indexOf('$("#import").onchange = async ev => {');
+    const start = pickerTs.indexOf("importInput.onchange = async () => {");
     expect(start).toBeGreaterThan(-1);
-    expect(ts.indexOf('$("#import").onchange', start + 1)).toBe(-1);
-    const handler = ts.slice(start, ts.indexOf("buildBasics();", start));
-    const clearAt = handler.indexOf('input.value = ""');
-    expect(clearAt).toBeGreaterThan(handler.indexOf("input.files"));
+    const handler = pickerTs.slice(start, pickerTs.indexOf("// Drag-and-drop", start));
+    const clearAt = handler.indexOf('importInput.value = ""');
+    expect(clearAt).toBeGreaterThan(handler.indexOf("importInput.files"));
     expect(clearAt).toBeLessThan(handler.indexOf("if (!file)"));
-    expect(clearAt).toBeLessThan(handler.indexOf("parseBank("));
-    expect(handler.indexOf("parseBank(")).toBeLessThan(handler.indexOf("openConfirmModal("));
-    expect(handler).not.toContain("confirm(");
-    expect(handler).toContain("replaceBank");
+    expect(pickerTs).toContain("replaceBank");
   });
 
-  test("#import-btn is not nested inside a label with #import, and #export onclick stays assigned", () => {
-    expect(wrappingLabel(html, "import-btn")).toBeNull();
-    expect(wrappingLabel(html, "import")).toBeNull();
-    const input = startTag(html, "import");
-    expect(input).not.toBeNull();
-    expect(input).toMatch(/\baria-hidden="true"/);
-    // The hidden file input is a sibling triggered only by #import-btn's script click handler.
-    expect(ts).toContain('$("#import-btn").onclick = () => { $("#import").click(); };');
-
-    const nestedLabel = '<label class="button"><input type="file" id="import" style="display:none"><button type="button" id="import-btn">Import</button></label>';
-    const noBinding = '$("#export").onclick = () => { exportBank(current); };\n';
-    expect(wrappingLabel(nestedLabel, "import-btn")).not.toBeNull();
-    expect(noBinding).not.toContain('$("#import-btn").onclick');
-    expect(ts).toContain('$("#import-btn").onclick');
-
+  test("#export onclick stays assigned and independent of #import-btn", () => {
     const exportAt = ts.indexOf('$("#export").onclick = async () => {');
     expect(exportAt).toBeGreaterThan(-1);
     expect(ts.indexOf('$("#export").onclick', exportAt + 1)).toBe(-1);
     const exportBody = ts.slice(exportAt, ts.indexOf('$("#import-btn").onclick', exportAt));
     expect(exportBody).toContain("exportBank(current)");
-    expect(exportBody).not.toContain('$("#import").click()');
+    expect(exportBody).not.toContain("picker.html");
   });
 });

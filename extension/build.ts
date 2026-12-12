@@ -60,7 +60,7 @@ async function readJson<T>(rel: string): Promise<T> {
 async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
-  await bundle(["src/content.ts", "src/background.ts", "src/popup.ts"], outdir);
+  await bundle(["src/content.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir);
   await cp(join(root, "static"), outdir, { recursive: true });
   const popupPath = join(outdir, "popup.html");
   await Bun.write(popupPath, injectPopupTokens(await Bun.file(popupPath).text()));

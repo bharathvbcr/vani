@@ -16,7 +16,7 @@ interface Fake {
   row: { hidden: boolean };
   name: { textContent: string };
   status: { hidden: boolean; textContent: string };
-  pick: { value: string; files: null; onchange: (() => void) | null };
+  pick: { onclick: (() => Promise<void>) | null };
   view: { hidden: boolean; disabled: boolean; onclick: (() => Promise<void>) | null };
   remove: { hidden: boolean; onclick: (() => void) | null };
 }
@@ -26,7 +26,7 @@ function fake(): Fake {
     row: { hidden: true },
     name: { textContent: "" },
     status: { hidden: true, textContent: "" },
-    pick: { value: "", files: null, onchange: null },
+    pick: { onclick: null },
     view: { hidden: true, disabled: false, onclick: null },
     remove: { hidden: true, onclick: null },
   };
@@ -48,13 +48,16 @@ async function draw(
 ) {
   const els = fake();
   const sent: ToBackground[] = [];
+  const picked: Array<{ url: string; tabId?: number }> = [];
   await resumeRow(url, els as unknown as ResumeRowEls, async msg => {
     sent.push(msg);
     if (msg.type === "resumeInfo") return info(msg.url);
     if (msg.type === "resumePreview") return preview;
     return {};
-  }, live, tabId);
-  return { els, sent };
+  }, live, tabId, {
+    openPicker: target => { picked.push(target); },
+  });
+  return { els, sent, picked };
 }
 
 describe("resume row View", () => {
@@ -127,18 +130,35 @@ describe("resume row View", () => {
     expect(els.name.textContent).toBe("More than one resume is saved on this page.");
   });
 
-  test("Choose does not bind a file to the posting the row was showing after the tab moved", async () => {
-    const { els, sent } = await draw(JOB_A, async () => JOB_B);
-    const file = {
-      name: "Resume_New.pdf",
-      size: 128,
-      arrayBuffer: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]).buffer,
-    };
-    (els.pick as { files: unknown }).files = [file];
-    await els.pick.onchange!();
-    expect(sent.filter(m => m.type === "resumePut")).toEqual([]);
+  test("Choose opens the picker tab for the bound posting when the tab is still on that page", async () => {
+    const { els, picked } = await draw(JOB_A, async () => ({ url: JOB_A, tabId: 7 }), undefined, 7);
+    await els.pick.onclick!();
+    expect(picked).toEqual([{ url: resumeKey(JOB_A)!, tabId: 7 }]);
+  });
+
+  test("Choose does not open the picker tab for the posting the row was showing after the tab moved", async () => {
+    const { els, picked } = await draw(JOB_A, async () => JOB_B);
+    await els.pick.onclick!();
+    expect(picked).toEqual([]);
     expect(els.name.textContent).toContain("Resume_Other.pdf");
     expect(els.status.textContent).toBe("This page changed, so that resume was not chosen.");
+  });
+
+  test("a stale resumeInfo reply after a newer rescan does not overwrite the row", async () => {
+    const els = fake();
+    let current = true;
+    let resolveOld!: (v: unknown) => void;
+    const oldRun = resumeRow(JOB_A, els as unknown as ResumeRowEls, async () => new Promise(r => { resolveOld = r; }), async () => JOB_A, 1, {
+      isCurrent: () => current,
+    });
+    current = false;
+    await resumeRow(JOB_B, els as unknown as ResumeRowEls, async () => info(JOB_B), async () => JOB_B, 2, {
+      isCurrent: () => true,
+    });
+    expect(els.name.textContent).toContain("Resume_Other.pdf");
+    resolveOld(info(JOB_A));
+    await oldRun;
+    expect(els.name.textContent).toContain("Resume_Other.pdf");
   });
 
   test("Remove does not unbind the posting the row was showing after the tab moved", async () => {

@@ -1,6 +1,6 @@
 // Popup: act on the current page and manage saved answers.
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
-import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, parseBank, withHostDisabled } from "./bank";
+import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
@@ -22,6 +22,7 @@ import { draftStartError, type JobInfo } from "./draft";
 import { UNDRAFTED_NOTE, draftButton, draftEnabled, isDraftOffer } from "./suggest";
 import { formatJobDetails } from "./jobinfo";
 import { resumeRow } from "./resumerow";
+import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
@@ -261,16 +262,17 @@ function clearBannerError(id: string): void {
 }
 
 /** Swap a button's label while it works; returns the restore. The icon stays. */
-function busy(btn: HTMLButtonElement | null, label: string): () => void {
+function busy(btn: HTMLButtonElement | null, label: string, isDisabled?: () => boolean): () => void {
   if (!btn) return () => undefined;
   const lbl = btn.querySelector<HTMLElement>(".lbl");
   const before = lbl?.textContent ?? "";
+  const wasDisabled = btn.disabled;
   btn.disabled = true;
   working.add(btn);
   if (lbl) lbl.textContent = label;
   return () => {
     working.delete(btn);
-    btn.disabled = false;
+    btn.disabled = isDisabled ? isDisabled() : wasDisabled;
     if (lbl) lbl.textContent = before;
   };
 }
@@ -1153,26 +1155,34 @@ function renderFrames(t: TabCoverage): void {
 /**
  * A page Vani tracks as a job: offer to mark it Applied.
  */
-async function appliedRow(tabId: number, url: string | undefined): Promise<void> {
+async function appliedRow(tabId: number, url: string | undefined, seq: number): Promise<void> {
   const row = $("#applied");
   const text = $("#applied-text");
   const yes = $("#applied-yes") as HTMLButtonElement;
   const no = $("#applied-no") as HTMLButtonElement;
+  row.hidden = true;
   let offer = (await bg<{ offer?: Offer | null }>({ type: "appliedPending", tabId }).catch(() => undefined))?.offer ?? null;
+  if (closed || seq !== rescanSeq) return;
   if (!offer && url) {
     const r = await bg<{ offer?: Offer | null }>({ type: "appliedSignal", url, tabId }).catch(() => undefined);
+    if (closed || seq !== rescanSeq) return;
     offer = r?.offer ?? null;
   }
-  if (!offer) return;
+  if (!offer) {
+    row.hidden = true;
+    return;
+  }
   const subject = offerSubject(offer);
   text.textContent = `Tracked job on this page: ${subject}.`;
   yes.hidden = no.hidden = false;
   yes.disabled = no.disabled = false;
   row.hidden = false;
   yes.onclick = async () => {
+    if (closed || seq !== rescanSeq) return;
     yes.disabled = no.disabled = true;
     const r: { ok?: boolean; error?: string } | undefined = await bg<{ ok?: boolean; error?: string }>({ type: "appliedMark", tabId })
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+    if (closed || seq !== rescanSeq) return;
     if (r?.ok) {
       text.textContent = `Marked ${subject} as Applied.`;
       yes.hidden = no.hidden = true;
@@ -1183,7 +1193,9 @@ async function appliedRow(tabId: number, url: string | undefined): Promise<void>
     }
   };
   no.onclick = async () => {
+    if (closed || seq !== rescanSeq) return;
     await bg({ type: "appliedDismiss", tabId }).catch(() => undefined);
+    if (closed || seq !== rescanSeq) return;
     row.hidden = true;
   };
 }
@@ -1533,7 +1545,7 @@ function syncSubmit(): void {
   const arm = document.querySelector<HTMLInputElement>("#submit-arm");
   const button = document.querySelector<HTMLButtonElement>("#submit-page");
   if (!arm || !button) return;
-  button.disabled = !arm.checked || !submitReady;
+  button.disabled = !arm.checked || !submitReady || working.has(button);
 }
 
 function renderMissedChecklist(audit?: FormAuditReport): void {
@@ -2106,23 +2118,32 @@ async function rescanTab(notify = false): Promise<void> {
       if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(host);
     }
     if (tab?.id !== undefined) {
-      void appliedRow(tab.id, tab.url);
+      void appliedRow(tab.id, tab.url, seq);
       void chrome.tabs
         .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
         .then(r => {
+          if (closed || seq !== rescanSeq) return;
           syncCrawlButtons(r?.running === true);
           const out = $("#scraper-save-result");
           if (r?.running === true && out && r.text) out.textContent = r.text;
         })
-        .catch(() => syncCrawlButtons(false));
+        .catch(() => { if (!closed && seq === rescanSeq) syncCrawlButtons(false); });
+    } else {
+      $("#applied").hidden = true;
     }
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),
-      pick: $("#resume-pick"), view: $("#resume-view"), remove: $("#resume-remove"),
+      pick: $("#resume-pick") as HTMLButtonElement, view: $("#resume-view") as HTMLButtonElement, remove: $("#resume-remove") as HTMLButtonElement,
     }, bg, async () => {
       const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { url: t?.url, tabId: t?.id };
-    }, tab?.id);
+    }, tab?.id, {
+      isCurrent: () => !closed && seq === rescanSeq,
+      openPicker: async target => {
+        const path = buildPickerPath({ mode: "resume", url: target.url, tabId: target.tabId, title: activeJob?.title });
+        await chrome.tabs.create({ url: chrome.runtime.getURL(path) });
+      },
+    });
     // The popup is already drawn: the bank read (up to the store's own 5 s per native call, store.ts CALL_TIMEOUT_MS) runs
     // beside the page scan, and what needs the bank says so until it lands. A rejected read is held and thrown below,
     // after the scan, so it reaches the same error state as before.
@@ -2201,7 +2222,7 @@ document.querySelector("#submit-arm")?.addEventListener("change", syncSubmit);
 $("#submit-page")?.addEventListener("click", async () => {
   const button = $("#submit-page") as HTMLButtonElement | null;
   if (!button || button.disabled) return;
-  const done = busy(button, "Submitting…");
+  const done = busy(button, "Submitting…", () => !($("#submit-arm") as HTMLInputElement | null)?.checked || !submitReady);
   try {
     const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
       { type: "submitPage", armed: true },
@@ -2223,7 +2244,7 @@ $("#submit-page")?.addEventListener("click", async () => {
 
 $("#fill").onclick = async () => {
   if (!bankReady) return;
-  const done = busy($("#fill") as HTMLButtonElement | null, "Filling…");
+  const done = busy($("#fill") as HTMLButtonElement | null, "Filling…", () => !formFound || !bankReady);
   try {
     // busy() only covers this click. The background gate is what stops a second fill, including after a frame timeout.
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -2261,7 +2282,7 @@ $("#fill").onclick = async () => {
 
 $("#save").onclick = async () => {
   if (!bankReady) return;
-  const done = busy($("#save") as HTMLButtonElement | null, "Saving…");
+  const done = busy($("#save") as HTMLButtonElement | null, "Saving…", () => !bankReady);
   try {
     const r = await toFrames<CaptureReply>({ type: "capture" }, { registered });
     const c = sumCaptures(r);
@@ -2434,46 +2455,9 @@ $("#export").onclick = async () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast("Answers exported to JSON.");
 };
-$("#import-btn").onclick = () => { $("#import").click(); };
-$("#import").onchange = async ev => {
+$("#import-btn").onclick = () => {
   if (!bankReady) return;
-  const input = ev.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file) return;
-  let json: string;
-  let parsed: ReturnType<typeof parseBank>;
-  try {
-    if (file.size > MAX_BANK_BYTES) {
-      throw new Error(`bank file is larger than ${MAX_BANK_BYTES} bytes`);
-    }
-    json = await file.text();
-    parsed = parseBank(json);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    status(`Import refused: ${msg}`);
-    toast("Import refused");
-    return;
-  }
-  const currentCount = current ? Object.keys(current.answers).length : 0;
-  const incomingCount = Object.keys(parsed.bank.answers).length;
-  const droppedNote = parsed.droppedSecret > 0
-    ? ` ${parsed.droppedSecret} secret-looking ${parsed.droppedSecret === 1 ? "entry" : "entries"} will be dropped.`
-    : "";
-  const ok = await openConfirmModal({
-    title: "Replace Saved Answers?",
-    message: `"${file.name}" has ${incomingCount} ${incomingCount === 1 ? "answer" : "answers"} and will replace your ${currentCount} current ${currentCount === 1 ? "answer" : "answers"}.${droppedNote}`,
-    confirmLabel: "Replace Bank",
-    destructive: true,
-    trigger: $("#import-btn"),
-  });
-  if (!ok) return;
-  try {
-    const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json });
-    status(r.error ? `Import refused: ${r.error}` : `Imported ${r.answers} answers` + (r.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : "."));
-    toast(r.error ? "Import refused" : `Imported ${r.answers} answers!`);
-    await refresh();
-  } catch (e) { status(`Import failed: ${e instanceof Error ? e.message : String(e)}`); }
+  void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
 
 buildBasics();

@@ -45,11 +45,10 @@ describe("popup.html home page UI and UX structure", () => {
   test("contains resume attachment card and controls", () => {
     expect(html).toContain('id="resume"');
     expect(html).toContain('id="resume-name"');
-    expect(html).toContain('id="resume-pick"');
+    expect(html).toContain('<button type="button" id="resume-pick"');
     expect(html).toContain('id="resume-view"');
     expect(html).toContain('id="resume-status"');
     expect(html).toContain('id="resume-remove"');
-    expect(html).toContain('accept="application/pdf,.pdf"');
   });
 
   test("contains job details and portal cards", () => {
