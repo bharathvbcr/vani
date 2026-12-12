@@ -12,6 +12,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
+	"github.com/bharathvbcr/Vani/internal/sources/icims"
+	"github.com/bharathvbcr/Vani/internal/sources/jazzhr"
 	"github.com/bharathvbcr/Vani/internal/sources/jobvite"
 	"github.com/bharathvbcr/Vani/internal/sources/meta"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
@@ -232,6 +234,14 @@ func talentBrewFetch(st talentbrew.Stats) boardFetch {
 }
 
 func jobviteFetch(st jobvite.Stats) boardFetch {
+	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered}
+}
+
+func icimsFetch(st icims.Stats) boardFetch {
+	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered}
+}
+
+func jazzhrFetch(st jazzhr.Stats) boardFetch {
 	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered}
 }
 

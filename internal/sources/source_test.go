@@ -58,6 +58,8 @@ func TestKeyPrefixForSearchSites(t *testing.T) {
 		{Board{ATS: posting.HiBob, Token: "Corlytics"}, "hb:corlytics:"},
 		{Board{ATS: posting.TikTok, Token: "TikTok"}, "tt:tiktok:"},
 		{Board{ATS: posting.TalentBrew, Token: "Intuit"}, "tb:intuit:"},
+		{Board{ATS: posting.JazzHR, Token: "BrightVisionTechnologies"}, "jz:brightvisiontechnologies:"},
+		{Board{ATS: posting.ICIMS, Token: "Careers-SimVentions"}, "ic:careers-simventions:"},
 		{Board{ATS: posting.Feed, Token: "Shopify"}, "fd:shopify:"},
 		{Board{ATS: posting.Workday, Token: "nvidia/Site"}, "wd:nvidia:site:"},
 		{Board{ATS: posting.OracleHCM, Token: "JPMC/CX_1001"}, "oc:jpmc:cx_1001:"},
