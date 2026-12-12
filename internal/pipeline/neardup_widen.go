@@ -533,7 +533,6 @@ func (d *dupRec) bodyShingles() []uint64 {
 	return d.body
 }
 
-
 // NearDupExcerptBodyShare is the minimum fraction of a below-ratio board
 // excerpt's distinct window shingles that must match non-opening body text of
 // the employer posting.

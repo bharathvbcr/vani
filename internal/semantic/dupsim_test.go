@@ -170,4 +170,3 @@ func TestWarmDupVectorsUnavailableAndCanceled(t *testing.T) {
 		t.Fatalf("canceled warm: rep=%+v err=%v", rep, err)
 	}
 }
-

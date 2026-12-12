@@ -961,11 +961,11 @@ func TestNearDupRelatedMatchesPrioritizesLocationBeforeCap(t *testing.T) {
 	jd := words("duty", 100)
 	const decoys = NearDupMaxCandidates + 5
 	for _, tc := range []struct {
-		name           string
-		decoyLoc       string
-		twinLoc        string
-		copyLoc        string
-		wantRelCapped  int
+		name          string
+		decoyLoc      string
+		twinLoc       string
+		copyLoc       string
+		wantRelCapped int
 	}{
 		{"exact location twin past conflicting decoys", "Seattle, WA", "Austin, TX", "Austin, TX", 0},
 		{"boardPlaceFit twin past conflicting decoys", "Seattle, WA", "Austin, TX; Denver, CO", "Austin, TX", 0},
@@ -1000,10 +1000,10 @@ func TestNearDupCrossBoardContainment(t *testing.T) {
 	jd := words("duty", 100)
 	boiler := words("boiler", 40)
 	for _, tc := range []struct {
-		name      string
-		descA     string
-		descB     string
-		wantFold  bool
+		name     string
+		descA    string
+		descB    string
+		wantFold bool
 	}{
 		{"later board wraps earlier", jd, words("wrapper", 60) + jd, true},
 		{"earlier board wraps later", words("wrapper", 60) + jd, jd, true},

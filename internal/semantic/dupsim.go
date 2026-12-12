@@ -251,4 +251,3 @@ func WarmDupVectors(ctx context.Context, e Embedder, c *VectorCache, docs []Doc,
 	}
 	return rep, err
 }
-

@@ -670,9 +670,9 @@ func TestRetargetedDigestedCopyMemoryAcrossReplacementDrop(t *testing.T) {
 			reconcileOne(t, l, board, t0, gh1, gh2)
 			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: reviveDay(1), Key: lv.Key, Status: posting.Duplicate, Posting: &lv,
 				Annotations: map[string]string{
-					DescHashKey:                 lv.DescriptionHash(),
-					DuplicateOfKey:              string(gh1.Key),
-					DuplicateFromKey:            string(posting.Digested),
+					DescHashKey:                     lv.DescriptionHash(),
+					DuplicateOfKey:                  string(gh1.Key),
+					DuplicateFromKey:                string(posting.Digested),
 					ledger.AnnTriagePrefix + "role": "match",
 				}, Reason: "folded digested copy"}); err != nil {
 				t.Fatal(err)
@@ -707,7 +707,7 @@ func TestRetargetedDigestedCopyMemoryAcrossReplacementDrop(t *testing.T) {
 			}
 
 			// Replacement twin gh2 is later dropped by triage/exclusions.
-			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: reviveDay(MissesToDead+3), Key: gh2.Key, Status: posting.Dropped, Reason: "triage drop"}); err != nil {
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: reviveDay(MissesToDead + 3), Key: gh2.Key, Status: posting.Dropped, Reason: "triage drop"}); err != nil {
 				t.Fatal(err)
 			}
 

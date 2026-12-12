@@ -182,11 +182,11 @@ func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployerOrCrossBoard(t *testing.T
 func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct {
-		name               string
-		earlierKind, locA  string
-		laterKind, locB    string
-		wantDup            bool
-		wantMethod         string
+		name              string
+		earlierKind, locA string
+		laterKind, locB   string
+		wantDup           bool
+		wantMethod        string
 	}{
 		{"city then country", "dc", "Denver, CO", "hm", "United States", true, DupMethodShingleBoard},
 		{"country then city", "hm", "Remote - US", "dc", "Denver, CO", true, DupMethodShingleBoard},

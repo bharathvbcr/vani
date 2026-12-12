@@ -169,11 +169,11 @@ func TestCheckRejectsUnknownVersions(t *testing.T) {
 
 func TestBuildAttributesAggregatorScrapes(t *testing.T) {
 	for key, want := range map[string]string{
-		"pg:www-linkedin-com-scrape:1":     "LinkedIn",
-		"pg:www-glassdoor-co-uk-scrape:2":  "Glassdoor",
-		"pg:www-wellfound-com-scrape:3":    "Wellfound",
-		"pg:careers-acme-com-scrape:4":     "",
-		"gh:acme:5":                        "",
+		"pg:www-linkedin-com-scrape:1":    "LinkedIn",
+		"pg:www-glassdoor-co-uk-scrape:2": "Glassdoor",
+		"pg:www-wellfound-com-scrape:3":   "Wellfound",
+		"pg:careers-acme-com-scrape:4":    "",
+		"gh:acme:5":                       "",
 	} {
 		row := Build(Inputs{Key: key, Title: "Engineer", Company: "Acme"})
 		if row.Source != want {
