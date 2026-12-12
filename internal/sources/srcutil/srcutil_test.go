@@ -797,4 +797,3 @@ func TestGetExchange(t *testing.T) {
 		}
 	})
 }
-

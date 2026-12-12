@@ -428,9 +428,9 @@ func TestRobotsCacheBoundsMaxHostsAndMaxBytes(t *testing.T) {
 
 	t.Run("maxBytes evicts and refuses oversized entry", func(t *testing.T) {
 		bodies := map[string]string{
-			"a.example.com": strings.Repeat("a", 40),
-			"b.example.com": strings.Repeat("b", 40),
-			"c.example.com": strings.Repeat("c", 50),
+			"a.example.com":   strings.Repeat("a", 40),
+			"b.example.com":   strings.Repeat("b", 40),
+			"c.example.com":   strings.Repeat("c", 50),
 			"big.example.com": strings.Repeat("x", 120),
 		}
 		d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {

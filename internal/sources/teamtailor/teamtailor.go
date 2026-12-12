@@ -164,8 +164,8 @@ type place struct {
 }
 
 type address struct {
-	Locality string `json:"addressLocality"`
-	Region   string `json:"addressRegion"`
+	Locality string  `json:"addressLocality"`
+	Region   string  `json:"addressRegion"`
 	Country  country `json:"addressCountry"`
 }
 
