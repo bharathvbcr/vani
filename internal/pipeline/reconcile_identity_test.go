@@ -353,6 +353,11 @@ func TestIdentityURL(t *testing.T) {
 		"https://acme.example/jobs/page-12":           "",
 		"https://acme.example/jobs/software-engineer": "",
 		"https://acme.example/careers/en-US":          "",
+		// A short token as the first path segment is a board or team name
+		// (a board homepage), never a posting id.
+		"https://jobs.ashbyhq.com/Team17":   "",
+		"https://apply.workable.com/AB12CD": "",
+		"https://acme.example/aB3dEf9g":     "",
 	} {
 		got, ok := identityURL(raw)
 		if got != want || ok != (want != "") {

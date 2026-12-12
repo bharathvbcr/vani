@@ -58,14 +58,17 @@ func carriesID(n string) bool {
 	}
 	_, afterScheme, _ := strings.Cut(rest, "://")
 	_, path, _ := strings.Cut(afterScheme, "/")
-	for seg := range strings.SplitSeq(path, "/") {
+	for k, seg := range strings.Split(path, "/") {
 		digits := 0
 		for _, r := range seg {
 			if r >= '0' && r <= '9' {
 				digits++
 			}
 		}
-		if digits >= minIDDigits || isShortAlnumID(seg) {
+		// A short alphanumeric token counts only below the first path segment:
+		// the first names a board, team or company (jobs.ashbyhq.com/Team17 is
+		// a board homepage shared by every job it lists).
+		if digits >= minIDDigits || k > 0 && isShortAlnumID(seg) {
 			return true
 		}
 	}
