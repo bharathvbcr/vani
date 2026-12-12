@@ -236,3 +236,50 @@ describe("what a report or a learn may carry", () => {
     expect(content).toContain("values: bankAnswerValues(b)");
   });
 });
+
+describe("accessible field tooltips, live announcements, and outline patterns", () => {
+  const tipSection = between("// --- field tooltips", "// --- build or choose a resume");
+  const wire = between("function wireTooltips(", "// --- build or choose a resume");
+
+  test("wireTooltips listens for pointerover, pointerout, focusin, focusout, and capture-phase Escape", () => {
+    expect(wire).toContain('document.addEventListener("pointerover"');
+    expect(wire).toContain('document.addEventListener("pointerout"');
+    expect(wire).toContain('document.addEventListener("focusin"');
+    expect(wire).toContain('document.addEventListener("focusout"');
+    expect(wire).toContain('document.addEventListener("keydown"');
+    expect(wire).toContain('e.key !== "Escape" || !tipEl');
+    expect(wire).toContain("tipDismissedTarget = tipTarget");
+  });
+
+  test("showFieldTooltip passes matching ok/rev badge tone and wires hover persistence on the tooltip", () => {
+    const show = between("function showFieldTooltip(", "function hideFieldTooltip(");
+    expect(show).toContain('fillType === "ok" ? "ok" : "rev"');
+    expect(show).toContain("tooltip(document,");
+    expect(show).toContain('tipEl.addEventListener("pointerenter"');
+    expect(show).toContain('tipEl.addEventListener("pointerleave"');
+    expect(tipSection).toContain("scheduleHideTooltip");
+  });
+
+  test("focusin announces status and reason in the closed shadow live region, and focusout or Escape clears it", () => {
+    expect(tipSection).toContain("getUi().announce(");
+    expect(tipSection).toContain('ui?.announce("")');
+    expect(wire).toContain("announceFieldStatus(target)");
+    expect(wire).toContain("clearFieldAnnouncement()");
+  });
+
+  test("fill.ts uses 2px solid #2e8b57 for ok and 2px dashed #b45309 for review, and unmark clears outlines", () => {
+    const fillSrc = readFileSync(join(import.meta.dir, "../src/fill.ts"), "utf8");
+    expect(fillSrc).toContain('const COLORS = { ok: "#2e8b57", review: "#b45309" } as const;');
+    expect(fillSrc).not.toContain("#d4a017");
+    expect(fillSrc).toContain("review ? `2px dashed ${COLORS.review}` : `2px solid ${COLORS.ok}`");
+    expect(fillSrc).toContain('el.style.outline = "";');
+    expect(fillSrc).toContain('el.style.outlineOffset = "";');
+  });
+
+  test("popup.html legend describes both outline pattern and color", () => {
+    const popupHtml = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf8");
+    expect(popupHtml).toContain("Dashed amber outline means review it before you submit.");
+    expect(popupHtml).toContain("Solid green outline = match, dashed amber outline = review.");
+  });
+});
+

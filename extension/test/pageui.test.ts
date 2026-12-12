@@ -6,6 +6,7 @@ import {
   boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
+import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
 
 // bun has no DOM, so this is the small slice of one that pageui.ts uses.
 class FakeNode {
@@ -122,13 +123,122 @@ describe("design tokens match the popup", () => {
   test("the kit follows the system colour scheme", () => {
     expect(PAGE_CSS).toContain("color-scheme: light dark");
   });
+
+  test("popup.html token block stays synced with extension/src/tokens.ts", () => {
+    expect(injectPopupTokens(popup)).toBe(popup);
+  });
+
+  test("WCAG 2.2 contrast: all text pairings reach >= 4.5:1 and focus indicators reach >= 3:1 in light and dark modes", () => {
+    type Rgba = [number, number, number, number];
+    const parseColor = (raw: string): Rgba => {
+      const c = raw.trim();
+      if (c.startsWith("#")) {
+        const h = c.length === 4 ? `${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}` : c.slice(1);
+        return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+      }
+      const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(c);
+      if (!m) throw new Error(`Unsupported color format: ${raw}`);
+      return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+    };
+    const composite = (fg: Rgba, bg: Rgba): Rgba => {
+      const a = fg[3];
+      return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+    };
+    const luminance = (c: Rgba): number => {
+      const lin = (ch: number) => {
+        const s = ch / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    };
+    const contrast = (fg: string, bg: string, under?: string): number => {
+      const base = under ? composite(parseColor(bg), parseColor(under)) : parseColor(bg);
+      const top = composite(parseColor(fg), base);
+      const l1 = luminance(top);
+      const l2 = luminance(base);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const themes: Array<{ name: string; t: Record<string, string> }> = [
+      { name: "light", t: { ...LIGHT_TOKENS } },
+      { name: "dark", t: { ...LIGHT_TOKENS, ...DARK_TOKENS } },
+    ];
+
+    for (const { name, t } of themes) {
+      const textPairings: Array<[string, string, string, string?]> = [
+        ["text on bg", t["--text"]!, t["--bg"]!],
+        ["text on surface", t["--text"]!, t["--surface"]!],
+        ["text on surface-card", t["--text"]!, t["--surface-card"]!],
+        ["muted on bg", t["--muted"]!, t["--bg"]!],
+        ["muted on surface", t["--muted"]!, t["--surface"]!],
+        ["muted on surface-card", t["--muted"]!, t["--surface-card"]!],
+        ["muted on surface-hover", t["--muted"]!, t["--surface-hover"]!],
+        ["muted on surface-active (badge-muted, th, chip)", t["--muted"]!, t["--surface-active"]!],
+        ["accent-text on surface-card", t["--accent-text"]!, t["--surface-card"]!],
+        ["accent-text on ok-bg over surface", t["--accent-text"]!, t["--ok-bg"]!, t["--surface"]!],
+        ["accent-text on ok-bg over surface-card", t["--accent-text"]!, t["--ok-bg"]!, t["--surface-card"]!],
+        ["rev-text on surface-card (#missed-card title)", t["--rev-text"]!, t["--surface-card"]!],
+        ["rev-text on rev-bg over surface", t["--rev-text"]!, t["--rev-bg"]!, t["--surface"]!],
+        ["rev-text on rev-bg over surface-card", t["--rev-text"]!, t["--rev-bg"]!, t["--surface-card"]!],
+        ["ai-text on ai-bg over surface", t["--ai-text"]!, t["--ai-bg"]!, t["--surface"]!],
+        ["ai-text on ai-bg over surface-card", t["--ai-text"]!, t["--ai-bg"]!, t["--surface-card"]!],
+        ["danger-text on danger-bg over surface", t["--danger-text"]!, t["--danger-bg"]!, t["--surface"]!],
+        ["danger-text on danger-bg over surface-card", t["--danger-text"]!, t["--danger-bg"]!, t["--surface-card"]!],
+        ["white on accent (primary/hero-cta)", "#ffffff", t["--accent"]!],
+        ["white on accent-hover (primary:hover)", "#ffffff", t["--accent-hover"]!],
+        ["white on ai (button.accent)", "#ffffff", t["--ai"]!],
+        ["white on danger-fill (button.danger:hover)", "#ffffff", t["--danger-fill"]!],
+        ["white on kbd-bg over accent", "#ffffff", t["--kbd-bg"]!, t["--accent"]!],
+        ["white on kbd-bg over accent-hover", "#ffffff", t["--kbd-bg"]!, t["--accent-hover"]!],
+      ];
+
+      for (const [label, fg, bg, under] of textPairings) {
+        const ratio = contrast(fg, bg, under);
+        expect({ theme: name, label, ok: ratio >= 4.5, ratio: Number(ratio.toFixed(2)) }).toEqual({
+          theme: name,
+          label,
+          ok: true,
+          ratio: Number(ratio.toFixed(2)),
+        });
+      }
+
+      const focusPairings: Array<[string, string, string]> = [
+        ["accent-text focus on bg", t["--accent-text"]!, t["--bg"]!],
+        ["accent-text focus on surface", t["--accent-text"]!, t["--surface"]!],
+        ["accent-text focus on surface-card", t["--accent-text"]!, t["--surface-card"]!],
+        ["ai-text focus on bg", t["--ai-text"]!, t["--bg"]!],
+        ["ai-text focus on surface", t["--ai-text"]!, t["--surface"]!],
+      ];
+
+      for (const [label, fg, bg] of focusPairings) {
+        const ratio = contrast(fg, bg);
+        expect({ theme: name, label, ok: ratio >= 3.0, ratio: Number(ratio.toFixed(2)) }).toEqual({
+          theme: name,
+          label,
+          ok: true,
+          ratio: Number(ratio.toFixed(2)),
+        });
+      }
+    }
+  });
+
+  test("semantic text and fill tokens replace bright fill tokens across popup.html and PAGE_CSS", () => {
+    expect(popup).not.toMatch(/(?<![a-z-])color:\s*var\(--(ok|danger|ai|rev-dark)\)/);
+    expect(PAGE_CSS).not.toMatch(/(?<![a-z-])color:\s*var\(--(ok|danger|ai|rev-dark)\)/);
+    expect(popup).toContain("background: var(--danger-fill);");
+    expect(PAGE_CSS).toContain("background: var(--danger-fill);");
+    expect(popup).toContain("background: var(--kbd-bg);");
+    expect(PAGE_CSS).toContain("background: var(--kbd-bg);");
+  });
 });
 
 describe("source hygiene", () => {
   test("PAGE_CSS and the module source are ASCII only", () => {
     const src = readFileSync(join(import.meta.dir, "../src/pageui.ts"), "utf8");
+    const tok = readFileSync(join(import.meta.dir, "../src/tokens.ts"), "utf8");
     expect(/[^\x00-\x7f]/.test(PAGE_CSS)).toBe(false);
     expect(/[^\x00-\x7f]/.test(src)).toBe(false);
+    expect(/[^\x00-\x7f]/.test(tok)).toBe(false);
   });
 
   test("no web accessible resource is referenced", () => {
@@ -221,7 +331,16 @@ describe("builders", () => {
     expect(title.textContent).toBe("Vani");
     expect(status.textContent).toContain("Filled 7 of 9");
     expect(status.textContent).toContain("2 need you");
-    expect(asNode(p.fill).getAttribute("aria-label")).toBe("Fill (Alt+F)");
+    expect(root.getAttribute("role")).toBe("region");
+    expect(root.getAttribute("aria-label")).toBe("Vani");
+    expect(asNode(p.fill).getAttribute("aria-label")).toBeNull();
+    expect(asNode(p.fill).getAttribute("aria-keyshortcuts")).toBe("Alt+Shift+F");
+    expect(asNode(p.fill).getAttribute("title")).toBe("Fill this form (Alt+F)");
+    const kbd = asNode(p.fill).walk().find(n => n.getAttribute("class") === "kbd")!;
+    expect(kbd).toBeDefined();
+    expect(kbd.getAttribute("aria-hidden")).toBe("true");
+    expect(kbd.textContent).toBe("Alt+F");
+    expect(asNode(p.move).getAttribute("aria-label")).toBe("Move panel");
     expect(asNode(p.suggest).getAttribute("class")).toContain("accent");
     expect(asNode(p.review).getAttribute("class")).not.toContain("accent");
     expect(asNode(p.minimize).getAttribute("aria-label")).toBe("Minimise");
@@ -282,6 +401,20 @@ describe("builders", () => {
     expect(asNode(b.stop).attrs.has("hidden")).toBe(false);
     b.setText("12 jobs");
     expect(asNode(b.el).textContent).toContain("12 jobs");
+  });
+
+  test("panel landmark uses clipped name or falls back to Vani; Fill without shortcut omits kbd and aria-keyshortcuts", () => {
+    const named = asNode(panel(doc, opts({ name: "  Custom Assistant  ", shortcut: "" })).el);
+    expect(named.getAttribute("role")).toBe("region");
+    expect(named.getAttribute("aria-label")).toBe("Custom Assistant");
+    const blank = asNode(panel(doc, opts({ name: "   " })).el);
+    expect(blank.getAttribute("role")).toBe("region");
+    expect(blank.getAttribute("aria-label")).toBe("Vani");
+    const noShortcut = panel(doc, opts({ shortcut: "" }));
+    expect(asNode(noShortcut.fill).getAttribute("aria-label")).toBeNull();
+    expect(asNode(noShortcut.fill).getAttribute("aria-keyshortcuts")).toBeNull();
+    expect(asNode(noShortcut.fill).getAttribute("title")).toBe("Fill this form");
+    expect(asNode(noShortcut.fill).walk().find(n => n.getAttribute("class") === "kbd")).toBeUndefined();
   });
 });
 
@@ -828,6 +961,143 @@ describe("the kit, running", () => {
       expect(again.host.isConnected).toBe(true);
     } finally { pg.end(); }
   });
+
+  test("move button cycles corners on click, maps arrow keys to corners, persists pos, and resists auto-relocation", () => {
+    const pg = livePage(1280, 800);
+    try {
+      const saved: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(884, 584, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+
+      // Single-pointer clicks cycle br -> bl -> tr -> tl -> br
+      asNode(p.move).click();
+      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+      asNode(p.move).click();
+      expect(rulesText()).toContain("right: 16px; bottom: 584px;");
+      expect(stack.getAttribute("data-side")).toBeNull();
+      asNode(p.move).click();
+      expect(rulesText()).toContain("right: 884px; bottom: 584px;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+      asNode(p.move).click();
+      expect(rulesText()).toContain("right: 16px; bottom: 16px;");
+      expect(stack.getAttribute("data-side")).toBeNull();
+      expect(saved).toEqual([
+        { right: 884, bottom: 16 },
+        { right: 16, bottom: 584 },
+        { right: 884, bottom: 584 },
+        { right: 16, bottom: 16 }
+      ]);
+
+      // Arrow keys move to matching corners and prevent default page scrolling
+      let prevented = 0;
+      const key = (k: string): void => {
+        for (const f of asNode(p.move).listeners.get("keydown") ?? []) f({ key: k, preventDefault: () => { prevented++; } });
+      };
+      key("Tab");
+      expect(prevented).toBe(0);
+      key("ArrowUp");
+      expect(rulesText()).toContain("right: 16px; bottom: 584px;");
+      expect(stack.getAttribute("data-side")).toBeNull();
+      key("ArrowLeft");
+      expect(rulesText()).toContain("right: 884px; bottom: 584px;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+      key("ArrowDown");
+      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+      key("ArrowRight");
+      expect(rulesText()).toContain("right: 16px; bottom: 16px;");
+      expect(stack.getAttribute("data-side")).toBeNull();
+      expect(prevented).toBe(4);
+      expect(saved.length).toBe(8);
+
+      // Once moved by the user (dragged = true), decideDock does not move it back to another corner
+      key("ArrowLeft");
+      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      pg.advance(1000);
+      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+    } finally { pg.end(); }
+  });
+
+  test("an arrow toward the corner the dock already holds neither moves, persists nor pins it", () => {
+    const pg = livePage(1280, 800);
+    try {
+      const saved: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(884, 584, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      const before = rulesText();
+      let prevented = 0;
+      const key = (k: string): void => {
+        for (const f of asNode(p.move).listeners.get("keydown") ?? []) f({ key: k, preventDefault: () => { prevented++; } });
+      };
+      // The dock starts bottom-right: Down and Right point at the corner it already holds.
+      key("ArrowDown");
+      key("ArrowRight");
+      expect(prevented).toBe(2);
+      expect(saved).toEqual([]);
+      expect(rulesText()).toBe(before);
+      // A real move still works afterwards.
+      key("ArrowLeft");
+      expect(saved).toEqual([{ right: 884, bottom: 16 }]);
+    } finally { pg.end(); }
+  });
+
+  test("move button clamps when viewport is smaller than stack, respects bar lifts, and handles defaultView === null", () => {
+    // 1. defaultView === null in fakeDoc does not throw
+    const { doc } = fakeDoc();
+    const savedNull: Array<{ right: number; bottom: number }> = [];
+    const uiNull = mountUi(doc, { setPos: p => { savedNull.push(p); } });
+    const pNull = panel(doc, opts());
+    uiNull.dock.append(pNull.el);
+    uiNull.drag(pNull.dragHandle, pNull.move);
+    expect(() => asNode(pNull.move).click()).not.toThrow();
+    expect(savedNull).toEqual([{ right: 0, bottom: 0 }]);
+
+    // 2. viewport smaller than stack clamps to >= 0
+    const small = livePage(300, 120);
+    try {
+      const savedSmall: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(small.doc, { setPos: p => { savedSmall.push(p); } });
+      const p = panel(small.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(0, 0, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(0, 0, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      asNode(p.move).click();
+      expect(savedSmall).toEqual([{ right: 0, bottom: 0 }]);
+    } finally { small.end(); }
+
+    // 3. sticky footer bar lifts bottom corners
+    const withBar = livePage(1280, 800);
+    try {
+      const bar = new PageEl("DIV", "", rectAt(0, 740, 1280, 60));
+      (withBar.doc as unknown as Record<string, unknown>)["elementsFromPoint"] = (_x: number, y: number) => y > 700 ? [bar] : [];
+      (withBar.view as unknown as Record<string, unknown>)["getComputedStyle"] = (el: unknown) => ({ position: el === bar ? "fixed" : "static" });
+      const savedBar: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(withBar.doc, { setPos: p => { savedBar.push(p); } });
+      const p = panel(withBar.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(884, 584, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      asNode(p.move).click();
+      expect(savedBar).toEqual([{ right: 884, bottom: 76 }]);
+    } finally { withBar.end(); }
+  });
 });
 
 describe("scanControls", () => {
@@ -1013,3 +1283,54 @@ describe("scanBars and visibility lifecycle", () => {
     }
   });
 });
+
+describe("accessible tooltips and closed shadow live region", () => {
+  test(".overlay > .tip allows pointer events and .sr-only is defined in PAGE_CSS", () => {
+    expect(PAGE_CSS).toContain(".overlay > .tip { pointer-events: auto; }");
+    expect(PAGE_CSS).not.toContain(".overlay > .tip { pointer-events: none; }");
+    expect(PAGE_CSS).toContain(".sr-only {");
+  });
+
+  test("tooltip renders badge tone matching ok or rev and falls back to muted for unknown tones", () => {
+    const { doc } = fakeDoc();
+    const defTip = asNode(tooltip(doc, "Confident", "Matched email"));
+    expect(defTip.getAttribute("role")).toBe("tooltip");
+    expect(defTip.html()).toContain("badge badge-ok");
+    expect(defTip.html()).not.toContain("style=");
+
+    const okTip = asNode(tooltip(doc, "Confident", "Matched email", "ok"));
+    expect(okTip.html()).toContain("badge badge-ok");
+
+    const revTip = asNode(tooltip(doc, "Review", "Fuzzy match on years", "rev"));
+    expect(revTip.html()).toContain("badge badge-rev");
+    expect(revTip.html()).not.toContain("badge badge-ok");
+
+    const badTip = asNode(tooltip(doc, "Other", "Reason", "bogus" as never));
+    expect(badTip.html()).toContain("badge badge-muted");
+  });
+
+  test("mountUi creates a visually hidden polite live region inside the closed shadow root and announce clips and clears text", () => {
+    const { doc, root } = fakeDoc();
+    const ui = mountUi(doc);
+    // Zero extra host DOM nodes: only the single shadow host is in the document.
+    expect(root.children.filter(c => c.attrs.has("data-vani-ui")).length).toBe(1);
+    const live = asNode(ui.live);
+    expect(asNode(ui.root).contains(live)).toBe(true);
+    expect(live.getAttribute("class")).toBe("sr-only");
+    expect(live.getAttribute("role")).toBe("status");
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.getAttribute("aria-atomic")).toBe("true");
+    expect(live.html()).not.toContain("style=");
+
+    ui.announce("Review: <script>alert(1)</script>\u0000 " + "x".repeat(500));
+    expect(live.textContent).toContain("Review: <script>alert(1)</script>");
+    expect(live.textContent).not.toContain("\u0000");
+    expect(live.textContent.length).toBeLessThanOrEqual(401);
+    expect(live.children.length).toBe(0);
+
+    ui.announce("");
+    expect(live.textContent).toBe("");
+    ui.destroy();
+  });
+});
+

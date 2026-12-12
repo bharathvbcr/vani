@@ -44,6 +44,7 @@ import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "
 import { type FindRow, applyVaniRow, withRowError } from "./jobrow";
 import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
+import { type ModalController, createModalController } from "./modal";
 import {
   fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
@@ -915,7 +916,7 @@ function ensurePanel(reopen = false): void {
   extraEl.className = "extra";
   extraEl.append(relEl, missedBox, scrapeBox, listWrap);
   u.dock.append(h.el, extraEl);
-  u.drag(h.dragHandle);
+  u.drag(h.dragHandle, h.move);
   syncExtras();
   syncUndo();
 }
@@ -2244,16 +2245,57 @@ const appliedUi: AppliedUi = {
 
 // --- field tooltips -------------------------------------------------------------
 
+const TIP_HIDE_DELAY_MS = 150;
 let tipEl: HTMLElement | null = null;
+let tipTarget: HTMLElement | null = null;
+let tipHovered = false;
+let tipHideTimer: ReturnType<typeof setTimeout> | undefined;
+let tipDismissedTarget: HTMLElement | null = null;
+
+function cancelHideTooltip(): void {
+  if (tipHideTimer !== undefined) {
+    clearTimeout(tipHideTimer);
+    tipHideTimer = undefined;
+  }
+}
+
+function scheduleHideTooltip(): void {
+  cancelHideTooltip();
+  tipHideTimer = setTimeout(() => {
+    tipHideTimer = undefined;
+    if (!tipHovered) hideFieldTooltip();
+  }, TIP_HIDE_DELAY_MS);
+}
+
+function announceFieldStatus(target: HTMLElement): void {
+  const fillType = target.getAttribute("data-vani-fill");
+  const why = target.getAttribute("data-vani-why");
+  if (!fillType || !why) return;
+  const label = fillType === "ok" ? "Confident" : "Review";
+  getUi().announce(label + ": " + why);
+}
+
+function clearFieldAnnouncement(): void {
+  ui?.announce("");
+}
 
 function showFieldTooltip(target: HTMLElement): void {
   const fillType = target.getAttribute("data-vani-fill");
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
-  tipEl?.remove();
-  tipEl = null;
+  hideFieldTooltip();
   const u = getUi();
-  tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why);
+  const tone: BadgeTone = fillType === "ok" ? "ok" : "rev";
+  tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why, tone);
+  tipTarget = target;
+  tipEl.addEventListener("pointerenter", () => {
+    tipHovered = true;
+    cancelHideTooltip();
+  });
+  tipEl.addEventListener("pointerleave", () => {
+    tipHovered = false;
+    if (!tipTarget?.contains(tipTarget.ownerDocument.activeElement)) scheduleHideTooltip();
+  });
   u.overlay.append(tipEl);
   const rect = frameRectInWindow(target, window);
   const tipWidth = 260;
@@ -2266,6 +2308,9 @@ function showFieldTooltip(target: HTMLElement): void {
 }
 
 function hideFieldTooltip(): void {
+  cancelHideTooltip();
+  tipHovered = false;
+  tipTarget = null;
   if (!tipEl) return;
   tipEl.remove();
   tipEl = null;
@@ -2273,16 +2318,52 @@ function hideFieldTooltip(): void {
 }
 
 const tooltipDocs = new WeakSet<Document>();
+/** Hover, focus and Escape handling for filled fields, attached once per same-origin Document (the top page and each wired frame). */
 function wireTooltips(doc: Document): void {
   if (tooltipDocs.has(doc)) return;
   tooltipDocs.add(doc);
   doc.addEventListener("pointerover", (e: PointerEvent) => {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
-    if (target) showFieldTooltip(target);
+    if (!target || target === tipDismissedTarget) return;
+    cancelHideTooltip();
+    if (tipTarget === target && tipEl) return;
+    showFieldTooltip(target);
   }, true);
   doc.addEventListener("pointerout", (e: PointerEvent) => {
-    const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]");
-    if (target) hideFieldTooltip();
+    const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target) return;
+    const related = (e.relatedTarget as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (related === target) return;
+    if (tipDismissedTarget === target && !target.contains(doc.activeElement)) {
+      tipDismissedTarget = null;
+    }
+    if (tipTarget === target && !target.contains(doc.activeElement)) {
+      scheduleHideTooltip();
+    }
+  }, true);
+  doc.addEventListener("focusin", (e: FocusEvent) => {
+    const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target || target === tipDismissedTarget) return;
+    cancelHideTooltip();
+    announceFieldStatus(target);
+    if (tipTarget === target && tipEl) return;
+    showFieldTooltip(target);
+  }, true);
+  doc.addEventListener("focusout", (e: FocusEvent) => {
+    const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target) return;
+    const related = (e.relatedTarget as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (related === target) return;
+    if (tipDismissedTarget === target) tipDismissedTarget = null;
+    clearFieldAnnouncement();
+    if (tipTarget === target && !tipHovered) hideFieldTooltip();
+  }, true);
+  doc.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || !tipEl) return;
+    tipDismissedTarget = tipTarget;
+    hideFieldTooltip();
+    clearFieldAnnouncement();
+    e.stopPropagation();
   }, true);
 }
 
@@ -2357,7 +2438,7 @@ const resumeUi: OfferUi = {
   },
 };
 
-let resumeView: { back: HTMLElement; url: string; onKey: (e: KeyboardEvent) => void } | null = null;
+let resumeView: { back: HTMLDialogElement; url: string; modal: ModalController } | null = null;
 let resumeNoteTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Preview opened. The popup closes when Preview takes focus, so the confirmation stays on the page. The name is text, in a closed shadow the page cannot read. No page URL. */
@@ -2369,11 +2450,7 @@ function showResumeNote(name: string): void {
 
 function closeResumeOverlay(): void {
   if (!resumeView) return;
-  window.removeEventListener("keydown", resumeView.onKey, true);
-  URL.revokeObjectURL(resumeView.url);
-  resumeView.back.remove();
-  resumeView = null;
-  destroyIdleUi();
+  resumeView.modal.close();
 }
 
 /**
@@ -2385,15 +2462,17 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   closeResumeOverlay();
   const u = getUi();
   const url = URL.createObjectURL(new Blob([bytes.slice()], { type: "application/pdf" }));
-  const back = document.createElement("div");
+  const back = document.createElement("dialog");
   back.className = "rv-back";
   const box = document.createElement("div");
   box.className = "card rv-box";
   const bar = document.createElement("div");
   bar.className = "rv-bar";
   const title = document.createElement("h3");
+  title.id = "vani-rv-title";
   title.className = "card-title";
   title.textContent = name;
+  back.setAttribute("aria-labelledby", title.id);
   const close = btn("s", "Close");
   close.addEventListener("click", () => closeResumeOverlay());
   bar.append(title, close);
@@ -2406,12 +2485,18 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   pdf.setAttribute("src", url);
   box.append(bar, note, pdf);
   back.append(box);
-  back.addEventListener("click", e => { if (e.target === back) closeResumeOverlay(); });
-  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeResumeOverlay(); };
-  window.addEventListener("keydown", onKey, true);
   u.overlay.append(back);
-  close.focus();
-  resumeView = { back, url, onKey };
+  const modal = createModalController(back, {
+    captureEscape: true,
+    onClose: () => {
+      URL.revokeObjectURL(url);
+      back.remove();
+      if (resumeView?.back === back) resumeView = null;
+      destroyIdleUi();
+    },
+  });
+  resumeView = { back, url, modal };
+  modal.open({ initialFocus: close });
 }
 
 /** A file input clicked from the button press (a user gesture), resolved on its choice or Cancel. */

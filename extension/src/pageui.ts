@@ -4,6 +4,8 @@
 // through textContent. No inline style attributes (hidden uses the [hidden] attribute, positions are rules in a
 // <style> inside the shadow root), no web-accessible resources, and no non-ASCII characters in this file.
 
+import { renderTokenCss } from "./tokens";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const HOST_ATTR = "data-vani-ui";
 
@@ -15,26 +17,7 @@ export const SECTION_MAX_CEILING = 50;
 const MAX_COORD = 20000;
 
 export const PAGE_CSS = [
-  ":host { all: initial; color-scheme: light dark;",
-  "    --ok: #10b981; --ok-dark: #059669; --ok-bg: rgba(16, 185, 129, 0.12); --ok-border: rgba(16, 185, 129, 0.28);",
-  "    --rev: #f59e0b; --rev-dark: #d97706; --rev-bg: rgba(245, 158, 11, 0.12); --rev-border: rgba(245, 158, 11, 0.28);",
-  "    --ai: #8b5cf6; --ai-bg: rgba(139, 92, 246, 0.12); --ai-border: rgba(139, 92, 246, 0.28);",
-  "    --danger: #ef4444; --danger-bg: rgba(239, 68, 68, 0.12); --danger-border: rgba(239, 68, 68, 0.28);",
-  "    --bg: #ffffff; --surface: #f8fafc; --surface-card: #ffffff; --surface-hover: #f1f5f9; --surface-active: #e2e8f0;",
-  "    --border: #e2e8f0; --border-hover: #cbd5e1; --text: #0f172a; --muted: #64748b;",
-  "    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05); --shadow: 0 4px 16px rgba(0, 0, 0, 0.08); --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);",
-  "    --radius-sm: 6px; --radius: 10px; --radius-lg: 14px;",
-  "    --accent: #047857; --accent-hover: #065f46; --accent-text: #047857; --rev-text: #b45309; --danger-text: #b91c1c;",
-  "    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px;",
-  "}",
-  "@media (prefers-color-scheme: dark) {",
-  "  :host {",
-  "    --accent-hover: #059669; --accent-text: #34d399; --rev-text: #fbbf24; --danger-text: #f87171;",
-  "    --bg: #090d16; --surface: #0f172a; --surface-card: #141e33; --surface-hover: #1c2944; --surface-active: #243555;",
-  "    --border: #212e47; --border-hover: #314468; --text: #f8fafc; --muted: #94a3b8;",
-  "    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35); --shadow: 0 4px 20px rgba(0, 0, 0, 0.45); --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.6);",
-  "  }",
-  "}",
+  renderTokenCss(":host", { extraRootDecls: ["all: initial;"] }),
   "* { box-sizing: border-box; }",
   "[hidden] { display: none !important; }",
   ".stack { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex; flex-direction: column;",
@@ -80,7 +63,7 @@ export const PAGE_CSS = [
   ".badge { display: inline-flex; align-items: center; gap: 4px; padding: 2.5px 8px; border-radius: 9999px; font-size: 11px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }",
   ".badge-ok { background: var(--ok-bg); color: var(--accent-text); border: 1px solid var(--ok-border); }",
   ".badge-rev { background: var(--rev-bg); color: var(--rev-text); border: 1px solid var(--rev-border); }",
-  ".badge-ai { background: var(--ai-bg); color: var(--ai); border: 1px solid var(--ai-border); }",
+  ".badge-ai { background: var(--ai-bg); color: var(--ai-text); border: 1px solid var(--ai-border); }",
   ".badge-muted { background: var(--surface-active); color: var(--muted); border: 1px solid var(--border); }",
   ".badge-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }",
   "button { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);",
@@ -94,13 +77,13 @@ export const PAGE_CSS = [
   "button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }",
   "button.accent { background: var(--ai); color: #fff; border-color: var(--ai); }",
   "button.danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }",
-  "button.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }",
+  "button.danger:hover:not(:disabled) { background: var(--danger-fill); color: #fff; }",
   "button.sm { padding: 3px 8px; font-size: 11px; border-radius: 5px; }",
   ".icon-btn { width: 28px; height: 28px; padding: 0; background: var(--bg); color: var(--muted); }",
   ".icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }",
   ".link-btn { padding: 0; border: none; background: none; color: var(--accent-text); font-size: 11px; }",
   ".link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }",
-  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.24); border: 1px solid rgba(255, 255, 255, 0.35);",
+  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); border: 1px solid rgba(255, 255, 255, 0.35);",
   "  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }",
   "details.card > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); cursor: pointer; list-style: none; }",
   "details.card > summary::-webkit-details-marker { display: none; }",
@@ -121,7 +104,7 @@ export const PAGE_CSS = [
   ".u li.bad { color: var(--danger-text); }",
   ".q { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }",
   ".chip { display: inline-block; margin-top: var(--s1); font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 9999px; background: var(--surface-active); color: var(--muted); }",
-  ".chip.on { background: var(--ai-bg); color: var(--ai); }",
+  ".chip.on { background: var(--ai-bg); color: var(--ai-text); }",
   ".chip.warn { background: var(--rev-bg); color: var(--rev-text); }",
   ".snip { margin-top: var(--s1); font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }",
   ".why, .m { margin-top: var(--s1); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }",
@@ -129,7 +112,7 @@ export const PAGE_CSS = [
   ".h { display: flex; flex-wrap: wrap; gap: var(--s1); margin-top: var(--s2); }",
   ".dr { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".dr textarea { font: inherit; width: 100%; min-height: 96px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--s2); resize: vertical; }",
-  ".dr textarea:focus-visible { outline: 2px solid var(--ai); outline-offset: 1px; }",
+  ".dr textarea:focus-visible { outline: 2px solid var(--ai-text); outline-offset: 1px; }",
   ".sjob { display: flex; gap: var(--s2); align-items: flex-start; justify-content: space-between; }",
   ".sjob-main { min-width: 0; flex: 1; }",
   ".stitle { display: block; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }",
@@ -137,8 +120,12 @@ export const PAGE_CSS = [
   ".ssub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
   ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
-  ".overlay > .tip { pointer-events: none; }",
-  ".rv-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; }",
+  ".overlay > .tip { pointer-events: auto; }",
+  ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }",
+  "dialog.rv-back { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; }",
+  "dialog.rv-back:not([open]) { display: none; }",
+  "dialog.rv-back[open] { display: flex; align-items: center; justify-content: center; }",
+  "dialog.rv-back::backdrop { background: rgba(0, 0, 0, 0.5); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; gap: var(--s2); }",
   ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }"
@@ -378,8 +365,12 @@ export interface Ui {
   notices: HTMLElement;
   /** The tooltip and the resume preview. */
   overlay: HTMLElement;
-  /** Make the element a drag handle for the dock. */
-  drag(handle: HTMLElement): void;
+  /** Visually hidden polite live region inside the closed shadow root for screen reader announcements. */
+  live: HTMLElement;
+  /** Update (or clear with "") the polite live region inside the closed shadow root. */
+  announce(text: string): void;
+  /** Make the element a drag handle for the dock, and optionally wire a corner-move button for single-pointer and keyboard movement. */
+  drag(handle: HTMLElement, moveBtn?: HTMLElement): void;
   /** Put the overlay tooltip at viewport coordinates (a rule in the shadow root, not an inline style). */
   placeTip(x: number, y: number): void;
   destroy(): void;
@@ -524,8 +515,12 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const notices = make(doc, "div", "notices");
   const dock = make(doc, "div", "dock");
   const overlay = make(doc, "div", "overlay");
+  const liveRegion = make(doc, "div", "sr-only");
+  liveRegion.setAttribute("role", "status");
+  liveRegion.setAttribute("aria-live", "polite");
+  liveRegion.setAttribute("aria-atomic", "true");
   stack.append(notices, dock);
-  root.append(css, rules, stack, overlay);
+  root.append(css, rules, stack, overlay, liveRegion);
 
   /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
   let pos: Pos = { right: 16, bottom: 16 };
@@ -727,9 +722,48 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     schedule();
   }
 
+  const metrics = (): { win: Window | null; vw: number; vh: number; stackWidth: number; size: { width: number; height: number } } => {
+    const win = doc.defaultView;
+    const vw = doc.documentElement?.clientWidth || win?.innerWidth || 0;
+    const vh = doc.documentElement?.clientHeight || win?.innerHeight || 0;
+    const sr = stack.getBoundingClientRect();
+    const stackWidth = sr.width;
+    const size = footprint() ?? { width: sr.width, height: sr.height };
+    return { win, vw, vh, stackWidth, size };
+  };
+  const currentCorner = (vw: number, vh: number, stackWidth: number, height: number): Corner => {
+    if (corner) return corner;
+    if (vw > 0 && vh > 0) {
+      const left = pos.right + stackWidth / 2 > vw / 2;
+      const top = pos.bottom + height / 2 > vh / 2;
+      return top ? (left ? "tl" : "tr") : (left ? "bl" : "br");
+    }
+    return CORNERS[0]!;
+  };
+  const moveToCorner = (target: Corner): void => {
+    const { win, vw, vh, stackWidth, size } = metrics();
+    const bars = win && typeof doc.elementsFromPoint === "function" && typeof win.getComputedStyle === "function" ? scanBars(doc, win, host) : [];
+    const lifts = barLifts(vw, vh, bars);
+    const roomX = vw - stackWidth;
+    const roomY = vh - size.height;
+    const side: Side = target === "br" || target === "tr" ? "right" : "left";
+    const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
+    const bottom = target === "br" || target === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
+    applyPlacement({
+      corner: target,
+      side,
+      right: Math.round(clampInset(right, roomX)),
+      bottom: Math.round(clampInset(bottom, roomY))
+    });
+    dragged = true;
+    opts.setPos?.({ ...pos });
+    if (view && live) schedule();
+  };
+
   const ui: Ui = {
-    host, root, dock, notices, overlay,
-    drag(handle) {
+    host, root, dock, notices, overlay, live: liveRegion,
+    announce(text) { liveRegion.textContent = clip(text); },
+    drag(handle, moveBtn) {
       handle.addEventListener("pointerdown", (down: PointerEvent) => {
         if (down.button !== 0) return;
         const win = doc.defaultView;
@@ -755,6 +789,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
           stack.removeAttribute("data-drag");
           // A click on the handle is not a drag: only a move makes the spot the person's own.
           if (!moved) return;
+          corner = null;
           dragged = true;
           const w = stack.getBoundingClientRect().width;
           const vw = doc.documentElement?.clientWidth || win?.innerWidth || 0;
@@ -766,6 +801,26 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
         doc.addEventListener("pointerup", up);
         doc.addEventListener("pointercancel", up);
       });
+      if (moveBtn) {
+        moveBtn.addEventListener("click", () => {
+          const { vw, vh, stackWidth, size } = metrics();
+          const cur = currentCorner(vw, vh, stackWidth, size.height);
+          moveToCorner(CORNERS[(CORNERS.indexOf(cur) + 1) % CORNERS.length]!);
+        });
+        moveBtn.addEventListener("keydown", (ev: Event) => {
+          const key = (ev as KeyboardEvent).key;
+          if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "ArrowUp" && key !== "ArrowDown") return;
+          (ev as { preventDefault?: () => void }).preventDefault?.();
+          const { vw, vh, stackWidth, size } = metrics();
+          const cur = currentCorner(vw, vh, stackWidth, size.height);
+          const v = key === "ArrowUp" ? "t" : key === "ArrowDown" ? "b" : cur.charAt(0);
+          const h = key === "ArrowLeft" ? "l" : key === "ArrowRight" ? "r" : cur.charAt(1);
+          const target = (v + h) as Corner;
+          // An arrow toward the edge the dock already sits on is a no-op: it must not pin an auto-placed dock.
+          if (target === cur) return;
+          moveToCorner(target);
+        });
+      }
     },
     placeTip(x, y) { tip = { x: coord(x, 0), y: coord(y, 0) }; writeRules(); },
     destroy() {
@@ -822,6 +877,8 @@ export interface PanelHandle {
   el: HTMLElement;
   /** Drag this to move the dock (give it to Ui.drag). */
   dragHandle: HTMLElement;
+  /** Move the dock between viewport corners with a click or arrow keys (give it to Ui.drag). */
+  move: HTMLButtonElement;
   fill: HTMLButtonElement;
   /** Fill on the folded pill (shown only while the panel is minimised or folded out of the way). */
   quickFill: HTMLButtonElement;
@@ -841,6 +898,7 @@ export interface PanelHandle {
   setPortal(portal: { text: string; tone?: BadgeTone } | null): void;
 }
 
+const MOVE_PATH = "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3";
 const MIN_PATH = "M5 12h14";
 const CLOSE_PATH = "M6 6l12 12M18 6L6 18";
 
@@ -864,11 +922,14 @@ export function boardCard(doc: Document, o: BoardOptions): BoardHandle {
 
 export function panel(doc: Document, o: PanelOptions): PanelHandle {
   const el = make(doc, "div", "card panel");
+  el.setAttribute("role", "region");
+  el.setAttribute("aria-label", clip(o.name).replace(/[<>]/g, "").trim() || "Vani");
   const dragHandle = make(doc, "div", "drag");
   const name = make(doc, "h2", "card-title", o.name);
   const portalSlot = make(doc, "span", "");
   dragHandle.append(name, portalSlot);
 
+  const move = iconButton(doc, "Move panel", MOVE_PATH);
   const min = iconButton(doc, "Minimise", MIN_PATH);
   const close = iconButton(doc, "Close", CLOSE_PATH, o.onClose);
   const headActions = make(doc, "div", "head-actions");
@@ -877,7 +938,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   const quickFill = button(doc, "sm primary quick-fill", "Fill", o.onFill, o.isTrusted ?? ((ev: Event) => ev.isTrusted === true));
   quickFill.setAttribute("aria-label", o.shortcut ? `Fill (${clip(o.shortcut, 24)})` : "Fill");
   quickFill.setAttribute("title", o.shortcut ? `Fill this form (${clip(o.shortcut, 24)})` : "Fill this form");
-  headActions.append(quickFill, min, close);
+  headActions.append(quickFill, move, min, close);
   const head = make(doc, "div", "card-head");
   head.append(dragHandle, headActions);
 
@@ -897,9 +958,12 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
 
   const shortcut = clip(o.shortcut ?? "", 24);
   const fill = button(doc, "primary", "Fill", o.onFill, trusted);
+  fill.setAttribute("title", shortcut ? "Fill this form (" + shortcut + ")" : "Fill this form");
   if (shortcut) {
-    fill.append(make(doc, "span", "kbd", shortcut));
-    fill.setAttribute("aria-label", "Fill (" + shortcut + ")");
+    const kbd = make(doc, "span", "kbd", shortcut);
+    kbd.setAttribute("aria-hidden", "true");
+    fill.append(kbd);
+    fill.setAttribute("aria-keyshortcuts", "Alt+Shift+F");
   }
   const save = button(doc, "", "Save", o.onSave);
   const clear = button(doc, "", "Clear", o.onClear);
@@ -950,7 +1014,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   });
 
   const handle: PanelHandle = {
-    el, dragHandle, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
+    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
     setStatus(m, s) {
       main.textContent = clip(m);
       subText.textContent = clip(s ?? "");
@@ -1055,9 +1119,9 @@ export function createNoticeStack(layer: () => HTMLElement): NoticeStack {
   };
 }
 
-export function tooltip(doc: Document, badgeText: string, text: string): HTMLElement {
+export function tooltip(doc: Document, badgeText: string, text: string, tone: BadgeTone = "ok"): HTMLElement {
   const el = make(doc, "div", "tip");
   el.setAttribute("role", "tooltip");
-  el.append(badge(doc, badgeText, "ok"), make(doc, "p", "", text));
+  el.append(badge(doc, badgeText, tone), make(doc, "p", "", text));
   return el;
 }
