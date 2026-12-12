@@ -28,13 +28,13 @@ import (
 // boardsnone.go owns what it lists after). One read that listed some, or whose
 // count the adapter did not give, ends the streak; a failed attempt neither
 // counts nor ends it. Runs in one day add reads, not span, so a day of manual
-// runs is not 48 hours.
+// runs is not a week.
 //
 // It is an attention item, never a failure: only held postings dying fails a
 // run.
 const (
-	minZeroReads    = 2
-	zeroListingSpan = 48 * time.Hour
+	minZeroReads    = 3
+	zeroListingSpan = 7 * 24 * time.Hour
 )
 
 // zeroBoard is a watched board whose good reads keep listing nothing.
