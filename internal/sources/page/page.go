@@ -48,6 +48,13 @@ const (
 	maxPatternLen     = 512
 	maxNextPatternLen = 256
 	proxyUser         = "vani"
+
+	// minChallengeIsolationPostings is the smallest board size on which a
+	// single-posting ErrBotChallenge may be skipped and counted via
+	// srcutil.Rows (when a BadRowSink is active). Below this threshold
+	// srcutil.MaxGone(n) == 1 would mask a >10% challenge rate (e.g. 50% on a
+	// 2-posting board), so tiny boards fail closed.
+	minChallengeIsolationPostings = 10
 )
 
 // tokenRE is what a proxy token may contain; it keeps the proxy URL and the
@@ -202,6 +209,7 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		WantStructuredData: true,
 		ExtractSchema:      buildExtractSchema(b.Extract),
 	}
+	rows := srcutil.NewRows(ctx, b, len(urls))
 	out := make([]posting.Posting, 0, len(urls))
 	for _, u := range urls {
 		if err := ctx.Err(); err != nil {
@@ -213,6 +221,13 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		}
 		p, keep, err := s.build(b, u, pd, seenAt)
 		if err != nil {
+			if errors.Is(err, ErrBotChallenge) && len(urls) >= minChallengeIsolationPostings {
+				if berr := rows.Bad(err); berr == nil {
+					continue
+				} else {
+					return nil, berr
+				}
+			}
 			return nil, err
 		}
 		if !keep {
@@ -227,6 +242,9 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		}
 		p.Key = key
 		out = append(out, p)
+	}
+	if err := rows.Done(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -260,16 +278,18 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			p.Company = jp.company
 		}
 	} else {
-		m := inspectShell(doc)
-		if m.isBotWall() || m.isPlaceholderShell() {
-			return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
-		}
+		var extTitle, extDesc string
 		if len(pd.Extracted) > 0 {
-			if t := htmltext.Plain(pd.Extracted["title"], srcutil.MaxTitle); t != "" {
-				p.Title = t
+			extTitle = htmltext.Plain(pd.Extracted["title"], srcutil.MaxTitle)
+			extDesc = htmltext.Plain(pd.Extracted["description"], srcutil.MaxDescription)
+			if extractedLooksLikeChallenge(extTitle, extDesc) {
+				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
-			if d := htmltext.Plain(pd.Extracted["description"], srcutil.MaxDescription); d != "" {
-				p.Description = d
+			if extTitle != "" {
+				p.Title = extTitle
+			}
+			if extDesc != "" {
+				p.Description = extDesc
 			}
 			if loc := htmltext.Plain(pd.Extracted["location"], 400); loc != "" {
 				p.Location = loc
@@ -279,11 +299,19 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			}
 		}
 		if p.Description == "" {
+			m := inspectShell(doc)
+			if m.isBotWall() || m.isPlaceholderShell() {
+				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
+			}
 			body := doc
 			if sc.bodyStart > 0 {
 				body = doc[sc.bodyStart:]
 			}
 			p.Description = htmltext.MainText(body, srcutil.MaxDescription)
+		} else if len(extDesc) <= botWallMaxBytes && hasAmbiguousBotWallPhrase(extDesc) {
+			if inspectShell(doc).isBotWall() {
+				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
+			}
 		}
 	}
 	if p.Title == "" {

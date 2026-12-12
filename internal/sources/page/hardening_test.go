@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func TestLooksLikeShell(t *testing.T) {
@@ -990,4 +991,298 @@ func countRichCalls(r *fakeRichBrowser, u string) int {
 		}
 	}
 	return n
+}
+
+func TestTieredBotWallClassifier(t *testing.T) {
+	cases := []struct {
+		name        string
+		doc         string
+		wantBotWall bool
+	}{
+		{
+			name:        "concise security role mentioning captcha, ddos protection, bot protection",
+			doc:         `<html><head><title>Security Engineer — Bot &amp; DDoS Protection</title></head><body><main><h1>Security Engineer</h1><p>Own our CAPTCHA, DDoS protection, and bot protection systems. Detect unusual traffic and prevent automated access across our edge.</p><a href="/apply">Apply</a></main></body></html>`,
+			wantBotWall: false,
+		},
+		{
+			name:        "concise cloudflare security role mentioning ambiguous terms",
+			doc:         `<html><head><title>Staff Security Engineer — DDoS Protection | Cloudflare</title></head><body><main><h1>Staff Security Engineer</h1><p>Build DDoS protection, bot protection, and human verification telemetry to stop automated access and unusual traffic.</p><a href="/apply">Apply</a></main></body></html>`,
+			wantBotWall: false,
+		},
+		{
+			name:        "concise trust and safety role mentioning access denied and attention required",
+			doc:         `<html><head><title>Trust &amp; Safety Engineer</title></head><body><main><h1>Trust &amp; Safety Engineer</h1><p>Reduce false-positive access denied responses and triage attention required escalations for human verification flows.</p><a href="/apply">Apply</a></main></body></html>`,
+			wantBotWall: false,
+		},
+		{
+			name:        "corroborated access denied interstitial by title",
+			doc:         `<html><head><title>Access Denied</title></head><body><main><p>Access denied. Reference #18.abc123.</p></main></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name:        "corroborated ddos protection by cloudflare title",
+			doc:         `<html><head><title>DDoS protection by Cloudflare</title></head><body><main><p>DDoS protection is active for this site.</p></main></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name:        "corroborated human verification with px-captcha markup",
+			doc:         `<html><head><title>Careers</title></head><body><main><div id="px-captcha"></div><p>Human verification required before continuing.</p></main></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name:        "corroborated unusual traffic with meta refresh",
+			doc:         `<html><head><title>Careers</title><meta http-equiv="refresh" content="5"></head><body><main><p>We detected unusual traffic from your network.</p></main></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name:        "corroborated bot protection with cloudflare challenge script",
+			doc:         `<html><head><title>Careers</title><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></head><body><main><p>Bot protection check in progress.</p></main></body></html>`,
+			wantBotWall: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := inspectShell(tc.doc)
+			if m.nonChromeBytes > botWallMaxBytes {
+				t.Fatalf("fixture has %d non-chrome bytes, want <= %d", m.nonChromeBytes, botWallMaxBytes)
+			}
+			if got := m.isBotWall(); got != tc.wantBotWall {
+				t.Errorf("isBotWall = %v, want %v (markup=%v refresh=%v title=%q)", got, tc.wantBotWall, m.hasChallengeMarkup, m.hasMetaRefresh, m.titleText)
+			}
+		})
+	}
+}
+
+func TestMCPLoadPageConciseSecurityPostingSkipsHydrationWait(t *testing.T) {
+	secPosting := `<html><head><title>Security Engineer — Bot &amp; DDoS Protection</title></head><body><main><h1>Security Engineer</h1><p>Own our CAPTCHA, DDoS protection, and bot protection systems. Detect unusual traffic and automated access across edge services.</p><a href="/apply">Apply now</a></main></body></html>`
+	m := inspectShell(secPosting)
+	if m.nonChromeBytes >= botWallMaxBytes {
+		t.Fatalf("precondition: nonChromeBytes=%d, want < %d", m.nonChromeBytes, botWallMaxBytes)
+	}
+	if m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
+		t.Fatalf("precondition: shell=%v botWall=%v placeholder=%v, want all false", m.isShell(), m.isBotWall(), m.isPlaceholderShell())
+	}
+
+	b, log := fakeLP(t, map[string]fakePage{
+		pageA: {HTML: secPosting},
+	}, 5*time.Second)
+
+	pd, err := b.LoadPage(context.Background(), pageA, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pd.HTML) != secPosting {
+		t.Fatalf("HTML = %q, want %q", pd.HTML, secPosting)
+	}
+	wantCalls := []string{"goto " + pageA, "html"}
+	if got := toolCalls(t, log); !slices.Equal(got, wantCalls) {
+		t.Fatalf("calls = %q, want %q (must not trigger extra waitForState)", got, wantCalls)
+	}
+}
+
+func TestListConciseSecurityPostingAndExtractedValidation(t *testing.T) {
+	const goodURL = "https://careers.example.com/jobs/sec-1"
+
+	t.Run("concise security posting under 1024 bytes without JSON-LD succeeds", func(t *testing.T) {
+		secHTML := `<html><head><title>Security Engineer — DDoS &amp; Bot Protection</title></head><body><main>` +
+			`<h1>Security Engineer</h1><p>` +
+			`Own our CAPTCHA, DDoS protection, and bot protection systems. Investigate unusual traffic and prevent automated access.` +
+			`</p><a href="/apply">Apply</a></main></body></html>`
+		if m := inspectShell(secHTML); m.nonChromeBytes >= botWallMaxBytes {
+			t.Fatalf("precondition: nonChromeBytes=%d, want < %d", m.nonChromeBytes, botWallMaxBytes)
+		}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/sec-1"))},
+			goodURL: {HTML: []byte(secHTML)},
+		}}
+		got, err := newSrc(r).List(context.Background(), board())
+		if err != nil {
+			t.Fatalf("concise security posting failed: %v", err)
+		}
+		if len(got) != 1 || got[0].Title != "Security Engineer — DDoS & Bot Protection" || !strings.Contains(got[0].Description, "DDoS protection") {
+			t.Fatalf("unexpected posting: %+v", got)
+		}
+	})
+
+	t.Run("valid owner-declared pd.Extracted succeeds even when page HTML looks like challenge", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: ".role-title", Description: ".role-desc"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/sec-1"))},
+			goodURL: {
+				HTML: []byte(`<html><head><title>Careers</title></head><body><div id="g-recaptcha"></div><p>Loading...</p></body></html>`),
+				Extracted: map[string]string{
+					"title":       "Edge Security Engineer",
+					"description": "Design resilient rate-limiting and DDoS protection controls.",
+					"location":    "San Francisco, CA",
+				},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if err != nil {
+			t.Fatalf("valid pd.Extracted failed: %v", err)
+		}
+		if len(got) != 1 || got[0].Title != "Edge Security Engineer" || got[0].Location != "San Francisco, CA" || !strings.Contains(got[0].Description, "DDoS protection") {
+			t.Fatalf("unexpected posting: %+v", got)
+		}
+	})
+
+	t.Run("pd.Extracted containing challenge text still fails with ErrBotChallenge", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: "h1", Description: "p"}
+		cases := []struct {
+			name string
+			doc  PageDoc
+		}{
+			{
+				name: "extracted strong challenge phrase",
+				doc: PageDoc{
+					HTML:      []byte(`<html><head><title>Security Check</title></head><body><h1>Verify you are human</h1><p>Complete the security check.</p></body></html>`),
+					Extracted: map[string]string{"title": "Verify you are human", "description": "Complete the security check."},
+				},
+			},
+			{
+				name: "extracted challenge title",
+				doc: PageDoc{
+					HTML:      []byte(`<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1><p>Reference #42.</p></body></html>`),
+					Extracted: map[string]string{"title": "Access Denied", "description": "Reference #42."},
+				},
+			},
+			{
+				name: "extracted loading placeholder",
+				doc: PageDoc{
+					HTML:      []byte(`<html><head><title>Careers</title></head><body><h1>Careers</h1><p>Loading jobs...</p></body></html>`),
+					Extracted: map[string]string{"title": "Careers", "description": "Loading jobs..."},
+				},
+			},
+			{
+				name: "extracted ambiguous description on corroborated bot wall",
+				doc: PageDoc{
+					HTML:      []byte(`<html><head><title>Access Denied</title></head><body><div id="cf-challenge"></div><p>Access denied to this resource.</p></body></html>`),
+					Extracted: map[string]string{"description": "Access denied to this resource."},
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				r := &fakeRichBrowser{pages: map[string]PageDoc{
+					listURL: {HTML: []byte(listing("/jobs/sec-1"))},
+					goodURL: tc.doc,
+				}}
+				got, err := newSrc(r).List(context.Background(), b)
+				if !errors.Is(err, ErrBotChallenge) || got != nil {
+					t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+				}
+			})
+		}
+	})
+}
+
+func TestListBotChallengeBadRowSinkIsolation(t *testing.T) {
+	wallHTML := `<html><head><title>Just a moment...</title></head><body><main><h1>Verify you are human</h1><p>Checking your browser before accessing careers.example.com.</p></main></body></html>`
+	makeBoardPages := func(total, badCount int) (*fakeRichBrowser, []string) {
+		paths := make([]string, total)
+		pages := make(map[string]PageDoc, total+1)
+		var badURLs []string
+		for i := 0; i < total; i++ {
+			p := fmt.Sprintf("/jobs/role-%d", i+1)
+			paths[i] = p
+			u := "https://careers.example.com" + p
+			if i < badCount {
+				pages[u] = PageDoc{HTML: []byte(wallHTML)}
+				badURLs = append(badURLs, u)
+			} else {
+				pages[u] = PageDoc{HTML: []byte(ldPage(fmt.Sprintf("Role %d", i+1), fmt.Sprintf(`{"@type":"JobPosting","title":"Role %d","description":"Real job %d"}`, i+1, i+1)))}
+			}
+		}
+		pages[listURL] = PageDoc{HTML: []byte(listing(paths...))}
+		return &fakeRichBrowser{pages: pages}, badURLs
+	}
+
+	t.Run("12-posting board with BadRowSink skips 1 ErrBotChallenge and returns 11", func(t *testing.T) {
+		r, badURLs := makeBoardPages(12, 1)
+		var sinkCalls, sinkSkipped int
+		var sinkFirst string
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, first string) {
+			sinkCalls++
+			sinkSkipped += skipped
+			sinkFirst = first
+		})
+		got, err := newSrc(r).List(ctx, board())
+		if err != nil {
+			t.Fatalf("List failed: %v", err)
+		}
+		if len(got) != 11 {
+			t.Fatalf("got %d postings, want 11", len(got))
+		}
+		if sinkCalls != 1 || sinkSkipped != 1 {
+			t.Fatalf("sink calls=%d skipped=%d, want 1 and 1", sinkCalls, sinkSkipped)
+		}
+		if !strings.Contains(sinkFirst, ErrBotChallenge.Error()) {
+			t.Errorf("sink first=%q, want it to mention ErrBotChallenge", sinkFirst)
+		}
+		if n := countRichCalls(r, badURLs[0]); n != 1 {
+			t.Fatalf("challenged posting fetched %d times, want 1 (must not retry)", n)
+		}
+	})
+
+	t.Run("12-posting board with BadRowSink fails closed on 2 ErrBotChallenge postings", func(t *testing.T) {
+		r, _ := makeBoardPages(12, 2)
+		var sinkCalls int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {
+			sinkCalls++
+		})
+		got, err := newSrc(r).List(ctx, board())
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+		if sinkCalls != 0 {
+			t.Fatalf("sink called %d times on failed board, want 0", sinkCalls)
+		}
+	})
+
+	t.Run("12-posting board without BadRowSink fails closed on 1 ErrBotChallenge posting", func(t *testing.T) {
+		r, _ := makeBoardPages(12, 1)
+		got, err := newSrc(r).List(context.Background(), board())
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+	})
+
+	t.Run("tiny boards below threshold fail closed even with BadRowSink", func(t *testing.T) {
+		for _, total := range []int{2, 5, 9} {
+			t.Run(fmt.Sprintf("%d-postings", total), func(t *testing.T) {
+				r, _ := makeBoardPages(total, 1)
+				var sinkCalls int
+				ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {
+					sinkCalls++
+				})
+				got, err := newSrc(r).List(ctx, board())
+				if !errors.Is(err, ErrBotChallenge) || got != nil {
+					t.Fatalf("total=%d: got=%+v err=%v, want nil and ErrBotChallenge", total, got, err)
+				}
+				if sinkCalls != 0 {
+					t.Fatalf("total=%d: sink called %d times on failed tiny board, want 0", total, sinkCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("listing-page ErrBotChallenge fails closed even with BadRowSink", func(t *testing.T) {
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(wallHTML)},
+		}}
+		var sinkCalls int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {
+			sinkCalls++
+		})
+		got, err := newSrc(r).List(ctx, board())
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+		if sinkCalls != 0 {
+			t.Fatalf("sink called %d times on blocked listing page, want 0", sinkCalls)
+		}
+	})
 }

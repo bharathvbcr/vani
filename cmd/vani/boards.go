@@ -307,10 +307,14 @@ func listOneBoard(ctx context.Context, src sources.Source, b sources.Board) (lis
 // to skip-and-count: workable, bamboohr, apple and eightfold, avature,
 // workday, smartrecruiters, oraclehcm, rippling, talentbrew and page. A row
 // they list is already one they read a detail for or relocated from a stored
-// posting, so it is not a malformed payload row to leave out. Ashby is not
-// here: its main path converts, and its GraphQL fallback cannot be told apart
-// at this seam, so an unstorable Ashby row is skipped and counted (held), which
-// is the safe reading of either path.
+// posting, so it is not a malformed payload row to leave out. Note that page
+// uses srcutil.Rows internally to isolate bounded single-posting
+// ErrBotChallenge errors on boards of at least 10 postings (which
+// storableListing accounts for via counted.Skipped without double-reporting),
+// while still failing the board here if an emitted posting is unstorable.
+// Ashby is not here: its main path converts, and its GraphQL fallback cannot
+// be told apart at this seam, so an unstorable Ashby row is skipped and
+// counted (held), which is the safe reading of either path.
 var failsBoardOnBadRow = map[posting.ATS]bool{
 	posting.Workable: true, posting.BambooHR: true, posting.Apple: true, posting.Eightfold: true,
 	posting.Avature: true, posting.Workday: true, posting.SmartRecruiters: true, posting.OracleHCM: true,
