@@ -13,7 +13,7 @@
 //
 // Page content is untrusted: it only ever becomes data in an ingest batch, bounded by ingest.ts.
 
-import { isWorkdaySharedHost, workdaySharedPath } from "./applied";
+import { ID_PARAMS, isWorkdaySharedHost, workdaySharedPath } from "./applied";
 import { clipBytes, excerpt, extractDetail, plainText } from "./detail";
 import { isRecord } from "./guards";
 import { type IngestOutcome, type IngestPage, type IngestSource, MAX_INGEST_JOBS, MAX_SNIPPET, buildIngestBatch, describeIngest, isIngestReply, leftOutText, prepareIngest, sendable } from "./ingest";
@@ -763,10 +763,13 @@ function submits(el: HTMLElement): boolean {
   return el.localName === "button" && form != null && (el.getAttribute("type") ?? "submit").toLowerCase() === "submit";
 }
 
+const UNSAFE_SCHEME = /^(javascript|vbscript|data):/i;
+const hasUnsafeScheme = (href: string): boolean => UNSAFE_SCHEME.test(href.replace(/[\s\u0000-\u001f\u007f]+/g, ""));
+
 /** The listing's own control for its next page, or why there is none to take. */
 export function findNext(doc: Document, pageUrl: string): NextStep {
   const toStep = (el: HTMLElement | null, href: string): NextStep | null => {
-    if (/^\s*(javascript|vbscript|data):/i.test(href)) return el ? { kind: "click", el } : null;
+    if (hasUnsafeScheme(href)) return { kind: "none", why: "the next-page link uses an unsafe scheme, so it was not followed" };
     let url = "";
     try { url = new URL(href, pageUrl).href; } catch { return { kind: "none", why: "the next-page link is not a link" }; }
     if (sameDocument(pageUrl, url)) return el ? { kind: "click", el } : null;
@@ -778,7 +781,6 @@ export function findNext(doc: Document, pageUrl: string): NextStep {
   const rel = doc.querySelector('a[rel~="next"][href], link[rel~="next"][href]');
   const relHref = rel?.getAttribute("href");
   if (rel && relHref) {
-    if (/^\s*(javascript|vbscript|data):/i.test(relHref)) return { kind: "none", why: "the next-page link leaves this listing, so it was not followed" };
     const step = toStep(rel.localName === "a" && !disabled(rel) ? rel as HTMLElement : null, relHref);
     if (step) return step;
   }
@@ -811,10 +813,46 @@ export function findNext(doc: Document, pageUrl: string): NextStep {
   }
   const href = next.localName === "a" ? (next.getAttribute("href") ?? "").trim() : "";
   if (!href || href === "#") return { kind: "click", el: next };
-  return toStep(next, href) ?? { kind: "click", el: next };
+  return toStep(next, href) ?? { kind: "none", why: "the next-page link could not be followed" };
 }
 
 const fingerprint = (jobs: readonly PageJob[]): string => `${jobs.length}|${jobs[0]?.url ?? ""}|${jobs[jobs.length - 1]?.url ?? ""}`;
+
+const POSTING_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const POSTING_PATH_WORD = /\b(jobs?|careers?|positions?|openings?|apply|postings?|opportunities)\b/i;
+const SENSITIVE_PATH_SEGMENT = /^(account|accounts|admin|api|auth|billing|graphql|login|logout|messages|oauth|profile|session|sessions|settings|signin|sign-in|signout|sign-out)$/i;
+const NON_POSTING_PATH = /\/(?:premium|talent\/job-posting-redirect|jobs-tracker|jobs\/preferences|explore-career-insights)(?:\/|$)/i;
+
+/**
+ * True when `rawUrl` is an http(s) URL without credentials whose path looks like a job posting
+ * (matches `namesPosting` ID/UUID patterns or `isJobLink` path keywords) and avoids sensitive
+ * account/API/auth/billing/admin/settings paths.
+ */
+export function isAllowedPostingUrl(rawUrl: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password) return false;
+  const rawPath = u.pathname.replace(/\/{2,}/g, "/");
+  let decodedPath = rawPath;
+  try {
+    decodedPath = decodeURIComponent(rawPath).replace(/\/{2,}/g, "/");
+  } catch {
+    return false;
+  }
+  const hasSensitive = (path: string): boolean =>
+    NON_POSTING_PATH.test(path) || path.split("/").some(seg => SENSITIVE_PATH_SEGMENT.test(seg));
+  if (hasSensitive(rawPath) || hasSensitive(decodedPath)) return false;
+
+  const hasPostingId =
+    ID_PARAMS.some(p => (u.searchParams.get(p) ?? "").trim() !== "") ||
+    /^\d+$/.test((u.searchParams.get("currentJobId") ?? "").trim()) ||
+    rawPath.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || POSTING_UUID.test(seg));
+  return hasPostingId || POSTING_PATH_WORD.test(rawPath);
+}
 
 /** Exact same http(s) origin as `a`, without credentials. */
 function sameOriginHttp(a: string, b: string): boolean {
@@ -829,6 +867,11 @@ function sameOriginHttp(a: string, b: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Same-origin http(s) URL that also passes posting-path allowlist checks for detail fetching. */
+export function isAllowedDetailUrl(pageUrl: string, detailUrl: string): boolean {
+  return sameOriginHttp(pageUrl, detailUrl) && isAllowedPostingUrl(detailUrl);
 }
 
 /** A job link as a dedupe key: the URL as parsed (host lowercased, path case kept), without a trailing slash or fragment. */
@@ -954,7 +997,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
   const maxDetails = Number.isFinite(rawMaxDetails) ? Math.max(0, Math.min(Math.floor(rawMaxDetails), maxJobs)) : 0;
   if (deps.loadDetail && maxDetails > 0 && seen.size > 0 && !options.signal?.aborted) {
     const timeoutMs = options.timeoutMs ?? 15_000;
-    const thin = [...seen.entries()].filter(([, j]) => bytes(j.snippet) < THIN_SNIPPET_BYTES && sameOriginHttp(pageUrl, j.url));
+    const thin = [...seen.entries()].filter(([, j]) => bytes(j.snippet) < THIN_SNIPPET_BYTES && isAllowedDetailUrl(pageUrl, j.url));
     const ranked = thin
       .map(([key, j], idx) => ({ key, j, idx, score: rankListing(j, options.profile) }))
       .sort((a, b) => b.score - a.score || a.idx - b.idx);

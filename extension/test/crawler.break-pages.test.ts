@@ -98,12 +98,56 @@ describe("sameListing", () => {
 // ---------------------------------------------------------------- findNext
 
 describe("findNext", () => {
-  test("a next link that leaves the listing is refused and says why", () => {
-    for (const href of ["//evil.com/search?page=2", "https://a.com@evil.com/", "/admin", "/search/../admin", "data:text/html,x", "javascript:void(0)", "JaVaScRiPt:void(0)", "vbscript:x"]) {
+  test("a next link that leaves the listing or uses a script/data scheme is refused with kind none and says why", () => {
+    for (const href of [
+      "//evil.com/search?page=2",
+      "https://a.com@evil.com/",
+      "/admin",
+      "/search/../admin",
+      "data:text/html,x",
+      "javascript:void(0)",
+      "JaVaScRiPt:void(0)",
+      "java\tscript:void(0)",
+      "vbscript:x",
+    ]) {
       const s = findNext(fakeDoc(() => [fel("a", { rel: "next", href })]), page);
-      expect([href, s.kind]).not.toEqual([href, "load"]);
+      expect([href, s.kind]).toEqual([href, "none"]);
+      expect(s.kind === "none" && Boolean(s.why)).toBe(true);
       const s2 = findNext(fakeDoc(() => [fel("a", { href }, "Next")]), page);
-      expect([href, s2.kind]).not.toEqual([href, "load"]);
+      expect([href, s2.kind]).toEqual([href, "none"]);
+      expect(s2.kind === "none" && Boolean(s2.why)).toBe(true);
+    }
+  });
+
+  test("crawlPages never clicks a script-scheme or data-scheme next anchor and records a note", async () => {
+    for (const href of ["javascript:alert(1)", "vbscript:msgbox(1)", "data:text/html,<script>alert(1)</script>"]) {
+      const next = fel("a", { href }, "Next");
+      const r = await crawlPages(fakeDoc(() => [next]), page, { scrape: () => [job(1)], sleep: noSleep }, { delayMs: 0 });
+      expect([href, next.clicked]).toEqual([href, 0]);
+      expect(r.complete).toBe(false);
+      expect(r.notes.some(n => n.includes("unsafe scheme"))).toBe(true);
+    }
+  });
+
+  test("crawlLinkedIn never clicks a script-scheme or data-scheme fallback next anchor", async () => {
+    for (const href of ["javascript:alert(1)", "vbscript:msgbox(1)", "data:text/html,x"]) {
+      const next = fel("a", { href }, "Next");
+      const r = await crawlListing(
+        fakeDoc(() => [next]),
+        "https://www.linkedin.com/jobs/search-results/?keywords=go",
+        { scrape: () => [job(1)], sleep: noSleep },
+        { delayMs: 0, maxPages: 2 },
+      );
+      expect([href, next.clicked]).toEqual([href, 0]);
+      expect(r.complete).toBe(false);
+      expect(r.notes.some(n => n.includes("unsafe scheme"))).toBe(true);
+    }
+  });
+
+  test("legitimate button, empty-href anchor, and hash-only anchor still click", () => {
+    for (const el of [fel("button", {}, "Next"), fel("a", {}, "Next"), fel("a", { href: "" }, "Next"), fel("a", { href: "#" }, "Next")]) {
+      const s = findNext(fakeDoc(() => [el]), page);
+      expect(s.kind).toBe("click");
     }
   });
 
