@@ -75,9 +75,26 @@ type ingestJSON struct {
 
 // scrapeToken is the token of a batch that is not a saved pg board's own page.
 // config.ValidBoard refuses its suffix, so no board's absence pass can reach
-// those records.
+// those records. Aggregator hosts verified via posting.IsAggregatorHost carry
+// posting.AggregatorScrapePrefix so employer domains ending in hyphenated
+// aggregator names (e.g. acme-dice.com) stay in employer tier.
 func scrapeToken(host string) string {
-	return hostSlugN(host, inbox.MaxTokenLen-len(config.ScrapeSuffix)) + config.ScrapeSuffix
+	if posting.IsAggregatorHost(host) {
+		maxSlug := inbox.MaxTokenLen - len(config.ScrapeSuffix) - len(posting.AggregatorScrapePrefix)
+		slug := hostSlugN(host, maxSlug)
+		if !posting.IsAggregatorScrapeSlug(posting.AggregatorScrapePrefix + slug) {
+			if canon, ok := posting.AggregatorCanonicalSlug(host); ok {
+				slug = canon
+			}
+		}
+		return posting.AggregatorScrapePrefix + slug + config.ScrapeSuffix
+	}
+	slug := hostSlugN(host, inbox.MaxTokenLen-len(config.ScrapeSuffix))
+	if posting.IsAggregatorScrapeSlug(slug) {
+		maxSlug := inbox.MaxTokenLen - len(config.ScrapeSuffix) - len(posting.EmployerScrapePrefix)
+		slug = posting.EmployerScrapePrefix + hostSlugN(host, maxSlug)
+	}
+	return slug + config.ScrapeSuffix
 }
 
 func (e *env) jobsIngest(args []string) error {

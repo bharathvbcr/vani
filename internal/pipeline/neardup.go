@@ -828,12 +828,16 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// non-Duplicate root (with a cycle guard), leaving zero Duplicate records
 	// pointing to another Duplicate.
 	var evs []ledger.Event
+	var pendingCarryOvers []*carryOverPending
 	written := map[posting.Key]bool{}
 	demotedTo := map[posting.Key]posting.Key{}
 	for _, o := range d.out {
 		if o != nil && o.event != nil && !written[o.event.Key] {
 			written[o.event.Key] = true
 			evs = append(evs, *o.event)
+			if o.carryOver != nil {
+				pendingCarryOvers = append(pendingCarryOvers, o.carryOver)
+			}
 			if o.demoted {
 				root := posting.Key(o.event.Annotations[DuplicateOfKey])
 				demotedTo[o.event.Key] = root
@@ -875,9 +879,89 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 			evs = append(evs, reparentEvent(now, k, root, of))
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return rep, err
+	}
 	n, err := appendBatched(ctx, led, evs)
 	rep.Written += n
-	return rep, err
+	if err != nil {
+		return rep, err
+	}
+	if len(pendingCarryOvers) > 0 {
+		var restoreEvs []ledger.Event
+		for _, co := range pendingCarryOvers {
+			if d.opt.CarryOver(co.copyRec.rec.Key, co.survKey) {
+				rep.DigestedBoardCarriedOver++
+				continue
+			}
+			// If an earlier CarryOver in this same batch already populated the
+			// survivor, WorkedOn no longer protects this copy so it stays folded.
+			if d.opt.WorkedOn != nil && !d.opt.WorkedOn(co.copyRec.rec.Key, co.survKey) {
+				continue
+			}
+			// Fail closed: CarryOver refused or failed to write disk triage
+			// state, so restore the digested job-board posting and keep it.
+			rep.Duplicates--
+			rep.DigestedBoardDuplicates--
+			rep.DigestedBoardKept++
+			if co.dup.widened {
+				rep.PlaceWidened--
+			}
+			if co.dup.widen&widenPlace != 0 {
+				rep.PlaceFitWidened--
+			}
+			if co.dup.widen&widenCompany != 0 {
+				rep.CompanyWidened--
+			}
+			if co.dup.widen&widenText != 0 {
+				rep.TextWidened--
+			}
+			if co.dup.widen&widenTitle != 0 {
+				rep.TitleWidened--
+			}
+			if co.dup.widen&widenAgency != 0 {
+				rep.AgencyFolds--
+			}
+			if co.dup.excerpt {
+				rep.ExcerptFolds--
+			}
+			if co.dup.exactRescue {
+				rep.ExactRoleRescued--
+			}
+			ann := map[string]string{
+				DuplicateOfKey:    "",
+				DuplicateFromKey:  "",
+				AnnDupMethod:      "",
+				AnnDupWidened:     "",
+				AnnDupScore:       "",
+				AnnDupContainment: "",
+			}
+			if co.dup.widen&(widenCompany|widenAgency) == 0 {
+				ann[AnnDupCandidateOf] = string(co.survKey)
+				ann[AnnDupScore] = scoreText(co.dup.score)
+				if co.dup.widen&widenText != 0 {
+					ann[AnnDupContainment] = scoreText(co.dup.contain)
+				}
+				rep.Candidates++
+			}
+			restoreEvs = append(restoreEvs, ledger.Event{
+				V:           ledger.SchemaVersion,
+				At:          now,
+				Key:         co.copyRec.rec.Key,
+				Status:      co.copyRec.rec.Status,
+				Annotations: ann,
+				Reason:      "carryover failed; kept digested",
+			})
+		}
+		if len(restoreEvs) > 0 {
+			rn, rerr := appendBatched(ctx, led, restoreEvs)
+			rep.Written += rn
+			if rerr != nil {
+				return rep, rerr
+			}
+		}
+	}
+	return rep, nil
 }
 
 // resolveDupRoot follows duplicate_of hops starting from start through
@@ -905,11 +989,20 @@ func resolveDupRoot(child, start posting.Key, dups map[posting.Key]ledger.Record
 	return "", false
 }
 
+// carryOverPending records a digested job-board duplicate whose owner-work
+// carryover must execute only after appendBatched succeeds in the write phase.
+type carryOverPending struct {
+	copyRec *dupRec
+	survKey posting.Key
+	dup     dupMatch
+}
+
 // nearDupOutcome is what the decide phase concluded for one posting: the
 // event to write, or nil when its annotations already say it.
 type nearDupOutcome struct {
-	demoted bool
-	event   *ledger.Event
+	demoted   bool
+	event     *ledger.Event
+	carryOver *carryOverPending
 }
 
 // nearDup is one run's decide phase.
@@ -1309,15 +1402,22 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 	}
 	// The owner's marks and work are read only for a would-be duplicate.
+	// CarryOver is deferred until after appendBatched succeeds in the write
+	// phase so a cancelled context or failed ledger write never mutates disk
+	// triage state.
 	protected := false
-	carriedOver := false
+	var pendingCarryOver *carryOverPending
 	if haveDup && !waiting {
 		switch {
 		case d.opt.Protected != nil && d.opt.Protected(a.rec.Key):
 			protected = true
 		case digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key):
-			if digestedBoard && d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
-				carriedOver = true
+			if digestedBoard && d.opt.CarryOver != nil {
+				pendingCarryOver = &carryOverPending{
+					copyRec: a,
+					survKey: d.recs[dup.j].rec.Key,
+					dup:     dup,
+				}
 			} else {
 				protected = true
 			}
@@ -1349,6 +1449,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	case haveDup && !protected && !waiting:
 		o.demoted = true
 		o.event = duplicateEvent(d.now, a, d.recs[dup.j], dup)
+		o.carryOver = pendingCarryOver
 		rep.Duplicates++
 		if dup.widened {
 			rep.PlaceWidened++
@@ -1376,9 +1477,6 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		if digestedBoard {
 			rep.DigestedBoardDuplicates++
-			if carriedOver {
-				rep.DigestedBoardCarriedOver++
-			}
 		} else if digestedEmployer {
 			rep.DigestedEmployerDuplicates++
 		}
