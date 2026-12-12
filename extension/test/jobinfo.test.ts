@@ -506,3 +506,35 @@ describe("postingKey LinkedIn scoping", () => {
     expect(selectors).toContain('[id^="JobDetails_AboutTheJob_"]');
   });
 });
+
+describe("readJobInfo #content fallback account chrome (selector parity)", () => {
+  // The fallback used to clone the container and remove EXCLUDED_DESCRIPTION_SELECTOR matches; the live walk
+  // checks each element instead, so every substring that selector matched must still exclude its element.
+  test("drops account chrome matched only by attribute substrings, not by the token regex", () => {
+    const doc = makeDoc([
+      el("div", { id: "content" }, "", [
+        el("p", {}, "Build reliable ML pipelines and distributed schedulers for the data platform."),
+        el("div", { "data-automation-id": "accountSettingsButton" }, "AUTOMATION_ACCOUNT Jordan Rivera"),
+        el("div", { "data-testid": "accountDropdownToggle" }, "TESTID_ACCOUNT Jordan Rivera"),
+        el("div", { id: "mainUserProfileCard" }, "ID_USERPROFILE Jordan Rivera"),
+        el("div", { class: "navaccount-dropdown" }, "CLASS_LOGGEDIN Jordan Rivera"),
+        el("div", { "data-automation-id": "utilitySignInLink" }, "AUTOMATION_SIGNIN Jordan Rivera"),
+        el("div", { id: "ACCOUNT" }, "ID_EXACT_ACCOUNT Jordan Rivera"),
+      ]),
+    ], "Data Engineer at Acme");
+    const info = readJobInfo(doc);
+    expect(info.description).toContain("Build reliable ML pipelines and distributed schedulers");
+    for (const marker of ["AUTOMATION_ACCOUNT", "TESTID_ACCOUNT", "ID_USERPROFILE", "CLASS_LOGGEDIN", "AUTOMATION_SIGNIN", "ID_EXACT_ACCOUNT", "Jordan Rivera"]) {
+      expect(info.description).not.toContain(marker);
+    }
+  });
+
+  test("keeps prose whose attributes merely resemble chrome words", () => {
+    const doc = makeDoc([
+      el("div", { id: "content" }, "", [
+        el("p", { class: "accountable-ownership" }, "You will own accountable delivery of streaming systems end to end."),
+      ]),
+    ], "Data Engineer at Acme");
+    expect(readJobInfo(doc).description).toContain("accountable delivery of streaming systems");
+  });
+});

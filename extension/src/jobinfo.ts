@@ -101,17 +101,40 @@ function elementTag(el: Element): string {
   return raw.toLowerCase();
 }
 
+// Attribute substrings (compared lowercased) that mark account chrome even where ACCOUNT_CHROME_ATTR's token
+// boundaries miss them ("accountSettingsButton", "mainUserProfileCard"). They are the substrings the fallback's
+// former clone-and-remove selector matched, kept so the per-element walk excludes everything that selector did.
+const ACCOUNT_CHROME_SUBSTRINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["id", ["account-menu", "accountmenu", "account-bar", "accountbar", "user-menu", "usermenu", "user-profile", "userprofile", "logged-in", "signed-in"]],
+  ["class", [
+    "account-menu", "accountmenu", "account-bar", "accountbar", "account-header", "account-nav", "account-info", "account-badge",
+    "account-banner", "account-dropdown", "user-menu", "usermenu", "user-nav", "user-info", "user-profile", "userprofile",
+    "profile-menu", "profile-dropdown", "profile-badge", "logged-in", "signed-in",
+  ]],
+  ["data-automation-id", ["account", "signin", "usermenu", "profile"]],
+  ["data-testid", ["account", "user-menu", "usermenu", "profile-menu"]],
+  ["aria-label", ["account", "user menu", "profile menu", "signed in"]],
+];
+
+function isAccountChrome(el: Element): boolean {
+  if ((el.getAttribute?.("id") ?? "").toLowerCase() === "account") return true;
+  for (const [attr, subs] of ACCOUNT_CHROME_SUBSTRINGS) {
+    const val = el.getAttribute?.(attr);
+    if (!val) continue;
+    if (ACCOUNT_CHROME_ATTR.test(val)) return true;
+    const lower = val.toLowerCase();
+    if (subs.some(s => lower.includes(s))) return true;
+  }
+  return false;
+}
+
 function isExcludedElement(el: Element): boolean {
   if (EXCLUDED_TAGS.has(elementTag(el))) return true;
   const role = el.getAttribute?.("role")?.trim().toLowerCase() ?? "";
   if (role && EXCLUDED_ROLES.has(role)) return true;
   const ce = el.getAttribute?.("contenteditable");
   if (ce !== null && ce !== undefined && ce.toLowerCase() !== "false") return true;
-  for (const attr of ["id", "class", "data-automation-id", "data-testid", "aria-label"]) {
-    const val = el.getAttribute?.(attr);
-    if (val && ACCOUNT_CHROME_ATTR.test(val)) return true;
-  }
-  return false;
+  return isAccountChrome(el);
 }
 
 function normalizeLiveText(raw: string): string {
