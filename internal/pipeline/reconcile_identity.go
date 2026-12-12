@@ -166,16 +166,12 @@ func urlKeys(p posting.Posting) []string {
 	return out
 }
 
-// identityTier is the exact-identity survivor tier of an existing record:
-// tierJobBoard for a non-terminal, unprotected job-board record (which an
-// employer-tier ATS posting beats), and tierEmployer for an employer record or
-// a settled/protected job-board record (which exact-identity never demotes or
-// flips).
-func identityTier(k posting.Key, status posting.Status, protected func(posting.Key) bool) int8 {
-	if tierOf(k) == tierJobBoard && !status.Terminal() && (protected == nil || !protected(k)) {
-		return tierJobBoard
-	}
-	return tierEmployer
+// identityTier is the exact-identity survivor tier of an existing open record:
+// tierJobBoard for a job-board record that does not retain immutable survivor
+// status (unprotected non-terminal, or unworked Digested), and tierEmployer for
+// an employer record or an owner-protected / worked-on job-board record.
+func identityTier(k posting.Key, status posting.Status, rival posting.Key, policy survivorPolicy) int8 {
+	return policy.identityTier(k, status, rival)
 }
 
 // twinOf says which existing record the new posting p repeats, and why. now is
@@ -184,21 +180,22 @@ func identityTier(k posting.Key, status posting.Status, protected func(posting.K
 //
 //  1. p shares an identity link (identityURL) with exactly one live ATS-keyed
 //     record: a link two or more records claim identifies none of them. An
-//     employer-tier ATS posting beats a non-terminal, unprotected job-board
-//     record; markURLTwins demotes that job-board record when p is written
-//     live.
+//     employer-tier ATS posting beats any job-board record that does not retain
+//     immutable survivor status under policy (markURLTwins demotes non-terminal
+//     unprotected job-board records when p is written live; unworked Digested
+//     job-board records stay Digested until AnnotateNearDuplicates completes
+//     the handoff after p is Digested).
 //  2. p is ATS-keyed and its company|title|location tuple equals that of a
 //     live record under a different ATS (the same ATS lists distinct
 //     requisitions as distinct ids, so it is not a twin) and the two share a
 //     requisition id (reconcile_requisition.go): the same tuple alone is not
 //     proof, so without a shared id they stay two records (near-duplicate
 //     detection may still fold them on their text). The survivor is the
-//     employer tier (and settled/protected job-board records) before
-//     non-terminal, unprotected job-board records, then earliest first seen,
-//     ties by key; p is the twin only when it is not it. Records already folded
-//     by an earlier build stay folded: nothing here unfolds a Duplicate, and
-//     one comes back only when its survivor is gone (reviveDuplicate), judged
-//     by these rules.
+//     employer tier (and immutable owner-protected/worked-on job-board records)
+//     before other job-board records, then earliest first seen, ties by key; p
+//     is the twin only when it is not it. Records already folded by an earlier
+//     build stay folded: nothing here unfolds a Duplicate, and one comes back
+//     only when its survivor is gone (reviveDuplicate), judged by these rules.
 //  3. p is weakly keyed (fallback or careers page) and a live ATS record has
 //     its tuple and shares a link or requisition id with it (the tuple alone is
 //     not proof, as in rule 2).
@@ -206,8 +203,8 @@ func identityTier(k posting.Key, status posting.Status, protected func(posting.K
 // ok is false when p repeats nothing. It decides p alone; markURLTwins and
 // markCrossTwins are its mirror for the record that arrives second but ranks
 // first.
-func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, protected func(posting.Key) bool) (orig posting.Key, reason string, ok bool) {
-	if k, found := urlTwin(p, idx, protected); found {
+func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (orig posting.Key, reason string, ok bool) {
+	if k, found := urlTwin(p, idx, policy); found {
 		return k, "same url", true
 	}
 	if weakKey(p.Key) {
@@ -218,7 +215,7 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, protected func(p
 		}
 		return "", "", false
 	}
-	if survivor, found := crossSurvivor(p, now, idx, protected); found && survivor != p.Key {
+	if survivor, found := crossSurvivor(p, now, idx, policy); found && survivor != p.Key {
 		return survivor, "same role on another ats", true
 	}
 	return "", "", false
@@ -250,14 +247,16 @@ func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
 }
 
 // urlTwin is rule 1. Two of p's links naming different records name none.
-// An employer-tier ATS posting beats a non-terminal, unprotected job-board
-// record (markURLTwins demotes the job-board record when p is written live).
-func urlTwin(p posting.Posting, idx *ledgerIndex, protected func(posting.Key) bool) (posting.Key, bool) {
+// An employer-tier ATS posting beats a job-board record that does not retain
+// immutable survivor status under policy (markURLTwins demotes non-terminal
+// job-board records when p is written live; unworked Digested job-board records
+// wait for handoff in AnnotateNearDuplicates).
+func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	found, ok := urlClaim(p, idx)
 	if !ok {
 		return "", false
 	}
-	if !weakKey(p.Key) && tierOf(p.Key) < identityTier(found, idx.info[found].status, protected) {
+	if !weakKey(p.Key) && tierOf(p.Key) < identityTier(found, idx.info[found].status, p.Key, policy) {
 		return "", false
 	}
 	return found, true
@@ -265,17 +264,19 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, protected func(posting.Key) bo
 
 // markURLTwins is rule 1 from the other side: an employer-tier ATS posting p
 // written live beats a non-terminal, unprotected job-board record that shares
-// its identity link, demoting that job-board record to p's duplicate.
-func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, protected func(posting.Key) bool) (int, error) {
+// its identity link, demoting that job-board record to p's duplicate. Digested
+// job-board records are left untouched here so handoff waits until p is
+// Digested.
+func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) || tierOf(p.Key) != tierEmployer {
 		return 0, nil
 	}
 	claim, ok := urlClaim(p, idx)
-	if !ok || tierOf(p.Key) >= identityTier(claim, idx.info[claim].status, protected) {
+	if !ok || tierOf(p.Key) >= identityTier(claim, idx.info[claim].status, p.Key, policy) {
 		return 0, nil
 	}
 	r, ok := l.Get(claim)
-	if !ok || r.Status.Terminal() || protected != nil && protected(claim) {
+	if !ok || r.Status.Terminal() || policy.isProtected(claim) || policy.jobBoardRetainsSurvivor(claim, r.Status, p.Key) {
 		return 0, nil
 	}
 	ev := ledger.Event{
@@ -309,10 +310,10 @@ func crossCandidates(p posting.Posting, idx *ledgerIndex) []posting.Key {
 }
 
 // crossSurvivor is rule 2's survivor among p and its candidates: employer tier
-// (and settled/protected job-board records) before non-terminal, unprotected
+// (and immutable owner-protected/worked-on job-board records) before other
 // job-board records, then earliest first seen, ties by key. ok is false when p
 // has no candidate.
-func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, protected func(posting.Key) bool) (posting.Key, bool) {
+func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
 	cands := crossCandidates(p, idx)
 	if len(cands) == 0 {
 		return "", false
@@ -320,7 +321,7 @@ func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, protected
 	best, bestTier, bestAt := p.Key, tierOf(p.Key), now
 	for _, k := range cands {
 		in := idx.info[k]
-		tier := identityTier(k, in.status, protected)
+		tier := identityTier(k, in.status, p.Key, policy)
 		if cmp.Or(cmp.Compare(tier, bestTier), in.firstSeen.Compare(bestAt), cmp.Compare(k, best)) < 0 {
 			best, bestTier, bestAt = k, tier, in.firstSeen
 		}
@@ -331,21 +332,21 @@ func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, protected
 // markCrossTwins is rule 2 from the other side: p was written live and ranks
 // before the same role under another ATS, which arrived first, so those
 // records become p's duplicates, whatever order the boards ran in. A record
-// that is terminal now or that protected names is left alone. rank is when p
+// that is terminal now or that policy protects is left alone. rank is when p
 // was first seen, which orders it against the candidates: now for a record
 // written this run, its own first sighting for a revived one.
-func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, protected func(posting.Key) bool) (int, error) {
+func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
 		return 0, nil
 	}
-	if survivor, ok := crossSurvivor(p, rank, idx, protected); !ok || survivor != p.Key {
+	if survivor, ok := crossSurvivor(p, rank, idx, policy); !ok || survivor != p.Key {
 		return 0, nil
 	}
 	var evs, reparents []ledger.Event
 	seen := map[posting.Key]bool{}
 	for _, k := range crossCandidates(p, idx) {
 		r, ok := l.Get(k)
-		if !ok || r.Status.Terminal() || protected != nil && protected(k) {
+		if !ok || r.Status.Terminal() || policy.isProtected(k) || policy.jobBoardRetainsSurvivor(k, r.Status, p.Key) {
 			continue
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,

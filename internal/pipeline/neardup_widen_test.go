@@ -941,7 +941,9 @@ func TestRelatedMatchesCutTitleIndex(t *testing.T) {
 		t.Fatalf("relatedMatches = %v capped %v skipped %v, want [0 1 2] false false", js, capped, skipped)
 	}
 
-	// Shared NearDupMaxCandidates across exact-role and cut-title groups.
+	// Shared NearDupMaxCandidates across exact-role and cut-title groups:
+	// exact-role matches (even indices 0,2,...,2*(half-1)) rank ahead of
+	// cut-title matches (odd indices) under the unified priority tiers.
 	var many []*dupRec
 	half := NearDupMaxCandidates/2 + 5
 	for i := range half {
@@ -952,8 +954,19 @@ func TestRelatedMatchesCutTitleIndex(t *testing.T) {
 	many = append(many, subj)
 	markCutTitles(many, nil)
 	got, capped, skipped = relatedMatches(subj, len(many)-1, many, buildRelIndex(many))
-	if len(got) != NearDupMaxCandidates || !capped || skipped || got[0].j != 0 || got[len(got)-1].j != NearDupMaxCandidates-1 {
+	if len(got) != NearDupMaxCandidates || !capped || skipped {
 		t.Fatalf("shared cap: len=%d capped=%v skipped=%v", len(got), capped, skipped)
+	}
+	for k := range half {
+		if got[k].j != 2*k {
+			t.Fatalf("exact-role slot %d = %d, want %d", k, got[k].j, 2*k)
+		}
+	}
+	for k := half; k < NearDupMaxCandidates; k++ {
+		want := 2*(k-half) + 1
+		if got[k].j != want {
+			t.Fatalf("cut-title slot %d = %d, want %d", k, got[k].j, want)
+		}
 	}
 }
 

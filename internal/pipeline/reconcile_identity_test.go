@@ -426,7 +426,7 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 		wantDuplicate(t, l, jb.Key, emp.Key)
 	})
 
-	t.Run("rule1_spares_digested_job_board_survivor", func(t *testing.T) {
+	t.Run("rule1_unworked_digested_job_board_keeps_employer_live_for_handoff", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "d1", "Platform Lead", "Berlin", sharedURL)
 		emp := ghJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
@@ -435,16 +435,16 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
-		if s.New != 0 || s.Duplicate != 1 {
-			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
 		}
 		if r := rec(t, l, jb.Key); r.Status != posting.Digested {
-			t.Fatalf("digested job-board survivor changed to %s", r.Status)
+			t.Fatalf("digested job-board copy changed to %s before employer was digested", r.Status)
 		}
-		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantLive(t, l, emp.Key)
 	})
 
-	t.Run("rule2_spares_digested_job_board_survivor", func(t *testing.T) {
+	t.Run("rule2_unworked_digested_job_board_keeps_employer_live_for_handoff", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "d1", "Staff Engineer", "Remote", "")
 		emp := ghJob(t, "1", "Staff Engineer", "Remote", "")
@@ -453,13 +453,46 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
-		if s.New != 0 || s.Duplicate != 1 {
-			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
 		}
 		if r := rec(t, l, jb.Key); r.Status != posting.Digested {
-			t.Fatalf("digested job-board survivor changed to %s", r.Status)
+			t.Fatalf("digested job-board copy changed to %s before employer was digested", r.Status)
 		}
-		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantLive(t, l, emp.Key)
+	})
+
+	t.Run("rule1_and_rule2_spare_worked_on_digested_job_board_survivor", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			url  string
+		}{
+			{"rule1_url", sharedURL},
+			{"rule2_req", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jb := dcJob(t, "d1", "Staff Engineer", "Remote", tc.url)
+				emp := ghJob(t, "4012345", "Staff Engineer", "Remote", tc.url)
+				reconcileOne(t, l, dcBoard, t0, jb)
+				if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
+					t.Fatal(err)
+				}
+				rc := NewReconciler(l)
+				rc.WorkedOn(func(copyKey, _ posting.Key) bool { return copyKey == jb.Key })
+				s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s.New != 0 || s.Duplicate != 1 {
+					t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+				}
+				if r := rec(t, l, jb.Key); r.Status != posting.Digested {
+					t.Fatalf("worked-on digested job-board survivor changed to %s", r.Status)
+				}
+				wantDuplicate(t, l, emp.Key, jb.Key)
+			})
+		}
 	})
 
 	t.Run("rule1_and_rule2_spare_protected_job_board_survivor", func(t *testing.T) {

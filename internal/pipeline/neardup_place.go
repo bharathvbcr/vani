@@ -88,11 +88,12 @@ func boardPlaceFit(board, employer posting.Posting) placeFit {
 // placeParse is one posting's location as boardPlaceFit reads it, parsed once
 // (the stage keeps it per record: dupRec.place).
 type placeParse struct {
-	loose string            // looseLocation
-	loc   location.Location // internal/location's parse
-	side  placeSide
-	keys  []string // placeKeys
-	hay   string   // the location text folded for the area-text fit, padded with spaces
+	loose       string            // looseLocation
+	loc         location.Location // internal/location's parse
+	side        placeSide
+	keys        []string // placeKeys
+	remoteScope string   // canonical remoteScopeKey(loc.RemoteScope)
+	hay         string   // the location text folded for the area-text fit, padded with spaces
 	// states is each of loc.Places' US state (placeStateOf), aligned with
 	// loc.Places: "" where it names none.
 	states []string
@@ -105,8 +106,15 @@ func parsePlace(p posting.Posting) *placeParse {
 	for i, pl := range l.Places {
 		states[i] = placeStateOf(pl)
 	}
-	return &placeParse{loose: looseLocationOf(l, keys, p.Location), loc: l, side: readPlaceSide(l), keys: keys,
-		hay: " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " ", states: states}
+	return &placeParse{
+		loose:       looseLocationOf(l, keys, p.Location),
+		loc:         l,
+		side:        readPlaceSide(l),
+		keys:        keys,
+		remoteScope: remoteScopeKey(l.RemoteScope),
+		hay:         " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " ",
+		states:      states,
+	}
 }
 
 // placeStateOf is the US state a place names: Place.State, or else the one
@@ -142,10 +150,43 @@ func distinctStates(states []string) []string {
 	return out
 }
 
+// remoteScopesConflict reports whether both sides specify non-empty canonical
+// remote scopes that disagree.
+func remoteScopesConflict(b, e *placeParse) bool {
+	return b.remoteScope != "" && e.remoteScope != "" && b.remoteScope != e.remoteScope
+}
+
+// directionalPlaceFit evaluates whether subject's location fits onto survivor's
+// location for a job-board-to-employer pair (crossBoard == false) or a
+// cross-board pair (crossBoard == true).
+//
+// It enforces remoteScopeKey compatibility on every non-equal fit path (via
+// placeFitOf) and never folds a multi-city subject onto a survivor that drops
+// any of its cities (specifically never inverting placeSubset onto a
+// single-city survivor). On cross-board pairs, reverse fallback is restricted
+// to single-place subjects matching a state-only or written-another-way
+// survivor (placeState or placeArea).
+func directionalPlaceFit(subject, survivor *placeParse, crossBoard bool) placeFit {
+	fit := placeFitOf(subject, survivor)
+	if fit != placeConflict || !crossBoard {
+		return fit
+	}
+	if len(subject.keys) != 1 || len(subject.loc.Places) != 1 {
+		return placeConflict
+	}
+	if rev := placeFitOf(survivor, subject); rev == placeState || rev == placeArea {
+		return rev
+	}
+	return placeConflict
+}
+
 // placeFitOf is boardPlaceFit on two parsed sides.
 func placeFitOf(b, e *placeParse) placeFit {
 	if b.loose == e.loose {
 		return placeEqual
+	}
+	if remoteScopesConflict(b, e) {
+		return placeConflict
 	}
 	sb, se := b.side, e.side
 	if sb.nothing() || se.nothing() {
@@ -167,9 +208,6 @@ func placeFitOf(b, e *placeParse) placeFit {
 		return placeConflict
 	}
 	if slices.Equal(kb, ke) {
-		if bs, es := remoteScopeKey(b.loc.RemoteScope), remoteScopeKey(e.loc.RemoteScope); bs != "" && es != "" && bs != es {
-			return placeConflict
-		}
 		// looseLocation differs only by its remote mark (or one side omits a remote scope).
 		return placeRemoteFlag
 	}

@@ -15,14 +15,17 @@ import (
 const maxWrongWayChainHops = 16
 
 // wrongWayJobBoardSurvivor reports whether a closed Duplicate employer posting
-// whose duplicate_of is `of` is hidden behind an open job-board survivor.
+// empKey whose duplicate_of is `of` is hidden behind an open job-board survivor
+// that does NOT retain survivor status under policy.
 //
 // It follows duplicate_of chains only while each link is a Duplicate in
-// tierJobBoard, stopping at the first open tierJobBoard record (true) or at
-// anything missing, Dead, Dropped, cyclic, or in tierEmployer (false). This
-// avoids reopening postings whose survivor already died/dropped or chains that
-// ultimately point onto a closed or dead employer posting.
-func wrongWayJobBoardSurvivor(led ledger.Ledger, of posting.Key) bool {
+// tierJobBoard, stopping at the first open tierJobBoard record (returning true
+// only when policy.jobBoardRetainsSurvivor is false) or at anything missing,
+// Dead, Dropped, cyclic, or in tierEmployer (false). This avoids reopening
+// postings whose survivor already died/dropped, chains that ultimately point
+// onto a closed or dead employer posting, or employer duplicates validly folded
+// onto a Protected or non-carryover WorkedOn job-board survivor.
+func wrongWayJobBoardSurvivor(led ledger.Ledger, of, empKey posting.Key, policy survivorPolicy) bool {
 	if of == "" || tierOf(of) != tierJobBoard {
 		return false
 	}
@@ -34,7 +37,7 @@ func wrongWayJobBoardSurvivor(led ledger.Ledger, of posting.Key) bool {
 			return false
 		}
 		if !closed(surv.Status) {
-			return tierOf(surv.Key) == tierJobBoard
+			return tierOf(surv.Key) == tierJobBoard && !policy.jobBoardRetainsSurvivor(surv.Key, surv.Status, empKey)
 		}
 		if surv.Status != posting.Duplicate || tierOf(surv.Key) != tierJobBoard {
 			return false
@@ -88,12 +91,13 @@ func wrongWayRepairEvent(rec ledger.Record, of posting.Key, now time.Time) ledge
 }
 
 // repairWrongWayFolds finds closed Duplicate employer postings whose
-// duplicate_of points to an open job-board survivor, appends reopen events to
-// led, and returns the updated records keyed by posting.Key so the caller can
-// index them in the same NearDupStage run.
+// duplicate_of points to an open job-board survivor that does not retain
+// survivor status under policy, appends reopen events to led, and returns the
+// updated records keyed by posting.Key so the caller can index them in the
+// same NearDupStage run.
 //
 // When no wrong-way fold exists, it allocates nothing and writes zero events.
-func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Record, now time.Time) (map[posting.Key]ledger.Record, int, error) {
+func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Record, now time.Time, policy survivorPolicy) (map[posting.Key]ledger.Record, int, error) {
 	var evs []ledger.Event
 	var seen map[posting.Key]bool
 	for _, r := range all {
@@ -101,7 +105,7 @@ func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Re
 			continue
 		}
 		of := posting.Key(r.Annotations[DuplicateOfKey])
-		if !wrongWayJobBoardSurvivor(led, of) {
+		if !wrongWayJobBoardSurvivor(led, of, r.Key, policy) {
 			continue
 		}
 		if seen == nil {

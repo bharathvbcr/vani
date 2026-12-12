@@ -145,7 +145,7 @@ func reparentEvents(l ledger.Ledger, idx *ledgerIndex, demoted, root posting.Key
 // then does what a newly written one does (markTwins): it stands for the role
 // again, so the open records it outranks become its duplicates in this run.
 // marked counts those.
-func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p posting.Posting, hash string, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, protected func(posting.Key) bool) (revived bool, marked int, err error) {
+func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p posting.Posting, hash string, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (revived bool, marked int, err error) {
 	of := posting.Key(rec.Annotations[DuplicateOfKey])
 	_, shown := rememberedStatus(rec)
 	gone, chain := survivorGone(l, rec.Key, of, shown)
@@ -154,8 +154,8 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	}
 	var twin posting.Key
 	var why string
-	if protected == nil || !protected(rec.Key) {
-		if k, w, ok := twinOf(p, rec.FirstSeen, idx, protected); ok && k != of && !chain[k] {
+	if !policy.isProtected(rec.Key) {
+		if k, w, ok := twinOf(p, rec.FirstSeen, idx, policy); ok && k != of && !chain[k] {
 			if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) {
 				twin, why = k, w
 			}
@@ -179,7 +179,7 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	if twin != "" {
 		return true, 0, nil
 	}
-	marked, err = markTwins(ctx, l, p, rec.FirstSeen, now, idx, twinned, protected)
+	marked, err = markTwins(ctx, l, p, rec.FirstSeen, now, idx, twinned, policy)
 	return true, marked, err
 }
 

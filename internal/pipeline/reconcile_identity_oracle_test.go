@@ -51,7 +51,7 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 	// Rule 1: a link exactly one live ATS-keyed record carries. An employer-tier
 	// ATS posting beats a non-terminal, unprotected job-board record.
 	if found, ok := bruteURLClaim(p, existing); ok {
-		if weakKey(p.Key) || tierOf(p.Key) >= identityTier(found.Key, found.Status, nil) {
+		if weakKey(p.Key) || tierOf(p.Key) >= identityTier(found.Key, found.Status, p.Key, survivorPolicy{}) {
 			return found.Key, "same url", true
 		}
 	}
@@ -156,7 +156,7 @@ func bruteSurvivor(p posting.Posting, now time.Time, fk posting.Key, existing []
 	}
 	all := []ranked{{tierOf(p.Key), now, p.Key}}
 	for _, r := range cands {
-		all = append(all, ranked{identityTier(r.Key, r.Status, nil), r.FirstSeen, r.Key})
+		all = append(all, ranked{identityTier(r.Key, r.Status, p.Key, survivorPolicy{}), r.FirstSeen, r.Key})
 	}
 	slices.SortFunc(all, func(a, b ranked) int {
 		return cmp.Or(cmp.Compare(a.tier, b.tier), a.at.Compare(b.at), compareKeys(a.key, b.key))
@@ -169,7 +169,7 @@ func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting,
 		return 0, nil
 	}
 	found, ok := bruteURLClaim(p, existing)
-	if !ok || tierOf(p.Key) >= identityTier(found.Key, found.Status, nil) {
+	if !ok || tierOf(p.Key) >= identityTier(found.Key, found.Status, p.Key, survivorPolicy{}) {
 		return 0, nil
 	}
 	r, ok := l.Get(found.Key)

@@ -120,8 +120,8 @@ func TestNearDupRepairDigestedBoardCopyWaitsForReopenedLiveEmployer(t *testing.T
 }
 
 // When the owner marked or worked on (e.g. drafted a resume for) the digested
-// LinkedIn copy, the repair pass still reopens the employer posting, while
-// NearDupStage preserves the worked-on LinkedIn copy under Protected / WorkedOn.
+// LinkedIn copy, the shared survivor policy treats it as an immutable survivor
+// so repairWrongWayFolds does not reopen the folded employer duplicate.
 func TestNearDupRepairPreservesWorkedOnOrMarkedLinkedInCopy(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct {
@@ -145,7 +145,6 @@ func TestNearDupRepairPreservesWorkedOnOrMarkedLinkedInCopy(t *testing.T) {
 			l := openLedger(t)
 			liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Digested)
 			empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
-			// Employer posting remembers Digested so it is immediately eligible as a survivor for the digested LinkedIn copy.
 			if err := l.Append(ctx, ledger.Event{
 				V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
 				Annotations: map[string]string{
@@ -154,22 +153,18 @@ func TestNearDupRepairPreservesWorkedOnOrMarkedLinkedInCopy(t *testing.T) {
 					AnnDupMethod:     DupMethodShingle,
 					AnnDupScore:      "1.00",
 				},
-				Reason: "historical wrong-way fold",
+				Reason: "folded onto protected/worked-on survivor",
 			}); err != nil {
 				t.Fatal(err)
 			}
 
 			t2 := t1.Add(time.Hour)
 			rep := annotate(t, l, t2, tc.opt(liKey))
-			if rep.WrongWayRepaired != 1 || rep.Duplicates != 0 || rep.DigestedBoardKept != 1 {
+			if rep.WrongWayRepaired != 0 || rep.Duplicates != 0 || rep.Written != 0 {
 				t.Fatalf("report %+v", rep)
 			}
-			r := wantStatus(t, l, empKey, posting.Digested)
-			wantNoDupAnnotations(t, l, empKey)
-			if _, has := r.Annotations[DuplicateFromKey]; has {
-				t.Fatalf("duplicate_from not cleared: %v", r.Annotations)
-			}
-			// Worked-on LinkedIn copy stays Digested and protected.
+			// Employer duplicate stays folded and worked-on LinkedIn copy stays Digested.
+			wantDuplicate(t, l, empKey, liKey)
 			wantStatus(t, l, liKey, posting.Digested)
 		})
 	}

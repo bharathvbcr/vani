@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"cmp"
 	"context"
 	"math"
 	"regexp"
@@ -545,8 +544,9 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// copying a large ledger alone took a second of the two.
 	setupStart := time.Now()
 
+	policy := survivorPolicy{Protected: opt.Protected, WorkedOn: opt.WorkedOn, CarryOver: opt.CarryOver}
 	all := led.All()
-	repaired, repairedN, err := repairWrongWayFolds(ctx, led, all, now)
+	repaired, repairedN, err := repairWrongWayFolds(ctx, led, all, now, policy)
 	rep.WrongWayRepaired = repairedN
 	rep.Written += repairedN
 	if err != nil {
@@ -702,8 +702,15 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 							a.candsReady = true
 							continue
 						}
-						cands, capped := titleMatches(a, i, recs, index, roleIndex, normRoleIndex)
-						rels, relCapped, relSkipped := relatedMatches(a, i, recs, relIndex)
+						preStop := func() bool { return wctx.Err() != nil }
+						cands, capped, ok := titleMatchesBounded(a, i, recs, index, roleIndex, normRoleIndex, preStop)
+						if !ok {
+							return
+						}
+						rels, relCapped, relSkipped, ok := relatedMatchesBounded(a, i, recs, relIndex, preStop)
+						if !ok {
+							return
+						}
 						a.cands, a.capped, a.rels, a.relCapped, a.relSkipped, a.candsReady = cands, capped, rels, relCapped, relSkipped, true
 						if len(cands)+len(rels) == 0 || wctx.Err() != nil {
 							continue
@@ -730,7 +737,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// job-board ones (decideOrder). A deadline then costs the oldest postings,
 	// whose pairs have had the most runs to be annotated. The outcomes are the
 	// ones a pass in rank order would reach.
-	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, relIndex: relIndex, agencyIndex: agIndex, opt: opt, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
+	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, relIndex: relIndex, agencyIndex: agIndex, opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare),
 		openPhase: true,
@@ -894,6 +901,7 @@ type nearDup struct {
 	relIndex      relIndex
 	agencyIndex   *agencyIndex
 	opt           NearDupOptions
+	policy        survivorPolicy
 	now           time.Time
 	sctx          context.Context
 	pctx          context.Context // the caller's: a cancelled run stops even the newest posting
@@ -999,11 +1007,25 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			shown, haveShown = m, true
 		}
 	}
+	stop := func() bool {
+		if newest {
+			return d.pctx.Err() != nil
+		}
+		return d.expired()
+	}
 	var cutPass []dupMatch // pairs that pass by the cut-title rule, judged together below
 	rolePass := false      // a pair onto an employer posting passed with a's own role
 	if a.company != "" && (len(a.title) > 0 || a.role != "") {
-		cands, c := d.candidates(i)
-		rels, rc, rs := d.related(i)
+		cands, c, ok := d.candidates(i, stop)
+		if !ok {
+			d.cut = true
+			return false
+		}
+		rels, rc, rs, ok := d.related(i, stop)
+		if !ok {
+			d.cut = true
+			return false
+		}
 		capped, relCapped, relSkipped = c, rc, rs
 		for n := range len(cands) + len(rels) {
 			tm, related := dupMatch{}, n >= len(cands)
@@ -1060,10 +1082,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					return false
 				}
 				if !fitRead {
-					fit = placeFitOf(a.place(), b.place())
-					if crossBoard && fit == placeConflict {
-						fit = placeFitOf(b.place(), a.place())
-					}
+					fit = directionalPlaceFit(a.place(), b.place(), crossBoard)
 					fitRead = true
 				}
 				return fit != placeConflict
@@ -1172,12 +1191,6 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	// or related-company duplicate yet, search the bounded (role, country)
 	// rare-shingle index over employer postings under unrelated company names.
 	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
-		stop := func() bool {
-			if newest {
-				return d.pctx.Err() != nil
-			}
-			return d.expired()
-		}
 		if !d.agencyIndex.ensureRole(a.role, d.recs, stop) {
 			d.cut = true
 			return false
@@ -1251,16 +1264,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	protected := false
 	carriedOver := false
 	if haveDup && !waiting {
-		switch {
-		case d.opt.Protected != nil && d.opt.Protected(a.rec.Key):
-			protected = true
-		case digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key):
-			if d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
-				carriedOver = true
-			} else {
-				protected = true
-			}
-		}
+		var demote bool
+		demote, carriedOver = d.policy.canDemote(a.rec.Key, a.rec.Status, d.recs[dup.j].rec.Key)
+		protected = !demote
 	}
 	want := map[string]string{}
 	rep := d.rep
@@ -1394,29 +1400,30 @@ func (d *nearDup) expired() bool {
 }
 
 // candidates is posting i's title matches ranked before it, from the pre-warm when it
-// ran.
-func (d *nearDup) candidates(i int) (cands []dupMatch, capped bool) {
+// ran. ok is false when stop() aborted scanning.
+func (d *nearDup) candidates(i int, stop func() bool) (cands []dupMatch, capped, ok bool) {
 	a := d.recs[i]
 	if a.company == "" || (len(a.title) == 0 && a.role == "") {
-		return nil, false
+		return nil, false, true
 	}
 	if a.candsReady {
-		return a.cands, a.capped
+		return a.cands, a.capped, true
 	}
-	return titleMatches(a, i, d.recs, d.index, d.roleIndex, d.normRoleIndex)
+	return titleMatchesBounded(a, i, d.recs, d.index, d.roleIndex, d.normRoleIndex, stop)
 }
 
 // related is posting i's employer postings under a related company name
-// (relatedMatches), from the pre-warm when it ran.
-func (d *nearDup) related(i int) (rels []dupMatch, capped, skipped bool) {
+// (relatedMatchesBounded), from the pre-warm when it ran. ok is false when
+// stop() aborted scanning.
+func (d *nearDup) related(i int, stop func() bool) (rels []dupMatch, capped, skipped, ok bool) {
 	a := d.recs[i]
 	if a.company == "" || (len(a.title) == 0 && a.role == "") {
-		return nil, false, false
+		return nil, false, false, true
 	}
 	if a.candsReady {
-		return a.rels, a.relCapped, a.relSkipped
+		return a.rels, a.relCapped, a.relSkipped, true
 	}
-	return relatedMatches(a, i, d.recs, d.relIndex)
+	return relatedMatchesBounded(a, i, d.recs, d.relIndex, stop)
 }
 
 // decideLeaf decides posting j past the deadline when it has no title
@@ -1425,8 +1432,15 @@ func (d *nearDup) related(i int) (rels []dupMatch, capped, skipped bool) {
 // annotation, or one cleared). It reports false, deciding nothing, when j has
 // candidates or the caller's context is cancelled.
 func (d *nearDup) decideLeaf(j int) bool {
-	cands, _ := d.candidates(j)
-	rels, _, _ := d.related(j)
+	stop := func() bool { return d.pctx.Err() != nil }
+	cands, _, ok := d.candidates(j, stop)
+	if !ok {
+		return false
+	}
+	rels, _, _, ok := d.related(j, stop)
+	if !ok {
+		return false
+	}
 	a := d.recs[j]
 	hasAgency := a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0
 	if len(cands)+len(rels) > 0 || hasAgency || d.pctx.Err() != nil {
@@ -1755,26 +1769,46 @@ func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 // an identical 80-character employer title still matches), and any other
 // posting by its title as served.
 func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, roleIndex, normRoleIndex map[roleKey][]int) (out []dupMatch, capped bool) {
-	count := func(words textsim.Set) map[int]int {
+	out, capped, _ = titleMatchesBounded(a, i, recs, index, roleIndex, normRoleIndex, nil)
+	return out, capped
+}
+
+// titleMatchesBounded is titleMatches bounded by stop(): when stop returns
+// true, scanning aborts immediately and ok is false so callers do not decide
+// from a partial candidate scan.
+func titleMatchesBounded(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, roleIndex, normRoleIndex map[roleKey][]int, stop func() bool) (out []dupMatch, capped, ok bool) {
+	count := func(words textsim.Set) (map[int]int, bool) {
 		shared := map[int]int{}
 		for h := range words {
-			for _, j := range index[titleToken{a.company, h}] {
+			if stop != nil && stop() {
+				return nil, false
+			}
+			for idx, j := range index[titleToken{a.company, h}] {
+				if idx&255 == 255 && stop != nil && stop() {
+					return nil, false
+				}
 				shared[j]++
 			}
 		}
-		return shared
+		return shared, true
 	}
-	shared := count(a.title)
+	shared, ok := count(a.title)
+	if !ok {
+		return nil, false, false
+	}
 	var cut map[int]int
 	if a.cutTitle != nil {
-		cut = count(a.cutTitle)
+		cut, ok = count(a.cutTitle)
+		if !ok {
+			return nil, false, false
+		}
 		for j := range cut {
-			if _, ok := shared[j]; !ok {
+			if _, has := shared[j]; !has {
 				shared[j] = 0
 			}
 		}
 	}
-	seen := map[int]bool{}
+	col := newCandidateCollector(a, recs, NearDupMaxCandidates, stop, false, true)
 	for j, n := range shared {
 		// A key a damaged ledger lists twice is never its own survivor; a
 		// separate posting with the same text still is a candidate.
@@ -1799,8 +1833,9 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, 
 			}
 		}
 		if sim >= NearDupTitleMin {
-			out = append(out, dupMatch{j: j, score: sim})
-			seen[j] = true
+			if !col.add(dupMatch{j: j, score: sim}) {
+				return nil, false, false
+			}
 		}
 	}
 	// Direct exact-role lookup: NearDupTitleMin never excludes an identical
@@ -1810,14 +1845,15 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, 
 			if j >= i {
 				break
 			}
-			if seen[j] || recs[j].rec.Key == a.rec.Key {
+			if _, exists := col.seen[j]; exists || recs[j].rec.Key == a.rec.Key {
 				continue
 			}
 			if a.subj == subjDigestedEmployer && a.loc != recs[j].loc {
 				continue // fold-only, strict: the same place as well as the same role
 			}
-			out = append(out, dupMatch{j: j, score: 0, exactRescue: true})
-			seen[j] = true
+			if !col.add(dupMatch{j: j, score: 0, exactRescue: true}) {
+				return nil, false, false
+			}
 		}
 	}
 	// Normalized-role lookup for job-board copies onto employer postings.
@@ -1826,61 +1862,13 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, 
 			if j >= i {
 				break
 			}
-			if seen[j] || recs[j].rec.Key == a.rec.Key || recs[j].tier != tierEmployer {
+			if _, exists := col.seen[j]; exists || recs[j].rec.Key == a.rec.Key || recs[j].tier != tierEmployer {
 				continue
 			}
-			out = append(out, dupMatch{j: j, score: 0})
-			seen[j] = true
-		}
-	}
-	if len(out) <= NearDupMaxCandidates {
-		slices.SortFunc(out, func(x, y dupMatch) int {
-			return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(x.j, y.j))
-		})
-		return out, false
-	}
-	// Record which candidates would have been dropped under the legacy
-	// (score desc, j asc) cap so we can count exact-role cap rescues.
-	legacy := slices.Clone(out)
-	slices.SortFunc(legacy, func(x, y dupMatch) int {
-		return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(x.j, y.j))
-	})
-	legacyTop := make(map[int]bool, NearDupMaxCandidates)
-	for _, m := range legacy[:NearDupMaxCandidates] {
-		legacyTop[m.j] = true
-	}
-	type rankedCand struct {
-		m        dupMatch
-		priority int // exactRole adds 4; exact place 2, boardPlaceFit 1, other 0
-	}
-	ranked := make([]rankedCand, len(out))
-	for idx, m := range out {
-		b := recs[m.j]
-		exactRole := a.role != "" && a.role == b.role
-		// Place: an exact looseLocation ranks ahead of a job board's
-		// non-conflicting boardPlaceFit onto an employer, which ranks ahead of
-		// any other place (PR #145's order), all under an exact role (PR #197).
-		pri := 0
-		switch {
-		case a.loc == b.loc:
-			pri = 2
-		case a.tier == tierJobBoard && b.tier == tierEmployer && placeFitOf(a.place(), b.place()) != placeConflict:
-			pri = 1
-		}
-		if exactRole {
-			pri += 4
-			if !legacyTop[m.j] {
-				m.exactRescue = true
+			if !col.add(dupMatch{j: j, score: 0}) {
+				return nil, false, false
 			}
 		}
-		ranked[idx] = rankedCand{m: m, priority: pri}
 	}
-	slices.SortFunc(ranked, func(x, y rankedCand) int {
-		return cmp.Or(cmp.Compare(y.priority, x.priority), cmp.Compare(y.m.score, x.m.score), cmp.Compare(x.m.j, y.m.j))
-	})
-	out = out[:NearDupMaxCandidates]
-	for idx := range NearDupMaxCandidates {
-		out[idx] = ranked[idx].m
-	}
-	return out, true
+	return col.finish()
 }

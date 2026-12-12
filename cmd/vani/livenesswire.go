@@ -43,5 +43,9 @@ func (w *wired) runReconciler(protect func(posting.Key) bool, at time.Time) (rec
 		return nil, nil, err
 	}
 	rec.Protect(protect)
+	if w.stateDir != "" {
+		worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+		rec.WorkedOn(worked.protects)
+	}
 	return rec, w.reopenOnSighting(rec, at), nil
 }
