@@ -255,6 +255,9 @@ type wired struct {
 	jarvisStrings []string
 	// live is shared with App. Nil on a wired value a test built by hand.
 	live *liveNote
+	// pageSourceFn, when set in tests, builds the careers-page source in place
+	// of pageSource (which requires a real *egress.Client for its CONNECT proxy).
+	pageSourceFn func(context.Context, egress.Doer) (sources.Source, func(), error)
 }
 
 // jarvisOwnerStrings returns the Jarvis contact scrubbing strings for this
@@ -575,6 +578,12 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		return nil, err
 	}
 	r.Funnel = buildFunnel(w.cfg, !r.SkipScoring, nspend, notesRelevance(w.cfg, w.stateDir, w.led.All, w.warnf))
+	if r.Funnel.Notes != nil {
+		r.Funnel.Notes.OnPause = func(reason string) {
+			w.warnf("%s", reason)
+			w.noteExplain(explainPaused, reason)
+		}
+	}
 	return r, nil
 }
 

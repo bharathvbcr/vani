@@ -91,9 +91,9 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 	case kindRun, kindInbox:
 		p.FillFunnel = true
 	case kindRescore:
-		p.Select, p.QuietCap = rescorable, true
+		p.Select, p.QuietCap, p.BypassVisibility = rescorable, true, true
 	case kindRescoreCoverage:
-		p.Select, p.QuietCap = pipeline.CoverageRescorable, true
+		p.Select, p.QuietCap, p.BypassVisibility = pipeline.CoverageRescorable, true, true
 	}
 	return p
 }
@@ -185,16 +185,18 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	}
 	var stopEarly func() bool
 	if runner != nil && runner.Notes != nil {
-		stopEarly = runner.Notes.Exhausted
+		stopEarly = func() bool { return runner.Notes.Exhausted() || runner.Notes.Paused() }
 	}
+	vis := w.visibilityOptions(now())
 	p := pipeline.AdvancePlan{
-		Limit:     notesDrainLimit,
-		Workers:   workers,
-		Select:    sel,
-		Order:     w.orderNotesDrain,
-		QuietCap:  true,
-		Warn:      w.warnf,
-		StopEarly: stopEarly,
+		Limit:      notesDrainLimit,
+		Workers:    workers,
+		Select:     sel,
+		Visibility: &vis,
+		Order:      w.orderNotesDrain,
+		QuietCap:   true,
+		Warn:       w.warnf,
+		StopEarly:  stopEarly,
 	}
 	p.Progress = func(attempted, limit, eligible int) {
 		var activeWorkers int
@@ -260,17 +262,27 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 	if runner == nil || runner.SkipExplain || runner.Notes == nil || runner.Notes.Spend == nil {
 		return pipeline.AdvanceReport{}, nil
 	}
+	if runner.Notes.Paused() {
+		return pipeline.AdvanceReport{}, nil
+	}
 	if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return pipeline.AdvanceReport{}, err
+		}
 		if !errors.Is(err, decide.ErrBudget) {
 			w.warnf("notes drain skipped: budget unreadable: %v", err)
 		}
 		return pipeline.AdvanceReport{}, nil
 	}
 	plan := w.drainNotesPlan(runner)
+	var vis pipeline.VisibilityOptions
+	if plan.Visibility != nil {
+		vis = *plan.Visibility
+	}
 	recs := w.led.All()
 	hasDeferred := false
 	for _, r := range recs {
-		if plan.Select(r) {
+		if plan.Select(r) && (plan.BypassVisibility || pipeline.IsActiveForSurface(r, vis)) {
 			hasDeferred = true
 			break
 		}
@@ -280,10 +292,32 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 	}
 	rep, err := pipeline.Advance(ctx, plan, pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	if err != nil {
-		if plan.Workers > 1 {
-			rep.Workers = plan.Workers
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if plan.Workers > 1 {
+				rep.Workers = plan.Workers
+			}
+			pipeline.FillFunnelReport(&rep, runner, w.warnf)
+			return rep, err
 		}
-		pipeline.FillFunnelReport(&rep, runner, w.warnf)
+		if errors.Is(err, pipeline.ErrAdvanceFailing) {
+			msg := fmt.Sprintf("notes paused: notes drain failed (%v); continuing without paid notes for this run", err)
+			runner.Notes.Pause(msg)
+			if runner.Notes.OnPause == nil {
+				reason := runner.Notes.PauseReason()
+				if reason == "" {
+					reason = msg
+				}
+				w.warnf("%s", reason)
+				w.noteExplain(explainPaused, reason)
+			}
+		}
+	} else if runner.Notes.Paused() && runner.Notes.OnPause == nil {
+		reason := runner.Notes.PauseReason()
+		if reason == "" {
+			reason = pipeline.DeferPaused
+		}
+		w.warnf("%s", reason)
+		w.noteExplain(explainPaused, reason)
 	}
 	return rep, err
 }
@@ -295,13 +329,15 @@ func (w *wired) visibilityOptions(at time.Time) pipeline.VisibilityOptions {
 	w.mu.Lock()
 	ttl := w.cfg.PartialFreshnessTTL()
 	var stale map[string]bool
-	if w.boards != nil && w.boards.stalePrefixes != nil {
+	computed := false
+	if w.boards != nil && w.boards.stalePrefixesComputed {
 		stale = w.boards.stalePrefixes
+		computed = true
 	}
 	stateDir := w.stateDir
 	w.mu.Unlock()
 	watched := w.wholeWatchlist()
-	if stale == nil {
+	if !computed {
 		stale = readStaleBoardPrefixes(stateDir, watched, at)
 	}
 	return pipeline.VisibilityOptions{
@@ -389,7 +425,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 // readBoards assembles the board sources of a run and lists and reconciles every
 // configured board through them. The careers-page browser and its proxy live
 // for this listing only. The board report is kept for the run record.
-func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
+func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
 	// A board taken off the watchlist is never listed again, so its open
 	// postings close here, before the ledger is snapshotted for the listing.
 	removed, err := w.closeRemovedBoards(ctx, now())
@@ -659,12 +695,17 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 			w.noteBoardFetch(b, detailFetch(st))
 		},
 	})
-	// Apple renders its details pages slowly (appleTimeout): its source gets a
-	// client of its own with a longer timeout, under the same allowlist, so
-	// every other host keeps egress's default.
-	ad, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
-	if err != nil {
-		return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
+	// Apple renders its details pages slowly (appleTimeout): when d is a real
+	// *egress.Client, its source gets a client of its own with a longer
+	// timeout under the same allowlist so every other host keeps egress's
+	// default. When d is an injected test Doer, Apple uses d directly.
+	var ad egress.Doer = d
+	if c, ok := d.(*egress.Client); ok && c != nil {
+		var err error
+		ad, err = egress.New(appleEgressConfig(w.cfg.AllowedHosts))
+		if err != nil {
+			return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
+		}
 	}
 	srcs[posting.Apple] = apple.NewWith(ad, apple.Options{
 		Stored:   storedFor,
@@ -676,13 +717,26 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	})
 	var pageErr error
 	if w.hasPageBoard() {
-		src, stop, err := w.pageSource(ctx, d)
+		var (
+			src  sources.Source
+			stop func()
+			err  error
+		)
+		if w.pageSourceFn != nil {
+			src, stop, err = w.pageSourceFn(ctx, d)
+		} else if c, ok := d.(*egress.Client); ok && c != nil {
+			src, stop, err = w.pageSource(ctx, c)
+		} else {
+			err = errors.New("careers-page source requires *egress.Client")
+		}
 		if err != nil {
 			// Page boards are skipped with a warning below; API boards still run.
 			w.warnf("careers-page boards disabled: %v", err)
 			pageErr = err
 		} else {
-			defer stop()
+			if stop != nil {
+				defer stop()
+			}
 			srcs[posting.Page] = src
 		}
 	}
@@ -728,6 +782,7 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	boards.Stale, boards.StaleCount, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
 	if health != nil {
 		boards.stalePrefixes = stalePrefixesOf(health.doc, w.watchedBoards(), at)
+		boards.stalePrefixesComputed = true
 	}
 	for _, s := range boards.Stale {
 		w.warnf("stale board: %s", staleBoardLine(s, at))

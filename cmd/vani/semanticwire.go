@@ -390,13 +390,29 @@ func (w *wired) nearDupSemantic(ctx context.Context) (
 	}
 }
 
+const (
+	// dupWarmMaxDocs bounds the working set warmed by warmDupVectors strictly
+	// below semantic.DefaultVectorEntries (four fifths, matching
+	// idleDupWorkingSet) so repeated CLI warm runs hit cache without evicting
+	// previously warmed vectors or starving other VectorCache callers.
+	dupWarmMaxDocs = semantic.DefaultVectorEntries * 4 / 5
+)
+
+type dupWarmIdx struct {
+	idx       int
+	firstSeen time.Time
+}
+
 // dupWarmDocs selects the postings whose KindSimilarity DupText vectors feed
 // same-country near-duplicate semantic candidate lookup: digested job-board
 // postings (e.g. Dice) and open employer postings, newest first, skipping
-// evicted bodies.
+// evicted bodies. It sorts lightweight index entries in O(N log N) time with
+// deterministic Key tie-breaking and interleaves board and employer postings
+// 1:1 so every warm run populates both groups under any budget.
 func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
-	var digestedBoard, openEmployer []ledger.Record
-	for _, r := range recs {
+	var digestedBoard, openEmployer []dupWarmIdx
+	for i := range recs {
+		r := &recs[i]
 		if r.BodyEvicted || r.Posting.Company == "" || r.Posting.Title == "" {
 			continue
 		}
@@ -405,37 +421,55 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 		}
 		if posting.SourceOf(r.Key).Name != "" {
 			if r.Status == posting.Digested {
-				digestedBoard = append(digestedBoard, r)
+				digestedBoard = append(digestedBoard, dupWarmIdx{idx: i, firstSeen: r.FirstSeen})
 			}
 		} else {
-			openEmployer = append(openEmployer, r)
+			openEmployer = append(openEmployer, dupWarmIdx{idx: i, firstSeen: r.FirstSeen})
 		}
 	}
-	byNewest := func(a, b ledger.Record) int {
-		if c := b.FirstSeen.Compare(a.FirstSeen); c != 0 {
+	byNewest := func(a, b dupWarmIdx) int {
+		if c := b.firstSeen.Compare(a.firstSeen); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.Key, b.Key)
+		return cmp.Compare(recs[a.idx].Key, recs[b.idx].Key)
 	}
 	slices.SortFunc(openEmployer, byNewest)
 	slices.SortFunc(digestedBoard, byNewest)
-	out := make([]semantic.Doc, 0, len(openEmployer)+len(digestedBoard))
+
+	toDoc := func(idx int) semantic.Doc {
+		r := &recs[idx]
+		return semantic.Doc{
+			Key:         string(r.Key),
+			Title:       r.Posting.Title,
+			Description: srcutil.SourceText(r.Posting.Description),
+		}
+	}
+
+	out := make([]semantic.Doc, 0, len(digestedBoard)+len(openEmployer))
 	for i := 0; i < len(digestedBoard) || i < len(openEmployer); i++ {
 		if i < len(digestedBoard) {
-			r := digestedBoard[i]
-			out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+			out = append(out, toDoc(digestedBoard[i].idx))
 		}
 		if i < len(openEmployer) {
-			r := openEmployer[i]
-			out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+			out = append(out, toDoc(openEmployer[i].idx))
 		}
 	}
 	return out
 }
 
+// boundDupWarmDocs caps an interleaved dupWarmDocs slice to at most limit docs
+// (used by warmDupVectors to stay within the vector cache working set).
+func boundDupWarmDocs(docs []semantic.Doc, limit int) []semantic.Doc {
+	if limit > 0 && len(docs) > limit {
+		return docs[:limit]
+	}
+	return docs
+}
+
 // warmDupVectors pre-populates <stateDir>/semantic/semantic-vectors.json with
-// KindSimilarity vectors for open employer postings and digested job-board
-// postings outside the 2-second near-duplicate stage deadline.
+// KindSimilarity vectors for a bounded, interleaved working set of digested
+// job-board postings and open employer postings outside the 2-second
+// near-duplicate stage deadline.
 func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, recs []ledger.Record, max int) (rep semanticReport) {
 	if strings.TrimSpace(cfg.Semantic.Snapshot) == "" {
 		return notRun(rep, "semantic.snapshot is not set", nil)
@@ -465,7 +499,7 @@ func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, rec
 		return notRun(rep, "the vector cache could not be opened", err)
 	}
 	rep.Ran = true
-	wrep, werr := semantic.WarmDupVectors(wctx, emb, cache, dupWarmDocs(recs), max)
+	wrep, werr := semantic.WarmDupVectors(wctx, emb, cache, boundDupWarmDocs(dupWarmDocs(recs), dupWarmMaxDocs), max)
 	rep.fromWarm(wrep)
 	if werr != nil {
 		rep.Note = oneLine(werr.Error(), 200)

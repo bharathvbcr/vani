@@ -265,6 +265,68 @@ func TestReconcileRecoveryClearsVisibilityPause(t *testing.T) {
 	}
 }
 
+func TestAdvanceSelectEnforcesVisibilityUnlessBypassed(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	recs := []ledger.Record{
+		{Key: "gh:ok:1", Status: posting.Scored, FirstSeen: now, LastEvent: now},
+		{Key: "gh:absent:1", Status: posting.Scored, MissedRuns: 1},
+		{
+			Key: "sr:servicenow:held", Status: posting.Live, MissedRuns: 3,
+			Annotations: map[string]string{MassMissedSinceKey: now.Add(-48 * time.Hour).Format(time.RFC3339)},
+		},
+	}
+	selectAll := func(ledger.Record) bool { return true }
+
+	t.Run("default_enforces_visibility", func(t *testing.T) {
+		var advanced []posting.Key
+		rep, err := Advance(context.Background(), AdvancePlan{
+			Limit:   10,
+			Workers: 1,
+			Select:  selectAll,
+		}, AdvanceDeps{
+			Records: recs,
+			Advance: func(_ context.Context, k posting.Key) error {
+				advanced = append(advanced, k)
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Advance error: %v", err)
+		}
+		if len(advanced) != 1 || advanced[0] != "gh:ok:1" {
+			t.Fatalf("advanced = %v, want [gh:ok:1]", advanced)
+		}
+		if rep.Eligible != 1 || rep.Paused != 2 || rep.PausedLive != 1 || rep.PausedScored != 1 {
+			t.Fatalf("report = %+v, want eligible=1 paused=2 pausedLive=1 pausedScored=1", rep)
+		}
+	})
+
+	t.Run("bypass_visibility_opts_out", func(t *testing.T) {
+		var advanced []posting.Key
+		rep, err := Advance(context.Background(), AdvancePlan{
+			Limit:            10,
+			Workers:          1,
+			Select:           selectAll,
+			BypassVisibility: true,
+		}, AdvanceDeps{
+			Records: recs,
+			Advance: func(_ context.Context, k posting.Key) error {
+				advanced = append(advanced, k)
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Advance error: %v", err)
+		}
+		if len(advanced) != 3 {
+			t.Fatalf("advanced = %v, want all 3 records", advanced)
+		}
+		if rep.Eligible != 3 || rep.Paused != 0 || rep.PausedLive != 0 || rep.PausedScored != 0 {
+			t.Fatalf("report = %+v, want eligible=3 paused=0", rep)
+		}
+	})
+}
+
 func TestSurfaceVisibilityScrapeSeenAt(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	opts := VisibilityOptions{

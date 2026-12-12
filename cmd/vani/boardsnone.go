@@ -51,6 +51,32 @@ func emptyBoardsOf(recs []ledger.Record, tried []boardReport) ([]emptyBoard, int
 	if len(want) == 0 {
 		return nil, 0
 	}
+	return emptyBoardsForPrefixes(recs, want, order)
+}
+
+// emptyBoardsFromHealth names the boards among cands (watched boards with an
+// active zero-listing streak in health.json) whose ledger records hold dead or
+// mass-held postings. At most maxStaleListed are returned, in watchlist order,
+// with the exact count.
+func emptyBoardsFromHealth(recs []ledger.Record, cands []emptyBoard) ([]emptyBoard, int) {
+	if len(cands) == 0 {
+		return nil, 0
+	}
+	want := make(map[string]*emptyBoard, len(cands))
+	order := make([]string, 0, len(cands))
+	for _, c := range cands {
+		prefix := sources.Board{ATS: posting.ATS(c.ATS), Token: c.Token}.KeyPrefix()
+		if _, dup := want[prefix]; dup {
+			continue
+		}
+		b := c
+		want[prefix] = &b
+		order = append(order, prefix)
+	}
+	return emptyBoardsForPrefixes(recs, want, order)
+}
+
+func emptyBoardsForPrefixes(recs []ledger.Record, want map[string]*emptyBoard, order []string) ([]emptyBoard, int) {
 	for _, r := range recs {
 		k := string(r.Key)
 		i := strings.LastIndexByte(k, ':')
@@ -103,9 +129,16 @@ func emptyBoardLine(b emptyBoard) string {
 }
 
 // unknownReadsEmptyNote is, per ATS whose adapter documents that an unknown
-// board answers like an empty one, what an empty board there may also mean. The
-// fact itself is owned by the adapter package (its constant), so a new adapter
-// with the property adds one entry here and nothing else.
+// board answers HTTP 200 empty like a board with no openings, what an empty
+// board there may also mean. The fact itself is owned by the adapter package
+// (its constant), so a new adapter with the property adds one entry here and
+// nothing else.
+//
+// Parity audit across internal/sources adapters: SmartRecruiters
+// (smartrecruiters.UnknownCompanyReadsEmpty) is the only board-token adapter
+// whose API returns HTTP 200 with totalFound=0 for an unknown company token.
+// All other board-token adapters return HTTP 404 mapped to
+// srcutil.ErrBoardNotFound (verified by TestUnknownReadsEmptyNoteParity).
 var unknownReadsEmptyNote = func() map[posting.ATS]string {
 	m := map[posting.ATS]string{}
 	if smartrecruiters.UnknownCompanyReadsEmpty {
