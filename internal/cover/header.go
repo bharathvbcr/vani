@@ -24,47 +24,58 @@ var preferredHeaderKeys = []string{"name", "email", "phone", "location", "url", 
 // or oversized file returns no lines: the letter is still drawn, without a
 // letterhead. The error is nil in every case, and nothing here is logged.
 func LetterheadLines(basePath, bankPath string) []string {
+	lines, _ := LetterheadLinesStrict(basePath, bankPath)
+	return lines
+}
+
+// LetterheadLinesStrict reads the base selection's header like LetterheadLines,
+// but returns an error when a configured base selection or referenced named
+// header bank cannot be read or parsed. An empty basePath returns nil, nil.
+func LetterheadLinesStrict(basePath, bankPath string) ([]string, error) {
 	if strings.TrimSpace(basePath) == "" {
-		return nil
+		return nil, nil
 	}
 	raw, ok := readRegular(basePath)
 	if !ok {
-		return nil
+		return nil, errors.New("letterhead: base selection could not be read")
 	}
 	var top map[string]json.RawMessage
 	if json.Unmarshal(raw, &top) != nil {
-		return nil
+		return nil, errors.New("letterhead: base selection is not valid JSON")
 	}
 	header, ok := top["header"]
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	var name string
 	if json.Unmarshal(header, &name) == nil {
 		name = strings.TrimSpace(name)
-		if name == "" || strings.TrimSpace(bankPath) == "" {
-			return nil
+		if name == "" {
+			return nil, nil
+		}
+		if strings.TrimSpace(bankPath) == "" {
+			return nil, errors.New("letterhead: named header requires bank path")
 		}
 		bank, bok := readRegular(bankPath)
 		if !bok {
-			return nil
+			return nil, errors.New("letterhead: bank file could not be read")
 		}
 		var headers struct {
 			Headers map[string]json.RawMessage `json:"headers"`
 		}
 		if json.Unmarshal(bank, &headers) != nil {
-			return nil
+			return nil, errors.New("letterhead: bank file is not valid JSON")
 		}
 		header = headers.Headers[name]
 		if len(header) == 0 {
-			return nil
+			return nil, nil
 		}
 	}
 	var v any
 	if json.Unmarshal(header, &v) != nil {
-		return nil
+		return nil, errors.New("letterhead: header value is not valid JSON")
 	}
-	return stringsOf(v)
+	return stringsOf(v), nil
 }
 
 func readRegular(path string) ([]byte, bool) {

@@ -20,6 +20,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
@@ -103,7 +104,7 @@ func TestSuggestBlocksLetterheadAndJarvisWithoutTrackWordsFile(t *testing.T) {
 			t.Errorf("%s = %+v, want manual", id, byID[id])
 		}
 	}
-	for _, m := range append(append([]string{}, p.classify...), p.drafts...) {
+	for _, m := range p.all {
 		for _, secret := range []string{"Ada Lovelace", "Zephyra", "Kestrel", "zephyrakestrel"} {
 			if strings.Contains(m, secret) {
 				t.Errorf("owner string %q reached model: %q", secret, m)
@@ -324,3 +325,128 @@ func TestDecisionBackendsScrubOutboundHTTPPayloads(t *testing.T) {
 		}
 	}
 }
+
+type failingGetCatalog struct {
+	keys    []string
+	listErr error
+	getErr  error
+}
+
+func (f *failingGetCatalog) List(context.Context) ([]string, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.keys, nil
+}
+
+func (f *failingGetCatalog) Get(context.Context, string) (string, error) {
+	return "", f.getErr
+}
+
+func TestOwnerIdentityFailsClosedOnJarvisAndLetterheadErrors(t *testing.T) {
+	cfg := config.Default()
+	stateDir := t.TempDir()
+
+	// Missing Jarvis executable is not an error (Jarvis not installed).
+	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, &failingGetCatalog{
+		listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis executable is missing"},
+	}); err != nil {
+		t.Fatalf("missing jarvis executable should not fail: %v", err)
+	}
+
+	// Jarvis serve timeout / did-not-answer must fail closed.
+	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, &failingGetCatalog{
+		listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis serve did not answer"},
+	}); err == nil {
+		t.Fatal("jarvis serve timeout should fail closed")
+	}
+
+	// Partial Jarvis Get failure must fail closed.
+	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, &failingGetCatalog{
+		keys:   []string{"given_name"},
+		getErr: context.DeadlineExceeded,
+	}); err == nil {
+		t.Fatal("jarvis get failure should fail closed")
+	}
+
+	// Configured base selection that is malformed JSON must fail closed.
+	badBase := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(badBase, []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgBad := config.Default()
+	cfgBad.KB.BaseSelection = badBase
+	if _, err := loadOwnerIdentity(context.Background(), cfgBad, stateDir, nil); err == nil {
+		t.Fatal("malformed configured base selection should fail closed")
+	}
+}
+
+func TestFieldRouterLLMFallbackAndDraftUseUnifiedIdentity(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	cat := &fakeCatalog{
+		keys: []string{"given_name"},
+		text: map[string]string{"given_name": "JarvisOnlyOwner"},
+	}
+	prevCat := openCatalog
+	openCatalog = func() catalog { return cat }
+	t.Cleanup(func() { openCatalog = prevCat })
+
+	// 1. fieldRouter falling through to llmbackend.New must scrub JarvisOnlyOwner and contact shapes.
+	cfg := config.Default()
+	cfg.LLM.Provider = "anthropic"
+	cfg.LLM.Model = "claude-opus-5-5"
+	cfg.LLM.InputNanoUSDPerToken = 1000
+	cfg.LLM.OutputNanoUSDPerToken = 2000
+	cfg.AllowedHosts = append(cfg.AllowedHosts, "api.anthropic.com")
+	p := &suggestLLM{kinds: map[string]string{"Why Modal?": "essay"}}
+	w := &wired{cfg: cfg, stateDir: stateDir, warn: io.Discard}
+	router, err := w.fieldRouter(p)
+	if err != nil {
+		t.Fatalf("fieldRouter: %v", err)
+	}
+	q := decide.Question{
+		Task:    fieldtriage.Task,
+		Prompt:  fieldtriage.Prompt,
+		Context: []byte("Field type: text\nQuestion label:\nJarvisOnlyOwner ada@example.com https://ada.dev/cv"),
+		Slots:   []decide.Slot{{Name: fieldtriage.Slot, Options: []string{fieldtriage.Essay, fieldtriage.Other}}},
+	}
+	if _, err := router.Decide(context.Background(), q); err != nil {
+		t.Fatalf("router.Decide: %v", err)
+	}
+	if len(p.all) == 0 {
+		t.Fatal("expected fallback llmbackend.New to be invoked")
+	}
+	for _, msg := range p.all {
+		for _, secret := range []string{"JarvisOnlyOwner", "ada@example.com", "https://ada.dev/cv"} {
+			if strings.Contains(msg, secret) {
+				t.Errorf("fieldRouter LLM fallback leaked %q: %q", secret, msg)
+			}
+		}
+	}
+
+	// 2. suggestOnce drafting with a Jarvis-only owner name in the job description must not send it to the draft model.
+	p2 := &suggestLLM{kinds: map[string]string{"Why Modal?": "essay"}}
+	req := `{"job":{"company":"Modal","title":"Engineer","description":"Role referred by JarvisOnlyOwner for serverless GPU systems."},
+"fields":[{"id":"q1","label":"Why Modal?","kind":"textarea"}]}`
+	suggestSetup(t, req, p2)
+	cfgPath := filepath.Join(dir, "config.json")
+	rawCfg, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, rawCfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	e := &env{stdout: &out, stderr: &errb, configPath: cfgPath, stateDir: stateDir}
+	if err := e.cmdSuggest(nil); err != nil {
+		t.Fatalf("cmdSuggest: %v", err)
+	}
+	for _, msg := range p2.all {
+		if strings.Contains(msg, "JarvisOnlyOwner") {
+			t.Errorf("draft request leaked Jarvis-only owner name: %q", msg)
+		}
+	}
+}
+

@@ -260,6 +260,7 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	if err != nil {
 		return nil, nil, err
 	}
+	w.ownerIdent = ident
 	sc := ident.Scrubber()
 	desc := map[string]map[string]string{contacts.Slot: contacts.Descriptions}
 	var backends []decide.Backend
@@ -300,7 +301,7 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	} else if lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()}); err != nil {
 		w.warnf("contacts: claude is not available: %v", err)
 	} else {
-		claude = slotAsker{lb}
+		claude = slotAsker{llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto)}
 	}
 	return slotAsker{rt}, claude, nil
 }

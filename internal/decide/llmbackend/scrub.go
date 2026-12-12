@@ -244,12 +244,22 @@ type ScrubbingProvider struct {
 // WrapScrubbing wraps inner in a ScrubbingProvider that redacts contact shapes
 // and ownerStrings inside untrusted frames. Returns nil if inner is nil.
 func WrapScrubbing(inner llm.Provider, ownerStrings []string) *ScrubbingProvider {
+	return WrapScrubbingWithScrubber(inner, NewScrubber(ownerStrings))
+}
+
+// WrapScrubbingWithScrubber wraps inner in a ScrubbingProvider using an
+// already-compiled Scrubber. A nil scrubber defaults to contact-shape redaction.
+// Returns nil if inner is nil.
+func WrapScrubbingWithScrubber(inner llm.Provider, sc *Scrubber) *ScrubbingProvider {
 	if inner == nil {
 		return nil
 	}
+	if sc == nil {
+		sc = &Scrubber{}
+	}
 	return &ScrubbingProvider{
 		inner:    inner,
-		scrubber: NewScrubber(ownerStrings),
+		scrubber: sc,
 	}
 }
 

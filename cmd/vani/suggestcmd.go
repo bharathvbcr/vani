@@ -94,14 +94,18 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
+	}
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
 	// One metered provider for triage and drafts: one budget ledger per process.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return nil, codeConfig, err
 	}
 	var d pageDrafter
-	dr, code, err := e.drafterWith(ctx, cfg, p, 0)
+	dr, code, err := e.drafterWith(ctx, cfg, p, 0, ident.HasIdentifying)
 	switch {
 	case err == nil:
 		d = dr
@@ -114,11 +118,6 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	default:
 		return nil, code, err
 	}
-	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
-	if err != nil {
-		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
-	}
-	w.ownerIdent = ident
 	router, err := suggestDecider(w, p)
 	if err != nil {
 		return nil, codeConfig, err
@@ -199,6 +198,6 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm backend: %w", err)
 	}
-	backends = append(backends, logErrors(lb, w.warnf, nil))
+	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto), w.warnf, nil))
 	return decide.NewRouter(backends...), nil
 }
