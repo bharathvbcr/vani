@@ -81,9 +81,10 @@ func TestNearDupRepairsWrongWayFoldAndIsIdempotent(t *testing.T) {
 	wantDuplicate(t, l, liKey, empKey)
 }
 
-// An employer posting folded onto a Digested or Protected job-board survivor
-// (including via exact-identity urlTwin or crossSurvivor) stays Duplicate after
-// Stage 7 runs: repair uses the same identityTier precedence as exact-identity.
+// An employer posting folded onto a WorkedOn Digested or Protected job-board
+// survivor (including via exact-identity urlTwin or crossSurvivor) stays
+// Duplicate after Stage 7 runs: repair uses the same survivorPolicy precedence
+// as exact-identity.
 func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) {
 	jd := words("duty", 100)
 	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
@@ -107,7 +108,7 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 
 	const sharedURL = "https://boards.greenhouse.io/acme/jobs/4012345"
 
-	t.Run("urlTwin onto Digested job-board survivor stays Duplicate", func(t *testing.T) {
+	t.Run("urlTwin onto WorkedOn Digested job-board survivor stays Duplicate", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "d1", "Staff Engineer", "Remote", sharedURL)
 		emp := empJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
@@ -115,10 +116,15 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
 			t.Fatal(err)
 		}
-		reconcileOne(t, l, board, t1, emp)
+		worked := func(copyKey, _ posting.Key) bool { return copyKey == jb.Key }
+		rc := NewReconciler(l)
+		rc.WorkedOn(worked)
+		if _, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t1); err != nil {
+			t.Fatal(err)
+		}
 		wantDuplicate(t, l, emp.Key, jb.Key)
 
-		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
+		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{WorkedOn: worked})
 		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
 			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
 		}
@@ -126,7 +132,7 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 		wantStatus(t, l, jb.Key, posting.Digested)
 	})
 
-	t.Run("crossSurvivor onto Digested job-board survivor stays Duplicate", func(t *testing.T) {
+	t.Run("crossSurvivor onto WorkedOn Digested job-board survivor stays Duplicate", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "d1", "Staff Engineer", "Remote", "")
 		emp := empJob(t, "1", "Staff Engineer", "Remote", "")
@@ -134,10 +140,15 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
 			t.Fatal(err)
 		}
-		reconcileOne(t, l, board, t1, emp)
+		worked := func(copyKey, _ posting.Key) bool { return copyKey == jb.Key }
+		rc := NewReconciler(l)
+		rc.WorkedOn(worked)
+		if _, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t1); err != nil {
+			t.Fatal(err)
+		}
 		wantDuplicate(t, l, emp.Key, jb.Key)
 
-		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
+		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{WorkedOn: worked})
 		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
 			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
 		}
@@ -176,14 +187,15 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 		}
 	})
 
-	t.Run("chained fold onto Digested or Protected job-board survivor stays Duplicate", func(t *testing.T) {
+	t.Run("chained fold onto WorkedOn Digested or Protected job-board survivor stays Duplicate", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			status  posting.Status
 			protect bool
+			worked  bool
 		}{
-			{"digested", posting.Digested, false},
-			{"protected", posting.Live, true},
+			{"worked_on_digested", posting.Digested, false, true},
+			{"protected", posting.Live, true, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				l := openLedger(t)
@@ -202,11 +214,14 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 				}); err != nil {
 					t.Fatal(err)
 				}
-				var protect func(posting.Key) bool
+				var opt NearDupOptions
 				if tc.protect {
-					protect = func(k posting.Key) bool { return k == jbRoot }
+					opt.Protected = func(k posting.Key) bool { return k == jbRoot }
 				}
-				rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{Protected: protect})
+				if tc.worked {
+					opt.WorkedOn = func(copyKey, _ posting.Key) bool { return copyKey == jbRoot }
+				}
+				rep := annotate(t, l, t1.Add(time.Hour), opt)
 				if rep.WrongWayRepaired != 0 {
 					t.Fatalf("report %+v, want WrongWayRepaired=0", rep)
 				}
@@ -214,6 +229,57 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 			})
 		}
 	})
+}
+
+// When the owner marked or worked on (e.g. drafted a resume for) the digested
+// LinkedIn copy, the shared survivor policy treats it as an immutable survivor
+// so repairWrongWayFolds does not reopen the folded employer duplicate.
+func TestNearDupRepairPreservesWorkedOnOrMarkedLinkedInCopy(t *testing.T) {
+	jd := words("duty", 100)
+	for _, tc := range []struct {
+		name string
+		opt  func(li posting.Key) NearDupOptions
+	}{
+		{
+			name: "marked",
+			opt: func(li posting.Key) NearDupOptions {
+				return NearDupOptions{Protected: func(k posting.Key) bool { return k == li }}
+			},
+		},
+		{
+			name: "worked-on-drafted",
+			opt: func(li posting.Key) NearDupOptions {
+				return NearDupOptions{WorkedOn: func(copyKey, _ posting.Key) bool { return copyKey == li }}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Digested)
+			empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+				Annotations: map[string]string{
+					DuplicateOfKey:   string(liKey),
+					DuplicateFromKey: string(posting.Digested),
+					AnnDupMethod:     DupMethodShingle,
+					AnnDupScore:      "1.00",
+				},
+				Reason: "folded onto protected/worked-on survivor",
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			t2 := t1.Add(time.Hour)
+			rep := annotate(t, l, t2, tc.opt(liKey))
+			if rep.WrongWayRepaired != 0 || rep.Duplicates != 0 || rep.Written != 0 {
+				t.Fatalf("report %+v", rep)
+			}
+			// Employer duplicate stays folded and worked-on LinkedIn copy stays Digested.
+			wantDuplicate(t, l, empKey, liKey)
+			wantStatus(t, l, liKey, posting.Digested)
+		})
+	}
 }
 
 // RepairWrongWayFolds can be called before AnnotateNearDuplicates (with
@@ -240,7 +306,7 @@ func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 		}
 
 		t2 := t1.Add(time.Hour)
-		n, err := RepairWrongWayFolds(ctx, l, t2, nil)
+		n, err := RepairWrongWayFolds(ctx, l, t2, nil, nil)
 		if err != nil || n != 1 {
 			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
 		}
@@ -251,7 +317,7 @@ func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 		}
 
 		// Calling RepairWrongWayFolds again is a zero-write no-op.
-		n2, err := RepairWrongWayFolds(ctx, l, t2.Add(time.Minute), nil)
+		n2, err := RepairWrongWayFolds(ctx, l, t2.Add(time.Minute), nil, nil)
 		if err != nil || n2 != 0 {
 			t.Fatalf("second RepairWrongWayFolds = %d, %v; want 0, nil", n2, err)
 		}
@@ -294,7 +360,7 @@ func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 		}
 		cctx, cancel := context.WithCancel(ctx)
 		cancel()
-		n, err := RepairWrongWayFolds(cctx, l, t1.Add(time.Hour), nil)
+		n, err := RepairWrongWayFolds(cctx, l, t1.Add(time.Hour), nil, nil)
 		if !errors.Is(err, context.Canceled) || n != 0 {
 			t.Fatalf("RepairWrongWayFolds(canceled) = %d, %v; want 0, context.Canceled", n, err)
 		}

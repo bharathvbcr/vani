@@ -247,23 +247,34 @@ func buildRelIndex(recs []*dupRec) relIndex {
 // its per-entry work: a's keys, at most NearDupRelatedMaxNames names a key,
 // one relatedCompany per name.
 func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
+	out, capped, skipped, _ = relatedMatchesBounded(a, i, recs, ix, nil)
+	return out, capped, skipped
+}
+
+// relatedMatchesBounded is relatedMatches bounded by stop(): when stop returns
+// true, scanning aborts immediately and ok is false so callers do not decide
+// from a partial candidate scan.
+func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop func() bool) (out []dupMatch, capped, skipped, ok bool) {
 	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
-		return nil, false, false
+		return nil, false, false, true
 	}
-	type rankedMatch struct {
-		j    int
-		tier uint8
-	}
-	var matches []rankedMatch
+	col := newCandidateCollector(a, recs, NearDupMaxCandidates, stop, true, false)
 	var relNames, nonRelNames []string
-	scan := func(keys []relKey) bool {
+	// scan returns (tooManyNames, stopped).
+	scan := func(keys []relKey) (bool, bool) {
 		var passNames []string
 		for _, k := range keys {
+			if stop != nil && stop() {
+				return false, true
+			}
 			if ix.wide[k] {
 				skipped = true
 				continue
 			}
 			for _, g := range ix.groups[k] {
+				if stop != nil && stop() {
+					return false, true
+				}
 				if slices.Contains(passNames, g.name) {
 					continue
 				}
@@ -277,7 +288,7 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 						continue
 					}
 					if len(relNames) >= NearDupRelatedMaxNames {
-						return true
+						return true, false
 					}
 					relNames = append(relNames, g.name)
 				}
@@ -285,52 +296,40 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 					if j >= i {
 						break
 					}
-					b := recs[j]
-					if b.rec.Key == a.rec.Key {
+					if recs[j].rec.Key == a.rec.Key {
 						continue // never its own survivor (a key listed twice)
 					}
-					// decide never folds or annotates a related-company pair
-					// whose places conflict, so such a posting takes no slot.
-					tier := uint8(0)
-					if a.loc != b.loc {
-						if placeFitOf(a.place(), b.place()) == placeConflict {
-							continue
-						}
-						tier = 1
+					if !col.add(dupMatch{j: j}) {
+						return false, true
 					}
-					matches = append(matches, rankedMatch{j: j, tier: tier})
 				}
 			}
 		}
-		return false
+		return false, false
 	}
-	if scan(relKeys(a.role, a.company, false)) {
-		return nil, false, true
+	tooMany, stopped := scan(relKeys(a.role, a.company, false))
+	if stopped {
+		return nil, false, false, false
+	}
+	if tooMany {
+		return nil, false, true, true
 	}
 	if a.cutOK {
-		if key := foldTitleText(a.rec.Posting.Title); key != "" && scan(relKeys(key, a.company, true)) {
-			return nil, false, true
+		if key := foldTitleText(a.rec.Posting.Title); key != "" {
+			tooMany, stopped = scan(relKeys(key, a.company, true))
+			if stopped {
+				return nil, false, false, false
+			}
+			if tooMany {
+				return nil, false, true, true
+			}
 		}
 	}
-	slices.SortFunc(matches, func(x, y rankedMatch) int {
-		return cmp.Or(cmp.Compare(x.j, y.j), cmp.Compare(x.tier, y.tier))
-	})
-	matches = slices.CompactFunc(matches, func(x, y rankedMatch) bool { return x.j == y.j })
-	slices.SortStableFunc(matches, func(x, y rankedMatch) int {
-		return cmp.Or(cmp.Compare(x.tier, y.tier), cmp.Compare(x.j, y.j))
-	})
-	if len(matches) > NearDupMaxCandidates {
-		matches = matches[:NearDupMaxCandidates]
-		capped = true
+	out, capped, ok = col.finish()
+	if !ok {
+		return nil, false, false, false
 	}
-	if len(matches) == 0 {
-		return nil, capped, skipped
-	}
-	out = make([]dupMatch, len(matches))
-	for k, m := range matches {
-		out[k] = dupMatch{j: m.j}
-	}
-	return out, capped, skipped
+	return out, capped, skipped, true
 }
 
 // titleCutRunes is where a job board cuts the titles it serves, in runes,

@@ -278,7 +278,8 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
 			var orig posting.Key
-			if o, why, ok := twinOf(p, now, idx, rc.protected); ok {
+			policy := rc.survivorPolicy()
+			if o, why, ok := twinOf(p, now, idx, policy); ok {
 				orig = o
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
@@ -307,14 +308,14 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				s.New++
 				// An ATS posting may repeat a fallback record, or the same role
 				// under another ATS, seen earlier.
-				n, err := markTwins(ctx, l, p, now, now, idx, twinned, rc.protected)
+				n, err := markTwins(ctx, l, p, now, now, idx, twinned, policy)
 				if err != nil {
 					return s, err
 				}
 				s.Duplicate += n
 			}
 		case rec.Status == posting.Duplicate:
-			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, idx, twinned, rc.protected)
+			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, idx, twinned, rc.survivorPolicy())
 			if err != nil {
 				return s, err
 			}
@@ -713,7 +714,7 @@ func weakKey(k posting.Key) bool {
 // sharing its identity link (markURLTwins), and, when it ranks first, its
 // cross-ATS twins become its duplicates. rank is when p was first seen (see
 // markCrossTwins).
-func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, protected func(posting.Key) bool) (int, error) {
+func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
 		return 0, nil
 	}
@@ -721,11 +722,11 @@ func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, no
 	if err != nil {
 		return n, err
 	}
-	u, err := markURLTwins(ctx, l, p, now, idx, protected)
+	u, err := markURLTwins(ctx, l, p, now, idx, policy)
 	if err != nil {
 		return n + u, err
 	}
-	m, err := markCrossTwins(ctx, l, p, rank, now, idx, protected)
+	m, err := markCrossTwins(ctx, l, p, rank, now, idx, policy)
 	return n + u + m, err
 }
 
