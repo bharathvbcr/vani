@@ -692,6 +692,9 @@ func titleWorkModes(s string) uint8 {
 		for _, m := range modeBracket.FindAllStringSubmatch(s, -1) {
 			modes |= workModeBit(m[1])
 		}
+		// As in normRoleTitle: the brackets go before the tail is read, so
+		// "Engineer - Remote [Hybrid]" also reads the Remote tail.
+		s = strings.TrimSpace(modeBracket.ReplaceAllString(s, " "))
 	}
 	if strings.ContainsAny(s, "-–—|") {
 		if m := modeTail.FindStringSubmatch(s + " "); m != nil {
@@ -706,7 +709,12 @@ func titleWorkModes(s string) uint8 {
 // either title states no explicit work mode, or they share a mode, it returns
 // false so benign normalization is preserved.
 func conflictingWorkMode(a, b string) bool {
-	ma, mb := titleWorkModes(a), titleWorkModes(b)
+	return workModesConflict(titleWorkModes(a), titleWorkModes(b))
+}
+
+// workModesConflict reports whether two sets of work-mode bits are both
+// explicit and share no mode.
+func workModesConflict(ma, mb uint8) bool {
 	return ma != 0 && mb != 0 && (ma&mb) == 0
 }
 
@@ -834,6 +842,50 @@ const (
 // without allocating a word slice or shingle map. It returns nil if the text
 // has fewer than NearDupMinWords words or fewer than k distinct shingles
 // (blocking repetitive single-token stubs).
+// agencyQueryFingerprints returns the agency query's fingerprints over the
+// first maxBytes of desc: the bottom nearDupAgencyQueryFingerprints shingles
+// of the first textsim.DefaultMaxBytes window, and, when maxBytes reaches past
+// it, the bottom-K of each further window too (at most
+// maxBytes/textsim.DefaultMaxBytes+1 windows, so at most that many times K
+// fingerprints). A global bottom-K over a long text would let a large varied
+// wrapper supply every fingerprint and hide a short embedded posting.
+func agencyQueryFingerprints(desc string, maxBytes int) []uint64 {
+	if maxBytes <= textsim.DefaultMaxBytes {
+		var fpBuf [nearDupAgencyQueryFingerprints]uint64
+		return slices.Clone(streamBottomKShingles(desc, maxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0]))
+	}
+	if maxBytes > textsim.HardMaxBytes {
+		maxBytes = textsim.HardMaxBytes
+	}
+	s := srcutil.SourceText(desc)
+	if len(s) > maxBytes {
+		for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+			maxBytes--
+		}
+		s = s[:maxBytes]
+	}
+	var out []uint64
+	seen := map[uint64]bool{}
+	var fpBuf [nearDupAgencyQueryFingerprints]uint64
+	for start := 0; start < len(s); {
+		end := min(start+textsim.DefaultMaxBytes, len(s))
+		// Cut at a space so a window boundary does not split a word.
+		if end < len(s) {
+			if sp := strings.LastIndexByte(s[start:end], ' '); sp > 0 {
+				end = start + sp
+			}
+		}
+		for _, h := range bottomKShingles(s[start:end], nearDupAgencyQueryFingerprints, fpBuf[:0]) {
+			if !seen[h] {
+				seen[h] = true
+				out = append(out, h)
+			}
+		}
+		start = end
+	}
+	return out
+}
+
 func streamBottomKShingles(desc string, maxBytes, k int, buf []uint64) []uint64 {
 	s := srcutil.SourceText(desc)
 	if maxBytes <= 0 || s == "" || k <= 0 {
@@ -847,6 +899,15 @@ func streamBottomKShingles(desc string, maxBytes, k int, buf []uint64) []uint64 
 			maxBytes--
 		}
 		s = s[:maxBytes]
+	}
+	return bottomKShingles(s, k, buf)
+}
+
+// bottomKShingles returns the k smallest distinct 5-word shingle hashes of s,
+// which is source text already (no SourceText, no byte cap).
+func bottomKShingles(s string, k int, buf []uint64) []uint64 {
+	if s == "" || k <= 0 {
+		return nil
 	}
 	out := buf[:0]
 	var maxVal uint64
@@ -1055,8 +1116,12 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // agencyMatches finds bounded employer candidates ranked before job-board
 // posting a with identical roleTitle, compatible country partition, and
 // unrelated company name via shared rare 5-word shingles extracted from the
-// first maxBytes of a's description.
-func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int) []dupMatch {
+// first maxBytes of a's description. Past the first textsim.DefaultMaxBytes
+// window, fingerprints are sampled from every window (agencyQueryFingerprints),
+// so a long varied wrapper cannot supply all of them. Candidates in skip (ones
+// a caller already scored) and same- or related-company postings are left
+// out before the nearDupAgencyMaxCandidates cap.
+func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool) []dupMatch {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil
 	}
@@ -1080,8 +1145,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	if len(parts) == 0 {
 		return nil
 	}
-	var fpBuf [nearDupAgencyQueryFingerprints]uint64
-	fps := streamBottomKShingles(a.rec.Posting.Description, maxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0])
+	fps := agencyQueryFingerprints(a.rec.Posting.Description, maxBytes)
 	if len(fps) == 0 {
 		return nil
 	}
@@ -1089,11 +1153,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	for _, h := range fps {
 		for _, part := range parts {
 			for _, j := range part.buckets[h] {
-				if j >= i || recs[j].rec.Key == a.rec.Key {
-					continue
-				}
-				b := recs[j]
-				if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
+				if j >= i || recs[j].rec.Key == a.rec.Key || skip[j] {
 					continue
 				}
 				if hits == nil {
@@ -1111,7 +1171,14 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	}
 	list := make([]candHit, 0, len(hits))
 	for j, n := range hits {
+		// Once per candidate, not per shared shingle.
+		if b := recs[j]; a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
+			continue
+		}
 		list = append(list, candHit{j: j, n: n})
+	}
+	if len(list) == 0 {
+		return nil
 	}
 	slices.SortFunc(list, func(x, y candHit) int {
 		return cmp.Or(cmp.Compare(y.n, x.n), cmp.Compare(x.j, y.j))

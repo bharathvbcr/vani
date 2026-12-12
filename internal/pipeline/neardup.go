@@ -432,6 +432,24 @@ type dupRec struct {
 	subj        subjKind    // what the stage may do to it (subjectOf)
 	srcDesc     string      // sourceDesc: SourceText cached without shingling
 	srcDescDone bool
+	modes       uint8 // workModes: the title's explicit work-mode bits
+	modesDone   bool
+}
+
+// workModes returns titleWorkModes of the posting's title, read once. Only
+// called from the decide phase, like sourceDesc.
+func (d *dupRec) workModes() uint8 {
+	if !d.modesDone {
+		d.modes = titleWorkModes(d.rec.Posting.Title)
+		d.modesDone = true
+	}
+	return d.modes
+}
+
+// conflictingModes reports whether a and b state explicit, mutually exclusive
+// work modes (conflictingWorkMode over the cached bits).
+func conflictingModes(a, b *dupRec) bool {
+	return workModesConflict(a.workModes(), b.workModes())
 }
 
 // sourceDesc returns srcutil.SourceText(d.rec.Posting.Description) without
@@ -1040,7 +1058,10 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// candidates. "Staff" vs "Senior Staff", "(Federal)" vs "(SLED)" and
 			// "(Summer 2027)" vs "(Winter 2027)" share a templated JD but are
 			// different jobs, so they stay candidates.
-			sameRole := a.role == b.role
+			// roleTitle strips work-mode tags, so an explicit "Remote" against
+			// an explicit "Onsite" is a different job on every path.
+			modesConflict := conflictingModes(a, b)
+			sameRole := a.role == b.role && !modesConflict
 			// The place test is equality, except for a job board's copy of an
 			// employer's posting (onto) or a same-company pair across two
 			// different job boards (crossBoard), where places that do not
@@ -1049,7 +1070,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			onto := a.tier == tierJobBoard && b.tier == tierEmployer
 			crossBoard := a.tier == tierJobBoard && b.tier == tierJobBoard && a.rec.Key.ATS() != b.rec.Key.ATS()
 			widenPair := onto || crossBoard
-			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole && !conflictingWorkMode(a.rec.Posting.Title, b.rec.Posting.Title)
+			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole && !modesConflict
 			samePlace := a.loc == b.loc
 			fit, fitRead := placeEqual, false
 			placeFits := func() bool {
@@ -1172,8 +1193,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	// or related-company duplicate yet, search the bounded (role, country)
 	// rare-shingle index over employer postings under unrelated company names.
 	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
+		// Index preparation stops on a cancelled caller always, and on the
+		// stage deadline except for the newest posting, which keeps its
+		// deadline exemption (see decide's doc): its index work is bounded by
+		// the role's employer postings, one bottom-K pass each.
 		stop := func() bool {
-			return d.pctx.Err() != nil || d.expired()
+			return d.pctx.Err() != nil || !newest && d.expired()
 		}
 		if !d.agencyIndex.ensureRole(a.role, d.recs, stop) {
 			d.cut = true
@@ -1201,7 +1226,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					continue
 				}
 				b := d.recs[tm.j]
-				if a.role != b.role {
+				if a.role != b.role || conflictingModes(a, b) {
 					continue
 				}
 				fit := placeFitOf(a.place(), b.place())
@@ -1233,14 +1258,15 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			return true
 		}
 		canRetry := len(a.rec.Posting.Description) > textsim.DefaultMaxBytes
-		if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes), canRetry) {
+		if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes, nil), canRetry) {
 			return false
 		}
 		// If the board posting wraps an employer posting past the 4 KiB window
 		// and the first-window pass yielded no duplicate, retry once over the
-		// bounded full text.
+		// bounded full text. Candidates the first pass already scored are left
+		// out before the candidate cap, so they cannot crowd out new ones.
 		if !haveDup && canRetry {
-			if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes), false) {
+			if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, tried), false) {
 				return false
 			}
 		}
