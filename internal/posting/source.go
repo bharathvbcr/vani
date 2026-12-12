@@ -60,7 +60,7 @@ var aggregatorHosts = []aggregatorHost{
 // IsAggregatorHost reports whether host is one of the known multi-employer job
 // sites or a subdomain of one.
 func IsAggregatorHost(host string) bool {
-	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	if host == "" {
 		return false
 	}
