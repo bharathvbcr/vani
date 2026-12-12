@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
 	"github.com/bharathvbcr/Vani/internal/sources/rippling"
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/sources/talentbrew"
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
@@ -251,6 +252,10 @@ func appleFetch(st apple.Stats) boardFetch {
 }
 
 func ibmFetch(st ibm.Stats) boardFetch { return boardFetch{Short: st.Short} }
+
+func detailFetch(st srcutil.DetailStats) boardFetch {
+	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered}
+}
 
 // noteBoardFetch keeps one board's fetch counts. A second report for the same
 // board adds; the first pay error is the one kept. A listing that counted rows

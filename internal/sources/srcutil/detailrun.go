@@ -66,6 +66,12 @@ type DetailStep struct {
 	// GoneErr is the board's error when more rows are gone than MaxGone allows,
 	// or all of them are with nothing reused. Required with Gone.
 	GoneErr func(gone, fetch int) error
+	// BadRow, when set, reports whether a non-rate-limit, non-Gone error from
+	// Fetch is a malformed detail row (such as an empty title, invalid URL, or
+	// unparseable date) rather than a board or transport failure. Matching
+	// errors are passed to the step's Rows.Bad (requiring a BadRowSink and
+	// bounded by MaxGone); a rejection fails the board through FetchErr.
+	BadRow func(error) bool
 	// FetchErr words the error for a failed request of row i that fails the
 	// board. Nil leaves the error as it is. It receives, when the miss bound
 	// was what refused, an error wrapping ErrTooManyMisses.
@@ -100,6 +106,43 @@ type DetailResult struct {
 	// BadRowSink as a shortfall, so the listing reads as short and their stored
 	// postings are kept, not aged.
 	Held int
+	// Bad rows returned a detail error matched by DetailStep.BadRow and were
+	// skipped via Rows.Bad (reported to the BadRowSink as a shortfall).
+	Bad int
+}
+
+// DetailStats counts what one bounded-detail List did. Every listed row is
+// counted once across Reused, Fetched, Refreshed, Skipped, Prefiltered,
+// Deferred, Gone, Unanswered, Held, and Bad.
+type DetailStats struct {
+	Listed      int `json:"listed"`
+	Reused      int `json:"reused"`
+	Fetched     int `json:"fetched"`
+	Refreshed   int `json:"refreshed,omitempty"`
+	Skipped     int `json:"skipped,omitempty"`
+	Prefiltered int `json:"prefiltered,omitempty"`
+	Deferred    int `json:"deferred,omitempty"`
+	Gone        int `json:"gone,omitempty"`
+	Unanswered  int `json:"unanswered,omitempty"`
+	Held        int `json:"held,omitempty"`
+	Bad         int `json:"bad,omitempty"`
+}
+
+// Stats summarizes a DetailResult alongside the listing and plan counts.
+func (r DetailResult) Stats(listed, deferred, prefiltered int) DetailStats {
+	return DetailStats{
+		Listed:      listed,
+		Reused:      r.Reused,
+		Fetched:     r.Fetched,
+		Refreshed:   r.Refreshed,
+		Skipped:     r.Skipped,
+		Prefiltered: prefiltered,
+		Deferred:    deferred,
+		Gone:        r.Gone,
+		Unanswered:  r.Unanswered,
+		Held:        r.Held,
+		Bad:         r.Bad,
+	}
 }
 
 // Run does the step. ctx is checked before every request. The error is the
@@ -147,6 +190,12 @@ fetch:
 			if res.Gone++; res.Gone > allowed || (res.Gone == len(d.Plan.Fetch) && res.Reused == 0) {
 				return res, d.GoneErr(res.Gone, len(d.Plan.Fetch))
 			}
+			continue
+		case err != nil && ctx.Err() == nil && d.BadRow != nil && d.BadRow(err):
+			if ferr := bad.Bad(err); ferr != nil {
+				return res, d.fetchErr(i, ferr)
+			}
+			res.Bad++
 			continue
 		case err != nil:
 			// A partial listing would age healthy postings as absent, so only a
