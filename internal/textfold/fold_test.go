@@ -45,10 +45,11 @@ func TestFoldAndFoldWithOffsets(t *testing.T) {
 	}{
 		{"", ""},
 		{"plain ascii", "plain ascii"},
-		{"José García", "Jose Garcia"},
-		{"Jose\u0301 Garci\u0301a", "Jose Garcia"},
-		{"\uFF21\uFF44\uFF41 \U0001D40B\U0001D428\U0001D42F\U0001D41E", "Ada Love"},
+		{"Zqéda Zqgarcía", "Zqeda Zqgarcia"},
+		{"Zqe\u0301da Zqgarci\u0301a", "Zqeda Zqgarcia"},
+		{"\uFF3A\uFF51\uFF4F\uFF57 \U0001D419\U0001D42A\U0001D41A\U0001D41B", "Zqow Zqab"},
 		{"\uFB01le", "file"},
+		{"Zq\u200Bow\u00ADner", "Zqowner"},
 	}
 	for _, tc := range cases {
 		if got := Fold(tc.in); got != tc.want {
@@ -64,15 +65,35 @@ func TestFoldAndFoldWithOffsets(t *testing.T) {
 	}
 
 	// Verify decomposed combining marks extend the preceding character's end offset.
-	in := "Jose\u0301!"
+	in := "Zqe\u0301!"
 	folded, starts, ends := FoldWithOffsets(in)
-	if folded != "Jose!" {
-		t.Fatalf("folded = %q, want %q", folded, "Jose!")
+	if folded != "Zqe!" {
+		t.Fatalf("folded = %q, want %q", folded, "Zqe!")
 	}
-	if orig := in[starts[0]:ends[3]]; orig != "Jose\u0301" {
-		t.Errorf("original span for \"Jose\" = %q, want %q", orig, "Jose\u0301")
+	if orig := in[starts[0]:ends[2]]; orig != "Zqe\u0301" {
+		t.Errorf("original span for \"Zqe\" = %q, want %q", orig, "Zqe\u0301")
 	}
-	if tail := in[ends[3]:]; tail != "!" {
+	if tail := in[ends[2]:]; tail != "!" {
 		t.Errorf("remaining tail = %q, want %q", tail, "!")
+	}
+
+	// Verify embedded zero-width format characters are included in the original span.
+	zw := "Zq\u200Bda!"
+	zfolded, zstarts, zends := FoldWithOffsets(zw)
+	if zfolded != "Zqda!" {
+		t.Fatalf("zfolded = %q, want %q", zfolded, "Zqda!")
+	}
+	if orig := zw[zstarts[0]:zends[3]]; orig != "Zq\u200Bda" {
+		t.Errorf("original span for \"Zqda\" = %q, want %q", orig, "Zq\u200Bda")
+	}
+	if tail := zw[zends[3]:]; tail != "!" {
+		t.Errorf("remaining tail = %q, want %q", tail, "!")
+	}
+
+	// Verify the 10 newer Unicode base mappings from main are preserved in accentBase.
+	for _, r := range []rune{0xA7F1, 0x105C9, 0x105E4, 0x11383, 0x11385, 0x1138E, 0x11391, 0x16D68, 0x16D69, 0x16D6A} {
+		if accentBase[r] == "" {
+			t.Errorf("accentBase missing U+%04X", r)
+		}
 	}
 }

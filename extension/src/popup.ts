@@ -2363,7 +2363,7 @@ $("#save").onclick = async () => {
   if (!bankReady) return;
   const done = busy($("#save") as HTMLButtonElement | null, "Saving…", () => !bankReady);
   try {
-    const r = await toFrames<CaptureReply>({ type: "capture" }, { registered });
+    const r = await toFrames<CaptureReply>({ type: "capture" }, { registered, idempotent: false });
     const c = sumCaptures(r);
     if (c.refused && c.added + c.updated === 0) {
       status(`Not saved: ${c.refused}` + notAnswered(r), "warn");

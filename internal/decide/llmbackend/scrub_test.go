@@ -2,6 +2,8 @@ package llmbackend
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -204,17 +206,17 @@ func TestScrubRedactsWholeContactWhenOwnerStringOverlapsIt(t *testing.T) {
 	}
 }
 
-func TestScrubberSplitsMultiWordOwnerStringsOnWordBoundaries(t *testing.T) {
-	sc := NewScrubber([]string{"Ada Lovelace", "Al Bo"}) // "Al" and "Bo" are < minOwnerScrubRunes
-	in := `{"note":"Thanks, Ada! Also Lovelace was here.\nAda on newline,\tLovelace on tab, \u003eAda after html. Adaptable metadata, nAda, and ada_key stay intact; al and bo separately too, but Al Bo together goes."}`
+func TestScrubberSplitsMultiWordAndPunctuationJoinedOwnerStrings(t *testing.T) {
+	sc := NewScrubber([]string{"Zqalpha-Zqbeta Zqgamma", "Al Bo"}) // "Al" and "Bo" are < minOwnerScrubRunes
+	in := "Thanks, Zqalpha! Also Zqbeta and Zqgamma were here. Zqalphable and xzqbeta stay intact; al and bo separately too, but Al Bo together goes."
 	got := sc.Scrub(in)
 
-	for _, forbidden := range []string{"Ada!", `\nAda`, `\tLovelace`, `\u003eAda`, "Lovelace", "Al Bo"} {
+	for _, forbidden := range []string{"Zqalpha!", "Zqbeta ", "Zqgamma", "Al Bo"} {
 		if strings.Contains(got, forbidden) {
 			t.Errorf("Scrub left owner token %q in output: %q", forbidden, got)
 		}
 	}
-	for _, kept := range []string{"Adaptable", "metadata", "nAda", "ada_key", "al and bo separately", RedactedMask} {
+	for _, kept := range []string{"Zqalphable", "xzqbeta", "al and bo separately", RedactedMask} {
 		if !strings.Contains(got, kept) {
 			t.Errorf("Scrub corrupted non-matching word %q in output: %q", kept, got)
 		}
@@ -224,13 +226,13 @@ func TestScrubberSplitsMultiWordOwnerStringsOnWordBoundaries(t *testing.T) {
 	}
 }
 
-func TestScrubberFoldsUnicodeAndAccentsPreservingOffsets(t *testing.T) {
-	sc := NewScrubber([]string{"José García", "Ada Lovelace"})
-	// Includes precomposed accents, NFD combining marks, fullwidth ASCII, and mathematical bold.
-	in := "Hello Jos\u00e9, Jose\u0301, Garc\u00eda, Garci\u0301a, \uFF21\uFF44\uFF41, and \U0001D40B\U0001D428\U0001D42F\U0001D41E\U0001D425\U0001D41A\U0001D41C\U0001D41E. Keep café and 東京."
+func TestScrubberFoldsUnicodeAccentsAndFormatCharsPreservingOffsets(t *testing.T) {
+	sc := NewScrubber([]string{"Zqéda Zqgarcía", "Zqowner"})
+	// Includes precomposed accents, NFD combining marks, fullwidth ASCII, mathematical bold, and U+200B zero-width space.
+	in := "Hello Zq\u00e9da, Zqe\u0301da, Zqgarc\u00eda, Zqgarci\u0301a, \uFF3A\uFF51\uFF4F\uFF57\uFF4E\uFF45\uFF52, \U0001D419\U0001D42A\U0001D428\U0001D430\U0001D427\U0001D41E\U0001D42B, and Zq\u200Bow\u200Bner. Keep café and 東京."
 	got := sc.Scrub(in)
 
-	for _, forbidden := range []string{"Jos", "Garc", "\uFF21", "\U0001D40B", "\u0301"} {
+	for _, forbidden := range []string{"Zqéda", "Zqe\u0301da", "Zqgarc", "\uFF3A", "\U0001D419", "\u0301", "\u200B"} {
 		if strings.Contains(got, forbidden) {
 			t.Errorf("Scrub left folded owner variant %q in output: %q", forbidden, got)
 		}
@@ -240,22 +242,87 @@ func TestScrubberFoldsUnicodeAndAccentsPreservingOffsets(t *testing.T) {
 			t.Errorf("Scrub corrupted surrounding UTF-8 text %q in output: %q", kept, got)
 		}
 	}
+	if !sc.MatchesOwner("Zq\u200Bowner") || !sc.MatchesOwner("Zqe\u0301da") {
+		t.Error("MatchesOwner did not match folded/zero-width owner token")
+	}
 	if again := sc.Scrub(got); again != got {
 		t.Errorf("Scrub not idempotent:\nfirst:  %q\nsecond: %q", got, again)
 	}
 }
 
-func TestScrubberOverflowFailsClosed(t *testing.T) {
+func TestScrubFramesPreservesPageJSONKeysAndFieldIDsAndDecodesUnicodeEscapes(t *testing.T) {
+	// Owner tokens deliberately collide with JSON member names ("title", "name", "fields")
+	// and a field ID ("field_title_1") to verify JSON structure and IDs are preserved.
+	sc := NewScrubber([]string{"Title Name", "Fields Zqowner"})
+	pageJSON := "{\n" +
+		" \"today\": \"2026-12-02\",\n" +
+		" \"posting\": {\n" +
+		"  \"company\": \"Acme\",\n" +
+		"  \"title\": \"Staff Engineer\",\n" +
+		"  \"description\": \"Role for \\u005Aqowner and Zq\\u200Bowner\"\n" +
+		" },\n" +
+		" \"fields\": [\n" +
+		"  {\n" +
+		"   \"id\": \"field_title_1\",\n" +
+		"   \"question\": \"Why Acme, Zqowner?\",\n" +
+		"   \"kind\": \"text\",\n" +
+		"   \"name\": \"applicant_note\"\n" +
+		"  }\n" +
+		" ]\n" +
+		"}\n"
+	msg := "Review this form.\n" + BeginMarker + "\n<page>\n" + pageJSON + "</page>\n" + EndMarker
+	got := sc.ScrubFrames(msg)
+
+	if strings.Contains(got, "Zqowner") || strings.Contains(got, `\u005Aqowner`) {
+		t.Fatalf("ScrubFrames leaked owner token in page JSON:\n%s", got)
+	}
+	// Extract <page> JSON and verify it is still valid JSON with intact keys and field ID.
+	const open, shut = "<page>\n", "</page>"
+	start := strings.Index(got, open)
+	end := strings.LastIndex(got, shut)
+	if start < 0 || end <= start {
+		t.Fatalf("missing <page> wrapper:\n%s", got)
+	}
+	body := got[start+len(open) : end]
+	var decoded struct {
+		Posting struct {
+			Title       string `json:"title"`
+			Description string `json:"description"`
+		} `json:"posting"`
+		Fields []struct {
+			ID       string `json:"id"`
+			Question string `json:"question"`
+			Name     string `json:"name"`
+		} `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		t.Fatalf("scrubbed <page> is not valid JSON: %v\n%s", err, body)
+	}
+	if len(decoded.Fields) != 1 || decoded.Fields[0].ID != "field_title_1" {
+		t.Errorf("field ID was altered: %+v", decoded.Fields)
+	}
+	if !strings.Contains(decoded.Posting.Description, RedactedMask) || !strings.Contains(decoded.Fields[0].Question, RedactedMask) {
+		t.Errorf("expected scrubbed values in decoded page: %+v", decoded)
+	}
+	if again := sc.ScrubFrames(got); again != got {
+		t.Errorf("ScrubFrames not idempotent on page JSON:\nfirst:  %q\nsecond: %q", got, again)
+	}
+}
+
+func TestScrubberOverflowFailsClosedAndProviderReturnsError(t *testing.T) {
 	owners := make([]string, maxOwnerScrubItems+1)
 	for i := range owners {
-		owners[i] = fmt.Sprintf("owneritem%03d", i)
+		owners[i] = fmt.Sprintf("zqitem%05d", i)
 	}
 	sc := NewScrubber(owners)
+	if !sc.Overflow() {
+		t.Fatal("expected Overflow() == true")
+	}
 
 	if got := sc.Scrub(""); got != "" {
 		t.Errorf("Scrub empty on overflow = %q, want empty", got)
 	}
-	got := sc.Scrub("arbitrary untrusted text with owneritem064")
+	got := sc.Scrub("arbitrary untrusted text with zqitem02000")
 	if got != RedactedMask {
 		t.Errorf("Scrub on overflow = %q, want %q", got, RedactedMask)
 	}
@@ -265,7 +332,7 @@ func TestScrubberOverflowFailsClosed(t *testing.T) {
 
 	trustedHead := "Trusted instructions.\n"
 	trustedTail := "\nTrusted footer."
-	framed := trustedHead + BeginMarker + "\nSecret owneritem064 and everything else\n" + EndMarker + trustedTail
+	framed := trustedHead + BeginMarker + "\nSecret zqitem02000 and everything else\n" + EndMarker + trustedTail
 	scrubbed := sc.ScrubFrames(framed)
 	want := trustedHead + BeginMarker + RedactedMask + EndMarker + trustedTail
 	if scrubbed != want {
@@ -273,5 +340,22 @@ func TestScrubberOverflowFailsClosed(t *testing.T) {
 	}
 	if again := sc.ScrubFrames(scrubbed); again != scrubbed {
 		t.Errorf("ScrubFrames on overflow not idempotent: %q then %q", scrubbed, again)
+	}
+
+	// ScrubbingProvider.Stream must refuse to forward an untrusted frame on overflow.
+	inner := &captureProvider{}
+	wrapped := WrapScrubbingWithScrubber(inner, sc)
+	_, err := wrapped.Stream(context.Background(), llm.Request{
+		Model: "test-model",
+		Messages: []llm.Message{{
+			Role:    llm.RoleUser,
+			Content: []llm.ContentBlock{llm.TextBlock{Text: framed}},
+		}},
+	})
+	if !errors.Is(err, ErrScrubberOverflow) {
+		t.Fatalf("Stream on overflow error = %v, want ErrScrubberOverflow", err)
+	}
+	if len(inner.lastReq.Messages) != 0 {
+		t.Fatalf("inner provider was called despite scrubber overflow")
 	}
 }

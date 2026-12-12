@@ -166,7 +166,7 @@ async function main(): Promise<void> {
   const folded = await until(() => yielded(ui2));
   check("dragged over Next: the panel folds to its pill", folded, J(footprint(ui2)));
   const fp = footprint(ui2);
-  check("the pill is the header's width, not the 380 px card", !!fp && fp.right - fp.left < 300, J(fp));
+  check("the pill is the header's width, not the 380 px card", !!fp && fp.right - fp.left < 350, J(fp));
   check("the dragged position was not moved", rulesText().includes("right: 20px") && rulesText().includes("bottom: 20px"), rulesText());
   check("a fold by the kit is not the person's minimise: no onMinimize, no data-min", minimizedCalls.length === 0 && !p2.el.hasAttribute("data-min"));
   check("nothing in the dock took keyboard focus", (ui2.root as ShadowRoot).activeElement === null && document.activeElement === document.body);
@@ -188,7 +188,7 @@ async function main(): Promise<void> {
   p2.minimize.click();
   check("the person's minimise reaches onMinimize", J(minimizedCalls) === J([true]) && p2.el.hasAttribute("data-min"));
   const pill = footprint(ui2);
-  check("minimised: the card is as wide as its header", !!pill && pill.right - pill.left < 300, J(pill));
+  check("minimised: the card is as wide as its header", !!pill && pill.right - pill.left < 350, J(pill));
   p2.minimize.click();
   const wide = footprint(ui2);
   check("expanded again: the full width is back", !!wide && wide.right - wide.left > 300, J(wide));

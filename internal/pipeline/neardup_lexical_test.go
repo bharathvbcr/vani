@@ -117,6 +117,9 @@ func TestNearDupNormalizedRoleTitle(t *testing.T) {
 			{"new grad vs non-grad", "New Grad Software Engineer", "Software Engineer"},
 			{"clearance vs none", "Software Engineer (TS/SCI)", "Software Engineer"},
 			{"secret vs top secret", "Software Engineer (Secret)", "Software Engineer (Top Secret)"},
+			{"onsite vs remote prefix", "Onsite: Software Engineer", "Remote: Software Engineer"},
+			{"hybrid vs onsite prefix", "[Hybrid] Software Engineer", "Onsite: Software Engineer"},
+			{"chained urgent remote vs onsite tail", "Software Engineer - On-Site", "URGENT: Remote: Software Engineer"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				l := openLedger(t)
@@ -160,6 +163,17 @@ func TestNearDupExcerptContainmentAndBoilerplateDefense(t *testing.T) {
 		rep := annotate(t, l, t1, NearDupOptions{})
 		if rep.Duplicates != 0 || rep.ExcerptFolds != 0 {
 			t.Fatalf("opening-only excerpt folded: %+v", rep)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+	})
+
+	t.Run("excerpt rejects differing remote scopes at same city", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Austin, TX; Remote - Europe", fullEmp, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Austin, TX; Remote - US", body, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.ExcerptFolds != 0 {
+			t.Fatalf("differing remote scopes excerpt folded unexpectedly: %+v", rep)
 		}
 		wantStatus(t, l, copyK, posting.Digested)
 	})
@@ -248,6 +262,7 @@ func TestNearDupStaffingAgencyTextFirstMatch(t *testing.T) {
 		}{
 			{"cross-country US vs CA", "Austin, TX", "Senior Software Engineer", "Toronto, Canada", jd},
 			{"unplaceable region vs named country", "Berlin, Germany", "Senior Software Engineer", "Europe", jd},
+			{"remote europe vs remote us", "Remote - Europe", "Senior Software Engineer", "Remote - US", jd},
 			{"conflicting US cities", "Austin, TX", "Senior Software Engineer", "Seattle, WA", jd},
 			{"conflicting seniority", "Austin, TX", "Staff Software Engineer", "Austin, TX", jd},
 			{"overlap under 0.90", "Austin, TX", "Senior Software Engineer", "Austin, TX", shares(70, 120)},
@@ -280,6 +295,125 @@ func TestNearDupStaffingAgencyTextFirstMatch(t *testing.T) {
 			t.Fatalf("wide boilerplate bucket was not dropped: %+v", rep)
 		}
 		wantStatus(t, l, copyK, posting.Digested)
+	})
+
+	t.Run("full-text agency probe retries after ineligible or non-matching first-window hits", func(t *testing.T) {
+		wrapper := words("wrapper", 420) // > 4 KiB
+		employerJD := words("duty", 120)
+		boardDesc := wrapper + employerJD
+		// First-window distractor shares wrapper words with the board's opening
+		// (> 5 words so it produces shared 5-word shingles in the 4 KiB window),
+		// but has completely different body text.
+		distractorDesc := words("wrapper", 120) + words("other", 80)
+
+		for _, tc := range []struct {
+			name         string
+			distractorCo string
+		}{
+			{"same-company wrapper hit", "Apex Staffing Partners"},
+			{"unrelated-company wrapper hit", "OtherCo"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				ndPut(t, l, boardKey(t, "gh", "1"), tc.distractorCo, "Senior Software Engineer", "Austin, TX", distractorDesc, t0, posting.Digested)
+				own := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Senior Software Engineer", "Austin, TX", employerJD, t0.Add(time.Second), posting.Digested)
+				copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Austin, TX", boardDesc, t1, posting.Digested)
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantDuplicate(t, l, copyK, own)
+				r := wantStatus(t, l, copyK, posting.Duplicate)
+				if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit {
+					t.Fatalf("method = %q, want %q", r.Annotations[AnnDupMethod], DupMethodBoardTextFit)
+				}
+				rerunWritesNothing(t, l, NearDupOptions{})
+			})
+		}
+	})
+
+	t.Run("unrelated companies with identical templated text do not fold without agency or employer evidence", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Globex Labs", "Senior Software Engineer", "Austin, TX", jd, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+			t.Fatalf("unrelated company folded without agency evidence: %+v", rep)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("board posting naming the employer folds with board-text-fit and AgencyFolds", func(t *testing.T) {
+		l := openLedger(t)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Globex Labs", "Senior Software Engineer", "Austin, TX", "Our client Acme is hiring. "+jd, t1, posting.Digested)
+
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+			t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+		}
+		wantDuplicate(t, l, copyK, own)
+		r := rec(t, l, copyK)
+		if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit || !strings.Contains(r.Annotations[AnnDupWidened], "agency") {
+			t.Fatalf("annotations %v, want method=%q widened containing agency", r.Annotations, DupMethodBoardTextFit)
+		}
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("generic or short single-word employer names do not create false agency evidence", func(t *testing.T) {
+		for _, empCo := range []string{"Go", "Core", "Cloud", "Data", "Global Services"} {
+			t.Run(empCo, func(t *testing.T) {
+				l := openLedger(t)
+				desc := "We build " + strings.ToLower(empCo) + " infrastructure. " + jd
+				ndPut(t, l, boardKey(t, "gh", "1"), empCo, "Senior Software Engineer", "Austin, TX", desc, t0, posting.Digested)
+				copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Globex Labs", "Senior Software Engineer", "Austin, TX", desc, t1, posting.Digested)
+
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+					t.Fatalf("generic employer %q created false agency fold: %+v", empCo, rep)
+				}
+				wantStatus(t, l, copyK, posting.Digested)
+			})
+		}
+	})
+
+	t.Run("agency containment rejects unnamed locations and opening-only templates", func(t *testing.T) {
+		t.Run("unnamed board location rejected for containment", func(t *testing.T) {
+			l := openLedger(t)
+			ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Remote", words("agencywrap", 80)+jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+				t.Fatalf("unnamed location folded via agency containment: %+v", rep)
+			}
+			wantStatus(t, l, copyK, posting.Digested)
+		})
+
+		t.Run("both unnamed locations rejected for containment", func(t *testing.T) {
+			l := openLedger(t)
+			ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Remote", jd, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Remote", words("agencywrap", 80)+jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+				t.Fatalf("both unnamed locations folded via agency containment: %+v", rep)
+			}
+			wantStatus(t, l, copyK, posting.Digested)
+		})
+
+		t.Run("opening-only template rejected for agency containment", func(t *testing.T) {
+			l := openLedger(t)
+			opening := words("templateintro", 150)
+			empDesc := opening + words("distinctbody", 200)
+			ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", empDesc, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Austin, TX", opening, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+				t.Fatalf("opening-only template folded via agency containment: %+v", rep)
+			}
+			wantStatus(t, l, copyK, posting.Digested)
+		})
 	})
 }
 
