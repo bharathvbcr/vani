@@ -1,6 +1,6 @@
 // Background service worker: the single writer to the answer bank, and the
 // keyboard shortcut. It makes no network requests.
-import { createLock } from "./guards";
+import { createLock, isRecord } from "./guards";
 import { type Answer, type Bank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
@@ -15,7 +15,9 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, senderContext } from "./messages";
+import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
+import { loadReviewContacts, readGet } from "./contacts";
+import { bankIdentifyingWords } from "./privacy";
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -25,7 +27,7 @@ import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
-import { budgeted } from "./nativewait";
+import { askWithin, budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import {
   CONFIRM_WAIT_MS,
@@ -121,6 +123,25 @@ function contactsImported(reply: unknown): boolean {
   const r = replyRecord(reply);
   if (r === null || typeof r.code === "string" || typeof r.error === "string") return false;
   return Array.isArray(r.stored) ? r.stored.length > 0 : r.stored === true;
+}
+
+const CONTAINMENT_CONTACTS_BUDGET_MS = 15_000;
+
+/**
+ * Load Jarvis catalog contacts at the background trust boundary using only `contacts.get`.
+ * Fails closed when Jarvis is configured and unreachable; returns `{ ok: true, contacts: {} }` when Jarvis is absent.
+ */
+async function loadBackgroundContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
+  const until = Date.now() + CONTAINMENT_CONTACTS_BUDGET_MS;
+  return loadReviewContacts(async key => {
+    if (contactsUnsupported) return readGet(contactsUnsupported);
+    const reply = await askWithin(until, budgetMs => {
+      const call = budgeted(native, budgetMs);
+      return call({ op: "contacts", request: { op: "get", key } }, 8_000);
+    });
+    if (isContactsUnsupported(reply)) contactsUnsupported = reply;
+    return readGet(reply);
+  });
 }
 
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -313,19 +334,20 @@ async function popupResumePreview(key: string | undefined, tabId: number | undef
   return opened;
 }
 
+const sessionStore = <T extends Record<string, unknown>>(key: string) => chrome.storage.session
+  ? {
+    load: async () => {
+      const r = (await chrome.storage.session!.get(key))[key];
+      return (isRecord(r) ? r : {}) as T;
+    },
+    save: (v: T) => chrome.storage.session!.set({ [key]: v }),
+  }
+  : undefined;
+
 // Offers to mark a job Applied are kept per tab in chrome.storage.session, so a stopped
 // worker still has them when the confirmation page loads (memory only where that API is
 // missing). Nothing is ever marked unasked.
-const OFFERS_KEY = "vani.appliedOffers";
-const offerStore: OfferStore | undefined = chrome.storage.session
-  ? {
-    load: async () => {
-      const r = (await chrome.storage.session!.get(OFFERS_KEY))[OFFERS_KEY];
-      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, StoredOffer> : {};
-    },
-    save: offers => chrome.storage.session!.set({ [OFFERS_KEY]: offers }),
-  }
-  : undefined;
+const offerStore: OfferStore | undefined = sessionStore<Record<string, StoredOffer>>("vani.appliedOffers");
 /** Every jobFind of this worker (the panel's row, the resume offer's key, the Submit signal) goes through one lookup per page. Exported for the tests to clear. */
 const rawFindCache = createFindCache({ native: url => native({ op: "jobFind", url }) });
 
@@ -492,16 +514,7 @@ async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise
 
 // Pending/unconfirmed explicit submit records per tab in chrome.storage.session so full-page
 // HTTP POST redirects and MV3 service worker restarts stay coordinated and auto-expire cleanly.
-const SUBMIT_PENDING_KEY = "vani.submitPending";
-const submitStore: SubmitStore | undefined = chrome.storage.session
-  ? {
-    load: async () => {
-      const r = (await chrome.storage.session!.get(SUBMIT_PENDING_KEY))[SUBMIT_PENDING_KEY];
-      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, SubmitRecord> : {};
-    },
-    save: records => chrome.storage.session!.set({ [SUBMIT_PENDING_KEY]: records }),
-  }
-  : undefined;
+const submitStore: SubmitStore | undefined = sessionStore<Record<string, SubmitRecord>>("vani.submitPending");
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
 
@@ -509,6 +522,8 @@ export const submitTracker = createSubmitTracker({ store: submitStore });
 const tabLoading = new Set<number>();
 /** Active popup submitPage requests waiting for a tab's post-redirect document to finish loading. */
 const pendingSubmitWaiters = new Map<number, () => void>();
+/** Deduplicates concurrent post-redirect confirmation checks per tab (e.g. tabs.onUpdated + frameReady). */
+const inFlightConfirmChecks = new Map<number, Promise<{ sent: boolean; code?: string; detail?: string } | null>>();
 
 /**
  * Create the passive Mark Applied offer for a confirmed submission and ask the top frame
@@ -533,20 +548,44 @@ async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<
   return { shownInTop: false };
 }
 
-/** Check the loaded post-redirect document for visible confirmation text and resolve pending submit state. */
-async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+/** Check the loaded post-redirect frames for visible confirmation text and resolve pending submit state. */
+async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
   const rec = await submitTracker.get(tabId);
   if (!rec || rec.status !== "pending") return null;
+  const timeoutMs = POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
   let confirmed = false;
-  try {
-    const r = await toFrames<{ confirmed: boolean }>(
-      { type: "checkConfirm" },
-      { registered: async () => [0], tabId, frameId: 0, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS + 1_500 },
-    );
-    confirmed = r.answered.some(a => a.reply.confirmed === true);
-  } catch {
-    confirmed = false;
+
+  // Prioritize the recorded submitting frame first so iframe confirmations resolve without waiting on other frames.
+  if (rec.frameId !== undefined) {
+    try {
+      const primary = await toFrames<{ confirmed: boolean }>(
+        { type: "checkConfirm" },
+        { registered: async () => [rec.frameId!], tabId, frameId: rec.frameId, timeoutMs },
+      );
+      confirmed = primary.answered.some(a => a.reply.confirmed === true);
+    } catch {
+      confirmed = false;
+    }
   }
+
+  if (!confirmed) {
+    try {
+      const registered = await frameRegistry.list(tabId).catch((): number[] => []);
+      const others = [...new Set([...registered, 0])].filter(id => id !== rec.frameId);
+      if (others.length > 0) {
+        const results = await Promise.all(others.map(frameId =>
+          toFrames<{ confirmed: boolean }>(
+            { type: "checkConfirm" },
+            { registered: async () => [frameId], tabId, frameId, timeoutMs },
+          ).catch(() => null),
+        ));
+        confirmed = results.some(r => r?.answered.some(a => a.reply.confirmed === true) === true);
+      }
+    } catch {
+      confirmed = false;
+    }
+  }
+
   if (confirmed) {
     const done = await submitTracker.confirm(tabId);
     if (done) {
@@ -555,12 +594,22 @@ async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean;
     }
     return { sent: true };
   }
-  await submitTracker.markUnconfirmed(tabId);
+  await submitTracker.markUnconfirmed(tabId, rec.url, rec.tabURL, rec.frameId);
   return {
     sent: false,
     code: "unconfirmed",
     detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again.",
   };
+}
+
+function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+  const existing = inFlightConfirmChecks.get(tabId);
+  if (existing) return existing;
+  const p = runPostRedirectConfirm(tabId).finally(() => {
+    if (inFlightConfirmChecks.get(tabId) === p) inFlightConfirmChecks.delete(tabId);
+  });
+  inFlightConfirmChecks.set(tabId, p);
+  return p;
 }
 
 async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string; error?: string }> {
@@ -585,16 +634,18 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
   try {
     const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
       { type: "submitPage", armed: true },
-      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000 },
+      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000, idempotent: false },
     );
     const sentReply = r.answered.map(a => a.reply).find(x => x?.sent === true);
     if (sentReply) return { sent: true };
 
     const pending = await submitTracker.get(tabId);
     if (pending?.status === "pending") {
-      // The frame clicked Submit and unloaded during a full-page HTTP POST redirect.
-      const remaining = Math.max(250, pending.expires - Date.now());
-      if (!loadCompleted) {
+      // The frame clicked Submit and unloaded during a full-page or iframe HTTP POST redirect.
+      // Wait up to waitUntil (strictly before expires) so slow redirects still transition to unconfirmed.
+      const deadline = pending.waitUntil ?? pending.expires;
+      const remaining = Math.max(0, deadline - Date.now());
+      if (!loadCompleted && remaining > 0) {
         await new Promise<void>(resolve => {
           const timer = setTimeout(resolve, remaining);
           wakeWaiter = () => { clearTimeout(timer); resolve(); };
@@ -637,110 +688,78 @@ function ingested(reply: unknown): unknown {
 const applied = createBroker({ native: brokerNative, store: offerStore });
 
 // The frames of each tab whose content script started, for the popup to ask one by one (frames.ts).
-const FRAMES_KEY = "vani.frames";
 const frameRegistry = createFrameRegistry({
-  store: chrome.storage.session
-    ? {
-      load: async () => {
-        const r = (await chrome.storage.session!.get(FRAMES_KEY))[FRAMES_KEY];
-        return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Awaited<ReturnType<FrameStore["load"]>> : {};
-      },
-      save: v => chrome.storage.session!.set({ [FRAMES_KEY]: v }),
-    }
-    : undefined,
+  store: sessionStore<Awaited<ReturnType<FrameStore["load"]>>>("vani.frames"),
 });
 
 // Frames whose bootContent was declined because a host was disabled; re-enabling the host injects them without a reload.
-const DEFERRED_BOOT_KEY = "vani.deferredBoot";
-interface DeferredTab { frames: Record<string, string[]>; at: number }
-function createDeferredBoot(store?: { load(): Promise<Record<string, DeferredTab>>; save(v: Record<string, DeferredTab>): Promise<void> }) {
-  let memory: Record<string, DeferredTab> = {};
-  const io = store ?? { load: async () => memory, save: async v => { memory = v; } };
+type DeferredTab = { frames: Record<string, string[]>; at: number };
+const deferredBoot = (() => {
+  const io = sessionStore<Record<string, DeferredTab>>("vani.deferredBoot");
+  const run = createLock();
+  const okId = (x: number) => Number.isInteger(x) && x >= 0;
   let cache: Record<string, DeferredTab> = {};
-  let chain: Promise<unknown> = Promise.resolve();
-  const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn, fn);
-    chain = next.catch(() => undefined);
-    return next;
-  };
-  const validId = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0;
-  async function read(): Promise<Record<string, DeferredTab>> {
-    let raw: unknown;
-    try { raw = await io.load(); } catch { raw = cache; }
+  const read = async (): Promise<Record<string, DeferredTab>> => {
+    let raw: unknown = cache;
+    if (io) try { raw = await io.load(); } catch {}
     const out: Record<string, DeferredTab> = {};
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
+    if (!isRecord(raw)) return out;
     for (const [k, v] of Object.entries(raw)) {
-      const e = v as Partial<DeferredTab> | null;
-      if (!e || typeof e.frames !== "object" || e.frames === null || Array.isArray(e.frames) || typeof e.at !== "number") continue;
+      if (!isRecord(v) || !isRecord(v.frames) || typeof v.at !== "number") continue;
       const frames: Record<string, string[]> = {};
-      for (const [f, hosts] of Object.entries(e.frames)) {
+      for (const [f, hosts] of Object.entries(v.frames)) {
         const fid = Number(f);
-        if (validId(fid) && Array.isArray(hosts)) {
+        if (okId(fid) && Array.isArray(hosts)) {
           const clean = hosts.filter((h): h is string => typeof h === "string" && h.length > 0);
-          if (clean.length > 0) frames[String(fid)] = clean;
+          if (clean.length) frames[String(fid)] = clean;
         }
       }
-      if (Object.keys(frames).length > 0) out[k] = { frames, at: e.at };
+      if (Object.keys(frames).length) out[k] = { frames, at: v.at };
     }
     return out;
-  }
-  async function write(m: Record<string, DeferredTab>): Promise<void> {
+  };
+  const write = async (m: Record<string, DeferredTab>) => {
     cache = Object.fromEntries(Object.entries(m).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_TABS));
-    try { await io.save(cache); } catch { /* the in-memory copy still serves this worker */ }
-  }
+    if (io) try { await io.save(cache); } catch {}
+  };
   return {
-    record: (tabId: number, frameId: number, hosts: readonly string[]): Promise<void> => serialize(async () => {
-      if (!validId(tabId) || !validId(frameId) || hosts.length === 0) return;
+    record: (tabId: number, frameId: number, hosts: readonly string[]) => run(async () => {
+      if (!okId(tabId) || !okId(frameId) || !hosts.length) return;
       const m = await read();
       const k = String(tabId);
-      const prev = m[k]?.frames ?? {};
-      const entries = Object.entries(prev).filter(([f]) => f !== String(frameId));
+      const entries = Object.entries(m[k]?.frames ?? {}).filter(([f]) => f !== String(frameId));
       entries.push([String(frameId), [...hosts]]);
       m[k] = { frames: Object.fromEntries(entries.slice(-MAX_FRAMES_PER_TAB)), at: Date.now() };
       await write(m);
     }),
-    forget: (tabId: number): Promise<void> => serialize(async () => {
-      if (!validId(tabId)) return;
-      const k = String(tabId);
+    forget: (tabId: number) => run(async () => {
+      if (!okId(tabId)) return;
       const m = await read();
-      if (!(k in m)) return;
-      delete m[k];
+      if (!(String(tabId) in m)) return;
+      delete m[String(tabId)];
       await write(m);
     }),
-    takeEnabled: (isDisabled: (hosts: readonly string[]) => boolean): Promise<Array<{ tabId: number; frameId: number }>> => serialize(async () => {
+    takeEnabled: (isDisabled: (hosts: readonly string[]) => boolean) => run(async () => {
       const m = await read();
       const ready: Array<{ tabId: number; frameId: number }> = [];
       let changed = false;
       for (const [tk, tab] of Object.entries(m)) {
         const tabId = Number(tk);
-        if (!validId(tabId)) continue;
+        if (!okId(tabId)) continue;
         for (const [fk, hosts] of Object.entries(tab.frames)) {
           const frameId = Number(fk);
-          if (!validId(frameId)) continue;
-          if (!isDisabled(hosts)) {
-            ready.push({ tabId, frameId });
-            delete tab.frames[fk];
-            changed = true;
-          }
+          if (!okId(frameId) || isDisabled(hosts)) continue;
+          ready.push({ tabId, frameId });
+          delete tab.frames[fk];
+          changed = true;
         }
-        if (Object.keys(tab.frames).length === 0) delete m[tk];
+        if (!Object.keys(tab.frames).length) delete m[tk];
       }
       if (changed) await write(m);
       return ready;
     }),
   };
-}
-const deferredBoot = createDeferredBoot(
-  chrome.storage.session
-    ? {
-      load: async () => {
-        const r = (await chrome.storage.session!.get(DEFERRED_BOOT_KEY))[DEFERRED_BOOT_KEY];
-        return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, DeferredTab> : {};
-      },
-      save: v => chrome.storage.session!.set({ [DEFERRED_BOOT_KEY]: v }),
-    }
-    : undefined,
-);
+})();
 
 /** Send to every frame of the active tab that runs Vani: the keyboard shortcut here, and the live check (test/live-bg.ts). */
 export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanOut<T>> {
@@ -754,14 +773,61 @@ export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanO
  * fillSettled clears a frame that did write, and top-level navigation or closing the tab clears the gate.
  */
 
-type FillGate = { pending: Set<number>; sealed: boolean };
+/** Hard upper bound on a fill gate (well above FRAME_REPLY_MS) so an unreachable frame can never hold a tab gate indefinitely. */
+export const FILL_GATE_TTL_MS = 120_000;
+
+type FillGate = { pending: Set<number>; sealed: boolean; createdAt: number; probing?: Promise<void> };
 const fillGates = new Map<number, FillGate>();
 
+function isFillGateExpired(gate: FillGate, now = Date.now()): boolean {
+  return now - gate.createdAt >= FILL_GATE_TTL_MS;
+}
+
 function claimFillGate(tabId: number): FillGate | null {
-  if (!Number.isInteger(tabId) || tabId < 0 || fillGates.has(tabId)) return null;
-  const gate: FillGate = { pending: new Set(), sealed: false };
+  if (!Number.isInteger(tabId) || tabId < 0) return null;
+  const existing = fillGates.get(tabId);
+  if (existing) {
+    if (!isFillGateExpired(existing)) return null;
+    fillGates.delete(tabId);
+  }
+  const gate: FillGate = { pending: new Set(), sealed: false, createdAt: Date.now() };
   fillGates.set(tabId, gate);
   return gate;
+}
+
+/**
+ * On-demand liveness probe against pending frames of a sealed gate before refusing a new fill with FILL_BUSY.
+ * Settles any frame that is gone, transport-failed, or reports `shown: false`. Frames that are still actively
+ * filling (`shown: true`), time out, or return an unrecognized reply remain protected.
+ */
+async function probeSealedGate(tabId: number, gate: FillGate): Promise<void> {
+  if (gate.probing) return gate.probing;
+  const ids = [...gate.pending];
+  if (ids.length === 0) {
+    clearFillGate(tabId, gate);
+    return;
+  }
+  const probe = (async () => {
+    try {
+      const r = await fanOut(
+        ids,
+        frameId => chrome.tabs.sendMessage(tabId, { type: "stillFilling" } satisfies ToContent, { frameId }),
+        (x: unknown): x is { shown: boolean } => ACCEPT.stillFilling(x),
+        STILL_FILLING_MS,
+      );
+      for (const id of r.gone) settleFillFrame(tabId, id, gate);
+      for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
+      for (const a of r.answered) {
+        if (a.reply.shown === false) settleFillFrame(tabId, a.frameId, gate);
+      }
+    } catch { /* a probe error never clears a live gate */ }
+  })();
+  gate.probing = probe;
+  try {
+    await probe;
+  } finally {
+    if (gate.probing === probe) gate.probing = undefined;
+  }
 }
 
 function armFillFrames(tabId: number, gate: FillGate, frameIds: readonly number[]): void {
@@ -862,11 +928,13 @@ async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, tim
       registered: id => frameRegistry.list(id),
       tabId,
       timeoutMs,
+      idempotent: false,
       beforeAsk: ids => armFillFrames(tabId, gate, ids),
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...msg, reopen: id === reopenFrame }) }),
     });
     for (const id of r.gone) settleFillFrame(tabId, id, gate);
     for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
+    for (const id of r.replyFailed) settleFillFrame(tabId, id, gate);
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
@@ -880,8 +948,15 @@ async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, tim
 }
 
 async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply> | { error: string }> {
-  const gate = claimFillGate(tabId);
-  if (!gate) return { error: FILL_BUSY };
+  let gate = claimFillGate(tabId);
+  if (!gate) {
+    const existing = fillGates.get(tabId);
+    if (existing?.sealed) {
+      await probeSealedGate(tabId, existing);
+      gate = claimFillGate(tabId);
+    }
+    if (!gate) return { error: FILL_BUSY };
+  }
   try {
     return await dispatchFill(tabId, gate, msg, timeoutMs, reopenFrame);
   } catch (e) {
@@ -1194,20 +1269,48 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "draft": {
       // Messages cross a trust boundary (a compromised page can't send these,
-      // but a buggy content script can): re-check the shape here and scrub
-      // contact-shaped tokens before leaving the browser.
+      // but a buggy content script can): re-check the shape here and enforce
+      // bank + Jarvis identifying-word scrubbing before leaving the browser.
+      let held: Bank;
+      try {
+        held = await loadBank();
+      } catch {
+        return { ok: false, code: "unavailable", error: "Draft cancelled: could not read your saved answers." };
+      }
+      const loadedContacts = await loadBackgroundContacts();
+      if (!loadedContacts.ok) {
+        return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
+      }
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
       const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
       const r = await draft(safe.question, safe.job,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
-        typeof msg.attempt === "number" ? msg.attempt : 0);
+        typeof msg.attempt === "number" ? msg.attempt : 0,
+        held,
+        loadedContacts.contacts);
       // The user sees our explanation; the host's own text is kept only where it adds detail.
-      if (!r.ok && r.code !== "provider" && r.code !== "bad_request") return { ...r, error: draftHelp(r) };
+      if (!r.ok && r.code !== "provider" && r.code !== "bad_request" && r.code !== "unavailable") return { ...r, error: draftHelp(r) };
       return r;
     }
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
+      if (msg.kind === "draft" || msg.kind === "suggest") {
+        let held: Bank;
+        try {
+          held = await loadBank();
+        } catch {
+          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your saved answers.`, code: "unavailable" };
+        }
+        const loadedContacts = await loadBackgroundContacts();
+        if (!loadedContacts.ok) {
+          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
+        }
+        const idents = bankIdentifyingWords(held, loadedContacts.contacts);
+        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
+        if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
+        return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request });
+      }
       return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) });
     }
     case "jobPoll":
@@ -1298,7 +1401,19 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // Only a content script is in a frame; the popup has no tab and no frameId.
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      settleFillFrame(ctx.tabId, ctx.frameId);
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
+      // If a submit is pending on this tab (e.g. an embedded ATS iframe reloaded inside a static host page),
+      // wake an active waiter or check confirmation directly (e.g. after popup close or MV3 worker restart).
+      const pending = await submitTracker.get(ctx.tabId);
+      if (pending?.status === "pending") {
+        const waiter = pendingSubmitWaiters.get(ctx.tabId);
+        if (waiter) {
+          waiter();
+        } else {
+          void checkPostRedirectConfirm(ctx.tabId).catch(() => undefined);
+        }
+      }
       return { ok: true };
     }
     case "frames": {
@@ -1439,7 +1554,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "submitBegin": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return { ok: false, code: "bad_request", detail: url.error };
-      return submitTracker.begin(ctx.tabId, url, ctx.tabURL);
+      return submitTracker.begin(ctx.tabId, url, ctx.tabURL, ctx.frameId);
     }
     case "submitConfirm": {
       const url = pageURL(ctx, msg);
@@ -1448,7 +1563,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true, shownInTop };
     }
     case "submitUnconfirmed": {
-      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL);
+      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL, ctx.frameId);
       return { ok: true };
     }
     case "submitClear": {
@@ -1474,7 +1589,9 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         pdf: msg.pdf,
         pickedAt: msg.pickedAt.slice(0, 40),
       }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
-      return { outcomes: mergeFill(r) };
+      return r.transportFailed.length > 0
+        ? { outcomes: mergeFill(r), transportFailed: r.transportFailed, failed: r.failed }
+        : { outcomes: mergeFill(r) };
     }
     default:
       // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.

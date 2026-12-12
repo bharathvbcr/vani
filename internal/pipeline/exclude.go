@@ -133,24 +133,58 @@ func ApplyExclusions(ctx context.Context, l ledger.Ledger, now time.Time, p Drop
 	for range ch.Unread {
 		fo.Note(CauseLocationUnreadable)
 	}
-	evs := make([]ledger.Event, 0, len(ch.Drop)+len(ch.Reopen))
+	drops := make([]ledger.Event, 0, len(ch.Drop))
 	for i, r := range ch.Drop {
-		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: r.Key, Status: posting.Dropped,
+		drops = append(drops, ledger.Event{V: ledger.SchemaVersion, At: now, Key: r.Key, Status: posting.Dropped,
 			Annotations: map[string]string{AnnExcluded: ch.Reasons[i]}, Reason: ch.Reasons[i]})
 	}
-	for _, r := range letBack(&ch, recs, p, now, sc) {
-		evs = append(evs, reopenEvent(r, now, reasonExclusionDrop))
+	reopenRecs := letBack(&ch, recs, p, now, sc)
+	reopens := make([]ledger.Event, 0, len(reopenRecs))
+	for _, r := range reopenRecs {
+		reopens = append(reopens, reopenEvent(r, now, reasonExclusionDrop))
 	}
-	ch.Reopened = len(evs) - len(ch.Drop)
-	for len(evs) > 0 {
+	for len(drops) > 0 {
 		if err := ctx.Err(); err != nil {
 			return ch, err
 		}
-		n := min(len(evs), exclusionBatch)
-		if err := l.AppendBatch(ctx, evs[:n]); err != nil {
+		n := min(len(drops), exclusionBatch)
+		if err := l.AppendBatch(ctx, drops[:n]); err != nil {
 			return ch, err
 		}
-		evs = evs[n:]
+		drops = drops[n:]
+	}
+	for len(reopens) > 0 {
+		if err := ctx.Err(); err != nil {
+			return ch, err
+		}
+		n := min(len(reopens), exclusionBatch)
+		batch := reopens[:n]
+		if err := l.AppendBatch(ctx, batch); err != nil {
+			if ctx.Err() != nil || !errors.Is(err, ledger.ErrBodyUnavailable) {
+				return ch, err
+			}
+			// A refused reopen batch is all-or-nothing: retry it one event at a
+			// time so unreadable evicted records are skipped and counted while
+			// every readable reopen still commits.
+			for _, e := range batch {
+				if cerr := ctx.Err(); cerr != nil {
+					return ch, cerr
+				}
+				switch aerr := l.Append(ctx, e); {
+				case aerr != nil && ctx.Err() != nil:
+					return ch, ctx.Err()
+				case aerr == nil:
+					ch.Reopened++
+				case errors.Is(aerr, ledger.ErrBodyUnavailable):
+					ch.BodyUnavailable++
+				default:
+					return ch, aerr
+				}
+			}
+		} else {
+			ch.Reopened += n
+		}
+		reopens = reopens[n:]
 	}
 	return ch, nil
 }

@@ -39,7 +39,7 @@ const TOUCH_DEPTH = 64;
  */
 export const TRUST_WINDOW_MS = 1000;
 /** A target that can be a form control: only these cause a rescan when the last scan did not hold the target. */
-const FIELDISH = "input, select, textarea, [contenteditable], [role=combobox], [role=listbox], [role=radiogroup], [role=radio], [role=checkbox], [role=switch], [role=textbox], [role=spinbutton], [role=slider], [role=option]";
+const FIELDISH = "input, select, textarea, [contenteditable], [role=combobox], [role=listbox], [role=radiogroup], [role=radio], [role=checkbox], [role=switch], [role=textbox], [role=spinbutton], [role=slider], [role=option], [aria-pressed]";
 const ADVANCE = /\b(submit|apply|send application|next|continue|save|review)\b/i;
 const ADVANCE_ID = /(next|continue|submit|save)/i;
 
@@ -318,7 +318,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   // A Workday date is one too: it may take a keystroke in its own keydown handler and set the value from script with no input
   // event (H2), or set it from a calendar popup after a click elsewhere (H3), so it is read again at focusout and at the user's
   // flush. Another site's split date is not (as before).
-  const isWidget = (r: FieldRef): boolean => r.widget === "combobox" || workdayDate(r) || r.els.some(e => e.matches?.(WIDGET) === true);
+  const isWidget = (r: FieldRef): boolean => r.widget === "combobox" || r.widget === "aria-radio" || r.widget === "aria-checkbox" || workdayDate(r) || r.els.some(e => e.matches?.(WIDGET) === true);
   const operatedWidget = (r: FieldRef): boolean => isWidget(r) && r.els.some(e => operated.has(e));
 
   /** Fold one field into the pending set: a sensitive one is counted but never held, an emptied one is dropped. */
@@ -763,7 +763,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
       return;
     }
-    if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], input[type=radio], input[type=checkbox], label")) commitSoon(150, true);
+    if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], [aria-pressed], input[type=radio], input[type=checkbox], label")) commitSoon(150, true);
     // A date picked in a calendar popup outside its field (INFERRED for Workday's dateIcon popup, not read live): the click on the
     // day lands outside every field, so the date the person opened it from is re-read (snapshot reads operated widgets only).
     else if (wdTouched && t.closest("[role=dialog], [role=grid]")) commitSoon(150, true);
