@@ -464,7 +464,7 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	wd, err := workday.NewWith(d, workday.Options{
 		Stored:     storedFor,
 		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		DropListed: w.listedDropsFor(policy, pipeline.ListedLocationCaps{MayHaveExtraLocations: true, MayBeRemote: true}),
 		Report: func(b sources.Board, st workday.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, workdayFetch(st))
@@ -585,7 +585,7 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	wk, err := workable.NewWith(d, workable.Options{
 		Stored:     storedFor,
 		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		DropListed: w.listedDropsFor(policy, pipeline.ListedLocationCaps{MayHaveExtraLocations: true, MayBeRemote: true}),
 		Report: func(b sources.Board, st workable.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, workableFetch(st))
@@ -601,7 +601,7 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	tb, err := talentbrew.NewWith(d, talentbrew.Options{
 		Stored:     storedFor,
 		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		DropListed: w.listedDropsFor(policy, pipeline.ListedLocationCaps{MissingCountry: true, MayHaveExtraLocations: true, MayBeRemote: true}),
 		Report: func(b sources.Board, st talentbrew.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, talentBrewFetch(st))
@@ -669,9 +669,9 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// (re-read on their turn), new ones DropListed drops are never fetched, and
 	// at most bamboohr.MaxDetails detail requests go out per board per run.
 	srcs[posting.BambooHR] = bamboohr.NewWith(d, bamboohr.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:                storedFor,
+		Unusable:              unusable.has,
+		DropListedRemoteKnown: w.listedDropsBambooHR(policy),
 		Report: func(b sources.Board, st srcutil.DetailStats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, detailFetch(st))
