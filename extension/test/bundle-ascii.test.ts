@@ -30,12 +30,25 @@ describe("built bundles", () => {
   for (const dist of ["dist-chrome", "dist-safari"]) {
     test(`${dist} scripts are ASCII and parse under windows-1252`, () => {
       const files = readdirSync(join(root, dist)).filter(f => f.endsWith(".js"));
-      expect(files).toEqual(expect.arrayContaining(["background.js", "content.js", "popup.js"]));
+      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "popup.js"]));
       for (const f of files) {
         const bytes = readFileSync(join(root, dist, f));
         const high = bytes.findIndex(b => b > 0x7f);
         expect({ f, high }).toEqual({ f, high: -1 });
         expect({ f, err: parseAs1252(bytes) }).toEqual({ f, err: null });
+      }
+    });
+
+    test(`${dist} minified bundles stay under size ceilings`, () => {
+      const limits: Record<string, number> = {
+        "content.js": 520 * 1024,
+        "popup.js": 370 * 1024,
+        "background.js": 170 * 1024,
+        "content-boot.js": 2 * 1024,
+      };
+      for (const [file, maxBytes] of Object.entries(limits)) {
+        const size = readFileSync(join(root, dist, file)).byteLength;
+        expect({ dist, file, size, maxBytes, within: size <= maxBytes }).toEqual({ dist, file, size, maxBytes, within: true });
       }
     });
   }

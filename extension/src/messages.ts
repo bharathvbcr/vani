@@ -64,6 +64,8 @@ export type PageToBackground =
   | { type: "jobRow"; url?: string }
   /** The posting key Vani tracks the sender's page under (jobFind), to build a resume for that job; `{ key: null }` when none. */
   | { type: "jobKey"; url?: string }
+  /** A minimal frame bootstrap asks the background to inject content.js into the sender's own frame. */
+  | { type: "bootContent" }
   /** A content script started in the sender's frame (frames.ts): the frame is listed for the popup to ask. */
   | { type: "frameReady" }
   /** The registered frames of the sender's own tab. */
@@ -222,6 +224,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   jobKey: () => true,
   appliedMark: optTabId,
   appliedDismiss: optTabId,
+  bootContent: () => true,
   frameReady: () => true,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
@@ -367,6 +370,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   jobKey: PAGE,
   appliedMark: ANY,
   appliedDismiss: ANY,
+  bootContent: PAGE,
   frameReady: PAGE,
   frames: ANY,
   ingestJobs: ANY,
@@ -405,6 +409,11 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
     if (!PAGE_URL_TYPES.has(msg.type)) return refuse(`${key} from a page carries no url`);
     const sent = pageSentURL(msg, ctx);
     if ("error" in sent) return refuse(`${key} ${sent.error}`);
+  }
+  if (msg.type === "bootContent") {
+    if (ctx.tabId === undefined || !Number.isInteger(ctx.tabId) || ctx.tabId < 0 || ctx.frameId === undefined || !Number.isInteger(ctx.frameId) || ctx.frameId < 0) {
+      return refuse("bootContent requires a valid tab and frame");
+    }
   }
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
   if (msg.type === "ingestJobs") {

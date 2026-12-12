@@ -835,6 +835,19 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       void logActivity({ event: "import", counts: { answers, droppedSecret } });
       return { ok: true, answers, droppedSecret };
     }
+    case "bootContent": {
+      if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      if (ctx.hosts !== null) {
+        try {
+          const held = await loadBank();
+          if (ctx.hosts.some(h => hostDisabled(held, h))) return { ok: true, injected: false, disabled: true };
+        } catch {
+          // If the bank cannot be read yet, still inject content.js so the page can surface bank-unreadable UI.
+        }
+      }
+      await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["content.js"] });
+      return { ok: true, injected: true };
+    }
     case "frameReady": {
       // Only a content script is in a frame; the popup has no tab and no frameId.
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).

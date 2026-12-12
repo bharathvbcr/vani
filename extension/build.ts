@@ -74,7 +74,7 @@ async function readJson<T>(rel: string): Promise<T> {
 async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
-  await bundle(["src/content.ts", "src/background.ts", "src/popup.ts"], outdir, !unminified);
+  await bundle(["src/content.ts", "src/content-boot.ts", "src/background.ts", "src/popup.ts"], outdir, !unminified);
   await cp(join(root, "static"), outdir, { recursive: true });
   await rm(join(outdir, "chrome-key.json"), { force: true });
   await Bun.write(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");

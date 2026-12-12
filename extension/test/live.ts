@@ -148,11 +148,11 @@ async function main(): Promise<void> {
     await cp(join(root, "dist-chrome"), ext, { recursive: true });
     const bg = await Bun.build({ entrypoints: [join(root, "test/live-bg.ts")], outdir: ext, naming: "background.js", target: "browser", format: "iife" });
     if (!bg.success) throw new Error(`live-bg build failed: ${bg.logs.join("\n")}`);
-    const manifest = JSON.parse(await readFile(join(ext, "manifest.json"), "utf8")) as Json & { permissions: string[] };
+    const manifest = JSON.parse(await readFile(join(ext, "manifest.json"), "utf8")) as Json & { permissions: string[]; host_permissions?: string[] };
     delete manifest.key;
     manifest.name = EXT_NAME;
     manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
-    manifest.host_permissions = ["http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
+    manifest.host_permissions = [...(manifest.host_permissions ?? []), "http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
     // --- pages: a company page on 127.0.0.1 embedding a "Greenhouse" form over https ---
@@ -229,7 +229,8 @@ async function main(): Promise<void> {
       ((m.params as Json).context as Json).name === EXT_NAME;
     const frameCtx = await cdp.event(isVani(fr), STEP_MS, "the content script (from the manifest match) in the iframe");
     const ctxId = ((frameCtx.params as Json).context as Json).id as number;
-    check("manifest content script runs in the cross-origin Greenhouse iframe", await cdp.eval<boolean>(fr, "window.__vaniApply === true", ctxId), "window.__vaniApply in its isolated world");
+    const booted = await until(() => cdp.eval<boolean>(fr, "window.__vaniApply === true", ctxId), STEP_MS, "content.js injected into cross-origin Greenhouse iframe");
+    check("manifest content script runs in the cross-origin Greenhouse iframe", booted === true, "window.__vaniApply in its isolated world");
     await until(() => cdp.eval<boolean>(pg, "document.readyState === 'complete'"), STEP_MS, "company page loaded");
     await Bun.sleep(500);
     check("no content script in the unmatched top frame", cdp.seen(isVani(pg)).length === 0, `${cdp.seen(isVani(pg)).length} Vani contexts in the top frame`);
