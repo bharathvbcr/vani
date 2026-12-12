@@ -12,6 +12,7 @@ import {
 import { mapChoiceFor, matchField, refusalOf } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
+import { bankIdentifyingWords } from "./privacy";
 import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
@@ -2611,6 +2612,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
   const ms = new Array<number>(refs.length).fill(0);
   // A host with no Jarvis behind it (contacts.ts absent) skipped nothing: what the bank cannot answer is a new question.
   let jarvisAbsent = opts.chooseBudget?.absent === true;
+  const idents = bankIdentifyingWords(bank);
   const noMatch = (ref: FieldRef): FillOutcome => {
     const retryable = ref.els[0]?.localName === "select" && refusalOf(ref.info, bank, host)?.kind === "options";
     return { label: ref.info.label, filled: false, reason: "no_match", ...(retryable ? { retryable: true } : {}) };
@@ -2660,7 +2662,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
     // Jarvis owns a contact once it holds one, and the popup's edits go there, so the bank's copy may be the older
     // one: filled for a look, never as confident as Jarvis's own value.
     const m = found && jarvisMayBeNewer ? { ...found, review: true, note: CONTACT_FROM_BANK } : found;
-    if (!m && opts.contacts && mayAskContactKey(ref.info)) {
+    if (!m && opts.contacts && mayAskContactKey(ref.info, idents)) {
       if (chooseDown || budget?.down === true) return notRun(ref);
       if (budget ? budget.chooseLeft <= 0 || budget.chooseMsLeft <= 0 : asks >= MAX_CONTACT_ASKS) return notRun(ref);
       asks++;

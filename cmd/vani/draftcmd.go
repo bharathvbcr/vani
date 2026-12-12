@@ -148,13 +148,19 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 // drafter on p. timeout 0 is the package default. On failure it returns the
 // reply code to report.
 func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration) (*draft.Drafter, string, error) {
+	hasIdentifying, code, err := e.loadIdentifyingMatcher(ctx, cfg, "draft")
+	if err != nil {
+		return nil, code, err
+	}
+	return e.drafterWithIdentifying(ctx, cfg, p, timeout, hasIdentifying)
+}
+
+// drafterWithIdentifying builds a drafter with a preloaded identifying-word
+// matcher so callers such as `vani suggest` share one Jarvis contact load.
+func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration, hasIdentifying func(string) bool) (*draft.Drafter, string, error) {
 	// Whichever way cfg was built, its note is checked before a prompt can be.
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
 		return nil, codeConfig, err
-	}
-	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
-	if err != nil {
-		return nil, codeConfig, fmt.Errorf("draft: %w", err)
 	}
 	var evidence []draft.Evidence
 	if cfg.KB.Bank != "" && cfg.KB.RKB != "" {
@@ -167,7 +173,7 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 	} else {
 		fmt.Fprintln(e.stderr, "vani: draft: kb.bank and kb.rkb are not configured; drafting without knowledge-base evidence")
 	}
-	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: ownerWordsMatcher(words)}, evidence)
+	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: hasIdentifying}, evidence)
 	if err != nil {
 		return nil, codeConfig, err
 	}

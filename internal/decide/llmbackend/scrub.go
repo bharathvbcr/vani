@@ -20,14 +20,21 @@ const RedactedMask = "[redacted]"
 const (
 	minOwnerScrubRunes = 3
 	maxOwnerScrubRunes = 300
-	maxOwnerScrubItems = 64
+	maxOwnerScrubItems = 2000
 )
 
-// Scrubber redacts contact-shaped tokens (fieldtriage.ContactShape) and
-// configured owner header strings inside untrusted content. Its zero value
-// redacts contact shapes only.
+// Scrubber redacts contact-shaped tokens (fieldtriage.ContactShape or
+// fieldtriage.PersonalShape) and configured owner strings inside untrusted
+// content. Its zero value redacts contact shapes only. When the identity list
+// overflows maxOwnerScrubItems, overflow is set and every non-empty text fails
+// closed.
 type Scrubber struct {
-	ownerRE *regexp.Regexp
+	ownerRE  *regexp.Regexp
+	overflow bool
+}
+
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
 
 // NewScrubber compiles a Scrubber that redacts contact shapes and any of
@@ -35,16 +42,29 @@ type Scrubber struct {
 // or longer than 300 runes are ignored so ordinary short tokens are not mangled.
 // Pipe/bullet-separated header lines are also split into segments so individual
 // header values (e.g. a name or phone segment) are matched independently.
+// If the distinct owner terms exceed maxOwnerScrubItems, NewScrubber fails
+// closed (Overflow() == true) so non-empty text is always redacted/matched.
 func NewScrubber(ownerStrings []string) *Scrubber {
 	seen := map[string]bool{}
 	var keep []string
+	overflow := false
 	add := func(raw string) {
+		if overflow {
+			return
+		}
 		s := strings.TrimSpace(raw)
+		if !utf8.ValidString(s) {
+			return
+		}
 		if n := utf8.RuneCountInString(s); n < minOwnerScrubRunes || n > maxOwnerScrubRunes {
 			return
 		}
 		key := strings.ToLower(s)
 		if seen[key] {
+			return
+		}
+		if len(keep) >= maxOwnerScrubItems {
+			overflow = true
 			return
 		}
 		seen[key] = true
@@ -60,6 +80,9 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 			}
 		}
 	}
+	if overflow {
+		return &Scrubber{overflow: true}
+	}
 	if len(keep) == 0 {
 		return &Scrubber{}
 	}
@@ -69,20 +92,64 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 		}
 		return keep[i] < keep[j]
 	})
-	if len(keep) > maxOwnerScrubItems {
-		keep = keep[:maxOwnerScrubItems]
-	}
 	parts := make([]string, len(keep))
 	for i, s := range keep {
-		parts[i] = regexp.QuoteMeta(s)
+		q := regexp.QuoteMeta(s)
+		if isASCIIWordByte(s[0]) {
+			q = `\b` + q
+		}
+		if isASCIIWordByte(s[len(s)-1]) {
+			q = q + `\b`
+		}
+		parts[i] = q
 	}
 	return &Scrubber{ownerRE: regexp.MustCompile(`(?i)` + strings.Join(parts, "|"))}
 }
 
-// Scrub redacts contact shapes and owner header strings from untrusted text.
-// It is idempotent: Scrub(Scrub(x)) == Scrub(x).
+// NewFailClosedScrubber returns a Scrubber that always operates in fail-closed
+// overflow mode, redacting/matching every non-whitespace input.
+func NewFailClosedScrubber() *Scrubber {
+	return &Scrubber{overflow: true}
+}
+
+// Overflow reports whether the scrubber's owner-identity list exceeded its cap
+// and is operating in fail-closed mode.
+func (s *Scrubber) Overflow() bool {
+	return s != nil && s.overflow
+}
+
+// MatchesOwner reports whether text contains any configured owner string, or
+// fails closed (true for any non-whitespace text) when Overflow() is true or
+// text is not valid UTF-8.
+func (s *Scrubber) MatchesOwner(text string) bool {
+	if text == "" {
+		return false
+	}
+	if !utf8.ValidString(text) {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	if s.overflow {
+		return strings.TrimSpace(text) != ""
+	}
+	return s.ownerRE != nil && s.ownerRE.MatchString(text)
+}
+
+// Scrub redacts contact shapes (emails and phone numbers, preserving URLs) and
+// owner strings from untrusted text. It is idempotent: Scrub(Scrub(x)) == Scrub(x).
 func (s *Scrubber) Scrub(text string) string {
 	if text == "" {
+		return text
+	}
+	if !utf8.ValidString(text) {
+		return RedactedMask
+	}
+	if s != nil && s.overflow {
+		if strings.TrimSpace(text) != "" {
+			return RedactedMask
+		}
 		return text
 	}
 	// Contacts first: an owner string can be part of a contact (a header domain such as
@@ -93,6 +160,31 @@ func (s *Scrubber) Scrub(text string) string {
 		text = s.ownerRE.ReplaceAllLiteralString(text, RedactedMask)
 		// An owner replacement can join neighbouring text into a new contact shape.
 		text = fieldtriage.ScrubContacts(text, RedactedMask)
+	}
+	return text
+}
+
+// ScrubForm redacts personal shapes (URLs, emails, and phone numbers) and owner
+// strings from untrusted form-label text. It is idempotent:
+// ScrubForm(ScrubForm(x)) == ScrubForm(x).
+func (s *Scrubber) ScrubForm(text string) string {
+	if text == "" {
+		return text
+	}
+	if !utf8.ValidString(text) {
+		return RedactedMask
+	}
+	if s != nil && s.overflow {
+		if strings.TrimSpace(text) != "" {
+			return RedactedMask
+		}
+		return text
+	}
+	text = fieldtriage.ScrubPersonalShapes(text, RedactedMask)
+	if s != nil && s.ownerRE != nil {
+		text = s.ownerRE.ReplaceAllLiteralString(text, RedactedMask)
+		// An owner replacement can join neighbouring text into a new personal shape.
+		text = fieldtriage.ScrubPersonalShapes(text, RedactedMask)
 	}
 	return text
 }
@@ -152,12 +244,22 @@ type ScrubbingProvider struct {
 // WrapScrubbing wraps inner in a ScrubbingProvider that redacts contact shapes
 // and ownerStrings inside untrusted frames. Returns nil if inner is nil.
 func WrapScrubbing(inner llm.Provider, ownerStrings []string) *ScrubbingProvider {
+	return WrapScrubbingWithScrubber(inner, NewScrubber(ownerStrings))
+}
+
+// WrapScrubbingWithScrubber wraps inner in a ScrubbingProvider using an
+// already-compiled Scrubber. A nil scrubber defaults to contact-shape redaction.
+// Returns nil if inner is nil.
+func WrapScrubbingWithScrubber(inner llm.Provider, sc *Scrubber) *ScrubbingProvider {
 	if inner == nil {
 		return nil
 	}
+	if sc == nil {
+		sc = &Scrubber{}
+	}
 	return &ScrubbingProvider{
 		inner:    inner,
-		scrubber: NewScrubber(ownerStrings),
+		scrubber: sc,
 	}
 }
 
