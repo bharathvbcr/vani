@@ -4,11 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
+
+const defaultDetailDrainWindow = 5 * time.Second
+
+// detailDrainWindow bounds how long in-flight earlier workers (n < limitedN)
+// may finish after an out-of-order ErrRateLimited while the host is cooling.
+// Tests may override it to exercise drain timeout without waiting in real time.
+var detailDrainWindow = defaultDetailDrainWindow
 
 // heldWhy is the reason a listing reports when it leaves out stored postings
 // whose unusable text was not re-read (Rows.Hold).
@@ -59,6 +69,11 @@ type DetailStep struct {
 	// DoneErr) and DetailResult mutations still run on the coordinator
 	// goroutine in Plan.Fetch order.
 	Concurrency int
+	// Host, when set, names the detail host to watch in ctx's HostThrottle so
+	// runConcurrent stops dispatching and cancels in-flight workers immediately
+	// if another board blocks the host. When empty, the host is inferred from
+	// the first *RateLimitedError returned by Fetch.
+	Host string
 
 	// Fetch requests row i's detail and builds its posting. A nil posting with
 	// a nil error is an answered row the board does not list (Skipped).
@@ -76,10 +91,11 @@ type DetailStep struct {
 	GoneErr func(gone, fetch int) error
 	// BadRow, when set, reports whether a non-rate-limit, non-Gone error from
 	// Fetch is a malformed detail row (such as an empty title, invalid URL, or
-	// unparseable date) rather than a board or transport failure. Matching
-	// errors are passed to the step's Rows.Bad (requiring a BadRowSink and
-	// bounded by MaxGone(len(Plan.Fetch))); a rejection, or every fetched row
-	// being bad with nothing reused, fails the board through FetchErr.
+	// unparseable date) rather than a board or transport failure. When nil,
+	// Run checks IsBadRow(err) by default. Matching errors are passed to the
+	// step's Rows.Bad (requiring a BadRowSink and bounded by
+	// MaxGone(len(Plan.Fetch))); a rejection, or every fetched row being bad
+	// with nothing reused, fails the board through FetchErr.
 	BadRow func(error) bool
 	// FetchErr words the error for a failed request of row i that fails the
 	// board. Nil leaves the error as it is. It receives, when the miss bound
@@ -207,7 +223,7 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 				return false, d.GoneErr(res.Gone, len(d.Plan.Fetch))
 			}
 			return false, nil
-		case err != nil && ctx.Err() == nil && d.BadRow != nil && d.BadRow(err):
+		case err != nil && ctx.Err() == nil && d.isBadRow(err):
 			if ferr := bad.Bad(err); ferr != nil {
 				return false, d.fetchErr(i, ferr)
 			}
@@ -314,7 +330,7 @@ func (d DetailStep) isTerminalErr(err error) bool {
 	if d.Gone != nil && errors.Is(err, d.Gone) {
 		return false
 	}
-	if d.BadRow != nil && d.BadRow(err) {
+	if d.isBadRow(err) {
 		return false
 	}
 	return !Transient(err)
@@ -330,19 +346,20 @@ func (d DetailStep) isTerminalErr(err error) bool {
 // flight are canceled. The requests before N run to their own end and are
 // committed, so the answers in flight or already received before the terminal
 // row are kept, and the outcome is the sequential loop's whatever the order
-// the answers arrive in. (Canceling the whole step at the first terminal
-// answer made the count depend on scheduling: a row before N still in flight
-// came back canceled and the step was cut there, discarding the answers after
-// it.) A terminal answer from an earlier row moves the cut down to it. A stop
-// or error from commit cancels every request still in flight and waits for all
-// workers to finish before returning.
+// the answers arrive in. A terminal answer from an earlier row moves the cut
+// down to it. For ErrRateLimited, in-flight earlier workers (n < limitedN) are
+// bounded by detailDrainWindow and canceled immediately if HostThrottle
+// transitions the host to hostBlocked. A stop or error from commit cancels
+// every request still in flight and waits for all workers to finish before
+// returning.
 func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *posting.Posting, err error) (bool, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	total := len(d.Plan.Fetch)
 	workers := min(d.Concurrency, total)
-	workCtx, cancel := context.WithCancel(ctx)
+	workCtx, cancelWork := context.WithCancel(ctx)
+	dispatchCtx, cancelDispatch := context.WithCancel(workCtx)
 	done := make(chan struct{})
 	slots := make(chan struct{}, workers)
 	for range workers {
@@ -355,19 +372,31 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 	// earliest terminal answer seen, total until there is one. inflight holds
 	// the cancel of each request running, so a cut cancels only those past it.
 	var (
-		cutMu    sync.Mutex
-		cut      = total
-		inflight = make(map[int]context.CancelFunc, workers)
+		cutMu           sync.Mutex
+		cut             = total
+		inflight        = make(map[int]context.CancelFunc, workers)
+		earlierCanceled bool
+
+		feederWG, workerWG sync.WaitGroup
+		panicMu            sync.Mutex
+		panicVal           any
+		panicked           bool
 	)
-	begin := func(n int) (context.Context, bool) {
+	begin := func(n int) (fctx context.Context, ok bool, canceledEarly bool) {
 		cutMu.Lock()
 		defer cutMu.Unlock()
-		if n >= cut || workCtx.Err() != nil {
-			return nil, false
+		if workCtx.Err() != nil {
+			return nil, false, false
+		}
+		if earlierCanceled && n < cut {
+			return nil, false, true
+		}
+		if n >= cut {
+			return nil, false, false
 		}
 		fctx, fcancel := context.WithCancel(workCtx)
 		inflight[n] = fcancel
-		return fctx, true
+		return fctx, true, false
 	}
 	end := func(n int) {
 		cutMu.Lock()
@@ -394,22 +423,38 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 	dispatchable := func(n int) bool {
 		cutMu.Lock()
 		defer cutMu.Unlock()
-		return n < cut
+		return !earlierCanceled && n < cut
 	}
 
 	var (
-		feederWG, workerWG sync.WaitGroup
-		panicMu            sync.Mutex
-		panicVal           any
-		panicked           bool
+		drainCtx    context.Context
+		cancelDrain context.CancelFunc
+		drainTimer  *time.Timer
+		drainC      <-chan time.Time
+		blockedCh   <-chan struct{}
+		watchedHost string
 	)
+	stopDrain := func() {
+		if drainTimer != nil {
+			drainTimer.Stop()
+			drainTimer = nil
+			drainC = nil
+		}
+		if cancelDrain != nil {
+			cancelDrain()
+			cancelDrain = nil
+		}
+		blockedCh = nil
+	}
+
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
 			return
 		}
 		cleaned = true
-		cancel()
+		stopDrain()
+		cancelWork()
 		close(done)
 		workerWG.Wait()
 		feederWG.Wait()
@@ -423,7 +468,7 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		for n := range total {
 			select {
 			case <-slots:
-			case <-workCtx.Done():
+			case <-dispatchCtx.Done():
 				return
 			}
 			if !dispatchable(n) {
@@ -431,7 +476,7 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 			}
 			select {
 			case jobs <- n:
-			case <-workCtx.Done():
+			case <-dispatchCtx.Done():
 				return
 			}
 		}
@@ -448,19 +493,30 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 						panicked = true
 					}
 					panicMu.Unlock()
-					cancel()
+					cancelWork()
 				}
 				workerWG.Done()
 			}()
 			for n := range jobs {
-				fctx, ok := begin(n)
+				fctx, ok, canceledEarly := begin(n)
 				if !ok {
+					if canceledEarly {
+						select {
+						case results <- detailFetchOut{n: n, err: context.Canceled}:
+						case <-done:
+							return
+						}
+					}
 					continue
 				}
 				p, err := func() (*posting.Posting, error) {
 					defer end(n)
 					return d.Fetch(fctx, d.Plan.Fetch[n])
 				}()
+				if err != nil && ctx.Err() == nil && errors.Is(err, ErrRateLimited) {
+					cancelDispatch()
+					cutAfter(n)
+				}
 				select {
 				case results <- detailFetchOut{n: n, p: p, err: err}:
 				case <-done:
@@ -475,9 +531,93 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		close(results)
 	}()
 
-	var retErr error
-	stopAt := total // the earliest terminal row seen; rows past it are never committed
-	pending := make(map[int]detailFetchOut)
+	var (
+		retErr       error
+		stopAt       = total // the earliest terminal row seen; rows past it are never committed
+		pending      = make(map[int]detailFetchOut)
+		limitedN     = -1
+		limitedErr   error
+		drainedEarly bool
+	)
+
+	watchHost := func(host string) {
+		host = strings.ToLower(host)
+		if host == "" || watchedHost != "" || drainedEarly {
+			return
+		}
+		watchedHost = host
+		if drainCtx == nil {
+			drainCtx, cancelDrain = context.WithCancel(ctx)
+		}
+		blockedCh = WatchHost(drainCtx, watchedHost)
+	}
+
+	cancelEarlier := func() {
+		if drainedEarly {
+			return
+		}
+		drainedEarly = true
+		stopDrain()
+		cancelDispatch()
+		cutMu.Lock()
+		earlierCanceled = true
+		for k, fcancel := range inflight {
+			if limitedN < 0 || k < limitedN {
+				fcancel()
+			}
+		}
+		cutMu.Unlock()
+	}
+
+	cancelOnExternalBlock := func() {
+		if limitedErr == nil && watchedHost != "" {
+			if err := HostBlocked(ctx, watchedHost, http.MethodGet, "https://"+watchedHost+"/"); err != nil {
+				limitedErr = err
+			}
+		}
+		cancelEarlier()
+	}
+
+	onRateLimited := func(n int, err error) {
+		if limitedN < 0 || n < limitedN {
+			limitedN = n
+			limitedErr = err
+		}
+		cancelDispatch()
+		cutAfter(limitedN)
+
+		if !drainedEarly {
+			var rl *RateLimitedError
+			if errors.As(err, &rl) && rl.Host != "" {
+				watchHost(rl.Host)
+			}
+			if blockedCh != nil {
+				select {
+				case <-blockedCh:
+					cancelEarlier()
+					return
+				default:
+				}
+			}
+			if drainTimer == nil {
+				drainTimer = time.NewTimer(detailDrainWindow)
+				drainC = drainTimer.C
+			}
+		}
+	}
+
+	if d.Host != "" {
+		watchHost(d.Host)
+		if blockedCh != nil {
+			select {
+			case <-blockedCh:
+				cancelOnExternalBlock()
+			default:
+			}
+		}
+	}
+
+loop:
 	for next := 0; next < total; {
 		if next > stopAt {
 			// commit of the terminal row returned neither a stop nor an error:
@@ -487,29 +627,53 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		}
 		r, ok := pending[next]
 		if !ok {
-			got, open := <-results
-			if !open {
-				if err := ctx.Err(); err != nil {
-					retErr = err
-				} else if !panicked {
-					retErr = fmt.Errorf("detail step: requests ended with row %d of %d unanswered", next, total)
+			select {
+			case got, open := <-results:
+				if !open {
+					if drainedEarly && limitedErr != nil && ctx.Err() == nil {
+						_, ferr := commit(next, d.Plan.Fetch[next], nil, limitedErr)
+						retErr = ferr
+					} else if err := ctx.Err(); err != nil {
+						retErr = err
+					} else if !panicked {
+						retErr = fmt.Errorf("detail step: requests ended with row %d of %d unanswered", next, total)
+					}
+					break loop
 				}
-				break
+				if got.n > stopAt {
+					continue // canceled by the cut; never committed
+				}
+				pending[got.n] = got
+				if ctx.Err() == nil && d.isTerminalErr(got.err) {
+					if got.n < stopAt {
+						stopAt = got.n
+						cutAfter(got.n)
+					}
+					if errors.Is(got.err, ErrRateLimited) {
+						onRateLimited(got.n, got.err)
+					}
+				}
+				continue
+			case <-blockedCh:
+				if limitedN >= 0 {
+					cancelEarlier()
+				} else {
+					cancelOnExternalBlock()
+				}
+				continue
+			case <-drainC:
+				cancelEarlier()
+				continue
 			}
-			if got.n > stopAt {
-				continue // canceled by the cut; never committed
-			}
-			pending[got.n] = got
-			if ctx.Err() == nil && d.isTerminalErr(got.err) && got.n < stopAt {
-				stopAt = got.n
-				cutAfter(got.n)
-			}
-			continue
 		}
 		delete(pending, next)
 		if err := ctx.Err(); err != nil {
 			retErr = err
 			break
+		}
+		if drainedEarly && limitedErr != nil && r.err != nil && errors.Is(r.err, context.Canceled) {
+			r.p = nil
+			r.err = limitedErr
 		}
 		stop, ferr := commit(next, d.Plan.Fetch[next], r.p, r.err)
 		if ferr != nil {
@@ -560,6 +724,15 @@ func (d DetailStep) leaveRest(res *DetailResult, reuse func(int), canHold bool, 
 		res.Unanswered++
 	}
 	return stored, nil
+}
+
+// isBadRow reports whether err is a row-level detail validation failure using
+// d.BadRow when set, or IsBadRow by default.
+func (d DetailStep) isBadRow(err error) bool {
+	if d.BadRow != nil {
+		return d.BadRow(err)
+	}
+	return IsBadRow(err)
 }
 
 // fetchErr is FetchErr's wording of err for row i, or err itself.

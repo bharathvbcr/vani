@@ -2,11 +2,35 @@ package srcutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
+
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+// MarkBadRow marks err as a row-level validation failure (such as an empty
+// title, invalid URL, unparseable date, or mismatched detail ID) that
+// DetailStep may skip via Rows.Bad when a BadRowSink is installed. A nil error
+// stays nil.
+func MarkBadRow(err error) error {
+	if err == nil || IsBadRow(err) {
+		return err
+	}
+	return badRowError{err: err}
+}
+
+// IsBadRow reports whether err (or any error in its unwrap chain) was marked
+// with MarkBadRow.
+func IsBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
+}
 
 // Bad rows. A listing is a list of rows an adapter turns into postings, and
 // one row that cannot become a posting (an empty title, a URL with a bad

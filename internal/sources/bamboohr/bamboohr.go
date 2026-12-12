@@ -57,20 +57,6 @@ const (
 // list that answered: the job closed after it was listed.
 var errDetailGone = errors.New("detail is gone")
 
-// badRowError marks a malformed detail row that DetailStep may skip via
-// Rows.Bad when a BadRowSink is installed.
-type badRowError struct{ err error }
-
-func (e badRowError) Error() string { return e.err.Error() }
-func (e badRowError) Unwrap() error { return e.err }
-
-func badRow(err error) error { return badRowError{err: err} }
-
-func isBadRow(err error) bool {
-	var br badRowError
-	return errors.As(err, &br)
-}
-
 func isGoneStatus(err error) bool {
 	if errors.Is(err, srcutil.ErrBoardNotFound) {
 		return true
@@ -353,7 +339,6 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("bamboohr %q: %d of %d job details are gone; the detail endpoint is not answering", b.Token, gone, fetch)
 		},
-		BadRow: isBadRow,
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
 		},
@@ -396,14 +381,14 @@ func listedPostingWithLocation(b sources.Board, j listJob) posting.Posting {
 // rows so DetailStep can skip them within MaxGone when a BadRowSink is set.
 func (jo *jobOpening) posting(b sources.Board, l listJob, seen time.Time) (posting.Posting, bool, error) {
 	if jo == nil || strings.TrimSpace(jo.ShareURL) == "" {
-		return posting.Posting{}, false, badRow(errors.New("detail has no jobOpening with a jobOpeningShareUrl"))
+		return posting.Posting{}, false, srcutil.MarkBadRow(errors.New("detail has no jobOpening with a jobOpeningShareUrl"))
 	}
 	if st := strings.TrimSpace(jo.Status); st != "" && !strings.EqualFold(st, "open") {
 		return posting.Posting{}, false, nil
 	}
 	key, err := posting.BambooHRKey(b.Token, l.ID)
 	if err != nil {
-		return posting.Posting{}, false, badRow(err)
+		return posting.Posting{}, false, srcutil.MarkBadRow(err)
 	}
 	if !strings.HasPrefix(string(key), b.KeyPrefix()) {
 		return posting.Posting{}, false, fmt.Errorf("key %q is outside %q", key, b.KeyPrefix())
@@ -413,15 +398,15 @@ func (jo *jobOpening) posting(b sources.Board, l listJob, seen time.Time) (posti
 		title = srcutil.Title(jo.Name)
 	}
 	if title == "" {
-		return posting.Posting{}, false, badRow(errors.New("empty title"))
+		return posting.Posting{}, false, srcutil.MarkBadRow(errors.New("empty title"))
 	}
 	rawURL := strings.TrimSpace(jo.ShareURL)
 	if err := srcutil.CheckURL("jobOpeningShareUrl", rawURL); err != nil {
-		return posting.Posting{}, false, badRow(err)
+		return posting.Posting{}, false, srcutil.MarkBadRow(err)
 	}
 	posted, err := parseDate("datePosted", jo.DatePosted)
 	if err != nil {
-		return posting.Posting{}, false, badRow(err)
+		return posting.Posting{}, false, srcutil.MarkBadRow(err)
 	}
 	dept := srcutil.Title(jo.DepartmentLabel)
 	if dept == "" {
