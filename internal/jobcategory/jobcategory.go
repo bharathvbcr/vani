@@ -177,18 +177,30 @@ func UnifiedQuestion(p posting.Posting, summary string) decide.Question {
 }
 
 // UnifiedDescriptions returns the merged slot -> option -> description map
-// for decision-model backends covering both triage slots and category in one schema.
+// for decision-model backends covering both triage slots (v2) and category in
+// one schema.
 func UnifiedDescriptions() map[string]map[string]string {
 	out := jdtriage.Descriptions()
 	out[Slot] = Descriptions()
 	return out
 }
 
+// UnifiedDescriptionsFor returns UnifiedDescriptions for the requested triage
+// fixture version (0 defaults to jdtriage.DefaultFixtureVersion).
+func UnifiedDescriptionsFor(version int) (map[string]map[string]string, error) {
+	out, err := jdtriage.DescriptionsFor(version)
+	if err != nil {
+		return nil, err
+	}
+	out[Slot] = Descriptions()
+	return out, nil
+}
+
 // UnifiedInstructions is slot -> its own question for every slot of
-// UnifiedQuestion: each triage family's fixture question and the category's
-// Prompt. A decision API that answers named questions independently and never
-// shows the model the key (Gemini's Decisions API, SubQ's) needs the full
-// question per slot, or every slot would carry the same combined prompt.
+// UnifiedQuestion: each triage family's fixture question (v2) and the
+// category's Prompt. A decision API that answers named questions independently
+// and never shows the model the key (Gemini's Decisions API, SubQ's) needs the
+// full question per slot, or every slot would carry the same combined prompt.
 func UnifiedInstructions() map[string]string {
 	out := make(map[string]string, len(jdtriage.Families)+1)
 	for _, f := range jdtriage.Families {
@@ -196,4 +208,19 @@ func UnifiedInstructions() map[string]string {
 	}
 	out[Slot] = Prompt
 	return out
+}
+
+// UnifiedInstructionsFor returns UnifiedInstructions for the requested triage
+// fixture version (0 defaults to jdtriage.DefaultFixtureVersion).
+func UnifiedInstructionsFor(version int) (map[string]string, error) {
+	fams, err := jdtriage.FamiliesFor(version)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(fams)+1)
+	for _, f := range fams {
+		out[f.Slot.Name] = f.Question
+	}
+	out[Slot] = Prompt
+	return out, nil
 }

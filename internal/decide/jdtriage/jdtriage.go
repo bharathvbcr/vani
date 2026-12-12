@@ -25,6 +25,14 @@ import (
 const (
 	Task = "career.jd_triage"
 
+	// FixtureVersionV2 is the pinned v2 fixture version (default until v3
+	// completes shadow evaluation and Lappi-decision retrains career.jd_role_fit).
+	FixtureVersionV2 = 2
+	// FixtureVersionV3 is the target-relative role_fit fixture version.
+	FixtureVersionV3 = 3
+	// DefaultFixtureVersion is the fixture version used when none is selected.
+	DefaultFixtureVersion = FixtureVersionV2
+
 	// MaxContextBytes caps the rendered context (target, title, location,
 	// description).
 	MaxContextBytes = 24 << 10
@@ -38,10 +46,15 @@ const (
 	maxOptions = 16
 )
 
-// FixtureJSON is the shared fixture, byte for byte.
+// FixtureJSON is the shared v2 fixture, byte for byte.
 //
 //go:embed fixture.json
 var FixtureJSON []byte
+
+// FixtureV3JSON is the shared v3 fixture (target-relative role_fit), byte for byte.
+//
+//go:embed fixture_v3.json
+var FixtureV3JSON []byte
 
 // Fixture is fixture.json decoded.
 type Fixture struct {
@@ -87,14 +100,16 @@ type SlotSpec struct {
 }
 
 var (
-	// Prompt is the fixed question text.
+	// Prompt is the fixed v2 question text.
 	Prompt string
 	// Slots is the table of slots and options, in fixture order.
 	Slots []SlotSpec
-	// Families are the Lappi families, one per slot, in fixture order.
+	// Families are the Lappi v2 families, one per slot, in fixture order.
 	Families []Family
 
 	layout, targetTmpl string
+	fixtureV2          Fixture
+	fixtureV3          Fixture
 )
 
 func init() {
@@ -102,12 +117,102 @@ func init() {
 	if err != nil {
 		panic(err) // a broken embedded file is a build defect; the tests catch it first
 	}
+	if f.Version != FixtureVersionV2 {
+		panic(fmt.Sprintf("jdtriage: fixture.json has version %d, want %d", f.Version, FixtureVersionV2))
+	}
+	f3, err := parseFixture(FixtureV3JSON)
+	if err != nil {
+		panic(err) // a broken embedded file is a build defect; the tests catch it first
+	}
+	if f3.Version != FixtureVersionV3 {
+		panic(fmt.Sprintf("jdtriage: fixture_v3.json has version %d, want %d", f3.Version, FixtureVersionV3))
+	}
+	fixtureV2, fixtureV3 = f, f3
 	Prompt, Families = f.Question, f.Families
 	Slots = make([]SlotSpec, len(f.Families))
 	for i, fam := range f.Families {
 		Slots[i] = fam.Slot
 	}
 	layout, targetTmpl = f.Context.Layout, f.Context.Target
+}
+
+// ValidFixtureVersion reports whether version is a supported triage fixture
+// version (2 or 3).
+func ValidFixtureVersion(version int) bool {
+	return version == FixtureVersionV2 || version == FixtureVersionV3
+}
+
+// resolveFixtureVersion maps 0 to DefaultFixtureVersion and validates supported versions.
+func resolveFixtureVersion(version int) (int, error) {
+	if version == 0 {
+		return DefaultFixtureVersion, nil
+	}
+	if !ValidFixtureVersion(version) {
+		return 0, fmt.Errorf("jdtriage: unsupported fixture version %d (want %d or %d)", version, FixtureVersionV2, FixtureVersionV3)
+	}
+	return version, nil
+}
+
+// FixtureBytes returns the embedded fixture JSON bytes for version (0 defaults
+// to DefaultFixtureVersion).
+func FixtureBytes(version int) ([]byte, error) {
+	v, err := resolveFixtureVersion(version)
+	if err != nil {
+		return nil, err
+	}
+	if v == FixtureVersionV3 {
+		return FixtureV3JSON, nil
+	}
+	return FixtureJSON, nil
+}
+
+// FixtureFor returns the decoded fixture for version (0 defaults to
+// DefaultFixtureVersion).
+func FixtureFor(version int) (Fixture, error) {
+	v, err := resolveFixtureVersion(version)
+	if err != nil {
+		return Fixture{}, err
+	}
+	if v == FixtureVersionV3 {
+		return fixtureV3, nil
+	}
+	return fixtureV2, nil
+}
+
+// PromptFor returns the combined question prompt for version.
+func PromptFor(version int) (string, error) {
+	f, err := FixtureFor(version)
+	if err != nil {
+		return "", err
+	}
+	return f.Question, nil
+}
+
+// FamiliesFor returns the per-slot families for version, in fixture order.
+func FamiliesFor(version int) ([]Family, error) {
+	f, err := FixtureFor(version)
+	if err != nil {
+		return nil, err
+	}
+	return f.Families, nil
+}
+
+// DescriptionsFor returns the slot -> option -> description map for version.
+func DescriptionsFor(version int) (map[string]map[string]string, error) {
+	f, err := FixtureFor(version)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]map[string]string, len(f.Families))
+	for _, fam := range f.Families {
+		s := fam.Slot
+		m := make(map[string]string, len(s.Options))
+		for _, o := range s.Options {
+			m[o.Value] = o.Description
+		}
+		out[s.Name] = m
+	}
+	return out, nil
 }
 
 // parseFixture decodes the fixture strictly and checks it agrees with the
@@ -120,8 +225,8 @@ func parseFixture(raw []byte) (Fixture, error) {
 		return Fixture{}, fmt.Errorf("jdtriage: fixture: %w", err)
 	}
 	switch {
-	case f.Version != 2:
-		return Fixture{}, fmt.Errorf("jdtriage: fixture version %d, want 2", f.Version)
+	case !ValidFixtureVersion(f.Version):
+		return Fixture{}, fmt.Errorf("jdtriage: fixture version %d, want %d or %d", f.Version, FixtureVersionV2, FixtureVersionV3)
 	case f.Task != Task:
 		return Fixture{}, fmt.Errorf("jdtriage: fixture task %q, want %q", f.Task, Task)
 	case f.Question == "":
@@ -189,32 +294,40 @@ func Descriptions() map[string]map[string]string {
 	return out
 }
 
-func slots() []decide.Slot {
-	out := make([]decide.Slot, len(Slots))
-	for i, s := range Slots {
-		opts := make([]string, len(s.Options))
-		for j, o := range s.Options {
+// Question builds the triage question for p with no target-role summary
+// using the default v2 fixture.
+func Question(p posting.Posting) decide.Question {
+	return buildFor(fixtureV2, p, "")
+}
+
+// QuestionFor builds the triage question for p with no target-role summary
+// using the requested fixture version (0 defaults to DefaultFixtureVersion).
+func QuestionFor(version int, p posting.Posting) (decide.Question, error) {
+	f, err := FixtureFor(version)
+	if err != nil {
+		return decide.Question{}, err
+	}
+	return buildFor(f, p, ""), nil
+}
+
+// buildFor renders the question for f. The question text never varies with
+// summary: the target summary goes into the context, so Lappi sees the exact
+// trained question.
+func buildFor(f Fixture, p posting.Posting, summary string) decide.Question {
+	text, truncated := Render(p.Title, p.Location, p.Description, summary)
+	qs := make([]decide.Slot, len(f.Families))
+	for i, fam := range f.Families {
+		opts := make([]string, len(fam.Slot.Options))
+		for j, o := range fam.Slot.Options {
 			opts[j] = o.Value
 		}
-		out[i] = decide.Slot{Name: s.Name, Options: opts}
+		qs[i] = decide.Slot{Name: fam.Slot.Name, Options: opts}
 	}
-	return out
-}
-
-// Question builds the triage question for p with no target-role summary.
-func Question(p posting.Posting) decide.Question {
-	return build(p, "")
-}
-
-// build renders the question. The question text never varies: the target
-// summary goes into the context, so Lappi sees the exact trained question.
-func build(p posting.Posting, summary string) decide.Question {
-	text, truncated := Render(p.Title, p.Location, p.Description, summary)
 	return decide.Question{
-		Task:     Task,
-		Prompt:   Prompt,
+		Task:     f.Task,
+		Prompt:   f.Question,
 		Context:  text,
-		Slots:    slots(),
+		Slots:    qs,
 		Facts:    map[string]string{FactContextTruncated: fmt.Sprint(truncated)},
 		RecordID: string(p.Key),
 	}
@@ -257,6 +370,9 @@ type Triager struct {
 	// roles"). It is rendered at the top of the context; never put personal
 	// data in it.
 	TargetSummary string
+	// FixtureVersion selects which embedded fixture contract to use (0 defaults
+	// to DefaultFixtureVersion, v2; 3 selects fixture_v3.json).
+	FixtureVersion int
 	// ExtraSlots, when non-empty, are appended to the question's slots so
 	// additional decisions (e.g. category) are answered in one single flow.
 	ExtraSlots []decide.Slot
@@ -267,11 +383,15 @@ func (t Triager) Triage(ctx context.Context, p posting.Posting) (decide.Answer, 
 	if t.D == nil {
 		return decide.Answer{}, errors.New("jdtriage: no Decider")
 	}
+	f, err := FixtureFor(t.FixtureVersion)
+	if err != nil {
+		return decide.Answer{}, err
+	}
 	s, err := NormalizeSummary(t.TargetSummary)
 	if err != nil {
 		return decide.Answer{}, err
 	}
-	q := build(p, s)
+	q := buildFor(f, p, s)
 	if len(t.ExtraSlots) > 0 {
 		q.Slots = append(append([]decide.Slot(nil), q.Slots...), t.ExtraSlots...)
 	}

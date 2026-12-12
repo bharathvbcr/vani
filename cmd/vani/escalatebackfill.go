@@ -238,13 +238,19 @@ func backfillPass(ctx context.Context, runner *pipeline.Runner, esc *escalator, 
 		mu.Unlock()
 		stop.Store(true)
 	}
+	fixtureVersion := jdtriage.DefaultFixtureVersion
+	if runner != nil {
+		if t, ok := runner.Triager.(*jdtriage.Triager); ok && t.FixtureVersion != 0 {
+			fixtureVersion = t.FixtureVersion
+		}
+	}
 	process := func(it backfillItem, slots []decide.Slot) {
 		var got map[string]decide.SlotReading
 		d := askFunc(func(ctx context.Context, q decide.Question) (decide.Answer, error) {
 			got = esc.askSlots(ctx, q, slots)
 			return decide.Answer{}, nil
 		})
-		_, err := jdtriage.Triager{D: d, TargetSummary: summary}.Triage(ctx, it.post)
+		_, err := jdtriage.Triager{D: d, TargetSummary: summary, FixtureVersion: fixtureVersion}.Triage(ctx, it.post)
 		if err != nil || got == nil {
 			// The question could not be built (an unusable target summary): nothing was asked.
 			mu.Lock()

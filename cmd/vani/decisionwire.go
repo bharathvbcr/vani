@@ -73,6 +73,15 @@ func triageInstructions(d config.Decide) map[string]string {
 	return jobcategory.UnifiedInstructions()
 }
 
+// triageInstructionsFor is triageInstructions for the selected triage fixture
+// version (0 defaults to jdtriage.DefaultFixtureVersion).
+func triageInstructionsFor(d config.Decide, fixtureVersion int) (map[string]string, error) {
+	if d.ProviderID() == config.DecisionOpenRouter {
+		return nil, nil
+	}
+	return jobcategory.UnifiedInstructionsFor(fixtureVersion)
+}
+
 // decisionWhere names where the decision model is asked, for a dry run's
 // account of what a command will send: the provider's host.
 func decisionWhere(d config.Decide) string {

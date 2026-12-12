@@ -301,12 +301,20 @@ func (w *wired) warnf(format string, a ...any) {
 // (config.Local.BackendName), so two candidate models are two shadow backends in
 // the ledger and `vani eval` and never pool.
 func localBackend(l *config.Local, endpoint string) (decide.Backend, error) {
-	return localBackendNamed(l, endpoint, l.BackendName())
+	return localBackendNamedFor(l, endpoint, l.BackendName(), jdtriage.DefaultFixtureVersion)
+}
+
+func localBackendFor(l *config.Local, endpoint string, fixtureVersion int) (decide.Backend, error) {
+	return localBackendNamedFor(l, endpoint, l.BackendName(), fixtureVersion)
 }
 
 // localBackendNamed is localBackend under an explicit backend name, for callers
 // (`vani bench`) whose backend name never reaches the ledger.
 func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, error) {
+	return localBackendNamedFor(l, endpoint, name, jdtriage.DefaultFixtureVersion)
+}
+
+func localBackendNamedFor(l *config.Local, endpoint, name string, fixtureVersion int) (decide.Backend, error) {
 	if name == "" {
 		return nil, errors.New("the local model leaves no shadow backend name")
 	}
@@ -321,10 +329,18 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 	if err != nil {
 		return nil, err
 	}
+	descs, err := jobcategory.UnifiedDescriptionsFor(fixtureVersion)
+	if err != nil {
+		return nil, err
+	}
 	var instr map[string]string
 	if l.Questions == "per_slot" {
-		instr = make(map[string]string, len(jdtriage.Families))
-		for _, f := range jdtriage.Families {
+		fams, err := jdtriage.FamiliesFor(fixtureVersion)
+		if err != nil {
+			return nil, err
+		}
+		instr = make(map[string]string, len(fams))
+		for _, f := range fams {
 			instr[f.Slot.Name] = f.Question
 		}
 	}
@@ -335,7 +351,7 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 		Timeout:      timeout,
 		MaxAttempts:  1, // a local server that failed once will fail again this second
 		State:        func(q decide.Question) any { return string(q.Context) },
-		Descriptions: jobcategory.UnifiedDescriptions(),
+		Descriptions: descs,
 		Instructions: instr,
 	}, d)
 }
@@ -358,6 +374,18 @@ var errNoBackend = errors.New("no decision backend is available (configure decid
 // asked about would read unsure and stay Live. A pass that advances still fails here, before any board
 // is read, when no backend can be built.
 func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pipeline.Runner, error) {
+	fixtureVersion := w.cfg.EffectiveTriageFixtureVersion()
+	if !jdtriage.ValidFixtureVersion(fixtureVersion) {
+		return nil, fmt.Errorf("triage_fixture_version %d is not supported", fixtureVersion)
+	}
+	descs, err := jobcategory.UnifiedDescriptionsFor(fixtureVersion)
+	if err != nil {
+		return nil, err
+	}
+	instr, err := triageInstructionsFor(w.cfg.Decide, fixtureVersion)
+	if err != nil {
+		return nil, err
+	}
 	var backends []decide.Backend
 	// One cap for every OpenRouter client this run (triage and notes): two
 	// DailyCaps on one file would each lock only themselves. The spend key keeps its
@@ -371,8 +399,8 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 			return nil, fmt.Errorf("openrouter budget: %w", err)
 		}
 		jc, err := w.decisionJev(jev.Config{
-			Descriptions: jobcategory.UnifiedDescriptions(),
-			Instructions: triageInstructions(w.cfg.Decide),
+			Descriptions: descs,
+			Instructions: instr,
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
 		}, "")
@@ -414,7 +442,8 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	promoted := w.cfg.Decide.Lappi.PromotedSlots()
 	if l := w.cfg.Decide.Lappi; l != nil {
 		// Lappi trains one slot per family, so each triage slot goes to its
-		// own family with the fixture's exact question.
+		// own family with the pinned v2 fixture's exact question until
+		// Lappi-decision retrains career.jd_role_fit on the pinned v3 sha256.
 		routes := make([]lappi.Route, len(jdtriage.Families))
 		for i, f := range jdtriage.Families {
 			routes[i] = lappi.Route{Task: jdtriage.Task, Slot: f.Slot.Name, Family: f.Task, Question: f.Question}
@@ -464,7 +493,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		if l.Server != nil {
 			endpoint = w.localEndpoint // set by startRun when it started the server
 		}
-		lb, err := localBackend(l, endpoint)
+		lb, err := localBackendFor(l, endpoint, fixtureVersion)
 		switch {
 		case err != nil && l.Server != nil && !advance:
 			// A pass that asks nothing starts no server (startRun): no endpoint
@@ -529,7 +558,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	explainer, skipExplain := w.notes(d, nspend)
 	r := &pipeline.Runner{
 		Ledger:      w.led,
-		Triager:     &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, ExtraSlots: []decide.Slot{jobcategory.DecideSlot()}},
+		Triager:     &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, FixtureVersion: fixtureVersion, ExtraSlots: []decide.Slot{jobcategory.DecideSlot()}},
 		Explainer:   explainer,
 		Policy:      dropPolicy(w.cfg, w.openRouterName()),
 		SkipExplain: skipExplain,
