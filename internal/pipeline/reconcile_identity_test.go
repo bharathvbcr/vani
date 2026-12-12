@@ -325,3 +325,128 @@ func TestIdentityURL(t *testing.T) {
 		}
 	}
 }
+
+// An employer-tier ATS posting beats a non-terminal, unprotected job-board
+// record under both rule 1 (shared URL) and rule 2 (shared requisition ID),
+// while terminal (Digested, Dead, Duplicate, Dropped) and user-protected
+// job-board records are never demoted or flipped.
+func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	dcJob := func(t *testing.T, id, title, loc, url string) posting.Posting {
+		t.Helper()
+		k, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if url == "" {
+			url = roleLink("www.dice.com", id, title, loc)
+		}
+		return posting.Posting{Key: k, ATS: posting.Dice, Company: "Acme", Title: title, Location: loc, URL: url, Description: "d"}
+	}
+
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/4012345"
+
+	t.Run("rule1_shared_url_employer_beats_live_job_board", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "d1", "Platform Lead", "Berlin", sharedURL) // different tuple: only URL ties them
+		emp := ghJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, dcBoard, t0, jb)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, jb.Key, emp.Key)
+	})
+
+	t.Run("rule2_shared_req_employer_beats_live_job_board", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "d1", "Staff Engineer", "Remote", "")
+		emp := ghJob(t, "1", "Staff Engineer", "Remote", "")
+		reconcileOne(t, l, dcBoard, t0, jb)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, jb.Key, emp.Key)
+	})
+
+	t.Run("rule1_and_rule2_consistent_when_both_match", func(t *testing.T) {
+		l := openLedger(t)
+		bothURL := sharedURL + "?req_id=" + roleReq("Staff Engineer", "Remote")
+		jb := dcJob(t, "d1", "Staff Engineer", "Remote", bothURL)
+		emp := ghJob(t, "4012345", "Staff Engineer", "Remote", bothURL)
+		reconcileOne(t, l, dcBoard, t0, jb)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1 (no double-mark)", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, jb.Key, emp.Key)
+	})
+
+	t.Run("rule1_spares_digested_job_board_survivor", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "d1", "Platform Lead", "Berlin", sharedURL)
+		emp := ghJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, dcBoard, t0, jb)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
+			t.Fatal(err)
+		}
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		if r := rec(t, l, jb.Key); r.Status != posting.Digested {
+			t.Fatalf("digested job-board survivor changed to %s", r.Status)
+		}
+		wantDuplicate(t, l, emp.Key, jb.Key)
+	})
+
+	t.Run("rule2_spares_digested_job_board_survivor", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "d1", "Staff Engineer", "Remote", "")
+		emp := ghJob(t, "1", "Staff Engineer", "Remote", "")
+		reconcileOne(t, l, dcBoard, t0, jb)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
+			t.Fatal(err)
+		}
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		if r := rec(t, l, jb.Key); r.Status != posting.Digested {
+			t.Fatalf("digested job-board survivor changed to %s", r.Status)
+		}
+		wantDuplicate(t, l, emp.Key, jb.Key)
+	})
+
+	t.Run("rule1_and_rule2_spare_protected_job_board_survivor", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			url  string
+		}{
+			{"rule1_url", sharedURL},
+			{"rule2_req", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jb := dcJob(t, "d1", "Staff Engineer", "Remote", tc.url)
+				emp := ghJob(t, "4012345", "Staff Engineer", "Remote", tc.url)
+				reconcileOne(t, l, dcBoard, t0, jb)
+				rc := NewReconciler(l)
+				rc.Protect(func(k posting.Key) bool { return k == jb.Key })
+				s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s.New != 0 || s.Duplicate != 1 {
+					t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+				}
+				wantLive(t, l, jb.Key)
+				wantDuplicate(t, l, emp.Key, jb.Key)
+			})
+		}
+	})
+}

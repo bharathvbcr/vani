@@ -277,7 +277,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 		case !known:
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
-			if orig, why, ok := twinOf(p, now, idx); ok {
+			if orig, why, ok := twinOf(p, now, idx, rc.protected); ok {
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
 				e.Reason = "duplicate of " + string(orig)
@@ -324,6 +324,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			ann := clearMissMarks(staleAnnotations(rec.Annotations))
 			ann[DescHashKey] = hash
 			ann[DiedFromKey] = ""
+			if rec.Annotations[ScrapeSeenAtKey] != "" {
+				ann[ScrapeSeenAtKey] = ""
+			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: ann, Reason: "changed"}
 			if err := l.Append(ctx, e); err != nil {
@@ -371,8 +374,12 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if from := posting.Status(rec.Annotations[DiedFromKey]); from.Valid() && !closed(from) {
 				st = from
 			}
+			ann := clearMissMarks(map[string]string{DescHashKey: hash, DiedFromKey: ""})
+			if rec.Annotations[ScrapeSeenAtKey] != "" {
+				ann[ScrapeSeenAtKey] = ""
+			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: st, Posting: &relist,
-				Annotations: clearMissMarks(map[string]string{DescHashKey: hash, DiedFromKey: ""}), Reason: "reappeared"}
+				Annotations: ann, Reason: "reappeared"}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -429,10 +436,29 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			relist.Title = rec.Posting.Title
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
+			if rec.Annotations[ScrapeSeenAtKey] != "" {
+				e.Annotations = map[string]string{ScrapeSeenAtKey: ""}
+			}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
 			s.Refreshed++
+		case !full && !closed(rec.Status) && posting.IsScrapeKey(p.Key):
+			// A re-scraped open posting with unchanged text and fields: record
+			// a fresh sighting once at least OrdinaryHold has passed since its
+			// last sighting, so re-scraping resets the staleness window while
+			// immediate re-folds stay idempotent.
+			seenAt, ok := scrapeSighting(rec, now)
+			if !ok || !now.Before(seenAt.Add(OrdinaryHold)) {
+				e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status,
+					Annotations: map[string]string{ScrapeSeenAtKey: stampOf(now)}, Reason: "re-scraped"}
+				if err := l.Append(ctx, e); err != nil {
+					return s, err
+				}
+				s.Refreshed++
+			} else {
+				s.Unchanged++
+			}
 		default:
 			s.Unchanged++
 		}
@@ -642,8 +668,10 @@ func weakKey(k posting.Key) bool {
 }
 
 // markTwins is what a record that is live and ATS-keyed does to the records
-// that repeat it: its weak twins and, when it ranks first, its cross-ATS twins
-// become its duplicates. rank is when p was first seen (see markCrossTwins).
+// that repeat it: its weak twins, any non-terminal unprotected job-board record
+// sharing its identity link (markURLTwins), and, when it ranks first, its
+// cross-ATS twins become its duplicates. rank is when p was first seen (see
+// markCrossTwins).
 func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, protected func(posting.Key) bool) (int, error) {
 	if weakKey(p.Key) {
 		return 0, nil
@@ -652,8 +680,12 @@ func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, no
 	if err != nil {
 		return n, err
 	}
+	u, err := markURLTwins(ctx, l, p, now, idx, protected)
+	if err != nil {
+		return n + u, err
+	}
 	m, err := markCrossTwins(ctx, l, p, rank, now, idx, protected)
-	return n + m, err
+	return n + u + m, err
 }
 
 // markWeakTwins marks live weakly keyed records that repeat the ATS posting p

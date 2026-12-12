@@ -346,3 +346,77 @@ func TestNearDupCancelledContextIsAnErrorWithDigestedRecords(t *testing.T) {
 		t.Fatal("a cancelled run wrote")
 	}
 }
+
+// Browser scrapes from aggregator hosts (LinkedIn, Glassdoor country sites)
+// rank in tierJobBoard: they fold onto later employer ATS postings even after
+// being digested, and use widened onto place matching. Non-aggregator careers
+// page scrapes stay in tierEmployer.
+func TestNearDupAggregatorScrapesRankInJobBoardTier(t *testing.T) {
+	jd := words("duty", 100)
+	scrapeKey := func(t *testing.T, token, id string) posting.Key {
+		t.Helper()
+		k, err := posting.PageKey(token, "https://example.test/job/"+id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{"linkedin", "www-linkedin-com-scrape"},
+		{"glassdoor_uk", "www-glassdoor-co-uk-scrape"},
+	} {
+		t.Run(tc.name+"/live_folds_with_widened_onto", func(t *testing.T) {
+			k := scrapeKey(t, tc.token, "1")
+			if got := tierOf(k); got != tierJobBoard {
+				t.Fatalf("tierOf(%s) = %d, want tierJobBoard (%d)", k, got, tierJobBoard)
+			}
+			l := openLedger(t)
+			// Scraped aggregator copy arrived earlier with a broader place ("United States").
+			ndPut(t, l, k, "Acme", "Staff Engineer", "United States", jd, t0, posting.Live)
+			// Canonical employer ATS arrives later with a specific US city ("Austin, TX").
+			own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Staff Engineer", "Austin, TX", jd, t1, posting.Live)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 || rep.PlaceWidened != 1 {
+				t.Fatalf("report %+v, want Duplicates=1 PlaceWidened=1", rep)
+			}
+			wantDuplicate(t, l, k, own)
+			wantLive(t, l, own)
+			wantNoDupAnnotations(t, l, own)
+		})
+		t.Run(tc.name+"/digested_folds_onto_digested_employer", func(t *testing.T) {
+			k := scrapeKey(t, tc.token, "2")
+			l := openLedger(t)
+			ndPut(t, l, k, "Acme", "Staff Engineer", "United States", jd, t0, posting.Digested)
+			own := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Staff Engineer", "Austin, TX", jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 || rep.DigestedBoardDuplicates != 1 || rep.PlaceWidened != 1 {
+				t.Fatalf("report %+v, want Duplicates=1 DigestedBoardDuplicates=1 PlaceWidened=1", rep)
+			}
+			wantDuplicate(t, l, k, own)
+			if got := rec(t, l, k).Annotations[DuplicateFromKey]; got != string(posting.Digested) {
+				t.Fatalf("duplicate_from = %q, want Digested", got)
+			}
+			wantStatus(t, l, own, posting.Digested)
+			wantNoDupAnnotations(t, l, own)
+		})
+	}
+	t.Run("careers_scrape_stays_employer_tier", func(t *testing.T) {
+		k := scrapeKey(t, "careers-acme-com-scrape", "1")
+		if got := tierOf(k); got != tierEmployer {
+			t.Fatalf("tierOf(%s) = %d, want tierEmployer (%d)", k, got, tierEmployer)
+		}
+		l := openLedger(t)
+		ndPut(t, l, k, "Acme", "Staff Engineer", "Remote", jd, t0, posting.Digested)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 {
+			t.Fatalf("report %+v, want 1 duplicate", rep)
+		}
+		// Earlier digested employer-tier careers scrape stays survivor.
+		wantStatus(t, l, k, posting.Digested)
+		wantDuplicate(t, l, own, k)
+	})
+}

@@ -23,13 +23,90 @@ const (
 	adzunaNote = "Jobs by Adzuna (the Adzuna API, adzuna.com)."
 )
 
-// indeedScrape ends the token of jobs ingested from Indeed's pages or through
-// skills/indeed-to-vani (cmd/vani scrapeToken of www.indeed.com, or of
-// another Indeed host such as uk.indeed.com).
-const indeedScrape = "indeed-com-scrape"
+// ScrapeSuffix ends the board token of jobs ingested from browser scrapes
+// (cmd/vani scrapeToken) or through skills/indeed-to-vani.
+const ScrapeSuffix = "-scrape"
+
+type aggregatorHost struct {
+	domain string // lowercase registrable host, e.g. "linkedin.com"
+	slug   string // host with '.' replaced by '-', matching scrapeToken
+	name   string // display Source.Name, e.g. "LinkedIn"
+}
+
+// aggregatorHosts is the single registry of multi-employer job sites whose
+// browser-scraped pages are attributed to the job board rather than an
+// employer, and whose pages Vani does not fetch on a schedule. Subdomains of
+// each domain match too (extension/src/jobsites.ts names the same sites).
+var aggregatorHosts = []aggregatorHost{
+	{domain: "linkedin.com", slug: "linkedin-com", name: "LinkedIn"},
+	{domain: "indeed.com", slug: "indeed-com", name: "Indeed"},
+	{domain: "glassdoor.com", slug: "glassdoor-com", name: "Glassdoor"},
+	{domain: "ziprecruiter.com", slug: "ziprecruiter-com", name: "ZipRecruiter"},
+	{domain: "wellfound.com", slug: "wellfound-com", name: "Wellfound"},
+	{domain: "dice.com", slug: "dice-com", name: "Dice"},
+	{domain: "monster.com", slug: "monster-com", name: "Monster"},
+	{domain: "simplyhired.com", slug: "simplyhired-com", name: "SimplyHired"},
+	{domain: "naukri.com", slug: "naukri-com", name: "Naukri"},
+	{domain: "glassdoor.co.in", slug: "glassdoor-co-in", name: "Glassdoor"},
+	{domain: "glassdoor.co.uk", slug: "glassdoor-co-uk", name: "Glassdoor"},
+	{domain: "glassdoor.ca", slug: "glassdoor-ca", name: "Glassdoor"},
+	{domain: "glassdoor.com.au", slug: "glassdoor-com-au", name: "Glassdoor"},
+	{domain: "glassdoor.sg", slug: "glassdoor-sg", name: "Glassdoor"},
+	{domain: "glassdoor.de", slug: "glassdoor-de", name: "Glassdoor"},
+	{domain: "glassdoor.fr", slug: "glassdoor-fr", name: "Glassdoor"},
+	{domain: "glassdoor.ie", slug: "glassdoor-ie", name: "Glassdoor"},
+}
+
+// IsAggregatorHost reports whether host is one of the known multi-employer job
+// sites or a subdomain of one.
+func IsAggregatorHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return false
+	}
+	for _, a := range aggregatorHosts {
+		if host == a.domain || strings.HasSuffix(host, "."+a.domain) {
+			return true
+		}
+	}
+	return false
+}
+
+// aggregatorScrapeSource returns the board Source for slug (a scrape token with
+// ScrapeSuffix removed), or the zero Source when slug does not match any
+// registered aggregator domain or subdomain.
+func aggregatorScrapeSource(slug string) Source {
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if slug == "" {
+		return Source{}
+	}
+	for _, a := range aggregatorHosts {
+		if slug == a.slug || strings.HasSuffix(slug, "-"+a.slug) {
+			return Source{Name: a.name}
+		}
+	}
+	return Source{}
+}
+
+// IsAggregatorScrapeSlug reports whether slug (a scrape token without
+// ScrapeSuffix) matches a known aggregator host or subdomain.
+func IsAggregatorScrapeSlug(slug string) bool {
+	return aggregatorScrapeSource(slug).Name != ""
+}
+
+// IsScrapeKey reports whether k is a browser-scraped posting key
+// (pg:*-scrape:*).
+func IsScrapeKey(k Key) bool {
+	if k.ATS() != Page {
+		return false
+	}
+	parts := strings.SplitN(string(k), ":", 3)
+	return len(parts) == 3 && strings.HasSuffix(strings.ToLower(parts[1]), ScrapeSuffix)
+}
 
 // SourceOf is k's Source: the job board behind a job-board key (hm, ro, zr,
-// dc, ad) or an Indeed batch, else the zero Source.
+// dc, ad) or a scraped aggregator key (pg:*-scrape:* matching aggregatorHosts),
+// else the zero Source.
 func SourceOf(k Key) Source {
 	switch k.ATS() {
 	case Himalayas:
@@ -43,8 +120,11 @@ func SourceOf(k Key) Source {
 	case Adzuna:
 		return Source{Name: "Adzuna", Note: adzunaNote}
 	case Page:
-		if parts := strings.SplitN(string(k), ":", 3); len(parts) == 3 && (parts[1] == indeedScrape || strings.HasSuffix(parts[1], "-"+indeedScrape)) {
-			return Source{Name: "Indeed"}
+		if parts := strings.SplitN(string(k), ":", 3); len(parts) == 3 {
+			tok := strings.ToLower(parts[1])
+			if strings.HasSuffix(tok, ScrapeSuffix) {
+				return aggregatorScrapeSource(strings.TrimSuffix(tok, ScrapeSuffix))
+			}
 		}
 	}
 	return Source{}

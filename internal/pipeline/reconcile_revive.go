@@ -77,7 +77,7 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	var twin posting.Key
 	var why string
 	if protected == nil || !protected(rec.Key) {
-		if k, w, ok := twinOf(p, rec.FirstSeen, idx); ok && k != of {
+		if k, w, ok := twinOf(p, rec.FirstSeen, idx, protected); ok && k != of {
 			if r, found := l.Get(k); found && !closed(r.Status) {
 				twin, why = k, w
 			}
