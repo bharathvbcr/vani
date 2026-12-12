@@ -321,7 +321,7 @@ func TestRunRecordNamesARemovedBoardNotAsDeaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
+	if _, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if r := mustGet(t, w.led, gone); r.Status != posting.Dead {

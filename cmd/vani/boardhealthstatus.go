@@ -1,17 +1,23 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 )
 
 // boardHealthFacet is what status says about the boards a run reads: the
-// stale ones (board health, boardhealth.go), the watched ones nothing tracks,
-// and the ones that used to list and now list none (boardsnone.go, from the
-// last run's report). Reporting only. Additive on status --json.
+// stale ones, the gone ones, the watched ones nothing tracks, the ones that
+// used to list and now list none, and the ones that have never listed anything.
+// All signals are computed from health.json and the folded ledger via
+// evaluateBoardHealth (never from runs/last.json). Reporting only. Additive on
+// status --json.
 type boardHealthFacet struct {
 	facet
 	// Tracked is false when no run has written board health yet; the stale
@@ -21,6 +27,8 @@ type boardHealthFacet struct {
 	Updated        time.Time    `json:"updated,omitzero"`
 	Stale          []staleBoard `json:"stale,omitempty"`
 	StaleCount     int          `json:"stale_count,omitempty"`
+	Gone           []staleBoard `json:"gone,omitempty"`
+	GoneCount      int          `json:"gone_count,omitempty"`
 	Untracked      []string     `json:"untracked,omitempty"`
 	UntrackedCount int          `json:"untracked_count,omitempty"`
 	Empty          []emptyBoard `json:"empty,omitempty"`
@@ -33,26 +41,60 @@ type boardHealthFacet struct {
 	ListsNothingNote  string      `json:"lists_nothing_note,omitempty"`
 }
 
-// boardHealthFacet reads board health and the last run's report as they stand,
-// judged at at. It writes nothing.
+// boardHealthFacet reads board health and the ledger as they stand, judged at
+// at. It writes nothing.
 func (e *env) boardHealthFacet(cfg config.Config, at time.Time) boardHealthFacet {
 	return e.boardHealthFacetFrom(cfg, at, nil)
 }
 
 // boardHealthFacetFrom is boardHealthFacet over a ledger fold the caller
-// already holds (nil: read it if a board needs it).
+// already holds (nil: read it once if any watched board needs it).
 func (e *env) boardHealthFacetFrom(cfg config.Config, at time.Time, folded *foldedLedger) boardHealthFacet {
-	v := readBoardHealthView(e.stateDir, cfg.Watchlist, at)
-	f := boardHealthFacet{facet: facet{OK: true}, Tracked: v.Tracked, Updated: v.Updated, Stale: v.Stale, StaleCount: v.StaleCount,
-		Untracked: v.Untracked, UntrackedCount: v.UntrackedN}
-	f.ListsNothing, f.ListsNothingCount, f.ListsNothingNote = e.zeroBoardsOf(v.ZeroCandidates, folded)
-	if v.Warn != "" {
-		f.OK, f.Reason = false, oneLine(v.Warn, 300)
+	doc, ok, warn := loadBoardHealth(boardHealthPath(e.stateDir))
+	if !ok {
+		f := boardHealthFacet{facet: facet{OK: true}}
+		if warn != "" {
+			f.OK, f.Reason = false, oneLine(warn, 300)
+		}
+		return f
 	}
-	if r, err := readRunRecordFile(runRecordPath(e.stateDir)); err == nil && r != nil && r.Boards != nil {
-		f.Empty, f.EmptyCount = r.Boards.Empty, r.Boards.EmptyCount
+	var (
+		recs      []ledger.Record
+		hasLedger bool
+		note      string
+	)
+	if needsLedgerCheck(doc, cfg.Watchlist, at) {
+		switch {
+		case folded != nil && folded.why != "":
+			note = oneLine("boards that list nothing not checked: "+folded.why, 300)
+		case folded != nil:
+			recs, hasLedger = folded.recs, true
+		default:
+			snap, err := statusLedgerRead(filepath.Join(e.stateDir, "ledger"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				note = oneLine("boards that list nothing not checked: the ledger could not be read: "+err.Error(), 300)
+			} else {
+				recs, hasLedger = snap.Records, true
+			}
+		}
 	}
-	return f
+	eval := evaluateBoardHealth(doc, cfg.Watchlist, recs, hasLedger, at)
+	return boardHealthFacet{
+		facet:             facet{OK: true},
+		Tracked:           true,
+		Updated:           doc.Updated,
+		Stale:             eval.Stale,
+		StaleCount:        eval.StaleCount,
+		Gone:              eval.Gone,
+		GoneCount:         eval.GoneCount,
+		Untracked:         eval.Untracked,
+		UntrackedCount:    eval.UntrackedCount,
+		Empty:             eval.Empty,
+		EmptyCount:        eval.EmptyCount,
+		ListsNothing:      eval.ListsNothing,
+		ListsNothingCount: eval.ListsNothingCount,
+		ListsNothingNote:  note,
+	}
 }
 
 // boardHealthLines are the status lines for f. A board nothing tracks, a health
@@ -69,13 +111,27 @@ func boardHealthLines(f boardHealthFacet, at time.Time) []string {
 		out = append(out, fmt.Sprintf("board health: last updated %s ago; no run has refreshed it, so it may be out of date",
 			at.Sub(f.Updated).Round(time.Hour)))
 	}
+	staleKeys := make(map[string]bool, len(f.Stale))
 	if f.StaleCount > 0 {
 		out = append(out, fmt.Sprintf("stale boards (%d): no good read for over %s, so their postings are not refreshed:", f.StaleCount, boardStaleAfter))
 		for _, s := range f.Stale {
+			staleKeys[boardHealthKey(s.ATS, s.Token)] = true
 			out = append(out, "  "+oneLine(staleBoardLine(s, at), 640))
 		}
 		if hidden := f.StaleCount - len(f.Stale); hidden > 0 {
 			out = append(out, fmt.Sprintf("  (%d more)", hidden))
+		}
+	}
+	var recentGone []staleBoard
+	for _, g := range f.Gone {
+		if !staleKeys[boardHealthKey(g.ATS, g.Token)] {
+			recentGone = append(recentGone, g)
+		}
+	}
+	if len(recentGone) > 0 {
+		out = append(out, fmt.Sprintf("gone boards (%d): the ATS answered board not found:", len(recentGone)))
+		for _, g := range recentGone {
+			out = append(out, "  "+oneLine(staleBoardLine(g, at), 640))
 		}
 	}
 	if f.UntrackedCount > 0 {
