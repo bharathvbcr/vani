@@ -208,10 +208,15 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 		if len(pending) == 0 || ctx.Err() != nil {
 			break
 		}
-		if r.isDisabled(i) || !b.Serves(q.Task) {
+		unserved := !b.Serves(q.Task)
+		if unserved || r.isDisabled(i) {
+			detail := "auth"
+			if unserved {
+				detail = "not_served"
+			}
 			for _, s := range pending {
-				if _, has := final[s.Name]; !has {
-					final[s.Name] = SlotReading{Reading: NotAsked}
+				if prev, has := final[s.Name]; !has || (detail == "auth" && prev.Reading == NotAsked) {
+					final[s.Name] = SlotReading{Reading: NotAsked, Detail: detail}
 					owner[s.Name] = b.Name()
 				}
 			}
