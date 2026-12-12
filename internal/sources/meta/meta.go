@@ -220,19 +220,20 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return out, nil
 }
 
-// checkRobots reads robots.txt for the sitemap and the job pages, each its own
-// paced request as page.RobotsAllows reads it. A file that cannot be read
-// fails the board; a 4xx is no robots.txt and allows.
+// checkRobots reads robots.txt once, paced as a request of the board, for the
+// sitemap and the job pages. A file that cannot be read fails the board
+// (page.RobotsAllowsPaths); a non-429 4xx is no robots.txt and allows.
 func (s *source) checkRobots(ctx context.Context, pace *srcutil.Pacer) error {
-	for _, p := range []string{sitemapPath, jobPrefix} {
-		if err := pace.Wait(ctx); err != nil {
-			return err
-		}
-		ok, err := page.RobotsAllows(ctx, s.d, Host, p)
-		if err != nil {
-			return err
-		}
-		if !ok {
+	if err := pace.Wait(ctx); err != nil {
+		return err
+	}
+	paths := []string{sitemapPath, jobPrefix}
+	allowed, err := page.RobotsAllowsPaths(ctx, s.d, Host, paths...)
+	if err != nil {
+		return err
+	}
+	for i, p := range paths {
+		if !allowed[i] {
 			return fmt.Errorf("robots.txt of %s disallows %s", Host, p)
 		}
 	}

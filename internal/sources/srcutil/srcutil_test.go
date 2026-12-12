@@ -410,6 +410,85 @@ func TestRateLimitBudgetPaysForOneLongerAttempt(t *testing.T) {
 	}
 }
 
+// A fifth 429 with Retry-After over maxRetryWait gives up at once instead of
+// taking the stretch wait, saving the 30s of budget and keeping the stated
+// Retry-After on the returned RateLimitedError.
+func TestRateLimitStretchHonoursLongRetryAfter(t *testing.T) {
+	var v struct{ A int }
+	noJitter(t)
+	clock := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
+	old := now
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = old })
+
+	short := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+	shortTotal := 30 * time.Second
+
+	for name, tc := range map[string]struct {
+		header string
+		wantRA time.Duration
+	}{
+		"seconds just over cap": {"31", 31 * time.Second},
+		"seconds long quota":    {"3600", time.Hour},
+		"http-date over cap":    {clock.Add(time.Hour).UTC().Format(http.TimeFormat), time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			waits := noWait(t)
+			replies := append(tooMany(maxAttempts-1, nil), srctest.Reply{Status: 429, Header: retryAfterHdr(tc.header)})
+			d := seq(t, replies...)
+			ctx := WithRetryBudget(WithRunRetryBudget(context.Background(), RunRetryBudget), BoardRetryBudget)
+			rl := rateLimited(t, GetJSON(ctx, d, u, &v))
+			if len(d.Requests()) != maxAttempts || rl.Attempts != maxAttempts {
+				t.Fatalf("got %d requests (attempts %d), want %d", len(d.Requests()), rl.Attempts, maxAttempts)
+			}
+			if !slices.Equal(*waits, short) {
+				t.Errorf("waits %v, want %v (no 30s stretch)", *waits, short)
+			}
+			if !strings.Contains(rl.Why, "over the 30s limit") {
+				t.Errorf("why %q, want over-limit reason", rl.Why)
+			}
+			if !rl.hasRA || rl.ra != tc.wantRA {
+				t.Errorf("hasRA=%v ra=%v, want true %v", rl.hasRA, rl.ra, tc.wantRA)
+			}
+			if left, ok := RetryBudgetLeft(ctx); !ok || left != BoardRetryBudget-shortTotal {
+				t.Errorf("board budget left %v (ok=%v), want %v", left, ok, BoardRetryBudget-shortTotal)
+			}
+			if left, ok := RunRetryBudgetLeft(ctx); !ok || left != RunRetryBudget-shortTotal {
+				t.Errorf("run budget left %v (ok=%v), want %v", left, ok, RunRetryBudget-shortTotal)
+			}
+		})
+	}
+
+	// Absent, malformed, non-positive, past, or <= maxRetryWait Retry-After on
+	// the fifth 429 still takes the 30s stretch wait and sends the 6th request.
+	wantStretch := append(append([]time.Duration{}, short...), maxRetryWait)
+	okReply := srctest.Reply{Status: 200, Body: []byte(`{"A":7}`)}
+	for name, hdr := range map[string]http.Header{
+		"absent":          nil,
+		"malformed":       retryAfterHdr("soon"),
+		"negative":        retryAfterHdr("-5"),
+		"zero":            retryAfterHdr("0"),
+		"past http-date":  retryAfterHdr(clock.Add(-time.Hour).UTC().Format(http.TimeFormat)),
+		"under cap":       retryAfterHdr("10"),
+		"at cap seconds":  retryAfterHdr("30"),
+		"at cap httpdate": retryAfterHdr(clock.Add(maxRetryWait).UTC().Format(http.TimeFormat)),
+	} {
+		t.Run("stretch/"+name, func(t *testing.T) {
+			waits := noWait(t)
+			replies := append(tooMany(maxAttempts-1, nil), srctest.Reply{Status: 429, Header: hdr}, okReply)
+			d := seq(t, replies...)
+			ctx := WithRetryBudget(context.Background(), BoardRetryBudget)
+			v.A = 0
+			if err := GetJSON(ctx, d, u, &v); err != nil || v.A != 7 {
+				t.Fatalf("err=%v v=%+v, want success after stretch", err, v)
+			}
+			if len(d.Requests()) != maxAttempts+1 || !slices.Equal(*waits, wantStretch) {
+				t.Errorf("%d requests, waits %v, want %d requests and %v", len(d.Requests()), *waits, maxAttempts+1, wantStretch)
+			}
+		})
+	}
+}
+
 // Retry-After: 0 is one immediate retry on the first refusal. The next
 // refusal uses the backoff for that attempt (attempt 1 is 4s with jitter
 // off), so five answers of zero are not five immediate requests.
@@ -646,4 +725,75 @@ func TestCheckCountAndURLAndTime(t *testing.T) {
 	if _, err := ParseTime("f", "yesterday"); err == nil {
 		t.Error("garbage time accepted")
 	}
+}
+
+func TestGetExchange(t *testing.T) {
+	t.Run("custom ok and headers", func(t *testing.T) {
+		var gotUA, gotAccept string
+		var hasAccept bool
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			gotUA = r.Header.Get("User-Agent")
+			_, hasAccept = r.Header["Accept"]
+			gotAccept = r.Header.Get("Accept")
+			return srctest.Reply{
+				Status: http.StatusNoContent,
+				Header: http.Header{"X-Test": {"ok"}},
+				Body:   []byte("body"),
+			}, true
+		})
+		x, err := GetExchange(context.Background(), d, u, http.Header{"User-Agent": {"Vani/0.1"}}, "", 1024, func(code int) bool {
+			return code >= 200 && code < 300
+		})
+		if err != nil {
+			t.Fatalf("GetExchange: %v", err)
+		}
+		if x.Status != http.StatusNoContent || string(x.Body) != "body" || x.Header.Get("X-Test") != "ok" {
+			t.Fatalf("exchange = %+v", x)
+		}
+		if gotUA != "Vani/0.1" || hasAccept || gotAccept != "" {
+			t.Errorf("headers: UA=%q hasAccept=%v accept=%q", gotUA, hasAccept, gotAccept)
+		}
+	})
+
+	t.Run("body limit", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{u: {Status: 200, Body: []byte("0123456789")}})
+		if _, err := GetExchange(context.Background(), d, u, nil, "", 5, nil); !errors.Is(err, ErrBodyTooLarge) {
+			t.Fatalf("got %v, want ErrBodyTooLarge", err)
+		}
+	})
+
+	t.Run("429 retries and updates HostThrottle", func(t *testing.T) {
+		noWait(t)
+		th := NewHostThrottle(nil, nil)
+		ctx := WithHostThrottle(context.Background(), th)
+		d := seq(t, tooMany(maxAttempts, nil)...)
+		_, err := GetExchange(ctx, d, u, nil, "", 1024, nil)
+		rateLimited(t, err)
+		if c := th.Cooldowns()["example.test"]; c.Runs != 1 {
+			t.Errorf("cooldowns = %+v, want Runs=1 for example.test", th.Cooldowns())
+		}
+	})
+
+	t.Run("robots.txt 200 preserves prior probe state", func(t *testing.T) {
+		at := time.Date(2026, 10, 23, 9, 0, 0, 0, time.UTC)
+		th := NewHostThrottle(map[string]HostCooldown{
+			"example.test": {Runs: 2, Last: at.Add(-24 * time.Hour)},
+		}, func() time.Time { return at })
+		ctx := WithHostThrottle(WithRetryBudget(context.Background(), BoardRetryBudget), th)
+		robotsURL := "https://example.test/robots.txt"
+		d := srctest.New(map[string]srctest.Reply{
+			robotsURL: {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			u:         {Status: 429},
+		})
+		if _, err := GetExchange(ctx, d, robotsURL, nil, "", 1024, nil); err != nil {
+			t.Fatalf("robots GetExchange: %v", err)
+		}
+		// The API request after /robots.txt must still act as the single probe.
+		var v struct{}
+		err := GetJSON(ctx, d, u, &v)
+		rl := rateLimited(t, err)
+		if !strings.Contains(rl.Why, "host in cooldown after 3 rate-limited runs; probed once") {
+			t.Errorf("why = %q, want cooldown probe message", rl.Why)
+		}
+	})
 }

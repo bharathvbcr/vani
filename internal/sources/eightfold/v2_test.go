@@ -538,22 +538,22 @@ func TestV2Refusals(t *testing.T) {
 	}
 }
 
-// A search that never adds a new id stops at once; one that keeps adding
-// stops at the page bound.
+// A search that ends short of its count fails at once; one that keeps adding
+// too slowly stops at the page bound.
 func TestV2PagingIsBounded(t *testing.T) {
 	// Ten positions against a count of forty: the second page is empty.
 	f := synthV2(t, 10)
 	count := 40
 	f.count = &count
 	_, err := f.source().List(context.Background(), nfBoard("x"))
-	if !errors.Is(err, ErrShape) || !strings.Contains(err.Error(), "added nothing") {
-		t.Errorf("short page: err %v, want ErrShape: added nothing", err)
+	if !errors.Is(err, ErrShape) || !strings.Contains(err.Error(), "counts 40 postings and listed 10") {
+		t.Errorf("short page: err %v, want ErrShape: counts 40 postings and listed 10", err)
 	}
 	if n := f.seen("/api/apply/v2/jobs?"); n != 2 {
 		t.Errorf("%d searches, want 2", n)
 	}
-	// Each page repeats nine ids and adds one new one against a count that
-	// takes more pages than the bound: the listing stops at maxPages.
+	// Each page returns one new id against a count that takes more pages than
+	// the bound: the listing stops at maxPages.
 	var searches int
 	slow := &source{d: srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
 		u, _ := url.Parse(r.URL)
@@ -565,11 +565,9 @@ func TestV2PagingIsBounded(t *testing.T) {
 		case "/api/apply/v2/jobs":
 			searches++
 			start, _ := strconv.Atoi(u.Query().Get("start"))
-			var page []map[string]any
-			for i := 0; i < 9; i++ {
-				page = append(page, map[string]any{"id": json.Number(fmt.Sprint(900000000000 + i)), "name": "n"})
+			page := []map[string]any{
+				{"id": json.Number(fmt.Sprint(900000001000 + start)), "name": "n"},
 			}
-			page = append(page, map[string]any{"id": json.Number(fmt.Sprint(900000001000 + start)), "name": "n"})
 			return ok(map[string]any{"count": MaxPostings, "positions": page}), true
 		}
 		t.Errorf("unexpected request %s", u.Path)

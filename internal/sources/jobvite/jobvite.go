@@ -156,15 +156,16 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, fmt.Errorf("jobvite %q: searches, filters, region, max_postings, url, link_pattern, host and board_name do not apply", b.Token)
 	}
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
-	for _, p := range []string{"/" + b.Token + "/jobs", "/" + b.Token + "/job/"} {
-		if err := pace.Wait(ctx); err != nil {
-			return nil, err
-		}
-		ok, err := page.RobotsAllows(ctx, s.d, Host, p)
-		if err != nil {
-			return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
-		}
-		if !ok {
+	if err := pace.Wait(ctx); err != nil {
+		return nil, err
+	}
+	paths := []string{"/" + b.Token + "/jobs", "/" + b.Token + "/job/"}
+	allowed, err := page.RobotsAllowsPaths(ctx, s.d, Host, paths...)
+	if err != nil {
+		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
+	}
+	for i, p := range paths {
+		if !allowed[i] {
 			return nil, fmt.Errorf("jobvite %q: robots.txt of %s disallows %s", b.Token, Host, p)
 		}
 	}
