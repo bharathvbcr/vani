@@ -306,3 +306,168 @@ func TestRankfitWeightsFromAuditJudgments(t *testing.T) {
 		t.Errorf("coverage did not gain on fit: %+v", s)
 	}
 }
+
+func TestRankfitHierarchicalSlotCalibrationFallbackPromotionAndFailClosed(t *testing.T) {
+	_, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 120 non-inherited postings with role_fit (50% right at p=0.95),
+	// 60 of which also have sponsorship (50% right at p=0.95), plus
+	// 15 inherited postings that must be excluded and reported.
+	for i := range 135 {
+		key := posting.Key(fmt.Sprintf("gh:h:%03d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		gotFit := "strong_fit"
+		if i%2 == 0 {
+			gotFit = "adjacent"
+		}
+		ann := map[string]string{
+			"triage.role_fit":         gotFit,
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.backend": "d1-ultra",
+			"triage.role_fit.p":       "0.9500",
+		}
+		lbl := map[string]string{"role_fit": "strong_fit"}
+		if i < 60 {
+			gotSp := "not_stated"
+			if i%2 == 0 {
+				gotSp = "sponsors_visa"
+			}
+			ann["triage.sponsorship"] = gotSp
+			ann["triage.sponsorship.reading"] = "answered"
+			ann["triage.sponsorship.backend"] = "d1-ultra"
+			ann["triage.sponsorship.p"] = "0.9500"
+			lbl["sponsorship"] = "not_stated"
+		}
+		if i >= 120 {
+			ann[ledger.AnnTriageInheritedFrom] = "gh:h:000"
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: 1, At: jobsT0, Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: key, Labels: lbl}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	o, _ := mustCode(t, 0, "rankfit", "--part", "platt")
+	if !strings.Contains(o, "inherited triage readings excluded from calibration: 15") {
+		t.Errorf("output missing inherited count:\n%s", o)
+	}
+	f, err := rankfit.Load(weightsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Report == nil || f.Report.PlattInherited != 15 {
+		t.Fatalf("report platt_inherited %+v, want 15", f.Report)
+	}
+	if _, ok := f.SlotCalibration["d1-ultra"]["role_fit"]; !ok {
+		t.Fatalf("expected dedicated role_fit slot calibration, got %+v", f.SlotCalibration)
+	}
+	if _, ok := f.SlotCalibration["d1-ultra"]["sponsorship"]; ok {
+		t.Fatalf("sparse sponsorship should not have dedicated slot calibration yet: %+v", f.SlotCalibration)
+	}
+	if _, ok := f.Calibration["d1-ultra"]; !ok {
+		t.Fatalf("expected gated backend fallback calibration, got %+v", f.Calibration)
+	}
+	if f.Report.PlattSlots["d1-ultra"]["role_fit"].Postings != 120 {
+		t.Errorf("role_fit postings %d, want 120 (inherited excluded)", f.Report.PlattSlots["d1-ultra"]["role_fit"].Postings)
+	}
+	if f.Report.PlattSlotsRefused["d1-ultra"]["sponsorship"] != 60 {
+		t.Errorf("sponsorship refused postings %d, want 60", f.Report.PlattSlotsRefused["d1-ultra"]["sponsorship"])
+	}
+
+	// Promote sponsorship once it reaches 100 non-inherited postings.
+	l, err = ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 60; i < 110; i++ {
+		key := posting.Key(fmt.Sprintf("gh:h:%03d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		gotSp := "not_stated"
+		if i%2 == 0 {
+			gotSp = "sponsors_visa"
+		}
+		ann := map[string]string{
+			"triage.sponsorship":         gotSp,
+			"triage.sponsorship.reading": "answered",
+			"triage.sponsorship.backend": "d1-ultra",
+			"triage.sponsorship.p":       "0.9500",
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: 1, At: jobsT0.Add(time.Minute), Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: key, Labels: map[string]string{"role_fit": "strong_fit", "sponsorship": "not_stated"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	mustCode(t, 0, "rankfit", "--part", "platt")
+	f2, err := rankfit.Load(weightsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f2.SlotCalibration["d1-ultra"]["sponsorship"]; !ok {
+		t.Fatalf("sponsorship was not promoted to slot calibration: %+v", f2.SlotCalibration)
+	}
+
+	// Fail-closed: when no slot or fallback curve beats baseline on held-out
+	// Brier and log-loss, rankfit exits 1 and writes nothing.
+	_, stateDir2 := setup(t)
+	mustCode(t, 0, "init")
+	l2, err := ledger.Open(filepath.Join(stateDir2, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := eval.NewStore(filepath.Join(stateDir2, "eval", "labels"), filepath.Join(stateDir2, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 120 {
+		key := posting.Key(fmt.Sprintf("gh:fc:%03d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		gotFit := "strong_fit"
+		if i%10 >= 7 {
+			gotFit = "adjacent"
+		}
+		// No p, true accuracy 0.70 == AnsweredConf 0.70 -> calibration cannot beat baseline.
+		ann := map[string]string{
+			"triage.role_fit":         gotFit,
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.backend": "claude",
+		}
+		if err := l2.Append(context.Background(), ledger.Event{V: 1, At: jobsT0, Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s2.Put(eval.Entry{Key: key, Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut := mustCode(t, 1, "rankfit", "--part", "platt")
+	if !strings.Contains(errOut, "nothing written") {
+		t.Errorf("expected fail-closed refusal, got stderr:\n%s", errOut)
+	}
+	if _, err := os.Stat(weightsPath(stateDir2)); !os.IsNotExist(err) {
+		t.Fatalf("fail-closed refusal left a weights file: %v", err)
+	}
+}

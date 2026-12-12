@@ -2,7 +2,9 @@ package rankfit
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -12,13 +14,74 @@ import (
 // for that slot: Correct when the backend's answer was the label.
 type PlattSample struct {
 	// Key is the labelled posting; the threshold counts postings, not slots.
-	Key     posting.Key
+	Key posting.Key
+	// Slot is the triage slot name (one of jdtriage.Slots).
+	Slot    string
 	P       float64
 	HasP    bool
 	Correct bool
 }
 
-// PlattFit is one backend's calibration and what it rests on.
+// PlattMetrics holds held-out Brier score and log-loss compared against the
+// uncalibrated baseline (raw p when present, else AnsweredConf).
+type PlattMetrics struct {
+	Samples         int     `json:"samples"`
+	Postings        int     `json:"postings"`
+	HeldOutBrier    float64 `json:"held_out_brier"`
+	BaselineBrier   float64 `json:"baseline_brier"`
+	HeldOutLogLoss  float64 `json:"held_out_log_loss"`
+	BaselineLogLoss float64 `json:"baseline_log_loss"`
+}
+
+// Beats reports whether the calibrated predictions strictly improve on both
+// held-out Brier score and log-loss over the uncalibrated baseline.
+func (m PlattMetrics) Beats() bool {
+	return m.Samples > 0 && m.HeldOutBrier < m.BaselineBrier && m.HeldOutLogLoss < m.BaselineLogLoss
+}
+
+// NonDegrading reports whether the calibrated predictions do not worsen either
+// held-out Brier score or log-loss compared to the uncalibrated baseline.
+func (m PlattMetrics) NonDegrading() bool {
+	return m.Samples > 0 && m.HeldOutBrier <= m.BaselineBrier && m.HeldOutLogLoss <= m.BaselineLogLoss
+}
+
+// PlattOptions tune Platt calibration fitting and held-out validation.
+type PlattOptions struct {
+	// Ridge is the L2 pull toward the identity calibration; negative or non-finite
+	// means DefaultPlattRidge. Zero disables ridge.
+	Ridge float64
+	// Seed drives the deterministic posting-level held-out split.
+	Seed uint64
+	// HoldoutPct is the share (1-90) of distinct postings held out; 0 means
+	// DefaultHoldoutPct.
+	HoldoutPct int
+	// AnsweredConf is the uncalibrated baseline confidence for samples without p;
+	// outside (0, 1) means jobinsight.DefaultWeights().AnsweredConf.
+	AnsweredConf float64
+	// SparseSlots, when non-empty in FitPlattFallback, marks triage slots that
+	// do not have their own accepted slot curve; when any held-out samples fall
+	// in SparseSlots, the fallback must also beat the uncalibrated baseline
+	// across those sparse slots.
+	SparseSlots map[string]bool
+}
+
+func (o PlattOptions) withDefaults() (PlattOptions, error) {
+	if !(o.Ridge >= 0) || math.IsInf(o.Ridge, 0) {
+		o.Ridge = DefaultPlattRidge
+	}
+	if o.HoldoutPct == 0 {
+		o.HoldoutPct = DefaultHoldoutPct
+	}
+	if o.HoldoutPct < 1 || o.HoldoutPct > 90 {
+		return o, fmt.Errorf("rankfit: platt holdout %d%% must be within 1..90", o.HoldoutPct)
+	}
+	if !(o.AnsweredConf > 0 && o.AnsweredConf < 1) {
+		o.AnsweredConf = jobinsight.DefaultWeights().AnsweredConf
+	}
+	return o, nil
+}
+
+// PlattFit is one backend's (or backend+slot's) calibration and what it rests on.
 type PlattFit struct {
 	Calibration jobinsight.Calibration `json:"calibration"`
 	// N is the samples fitted, Correct how many of them were right, Postings
@@ -29,6 +92,44 @@ type PlattFit struct {
 	// Unused counts samples left out: those without p (or with an invalid
 	// one) when the fit is on p, and those with an invalid p otherwise.
 	Unused int `json:"unused,omitempty"`
+	// TrainSamples and TrainPostings count the training split used for held-out validation.
+	TrainSamples  int `json:"train_samples,omitempty"`
+	TrainPostings int `json:"train_postings,omitempty"`
+	// HeldOut is the overall held-out Brier and log-loss comparison against
+	// the uncalibrated baseline.
+	HeldOut PlattMetrics `json:"held_out,omitempty"`
+	// Accepted is true when the fit passed the held-out gate.
+	Accepted bool `json:"accepted,omitempty"`
+	// DegradedSlot names the first evaluated slot whose held-out Brier or
+	// log-loss degraded under a fallback fit, if any.
+	DegradedSlot string `json:"degraded_slot,omitempty"`
+	// Seed and HoldoutPct record the split parameters used for validation.
+	Seed       uint64 `json:"seed,omitempty"`
+	HoldoutPct int    `json:"holdout_pct,omitempty"`
+}
+
+// Beats reports whether f passed its held-out calibration gate.
+func (f PlattFit) Beats() bool { return f.Accepted }
+
+// NoGainReason explains why f did not pass its held-out calibration gate, or ""
+// when it did.
+func (f PlattFit) NoGainReason() string {
+	if f.Accepted {
+		return ""
+	}
+	if f.DegradedSlot != "" {
+		return fmt.Sprintf("degraded held-out slot %s", f.DegradedSlot)
+	}
+	if f.HeldOut.Samples == 0 {
+		return "no held-out samples"
+	}
+	if !(f.HeldOut.HeldOutBrier < f.HeldOut.BaselineBrier) {
+		return fmt.Sprintf("held-out Brier %.4f did not beat baseline %.4f", f.HeldOut.HeldOutBrier, f.HeldOut.BaselineBrier)
+	}
+	if !(f.HeldOut.HeldOutLogLoss < f.HeldOut.BaselineLogLoss) {
+		return fmt.Sprintf("held-out log-loss %.4f did not beat baseline %.4f", f.HeldOut.HeldOutLogLoss, f.HeldOut.BaselineLogLoss)
+	}
+	return "did not beat uncalibrated baseline across sparse slots"
 }
 
 // DefaultPlattRidge is the L2 pull toward the identity calibration (A 1,
@@ -41,25 +142,50 @@ const (
 	plattTol     = 1e-10
 	// minLogitSpread is the least spread of logit(p) a fit on p needs.
 	minLogitSpread = 1e-6
+	// plattPClamp bounds predicted probabilities away from 0 and 1 in log-loss.
+	plattPClamp = 1e-6
 )
 
-// FitPlatt fits sigmoid(A*logit(p)+B) to samples by Platt's method: targets
-// smoothed to (N+ +1)/(N+ +2) and 1/(N- +2), so a backend that is always right
-// (or always wrong) still gets a finite, bounded calibration; Newton's method
-// with a backtracking line search, so the answer is deterministic. When most
-// samples carry p the fit is on logit(p) and the rest are left out; otherwise
-// it is the intercept alone (A 0), the backend's smoothed precision, which
-// replaces AnsweredConf for it. Usable samples from fewer than MinPlattPostings
-// distinct postings is a NotRunError. ridge < 0 or not finite means DefaultPlattRidge.
+// FitPlatt fits sigmoid(A*logit(p)+B) to samples by Platt's method using default
+// held-out split options (Seed 1, DefaultHoldoutPct). See FitPlattWithOptions.
 func FitPlatt(backend string, samples []PlattSample, ridge float64) (PlattFit, error) {
-	if !(ridge >= 0) || math.IsInf(ridge, 0) {
-		ridge = DefaultPlattRidge
+	return FitPlattWithOptions(backend, samples, PlattOptions{Ridge: ridge, Seed: 1, HoldoutPct: DefaultHoldoutPct})
+}
+
+// FitPlattWithOptions fits sigmoid(A*logit(p)+B) to samples by Platt's method
+// with A >= 0 enforced, validating the training-split fit on deterministic
+// posting-level held-out splits using Brier score and log-loss. Usable samples
+// from fewer than MinPlattPostings distinct postings is a NotRunError.
+func FitPlattWithOptions(partName string, samples []PlattSample, opt PlattOptions) (PlattFit, error) {
+	fit, _, err := fitPlattCore(partName, samples, opt, false)
+	return fit, err
+}
+
+// FitPlattFallback fits a backend-level triage fallback curve on pooled triage
+// samples and validates it on deterministic posting-level held-out splits. It
+// accepts the curve only when it beats the uncalibrated baseline on held-out
+// Brier score and log-loss, degrades no evaluated slot, and (when SparseSlots
+// has held-out samples) beats the baseline across those sparse slots.
+func FitPlattFallback(backend string, samples []PlattSample, opt PlattOptions) (PlattFit, map[string]PlattMetrics, error) {
+	return fitPlattCore(backend, samples, opt, true)
+}
+
+func fitPlattCore(name string, samples []PlattSample, opt PlattOptions, checkSlots bool) (PlattFit, map[string]PlattMetrics, error) {
+	opt, err := opt.withDefaults()
+	if err != nil {
+		return PlattFit{}, nil, err
 	}
-	part := "platt " + backend
-	xs, ys, usesP, postings := plattData(samples)
-	fit := PlattFit{N: len(xs), Unused: len(samples) - len(xs), Postings: postings}
+	part := "platt " + name
+	usable, xs, ys, usesP, postings := plattData(samples)
+	fit := PlattFit{
+		N:          len(xs),
+		Unused:     len(samples) - len(xs),
+		Postings:   postings,
+		Seed:       opt.Seed,
+		HoldoutPct: opt.HoldoutPct,
+	}
 	if err := needAtLeast(part, "judged postings", postings, MinPlattPostings); err != nil {
-		return fit, err
+		return fit, nil, err
 	}
 	pos := 0
 	for _, y := range ys {
@@ -68,6 +194,82 @@ func FitPlatt(backend string, samples []PlattSample, ridge float64) (PlattFit, e
 		}
 	}
 	fit.Correct = pos
+
+	// Split distinct postings deterministically so all slots of one posting stay
+	// in the same split.
+	var trainSamples, testSamples []PlattSample
+	trainSeen, testSeen := map[posting.Key]bool{}, map[posting.Key]bool{}
+	for _, s := range usable {
+		if heldOut(string(s.Key), opt.Seed, opt.HoldoutPct) {
+			testSamples = append(testSamples, s)
+			testSeen[s.Key] = true
+		} else {
+			trainSamples = append(trainSamples, s)
+			trainSeen[s.Key] = true
+		}
+	}
+	fit.TrainSamples, fit.TrainPostings = len(trainSamples), len(trainSeen)
+	if len(trainSamples) == 0 || len(testSamples) == 0 {
+		return fit, nil, &NotRunError{Part: part, Why: "no training or held-out samples after split"}
+	}
+
+	trainCal, err := fitPlattCalibration(part+" (train)", trainSamples, opt.Ridge)
+	if err != nil {
+		return fit, nil, err
+	}
+	fit.HeldOut = evalPlattMetrics(testSamples, trainCal, opt.AnsweredConf)
+
+	var slotMetrics map[string]PlattMetrics
+	if checkSlots {
+		bySlot := map[string][]PlattSample{}
+		var sparseTest []PlattSample
+		for _, s := range testSamples {
+			if s.Slot != "" {
+				bySlot[s.Slot] = append(bySlot[s.Slot], s)
+				if opt.SparseSlots[s.Slot] {
+					sparseTest = append(sparseTest, s)
+				}
+			}
+		}
+		if len(bySlot) > 0 {
+			slotMetrics = make(map[string]PlattMetrics, len(bySlot))
+			for _, sl := range slices.Sorted(maps.Keys(bySlot)) {
+				m := evalPlattMetrics(bySlot[sl], trainCal, opt.AnsweredConf)
+				slotMetrics[sl] = m
+				if !m.NonDegrading() && fit.DegradedSlot == "" {
+					fit.DegradedSlot = sl
+				}
+			}
+		}
+		accepted := fit.HeldOut.Beats() && fit.DegradedSlot == ""
+		if accepted && len(sparseTest) > 0 {
+			accepted = evalPlattMetrics(sparseTest, trainCal, opt.AnsweredConf).Beats()
+		}
+		fit.Accepted = accepted
+	} else {
+		fit.Accepted = fit.HeldOut.Beats()
+	}
+
+	fullCal, err := fitPlattOnPrepared(part, xs, ys, usesP, opt.Ridge)
+	if err != nil {
+		return fit, slotMetrics, err
+	}
+	fit.Calibration = fullCal
+	return fit, slotMetrics, nil
+}
+
+func fitPlattCalibration(part string, samples []PlattSample, ridge float64) (jobinsight.Calibration, error) {
+	_, xs, ys, usesP, _ := plattData(samples)
+	return fitPlattOnPrepared(part, xs, ys, usesP, ridge)
+}
+
+func fitPlattOnPrepared(part string, xs []float64, ys []bool, usesP bool, ridge float64) (jobinsight.Calibration, error) {
+	pos := 0
+	for _, y := range ys {
+		if y {
+			pos++
+		}
+	}
 	hi, lo := float64(pos+1)/float64(pos+2), 1/float64(len(ys)-pos+2)
 	t := make([]float64, len(ys))
 	for i, y := range ys {
@@ -81,17 +283,62 @@ func FitPlatt(backend string, samples []PlattSample, ridge float64) (PlattFit, e
 		a0 = 1
 	}
 	a, b := plattNewton(xs, t, usesP, ridge, a0, b0)
-	fit.Calibration = jobinsight.Calibration{A: a, B: b, UsesP: usesP}
-	if !fit.Calibration.Valid() {
-		return fit, fmt.Errorf("rankfit: %s ran away (A %v, B %v)", part, a, b)
+	cal := jobinsight.Calibration{A: a, B: b, UsesP: usesP}
+	if !cal.Valid() {
+		return cal, fmt.Errorf("rankfit: %s ran away (A %v, B %v)", part, a, b)
 	}
-	return fit, nil
+	return cal, nil
+}
+
+func evalPlattMetrics(test []PlattSample, cal jobinsight.Calibration, answeredConf float64) PlattMetrics {
+	if len(test) == 0 {
+		return PlattMetrics{}
+	}
+	seen := make(map[posting.Key]bool, len(test))
+	var brierCal, brierBase, llCal, llBase float64
+	for _, s := range test {
+		seen[s.Key] = true
+		y := 0.0
+		if s.Correct {
+			y = 1.0
+		}
+		baseP := answeredConf
+		if s.HasP && s.P >= 0 && s.P <= 1 {
+			baseP = s.P
+		}
+		calP, ok := cal.Conf(s.P, s.HasP)
+		if !ok {
+			calP = baseP
+		}
+		dCal, dBase := calP-y, baseP-y
+		brierCal += dCal * dCal
+		brierBase += dBase * dBase
+		llCal += binaryLogLoss(calP, y)
+		llBase += binaryLogLoss(baseP, y)
+	}
+	n := float64(len(test))
+	return PlattMetrics{
+		Samples:         len(test),
+		Postings:        len(seen),
+		HeldOutBrier:    brierCal / n,
+		BaselineBrier:   brierBase / n,
+		HeldOutLogLoss:  llCal / n,
+		BaselineLogLoss: llBase / n,
+	}
+}
+
+func binaryLogLoss(p, y float64) float64 {
+	q := min(max(p, plattPClamp), 1-plattPClamp)
+	if y >= 0.5 {
+		return -math.Log(q)
+	}
+	return -math.Log(1 - q)
 }
 
 // PlattUsable is how many distinct postings the samples FitPlatt would fit
 // come from: what its threshold is counted on.
 func PlattUsable(samples []PlattSample) int {
-	_, _, _, n := plattData(samples)
+	_, _, _, _, n := plattData(samples)
 	return n
 }
 
@@ -101,7 +348,7 @@ func PlattUsable(samples []PlattSample) int {
 // usable p is the same, the slope cannot be told from the intercept (only
 // the ridge would pick it), so the fit is the intercept alone. A p outside
 // 0..1 or NaN is never used.
-func plattData(samples []PlattSample) (xs []float64, ys []bool, usesP bool, postings int) {
+func plattData(samples []PlattSample) (usable []PlattSample, xs []float64, ys []bool, usesP bool, postings int) {
 	validP := func(s PlattSample) bool { return s.HasP && s.P >= 0 && s.P <= 1 }
 	withP := 0
 	for _, s := range samples {
@@ -132,10 +379,11 @@ func plattData(samples []PlattSample) (xs []float64, ys []bool, usesP bool, post
 		default:
 			xs = append(xs, 0)
 		}
+		usable = append(usable, s)
 		ys = append(ys, s.Correct)
 		seen[s.Key] = true
 	}
-	return xs, ys, usesP, len(seen)
+	return usable, xs, ys, usesP, len(seen)
 }
 
 // plattObjective is the cross-entropy of sigmoid(a*x+b) against t plus the
@@ -150,6 +398,21 @@ func plattObjective(xs, t []float64, a, b, ridge, a0, b0 float64) float64 {
 }
 
 func plattNewton(xs, t []float64, usesP bool, ridge, a0, b0 float64) (a, b float64) {
+	a, b = plattNewtonUnconstrained(xs, t, usesP, ridge, a0, b0)
+	if usesP && a < 0 {
+		// The regularized cross-entropy is strictly convex, so when the
+		// unconstrained minimizer has a < 0, the constrained minimizer over
+		// a >= 0 lies on the boundary a = 0.
+		_, b = plattNewtonUnconstrained(xs, t, false, ridge, 0, b0)
+		return 0, b
+	}
+	if a < 0 {
+		a = 0
+	}
+	return a, b
+}
+
+func plattNewtonUnconstrained(xs, t []float64, usesP bool, ridge, a0, b0 float64) (a, b float64) {
 	a, b = a0, b0
 	obj := plattObjective(xs, t, a, b, ridge, a0, b0)
 	for range plattMaxIter {
