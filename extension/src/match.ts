@@ -7,7 +7,7 @@ import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./inten
 import { authorizationWording } from "./legal";
 import { canonPlacePart } from "./places";
 import { familyOption } from "./optionfamilies";
-import { NO, YES, polarityOf, polarityOfNormalized } from "./polarity";
+import { polarityOf, polarityOfNormalized } from "./polarity";
 
 /** Below this a fuzzy label match is not trusted at all. */
 export const MIN_FUZZY = 0.6;
@@ -88,29 +88,54 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     const declines = norm.flatMap((o, i) => (DECLINE.test(o) ? [i] : []));
     return declines.length === 1 ? sure(options[declines[0]!]!) : null;
   }
-  const yesNoHits = (polarity: "yes" | "no"): number[] => {
-    const set = polarity === "yes" ? YES : NO;
-    return norm.flatMap((o, i) => (set.has(o) || o.startsWith(polarity + " ") ? [i] : []));
+  const optionPolarities = norm.map(o => polarityOfNormalized(o));
+  const yesNoHits = (polarity: "yes" | "no"): { exact: number[]; verbose: number[] } => {
+    const exact: number[] = [];
+    const verbose: number[] = [];
+    for (let i = 0; i < optionPolarities.length; i++) {
+      const p = optionPolarities[i];
+      if (p && p.polarity === polarity) {
+        if (p.verbose) verbose.push(i);
+        else exact.push(i);
+      }
+    }
+    return { exact, verbose };
   };
-  const yesNo = (polarity: "yes" | "no"): number => yesNoHits(polarity)[0] ?? -1;
+  const resolveYesNo = (polarity: "yes" | "no"): { option: string; verbose: boolean } | null => {
+    const { exact, verbose } = yesNoHits(polarity);
+    if (exact.length > 0) {
+      const hit = onlyOne(options, exact);
+      return hit !== null ? { option: hit, verbose: false } : null;
+    }
+    if (verbose.length > 0) {
+      const hit = onlyOne(options, verbose);
+      return hit !== null ? { option: hit, verbose: true } : null;
+    }
+    return null;
+  };
   const pol = polarityOfNormalized(v);
   if (pol && !pol.verbose) {
-    const i = yesNo(pol.polarity);
-    if (i >= 0) return sure(options[i]!);
+    const hit = resolveYesNo(pol.polarity);
+    if (hit !== null) return { option: hit.option, inferred: hit.verbose };
+    const { exact, verbose } = yesNoHits(pol.polarity);
+    if (exact.length > 0 || verbose.length > 0) return null;
     if (pol.polarity === "yes") {
       // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
       const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
       if (acks.length === 1) return sure(options[acks[0]!]!);
     }
+    return null;
   } else if (pol && pol.verbose) {
-    const hit = onlyOne(options, yesNoHits(pol.polarity));
-    if (hit !== null) return { option: hit, inferred: true };
+    const hit = resolveYesNo(pol.polarity);
+    if (hit !== null) return { option: hit.option, inferred: true };
+    const { exact, verbose } = yesNoHits(pol.polarity);
+    if (exact.length > 0 || verbose.length > 0) return null;
   }
   const q = normalizeLabel(question);
   if (q && !pol) {
     const concept = SELF_ID_CONCEPTS.find(re => re.test(q) && re.test(v));
-    const yes = yesNo("yes"), no = yesNo("no");
-    if (concept && yes >= 0 && no >= 0) return { option: options[negated(v) ? no : yes]!, inferred: true };
+    const yes = resolveYesNo("yes"), no = resolveYesNo("no");
+    if (concept && yes !== null && no !== null) return { option: negated(v) ? no.option : yes.option, inferred: true };
   }
   // A degree level or field of study in another wording (Workday's "Bachelors" for Greenhouse's "Bachelor's Degree", "ECE" for
   // "Electrical Engineering"): the one option of that family, checked (optionfamilies.ts). Only on a list about that kind of
@@ -416,14 +441,15 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i]!.via !== "signature") candidates.splice(i, 1);
   }
   // A direct claim on this question (this field's id, its exact wording, its declared meaning) or an answer to
-  // its concept. The user's latest word among them wins, then the more used: how often an old answer was
+  // its concept. The user's latest word among them wins, then best match score (so an exact signature/label
+  // capture outranks a same-timestamp intent sibling), then the more used: how often an old answer was
   // confirmed must not outweigh a correction. Everything below is a looser resemblance, best score first.
   const direct = (c: { a: Answer; score: number }) => c.score >= 0.9 || member(c.a);
   candidates.sort((x, y) => {
     const dx = direct(x), dy = direct(y);
     if (dx !== dy) return dx ? -1 : 1;
     if (!dx && x.score !== y.score) return y.score - x.score;
-    return stamp(y.a) - stamp(x.a) || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0) || y.score - x.score;
+    return stamp(y.a) - stamp(x.a) || y.score - x.score || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0);
   });
   for (const c of candidates) {
     const chosen = valueChoice(field, c.a);

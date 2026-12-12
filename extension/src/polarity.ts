@@ -52,6 +52,21 @@ const OPPOSITE_FOR_YES: ReadonlySet<string> = new Set([
 ]);
 const OPPOSITE_FOR_NO: ReadonlySet<string> = new Set(["yes", "true", "agree", "checked"]);
 
+/** Affirmative verb phrases that contradict a leading "no " prefix (matched on space-padded normalized text). */
+const OPPOSITE_PHRASES_FOR_NO: readonly string[] = [
+  " do require ",
+  " will require ",
+  " do need ",
+  " will need ",
+  " would require ",
+  " would need ",
+  " does require ",
+  " does need ",
+];
+
+/** Negation words that neutralize an emphatic "i do ..." tail on a leading "no " phrase. */
+const NO_TAIL_NEGATORS: ReadonlySet<string> = new Set(["not", "never"]);
+
 /** normalizeLabel caps output at 200 chars; reject verbose strings that hit the cap so a trailing caveat cannot be truncated off. */
 const NORMALIZED_CAP = 200;
 
@@ -83,13 +98,22 @@ export function polarityOfNormalized(v: string): PolarityMatch | null {
 
   const oppositeWords = polarity === "yes" ? OPPOSITE_FOR_YES : OPPOSITE_FOR_NO;
   const words = rest.split(" ");
-  for (const w of words) {
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
     if (CAVEAT_WORDS.has(w) || oppositeWords.has(w)) return null;
+    if (polarity === "no" && w === "i" && words[i + 1] === "do" && !NO_TAIL_NEGATORS.has(words[i + 2] ?? "")) {
+      return null;
+    }
   }
 
   const padded = ` ${rest} `;
   for (const phrase of CAVEAT_PHRASES) {
     if (padded.includes(phrase)) return null;
+  }
+  if (polarity === "no") {
+    for (const phrase of OPPOSITE_PHRASES_FOR_NO) {
+      if (padded.includes(phrase)) return null;
+    }
   }
 
   return { polarity, verbose: true };

@@ -25,7 +25,7 @@ describe("mapChoice: unchanged behaviour", () => {
   test("literal, normalized, dialling code, yes/no and close wording still map, and are not inferred", () => {
     expect(mapChoiceFor(AUTH[0]!, AUTH)).toEqual({ option: AUTH[0]!, inferred: false });
     expect(mapChoiceFor("USA", ["United States +1", "United Kingdom +44"])).toEqual({ option: "United States +1", inferred: false });
-    expect(mapChoiceFor("No", ["Yes, I will", "No, I will not"])).toEqual({ option: "No, I will not", inferred: false });
+    expect(mapChoiceFor("No", ["Yes, I will", "No, I will not"])).toEqual({ option: "No, I will not", inferred: true });
     expect(mapChoiceFor("United States", ["Canada", "United States of America"])).toEqual({ option: "United States of America", inferred: false });
     expect(mapChoice("Decline to answer", YES_NO_DECLINE)).toBe("Decline To Self Identify");
     expect(mapChoice("Yes", ["I am authorized", "I am not authorized"])).toBe(null);
@@ -230,5 +230,62 @@ describe("polarityOf: conditional, modal and negated tails are not a polarity", 
     expect(polarityOf("No, I will not require sponsorship")).toEqual({ polarity: "no", verbose: true });
     expect(polarityOf("Yes, I am authorized to work")).toEqual({ polarity: "yes", verbose: true });
     expect(polarityOf("No, I do not need visa sponsorship")).toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("No, I am a US citizen")).toEqual({ polarity: "no", verbose: true });
+  });
+  test("contradictory affirmative tails after a leading no are rejected", () => {
+    for (const v of [
+      "No, I do require sponsorship",
+      "No, I will require sponsorship",
+      "No, I do need sponsorship",
+      "No, I will need sponsorship",
+      "No, I would require sponsorship",
+      "No, I do now",
+      "No, it does require sponsorship",
+    ]) expect(polarityOf(v), v).toBeNull();
+  });
+});
+
+describe("mapChoiceFor: hardened yes/no option polarity and ambiguity checks", () => {
+  test("caveated target options are never picked by canonical Yes/No", () => {
+    expect(mapChoiceFor("Yes", ["Yes, if relocation is provided", "No"], "Open to relocation?")).toBe(null);
+    expect(mapChoiceFor("Yes", ["Yes, I may require sponsorship", "No"], "Do you require visa sponsorship?")).toBe(null);
+    expect(mapChoiceFor("No", ["Yes", "No, I do require sponsorship"], "Do you require visa sponsorship?")).toBe(null);
+  });
+
+  test("multiple same-polarity verbose options return null instead of picking index 0", () => {
+    expect(mapChoiceFor(
+      "Yes",
+      ["Yes, I require sponsorship now", "Yes, I will require sponsorship later", "No"],
+      "Do you require visa sponsorship?",
+    )).toBe(null);
+    expect(mapChoiceFor(
+      "No",
+      ["Yes", "No, I am a US citizen", "No, I have a green card"],
+      "Do you require visa sponsorship?",
+    )).toBe(null);
+  });
+
+  test("canonical-to-verbose mapping returns inferred: true and sets review: true in matchField", () => {
+    const opts = ["Yes, I will require sponsorship", "No, I will not require sponsorship"];
+    expect(mapChoiceFor("No", opts, "Do you require visa sponsorship?")).toEqual({
+      option: "No, I will not require sponsorship",
+      inferred: true,
+    });
+    const bank = emptyBank();
+    bank.answers["visa sponsorship"] = answer("visa sponsorship", ["No"]);
+    const m = matchField(field({ label: "Do you require visa sponsorship?", options: opts }), bank, "jobs.lever.co");
+    expect(m?.value).toEqual(["No, I will not require sponsorship"]);
+    expect(m?.review).toBe(true);
+  });
+
+  test("exact polarity options resolve ahead of verbose options with the same polarity", () => {
+    expect(mapChoiceFor("I do", ["Yes", "Yes, I will require sponsorship", "No"], "Do you require visa sponsorship?"))
+      .toEqual({ option: "Yes", inferred: false });
+  });
+
+  test("SELF_ID_CONCEPTS uses hardened polarity lookup and refuses caveated or ambiguous options", () => {
+    expect(mapChoiceFor("Hispanic or Latino", ["Yes, if applicable", "No"], "Are you Hispanic/Latino?")).toBe(null);
+    expect(mapChoiceFor("Hispanic or Latino", ["Yes, I am Hispanic", "Yes, I am Latino", "No"], "Are you Hispanic/Latino?")).toBe(null);
+    expect(mapChoiceFor("Asian (Not Hispanic or Latino)", ["Yes", "No, if applicable"], "Are you Hispanic/Latino?")).toBe(null);
   });
 });

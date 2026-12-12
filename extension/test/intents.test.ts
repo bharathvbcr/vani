@@ -323,4 +323,79 @@ describe("yesno intent polarity propagation", () => {
       expect(refusal.saved).toBe("No, but I will require it after OPT");
     }
   });
+
+  test("capturing a verbose portal option outranks a same-timestamp canonical sibling with higher uses on refill", () => {
+    const initial = mergeCapture(emptyBank(), [
+      field({ label: "Visa sponsorship", kind: "select", value: ["Yes"] }),
+    ], "vani-basics", now).bank;
+    initial.answers["visa sponsorship"]!.uses = 5;
+
+    const later = new Date(now.getTime() + 60_000);
+    const portalOpts = ["Yes, I will require sponsorship", "No, I will not require sponsorship"];
+    const updated = mergeCapture(initial, [
+      field({
+        label: "Will you now or in the future require sponsorship?",
+        name: "sponsorship_select",
+        kind: "select",
+        options: portalOpts,
+        value: ["No, I will not require sponsorship"],
+      }),
+    ], "jobs.lever.co", later).bank;
+
+    // Both rows share the exact same updatedAt timestamp and canonical sibling still has uses: 5.
+    expect(updated.answers["visa sponsorship"]?.uses).toBe(5);
+    expect(updated.answers["visa sponsorship"]?.updatedAt).toBe(later.toISOString());
+    expect(updated.answers["will you now or in the future require sponsorship"]?.updatedAt).toBe(later.toISOString());
+
+    // Refilling the same portal must pick the exact portal capture with review: false.
+    const refill = matchField(
+      field({
+        label: "Will you now or in the future require sponsorship?",
+        name: "sponsorship_select",
+        kind: "select",
+        options: portalOpts,
+      }),
+      updated,
+      "jobs.lever.co",
+    );
+    expect(refill?.value).toEqual(["No, I will not require sponsorship"]);
+    expect(refill?.review).toBe(false);
+    expect(refill?.via).toBe("signature");
+
+    // Refilling even without a signature (exact label match) still outranks the same-timestamp intent sibling.
+    const refillByLabel = matchField(
+      field({
+        label: "Will you now or in the future require sponsorship?",
+        kind: "select",
+        options: portalOpts,
+      }),
+      updated,
+      "jobs.lever.co",
+    );
+    expect(refillByLabel?.value).toEqual(["No, I will not require sponsorship"]);
+    expect(refillByLabel?.review).toBe(false);
+    expect(refillByLabel?.via).toBe("label");
+  });
+
+  test("capturing a contradictory leading-no phrase stores only the literal row and leaves canonical siblings unchanged", () => {
+    const initial = mergeCapture(emptyBank(), [
+      field({ label: "Visa sponsorship", kind: "select", value: ["No"] }),
+    ], "vani-basics", now).bank;
+
+    const later = new Date(now.getTime() + 60_000);
+    for (const contradictory of ["No, I do require sponsorship", "No, I will require sponsorship"]) {
+      const updated = mergeCapture(initial, [
+        field({
+          label: "Do you require visa sponsorship?",
+          kind: "select",
+          options: ["Yes", contradictory],
+          value: [contradictory],
+        }),
+      ], "jobs.lever.co", later).bank;
+
+      expect(updated.answers["do you require visa sponsorship"]?.value).toEqual([contradictory]);
+      expect(updated.answers["visa sponsorship"]?.value).toEqual(["No"]);
+      expect(updated.answers["visa sponsorship"]?.updatedAt).toBe(now.toISOString());
+    }
+  });
 });

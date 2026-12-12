@@ -184,6 +184,12 @@ describe("basics", () => {
     ], "job-boards.greenhouse.io", later).bank;
     expect(afterVerbose.answers["visa sponsorship"]?.value).toEqual(["No"]);
     expect(basicsValues(afterVerbose)["visa-sponsorship"]).toBe("No");
+
+    // Plain non-negated rationale like "No, I am a US citizen" still surfaces canonical "No".
+    const citizen = mergeCapture(emptyBank(), [
+      field({ label: "Do you require visa sponsorship?", kind: "select", value: ["No, I am a US citizen"] }),
+    ], "job-boards.greenhouse.io", later).bank;
+    expect(basicsValues(citizen)["visa-sponsorship"]).toBe("No");
   });
 });
 
