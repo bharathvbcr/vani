@@ -288,7 +288,7 @@ const SUBMIT_CONFIRM_POLL_MS = 200;
 const CONFIRM_ATTR_FILTER = ["hidden", "aria-hidden", "style", "class", "role", "aria-live"];
 const CONFIRM_ATTR_SET = new Set(CONFIRM_ATTR_FILTER);
 const MAX_RENDERED_NODES = 10_000;
-/** The confirmation phrases looksConfirmed matches; renderedConfirmationCount counts the same ones. */
+/** The confirmation phrases looksConfirmed matches; renderedConfirmationPhrases counts the same ones. */
 const CONFIRMED_SOURCE = "thank you for (?:your |the )?application|application (?:has been |was )?(?:submitted|received)|we(?:'ve| have) received your application|your application (?:has been |was )?submitted";
 const CONFIRMED_ROUTE_RE = /(?:^|[\/_-])(confirmation|confirmed|thank-?you|thanks|submitted|application-?(?:received|submitted|complete|completed))(?:$|[\/_.-])/;
 
@@ -420,11 +420,19 @@ export function confirmationFromMutations(records: readonly MutationRecord[]): b
 
 const CONFIRMED_COUNT_RE = new RegExp(CONFIRMED_SOURCE, "gi");
 
-/** How many confirmation phrases the document's rendered body text shows (bounded by renderedText's node cap). */
-function renderedConfirmationCount(doc: Document): number {
+/**
+ * The confirmation phrases the document's rendered body text shows, by phrase (lowercased, whitespace folded) with how many
+ * times each appears (bounded by renderedText's node cap).
+ */
+function renderedConfirmationPhrases(doc: Document): Map<string, number> {
+  const out = new Map<string, number>();
   const body = doc.body;
-  if (!body) return 0;
-  return renderedText(body).match(CONFIRMED_COUNT_RE)?.length ?? 0;
+  if (!body) return out;
+  for (const m of renderedText(body).match(CONFIRMED_COUNT_RE) ?? []) {
+    const k = m.toLowerCase().replace(/\s+/g, " ");
+    out.set(k, (out.get(k) ?? 0) + 1);
+  }
+  return out;
 }
 
 /** Checks rendered document text and rendered ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
@@ -489,12 +497,16 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   const cleanups: Array<() => void> = [];
   // Rendered confirmation phrases each document already shows before the click. A page that says "once your
   // application has been submitted" on the form itself must not confirm when a click re-renders or restyles that
-  // text: with a non-zero baseline a delta counts only if the document now shows more phrases than before.
-  const baselines = new Map<Document, number>();
-  for (const doc of opts.docs) if (doc && !baselines.has(doc)) baselines.set(doc, renderedConfirmationCount(doc));
+  // text: with a non-zero baseline a delta counts only if the document now shows some phrase more often than before. Phrases
+  // are compared one by one, not as a total, so a success message that replaces the form's own phrase ("once your
+  // application has been submitted" giving way to "thank you for your application") counts as new.
+  const baselines = new Map<Document, Map<string, number>>();
+  for (const doc of opts.docs) if (doc && !baselines.has(doc)) baselines.set(doc, renderedConfirmationPhrases(doc));
   const isNew = (doc: Document): boolean => {
-    const before = baselines.get(doc) ?? 0;
-    return before === 0 || renderedConfirmationCount(doc) > before;
+    const before = baselines.get(doc);
+    if (!before || before.size === 0) return true;
+    for (const [phrase, n] of renderedConfirmationPhrases(doc)) if (n > (before.get(phrase) ?? 0)) return true;
+    return false;
   };
 
   const stop = (): void => {

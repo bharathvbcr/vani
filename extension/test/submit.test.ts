@@ -1085,6 +1085,19 @@ describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
     expect(await obs.wait()).toBe(true);
   });
 
+  test("a confirmation that replaces the pre-existing phrase confirms (same phrase count, different phrase)", async () => {
+    const form = el("");
+    form.childNodes = [textNode(NOTE, form)];
+    let kids: object[] = [form];
+    const { callbacks, doc, MO } = setup(() => kids);
+    const obs = observeSubmitConfirmation({ docs: [doc], startHref: "https://jobs.example/a", href: () => "https://jobs.example/a", timeoutMs: 500, pollMs: 0, MutationObserver: MO });
+    const banner = el("");
+    banner.childNodes = [textNode("Thank you for your application!", banner)];
+    kids = [banner];
+    for (const cb of callbacks) cb([{ type: "childList", addedNodes: [banner], target: doc.body } as unknown as MutationRecord]);
+    expect(await obs.wait()).toBe(true);
+  });
+
   test("with no pre-existing phrase a revealed confirmation confirms", async () => {
     const form = el("");
     form.childNodes = [textNode("Application form", form)];
@@ -1344,6 +1357,13 @@ describe("observeSubmitConfirmation polls every scoped document against its base
     let text = "Once your application has been submitted we will email you.";
     const obs = observeSubmitConfirmation(opts(docWith(() => text), 200));
     text += " Thank you for your application!";
+    expect(await obs.wait()).toBe(true);
+  });
+
+  test("a confirmation that replaces the pre-existing phrase confirms with no mutation record", async () => {
+    let text = "Once your application has been submitted we will email you.";
+    const obs = observeSubmitConfirmation(opts(docWith(() => text), 200));
+    text = "Thank you for your application!";
     expect(await obs.wait()).toBe(true);
   });
 
