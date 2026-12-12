@@ -1163,7 +1163,7 @@ func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		n, err := pipeline.RepairWrongWayFolds(context.Background(), led, t2, nil)
+		n, err := pipeline.RepairWrongWayFolds(context.Background(), led, t2, nil, nil)
 		if err != nil || n != 1 {
 			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
 		}
@@ -1196,14 +1196,15 @@ func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
 		}
 	})
 
-	t.Run("digested or protected job-board survivor is not reopened by annotateNearDups", func(t *testing.T) {
+	t.Run("worked-on digested or protected job-board survivor is not reopened by annotateNearDups", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			status  posting.Status
 			protect bool
+			worked  bool
 		}{
-			{"digested", posting.Digested, false},
-			{"protected", posting.Live, true},
+			{"worked_on_digested", posting.Digested, false, true},
+			{"protected", posting.Live, true, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				state := t.TempDir()
@@ -1221,6 +1222,19 @@ func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
 					},
 				} {
 					if err := led.Append(context.Background(), ev); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.worked {
+					rd := manualtriage.Reading{
+						Key:    jbKey,
+						Model:  rtSonnet,
+						At:     jobsT0,
+						Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+						Text:   manualtriage.TextSHA256(jbPost),
+						Prompt: manualtriage.PromptSHA256("p"),
+					}
+					if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
 						t.Fatal(err)
 					}
 				}
