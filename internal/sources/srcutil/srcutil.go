@@ -133,7 +133,8 @@ func ParseTime(field, s string) (time.Time, error) {
 // bound the waiting: maxRetryWait for any one wait, maxRequestWait for all the
 // waits of one request, and the board's budget (WithRetryBudget) for all of
 // its requests. A 429 that has used maxAttempts while the board and the run
-// can still pay for maxRetryWait takes that one longer wait (see canStretch):
+// can still pay for maxRetryWait takes that one longer wait (see canStretch),
+// unless its Retry-After is over maxRetryWait, which still gives up:
 // Microsoft's pcsx search on 2026-11-02 gave up after the short backoff with
 // most of the board's budget left.
 const (
