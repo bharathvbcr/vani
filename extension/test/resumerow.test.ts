@@ -161,6 +161,26 @@ describe("resume row View", () => {
     expect(els.name.textContent).toContain("Resume_Other.pdf");
   });
 
+  test("a View left pending by an older row does not keep View disabled for the newer row", async () => {
+    const els = fake();
+    let current = true;
+    let releaseOld!: (v: unknown) => void;
+    await resumeRow(JOB_A, els as unknown as ResumeRowEls, async msg => {
+      if (msg.type === "resumeInfo") return info(JOB_A);
+      return new Promise(r => { releaseOld = r; });
+    }, async () => JOB_A, 1, { isCurrent: () => current });
+    const pendingView = els.view.onclick!();
+    await new Promise(r => setTimeout(r, 1));
+    expect(els.view.disabled).toBe(true);
+    current = false;
+    await resumeRow(JOB_B, els as unknown as ResumeRowEls, async () => info(JOB_B), async () => JOB_B, 2, { isCurrent: () => true });
+    expect(els.view.hidden).toBe(false);
+    expect(els.view.disabled).toBe(false);
+    releaseOld({ ok: true, name: "Resume_Acme.pdf" });
+    await pendingView;
+    expect(els.view.disabled).toBe(false);
+  });
+
   test("Remove does not unbind the posting the row was showing after the tab moved", async () => {
     const { els, sent } = await draw(JOB_A, async () => JOB_B);
     await els.remove.onclick!();

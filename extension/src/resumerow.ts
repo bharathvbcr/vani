@@ -86,6 +86,8 @@ export async function resumeRow(
       ));
     } catch (e) { info = { error: String(e) }; }
     if (stale()) return;
+    // This row owns the buttons now: a View an older row left pending must not keep them disabled.
+    els.view.disabled = false;
     els.remove.hidden = true;
     els.view.hidden = true;
     els.status.hidden = true;
