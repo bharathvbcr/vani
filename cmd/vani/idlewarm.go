@@ -517,7 +517,7 @@ func idlePower(ctx context.Context) (ok bool, kind, reason string) {
 // counting them would keep a window opening for nothing. It loads no model.
 func (w *idleWarmer) backlog(ctx context.Context, cfg config.Config) (docs []semantic.Doc, ranks map[string]float64, prof semantic.Profile, err error) {
 	mk, merr := marks.ReadMarks(marks.Dir(w.stateDir)) // unreadable: the kept postings, and no live set
-	all, allRanks := warmRanked(w.led.All(), mk, cfg)
+	all, allRanks := warmRankedIn(w.led.All(), mk, cfg, w.stateDir, nil)
 	if merr == nil {
 		ranks = allRanks
 	}

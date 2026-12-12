@@ -8,6 +8,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -17,7 +18,7 @@ type orderOption func(*orderSettings)
 
 type orderSettings struct {
 	semantic func(ledger.Record) (float64, bool)
-	// scoreOrder sorts postings of the same title rank by jobinsight.Score. A
+	// scoreOrder sorts postings of the same title rank by RankContext.OrderOf. A
 	// semantic reading turns it on (withSemantic); withWarmPriority turns it on
 	// with none, so a posting's Score uses the semantic prior.
 	scoreOrder bool
@@ -35,6 +36,17 @@ type orderSettings struct {
 	titleRank func(string) int
 	// escalateBelowP is jobinsight.RankContext.EscalateBelowP.
 	escalateBelowP float64
+	// marks, weights, kbmatch, manual, target/hits, belowStaff, and halfLifeDays
+	// carry the remaining RankContext fields from newRankContext so advance and
+	// warm ordering match `vani jobs` and the digest.
+	marks        map[posting.Key]marks.Mark
+	weights      *jobinsight.Weights
+	kbmatch      func(ledger.Record) (jobinsight.Slot, bool)
+	manual       func(ledger.Record, string) (string, bool)
+	target       bool
+	hits         func(ledger.Record) (int, int)
+	belowStaff   func(ledger.Record) (string, bool)
+	halfLifeDays float64
 	// usFirst puts postings in the US (jobview.InUS) before the rest
 	// (withUSFirst).
 	usFirst bool
@@ -91,6 +103,30 @@ func withEscalation(belowP float64) orderOption {
 	return func(s *orderSettings) { s.escalateBelowP = belowP }
 }
 
+// withRankContext copies a shared RankContext built by newRankContext into
+// orderSettings so advance and warm ordering share the same fitted weights,
+// calibration, marks, kbmatch, manual, drop rules, title signals, escalation,
+// and age-neutral employers as `vani jobs` and the digest.
+func withRankContext(rc jobinsight.RankContext) orderOption {
+	return func(s *orderSettings) {
+		s.marks = rc.Marks
+		s.ageNeutral = rc.AgeNeutral
+		s.rules = rc.DropRules
+		s.titleRank = rc.TitleRank
+		s.escalateBelowP = rc.EscalateBelowP
+		s.weights = rc.Weights
+		s.kbmatch = rc.KBMatch
+		s.manual = rc.Manual
+		s.target = rc.Target
+		s.hits = rc.Hits
+		s.belowStaff = rc.BelowStaff
+		s.halfLifeDays = rc.HalfLifeDays
+		if rc.Semantic != nil {
+			s.semantic, s.scoreOrder = rc.Semantic, true
+		}
+	}
+}
+
 // withUSFirst puts postings whose location is in the United States
 // (jobview.InUS) ahead of the rest when on (advance_us_first, --us-first). A
 // title the title signals exclude (rank below 0) still goes after every other
@@ -130,17 +166,26 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 	set := settingsOf(opts)
 	at := now()
 	var rc jobinsight.RankContext
+	var firstCrawl map[string]time.Time
 	if set.scoreOrder {
-		rc = jobinsight.NewRankContext(all, nil, at)
+		rc = jobinsight.NewRankContext(all, set.marks, at)
 		rc.Semantic, rc.AgeNeutral = set.semantic, set.ageNeutral
 		rc.DropRules, rc.TitleRank = set.rules, set.titleRank
 		rc.EscalateBelowP = set.escalateBelowP
-	}
-	firstCrawl := map[string]time.Time{}
-	for _, r := range all {
-		b := jobinsight.BoardOf(string(r.Key))
-		if t, ok := firstCrawl[b]; !ok || r.FirstSeen.Before(t) {
-			firstCrawl[b] = r.FirstSeen
+		rc.Weights = set.weights
+		rc.KBMatch = set.kbmatch
+		rc.Manual = set.manual
+		rc.Target, rc.Hits = set.target, set.hits
+		rc.BelowStaff = set.belowStaff
+		rc.HalfLifeDays = set.halfLifeDays
+		firstCrawl = rc.FirstCrawl
+	} else {
+		firstCrawl = map[string]time.Time{}
+		for _, r := range all {
+			b := jobinsight.BoardOf(string(r.Key))
+			if t, ok := firstCrawl[b]; !ok || r.FirstSeen.Before(t) {
+				firstCrawl[b] = r.FirstSeen
+			}
 		}
 	}
 	type order struct {
@@ -165,7 +210,7 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 			o.fresh = time.Time{} // unknown ages tie, in ledger order
 		}
 		if set.scoreOrder {
-			o.score = jobinsight.Score(jobinsight.InputsFor(r, rc)).Score
+			o.score = rc.OrderOf(r).Score
 			scores[r.Key] = o.score
 		}
 		if set.usFirst {

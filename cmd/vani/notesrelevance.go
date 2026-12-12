@@ -43,7 +43,8 @@ func notesRelevance(cfg config.Config, stateDir string, all func() []ledger.Reco
 	return func(r ledger.Record) (float64, bool) {
 		once.Do(func() {
 			var err error
-			in, err = newInsightFor(cfg, nil, stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all()}, nil)
+			m := readMarkEntriesForRanking(stateDir, warnf)
+			in, err = newInsightFor(cfg, nil, stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all()}, m)
 			if err != nil {
 				warnf("notes relevance unavailable, notes deferred: %v", err)
 				in = nil
@@ -52,7 +53,7 @@ func notesRelevance(cfg config.Config, stateDir string, all func() []ledger.Reco
 		if in == nil {
 			return 0, false
 		}
-		res := jobinsight.Score(jobinsight.InputsFor(r, in.rc))
+		res := in.rc.OrderOf(r)
 		return res.Relevance, res.RelevanceKnown > 0
 	}
 }

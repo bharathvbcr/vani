@@ -375,6 +375,10 @@ const (
 const relevanceShrink = 0.10
 
 // Score ranks in by DefaultWeights.
+//
+// Deprecated: Score ignores fitted weights, Platt calibration, and marks.
+// Production code must score via RankContext.ScoreOf or RankContext.OrderOf
+// (or ScoreWith with explicit Weights).
 func Score(in Inputs) Result { return ScoreWith(in, DefaultWeights()) }
 
 // DefaultWeights are the shipped constants.
