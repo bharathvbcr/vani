@@ -177,7 +177,9 @@ func workdayFetch(st workday.Stats) boardFetch {
 
 // diceShortLine is the one run-log line for a Dice board whose searches
 // tolerated or repeated rows (dice.Stats.Searches, at most dice.MaxSearchNotes
-// named), or "" when none did. Diagnostic only: diceFetch carries none of it.
+// named), or "" when none did. diceFetch carries Tolerated into boardFetch.Short
+// (so non-windowed boards hold absent postings via ReconcileShort); the
+// per-search breakdown here is diagnostic for the run log only.
 // The terms are the owner's config; no posting text is in it.
 func diceShortLine(b sources.Board, st dice.Stats) string {
 	if st.Tolerated == 0 && st.Repeated == 0 {
@@ -193,7 +195,7 @@ func diceShortLine(b sources.Board, st dice.Stats) string {
 }
 
 func diceFetch(st dice.Stats) boardFetch {
-	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered, Windowed: st.Windowed}
+	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Short: st.Tolerated, Unanswered: st.Unanswered, Windowed: st.Windowed}
 }
 
 func adzunaFetch(st adzuna.Stats) boardFetch {
