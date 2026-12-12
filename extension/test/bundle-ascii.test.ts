@@ -27,6 +27,8 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // The ext-visibility lane (#340 shared CSS visibility filter with computed-style checks, #328 committed combobox
   // values, the LinkedIn hidden-text walk) takes content.js from 496.3 KB (main ef1a0d30) to 502.2 KB: 512 KB keeps
   // the same ~10 KB headroom.
+  // The ext-submit integration (#331 post-click mutation deltas and origin-pinned post-redirect checks, #334
+  // submit revalidation and lock lifecycle) brings content.js to 501.1 KB and background.js to 130.1 KB on its own.
   "content.js": 512 * KB,
   "popup.js": 182 * KB,
   "background.js": 140 * KB,

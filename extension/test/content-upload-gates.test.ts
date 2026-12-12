@@ -132,9 +132,12 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
   let currentElements: any[] = [];
   let bodyText = "Application form";
   const winListeners = new Map<string, Set<() => void>>();
+  const moCallbacks = new Set<() => void>();
 
   const submitBtn = new FakeSubmitButton("Submit application", () => {
     bodyText = "Thank you for your application! We have received your application.";
+    // A real DOM change queues a MutationObserver record; the submit observer counts only post-click deltas.
+    for (const cb of [...moCallbacks]) cb();
   });
 
   const loc = {
@@ -215,8 +218,12 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
     g.location = loc;
     g.HTMLElement = FakeSubmitButton;
     g.MutationObserver = class {
-      observe() {}
-      disconnect() {}
+      private cb: () => void;
+      constructor(cb: () => void) { this.cb = cb; }
+      // Only the submit observer (it observes doc.body) is woken by a click: content.ts's own DOM watcher would
+      // schedule a rescan that outlives this file and runs against the restored globals.
+      observe(target: unknown) { if (target === doc.body) moCallbacks.add(this.cb); }
+      disconnect() { moCallbacks.delete(this.cb); }
     };
     g.chrome = {
       runtime: {
