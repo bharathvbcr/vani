@@ -452,6 +452,9 @@ func oracleMarkWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting
 	n := 0
 	var demoted []posting.Key
 	for _, k := range weak[fk] {
+		if tierOf(k) < tierOf(p.Key) {
+			continue
+		}
 		r, ok := l.Get(k)
 		if !ok || r.Status.Terminal() {
 			continue

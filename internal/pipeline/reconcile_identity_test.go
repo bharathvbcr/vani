@@ -439,7 +439,7 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 		wantDuplicate(t, l, jb.Key, emp.Key)
 	})
 
-	t.Run("rule1_spares_digested_job_board_survivor", func(t *testing.T) {
+	t.Run("rule1_coexists_with_digested_job_board_survivor", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "d1", "Platform Lead", "Berlin", sharedURL)
 		emp := ghJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
@@ -448,16 +448,16 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
-		if s.New != 0 || s.Duplicate != 1 {
-			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
 		}
 		if r := rec(t, l, jb.Key); r.Status != posting.Digested {
 			t.Fatalf("digested job-board survivor changed to %s", r.Status)
 		}
-		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantLive(t, l, emp.Key)
 	})
 
-	t.Run("rule2_spares_digested_job_board_survivor", func(t *testing.T) {
+	t.Run("rule2_coexists_with_digested_job_board_survivor", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "d1", "Staff Engineer", "Remote", "")
 		emp := ghJob(t, "1", "Staff Engineer", "Remote", "")
@@ -466,16 +466,16 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
-		if s.New != 0 || s.Duplicate != 1 {
-			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
 		}
 		if r := rec(t, l, jb.Key); r.Status != posting.Digested {
 			t.Fatalf("digested job-board survivor changed to %s", r.Status)
 		}
-		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantLive(t, l, emp.Key)
 	})
 
-	t.Run("rule1_and_rule2_spare_protected_job_board_survivor", func(t *testing.T) {
+	t.Run("rule1_and_rule2_coexist_with_protected_job_board_survivor", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			url  string
@@ -494,13 +494,98 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if s.New != 0 || s.Duplicate != 1 {
-					t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+				if s.New != 1 || s.Duplicate != 0 {
+					t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
 				}
-				wantLive(t, l, jb.Key)
-				wantDuplicate(t, l, emp.Key, jb.Key)
+				wantLive(t, l, jb.Key, emp.Key)
 			})
 		}
+	})
+
+	t.Run("weak_employer_page_coexists_with_live_job_board_on_same_url", func(t *testing.T) {
+		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
+		for _, tc := range []struct {
+			name      string
+			sameTuple bool
+		}{
+			{"different_tuple", false},
+			{"same_tuple", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jd := words("duty", 100)
+				jb := dcJob(t, "100", "Staff Engineer", "Remote", sharedURL)
+				jb.Description = jd
+				reconcileOne(t, l, dcBoard, t0, jb)
+
+				pgTitle, pgLoc := "Platform Lead", "Berlin"
+				if tc.sameTuple {
+					pgTitle, pgLoc = "Staff Engineer", "Remote"
+				}
+				pg := posting.Posting{
+					Key: posting.Key("pg:acme:12345"), ATS: posting.Page,
+					Company: "Acme", Title: pgTitle, Location: pgLoc,
+					URL: sharedURL, Description: jd,
+				}
+				s := reconcileOne(t, l, acmePageBoard, t0.Add(time.Hour), pg)
+				if s.New != 1 || s.Duplicate != 0 {
+					t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+				}
+				wantLive(t, l, pg.Key, jb.Key)
+
+				// NearDupStage folds the job-board copy onto pg without wrong-way repair.
+				if tc.sameTuple {
+					rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{})
+					if rep.WrongWayRepaired != 0 || rep.Duplicates != 1 {
+						t.Fatalf("neardup report %+v, want WrongWayRepaired=0 Duplicates=1", rep)
+					}
+					wantLive(t, l, pg.Key)
+					wantDuplicate(t, l, jb.Key, pg.Key)
+				} else {
+					rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{})
+					if rep.WrongWayRepaired != 0 {
+						t.Fatalf("neardup report %+v, want WrongWayRepaired=0", rep)
+					}
+					wantLive(t, l, pg.Key)
+				}
+			})
+		}
+	})
+
+	t.Run("live_job_board_arriving_after_weak_employer_page_does_not_demote_it", func(t *testing.T) {
+		l := openLedger(t)
+		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
+		pg := posting.Posting{
+			Key: posting.Key("pg:acme:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: sharedURL, Description: "d",
+		}
+		jb := dcJob(t, "100", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, acmePageBoard, t0, pg)
+		s := reconcileOne(t, l, dcBoard, t0.Add(time.Hour), jb)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, pg.Key, jb.Key)
+	})
+
+	t.Run("weak_employer_page_still_folds_onto_live_employer_ats", func(t *testing.T) {
+		l := openLedger(t)
+		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
+		emp := ghJob(t, "12345", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, board, t0, emp)
+
+		pg := posting.Posting{
+			Key: posting.Key("pg:acme:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Platform Lead", Location: "Berlin",
+			URL: sharedURL, Description: "d",
+		}
+		s := reconcileOne(t, l, acmePageBoard, t0.Add(time.Hour), pg)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, pg.Key, emp.Key)
 	})
 }
 
