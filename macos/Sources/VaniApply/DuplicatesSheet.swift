@@ -78,7 +78,7 @@ struct DuplicatesSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 680, height: 560)
+        .frame(minWidth: 520, idealWidth: 680, minHeight: 420, idealHeight: 560)
         .confirmationDialog("Merge \(chosen.count) group\(chosen.count == 1 ? "" : "s")?", isPresented: $confirming) {
             Button("Merge", role: .destructive) {
                 let plans = chosen.map(plan)

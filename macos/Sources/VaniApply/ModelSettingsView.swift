@@ -80,7 +80,7 @@ struct ModelSettingsSection: View {
                     set: { pasted[item.service] = $0 }))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 220)
+                    .frame(minWidth: 140, idealWidth: 220, maxWidth: 280)
                     .accessibilityLabel("\(item.title), paste to replace")
                 Button("Save") { saveKey(item) }
                     .disabled((pasted[item.service] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

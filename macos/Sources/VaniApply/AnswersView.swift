@@ -113,25 +113,32 @@ struct AnswerEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(answer.key).font(.headline)
-            if answer.labels.count > 1 {
-                DisclosureGroup("Seen as \(answer.labels.count) wordings") {
-                    ForEach(answer.labels, id: \.self) { Text($0).foregroundStyle(.secondary) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(answer.key).font(.headline)
+                    if answer.labels.count > 1 {
+                        DisclosureGroup("Seen as \(answer.labels.count) wordings") {
+                            ForEach(answer.labels, id: \.self) { Text($0).foregroundStyle(.secondary) }
+                        }
+                    }
+                    if answer.sensitivity == .selfID && !revealed {
+                        HStack {
+                            Text("Self-identification answer hidden.").foregroundStyle(.secondary)
+                            Button("Show") { revealed = true }
+                        }
+                    } else {
+                        Text(answer.kind.isChoice ? "One choice per line" : "Answer").font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text: $text)
+                            .font(.body)
+                            .frame(minHeight: 120)
+                            .border(.separator)
+                    }
+                    Text(caption).font(.caption).foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 4)
             }
-            if answer.sensitivity == .selfID && !revealed {
-                HStack {
-                    Text("Self-identification answer hidden.").foregroundStyle(.secondary)
-                    Button("Show") { revealed = true }
-                }
-            } else {
-                Text(answer.kind.isChoice ? "One choice per line" : "Answer").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $text)
-                    .font(.body)
-                    .frame(minHeight: 120)
-                    .border(.separator)
-            }
-            Text(caption).font(.caption).foregroundStyle(.secondary)
+            Divider()
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -145,7 +152,7 @@ struct AnswerEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(minWidth: 420, idealWidth: 480, minHeight: 320, idealHeight: 420)
         .onAppear { text = Editing.text(of: answer) }
     }
 

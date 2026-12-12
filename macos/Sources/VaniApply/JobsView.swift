@@ -69,24 +69,17 @@ struct JobsView: View {
                     Label("Sort", systemImage: "arrow.up.arrow.down")
                 }
                 .help("Sort: \(jobs.sort.title)")
-                .labelStyle(.titleAndIcon)
                 FilterMenu()
-                    .labelStyle(.titleAndIcon)
                 LocationMenu()
-                    .labelStyle(.titleAndIcon)
                 ExportMenu()
-                    .labelStyle(.titleAndIcon)
                 TriageTopMenu()
-                    .labelStyle(.titleAndIcon)
                 Toggle(isOn: $jobs.showInsights) {
                     Label("Insights", systemImage: "chart.dots.scatter")
                 }
                 .keyboardShortcut("i")
-                .labelStyle(.titleAndIcon)
                 .help("Charts over the roles in this list (⌘I)")
                 Button { jobs.reload() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r")
-                    .labelStyle(.titleAndIcon)
                     .help("Reload the list (⌘R)")
             }
         }
@@ -226,11 +219,13 @@ private struct ViewSwitcher: View {
     @Environment(JobsModel.self) private var jobs
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(JobView.allCases) { v in tab(v) }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(JobView.allCases) { v in tab(v) }
+            }
+            .padding(2)
+            .background(.quaternary.opacity(0.5), in: Capsule())
         }
-        .padding(2)
-        .background(.quaternary.opacity(0.5), in: Capsule())
     }
 
     private func tab(_ v: JobView) -> some View {
@@ -1950,7 +1945,7 @@ private struct JobDetailContent: View {
         .help("Record whether you would apply to this posting, for the weekly audit")
         if let pending, state == nil {
             // No keyboard shortcuts here: bare digits would fire while typing in the search field.
-            HStack(spacing: 6) {
+            WrapLayout(spacing: 6) {
                 Text("\(pending.title): what kept it from a yes?").font(.callout).foregroundStyle(.secondary)
                 ForEach(AuditReason.allCases, id: \.self) { r in
                     Button(r.title) { Task { await jobs.giveWouldApplyReason(job.key, r) } }
@@ -1962,7 +1957,6 @@ private struct JobDetailContent: View {
                     .controlSize(.small)
                 Button("Cancel", role: .cancel) { jobs.cancelWouldApplyReason(job.key) }
                     .controlSize(.small)
-                Spacer(minLength: 0)
             }
             .disabled(busy)
         }

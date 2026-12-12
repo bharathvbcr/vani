@@ -8,7 +8,7 @@ struct JobStageRow: View {
     let job: Job
 
     var body: some View {
-        HStack(spacing: 6) {
+        WrapLayout(spacing: 6) {
             Text("Stage").font(.callout).foregroundStyle(.secondary)
             ForEach(JobStage.allCases, id: \.self) { s in
                 Button(s.title) { Task { await jobs.setStage(job.key, s) } }
