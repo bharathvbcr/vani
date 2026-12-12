@@ -1,6 +1,7 @@
 package rankfit
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,12 +75,21 @@ func TestAttackMixedManualAndAuditItems(t *testing.T) {
 			t.Errorf("missing stratum %q in %+v", want, a.Strata)
 		}
 	}
-	// A manual item weighs 1 and a p 0.2 one 5: weight() says so.
-	if w := items[0].weight(); w != 1 {
-		t.Errorf("manual weight %v", w)
+	// Manual items weigh 1; equal-count sampled cells with nil PoolCounts
+	// normalize to mean 1.0 across sampled items.
+	allIdx := make([]int, len(items))
+	for i := range allIdx {
+		allIdx[i] = i
 	}
-	if w := items[1].weight(); w != 5 {
-		t.Errorf("audit weight %v", w)
+	w, skipped := computeItemWeights(items, allIdx, nil, DefaultMarkWeight, DefaultPassedWeight)
+	if skipped != 0 {
+		t.Errorf("skipped %d, want 0", skipped)
+	}
+	if w[0] != 1 {
+		t.Errorf("manual weight %v, want 1", w[0])
+	}
+	if math.Abs(w[1]-1) > 1e-12 || math.Abs(w[2]-1) > 1e-12 {
+		t.Errorf("balanced audit weights %v, %v; want 1, 1", w[1], w[2])
 	}
 }
 

@@ -91,17 +91,19 @@ type heldOutEval struct {
 }
 
 // evaluateHeldOut scores test (pairs of positions in items) under the fitted
-// and the hand shares. Accuracy is weighted by each pair's Horvitz-Thompson
-// weight, so the oversampled dropped stratum counts for the postings it stands
-// for. The gain interval is a percentile bootstrap over the held-out ITEMS:
-// each resample draws as many items as there are, with replacement, and a pair
-// counts m_a*m_b times. Pairs share postings, so resampling pairs would make
-// the interval far too narrow; a sign test over pairs would share that fault.
-// The draws come from a generator seeded with seed, so the interval is a
+// and the hand shares. Accuracy is weighted by the product of each pair's
+// normalized post-stratified item weights (or 1 when weights is nil), so the
+// oversampled dropped stratum counts for its current pool share rather than
+// draw-week 1/PSelect. Pairs whose weight is 0 (from a zero-pool stratum) are
+// excluded. The gain interval is a percentile bootstrap over the held-out
+// ITEMS: each resample draws as many items as there are, with replacement, and
+// a pair counts m_a*m_b times. Pairs share postings, so resampling pairs would
+// make the interval far too narrow; a sign test over pairs would share that
+// fault. The draws come from a generator seeded with seed, so the interval is a
 // function of its inputs.
-func evaluateHeldOut(items []Item, testItems []int, test []pair, b blend, fitted, hand [NumParts]float64, seed uint64) (heldOutEval, error) {
+func evaluateHeldOut(items []Item, testItems []int, test []pair, weights []float64, b blend, fitted, hand [NumParts]float64, seed uint64) (heldOutEval, error) {
 	var ev heldOutEval
-	ev.items, ev.pairs = len(testItems), len(test)
+	ev.items = len(testItems)
 	if len(test) == 0 {
 		return ev, nil
 	}
@@ -123,11 +125,25 @@ func evaluateHeldOut(items []Item, testItems []int, test []pair, b blend, fitted
 	names := map[string]int{}
 	var strata []StratumAccuracy
 	var sw, sf, sh []float64 // per stratum: weight, fit credit, hand credit
-	hp := make([]heldPair, len(test))
+	hp := make([]heldPair, 0, len(test))
 	var totW, totF, totH float64
-	for k, p := range test {
+	for _, p := range test {
 		wi, li := &items[p.win], &items[p.lose]
-		h := heldPair{a: pos[p.win], b: pos[p.lose], w: wi.weight() * li.weight(),
+		wWin, wLose := 1.0, 1.0
+		if weights != nil {
+			wWin, wLose = weights[p.win], weights[p.lose]
+		}
+		if !finiteAll(wWin, wLose) || wWin < 0 || wLose < 0 {
+			return heldOutEval{}, errNonFinite
+		}
+		w := wWin * wLose
+		if !finiteAll(w) {
+			return heldOutEval{}, errNonFinite
+		}
+		if w == 0 {
+			continue
+		}
+		h := heldPair{a: pos[p.win], b: pos[p.lose], w: w,
 			fit: credit(uf[p.win] - uf[p.lose]), hand: credit(uh[p.win] - uh[p.lose])}
 		name := pairStratum(wi, li)
 		idx, ok := names[name]
@@ -137,7 +153,8 @@ func evaluateHeldOut(items []Item, testItems []int, test []pair, b blend, fitted
 			strata = append(strata, StratumAccuracy{Stratum: name})
 			sw, sf, sh = append(sw, 0), append(sf, 0), append(sh, 0)
 		}
-		hp[k] = h
+		hp = append(hp, h)
+		ev.pairs++
 		strata[idx].Pairs++
 		sw[idx] += h.w
 		sf[idx] += h.w * h.fit
@@ -149,6 +166,9 @@ func evaluateHeldOut(items []Item, testItems []int, test []pair, b blend, fitted
 			ev.scoredPairs++
 		}
 	}
+	if !(totW > 0) || !finiteAll(totW, totF, totH) {
+		return heldOutEval{}, errNonFinite
+	}
 	ev.fit, ev.hand = totF/totW, totH/totW
 	for i := range strata {
 		strata[i].FitAccuracy, strata[i].HandAccuracy = sf[i]/sw[i], sh[i]/sw[i]
@@ -156,7 +176,7 @@ func evaluateHeldOut(items []Item, testItems []int, test []pair, b blend, fitted
 			return heldOutEval{}, errNonFinite
 		}
 	}
-	if !finiteAll(ev.fit, ev.hand, totW) {
+	if !finiteAll(ev.fit, ev.hand) {
 		return heldOutEval{}, errNonFinite
 	}
 	slices.SortFunc(strata, func(x, y StratumAccuracy) int {
