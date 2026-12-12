@@ -54,31 +54,73 @@
 <div id="aria-src">
   <div class="select-container"><label id="rs1-l">Country of residence</label>
     <div class="select__control"><div class="select__single-value">United States of America</div>
-      <input id="rs1" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="rs1-list" aria-labelledby="rs1-l"></div></div>
+      <input id="rs1" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="rs1-list" aria-labelledby="rs1-l">
+      <button type="button" class="select__clear-indicator" aria-label="Clear">×</button>
+      <button type="button" class="select__dropdown-indicator" aria-label="Toggle">▾</button></div></div>
   <div id="rs1-list" role="listbox" hidden></div>
   <div role="radiogroup" aria-labelledby="rg1-l"><div id="rg1-l">Are you willing to relocate?</div>
     <div role="radio" aria-checked="false" tabindex="0">Yes</div><div role="radio" aria-checked="true" tabindex="0">No</div></div>
   <div role="switch" aria-checked="true" aria-label="Email me about similar roles" tabindex="0"></div>
-  <div class="select-container"><label id="rs4s-l">Skills</label><div class="select__control"><div class="select__value-container select__value-container--is-multi"><div class="select__multi-value"><div class="select__multi-value__label">Go</div><div class="select__multi-value__remove" role="button" aria-label="Remove Go">×</div></div><div class="select__multi-value"><div class="select__multi-value__label">Rust</div><div class="select__multi-value__remove" role="button" aria-label="Remove Rust">×</div></div><input id="rs4s" role="combobox" aria-expanded="false" aria-controls="rs4s-list" aria-labelledby="rs4s-l"></div></div></div>
+  <div class="select-container"><label id="rs4s-l">Skills</label><div class="select__control"><div class="select__value-container select__value-container--is-multi"><div class="select__multi-value"><div class="select__multi-value__label">Go</div><div class="select__multi-value__remove" role="button" aria-label="Remove Go">×</div></div><div class="select__multi-value"><div class="select__multi-value__label">Rust</div><div class="select__multi-value__remove" role="button" aria-label="Remove Rust">×</div></div><input id="rs4s" role="combobox" aria-expanded="false" aria-controls="rs4s-list" aria-labelledby="rs4s-l"></div><button type="button" class="select__clear-indicator" aria-label="Clear">×</button></div></div>
   <div id="rs4s-list" role="listbox" aria-multiselectable="true" hidden></div>
   <div class="field"><div id="ce1-l">Notice period</div><div contenteditable="true" role="textbox" aria-labelledby="ce1-l" id="ce1">Two weeks</div></div>
 </div>
 <div id="aria-dst">
   <div class="select-container"><label id="rs2-l">Country of residence</label>
     <div class="select__control"><div class="select__single-value"></div>
-      <input id="rs2" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="rs2-list" aria-labelledby="rs2-l"></div></div>
+      <input id="rs2" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="rs2-list" aria-labelledby="rs2-l">
+      <button type="button" class="select__clear-indicator" aria-label="Clear">×</button>
+      <button type="button" class="select__dropdown-indicator" aria-label="Toggle">▾</button></div></div>
   <div id="rs2-list" role="listbox" hidden></div>
   <div role="radiogroup" aria-labelledby="rg2-l"><div id="rg2-l">Are you willing to relocate for this role?</div>
     <div role="radio" aria-checked="false" tabindex="0">Yes</div><div role="radio" aria-checked="false" tabindex="0">No</div></div>
   <div role="switch" aria-checked="false" aria-label="Email me about similar roles" tabindex="0"></div>
-  <div class="select-container"><label id="rs4-l">Skills</label><div class="select__control"><div class="select__value-container select__value-container--is-multi"><input id="rs4" role="combobox" aria-expanded="false" aria-controls="rs4-list" aria-labelledby="rs4-l"></div></div></div>
+  <div class="select-container"><label id="rs4-l">Skills</label><div class="select__control"><div class="select__value-container select__value-container--is-multi"><input id="rs4" role="combobox" aria-expanded="false" aria-controls="rs4-list" aria-labelledby="rs4-l"></div><button type="button" class="select__clear-indicator" aria-label="Clear">×</button></div></div>
   <div id="rs4-list" role="listbox" aria-multiselectable="true" hidden></div>
   <div class="field"><div id="ce2-l">Notice period</div><div contenteditable="true" role="textbox" aria-labelledby="ce2-l" id="ce2"></div></div>
   <div class="select-container"><label id="rs3-l">Hear about us</label>
     <div class="select__control"><div class="select__single-value">LinkedIn</div>
-      <input id="rs3" role="combobox" aria-expanded="false" aria-controls="rs3-list" aria-labelledby="rs3-l"></div></div>
+      <input id="rs3" role="combobox" aria-expanded="false" aria-controls="rs3-list" aria-labelledby="rs3-l">
+      <button type="button" class="select__clear-indicator" aria-label="Clear">×</button></div></div>
   <div id="rs3-list" role="listbox" hidden></div>
   <form id="aria-form" action="#"><button type="submit" id="aria-submit">Submit application</button></form>
+</div>
+
+<!-- Combobox state/commit matrix: React-Select, MUI (single + multi), custom wrapper with clear/toggle buttons, and failed-click typeahead. -->
+<div id="combo-matrix">
+  <div class="select-container"><label id="cm-rs-l">Preferred country</label>
+    <div class="select__control"><div class="select__single-value">Canada</div>
+      <input id="cm-rs" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cm-rs-list" aria-labelledby="cm-rs-l">
+      <button type="button" class="select__clear-indicator" aria-label="Clear">×</button>
+      <button type="button" class="select__dropdown-indicator" aria-label="Toggle">▾</button></div></div>
+  <div id="cm-rs-list" role="listbox" hidden></div>
+
+  <div class="MuiAutocomplete-root"><label id="cm-mui-s-l">Home city</label>
+    <div class="MuiInputBase-root">
+      <input id="cm-mui-s" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cm-mui-s-list" aria-labelledby="cm-mui-s-l">
+      <div class="MuiAutocomplete-endAdornment">
+        <button type="button" class="MuiAutocomplete-clearIndicator" aria-label="Clear">×</button>
+        <button type="button" class="MuiAutocomplete-popupIndicator" aria-label="Open">▾</button>
+      </div>
+    </div></div>
+  <div id="cm-mui-s-list" role="listbox" hidden></div>
+
+  <div class="MuiAutocomplete-root"><label id="cm-mui-m-l">Languages</label>
+    <div class="MuiInputBase-root">
+      <div class="MuiChip-root"><span class="MuiChip-label">Go</span><button type="button" aria-label="Delete Go">×</button></div>
+      <input id="cm-mui-m" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cm-mui-m-list" aria-labelledby="cm-mui-m-l">
+      <div class="MuiAutocomplete-endAdornment">
+        <button type="button" class="MuiAutocomplete-clearIndicator" aria-label="Clear">×</button>
+        <button type="button" class="MuiAutocomplete-popupIndicator" aria-label="Open">▾</button>
+      </div>
+    </div></div>
+  <div id="cm-mui-m-list" role="listbox" aria-multiselectable="true" hidden></div>
+
+  <div class="custom-combo"><label id="cm-fail-l">Broken city</label>
+    <div class="select__control"><div class="select__single-value"></div>
+      <input id="cm-fail" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cm-fail-list" aria-labelledby="cm-fail-l">
+      <button type="button" aria-label="Clear">×</button></div></div>
+  <div id="cm-fail-list" role="listbox" hidden></div>
 </div>
 
 <!-- Workday-shaped button dropdowns whose aria-label carries the displayed value, and page chrome. The shape is inferred from fill reports (labels such as "Degree B.A. Required"); no Workday page is captured here. -->
@@ -384,6 +426,63 @@ function rsMulti(input, options) {
   input.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
 }
 rsMulti(document.getElementById("rs4"), ["Go", "Python", "Rust", "Java"]);
+rsInit(document.getElementById("cm-rs"), ["Canada", "United States", "Mexico"]);
+// MUI single-select: commits by setting input.value and closing the listbox; retains value on blur/Escape once committed.
+(function muiSingle(input, options) {
+  const list = document.getElementById(input.getAttribute("aria-controls"));
+  let committed = "";
+  function render(filter) {
+    list.textContent = "";
+    options.filter(o => !filter || o.toLowerCase().includes(filter.toLowerCase())).forEach(o => {
+      const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
+      d.addEventListener("click", () => { committed = o; input.value = o; close(); });
+      list.append(d);
+    });
+  }
+  function open() { render(input.value); list.hidden = false; input.setAttribute("aria-expanded", "true"); }
+  function close() { list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); }
+  input.addEventListener("mousedown", open);
+  input.addEventListener("input", () => { render(input.value); list.hidden = false; });
+  input.addEventListener("keydown", e => { if (e.key === "Escape") { input.value = committed; close(); } });
+  input.addEventListener("blur", () => { input.value = committed; });
+})(document.getElementById("cm-mui-s"), ["Austin, TX", "Boston, MA", "Seattle, WA"]);
+// MUI multi-select: adds .MuiChip-root chips before the input and clears input.value.
+(function muiMulti(input, options) {
+  const host = input.closest(".MuiInputBase-root");
+  const list = document.getElementById(input.getAttribute("aria-controls"));
+  const chosen = () => Array.from(host.querySelectorAll(".MuiChip-label")).map(n => n.textContent);
+  function open() {
+    list.textContent = "";
+    options.filter(o => !chosen().includes(o)).forEach(o => {
+      const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
+      d.addEventListener("click", () => {
+        const chip = document.createElement("div"); chip.className = "MuiChip-root";
+        chip.innerHTML = '<span class="MuiChip-label"></span><button type="button" aria-label="Delete">×</button>';
+        chip.firstChild.textContent = o; host.insertBefore(chip, input); input.value = ""; close();
+      });
+      list.append(d);
+    });
+    list.hidden = false; input.setAttribute("aria-expanded", "true");
+  }
+  function close() { list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); }
+  input.addEventListener("mousedown", open);
+  input.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+})(document.getElementById("cm-mui-m"), ["Go", "Rust", "TypeScript"]);
+// Broken typeahead combobox: typing shows option, but clicking fails to commit and leaves list open.
+(function brokenCombo(input, options) {
+  const list = document.getElementById(input.getAttribute("aria-controls"));
+  function render(filter) {
+    list.textContent = "";
+    if (!filter) return;
+    options.filter(o => o.toLowerCase().includes(filter.toLowerCase())).forEach(o => {
+      const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
+      d.addEventListener("click", () => { /* intentionally fails to commit */ });
+      list.append(d);
+    });
+  }
+  input.addEventListener("input", () => { render(input.value); list.hidden = false; input.setAttribute("aria-expanded", "true"); });
+  input.addEventListener("keydown", e => { if (e.key === "Escape") { list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); } });
+})(document.getElementById("cm-fail"), ["Austin, TX", "Seattle, WA"]);
 document.querySelectorAll("#ms-dst [role=listbox] [role=option]").forEach(o => o.addEventListener("click", () => o.setAttribute("aria-selected", String(o.getAttribute("aria-selected") !== "true"))));
 function wdInit(btn, options) {
   btn.addEventListener("click", () => {

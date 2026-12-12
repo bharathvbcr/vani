@@ -7,8 +7,9 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, isComboPart, isEditableDialogInput, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, isComboPart, isEditableDialogInput, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues,
 } from "./extract";
+import { type ComboValueSource, type WidgetState, readComboState } from "./combostate";
 import { mapChoiceFor, matchField, refusalOf } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
@@ -497,6 +498,9 @@ const STRANGER_GRACE_MS = 150;
 export const TYPED_SETTLE_MS = 2500;
 export const TYPED_STABLE_MS = 300;
 
+/** Sources that represent a committed multi-select selection (never raw typed input text). */
+const COMMITTED_MULTI_SOURCES: ReadonlySet<ComboValueSource> = new Set(["chips", "aria-selected", "prompt"]);
+
 /** What a drive may know beyond its pick: how sure the last pick was, the fill's typed-wait budget, and the kind of field. */
 interface DriveCtl {
   /** Whether the last pick was the option's own text (exact or normalized), not a resemblance: taken at once, where a resemblance waits for a settled list. */
@@ -506,6 +510,8 @@ interface DriveCtl {
   excluding?: Typing["excluding"];
   /** A city search is never cleared and re-listed: its list is the site's own answer to what was typed. */
   city?: boolean;
+  /** Multi-select callers require a committed multi source (chips, aria-selected, or prompt), never raw input text. */
+  requireCommittedMulti?: boolean;
 }
 
 /** What a drive saw, for its caller: the report names it, never the page's text. */
@@ -652,28 +658,53 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   const want = normalizeLabel(chosenText);
   const wantDigits = codeDigits(chosenText);
   const icon = iconSignature(target);
+  const before = readComboState(trigger);
   realClick(target);
   let verdict: "ok" | "check" | null = null;
+  let after: WidgetState = before;
   // What the widget shows must be the chosen option. A longer or shorter label that merely
   // overlaps it is a different option. A box that shows only a dialling code ("+9", "(+9)") can
   // stand for the option only when those digits are the option's own, read before the click.
   // The flag beside it must then be the chosen option's flag; with no flag the fill is a review.
   // A different code, or a code on an option that has none, is not that option.
-  const judge = (): "ok" | "check" | null => {
-    for (const v of readWidgetValue(trigger)) {
+  const matchState = (state: WidgetState): "ok" | "check" | null => {
+    for (const v of state.values) {
       const n = normalizeLabel(v);
       if (n === "") continue;
       if (n === want) return "ok";
       if (!dialCodeOnly(v) || wantDigits === "" || codeDigits(v) !== wantDigits) continue;
-      const shownIcon = widgetValueIcon(trigger);
+      const shownIcon = state.icon;
       if (icon && shownIcon) return icon === shownIcon ? "ok" : null;
       return "check";
     }
     return null;
   };
-  // A widget that already shows the chosen option needs no wait for a verdict.
+  const judge = (): "ok" | "check" | null => {
+    after = readComboState(trigger);
+    if (ctl?.requireCommittedMulti && !COMMITTED_MULTI_SOURCES.has(after.source)) return null;
+    const m = matchState(after);
+    if (m === null) return null;
+    // When we typed into this input, raw input.value while the listbox is still open is not a commit:
+    // wait for a committed source (chips/single/aria-selected) or for the listbox to close.
+    if (after.source === "input" && typedHere && showing().length > 0) return null;
+    return m;
+  };
+  // A widget that already shows a committed chosen option needs no wait for a verdict.
   verdict = judge();
   if (verdict === null && (!(await waitFor(() => (verdict = judge()) !== null, 600, root)) || verdict === null)) return giveUp("kept_not");
+  if (after.source === "input" && typedHere) {
+    // An input-only selection after typing is accepted only if the listbox closed and the control
+    // retains the chosen value without reverting on Escape or blur.
+    if (showing().length > 0) return giveUp("kept_not");
+    key(trigger, "Escape");
+    trigger.blur();
+    fire(trigger, "blur");
+    await settle(trigger);
+    const retained = readComboState(trigger);
+    const retainedVerdict = matchState(retained);
+    if (retainedVerdict === null) return giveUp("kept_not");
+    verdict = retainedVerdict;
+  }
   if (showing().length > 0 && trigger.getAttribute("role") !== "listbox") key(trigger, "Escape");
   return verdict;
 }
@@ -774,16 +805,42 @@ async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, 
   let chosen = 0;
   let check = false;
   const seen: DriveSeen = {};
+  const committedValues = (state: WidgetState): string[] =>
+    COMMITTED_MULTI_SOURCES.has(state.source) ? state.values : [];
+
   for (const v of values) {
-    const already = mapChoiceFor(v, readWidgetValue(el), question);
+    const beforeState = readComboState(el);
+    const beforeCommitted = committedValues(beforeState);
+    const already = mapChoiceFor(v, beforeCommitted, question);
     if (already !== null) { chosen++; check ||= already.inferred; continue; }
-    const have = new Set(readWidgetValue(el).map(normalizeLabel));
+    const have = new Set(beforeCommitted.map(normalizeLabel));
     const p = pickFrom([v], question);
-    const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead, seen, undefined, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
-    if (ok !== false) { chosen++; check ||= ok === "check" || p.inferred(); }
+    const ok = await driveCombo(
+      el,
+      opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))),
+      v,
+      typeahead,
+      seen,
+      undefined,
+      { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField, requireCommittedMulti: true },
+    );
+    if (ok !== false) {
+      const afterState = readComboState(el);
+      const afterCommitted = committedValues(afterState);
+      const afterNorm = new Set(afterCommitted.map(normalizeLabel));
+      const keptPrevious = [...have].every(prev => afterNorm.has(prev));
+      const addedNew = afterCommitted.length > beforeCommitted.length || [...afterNorm].some(n => !have.has(n));
+      if (!COMMITTED_MULTI_SOURCES.has(afterState.source) || !keptPrevious || !addedNew) {
+        seen.why = "kept_not";
+        continue;
+      }
+      chosen++;
+      check ||= ok === "check" || p.inferred();
+    }
   }
+  const finalCommitted = committedValues(readComboState(el));
   const retryable = seen.why === "list_empty" || seen.why === "no_option_matched" || seen.why === undefined;
-  return chosen === 0
+  return chosen === 0 || finalCommitted.length === 0
     ? { ok: false, reason: "manual", code: seen.why ?? "no_option_matched", ...(retryable ? { retryable: true } : {}), ...(seen.options !== undefined ? { options: seen.options } : {}) }
     : { ok: true, review: chosen < values.length || check, ...(seen.options !== undefined ? { options: seen.options } : {}) };
 }
@@ -1725,11 +1782,14 @@ function hasValue(ref: FieldRef): boolean {
   switch (ref.widget) {
     // A Workday part whose display box shows digits holds a value even while its input reads "" (the box is the widget's state).
     case "split-date": return ref.els.some(e => isComboPart(e)
-      ? readWidgetValue(e).length > 0
+      ? readComboState(e).values.length > 0
       : ((e as HTMLInputElement).value ?? "") !== "" || showsDigits(e));
     case "split-phone": return (ref.els[1] as HTMLInputElement).value !== "";
     // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
-    case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
+    case "combobox": {
+      const state = readComboState(first);
+      return state.source !== "none" && state.values.length > 0 && !(ref.info.multi === true && isPromptInput(first));
+    }
     case "aria-radio": return ref.els.some(isAriaOn);
     case "aria-checkbox": return isAriaOn(first);
     case "contenteditable": return (first.innerText || first.textContent || "").trim() !== "";
