@@ -44,6 +44,25 @@ func (l *log) ctx() context.Context {
 	})
 }
 
+// CheckJSON is Check for JSON adapters: it adds non-object and null JSON row
+// cases to c.BadRows before running Check. Callers should also include at least
+// one wrong-type field case in c.BadRows matching the adapter's schema.
+func CheckJSON(t *testing.T, c Case) {
+	t.Helper()
+	bad := make(map[string]string, len(c.BadRows)+2)
+	for k, v := range c.BadRows {
+		bad[k] = v
+	}
+	if _, ok := bad["not an object"]; !ok {
+		bad["not an object"] = `"row ` + Index + `"`
+	}
+	if _, ok := bad["null row"]; !ok {
+		bad["null row"] = `null`
+	}
+	c.BadRows = bad
+	Check(t, c)
+}
+
 // Check runs the contract.
 func Check(t *testing.T, c Case) {
 	t.Helper()
