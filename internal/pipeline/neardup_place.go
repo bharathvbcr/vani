@@ -100,11 +100,12 @@ type placeParse struct {
 
 func parsePlace(p posting.Posting) *placeParse {
 	l := location.Parse(p.Location, p.Remote)
+	keys := placeKeys(l)
 	states := make([]string, len(l.Places))
 	for i, pl := range l.Places {
 		states[i] = placeStateOf(pl)
 	}
-	return &placeParse{loose: looseLocation(p), loc: l, side: readPlaceSide(l), keys: placeKeys(l),
+	return &placeParse{loose: looseLocationOf(l, keys, p.Location), loc: l, side: readPlaceSide(l), keys: keys,
 		hay: " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " ", states: states}
 }
 

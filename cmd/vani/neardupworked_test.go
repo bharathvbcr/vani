@@ -189,18 +189,19 @@ func appendStoreFile(t *testing.T, path, content string) {
 func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
 	s := summarizeNearDup(pipeline.NearDupReport{Records: 9, Subjects: 4, Examined: 4, DigestedBoardSubjects: 2,
 		Duplicates: 3, DigestedBoardDuplicates: 1, DigestedBoardKept: 1, DigestedBoardWaiting: 3, PlaceWidened: 2,
-		PlaceFitWidened: 1, CompanyWidened: 2, TextWidened: 1, TitleWidened: 1, RelatedCapped: 4, RelatedSkipped: 5, WrongWayRepaired: 6}, nil)
+		PlaceFitWidened: 1, CompanyWidened: 2, TextWidened: 1, TitleWidened: 1, AgencyFolds: 6, ExcerptFolds: 7, ExactRoleRescued: 8,
+		RelatedCapped: 4, RelatedSkipped: 5, WrongWayRepaired: 9}, nil)
 	if s.Subjects != 4 || s.DigestedBoardSubjects != 2 || s.DigestedBoardDuplicates != 1 || s.DigestedBoardKept != 1 || s.DigestedBoardWaiting != 3 || s.PlaceWidened != 2 {
 		t.Fatalf("summary %+v", s)
 	}
-	if s.PlaceFitWidened != 1 || s.CompanyWidened != 2 || s.TextWidened != 1 || s.TitleWidened != 1 || s.RelatedCapped != 4 || s.RelatedSkipped != 5 || s.WrongWayRepaired != 6 {
+	if s.PlaceFitWidened != 1 || s.CompanyWidened != 2 || s.TextWidened != 1 || s.TitleWidened != 1 || s.AgencyFolds != 6 || s.ExcerptFolds != 7 || s.ExactRoleRescued != 8 || s.RelatedCapped != 4 || s.RelatedSkipped != 5 || s.WrongWayRepaired != 9 {
 		t.Fatalf("widened counts %+v", s)
 	}
 	b, err := json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{`"place_fit_widened":1`, `"company_widened":2`, `"text_widened":1`, `"title_widened":1`, `"related_capped":4`, `"related_skipped":5`, `"wrong_way_repaired":6`} {
+	for _, k := range []string{`"place_fit_widened":1`, `"company_widened":2`, `"text_widened":1`, `"title_widened":1`, `"agency_folds":6`, `"excerpt_folds":7`, `"exact_role_rescued":8`, `"related_capped":4`, `"related_skipped":5`, `"wrong_way_repaired":9`} {
 		if !strings.Contains(string(b), k) {
 			t.Fatalf("%s missing from %s", k, b)
 		}

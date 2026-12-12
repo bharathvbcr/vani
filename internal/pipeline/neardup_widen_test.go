@@ -71,7 +71,7 @@ func TestNearDupRelatedCompanyCopyFolds(t *testing.T) {
 func TestNearDupRelatedCompanyNeedsEveryOtherGate(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct{ name, board, employer, bTitle, bLoc, bDesc string }{
-		{"unrelated company", "Globex", "Acme", "Engineer", "Austin, TX", jd},
+		{"unrelated company, different text", "Globex", "Acme", "Engineer", "Austin, TX", shares(70, 100)},
 		{"empty company", "", "Acme", "Engineer", "Austin, TX", jd},
 		{"another role", "Acme Systems", "Acme", "Senior Engineer", "Austin, TX", jd},
 		{"text under the bar", "Acme Systems", "Acme", "Engineer", "Austin, TX", shares(70, 100)},
