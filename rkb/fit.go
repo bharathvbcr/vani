@@ -191,6 +191,37 @@ func densityVars(t float64) map[string]string {
 	return out
 }
 
+func densityKey(vars map[string]string) string {
+	var b strings.Builder
+	for _, k := range sortedKeys(vars) {
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(vars[k])
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
+// binarySearchDensity finds the largest t in [lo, hi] where fits(t) is true,
+// stopping early as soon as densityVars(mid) formats identically to lo or hi.
+func binarySearchDensity(lo, hi float64, maxSteps int, fits func(float64) bool) (best float64, steps int) {
+	loKey, hiKey := densityKey(densityVars(lo)), densityKey(densityVars(hi))
+	for i := 0; i < maxSteps; i++ {
+		mid := (lo + hi) / 2
+		midKey := densityKey(densityVars(mid))
+		if midKey == loKey || midKey == hiKey {
+			break
+		}
+		steps++
+		if fits(mid) {
+			lo, loKey = mid, midKey
+		} else {
+			hi, hiKey = mid, midKey
+		}
+	}
+	return lo, steps
+}
+
 var reFitStyle = regexp.MustCompile(`(?s)<style id="fit">.*?</style>\n?`)
 
 func withDensity(htmlSrc string, vars map[string]string) string {
@@ -281,29 +312,57 @@ func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
 	defer cleanupWork()
 	minLast, minInner := cfg.Layout.MinLastFill, cfg.Layout.MinInnerFill
 
+	sess, err := startCDPSession()
+	if err != nil {
+		if !errors.Is(err, errCDPUnsupported) {
+			die("%v", err)
+		}
+		sess = nil
+	}
+	if sess != nil {
+		defer func() { _ = sess.Close() }()
+		if err := sess.Navigate(htmlPath); err != nil {
+			die("%v", err)
+		}
+	}
+
 	type res struct {
 		fills     []float64
 		printable float64
 		pdf       string
 	}
 	cache := map[string]res{}
+	var lastAppliedKey string
+	renderSeq := 0
 	render := func(t float64) res {
-		key := fmt.Sprintf("%.4f", t)
-		if r, ok := cache[key]; ok {
+		vars := densityVars(t)
+		dkey := densityKey(vars)
+		if r, ok := cache[dkey]; ok {
 			return r
 		}
-		h := filepath.Join(work, "p"+key+".html")
-		p := filepath.Join(work, "p"+key+".pdf")
-		writeFile(h, withDensity(page, densityVars(t)))
-		if err := printPDF(h, p); err != nil {
-			die("%v", err)
+		renderSeq++
+		p := filepath.Join(work, fmt.Sprintf("p%02d.pdf", renderSeq))
+		if sess != nil {
+			if err := sess.SetDensityVars(vars); err != nil {
+				die("%v", err)
+			}
+			lastAppliedKey = dkey
+			if err := sess.PrintToPDF(p); err != nil {
+				die("%v", err)
+			}
+		} else {
+			h := filepath.Join(work, fmt.Sprintf("p%02d.html", renderSeq))
+			writeFile(h, withDensity(page, vars))
+			if err := printPDF(h, p); err != nil {
+				die("%v", err)
+			}
 		}
 		f, pr, err := pageFills(p, paper)
 		if err != nil {
 			die("%v", err)
 		}
-		cache[key] = res{f, pr, p}
-		return cache[key]
+		cache[dkey] = res{f, pr, p}
+		return cache[dkey]
 	}
 	lineAt := func(t float64) float64 {
 		v := densityVars(t)
@@ -313,39 +372,38 @@ func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
 	}
 
 	rep := FitReport{}
-	r0, r1 := render(0), render(1)
+	r0 := render(0)
 	tBest := 0.0
-	switch {
-	case len(r0.fills) > pages:
+	if len(r0.fills) > pages {
 		over := (float64(len(r0.fills)-pages-1) + r0.fills[len(r0.fills)-1]) * r0.printable
 		rep.Status = 2
 		rep.Advice = fmt.Sprintf("OVERFLOW: the tightest setting needs %d pages; cut about %d line(s) — the weakest bullet for this posting first.", len(r0.fills), int(math.Max(1, math.Round(over/lineAt(0)))))
-	case len(r1.fills) < pages || (len(r1.fills) == pages && r1.fills[pages-1] < minLast):
-		short := float64(pages-len(r1.fills))*r1.printable + (1-r1.fills[len(r1.fills)-1])*r1.printable
-		rep.Status = 3
-		tBest = 1
-		rep.Advice = fmt.Sprintf("SHORT: the loosest setting fills %d page(s), last page %.0f%%; add about %d line(s) of real content (the next-best evidenced bullet from the bank).", len(r1.fills), 100*r1.fills[len(r1.fills)-1], int(math.Max(1, math.Round(short/lineAt(1)))))
-	default:
-		lo, hi := 0.0, 1.0
-		for i := 0; i < 10; i++ {
-			mid := (lo + hi) / 2
-			if len(render(mid).fills) <= pages {
-				lo = mid
-			} else {
-				hi = mid
-			}
-		}
-		tBest = lo
-		r := render(tBest)
-		last := r.fills[len(r.fills)-1]
+	} else {
+		r1 := render(1)
 		switch {
-		case len(r.fills) < pages:
-			rep.Status, rep.Advice = 3, fmt.Sprintf("SHORT: content ends on page %d of %d; add content.", len(r.fills), pages)
-		case last < minLast:
+		case len(r1.fills) < pages || (len(r1.fills) == pages && r1.fills[pages-1] < minLast):
+			short := float64(pages-len(r1.fills))*r1.printable + (1-r1.fills[len(r1.fills)-1])*r1.printable
 			rep.Status = 3
-			rep.Advice = fmt.Sprintf("SHORT: last page %.0f%% full at the loosest setting that fits; add about %d line(s).", 100*last, int(math.Max(1, math.Round((1-last)*r.printable/lineAt(tBest)))))
+			tBest = 1
+			rep.Advice = fmt.Sprintf("SHORT: the loosest setting fills %d page(s), last page %.0f%%; add about %d line(s) of real content (the next-best evidenced bullet from the bank).", len(r1.fills), 100*r1.fills[len(r1.fills)-1], int(math.Max(1, math.Round(short/lineAt(1)))))
+		case len(r1.fills) == pages:
+			tBest = 1
+			rep.Advice = fmt.Sprintf("OK: %d page(s), last page %.0f%% full.", len(r1.fills), 100*r1.fills[pages-1])
 		default:
-			rep.Advice = fmt.Sprintf("OK: %d page(s), last page %.0f%% full.", len(r.fills), 100*last)
+			tBest, _ = binarySearchDensity(0.0, 1.0, 10, func(mid float64) bool {
+				return len(render(mid).fills) <= pages
+			})
+			r := render(tBest)
+			last := r.fills[len(r.fills)-1]
+			switch {
+			case len(r.fills) < pages:
+				rep.Status, rep.Advice = 3, fmt.Sprintf("SHORT: content ends on page %d of %d; add content.", len(r.fills), pages)
+			case last < minLast:
+				rep.Status = 3
+				rep.Advice = fmt.Sprintf("SHORT: last page %.0f%% full at the loosest setting that fits; add about %d line(s).", 100*last, int(math.Max(1, math.Round((1-last)*r.printable/lineAt(tBest)))))
+			default:
+				rep.Advice = fmt.Sprintf("OK: %d page(s), last page %.0f%% full.", len(r.fills), 100*last)
+			}
 		}
 	}
 	best := render(tBest)
@@ -371,7 +429,22 @@ func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
 	if err := writeAtomic(pdfOut, b); err != nil {
 		die("%v", err)
 	}
-	bm, merr := measureBullets(finalHTML)
+	var bm []bulletMetric
+	var merr error
+	if sess != nil {
+		if dkey := densityKey(vars); dkey != lastAppliedKey {
+			if err := sess.SetDensityVars(vars); err != nil {
+				merr = err
+			} else {
+				lastAppliedKey = dkey
+			}
+		}
+		if merr == nil {
+			bm, merr = sess.MeasureBullets()
+		}
+	} else {
+		bm, merr = measureBullets(finalHTML)
+	}
 	judgeBullets(&rep, bm, merr, strict)
 	rep.Density, rep.Vars, rep.Pages, rep.PageFill, rep.PDF, rep.HTML = tBest, vars, len(best.fills), best.fills, pdfOut, finalHTML
 	return rep
@@ -437,7 +510,8 @@ func cmdFit(a *args) {
 }
 
 func isMasterCV(c *Composed, sel string) bool {
-	s := strings.ToLower(filepath.Base(sel) + " " + c.basename(sel) + " " + c.Meta.Origin)
+	base, _ := c.basenameErr(sel)
+	s := strings.ToLower(filepath.Base(sel) + " " + base + " " + c.Meta.Origin)
 	return strings.Contains(s, "curriculum-vitae") || strings.Contains(s, "curriculum_vitae") || strings.Contains(s, "master_cv") || strings.Contains(s, "master-cv")
 }
 

@@ -27,9 +27,24 @@ const (
 	dupWordBase    = `within\s+within|faster\s+faster|slower\s+slower|from\s+from|to\s+to|in\s+in|on\s+on|at\s+at|by\s+by|for\s+for|with\s+with|across\s+across|over\s+over|under\s+under|than\s+than|the\s+the|a\s+a|an\s+an`
 )
 
+type compiledPattern struct {
+	pat string
+	re  *regexp.Regexp
+}
+
+var bannedCompiled []compiledPattern
+
+func init() {
+	bannedCompiled = make([]compiledPattern, len(banned))
+	for i, p := range banned {
+		bannedCompiled[i] = compiledPattern{pat: p, re: regexp.MustCompile(`(?i)` + p)}
+	}
+}
+
 var (
-	extendMu    sync.Mutex
-	extendCache = map[string]*regexp.Regexp{}
+	extendMu      sync.Mutex
+	extendCache   = map[string]*regexp.Regexp{}
+	codenameCache = map[string]*regexp.Regexp{}
 )
 
 // extendRe compiles `(?i)\b(base|extra…)\b`, adding each non-blank extra after
@@ -141,6 +156,15 @@ var (
 	coverageVanityRe = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?%\s+(?:line|branch|statement|code|test|unit-test)\s+coverage\b`)
 	// Blocks raw test-suite count filler like "1,200 vitest tests passing" or "640 cargo tests".
 	testCountFillerRe = regexp.MustCompile(`(?i)\b\d[\d,]*\+?\s+(?:unit\s+|integration\s+|vitest\s+|cargo\s+|go\s+|swift\s+|bun\s+|pytest\s+)?tests(?:\s+passing)?\b`)
+	neverMatchRe      = regexp.MustCompile(`[^\s\S]`) // matches no text, not even ""
+	jargonTokRe       = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+\-/&.]*`)
+	acronymRe         = regexp.MustCompile(`^[A-Z][A-Z0-9&]{1,5}s?$`)
+	boldLeadPrefixRe  = regexp.MustCompile(`^\s*\*\*(.+?)\*\*`)
+	rawTransitionRe   = regexp.MustCompile(`\d[^,;:.]*→\s*\d`)
+	pointsWordRe      = regexp.MustCompile(`(?i)\b(pp|points)\b`)
+	nestedParenRe     = regexp.MustCompile(`\([^()]*\([^()]*\)[^()]*\)`)
+	nonVerbCharRe     = regexp.MustCompile(`[^A-Za-z\-]`)
+	nonWorkSecRe      = regexp.MustCompile(`(?i)^(education|publication|skill|certific)`)
 )
 
 // Finding is one prose-lint violation on a bullet.
@@ -162,9 +186,17 @@ func codenameRe(names []string) *regexp.Regexp {
 		}
 	}
 	if len(alts) == 0 {
-		return regexp.MustCompile(`[^\s\S]`) // matches no text, not even ""
+		return neverMatchRe
 	}
-	return regexp.MustCompile(`\b(` + strings.Join(alts, "|") + `)\b`)
+	pat := `\b(` + strings.Join(alts, "|") + `)\b`
+	extendMu.Lock()
+	defer extendMu.Unlock()
+	if re, ok := codenameCache[pat]; ok {
+		return re
+	}
+	re := regexp.MustCompile(pat) // quoted names cannot fail to compile
+	codenameCache[pat] = re
+	return re
 }
 
 func lintAntiVanityGates(bulletID, text string) []Finding {
@@ -266,9 +298,9 @@ func jargon(plain string) []string {
 			extra[w] = true
 		}
 	}
-	for _, tok := range regexp.MustCompile(`[A-Za-z][A-Za-z0-9+\-/&.]*`).FindAllString(plain, -1) {
+	for _, tok := range jargonTokRe.FindAllString(plain, -1) {
 		t := strings.Trim(tok, ".-/")
-		isAcr := regexp.MustCompile(`^[A-Z][A-Z0-9&]{1,5}s?$`).MatchString(t) && !commonAcr[t]
+		isAcr := acronymRe.MatchString(t) && !commonAcr[t]
 		if (isAcr || techTerms[strings.ToLower(t)] || extra[strings.ToLower(t)]) && !seen[t] {
 			seen[t] = true
 			hits = append(hits, t)
@@ -309,10 +341,24 @@ func literalFigures(text string, allow []string) []string {
 			if a == "" {
 				continue
 			}
-			for _, sp := range regexp.MustCompile(regexp.QuoteMeta(a)).FindAllStringIndex(s, -1) {
-				if sp[0] <= loc[0] && loc[0] < sp[1] {
-					allowed = true
+			for off := 0; off < len(s); {
+				idx := strings.Index(s[off:], a)
+				if idx < 0 {
+					break
 				}
+				start := off + idx
+				end := start + len(a)
+				if start <= loc[0] && loc[0] < end {
+					allowed = true
+					break
+				}
+				if start > loc[0] {
+					break
+				}
+				off = end
+			}
+			if allowed {
+				break
 			}
 		}
 		if !allowed {
@@ -333,7 +379,7 @@ func hasComparison(plain string) bool { return compareRe.MatchString(plain) }
 
 func testingCentric(raw, plain string, cv map[string]*ClaimView) string {
 	pat := configTermsRe("testing_terms", cfg.Rules.TestingTerms)
-	if m := regexp.MustCompile(`^\s*\*\*(.+?)\*\*`).FindStringSubmatch(raw); m != nil {
+	if m := boldLeadPrefixRe.FindStringSubmatch(raw); m != nil {
 		lead := tokenRe.ReplaceAllStringFunc(m[1], func(t string) string {
 			if c := cv[tokenRe.FindStringSubmatch(t)[1]]; c != nil {
 				return c.Value
@@ -397,6 +443,18 @@ func lint(c *Composed, cf *ClaimsFile, final bool, ecoPath string) *lintResult {
 	ids := map[string]bool{}
 	var allText []string
 	numWord := configTermsRe("number_words", rules.NumberWords)
+	codenames := codenameRe(rules.Codenames)
+	var extraBanned []compiledPattern
+	for _, p := range rules.ExtraBanned {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		re, err := regexp.Compile(`(?i)` + p)
+		if err != nil {
+			die("config.json: bullet_rules.extra_banned pattern %q does not compile: %v", p, err)
+		}
+		extraBanned = append(extraBanned, compiledPattern{pat: p, re: re})
+	}
 
 	for _, ref := range c.allBullets() {
 		b := ref.B
@@ -480,7 +538,7 @@ func lint(c *Composed, cf *ClaimsFile, final bool, ecoPath string) *lintResult {
 		if strings.Contains(b.Text, "\\") || strings.Contains(b.Text, "$\\") {
 			R.err("%s: contains raw LaTeX backslash command; use Unicode symbols (≥, ≤, °C, ×, →, µs)", bid)
 		}
-		if regexp.MustCompile(`\d[^,;:.]*→\s*\d`).MatchString(plain) && !strings.Contains(plain, "%") && !strings.Contains(plain, "×") && !regexp.MustCompile(`(?i)\b(pp|points)\b`).MatchString(plain) {
+		if rawTransitionRe.MatchString(plain) && !strings.Contains(plain, "%") && !strings.Contains(plain, "×") && !pointsWordRe.MatchString(plain) {
 			R.err("%s: states a raw before→after value transition without a percentage (%%) or multiplier (×) improvement/change", bid)
 		}
 		maxTrans := rules.MaxTransitions
@@ -520,12 +578,12 @@ func lint(c *Composed, cf *ClaimsFile, final bool, ecoPath string) *lintResult {
 					break
 				}
 			}
-			if cns := codenameRe(rules.Codenames).FindAllString(plain, -1); len(cns) >= 2 {
+			if cns := codenames.FindAllString(plain, -1); len(cns) >= 2 {
 				R.err("%s: Summary bullet names internal project codenames (%s) before they are defined; describe the capability and impact in Summary and introduce project names in their own sections", bid, strings.Join(uniq(cns), ", "))
 			}
 		}
 		cleanParens := statNotationRe.ReplaceAllString(plain, "STAT")
-		if regexp.MustCompile(`\([^()]*\([^()]*\)[^()]*\)`).MatchString(cleanParens) {
+		if nestedParenRe.MatchString(cleanParens) {
 			R.err("%s: contains nested parentheses ((...)); flatten parentheticals for clean readability", bid)
 		}
 		if len(words) < rules.MinWords {
@@ -534,7 +592,7 @@ func lint(c *Composed, cf *ClaimsFile, final bool, ecoPath string) *lintResult {
 			R.err("%s: %d words (max %d; two lines in the template)", bid, len(words), rules.MaxWords)
 		}
 		if ref.Sec.Kind != "bullets" && len(words) > 0 {
-			first := strings.ToLower(regexp.MustCompile(`[^A-Za-z\-]`).ReplaceAllString(words[0], ""))
+			first := strings.ToLower(nonVerbCharRe.ReplaceAllString(words[0], ""))
 			if alt, isWeak := weakVerbs[first]; isWeak {
 				R.err("%s: opens with weak verb %q; %s", bid, words[0], alt)
 			} else if alt, isPres := presentVerbs[first]; isPres {
@@ -543,13 +601,14 @@ func lint(c *Composed, cf *ClaimsFile, final bool, ecoPath string) *lintResult {
 				R.warn("%s: opens with %q, not an action verb", bid, words[0])
 			}
 		}
-		for _, p := range bannedPatterns() {
-			re, err := regexp.Compile(`(?i)` + p)
-			if err != nil {
-				die("config.json: bullet_rules.extra_banned pattern %q does not compile: %v", p, err)
+		for _, bp := range bannedCompiled {
+			if bp.re.MatchString(plain) {
+				R.err("%s: filler or self-assessment phrase /%s/", bid, bp.pat)
 			}
-			if re.MatchString(plain) {
-				R.err("%s: filler or self-assessment phrase /%s/", bid, p)
+		}
+		for _, bp := range extraBanned {
+			if bp.re.MatchString(plain) {
+				R.err("%s: filler or self-assessment phrase /%s/", bid, bp.pat)
 			}
 		}
 		if firstPerson.MatchString(plain) {
@@ -567,7 +626,7 @@ func lint(c *Composed, cf *ClaimsFile, final bool, ecoPath string) *lintResult {
 		if len(jg) > rules.MaxJargon {
 			R.warn("%s: %d terms an HR reader may not know (%s); lead with the plain outcome", bid, len(jg), strings.Join(jg, ", "))
 		}
-		work := ref.Ent != nil && !regexp.MustCompile(`(?i)^(education|publication|skill|certific)`).MatchString(ref.Sec.Title)
+		work := ref.Ent != nil && !nonWorkSecRe.MatchString(ref.Sec.Title)
 		if (work || ref.Sec.Kind == "bullets") && b.Need == "" {
 			R.warn("%s: no 'need' recorded (why did this matter?)", bid)
 		}

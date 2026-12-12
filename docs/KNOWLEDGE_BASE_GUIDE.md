@@ -182,7 +182,7 @@ Exact argv shapes (`<sel>` is a selection file Vani writes; `internal/rkbresume/
 | `vani resume` | `claims export` | `--used-in <sel> --out <claims.json>` plus `--vm-report <kb.vm_report>` when set | 30 s |
 | `vani resume` | `lint` | `lint <sel> --claims <claims.json>` (draft mode, no `--final`) | 30 s |
 | `vani resume` | `render` | `render <sel> --claims <claims.json> --out-dir <dir>` | 30 s |
-| `vani resume` | `fit` | `fit <html> --pages N --strict --out <pdf> --report <fit.json>` | 100 s |
+| `vani resume` | `fit` | `fit <html> --pages N --strict --out <pdf> --report <fit.json>` | 45 s |
 
 **Execution environment (`internal/rkbexec/runner.go`, `internal/childenv`):** rkb runs with only `PATH`, `HOME`, and `TMPDIR` from Vani's environment (plus `SystemRoot`, `TEMP`, `TMP`, `USERPROFILE` on Windows), and `RKB_CODE_ROOT` when `kb.code_root` is set. There is no stdin. Every run is capped at 5 minutes, and only the first 64 KiB of each of stdout and stderr is kept. A script-based `rkb` must therefore find its interpreter and tools on that `PATH` (for `fit`, Vani appends `/opt/homebrew/bin` or `/usr/local/bin` if `pdftotext` is only there).
 

@@ -15,10 +15,10 @@ const (
 	CodeEdit = "bad_edit"
 
 	// RenderDeadline bounds Render without fit (export, lint, render);
-	// RenderFitDeadline adds rkb's fit. PoolDeadline bounds Pool. Each applies when
-	// Config.Deadline is zero.
+	// RenderFitDeadline adds rkb's single-session CDP fit (and Chrome lock wait).
+	// PoolDeadline bounds Pool. Each applies when Config.Deadline is zero.
 	RenderDeadline    = 100 * time.Second
-	RenderFitDeadline = 260 * time.Second
+	RenderFitDeadline = 160 * time.Second
 	PoolDeadline      = 45 * time.Second
 )
 
