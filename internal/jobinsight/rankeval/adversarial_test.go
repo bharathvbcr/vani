@@ -26,20 +26,30 @@ type advCase struct {
 var advNow = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 // ageVia runs the pipeline's freshness rule, so the date cases exercise
-// FreshAge and Score together.
-func ageVia(posted, firstSeen, boardFirstCrawl time.Time) int {
+// FreshAge and Score together. When age is unknown but FreshAge returns a
+// non-zero first-seen time, seenDays carries its age (matching ClosingFor).
+func ageVia(posted, firstSeen, boardFirstCrawl time.Time) (ageDays, seenDays int) {
 	at, _, known := jobinsight.FreshAge(posted, firstSeen, boardFirstCrawl, advNow)
-	if !known {
-		return -1
+	if known {
+		return jobinsight.AgeDays(at, advNow), -1
 	}
-	return jobinsight.AgeDays(at, advNow)
+	if !at.IsZero() {
+		return -1, jobinsight.AgeDays(at, advNow)
+	}
+	return -1, -1
 }
 
 // setAge sets an observed age where a negative n is the harness's "unknown"
 // sentinel: the age is then marked unknown rather than read as a skewed
-// known one.
-func setAge(in *jobinsight.Inputs, n int) {
+// known one. When n < 0 and a non-negative seenDays is passed, SeenKnown and
+// SeenDays are populated (matching RankContext.ClosingFor).
+func setAge(in *jobinsight.Inputs, n int, seenDays ...int) {
 	in.AgeKnown, in.AgeDays = n >= 0, n
+	if n < 0 && len(seenDays) > 0 && seenDays[0] >= 0 {
+		in.SeenKnown, in.SeenDays = true, seenDays[0]
+	} else {
+		in.SeenKnown, in.SeenDays = false, 0
+	}
 }
 
 func with(f func(in *jobinsight.Inputs)) jobinsight.Inputs {
@@ -52,9 +62,12 @@ func days(n int) time.Time { return advNow.Add(-time.Duration(n) * 24 * time.Hou
 
 func advCases() []advCase {
 	boardFirst := days(120)
-	bogusFuture := with(func(in *jobinsight.Inputs) { setAge(in, ageVia(days(30).Add(5*24*time.Hour), days(30), boardFirst)) })
-	placeholder := with(func(in *jobinsight.Inputs) { setAge(in, ageVia(time.Unix(0, 0), days(40), boardFirst)) })
-	placeholderFirstCrawl := with(func(in *jobinsight.Inputs) { setAge(in, ageVia(time.Unix(0, 0), days(40), days(40))) })
+	bogusFuture := with(func(in *jobinsight.Inputs) {
+		a, s := ageVia(days(30).Add(5*24*time.Hour), days(30), boardFirst)
+		setAge(in, a, s)
+	})
+	placeholder := with(func(in *jobinsight.Inputs) { a, s := ageVia(time.Unix(0, 0), days(40), boardFirst); setAge(in, a, s) })
+	placeholderFirstCrawl := with(func(in *jobinsight.Inputs) { a, s := ageVia(time.Unix(0, 0), days(40), days(40)); setAge(in, a, s) })
 	age := func(n int) jobinsight.Inputs { return with(func(in *jobinsight.Inputs) { setAge(in, n) }) }
 	strong := func(p float64) jobinsight.Inputs {
 		return with(func(in *jobinsight.Inputs) { in.RoleFit = fit("strong_fit", p) })

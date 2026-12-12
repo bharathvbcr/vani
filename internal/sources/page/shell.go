@@ -30,37 +30,47 @@ var loadingPlaceholders = []string{
 	"loading results",
 	"fetching jobs",
 	"fetching roles",
-	"please wait",
 	"enable javascript",
 	"javascript is required",
-	"requires javascript",
 	"javascript must be enabled",
 	"turn on javascript",
-	"without javascript",
 	"just a moment",
 	"checking your browser",
 	"initializing...",
 	"initializing…",
 }
 
-// strongBotWallPhrases are unambiguous WAF, bot-challenge, and JS-gate
-// interstitial phrases that do not appear in ordinary job descriptions.
-var strongBotWallPhrases = []string{
-	// Challenge and JS-gate phrases shared with loadingPlaceholders.
+// exactLoadingPlaceholders only match when the entire trimmed text is the
+// placeholder itself (no surrounding prose), avoiding false positives on short
+// job descriptions that mention "please wait" or "loading" in normal sentences.
+var exactLoadingPlaceholders = []string{
+	"loading",
+	"loading.",
+	"loading..",
 	"please wait",
+	"please wait.",
+	"please wait..",
+	"please wait...",
+	"please wait…",
+}
+
+// strongBotWallPhrases are unmistakable WAF, bot-challenge, or JS-gate
+// interstitial directives that warrant immediate rejection within
+// botWallMaxBytes.
+var strongBotWallPhrases = []string{
+	// Explicit JS-gate and browser-check directives.
 	"enable javascript",
 	"javascript is required",
-	"requires javascript",
 	"javascript must be enabled",
 	"turn on javascript",
-	"without javascript",
 	"just a moment",
 	"checking your browser",
-	// Unambiguous WAF and bot-challenge interstitials.
+	// Common WAF and bot-challenge interstitials.
 	"verify you are human",
 	"verifying you are human",
 	"verify that you are human",
 	"verify you're human",
+	"attention required",
 	"access to this page has been denied",
 	"checking if the site connection is secure",
 	"performing security verification",
@@ -71,42 +81,66 @@ var strongBotWallPhrases = []string{
 	"press & hold",
 	"press and hold",
 	"are you a robot",
-	"not a robot",
 	"complete the captcha",
 	"solve the captcha",
 	"you have been blocked",
 	"sorry, you have been blocked",
+	// Standalone JS-gate notices. "requires javascript" and "without
+	// javascript" alone are ambiguous (a web role may say either), but a page
+	// or site that says it needs JavaScript to show itself is the gate.
+	"this page requires javascript",
+	"this site requires javascript",
+	"this website requires javascript",
+	"this app requires javascript",
+	"this application requires javascript",
+	"requires javascript to display",
+	"requires javascript to view",
+	"requires javascript to load",
+	"cannot be displayed without javascript",
+	"can't be displayed without javascript",
+	"this page does not work without javascript",
+	"this page doesn't work without javascript",
+	"this site does not work without javascript",
+	"this site doesn't work without javascript",
 }
 
-// ambiguousBotWallPhrases are keywords that appear in both WAF interstitials
-// and legitimate security, infrastructure, or trust-and-safety job postings.
-// They only trigger bot-wall classification when corroborated by a structural
-// challenge signal (challenge markup, meta refresh, or an interstitial title).
+// ambiguousBotWallPhrases can legitimately appear in concise security or web
+// engineering postings and therefore require corroboration (a challenge title,
+// structural challenge markup, meta refresh, or a second distinct challenge
+// indicator) before isBotWall returns true.
 var ambiguousBotWallPhrases = []string{
-	"human verification",
-	"attention required",
-	"access denied",
+	"captcha",
 	"ddos protection",
 	"bot protection",
-	"captcha",
 	"unusual traffic",
 	"automated access",
+	"access denied",
+	"human verification",
+	"not a robot",
+	"requires javascript",
+	"without javascript",
+	"please wait",
 }
 
-// challengeTitlePrefixes are interstitial <title> prefixes that corroborate an
-// ambiguous bot-wall phrase without matching role titles such as
-// "Senior Security Engineer — Bot & DDoS Protection".
-var challengeTitlePrefixes = []string{
+// botWallTitlePhrases identify interstitial <title> headings that corroborate
+// an ambiguous bot-wall keyword without matching normal job titles.
+var botWallTitlePhrases = []string{
 	"access denied",
-	"attention required",
-	"human verification",
-	"ddos protection",
-	"bot protection",
 	"security check",
+	"human verification",
+	"bot verification",
 	"robot or human",
-	"are you a robot",
 	"pardon our interruption",
 	"one more step",
+	"please wait",
+	"ddos-guard",
+	"ddos protection by",
+	"request blocked",
+	"access blocked",
+	"403 forbidden",
+	"429 too many requests",
+	"captcha verification",
+	"captcha challenge",
 }
 
 // challengeMarkupMarkers are well-known WAF/CAPTCHA widget markers in HTML tag
@@ -419,16 +453,96 @@ func (m shellMetrics) isBotWall() bool {
 	if hasStrongBotWallPhrase(m.nonChromeText) || hasStrongBotWallPhrase(m.titleText) {
 		return true
 	}
-	if hasAmbiguousBotWallPhrase(m.nonChromeText) || hasAmbiguousBotWallPhrase(m.titleText) {
-		return m.hasChallengeMarkup || m.hasMetaRefresh || hasChallengeTitle(m.titleText)
+	// A short page titled exactly "Access Denied" (or another bare denial) is
+	// the denial itself; its body need not repeat an indicator.
+	if isExactDenialTitle(m.titleText) {
+		return true
+	}
+	bodyAmbig := countAmbiguousBotWallPhrases(m.nonChromeText)
+	if bodyAmbig >= 2 {
+		return true
+	}
+	if bodyAmbig == 1 {
+		if m.hasChallengeMarkup || m.hasMetaRefresh || hasChallengeTitle(m.titleText) || hasLoadingPlaceholder(m.nonChromeText) || hasLoadingPlaceholder(m.titleText) {
+			return true
+		}
+		if countDistinctAmbiguousBotWallPhrases(m.nonChromeText, m.titleText) >= 2 {
+			return true
+		}
+	}
+	if bodyAmbig == 0 && (m.hasChallengeMarkup || m.hasMetaRefresh) && countAmbiguousBotWallPhrases(m.titleText) >= 1 {
+		return true
+	}
+	if bodyAmbig == 0 && hasChallengeTitle(m.titleText) && countAmbiguousBotWallPhrases(m.titleText) >= 2 {
+		return true
+	}
+	return false
+}
+
+// exactDenialTitles are <title> headings that are a denial page and nothing
+// else (compared whole, after trimming trailing "." and "!", alone or beside a
+// bounded site name; see isExactDenialTitle). A title that merely contains
+// one, such as a security role named after it, is not matched.
+var exactDenialTitles = []string{
+	"access denied",
+	"403 forbidden",
+	"forbidden",
+	"error 403",
+	"403",
+	"request blocked",
+	"access blocked",
+	"blocked",
+}
+
+// denialTitleSeparators split a page title from the site name a template adds
+// ("Access Denied | Example Careers").
+var denialTitleSeparators = []string{" | ", " - ", " – ", " — ", " :: ", " · ", " • ", " : "}
+
+// denialSiteMaxBytes bounds the site name beside a denial heading, so a long
+// title that merely starts with one is not read as a denial.
+const denialSiteMaxBytes = 80
+
+// isExactDenialTitle reports whether s is, as a whole, a denial page title, or
+// a denial heading with a site name before or after it, split by a separator
+// (" | ", " - ", ...) and at most denialSiteMaxBytes long. A title that only
+// starts with denial words, such as a role named after them, is not matched.
+func isExactDenialTitle(s string) bool {
+	lc := strings.ToLower(strings.TrimSpace(s))
+	if isDenialHeading(lc) {
+		return true
+	}
+	for _, sep := range denialTitleSeparators {
+		if head, site, ok := strings.Cut(lc, sep); ok && len(strings.TrimSpace(site)) <= denialSiteMaxBytes && isDenialHeading(head) {
+			return true
+		}
+		if at := strings.LastIndex(lc, sep); at >= 0 && at <= denialSiteMaxBytes && isDenialHeading(lc[at+len(sep):]) {
+			return true
+		}
+	}
+	return false
+}
+
+// isDenialHeading reports whether s (lower case) is one of exactDenialTitles,
+// after trimming spaces and a trailing "." or "!".
+func isDenialHeading(s string) bool {
+	lc := strings.TrimRight(strings.TrimSpace(s), ".! ")
+	for _, t := range exactDenialTitles {
+		if lc == t {
+			return true
+		}
 	}
 	return false
 }
 
 func hasLoadingPlaceholder(s string) bool {
 	lc := strings.ToLower(strings.TrimSpace(s))
-	if lc == "loading" || lc == "loading." || lc == "loading.." {
-		return true
+	if lc == "" {
+		return false
+	}
+	for _, exact := range exactLoadingPlaceholders {
+		if lc == exact {
+			return true
+		}
 	}
 	for _, pat := range loadingPlaceholders {
 		if strings.Contains(lc, pat) {
@@ -439,19 +553,11 @@ func hasLoadingPlaceholder(s string) bool {
 }
 
 func hasStrongBotWallPhrase(s string) bool {
-	return hasAnyPhrase(s, strongBotWallPhrases)
-}
-
-func hasAmbiguousBotWallPhrase(s string) bool {
-	return hasAnyPhrase(s, ambiguousBotWallPhrases)
-}
-
-func hasAnyPhrase(s string, phrases []string) bool {
 	lc := strings.ToLower(strings.TrimSpace(s))
 	if lc == "" {
 		return false
 	}
-	for _, pat := range phrases {
+	for _, pat := range strongBotWallPhrases {
 		if strings.Contains(lc, pat) {
 			return true
 		}
@@ -459,30 +565,45 @@ func hasAnyPhrase(s string, phrases []string) bool {
 	return false
 }
 
-// hasChallengeTitle reports whether title resembles a WAF or bot-challenge
-// interstitial title (e.g. "Access Denied", "Attention Required! | Cloudflare",
-// "DDoS protection by Cloudflare") rather than a job posting title.
-func hasChallengeTitle(title string) bool {
-	lc := strings.ToLower(strings.TrimSpace(title))
+func countAmbiguousBotWallPhrases(s string) int {
+	lc := strings.ToLower(strings.TrimSpace(s))
+	if lc == "" {
+		return 0
+	}
+	n := 0
+	for _, pat := range ambiguousBotWallPhrases {
+		if strings.Contains(lc, pat) {
+			n++
+		}
+	}
+	return n
+}
+
+func countDistinctAmbiguousBotWallPhrases(a, b string) int {
+	lca := strings.ToLower(strings.TrimSpace(a))
+	lcb := strings.ToLower(strings.TrimSpace(b))
+	if lca == "" && lcb == "" {
+		return 0
+	}
+	n := 0
+	for _, pat := range ambiguousBotWallPhrases {
+		if (lca != "" && strings.Contains(lca, pat)) || (lcb != "" && strings.Contains(lcb, pat)) {
+			n++
+		}
+	}
+	return n
+}
+
+func hasChallengeTitle(s string) bool {
+	lc := strings.ToLower(strings.TrimSpace(s))
 	if lc == "" {
 		return false
 	}
-	for _, prefix := range challengeTitlePrefixes {
-		if !strings.HasPrefix(lc, prefix) {
-			continue
-		}
-		rest := lc[len(prefix):]
-		if rest == "" {
-			return true
-		}
-		switch rest[0] {
-		case '!', '?', '|', '-', ':', '.', '/':
-			return true
-		}
-		if strings.HasPrefix(rest, " |") || strings.HasPrefix(rest, " -") ||
-			strings.HasPrefix(rest, " —") || strings.HasPrefix(rest, " –") ||
-			strings.HasPrefix(rest, " by ") || strings.HasPrefix(rest, "—") ||
-			strings.HasPrefix(rest, "–") {
+	if lc == "blocked" || lc == "captcha" || lc == "forbidden" {
+		return true
+	}
+	for _, pat := range botWallTitlePhrases {
+		if strings.Contains(lc, pat) {
 			return true
 		}
 	}
@@ -501,19 +622,4 @@ func hasChallengeMarkupAttr(rawAttrs string) bool {
 func hasMetaRefreshAttr(rawAttrs string) bool {
 	return htmltext.IndexFold(rawAttrs, "http-equiv") >= 0 &&
 		htmltext.IndexFold(rawAttrs, "refresh") >= 0
-}
-
-// extractedLooksLikeChallenge reports whether owner-declared extracted title or
-// description fields themselves hold bot-challenge or loading-placeholder text.
-func extractedLooksLikeChallenge(title, desc string) bool {
-	if hasStrongBotWallPhrase(title) || hasLoadingPlaceholder(title) || hasChallengeTitle(title) {
-		return true
-	}
-	if len(desc) <= botWallMaxBytes && hasStrongBotWallPhrase(desc) {
-		return true
-	}
-	if len(desc) < shellPlaceholderMaxBytes && hasLoadingPlaceholder(desc) {
-		return true
-	}
-	return false
 }
