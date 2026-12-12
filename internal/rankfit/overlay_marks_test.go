@@ -153,3 +153,39 @@ func TestTargetsOverlayPreAuditMarks(t *testing.T) {
 		t.Errorf("counts %+v, want %+v", c, wantCounts)
 	}
 }
+
+func TestTargetsUnansweredOverlayAndClosedAuditCards(t *testing.T) {
+	t.Parallel()
+	day := func(d, h int) time.Time { return time.Date(2026, 11, d, h, 0, 0, 0, time.UTC) }
+	shown := []feedback.Impression{
+		// Unanswered overlay card with a post-exposure mark and a digest impression: excluded.
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Key: "gh:a:unans_ov_post", Source: eval.CellTeacherWants},
+		{At: day(1, 8), Surface: feedback.SurfaceDigest, Key: "gh:a:unans_ov_post"},
+		// Unanswered overlay card with a pre-exposure mark: retained as non-judged.
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Key: "gh:a:unans_ov_pre", Source: eval.EngineeringKept},
+		// Unanswered overlay card with only a digest impression (no mark): blocked from becoming Passed.
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Key: "gh:a:unans_ov_pass", Source: eval.CellTeacherRejects},
+		{At: day(1, 8), Surface: feedback.SurfaceDigest, Key: "gh:a:unans_ov_pass"},
+		// Unanswered closed card with a pre-exposure mark and digest impression: unconditionally excluded.
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Key: "gh:a:unans_closed", Source: eval.ClosedPrefix + "dead"},
+		{At: day(1, 8), Surface: feedback.SurfaceDigest, Key: "gh:a:unans_closed"},
+	}
+	m := map[posting.Key]marks.Entry{
+		"gh:a:unans_ov_post": {Mark: marks.Hidden, MarkedAt: day(5, 11)},
+		"gh:a:unans_ov_pre":  {Mark: marks.Saved, MarkedAt: day(2, 9)},
+		"gh:a:unans_closed":  {Mark: marks.Saved, MarkedAt: day(1, 9)},
+	}
+	got, c, err := Targets(nil, shown, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d targets, want 1: %+v", len(got), got)
+	}
+	if tg, ok := got["gh:a:unans_ov_pre"]; !ok || tg.Grade != GradeYes || tg.Judged {
+		t.Errorf("unans_ov_pre: %+v (ok %v), want non-judged GradeYes", tg, ok)
+	}
+	if c != (TargetCounts{Saved: 1}) {
+		t.Errorf("counts %+v, want Saved=1 only", c)
+	}
+}

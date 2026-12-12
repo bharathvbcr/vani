@@ -164,6 +164,13 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 			auditExposed[k] = at
 		}
 	}
+	// closedExcluded holds closed-stratum keys (dead or duplicate), excluded
+	// unconditionally from both marks and impressions.
+	closedExcluded := map[posting.Key]bool{}
+	// overlayExcluded holds disagreement, yes-neighbour and engineering overlay
+	// keys: blocked from impressions, and admitted via marks only when MarkedAt
+	// strictly precedes the earliest audit exposure time.
+	overlayExcluded := map[posting.Key]bool{}
 	for i, im := range shown {
 		if j, ok := newest[im.Key]; !ok || !im.At.Before(shown[j].At) {
 			newest[im.Key] = i
@@ -175,17 +182,16 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 		}
 		if im.Surface == feedback.SurfaceAudit {
 			recordExposure(im.Key, im.At)
+			switch {
+			case strings.HasPrefix(im.Source, eval.ClosedPrefix):
+				closedExcluded[im.Key] = true
+			case eval.SelectedOnReading(im.Source), eval.EngineeringStratum(im.Source):
+				overlayExcluded[im.Key] = true
+			}
 		} else {
 			passable[im.Key] = true
 		}
 	}
-	// closedExcluded holds closed-stratum keys (dead or duplicate), excluded
-	// unconditionally from both marks and impressions.
-	closedExcluded := map[posting.Key]bool{}
-	// overlayExcluded holds disagreement, yes-neighbour and engineering overlay
-	// keys: blocked from impressions, and admitted via marks only when MarkedAt
-	// strictly precedes the earliest audit exposure time.
-	overlayExcluded := map[posting.Key]bool{}
 	// skipped holds keys answered with eval.Skip on non-overlay, non-closed
 	// strata so digest or Jobs impressions never turn them into passed negatives.
 	skipped := map[posting.Key]bool{}
