@@ -533,19 +533,55 @@ async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<
   return { shownInTop: false };
 }
 
-/** Check the loaded post-redirect document for visible confirmation text and resolve pending submit state. */
+/** Brief bounded wait for a cross-origin ATS iframe to register after top-frame complete. */
+const POST_REDIRECT_RETRY_WAIT_MS = 500;
+
+/** Check all loaded post-redirect frames for visible confirmation text or route and resolve pending submit state. */
 async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
   const rec = await submitTracker.get(tabId);
   if (!rec || rec.status !== "pending") return null;
+  const totalBudgetMs = POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
+  const startedAt = Date.now();
+  const askedIds = new Set<number>();
   let confirmed = false;
   try {
     const r = await toFrames<{ confirmed: boolean }>(
       { type: "checkConfirm" },
-      { registered: async () => [0], tabId, frameId: 0, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS + 1_500 },
+      {
+        registered: async id => [...new Set([0, ...(await frameRegistry.list(id))])],
+        tabId,
+        timeoutMs: totalBudgetMs,
+        beforeAsk: ids => { for (const id of ids) askedIds.add(id); },
+      },
     );
     confirmed = r.answered.some(a => a.reply.confirmed === true);
   } catch {
     confirmed = false;
+  }
+  if (!confirmed && ![...askedIds].some(id => id > 0)) {
+    try {
+      let newFrames = (await frameRegistry.list(tabId)).filter(id => !askedIds.has(id));
+      if (newFrames.length === 0) {
+        const remaining = totalBudgetMs - (Date.now() - startedAt);
+        const waitMs = Math.min(POST_REDIRECT_RETRY_WAIT_MS, Math.max(0, remaining));
+        if (waitMs > 0) {
+          await new Promise<void>(resolve => setTimeout(resolve, waitMs));
+          newFrames = (await frameRegistry.list(tabId)).filter(id => !askedIds.has(id));
+        }
+      }
+      if (newFrames.length > 0) {
+        const retryTimeoutMs = Math.max(250, totalBudgetMs - (Date.now() - startedAt));
+        const retries = await Promise.all(newFrames.map(frameId =>
+          toFrames<{ confirmed: boolean }>(
+            { type: "checkConfirm" },
+            { registered: async () => [frameId], tabId, frameId, timeoutMs: retryTimeoutMs },
+          ).catch(() => null),
+        ));
+        confirmed = retries.some(r => r?.answered.some(a => a.reply.confirmed === true));
+      }
+    } catch {
+      confirmed = false;
+    }
   }
   if (confirmed) {
     const done = await submitTracker.confirm(tabId);

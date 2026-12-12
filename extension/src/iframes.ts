@@ -74,40 +74,50 @@ export function findSubmitTarget(
   return null;
 }
 
-/** Check whether confirmation text appears in the top document or any same-origin iframe document body. */
+/**
+ * Return the clicked submit target's ownerDocument and its enclosing same-origin ancestor
+ * documents up to `topDoc`, excluding unrelated sibling iframes.
+ */
+export function scopedSubmitDocuments(topDoc: Document, target: Element | null): Document[] {
+  const docs: Document[] = [];
+  const seen = new Set<Document>();
+  const add = (doc: Document | null | undefined): void => {
+    if (doc && !seen.has(doc)) {
+      seen.add(doc);
+      docs.push(doc);
+    }
+  };
+  let cur: Document | null = target?.ownerDocument ?? null;
+  let depth = 0;
+  while (cur && depth < MAX_FRAME_DEPTH) {
+    add(cur);
+    if (cur === topDoc) break;
+    depth++;
+    let frameEl: Element | null = null;
+    try {
+      frameEl = cur.defaultView?.frameElement ?? null;
+    } catch {
+      break;
+    }
+    if (!frameEl) break;
+    cur = frameEl.ownerDocument ?? null;
+  }
+  add(topDoc);
+  return docs;
+}
+
+/** Check whether confirmation appears in any document in `scopedDocs` (or `topDoc` if omitted). */
 export function confirmedInDocuments(
   topDoc: Document,
-  roots: readonly ParentNode[],
-  isConfirmed: (text: string) => boolean,
+  isConfirmed: (doc: Document) => boolean,
+  scopedDocs?: readonly Document[],
 ): boolean {
   const checked = new Set<Document>();
-  const checkDoc = (doc: Document | null | undefined): boolean => {
-    if (!doc || checked.has(doc)) return false;
+  const list = scopedDocs && scopedDocs.length > 0 ? scopedDocs : [topDoc];
+  for (const doc of list) {
+    if (!doc || checked.has(doc)) continue;
     checked.add(doc);
-    const body = doc.body;
-    const text = body?.innerText || body?.textContent || "";
-    return isConfirmed(text);
-  };
-  if (checkDoc(topDoc)) return true;
-  for (const r of roots) {
-    if (r.nodeType === 9 && checkDoc(r as Document)) return true;
-  }
-  for (const r of [topDoc, ...roots]) {
-    let frames: Element[];
-    try {
-      frames = Array.from(r.querySelectorAll("iframe, frame"));
-    } catch {
-      continue;
-    }
-    for (const frame of frames) {
-      let childDoc: Document | null = null;
-      try {
-        childDoc = (frame as HTMLIFrameElement).contentDocument;
-      } catch {
-        continue;
-      }
-      if (checkDoc(childDoc)) return true;
-    }
+    if (isConfirmed(doc)) return true;
   }
   return false;
 }

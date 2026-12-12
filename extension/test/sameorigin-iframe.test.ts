@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow } from "../src/iframes";
+import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "../src/iframes";
 import { isFinalSubmit } from "../src/applied";
-import { looksConfirmed } from "../src/submit";
+import { captureConfirmationBaseline, hasConfirmationInDom } from "../src/submit";
 
 async function runTrackerSuite(): Promise<Record<string, Record<string, unknown>>> {
   const p = Bun.spawn([process.execPath, "run", join(import.meta.dir, "sameorigin-iframe-run.ts")], { stdout: "pipe", stderr: "pipe" });
@@ -133,20 +133,75 @@ describe("same-origin iframe submission and confirmation", () => {
     expect(clicked).toBe(1);
   });
 
-  test("confirmedInDocuments checks top-level and same-origin iframe bodies while ignoring cross-origin throws", () => {
-    const crossOriginFrame = {
-      get contentDocument() {
-        throw new Error("SecurityError: cross-origin");
+  test("scopedSubmitDocuments walks from target.ownerDocument through ancestors to topDoc and excludes sibling iframes", () => {
+    const topDoc = fakeRoot([], "Careers Portal") as unknown as Document;
+    const outerFrameEl = { ownerDocument: topDoc };
+    const outerDoc = {
+      ...fakeRoot([], "Outer Frame"),
+      defaultView: { frameElement: outerFrameEl },
+    } as unknown as Document;
+    const innerFrameEl = { ownerDocument: outerDoc };
+    const innerDoc = {
+      ...fakeRoot([], "Inner Frame"),
+      defaultView: { frameElement: innerFrameEl },
+    } as unknown as Document;
+    const siblingDoc = {
+      ...fakeRoot([], "Thank you for your application!"),
+      defaultView: { frameElement: { ownerDocument: topDoc } },
+    } as unknown as Document;
+
+    const innerTarget = { ownerDocument: innerDoc } as unknown as Element;
+    const scoped = scopedSubmitDocuments(topDoc, innerTarget);
+    expect(scoped).toEqual([innerDoc, outerDoc, topDoc]);
+    expect(scoped).not.toContain(siblingDoc);
+
+    // Cross-origin frameElement access throws are caught cleanly.
+    const crossDoc = {
+      ...fakeRoot([], "Cross Frame"),
+      defaultView: {
+        get frameElement() {
+          throw new Error("SecurityError: cross-origin");
+        },
       },
-    };
-    const iframeDoc = fakeRoot([], "Thank you for your application! We have received your submission.");
-    const topDoc = fakeRoot([], "Company Careers Shell", [crossOriginFrame, { contentDocument: iframeDoc }]);
+    } as unknown as Document;
+    expect(scopedSubmitDocuments(topDoc, { ownerDocument: crossDoc } as unknown as Element)).toEqual([crossDoc, topDoc]);
+  });
 
-    expect(confirmedInDocuments(topDoc as unknown as Document, [topDoc, iframeDoc], looksConfirmed)).toBe(true);
+  test("confirmedInDocuments checks only scoped documents with visibility filter and baseline, ignoring sibling iframes and hidden templates", () => {
+    const txt = (v: string) => ({ nodeType: 3, nodeValue: v });
+    const siblingDoc = fakeRoot([], "Thank you for your application!") as unknown as Document;
+    const topDoc = fakeRoot([], "Company Careers Shell", [{ contentDocument: siblingDoc }]) as unknown as Document;
 
-    const unconfirmedIframe = fakeRoot([], "Still on step 2");
-    const unconfirmedTop = fakeRoot([], "Company Careers Shell", [crossOriginFrame]);
-    expect(confirmedInDocuments(unconfirmedTop as unknown as Document, [unconfirmedTop, unconfirmedIframe], looksConfirmed)).toBe(false);
+    // Clicked iframe has only a hidden confirmation template and a validation error.
+    const clickedIframeDoc = {
+      nodeType: 9,
+      defaultView: { frameElement: { ownerDocument: topDoc } },
+      body: {
+        nodeType: 1,
+        tagName: "BODY",
+        childNodes: [
+          { nodeType: 1, tagName: "TEMPLATE", childNodes: [txt("Thank you for your application!")] },
+          { nodeType: 1, tagName: "P", childNodes: [txt("Validation error: missing field")] },
+        ],
+      },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    const target = { ownerDocument: clickedIframeDoc } as unknown as Element;
+
+    const scopedDocs = scopedSubmitDocuments(topDoc, target);
+    const baselines = new Map(scopedDocs.map(doc => [doc, captureConfirmationBaseline(doc)]));
+    const isDocConfirmed = (doc: Document) => hasConfirmationInDom(doc, { baseline: baselines.get(doc) });
+
+    // Sibling iframe has confirmation text, but it is outside scopedDocs -> false.
+    expect(confirmedInDocuments(topDoc, isDocConfirmed, scopedDocs)).toBe(false);
+
+    // Visible confirmation rendered inside the clicked iframe confirms -> true.
+    (clickedIframeDoc.body as unknown as { childNodes: unknown[] }).childNodes.push({
+      nodeType: 1,
+      tagName: "DIV",
+      childNodes: [txt("Your application has been submitted.")],
+    });
+    expect(confirmedInDocuments(topDoc, isDocConfirmed, scopedDocs)).toBe(true);
   });
 });
 
@@ -168,7 +223,8 @@ describe("content.ts same-origin iframe wiring pins", () => {
     expect(content).toContain("frameRectInWindow(target, window)");
     expect(content).toContain("finals: finalLabels(scan.roots)");
     expect(content).toContain("findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText)");
-    expect(content).toContain("confirmedInDocuments(document, scan.roots, looksConfirmed)");
+    expect(content).toContain("scopedSubmitDocuments(document, target)");
+    expect(content).toContain("confirmedInDocuments(document, isDocConfirmed, scopedDocs)");
     expect(content).not.toContain("instanceof HTMLElement");
   });
 });

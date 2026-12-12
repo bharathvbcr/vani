@@ -7,12 +7,14 @@ import {
   SUBMIT_PENDING_TTL_MS,
   type SubmitRecord,
   type SubmitStore,
+  captureConfirmationBaseline,
   createSubmitTracker,
   decideSubmit,
   hasConfirmationInDom,
   isNotASubmit,
   looksConfirmed,
   looksConfirmedUrl,
+  visibleDocumentText,
   waitForConfirmation,
   waitForSubmitConfirmation,
 } from "../src/submit";
@@ -210,6 +212,32 @@ describe("waitForConfirmation", () => {
     const doc = { body: { innerText: "Still on the form" } } as unknown as Document;
     expect(await waitForConfirmation(doc, 30, { pollMs: 10 })).toBe(false);
   });
+
+  test("ignores hidden templates on post-redirect pages and accepts visible text or confirmation routes", async () => {
+    const textNode = (v: string) => ({ nodeType: 3, nodeValue: v });
+    const hiddenTemplate = { nodeType: 1, tagName: "TEMPLATE", childNodes: [textNode("Thank you for your application!")] };
+    const hiddenDiv = {
+      nodeType: 1,
+      tagName: "DIV",
+      hasAttribute: (n: string) => n === "hidden",
+      getAttribute: () => null,
+      childNodes: [textNode("Your application has been submitted.")],
+    };
+    const visibleErr = { nodeType: 1, tagName: "P", childNodes: [textNode("Please fix validation errors")] };
+    const docWithHidden = {
+      body: { nodeType: 1, tagName: "BODY", childNodes: [hiddenTemplate, hiddenDiv, visibleErr] },
+      location: { href: "https://jobs.example/acme/apply#confirmation" },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    expect(await waitForConfirmation(docWithHidden, 30, { pollMs: 10 })).toBe(false);
+
+    const docWithRoute = {
+      body: { nodeType: 1, tagName: "BODY", childNodes: [hiddenTemplate] },
+      location: { href: "https://jobs.example/acme/confirmation" },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    expect(await waitForConfirmation(docWithRoute, 30, { pollMs: 10 })).toBe(true);
+  });
 });
 
 describe("async submit confirmation observer", () => {
@@ -218,14 +246,18 @@ describe("async submit confirmation observer", () => {
     expect(SUBMIT_CONFIRM_TIMEOUT_MS).toBeLessThan(FRAME_REPLY_MS);
   });
 
-  test("looksConfirmedUrl matches confirmation routes and rejects normal form routes", () => {
+  test("looksConfirmedUrl matches confirmation routes and rejects normal form routes and plain hash anchors", () => {
     expect(looksConfirmedUrl("https://boards.greenhouse.io/acme/jobs/123/confirmation")).toBe(true);
     expect(looksConfirmedUrl("https://jobs.lever.co/acme/123/thanks")).toBe(true);
     expect(looksConfirmedUrl("https://jobs.ashbyhq.com/acme/123/application/submitted")).toBe(true);
     expect(looksConfirmedUrl("https://company.example/careers/thank-you")).toBe(true);
     expect(looksConfirmedUrl("https://company.example/apply#/confirmation")).toBe(true);
+    expect(looksConfirmedUrl("https://company.example/apply#!/thank-you")).toBe(true);
     expect(looksConfirmedUrl("https://company.example/apply/step-2")).toBe(false);
     expect(looksConfirmedUrl("https://company.example/apply/error")).toBe(false);
+    expect(looksConfirmedUrl("https://company.example/apply#confirmation")).toBe(false);
+    expect(looksConfirmedUrl("https://company.example/apply#email-confirmation")).toBe(false);
+    expect(looksConfirmedUrl("https://company.example/apply#submitted-error")).toBe(false);
     expect(looksConfirmedUrl("not a url")).toBe(false);
   });
 
@@ -267,6 +299,111 @@ describe("async submit confirmation observer", () => {
     expect(hasConfirmationInDom(docWith(region({ role: "status" }, hiddenParent)))).toBe(false);
     // The same region, rendered, still confirms.
     expect(hasConfirmationInDom(docWith(region({ role: "status" }, null, { display: "block", visibility: "visible" })))).toBe(true);
+  });
+
+  test("hasConfirmationInDom excludes hidden template, script, style, hidden, aria-hidden, display:none, and visibility:hidden/collapse body subtrees", () => {
+    const txt = (v: string) => ({ nodeType: 3, nodeValue: v });
+    const makeEl = (
+      tagName: string,
+      children: unknown[],
+      attrs: Record<string, string> = {},
+      computedStyle?: { display?: string; visibility?: string },
+    ) => ({
+      nodeType: 1,
+      tagName,
+      childNodes: children,
+      hasAttribute: (n: string) => n in attrs,
+      getAttribute: (n: string) => attrs[n] ?? null,
+      _computedStyle: computedStyle,
+    });
+    const docFrom = (nodes: unknown[]) => {
+      const view = {
+        getComputedStyle: (el: { _computedStyle?: { display?: string; visibility?: string } }) =>
+          el._computedStyle ?? { display: "block", visibility: "visible" },
+      };
+      return {
+        defaultView: view,
+        body: { nodeType: 1, tagName: "BODY", childNodes: nodes },
+        querySelectorAll: () => [],
+      } as unknown as Document;
+    };
+
+    const hiddenNodes = [
+      makeEl("TEMPLATE", [txt("Thank you for your application!")]),
+      makeEl("SCRIPT", [txt('const ok = "Your application has been submitted";')]),
+      makeEl("STYLE", [txt('.done::after { content: "Application received"; }')]),
+      makeEl("NOSCRIPT", [txt("Thank you for your application")]),
+      makeEl("DIV", [txt("Thank you for your application")], { hidden: "" }),
+      makeEl("DIV", [txt("Your application was submitted")], { "aria-hidden": "true" }),
+      makeEl("DIV", [txt("Application received")], {}, { display: "none", visibility: "visible" }),
+      makeEl("DIV", [txt("Thank you for your application")], {}, { display: "block", visibility: "hidden" }),
+      makeEl("DIV", [txt("We have received your application")], {}, { display: "block", visibility: "collapse" }),
+      makeEl("P", [txt("Please fix the required email field")]),
+    ];
+
+    const hiddenDoc = docFrom(hiddenNodes);
+    expect(visibleDocumentText(hiddenDoc)).toBe("Please fix the required email field");
+    expect(hasConfirmationInDom(hiddenDoc)).toBe(false);
+
+    // Once a visible confirmation node is rendered, hasConfirmationInDom returns true.
+    const visibleDoc = docFrom([...hiddenNodes, makeEl("DIV", [txt("Thank you for your application!")])]);
+    expect(hasConfirmationInDom(visibleDoc)).toBe(true);
+  });
+
+  test("waitForSubmitConfirmation suppresses pre-existing confirmation text baseline until new confirmation appears", async () => {
+    const txt = (v: string) => ({ nodeType: 3, nodeValue: v });
+    const nodes: unknown[] = [{ nodeType: 1, tagName: "P", childNodes: [txt("Your application was submitted on Jan 1.")] }];
+    const doc = {
+      body: { nodeType: 1, tagName: "BODY", childNodes: nodes },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const baseline = captureConfirmationBaseline(doc);
+    expect(baseline.confirmed).toBe(true);
+    expect(hasConfirmationInDom(doc, { baseline })).toBe(false);
+
+    // Pre-existing text with no new confirmation times out false.
+    const baselines = new Map([[doc, baseline]]);
+    const unchanged = await waitForSubmitConfirmation({
+      doc,
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      baselines,
+      timeoutMs: 40,
+      pollMs: 15,
+    });
+    expect(unchanged).toBe(false);
+
+    // Boolean baselineConfirmed also suppresses pre-existing confirmation text.
+    const suppressedBool = await waitForSubmitConfirmation({
+      doc,
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      baselineConfirmed: true,
+      timeoutMs: 40,
+      pollMs: 15,
+    });
+    expect(suppressedBool).toBe(false);
+
+    // Newly rendered confirmation phrase after click confirms even when baseline had earlier text.
+    nodes.push({ nodeType: 1, tagName: "DIV", childNodes: [txt("Thank you for your application!")] });
+    expect(hasConfirmationInDom(doc, { baseline })).toBe(true);
+  });
+
+  test("waitForSubmitConfirmation rejects URL query or hash changes when startHref is already a confirmation review route", async () => {
+    let currentHref = "https://jobs.example/acme/apply/confirmation";
+    const doc = { body: { innerText: "Review and confirm your details" }, querySelectorAll: () => [] } as unknown as Document;
+    const pending = waitForSubmitConfirmation({
+      doc,
+      startHref: currentHref,
+      href: () => currentHref,
+      timeoutMs: 60,
+      pollMs: 15,
+    });
+    setTimeout(() => {
+      currentHref = "https://jobs.example/acme/apply/confirmation?error=email#email-confirmation";
+    }, 15);
+    expect(await pending).toBe(false);
   });
 
   test("waitForSubmitConfirmation resolves immediately on async DOM mutation and cleans up", async () => {

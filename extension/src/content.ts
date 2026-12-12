@@ -54,8 +54,8 @@ import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, decideSubmit, looksConfirmed, waitForConfirmation, waitForSubmitConfirmation } from "./submit";
-import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow } from "./iframes";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, type ConfirmationBaseline, captureConfirmationBaseline, decideSubmit, hasConfirmationInDom, waitForConfirmation, waitForSubmitConfirmation } from "./submit";
+import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
 import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
 import { isHttpUrl } from "./joblink";
@@ -2704,6 +2704,12 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
   }
   const startHref = location.href;
+  const scopedDocs = scopedSubmitDocuments(document, target);
+  const baselines = new Map<Document, ConfirmationBaseline>(
+    scopedDocs.map(doc => [doc, captureConfirmationBaseline(doc)]),
+  );
+  const isDocConfirmed = (doc: Document): boolean =>
+    hasConfirmationInDom(doc, { baseline: baselines.get(doc) });
   submitInFlight = true;
   try {
     target.setAttribute("data-vani-suppress-applied", "1");
@@ -2712,12 +2718,19 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     } finally {
       target.removeAttribute("data-vani-suppress-applied");
     }
-    // A same-origin child frame can show the confirmation (#168). The top document can show it after an async
-    // render, an ARIA live region or an SPA route change (#159), bounded by CONFIRM_WAIT_MS so the background's
-    // submitPage wait (#195, CONFIRM_WAIT_MS + 3 s) outlasts it.
-    const confirmed = confirmedInDocuments(document, scan.roots, looksConfirmed)
-      || await waitForSubmitConfirmation({ doc: document, win: window, startHref, timeoutMs: CONFIRM_WAIT_MS })
-      || confirmedInDocuments(document, scan.roots, looksConfirmed);
+    // A same-origin child frame (only the clicked target's frame and its ancestors) can show the confirmation (#168).
+    // The top document can show it after an async render, an ARIA live region or an SPA route change (#159),
+    // bounded by CONFIRM_WAIT_MS so the background's submitPage wait (#195, CONFIRM_WAIT_MS + 3 s) outlasts it.
+    const confirmed = confirmedInDocuments(document, isDocConfirmed, scopedDocs)
+      || await waitForSubmitConfirmation({
+        doc: document,
+        documents: scopedDocs,
+        win: window,
+        startHref,
+        baselines,
+        timeoutMs: CONFIRM_WAIT_MS,
+      })
+      || confirmedInDocuments(document, isDocConfirmed, scopedDocs);
     if (confirmed) {
       clearSubmitUnconfirmed();
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.

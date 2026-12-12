@@ -178,22 +178,23 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   };
 }
 
-/** Visible body text of a document, safely read even in minimal fake DOMs. */
-function documentText(doc: Document): string {
-  const b = doc.body as { innerText?: string; textContent?: string | null } | null | undefined;
-  return b?.innerText || b?.textContent || "";
+/** Checks whether a post-redirect document shows visible confirmation text or a confirmation route. */
+function isConfirmedPostRedirect(doc: Document): boolean {
+  if (hasConfirmationInDom(doc)) return true;
+  const href = doc.location?.href;
+  return typeof href === "string" && looksConfirmedUrl(href);
 }
 
 /**
  * Check immediately and then observe DOM mutations for up to `timeoutMs` for visible
- * confirmation text (handles both synchronous updates and async XHR responses).
+ * confirmation text or a confirmation route (handles both synchronous updates and async XHR responses).
  */
 export function waitForConfirmation(
   doc: Document,
   timeoutMs = CONFIRM_WAIT_MS,
   opts?: { pollMs?: number },
 ): Promise<boolean> {
-  if (looksConfirmed(documentText(doc))) return Promise.resolve(true);
+  if (isConfirmedPostRedirect(doc)) return Promise.resolve(true);
   if (timeoutMs <= 0) return Promise.resolve(false);
   return new Promise<boolean>(resolve => {
     let settled = false;
@@ -208,14 +209,20 @@ export function waitForConfirmation(
       resolve(confirmed);
     };
     const check = (): void => {
-      if (looksConfirmed(documentText(doc))) finish(true);
+      if (isConfirmedPostRedirect(doc)) finish(true);
     };
     const timer = setTimeout(() => { check(); finish(false); }, timeoutMs);
     const root = doc.documentElement ?? doc.body;
     if (typeof MutationObserver === "function" && root) {
       try {
         observer = new MutationObserver(check);
-        observer.observe(root, { childList: true, subtree: true, characterData: true });
+        observer.observe(root, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ["role", "aria-live", "hidden", "aria-hidden", "style", "class"],
+        });
       } catch {
         observer = undefined;
       }
@@ -265,74 +272,210 @@ export function decideSubmit(g: SubmitGate): SubmitDecision {
 export const SUBMIT_CONFIRM_TIMEOUT_MS = 8_000;
 const SUBMIT_CONFIRM_POLL_MS = 200;
 
+const CONFIRMED_TEXT_SOURCE = "thank you for (?:your |the )?application|application (?:has been |was )?(?:submitted|received)|we(?:'ve| have) received your application|your application (?:has been |was )?submitted";
+const CONFIRMED_TEXT_RE = new RegExp(CONFIRMED_TEXT_SOURCE, "i");
+const CONFIRMED_TEXT_GLOBAL_RE = new RegExp(CONFIRMED_TEXT_SOURCE, "gi");
+const CONFIRMED_ROUTE_RE = /(?:^|\/)(confirmation|confirmed|thank[-_]?you|thanks|submitted|application[-_]?(?:received|submitted|complete|completed))(?:$|[\/.])/;
+const SKIP_TEXT_TAGS = new Set(["TEMPLATE", "SCRIPT", "STYLE", "NOSCRIPT"]);
+const MAX_VISIBLE_TEXT_NODES = 10_000;
+const MAX_VISIBLE_TEXT_DEPTH = 64;
+
 /** Visible confirmation text. A page that does not say this is unconfirmed, not sent. */
 export function looksConfirmed(text: string): boolean {
-  return /thank you for (?:your |the )?application|application (?:has been |was )?(?:submitted|received)|we(?:'ve| have) received your application|your application (?:has been |was )?submitted/i.test(text);
+  return CONFIRMED_TEXT_RE.test(text);
 }
 
-/** A URL path or hash that names a post-submit confirmation route (only checked after the URL changes). */
+function confirmationPhrases(text: string): string[] {
+  if (!text) return [];
+  const out: string[] = [];
+  for (const m of text.matchAll(CONFIRMED_TEXT_GLOBAL_RE)) {
+    out.push(m[0].toLowerCase().replace(/\s+/g, " "));
+  }
+  return out;
+}
+
+/** A URL pathname segment or SPA hash route (#/ or #!/) naming a post-submit confirmation route. */
 export function looksConfirmedUrl(href: string): boolean {
   try {
     const u = new URL(href);
-    const target = `${u.pathname}${u.hash}`.toLowerCase();
-    return /(?:^|[\/_#-])(confirmation|confirmed|thank-?you|thanks|submitted|application-?(?:received|submitted|complete|completed))(?:$|[\/_#.-])/.test(target);
+    if (CONFIRMED_ROUTE_RE.test(u.pathname.toLowerCase())) return true;
+    if (u.hash.startsWith("#/") || u.hash.startsWith("#!/")) {
+      const hashPath = (u.hash.replace(/^#!?/, "").split(/[?#]/)[0] ?? "").toLowerCase();
+      if (CONFIRMED_ROUTE_RE.test(hashPath)) return true;
+    }
+    return false;
   } catch {
     return false;
   }
 }
 
-/** Whether an element and its ancestors are rendered: no hidden / aria-hidden attribute, no display:none or visibility:hidden. */
+/** Whether a single element is non-rendered via tag, hidden/aria-hidden attributes, or computed/inline style. */
+function isElementHidden(el: Element, view?: Window | null): boolean {
+  const tag = ((el as { tagName?: string; nodeName?: string }).tagName ?? (el as { nodeName?: string }).nodeName ?? "").toUpperCase();
+  if (SKIP_TEXT_TAGS.has(tag)) return true;
+  if (typeof el.hasAttribute === "function" && el.hasAttribute("hidden")) return true;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return true;
+  const cs = view?.getComputedStyle?.(el);
+  if (cs) return cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse";
+  const inline = (el as { style?: { display?: string; visibility?: string } }).style;
+  if (inline && (inline.display === "none" || inline.visibility === "hidden" || inline.visibility === "collapse")) return true;
+  return false;
+}
+
+/** Whether an element and its ancestors are rendered: no skipped tag, hidden/aria-hidden attribute, display:none, or visibility:hidden/collapse. */
 function rendered(el: Element): boolean {
   const view = el.ownerDocument?.defaultView;
   for (let n: Element | null = el; n; n = n.parentElement ?? null) {
-    if (typeof n.hasAttribute === "function" && n.hasAttribute("hidden")) return false;
-    if (typeof n.getAttribute === "function" && n.getAttribute("aria-hidden") === "true") return false;
-    const cs = view?.getComputedStyle?.(n);
-    if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) return false;
+    if (isElementHidden(n, view)) return false;
   }
   return true;
 }
 
-/** Checks document text and ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
-export function hasConfirmationInDom(doc: Document): boolean {
-  const bodyText = doc.body?.innerText || doc.body?.textContent || "";
-  if (looksConfirmed(bodyText)) return true;
+/** Collect visible text from an element subtree within a bounded node and depth budget, falling back cleanly for minimal fake DOMs. */
+function visibleElementText(root: Element, view?: Window | null): string {
+  if (isElementHidden(root, view)) return "";
+  const children = (root as { childNodes?: ArrayLike<Node> }).childNodes;
+  if (!children || typeof children.length !== "number") {
+    return (root as HTMLElement).innerText || root.textContent || "";
+  }
+  const parts: string[] = [];
+  let visited = 0;
+  const walk = (nodes: ArrayLike<Node>, depth: number): void => {
+    if (depth > MAX_VISIBLE_TEXT_DEPTH || visited >= MAX_VISIBLE_TEXT_NODES) return;
+    for (let i = 0; i < nodes.length && visited < MAX_VISIBLE_TEXT_NODES; i++) {
+      const node = nodes[i];
+      if (!node) continue;
+      visited++;
+      const nt = (node as { nodeType?: number }).nodeType;
+      if (nt === 3) {
+        const val = (node as { nodeValue?: string | null; textContent?: string | null }).nodeValue ?? node.textContent ?? "";
+        if (val) parts.push(val);
+        continue;
+      }
+      const isElem = nt === 1 || (nt === undefined && ("tagName" in node || "nodeName" in node || "childNodes" in node));
+      if (!isElem) continue;
+      const el = node as Element;
+      if (isElementHidden(el, view)) continue;
+      const kids = (el as { childNodes?: ArrayLike<Node> }).childNodes;
+      if (kids && typeof kids.length === "number") {
+        const before = parts.length;
+        walk(kids, depth + 1);
+        if (parts.length > before) parts.push(" ");
+      } else {
+        const text = (el as HTMLElement).innerText || el.textContent || "";
+        if (text) {
+          parts.push(text);
+          parts.push(" ");
+        }
+      }
+    }
+  };
+  walk(children, 0);
+  return parts.join("").replace(/\s+/g, " ").trim();
+}
+
+/** Collect rendered text from `doc.body`, excluding hidden subtrees and non-rendered tags. */
+export function visibleDocumentText(doc: Document): string {
+  const body = doc.body as Element | null | undefined;
+  if (!body) return "";
+  const view = doc.defaultView ?? body.ownerDocument?.defaultView ?? null;
+  return visibleElementText(body, view);
+}
+
+export interface ConfirmationBaseline {
+  confirmed: boolean;
+  phrases: string[];
+}
+
+function collectDomConfirmationPhrases(doc: Document): string[] {
+  const phrases = confirmationPhrases(visibleDocumentText(doc));
   const live = doc.querySelectorAll?.('[role="status"], [role="alert"]');
   if (live) {
+    const view = doc.defaultView ?? null;
     for (const el of live) {
-      // A hidden success template ("<div role=status hidden>Thank you…") is not a confirmation: innerText of an
-      // unrendered element still returns its text, so the region's rendered state is checked first.
+      // A hidden success template ("<div role=status hidden>Thank you…") is not a confirmation:
+      // verify rendered state and extract only visible descendant text.
       if (!rendered(el)) continue;
-      const text = (el as HTMLElement).innerText || el.textContent || "";
-      if (looksConfirmed(text)) return true;
+      const elView = el.ownerDocument?.defaultView ?? view;
+      const text = visibleElementText(el, elView);
+      if (text) phrases.push(...confirmationPhrases(text));
     }
+  }
+  return phrases;
+}
+
+/** Capture pre-click visible confirmation state for a document so pre-existing text cannot falsely confirm. */
+export function captureConfirmationBaseline(doc: Document): ConfirmationBaseline {
+  const phrases = collectDomConfirmationPhrases(doc);
+  return { confirmed: phrases.length > 0, phrases };
+}
+
+function hasNewPhrase(current: readonly string[], baseline: readonly string[]): boolean {
+  const counts = new Map<string, number>();
+  for (const p of baseline) counts.set(p, (counts.get(p) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  for (const p of current) {
+    const next = (seen.get(p) ?? 0) + 1;
+    seen.set(p, next);
+    if (next > (counts.get(p) ?? 0)) return true;
   }
   return false;
 }
 
+export interface HasConfirmationOptions {
+  /** Pre-click baseline snapshot or boolean indicating confirmation was already visible before click. */
+  baseline?: ConfirmationBaseline | boolean;
+}
+
+/** Checks rendered document text and ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
+export function hasConfirmationInDom(doc: Document, opts?: HasConfirmationOptions): boolean {
+  const baseline = opts?.baseline;
+  if (baseline === true) return false;
+  const phrases = collectDomConfirmationPhrases(doc);
+  if (phrases.length === 0) return false;
+  if (baseline && typeof baseline === "object" && baseline.confirmed) {
+    return hasNewPhrase(phrases, baseline.phrases);
+  }
+  return true;
+}
+
 export interface WaitConfirmationOptions {
   doc: Document;
+  /** Optional scoped documents to check and observe (e.g. clicked same-origin iframe and its ancestors). */
+  documents?: readonly Document[];
   win?: Window;
   startHref: string;
   href?: () => string;
+  /** True when confirmation text was already visible on `doc` before click. */
+  baselineConfirmed?: boolean;
+  /** Optional per-document pre-click baselines captured right before clicking Submit. */
+  baselines?: ReadonlyMap<Document, ConfirmationBaseline | boolean>;
   timeoutMs?: number;
   pollMs?: number;
   MutationObserver?: typeof MutationObserver;
 }
 
 /**
- * Observes DOM mutations (body text and ARIA live regions) and SPA URL changes for a bounded
- * window after clicking Submit, resolving true as soon as confirmation appears or false on timeout.
+ * Observes DOM mutations (visible body text and ARIA live regions) and SPA URL changes for a bounded
+ * window after clicking Submit, resolving true as soon as new confirmation appears or false on timeout.
  */
 export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promise<boolean> {
   const timeoutMs = opts.timeoutMs ?? SUBMIT_CONFIRM_TIMEOUT_MS;
   const pollMs = opts.pollMs ?? SUBMIT_CONFIRM_POLL_MS;
   const getHref = opts.href ?? (() => opts.win?.location?.href ?? (typeof location !== "undefined" ? location.href : opts.startHref));
+  const docs = [...new Set(opts.documents && opts.documents.length > 0 ? opts.documents : [opts.doc])];
+  const startAlreadyConfirmedUrl = looksConfirmedUrl(opts.startHref);
 
   const check = (): boolean => {
-    if (hasConfirmationInDom(opts.doc)) return true;
-    const curHref = getHref();
-    return curHref !== opts.startHref && looksConfirmedUrl(curHref);
+    for (const d of docs) {
+      const base = opts.baselines?.get(d) ?? (d === opts.doc ? opts.baselineConfirmed : undefined);
+      if (hasConfirmationInDom(d, base !== undefined ? { baseline: base } : undefined)) return true;
+    }
+    if (!startAlreadyConfirmedUrl) {
+      const curHref = getHref();
+      if (curHref !== opts.startHref && looksConfirmedUrl(curHref)) return true;
+    }
+    return false;
   };
 
   if (check()) return Promise.resolve(true);
@@ -342,7 +485,7 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
-    let observer: MutationObserver | undefined;
+    const observers: MutationObserver[] = [];
     const cleanups: Array<() => void> = [];
 
     const finish = (confirmed: boolean): void => {
@@ -350,7 +493,9 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
       settled = true;
       clearTimeout(timer);
       clearInterval(pollTimer);
-      observer?.disconnect();
+      for (const ob of observers) {
+        try { ob.disconnect(); } catch { /* ignore */ }
+      }
       for (const fn of cleanups) fn();
       resolve(confirmed);
     };
@@ -363,19 +508,23 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
     const MO = opts.MutationObserver
       ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
       ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
-    const root = opts.doc.body ?? opts.doc.documentElement ?? opts.doc;
-    if (MO && root) {
-      try {
-        observer = new MO(() => onUpdate());
-        observer.observe(root, {
-          childList: true,
-          subtree: true,
-          characterData: true,
-          attributes: true,
-          attributeFilter: ["role", "aria-live", "hidden", "style", "class"],
-        });
-      } catch {
-        // Fall back to route listeners and polling if the root cannot be observed.
+    if (MO) {
+      for (const d of docs) {
+        const root = d.body ?? d.documentElement ?? d;
+        if (!root) continue;
+        try {
+          const ob = new MO(() => onUpdate());
+          ob.observe(root, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ["role", "aria-live", "hidden", "aria-hidden", "style", "class"],
+          });
+          observers.push(ob);
+        } catch {
+          // Fall back to route listeners and polling if the root cannot be observed.
+        }
       }
     }
 
