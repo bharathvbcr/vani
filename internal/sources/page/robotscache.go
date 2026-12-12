@@ -3,8 +3,13 @@ package page
 import (
 	"container/list"
 	"context"
+	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 const (
@@ -106,6 +111,10 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 		return nil, false, err
 	}
 	host = strings.ToLower(host)
+	robotsURL := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
+	if err := srcutil.AdmitHost(ctx, host, http.MethodGet, robotsURL); err != nil {
+		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+	}
 
 	c.mu.Lock()
 	c.initLocked()

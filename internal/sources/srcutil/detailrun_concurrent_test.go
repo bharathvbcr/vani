@@ -331,3 +331,366 @@ func BenchmarkDetailStepConcurrency(b *testing.B) {
 		})
 	}
 }
+
+func TestDetailStepConcurrentOutOfOrderRateLimitStopsDispatchAndSalvagesEarlier(t *testing.T) {
+	// Fetch indices 0..7 (4 new, 4 refreshed), Reuse 8..9, Concurrency 4.
+	// Row 2 returns ErrRateLimited while rows 0 and 1 are still in flight and
+	// row 3 is in flight. Row 3 must be canceled immediately, rows 4..7 must
+	// never dispatch, and rows 0 and 1 must finish within the drain window and
+	// commit in exact Plan.Fetch order.
+	pl := DetailPlan{New: 4, Fetch: []int{0, 1, 2, 3, 4, 5, 6, 7}, Reuse: []int{8, 9}}
+	row0Started := make(chan struct{})
+	row1Started := make(chan struct{})
+	row3Started := make(chan struct{})
+	row3Canceled := make(chan struct{})
+	releaseEarlier := make(chan struct{})
+
+	var (
+		dispatchedMu sync.Mutex
+		dispatched   []int
+		accepted     []int
+		leftCount    int
+	)
+
+	d := DetailStep{
+		Rows: 10, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			dispatchedMu.Lock()
+			dispatched = append(dispatched, i)
+			dispatchedMu.Unlock()
+			switch i {
+			case 0:
+				close(row0Started)
+				select {
+				case <-releaseEarlier:
+					return &posting.Posting{Key: "fetched-0"}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case 1:
+				close(row1Started)
+				select {
+				case <-releaseEarlier:
+					return &posting.Posting{Key: "fetched-1"}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case 2:
+				<-row0Started
+				<-row1Started
+				<-row3Started
+				return nil, stepLimited()
+			case 3:
+				close(row3Started)
+				<-ctx.Done()
+				close(row3Canceled)
+				return nil, ctx.Err()
+			default:
+				return nil, fmt.Errorf("unexpected dispatch of row %d after ErrRateLimited", i)
+			}
+		},
+		Reuse: func(i int) posting.Posting {
+			return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+		},
+		Accepted: func(n, i int, _ posting.Posting) error {
+			accepted = append(accepted, i)
+			if n != i {
+				return fmt.Errorf("out-of-order commit n=%d i=%d", n, i)
+			}
+			return nil
+		},
+		LeftOut: func(int, error) error {
+			leftCount++
+			return nil
+		},
+		FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+	}
+
+	done := make(chan struct {
+		res DetailResult
+		err error
+	}, 1)
+	go func() {
+		res, err := d.Run(context.Background())
+		done <- struct {
+			res DetailResult
+			err error
+		}{res, err}
+	}()
+
+	// Row 3 (n > limitedN) must be canceled immediately while rows 0 and 1 are still blocked.
+	select {
+	case <-row3Canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("higher-index worker (row 3) was not canceled immediately on out-of-order ErrRateLimited")
+	}
+
+	// Give the feeder a moment to prove it does not dispatch row 4+.
+	time.Sleep(20 * time.Millisecond)
+	close(releaseEarlier)
+
+	out := <-done
+	if out.err != nil {
+		t.Fatalf("Run returned error: %v", out.err)
+	}
+	for _, i := range dispatched {
+		if i >= 4 {
+			t.Errorf("row %d was dispatched after out-of-order ErrRateLimited (dispatched=%v)", i, dispatched)
+		}
+	}
+	if !slices.Equal(accepted, []int{0, 1}) {
+		t.Fatalf("Accepted order = %v, want [0 1]", accepted)
+	}
+	if out.res.Fetched != 2 || out.res.Refreshed != 0 || out.res.Reused != 2 || out.res.Unanswered != 6 || out.res.LeftOut != 2 || leftCount != 2 {
+		t.Fatalf("result %+v, leftCount %d", out.res, leftCount)
+	}
+	want := "fetched-0 fetched-1 - - stored-4 stored-5 stored-6 stored-7 stored-8 stored-9"
+	if got := keysOf(out.res.Slots); got != want {
+		t.Fatalf("slots = %s, want %s", got, want)
+	}
+}
+
+func TestDetailStepConcurrentDrainWindowCancelsSlowEarlierRowViaLeaveRest(t *testing.T) {
+	oldDrain := detailDrainWindow
+	detailDrainWindow = 40 * time.Millisecond
+	t.Cleanup(func() { detailDrainWindow = oldDrain })
+
+	pl := DetailPlan{New: 3, Fetch: []int{0, 1, 2, 3, 4}, Reuse: []int{5}}
+	row1Started := make(chan struct{})
+	row1Canceled := make(chan struct{})
+	var leftCount int
+
+	d := DetailStep{
+		Rows: 6, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			switch i {
+			case 0:
+				return &posting.Posting{Key: "fetched-0"}, nil
+			case 1:
+				close(row1Started)
+				<-ctx.Done()
+				close(row1Canceled)
+				return nil, ctx.Err()
+			case 2:
+				<-row1Started
+				return nil, stepLimited()
+			default:
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+		},
+		Reuse: func(i int) posting.Posting {
+			return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+		},
+		LeftOut: func(int, error) error {
+			leftCount++
+			return nil
+		},
+	}
+
+	res, err := d.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	select {
+	case <-row1Canceled:
+	default:
+		t.Fatal("slow earlier worker (row 1) was not canceled when drain window expired")
+	}
+	if res.Fetched != 1 || res.Reused != 1 || res.Unanswered != 4 || res.LeftOut != 2 || leftCount != 2 {
+		t.Fatalf("result %+v, leftCount %d", res, leftCount)
+	}
+	want := "fetched-0 - - stored-3 stored-4 stored-5"
+	if got := keysOf(res.Slots); got != want {
+		t.Fatalf("slots = %s, want %s", got, want)
+	}
+}
+
+func TestDetailStepConcurrentHostBlockedCancelsEarlierRowImmediately(t *testing.T) {
+	oldDrain := detailDrainWindow
+	detailDrainWindow = 10 * time.Second
+	t.Cleanup(func() { detailDrainWindow = oldDrain })
+
+	clk := &fakeClock{t: t0}
+	th := NewHostThrottle(nil, clk.now)
+	run := WithHostThrottle(context.Background(), th)
+
+	// Host starts in cooling (not blocked).
+	th.limitedBy("acme.wd5.myworkdayjobs.com", false, nil)
+
+	pl := DetailPlan{New: 3, Fetch: []int{0, 1, 2, 3, 4}, Reuse: []int{5}}
+	row1Started := make(chan struct{})
+	row2Sent := make(chan struct{})
+	row1Canceled := make(chan struct{})
+
+	d := DetailStep{
+		Rows: 6, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			switch i {
+			case 0:
+				return &posting.Posting{Key: "fetched-0"}, nil
+			case 1:
+				close(row1Started)
+				<-ctx.Done()
+				close(row1Canceled)
+				return nil, ctx.Err()
+			case 2:
+				<-row1Started
+				close(row2Sent)
+				return nil, stepLimited()
+			default:
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+		},
+		Reuse: func(i int) posting.Posting {
+			return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+		},
+	}
+
+	done := make(chan struct {
+		res DetailResult
+		err error
+	}, 1)
+	go func() {
+		res, err := d.Run(run)
+		done <- struct {
+			res DetailResult
+			err error
+		}{res, err}
+	}()
+
+	<-row2Sent
+	// Row 1 must remain alive while host is only cooling.
+	select {
+	case <-row1Canceled:
+		t.Fatal("earlier row was canceled while host was only cooling")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// Transition host to hostBlocked via long Retry-After probe failure.
+	start := time.Now()
+	th.limitedBy("acme.wd5.myworkdayjobs.com", true, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+
+	select {
+	case out := <-done:
+		if out.err != nil {
+			t.Fatalf("Run returned error: %v", out.err)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("took %v after hostBlocked; waited for drain window instead of canceling immediately", elapsed)
+		}
+		if out.res.Fetched != 1 || out.res.Reused != 1 || out.res.Unanswered != 4 || out.res.LeftOut != 2 {
+			t.Fatalf("result %+v", out.res)
+		}
+		want := "fetched-0 - - stored-3 stored-4 stored-5"
+		if got := keysOf(out.res.Slots); got != want {
+			t.Fatalf("slots = %s, want %s", got, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not finish after HostThrottle transitioned host to hostBlocked")
+	}
+}
+
+func TestDetailStepConcurrentExternalHostBlockStopsDispatch(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	th := NewHostThrottle(nil, clk.now)
+	run := WithHostThrottle(context.Background(), th)
+
+	pl := DetailPlan{New: 4, Fetch: []int{0, 1, 2, 3, 4, 5}, Reuse: []int{6}}
+	row0Done := make(chan struct{})
+	row1Started := make(chan struct{})
+	var (
+		mu         sync.Mutex
+		dispatched []int
+	)
+
+	d := DetailStep{
+		Rows: 7, Plan: pl, CanDefer: true, Concurrency: 2, Host: "ext.test",
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			mu.Lock()
+			dispatched = append(dispatched, i)
+			mu.Unlock()
+			if i == 0 {
+				close(row0Done)
+				return &posting.Posting{Key: "fetched-0"}, nil
+			}
+			if i == 1 {
+				close(row1Started)
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+		Reuse: func(i int) posting.Posting {
+			return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+		},
+	}
+
+	done := make(chan struct {
+		res DetailResult
+		err error
+	}, 1)
+	go func() {
+		res, err := d.Run(run)
+		done <- struct {
+			res DetailResult
+			err error
+		}{res, err}
+	}()
+
+	<-row0Done
+	<-row1Started
+	th.limitedBy("ext.test", false, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+
+	select {
+	case out := <-done:
+		if out.err != nil {
+			t.Fatalf("Run returned error: %v", out.err)
+		}
+		if out.res.Fetched != 1 || out.res.Reused != 1 || out.res.Unanswered != 5 || out.res.LeftOut != 3 {
+			t.Fatalf("result %+v", out.res)
+		}
+		for _, i := range dispatched {
+			if i >= 3 {
+				t.Errorf("row %d dispatched after external host block (dispatched=%v)", i, dispatched)
+			}
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not stop on external host block")
+	}
+}
+
+func TestDetailStepConcurrentCanceledEarlierRowRespectsCanDeferFalse(t *testing.T) {
+	oldDrain := detailDrainWindow
+	detailDrainWindow = 30 * time.Millisecond
+	t.Cleanup(func() { detailDrainWindow = oldDrain })
+
+	pl := DetailPlan{New: 3, Fetch: []int{0, 1, 2}, Reuse: []int{3}}
+	row0Started := make(chan struct{})
+
+	d := DetailStep{
+		Rows: 4, Plan: pl, CanDefer: false, Concurrency: 3,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			if i == 0 {
+				close(row0Started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			if i == 1 {
+				<-row0Started
+				return nil, stepLimited()
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+		Reuse: func(i int) posting.Posting {
+			return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+		},
+	}
+
+	_, err := d.Run(context.Background())
+	var rl *RateLimitedError
+	if !errors.Is(err, ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("err = %v, want *RateLimitedError when CanDefer is false", err)
+	}
+}

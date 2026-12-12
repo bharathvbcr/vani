@@ -3,11 +3,15 @@ package page
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // span is one inner run, start to end.
@@ -396,4 +400,193 @@ func TestPacedResetKeepsTheSchedule(t *testing.T) {
 	if _, err := p.Load(ctx, "https://careers.example.com/a"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("load right after a Reset: %v; the host's rest must survive the Reset", err)
 	}
+}
+
+func TestPacedRespectsHostThrottleBlockedCoolingAndProbe(t *testing.T) {
+	t.Run("cached interval refuses blocked host without navigating", func(t *testing.T) {
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() }))
+
+		inner := &timingBrowser{}
+		p := mustPaced(t, inner, 0)
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget), th)
+
+		// First load caches p.intervals["careers.example.com"].
+		if _, err := p.Load(ctx, "https://careers.example.com/1"); err != nil {
+			t.Fatalf("first Load: %v", err)
+		}
+
+		// Block the host in HostThrottle via a 429 with long Retry-After.
+		api429 := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Retry-After": {"7200"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    req,
+			}, nil
+		}}
+		var v struct{}
+		_ = srcutil.GetJSON(ctx, api429, "https://careers.example.com/api", &v)
+
+		// Subsequent Load and LoadPage must fail with *srcutil.RateLimitedError and not navigate.
+		var rl *srcutil.RateLimitedError
+		if _, err := p.Load(ctx, "https://careers.example.com/2"); !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+			t.Fatalf("Load on blocked host: got %v, want *srcutil.RateLimitedError", err)
+		}
+		if _, err := p.LoadPage(ctx, "https://careers.example.com/3", LoadOptions{}); !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+			t.Fatalf("LoadPage on blocked host: got %v, want *srcutil.RateLimitedError", err)
+		}
+		if spans, _ := inner.recorded(); len(spans) != 1 {
+			t.Fatalf("browser navigated %d times, want 1 (blocked host must not navigate)", len(spans))
+		}
+	})
+
+	t.Run("cached interval waits out in-run cooling", func(t *testing.T) {
+		var mu sync.Mutex
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		var waits []time.Duration
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+			mu.Lock()
+			now = now.Add(d)
+			waits = append(waits, d)
+			mu.Unlock()
+			return ctx.Err()
+		}))
+		clock := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
+
+		inner := &timingBrowser{}
+		p := mustPaced(t, inner, 0)
+		th := srcutil.NewHostThrottle(nil, clock)
+		run := srcutil.WithHostThrottle(srcutil.WithRunRetryBudget(context.Background(), srcutil.RunRetryBudget), th)
+
+		// Populate p.intervals.
+		if _, err := p.Load(srcutil.WithRetryBudget(run, srcutil.BoardRetryBudget), "https://cool.example.com/1"); err != nil {
+			t.Fatalf("first Load: %v", err)
+		}
+
+		// Put host into in-run cooling.
+		api429 := robotsReply(http.StatusTooManyRequests, "")
+		var v struct{}
+		_ = srcutil.GetJSON(srcutil.WithRetryBudget(run, srcutil.BoardRetryBudget), api429, "https://cool.example.com/api", &v)
+
+		// Tight budget refuses without navigating.
+		var rl *srcutil.RateLimitedError
+		if _, err := p.Load(srcutil.WithRetryBudget(run, time.Second), "https://cool.example.com/2"); !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+			t.Fatalf("tight budget Load: got %v, want *srcutil.RateLimitedError", err)
+		}
+		if spans, _ := inner.recorded(); len(spans) != 1 {
+			t.Fatalf("browser navigated %d times on refused cooling host, want 1", len(spans))
+		}
+
+		// Sufficient budget waits out cooling and then navigates.
+		mu.Lock()
+		before := len(waits)
+		mu.Unlock()
+		if _, err := p.Load(srcutil.WithRetryBudget(run, srcutil.BoardRetryBudget), "https://cool.example.com/3"); err != nil {
+			t.Fatalf("Load after cooling wait: %v", err)
+		}
+		mu.Lock()
+		after := len(waits)
+		mu.Unlock()
+		if after <= before {
+			t.Errorf("expected Paced.Load to wait out in-run cooling (waits before=%d after=%d)", before, after)
+		}
+		if spans, _ := inner.recorded(); len(spans) != 2 {
+			t.Fatalf("browser navigated %d times, want 2", len(spans))
+		}
+	})
+
+	t.Run("cached interval waits for active probe before navigating", func(t *testing.T) {
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() }))
+
+		for _, tc := range []struct {
+			name        string
+			probeStatus int
+			wantRL      bool
+			wantNavs    int
+		}{
+			{name: "probe_429_aborts_navigation", probeStatus: http.StatusTooManyRequests, wantRL: true, wantNavs: 1},
+			{name: "probe_200_allows_navigation", probeStatus: http.StatusOK, wantRL: false, wantNavs: 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				inner := &timingBrowser{}
+				p := mustPaced(t, inner, 0)
+				// Seed p.intervals without throttle.
+				if _, err := p.Load(context.Background(), "https://probe.example.com/1"); err != nil {
+					t.Fatalf("seed Load: %v", err)
+				}
+
+				now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+				th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+					"probe.example.com": {Runs: 1, Last: now.Add(-time.Hour)},
+				}, func() time.Time { return now })
+				ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+				probeStarted := make(chan struct{})
+				releaseProbe := make(chan struct{})
+				probeDoer := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+					close(probeStarted)
+					<-releaseProbe
+					body := `{"ok":true}`
+					if tc.probeStatus == http.StatusTooManyRequests {
+						body = ""
+					}
+					return &http.Response{
+						StatusCode: tc.probeStatus,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Request:    req,
+					}, nil
+				}}
+
+				probeDone := make(chan error, 1)
+				go func() {
+					var v map[string]any
+					probeDone <- srcutil.GetJSON(ctx, probeDoer, "https://probe.example.com/api", &v)
+				}()
+				<-probeStarted
+
+				loadDone := make(chan error, 1)
+				go func() {
+					_, err := p.Load(ctx, "https://probe.example.com/2")
+					loadDone <- err
+				}()
+
+				// Must not navigate while probe is in flight.
+				select {
+				case err := <-loadDone:
+					t.Fatalf("Paced.Load returned %v while probe was active", err)
+				case <-time.After(30 * time.Millisecond):
+				}
+				if spans, _ := inner.recorded(); len(spans) != 1 {
+					t.Fatalf("browser navigated during active probe (%d spans)", len(spans))
+				}
+
+				close(releaseProbe)
+				<-probeDone
+
+				select {
+				case err := <-loadDone:
+					if tc.wantRL {
+						var rl *srcutil.RateLimitedError
+						if !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+							t.Fatalf("after 429 probe: got %v, want *srcutil.RateLimitedError", err)
+						}
+					} else if err != nil {
+						t.Fatalf("after 200 probe: got %v, want nil", err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("Paced.Load did not wake after probe settled")
+				}
+				if spans, _ := inner.recorded(); len(spans) != tc.wantNavs {
+					t.Fatalf("browser navigated %d times, want %d", len(spans), tc.wantNavs)
+				}
+			})
+		}
+	})
 }

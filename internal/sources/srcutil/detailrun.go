@@ -4,11 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
+
+const defaultDetailDrainWindow = 5 * time.Second
+
+// detailDrainWindow bounds how long in-flight earlier workers (n < limitedN)
+// may finish after an out-of-order ErrRateLimited while the host is cooling.
+// Tests may override it to exercise drain timeout without waiting in real time.
+var detailDrainWindow = defaultDetailDrainWindow
 
 // heldWhy is the reason a listing reports when it leaves out stored postings
 // whose unusable text was not re-read (Rows.Hold).
@@ -59,6 +69,11 @@ type DetailStep struct {
 	// DoneErr) and DetailResult mutations still run on the coordinator
 	// goroutine in Plan.Fetch order.
 	Concurrency int
+	// Host, when set, names the detail host to watch in ctx's HostThrottle so
+	// runConcurrent stops dispatching and cancels in-flight workers immediately
+	// if another board blocks the host. When empty, the host is inferred from
+	// the first *RateLimitedError returned by Fetch.
+	Host string
 
 	// Fetch requests row i's detail and builds its posting. A nil posting with
 	// a nil error is an answered row the board does not list (Skipped).
@@ -284,31 +299,73 @@ type detailFetchOut struct {
 
 // runConcurrent fans Fetch calls across min(d.Concurrency, len(d.Plan.Fetch))
 // workers and delivers their answers to commit on the coordinator goroutine in
-// exact Plan.Fetch order. Any stop or error cancels the worker context
-// immediately and waits for all workers to finish before returning.
+// exact Plan.Fetch order. An out-of-order ErrRateLimited stops the feeder and
+// cancels higher-index workers (n > limitedN) immediately while allowing
+// in-flight earlier workers (n < limitedN) to finish within detailDrainWindow
+// unless HostThrottle transitions the host to hostBlocked. Any stop or error
+// cancels all remaining workers and waits for all goroutines before returning.
 func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *posting.Posting, err error) (bool, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	workers := min(d.Concurrency, len(d.Plan.Fetch))
-	workCtx, cancel := context.WithCancel(ctx)
+	dispatchCtx, cancelDispatch := context.WithCancel(ctx)
 	done := make(chan struct{})
 	jobs := make(chan int)
 	results := make(chan detailFetchOut, workers)
 
 	var (
 		feederWG, workerWG sync.WaitGroup
-		panicMu            sync.Mutex
-		panicVal           any
-		panicked           bool
+		stateMu            sync.Mutex
+		active             = make(map[int]context.CancelFunc)
+		limitActive        bool
+		stateLimitedN      int
+		earlierCanceled    bool
+		allCanceled        bool
+
+		panicMu  sync.Mutex
+		panicVal any
+		panicked bool
 	)
+	cancelAll := func() {
+		cancelDispatch()
+		stateMu.Lock()
+		allCanceled = true
+		for _, c := range active {
+			c()
+		}
+		stateMu.Unlock()
+	}
+
+	var (
+		drainCtx    context.Context
+		cancelDrain context.CancelFunc
+		drainTimer  *time.Timer
+		drainC      <-chan time.Time
+		blockedCh   <-chan struct{}
+		watchedHost string
+	)
+	stopDrain := func() {
+		if drainTimer != nil {
+			drainTimer.Stop()
+			drainTimer = nil
+			drainC = nil
+		}
+		if cancelDrain != nil {
+			cancelDrain()
+			cancelDrain = nil
+		}
+		blockedCh = nil
+	}
+
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
 			return
 		}
 		cleaned = true
-		cancel()
+		stopDrain()
+		cancelAll()
 		close(done)
 		workerWG.Wait()
 		feederWG.Wait()
@@ -320,9 +377,12 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		defer feederWG.Done()
 		defer close(jobs)
 		for n := range d.Plan.Fetch {
+			if dispatchCtx.Err() != nil {
+				return
+			}
 			select {
 			case jobs <- n:
-			case <-workCtx.Done():
+			case <-dispatchCtx.Done():
 				return
 			}
 		}
@@ -339,18 +399,57 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 						panicked = true
 					}
 					panicMu.Unlock()
-					cancel()
+					cancelAll()
 				}
 				workerWG.Done()
 			}()
 			for n := range jobs {
-				if workCtx.Err() != nil {
+				stateMu.Lock()
+				if allCanceled || ctx.Err() != nil || (limitActive && n >= stateLimitedN) {
+					stateMu.Unlock()
 					return
 				}
-				p, err := d.Fetch(workCtx, d.Plan.Fetch[n])
+				if earlierCanceled {
+					stateMu.Unlock()
+					select {
+					case results <- detailFetchOut{n: n, err: context.Canceled}:
+					case <-done:
+						return
+					}
+					continue
+				}
+				jobCtx, jobCancel := context.WithCancel(ctx)
+				active[n] = jobCancel
+				stateMu.Unlock()
+
+				p, err := d.Fetch(jobCtx, d.Plan.Fetch[n])
+				hitLimit := err != nil && ctx.Err() == nil && errors.Is(err, ErrRateLimited)
+				if hitLimit {
+					cancelDispatch()
+				}
+
+				stateMu.Lock()
+				delete(active, n)
+				if hitLimit {
+					if !limitActive || n < stateLimitedN {
+						limitActive = true
+						stateLimitedN = n
+					}
+					for k, c := range active {
+						if k > stateLimitedN {
+							c()
+						}
+					}
+				}
+				stateMu.Unlock()
+				jobCancel()
+
 				select {
 				case results <- detailFetchOut{n: n, p: p, err: err}:
 				case <-done:
+					return
+				}
+				if hitLimit {
 					return
 				}
 			}
@@ -362,23 +461,139 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		close(results)
 	}()
 
-	var retErr error
-	pending := make(map[int]detailFetchOut)
+	var (
+		retErr       error
+		pending      = make(map[int]detailFetchOut)
+		limitedN     = -1
+		limitedErr   error
+		drainedEarly bool
+	)
+
+	watchHost := func(host string) {
+		host = strings.ToLower(host)
+		if host == "" || watchedHost != "" || drainedEarly {
+			return
+		}
+		watchedHost = host
+		if drainCtx == nil {
+			drainCtx, cancelDrain = context.WithCancel(ctx)
+		}
+		blockedCh = WatchHost(drainCtx, watchedHost)
+	}
+
+	cancelEarlier := func() {
+		if drainedEarly {
+			return
+		}
+		drainedEarly = true
+		stopDrain()
+		cancelDispatch()
+		stateMu.Lock()
+		earlierCanceled = true
+		for k, c := range active {
+			if limitedN < 0 || k < limitedN {
+				c()
+			}
+		}
+		stateMu.Unlock()
+	}
+
+	cancelOnExternalBlock := func() {
+		if limitedErr == nil && watchedHost != "" {
+			if err := HostBlocked(ctx, watchedHost, http.MethodGet, "https://"+watchedHost+"/"); err != nil {
+				limitedErr = err
+			}
+		}
+		cancelEarlier()
+	}
+
+	onRateLimited := func(n int, err error) {
+		if limitedN < 0 || n < limitedN {
+			limitedN = n
+			limitedErr = err
+		}
+		cancelDispatch()
+		stateMu.Lock()
+		limitActive = true
+		stateLimitedN = limitedN
+		for k, c := range active {
+			if k > limitedN {
+				c()
+			}
+		}
+		stateMu.Unlock()
+
+		if !drainedEarly {
+			var rl *RateLimitedError
+			if errors.As(err, &rl) && rl.Host != "" {
+				watchHost(rl.Host)
+			}
+			if blockedCh != nil {
+				select {
+				case <-blockedCh:
+					cancelEarlier()
+					return
+				default:
+				}
+			}
+			if drainTimer == nil {
+				drainTimer = time.NewTimer(detailDrainWindow)
+				drainC = drainTimer.C
+			}
+		}
+	}
+
+	if d.Host != "" {
+		watchHost(d.Host)
+		if blockedCh != nil {
+			select {
+			case <-blockedCh:
+				cancelOnExternalBlock()
+			default:
+			}
+		}
+	}
+
+loop:
 	for next := 0; next < len(d.Plan.Fetch); {
 		r, ok := pending[next]
 		if !ok {
-			got, open := <-results
-			if !open {
-				retErr = ctx.Err()
-				break
+			select {
+			case got, open := <-results:
+				if !open {
+					if drainedEarly && limitedErr != nil && ctx.Err() == nil {
+						_, ferr := commit(next, d.Plan.Fetch[next], nil, limitedErr)
+						retErr = ferr
+					} else {
+						retErr = ctx.Err()
+					}
+					break loop
+				}
+				pending[got.n] = got
+				if got.err != nil && ctx.Err() == nil && errors.Is(got.err, ErrRateLimited) {
+					onRateLimited(got.n, got.err)
+				}
+				continue
+			case <-blockedCh:
+				if limitedN >= 0 {
+					cancelEarlier()
+				} else {
+					cancelOnExternalBlock()
+				}
+				continue
+			case <-drainC:
+				cancelEarlier()
+				continue
 			}
-			pending[got.n] = got
-			continue
 		}
 		delete(pending, next)
 		if err := ctx.Err(); err != nil {
 			retErr = err
 			break
+		}
+		if drainedEarly && limitedErr != nil && r.err != nil && errors.Is(r.err, context.Canceled) {
+			r.p = nil
+			r.err = limitedErr
 		}
 		stop, ferr := commit(next, d.Plan.Fetch[next], r.p, r.err)
 		if ferr != nil {
