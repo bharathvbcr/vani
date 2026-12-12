@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/discover/freehire"
+	dhimalayas "github.com/bharathvbcr/Vani/internal/discover/himalayas"
+	dremoteok "github.com/bharathvbcr/Vani/internal/discover/remoteok"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/inbox"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -458,5 +460,173 @@ func TestDeriveBoardMapsWorkableRipplingAndPerTenantPagesToNativeBoards(t *testi
 		if res.Status != "" || b.ATS != tc.ats || b.Token != "acme" {
 			t.Errorf("%s: board %+v result %+v, want %s/acme", tc.page, b, res, tc.ats)
 		}
+	}
+}
+
+func TestDiscoverMultiProviderDeduplicationAndReporting(t *testing.T) {
+	cfgPath, _ := setup(t)
+	mustCode(t, 0, "init")
+
+	fhDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 200, Body: []byte(`{
+			"meta": {"total": 20},
+			"data": [
+				{"source": "greenhouse", "external_id": "acme:1", "url": "https://boards.greenhouse.io/acme/jobs/1", "company": "Acme"},
+				{"source": "jazzhr", "external_id": "z:1", "url": "https://z.applytojob.com/apply/1", "company": "Z"}
+			]
+		}`)}, true
+	})
+	hmDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 200, Body: []byte(`{
+			"totalCount": 2,
+			"jobs": [
+				{"guid": "g1", "companyName": "Acme Corp", "applicationLink": "https://job-boards.eu.greenhouse.io/Acme/jobs/2"},
+				{"guid": "g2", "companyName": "Beta", "applicationLink": "https://jobs.ashbyhq.com/beta/1"}
+			]
+		}`)}, true
+	})
+	roDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 200, Body: []byte(`[
+			{"legal": "Remote OK terms"},
+			{"id": "1", "company": "Gamma", "position": "Senior ML Engineer", "apply_url": "https://jobs.lever.co/gamma/1"}
+		]`)}, true
+	})
+
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		switch host {
+		case freehire.Host:
+			return fhDoer, nil
+		case dhimalayas.Host:
+			return hmDoer, nil
+		case dremoteok.Host:
+			return roDoer, nil
+		default:
+			t.Fatalf("unexpected provider host %q", host)
+			return nil, nil
+		}
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	// Without --allow-host, missing provider hosts are refused.
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--search", "ml engineer", "--providers", "freehire,himalayas,remoteok")
+	if !strings.Contains(stderr, "allowed_hosts") || !strings.Contains(stderr, "--allow-host") {
+		t.Fatalf("expected allow-host refusal, got %q", stderr)
+	}
+
+	// With --allow-host, all three providers run and deduplicate greenhouse/acme.
+	out, _ := mustCode(t, 0, "watchlist", "discover", "--search", "ml engineer", "--providers", "all", "--allow-host", "--json")
+	doc := discoverJSONOf(t, out)
+	if len(doc.Providers) != 3 {
+		t.Fatalf("providers = %+v, want 3", doc.Providers)
+	}
+	acme, ok := boardIn(doc, "gh", "acme")
+	if !ok || acme.Postings != 2 || !slices.Equal(acme.Providers, []string{"freehire", "himalayas"}) {
+		t.Errorf("deduplicated acme = %+v, want postings=2 providers=[freehire himalayas]", acme)
+	}
+	if _, ok := boardIn(doc, "ab", "beta"); !ok {
+		t.Errorf("missing himalayas board ashby/beta: %+v", doc.Boards)
+	}
+	if _, ok := boardIn(doc, "lv", "gamma"); !ok {
+		t.Errorf("missing remoteok board lever/gamma: %+v", doc.Boards)
+	}
+	cfg := watchlistOf(t, cfgPath)
+	for _, h := range []string{freehire.Host, dhimalayas.Host, dremoteok.Host} {
+		if !slices.Contains(cfg.AllowedHosts, h) {
+			t.Errorf("allowed_hosts missing %s: %v", h, cfg.AllowedHosts)
+		}
+	}
+
+	// Text output reports per-provider summaries and attribution.
+	textOut, _ := mustCode(t, 0, "watchlist", "discover", "--search", "ml engineer", "--providers", "all")
+	for _, want := range []string{"freehire (freehire.me)", "himalayas (himalayas.app)", "remoteok (remoteok.com)", "Himalayas", "Remote OK", "(via freehire, himalayas)"} {
+		if !strings.Contains(textOut, want) {
+			t.Errorf("text output missing %q:\n%s", want, textOut)
+		}
+	}
+}
+
+func TestDiscoverMultiProviderPartialFailureKeepsSucceededBoards(t *testing.T) {
+	setup(t)
+	mustCode(t, 0, "init")
+
+	fhDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 429, Body: []byte(`{"error":"rate limited"}`)}, true
+	})
+	hmDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 200, Body: []byte(`{
+			"totalCount": 1,
+			"jobs": [
+				{"guid": "g1", "companyName": "Beta", "applicationLink": "https://jobs.ashbyhq.com/beta/1"}
+			]
+		}`)}, true
+	})
+	oldProv, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, _ int64) (egress.Doer, error) {
+		if host == freehire.Host {
+			return fhDoer, nil
+		}
+		return hmDoer, nil
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProv, oldSleep })
+
+	out, _ := mustCode(t, 0, "watchlist", "discover", "--search", "ml engineer", "--providers", "freehire,himalayas", "--allow-host", "--json")
+	doc := discoverJSONOf(t, out)
+	if len(doc.Providers) != 2 || doc.Providers[0].Error == "" || doc.Providers[1].Error != "" {
+		t.Fatalf("expected freehire error and himalayas success: %+v", doc.Providers)
+	}
+	if _, ok := boardIn(doc, "ab", "beta"); !ok {
+		t.Errorf("expected ashby/beta from himalayas: %+v", doc.Boards)
+	}
+}
+
+func TestDiscoverURLDeterministicAndActiveResolution(t *testing.T) {
+	setup(t)
+	mustCode(t, 0, "init")
+
+	// Deterministic resolution works without any network or allowed_hosts.
+	out, _ := mustCode(t, 0, "watchlist", "discover", "--url", "https://job-boards.eu.greenhouse.io/prolificacademicltd/jobs/1", "--json")
+	var doc urlDiscoverJSON
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode json: %v\n%s", err, out)
+	}
+	if doc.Method != "deterministic" || len(doc.Boards) != 1 || doc.Boards[0].ATS != "gh" || doc.Boards[0].Token != "prolificacademicltd" {
+		t.Fatalf("unexpected deterministic result: %+v", doc)
+	}
+
+	// Active resolution of a Workable shortlink requires --allow-host first.
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--url", "https://apply.workable.com/j/ABC123", "--resolve")
+	if !strings.Contains(stderr, "apply.workable.com") || !strings.Contains(stderr, "--allow-host") {
+		t.Fatalf("expected allow-host refusal, got %q", stderr)
+	}
+
+	oldResolve := newResolveDoer
+	newResolveDoer = func(allowed []string) (egress.Doer, error) {
+		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://apply.workable.com/robots.txt":
+				return srctest.Reply{Status: 200, Body: []byte("User-agent: *\nAllow: /\n")}, true
+			case "https://apply.workable.com/j/ABC123":
+				return srctest.Reply{
+					Status: 200,
+					Header: http.Header{"Content-Type": {"text/html"}},
+					Body:   []byte(`<html><head><link rel="canonical" href="https://apply.workable.com/acme/j/ABC123/"></head></html>`),
+				}, true
+			default:
+				return srctest.Reply{}, false
+			}
+		}), nil
+	}
+	t.Cleanup(func() { newResolveDoer = oldResolve })
+
+	out, _ = mustCode(t, 0, "watchlist", "discover", "--url", "https://apply.workable.com/j/ABC123", "--resolve", "--allow-host", "--json")
+	doc = urlDiscoverJSON{}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode active json: %v\n%s", err, out)
+	}
+	if doc.Method != "active" || len(doc.Boards) != 1 || doc.Boards[0].ATS != "wk" || doc.Boards[0].Token != "acme" {
+		t.Fatalf("unexpected active result: %+v", doc)
 	}
 }

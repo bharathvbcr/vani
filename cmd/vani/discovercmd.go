@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -15,10 +16,14 @@ import (
 	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/discover"
 	"github.com/bharathvbcr/Vani/internal/discover/freehire"
+	dhimalayas "github.com/bharathvbcr/Vani/internal/discover/himalayas"
+	dremoteok "github.com/bharathvbcr/Vani/internal/discover/remoteok"
 	"github.com/bharathvbcr/Vani/internal/discover/searchplan"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/resolve"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -35,6 +40,16 @@ var newDiscoverDoer = func() (egress.Doer, error) {
 	return egress.New(egress.Config{AllowedHosts: []string{freehire.Host}, MaxBodyBytes: freehire.MaxBody + 1})
 }
 
+// newProviderDoer returns an egress client restricted to a single discovery
+// provider host. For freehire.Host it delegates to newDiscoverDoer so existing
+// test hooks keep working. Tests may replace it to stub additional providers.
+var newProviderDoer = func(host string, maxBody int64) (egress.Doer, error) {
+	if host == freehire.Host {
+		return newDiscoverDoer()
+	}
+	return egress.New(egress.Config{AllowedHosts: []string{host}, MaxBodyBytes: maxBody + 1})
+}
+
 // newSiteDiscoverDoer is the egress client `watchlist discover --site` asks
 // domain through: it may reach that host and no other, whatever allowed_hosts
 // holds, so a redirect off it is refused. Tests replace it so none reaches the
@@ -43,15 +58,23 @@ var newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
 	return egress.New(egress.Config{AllowedHosts: []string{domain}, MaxBodyBytes: site.MaxSitemapBytes + 1})
 }
 
+// newResolveDoer is the egress client `watchlist discover --url --resolve` uses.
+// It is restricted to the owner's explicit allowed_hosts. Tests replace it so
+// none reaches the network.
+var newResolveDoer = func(allowed []string) (egress.Doer, error) {
+	return egress.New(egress.Config{AllowedHosts: allowed, MaxBodyBytes: resolve.MaxBodyBytes + 1})
+}
+
 // discoverSleep waits between pages; nil is the real wait. Tests replace it.
 var discoverSleep func(ctx context.Context, d time.Duration) error
 
 // discoverJSON is `watchlist discover --json`.
 type discoverJSON struct {
-	Search     discoverSearchJSON  `json:"search"`
-	Meta       discoverMetaJSON    `json:"meta"`
-	Boards     []discoverBoardJSON `json:"boards"`
-	Unreadable []unreadableJSON    `json:"unreadable"`
+	Search     discoverSearchJSON      `json:"search"`
+	Meta       discoverMetaJSON        `json:"meta"`
+	Providers  []discover.ProviderMeta `json:"providers,omitempty"`
+	Boards     []discoverBoardJSON     `json:"boards"`
+	Unreadable []unreadableJSON        `json:"unreadable"`
 }
 
 type discoverSearchJSON struct {
@@ -63,7 +86,7 @@ type discoverSearchJSON struct {
 }
 
 // discoverMetaJSON carries both numbers a capped sample needs: Total is what
-// freehire holds for the search, Fetched what was read of it.
+// the discovery providers hold for the search, Fetched what was read of it.
 type discoverMetaJSON struct {
 	Total    int `json:"total"`
 	Fetched  int `json:"fetched"`
@@ -77,24 +100,50 @@ type discoverMetaJSON struct {
 }
 
 type discoverBoardJSON struct {
-	ATS       string `json:"ats"`
-	Token     string `json:"token"`
-	Company   string `json:"company"`
-	Host      string `json:"host,omitempty"`
-	BoardName string `json:"board_name,omitempty"`
-	Region    string `json:"region,omitempty"`
-	Search    string `json:"search,omitempty"`
-	Postings  int    `json:"postings"`
-	Watched   bool   `json:"watched"`
+	ATS       string   `json:"ats"`
+	Token     string   `json:"token"`
+	Company   string   `json:"company"`
+	Host      string   `json:"host,omitempty"`
+	BoardName string   `json:"board_name,omitempty"`
+	Region    string   `json:"region,omitempty"`
+	Search    string   `json:"search,omitempty"`
+	Postings  int      `json:"postings"`
+	Providers []string `json:"providers,omitempty"`
+	Watched   bool     `json:"watched"`
 	// AddCommand is the `vani watchlist add` that would add the board; empty
 	// for one already on the watchlist.
 	AddCommand string `json:"add_command,omitempty"`
 }
 
 type unreadableJSON struct {
-	Source string `json:"source"`
-	Reason string `json:"reason"`
-	Count  int    `json:"count"`
+	Provider string `json:"provider,omitempty"`
+	Source   string `json:"source"`
+	Reason   string `json:"reason"`
+	Count    int    `json:"count"`
+}
+
+// urlDiscoverJSON is `watchlist discover --url URL [--resolve] --json`.
+type urlDiscoverJSON struct {
+	InputURL      string                 `json:"input_url"`
+	FinalURL      string                 `json:"final_url,omitempty"`
+	Method        string                 `json:"method"`
+	Active        bool                   `json:"active"`
+	RobotsBlocked bool                   `json:"robots_blocked,omitempty"`
+	Boards        []urlDiscoverBoardJSON `json:"boards"`
+	Notes         []string               `json:"notes"`
+}
+
+type urlDiscoverBoardJSON struct {
+	ATS        string `json:"ats"`
+	Token      string `json:"token"`
+	Company    string `json:"company"`
+	Host       string `json:"host,omitempty"`
+	BoardName  string `json:"board_name,omitempty"`
+	Region     string `json:"region,omitempty"`
+	Search     string `json:"search,omitempty"`
+	URL        string `json:"url,omitempty"`
+	Watched    bool   `json:"watched"`
+	AddCommand string `json:"add_command,omitempty"`
 }
 
 // siteDiscoverJSON is `watchlist discover --site DOMAIN --json`.
@@ -134,10 +183,11 @@ type siteCandidateJSON struct {
 
 var siteHostRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 
-// watchlistDiscover is `watchlist discover`: it asks freehire.me which boards
-// have roles matching a search (or, with --site, inspects a company domain
-// directly) and prints them with the `watchlist add` that adds each. It never
-// edits the watchlist unless --profile --add is passed.
+// watchlistDiscover is `watchlist discover`: it asks discovery providers which
+// boards have roles matching a search (or, with --site, inspects a company
+// domain directly; or, with --url, resolves a career or posting URL to a board)
+// and prints them with the `watchlist add` that adds each. It never edits the
+// watchlist unless --profile --add is passed.
 func (e *env) watchlistDiscover(args []string) error {
 	fs := e.newFlags("watchlist discover")
 	search := fs.String("search", "", "the role to look for, e.g. \"ml engineer\" (required)")
@@ -145,9 +195,12 @@ func (e *env) watchlistDiscover(args []string) error {
 	workMode := fs.String("work-mode", "", "remote, hybrid or onsite")
 	seniority := fs.String("seniority", "", "intern, junior, middle, senior, lead, staff, principal or c_level")
 	pages := fs.Int("pages", freehire.DefaultPages, fmt.Sprintf("pages of %d results to read, 1..%d", freehire.PageSize, freehire.MaxPages))
+	providersFlag := fs.String("providers", "", "comma-separated discovery providers: freehire, himalayas, remoteok, or all")
 	siteDomain := fs.String("site", "", "company domain to inspect directly (robots.txt, sitemaps and career pages), e.g. acme.com")
+	rawURL := fs.String("url", "", "career page or job posting URL to resolve to a board")
+	activeResolve := fs.Bool("resolve", false, "--url: enable bounded active HTTP resolution (honors robots.txt and allowed_hosts)")
 	asJSON := e.jsonFlag(fs, "a JSON document on stdout")
-	allow := fs.Bool("allow-host", false, "add "+freehire.Host+" (or --site DOMAIN) to allowed_hosts first, when it is not there")
+	allow := fs.Bool("allow-host", false, "add discovery provider host(s) (or --site DOMAIN / --url host) to allowed_hosts first, when not there")
 	profile := fs.Bool("profile", false, "search for the role words in title_signals.include and the skills the knowledge base lists most, in place of --search")
 	maxSearches := fs.Int("max-searches", searchplan.DefaultSearches, fmt.Sprintf("--profile: the most searches, 1..%d", searchplan.MaxSearches))
 	maxSkills := fs.Int("max-skills", searchplan.DefaultSkills, "--profile: the most knowledge-base skill searches, 0 for none")
@@ -159,9 +212,34 @@ func (e *env) watchlistDiscover(args []string) error {
 		return err
 	}
 	profileOnly := []string{"max-searches", "max-skills", "no-kb", "dry-run", "add", "allow-board-hosts"}
-	searchOnly := []string{"country", "work-mode", "seniority", "pages"}
+	searchOnly := []string{"country", "work-mode", "seniority", "pages", "providers"}
 	var setFlags []string
 	fs.Visit(func(f *flag.Flag) { setFlags = append(setFlags, f.Name) })
+	if slices.Contains(setFlags, "url") {
+		if *profile {
+			return usagef("watchlist discover: --url and --profile cannot be used together")
+		}
+		if slices.Contains(setFlags, "site") {
+			return usagef("watchlist discover: --url and --site cannot be used together")
+		}
+		if slices.Contains(setFlags, "search") {
+			return usagef("watchlist discover: --url and --search cannot be used together")
+		}
+		for _, f := range profileOnly {
+			if slices.Contains(setFlags, f) {
+				return usagef("watchlist discover: --%s cannot be used with --url", f)
+			}
+		}
+		for _, f := range searchOnly {
+			if slices.Contains(setFlags, f) {
+				return usagef("watchlist discover: --%s cannot be used with --url", f)
+			}
+		}
+		return e.discoverURL(*rawURL, *activeResolve, *allow, *asJSON)
+	}
+	if slices.Contains(setFlags, "resolve") {
+		return usagef("watchlist discover: --resolve needs --url")
+	}
 	if slices.Contains(setFlags, "site") {
 		if *profile {
 			return usagef("watchlist discover: --site and --profile cannot be used together")
@@ -211,46 +289,84 @@ func (e *env) watchlistDiscover(args []string) error {
 	if *pages < 1 || *pages > freehire.MaxPages {
 		return usagef("watchlist discover: --pages %d must be within 1..%d", *pages, freehire.MaxPages)
 	}
+	selectedNames, err := parseProviderNames(*providersFlag)
+	if err != nil {
+		return usagef("watchlist discover: %v", err)
+	}
 	cfg, err := e.loadConfig()
 	if err != nil {
 		return err
 	}
-	if err := e.ensureFreehireHost(&cfg, *allow); err != nil {
+	if len(selectedNames) == 0 {
+		selectedNames = defaultProviderNames(cfg.AllowedHosts)
+	}
+	if err := e.ensureProviderHosts(&cfg, selectedNames, *allow); err != nil {
 		return err
 	}
-	doer, err := newDiscoverDoer()
+	providers, err := buildDiscoverProviders(selectedNames, *pages)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), discoverTimeout)
 	defer cancel()
-	res, err := freehire.Client{Doer: doer, Pages: *pages, Gap: freehire.PageGap, Sleep: discoverSleep}.Search(ctx, q)
+	agg, err := discover.Run(ctx, providers, discover.Query{
+		Search:    q.Search,
+		Country:   q.Country,
+		WorkMode:  q.WorkMode,
+		Seniority: q.Seniority,
+		Pages:     *pages,
+	}, discover.Options{})
 	switch {
 	case errors.Is(err, srcutil.ErrRateLimited):
-		return fmt.Errorf("%s rate limited the search (HTTP 429); nothing was read, try again later: %w", freehire.Host, err)
+		host := freehire.Host
+		if len(agg.Providers) == 1 && agg.Providers[0].Host != "" {
+			host = agg.Providers[0].Host
+		}
+		return fmt.Errorf("%s rate limited the search (HTTP 429); nothing was read, try again later: %w", host, err)
 	case err != nil:
 		return err
 	}
-	found := freehire.Boards(res.Jobs, strings.TrimSpace(q.Search))
 
-	boards := make([]discoverBoardJSON, 0, len(found.Boards))
-	for _, c := range found.Boards {
+	boards := make([]discoverBoardJSON, 0, len(agg.Boards))
+	for _, c := range agg.Boards {
 		b := c.Board
-		out := discoverBoardJSON{ATS: string(b.ATS), Token: b.Token, Company: b.Company, Host: b.Host, BoardName: b.BoardName,
-			Region: b.Region, Search: b.Search, Postings: c.Postings}
+		out := discoverBoardJSON{
+			ATS:       string(b.ATS),
+			Token:     b.Token,
+			Company:   b.Company,
+			Host:      b.Host,
+			BoardName: b.BoardName,
+			Region:    b.Region,
+			Search:    b.Search,
+			Postings:  c.Postings,
+			Providers: c.Providers,
+		}
 		if out.Watched = slices.ContainsFunc(cfg.Watchlist, func(x sources.Board) bool { return sameBoard(x, b) }); !out.Watched {
 			out.AddCommand = addCommand(b, cfg.AllowedHosts)
 		}
 		boards = append(boards, out)
 	}
-	unreadable := make([]unreadableJSON, 0, len(found.Unreadable))
-	for _, u := range found.Unreadable {
-		unreadable = append(unreadable, unreadableJSON{Source: u.Source, Reason: u.Reason, Count: u.Count})
+	multiProvider := len(agg.Providers) > 1
+	unreadable := make([]unreadableJSON, 0, len(agg.Unreadable))
+	for _, u := range agg.Unreadable {
+		item := unreadableJSON{Source: u.Source, Reason: u.Reason, Count: u.Count}
+		if multiProvider {
+			item.Provider = u.Provider
+		}
+		unreadable = append(unreadable, item)
 	}
 	doc := discoverJSON{
 		Search: discoverSearchJSON{Search: strings.TrimSpace(q.Search), Country: q.Country, WorkMode: q.WorkMode, Seniority: q.Seniority, Pages: *pages},
-		Meta: discoverMetaJSON{Total: res.Total, Fetched: res.Fetched, Pages: res.Pages, Skipped: res.Skipped, Repeated: res.Repeated,
-			Capped: res.Capped, Stopped: res.Stopped},
+		Meta: discoverMetaJSON{
+			Total:    agg.Total,
+			Fetched:  agg.Fetched,
+			Pages:    agg.Pages,
+			Skipped:  agg.Skipped,
+			Repeated: agg.Repeated,
+			Capped:   agg.Capped,
+			Stopped:  agg.Stopped,
+		},
+		Providers:  agg.Providers,
 		Boards:     boards,
 		Unreadable: unreadable,
 	}
@@ -261,23 +377,180 @@ func (e *env) watchlistDiscover(args []string) error {
 	return nil
 }
 
-// printDiscover is the text form of a discover result: what was read, the
-// boards, and every result that is not a board.
+type providerSpec struct {
+	name    string
+	host    string
+	maxBody int64
+}
+
+var knownDiscoverProviders = []providerSpec{
+	{name: freehire.ProviderName, host: freehire.Host, maxBody: freehire.MaxBody},
+	{name: dhimalayas.ProviderName, host: dhimalayas.Host, maxBody: dhimalayas.MaxBody},
+	{name: dremoteok.ProviderName, host: dremoteok.Host, maxBody: dremoteok.MaxBody},
+}
+
+func providerSpecByName(name string) (providerSpec, bool) {
+	for _, s := range knownDiscoverProviders {
+		if s.name == name {
+			return s, true
+		}
+	}
+	return providerSpec{}, false
+}
+
+func parseProviderNames(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if strings.EqualFold(raw, "all") {
+		names := make([]string, 0, len(knownDiscoverProviders))
+		for _, s := range knownDiscoverProviders {
+			names = append(names, s.name)
+		}
+		return names, nil
+	}
+	parts := strings.Split(raw, ",")
+	var out []string
+	for _, p := range parts {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "" {
+			continue
+		}
+		if _, ok := providerSpecByName(p); !ok {
+			return nil, fmt.Errorf("unknown --providers value %q (expected freehire, himalayas, remoteok, or all)", p)
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("--providers list is empty")
+	}
+	return out, nil
+}
+
+// defaultProviderNames chooses freehire plus any additional approved providers
+// whose host is already in allowed_hosts.
+func defaultProviderNames(allowed []string) []string {
+	names := []string{freehire.ProviderName}
+	for _, s := range knownDiscoverProviders {
+		if s.name == freehire.ProviderName {
+			continue
+		}
+		if egress.AllowsHost(allowed, s.host) {
+			names = append(names, s.name)
+		}
+	}
+	return names
+}
+
+func (e *env) ensureProviderHosts(cfg *config.Config, names []string, allow bool) error {
+	if len(names) == 1 && names[0] == freehire.ProviderName {
+		return e.ensureFreehireHost(cfg, allow)
+	}
+	var missing []string
+	for _, name := range names {
+		spec, _ := providerSpecByName(name)
+		if !egress.AllowsHost(cfg.AllowedHosts, spec.host) {
+			missing = append(missing, spec.host)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if !allow {
+		return fmt.Errorf("%s is not in allowed_hosts, so watchlist discover cannot ask it; re-run with --allow-host to add it",
+			strings.Join(missing, ", "))
+	}
+	if err := e.updateConfig(func(c *config.Config) error {
+		for _, h := range missing {
+			c.AllowedHosts = allowHost(c.AllowedHosts, h)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, h := range missing {
+		cfg.AllowedHosts = allowHost(cfg.AllowedHosts, h)
+		fmt.Fprintf(e.stderr, "added %s to allowed_hosts\n", h)
+	}
+	return nil
+}
+
+func buildDiscoverProviders(names []string, pages int) ([]discover.Provider, error) {
+	out := make([]discover.Provider, 0, len(names))
+	for _, name := range names {
+		spec, ok := providerSpecByName(name)
+		if !ok {
+			return nil, fmt.Errorf("unknown provider %q", name)
+		}
+		doer, err := newProviderDoer(spec.host, spec.maxBody)
+		if err != nil {
+			return nil, err
+		}
+		switch name {
+		case freehire.ProviderName:
+			out = append(out, freehire.NewProvider(freehire.Client{
+				Doer:  doer,
+				Pages: pages,
+				Gap:   freehire.PageGap,
+				Sleep: discoverSleep,
+			}))
+		case dhimalayas.ProviderName:
+			out = append(out, dhimalayas.Provider{
+				Doer:  doer,
+				Pages: pages,
+				Gap:   dhimalayas.PageGap,
+				Sleep: discoverSleep,
+			})
+		case dremoteok.ProviderName:
+			out = append(out, dremoteok.Provider{Doer: doer})
+		}
+	}
+	return out, nil
+}
+
+// printDiscover is the text form of a discover result: what was read, per-provider
+// summaries when multiple providers ran, the deduplicated boards, and every
+// result that is not a board.
 func (e *env) printDiscover(doc discoverJSON) {
 	m := doc.Meta
-	fmt.Fprintf(e.stdout, "%s: read %d of %d matches for %q (%d page", freehire.Host, m.Fetched, m.Total, doc.Search.Search, m.Pages)
-	if m.Pages != 1 {
-		fmt.Fprint(e.stdout, "s")
-	}
-	fmt.Fprintln(e.stdout, ")")
-	if m.Capped {
-		fmt.Fprintf(e.stdout, "  not every match was read: --pages N reads more, at most %d\n", freehire.MaxPages)
-	}
-	if m.Stopped != "" {
-		fmt.Fprintf(e.stdout, "  stopped early: %s\n", m.Stopped)
-	}
-	if m.Skipped > 0 || m.Repeated > 0 {
-		fmt.Fprintf(e.stdout, "  %d malformed and %d repeated results were left out\n", m.Skipped, m.Repeated)
+	if len(doc.Providers) <= 1 && (len(doc.Providers) == 0 || doc.Providers[0].Name == freehire.ProviderName) {
+		fmt.Fprintf(e.stdout, "%s: read %d of %d matches for %q (%d page", freehire.Host, m.Fetched, m.Total, doc.Search.Search, m.Pages)
+		if m.Pages != 1 {
+			fmt.Fprint(e.stdout, "s")
+		}
+		fmt.Fprintln(e.stdout, ")")
+		if m.Capped {
+			fmt.Fprintf(e.stdout, "  not every match was read: --pages N reads more, at most %d\n", freehire.MaxPages)
+		}
+		if m.Stopped != "" {
+			fmt.Fprintf(e.stdout, "  stopped early: %s\n", m.Stopped)
+		}
+		if m.Skipped > 0 || m.Repeated > 0 {
+			fmt.Fprintf(e.stdout, "  %d malformed and %d repeated results were left out\n", m.Skipped, m.Repeated)
+		}
+	} else {
+		fmt.Fprintf(e.stdout, "discovery for %q across %d provider(s):\n", doc.Search.Search, len(doc.Providers))
+		for _, p := range doc.Providers {
+			if p.Error != "" {
+				fmt.Fprintf(e.stdout, "  %s (%s): failed: %s\n", p.Name, p.Host, oneLine(p.Error, 200))
+				continue
+			}
+			line := fmt.Sprintf("  %s (%s): read %d of %d matches (%d page(s), %d board(s), %d unreadable)",
+				p.Name, p.Host, p.Fetched, p.Total, p.Pages, p.Boards, p.Unreadable)
+			if p.Capped {
+				line += " [capped]"
+			}
+			fmt.Fprintln(e.stdout, line)
+			if p.Attribution != "" {
+				fmt.Fprintf(e.stdout, "    source: %s\n", p.Attribution)
+			}
+			if p.Stopped != "" {
+				fmt.Fprintf(e.stdout, "    stopped early: %s\n", p.Stopped)
+			}
+		}
 	}
 	fmt.Fprintf(e.stdout, "\nboards with matching postings (%d), most first; discovery only, Vani reads postings from the boards themselves:\n", len(doc.Boards))
 	for _, b := range doc.Boards {
@@ -285,7 +558,11 @@ func (e *env) printDiscover(doc discoverJSON) {
 		if b.Watched {
 			state = "watched"
 		}
-		fmt.Fprintf(e.stdout, "%4d  %s  %s  %s  [%s]\n", b.Postings, b.ATS, b.Token, b.Company, state)
+		provSuffix := ""
+		if len(doc.Providers) > 1 && len(b.Providers) > 0 {
+			provSuffix = "  (via " + strings.Join(b.Providers, ", ") + ")"
+		}
+		fmt.Fprintf(e.stdout, "%4d  %s  %s  %s%s  [%s]\n", b.Postings, b.ATS, b.Token, b.Company, provSuffix, state)
 		if b.AddCommand != "" {
 			fmt.Fprintf(e.stdout, "      %s\n", b.AddCommand)
 		}
@@ -303,6 +580,141 @@ func (e *env) printDiscover(doc discoverJSON) {
 		fmt.Fprintf(tw, "%4d\t%s\t%s\n", u.Count, u.Source, u.Reason)
 	}
 	tw.Flush()
+}
+
+// discoverURL is `watchlist discover --url URL [--resolve]`: it resolves a
+// career page or posting URL to one or more Vani boards, deterministically by
+// default or with bounded active HTTP resolution when --resolve is passed.
+func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
+	rawURL = strings.TrimSpace(rawURL)
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || srcutil.CheckURL("--url", rawURL) != nil {
+		return usagef("watchlist discover: --url %q must be a valid https URL", rawURL)
+	}
+	cfg, err := e.loadConfig()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), resolve.RequestTimeout)
+	defer cancel()
+
+	// Always try deterministic resolution first; no network is needed if it succeeds.
+	res, err := resolve.Resolve(ctx, nil, rawURL, resolve.Options{Active: false})
+	if err != nil {
+		return err
+	}
+	robotsBlocked := false
+	if len(res.Boards) == 0 && active {
+		host := strings.ToLower(u.Hostname())
+		if err := e.ensureResolveHost(&cfg, host, allow); err != nil {
+			return err
+		}
+		doer, err := newResolveDoer(cfg.AllowedHosts)
+		if err != nil {
+			return err
+		}
+		res, err = resolve.Resolve(ctx, doer, rawURL, resolve.Options{Active: true})
+		if errors.Is(err, resolve.ErrRobotsDisallowed) {
+			robotsBlocked = true
+			res.URL = rawURL
+			res.Method = "active"
+			res.Notes = append(res.Notes, err.Error())
+		} else if err != nil {
+			return err
+		}
+	} else if len(res.Boards) == 0 && !active {
+		res.Notes = append(res.Notes, "deterministic URL parsing found no board; re-run with --resolve for bounded active HTTP resolution")
+	}
+
+	boards := make([]urlDiscoverBoardJSON, 0, len(res.Boards))
+	for _, c := range res.Boards {
+		b := c.Board
+		if b.Company == "" {
+			b.Company = res.Company
+		}
+		if b.Company == "" {
+			b.Company = b.Token
+		}
+		watched := slices.ContainsFunc(cfg.Watchlist, func(x sources.Board) bool { return sameBoard(x, b) })
+		item := urlDiscoverBoardJSON{
+			ATS:       string(b.ATS),
+			Token:     b.Token,
+			Company:   b.Company,
+			Host:      b.Host,
+			BoardName: b.BoardName,
+			Region:    b.Region,
+			Search:    b.Search,
+			URL:       b.URL,
+			Watched:   watched,
+		}
+		if !watched {
+			item.AddCommand = addCommand(b, cfg.AllowedHosts)
+		}
+		boards = append(boards, item)
+	}
+	doc := urlDiscoverJSON{
+		InputURL:      res.URL,
+		FinalURL:      res.FinalURL,
+		Method:        res.Method,
+		Active:        active,
+		RobotsBlocked: robotsBlocked,
+		Boards:        boards,
+		Notes:         nonNilStrings(res.Notes),
+	}
+	if asJSON {
+		return writeJSON(e.stdout, doc)
+	}
+	e.printURLDiscover(doc)
+	return nil
+}
+
+func (e *env) ensureResolveHost(cfg *config.Config, host string, allow bool) error {
+	if egress.AllowsHost(cfg.AllowedHosts, host) {
+		return nil
+	}
+	if !allow {
+		return fmt.Errorf("%s is not in allowed_hosts, so watchlist discover --url --resolve cannot fetch it; re-run with --allow-host to add it", host)
+	}
+	if err := e.updateConfig(func(c *config.Config) error {
+		c.AllowedHosts = allowHost(c.AllowedHosts, host)
+		return nil
+	}); err != nil {
+		return err
+	}
+	cfg.AllowedHosts = allowHost(cfg.AllowedHosts, host)
+	fmt.Fprintf(e.stderr, "added %s to allowed_hosts\n", host)
+	return nil
+}
+
+func (e *env) printURLDiscover(doc urlDiscoverJSON) {
+	fmt.Fprintf(e.stdout, "url: %s (method: %s)\n", oneLine(doc.InputURL, 300), doc.Method)
+	if doc.FinalURL != "" && doc.FinalURL != doc.InputURL {
+		fmt.Fprintf(e.stdout, "  final url: %s\n", oneLine(doc.FinalURL, 300))
+	}
+	if doc.RobotsBlocked {
+		fmt.Fprintln(e.stdout, "  robots.txt disallowed active fetch")
+	}
+	if len(doc.Boards) == 0 {
+		fmt.Fprintln(e.stdout, "\nno board resolved")
+	} else {
+		fmt.Fprintf(e.stdout, "\nresolved board(s) (%d):\n", len(doc.Boards))
+		for _, b := range doc.Boards {
+			state := "new"
+			if b.Watched {
+				state = "watched"
+			}
+			fmt.Fprintf(e.stdout, "  %s  %s  %s  [%s]\n", b.ATS, b.Token, oneLine(b.Company, 160), state)
+			if b.AddCommand != "" {
+				fmt.Fprintf(e.stdout, "      %s\n", b.AddCommand)
+			}
+		}
+	}
+	if len(doc.Notes) > 0 {
+		fmt.Fprintln(e.stdout, "\nnotes:")
+		for _, n := range doc.Notes {
+			fmt.Fprintf(e.stdout, "  - %s\n", oneLine(n, 300))
+		}
+	}
 }
 
 // discoverSite is `watchlist discover --site DOMAIN`: it inspects a company
