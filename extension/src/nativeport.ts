@@ -283,11 +283,18 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
     });
   }
 
-  function attempt(msg: object, op: string, retried: boolean, timeoutMs?: number): Promise<unknown> {
+  function attempt(msg: object, op: string, retried: boolean, timeoutMs?: number, deadlineAt?: number): Promise<unknown> {
+    // A closed transport sends nothing, not even through spawn while backoff is engaged.
+    if (closed) return Promise.reject(new PortError("native port closed", "closed"));
     if (failures > 0 && now() < retryAt) return opts.spawn(msg, timeoutMs);
+    const limit = callDeadline(timeoutMs);
+    const deadline = deadlineAt ?? now() + limit;
     return enqueue(msg, timeoutMs).catch(e => {
       if (!retried && e instanceof PortError && e.kind === "disconnect" && READ_ONLY_OPS.has(op)) {
-        return attempt(msg, op, true, timeoutMs);
+        // The retry gets what is left of the caller's deadline, never a fresh one.
+        const left = deadline - now();
+        if (left <= 0) throw new PortError(`native call timed out after ${limit} ms`, "timeout");
+        return attempt(msg, op, true, left, deadline);
       }
       throw e;
     });

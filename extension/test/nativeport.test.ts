@@ -1848,3 +1848,61 @@ describe("port transport: tombstone cap and spawn backoff", () => {
     });
   });
 });
+
+
+describe("port transport: review fixes for tombstone abandonment (#155)", () => {
+  function timedRig() {
+    const spawned: { msg: { op: string }; timeoutMs?: number }[] = [];
+    let clock = 0;
+    let port: FakePort | undefined;
+    const t = createPortTransport({
+      connect: () => (port = new FakePort()),
+      spawn: async (m, timeoutMs) => { spawned.push({ msg: m as { op: string }, timeoutMs }); return { via: "spawn" }; },
+      callTimeoutMs: 5_000,
+      maxTombstones: 1,
+      backoff: [1000, 2000, 4000],
+      now: () => clock,
+    });
+    return { t, spawned, port: () => port, advance: (ms: number) => { clock += ms; } };
+  }
+
+  test("a close after abandonment rejects new calls as closed instead of spawning them", async () => {
+    const { t, spawned } = timedRig();
+    const put = outcome(t({ op: "put" }, 20));
+    await new Promise(r => setTimeout(r, 40)); // the written put times out: one tombstone abandons the port, backoff on
+    expect((await put).ok).toBe(false);
+    t.close();
+    const after = await outcome(t({ op: "put" }));
+    expect(after.ok).toBe(false);
+    expect(after.ok ? "" : (after.e as PortError).kind).toBe("closed");
+    expect(spawned).toEqual([]);
+  });
+
+  test("a live read retried after abandonment keeps the rest of its original deadline", async () => {
+    const { t, spawned, advance } = timedRig();
+    const put = outcome(t({ op: "put" }, 20));
+    const get = outcome(t({ op: "get" }, 200));
+    await settle();
+    advance(150); // 150 ms of the read's 200 ms budget pass before the put's timer fires
+    await new Promise(r => setTimeout(r, 40));
+    await put;
+    const g = await get;
+    expect(g.ok).toBe(true);
+    expect(spawned.map(s => s.msg.op)).toEqual(["get"]);
+    expect(spawned[0]!.timeoutMs).toBe(50);
+  });
+
+  test("a live read whose deadline already passed fails as a timeout rather than retrying", async () => {
+    const { t, spawned, advance } = timedRig();
+    const put = outcome(t({ op: "put" }, 20));
+    const get = outcome(t({ op: "get" }, 100));
+    await settle();
+    advance(150);
+    await new Promise(r => setTimeout(r, 40));
+    await put;
+    const g = await get;
+    expect(g.ok).toBe(false);
+    expect(g.ok ? "" : (g.e as PortError).kind).toBe("timeout");
+    expect(spawned).toEqual([]);
+  });
+});
