@@ -75,6 +75,63 @@ export function findSubmitTarget(
 }
 
 /**
+ * Read visible text from a DOM node without falling back to `textContent` when `innerText` is
+ * supported (even if `innerText` is `""`, e.g. when all markup is hidden).
+ * Minimal fake DOMs in unit tests that omit `innerText` fall back to `textContent`.
+ */
+export function visibleText(node: { innerText?: unknown; textContent?: unknown } | null | undefined): string {
+  if (!node) return "";
+  if ("innerText" in node && typeof node.innerText === "string") return node.innerText;
+  return typeof node.textContent === "string" ? node.textContent : "";
+}
+
+/** Collect the top document and any accessible same-origin child iframe documents without duplicates. */
+export function collectSameOriginDocuments(
+  topDoc: Document,
+  roots: readonly ParentNode[] = [],
+): Document[] {
+  const docs: Document[] = [];
+  const seen = new Set<Document>();
+  const add = (doc: Document | null | undefined): void => {
+    if (!doc || seen.has(doc)) return;
+    seen.add(doc);
+    docs.push(doc);
+  };
+  add(topDoc);
+  for (const r of roots) {
+    if (r && r.nodeType === 9) add(r as Document);
+  }
+  const queue: ParentNode[] = [topDoc, ...roots];
+  const visitedRoots = new Set<ParentNode>();
+  let steps = 0;
+  while (queue.length > 0 && steps < 64) {
+    const r = queue.shift()!;
+    if (!r || visitedRoots.has(r)) continue;
+    visitedRoots.add(r);
+    steps++;
+    let frames: Element[];
+    try {
+      frames = Array.from(r.querySelectorAll?.("iframe, frame") ?? []);
+    } catch {
+      continue;
+    }
+    for (const frame of frames) {
+      let childDoc: Document | null = null;
+      try {
+        childDoc = (frame as HTMLIFrameElement).contentDocument;
+      } catch {
+        continue;
+      }
+      if (childDoc && !seen.has(childDoc)) {
+        add(childDoc);
+        queue.push(childDoc);
+      }
+    }
+  }
+  return docs;
+}
+
+/**
  * Return the clicked submit target's ownerDocument and its enclosing same-origin ancestor
  * documents up to `topDoc`, excluding unrelated sibling iframes.
  */
