@@ -53,11 +53,11 @@
 // would let the reconciler age out what it did not reach. Every call of a
 // board, search or detail, is spaced at least a second apart.
 //
-// Windowed. With posted_within_days the listing is by design only the
-// postings Dice dated inside that window: a posting that ages out of it is not
-// closed. Such a board reports Stats.Windowed, and the run holds what it stops
-// listing for a while instead of closing it. Without it the listing is the
-// search's whole answer, reconciled like any board.
+// Windowed. Dice's search results move between runs even when the read is not
+// short, causing postings to drop out temporarily and come back later. Every
+// Dice board therefore reports Stats.Windowed = true, regardless of
+// posted_within_days, so the run holds absent postings under the window rule
+// instead of closing them after OrdinaryHold.
 //
 // Details. The summary is cut at ~500 characters, so a posting's text is its
 // get_job_details description. Dice asks clients not to fetch details for
@@ -148,7 +148,7 @@ func capFor(b sources.Board) (int, error) {
 //
 //	location            one place ("Austin, TX"); "Remote" is refused (Dice ignores it)
 //	radius_miles        one integer 1..500, sent as radius + radius_unit "mi"; needs location
-//	posted_within_days  one of 1, 3, 7 (ONE, THREE, SEVEN); makes the listing windowed
+//	posted_within_days  one of 1, 3, 7 (ONE, THREE, SEVEN)
 //	workplace_type      remote, on-site, hybrid (one or more, a union)
 //	employment_type     fulltime, contracts, parttime, third_party, internship (a union)
 //	employer_type       direct_hire, recruiter, other (a union)
@@ -221,8 +221,9 @@ type Stats struct {
 	// Unanswered rows' detail call failed transiently (srcutil.DetailMisses): a
 	// stored one was returned as stored, a new one left for a later run.
 	Unanswered int `json:"unanswered,omitempty"`
-	// Windowed is set when the board's listing is only a recency window
-	// (posted_within_days), not the search's whole word.
+	// Windowed is always true for Dice boards: search results shift between
+	// runs, so absent postings are held under the window rule regardless of
+	// posted_within_days.
 	Windowed bool `json:"windowed,omitempty"`
 }
 
@@ -377,7 +378,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, fmt.Errorf("dice %q: %w", b.Token, err)
 	}
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
-	st := Stats{Windowed: q.windowed}
+	st := Stats{Windowed: true}
 	bad := srcutil.NewRows(ctx, b, 0)
 	var rows []listed
 	have := map[string]bool{}

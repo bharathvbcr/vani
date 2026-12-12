@@ -34,7 +34,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
-	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 )
 
 const (
@@ -1240,9 +1239,11 @@ func ValidBoard(b sources.Board) error {
 		posting.Gem, posting.SmartRecruiters, posting.IBM, posting.Avature, posting.DEShaw, posting.Atlassian, posting.Meta, posting.Jobvite, posting.OracleHCM,
 		posting.Rippling, posting.Workable, posting.Recruitee, posting.Pinpoint, posting.BambooHR, posting.Personio,
 		posting.TikTok, posting.TalentBrew, posting.Feed, posting.Page, posting.Breezy, posting.Teamtailor, posting.HireHive, posting.HiBob, posting.Manatal,
-		posting.Himalayas, posting.RemoteOK, posting.ZipRecruiter, posting.Adzuna, posting.Dice:
+		posting.Himalayas, posting.RemoteOK, posting.Adzuna, posting.Dice:
+	case posting.ZipRecruiter:
+		return fmt.Errorf("board ats %q is not one of the active scheduled boards (ZipRecruiter polling is retired; use `vani jobs ingest` instead)", b.ATS)
 	default:
-		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, fd, pg, bz, tm, hv, hb, mt, jv, mn, hm, ro, zr, ad, dc", b.ATS)
+		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, fd, pg, bz, tm, hv, hb, mt, jv, mn, hm, ro, ad, dc", b.ATS)
 	}
 	if strings.TrimSpace(b.Token) == "" {
 		return fmt.Errorf("board (%s) has an empty token", b.ATS)
@@ -1368,15 +1369,6 @@ func ValidBoard(b sources.Board) error {
 	}
 	if b.ATS == posting.RemoteOK && b.Token != remoteok.Token {
 		return fmt.Errorf("board (%s) token %q must be %s", b.ATS, b.Token, remoteok.Token)
-	}
-	if b.ATS == posting.ZipRecruiter {
-		// One MCP server on a fixed host; the token only names the board.
-		if b.Token != ziprecruiter.Token {
-			return fmt.Errorf("board (%s) token %q must be %s", b.ATS, b.Token, ziprecruiter.Token)
-		}
-		if err := ziprecruiter.CheckFilters(b.Filters); err != nil {
-			return fmt.Errorf("ziprecruiter board: %w", err)
-		}
 	}
 	if b.ATS == posting.Dice {
 		// One MCP server on a fixed host; the token only names the board.

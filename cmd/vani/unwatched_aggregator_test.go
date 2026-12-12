@@ -66,7 +66,7 @@ func TestSourceLineNamesJobBoards(t *testing.T) {
 func TestAggregatorReasonPointsAtTheWayIn(t *testing.T) {
 	for host, want := range map[string]string{
 		"www.dice.com":         "--ats dc",
-		"www.ziprecruiter.com": "--ats zr",
+		"www.ziprecruiter.com": "vani jobs ingest",
 		"www.indeed.com":       "skills/indeed-to-vani",
 		"uk.indeed.com":        "skills/indeed-to-vani",
 		"www.linkedin.com":     "needs a signed-in browser",

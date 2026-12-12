@@ -114,6 +114,7 @@ and work while a run holds the ledger.
   yet is skipped with an `overlay not drawn:` line (`skipped` in `--json`); the same flag given
   explicitly fails instead. `=0` turns one off. Do not answer for the owner.
 - `vani version` prints the build and `vani config check` validates the config.
+- `vani source verify ad` runs an opt-in live contract check against Adzuna (decoding, past-last-page behaviour, `count` drift, and `redirect_url` stability) using the configured Adzuna credentials and writes nothing.
 - `vani track list|show`, `vani lca lookup`, `vani employer lookup`, `vani kbmatch status`
   and `vani semantic status` print smaller reports.
 

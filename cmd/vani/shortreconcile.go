@@ -52,7 +52,19 @@ func (w *wired) reconcileBoard(ctx context.Context, rec *pipeline.Reconciler, b 
 		if f.BadRows > 0 {
 			w.warnf("board %s/%s: %d row(s) could not be read; the board's listing is a window, so what it leaves out is held and then closes as any posting that leaves the window does", b.ATS, b.Token, f.BadRows)
 		}
-		return rec.ReconcileWindow(ctx, b, listed, now)
+		sum, err := rec.ReconcileWindow(ctx, b, listed, now)
+		if err == nil && sum.UnreadableDead > 0 {
+			// A board that transitioned from non-windowed unreadable-row holds
+			// (e.g., Himalayas) to windowed folding closes those held postings
+			// as expected window closures rather than a one-time mass-death
+			// failure.
+			n := sum.UnreadableDead
+			sum.ShortDead += n
+			sum.MassDead = max(0, sum.MassDead-n)
+			sum.UnreadableDead = 0
+			w.warnf("board %s/%s: %d posting(s) previously held by unreadable rows closed as expected under windowed folding", b.ATS, b.Token, n)
+		}
+		return sum, err
 	}
 	if f.BadRows > 0 {
 		// Rows it could not read may be postings the ledger holds: this listing

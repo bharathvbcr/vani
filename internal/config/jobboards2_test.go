@@ -12,41 +12,16 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 )
 
-// ZipRecruiter is a job board read through its MCP server: a fixed host and
-// token, one board a watchlist, at least one search, and only the filters its
-// adapter verified, with their values checked here as the adapter checks them.
+// ZipRecruiter scheduled polling is retired: ValidBoard refuses zr boards
+// with a clear message pointing to `vani jobs ingest`.
 func TestZipRecruiterBoard(t *testing.T) {
-	zr := sources.Board{ATS: posting.ZipRecruiter, Token: "ziprecruiter", Company: "ZipRecruiter", Search: "machine learning engineer",
-		Filters: map[string][]string{"location": {"Austin, TX"}, "country": {"US"}, "posted_within_days": {"3"}, "location_type": {"remote", "hybrid"}}}
-	if err := ValidBoard(zr); err != nil {
-		t.Fatal(err)
+	zr := sources.Board{ATS: posting.ZipRecruiter, Token: "ziprecruiter", Company: "ZipRecruiter", Search: "machine learning engineer"}
+	err := ValidBoard(zr)
+	if err == nil || !strings.Contains(err.Error(), "vani jobs ingest") || !strings.Contains(err.Error(), "retired") {
+		t.Fatalf("ValidBoard(zr) = %v, want retired error pointing to vani jobs ingest", err)
 	}
-	if h, ok := BoardHost(zr); !ok || h != "api.ziprecruiter.com" {
-		t.Fatalf("BoardHost = %q %v", h, ok)
-	}
-	if !SingleBoardATS(posting.ZipRecruiter) {
-		t.Fatal("zr must be a single-board system")
-	}
-	for name, bad := range map[string]struct {
-		b    sources.Board
-		want string
-	}{
-		"other token":       {with(zr, func(b *sources.Board) { b.Token = "zip" }), "must be ziprecruiter"},
-		"no search":         {with(zr, func(b *sources.Board) { b.Search = "" }), "needs at least one search"},
-		"unknown filter":    {with(zr, func(b *sources.Board) { b.Filters["salary_min"] = []string{"100000"} }), "not one of"},
-		"bad country":       {with(zr, func(b *sources.Board) { b.Filters["country"] = []string{"GB"} }), "country"},
-		"two locations":     {with(zr, func(b *sources.Board) { b.Filters["location"] = []string{"Austin, TX", "Dallas, TX"} }), "location"},
-		"bad posted":        {with(zr, func(b *sources.Board) { b.Filters["posted_within_days"] = []string{"0"} }), "posted_within_days"},
-		"bad location type": {with(zr, func(b *sources.Board) { b.Filters["location_type"] = []string{"moon"} }), "location_type"},
-		"host":              {with(zr, func(b *sources.Board) { b.Host = "evil.example.com" }), "host applies"},
-		"max postings":      {with(zr, func(b *sources.Board) { b.MaxPostings = 10 }), "applies to wd, oc, ad, dc and hm only"},
-	} {
-		if err := ValidBoard(bad.b); err == nil || !strings.Contains(err.Error(), bad.want) {
-			t.Errorf("%s: got %v, want an error containing %q", name, err, bad.want)
-		}
-	}
-	if err := ValidBoard(sources.Board{ATS: "zz", Token: "x"}); err == nil || !strings.Contains(err.Error(), " zr") {
-		t.Errorf("the unknown-code message does not list zr: %v", err)
+	if err := ValidBoard(sources.Board{ATS: "zz", Token: "x"}); err == nil || strings.Contains(err.Error(), " zr") {
+		t.Errorf("the unknown-code message should not list retired zr: %v", err)
 	}
 }
 

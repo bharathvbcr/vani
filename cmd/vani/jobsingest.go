@@ -348,7 +348,7 @@ func aggregatorReason(host string) string {
 	case under("dice.com"):
 		return host + "'s pages are not read on a schedule; Vani searches Dice through its job-search server instead: vani watchlist add --ats dc --token dice --company Dice --search TERM --allow-host"
 	case under("ziprecruiter.com"):
-		return host + "'s pages are not read on a schedule; Vani searches ZipRecruiter through its job-search server instead: vani watchlist add --ats zr --token ziprecruiter --company ZipRecruiter --search TERM --allow-host"
+		return host + "'s pages are not read on a schedule (scheduled ZipRecruiter polling is retired); save postings manually with vani jobs ingest instead"
 	case under("indeed.com"):
 		return host + " needs a signed-in browser; Vani cannot search it on its own. Indeed's Claude connector can, through skills/indeed-to-vani"
 	}

@@ -101,8 +101,8 @@ func TestPagingToTotalPagesNotPast(t *testing.T) {
 	if f.count("get_job_details") != 250 {
 		t.Fatalf("detail calls = %d", f.count("get_job_details"))
 	}
-	if st.Windowed {
-		t.Fatal("a board without posted_within_days reported a windowed listing")
+	if !st.Windowed {
+		t.Fatal("a Dice board without posted_within_days must still report a windowed listing")
 	}
 }
 
