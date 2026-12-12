@@ -140,6 +140,9 @@ type Stats struct {
 	// (srcutil.DetailMisses): a stored one was returned as stored, a new one
 	// was left for a later run like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad positions returned a malformed detail row and were skipped via
+	// Rows.Bad when a BadRowSink was installed.
+	Bad int `json:"bad,omitempty"`
 	// Short is the positions the board's searches counted and did not list,
 	// within the allowance that keeps a search (shortfall), summed over its
 	// search terms and never below zero per term. Set only when List succeeds.
@@ -381,7 +384,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("eightfold %q: %w", b.Token, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -662,20 +665,20 @@ func (s *source) detail(ctx context.Context, a api, host, domain string, l listi
 		d.WorkLocationOption = l.work // v2 answers it on the search row, null on the detail
 	}
 	if d.ID.String() != id {
-		return posting.Posting{}, fmt.Errorf("%w: details are for position %q", ErrShape, d.ID.String())
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: details are for position %q", ErrShape, d.ID.String()))
 	}
 	key, err := posting.EightfoldKey(domain, id)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.MarkBadRow(err)
 	}
 	title := srcutil.Title(d.Name)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty name", ErrShape)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: empty name", ErrShape))
 	}
 	// The posting URL must be the careers site's own page for this position.
 	u := "https://" + host + "/careers/job/" + id
 	if d.PublicURL != "" && d.PublicURL != u {
-		return posting.Posting{}, fmt.Errorf("%w: publicUrl %q is not %s", ErrShape, d.PublicURL, u)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: publicUrl %q is not %s", ErrShape, d.PublicURL, u))
 	}
 	company := b.Company
 	if company == "" {
