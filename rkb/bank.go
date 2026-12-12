@@ -512,6 +512,9 @@ func loadResumeErr(p string) (*Composed, []string) {
 		}
 		var errs []string
 		errs = append(errs, validateMetaStyle(c.Meta.Style)...)
+		if err := validateOutputBasename(c.Meta.OutputBasename); err != nil {
+			errs = append(errs, err.Error())
+		}
 		for si, s := range c.Sections {
 			if s == nil {
 				errs = append(errs, fmt.Sprintf("section %d is null", si+1))
@@ -534,6 +537,9 @@ func loadResumeErr(p string) (*Composed, []string) {
 	}
 	var sel Selection
 	if err := json.Unmarshal(raw, &sel); err != nil {
+		return nil, []string{fmt.Sprintf("%s: %v", p, err)}
+	}
+	if err := validateOutputBasename(sel.Meta.OutputBasename); err != nil {
 		return nil, []string{fmt.Sprintf("%s: %v", p, err)}
 	}
 	return composeErr(p, &sel)
@@ -592,6 +598,9 @@ func composeErr(selPath string, sel *Selection) (*Composed, []string) {
 	groups, gerr := loadGroups()
 	var errs []string
 	errs = append(errs, validateMetaStyle(sel.Meta.Style)...)
+	if err := validateOutputBasename(sel.Meta.OutputBasename); err != nil {
+		errs = append(errs, err.Error())
+	}
 	c := &Composed{Composed: true, Selection: selPath, BankPath: bp, BankSHA: bank.guard.sha, Meta: sel.Meta}
 
 	// header: a name in bank.headers, or inline
@@ -870,11 +879,59 @@ func (c *Composed) paper() string {
 	return p
 }
 
-func (c *Composed) basename(selPath string) string {
-	if c.Meta.OutputBasename != "" {
-		return c.Meta.OutputBasename
+// validateBasenameStem verifies that name is a single safe filename stem
+// without path separators, parent traversal segments, volume prefixes, or NUL
+// bytes.
+func validateBasenameStem(name, field string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("%s must not be empty or whitespace-only", field)
 	}
-	return strings.TrimSuffix(filepath.Base(selPath), filepath.Ext(selPath))
+	if strings.ContainsRune(name, '\x00') {
+		return fmt.Errorf("%s must not contain NUL bytes", field)
+	}
+	if strings.ContainsAny(name, "/\\") || strings.ContainsRune(name, os.PathSeparator) {
+		return fmt.Errorf("%s %q must not contain path separators", field, name)
+	}
+	if filepath.VolumeName(name) != "" || (len(name) >= 2 && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')) && name[1] == ':') {
+		return fmt.Errorf("%s %q must not contain a volume name", field, name)
+	}
+	if name == "." || name == ".." {
+		return fmt.Errorf("%s %q must not be '.' or '..'", field, name)
+	}
+	if filepath.Base(name) != name || filepath.Clean(name) != name {
+		return fmt.Errorf("%s %q must be a single safe filename stem", field, name)
+	}
+	return nil
+}
+
+// validateOutputBasename validates meta.output_basename when non-empty.
+func validateOutputBasename(name string) error {
+	if name == "" {
+		return nil
+	}
+	return validateBasenameStem(name, "meta.output_basename")
+}
+
+func (c *Composed) basenameErr(selPath string) (string, error) {
+	if c.Meta.OutputBasename != "" {
+		if err := validateBasenameStem(c.Meta.OutputBasename, "meta.output_basename"); err != nil {
+			return "", err
+		}
+		return c.Meta.OutputBasename, nil
+	}
+	stem := strings.TrimSuffix(filepath.Base(selPath), filepath.Ext(selPath))
+	if err := validateBasenameStem(stem, "output basename"); err != nil {
+		return "", err
+	}
+	return stem, nil
+}
+
+func (c *Composed) basename(selPath string) string {
+	base, err := c.basenameErr(selPath)
+	if err != nil {
+		die("%v", err)
+	}
+	return base
 }
 
 var styleKeyRe = regexp.MustCompile(`^--[a-zA-Z0-9-]+$`)

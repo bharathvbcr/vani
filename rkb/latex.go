@@ -117,7 +117,7 @@ func cmdLatex(a *args) {
 	sel := a.need(0, "resume")
 	c := loadResume(sel)
 	dir := a.get("out-dir", inRoot(cfg.LatexOutDir))
-	out := filepath.Join(dir, c.basename(sel)+".tex")
+	out := mustJoinSafeOutput(dir, c.basename(sel)+".tex")
 	writeFile(out, buildLatex(c, sel))
 	fmt.Printf("wrote %s\n", out)
 	if a.bools["compile"] {
@@ -134,7 +134,7 @@ func cmdLatex(a *args) {
 				die("pdflatex failed:\n%s", strings.Join(lines[max(0, len(lines)-25):], "\n"))
 			}
 		}
-		pdf := filepath.Join(outDir, strings.TrimSuffix(filepath.Base(out), ".tex")+".pdf")
+		pdf := mustJoinSafeOutput(outDir, strings.TrimSuffix(filepath.Base(out), ".tex")+".pdf")
 		targetP := expectedPages(c, sel)
 		fills, bullets, overMax, threeLine, probs := verifyPDF(pdf, c.paper(), targetP)
 		var pf []string

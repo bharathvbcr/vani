@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"html"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -452,9 +451,9 @@ func cmdRender(a *args) {
 		die("unregistered figure token(s): %s", strings.Join(sortedKeys(r.R.missing), ", "))
 	}
 	base := c.basename(sel)
-	writeFile(filepath.Join(out, base+".txt"), r.Text)
-	writeFile(filepath.Join(out, base+".ascii.txt"), toASCII(r.Text))
-	writeFile(filepath.Join(out, base+".html"), r.HTML)
+	writeFile(mustJoinSafeOutput(out, base+".txt"), r.Text)
+	writeFile(mustJoinSafeOutput(out, base+".ascii.txt"), toASCII(r.Text))
+	writeFile(mustJoinSafeOutput(out, base+".html"), r.HTML)
 	msg := fmt.Sprintf("wrote %s.{txt,ascii.txt,html} in %s (%d figures", base, out, len(r.R.used))
 	if len(r.R.unverified) > 0 {
 		msg += fmt.Sprintf(", %d NOT double-verified: %s", len(r.R.unverified), strings.Join(sortedKeys(r.R.unverified), ", "))
