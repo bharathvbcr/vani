@@ -28,8 +28,8 @@ struct HomeView: View {
                 // pipeline health has its own card below, so it is not repeated as a tile.
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                     jobTile(.new, "New roles", "sparkles", .blue, jobsReading) { $0.new }
-                    jobTile(.saved, "Saved", "bookmark.fill", .orange, jobsReading) { $0.saved }
-                    jobTile(.applied, "Applied", "paperplane.fill", .green, jobsReading) { $0.applied }
+                    jobTile(.saved, "Saved", "bookmark.fill", .saved, jobsReading) { $0.saved }
+                    jobTile(.applied, "Applied", "paperplane.fill", .applied, jobsReading) { $0.applied }
                     answersTile
                 }
                 TopRolesCard(jobs: jobs, savingKey: savingKey, save: save, open: open, showNew: { jobs.view = .new }, goJobs: { section = .jobs }, count: Self.topRoleCount)
@@ -154,9 +154,9 @@ extension PipelineHealth {
     /// The tint Home and Pipeline show this health in.
     var tint: Color {
         switch self {
-        case .healthy: .green
-        case .warning: .orange
-        case .problem: .red
+        case .healthy: .healthy
+        case .warning: .warning
+        case .problem: .problem
         }
     }
 }
@@ -217,10 +217,8 @@ private struct Card<Content: View, Trailing: View>: View {
             }
             content
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
+        .cardStyle(padding: 16)
     }
 }
 

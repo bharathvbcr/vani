@@ -540,9 +540,8 @@ struct Panel<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline)
             VStack(alignment: .leading, spacing: 6) { content }
-                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                .cardStyle(padding: 12)
         }
     }
 }

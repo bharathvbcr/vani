@@ -72,7 +72,7 @@ struct AuditView: View {
         if let err = model.loadError {
             Message(title: "The audit could not be read", detail: err, button: "Try Again") { Task { await model.start() } }
         } else if model.loading, model.session == nil {
-            ProgressView("Drawing this week's postings…").padding(40)
+            ProgressView("Drawing this week's postings…").paneColumn(maxWidth: 760)
         } else if let s = model.session {
             if s.picks.isEmpty {
                 Message(title: "Nothing to audit", detail: "Every posting in the scored and dropped pools has an answer already.", button: "Check Again") { Task { await model.start() } }
@@ -82,7 +82,7 @@ struct AuditView: View {
                 Cards(session: s, seed: model.seed)
             }
         } else {
-            ProgressView().padding(40)
+            ProgressView().paneColumn(maxWidth: 760)
         }
     }
 }
@@ -94,12 +94,12 @@ private struct Message: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.title3).fontWeight(.semibold)
-            Text(detail).foregroundStyle(.secondary).textSelection(.enabled).multilineTextAlignment(.center)
+            Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
             Button(button, action: action)
         }
-        .padding(40)
+        .paneColumn(maxWidth: 760)
     }
 }
 
@@ -109,7 +109,7 @@ private struct Done: View {
     let again: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Audit done").font(.title3).fontWeight(.semibold)
             Text("\(session.answered) answered" + (seed.map { " (draw \($0))" } ?? ""))
                 .foregroundStyle(.secondary)
@@ -120,7 +120,7 @@ private struct Done: View {
             }
             Button("Check for More", action: again)
         }
-        .padding(40)
+        .paneColumn(maxWidth: 760)
     }
 }
 
@@ -168,8 +168,7 @@ private struct Cards: View {
             Text("Would you apply to this posting? Vani's own reading is hidden so it cannot sway you.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(20)
-        .frame(maxWidth: 760, maxHeight: .infinity, alignment: .topLeading)
+        .paneColumn(maxWidth: 760, fillHeight: true)
     }
 }
 

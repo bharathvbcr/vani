@@ -1297,11 +1297,11 @@ private struct JobList: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let warning {
-                // The same yellow-triangle label Insights shows for this warning.
+                // The same warning-triangle label Insights shows for this warning.
                 Label {
                     Text(verbatim: warning)
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 .font(.caption)
                 .lineLimit(2)
@@ -1326,7 +1326,7 @@ private struct JobList: View {
                             .help("The list is capped at \(page.shown) roles; \(page.total) match. Search or filter to see the rest.")
                     }
                     if page.torn == true {
-                        StatePill(symbol: "arrow.triangle.2.circlepath", text: "A run is writing: refresh soon", tint: .yellow)
+                        StatePill(symbol: "arrow.triangle.2.circlepath", text: "A run is writing: refresh soon", tint: .warning)
                     }
                 }
             }
@@ -1352,7 +1352,7 @@ private struct JobList: View {
                     Text(verbatim: String(err.prefix(180)))
                         .lineLimit(2)
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 .help(err)
             }
@@ -2778,15 +2778,6 @@ private struct StatePill: View {
     }
 }
 
-extension View {
-    /// The rounded secondary card Home uses.
-    func cardStyle(padding: CGFloat = 14) -> some View {
-        self.padding(padding)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
-    }
-}
-
 private struct JobBadge: View {
     let mark: JobMark?
 
@@ -2821,8 +2812,8 @@ private struct JobBadge: View {
 
     static func tint(for mark: JobMark) -> Color {
         switch mark {
-        case .saved: .yellow
-        case .applied: .green
+        case .saved: .saved
+        case .applied: .applied
         case .hidden: .gray
         }
     }
