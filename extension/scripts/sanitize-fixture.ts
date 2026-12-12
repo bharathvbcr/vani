@@ -81,15 +81,70 @@ const CREDIT_CARD_RE = /\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6011)[ -]?\d{4}[ -]?\
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const PHONE_RE = /(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)/g;
 
-// An attribute name starts after whitespace, a quote or the tag's own name, never after "-" or ":": `\b` alone lets
-// "value" match inside "data-value" or "aria-value", which read (and cleared) the wrong attribute.
-const ATTR_START = String.raw`(?<![\w:-])`;
+interface TagAttr {
+  /** Lower-cased attribute name. */
+  name: string;
+  /** Raw value text, or null for a bare attribute with no "=". */
+  value: string | null;
+  /** Offsets of the whole attribute (name through value and closing quote) within the tag. */
+  start: number;
+  end: number;
+}
+
+// Tokenizes a start tag's attributes the way an HTML parser does: a quoted value is consumed whole, so text inside
+// one attribute's value (title="pick type=radio", data-x="value=1") is never read as another attribute. A regex
+// that searched the raw tag for `type=` or `value=` matched inside such quoted text and gave a text input the
+// choice-input exemption, leaving its personal value in the fixture.
+function parseTagAttrs(tag: string): TagAttr[] {
+  const attrs: TagAttr[] = [];
+  const n = tag.length;
+  const isSpace = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
+  let i = 0;
+  if (tag[i] === "<") {
+    i++;
+    while (i < n && !isSpace(tag[i]!) && tag[i] !== "/" && tag[i] !== ">") i++;
+  }
+  while (i < n) {
+    while (i < n && (isSpace(tag[i]!) || tag[i] === "/")) i++;
+    if (i >= n || tag[i] === ">") break;
+    const start = i;
+    // The first character is taken unconditionally (an HTML parser keeps a leading "=" in the name), so the loop
+    // always advances.
+    i++;
+    while (i < n && !isSpace(tag[i]!) && tag[i] !== "/" && tag[i] !== ">" && tag[i] !== "=") i++;
+    const name = tag.slice(start, i).toLowerCase();
+    let j = i;
+    while (j < n && isSpace(tag[j]!)) j++;
+    if (tag[j] !== "=") {
+      attrs.push({ name, value: null, start, end: i });
+      continue;
+    }
+    j++;
+    while (j < n && isSpace(tag[j]!)) j++;
+    const q = tag[j];
+    if (q === '"' || q === "'") {
+      const close = tag.indexOf(q, j + 1);
+      const valueEnd = close < 0 ? n : close;
+      attrs.push({ name, value: tag.slice(j + 1, valueEnd), start, end: close < 0 ? n : close + 1 });
+      i = close < 0 ? n : close + 1;
+    } else {
+      let k = j;
+      while (k < n && !isSpace(tag[k]!) && tag[k] !== ">") k++;
+      attrs.push({ name, value: tag.slice(j, k), start, end: k });
+      i = k;
+    }
+  }
+  return attrs;
+}
+
+/** The first attribute named `name` (as a browser keeps the first of duplicates), read quote-aware. */
+function findAttr(tag: string, name: string): TagAttr | undefined {
+  const want = name.toLowerCase();
+  return parseTagAttrs(tag).find(a => a.name === want);
+}
 
 function attrValue(tag: string, name: string): string | null {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`${ATTR_START}${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>"'=]+))`, "i");
-  const m = tag.match(re);
-  return m ? (m[1] ?? m[2] ?? m[3] ?? "") : null;
+  return findAttr(tag, name)?.value ?? null;
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -229,7 +284,8 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
       const val = attrValue(tag, "value");
       if (val !== null && val.length > 0) {
         stats.valuesCleared++;
-        return tag.replace(/(?<![\w:-])value\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, 'value=""');
+        const attr = findAttr(tag, "value")!;
+        return `${tag.slice(0, attr.start)}value=""${tag.slice(attr.end)}`;
       }
     }
     return tag;

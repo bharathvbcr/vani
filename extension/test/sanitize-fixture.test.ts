@@ -254,6 +254,51 @@ describe("sanitize-fixture attribute-name boundaries", () => {
     expect(res.html).toContain('value="on"');
     expect(res.stats.valuesCleared).toBe(0);
   });
+
+  test("attribute text inside another attribute's quoted value is not read as an attribute", () => {
+    // A title that mentions type=radio must not grant the choice-input exemption to a text input.
+    const fakeType = `<form><input title="pick type=radio" name="full_name" value="Jane Candidate"></form>`;
+    expect(scanFixtureViolations(fakeType).some(v => v.kind === "pii")).toBe(true);
+    const a = sanitizeHtml(fakeType, { rejectViolations: false });
+    expect(a.html).not.toContain("Jane Candidate");
+    expect(a.html).toContain('title="pick type=radio"');
+    expect(a.stats.valuesCleared).toBe(1);
+    expect(a.violations).toEqual([]);
+
+    // A title that mentions value=... must neither hide the real value nor be the one rewritten.
+    const fakeValue = `<form><input type="text" title="value=x" name="full_name" value="Jane Candidate"></form>`;
+    expect(scanFixtureViolations(fakeValue).some(v => v.kind === "pii")).toBe(true);
+    const b = sanitizeHtml(fakeValue, { rejectViolations: false });
+    expect(b.html).not.toContain("Jane Candidate");
+    expect(b.html).toContain('title="value=x"');
+    expect(b.violations).toEqual([]);
+
+    // Single-quoted lookalikes too, and a real radio whose title mentions type=text keeps its value.
+    const singleQuoted = `<form><input title='type=checkbox' name='email' value='jane@private.invalid'></form>`;
+    const c = sanitizeHtml(singleQuoted, { rejectViolations: false });
+    expect(c.html).not.toContain("jane@private.invalid");
+    expect(c.violations).toEqual([]);
+    const realRadio = `<form><input title="type=text" type="radio" name="relocate" value="yes"></form>`;
+    const d = sanitizeHtml(realRadio);
+    expect(d.html).toContain('value="yes"');
+    expect(d.stats.valuesCleared).toBe(0);
+  });
+
+  test("the CLI does not write a personal value hidden behind a quoted type=radio lookalike", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-attr-quoted-"));
+    try {
+      const input = join(dir, "raw.html");
+      const out = join(dir, "out.html");
+      await writeFile(input, `<form><input title="type=radio" name="full_name" value="Jane Candidate"></form>`, "utf8");
+      const rc = await runCli(["--input", input, "--portal", "lever", "--out", out, "--manifest", join(dir, "manifest.json"), "--captured-at", "2026-12-11"]);
+      expect(rc).toBe(0);
+      const written = await readFile(out, "utf8");
+      expect(written).not.toContain("Jane Candidate");
+      expect(await runCli(["--check", out])).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("sanitize-fixture entity-encoded personal data", () => {
