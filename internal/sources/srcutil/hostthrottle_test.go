@@ -609,3 +609,82 @@ func TestHostBlocked(t *testing.T) {
 		t.Errorf("other host: %v", err)
 	}
 }
+
+// When 38 Workday tenant hosts return HTTP 429 during a run, HostThrottle
+// transitions the shared Workday family entry to hostBlocked after
+// maxInRunProbeFailures probes, leaves len(t.hosts) unaffected by Workday
+// hostnames, returns *RateLimitedError with noRequest: true for blocked
+// tenants, and does not let a /robots.txt 200 clear the family cooldown.
+func TestHostThrottleFamilyStormBlocksSharedEntryAndPreservesHostTable(t *testing.T) {
+	noWait(t)
+	noJitter(t)
+	clk := &fakeClock{t: t0}
+	th := NewHostThrottle(nil, clk.now)
+	run := WithHostThrottle(WithRunRetryBudget(t.Context(), RunRetryBudget), th)
+
+	f := newFakeHosts(always429)
+	totalTenants := 38
+	blockedCount := 0
+	for i := range totalTenants {
+		host := fmt.Sprintf("tenant%d.wd5.myworkdayjobs.com", i)
+		err := getFrom(boardCtx(run), f, host)
+		var rl *RateLimitedError
+		if !errors.As(err, &rl) {
+			t.Fatalf("tenant %d (%s): err %v, want *RateLimitedError", i, host, err)
+		}
+		if i > maxInRunProbeFailures {
+			if !rl.noRequest {
+				t.Errorf("tenant %d (%s): expected noRequest=true once family blocked", i, host)
+			}
+			blockedCount++
+		}
+	}
+	if blockedCount != totalTenants-1-maxInRunProbeFailures {
+		t.Fatalf("blockedCount %d, want %d", blockedCount, totalTenants-1-maxInRunProbeFailures)
+	}
+
+	th.mu.Lock()
+	hostTableLen := len(th.hosts)
+	famEntry := th.families["Workday"]
+	famPhase := hostOpen
+	if famEntry != nil {
+		famPhase = famEntry.phase
+	}
+	th.mu.Unlock()
+
+	if hostTableLen != 0 {
+		t.Errorf("len(th.hosts) = %d, want 0 (Workday tenants must not occupy host slots)", hostTableLen)
+	}
+	if famPhase != hostBlocked {
+		t.Errorf("Workday family phase = %v, want hostBlocked", famPhase)
+	}
+
+	// Only 1st tenant (maxAttempts + 1 stretch attempt = 6) + maxInRunProbeFailures (3) single probes should have hit the network.
+	totalRequests := 0
+	for i := range totalTenants {
+		totalRequests += f.count(fmt.Sprintf("tenant%d.wd5.myworkdayjobs.com", i))
+	}
+	wantRequests := (maxAttempts + 1) + maxInRunProbeFailures
+	if totalRequests != wantRequests {
+		t.Errorf("total Workday requests = %d, want %d (%d initial + %d probes)", totalRequests, wantRequests, maxAttempts+1, maxInRunProbeFailures)
+	}
+
+	// Cooldowns holds one "Workday" family entry, not 38 hostnames.
+	cds := th.Cooldowns()
+	if len(cds) != 1 || cds["Workday"].Runs != 1 {
+		t.Fatalf("cooldowns = %+v, want only Workday with Runs=1", cds)
+	}
+
+	// A /robots.txt 200 on a Workday host must not clear a family cooldown.
+	thProbe := NewHostThrottle(map[string]HostCooldown{
+		"Workday": {Runs: 1, Last: t0.Add(-time.Hour)},
+	}, clk.now)
+	probeCtx := WithHostThrottle(t.Context(), thProbe)
+	robotsDoer := newFakeHosts(func(string, int) srctest.Reply { return ok200 })
+	if _, err := GetBody(probeCtx, robotsDoer, "https://acme.wd5.myworkdayjobs.com/robots.txt"); err != nil {
+		t.Fatalf("/robots.txt failed: %v", err)
+	}
+	if c := thProbe.Cooldowns(); c["Workday"].Runs != 1 {
+		t.Fatalf("/robots.txt 200 cleared Workday family cooldown: %+v", c)
+	}
+}

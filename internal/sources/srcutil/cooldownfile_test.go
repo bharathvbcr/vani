@@ -268,3 +268,71 @@ func TestCooldownsAcrossRunsThroughTheFile(t *testing.T) {
 		t.Errorf("day 4: %d requests, cooldowns %v", f.count("ms.test"), got)
 	}
 }
+
+// Family cooldowns are stored in the optional "families" field of cooldown.json
+// v1, do not count toward maxThrottleHosts (64), round-trip cleanly alongside
+// 64 host entries, and legacy v1 files without "families" load with zero warnings.
+func TestCooldownsFamiliesRoundTripAndLegacyLoad(t *testing.T) {
+	p := cooldownPath(t)
+
+	// Legacy v1 file without "families" loads with zero warnings.
+	writeRaw(t, p, `{"version":1,"hosts":{"legacy.test":{"runs":2,"last":"2026-10-22T11:00:00Z"}}}`)
+	legacy, warn := LoadCooldowns(p, t0)
+	if warn != "" {
+		t.Fatalf("legacy v1 load warning %q, want none", warn)
+	}
+	if len(legacy) != 1 || legacy["legacy.test"].Runs != 2 {
+		t.Fatalf("legacy loaded %+v", legacy)
+	}
+
+	// 64 hosts + 3 families: families must not evict hosts or be evicted.
+	in := map[string]HostCooldown{}
+	for i := range maxThrottleHosts {
+		in[fmt.Sprintf("h%02d.test", i)] = HostCooldown{Runs: 1, Last: t0.Add(-time.Duration(i) * time.Minute)}
+	}
+	in["Workday"] = HostCooldown{Runs: 3, Last: t0.Add(-10 * time.Minute), Until: t0.Add(2 * time.Hour)}
+	in["Oracle HCM"] = HostCooldown{Runs: 2, Last: t0.Add(-20 * time.Minute)}
+	in["BambooHR"] = HostCooldown{Runs: 1, Last: t0.Add(-30 * time.Minute)}
+
+	if err := SaveCooldowns(p, in, t0); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"families"`) {
+		t.Fatalf("saved JSON missing families field:\n%s", raw)
+	}
+
+	got, warn := LoadCooldowns(p, t0)
+	if warn != "" {
+		t.Fatalf("reload warning %q, want none", warn)
+	}
+	if len(got) != maxThrottleHosts+3 {
+		t.Fatalf("loaded %d entries, want %d (%d hosts + 3 families)", len(got), maxThrottleHosts+3, maxThrottleHosts)
+	}
+	for _, fam := range []string{"Workday", "Oracle HCM", "BambooHR"} {
+		w := in[fam]
+		g, ok := got[fam]
+		if !ok || g.Runs != w.Runs || !g.Last.Equal(w.Last) || !g.Until.Equal(w.Until) {
+			t.Errorf("family %q = %+v (present %v), want %+v", fam, g, ok, w)
+		}
+	}
+	for i := range maxThrottleHosts {
+		h := fmt.Sprintf("h%02d.test", i)
+		if _, ok := got[h]; !ok {
+			t.Fatalf("host %q was evicted by family entries", h)
+		}
+	}
+
+	// Unknown family names in "families" are dropped with a warning.
+	writeRaw(t, p, `{"version":1,"hosts":{},"families":{"Workday":{"runs":1,"last":"2026-10-22T11:00:00Z"},"UnknownATS":{"runs":1,"last":"2026-10-22T11:00:00Z"}}}`)
+	got, warn = LoadCooldowns(p, t0)
+	if !strings.Contains(warn, "1 unusable or surplus") {
+		t.Errorf("unknown family warning %q, want unusable entry warning", warn)
+	}
+	if len(got) != 1 || got["Workday"].Runs != 1 {
+		t.Errorf("loaded %+v, want only Workday", got)
+	}
+}
