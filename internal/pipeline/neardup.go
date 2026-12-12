@@ -979,10 +979,15 @@ type empVec struct {
 	tail2 float64 // L2 norm of vec[empVecCheck2:] when len(vec) >= empVecMinPruneDim
 }
 
+// countryEmpBucket holds the employers that name one country. An employer
+// whose places name US states is filed under each of those states (byState)
+// and under each of its place keys (byKey, placeParse.keys); every other one
+// is countryWide.
 type countryEmpBucket struct {
 	all         []int
 	countryWide []int
 	byState     map[string][]int
+	byKey       map[string][]int
 }
 
 type empVecIndex struct {
@@ -1029,9 +1034,13 @@ func (idx *empVecIndex) add(ev empVec, p *placeParse) {
 		} else {
 			if cb.byState == nil {
 				cb.byState = map[string][]int{}
+				cb.byKey = map[string][]int{}
 			}
 			for _, st := range states {
 				cb.byState[st] = append(cb.byState[st], pos)
+			}
+			for _, k := range p.keys {
+				cb.byKey[k] = append(cb.byKey[k], pos)
 			}
 		}
 	}
@@ -1040,6 +1049,18 @@ func (idx *empVecIndex) add(ev empVec, p *placeParse) {
 // forEachCandidate visits every indexed employer vector that could possibly
 // satisfy placeFitOf(p, e) != placeConflict, deduplicating employers that
 // appear in multiple buckets via a generation stamp.
+//
+// It reads the fields placeFitOf reads, so for a board p that names a country
+// and a state the buckets cover each way placeFitOf can answer other than
+// placeConflict: placeEqual (byLoose), placeUnnamed (unnamed), placeCountry
+// (countryWide, or every employer of the country when p names no finer
+// place), placeRemoteFlag and placeSubset (every key of p is one of the
+// employer's, so its first is: byKey), and writtenAnotherWay's placeState and
+// placeArea (both sides naming states must share one: byState; an employer
+// naming none is countryWide). Every fit also needs a shared country. The
+// states are placeStateOf's, which can differ for the same place key (it
+// infers a state from letter case in a hyphenated code), so the key matches
+// are their own bucket rather than read through the states.
 func (idx *empVecIndex) forEachCandidate(p *placeParse, fn func(ev *empVec) bool) {
 	if len(idx.all) == 0 {
 		return
@@ -1102,6 +1123,9 @@ func (idx *empVecIndex) forEachCandidate(p *placeParse, fn func(ev *empVec) bool
 			continue
 		}
 		if !visit(cb.countryWide) {
+			return
+		}
+		if !visit(cb.byKey[p.keys[0]]) {
 			return
 		}
 		for _, st := range states {

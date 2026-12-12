@@ -24,6 +24,33 @@ var semanticPlaceVocab = []string{
 	"Toronto, Canada", "Toronto, ON", "Berlin, Germany", "Bengaluru, India", "Remote", "Remote - US",
 	"Remote - Europe", "Remote (Anywhere)", "Remote, Canada", "Remote - Americas", "Hybrid - Seattle, WA",
 	"Atlantis", "UnknownCity", "HQ", "United States, Washington, Redmond", "US-WA-Bellevue", "",
+	// Hyphenated codes whose first part reads as a state where the last does
+	// too, so the state placeStateOf infers depends on letter case while the
+	// place key (placeKeys folds case) does not.
+	"wa-Boston-MA", "WA-Boston-ma", "ma-Seattle-WA", "US-TX-Austin", "tx-Austin-US", "Boston, MA",
+}
+
+// caseVariant rewrites s in one of the letter cases a board or ATS writes it
+// in: as is, all upper, all lower, or with each letter's case flipped at random.
+func caseVariant(rng *rand.Rand, s string) string {
+	switch rng.IntN(5) {
+	case 0:
+		return strings.ToUpper(s)
+	case 1:
+		return strings.ToLower(s)
+	case 2:
+		b := []rune(s)
+		for i, r := range b {
+			if rng.IntN(2) == 0 {
+				b[i] = []rune(strings.ToUpper(string(r)))[0]
+			} else {
+				b[i] = []rune(strings.ToLower(string(r)))[0]
+			}
+		}
+		return string(b)
+	default:
+		return s
+	}
 }
 
 func randomPlaceText(rng *rand.Rand) string {
@@ -33,7 +60,7 @@ func randomPlaceText(rng *rand.Rand) string {
 	}
 	parts := make([]string, n)
 	for i := range parts {
-		parts[i] = semanticPlaceVocab[rng.IntN(len(semanticPlaceVocab))]
+		parts[i] = caseVariant(rng, semanticPlaceVocab[rng.IntN(len(semanticPlaceVocab))])
 	}
 	sep := []string{"; ", " | ", " or "}[rng.IntN(3)]
 	return strings.Join(parts, sep)
@@ -77,6 +104,28 @@ func TestEmpVecIndexVisitsEveryNonConflictingPlace(t *testing.T) {
 		}
 	}
 	t.Logf("visited %d of %d employer places (%d fit)", visited, total, fits)
+}
+
+// The review case on #391: the board's and the employer's first places fold to
+// the same place key, but the state placeStateOf infers from each differs by
+// letter case (MA against WA), so state buckets alone never meet. placeFitOf
+// calls it a subset; the index must visit it.
+func TestEmpVecIndexVisitsSamePlaceKeyWithDifferentInferredState(t *testing.T) {
+	b := parsePlace(posting.Posting{Location: "wa-Boston-MA"})
+	e := parsePlace(posting.Posting{Location: "WA-Boston-ma; Seattle, WA"})
+	if fit := placeFitOf(b, e); fit == placeConflict {
+		t.Fatalf("setup: placeFitOf = %v, want a fit", fit)
+	}
+	if bs, es := distinctStates(b.states), distinctStates(e.states); len(bs) == 0 || len(es) == 0 || sharesCountry(bs, es) {
+		t.Fatalf("setup: states %v and %v must be named and disjoint", bs, es)
+	}
+	var idx empVecIndex
+	idx.add(empVec{j: 0, place: e}, e)
+	seen := false
+	idx.forEachCandidate(b, func(*empVec) bool { seen = true; return true })
+	if !seen {
+		t.Fatalf("index skipped employer %q for board %q (fit %v)", e.hay, b.hay, placeFitOf(b, e))
+	}
 }
 
 // A visit that returns false stops the walk, whichever bucket it is in.
