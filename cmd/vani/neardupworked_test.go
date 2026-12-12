@@ -1089,8 +1089,11 @@ func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rep.WrongWayRepaired != 1 {
-			t.Fatalf("WrongWayRepaired = %d, want 1 (report %+v)", rep.WrongWayRepaired, rep)
+		if rep.WrongWayRepaired != 1 || rep.Written != 2 {
+			t.Fatalf("WrongWayRepaired=%d Written=%d, want 1, 2 (report %+v)", rep.WrongWayRepaired, rep.Written, rep)
+		}
+		if w.nearDup == nil || w.nearDup.WrongWayRepaired != 1 {
+			t.Fatalf("nearDup summary = %+v, want WrongWayRepaired=1", w.nearDup)
 		}
 		// Because readWorkedOn ran after RepairWrongWayFolds, empRep's current
 		// manual-triage reading was loaded into the owner-work state and
@@ -1117,6 +1120,122 @@ func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
 		gotJB, ok := led.Get(jbKey)
 		if !ok || gotJB.Status != posting.Duplicate {
 			t.Fatalf("jbKey = %v (%v), want Duplicate", gotJB.Status, ok)
+		}
+	})
+
+	t.Run("digested job-board copy carries over reading to repaired employer survivor", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = led.Close() })
+
+		const jbDig posting.Key = "pg:www-indeed-com-scrape:2"
+		jbDigPost := posting.Posting{Key: jbDig, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: jd}
+
+		// Unprotected Live job-board copy (jbKey), a Digested job-board copy
+		// (jbDig) with a current manual-triage reading, and an employer posting
+		// (empRep) wrong-way folded onto jbKey with DuplicateFromKey=Digested.
+		for _, ev := range []ledger.Event{
+			{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: posting.Live, Posting: &jbPost},
+			{V: ledger.SchemaVersion, At: t0, Key: jbDig, Status: posting.Digested, Posting: &jbDigPost},
+			{V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Live, Posting: &empRepPost},
+			{
+				V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Duplicate,
+				Annotations: map[string]string{
+					pipeline.DuplicateOfKey:   string(jbKey),
+					pipeline.DuplicateFromKey: string(posting.Digested),
+					pipeline.AnnDupMethod:     pipeline.DupMethodShingle,
+					pipeline.AnnDupScore:      "1.00",
+				},
+				Reason: "historical wrong-way fold",
+			},
+		} {
+			if err := led.Append(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Current manual-triage reading on the digested job-board copy.
+		rd := manualtriage.Reading{
+			Key:    jbDig,
+			Model:  rtSonnet,
+			At:     jobsT0,
+			Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(jbDigPost),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+			t.Fatal(err)
+		}
+
+		w := &wired{cfg: config.Default(), stateDir: state, led: led, warn: &bytes.Buffer{}}
+		rep, err := w.annotateNearDups(context.Background(), nil, t2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.WrongWayRepaired != 1 || rep.Written != 3 {
+			t.Fatalf("WrongWayRepaired=%d Written=%d, want 1, 3 (report %+v)", rep.WrongWayRepaired, rep.Written, rep)
+		}
+		if rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardKept != 0 {
+			t.Fatalf("report %+v, want DigestedBoardCarriedOver=1 DigestedBoardDuplicates=1 DigestedBoardKept=0", rep)
+		}
+		if w.nearDup == nil || w.nearDup.WrongWayRepaired != 1 || w.nearDup.DigestedBoardCarriedOver != 1 {
+			t.Fatalf("nearDup summary = %+v, want WrongWayRepaired=1 DigestedBoardCarriedOver=1", w.nearDup)
+		}
+		readings, err := manualtriage.Read(manualtriage.Dir(state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotReading, ok := readings[empRep]
+		if !ok {
+			t.Fatalf("empRep missing carried-over manual triage reading; readings=%v", readings)
+		}
+		if gotReading.Slots["role_fit"] != "partial_fit" || gotReading.Slots["seniority"] != "mid" {
+			t.Fatalf("empRep carried-over slots = %v, want role_fit=partial_fit seniority=mid", gotReading.Slots)
+		}
+		if gotRep, ok := led.Get(empRep); !ok || gotRep.Status != posting.Digested {
+			t.Fatalf("empRep = %v (%v), want Digested", gotRep.Status, ok)
+		}
+		if gotDig, ok := led.Get(jbDig); !ok || gotDig.Status != posting.Duplicate || gotDig.Annotations[pipeline.DuplicateOfKey] != string(empRep) {
+			t.Fatalf("jbDig = %v %v (%v), want Duplicate of %s", gotDig.Status, gotDig.Annotations, ok, empRep)
+		}
+	})
+
+	t.Run("repair error is recorded in nearDup summary", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = led.Close() })
+
+		for _, ev := range []ledger.Event{
+			{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: posting.Live, Posting: &jbPost},
+			{V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Live, Posting: &empRepPost},
+			{
+				V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Duplicate,
+				Annotations: map[string]string{pipeline.DuplicateOfKey: string(jbKey)},
+			},
+		} {
+			if err := led.Append(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		cctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		w := &wired{cfg: config.Default(), stateDir: state, led: led, warn: &bytes.Buffer{}}
+		rep, err := w.annotateNearDups(cctx, nil, t2)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		}
+		if w.nearDup == nil || !strings.Contains(w.nearDup.Note, "context canceled") {
+			t.Fatalf("nearDup summary = %+v, want Note containing context canceled", w.nearDup)
 		}
 	})
 
