@@ -1120,3 +1120,54 @@ describe("scanControls", () => {
     } finally { pg.end(); }
   });
 });
+
+describe("accessible tooltips and closed shadow live region", () => {
+  test(".overlay > .tip allows pointer events and .sr-only is defined in PAGE_CSS", () => {
+    expect(PAGE_CSS).toContain(".overlay > .tip { pointer-events: auto; }");
+    expect(PAGE_CSS).not.toContain(".overlay > .tip { pointer-events: none; }");
+    expect(PAGE_CSS).toContain(".sr-only {");
+  });
+
+  test("tooltip renders badge tone matching ok or rev and falls back to muted for unknown tones", () => {
+    const { doc } = fakeDoc();
+    const defTip = asNode(tooltip(doc, "Confident", "Matched email"));
+    expect(defTip.getAttribute("role")).toBe("tooltip");
+    expect(defTip.html()).toContain("badge badge-ok");
+    expect(defTip.html()).not.toContain("style=");
+
+    const okTip = asNode(tooltip(doc, "Confident", "Matched email", "ok"));
+    expect(okTip.html()).toContain("badge badge-ok");
+
+    const revTip = asNode(tooltip(doc, "Review", "Fuzzy match on years", "rev"));
+    expect(revTip.html()).toContain("badge badge-rev");
+    expect(revTip.html()).not.toContain("badge badge-ok");
+
+    const badTip = asNode(tooltip(doc, "Other", "Reason", "bogus" as never));
+    expect(badTip.html()).toContain("badge badge-muted");
+  });
+
+  test("mountUi creates a visually hidden polite live region inside the closed shadow root and announce clips and clears text", () => {
+    const { doc, root } = fakeDoc();
+    const ui = mountUi(doc);
+    // Zero extra host DOM nodes: only the single shadow host is in the document.
+    expect(root.children.filter(c => c.attrs.has("data-vani-ui")).length).toBe(1);
+    const live = asNode(ui.live);
+    expect(asNode(ui.root).contains(live)).toBe(true);
+    expect(live.getAttribute("class")).toBe("sr-only");
+    expect(live.getAttribute("role")).toBe("status");
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.getAttribute("aria-atomic")).toBe("true");
+    expect(live.html()).not.toContain("style=");
+
+    ui.announce("Review: <script>alert(1)</script>\u0000 " + "x".repeat(500));
+    expect(live.textContent).toContain("Review: <script>alert(1)</script>");
+    expect(live.textContent).not.toContain("\u0000");
+    expect(live.textContent.length).toBeLessThanOrEqual(401);
+    expect(live.children.length).toBe(0);
+
+    ui.announce("");
+    expect(live.textContent).toBe("");
+    ui.destroy();
+  });
+});
+

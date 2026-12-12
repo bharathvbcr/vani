@@ -2209,7 +2209,39 @@ const appliedUi: AppliedUi = {
 
 // --- field tooltips -------------------------------------------------------------
 
+const TIP_HIDE_DELAY_MS = 150;
 let tipEl: HTMLElement | null = null;
+let tipTarget: HTMLElement | null = null;
+let tipHovered = false;
+let tipHideTimer: ReturnType<typeof setTimeout> | undefined;
+let tipDismissedTarget: HTMLElement | null = null;
+
+function cancelHideTooltip(): void {
+  if (tipHideTimer !== undefined) {
+    clearTimeout(tipHideTimer);
+    tipHideTimer = undefined;
+  }
+}
+
+function scheduleHideTooltip(): void {
+  cancelHideTooltip();
+  tipHideTimer = setTimeout(() => {
+    tipHideTimer = undefined;
+    if (!tipHovered) hideFieldTooltip();
+  }, TIP_HIDE_DELAY_MS);
+}
+
+function announceFieldStatus(target: HTMLElement): void {
+  const fillType = target.getAttribute("data-vani-fill");
+  const why = target.getAttribute("data-vani-why");
+  if (!fillType || !why) return;
+  const label = fillType === "ok" ? "Confident" : "Review";
+  getUi().announce(label + ": " + why);
+}
+
+function clearFieldAnnouncement(): void {
+  ui?.announce("");
+}
 
 function showFieldTooltip(target: HTMLElement): void {
   const fillType = target.getAttribute("data-vani-fill");
@@ -2217,7 +2249,17 @@ function showFieldTooltip(target: HTMLElement): void {
   if (!fillType || !why) return;
   const u = getUi();
   hideFieldTooltip();
-  tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why);
+  const tone: BadgeTone = fillType === "ok" ? "ok" : "rev";
+  tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why, tone);
+  tipTarget = target;
+  tipEl.addEventListener("pointerenter", () => {
+    tipHovered = true;
+    cancelHideTooltip();
+  });
+  tipEl.addEventListener("pointerleave", () => {
+    tipHovered = false;
+    if (!tipTarget?.contains(document.activeElement)) scheduleHideTooltip();
+  });
   u.overlay.append(tipEl);
   const rect = target.getBoundingClientRect();
   const tipWidth = 260;
@@ -2230,18 +2272,56 @@ function showFieldTooltip(target: HTMLElement): void {
 }
 
 function hideFieldTooltip(): void {
+  cancelHideTooltip();
+  tipHovered = false;
   tipEl?.remove();
   tipEl = null;
+  tipTarget = null;
 }
 
 function wireTooltips(): void {
   document.addEventListener("pointerover", (e: PointerEvent) => {
     const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]") as HTMLElement | null;
-    if (target) showFieldTooltip(target);
+    if (!target || target === tipDismissedTarget) return;
+    cancelHideTooltip();
+    if (tipTarget === target && tipEl) return;
+    showFieldTooltip(target);
   }, true);
   document.addEventListener("pointerout", (e: PointerEvent) => {
-    const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]");
-    if (target) hideFieldTooltip();
+    const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target) return;
+    const related = (e.relatedTarget as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (related === target) return;
+    if (tipDismissedTarget === target && !target.contains(document.activeElement)) {
+      tipDismissedTarget = null;
+    }
+    if (tipTarget === target && !target.contains(document.activeElement)) {
+      scheduleHideTooltip();
+    }
+  }, true);
+  document.addEventListener("focusin", (e: FocusEvent) => {
+    const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target || target === tipDismissedTarget) return;
+    cancelHideTooltip();
+    announceFieldStatus(target);
+    if (tipTarget === target && tipEl) return;
+    showFieldTooltip(target);
+  }, true);
+  document.addEventListener("focusout", (e: FocusEvent) => {
+    const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target) return;
+    const related = (e.relatedTarget as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (related === target) return;
+    if (tipDismissedTarget === target) tipDismissedTarget = null;
+    clearFieldAnnouncement();
+    if (tipTarget === target && !tipHovered) hideFieldTooltip();
+  }, true);
+  document.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || !tipEl) return;
+    tipDismissedTarget = tipTarget;
+    hideFieldTooltip();
+    clearFieldAnnouncement();
+    e.stopPropagation();
   }, true);
 }
 // --- build or choose a resume ---------------------------------------------------------

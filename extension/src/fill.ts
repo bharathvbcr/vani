@@ -59,7 +59,7 @@ export interface FillOutcome {
   check?: boolean;
 }
 
-const COLORS = { ok: "#2e8b57", review: "#d4a017" } as const;
+const COLORS = { ok: "#2e8b57", review: "#b45309" } as const;
 const marked = new Set<HTMLElement>();
 
 type Win = Window & typeof globalThis;
@@ -1562,7 +1562,7 @@ function markTarget(ref: FieldRef): HTMLElement {
 
 function mark(ref: FieldRef, review: boolean, title: string): void {
   const target = markTarget(ref);
-  target.style.outline = `2px solid ${review ? COLORS.review : COLORS.ok}`;
+  target.style.outline = review ? `2px dashed ${COLORS.review}` : `2px solid ${COLORS.ok}`;
   target.style.outlineOffset = "2px";
   target.setAttribute("data-vani-fill", review ? "review" : "ok");
   target.setAttribute("data-vani-why", title);
