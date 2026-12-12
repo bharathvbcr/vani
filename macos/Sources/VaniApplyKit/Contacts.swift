@@ -82,12 +82,19 @@ extension Bank {
 /// The host op `contacts`. `request` is the JSON `vani contacts` reads.
 public protocol ContactsRunning: Sendable {
     func run(_ request: [String: Any]) -> [String: Any]
+    func run(_ request: [String: Any], deadlineMs: Int?) -> [String: Any]
+}
+
+public extension ContactsRunning {
+    func run(_ request: [String: Any], deadlineMs: Int?) -> [String: Any] {
+        run(request)
+    }
 }
 
 extension DraftRunner {
     /// One `vani contacts` call. The reply may hold a contact value for the
     /// extension to write; this method does not log it.
-    public func contacts(_ request: [String: Any], jarvis: JarvisLocation) -> [String: Any] {
+    public func contacts(_ request: [String: Any], jarvis: JarvisLocation, deadlineMs: Int? = nil) -> [String: Any] {
         let notRun: [String: Any] = ["status": "not_run", "note": "the check did not run", "code": "unavailable"]
         guard jarvis.checked != nil else {
             var out = notRun
@@ -106,7 +113,8 @@ extension DraftRunner {
             "VANI_NO_KEYCHAIN": "1",
         ]
         if !jarvis.bank.isEmpty { extra["VANI_JARVIS_BANK"] = jarvis.bank }
-        switch invoke(arguments: ["contacts"], input: data, timeout: model ? ContactsOp.chooseTimeout : ContactsOp.shortTimeout,
+        let timeout = ContactsOp.subprocessTimeout(for: request, deadlineMs: deadlineMs)
+        switch invoke(arguments: ["contacts"], input: data, timeout: timeout,
                       withDecisionKey: model, usesModel: model, extraEnvironment: extra) {
         case let .failure(f):
             return ["error": f.error ?? "jarvis serve did not answer", "code": f.code ?? "unavailable",
@@ -126,6 +134,9 @@ public struct ContactsClient: ContactsRunning {
         self.jarvis = jarvis
     }
     public func run(_ request: [String: Any]) -> [String: Any] { runner.contacts(request, jarvis: jarvis) }
+    public func run(_ request: [String: Any], deadlineMs: Int?) -> [String: Any] {
+        runner.contacts(request, jarvis: jarvis, deadlineMs: deadlineMs)
+    }
 }
 
 /// Validation, timeouts, and agent-side dispatch for the `contacts` XPC op.
@@ -143,8 +154,18 @@ public enum ContactsOp {
     public static let shortXPCSeconds: TimeInterval = shortTimeout + 5
     public static let chooseXPCSeconds: TimeInterval = chooseTimeout + 5
 
-    public static func xpcTimeout(for request: [String: Any]) -> TimeInterval {
-        (request["op"] as? String) == "choose" ? chooseXPCSeconds : shortXPCSeconds
+    /// Subprocess timeout clamped to `deadlineMs` when shorter than the static cap; never extends past the cap.
+    public static func subprocessTimeout(for request: [String: Any], deadlineMs: Int? = nil) -> TimeInterval {
+        let cap = (request["op"] as? String) == "choose" ? chooseTimeout : shortTimeout
+        guard let ms = deadlineMs, ms > 0 else { return cap }
+        return min(cap, TimeInterval(ms) / 1000.0)
+    }
+
+    /// XPC hop timeout clamped to `deadlineMs` when shorter than the static cap; never extends past the cap.
+    public static func xpcTimeout(for request: [String: Any], deadlineMs: Int? = nil) -> TimeInterval {
+        let cap = (request["op"] as? String) == "choose" ? chooseXPCSeconds : shortXPCSeconds
+        guard let ms = deadlineMs, ms > 0 else { return cap }
+        return min(cap, TimeInterval(ms) / 1000.0)
     }
 
     public static var unsupportedReply: [String: Any] {
@@ -158,24 +179,38 @@ public enum ContactsOp {
 
     /// Validates an untrusted XPC `contacts` payload and returns a clean JSON object
     /// containing only the allowed fields for the operation, or nil if invalid.
+    /// If `deadlineMs` is present, it must be a strict positive integer and is clamped to the op's static cap.
     public static func validatedRequest(from data: Data) -> [String: Any]? {
+        validatedRequestWithDeadline(from: data)?.request
+    }
+
+    /// Validates an untrusted XPC `contacts` payload and separates any strictly validated `deadlineMs`
+    /// (clamped to the op's static subprocess cap) from the clean request forwarded to `vani contacts`.
+    public static func validatedRequestWithDeadline(from data: Data) -> (request: [String: Any], deadlineMs: Int?)? {
         guard !data.isEmpty, data.count <= maxRequestBytes else { return nil }
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let op = obj["op"] as? String, allowedOps.contains(op) else { return nil }
+        var clampedDeadlineMs: Int?
+        if let rawDeadline = obj["deadlineMs"] {
+            guard let ms = BankValidator.strictInt(rawDeadline), ms > 0 else { return nil }
+            let capMs = Int((op == "choose" ? chooseTimeout : shortTimeout) * 1000)
+            clampedDeadlineMs = min(ms, capMs)
+        }
+        let clean: [String: Any]
         switch op {
         case "list":
-            return ["op": "list"]
+            clean = ["op": "list"]
         case "get":
             guard let key = obj["key"] as? String, !key.isEmpty, key.utf8.count <= 256 else { return nil }
-            return ["op": "get", "key": key]
+            clean = ["op": "get", "key": key]
         case "put":
             guard let key = obj["key"] as? String, !key.isEmpty, key.utf8.count <= 256,
                   let text = obj["text"] as? String, !text.isEmpty, text.count <= 10_000 else { return nil }
-            return ["op": "put", "key": key, "text": text]
+            clean = ["op": "put", "key": key, "text": text]
         case "choose":
             guard let label = obj["label"] as? String, !label.isEmpty, label.count <= 1000,
                   let kind = obj["kind"] as? String, kind.count <= 64 else { return nil }
-            return ["op": "choose", "label": label, "kind": kind]
+            clean = ["op": "choose", "label": label, "kind": kind]
         case "import":
             guard let rawItems = obj["items"] as? [Any], rawItems.count <= 64 else { return nil }
             var items: [[String: String]] = []
@@ -186,22 +221,23 @@ public enum ContactsOp {
                       let text = item["text"] as? String, !text.isEmpty, text.count <= 10_000 else { return nil }
                 items.append(["key": key, "text": text])
             }
-            return ["op": "import", "items": items]
+            clean = ["op": "import", "items": items]
         default:
             return nil
         }
+        return (clean, clampedDeadlineMs)
     }
 
     /// The agent's answer to one XPC `contacts` call: validates the payload, loads Jarvis
     /// from `storeDir`, and runs `ContactsClient` when configured. Unconfigured Jarvis
     /// answers `code: "unsupported"` so the caller can cache the negative reply.
     public static func agentReply(request data: Data, storeDir: URL, runner: () -> DraftRunner) -> (reply: Data?, error: String?) {
-        guard let validated = validatedRequest(from: data) else {
+        guard let validated = validatedRequestWithDeadline(from: data) else {
             return (nil, "not a contacts request")
         }
         let replyObject: [String: Any]
         if let jarvis = JarvisLocation.load(from: storeDir) {
-            replyObject = ContactsClient(runner: runner(), jarvis: jarvis).run(validated)
+            replyObject = ContactsClient(runner: runner(), jarvis: jarvis).run(validated.request, deadlineMs: validated.deadlineMs)
         } else {
             replyObject = unsupportedReply
         }
@@ -216,11 +252,19 @@ public enum ContactsOp {
 /// this call, answers `status: "not_run"` with its error code.
 extension XPCAgentClient: ContactsRunning {
     public func run(_ request: [String: Any]) -> [String: Any] {
+        run(request, deadlineMs: nil)
+    }
+
+    public func run(_ request: [String: Any], deadlineMs: Int?) -> [String: Any] {
+        var payload = request
+        if let ms = deadlineMs, ms > 0, ms <= NativeProtocol.maxDeadlineMs {
+            payload["deadlineMs"] = ms
+        }
         let data: Data
-        do { data = try JSONSerialization.data(withJSONObject: request) } catch {
+        do { data = try JSONSerialization.data(withJSONObject: payload) } catch {
             return ["error": "the request is not a contacts request", "code": "E_BAD_REQUEST"]
         }
-        let r = call(timeout: ContactsOp.xpcTimeout(for: request)) { agent, done, box in
+        let r = call(timeout: ContactsOp.xpcTimeout(for: request, deadlineMs: deadlineMs)) { agent, done, box in
             agent.contacts(request: data) { replyData, error in
                 if let replyData { box.set(["reply": replyData]) } else { box.set(["error": error ?? "the agent sent no result"]) }
                 done.signal()

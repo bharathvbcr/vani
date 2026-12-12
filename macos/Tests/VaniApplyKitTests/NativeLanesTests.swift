@@ -514,5 +514,67 @@ final class NativeLanesTests: XCTestCase {
             XCTAssertEqual(NativeLanes.lane(for: odd), .store, "\(odd)")
         }
         for lane in NativeLanes.Lane.allCases { XCTAssertNotNil(NativeLanes.defaultLimits[lane], lane.rawValue) }
+        XCTAssertEqual(NativeLanes.lane(for: contactsGet), .contacts)
+        XCTAssertEqual(NativeLanes.lane(for: contactsChoose), .contactsChoose)
+        XCTAssertEqual(NativeLanes.defaultMaxWaits[.contacts], 15)
+        XCTAssertEqual(NativeLanes.defaultMaxWaits[.contactsChoose], 55)
+    }
+
+    func testContactsChooseLaneDoesNotBlockShortContactsOps() {
+        let chooseGate = DispatchSemaphore(value: 0)
+        let chooseEntered = DispatchSemaphore(value: 0)
+        let l = NativeLanes { request in
+            let dict = request as? [String: Any]
+            let inner = (dict?["request"] as? [String: Any])?["op"] as? String
+            if inner == "choose" {
+                chooseEntered.signal()
+                _ = chooseGate.wait(timeout: .now() + 5)
+                return ["status": "none"]
+            }
+            return ["key": "email", "text": "synthetic@example.test"]
+        }
+        let replies = Replies()
+        l.submit(contactsChoose) { replies.add(0, $0) }
+        XCTAssertEqual(chooseEntered.wait(timeout: .now() + 5), .success)
+        l.submit(contactsGet) { replies.add(1, $0) }
+        XCTAssertTrue(eventually(2) { replies.count(1) == 1 }, "short contacts get should not wait behind choose")
+        XCTAssertEqual(replies.count(0), 0)
+        XCTAssertEqual(replies.first(1)?["text"] as? String, "synthetic@example.test")
+        chooseGate.signal()
+        XCTAssertTrue(eventually(2) { replies.count(0) == 1 })
+        XCTAssertEqual(replies.first(0)?["status"] as? String, "none")
+    }
+
+    func testPerRequestDeadlineMsClampsLaneWaitAndEchoesReqIdOnBusyAndStale() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let agent = GatedAgent(holding: [.contacts])
+        // Lane maxWait is 15s, but the second request supplies deadlineMs: 150.
+        let l = lanes(store, agent, limits: [.contacts: 2], maxWaits: [.contacts: 15])
+        let replies = Replies()
+        var first = contactsGet
+        first["reqId"] = "req-1"
+        var second = contactsGet
+        second["reqId"] = "req-2"
+        second["deadlineMs"] = 150
+        var third = contactsGet
+        third["reqId"] = "req-3"
+
+        l.submit(first) { replies.add(0, $0) }
+        l.submit(second) { replies.add(1, $0) }
+        l.submit(third) { replies.add(2, $0) }
+
+        // Third exceeds lane cap: refused immediately with busy + echoed reqId.
+        let busy = try XCTUnwrap(replies.first(2))
+        XCTAssertEqual(busy["code"] as? String, "busy")
+        XCTAssertEqual(busy["reqId"] as? String, "req-3")
+
+        // Hold first past second's 150ms deadline, then release.
+        Thread.sleep(forTimeInterval: 0.3)
+        agent.release(.contacts)
+        XCTAssertTrue(eventually { replies.count(0) == 1 && replies.count(1) == 1 })
+        XCTAssertEqual(replies.first(0)?["reqId"] as? String, "req-1")
+        XCTAssertEqual(replies.first(1)?["code"] as? String, "busy")
+        XCTAssertEqual(replies.first(1)?["reqId"] as? String, "req-2")
+        XCTAssertEqual(agent.started(.contacts), 1, "the stale request with deadlineMs=150 never ran")
     }
 }

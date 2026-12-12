@@ -107,8 +107,13 @@ export interface FanOut<T> {
   timedOut: number[];
 }
 
-/** Chrome's error when a listener accepted the message and its port/channel closed mid-flight (the listener existed, so do not re-inject). */
-const PORT_CLOSED = /The message port closed before a response was received|message channel closed/i;
+/** Chrome's explicit error when no content script listener is registered in the frame. */
+const NO_LISTENER = /Receiving end does not exist/;
+
+/** Side-effecting operations that must never be re-injected and resent after any transport failure. */
+const NON_RETRYABLE_OPS: ReadonlySet<ToContent["type"]> = new Set([
+  "fill", "submitPage", "attachResume", "capture",
+]);
 
 /** Thrown only by `bounded` when a frame's reply budget elapses, separating timeouts from browser transport rejections. */
 class FrameTimeoutError extends Error {
@@ -160,11 +165,11 @@ export async function fanOut<T>(frameIds: number[], send: (frameId: number) => P
     } else if (s.kind === "reply") {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.replyFailed.push(s.frameId);
-    } else if (PORT_CLOSED.test(s.error)) {
+    } else if (NO_LISTENER.test(s.error)) {
+      out.gone.push(s.frameId);
+    } else {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.transportFailed.push(s.frameId);
-    } else {
-      out.gone.push(s.frameId);
     }
   }
   out.asked = out.answered.length + out.failed.length;
@@ -277,9 +282,12 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   };
   const first = await ask();
   if (first.result.asked > 0) return first.result;
+  if (first.result.transportFailed.length > 0 && NON_RETRYABLE_OPS.has(msg.type)) return first.result;
   // A non-idempotent request that a live frame may have taken is never resent; with no frame answering, that is a failure,
   // not an empty success (a Save would otherwise report "Saved 0 answers").
-  if (opts.idempotent === false && first.probedCount > 0) throw new Error("the page's frame went away before answering; not resent");
+  if ((opts.idempotent === false || NON_RETRYABLE_OPS.has(msg.type)) && first.probedCount > 0) {
+    throw new Error("the page's frame went away before answering; not resent");
+  }
   await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files: ["content.js"] }), timeoutMs, "starting Vani on the page");
   const second = await ask();
   if (second.result.asked === 0) throw new Error("Vani could not start on this page");

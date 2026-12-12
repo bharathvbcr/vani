@@ -19,12 +19,13 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // popup.js in the integrated build (484.9 KB and 168.6 KB). The fill lane (#152 contacts over AgentXPC and
   // frame-error classification, #159 async submit confirmation, #102 popup contact concurrency) and the crawler
   // lane then bring the integrated build to content.js 490.9 KB, popup.js 171.9 KB, background.js 120.2 KB
-  // (782.9 KB total), so each ceiling keeps ~10 KB headroom.
+  // (782.9 KB total). #301 (Jarvis containment, submit state machine, fill gate recovery) plus #282 (protocol
+  // reqIds, bounded fallback spawning, deadline propagation) bring background.js to 130.5 KB.
   "content.js": 501 * KB,
   "popup.js": 182 * KB,
-  "background.js": 130 * KB,
+  "background.js": 135 * KB,
 };
-const TOTAL_BUDGET_BYTES = 813 * KB;
+const TOTAL_BUDGET_BYTES = 818 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [

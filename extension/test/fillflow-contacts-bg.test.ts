@@ -164,4 +164,53 @@ describe("a host that answers contacts unsupported is asked once", () => {
     expect(await ask(choose, page)).toEqual(unsupported(true));
     expect(contactCalls() - before).toBe(1);
   });
+
+  test("contacts handler aligns default timeouts to 15000 ms (short ops) and 55000 ms (choose) and propagates effective deadlineMs", async () => {
+    let freshListener: Listener | undefined;
+    const sent: Array<{ op?: string; request?: { op?: string }; deadlineMs?: number }> = [];
+    (g.chrome as Record<string, unknown>).runtime = {
+      onMessage: { addListener(cb: Listener) { freshListener = cb; } },
+      sendNativeMessage(_a: string, m: object, cb: (r: unknown) => void) {
+        sent.push(m as never);
+        cb({ status: "ok", text: "synthetic@example.test" });
+      },
+      connectNative() { throw new Error("no host"); },
+      lastError: undefined,
+    };
+    await import("../src/background.ts?fillflowcontacts-deadlines");
+    const askFresh = async (msg: unknown, sender: object): Promise<unknown> => {
+      let out: unknown;
+      let done: () => void = () => undefined;
+      const answered = new Promise<void>(r => { done = r; });
+      freshListener!(msg, sender, r => { out = r; done(); });
+      await Promise.race([answered, new Promise(r => setTimeout(r, 2000))]);
+      return out;
+    };
+
+    // Default deadlines without budgetMs: 15,000 ms for short ops, 55,000 ms for choose.
+    await askFresh(get, page);
+    await askFresh({ type: "contacts", op: "list" }, popup);
+    await askFresh({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup);
+    await askFresh({ type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] }, popup);
+    await askFresh(choose, page);
+
+    // Budgeted get and choose clamp deadlineMs to the caller's remaining budget, never exceeding static defaults.
+    await askFresh({ ...get, budgetMs: 4_000 }, page);
+    await askFresh({ ...get, budgetMs: 30_000 }, page);
+    await askFresh({ ...choose, budgetMs: 4_000 }, page);
+    await askFresh({ ...choose, budgetMs: 60_000 }, page);
+
+    const contacts = sent.filter(m => m.op === "contacts");
+    expect(contacts.map(m => [m.request?.op, m.deadlineMs])).toEqual([
+      ["get", 15_000],
+      ["list", 15_000],
+      ["put", 15_000],
+      ["import", 15_000],
+      ["choose", 55_000],
+      ["get", 4_000],
+      ["get", 15_000],
+      ["choose", 4_000],
+      ["choose", 55_000],
+    ]);
+  });
 });
