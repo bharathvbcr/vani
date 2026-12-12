@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -279,4 +280,181 @@ func TestNearDupSimilarityNotLoadedWhenOffOrCancelled(t *testing.T) {
 		t.Fatalf("%d loads, report %+v", loads, rep)
 	}
 	f.wantLexical(t)
+}
+
+func TestDupWarmDocsInterleavesAndSortsLargeLedger(t *testing.T) {
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	recs := []ledger.Record{
+		{Key: "gh:acme:emp-old", Status: posting.Live, FirstSeen: base.Add(1 * time.Hour),
+			Posting: posting.Posting{Key: "gh:acme:emp-old", Company: "Acme", Title: "SWE 1", Description: "d1"}},
+		{Key: "gh:acme:emp-mid", Status: posting.Live, FirstSeen: base.Add(2 * time.Hour),
+			Posting: posting.Posting{Key: "gh:acme:emp-mid", Company: "Acme", Title: "SWE 2", Description: "d2"}},
+		{Key: "gh:acme:emp-new", Status: posting.Live, FirstSeen: base.Add(3 * time.Hour),
+			Posting: posting.Posting{Key: "gh:acme:emp-new", Company: "Acme", Title: "SWE 3", Description: "d3"}},
+		{Key: "dc:acme:board-old", Status: posting.Digested, FirstSeen: base.Add(1 * time.Hour),
+			Posting: posting.Posting{Key: "dc:acme:board-old", Company: "Acme", Title: "Board 1", Description: "b1"}},
+		{Key: "dc:acme:board-new", Status: posting.Digested, FirstSeen: base.Add(4 * time.Hour),
+			Posting: posting.Posting{Key: "dc:acme:board-new", Company: "Acme", Title: "Board 2", Description: "b2"}},
+	}
+	docs := dupWarmDocs(recs)
+	want := []string{"dc:acme:board-new", "gh:acme:emp-new", "dc:acme:board-old", "gh:acme:emp-mid", "gh:acme:emp-old"}
+	if len(docs) != len(want) {
+		t.Fatalf("got %d docs, want %d", len(docs), len(want))
+	}
+	for i, w := range want {
+		if docs[i].Key != w {
+			t.Errorf("docs[%d].Key = %q, want %q", i, docs[i].Key, w)
+		}
+	}
+
+	// Verify 20,000 records in ascending (worst-case for insertion sort) order
+	// sort in O(n log n) time.
+	const n = 20000
+	large := make([]ledger.Record, n)
+	for i := 0; i < n; i++ {
+		k := posting.Key(fmt.Sprintf("gh:acme:%05d", i))
+		st := posting.Live
+		if i%10 == 0 {
+			k = posting.Key(fmt.Sprintf("dc:acme:%05d", i))
+			st = posting.Digested
+		}
+		large[i] = ledger.Record{
+			Key:       k,
+			Status:    st,
+			FirstSeen: base.Add(time.Duration(i) * time.Second),
+			Posting:   posting.Posting{Key: k, Company: "Acme", Title: "Engineer", Description: "desc"},
+		}
+	}
+	start := time.Now()
+	sorted := dupWarmDocs(large)
+	elapsed := time.Since(start)
+	if len(sorted) != n {
+		t.Fatalf("got %d docs, want %d", len(sorted), n)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("dupWarmDocs on %d records took %v (expected O(n log n))", n, elapsed)
+	}
+	if sorted[0].Key != "dc:acme:19990" || sorted[1].Key != "gh:acme:19999" {
+		t.Errorf("first two keys = %q, %q; want newest board then newest employer", sorted[0].Key, sorted[1].Key)
+	}
+}
+
+func TestWarmDupVectorsCachesAllDigestedBoardUnderBudget(t *testing.T) {
+	const (
+		nEmployer = 2000
+		nBoard    = 200
+		budget    = 1000
+	)
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	recs := make([]ledger.Record, 0, nEmployer+nBoard)
+	for i := 0; i < nEmployer; i++ {
+		k := posting.Key(fmt.Sprintf("gh:acme:emp-%04d", i))
+		recs = append(recs, ledger.Record{
+			Key:       k,
+			Status:    posting.Live,
+			FirstSeen: base.Add(time.Duration(i) * time.Minute),
+			Posting:   posting.Posting{Key: k, Company: "Acme", Title: fmt.Sprintf("Employer Role %d", i), Description: fmt.Sprintf("Employer description %d", i)},
+		})
+	}
+	boardRecs := make([]ledger.Record, 0, nBoard)
+	for i := 0; i < nBoard; i++ {
+		k := posting.Key(fmt.Sprintf("dc:acme:board-%04d", i))
+		r := ledger.Record{
+			Key:       k,
+			Status:    posting.Digested,
+			FirstSeen: base.Add(time.Duration(i) * time.Minute),
+			Posting:   posting.Posting{Key: k, Company: "Acme", Title: fmt.Sprintf("Board Role %d", i), Description: fmt.Sprintf("Board description %d", i)},
+		}
+		recs = append(recs, r)
+		boardRecs = append(boardRecs, r)
+	}
+
+	dir := t.TempDir()
+	vc, err := semantic.OpenVectorCache(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emb := semantic.NewFakeEmbedder(16, nil)
+	rep, err := semantic.WarmDupVectors(context.Background(), emb, vc, dupWarmDocs(recs), budget)
+	if err != nil {
+		t.Fatalf("WarmDupVectors: %v", err)
+	}
+	if rep.Scored != budget {
+		t.Fatalf("Scored = %d, want %d", rep.Scored, budget)
+	}
+
+	reopened, err := semantic.OpenVectorCache(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := semantic.NewCachedDupVectorLookup(emb, reopened)
+	for _, r := range boardRecs {
+		if _, ok := lookup(r.Posting.Title, r.Posting.Description); !ok {
+			t.Fatalf("digested board posting %s was not cached under budget %d", r.Key, budget)
+		}
+	}
+}
+
+func TestNearDupAndManualWarmPreserveConcurrentSaves(t *testing.T) {
+	f := ndSetup(t)
+	emb := semantic.NewFakeEmbedder(64, nil)
+	openEmbedder = func(context.Context, config.Config) (semantic.Embedder, func() error, error) {
+		return emb, func() error { return nil }, nil
+	}
+
+	// Extra digested board postings warmed via warmDupVectors (the CLI path for
+	// `vani semantic warm --dup-vectors`) concurrently with annotateNearDups.
+	extra := make([]ledger.Record, 20)
+	for i := range extra {
+		k := posting.Key(fmt.Sprintf("dc:beta:%03d", i))
+		extra[i] = ledger.Record{
+			Key:       k,
+			Status:    posting.Digested,
+			FirstSeen: ndT0.Add(time.Duration(i) * time.Minute),
+			Posting:   posting.Posting{Key: k, Company: "Beta", Title: fmt.Sprintf("Distributed Systems %d", i), Description: fmt.Sprintf("Unique board description %d for concurrent save test", i)},
+		}
+	}
+
+	var wg sync.WaitGroup
+	var ndRep pipeline.NearDupReport
+	var ndErr error
+	var warmRep semanticReport
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ndRep, ndErr = f.w.annotateNearDups(context.Background(), nil, ndT0.Add(3*time.Hour))
+	}()
+	go func() {
+		defer wg.Done()
+		warmRep = warmDupVectors(context.Background(), f.w.cfg, f.stateDir, extra, 100)
+	}()
+	wg.Wait()
+
+	if ndErr != nil {
+		t.Fatalf("annotateNearDups: %v", ndErr)
+	}
+	if !ndRep.SimilarityConfigured || ndRep.SimilarityErrors != 0 {
+		t.Fatalf("nearDup report = %+v", ndRep)
+	}
+	if !warmRep.Ran || warmRep.Note != "" || warmRep.Scored != len(extra) {
+		t.Fatalf("warmDupVectors report = %+v", warmRep)
+	}
+
+	vc, err := semantic.OpenVectorCache(semanticDir(f.stateDir), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := semantic.NewCachedDupVectorLookup(emb, vc)
+	// Candidate vector written by annotateNearDups must survive.
+	candRec := f.rec(t, f.candidate)
+	if _, ok := lookup(candRec.Posting.Title, candRec.Posting.Description); !ok {
+		t.Error("vector written by annotateNearDups was lost")
+	}
+	// All vectors written by warmDupVectors must survive.
+	for _, r := range extra {
+		if _, ok := lookup(r.Posting.Title, r.Posting.Description); !ok {
+			t.Errorf("vector written by warmDupVectors for %s was lost", r.Key)
+		}
+	}
 }

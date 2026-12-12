@@ -365,11 +365,11 @@ const (
 	// who wants very recent postings.
 	DefaultScoreHalfLifeDays = 10.0
 	// DefaultUnknownAgeFresh is the freshness prior of an undated posting with
-	// no first-seen timestamp: strictly above FreshFloor (0.25) and below
-	// DefaultNeutralFresh (0.78), calibrated by rankeval's 12-variant red-team
-	// sweep to recover undated matches without letting un-dated stale listings
-	// crowd out fresh dated postings.
-	DefaultUnknownAgeFresh = 0.28
+	// no first-seen timestamp: strictly above FreshFloor (0.35) and below
+	// DefaultNeutralFresh (0.78), calibrated by rankeval's red-team sweep to
+	// recover undated matches without letting undated stale listings crowd out
+	// fresh dated postings.
+	DefaultUnknownAgeFresh = 0.38
 	// DefaultNeutralFresh is the freshness an undated posting of an age-neutral
 	// employer holds: that of one about a week old at the default half-life (0.25
 	// floor + 0.75 x 2^-0.5 = 0.78), above the 0.34 the live ledger's dated
@@ -403,7 +403,7 @@ func DefaultWeights() Weights {
 		KBMatch:      0.15,
 		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
 		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
-		FreshFloor: 0.25, HalfLifeDays: DefaultScoreHalfLifeDays, UnknownAgeFresh: DefaultUnknownAgeFresh, NeutralFresh: DefaultNeutralFresh,
+		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, UnknownAgeFresh: DefaultUnknownAgeFresh, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
 		// Thin evidence shrinks toward the prior hard: a posting known only by its
 		// semantic score reads well below one with every part known at that value.
@@ -412,8 +412,8 @@ func DefaultWeights() Weights {
 }
 
 // unknownAgeHalfLives is the age, in half-lives, an undated posting is assumed
-// to have when first seen (Weights.UnknownAgeDays unset): 2^-1.0 puts its
-// day-zero freshness at 0.25 + 0.75*0.5 = 0.625 at the default floor.
+// to have when first seen (Weights.UnknownAgeDays unset): 2^-1 puts its
+// day-zero freshness at 0.35 + 0.65*0.50 = 0.675 at the default floor.
 const unknownAgeHalfLives = 1.0
 
 // finite reports whether v is neither NaN nor infinite.

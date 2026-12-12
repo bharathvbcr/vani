@@ -146,15 +146,17 @@ func newRequest(term string, from int) request {
 	return r
 }
 
+type hit struct {
+	Source *job `json:"_source"`
+}
+
 type response struct {
 	Hits *struct {
 		Total *struct {
 			Value    *int   `json:"value"`
 			Relation string `json:"relation"`
 		} `json:"total"`
-		Hits []struct {
-			Source *job `json:"_source"`
-		} `json:"hits"`
+		Hits srcutil.DecodedSlice[hit] `json:"hits"`
 	} `json:"hits"`
 }
 
@@ -200,7 +202,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		short += missed
 		rows.Add(len(jobs))
-		for _, j := range jobs {
+		for _, r := range jobs {
+			if r.Err != nil {
+				if ferr := rows.Bad(r.Err); ferr != nil {
+					return nil, fmt.Errorf("ibm %q: search %q: %w", b.Token, term, ferr)
+				}
+				continue
+			}
+			j := r.Value
 			if confluentTitle(j.Title) != (token == TokenConfluent) {
 				continue // the other board's role
 			}
@@ -255,8 +264,8 @@ func shortfall(total int) int { return max(1, total/100) }
 // hits or no new ones before that is an incomplete listing, and a listing over
 // MaxPostings fails before any paging. It never returns a short list as if it
 // were whole.
-func (s *source) search(ctx context.Context, term string) (jobs []job, short int, err error) {
-	var out []job
+func (s *source) search(ctx context.Context, term string) (jobs []srcutil.DecodedRow[job], short int, err error) {
+	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
 	total, from := -1, 0
 	for page := 0; page < maxPages; page++ {
@@ -280,10 +289,15 @@ func (s *source) search(ctx context.Context, term string) (jobs []job, short int
 		rows := resp.Hits.Hits
 		added := 0
 		for _, h := range rows {
-			if h.Source == nil {
+			if h.Err != nil {
+				out = append(out, srcutil.DecodedRow[job]{Err: h.Err})
+				added++
+				continue
+			}
+			if h.Value.Source == nil {
 				return nil, 0, fmt.Errorf("%w: a hit has no _source", ErrShape)
 			}
-			id := h.Source.ID.String()
+			id := h.Value.Source.ID.String()
 			if !idRE.MatchString(id) {
 				return nil, 0, fmt.Errorf("%w: field_text_01 %q", ErrShape, id)
 			}
@@ -291,7 +305,7 @@ func (s *source) search(ctx context.Context, term string) (jobs []job, short int
 				continue // paging shifted under a changing listing
 			}
 			ids[id] = true
-			out = append(out, *h.Source)
+			out = append(out, srcutil.DecodedRow[job]{Value: *h.Value.Source})
 			added++
 		}
 		if page == 0 {
