@@ -391,3 +391,160 @@ func TestTextHashAndState(t *testing.T) {
 		t.Error("prompt hash does not separate its parts")
 	}
 }
+
+func TestSetIfNoCurrent(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "retriage")
+
+	// Absent key: writes and returns wrote=true.
+	first := reading("gh:acme:1", t0)
+	first.Slots["role_fit"] = "strong_fit"
+	wrote, err := SetIfNoCurrent(dir, first)
+	if err != nil || !wrote {
+		t.Fatalf("absent key: wrote=%v err=%v, want true, nil", wrote, err)
+	}
+	rawBefore, err := os.ReadFile(file(dir))
+	must(t, err)
+
+	// Existing Current reading (same Text hash): skips writing and preserves original.
+	competing := reading("gh:acme:1", t0.Add(time.Minute))
+	competing.Slots["role_fit"] = "partial_fit"
+	competing.Model = "claude-opus-4-6"
+	wrote, err = SetIfNoCurrent(dir, competing)
+	if err != nil || wrote {
+		t.Fatalf("existing current reading: wrote=%v err=%v, want false, nil", wrote, err)
+	}
+	rawAfter, err := os.ReadFile(file(dir))
+	must(t, err)
+	if !bytes.Equal(rawBefore, rawAfter) {
+		t.Fatalf("SetIfNoCurrent modified store file when Current reading existed")
+	}
+	m, err := Read(dir)
+	must(t, err)
+	if got := m["gh:acme:1"]; got.Slots["role_fit"] != "strong_fit" || got.Model != first.Model {
+		t.Fatalf("existing Current reading was overwritten: %+v", got)
+	}
+
+	// Existing stale reading (different Text hash): overwrites and returns wrote=true.
+	freshText := reading("gh:acme:1", t0.Add(2*time.Minute))
+	freshText.Text = hash('d')
+	freshText.Slots["role_fit"] = "adjacent"
+	wrote, err = SetIfNoCurrent(dir, freshText)
+	if err != nil || !wrote {
+		t.Fatalf("stale reading: wrote=%v err=%v, want true, nil", wrote, err)
+	}
+	m, err = Read(dir)
+	must(t, err)
+	if got := m["gh:acme:1"]; got.Text != hash('d') || got.Slots["role_fit"] != "adjacent" {
+		t.Fatalf("stale reading was not replaced: %+v", got)
+	}
+
+	// Invalid reading fails closed with wrote=false.
+	bad := reading("gh:acme:2", t0)
+	bad.Model = ""
+	if wrote, err := SetIfNoCurrent(dir, bad); !errors.Is(err, ErrInvalid) || wrote {
+		t.Fatalf("invalid reading: wrote=%v err=%v, want false, ErrInvalid", wrote, err)
+	}
+
+	// Corrupt store (bad line before last) fails closed with wrote=false.
+	corruptDir := filepath.Join(t.TempDir(), "corrupt")
+	must(t, os.MkdirAll(corruptDir, 0o700))
+	must(t, os.WriteFile(file(corruptDir), append([]byte("{broken}\n"), lineOf(t, setEvent(first))...), 0o600))
+	if wrote, err := SetIfNoCurrent(corruptDir, reading("gh:acme:3", t0)); !errors.Is(err, ErrCorrupt) || wrote {
+		t.Fatalf("corrupt store: wrote=%v err=%v, want false, ErrCorrupt", wrote, err)
+	}
+}
+
+func TestSetIfNoCurrentConcurrent(t *testing.T) {
+	t.Run("only one concurrent SetIfNoCurrent writes for the same text", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "retriage")
+		const workers = 16
+		start := make(chan struct{})
+		type result struct {
+			wrote bool
+			model string
+			err   error
+		}
+		results := make(chan result, workers)
+		var wg sync.WaitGroup
+		for i := range workers {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				r := reading("gh:acme:1", t0.Add(time.Duration(id)*time.Second))
+				r.Model = fmt.Sprintf("model-%d", id)
+				<-start
+				wrote, err := SetIfNoCurrent(dir, r)
+				results <- result{wrote: wrote, model: r.Model, err: err}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		close(results)
+
+		var winner string
+		writes := 0
+		for res := range results {
+			must(t, res.err)
+			if res.wrote {
+				writes++
+				winner = res.model
+			}
+		}
+		if writes != 1 {
+			t.Fatalf("writes=%d, want exactly 1", writes)
+		}
+		m, err := Read(dir)
+		must(t, err)
+		if got := m["gh:acme:1"].Model; got != winner {
+			t.Fatalf("stored model=%q, want winner %q", got, winner)
+		}
+	})
+
+	t.Run("SetIfNoCurrent waiting on lock preserves concurrent Set reading", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "retriage")
+		// Seed directory and acquire the store lock to serialize an owner Set
+		// ahead of a waiting SetIfNoCurrent.
+		must(t, Set(dir, reading("gh:other:1", t0)))
+		unlock, err := lock(dir)
+		must(t, err)
+
+		carryoverDone := make(chan struct {
+			wrote bool
+			err   error
+		}, 1)
+		carry := reading("gh:acme:1", t0)
+		carry.Slots["role_fit"] = "strong_fit"
+		carry.Model = "carryover-model"
+		go func() {
+			wrote, err := SetIfNoCurrent(dir, carry)
+			carryoverDone <- struct {
+				wrote bool
+				err   error
+			}{wrote: wrote, err: err}
+		}()
+
+		// Give the goroutine a moment to queue on the store turn channel, then
+		// write the owner's Current reading directly before releasing the lock.
+		time.Sleep(20 * time.Millisecond)
+		owner := reading("gh:acme:1", t0.Add(time.Minute))
+		owner.Slots["role_fit"] = "partial_fit"
+		owner.Model = "owner-model"
+		f, err := os.OpenFile(file(dir), os.O_WRONLY|os.O_APPEND, 0o600)
+		must(t, err)
+		_, err = f.Write(lineOf(t, setEvent(owner)))
+		must(t, err)
+		must(t, f.Close())
+		unlock()
+
+		res := <-carryoverDone
+		if res.err != nil || res.wrote {
+			t.Fatalf("SetIfNoCurrent after concurrent write: wrote=%v err=%v, want false, nil", res.wrote, res.err)
+		}
+		m, err := Read(dir)
+		must(t, err)
+		got := m["gh:acme:1"]
+		if got.Model != "owner-model" || got.Slots["role_fit"] != "partial_fit" {
+			t.Fatalf("owner reading overwritten: %+v", got)
+		}
+	})
+}
