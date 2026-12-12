@@ -16,7 +16,7 @@ func w1cHandSet(t *testing.T, stateDir string) rankfit.File {
 	t.Helper()
 	f := rankfit.File{V: rankfit.FileVersion, FittedAt: jobsT0,
 		Shares:                 &rankfit.Shares{Fit: 0.2, Coverage: 0.5, Semantic: 0.2, Keyword: 0.01, Title: 0.05, Employer: 0.04, KBMatch: 0.1},
-		Calibration:            map[string]jobinsight.Calibration{"lappi": {B: 0.7}},
+		Calibration:            map[string]map[string]jobinsight.Calibration{"lappi": {"role_fit": {B: 0.7}}},
 		SpareSeniorityMismatch: []string{"mid"}}
 	if err := rankfit.Write(weightsPath(stateDir), f); err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestW1cRankfitPlattKeepsSharesAndSpared(t *testing.T) {
 	if !slices.Equal(f.SpareSeniorityMismatch, []string{"mid"}) {
 		t.Errorf("spared seniority %v lost", f.SpareSeniorityMismatch)
 	}
-	if len(f.Calibration) != 2 || f.Calibration["d1-ultra"].B == 0 {
+	if len(f.Calibration) != 2 || f.Calibration["d1-ultra"]["work_mode"].B == 0 {
 		t.Errorf("calibration %+v, want the two fitted backends", f.Calibration)
 	}
 }
@@ -63,7 +63,7 @@ func TestW1cRankfitWeightsKeepsCalibrationAndSpared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Calibration) != 1 || f.Calibration["lappi"] != old.Calibration["lappi"] {
+	if len(f.Calibration) != 1 || f.Calibration["lappi"]["role_fit"] != old.Calibration["lappi"]["role_fit"] {
 		t.Errorf("calibration %+v, want %+v kept", f.Calibration, old.Calibration)
 	}
 	if !slices.Equal(f.SpareSeniorityMismatch, []string{"mid"}) {
@@ -104,7 +104,7 @@ func TestW1cRankfitRefusesAMalformedExistingFile(t *testing.T) {
 // A platt run that fitted no backend does not refresh a file over unchanged
 // calibration.
 func TestW1cMergeRankfitPartRefusesAnEmptyPlattOverAFile(t *testing.T) {
-	cur := rankfit.File{V: rankfit.FileVersion, FittedAt: jobsT0, Calibration: map[string]jobinsight.Calibration{"a": {B: 1}}}
+	cur := rankfit.File{V: rankfit.FileVersion, FittedAt: jobsT0, Calibration: map[string]map[string]jobinsight.Calibration{"a": {"role_fit": {B: 1}}}}
 	fitted := rankfit.File{V: rankfit.FileVersion, FittedAt: jobsT0.Add(1), Report: &rankfit.Report{}}
 	if _, err := mergeRankfitPart(cur, true, fitted, true, false, nil); err == nil {
 		t.Error("an empty platt fit was merged")

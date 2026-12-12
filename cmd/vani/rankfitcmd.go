@@ -27,6 +27,10 @@ var rankfitParts = []string{"all", "platt", "weights"}
 // on the held-out pairs: nothing is written.
 var errRankfitNoGain = errors.New("rankfit: the fitted shares do not clearly beat the hand weights on the held-out judged pairs (too few pairs, or the gain interval does not clear 0); nothing written (--part platt keeps a calibration alone)")
 
+// errRankfitNoPlatt is a platt-only run where no (backend, slot) calibration
+// passed the held-out Brier and log-loss gate: nothing is written.
+var errRankfitNoPlatt = errors.New("rankfit: no (backend, slot) calibration passed the held-out Brier and log-loss gate; nothing written")
+
 // cmdRankfit learns Score's constants from judged labels (internal/rankfit):
 // per-backend Platt calibration from the eval slot labels, and the shares from
 // the audit's judgments (internal/feedback), marks and impressions. Below a threshold it refuses, exits
@@ -113,13 +117,17 @@ func (e *env) cmdRankfit(args []string) error {
 		return fmt.Errorf("rankfit could not run: %w", err)
 	}
 	rep := rankfit.Report{Labels: len(lab), Targets: tc}
-	samples, missing := rankfit.PlattSamples(snap.Records, lab)
-	jr := &rankfitReply{DryRun: *dry, Part: *part, Path: path, SlotLabelsMissing: missing, PlattUsable: map[string]int{}, Report: &rep}
+	samples, missing, inherited := rankfit.PlattSamples(snap.Records, lab)
+	rep.PlattInherited = inherited
+	jr := &rankfitReply{DryRun: *dry, Part: *part, Path: path, SlotLabelsMissing: missing, SlotLabelsInherited: inherited, PlattUsable: map[string]map[string]int{}, Report: &rep}
 	w := e.stdout
 	if *asJSON {
 		w = io.Discard // the reply carries what the text says
 	}
 	fmt.Fprintf(w, "slot labels: %d eval entries (%d not in the ledger)\n", rep.Labels, missing)
+	if inherited > 0 {
+		fmt.Fprintf(w, "inherited triage readings left out of calibration: %d\n", inherited)
+	}
 	fmt.Fprintf(w, "audit judgments: %d yes, %d maybe, %d no (%d skipped); marks: %d saved, %d hidden; shown and left unmarked: %d\n",
 		tc.Yes, tc.Maybe, tc.No, tc.Skipped, tc.Saved, tc.Hidden, tc.Passed)
 	if tc.Closed > 0 {
@@ -137,18 +145,23 @@ func (e *env) cmdRankfit(args []string) error {
 	if doPlatt {
 		usable := 0
 		for _, b := range slices.Sorted(maps.Keys(samples)) {
-			n := rankfit.PlattUsable(samples[b])
-			jr.PlattUsable[b] = n
-			usable = max(usable, n)
-			verdict := "would run"
-			if n < rankfit.MinPlattPostings {
-				verdict = fmt.Sprintf("would refuse: %d of %d", n, rankfit.MinPlattPostings)
+			for _, sl := range slices.Sorted(maps.Keys(samples[b])) {
+				n := rankfit.PlattUsable(samples[b][sl])
+				if jr.PlattUsable[b] == nil {
+					jr.PlattUsable[b] = map[string]int{}
+				}
+				jr.PlattUsable[b][sl] = n
+				usable = max(usable, n)
+				verdict := "would run"
+				if n < rankfit.MinPlattPostings {
+					verdict = fmt.Sprintf("would refuse: %d of %d", n, rankfit.MinPlattPostings)
+				}
+				fmt.Fprintf(w, "platt %s/%s: %d judged postings (%s)\n", b, sl, n, verdict)
 			}
-			fmt.Fprintf(w, "platt %s: %d judged postings (%s)\n", b, n, verdict)
 		}
 		if usable < rankfit.MinPlattPostings {
 			notRun = append(notRun, (&rankfit.NotRunError{Part: "platt", Have: usable, Need: rankfit.MinPlattPostings,
-				What: "judged postings for at least one backend"}).Error())
+				What: "judged postings for at least one backend/slot"}).Error())
 		}
 	}
 	if doWeights {
@@ -177,26 +190,66 @@ func (e *env) cmdRankfit(args []string) error {
 	}
 	f := rankfit.File{V: rankfit.FileVersion, FittedAt: now().UTC(), Report: &rep}
 	if doPlatt {
-		rep.Platt, rep.PlattRefused = map[string]rankfit.PlattFit{}, map[string]int{}
-		f.Calibration = map[string]jobinsight.Calibration{}
+		rep.Platt = map[string]map[string]rankfit.PlattFit{}
+		rep.PlattRefused = map[string]map[string]rankfit.PlattRefusal{}
+		f.Calibration = map[string]map[string]jobinsight.Calibration{}
+		plattOpt := rankfit.PlattOptions{Ridge: rankfit.DefaultPlattRidge, Seed: *seed, HoldoutPct: *holdout}
 		for _, b := range slices.Sorted(maps.Keys(samples)) {
-			fit, err := rankfit.FitPlatt(b, samples[b], rankfit.DefaultPlattRidge)
-			var nr *rankfit.NotRunError
-			switch {
-			case errors.As(err, &nr):
-				rep.PlattRefused[b] = fit.N
-				continue
-			case err != nil:
-				return err
-			}
-			rep.Platt[b], f.Calibration[b] = fit, fit.Calibration
-			if c := fit.Calibration; c.UsesP {
-				fmt.Fprintf(w, "platt %s: %d readings, %d right; conf = sigmoid(%.4f*logit(p) + %.4f)\n", b, fit.N, fit.Correct, c.A, c.B)
-			} else {
-				fmt.Fprintf(w, "platt %s: %d readings, %d right; no p, so conf = sigmoid(%.4f) = %.4f\n", b, fit.N, fit.Correct, c.B, 1/(1+math.Exp(-c.B)))
+			for _, sl := range slices.Sorted(maps.Keys(samples[b])) {
+				partName := b + "/" + sl
+				fit, err := rankfit.FitPlatt(partName, samples[b][sl], plattOpt)
+				var nr *rankfit.NotRunError
+				switch {
+				case errors.As(err, &nr):
+					if rep.PlattRefused[b] == nil {
+						rep.PlattRefused[b] = map[string]rankfit.PlattRefusal{}
+					}
+					reason := fit.Refused
+					if reason == "" {
+						reason = nr.Error()
+					}
+					rep.PlattRefused[b][sl] = rankfit.PlattRefusal{
+						N: fit.N, Postings: fit.Postings, Reason: reason,
+						Brier: fit.Brier, BaseBrier: fit.BaseBrier,
+						LogLoss: fit.LogLoss, BaseLogLoss: fit.BaseLogLoss,
+						HeldOutN: fit.HeldOutN, HeldOutPostings: fit.HeldOutPostings,
+					}
+					fmt.Fprintf(w, "platt %s: refused (%s)\n", partName, reason)
+					continue
+				case err != nil:
+					return err
+				}
+				if rep.Platt[b] == nil {
+					rep.Platt[b] = map[string]rankfit.PlattFit{}
+				}
+				if f.Calibration[b] == nil {
+					f.Calibration[b] = map[string]jobinsight.Calibration{}
+				}
+				rep.Platt[b][sl] = fit
+				f.Calibration[b][sl] = fit.Calibration
+				if c := fit.Calibration; c.UsesP {
+					fmt.Fprintf(w, "platt %s: %d readings (%d held out), %d right; conf = sigmoid(%.4f*logit(p) + %.4f); held-out Brier %.4f (base %.4f), log-loss %.4f (base %.4f)\n",
+						partName, fit.N, fit.HeldOutN, fit.Correct, c.A, c.B, fit.Brier, fit.BaseBrier, fit.LogLoss, fit.BaseLogLoss)
+				} else {
+					fmt.Fprintf(w, "platt %s: %d readings (%d held out), %d right; no p, so conf = sigmoid(%.4f) = %.4f; held-out Brier %.4f (base %.4f), log-loss %.4f (base %.4f)\n",
+						partName, fit.N, fit.HeldOutN, fit.Correct, c.B, 1/(1+math.Exp(-c.B)), fit.Brier, fit.BaseBrier, fit.LogLoss, fit.BaseLogLoss)
+				}
 			}
 		}
-		base = f.Apply(base)
+		if len(rep.Platt) == 0 {
+			rep.Platt = nil
+		}
+		if len(rep.PlattRefused) == 0 {
+			rep.PlattRefused = nil
+		}
+		if len(f.Calibration) == 0 {
+			f.Calibration = nil
+			if !doWeights {
+				return e.reply(*asJSON, jr, errRankfitNoPlatt, nil)
+			}
+		} else {
+			base = f.Apply(base)
+		}
 	}
 	if doWeights {
 		opt := rankfit.Options{Lambda: *lambda, Seed: *seed, HoldoutPct: *holdout, MaxPairs: *maxPairs}
@@ -248,7 +301,7 @@ func (e *env) cmdRankfit(args []string) error {
 // will be written beside: the file at path is read here (one that cannot be
 // read is refused) and the calibration seen goes to mergeRankfitPart, which
 // checks it against what is on disk under the lock.
-func rankfitFitBase(path string, doPlatt bool) (jobinsight.Weights, map[string]jobinsight.Calibration, error) {
+func rankfitFitBase(path string, doPlatt bool) (jobinsight.Weights, map[string]map[string]jobinsight.Calibration, error) {
 	base := jobinsight.DefaultWeights()
 	if doPlatt {
 		return base, nil, nil
@@ -263,6 +316,19 @@ func rankfitFitBase(path string, doPlatt bool) (jobinsight.Weights, map[string]j
 	return rankfit.File{Calibration: cur.Calibration}.Apply(base), cur.Calibration, nil
 }
 
+func calibrationEqual(a, b map[string]map[string]jobinsight.Calibration) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !maps.Equal(va, vb) {
+			return false
+		}
+	}
+	return true
+}
+
 // mergeRankfitPart lays the part a fit just ran (fitted) over the weights file
 // already on disk (cur, when exists): the run's own calibration and shares
 // replace the old ones, and the part it did not run, the spared seniority and
@@ -272,23 +338,23 @@ func rankfitFitBase(path string, doPlatt bool) (jobinsight.Weights, map[string]j
 // this run replaced, so the kept shares read as unchecked until a weight fit
 // checks them again. FittedAt is the last fit of any part. With no file there
 // is nothing to keep and the result is the fit alone. A platt-only run that
-// fitted no backend is refused rather than refreshing the file's date over
+// fitted no backend/slot is refused rather than refreshing the file's date over
 // unchanged numbers. A weights-only run was evaluated under calBefore, the
 // calibration read before it ran (rankfitFitBase); if the file's calibration is
 // no longer that, the run is refused and nothing is written.
-func mergeRankfitPart(cur rankfit.File, exists bool, fitted rankfit.File, doPlatt, doWeights bool, calBefore map[string]jobinsight.Calibration) (rankfit.File, error) {
-	if !doPlatt && !maps.Equal(cur.Calibration, calBefore) {
+func mergeRankfitPart(cur rankfit.File, exists bool, fitted rankfit.File, doPlatt, doWeights bool, calBefore map[string]map[string]jobinsight.Calibration) (rankfit.File, error) {
+	if !doPlatt && !calibrationEqual(cur.Calibration, calBefore) {
 		return cur, errors.New("rankfit: the weights file's calibration changed while the fit ran, so the fit was evaluated under another one; nothing written")
 	}
 	if !exists {
 		return fitted, nil
 	}
 	if doPlatt && !doWeights && len(fitted.Calibration) == 0 {
-		return cur, errors.New("rankfit: no backend could be calibrated; nothing written")
+		return cur, errors.New("rankfit: no backend/slot could be calibrated; nothing written")
 	}
 	out := cur
 	out.V, out.FittedAt = fitted.V, fitted.FittedAt
-	if doPlatt && len(fitted.Calibration) > 0 {
+	if doPlatt {
 		out.Calibration = fitted.Calibration
 	}
 	if doWeights {
@@ -300,7 +366,7 @@ func mergeRankfitPart(cur rankfit.File, exists bool, fitted rankfit.File, doPlat
 	}
 	if old := cur.Report; old != nil {
 		if !doPlatt {
-			rep.Platt, rep.PlattRefused = old.Platt, old.PlattRefused
+			rep.Platt, rep.PlattRefused, rep.PlattInherited = old.Platt, old.PlattRefused, old.PlattInherited
 		}
 	}
 	out.Report = &rep
@@ -382,8 +448,11 @@ type rankfitReply struct {
 	Path   string `json:"path"`
 	// SlotLabelsMissing counts eval entries with no ledger record.
 	SlotLabelsMissing int `json:"slot_labels_missing"`
-	// PlattUsable is each backend's judged postings, when platt is fitted.
-	PlattUsable  map[string]int  `json:"platt_usable"`
+	// SlotLabelsInherited counts eval entries whose ledger readings were
+	// inherited from another posting and skipped during calibration.
+	SlotLabelsInherited int `json:"slot_labels_inherited"`
+	// PlattUsable is each (backend, slot)'s judged postings, when platt is fitted.
+	PlattUsable map[string]map[string]int `json:"platt_usable"`
 	WeightJudged int             `json:"weight_judged"`
 	NotRun       []string        `json:"not_run"`
 	Report       *rankfit.Report `json:"report"`

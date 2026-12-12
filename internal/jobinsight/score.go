@@ -30,11 +30,17 @@ type Slot struct {
 	// ShadowBackend names the shadow that was asked ("" when none was).
 	ShadowBackend string
 	// Backend names the backend whose reading Value is, as the ledger recorded
-	// it; Weights.Calibration is keyed by it.
+	// it; Weights.Calibration is keyed by (Backend, slot).
 	Backend string
 }
 
-// Calibration is one backend's Platt scaling, fitted by internal/rankfit on
+// CalibrationKey identifies one (backend, slot) pair in Weights.Calibration.
+type CalibrationKey struct {
+	Backend string
+	Slot    string
+}
+
+// Calibration is one (backend, slot)'s Platt scaling, fitted by internal/rankfit on
 // judged labels: an answered reading's confidence is sigmoid(A*logit(p)+B),
 // or sigmoid(B) for a backend fitted without p (UsesP false), which then
 // stands in for AnsweredConf.
@@ -44,16 +50,17 @@ type Calibration struct {
 	UsesP bool    `json:"uses_p"`
 }
 
-// MaxCalibrationCoef bounds |A| and |B|: beyond it a calibration is a fit
+// MaxCalibrationCoef bounds A and |B|: beyond it a calibration is a fit
 // that ran away, not a measurement, and is not used.
 const MaxCalibrationCoef = 50.0
 
 // calibrationPClamp keeps logit(p) finite for a reading of p 0 or 1.
 const calibrationPClamp = 1e-6
 
-// Valid reports whether c can be used: both coefficients finite and bounded.
+// Valid reports whether c can be used: both coefficients finite and bounded,
+// and slope A non-negative (so higher raw p never produces lower confidence).
 func (c Calibration) Valid() bool {
-	return finite(c.A) && finite(c.B) && math.Abs(c.A) <= MaxCalibrationCoef && math.Abs(c.B) <= MaxCalibrationCoef
+	return finite(c.A) && finite(c.B) && c.A >= 0 && c.A <= MaxCalibrationCoef && math.Abs(c.B) <= MaxCalibrationCoef
 }
 
 // Conf is the calibrated confidence of an answered reading with probability p
@@ -89,9 +96,11 @@ const ShadowEscalate = "escalate"
 // for it. It only orders (Rule 7).
 const BackendManual = "manual"
 
-// seniorityName is the triage slot a mismatch_seniority role_fit reading
-// restates: the two are one fact (the role's level), penalised once.
+// roleFitName and seniorityName are triage slot names used for calibration
+// lookup and for deduplicating a mismatch_seniority role_fit reading with a
+// seniority penalty.
 const (
+	roleFitName       = "role_fit"
 	seniorityName     = "seniority"
 	mismatchSeniority = "mismatch_seniority"
 )
@@ -265,10 +274,11 @@ type Weights struct {
 	UnknownPrior float64
 	// AnsweredConf is the confidence of an answered reading with no decision-model p.
 	AnsweredConf float64
-	// Calibration, keyed by Slot.Backend, replaces AnsweredConf and the raw p
-	// for the backends it names (a rank weights file's Platt fits). A backend
-	// it does not name, or cannot read, keeps the rule above.
-	Calibration map[string]Calibration
+	// Calibration, keyed by (Slot.Backend, triage slot), replaces AnsweredConf
+	// and the raw p for the (backend, slot) pairs it names (a rank weights
+	// file's Platt fits). A pair it does not name, or cannot read, keeps the
+	// rule above; KBMatch never uses a triage calibration.
+	Calibration map[CalibrationKey]Calibration
 	// DisagreeConf multiplies a reading's confidence when the shadow
 	// backend disagreed, unless that shadow was ShadowEscalate.
 	DisagreeConf float64
@@ -408,9 +418,11 @@ const unknownAgeHalfLives = 1.5
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// conf is how far a slot's reading is trusted, in [0,1].
-func (w Weights) conf(s Slot) float64 {
-	c, calibrated := w.calibrated(s)
+// conf is how far a slot's reading is trusted, in [0,1]. slot names the
+// triage slot for per-slot calibration lookup; "" skips calibration (used for
+// KBMatch, which never inherits a triage curve).
+func (w Weights) conf(slot string, s Slot) float64 {
+	c, calibrated := w.calibrated(slot, s)
 	switch {
 	case calibrated:
 	case s.HasP && finite(s.P):
@@ -424,11 +436,14 @@ func (w Weights) conf(s Slot) float64 {
 	return c
 }
 
-// calibrated is s's confidence under its backend's Calibration; ok is false
-// when there is none for it or it cannot read s.
-func (w Weights) calibrated(s Slot) (float64, bool) {
-	cal, ok := w.Calibration[s.Backend]
-	if !ok || !s.Answered || s.Backend == "" {
+// calibrated is s's confidence under its (backend, slot)'s Calibration; ok is
+// false when there is none for it, slot is empty, or it cannot read s.
+func (w Weights) calibrated(slot string, s Slot) (float64, bool) {
+	if !s.Answered || s.Backend == "" || slot == "" {
+		return 0, false
+	}
+	cal, ok := w.Calibration[CalibrationKey{Backend: s.Backend, Slot: slot}]
+	if !ok {
 		return 0, false
 	}
 	return cal.Conf(s.P, s.HasP)

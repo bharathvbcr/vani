@@ -74,14 +74,14 @@ func TestRankWeightsRefusesSharesThatScoreWorseThanTheHandWeights(t *testing.T) 
 // The check is on the shares: a file's calibration is a separate fit with no
 // held-out result of its own, and stays in use when the shares are refused.
 func TestRankWeightsRefusedSharesKeepTheCalibration(t *testing.T) {
-	cal := map[string]jobinsight.Calibration{"d1-ultra": {A: 0, B: 1.5}}
+	cal := map[string]map[string]jobinsight.Calibration{"d1-ultra": {"role_fit": {A: 0, B: 1.5}}}
 	cfg := gateFile(t, "w.json", rankfit.File{Shares: &gateShares, Calibration: cal, Report: heldOut(0.5, 0.6, 300)})
 	w, used, warn := rankWeights(cfg)
 	hand := jobinsight.DefaultWeights()
 	if w == nil || w.Fit != hand.Fit || w.Keyword != hand.Keyword {
 		t.Fatalf("the refused shares were applied: %+v", w)
 	}
-	if _, ok := w.Calibration["d1-ultra"]; !ok {
+	if _, ok := w.Calibration[jobinsight.CalibrationKey{Backend: "d1-ultra", Slot: "role_fit"}]; !ok {
 		t.Errorf("the calibration was dropped with the shares: %+v", w.Calibration)
 	}
 	if used != "fitted 2026-10-18 (calibration only; shares refused)" || !strings.Contains(warn, "does not pass the gate") {

@@ -154,7 +154,10 @@ func TestLogMatchIsScoreWithsMatch(t *testing.T) {
 	off.KnownMatch = false
 	bases = append(bases, off)
 	cal := jobinsight.DefaultWeights()
-	cal.Calibration = map[string]jobinsight.Calibration{"d1-ultra": {A: 0.8, B: -0.2, UsesP: true}, "claude": {B: 1.1}}
+	cal.Calibration = map[jobinsight.CalibrationKey]jobinsight.Calibration{
+		{Backend: "d1-ultra", Slot: "role_fit"}: {A: 0.8, B: -0.2, UsesP: true},
+		{Backend: "claude", Slot: "role_fit"}:   {B: 1.1},
+	}
 	bases = append(bases, cal)
 	for bi, base := range bases {
 		for n := range 3000 {

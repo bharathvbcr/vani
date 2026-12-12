@@ -147,9 +147,9 @@ func TestW1cUpdateConcurrentWritersKeepEveryPart(t *testing.T) {
 			defer wg.Done()
 			errs <- Update(context.Background(), path, func(cur *File, _ bool) error {
 				if cur.Calibration == nil {
-					cur.Calibration = map[string]jobinsight.Calibration{}
+					cur.Calibration = map[string]map[string]jobinsight.Calibration{}
 				}
-				cur.Calibration["b"+strconv.Itoa(i)] = jobinsight.Calibration{B: float64(i)}
+				cur.Calibration["b"+strconv.Itoa(i)] = map[string]jobinsight.Calibration{"role_fit": {B: float64(i)}}
 				return nil
 			})
 		}()
@@ -183,9 +183,9 @@ func TestW1cUpdateChild(t *testing.T) {
 	for i := range 5 {
 		err := Update(context.Background(), path, func(cur *File, _ bool) error {
 			if cur.Calibration == nil {
-				cur.Calibration = map[string]jobinsight.Calibration{}
+				cur.Calibration = map[string]map[string]jobinsight.Calibration{}
 			}
-			cur.Calibration[fmt.Sprintf("p%s-%d", id, i)] = jobinsight.Calibration{B: 1}
+			cur.Calibration[fmt.Sprintf("p%s-%d", id, i)] = map[string]jobinsight.Calibration{"role_fit": {B: 1}}
 			return nil
 		})
 		if err != nil {
