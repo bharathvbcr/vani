@@ -19,12 +19,15 @@ import (
 // evidence.
 
 // Containment is guarded per direction. The employer's window inside the
-// board's text needs NearDupContainMinWords words and no size ratio (the
-// board copy is the posting plus a wrapper); the board's window inside the
-// employer's text also needs a board text of NearDupContainMinRatio of the
-// employer's (a short excerpt is the reused opening of a posting).
+// board's text needs NearDupContainMinWords words and NearDupContainMinShingles
+// distinct shingles and no size ratio (the board copy is the posting plus a
+// wrapper); the board's window inside the employer's text also needs a board
+// text of NearDupContainMinRatio of the employer's (a short excerpt is the
+// reused opening of a posting).
 func TestNearDupContainmentGuardsByDirection(t *testing.T) {
 	boiler := words("boiler", 40)
+	repWord := strings.Repeat("apply ", NearDupContainMinWords+20)
+	repPhrase := strings.Repeat("alpha beta gamma delta epsilon zeta ", 25)
 	for _, tc := range []struct {
 		name, own, copyText string
 		wantFold            bool
@@ -34,6 +37,10 @@ func TestNearDupContainmentGuardsByDirection(t *testing.T) {
 		{"wrapper-prefixed copy, ratio 0.7", words("duty", 300), words("wrapper", 130) + words("duty", 300), true},
 		{"130-word board excerpt of a 900-word employer text", words("duty", 900), words("duty", 130), false},
 		{"300-word employer text inside a 1,000-word board copy", words("duty", 300), words("wrapper", 700) + words("duty", 300), true},
+		{"repeated single word in employer text inside board text", repWord, words("other", 200) + repWord, false},
+		{"repeated single word in board text inside employer text", words("other", 150) + repWord, repWord, false},
+		{"repeated short phrase in employer text inside board text", repPhrase, words("other", 200) + repPhrase, false},
+		{"repeated short phrase in board text inside employer text", words("other", 150) + repPhrase, repPhrase, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)

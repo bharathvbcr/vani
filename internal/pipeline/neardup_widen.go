@@ -370,6 +370,15 @@ const NearDupFullTextMaxBytes = 256 << 10
 // containment says nothing about the job.
 const NearDupContainMinWords = 100
 
+// NearDupContainMinShingles is the fewest distinct shingles a window needs to
+// be looked up in the other side's whole text, in either direction: textsim.Shingles
+// deduplicates 5-word runs into a set, so low-entropy text (such as a repeated
+// single word or short phrase) can reach NearDupContainMinWords with only a
+// handful of shingles and match unrelated postings at 1.00. A floor of 50
+// accepts normal 100-word prose with modest repetition while rejecting
+// repeated words and short loops.
+const NearDupContainMinShingles = 50
+
 // NearDupContainMinRatio is the least share of the employer's whole text, in
 // words, the job board's whole text must have for the board's window to be
 // looked up in the employer's text. That direction (an excerpt, or an employer
@@ -408,16 +417,17 @@ func (d *dupRec) fullText() []uint64 {
 // posting (emp): 1 when the employer's text sits whole inside a board's
 // wrapper, or the board's inside the employer's after a prefix. Each direction
 // has its own guard: the employer's window counts with NearDupContainMinWords
-// words or more; the board's window counts with NearDupContainMinWords words
-// or more and a board text of at least NearDupContainMinRatio of the
-// employer's, in words. A direction that fails its guard reads 0. Both windows
-// must be shingled (text()).
+// words and NearDupContainMinShingles distinct shingles or more; the board's
+// window counts with NearDupContainMinWords words, NearDupContainMinShingles
+// distinct shingles or more, and a board text of at least
+// NearDupContainMinRatio of the employer's, in words. A direction that fails
+// its guard reads 0. Both windows must be shingled (text()).
 func containment(board, emp *dupRec) float64 {
 	c := 0.0
-	if emp.words >= NearDupContainMinWords {
+	if emp.words >= NearDupContainMinWords && len(emp.shingle) >= NearDupContainMinShingles {
 		c = shareIn(emp.shingle, board.fullText())
 	}
-	if board.words >= NearDupContainMinWords {
+	if board.words >= NearDupContainMinWords && len(board.shingle) >= NearDupContainMinShingles {
 		fe := emp.fullText()
 		board.fullText() // sets board.fullWords
 		if emp.fullWords > 0 && float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) {
@@ -428,7 +438,7 @@ func containment(board, emp *dupRec) float64 {
 }
 
 func shareIn(win textsim.Set, full []uint64) float64 {
-	if len(win) == 0 || len(full) == 0 {
+	if len(win) < NearDupContainMinShingles || len(full) == 0 {
 		return 0
 	}
 	n := 0
