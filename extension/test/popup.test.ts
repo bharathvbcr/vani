@@ -289,5 +289,23 @@ describe("popup ARIA and keyboard accessibility", () => {
     expect(renderJobSrc).toContain('toggleBtn.setAttribute("aria-expanded", "false")');
     expect(renderJobSrc).toContain('toggleBtn.setAttribute("aria-expanded", String(expanded))');
   });
+
+  test("popup.ts gates Track and Save crawl outcomes on sendStatus via isCrawlSendOk so failed/partial sends never flash Sent or style status as ok", () => {
+    expect(script).toContain("isCrawlSendOk");
+    const trackStart = script.indexOf("trackBtn.onclick = async () => {");
+    const trackEnd = script.indexOf("const openBtn =", trackStart);
+    const trackSrc = script.slice(trackStart, trackEnd);
+    expect(trackSrc).toContain("sendStatus?: CrawlSendStatus");
+    expect(trackSrc).toContain("isCrawlSendOk(reply)");
+    expect(trackSrc).toContain('status(r.ok ? `Vani: ${r.text}.` : r.text, r.ok ? "ok" : "error")');
+    expect(trackSrc).toContain('if (r.ok) flashCopied(trackBtn, "Sent")');
+
+    const saveStart = script.indexOf('if (isLinkedInHost(scrapedHost || host) && jobs.some(j => !j.description))');
+    const saveEnd = script.indexOf("syncCrawlButtons(false);", saveStart);
+    const saveSrc = script.slice(saveStart, saveEnd);
+    expect(saveSrc).toContain("sendStatus?: CrawlSendStatus");
+    expect(saveSrc).toContain("const ok = isCrawlSendOk(reply);");
+    expect(saveSrc).toContain('status(ok ? `Vani: ${text}` : text, ok ? "ok" : "error")');
+  });
 });
 

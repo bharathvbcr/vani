@@ -3,7 +3,7 @@
 // DOM walk is bounded by MAX_DETAIL_NODES and MAX_DETAIL_DEPTH.
 
 import { clean, isRecord } from "./guards";
-import { MAX_SNIPPET } from "./ingest";
+import { MAX_LOCATION, MAX_POSTED, MAX_SNIPPET } from "./ingest";
 import { isHiddenStatic } from "./visibility";
 
 export const MAX_DETAIL_NODES = 8000;
@@ -13,8 +13,7 @@ const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
 const MAX_LD_POSTINGS = 50;
 const MAX_RAW_DESC_CHARS = 800_000;
-const MAX_LOCATION_BYTES = 200;
-const MAX_POSTED_BYTES = 64;
+const MAX_POSTED_BYTES = MAX_POSTED;
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -45,6 +44,30 @@ export function clipBytes(s: string, max: number): string {
   const space = out.search(/\s\S*$/);
   if (space > room / 2) out = out.slice(0, space);
   return `${out.trimEnd()}${mark}`;
+}
+
+/**
+ * Normalize a captured job location to fit within `maxBytes` (default `MAX_LOCATION`, 200 UTF-8 bytes).
+ * Preserves `places[0] (+N more)` formatting for semicolon-separated multi-office lists before clipping.
+ */
+export function normalizeCapturedLocation(raw: string, maxBytes = MAX_LOCATION): string {
+  const cleaned = clean(raw);
+  if (!cleaned) return "";
+  if (bytes(cleaned) <= maxBytes) return cleaned;
+
+  const places: string[] = [];
+  for (const part of cleaned.split(";")) {
+    const p = clean(part);
+    if (p && !places.includes(p)) places.push(p);
+  }
+  let location = places.length > 0 ? places.join("; ") : cleaned;
+  if (bytes(location) > maxBytes && places.length > 1) {
+    location = `${places[0]} (+${places.length - 1} more)`;
+  }
+  if (bytes(location) > maxBytes) {
+    location = clipBytes(location, maxBytes);
+  }
+  return location;
 }
 
 // Where a description's substance starts; the company boilerplate before it is what gets dropped first.
@@ -200,11 +223,7 @@ function formatJsonLdLocation(jobLocation: unknown, jobLocationType?: unknown): 
     const formatted = formatSinglePlace(item);
     if (formatted && !places.includes(formatted)) places.push(formatted);
   }
-  let location = places.join("; ");
-  if (bytes(location) > MAX_LOCATION_BYTES) {
-    location = places.length > 1 ? `${places[0]} (+${places.length - 1} more)` : (places[0] ?? "");
-  }
-  if (bytes(location) > MAX_LOCATION_BYTES) location = clipBytes(location, MAX_LOCATION_BYTES);
+  const location = normalizeCapturedLocation(places.join("; "));
   if (location) return location;
   if (typeof jobLocationType === "string" && jobLocationType.trim().toUpperCase() === "TELECOMMUTE") {
     return "Remote";

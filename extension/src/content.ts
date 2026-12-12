@@ -70,7 +70,7 @@ import {
 import { createBankMemo } from "./bankcache";
 import { sendable } from "./ingest";
 import { sendScrape } from "./crawler";
-import { crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
+import { crawlStatus, isCrawlRunning, isCrawlSendOk, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
 import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
 import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
@@ -1062,7 +1062,12 @@ function renderScrapedDrawer(res: ScrapeResult): void {
     void runLockedCrawl(crawlDeps(), againBox.checked, t => { crawlNote.textContent = t; })
       .then(r => {
         crawlNote.textContent = r.text;
-        toast(r.ok ? "Crawl finished; see the list for what Vani took." : "Crawl ended; see the list.");
+        const ok = isCrawlSendOk(r);
+        toast(
+          ok ? "Crawl finished; see the list for what Vani took."
+            : r.sendStatus === "partial" ? "Crawl partially sent; see the list for what failed."
+              : "Crawl ended; see the list.",
+        );
       });
   });
   const actions = document.createElement("div");
@@ -2903,10 +2908,10 @@ if (!window.__vaniApply && !coveredByParent()) {
         expandPanel();
         const r = await runLockedCrawl(deps(), saveSearch, t => toast(t), { maxPages: 1, onlyUrls: urls });
         toast(r.text);
-        return { ok: r.ok, text: r.text, jobs: r.report.jobs };
+        return { ok: r.ok, sendStatus: r.sendStatus, sentCount: r.sentCount, text: r.text, jobs: r.report.jobs };
       }
       if (isCrawlRunning()) {
-        return { ok: false, started: false, text: "A crawl is already running on this page." };
+        return { ok: false, sendStatus: "skipped", sentCount: 0, started: false, text: "A crawl is already running on this page." };
       }
       ensurePanel(true);
       expandPanel();

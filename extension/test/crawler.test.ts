@@ -11,6 +11,7 @@ import {
   wireBytes,
   chooseSplit,
   clipBytes,
+  crawlLinkedIn,
   crawlPages,
   crawlWorkday,
   describeCrawl,
@@ -26,6 +27,9 @@ import {
   sameListing,
   sendCrawl,
 } from "../src/crawler";
+
+import { MAX_LOCATION } from "../src/ingest";
+import { linkedInPostingMarker, readLinkedInDetail } from "../src/linkedin";
 
 const ORIGIN = "https://acme.wd5.myworkdayjobs.com";
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -1185,5 +1189,132 @@ describe("describeCrawl", () => {
     expect(describeCrawl({ ...base, listed: 2000, complete: false, notes: ["could not be split"] })).toBe(
       "Listed 2000 of 2752 jobs in 4 queries; 0 ready with descriptions (incomplete: could not be split).");
     expect(describeCrawl({ ...base, complete: false, notes: [] })).toContain("(incomplete: stopped early)");
+  });
+});
+
+describe("crawlLinkedIn: split-pane DOM transition verification", () => {
+  test("waits when pageUrl updates before the detail DOM and saves distinct descriptions per card", async () => {
+    const id1 = "4400000001";
+    const id2 = "4400000002";
+    const desc0 = "Initial panel description before clicking either target card.";
+    const desc1 = "Card 1 full description: design distributed storage engines in Go and Rust across multi-region clusters.";
+    const desc2 = "Card 2 full description: build compiler optimizations and WebAssembly runtimes for low-latency edge compute.";
+    const longLoc = Array.from({ length: 18 }, (_, i) => `Office City ${i + 1}, State ${i + 1}`).join("; ");
+
+    let currentUrl = `https://www.linkedin.com/jobs/search-results/?currentJobId=${id1}`;
+    let activeDesc = desc0;
+    let activeLoc = "Seattle, WA";
+    let pendingTarget: string | null = null;
+    let pollsSinceClick = 0;
+
+    const descBox = {
+      tagName: "DIV",
+      localName: "div",
+      get textContent() { return activeDesc; },
+      getAttribute: (n: string) => (n === "data-testid" ? "expandable-text-box" : null),
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      children: [],
+      childNodes: [],
+    };
+    const detailRoot = {
+      tagName: "DIV",
+      localName: "div",
+      getAttribute: (n: string) => (n === "data-sdui-screen" ? "SemanticJobDetails" : null),
+      closest: () => null,
+      querySelector: (sel: string) => (sel.includes("expandable-text-box") ? descBox : null),
+      querySelectorAll: (sel: string) => {
+        if (sel.includes("expandable-text-box")) return [descBox];
+        if (sel === "p, span") {
+          return [{
+            tagName: "P",
+            localName: "p",
+            get textContent() { return `${activeLoc} · 2 days ago`; },
+            getAttribute: () => null,
+            closest: () => null,
+            children: [],
+            childNodes: [],
+          }];
+        }
+        return [];
+      },
+      children: [],
+      childNodes: [],
+    };
+
+    const makeCard = (id: string) => ({
+      tagName: "DIV",
+      localName: "div",
+      getAttribute: (n: string) => (n === "role" ? "button" : n === "componentkey" ? `job-card-component-ref-${id}` : null),
+      scrollIntoView: () => {},
+      click: () => {
+        // Simulate LinkedIn SPA updating window.location immediately while detail DOM lags behind.
+        currentUrl = `https://www.linkedin.com/jobs/search-results/?currentJobId=${id}`;
+        pendingTarget = id;
+        pollsSinceClick = 0;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      closest: () => null,
+      children: [],
+      childNodes: [],
+    });
+    const card1 = makeCard(id1);
+    const card2 = makeCard(id2);
+
+    const doc = {
+      defaultView: { location: { get href() { return currentUrl; } } },
+      location: { get href() { return currentUrl; } },
+      querySelector: (sel: string) => {
+        if (sel.includes("SemanticJobDetails")) return detailRoot;
+        if (sel.includes("expandable-text-box")) return descBox;
+        return null;
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('componentkey')) return [card1, card2];
+        if (sel.includes("expandable-text-box")) return [descBox];
+        return [];
+      },
+    } as unknown as Document;
+
+    // Verify readLinkedInDetail preserves URL fallback by default, and disables it when opted out.
+    expect(readLinkedInDetail(doc, currentUrl)?.jobId).toBe(id1);
+    expect(readLinkedInDetail(doc, currentUrl, { allowUrlFallback: false })?.jobId).toBe("");
+    const initialMarker = linkedInPostingMarker(doc);
+    expect(initialMarker).toContain("Initial panel description");
+
+    const deps: PageDeps = {
+      scrape: () => ({
+        jobs: [
+          { title: "Storage Engineer", company: "Acme", location: "Seattle, WA", url: `https://www.linkedin.com/jobs/view/${id1}/`, snippet: "short 1" },
+          { title: "Compiler Engineer", company: "Acme", location: "", url: `https://www.linkedin.com/jobs/view/${id2}/`, snippet: "short 2" },
+        ],
+        unread: 0,
+      }),
+      sleep: async () => {
+        if (pendingTarget) {
+          pollsSinceClick++;
+          // Keep the DOM and linkedInPostingMarker stale for the first 2 polls after URL changed.
+          if (pollsSinceClick >= 3) {
+            if (pendingTarget === id2) {
+              activeDesc = desc2;
+              activeLoc = longLoc;
+            } else {
+              activeDesc = desc1;
+              activeLoc = "Seattle, WA";
+            }
+            pendingTarget = null;
+          }
+        }
+      },
+    };
+
+    const report = await crawlLinkedIn(doc, currentUrl, deps, { maxPages: 1, delayMs: 1, detailWaitMs: 1000 });
+    const byUrl = new Map(report.jobs.map(j => [j.url, j]));
+    expect(byUrl.get(`https://www.linkedin.com/jobs/view/${id1}/`)?.snippet).toBe(desc1);
+    expect(byUrl.get(`https://www.linkedin.com/jobs/view/${id2}/`)?.snippet).toBe(desc2);
+    expect(byUrl.get(`https://www.linkedin.com/jobs/view/${id2}/`)?.snippet).not.toBe(desc1);
+    expect(bytes(byUrl.get(`https://www.linkedin.com/jobs/view/${id2}/`)?.location ?? "")).toBeLessThanOrEqual(MAX_LOCATION);
   });
 });

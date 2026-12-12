@@ -14,10 +14,10 @@
 // Page content is untrusted: it only ever becomes data in an ingest batch, bounded by ingest.ts.
 
 import { ID_PARAMS, isWorkdaySharedHost, workdaySharedPath } from "./applied";
-import { clipBytes, excerpt, extractDetail, plainText } from "./detail";
+import { clipBytes, excerpt, extractDetail, normalizeCapturedLocation, plainText } from "./detail";
 import { isRecord } from "./guards";
 import { type IngestOutcome, type IngestPage, type IngestSource, MAX_INGEST_JOBS, MAX_SNIPPET, buildIngestBatch, describeIngest, isIngestReply, leftOutText, prepareIngest, sendable } from "./ingest";
-import { findLinkedInCardButton, findLinkedInNextButton, findLinkedInScrollContainer, isLinkedInHost, linkedInJobId, readLinkedInDetail } from "./linkedin";
+import { findLinkedInCardButton, findLinkedInNextButton, findLinkedInScrollContainer, isLinkedInHost, linkedInJobId, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
 import { type UserTargetProfile, rankListing } from "./relevance";
 
 export { clipBytes, excerpt, plainText };
@@ -26,7 +26,6 @@ export const WORKDAY_PAGE = 20;
 /** The most rows one Workday listing query serves; offsets at or past it return page 1 again. */
 export const WORKDAY_WINDOW = 2000;
 const MAX_SPLIT_DEPTH = 3;
-const MAX_LOCATION_BYTES = 200;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_FACET_PARAMS = 20;
 /** The longest search text a crawl sends Workday. */
@@ -572,9 +571,7 @@ function readDetail(raw: unknown, b: WorkdayBoard): Detail | null {
   const info = isRecord(raw) && isRecord(raw.jobPostingInfo) ? raw.jobPostingInfo : null;
   if (!info) return null;
   const places = [clean(info.location), ...(Array.isArray(info.additionalLocations) ? info.additionalLocations.slice(0, 200).map(clean) : [])].filter(Boolean);
-  let location = places.join("; ");
-  if (bytes(location) > MAX_LOCATION_BYTES) location = places.length > 1 ? `${places[0]} (+${places.length - 1} more)` : places[0] ?? "";
-  if (bytes(location) > MAX_LOCATION_BYTES) location = clipBytes(location, MAX_LOCATION_BYTES);
+  const location = normalizeCapturedLocation(places.join("; "));
   const start = typeof info.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(info.startDate) ? `${info.startDate}T00:00:00Z` : undefined;
   const text = plainText(typeof info.jobDescription === "string" ? info.jobDescription : "");
   return {
@@ -1364,14 +1361,16 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
           if (!id) continue;
 
           // Check whether this posting's full JD is already loaded in the right-hand pane.
-          const currentDetail = readLinkedInDetail(doc, liveUrl());
+          const currentDetail = readLinkedInDetail(doc, liveUrl(), { allowUrlFallback: false });
           if (currentDetail && currentDetail.description && currentDetail.jobId === id) {
             const ex = excerpt(currentDetail.description, MAX_SNIPPET);
             if (ex.shortened) shortened++;
             const company = currentDetail.company || item.j.company;
-            const location = !item.j.location || item.j.location.toLowerCase() === company.toLowerCase()
-              ? (currentDetail.location || item.j.location)
-              : item.j.location;
+            const location = normalizeCapturedLocation(
+              !item.j.location || item.j.location.toLowerCase() === company.toLowerCase()
+                ? (currentDetail.location || item.j.location)
+                : item.j.location,
+            );
             seen.set(item.key, {
               ...item.j,
               snippet: ex.text,
@@ -1421,7 +1420,8 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
           if (options.signal?.aborted) { notes.push("stopped"); break; }
           if (budgetHit(true)) break;
 
-          const prevDesc = readLinkedInDetail(doc, liveUrl())?.description ?? "";
+          const prevMarker = linkedInPostingMarker(doc);
+          const prevDesc = readLinkedInDetail(doc, liveUrl(), { allowUrlFallback: false })?.description ?? "";
           try { btn.scrollIntoView?.({ block: "nearest" }); } catch {}
           ops++;
           btn.click();
@@ -1433,8 +1433,9 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
             await deps.sleep(pollStep);
             if (options.signal?.aborted) break;
             if (budgetHit(false)) break;
-            const d = readLinkedInDetail(doc, liveUrl());
-            if (d && d.description && (d.jobId === id || (d.jobId === "" && d.description !== prevDesc))) {
+            const d = readLinkedInDetail(doc, liveUrl(), { allowUrlFallback: false });
+            const marker = linkedInPostingMarker(doc);
+            if (d && d.description && (d.jobId === id || (d.jobId === "" && marker !== prevMarker && d.description !== prevDesc))) {
               matched = d;
               break;
             }
@@ -1449,9 +1450,11 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
             const ex = excerpt(matched.description, MAX_SNIPPET);
             if (ex.shortened) shortened++;
             const company = matched.company || item.j.company;
-            const location = !item.j.location || item.j.location.toLowerCase() === company.toLowerCase()
-              ? (matched.location || item.j.location)
-              : item.j.location;
+            const location = normalizeCapturedLocation(
+              !item.j.location || item.j.location.toLowerCase() === company.toLowerCase()
+                ? (matched.location || item.j.location)
+                : item.j.location,
+            );
             seen.set(item.key, {
               ...item.j,
               snippet: ex.text,
