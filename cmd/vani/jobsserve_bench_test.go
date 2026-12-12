@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 // cpuTime is the user and system CPU so far of this process (self) and of the
@@ -522,4 +524,130 @@ func spread(ds []time.Duration) string {
 		return d.Round(time.Millisecond).String()
 	}
 	return r(s[0]) + "/" + r(s[len(s)/2]) + "/" + r(s[len(s)-1]) + " (min/median/max, n=" + strconv.Itoa(len(s)) + ")"
+}
+
+// appendTailBytes appends at least minBytes of synthetic ledger events to
+// stateDir/ledger/events.jsonl without per-line fsync.
+func appendTailBytes(tb testing.TB, stateDir string, startIdx int, minBytes int64) int {
+	tb.Helper()
+	eventsPath := filepath.Join(stateDir, "ledger", "events.jsonl")
+	f, err := os.OpenFile(eventsPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer f.Close()
+	w := bufio.NewWriterSize(f, 256<<10)
+	desc := strings.Repeat("Synthetic tail posting text for the 8 MiB fold benchmark. ", 100)
+	var written int64
+	idx := startIdx
+	for written < minBytes {
+		k := posting.Key(fmt.Sprintf("gh:tail:%06d", idx))
+		p := posting.Posting{
+			Key:         k,
+			Company:     "TailCo",
+			Title:       "Systems Engineer",
+			Description: desc,
+			URL:         fmt.Sprintf("https://boards.greenhouse.io/tail/jobs/%06d", idx),
+		}
+		line, err := json.Marshal(ledger.Event{
+			V:           ledger.SchemaVersion,
+			At:          jobsT0,
+			Key:         k,
+			Status:      posting.Dropped, // out of text scope so list measures fold+checkpoint, not fact derivation
+			Posting:     &p,
+			Annotations: map[string]string{"triage.role_fit": "partial_fit"},
+		})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		line = append(line, '\n')
+		n, err := w.Write(line)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		written += int64(n)
+		idx++
+	}
+	if err := w.Flush(); err != nil {
+		tb.Fatal(err)
+	}
+	return idx
+}
+
+// BenchmarkServeTailFold8MiB measures list and concurrent find latency in
+// `vani jobs serve` across an 8+ MiB append to events.jsonl (past
+// jobsCheckpointAfter). Before deferring checkpoints and splitting
+// jobsResident.mu, Advance wrote the checkpoint inline under jobsResident.mu,
+// stalling both list and concurrent stale-while-revalidate find requests.
+//
+//	VANI_NO_KEYCHAIN=1 go -C <repo> test -run '^$' -bench BenchmarkServeTailFold8MiB -benchtime=5x ./cmd/vani/
+func BenchmarkServeTailFold8MiB(b *testing.B) {
+	b.Run("list_8MiB_fold", func(b *testing.B) {
+		snap := scaleSnapshot(scaleBenchN)
+		e := scaleState(b, snap)
+		res, err := e.openJobsResident()
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer res.Close()
+		s := newJobsServer(e, res, io.Discard)
+		if r := s.runOp("warm", serveOps["list"], []string{"--view", "new"}); !r.OK {
+			b.Fatal(r.Error)
+		}
+		idx := 0
+		var ds []time.Duration
+		b.ResetTimer()
+		for range b.N {
+			b.StopTimer()
+			idx = appendTailBytes(b, e.stateDir, idx, jobsCheckpointAfter+(1<<20))
+			b.StartTimer()
+			t0 := time.Now()
+			r := s.runOp("bench", serveOps["list"], []string{"--view", "new"})
+			d := time.Since(t0)
+			if !r.OK {
+				b.Fatal(r.Error)
+			}
+			ds = append(ds, d)
+		}
+		b.StopTimer()
+		b.Logf("list across 8+ MiB fold: %s", spread(ds))
+	})
+
+	b.Run("find_during_8MiB_fold", func(b *testing.B) {
+		snap := scaleSnapshot(scaleBenchN)
+		e := scaleState(b, snap)
+		res, err := e.openJobsResident()
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer res.Close()
+		s := newJobsServer(e, res, io.Discard)
+		idx := 0
+		var findDs []time.Duration
+		b.ResetTimer()
+		for range b.N {
+			b.StopTimer()
+			// Ensure the find view is caught up with readGen so the timed find
+			// takes the stale-while-revalidate fast path while res.read() advances.
+			askFind(b, s, "https://nothing.example/jobs/1", false)
+			idx = appendTailBytes(b, e.stateDir, idx, jobsCheckpointAfter+(1<<20))
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := res.read()
+				done <- err
+			}()
+			// Give res.read() a brief moment to enter Advance before firing find.
+			time.Sleep(5 * time.Millisecond)
+			b.StartTimer()
+			t0 := time.Now()
+			askFind(b, s, "https://nothing.example/jobs/1", false)
+			d := time.Since(t0)
+			b.StopTimer()
+			if err := <-done; err != nil {
+				b.Fatal(err)
+			}
+			findDs = append(findDs, d)
+		}
+		b.Logf("stale-while-revalidate find during 8+ MiB fold: %s", spread(findDs))
+	})
 }

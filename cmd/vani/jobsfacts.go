@@ -82,8 +82,15 @@ type jobsResident struct {
 	lookups semantic.Lookups
 	memo    *rankMemo
 
-	// mu orders Advance with the Snapshot it labels: gen counts the Advances
-	// that changed the records, so two reads with one gen saw the same records.
+	// advanceMu serializes r.rd.Advance() and r.rd.Snapshot() so each
+	// generation labels the exact records it counts without holding mu across
+	// ledger I/O. Lock ordering: advanceMu is always acquired before mu, never
+	// while holding mu.
+	advanceMu sync.Mutex
+
+	// mu is the short state lock guarding gen, finds, findBuilds, readGen,
+	// refresh, refreshes, refreshErr, closed, warning state, and deferred
+	// checkpoint tracking.
 	mu  sync.Mutex
 	gen uint64
 
@@ -133,9 +140,25 @@ type jobsResident struct {
 	lastRefresh *findRefresh
 	// matchHook (nil: none) runs in each find just before its match, with mu
 	// released; viewHook (nil: none) in a refresh between its snapshot and
-	// its view's install, with mu released. Tests set them.
-	matchHook func()
-	viewHook  func()
+	// its view's install, with mu released; advanceHook (nil: none) runs
+	// inside advance() while advanceMu is held and mu is released. Tests set them.
+	matchHook   func()
+	viewHook    func()
+	advanceHook func()
+
+	// Deferred checkpoint state, guarded by mu. The resident opens its Reader
+	// with SaveAfter: 0 so request-path Advance never runs gob encoding and
+	// fsync inline; instead, foldedBytes accumulates r.rd.Info().Folded across
+	// OpenReader and Advance calls, and once it reaches jobsCheckpointAfter an
+	// idle timer (or Close) runs r.rd.SaveCheckpoint().
+	checkpoint   bool
+	foldedBytes  int64
+	ckptTimer    *time.Timer
+	ckptTimerGen uint64
+	ckptSaving   bool
+	ckptDone     chan struct{}
+	ckptSaves    int
+	ckptIdle     time.Duration // 0: ckptIdleWait; tests lower it
 
 	// cfgMu guards cfg, the config a find read last (jobsResident.config), and
 	// configReads, how many times a find read and validated the file.
@@ -148,26 +171,119 @@ type jobsResident struct {
 // generation the snapshot belongs to. A find after it reads these records or
 // newer (readGen).
 func (r *jobsResident) read() (ledger.Snapshot, uint64, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.advance(); err != nil {
+	r.advanceMu.Lock()
+	defer r.advanceMu.Unlock()
+	gen, err := r.advance()
+	if err != nil {
 		return ledger.Snapshot{}, 0, err
 	}
-	r.readGen = r.gen
-	return r.rd.Snapshot(), r.gen, nil
+	snap := r.rd.Snapshot()
+	r.mu.Lock()
+	if gen > r.readGen {
+		r.readGen = gen
+	}
+	if r.ckptTimer != nil {
+		r.armCkptTimerLocked()
+	}
+	r.mu.Unlock()
+	return snap, gen, nil
 }
 
 // advance advances the Reader to the events file's end, counting a change in
-// gen. r.mu is held.
-func (r *jobsResident) advance() error {
+// gen and accumulating folded bytes for deferred checkpointing. Caller holds
+// r.advanceMu and must NOT hold r.mu.
+func (r *jobsResident) advance() (uint64, error) {
+	if r.advanceHook != nil {
+		r.advanceHook()
+	}
 	changed, err := r.rd.Advance()
 	if err != nil {
-		return fmt.Errorf("jobs: read the ledger: %w", err)
+		return 0, fmt.Errorf("jobs: read the ledger: %w", err)
 	}
+	folded := r.rd.Info().Folded
+	r.mu.Lock()
 	if changed {
 		r.gen++
 	}
-	return nil
+	gen := r.gen
+	r.noteFoldedLocked(folded)
+	r.mu.Unlock()
+	return gen, nil
+}
+
+// idleWait is how long the resident waits without requests before writing a
+// deferred checkpoint.
+func (r *jobsResident) idleWait() time.Duration {
+	if r.ckptIdle > 0 {
+		return r.ckptIdle
+	}
+	return ckptIdleWait
+}
+
+// noteFoldedLocked adds folded bytes from OpenReader or Advance and arms (or
+// resets) the idle checkpoint timer once the cumulative threshold is reached.
+// Caller holds r.mu.
+func (r *jobsResident) noteFoldedLocked(folded int64) {
+	if folded > 0 {
+		r.foldedBytes += folded
+	}
+	if r.checkpoint && !r.closed && !r.ckptSaving && r.foldedBytes >= jobsCheckpointAfter {
+		r.armCkptTimerLocked()
+	}
+}
+
+// armCkptTimerLocked schedules (or resets) the deferred checkpoint idle timer.
+// Caller holds r.mu.
+func (r *jobsResident) armCkptTimerLocked() {
+	if r.closed || !r.checkpoint || r.ckptSaving || r.foldedBytes < jobsCheckpointAfter {
+		return
+	}
+	r.stopCkptTimerLocked()
+	r.ckptTimerGen++
+	gen := r.ckptTimerGen
+	r.ckptTimer = time.AfterFunc(r.idleWait(), func() {
+		r.saveCheckpointDeferred(gen)
+	})
+}
+
+// stopCkptTimerLocked cancels any pending idle checkpoint timer and invalidates
+// any callback already racing on r.mu. Caller holds r.mu.
+func (r *jobsResident) stopCkptTimerLocked() {
+	r.ckptTimerGen++
+	if r.ckptTimer != nil {
+		r.ckptTimer.Stop()
+		r.ckptTimer = nil
+	}
+}
+
+// saveCheckpointDeferred writes the checkpoint when the idle timer fires.
+func (r *jobsResident) saveCheckpointDeferred(timerGen uint64) {
+	r.mu.Lock()
+	if r.closed || !r.checkpoint || r.ckptSaving || r.ckptTimerGen != timerGen || r.foldedBytes < jobsCheckpointAfter {
+		r.mu.Unlock()
+		return
+	}
+	r.ckptTimer = nil
+	r.ckptSaving = true
+	done := make(chan struct{})
+	r.ckptDone = done
+	foldedBefore := r.foldedBytes
+	r.mu.Unlock()
+
+	err := r.rd.SaveCheckpoint()
+
+	r.mu.Lock()
+	if err == nil {
+		r.foldedBytes = max(0, r.foldedBytes-foldedBefore)
+		r.ckptSaves++
+		if !r.closed && r.foldedBytes >= jobsCheckpointAfter {
+			r.armCkptTimerLocked()
+		}
+	}
+	r.ckptSaving = false
+	r.ckptDone = nil
+	r.mu.Unlock()
+	close(done)
 }
 
 // now is the resident's clock.
@@ -198,8 +314,12 @@ func (r *jobsResident) now() time.Time {
 const (
 	findRefreshAfter = 5 * time.Second
 	findStaleMax     = 60 * time.Second
-	// findCloseWait bounds how long Close waits for a refresh in flight.
+	// findCloseWait bounds how long Close waits for a refresh or deferred
+	// checkpoint save in flight.
 	findCloseWait = 30 * time.Second
+	// ckptIdleWait is how long serve sits idle after folding at least
+	// jobsCheckpointAfter bytes before writing a deferred checkpoint.
+	ckptIdleWait = 10 * time.Second
 )
 
 // errResidentClosed is what a refresh after Close returns.
@@ -257,30 +377,39 @@ func (r *jobsResident) refreshView() error {
 			return err
 		}
 	}
-	// The advance, and any checkpoint save it makes (ReaderOptions.SaveAfter,
-	// shared with the views' read), run under mu, as read() runs them: the
-	// generation must label the records it counts. A find that arrives
-	// meanwhile waits to pick its view until they end: about 1.5 s measured
-	// when a refresh folded 9 MiB of events and saved the checkpoint.
+	// Advance and Snapshot run under advanceMu (not mu), so stale-while-revalidate
+	// finds can pick r.finds under mu without waiting on an active Advance.
+	r.advanceMu.Lock()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
+		r.advanceMu.Unlock()
 		return errResidentClosed
 	}
 	at := r.now()
-	if err := r.advance(); err != nil {
-		r.mu.Unlock()
+	r.mu.Unlock()
+	gen, err := r.advance()
+	if err != nil {
+		r.advanceMu.Unlock()
 		return err
 	}
-	if r.finds != nil && r.finds.gen == r.gen {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		r.advanceMu.Unlock()
+		return errResidentClosed
+	}
+	if r.finds != nil && r.finds.gen == gen {
 		v := *r.finds
 		v.at = at
 		r.finds = &v
 		r.mu.Unlock()
+		r.advanceMu.Unlock()
 		return nil
 	}
-	snap, gen := r.rd.Snapshot(), r.gen
 	r.mu.Unlock()
+	snap := r.rd.Snapshot()
+	r.advanceMu.Unlock()
 	if r.viewHook != nil {
 		r.viewHook()
 	}
@@ -308,6 +437,9 @@ func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeTex
 	if r.closed {
 		r.mu.Unlock()
 		return findView{}, jobFindJSON{}, nil, nil, errResidentClosed
+	}
+	if r.ckptTimer != nil {
+		r.armCkptTimerLocked()
 	}
 	now := r.now()
 	v := r.finds
@@ -378,10 +510,13 @@ func (r *jobsResident) sameGroups(gen uint64, co *samecompany.Companies, recs []
 	return r.same
 }
 
-// openJobsResident opens the ledger Reader (from the jobs checkpoint) and the
+// openJobsResident opens the ledger Reader (from the jobs checkpoint, with
+// inline checkpoint saves disabled so serve defers them to idle/Close) and the
 // facts store for e's state.
 func (e *env) openJobsResident() (*jobsResident, error) {
-	rd, err := ledger.OpenReader(filepath.Join(e.stateDir, "ledger"), e.jobsReaderOptions())
+	opts := e.jobsReaderOptions()
+	opts.SaveAfter = 0
+	rd, err := ledger.OpenReader(filepath.Join(e.stateDir, "ledger"), opts)
 	if err != nil {
 		return nil, fmt.Errorf("jobs: read the ledger: %w", err)
 	}
@@ -390,7 +525,17 @@ func (e *env) openJobsResident() (*jobsResident, error) {
 		rd.Close()
 		return nil, err
 	}
-	return &jobsResident{rd: rd, store: jobfacts.Open(e.jobsFactsPath(), jobfacts.Version(v)), memo: newRankMemo(), stderr: e.stderr}, nil
+	res := &jobsResident{
+		rd:         rd,
+		store:      jobfacts.Open(e.jobsFactsPath(), jobfacts.Version(v)),
+		memo:       newRankMemo(),
+		stderr:     e.stderr,
+		checkpoint: opts.Checkpoint != "",
+	}
+	res.mu.Lock()
+	res.noteFoldedLocked(rd.Info().Folded)
+	res.mu.Unlock()
+	return res, nil
 }
 
 // noteRefresh is the failure of a refresh that just ended to say on stderr,
@@ -414,23 +559,41 @@ func (r *jobsResident) noteRefresh(err error) string {
 	return r.refreshSaid
 }
 
-// Close stops the find view's refreshes and releases the events file, within
-// closeWait (findCloseWait) in all: a refresh holds mu through its advance,
-// and the Reader's own lock through any checkpoint save, neither of which can
-// be interrupted. A refresh that has not begun its work finds the resident
-// closed and does none; one in the Reader finishes there, installs nothing,
-// and the Reader closes after it. When the bound passes first Close returns
-// an error, and the events file is released when that work ends.
+// Close stops the find view's refreshes, flushes any pending deferred
+// checkpoint, and releases the events file, within closeWait (findCloseWait)
+// in all: a refresh holds advanceMu through its advance, and the Reader's own
+// lock through any checkpoint save, neither of which can be interrupted. A
+// refresh that has not begun its work finds the resident closed and does none;
+// one in the Reader finishes there, installs nothing, and the Reader saves any
+// pending checkpoint and closes after it. When the bound passes first Close
+// returns an error, and the events file is released when that work ends.
 func (r *jobsResident) Close() error {
 	deprecationSeen.Delete(r) // what its finds warned of (warnDeprecatedOnceAs)
 	done := make(chan error, 1)
 	go func() {
 		r.mu.Lock()
 		r.closed = true
+		r.stopCkptTimerLocked()
 		f := r.refresh
+		ckptDone := r.ckptDone
 		r.mu.Unlock()
 		if f != nil {
 			<-f.done
+		}
+		if ckptDone != nil {
+			<-ckptDone
+		}
+		r.mu.Lock()
+		needSave := r.checkpoint && r.foldedBytes >= jobsCheckpointAfter
+		foldedBefore := r.foldedBytes
+		r.mu.Unlock()
+		if needSave {
+			if err := r.rd.SaveCheckpoint(); err == nil {
+				r.mu.Lock()
+				r.foldedBytes = max(0, r.foldedBytes-foldedBefore)
+				r.ckptSaves++
+				r.mu.Unlock()
+			}
 		}
 		done <- r.rd.Close()
 	}()
