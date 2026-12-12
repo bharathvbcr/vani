@@ -55,7 +55,10 @@ var (
 	// file's size; a crash loses at most this many, and the next warm embeds
 	// them again.
 	idleDupSaveEvery = 500
-	idleChunkTime    = 2 * time.Minute
+	// idleVectorEntries is the entry cap the idle warm opens the vector cache
+	// with: semantic.DefaultVectorEntries, the cap every other opener uses.
+	idleVectorEntries = semantic.DefaultVectorEntries
+	idleChunkTime     = 2 * time.Minute
 	// idleWindowMax bounds one window (one model load); the loop looks again
 	// after it.
 	idleWindowMax = 2 * time.Hour
@@ -421,6 +424,9 @@ type idleWarmer struct {
 	gate     *idleGate
 
 	lastKind string // the last kind logged, so a repeated reason is said once
+	// lastDupBeyond is the last count of duplicate texts said to be past the
+	// working set, so it is said once per change.
+	lastDupBeyond int
 }
 
 // idleWarmLoop runs until ctx ends: look at the backlog, warm it if there is
@@ -576,25 +582,49 @@ func (w *idleWarmer) backlog(ctx context.Context, cfg config.Config) (docs []sem
 	return docs, ranks, prof, nil
 }
 
+// idleDupWorkingSet is how many distinct duplicate texts the idle warm keeps
+// vectors for: four fifths of the vector cache's cap, the rest left to the
+// other vectors the cache holds (labels, the run's near-duplicate stage). A
+// set larger than the cap could never be held: each window's saves would evict
+// vectors the next check finds missing and embeds again, without end.
+func idleDupWorkingSet() int { return max(1, idleVectorEntries*4/5) }
+
 // dupBacklog returns the interleaved dupWarmDocs postings that lack a cached
-// KindSimilarity vector under the configured model prefix. It loads no model.
+// KindSimilarity vector under the configured model prefix, taken only from the
+// first idleDupWorkingSet distinct texts in dupWarmDocs order (the newest
+// first, stable while the ledger is unchanged); the distinct texts past that
+// set are not warmed, and dupBacklog says how many once each time the number
+// changes. It loads no model.
 func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]semantic.Doc, error) {
+	out, beyond, err := w.dupWorkingSet(cfg, recs)
+	if err == nil && beyond != w.lastDupBeyond {
+		if beyond > 0 {
+			fmt.Fprintf(w.stderr, "vani: idle warm: %d distinct posting text(s) past the newest %d are not warmed: the vector cache keeps %d\n", beyond, idleDupWorkingSet(), idleVectorEntries)
+		}
+		w.lastDupBeyond = beyond
+	}
+	return out, err
+}
+
+// dupWorkingSet is dupBacklog's selection, with the count of distinct texts
+// left past the working set.
+func (w *idleWarmer) dupWorkingSet(cfg config.Config, recs []ledger.Record) (out []semantic.Doc, beyond int, err error) {
 	candidates := dupWarmDocs(recs)
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
-	vc, err := semantic.OpenVectorCache(semanticDir(w.stateDir), 0)
+	vc, err := semantic.OpenVectorCache(semanticDir(w.stateDir), idleVectorEntries)
 	if errors.Is(err, semantic.ErrCache) {
 		vc = nil // unreadable cache is rebuilt when the window runs
 	} else if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var models []string
 	if vc != nil {
 		models = vc.Models(semanticModelPrefix(cfg))
 	}
 	seen := make(map[string]struct{}, len(candidates))
-	var out []semantic.Doc
+	limit := idleDupWorkingSet()
 	for _, d := range candidates {
 		if strings.TrimSpace(d.Description) == "" {
 			continue
@@ -604,6 +634,10 @@ func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]sema
 			continue
 		}
 		seen[text] = struct{}{}
+		if len(seen) > limit {
+			beyond++
+			continue
+		}
 		cached := false
 		for _, m := range models {
 			if vc.Has(m, semantic.KindSimilarity, text) {
@@ -615,7 +649,7 @@ func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]sema
 			out = append(out, d)
 		}
 	}
-	return out, nil
+	return out, beyond, nil
 }
 
 // window loads the model once and warms docs and dupDocs in chunks until they
@@ -768,10 +802,10 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 
 	if wctx.Err() == nil && len(dupDocs) > 0 {
 		dir := semanticDir(w.stateDir)
-		vc, vcErr := semantic.OpenVectorCache(dir, 0)
+		vc, vcErr := semantic.OpenVectorCache(dir, idleVectorEntries)
 		if errors.Is(vcErr, semantic.ErrCache) {
 			if rerr := semantic.ResetVectorCache(dir); rerr == nil {
-				vc, vcErr = semantic.OpenVectorCache(dir, 0)
+				vc, vcErr = semantic.OpenVectorCache(dir, idleVectorEntries)
 			}
 		}
 		if vcErr != nil {
