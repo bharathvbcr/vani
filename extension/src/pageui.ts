@@ -720,10 +720,16 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     view.addEventListener("resize", throttled, opt);
     const onVisibility = (): void => { if (!doc.hidden) { dirty = true; schedule(); } };
     doc.addEventListener("visibilitychange", onVisibility);
+    // The safety interval only looks again when something marked the layout dirty, so the shifts no MutationObserver
+    // sees still have to: an image or frame loading (load does not bubble, so capture it at the document), and a CSS
+    // transition or animation ending. Each is throttled like a scroll.
+    const SHIFTS = ["load", "transitionend", "animationend"] as const;
+    for (const t of SHIFTS) doc.addEventListener(t, throttled, opt);
     stops.push(() => {
       view.removeEventListener("scroll", throttled, opt);
       view.removeEventListener("resize", throttled, opt);
       doc.removeEventListener("visibilitychange", onVisibility);
+      for (const t of SHIFTS) doc.removeEventListener(t, throttled, opt);
     });
     let debounce: number | undefined;
     const pageChanged = new MutationObserver(() => {

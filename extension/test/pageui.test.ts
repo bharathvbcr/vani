@@ -1374,6 +1374,31 @@ describe("scanBars and visibility lifecycle", () => {
     }
   });
 
+  test("a layout shift with no DOM mutation (an image or frame loading, a transition or animation ending) wakes an idle dock", () => {
+    for (const type of ["load", "transitionend", "animationend"]) {
+      const pg = livePage();
+      const docListeners = new Map<string, Set<() => void>>();
+      const d = pg.doc as unknown as Record<string, unknown>;
+      d["addEventListener"] = (t: string, fn: () => void) => { (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn); };
+      d["removeEventListener"] = (t: string, fn: () => void) => { docListeners.get(t)?.delete(fn); };
+      try {
+        const ui = mountUi(pg.doc);
+        const p = panel(pg.doc, opts());
+        ui.dock.append(p.el);
+        asNode(p.el).rect = rectAt(884, 584, 380, 200);
+        pg.advance(32);
+        pg.advance(6000);
+        const idle = pg.queries.primary;
+        // The image above a Next button finished loading and pushed it under the dock: nothing in the DOM changed.
+        for (const f of [...(docListeners.get(type) ?? [])]) f();
+        pg.advance(SCROLL_CHECK_MS + 100);
+        expect({ type, scanned: pg.queries.primary > idle }).toEqual({ type, scanned: true });
+        ui.destroy();
+        expect({ type, left: docListeners.get(type)?.size ?? 0 }).toEqual({ type, left: 0 });
+      } finally { pg.end(); }
+    }
+  });
+
   test("visible idle document runs zero scanBars or scanControls across SAFETY_MS ticks while detached host still destroys", () => {
     const pg = livePage();
     let barScans = 0;
