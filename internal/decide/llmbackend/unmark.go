@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bharathvbcr/Vani/internal/textfold"
 )
 
 // MarkerRemoved replaces anything Unmark takes for a frame marker.
@@ -59,16 +61,29 @@ func Unmark(s string) string {
 	ends := make([]int, 0, len(s))
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
-		i += n
-		f, keep := foldRune(r)
-		if !keep {
+		origStart, origEnd := i, i+n
+		i = origEnd
+		if r < 0x80 {
+			f, keep := foldRune(r)
+			if !keep {
+				continue
+			}
+			folded.WriteByte(byte(f))
+			starts = append(starts, origStart)
+			ends = append(ends, origEnd)
 			continue
 		}
-		before := folded.Len()
-		folded.WriteRune(f)
-		for j := before; j < folded.Len(); j++ {
-			starts = append(starts, i-n)
-			ends = append(ends, i)
+		for _, cr := range textfold.CompatFold(string(r)) {
+			f, keep := foldRune(cr)
+			if !keep {
+				continue
+			}
+			before := folded.Len()
+			folded.WriteRune(f)
+			for j := before; j < folded.Len(); j++ {
+				starts = append(starts, origStart)
+				ends = append(ends, origEnd)
+			}
 		}
 	}
 	matches := markerRE.FindAllStringIndex(folded.String(), -1)
