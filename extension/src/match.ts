@@ -7,7 +7,7 @@ import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./inten
 import { authorizationWording } from "./legal";
 import { canonPlacePart } from "./places";
 import { familyOption } from "./optionfamilies";
-import { legacyPostingKey } from "./applied";
+import { canonicalKeyPath, legacyPostingKey } from "./applied";
 import { canonicalYesNo, polarityOf, polarityOfNormalized } from "./polarity";
 
 /** Below this a fuzzy label match is not trusted at all. */
@@ -234,10 +234,13 @@ interface Refusals {
  * posting when that is this page's legacy key: it is read as the same posting, as resume.ts reads main's
  * resume bindings, and a new capture rebinds it to the new key (bank.ts mergeCapture). An answer saved under
  * a new key is compared with the new key only, so it never reaches another requisition through main's key.
+ * Main kept a segment's escapes as the page wrote them (Engineer%2DII) where the current key has them canonical (Engineer-II),
+ * so the saved key is compared with its segments canonical too (applied.ts canonicalKeyPath).
  */
 export function reviewHeld(a: Answer, pageKey: string | null): boolean {
   if (a.review !== true || pageKey === null || pageKey === "" || typeof a.postingKey !== "string" || a.postingKey === "" || a.postingKey === pageKey) return false;
-  return a.postingKey !== legacyKeyOf(pageKey);
+  const legacy = legacyKeyOf(pageKey);
+  return a.postingKey !== legacy && canonicalKeyPath(a.postingKey) !== legacy;
 }
 
 /** legacyPostingKey of the last page key asked about: the walk asks once per candidate answer, for one page. */

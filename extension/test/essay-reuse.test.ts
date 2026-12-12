@@ -90,6 +90,23 @@ describe("a review answer saved under main's Workday posting key (before ID segm
     expect(Object.values(again.answers).map(a => a.postingKey)).toEqual([page]);
   });
 
+  // PR #383 review: main kept a segment's escapes as the page wrote them, and the current key decodes unreserved ones, so
+  // the legacy key derived from the current key read %2D as "-" and withheld the answer on its own posting.
+  test("an answer saved under main's key with a page's escapes is the same posting on that page", () => {
+    const url = "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Engineer%2DII_JR1001/apply";
+    const mainKey = "https://acme.wd5.myworkdayjobs.com/careers/job/Engineer%2DII_JR1001"; // main's applied.ts postingKey(url)
+    const bank = mergeCapture(emptyBank(), [field(label, [text])], "acme.wd5.myworkdayjobs.com", NOW, mainKey).bank;
+    const page = postingKey(url);
+    expect(page).toBe("https://acme.wd5.myworkdayjobs.com/careers/job/Engineer-II_JR1001");
+    expect(reviewHeld(Object.values(bank.answers)[0]!, page)).toBe(false);
+    expect(matchField(field(label), bank, "acme.wd5.myworkdayjobs.com", NOW.getTime(), page)?.value).toEqual([text]);
+    // Lower-case hex is main's too (Role%2fA): the escape it keeps compares the same.
+    const kept = mergeCapture(emptyBank(), [field(label, [text])], "acme.wd5.myworkdayjobs.com", NOW, "https://acme.wd5.myworkdayjobs.com/careers/job/Role%2fA_JR123").bank;
+    expect(reviewHeld(Object.values(kept.answers)[0]!, postingKey("https://acme.wd5.myworkdayjobs.com/careers/job/Role%2fA_JR123"))).toBe(false);
+    // Another title is still another posting, whatever its spelling.
+    expect(reviewHeld(Object.values(bank.answers)[0]!, postingKey("https://acme.wd5.myworkdayjobs.com/careers/job/Engineer%2DIII_JR1002"))).toBe(true);
+  });
+
   test("off Workday nothing changes: another key is another posting", () => {
     const bank = mergeCapture(emptyBank(), [field(label, [text])], "boards.example", NOW, SAME).bank;
     expect(reviewHeld(Object.values(bank.answers)[0]!, OTHER)).toBe(true);

@@ -164,6 +164,19 @@ export function legacyPostingKey(raw: unknown): string | null {
 }
 
 /**
+ * `key` with each path segment canonical (canonicalSegment), the rest as written: how a legacy key, which kept the escapes its
+ * page used (legacyPostingKey), compares with one derived from a current postingKey, whose segments are canonical already.
+ * Unchanged when it has no escape or is not a URL.
+ */
+export function canonicalKeyPath(key: string): string {
+  if (!key.includes("%")) return key;
+  let u: URL;
+  try { u = new URL(key); } catch { return key; }
+  const path = u.pathname.split("/").map(canonicalSegment).join("/");
+  return `${u.protocol}//${u.host}${path}${u.search}`;
+}
+
+/**
  * A Workday posting page's parts: `base` is scheme://host/site/job; null for any other page.
  * `canonical` applies canonicalSegment to each path segment (postingKey); legacyPostingKey passes
  * false so it reproduces main's key, which kept a segment's escapes as the page wrote them.
