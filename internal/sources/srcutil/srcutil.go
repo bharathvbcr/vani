@@ -632,6 +632,15 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 		}
 		reqHost := strings.ToLower(req.URL.Hostname())
 		if err := paceFamily(ctx, reqHost); err != nil {
+			var rl *RateLimitedError
+			if errors.As(err, &rl) {
+				rl.Method = method
+				rl.Path = req.URL.Path
+				if rl.Status != nil {
+					rl.Status.Method = method
+				}
+				return Exchange{}, rl
+			}
 			return Exchange{}, fmt.Errorf("sources: %s %s: waiting for the %s family's turn: %w", verb, req.URL.Redacted(), RateFamily(reqHost), err)
 		}
 		resp, err := d.Do(ctx, req)
@@ -661,6 +670,9 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 				return Exchange{}, err
 			}
 			if code != http.StatusOK || rateLimited == nil || !rateLimited(raw) {
+				if code == http.StatusOK && req.URL.Path != "/robots.txt" && !keepHostProbe(ctx) {
+					familyAnswered(ctx, reqHost)
+				}
 				return Exchange{Status: code, Header: hdr, Body: raw}, nil
 			}
 			code = http.StatusTooManyRequests
@@ -709,6 +721,9 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 		// Another request has since found the host throttled: waiting on it for
 		// this one would spend the budget the host's memory exists to save.
 		if why, limited := hostLimitedWhy(ctx, se.Host); limited {
+			return Exchange{}, giveUp(why)
+		}
+		if why, tripped := familyTrippedWhy(ctx, reqHost); tripped {
 			return Exchange{}, giveUp(why)
 		}
 		wait := backoff(attempt)

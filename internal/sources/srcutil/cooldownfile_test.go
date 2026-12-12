@@ -155,6 +155,47 @@ func TestCooldownsManyHostsKeepMostRecent(t *testing.T) {
 	}
 }
 
+// A 38-host Workday storm alongside 218 independent hosts (256 total) is
+// retained in memory by HostThrottle and on disk by SaveCooldowns without
+// dropping or evicting any host, within the 64 KiB file limit.
+func TestHostThrottleAndCooldownsRetain256HostsDuringStorm(t *testing.T) {
+	p := cooldownPath(t)
+	th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
+	for i := range 218 {
+		th.limited(fmt.Sprintf("indep-%03d.example.com", i), false)
+	}
+	for i := range 38 {
+		th.limited(fmt.Sprintf("tenant-%02d.wd5.myworkdayjobs.com", i), false)
+	}
+	cd := th.Cooldowns()
+	if len(cd) != 256 {
+		t.Fatalf("HostThrottle retained %d hosts, want 256", len(cd))
+	}
+	if err := SaveCooldowns(p, cd, t0); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() > maxCooldownFile {
+		t.Fatalf("cooldown.json is %d bytes, over maxCooldownFile (%d)", st.Size(), maxCooldownFile)
+	}
+	got, warn := LoadCooldowns(p, t0)
+	if warn != "" {
+		t.Fatalf("unexpected load warning: %s", warn)
+	}
+	if len(got) != 256 {
+		t.Fatalf("LoadCooldowns returned %d hosts, want 256", len(got))
+	}
+	for i := range 38 {
+		h := fmt.Sprintf("tenant-%02d.wd5.myworkdayjobs.com", i)
+		if _, ok := got[h]; !ok {
+			t.Fatalf("Workday storm host %s was dropped or evicted", h)
+		}
+	}
+}
+
 func TestCooldownsAgeAndSkew(t *testing.T) {
 	p := cooldownPath(t)
 	writeRaw(t, p, `{"version":1,"hosts":{

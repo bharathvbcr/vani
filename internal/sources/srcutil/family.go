@@ -2,9 +2,13 @@ package srcutil
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/egress"
 )
 
 // Rate-limit families. Some ATSs serve every customer from one edge, and that
@@ -28,6 +32,11 @@ var rateFamilies = []struct {
 	suffixes []string
 }{
 	{"Workday", []string{".myworkdayjobs.com", ".myworkdaysite.com"}},
+	{"Oracle HCM", []string{".oraclecloud.com"}},
+	{"Eightfold", []string{".eightfold.ai"}},
+	{"Avature", []string{".avature.net"}},
+	{"Recruitee", []string{".recruitee.com"}},
+	{"BambooHR", []string{".bamboohr.com"}},
 }
 
 // RateFamily is the name of the rate-limit family host belongs to, or "" for a
@@ -87,32 +96,65 @@ const (
 	// FamilyPaceEvery is the gap a family starts the run with: one host's
 	// egress pace (egress.Config.PerHostInterval's default), shared.
 	FamilyPaceEvery = time.Second
-	// maxFamilyPaceEvery bounds the slowing. Its value is a judgement, not a
-	// measured limit: at two seconds a run's ~1150 Workday requests would
-	// take about 38 minutes, the most a run should spend on one family. A
-	// family still limited at this pace is left to the per-host throttle and
-	// the family's retry budget, which end its boards as rate limited (and
-	// stop sending, so a refused family costs far less than the bound).
-	maxFamilyPaceEvery = 2 * time.Second
+	// maxFamilyPaceEvery bounds the slowing. At 10s a family widens across
+	// four 429s (1s -> 2s -> 4s -> 8s -> 10s) before saturating; if 429s keep
+	// arriving without an intervening 200, the in-run circuit breaker trips
+	// and refuses remaining requests for the rest of the run.
+	maxFamilyPaceEvery = 10 * time.Second
+	// FamilyTripThreshold is the default number of consecutive 429s across a
+	// family within FamilyTripWindow (without an intervening 200) that trips
+	// the in-run circuit breaker.
+	FamilyTripThreshold = 5
+	// FamilyTripWindow is the default sliding window for counting consecutive
+	// 429s toward FamilyTripThreshold.
+	FamilyTripWindow = 60 * time.Second
 )
 
 // FamilyPace spaces the requests to one rate-limit family's hosts: each
 // request reserves the next slot of one shared schedule, every Every apart,
 // and waits for it. A 429 from a family host doubles the gap, up to
-// maxFamilyPaceEvery. It is safe for concurrent use; a nil *FamilyPace
-// paces nothing.
+// maxFamilyPaceEvery. After tripThreshold consecutive 429s within tripWindow
+// without an intervening 200, the in-run circuit breaker trips and refuses
+// remaining requests to that family for the rest of the run without sending
+// them. It is safe for concurrent use; a nil *FamilyPace paces nothing.
 type FamilyPace struct {
-	name   string
-	mu     sync.Mutex
-	every  time.Duration
-	next   time.Time
-	slowed int
+	name          string
+	mu            sync.Mutex
+	every         time.Duration
+	next          time.Time
+	slowed        int
+	tripThreshold int
+	tripWindow    time.Duration
+	recent429     []time.Time
+	tripped       bool
 }
 
 // NewFamilyPace returns the pace of family name, starting at every (at least
-// a millisecond, so a zero or negative gap cannot turn the pace off).
+// a millisecond, so a zero or negative gap cannot turn the pace off), with the
+// default in-run circuit breaker (FamilyTripThreshold consecutive 429s within
+// FamilyTripWindow).
 func NewFamilyPace(name string, every time.Duration) *FamilyPace {
-	return &FamilyPace{name: name, every: max(every, time.Millisecond)}
+	return &FamilyPace{
+		name:          name,
+		every:         max(every, time.Millisecond),
+		tripThreshold: FamilyTripThreshold,
+		tripWindow:    FamilyTripWindow,
+	}
+}
+
+// WithBreaker configures the in-run circuit breaker's consecutive-429
+// threshold and sliding window, returning p for chaining. A threshold <= 0
+// disables the breaker; a window <= 0 disables time-based expiry of the
+// consecutive count. A nil p returns nil.
+func (p *FamilyPace) WithBreaker(threshold int, window time.Duration) *FamilyPace {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tripThreshold = threshold
+	p.tripWindow = window
+	return p
 }
 
 // With returns ctx with requests to p's family's hosts paced by p. A nil p
@@ -140,6 +182,16 @@ func (p *FamilyPace) Slowed() int {
 	return p.slowed
 }
 
+// Tripped reports whether the family's in-run circuit breaker has tripped.
+func (p *FamilyPace) Tripped() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.tripped
+}
+
 type familyPaceKey struct{}
 
 // familyPace is ctx's FamilyPace when host belongs to its family, else nil.
@@ -153,15 +205,32 @@ func familyPace(ctx context.Context, host string) *FamilyPace {
 	return p
 }
 
+func (p *FamilyPace) trippedWhy() string {
+	return fmt.Sprintf("%s family circuit breaker tripped after %d consecutive 429s", p.name, p.tripThreshold)
+}
+
 // paceFamily waits for the next slot of host's family schedule, when ctx
-// paces that family; ctx ending ends the wait with its error. The wait is
-// spacing, not waiting to retry, so no retry budget pays for it.
+// paces that family; ctx ending ends the wait with its error. When the
+// family's in-run circuit breaker has tripped, paceFamily refuses immediately
+// with a *RateLimitedError (noRequest: true) without waiting or reserving a
+// slot. The wait is spacing, not waiting to retry, so no retry budget pays for
+// it.
 func paceFamily(ctx context.Context, host string) error {
 	p := familyPace(ctx, host)
 	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
+	if p.tripped {
+		why := p.trippedWhy()
+		p.mu.Unlock()
+		return &RateLimitedError{
+			Host:      host,
+			Why:       why,
+			noRequest: true,
+			Status:    &egress.StatusError{Code: http.StatusTooManyRequests, Host: host},
+		}
+	}
 	at := now()
 	slot := at
 	if p.next.After(at) {
@@ -173,7 +242,8 @@ func paceFamily(ctx context.Context, host string) error {
 }
 
 // familyLimited widens host's family gap after a 429 from host, when ctx
-// paces that family.
+// paces that family, and records the 429 toward the family's in-run circuit
+// breaker.
 func familyLimited(ctx context.Context, host string) {
 	p := familyPace(ctx, host)
 	if p == nil {
@@ -185,4 +255,52 @@ func familyLimited(ctx context.Context, host string) {
 		p.every = min(p.every*2, maxFamilyPaceEvery)
 		p.slowed++
 	}
+	if p.tripped || p.tripThreshold <= 0 {
+		return
+	}
+	at := now()
+	if p.tripWindow > 0 && len(p.recent429) > 0 {
+		keep := p.recent429[:0]
+		for _, ts := range p.recent429 {
+			if !ts.After(at) && at.Sub(ts) <= p.tripWindow {
+				keep = append(keep, ts)
+			}
+		}
+		p.recent429 = keep
+	}
+	p.recent429 = append(p.recent429, at)
+	if len(p.recent429) >= p.tripThreshold {
+		p.tripped = true
+		p.recent429 = nil
+	}
+}
+
+// familyAnswered resets the consecutive-429 counter for host's family after a
+// real HTTP 200 answer. Once the breaker has tripped, it stays tripped for the
+// remainder of the run.
+func familyAnswered(ctx context.Context, host string) {
+	p := familyPace(ctx, host)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.tripped {
+		p.recent429 = p.recent429[:0]
+	}
+}
+
+// familyTrippedWhy reports whether host's family circuit breaker has tripped,
+// and the reason to attach to a request that should stop retrying immediately.
+func familyTrippedWhy(ctx context.Context, host string) (string, bool) {
+	p := familyPace(ctx, host)
+	if p == nil {
+		return "", false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.tripped {
+		return "", false
+	}
+	return p.trippedWhy(), true
 }
