@@ -46,7 +46,7 @@ const HOSTS: Record<JobSite, RegExp> = {
   linkedin: /(^|\.)linkedin\.com$/,
   // Glassdoor runs country sites: glassdoor.com, .co.in, .co.uk, .ca, .com.au, .sg, .de, …
   glassdoor: /(^|\.)glassdoor\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/,
-  naukri: /(^|\.)naukri\.com$/,
+  naukri: /(^|\.)naukri(gulf)?\.com$/,
 };
 
 // Job aggregators Vani's daemon does not poll daily (matches cmd/vani/jobsingest.go).
@@ -54,12 +54,12 @@ const UNSUPPORTED_SAVE_HOSTS: readonly RegExp[] = [
   HOSTS.linkedin,
   HOSTS.glassdoor,
   HOSTS.naukri,
-  /(^|\.)indeed\.com$/,
-  /(^|\.)ziprecruiter\.com$/,
+  /(^|\.)indeed\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/,
+  /(^|\.)ziprecruiter\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/,
   /(^|\.)wellfound\.com$/,
   /(^|\.)dice\.com$/,
-  /(^|\.)monster\.com$/,
-  /(^|\.)simplyhired\.com$/,
+  /(^|\.)monster\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/,
+  /(^|\.)simplyhired\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/,
 ];
 
 /** True when Vani refuses `save_search` for `host` (third-party aggregators where only saved jobs are ingested). */

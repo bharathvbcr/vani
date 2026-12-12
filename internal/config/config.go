@@ -955,7 +955,11 @@ func BoardHost(b sources.Board) (host string, ok bool) {
 		if sources.TenantLabelProblem(b.Token) != "" {
 			return "", false
 		}
-		return b.Token + sources.TenantHostSuffix[b.ATS], true
+		suffix, ok := sources.TenantHostSuffixFor(b.ATS, b.Region)
+		if !ok {
+			return "", false
+		}
+		return b.Token + suffix, true
 	case posting.TikTok:
 		return "api.lifeattiktok.com", true
 	case posting.Himalayas:
@@ -1460,7 +1464,12 @@ func ValidBoard(b sources.Board) error {
 			return fmt.Errorf("region eu applies to lever only, got %s/%s", b.ATS, b.Token)
 		}
 	default:
-		return fmt.Errorf("board %s/%s region %q is not supported", b.ATS, b.Token, b.Region)
+		if _, ok := sources.TenantHostSuffixFor(b.ATS, b.Region); !ok {
+			if b.Region == "de" {
+				return fmt.Errorf("region de applies to personio only, got %s/%s", b.ATS, b.Token)
+			}
+			return fmt.Errorf("board %s/%s region %q is not supported", b.ATS, b.Token, b.Region)
+		}
 	}
 	// The domain is a host name, never a URL: it becomes an allowed host and
 	// the name of the cached icon file, so it is checked exactly as written.

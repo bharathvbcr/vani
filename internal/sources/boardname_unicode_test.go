@@ -14,6 +14,11 @@ func TestBoardNameAcceptsUnicodeLettersAndDigits(t *testing.T) {
 	for _, ok := range []string{
 		"Zürich Labs",                        // precomposed Latin
 		"Zürich",                             // the example the 2026-10-22 follow-up named
+		"Cafe\u0301",                         // NFD combining acute on letter (Mn)
+		"Vie\u0302\u0323t Labs",              // Vietnamese NFD (2 Mn marks on letter)
+		"हिन्दी Labs",                        // Devanagari with Mn + Mc vowel signs
+		"บริษัท ไทย",                         // Thai with Mn vowel/tone marks
+		"a\u0301\u0302\u0303",                // 3 combining marks: at the per-letter cap
 		"东京 科技",                              // CJK, one space
 		"データ",                                // katakana
 		"Αθήνα Labs",                         // Greek with tonos (precomposed)
@@ -40,10 +45,16 @@ func TestBoardNameRefusesWhatUnicodeMustNotSmuggle(t *testing.T) {
 		"word joiner":             "Acme⁠Labs",
 		"BOM":                     "\ufeff" + "Acme",
 		"soft hyphen":             "Acme­Labs",
-		"combining acute (NFD é)": "Café",
 		"lone combining mark":     "́",
 		"mark after space":        "Acme ́Labs",
+		"mark after digit":        "Acme1\u0301",
+		"mark after hyphen":       "Acme-\u0301",
+		"enclosing mark (Me)":     "Acme\u20dd",
+		"zalgo 4 marks":           "a\u0301\u0302\u0303\u0304",
+		"zalgo tall stack":        "Z\u0300\u0301\u0302\u0303\u0304\u0305algo",
 		"variation selector":      "Acme️",
+		"variation selector 1":    "Acme\ufe00",
+		"variation selector supp": "Acme\U000e0100",
 		"non-breaking space":      "Acme Labs",
 		"ideographic space":       "Acme　Labs",
 		"em space":                "Acme Labs",

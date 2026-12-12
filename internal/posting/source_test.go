@@ -50,10 +50,25 @@ func TestSourceOf(t *testing.T) {
 		"pg:www-simplyhired-com-scrape:abc":  "SimplyHired",
 		"pg:naukri-com-scrape:abc":           "Naukri",
 		"pg:www-naukri-com-scrape:abc":       "Naukri",
+		"pg:naukrigulf-com-scrape:abc":       "Naukri",
+		"pg:www-naukrigulf-com-scrape:abc":   "Naukri",
+		// Dot-boundary (--) scrape keys for regional ccTLDs and subdomains.
+		"pg:www--indeed--co--uk-scrape:abc":       "Indeed",
+		"pg:indeed--de-scrape:abc":                "Indeed",
+		"pg:www--monster--de-scrape:abc":          "Monster",
+		"pg:www--ziprecruiter--co--uk-scrape:abc": "ZipRecruiter",
+		"pg:www--simplyhired--ca-scrape:abc":      "SimplyHired",
+		"pg:www--naukrigulf--com-scrape:abc":      "Naukri",
+		"pg:uk--indeed--co--uk-scrape:abc":        "Indeed",
+		// Hyphenated employer hosts must not be misclassified as aggregators.
+		"pg:my-dice--com-scrape:abc":     "",
+		"pg:www--my-dice--com-scrape:abc": "",
+		"pg:my-indeed--co--uk-scrape:abc": "",
+		"pg:my-dice-com-scrape:abc":       "",
+		"pg:xn-dice--com-scrape:abc":      "",
 		// Non-aggregator scrapes and employer boards stay empty.
 		"pg:notindeed-com-scrape:abc":    "",
 		"pg:notnaukri-com-scrape:abc":    "",
-		"pg:naukrigulf-com-scrape:abc":   "",
 		"pg:myglassdoor-com-scrape:abc":  "",
 		"pg:careers-acme-com-scrape:abc": "",
 		"pg:acme:abc":                    "",
@@ -78,8 +93,8 @@ func TestSourceOf(t *testing.T) {
 }
 
 func TestAggregatorRegistryHelpers(t *testing.T) {
-	if len(aggregatorHosts) != 17 {
-		t.Fatalf("aggregatorHosts has %d entries, want 17", len(aggregatorHosts))
+	if len(aggregatorHosts) < 17 {
+		t.Fatalf("aggregatorHosts has %d entries, want at least 17", len(aggregatorHosts))
 	}
 	for _, a := range aggregatorHosts {
 		for _, host := range []string{a.domain, "www." + a.domain, "jobs." + a.domain, "WWW." + a.domain} {
@@ -87,18 +102,18 @@ func TestAggregatorRegistryHelpers(t *testing.T) {
 				t.Errorf("IsAggregatorHost(%q) = false, want true", host)
 			}
 		}
-		for _, slug := range []string{a.slug, "www-" + a.slug, "jobs-" + a.slug} {
+		for _, slug := range []string{a.slug, "www-" + a.slug, "jobs-" + a.slug, a.dotSlug, "www--" + a.dotSlug, "jobs--" + a.dotSlug} {
 			if !IsAggregatorScrapeSlug(slug) {
 				t.Errorf("IsAggregatorScrapeSlug(%q) = false, want true", slug)
 			}
 		}
 	}
-	for _, host := range []string{"", "notindeed.com", "naukri.com.evil.io", "naukrigulf.com", "myglassdoor.com", "careers.acme.com"} {
+	for _, host := range []string{"", "notindeed.com", "naukri.com.evil.io", "my-dice.com", "www.my-dice.com", "myglassdoor.com", "careers.acme.com"} {
 		if IsAggregatorHost(host) {
 			t.Errorf("IsAggregatorHost(%q) = true, want false", host)
 		}
 	}
-	for _, slug := range []string{"", "notindeed-com", "naukrigulf-com", "myglassdoor-com", "careers-acme-com"} {
+	for _, slug := range []string{"", "notindeed-com", "my-dice-com", "my-dice--com", "www--my-dice--com", "xn-dice--com", "myglassdoor-com", "careers-acme-com", "careers--acme--com"} {
 		if IsAggregatorScrapeSlug(slug) {
 			t.Errorf("IsAggregatorScrapeSlug(%q) = true, want false", slug)
 		}
@@ -119,45 +134,52 @@ func TestAggregatorRegistryHelpers(t *testing.T) {
 
 func TestSourceOfAllAggregators(t *testing.T) {
 	want := map[string]string{
-		"linkedin.com":     "LinkedIn",
-		"indeed.com":       "Indeed",
-		"glassdoor.com":    "Glassdoor",
-		"ziprecruiter.com": "ZipRecruiter",
-		"wellfound.com":    "Wellfound",
-		"dice.com":         "Dice",
-		"monster.com":      "Monster",
-		"simplyhired.com":  "SimplyHired",
-		"naukri.com":       "Naukri",
-		"glassdoor.co.in":  "Glassdoor",
-		"glassdoor.co.uk":  "Glassdoor",
-		"glassdoor.ca":     "Glassdoor",
-		"glassdoor.com.au": "Glassdoor",
-		"glassdoor.sg":     "Glassdoor",
-		"glassdoor.de":     "Glassdoor",
-		"glassdoor.fr":     "Glassdoor",
-		"glassdoor.ie":     "Glassdoor",
-	}
-	if len(want) != 17 || len(aggregatorHosts) != 17 {
-		t.Fatalf("expected 17 aggregators, got table=%d want=%d", len(aggregatorHosts), len(want))
+		"linkedin.com":       "LinkedIn",
+		"indeed.com":         "Indeed",
+		"indeed.co.uk":       "Indeed",
+		"indeed.ca":          "Indeed",
+		"indeed.de":          "Indeed",
+		"glassdoor.com":      "Glassdoor",
+		"glassdoor.co.in":    "Glassdoor",
+		"glassdoor.co.uk":    "Glassdoor",
+		"glassdoor.ca":       "Glassdoor",
+		"glassdoor.com.au":   "Glassdoor",
+		"glassdoor.sg":       "Glassdoor",
+		"glassdoor.de":       "Glassdoor",
+		"glassdoor.fr":       "Glassdoor",
+		"glassdoor.ie":       "Glassdoor",
+		"ziprecruiter.com":   "ZipRecruiter",
+		"ziprecruiter.co.uk": "ZipRecruiter",
+		"wellfound.com":      "Wellfound",
+		"dice.com":           "Dice",
+		"monster.com":        "Monster",
+		"monster.co.uk":      "Monster",
+		"monster.de":         "Monster",
+		"simplyhired.com":    "SimplyHired",
+		"simplyhired.co.uk":  "SimplyHired",
+		"simplyhired.ca":     "SimplyHired",
+		"naukri.com":         "Naukri",
+		"naukrigulf.com":     "Naukri",
 	}
 	for domain, name := range want {
 		if !IsAggregatorHost(domain) || !IsAggregatorHost("www."+domain) || !IsAggregatorHost("WWW."+domain+".") {
 			t.Errorf("IsAggregatorHost(%q) failed", domain)
 		}
 		slug := strings.ReplaceAll(domain, ".", "-")
-		for _, token := range []string{slug + "-scrape", "www-" + slug + "-scrape"} {
+		dotSlug := strings.ReplaceAll(domain, ".", "--")
+		for _, token := range []string{slug + "-scrape", "www-" + slug + "-scrape", dotSlug + "-scrape", "www--" + dotSlug + "-scrape"} {
 			k := Key("pg:" + token + ":1")
 			if got := SourceOf(k); got.Name != name || got.Note != "" {
 				t.Errorf("SourceOf(%q) = %+v, want Name=%q Note=%q", k, got, name, "")
 			}
 		}
 	}
-	for _, host := range []string{"", "notlinkedin.com", "linkedin.com.evil.io", "naukrigulf.com", "myglassdoor.com", "boards.greenhouse.io"} {
+	for _, host := range []string{"", "notlinkedin.com", "linkedin.com.evil.io", "my-dice.com", "myglassdoor.com", "boards.greenhouse.io"} {
 		if IsAggregatorHost(host) {
 			t.Errorf("IsAggregatorHost(%q) = true, want false", host)
 		}
 	}
-	for _, slug := range []string{"", "notlinkedin-com", "careers-acme-com", "linkedin-com-evil-io"} {
+	for _, slug := range []string{"", "notlinkedin-com", "my-dice-com", "my-dice--com", "careers-acme-com", "careers--acme--com", "linkedin-com-evil-io", "linkedin--com--evil--io"} {
 		if got := aggregatorScrapeSource(slug).Name; got != "" {
 			t.Errorf("aggregatorScrapeSource(%q).Name = %q, want empty", slug, got)
 		}

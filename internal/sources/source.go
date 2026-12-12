@@ -61,6 +61,29 @@ var TenantHostSuffix = map[posting.ATS]string{
 	posting.HiBob:      ".careers.hibob.com",
 }
 
+// tenantHostSuffixRegions maps per-tenant ATSes that serve regional domains
+// (region -> host suffix). Empty region uses TenantHostSuffix.
+var tenantHostSuffixRegions = map[posting.ATS]map[string]string{
+	posting.Personio: {
+		"de": ".jobs.personio.de",
+	},
+}
+
+// TenantHostSuffixFor returns the host suffix for a per-tenant ATS and optional
+// region. An empty region resolves to TenantHostSuffix[ats]; any non-empty
+// region succeeds only when explicitly registered for ats (fail closed).
+func TenantHostSuffixFor(ats posting.ATS, region string) (string, bool) {
+	if region == "" {
+		s, ok := TenantHostSuffix[ats]
+		return s, ok
+	}
+	if regions, ok := tenantHostSuffixRegions[ats]; ok {
+		s, ok := regions[region]
+		return s, ok
+	}
+	return "", false
+}
+
 // MaxBoardNameLen bounds Board.BoardName in runes; MaxBoardNameBytes bounds it
 // in bytes. 64 BMP runes (CJK, 3 bytes each) fit both; 64 supplementary-plane
 // runes do not, which is the byte bound doing its own work.
@@ -69,25 +92,27 @@ const (
 	MaxBoardNameBytes = 192
 )
 
+// maxCombiningMarks caps consecutive combining marks attached to a single base
+// letter in Board.BoardName, blocking Zalgo mark stacking while allowing
+// multi-mark scripts (e.g., Devanagari, Thai, Vietnamese NFD).
+const maxCombiningMarks = 3
+
 // BoardNameProblem is why name cannot be a Board.BoardName, or "" when it can:
 // 1..MaxBoardNameLen runes (and at most MaxBoardNameBytes bytes) of valid
-// UTF-8 that are Unicode letters, digits, '-' or '_', with single spaces
-// between them. It is the one rule behind config.ValidBoard and
+// UTF-8 that are Unicode letters (optionally followed by up to 3 Mn/Mc
+// combining marks excluding variation selectors), digits, '-' or '_', with single
+// spaces between them. It is the one rule behind config.ValidBoard and
 // srcutil.CheckBoard.
 //
 // What it keeps out, and why:
 //   - '.', '/', '?', '#', ':' and '%' are punctuation, so a name cannot change
 //     the request path (".." included); the name is only ever sent through
 //     url.PathEscape, which also escapes every byte of a multi-byte rune.
-//   - Combining marks, format characters (zero-width joiner and space, the
-//     bidirectional overrides, BOM, soft hyphen), other spaces, controls,
-//     private-use and unassigned code points are not letters or digits, so a
-//     name cannot hide or reorder text. A mark is refused even after a letter:
-//     the standard library cannot normalise to NFC, so the one way to keep the
-//     accepted set free of "é" written two ways is to accept only the
-//     precomposed letter (Zürich, not Zu + U+0308 + rich). The cost is that a
-//     script that needs marks (Devanagari vowel signs, Thai tone marks) cannot
-//     be a name until golang.org/x/text/unicode/norm is an approved dependency.
+//   - Format characters (zero-width joiner and space, the bidirectional
+//     overrides, BOM, soft hyphen), variation selectors, enclosing marks (Me),
+//     unattached combining marks, excessive mark stacks (>3 per letter), other
+//     spaces, controls, private-use and unassigned code points are refused so a
+//     name cannot hide, stack or reorder text.
 //   - Lookalike letters (Cyrillic "а" for "a") are accepted: the name only ever
 //     reaches the path of one fixed host, so a lookalike can fail to match a
 //     board but cannot reach another host or path.
@@ -105,11 +130,26 @@ func BoardNameProblem(name string) string {
 	if strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") || strings.Contains(name, "  ") {
 		return "must not start or end with a space or hold two in a row"
 	}
+	afterLetter := false
+	markRun := 0
 	for _, r := range name {
 		switch {
-		case r == '-', r == '_', r == ' ', unicode.IsLetter(r), unicode.IsDigit(r):
+		case unicode.IsLetter(r):
+			afterLetter = true
+			markRun = 0
+		case r == '-', r == '_', r == ' ', unicode.IsDigit(r):
+			afterLetter = false
+			markRun = 0
+		case (unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r)) && !unicode.Is(unicode.Variation_Selector, r):
+			if !afterLetter {
+				return "combining marks may only follow a letter"
+			}
+			markRun++
+			if markRun > maxCombiningMarks {
+				return fmt.Sprintf("may not stack more than %d combining marks on one letter", maxCombiningMarks)
+			}
 		default:
-			return "may hold only letters, digits, '-', '_' and single spaces (write an accented letter as one character, not letter plus combining mark)"
+			return "may hold only letters, digits, combining marks on letters, '-', '_' and single spaces"
 		}
 	}
 	return ""
@@ -172,20 +212,37 @@ func OracleHCMHostTenant(host string) (tenant string, ok bool) {
 // literal (the last label starts with a letter), port, path or userinfo.
 var vanityHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 
+// twoPartPublicSuffix is a curated allowlist of common two-part public
+// suffixes where the registrable domain is the third-to-last label
+// (e.g. dell.co.uk -> "dell"). Unlisted two-part suffixes fail closed.
+var twoPartPublicSuffix = map[string]bool{
+	"ac.uk": true, "co.uk": true, "gov.uk": true, "org.uk": true,
+	"com.au": true, "net.au": true, "org.au": true, "edu.au": true, "gov.au": true,
+	"co.nz": true, "net.nz": true, "org.nz": true,
+	"co.jp": true, "ne.jp": true, "or.jp": true, "go.jp": true, "ac.jp": true,
+	"co.in": true, "net.in": true, "org.in": true, "gov.in": true, "ac.in": true,
+	"co.za": true, "co.kr": true, "or.kr": true,
+	"com.br": true, "org.br": true, "gov.br": true,
+	"com.mx": true, "com.sg": true, "com.hk": true, "com.cn": true, "com.tw": true,
+	"com.my": true, "com.tr": true, "com.ar": true, "com.co": true, "com.ph": true,
+	"com.pl": true, "com.ua": true, "com.sa": true, "com.eg": true, "com.ng": true,
+	"co.il": true, "co.id": true, "co.th": true, "co.ke": true,
+}
+
 // OracleHCMHostProblem says why host cannot serve tenant's Oracle Recruiting
 // site, or "" when it can. Two layouts are accepted, each tied to the tenant so
 // a board cannot send its requests to a host its token does not name:
 //   - "{tenant}.fa[.{region}].oraclecloud.com" (OracleHCMHostTenant), and
 //   - the company's own host in front of the same API, whose registrable name
-//     (the label before the top-level domain) is the tenant: Dell serves it at
+//     (the label before the top-level domain, or before an allowlisted two-part
+//     public suffix such as co.uk or com.au) is the tenant: Dell serves it at
 //     enterpriseplatform.dell.com (tenant "dell", 592 jobs on 2026-11-17).
 //
 // Any other oraclecloud.com host is refused, as are IP literals, one-label
-// names, and a host where the tenant is only some other label
-// ("jpmc.fa.oraclecloud.com.evil.test", "jpmc.wd5.myworkdayjobs.com"). A
-// registrable name under a two-part suffix ("dell.co.uk") is refused too:
-// fail closed. The host must still be in allowed_hosts for a request to go
-// out.
+// names, bare two-part public suffixes ("co.uk"), and a host where the tenant
+// is only some other label ("jpmc.fa.oraclecloud.com.evil.test",
+// "dell.evil.co.uk", "jpmc.wd5.myworkdayjobs.com"). Unlisted two-part suffixes
+// fail closed. The host must still be in allowed_hosts for a request to go out.
 func OracleHCMHostProblem(host, tenant string) string {
 	host = strings.ToLower(strings.TrimSpace(host))
 	tenant = strings.ToLower(tenant)
@@ -205,6 +262,12 @@ func OracleHCMHostProblem(host, tenant string) string {
 		return "is not a bare host name"
 	}
 	labels := strings.Split(host, ".")
+	if twoPartPublicSuffix[labels[len(labels)-2]+"."+labels[len(labels)-1]] {
+		if len(labels) < 3 || labels[len(labels)-3] != tenant {
+			return fmt.Sprintf("is not on the domain %s.{tld} of tenant %q", tenant, tenant)
+		}
+		return ""
+	}
 	if labels[len(labels)-2] != tenant {
 		return fmt.Sprintf("is not on the domain %s.{tld} of tenant %q", tenant, tenant)
 	}
