@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
+  boundControls, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
@@ -272,7 +272,11 @@ describe("mountUi", () => {
     ui.notices.append(notice(doc, "Applied to Acme?", { label: "Yes", onClick: () => { clicked++; } }, { label: "No", onClick: noop }));
     expect(asNode(ui.dock).children.length).toBe(0);
     const n = asNode(ui.notices).children[0]!;
-    expect(n.getAttribute("role")).toBe("status");
+    expect(n.getAttribute("role")).toBeNull();
+    const statusMsg = n.children.find(c => c.tagName === "p")!;
+    expect(statusMsg.getAttribute("role")).toBe("status");
+    expect(statusMsg.getAttribute("aria-live")).toBe("polite");
+    expect(statusMsg.walk().some(x => x.tagName === "button")).toBe(false);
     n.walk().find(x => x.tagName === "button" && x.textContent === "Yes")!.click();
     expect(clicked).toBe(1);
   });
@@ -1331,6 +1335,129 @@ describe("accessible tooltips and closed shadow live region", () => {
     ui.announce("");
     expect(live.textContent).toBe("");
     ui.destroy();
+  });
+});
+
+describe("stateful keyed notice controller and Shadow DOM accessibility kit", () => {
+  test("createNoticeStack updates an existing keyed notice in place, preserves button DOM nodes and trusted click guards, and toggles aria-live", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const stack = createNoticeStack(() => ui.notices);
+    const calls: string[] = [];
+
+    stack.put("resume", noticeCard(doc, "Initial offer", [
+      { key: "build", label: "Build and attach", onClick: () => calls.push("build-1"), trusted: true },
+      { key: "dismiss", label: "Not now", onClick: () => calls.push("dismiss-1"), trusted: true },
+    ]));
+    const firstCard = asNode(stack.get("resume"));
+    expect(asNode(ui.notices).children).toHaveLength(1);
+    expect(asNode(ui.notices).children[0]).toBe(firstCard);
+    expect(firstCard.getAttribute("role")).toBeNull();
+    expect(firstCard.getAttribute("tabindex")).toBe("-1");
+    const msg = firstCard.children.find(c => c.tagName === "p")!;
+    expect(msg.getAttribute("role")).toBe("status");
+    expect(msg.getAttribute("aria-live")).toBe("polite");
+    expect(msg.walk().some(n => n.tagName === "button")).toBe(false);
+
+    const buildBtn = firstCard.walk().find(n => n.getAttribute("data-notice-key") === "build")!;
+    const dismissBtn = firstCard.walk().find(n => n.getAttribute("data-notice-key") === "dismiss")!;
+
+    // Async recent() prepends a button while keeping card and existing keyed buttons mounted in place.
+    stack.put("resume", noticeCard(doc, "Offer with recent", [
+      { key: "recent", label: "Attach Resume_Long.pdf", primary: true, onClick: () => calls.push("recent"), trusted: true },
+      { key: "build", label: "Build and attach", onClick: () => calls.push("build-2"), trusted: true },
+      { key: "dismiss", label: "Not now", onClick: () => calls.push("dismiss-2"), trusted: true },
+    ]));
+    expect(asNode(ui.notices).children).toHaveLength(1);
+    expect(asNode(ui.notices).children[0]).toBe(firstCard);
+    expect(msg.textContent).toBe("Offer with recent");
+    const row = firstCard.children.find(c => c.getAttribute("class") === "card-actions")!;
+    expect(row.children.map(c => c.getAttribute("data-notice-key"))).toEqual(["recent", "build", "dismiss"]);
+    expect(row.children[1]).toBe(buildBtn);
+    expect(row.children[2]).toBe(dismissBtn);
+
+    // Trusted click guard stays intact and updated handler runs without duplicate listeners.
+    buildBtn.click({ isTrusted: false });
+    expect(calls).toEqual([]);
+    buildBtn.click({ isTrusted: true });
+    expect(calls).toEqual(["build-2"]);
+
+    // Elapsed-second tick with announce: false sets aria-live="off" while updating text in place.
+    stack.put("resume", noticeCard(doc, "Building... 3 s", [
+      { key: "build", label: "Build and attach", onClick: noop, disabled: true, trusted: true },
+      { key: "dismiss", label: "Not now", onClick: noop, disabled: true, trusted: true },
+    ], { announce: false }));
+    expect(asNode(ui.notices).children[0]).toBe(firstCard);
+    expect(msg.getAttribute("aria-live")).toBe("off");
+    expect(msg.textContent).toBe("Building... 3 s");
+    expect(buildBtn.getAttribute("disabled")).toBe("");
+
+    // Milestone update restores aria-live="polite" and removes actions on done.
+    stack.put("resume", noticeCard(doc, "Done."));
+    expect(asNode(ui.notices).children[0]).toBe(firstCard);
+    expect(msg.getAttribute("aria-live")).toBe("polite");
+    expect(firstCard.walk().some(n => n.tagName === "button")).toBe(false);
+
+    stack.put("resume", null);
+    expect(stack.has("resume")).toBe(false);
+    expect(stack.get("resume")).toBeNull();
+    expect(asNode(ui.notices).children).toHaveLength(0);
+    ui.destroy();
+  });
+
+  test("reconciling a notice card preserves focus inside the card when the focused button becomes disabled or removed", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const stack = createNoticeStack(() => ui.notices);
+    const rootNode = asNode(ui.root);
+
+    stack.put("resume", noticeCard(doc, "Ready", [
+      { key: "build", label: "Build and attach", onClick: noop, trusted: true },
+      { key: "dismiss", label: "Not now", onClick: noop, trusted: true },
+    ]));
+    const card = asNode(stack.get("resume"));
+    const buildBtn = card.walk().find(n => n.getAttribute("data-notice-key") === "build")!;
+    (card as unknown as { getRootNode: () => FakeNode }).getRootNode = () => rootNode;
+    rootNode.activeElement = buildBtn;
+
+    // Disabling all buttons moves focus to the persistent notice card instead of dropping focus.
+    stack.put("resume", noticeCard(doc, "Building...", [
+      { key: "build", label: "Build and attach", onClick: noop, disabled: true, trusted: true },
+      { key: "dismiss", label: "Not now", onClick: noop, disabled: true, trusted: true },
+    ]));
+    expect(card.focused).toBe(1);
+    rootNode.activeElement = card;
+
+    // Removing a focused button when another enabled button exists moves focus to the remaining button.
+    const viewCard = noticeCard(doc, "Attached", [
+      { key: "view", label: "View resume", primary: true, onClick: noop, trusted: true },
+      { key: "dismiss", label: "Not now", onClick: noop, trusted: true },
+    ]);
+    stack.put("resume", viewCard);
+    const viewBtn = card.walk().find(n => n.getAttribute("data-notice-key") === "view")!;
+    const dismissBtn = card.walk().find(n => n.getAttribute("data-notice-key") === "dismiss")!;
+    rootNode.activeElement = viewBtn;
+    stack.put("resume", noticeCard(doc, "Dismiss only", [
+      { key: "dismiss", label: "Not now", onClick: noop, trusted: true },
+    ]));
+    expect(dismissBtn.focused).toBe(1);
+    ui.destroy();
+  });
+
+  test("PAGE_CSS includes wrapping, disclosure chevrons, focus rings, >=24px link-btn targets, .rv-bar alignment, and tokenized radii/borders", () => {
+    expect(PAGE_CSS).toContain("max-width: 100%; overflow-wrap: anywhere;");
+    expect(PAGE_CSS).toContain("details.card > summary::before {");
+    expect(PAGE_CSS).toContain("details.card[open] > summary::before { transform: rotate(45deg); }");
+    expect(PAGE_CSS).toContain("details.card > summary > .card-title { flex: 1; }");
+    expect(PAGE_CSS).toContain('a.stitle:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; border-radius: var(--radius-xs); }');
+    expect(PAGE_CSS).toContain('.ssave input[type="checkbox"]:focus-visible');
+    expect(PAGE_CSS).toContain(".link-btn { min-width: 24px; min-height: 24px;");
+    expect(PAGE_CSS).toContain(".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }");
+    expect(PAGE_CSS).toContain("button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-btn-sm); }");
+    expect(PAGE_CSS).toContain("border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);");
+    expect(PAGE_CSS).not.toContain("border-radius: 5px");
+    expect(PAGE_CSS).not.toContain("border-radius: 4px");
+    expect(blockAfter(PAGE_CSS, 0, ".kbd")).not.toContain("rgba(255, 255, 255, 0.35)");
   });
 });
 

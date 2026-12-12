@@ -250,6 +250,34 @@ describe("the offer", () => {
     await first;
     expect(starts).toBe(1);
   });
+
+  test("build() throttles live-region announcements during elapsed-second ticks to milestone intervals", async () => {
+    const busyCalls: Array<{ text: string; announce?: boolean }> = [];
+    const h = harness({
+      ui: {
+        ask: () => {},
+        busy: (text, opts) => { busyCalls.push({ text, announce: opts?.announce }); },
+        done: () => {},
+        hide: () => {},
+      },
+      build: async (_req, tick) => {
+        for (const ms of [1000, 2000, 5000, 14000, 15000, 16000, 29000, 30000]) tick(ms);
+        return { pdf: toBase64(PDF), name: "Resume_Acme_AI.pdf", bytes: PDF.length };
+      },
+    });
+    await h.offer.build();
+    const tickCalls = busyCalls.filter(c => c.text.endsWith(" s"));
+    expect(tickCalls.map(c => [c.text.split("… ").at(-1), c.announce])).toEqual([
+      ["1 s", false],
+      ["2 s", false],
+      ["5 s", false],
+      ["14 s", false],
+      ["15 s", true],
+      ["16 s", false],
+      ["29 s", false],
+      ["30 s", true],
+    ]);
+  });
 });
 
 describe("the one-click recent resume", () => {

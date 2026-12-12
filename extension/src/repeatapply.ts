@@ -28,9 +28,9 @@ export function createRepeatNote(doc: Document, stack: NoticeStack): RepeatNote 
         return;
       }
       if (shown?.text === n.text && shown.el.isConnected && stack.has(KEY)) return;
-      const el = noticeCard(doc, n.text, [{ label: "Dismiss", onClick: () => { dismissedFor = page; note.show(undefined, page); } }]);
+      const el = noticeCard(doc, n.text, [{ key: "dismiss", label: "Dismiss", onClick: () => { dismissedFor = page; note.show(undefined, page); } }]);
       stack.put(KEY, el);
-      shown = { el, text: n.text };
+      shown = { el: stack.get(KEY) ?? el, text: n.text };
     },
   };
   return note;

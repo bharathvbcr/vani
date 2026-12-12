@@ -47,7 +47,7 @@ import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
   fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
+  type BadgeTone, type NoticeButton, type NoticeOptions, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
 import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
@@ -938,8 +938,8 @@ function putNotice(key: string, card: HTMLElement | null): void {
   notices.put(key, card);
 }
 
-function noticeCard(text: string, buttons: readonly NoticeButton[] = []): HTMLElement {
-  return pageNoticeCard(document, text, buttons);
+function noticeCard(text: string, buttons: readonly NoticeButton[] = [], opts?: NoticeOptions): HTMLElement {
+  return pageNoticeCard(document, text, buttons, opts);
 }
 
 /** The missed required fields: a collapsible list whose rows jump to the field, and a line saying how many more there are. */
@@ -2224,8 +2224,8 @@ const appliedUi: AppliedUi = {
   offer(o) {
     clearTimeout(appliedHide);
     putNotice("applied", noticeCard(offerText(o), [
-      { label: "Mark applied", primary: true, onClick: () => { void applied?.accept(); } },
-      { label: "Not now", onClick: () => { void applied?.dismiss(); } },
+      { key: "accept", label: "Mark applied", primary: true, onClick: () => { void applied?.accept(); } },
+      { key: "dismiss", label: "Not now", onClick: () => { void applied?.dismiss(); } },
     ]));
   },
   working() {
@@ -2238,8 +2238,8 @@ const appliedUi: AppliedUi = {
   },
   failed(_o, message) {
     putNotice("applied", noticeCard("Could not mark it applied: " + preview(message, 160), [
-      { label: "Try again", primary: true, onClick: () => { void applied?.accept(); } },
-      { label: "Not now", onClick: () => { void applied?.dismiss(); } },
+      { key: "accept", label: "Try again", primary: true, onClick: () => { void applied?.accept(); } },
+      { key: "dismiss", label: "Not now", onClick: () => { void applied?.dismiss(); } },
     ]));
   },
   hide() {
@@ -2421,8 +2421,8 @@ const RESUME_BUTTONS: Record<OfferAction, { label: string; primary: boolean; run
 /** The label of the "recent" button: it names the file and when it was chosen (resumeoffer.ts recentLabel). */
 let resumeRecentLabel = RESUME_BUTTONS.recent.label;
 
-function resumeCard(text: string, actions: readonly OfferAction[], disabled: boolean): HTMLElement {
-  return noticeCard(text, actions.map(a => ({ label: a === "recent" ? resumeRecentLabel : RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled, trusted: true })));
+function resumeCard(text: string, actions: readonly OfferAction[], disabled: boolean, opts?: NoticeOptions): HTMLElement {
+  return noticeCard(text, actions.map(a => ({ key: a, label: a === "recent" ? resumeRecentLabel : RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled, trusted: true })), opts);
 }
 
 const resumeUi: OfferUi = {
@@ -2432,8 +2432,8 @@ const resumeUi: OfferUi = {
     if (recentLabel) resumeRecentLabel = recentLabel;
     putNotice("resume", resumeCard(text, actions, false));
   },
-  busy(text) {
-    putNotice("resume", resumeCard(text, resumeActions, true));
+  busy(text, opts) {
+    putNotice("resume", resumeCard(text, resumeActions, true, opts));
   },
   done(text) {
     putNotice("resume", noticeCard(text));
@@ -2496,6 +2496,15 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   u.overlay.append(back);
   const modal = createModalController(back, {
     captureEscape: true,
+    fallbackFocus: () => {
+      const resumeEl = notices.get("resume");
+      const viewBtn = resumeEl?.querySelector<HTMLElement>('button[data-notice-key="view"]:not([disabled])')
+        ?? resumeEl?.querySelector<HTMLElement>("button:not([disabled])")
+        ?? (resumeEl?.isConnected ? resumeEl : null);
+      if (viewBtn) return viewBtn;
+      if (panelH?.el.isConnected) return panelH.minimize;
+      return null;
+    },
     onClose: () => {
       URL.revokeObjectURL(url);
       back.remove();
