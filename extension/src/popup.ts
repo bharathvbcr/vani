@@ -502,7 +502,7 @@ async function runDeleteAnswer(key: string, triggerBtn?: HTMLButtonElement | nul
     }
     clearBannerError("#answers-error");
     toast("Answer deleted.");
-    await refresh();
+    await refresh({ reloadContacts: false });
   } finally {
     deletingKeys.delete(key);
     if (triggerBtn) triggerBtn.disabled = false;
@@ -621,7 +621,7 @@ $("#modal-edit-save").onclick = async () => {
     }
     if (editingKey === key) closeEditModal();
     toast("Answer updated.");
-    await refresh();
+    await refresh({ reloadContacts: false });
   } finally {
     done();
   }
@@ -698,13 +698,13 @@ $("#modal-add-save").onclick = async () => {
       );
       if (!ed.ok) {
         showModalError("#modal-add-error", ed.error);
-        await refresh();
+        await refresh({ reloadContacts: false });
         return;
       }
     }
     closeAddModal();
     toast("Answer added to bank.");
-    await refresh();
+    await refresh({ reloadContacts: false });
   } finally {
     done();
   }
@@ -811,16 +811,34 @@ async function saveBasics(): Promise<void> {
   // whenever Jarvis cannot be asked (fill.ts), so it is never lost.
   const unstored = new Set<string>();
   let noJarvis = edits.puts.length > 0;
-  for (const put of edits.puts) {
-    const raw = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
+  let abortedNoJarvis = false;
+  const putResults = await mapBounded(
+    edits.puts,
+    CONTACTS_CONCURRENCY,
+    async put => {
+      const raw = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
+      if (noJarvisHere(raw)) abortedNoJarvis = true;
+      return raw;
+    },
+    () => abortedNoJarvis,
+  );
+  const nextOverlay = { ...(contactOverlay ?? saved) };
+  for (let i = 0; i < edits.puts.length; i++) {
+    const put = edits.puts[i]!;
+    const raw = putResults[i];
+    if (abortedNoJarvis && raw === undefined) {
+      unstored.add(idForJarvis(put.key));
+      continue;
+    }
     noJarvis &&= noJarvisHere(raw);
     if (putStored(raw)) {
       storedPuts++;
-      contactOverlay = { ...(contactOverlay ?? saved), [idForJarvis(put.key)]: put.text };
+      nextOverlay[idForJarvis(put.key)] = put.text;
     } else {
       unstored.add(idForJarvis(put.key));
     }
   }
+  if (storedPuts > 0) contactOverlay = nextOverlay;
   const fallback = contactFallback(allFields, unstored, noJarvis);
   fields = [...fields, ...fallback.fields];
   if (fallback.note) putNotes.push(fallback.note);
@@ -850,33 +868,81 @@ async function saveBasics(): Promise<void> {
   basicsTyped = false;
   // The save landed; a failure to redraw from the bank is reported as that, not as a failed save.
   try {
-    await refresh();
+    await refresh({ reloadContacts: unstored.size > 0 && !noJarvis });
   } catch (e) {
     if (out) out.textContent = `${o.status} The list could not be redrawn: ${friendlyError(e).line}`;
   }
 }
 
-async function refresh(): Promise<void> {
+/** Maximum concurrent native contact calls from the popup (matches nativeport.ts maxInFlight). */
+const CONTACTS_CONCURRENCY = 4;
+
+/**
+ * Run `fn` over `items` with at most `limit` in flight at once, preserving result order.
+ * Once `stop()` returns true, no further items are started.
+ */
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+  stop: () => boolean = () => false,
+): Promise<Array<R | undefined>> {
+  const out = new Array<R | undefined>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (!stop()) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i]!, i);
+    }
+  };
+  const count = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(Array.from({ length: count }, worker));
+  return out;
+}
+
+type ContactsLoadResult =
+  | { ok: true; overlay: Record<string, string> }
+  | { ok: false; errorMsg?: string };
+
+async function refresh(opts: { reloadContacts?: boolean } = {}): Promise<void> {
   const mine = ++refreshSeq;
+  let aborted = false;
   // An older read that settles after a newer one started, or after the popup went away, draws nothing.
-  const stale = (): boolean => closed || mine !== refreshSeq;
+  const stale = (): boolean => closed || aborted || mine !== refreshSeq;
+  const shouldLoadContacts = opts.reloadContacts !== false;
+  const bankPromise = bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+  const contactsPromise: Promise<ContactsLoadResult | null> = shouldLoadContacts ? loadContacts(stale) : Promise.resolve(null);
   let r: { bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string };
   try {
-    r = await bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+    r = await bankPromise;
   } catch (e) {
-    if (stale()) return; // a read that was superseded fails quietly; the current one's failure propagates
+    aborted = true;
+    if (closed || mine !== refreshSeq) return; // a read that was superseded fails quietly; the current one's failure propagates
     throw e;
   }
   if (stale()) return;
   if (r.error || !r.bank) {
+    aborted = true;
     status("Could not read your saved answers.", "error", r.error ?? "no reply from the extension");
     if (!bankReady) showBankUnavailable();
     return;
   }
   // The bank is held until its contacts are read too: nothing draws or acts on a bank whose contact overlay is still missing.
   const bank = r.bank;
-  const contactsRead = await loadContacts(stale);
+  const contactsResult = await contactsPromise;
   if (stale()) return;
+  let contactsRead = false;
+  if (contactsResult) {
+    if (contactsResult.ok) {
+      contactOverlay = contactsResult.overlay;
+      contactsRead = true;
+    } else {
+      if (!contactOverlay) contactOverlay = null;
+      const out = $("#basic-status");
+      if (out && !out.textContent && contactsResult.errorMsg) out.textContent = contactsResult.errorMsg;
+    }
+  }
   current = bank;
   prefillJobSites(current);
   mode = r.mode ?? "browser";
@@ -892,34 +958,46 @@ function idForJarvis(key: string): string {
   return Object.entries(CONTACT_BY_ID).find(([, jarvis]) => jarvis === key)?.[0] ?? key;
 }
 
-/** Read stored contact keys. A failed read leaves the overlay null so blank boxes are not an empty catalog. */
-async function loadContacts(stale: () => boolean = () => false): Promise<boolean> {
+/** Read stored contact keys. A failed read leaves the overlay unchanged so blank boxes are not an empty catalog. */
+async function loadContacts(stale: () => boolean = () => false): Promise<ContactsLoadResult> {
   const listed = await bg<{ keys?: string[]; error?: string }>({ type: "contacts", op: "list" }).catch(() => null);
-  if (stale()) return false;
+  if (stale()) return { ok: false };
   if (!listed || listed.error || !Array.isArray(listed.keys)) {
     // A failed read is not an empty catalog. Keep values a put just stored.
-    const msg = listed && typeof listed.error === "string" && listed.error.includes("bank executable is missing")
+    const errorMsg = listed && typeof listed.error === "string" && listed.error.includes("bank executable is missing")
       ? `${NOT_RUN_NOTE}: bank executable is missing`
       : NOT_RUN_NOTE;
-    if (!contactOverlay) contactOverlay = null;
-    const out = $("#basic-status");
-    if (out && !out.textContent) out.textContent = msg;
-    return false;
+    return { ok: false, errorMsg };
   }
   const overlay: Record<string, string> = {};
   for (const id of Object.keys(CONTACT_BY_ID)) overlay[id] = "";
-  for (const key of listed.keys) {
-    const got = await bg<{ text?: string; error?: string }>({ type: "contacts", op: "get", key }).catch(() => null);
-    if (stale()) return false;
-    if (!got || got.error || typeof got.text !== "string") {
-      const out = $("#basic-status");
-      if (out && !out.textContent) out.textContent = got?.error?.includes("bank executable is missing") ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE;
-      return false;
-    }
-    overlay[idForJarvis(key)] = got.text;
+  let failed = false;
+  let missingExec = false;
+  const replies = await mapBounded(
+    listed.keys,
+    CONTACTS_CONCURRENCY,
+    async key => {
+      const got = await bg<{ text?: string; error?: string }>({ type: "contacts", op: "get", key }).catch(() => null);
+      if (stale()) return null;
+      if (!got || got.error || typeof got.text !== "string") {
+        failed = true;
+        if (got?.error?.includes("bank executable is missing")) missingExec = true;
+        return null;
+      }
+      return got.text;
+    },
+    () => stale() || failed,
+  );
+  if (stale()) return { ok: false };
+  if (failed) {
+    return { ok: false, errorMsg: missingExec ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE };
   }
-  contactOverlay = overlay;
-  return true;
+  for (let i = 0; i < listed.keys.length; i++) {
+    const text = replies[i];
+    if (typeof text !== "string") return { ok: false, errorMsg: NOT_RUN_NOTE };
+    overlay[idForJarvis(listed.keys[i]!)] = text;
+  }
+  return { ok: true, overlay };
 }
 
 function copyContactsOnce(): Promise<void> {
@@ -2268,7 +2346,7 @@ $("#fill").onclick = async () => {
       (tooLong ? `, ${tooLong} too long for the field (left empty, yellow: shorten by hand)` : "") +
       (r.answered.length > 1 ? ` across ${r.answered.length} frames` : "") + ". Check the page, then submit yourself." + notAnswered(r), "ok");
     toast(`Filled ${f.length} fields!`);
-    await refresh();
+    await refresh({ reloadContacts: false });
     const t = await scanTabExtended().catch(() => null);
     if (t) {
       renderMissedChecklist(t.audit);
@@ -2294,7 +2372,7 @@ $("#save").onclick = async () => {
     }
     status(`Saved ${c.added + c.updated} answers` + (c.unchanged ? ` (${c.unchanged} already saved)` : "") + (c.skippedSecret ? `; ${c.skippedSecret} sensitive fields not saved.` : ".") + (c.skippedFull ? ` ${c.skippedFull} not saved: ${BANK_FULL}` : "") + notAnswered(r), "ok");
     toast(`Saved ${c.added + c.updated} answers!`);
-    await refresh();
+    await refresh({ reloadContacts: false });
   } catch (e) {
     statusError(e, "Save failed");
   } finally {
@@ -2339,7 +2417,7 @@ async function saveSelfIdSetting(targetChecked: boolean): Promise<void> {
       return;
     }
     toast(targetChecked ? "Voluntary Self-ID answers enabled." : "Voluntary Self-ID answers disabled.");
-    await refresh();
+    await refresh({ reloadContacts: false });
   } finally {
     box.disabled = !bankReady;
     if (retryBtn) retryBtn.disabled = false;
@@ -2430,7 +2508,7 @@ async function saveDisabledSetting(targetChecked: boolean): Promise<void> {
       return;
     }
     toast(targetChecked ? `Disabled on ${host}.` : `Enabled on ${host}.`);
-    await refresh();
+    await refresh({ reloadContacts: false });
   } finally {
     box.disabled = !bankReady;
     if (retryBtn) retryBtn.disabled = false;

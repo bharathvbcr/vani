@@ -166,6 +166,25 @@ describe("basics", () => {
     expect(v.email).toBe("");
     expect(basicsValues(null).first).toBe("");
   });
+
+  test("basicsValues surfaces canonical Yes/No for yesno intents after verbose portal captures", () => {
+    // Capture verbose wording first (no canonical basic row yet).
+    const first = mergeCapture(emptyBank(), [
+      field({ label: "Will you require visa sponsorship?", kind: "select", value: ["No, I will not require sponsorship"] }),
+    ], "jobs.lever.co", now).bank;
+    expect(basicsValues(first)["visa-sponsorship"]).toBe("No");
+
+    // Save canonical basic first, then capture a verbose update on a portal (same timestamp tie on propagation).
+    const withBasic = mergeCapture(emptyBank(), basicsFields({ "visa-sponsorship": "Yes" }), BASICS_HOST, now).bank;
+    expect(basicsValues(withBasic)["visa-sponsorship"]).toBe("Yes");
+
+    const later = new Date(now.getTime() + 60_000);
+    const afterVerbose = mergeCapture(withBasic, [
+      field({ label: "Do you require visa sponsorship?", kind: "select", value: ["No, I will not require sponsorship"] }),
+    ], "job-boards.greenhouse.io", later).bank;
+    expect(afterVerbose.answers["visa sponsorship"]?.value).toEqual(["No"]);
+    expect(basicsValues(afterVerbose)["visa-sponsorship"]).toBe("No");
+  });
 });
 
 describe("basicsSaveOutcome", () => {

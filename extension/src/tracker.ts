@@ -168,11 +168,12 @@ function isAdvance(t: Element): boolean {
   return ADVANCE_ID.test(t.getAttribute("data-automation-id") ?? "");
 }
 
-/** The recorded draft wording stays on the page. A save sends the answer, not a second copy of it. */
+/** The recorded draft wording and local section prefix metadata stay on the page. A save sends the answer, not a second copy of it. */
 function forCapture(f: FieldInfo): FieldInfo {
-  if (f.draftText === undefined) return f;
+  if (f.draftText === undefined && f.sectionPrefix === undefined) return f;
   const copy = { ...f };
   delete copy.draftText;
+  delete copy.sectionPrefix;
   return copy;
 }
 

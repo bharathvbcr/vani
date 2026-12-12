@@ -951,10 +951,10 @@ describe("owner-shaped: Education is brought to the two entries saved, not four"
     const pg = newPage();
     const sec = addSection(pg, "Education", eduFields, { entries: 2 });
     const refs = fieldsOf(sec);
-    const years = refs.filter(r => r.info.label.startsWith("Year"));
-    expect(years.map(r => r.info.label)).toEqual(["Year", "Year 2", "Year (vani section 2)", "Year 2 (vani section 2)"]);
+    const years = refs.filter(r => r.info.label.startsWith("Education Year"));
+    expect(years.map(r => r.info.label)).toEqual(["Education Year", "Education Year 2", "Education Year (vani section 2)", "Education Year 2 (vani section 2)"]);
     expect(years.every(r => r.entry?.repeated === true)).toBe(true);
-    expect(refs.filter(r => !r.info.label.startsWith("Year")).every(r => r.entry?.repeated === undefined)).toBe(true);
+    expect(refs.filter(r => !r.info.label.startsWith("Education Year")).every(r => r.entry?.repeated === undefined)).toBe(true);
   });
 });
 
@@ -963,8 +963,8 @@ describe("numbering by entry", () => {
     const pg = newPage();
     const sec = addSection(pg, WE, ["Job Title"], { entries: 3 });
     const [, second, third] = entriesOf(sec as unknown as Element);
-    expect(fieldsOf(second!.el as unknown as FEl).map(r => [r.info.label, r.entry?.n])).toEqual([["Job Title (vani section 2)", 2]]);
-    expect(fieldsOf(third!.el as unknown as FEl).map(r => r.info.label)).toEqual(["Job Title (vani section 3)"]); // a scan of one entry numbers it as the page's does
+    expect(fieldsOf(second!.el as unknown as FEl).map(r => [r.info.label, r.entry?.n])).toEqual([["Work Experience Job Title (vani section 2)", 2]]);
+    expect(fieldsOf(third!.el as unknown as FEl).map(r => r.info.label)).toEqual(["Work Experience Job Title (vani section 3)"]); // a scan of one entry numbers it as the page's does
   });
 
   test("a field another entry lacks does not move the numbers (a hidden 'To')", () => {
@@ -972,15 +972,15 @@ describe("numbering by entry", () => {
     const sec = addSection(pg, WE, ["Job Title", "To"], { entries: 3 });
     const first = entriesOf(sec as unknown as Element)[0]!.el as unknown as FEl;
     first.querySelectorAll("input").find(i => i.attrs["data-label"] === "To")!.remove();
-    expect(fieldsOf(pg.doc).filter(r => r.info.label.startsWith("To")).map(r => r.info.label)).toEqual(["To (vani section 2)", "To (vani section 3)"]);
+    expect(fieldsOf(pg.doc).filter(r => r.info.label.startsWith("Work Experience To")).map(r => r.info.label)).toEqual(["Work Experience To (vani section 2)", "Work Experience To (vani section 3)"]);
   });
 
   test("after Delete of entry 1 the next entry reads as entry 1 and the third as entry 2", () => {
     const pg = newPage();
     const sec = addSection(pg, WE, ["Job Title"], { entries: 3 });
-    expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Job Title", "Job Title (vani section 2)", "Job Title (vani section 3)"]);
+    expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Work Experience Job Title", "Work Experience Job Title (vani section 2)", "Work Experience Job Title (vani section 3)"]);
     entriesOf(sec as unknown as Element)[0]!.el.remove();
-    expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Job Title", "Job Title (vani section 2)"]);
+    expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Work Experience Job Title", "Work Experience Job Title (vani section 2)"]);
   });
 
   test("an untouched entry is still untouched after another entry's Delete renumbers it (the sweep compares what a label asks)", async () => {
@@ -997,11 +997,11 @@ describe("numbering by entry", () => {
     const pg = newPage();
     addSection(pg, WE, ["Job Title"], { entries: 2 });
     for (const n of ["a", "b"]) pg.doc.body.append(pg.doc.el("input", { "data-label": "Job Title", "data-kind": "text", name: n }));
-    expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Job Title", "Job Title (vani section 2)", "Job Title", "Job Title (vani section 2)"]);
+    expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Work Experience Job Title", "Work Experience Job Title (vani section 2)", "Job Title", "Job Title (vani section 2)"]);
   });
 });
 
-describe("a split date inside an entry is named for its section", () => {
+describe("fields inside an entry are named for their section", () => {
   /** A split date as scanForm reads it, in entry `n` of a section whose heading says `heading` (null: no heading element). */
   const dated = (heading: string | null, entries = 2): { refs: FieldRef[]; labels: string[] } => {
     const pg = newPage();
@@ -1030,9 +1030,9 @@ describe("a split date inside an entry is named for its section", () => {
     expect(new Set(labels.map(l => normalizeLabel(l))).size).toBe(4);
     expect(labels.every(l => l.length < 100)).toBe(true);
   });
-  test("a field that is not a date is not named for the section", () => {
+  test("non-date fields inside a repeating section are also named for the section", () => {
     const pg = newPage();
     const sec = addSection(pg, WE, ["From", "Job Title"], { entries: 1 });
-    expect(fieldsOf(sec).map(r => r.info.label)).toEqual(["From", "Job Title"]);
+    expect(fieldsOf(sec).map(r => r.info.label)).toEqual(["Work Experience From", "Work Experience Job Title"]);
   });
 });

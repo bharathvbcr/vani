@@ -7,7 +7,8 @@
 // needs nothing new to use them, and the answers table edits and deletes them.
 import { type Bank, type FieldInfo, type FieldKind, ownAnswer } from "./types";
 import { BANK_FULL, BASICS_HOST, MAX_VALUE_CHARS, answerKey } from "./bank";
-import { INTENTS, intentOf } from "./intents";
+import { INTENTS, intentByKey, intentOf } from "./intents";
+import { canonicalYesNo, polarityOf } from "./polarity";
 import { isCaptureReply } from "./messages";
 
 export { BASICS_HOST };
@@ -120,9 +121,19 @@ export function basicsValues(bank: Bank | null, contacts?: Readonly<Record<strin
     const want = intentOf(b.label);
     let latest: (typeof answers)[number] | undefined;
     for (const a of answers) {
-      if ((!latest || a.updatedAt > latest.updatedAt) && [a.key, ...a.labels].some(l => intentOf(l) === want)) latest = a;
+      if (
+        (!latest || a.updatedAt > latest.updatedAt || (a.updatedAt === latest.updatedAt && a.key === want)) &&
+        [a.key, ...a.labels].some(l => intentOf(l) === want)
+      ) {
+        latest = a;
+      }
     }
-    out[b.id] = latest?.value.join(", ") ?? "";
+    if (latest && intentByKey(want)?.answer === "yesno" && latest.value.length === 1) {
+      const pol = polarityOf(latest.value[0]!);
+      out[b.id] = pol ? canonicalYesNo(pol.polarity) : latest.value[0]!;
+    } else {
+      out[b.id] = latest?.value.join(", ") ?? "";
+    }
   }
   return out;
 }

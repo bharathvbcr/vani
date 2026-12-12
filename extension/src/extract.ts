@@ -13,7 +13,7 @@ import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
-import { readsAsApplicationDoc, uploadRoot, uploadSeen } from "./wdupload";
+import { hasHiddenOrDisabledAncestor, readsAsApplicationDoc, uploadRoot, uploadSeen, uploadWidget } from "./wdupload";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
 
@@ -327,9 +327,11 @@ function labelledControl(el: HTMLElement): HTMLLabelElement | undefined {
   return i.localName === "input" && (i.type === "checkbox" || i.type === "radio") ? i.labels?.[0] : undefined;
 }
 
-/** A file input in a Workday upload widget whose section asks for the resume or a cover letter: the only hidden uploads the scan reads. */
-function appDocUpload(el: HTMLElement): boolean {
-  return uploadRoot(el) !== null && readsAsApplicationDoc(groupLabel([el]));
+/** A file input backed by a visible upload widget; Workday widgets still stay limited to application documents (Resume/CV, Cover Letter). */
+function visibleFileWidget(el: HTMLElement): boolean {
+  if (el.localName !== "input" || (el as HTMLInputElement).type !== "file") return false;
+  if (uploadRoot(el) !== null) return uploadSeen(el) && readsAsApplicationDoc(groupLabel([el]));
+  return uploadWidget(el) !== null;
 }
 
 function visibleEl(el: HTMLElement, strict: boolean): boolean {
@@ -347,16 +349,19 @@ function visibleEl(el: HTMLElement, strict: boolean): boolean {
     const lab = labelledControl(el);
     return !!lab && trulyVisible(lab);
   }
+  const isFile = el.localName === "input" && (el as HTMLInputElement).type === "file";
+  if (isFile && (el.hasAttribute("inert") || (el as HTMLElement).inert === true || hasHiddenOrDisabledAncestor(el))) return false;
   if (el.getClientRects().length === 0) {
-    // Workday's resume input has no rects of its own: its upload widget is what the person sees and clicks.
-    if (uploadSeen(el) && appDocUpload(el)) return true;
+    // Hidden file inputs backed by a visible upload widget (Workday, Greenhouse, Ashby, Lever, iCIMS, SuccessFactors).
+    if (isFile) return visibleFileWidget(el);
     // Custom-styled radios and checkboxes often hide the native input; their
     // visible <label> is what the user clicks, so count it.
     const lab = (el as HTMLInputElement).labels?.[0];
     return !!lab && lab.getClientRects().length > 0;
   }
   const cs = el.ownerDocument.defaultView?.getComputedStyle(el);
-  return cs ? cs.visibility !== "hidden" : true;
+  if (cs && cs.visibility === "hidden") return isFile ? visibleFileWidget(el) : false;
+  return true;
 }
 
 /** Whether capture would read this control (see trulyVisible). Exported for the tests. */
@@ -392,7 +397,7 @@ function searchBox(el: HTMLElement): boolean {
  */
 function requiredProxy(el: HTMLElement, kind: FieldKind): boolean {
   if (el.localName === "select" || kind === "checkbox" || kind === "radio") return false;
-  if (appDocUpload(el)) return false; // a Workday resume or cover letter input is the widget's own, not a mirror of another control
+  if (kind === "file" && visibleFileWidget(el)) return false; // an upload widget's own file input, not a mirror of another control
   return el.getAttribute("aria-hidden") === "true" && el.tabIndex < 0;
 }
 
@@ -740,9 +745,27 @@ export function comboOptions(el: HTMLElement): string[] {
   return Array.from(lb.querySelectorAll("[role=option]")).map(o => ownText(o)).filter(Boolean).slice(0, 500);
 }
 
+const NON_EDITABLE_INPUT_TYPES = new Set(["hidden", "submit", "button", "reset", "image", "checkbox", "radio", "file", "password", "range", "color"]);
+
+/** An editable <input> with aria-haspopup="dialog" or "grid": typed directly via writeKept, not blocked as manual. */
+export function isEditableDialogInput(el: HTMLElement): boolean {
+  const hp = el.getAttribute("aria-haspopup");
+  if (hp !== "dialog" && hp !== "grid") return false;
+  if (el.localName !== "input") return false;
+  const i = el as HTMLInputElement;
+  if (i.readOnly || el.getAttribute("aria-readonly") === "true") return false;
+  return !NON_EDITABLE_INPUT_TYPES.has((i.type || "").toLowerCase());
+}
+
+/** A combobox or listbox control inside a split field (never a native <select> or an editable dialog input). */
+export function isComboPart(el: HTMLElement): boolean {
+  if (el.localName === "select" || isEditableDialogInput(el)) return false;
+  return isCombo(el) || el.getAttribute("role") === "listbox";
+}
+
 function comboManual(el: HTMLElement): string {
   const hp = el.getAttribute("aria-haspopup");
-  return hp === "dialog" || hp === "grid" ? "date or dialog picker" : "";
+  return (hp === "dialog" || hp === "grid") && !isEditableDialogInput(el) ? "date or dialog picker" : "";
 }
 
 /** Does this widget take several values (it is filled by choosing each, not one)? */
@@ -873,7 +896,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         } else if (kind !== "file" && kind !== "password") {
           info.value = i.value ? [i.value] : [];
           const hp = el.getAttribute("aria-haspopup");
-          if (hp === "dialog" || hp === "grid") manual = "date or dialog picker";
+          if ((hp === "dialog" || hp === "grid") && !isEditableDialogInput(el)) manual = "date or dialog picker";
           else if (i.type === "week") manual = "week picker"; // no saved answer is a week
           else if (i.readOnly && kind !== "date") manual = "read-only field (picker)";
         }
@@ -978,34 +1001,153 @@ function sectionName(section: Element): string {
   return clean(byId(section, id)?.textContent).slice(0, MAX_SECTION_NAME).trim() || id.replace(/-section$/, "").replace(/-+/g, " ").slice(0, MAX_SECTION_NAME).trim();
 }
 
+const CONTAINER_STOP = new Set(["body", "html", "form", "main"]);
+const MAX_CONTAINER_DEPTH = 8;
+const MIN_CONTAINER_SIMILARITY = 0.5;
+
+function setJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter++;
+  return inter === 0 ? 0 : inter / (a.size + b.size - inter);
+}
+
+/**
+ * Read-only heuristic grouping for non-Workday forms (when `panelOf` returns null): finds repeated sibling containers
+ * (fieldsets, list items, or cards with the same tag and similar field sets) and returns each grouped ref's container
+ * and 1-based ordinal in document order. Single-section forms without repeated sibling containers return an empty map
+ * so flat numbering is preserved.
+ */
+function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly number[]): Map<number, { container: Element; n: number }> {
+  const result = new Map<number, { container: Element; n: number }>();
+  if (ungrouped.length < 2) return result;
+
+  // Map each candidate container to the field keys (kind|normalizedLabel) inside it, and each parent to its candidate children.
+  const fieldsIn = new Map<Element, Set<string>>();
+  const childrenOf = new Map<Element, Element[]>();
+  const childSeen = new Map<Element, Set<Element>>();
+  const ancestorsOf = new Map<number, Element[]>(); // outermost-first list of candidate containers for each ref
+
+  for (const idx of ungrouped) {
+    const r = refs[idx]!;
+    const el = r.els[0];
+    if (!el) continue;
+    const base = normalizeLabel(stripEntryMark(r.info.label));
+    const fieldKey = base ? `${r.info.kind}|${base}` : "";
+    const chain: Element[] = [];
+    for (let cur = el.parentElement, d = 0; cur && d < MAX_CONTAINER_DEPTH; cur = cur.parentElement, d++) {
+      if (CONTAINER_STOP.has(cur.localName)) break;
+      const parent = cur.parentElement;
+      if (!parent) break;
+      chain.push(cur);
+      if (fieldKey) {
+        let set = fieldsIn.get(cur);
+        if (!set) { set = new Set(); fieldsIn.set(cur, set); }
+        set.add(fieldKey);
+      }
+      let seen = childSeen.get(parent);
+      if (!seen) { seen = new Set(); childSeen.set(parent, seen); }
+      if (!seen.has(cur)) {
+        seen.add(cur);
+        let list = childrenOf.get(parent);
+        if (!list) { list = []; childrenOf.set(parent, list); }
+        list.push(cur);
+      }
+    }
+    if (chain.length > 0) ancestorsOf.set(idx, chain.reverse()); // outermost first
+  }
+
+  // Cluster sibling containers under each parent by tag name and field-set Jaccard similarity.
+  const ordinalOf = new Map<Element, number>();
+  for (const siblings of childrenOf.values()) {
+    if (siblings.length < 2) continue;
+    const clusters: Array<{ tag: string; members: Element[] }> = [];
+    for (const c of siblings) {
+      const fset = fieldsIn.get(c);
+      if (!fset || fset.size === 0) continue;
+      let joined = false;
+      for (const cl of clusters) {
+        if (cl.tag !== c.localName) continue;
+        if (cl.members.some(m => setJaccard(fieldsIn.get(m)!, fset) >= MIN_CONTAINER_SIMILARITY)) {
+          cl.members.push(c);
+          joined = true;
+          break;
+        }
+      }
+      if (!joined) clusters.push({ tag: c.localName, members: [c] });
+    }
+    for (const cl of clusters) {
+      if (cl.members.length < 2) continue;
+      cl.members.forEach((c, i) => ordinalOf.set(c, i + 1));
+    }
+  }
+
+  if (ordinalOf.size === 0) return result;
+  for (const idx of ungrouped) {
+    const chain = ancestorsOf.get(idx);
+    if (!chain) continue;
+    // Outermost qualifying repeated sibling container gives the entry boundary (so duplicate fields inside one entry stay together).
+    for (const c of chain) {
+      const n = ordinalOf.get(c);
+      if (n !== undefined) {
+        result.set(idx, { container: c, n });
+        break;
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * Number the fields of a scan by entry (sections.assignSections), given the fields in document order.
  *
  * A field inside one of Workday's repeatable-section entries is entry n of that section, n being the entry's position among
  * its section's entries (wdsections.panelOf, found from the field up, so a scan of one entry numbers it as a scan of the page
- * does). Its date is named for the section ("Work Experience From": a bare "From" or "Year" is asked by Work Experience and
- * by Education alike), and a label that appears more than once in one entry takes its occurrence ("Description 2") and is
- * marked `repeated`. Every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
+ * does). Its label is prefixed with the section's name ("Work Experience Location", "Education From") so shared labels across
+ * sections get distinct bank keys, and a label that appears more than once in one entry takes its occurrence ("Description 2")
+ * and is marked `repeated`. Outside Workday, repeated sibling containers with similar field sets supply entry ordinals via
+ * `PanelCtx`; every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
  */
 export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = new Map()): void {
-  const ctx: Array<PanelCtx | undefined> = [];
+  const ctx: Array<PanelCtx | undefined> = new Array(refs.length);
   const inEntry = new Map<Element, Map<string, FieldRef[]>>();
-  for (const r of refs) {
+  const ungrouped: number[] = [];
+  for (let i = 0; i < refs.length; i++) {
+    const r = refs[i]!;
     const p = r.els[0] ? panelOf(r.els[0], cache) : null;
-    if (!p) { ctx.push(undefined); continue; }
-    if (r.widget === "split-date") r.info.label = `${sectionName(p.section)} ${r.info.label}`;
+    if (!p) { ungrouped.push(i); continue; }
+    const secName = sectionName(p.section);
+    const secNorm = normalizeLabel(secName);
+    const rawNorm = normalizeLabel(stripEntryMark(r.info.label));
+    if (secNorm && rawNorm) {
+      if (rawNorm !== secNorm && !rawNorm.startsWith(secNorm + " ")) {
+        r.info.label = `${secName} ${r.info.label}`;
+      }
+      r.info.sectionPrefix = secName;
+    }
     r.entry = { section: sectionIdOf(p.section), n: p.ordinal };
-    ctx.push({ n: p.ordinal });
+    ctx[i] = { n: p.ordinal };
     const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
     const group = inEntry.get(p.entry) ?? new Map<string, FieldRef[]>();
     inEntry.set(p.entry, group);
     group.set(key, [...(group.get(key) ?? []), r]);
   }
+  if (ungrouped.length >= 2) {
+    const grouped = siblingContainerOrdinals(refs, ungrouped);
+    for (const [i, g] of grouped) {
+      ctx[i] = { n: g.n };
+      const r = refs[i]!;
+      const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
+      const group = inEntry.get(g.container) ?? new Map<string, FieldRef[]>();
+      inEntry.set(g.container, group);
+      group.set(key, [...(group.get(key) ?? []), r]);
+    }
+  }
   for (const group of inEntry.values()) {
     for (const [key, same] of group) {
       if (same.length < 2 || key.endsWith("|")) continue;
       same.forEach((r, k) => {
-        r.entry!.repeated = true;
+        if (r.entry) r.entry.repeated = true;
         if (k > 0) r.info.label = `${stripEntryMark(r.info.label)} ${k + 1}`;
       });
     }
@@ -1035,7 +1177,10 @@ function ids(r: FieldRef): string[] {
 }
 
 function datePart(r: FieldRef): DatePart | "" {
-  if (!nativeSingle(r)) return "";
+  const el = r.els[0];
+  if (!el || r.els.length !== 1 || isPromptInput(el)) return "";
+  const ok = nativeSingle(r) !== null || (r.widget === "combobox" && !r.info.multi && !r.manual);
+  if (!ok) return "";
   for (const h of ownHints(r)) {
     const p = datePartRole({ label: h, ids: [] });
     if (p) return p;
@@ -1052,6 +1197,7 @@ function together(a: HTMLElement, b: HTMLElement): boolean {
 
 function partValue(el: HTMLElement): string {
   if (el.localName === "select") { const s = el as HTMLSelectElement; return s.selectedIndex >= 0 && s.value !== "" ? clean(s.options[s.selectedIndex]!.text) : ""; }
+  if (isComboPart(el)) return readWidgetValue(el)[0] ?? "";
   return clean((el as HTMLInputElement).value);
 }
 
