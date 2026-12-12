@@ -1,6 +1,6 @@
 // In-browser DOM tests for extract, fill and the capture tracker, run by opening
 // test/dom.html. Writes PASS/FAIL lines into #results and sets document.title.
-import { MAX_LABEL, OWN_TEXT_SKIP, collectFields, ownText, readRefValue, sameValues, scanForm } from "../src/extract";
+import { MAX_LABEL, OWN_TEXT_SKIP, collectFields, ownText, readComboState, readRefValue, sameValues, scanForm } from "../src/extract";
 import { beginFill, clearMarks, fillAll, fillRef, insertDraft, undoFill } from "../src/fill";
 import { auditForm, noteFileChange } from "../src/formaudit";
 import { currentText, draftOffer, draftable, suggest } from "../src/suggest";
@@ -2254,12 +2254,46 @@ async function platformAgnosticUploadWidgets(): Promise<void> {
   }
 }
 
+async function comboMatrix(): Promise<void> {
+  const root = q<HTMLElement>(document, "#combo-matrix");
+  const refs = scanForm(root).refs;
+  const by = (l: string) => refs.find(r => r.info.label === l);
+
+  const rs = by("Preferred country");
+  const muiS = by("Home city");
+  const muiM = by("Languages");
+  const failC = by("Broken city");
+  check("combo matrix: scans all 4 comboboxes with sibling clear/toggle buttons", refs.length === 4 && !!rs && !!muiS && !!muiM && !!failC, `got ${refs.map(r => r.info.label).join("|")}`);
+  check("combo matrix: React-Select with clear/toggle buttons reads single source", rs?.info.value.join() === "Canada" && readComboState(rs.els[0]!).source === "single", JSON.stringify(rs?.info));
+  check("combo matrix: MUI multi with chip and clear/popup buttons reads chips source and multi:true", muiM?.info.multi === true && muiM.info.value.join() === "Go" && readComboState(muiM.els[0]!).source === "chips", JSON.stringify(muiM?.info));
+
+  const bank = mergeCapture(emptyBank(), [
+    { ...rs!.info, value: ["United States"] },
+    { ...muiS!.info, value: ["Austin, TX"] },
+    { ...muiM!.info, value: ["Go", "Rust"] },
+    { ...failC!.info, value: ["Austin, TX"] },
+  ], "x.example", NOW()).bank;
+
+  // Without overwrite: pre-filled React-Select and MUI multi are preserved (has_value), MUI single fills, broken typeahead rejects failed click
+  const out = await fillAll(refs, bank, "x.example", { typeahead: true });
+  const oBy = (l: string) => out.find(o => o.label === l);
+  check("combo matrix: hasValue preserves pre-filled React-Select behind clear/toggle buttons", oBy("Preferred country")?.reason === "has_value" && readComboState(rs!.els[0]!).values.join() === "Canada", JSON.stringify(oBy("Preferred country")));
+  check("combo matrix: MUI single-select commits and retains value across Escape/blur", oBy("Home city")?.filled === true && readComboState(muiS!.els[0]!).values.join() === "Austin, TX", JSON.stringify(oBy("Home city")));
+  check("combo matrix: failed typeahead click is rejected as kept_not and input is cleared", oBy("Broken city")?.filled === false && oBy("Broken city")?.code === "kept_not" && (failC!.els[0] as HTMLInputElement).value === "", JSON.stringify(oBy("Broken city")));
+
+  // Overwrite on MUI multi adds missing chip while keeping existing chip
+  const outMulti = await fillAll([muiM!], bank, "x.example", { overwrite: true, typeahead: true });
+  const mState = readComboState(muiM!.els[0]!);
+  check("combo matrix: MUI multi adds Rust while keeping Go chip", outMulti[0]?.filled === true && outMulti[0]?.review === false && mState.source === "chips" && mState.values.join(",") === "Go,Rust", `${JSON.stringify(outMulti[0])} state=${JSON.stringify(mState.values)}`);
+}
+
 async function main(): Promise<void> {
   for (const [name, fn] of [
     ["resume attach", resumeAttach],
     ["own text", ownTextParity],
     ["core", core],
     ["aria", ariaWidgets],
+    ["combo matrix", comboMatrix],
     ["workday", workday],
     ["workday labels", workdayLabels],
     ["hex id labels", hexIdLabels],

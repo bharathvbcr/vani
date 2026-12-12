@@ -8,7 +8,11 @@ import type { FieldInfo, FieldKind } from "./types";
 import { normalizeLabel } from "./normalize";
 import { classify } from "./classify";
 import { maxLengthOf } from "./guards";
-import { inPromptPopup, isPromptInput, promptBox, promptIsMulti, promptValue } from "./workdayprompt";
+import { inPromptPopup, isPromptInput } from "./workdayprompt";
+import {
+  type ComboValueSource, MAX_LABEL, OWN_TEXT_SKIP, type WidgetState, iconSignature, ownText, ownedListbox, parentOf, readComboState,
+} from "./combostate";
+export { type ComboValueSource, MAX_LABEL, OWN_TEXT_SKIP, type WidgetState, iconSignature, ownText, ownedListbox, readComboState };
 import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
@@ -60,52 +64,11 @@ export const MAX_FIELDS = 500;
 export const MAX_SCAN_NODES = 40_000;
 const MAX_SCAN_MS = 1500;
 const MAX_DEPTH = 6;
-export const MAX_LABEL = 300;
 const CANDIDATE = "input, select, textarea, button[aria-haspopup=listbox], [contenteditable], [role=combobox], [role=listbox], [role=radio], [role=checkbox], [role=switch]";
 const PLACEHOLDER_TEXT = /^(select|choose|please select|pick|none selected|search|type to search|-+)\b/i;
-const SINGLE = "[class*=single-value i], [class*=singlevalue i]";
-// Chips of a multi-select: react-select's multi-value, MUI's chip label, or an element whose class is exactly chip/pill/tag/token.
-const MULTI = "[class*=multi-value i], [class*=multivalue i], [class*=chip-label i], [class~=chip], [class~=pill], [class~=tag], [class~=token]";
-const MULTI_LABEL = "[class*=multi-value__label i], [class*=multivalue__label i], [class*=chip-label i]";
-// A wrapper that says the widget takes several values even before any is chosen.
-const MULTI_WRAPPER = "[aria-multiselectable=true], [class*=is-multi i], [class*=ismulti i], [class*=multiselect i], [class*=multi-select i]";
 
 function clean(s: string | null | undefined): string {
   return (s ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_LABEL);
-}
-
-/**
- * What ownText leaves out, with everything inside it. An svg is an icon, never wording: Workable's radio questions carry an
- * icon whose fallback text ("SVGs not supported by this browser") was read as the question of eight self-ID groups (bank,
- * 2026-12-07; signatures race@2, gender@4, veteran@6, disability@8), saved as standard answers under that text.
- */
-export const OWN_TEXT_SKIP = "input, select, textarea, option, button, script, style, svg, [aria-hidden=true]";
-
-/**
- * Text of an element without the text of controls or select options inside it.
- * It walks the text in place: cloning the subtree to delete those parts cost a
- * deep copy per field, up to five container levels each, on every scan. The
- * element itself is never skipped, as the clone's querySelectorAll never
- * matched it.
- */
-export function ownText(el: Element): string {
-  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION, {
-    acceptNode: n => n !== el && n.nodeType === Node.ELEMENT_NODE && (n as Element).matches(OWN_TEXT_SKIP)
-      ? NodeFilter.FILTER_REJECT // the element and all it holds
-      : NodeFilter.FILTER_ACCEPT,
-  });
-  let text = "";
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    if (n.nodeType !== Node.ELEMENT_NODE) text += (n as CharacterData).data;
-  }
-  return clean(text);
-}
-
-/** An element's parent, stepping out of a shadow root to its host. */
-function parentOf(n: Element): HTMLElement | null {
-  if (n.parentElement) return n.parentElement;
-  const root = n.getRootNode() as ShadowRoot;
-  return (root.host as HTMLElement | undefined) ?? null;
 }
 
 /** ids resolve inside the element's own root (document or shadow root). */
@@ -647,95 +610,14 @@ function isCombo(el: HTMLElement): boolean {
     ((t === "button" || t === "input") && el.getAttribute("aria-haspopup") === "listbox");
 }
 
-export function ownedListbox(el: HTMLElement): HTMLElement | null {
-  const root = el.getRootNode() as DocumentFragment;
-  for (const a of ["aria-controls", "aria-owns"]) {
-    for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) {
-      if (!id) continue;
-      const n = root.getElementById?.(id) ?? el.ownerDocument.getElementById(id);
-      if (n) return n as HTMLElement;
-    }
-  }
-  return null;
-}
-
-/**
- * Where a library shows the chosen value. A button or div widget shows it
- * inside itself. A search input (React-Select) sits beside it: climb a few
- * levels, but never into an ancestor that holds another control, or another
- * widget's value would be read as this one's. A chip's own remove button is
- * part of this widget's value, not another control (job-boards.greenhouse.io
- * puts a <button> in each chip of a multi-select).
- */
-function valueScope(el: HTMLElement): HTMLElement | null {
-  const has = (n: HTMLElement) => n.querySelector(`${SINGLE}, ${MULTI}`) !== null;
-  if (el.localName !== "input") return has(el) ? el : null;
-  const other = (c: Element) => c !== el && c.closest(MULTI) === null;
-  let n: HTMLElement | null = el;
-  for (let d = 0; n && d < 4; d++, n = parentOf(n)) {
-    if (Array.from(n.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]")).filter(other).length > 0) return null;
-    if (has(n)) return n;
-  }
-  return null;
-}
-
-/**
- * The class names of an element's empty, icon-like descendants (a flag) as one
- * comparable string, "" when it has none. job-boards.greenhouse.io's Country shows
- * only "+1" once chosen; the flag beside it is what tells Canada from the US.
- */
-export function iconSignature(n: Element | null): string {
-  if (!n) return "";
-  const out: string[] = [];
-  for (const e of Array.from(n.querySelectorAll("*")).slice(0, 20)) {
-    if (!(e.textContent ?? "").trim() && e.classList.length > 0) out.push(Array.from(e.classList).sort().join(" "));
-  }
-  return out.join("|");
-}
-
 /** The icon a dropdown shows beside its chosen value ("" when none). */
 export function widgetValueIcon(el: HTMLElement): string {
-  return iconSignature(valueScope(el)?.querySelector(SINGLE) ?? null);
-}
-
-/** A chip's text without its remove button or a trailing cross. */
-function chipText(n: Element): string {
-  return ownText(n).replace(/\s*[×✕✖⨯]$/, "").trim();
-}
-
-/** The options a listbox marks aria-selected, in document order. */
-function selectedOptions(lb: Element): string[] {
-  return Array.from(lb.querySelectorAll("[role=option][aria-selected=true]")).map(o => ownText(o)).filter(Boolean);
+  return readComboState(el).icon;
 }
 
 /** What a combobox/listbox/button dropdown currently shows as chosen; placeholder text is not a value. */
 export function readWidgetValue(el: HTMLElement): string[] {
-  // A Workday prompt's answer is its chips; the text in its search box is a query and is never a value.
-  const chips = promptValue(el);
-  if (chips) return chips;
-  const t = el.localName;
-  if (el.getAttribute("role") === "listbox") return selectedOptions(el);
-  if (t === "input" || t === "textarea") {
-    const v = clean((el as HTMLInputElement).value);
-    if (v) return [v];
-  }
-  const scope = valueScope(el);
-  if (scope) {
-    const multi = Array.from(scope.querySelectorAll(MULTI_LABEL)).map(chipText).filter(Boolean);
-    if (multi.length) return multi;
-    // Chips without a label element: take the outermost matches only, so a chip and its inner parts are one value.
-    const chips = Array.from(scope.querySelectorAll(MULTI));
-    const multiBoxes = chips.filter(c => !chips.some(o => o !== c && o.contains(c))).map(chipText).filter(Boolean);
-    if (multiBoxes.length) return multiBoxes;
-    const single = clean(scope.querySelector(SINGLE)?.textContent);
-    if (single) return [single];
-  }
-  const owned = ownedListbox(el);
-  const chosen = owned ? selectedOptions(owned) : [];
-  if (chosen.length) return chosen;
-  if (t === "input" || t === "textarea") return [];
-  const own = ownText(el);
-  return own && !PLACEHOLDER_TEXT.test(own) ? [own] : [];
+  return readComboState(el).values;
 }
 
 /** Option labels already in the DOM for a combobox/listbox (an open popup, or an inline list). */
@@ -770,11 +652,7 @@ function comboManual(el: HTMLElement): string {
 
 /** Does this widget take several values (it is filled by choosing each, not one)? */
 function isMultiWidget(el: HTMLElement): boolean {
-  const lb = el.getAttribute("role") === "listbox" ? el : ownedListbox(el);
-  if (lb?.getAttribute("aria-multiselectable") === "true") return true;
-  let n: HTMLElement | null = el;
-  for (let d = 0; n && d < 4; d++, n = parentOf(n)) if (n.matches(MULTI_WRAPPER)) return true; // the widget's own wrapper, not a page-level container
-  return valueScope(el)?.querySelector(MULTI) != null;
+  return readComboState(el).multi;
 }
 
 // --- the walk ----------------------------------------------------------------------
@@ -845,8 +723,9 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
       if (t === "input" && isPromptInput(el)) {
         if (!visible(el) || full()) continue;
         const info = base(el, "select", labelOf(el));
-        info.value = readWidgetValue(el);
-        if (promptIsMulti(promptBox(el)!)) info.multi = true;
+        const state = readComboState(el);
+        info.value = state.values;
+        if (state.multi) info.multi = true;
         out.push({ info, els: [el], widget: "combobox", manual: "" });
         continue;
       }
@@ -911,8 +790,9 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         el.querySelectorAll("input, textarea, [role=textbox]").forEach(n => claimed.add(n));
         const info = base(el, "select", widgetLabel(el));
         info.options = comboOptions(el);
-        info.value = readWidgetValue(el);
-        if (isMultiWidget(el)) info.multi = true;
+        const state = readComboState(el);
+        info.value = state.values;
+        if (state.multi) info.multi = true;
         out.push({ info, els: [el], widget: "combobox", manual: comboManual(el) });
         continue;
       }
@@ -955,8 +835,9 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         if (full()) continue;
         const info = base(el, "select", widgetLabel(el));
         info.options = comboOptions(el);
-        info.value = readWidgetValue(el);
-        if (isMultiWidget(el)) info.multi = true;
+        const state = readComboState(el);
+        info.value = state.values;
+        if (state.multi) info.multi = true;
         out.push({ info, els: [el], widget: "combobox", manual: "" });
         continue;
       }

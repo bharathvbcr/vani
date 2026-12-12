@@ -49,6 +49,72 @@ export class FakeDoc {
   }
 }
 
+type AttrPred = { name: string; op?: "=" | "*=" | "~="; value?: string; ci: boolean };
+type SimpleSelector = { tag?: string; classes: string[]; attrs: AttrPred[] };
+
+function parseSimpleSelector(group: string): SimpleSelector | null {
+  let rest = group.trim();
+  if (!rest) return null;
+  let tag: string | undefined;
+  if (rest.startsWith("*")) {
+    tag = "*";
+    rest = rest.slice(1);
+  } else {
+    const tm = /^([a-z][a-z0-9-]*)/i.exec(rest);
+    if (tm) {
+      tag = tm[1]!.toLowerCase();
+      rest = rest.slice(tm[0].length);
+    }
+  }
+  const classes: string[] = [];
+  const attrs: AttrPred[] = [];
+  while (rest.length > 0) {
+    if (rest.startsWith(".")) {
+      const cm = /^\.([a-z0-9_-]+)/i.exec(rest);
+      if (!cm) return null;
+      classes.push(cm[1]!);
+      rest = rest.slice(cm[0].length);
+      continue;
+    }
+    if (rest.startsWith("[")) {
+      const am = /^\[([a-z0-9_-]+)(?:(\*=|~=|=)(?:"([^"]*)"|'([^']*)'|([^\s\]"'=]+))(?:\s+(i))?)?\]/i.exec(rest);
+      if (!am) return null;
+      const op = am[2] as "=" | "*=" | "~=" | undefined;
+      const value = am[3] ?? am[4] ?? am[5];
+      attrs.push({ name: am[1]!.toLowerCase(), op, value, ci: am[6]?.toLowerCase() === "i" });
+      rest = rest.slice(am[0].length);
+      continue;
+    }
+    return null;
+  }
+  if (tag === undefined && classes.length === 0 && attrs.length === 0) return null;
+  return { tag, classes, attrs };
+}
+
+function parseSelectorList(sel: string): SimpleSelector[] | null {
+  const groups = sel.split(",").map(parseSimpleSelector);
+  return groups.some(g => g === null) ? null : (groups as SimpleSelector[]);
+}
+
+function matchSimple(el: FakeEl, s: SimpleSelector): boolean {
+  if (s.tag && s.tag !== "*" && el.localName !== s.tag) return false;
+  if (s.classes.length > 0) {
+    const cls = el.classList;
+    for (const c of s.classes) if (!cls.includes(c)) return false;
+  }
+  for (const a of s.attrs) {
+    const raw = el.attrs[a.name];
+    if (raw === undefined) return false;
+    if (a.op === undefined || a.value === undefined) continue;
+    const hay = a.ci ? raw.toLowerCase() : raw;
+    const needle = a.ci ? a.value.toLowerCase() : a.value;
+    if (a.op === "=" && hay !== needle) return false;
+    if (a.op === "*=" && !hay.includes(needle)) return false;
+    if (a.op === "~=" && !hay.trim().split(/\s+/).includes(needle)) return false;
+  }
+  return true;
+}
+
 export class FakeEl {
   nodeType = 1;
   parent: FakeEl | null = null;
@@ -61,6 +127,7 @@ export class FakeEl {
   boom = false;
   constructor(public ownerDocument: FakeDoc, public localName: string, public text = "") {}
   get parentElement(): FakeEl | null { return this.parent; }
+  get classList(): string[] { return (this.attrs["class"] ?? "").trim().split(/\s+/).filter(Boolean); }
   get textContent(): string { return this.text + this.children.map(c => c.textContent).join(""); }
   append(c: FakeEl): FakeEl { c.parent = this; this.children.push(c); return c; }
   getAttribute(n: string): string | null { return this.attrs[n] ?? null; }
@@ -73,18 +140,26 @@ export class FakeEl {
   blurCalls = 0;
   focus(options?: { preventScroll?: boolean }): void { this.focusCalls.push({ options }); this.ownerDocument.activeElement = this; }
   blur(): void { this.blurCalls++; if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null; }
-  matches(): boolean { return false; }
-  closest(): FakeEl | null { return null; }
+  contains(other: FakeEl | null): boolean {
+    for (let n: FakeEl | null = other; n; n = n.parent) if (n === this) return true;
+    return false;
+  }
+  matches(sel: string): boolean {
+    const parsed = parseSelectorList(sel);
+    return parsed !== null && parsed.some(p => matchSimple(this, p));
+  }
+  closest(sel: string): FakeEl | null {
+    const parsed = parseSelectorList(sel);
+    if (!parsed) return null;
+    for (let n: FakeEl | null = this; n; n = n.parent) if (parsed.some(p => matchSimple(n!, p))) return n;
+    return null;
+  }
   querySelector(sel: string): FakeEl | null { return this.querySelectorAll(sel)[0] ?? null; }
   querySelectorAll(sel: string): FakeEl[] {
     if (this.boom) throw new Error("page script threw");
-    // Only attribute selectors, alone or chained, in a comma list ("[role=option][aria-selected=true]", "[aria-controls],[aria-owns]"):
-    // anything else matches nothing, as before.
-    const groups = sel.split(",").map(g => g.trim());
-    const ATTR = /\[([a-z-]+)(?:=("?)([^\]"]*)\2)?\]/g;
-    const parsed = groups.map(g => (/^(\[[a-z-]+(=("[^"]*"|[^\]"]*))?\])+$/.test(g) ? [...g.matchAll(ATTR)].map(m => ({ name: m[1]!, value: m[3] })) : null));
-    if (parsed.some(p => p === null)) return [];
-    const matches = (el: FakeEl): boolean => parsed.some(p => p!.every(a => (a.value === undefined ? el.attrs[a.name] !== undefined : el.attrs[a.name] === a.value)));
+    const parsed = parseSelectorList(sel);
+    if (!parsed) return [];
+    const matches = (el: FakeEl): boolean => parsed.some(p => matchSimple(el, p));
     const out: FakeEl[] = [];
     const walk = (el: FakeEl): void => {
       for (const c of el.children) {
