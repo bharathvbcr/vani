@@ -341,6 +341,8 @@ func TestIdentityURL(t *testing.T) {
 		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Senior-Software-Engineer/apply":             "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Senior-Software-Engineer":                                   "https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Senior-Software-Engineer",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer":                                     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer",
+		"https://acme.wd5.myworkdayjobs.com/External/job/JR-1001/Senior-Software-Engineer_JR123":                            "https://acme.wd5.myworkdayjobs.com/External/job/JR-1001/Senior-Software-Engineer_JR123",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/details/JR-1001/Senior-Software-Engineer_JR123/apply":            "https://acme.wd5.myworkdayjobs.com/External/job/JR-1001/Senior-Software-Engineer_JR123",
 		"https://acme.wd5.myworkdayjobs.com/careers/login":                                                                  "",
 		// A numeric Workday site names a board, not a posting: only the posting
 		// segments (location and slug) can carry the id.
@@ -598,6 +600,14 @@ func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
 			name:     "Workday distinct intermediate requisition ID segments never fold",
 			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
 			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Senior-Software-Engineer",
+			wantFold: false,
+		},
+		{
+			// Ported from PR #380: a slug id shared by two requisitions does not
+			// fold them when their intermediate id segments differ.
+			name:     "Workday distinct intermediate ID segments with slug ID never fold",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/External/job/JR-1001/Senior-Software-Engineer_JR123",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/External/job/JR-2002/Senior-Software-Engineer_JR123",
 			wantFold: false,
 		},
 		{
