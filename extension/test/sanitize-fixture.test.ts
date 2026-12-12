@@ -1,0 +1,170 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runCli, sanitizeHtml, scanFixtureViolations } from "../scripts/sanitize-fixture";
+
+describe("sanitize-fixture", () => {
+  test("strips <script>, <noscript>, inline event handlers, and javascript: URIs", () => {
+    const raw = `<!doctype html>
+      <html>
+        <head>
+          <script src="https://cdn.example.com/app.js"></script>
+          <script>window.leak = 1;</script>
+          <NOSCRIPT><img src="https://track.example.com/px.gif"></NOSCRIPT>
+        </head>
+        <body ONLOAD="evil()">
+          <form action="javascript:alert(1)">
+            <a href="JAVASCRIPT:void(0)" onclick="steal()">Link</a>
+            <label for="fn">First Name</label>
+            <input id="fn" name="first_name" onfocus="track()">
+          </form>
+        </body>
+      </html>`;
+    const res = sanitizeHtml(raw, { portal: "lever", host: "jobs.lever.co", capturedAt: "2026-12-11" });
+    expect(res.violations).toEqual([]);
+    expect(res.stats.scriptsRemoved).toBeGreaterThanOrEqual(3);
+    expect(res.stats.eventHandlersRemoved).toBeGreaterThanOrEqual(3);
+    expect(res.html).not.toMatch(/<script\b/i);
+    expect(res.html).not.toMatch(/<noscript\b/i);
+    expect(res.html).not.toMatch(/\bon(?:load|click|focus)\s*=/i);
+    expect(res.html).not.toMatch(/javascript:/i);
+    expect(res.html).toContain('action="#"');
+    expect(res.html).toContain('href="#"');
+  });
+
+  test("strips remote asset URLs from links, images, forms, iframes, and CSS", () => {
+    const raw = `<!doctype html>
+      <html>
+        <head>
+          <base href="https://jobs.lever.co/">
+          <link rel="stylesheet" href="https://cdn.lever.co/main.css">
+          <link rel="icon" href="//cdn.lever.co/favicon.ico">
+          <style>
+            @import url("https://fonts.example.com/inter.css");
+            .hero { background-image: url("https://cdn.lever.co/bg.png"); }
+          </style>
+        </head>
+        <body>
+          <img src="https://cdn.lever.co/logo.png" srcset="https://cdn.lever.co/logo@2x.png 2x" alt="Logo">
+          <iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe>
+          <form action="https://jobs.lever.co/acme/apply" method="post">
+            <a href="https://acme.example.com/privacy">Privacy</a>
+            <label for="em">Email</label>
+            <input id="em" type="email" name="email">
+          </form>
+        </body>
+      </html>`;
+    const res = sanitizeHtml(raw, { portal: "lever", host: "jobs.lever.co", capturedAt: "2026-12-11" });
+    expect(res.violations).toEqual([]);
+    expect(res.stats.remoteUrlsStripped).toBeGreaterThanOrEqual(6);
+    expect(res.html).not.toContain("https://");
+    expect(res.html).not.toContain("//cdn.lever.co");
+    expect(res.html).not.toContain("<iframe");
+    expect(res.html).toContain('action="#"');
+    expect(res.html).toContain('href="#"');
+  });
+
+  test("strips CSRF tokens, captcha fields, and prefilled user values while preserving choice values", () => {
+    const raw = `<!doctype html>
+      <html>
+        <head><meta name="csrf-token" content="secret-csrf-123"></head>
+        <body>
+          <form action="#">
+            <input type="hidden" name="authenticity_token" value="tok-abc">
+            <input type="hidden" name="__RequestVerificationToken" value="tok-def">
+            <textarea name="g-recaptcha-response">captcha-val</textarea>
+            <label for="fn">First Name</label>
+            <input id="fn" name="first_name" type="text" value="Jane">
+            <label for="em">Email</label>
+            <input id="em" name="email" type="email" value="jane@private.org">
+            <label for="why">Why us?</label>
+            <textarea id="why" name="why">Personal essay draft</textarea>
+            <label><input type="radio" name="spons" value="Yes"> Yes</label>
+            <label><input type="radio" name="spons" value="No"> No</label>
+            <select name="country"><option value="US">United States</option></select>
+          </form>
+        </body>
+      </html>`;
+    const res = sanitizeHtml(raw, { portal: "ashby", host: "jobs.ashbyhq.com", capturedAt: "2026-12-11" });
+    expect(res.violations).toEqual([]);
+    expect(res.stats.csrfTokensRemoved).toBe(4);
+    expect(res.stats.valuesCleared).toBe(3);
+    expect(res.html).not.toContain("authenticity_token");
+    expect(res.html).not.toContain("__RequestVerificationToken");
+    expect(res.html).not.toContain("csrf-token");
+    expect(res.html).not.toContain("Jane");
+    expect(res.html).not.toContain("jane@private.org");
+    expect(res.html).not.toContain("Personal essay draft");
+    expect(res.html).toContain('value="Yes"');
+    expect(res.html).toContain('value="No"');
+    expect(res.html).toContain('value="US"');
+  });
+
+  test("rejects residual PII (SSN, email, phone) and secrets (JWT, API keys) in page text", () => {
+    expect(() => sanitizeHtml("<form><p>SSN: 123-45-6789</p></form>")).toThrow(/pii/i);
+    expect(() => sanitizeHtml("<form><p>Contact: candidate@realdomain.com</p></form>")).toThrow(/pii/i);
+    expect(() => sanitizeHtml("<form><p>Call (415) 867-5309</p></form>")).toThrow(/pii/i);
+    expect(() =>
+      sanitizeHtml("<form><p>Token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789</p></form>"),
+    ).toThrow(/secret/i);
+    expect(() => sanitizeHtml("<form><p>Key: AKIAIOSFODNN7EXAMPLE</p></form>")).toThrow(/secret/i);
+    expect(() => sanitizeHtml("<form><p>Auth: Bearer abcdefghijklmnopqrstuvwxyz123456</p></form>")).toThrow(/secret/i);
+  });
+
+  test("scanFixtureViolations detects all forbidden categories", () => {
+    const dirty = `<script>x()</script><img src="https://evil.example/a.png"><input type="hidden" name="csrf_token" value="1"><p>123-45-6789</p>`;
+    const kinds = new Set(scanFixtureViolations(dirty).map(v => v.kind));
+    expect(kinds.has("script")).toBe(true);
+    expect(kinds.has("remote_url")).toBe(true);
+    expect(kinds.has("csrf_token")).toBe(true);
+    expect(kinds.has("pii")).toBe(true);
+  });
+
+  test("CLI sanitizes a saved HTML file, writes clean output, updates manifest, and rejects PII files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-sanitize-cli-"));
+    try {
+      const rawFile = join(dir, "raw.html");
+      const outFile = join(dir, "lever-test.html");
+      const manifestFile = join(dir, "manifest.json");
+
+      await writeFile(
+        rawFile,
+        `<!doctype html><html><head><script>alert(1)</script></head><body><form action="https://jobs.lever.co/x"><input type="hidden" name="csrf_token" value="abc"><label for="fn">First Name</label><input id="fn" value="Alice"></form></body></html>`,
+      );
+
+      const rc = await runCli([
+        "--input", rawFile,
+        "--portal", "lever",
+        "--out", outFile,
+        "--host", "jobs.lever.co",
+        "--captured-at", "2026-12-11",
+        "--manifest", manifestFile,
+      ]);
+      expect(rc).toBe(0);
+
+      const written = await readFile(outFile, "utf8");
+      expect(scanFixtureViolations(written)).toEqual([]);
+      expect(written).toContain('action="#"');
+      expect(written).not.toContain("Alice");
+
+      const manifest = JSON.parse(await readFile(manifestFile, "utf8")) as { fixtures: Array<{ portal: string; file: string; host: string }> };
+      expect(manifest.fixtures).toHaveLength(1);
+      expect(manifest.fixtures[0]!.portal).toBe("lever");
+      expect(manifest.fixtures[0]!.file).toBe("lever-test.html");
+      expect(manifest.fixtures[0]!.host).toBe("jobs.lever.co");
+
+      // --check passes on the sanitized file
+      expect(await runCli(["--check", outFile])).toBe(0);
+
+      // PII in raw text causes CLI to reject
+      const piiFile = join(dir, "pii.html");
+      await writeFile(piiFile, `<form><p>Applicant email: personal@domain.org</p></form>`);
+      await expect(
+        runCli(["--input", piiFile, "--portal", "lever", "--out", join(dir, "should-not-exist.html"), "--manifest", manifestFile]),
+      ).rejects.toThrow(/pii/i);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
