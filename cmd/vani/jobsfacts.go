@@ -273,6 +273,8 @@ func (r *jobsResident) saveCheckpointDeferred(timerGen uint64) {
 	err := r.rd.SaveCheckpoint()
 
 	r.mu.Lock()
+	r.ckptSaving = false
+	r.ckptDone = nil
 	if err == nil {
 		r.foldedBytes = max(0, r.foldedBytes-foldedBefore)
 		r.ckptSaves++
@@ -280,8 +282,6 @@ func (r *jobsResident) saveCheckpointDeferred(timerGen uint64) {
 			r.armCkptTimerLocked()
 		}
 	}
-	r.ckptSaving = false
-	r.ckptDone = nil
 	r.mu.Unlock()
 	close(done)
 }

@@ -84,6 +84,11 @@ func (r *Reader) SaveCheckpoint() error {
 	if r.opts.Checkpoint == "" {
 		return errors.New("ledger: no checkpoint file configured")
 	}
+	if r.stale {
+		// A failed fold may have applied part of the tail without moving good;
+		// a checkpoint of that state would not match any prefix of the file.
+		return errors.New("ledger: a previous read failed; not saving a checkpoint of an unknown fold")
+	}
 	err := r.saveCheckpoint()
 	r.noteSave(err)
 	return err
