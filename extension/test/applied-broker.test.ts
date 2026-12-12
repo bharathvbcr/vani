@@ -209,6 +209,35 @@ describe("broker with persistent storage", () => {
     expect(await broker.pending(7)).toBeNull();
   });
 
+  test("failed store.save does not let stale store.load resurrect a dismissed offer", async () => {
+    let data: Record<string, StoredOffer> = {};
+    let failSave = false;
+    const store: OfferStore = {
+      load: async () => structuredClone(data),
+      save: async v => {
+        if (failSave) throw new Error("quota exceeded");
+        data = structuredClone(v);
+      },
+    };
+    const { broker } = setup(() => job, store);
+    await broker.signal(7, "https://x.example/a");
+    expect((await broker.pending(7))?.key).toBe("gh:acme:1");
+
+    // Save fails during dismiss while load still returns the stale persisted offer.
+    failSave = true;
+    await broker.dismiss(7);
+    expect(data["7"]).toBeDefined();
+    expect(await broker.pending(7)).toBeNull();
+
+    // Once save recovers, a subsequent write clears unsaved and persists the current state.
+    failSave = false;
+    await broker.signal(8, "https://x.example/a");
+    expect(data["7"]).toBeUndefined();
+    expect(data["8"]).toBeDefined();
+    expect(await broker.pending(7)).toBeNull();
+    expect((await broker.pending(8))?.key).toBe("gh:acme:1");
+  });
+
   test("what is stored is the offer and its expiry, nothing about the page", async () => {
     const s = sessionStore();
     const { broker } = setup(() => job, s.store);

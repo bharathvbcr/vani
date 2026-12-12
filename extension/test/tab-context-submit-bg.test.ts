@@ -13,8 +13,10 @@ const saved = { chrome: g.chrome, browser: g.browser, now: Date.now };
 
 let listener: Listener | undefined;
 let clearFindCache: () => void = () => undefined;
+let clearTabJobContext: (tabId?: number) => Promise<void> = async () => undefined;
 let clearSubmit: (tabId: number) => Promise<void> = async () => undefined;
 let sessionData: Record<string, unknown> = {};
+let sessionSetError: Error | null = null;
 let nativeSent: Array<Record<string, unknown>> = [];
 let nativeReply: (m: Record<string, unknown>) => unknown = () => ({ found: false });
 let tabSent: Array<{ tabId: number; msg: unknown; frameId: number | undefined }> = [];
@@ -60,7 +62,10 @@ beforeAll(async () => {
       },
       session: {
         get: async (k: string | string[]) => Object.fromEntries((Array.isArray(k) ? k : [k]).filter(x => x in sessionData).map(x => [x, sessionData[x]])),
-        set: async (items: Record<string, unknown>) => { sessionData = { ...sessionData, ...items }; },
+        set: async (items: Record<string, unknown>) => {
+          if (sessionSetError) throw sessionSetError;
+          sessionData = { ...sessionData, ...items };
+        },
         remove: async (k: string | string[]) => { for (const x of Array.isArray(k) ? k : [k]) delete sessionData[x]; },
       },
     },
@@ -84,6 +89,7 @@ beforeAll(async () => {
   };
   const bg = await import("../src/background.ts?tab-context-submit-bg");
   clearFindCache = bg.findCache.clear;
+  clearTabJobContext = bg.clearTabJobContext;
   clearSubmit = (tabId: number) => bg.submitTracker.clear(tabId);
 });
 
@@ -91,6 +97,7 @@ afterAll(() => { g.chrome = saved.chrome; g.browser = saved.browser; Date.now = 
 
 beforeEach(async () => {
   sessionData = {};
+  sessionSetError = null;
   nativeSent = [];
   tabSent = [];
   tabsById = [];
@@ -143,25 +150,128 @@ describe("jobRow fallback and tab job context cache", () => {
     expect(jobFinds().length).toBe(2);
   });
 
-  test("multi-step /apply navigation omitting posting ID retains cached tab job context, but another origin does not", async () => {
+  test("navigating to a different posting or ID-less /apply path on the same host does not inherit cached tab job context", async () => {
     nativeReply = m => (m.op === "jobFind" && m.url === PARENT ? TRACKED : { found: false });
     const step1 = { tab: { id: 7, url: PARENT }, frameId: 0, url: PARENT, origin: "https://careers.acme.com" };
     const r1 = await ask({ type: "jobRow", url: PARENT }, step1) as { repeatApply?: { count: number }; formNote?: string };
     expect(r1.repeatApply?.count).toBe(2);
 
-    // Step 2 omits the posting ID from the URL on the same origin.
+    // Step 2 omits the posting ID from the URL on the same origin: strict postingKey matching does not inherit step 1's context.
     const STEP2 = "https://careers.acme.com/apply/questions";
     const step2 = { tab: { id: 7, url: STEP2 }, frameId: 0, url: STEP2, origin: "https://careers.acme.com" };
-    const r2 = await ask({ type: "jobRow", url: STEP2 }, step2) as { repeatApply?: { count: number }; formNote?: string };
-    expect(r2.repeatApply?.count).toBe(2);
-    expect(r2.formNote).toBe("Requires US citizenship.");
+    const r2 = await ask({ type: "jobRow", url: STEP2 }, step2) as { row: unknown; repeatApply?: unknown; formNote?: unknown };
+    expect(r2.row).toBeNull();
+    expect(r2.repeatApply).toBeUndefined();
+    expect(r2.formNote).toBeUndefined();
 
     // Navigating to an unrelated origin must not leak Acme's repeat-apply warning.
     const OTHER = "https://other.example/apply";
     const otherSender = { tab: { id: 7, url: OTHER }, frameId: 0, url: OTHER, origin: "https://other.example" };
-    const r3 = await ask({ type: "jobRow", url: OTHER }, otherSender) as { repeatApply?: unknown; formNote?: unknown };
+    const r3 = await ask({ type: "jobRow", url: OTHER }, otherSender) as { row: unknown; repeatApply?: unknown; formNote?: unknown };
+    expect(r3.row).toBeNull();
     expect(r3.repeatApply).toBeUndefined();
     expect(r3.formNote).toBeUndefined();
+  });
+
+  test("navigating between two postings on a shared ATS host clears tabJobContext and returns { row: null }", async () => {
+    const POSTING_A = "https://jobs.lever.co/acme/111";
+    const POSTING_B = "https://jobs.lever.co/otherco/222";
+    const TRACKED_A = {
+      ...TRACKED,
+      url: POSTING_A,
+      job: {
+        ...TRACKED.job,
+        key: "lv:acme:111",
+        row: {
+          v: 1,
+          key: "lv:acme:111",
+          title: "Staff Engineer",
+          company: "Acme",
+          status: "digested",
+          status_label: "Digested",
+          relevance: 91,
+          priority: 88,
+          fit: "strong_fit",
+          fit_label: "Strong fit",
+          similar: 2,
+        },
+      },
+    };
+    nativeReply = m => (m.op === "jobFind" && m.url === POSTING_A ? TRACKED_A : { found: false });
+
+    const senderA = { tab: { id: 7, url: POSTING_A }, frameId: 0, url: POSTING_A, origin: "https://jobs.lever.co" };
+    const rA = await ask({ type: "jobRow", url: POSTING_A }, senderA) as { row?: { key?: string; relevance?: number } | null; repeatApply?: { count: number }; formNote?: string };
+    expect(rA.row?.key).toBe("lv:acme:111");
+    expect(rA.row?.relevance).toBe(91);
+    expect(rA.repeatApply?.count).toBe(2);
+    expect(rA.formNote).toBe("Requires US citizenship.");
+    expect(sessionData["vani.tabJobContext"]).toBeDefined();
+
+    // SPA navigation (url change without loading) clears tabJobContext for tab 7.
+    for (const cb of updatedCbs) cb(7, { url: POSTING_B });
+    await new Promise(r => setTimeout(r, 10));
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown>)["7"]).toBeUndefined();
+
+    const senderB = { tab: { id: 7, url: POSTING_B }, frameId: 0, url: POSTING_B, origin: "https://jobs.lever.co" };
+    const rB = await ask({ type: "jobRow", url: POSTING_B }, senderB) as { row: unknown; repeatApply?: unknown; formNote?: unknown };
+    expect(rB.row).toBeNull();
+    expect(rB.repeatApply).toBeUndefined();
+    expect(rB.formNote).toBeUndefined();
+
+    // Full-page navigation (status: "loading") also clears tabJobContext.
+    await ask({ type: "jobRow", url: POSTING_A }, senderA);
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown>)["7"]).toBeDefined();
+    for (const cb of updatedCbs) cb(7, { status: "loading" });
+    await new Promise(r => setTimeout(r, 10));
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown>)["7"]).toBeUndefined();
+  });
+
+  test("cross-origin ATS iframe reuses cached parent posting via tabPostingKey when native lookup misses", async () => {
+    nativeReply = m => (m.op === "jobFind" && m.url === PARENT ? TRACKED : { found: false });
+    const topSender = { tab: { id: 7, url: PARENT }, frameId: 0, url: PARENT, origin: "https://careers.acme.com" };
+    const r1 = await ask({ type: "jobRow", url: PARENT }, topSender) as { repeatApply?: { count: number } };
+    expect(r1.repeatApply?.count).toBe(2);
+
+    // Expire rawFindCache (60s) while tabJobContext (5m TTL) is still live, and make native lookups miss.
+    clock += 61_000;
+    nativeReply = () => ({ found: false });
+    const iframe2 = "https://embed.ats.example/form/step-2";
+    const iframeSender = { tab: { id: 7, url: PARENT }, frameId: 5, url: iframe2, origin: "https://embed.ats.example" };
+    const r2 = await ask({ type: "jobRow", url: iframe2 }, iframeSender) as { repeatApply?: { count: number }; formNote?: string };
+    expect(r2.repeatApply?.count).toBe(2);
+    expect(r2.formNote).toBe("Requires US citizenship.");
+  });
+
+  test("failed chrome.storage.session.set sets tabJobUnsaved and prevents stale get from resurrecting cleared entries", async () => {
+    nativeReply = m => (m.op === "jobFind" && m.url === PARENT ? TRACKED : { found: false });
+    const topSender = { tab: { id: 7, url: PARENT }, frameId: 0, url: PARENT, origin: "https://careers.acme.com" };
+    const r1 = await ask({ type: "jobRow", url: PARENT }, topSender) as { repeatApply?: { count: number } };
+    expect(r1.repeatApply?.count).toBe(2);
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown>)["7"]).toBeDefined();
+
+    // Session storage writes fail while reads still return the stale entry.
+    sessionSetError = new Error("quota exceeded");
+    await clearTabJobContext(7);
+    // Stale entry is still in sessionData because set failed.
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown>)["7"]).toBeDefined();
+
+    // Expire rawFindCache (60s) so resolveTabJobRow must consult readTabJobContext; stale sessionData must NOT resurrect tab 7.
+    clock += 61_000;
+    nativeReply = () => ({ found: false });
+    const iframeSender = { tab: { id: 7, url: PARENT }, frameId: 4, url: IFRAME, origin: "https://embed.ats.example" };
+    const r2 = await ask({ type: "jobRow", url: IFRAME }, iframeSender) as { row: unknown; repeatApply?: unknown; formNote?: unknown };
+    expect(r2.row).toBeNull();
+    expect(r2.repeatApply).toBeUndefined();
+    expect(r2.formNote).toBeUndefined();
+
+    // Once session storage writes recover, a later write clears tabJobUnsaved and persists to sessionData.
+    sessionSetError = null;
+    const PARENT_8 = "https://careers.acme.com/jobs/88";
+    nativeReply = m => (m.op === "jobFind" && m.url === PARENT_8 ? { ...TRACKED, url: PARENT_8 } : { found: false });
+    const r3 = await ask({ type: "jobRow", url: PARENT_8 }, { tab: { id: 8, url: PARENT_8 }, frameId: 0, url: PARENT_8, origin: "https://careers.acme.com" }) as { repeatApply?: { count: number } };
+    expect(r3.repeatApply?.count).toBe(2);
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown>)["7"]).toBeUndefined();
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown>)["8"]).toBeDefined();
   });
 
   test("fallback probes registered frame URLs and caps probes per tab", async () => {

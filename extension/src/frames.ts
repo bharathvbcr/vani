@@ -313,6 +313,8 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
   let memory: Record<string, TabFrames> = {};
   const store: FrameStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
   let cache: Record<string, TabFrames> = {};
+  /** True while the last save failed: the store then lags this worker's state, so reads serve the cache. */
+  let unsaved = false;
   let chain: Promise<unknown> = Promise.resolve();
   // Every read-modify-write runs alone: frames of one page register at once and must not lose one another.
   const locked = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -323,7 +325,10 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
 
   async function read(): Promise<Record<string, TabFrames>> {
     let m: unknown;
-    try { m = await store.load(); } catch { m = cache; } // storage failing must not lose what this worker holds
+    if (unsaved) m = cache;
+    else {
+      try { m = await store.load(); } catch { m = cache; } // storage failing must not lose what this worker holds
+    }
     const out: Record<string, TabFrames> = {};
     if (typeof m !== "object" || m === null) return out;
     for (const [k, v] of Object.entries(m)) {
@@ -349,7 +354,12 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
 
   async function write(m: Record<string, TabFrames>): Promise<void> {
     cache = Object.fromEntries(Object.entries(m).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_TABS));
-    try { await store.save(cache); } catch { /* the in-memory copy still serves this worker */ }
+    try {
+      await store.save(cache);
+      unsaved = false;
+    } catch {
+      unsaved = true; // the in-memory copy serves this worker's reads until a save succeeds
+    }
   }
 
   const slot = (tabId: number): string | null => (Number.isInteger(tabId) && tabId >= 0 ? String(tabId) : null);

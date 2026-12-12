@@ -250,12 +250,17 @@ export function createBroker(d: BrokerDeps): Broker {
   let memory: Record<string, StoredOffer> = {};
   const store: OfferStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
   let cache: Record<string, StoredOffer> = {};
+  /** True while the last save failed: the store then lags this worker's state, so reads serve the cache. */
+  let unsaved = false;
   /** Reads and writes of the table run one at a time; a native call never holds the lock. */
   const locked = createLock();
 
   async function read(): Promise<Record<string, StoredOffer>> {
     let m: Record<string, StoredOffer>;
-    try { m = await store.load(); } catch { m = cache; } // storage failing must not lose the offers this worker holds
+    if (unsaved) m = cache;
+    else {
+      try { m = await store.load(); } catch { m = cache; } // storage failing must not lose the offers this worker holds
+    }
     const live: Record<string, StoredOffer> = {};
     for (const [k, e] of Object.entries(m ?? {})) {
       if (e && typeof e.expires === "number" && e.expires > now() && e.offer && typeof e.offer.key === "string") live[k] = e;
@@ -266,7 +271,12 @@ export function createBroker(d: BrokerDeps): Broker {
   async function write(m: Record<string, StoredOffer>): Promise<void> {
     const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_OFFERS);
     cache = Object.fromEntries(keep);
-    try { await store.save(cache); } catch { /* the in-memory copy still serves this worker */ }
+    try {
+      await store.save(cache);
+      unsaved = false;
+    } catch {
+      unsaved = true; // the in-memory copy serves this worker's reads until a save succeeds
+    }
   }
 
   const slot = (tabId: number | undefined): string | null => (tabId === undefined || !Number.isInteger(tabId) ? null : String(tabId));

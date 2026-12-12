@@ -20,7 +20,7 @@ import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, f
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
-import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
+import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
 import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
@@ -329,10 +329,9 @@ const offerStore: OfferStore | undefined = chrome.storage.session
 /** Every jobFind of this worker (the panel's row, the resume offer's key, the Submit signal) goes through one lookup per page. Exported for the tests to clear. */
 const rawFindCache = createFindCache({ native: url => native({ op: "jobFind", url }) });
 
-// Per-tab resolved jobRow context kept in chrome.storage.session so multi-step /apply
-// navigations without a posting ID retain repeat-apply and form-note visibility.
+// Per-tab resolved jobRow context kept in chrome.storage.session, keyed strictly by postingKey / tabPostingKey.
 const TAB_JOB_KEY = "vani.tabJobContext";
-const TAB_JOB_TTL_MS = 30 * 60_000;
+const TAB_JOB_TTL_MS = 5 * 60_000;
 const MAX_TAB_JOBS = 64;
 /** Maximum fallback jobFind probes per tab on a jobRow miss (caps native process spawns). */
 const MAX_JOB_ROW_PROBES = 4;
@@ -340,13 +339,15 @@ const MAX_JOB_ROW_PROBES = 4;
 interface TabJobEntry {
   result: FindRow | { error: string };
   url: string;
-  origin: string;
-  tabOrigin: string | null;
+  postingKey: string;
+  tabPostingKey: string | null;
   expires: number;
 }
 
 const tabJobLock = createLock();
 let tabJobMemory: Record<string, TabJobEntry> = {};
+/** True while the last save failed: session storage then lags this worker's state, so reads serve tabJobMemory. */
+let tabJobUnsaved = false;
 
 function originOfURL(u: string | undefined): string | null {
   try {
@@ -359,17 +360,30 @@ function originOfURL(u: string | undefined): string | null {
 
 async function loadTabJobs(): Promise<Record<string, TabJobEntry>> {
   let raw: unknown;
-  try {
-    raw = chrome.storage.session ? (await chrome.storage.session.get(TAB_JOB_KEY))[TAB_JOB_KEY] : tabJobMemory;
-  } catch {
+  if (tabJobUnsaved || !chrome.storage.session) {
     raw = tabJobMemory;
+  } else {
+    try {
+      raw = (await chrome.storage.session.get(TAB_JOB_KEY))[TAB_JOB_KEY];
+    } catch {
+      raw = tabJobMemory;
+    }
   }
   const live: Record<string, TabJobEntry> = {};
   const t = Date.now();
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
       const e = v as Partial<TabJobEntry> | null;
-      if (e && typeof e.url === "string" && typeof e.origin === "string" && typeof e.expires === "number" && e.expires > t && e.result && typeof e.result === "object") {
+      if (
+        e &&
+        typeof e.url === "string" &&
+        typeof e.postingKey === "string" &&
+        (e.tabPostingKey === null || typeof e.tabPostingKey === "string") &&
+        typeof e.expires === "number" &&
+        e.expires > t &&
+        e.result &&
+        typeof e.result === "object"
+      ) {
         live[k] = e as TabJobEntry;
       }
     }
@@ -381,18 +395,23 @@ async function saveTabJobs(m: Record<string, TabJobEntry>): Promise<void> {
   const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_TAB_JOBS);
   tabJobMemory = Object.fromEntries(keep);
   if (chrome.storage.session) {
-    try { await chrome.storage.session.set({ [TAB_JOB_KEY]: tabJobMemory }); } catch { /* memory fallback */ }
+    try {
+      await chrome.storage.session.set({ [TAB_JOB_KEY]: tabJobMemory });
+      tabJobUnsaved = false;
+    } catch {
+      tabJobUnsaved = true; // the in-memory copy serves this worker's reads until a save succeeds
+    }
   }
 }
 
 async function saveTabJobContext(tabId: number | undefined, url: string, tabURL: string | undefined, result: FindRow | { error: string }): Promise<void> {
   if (tabId === undefined || !Number.isInteger(tabId) || tabId < 0) return;
-  const origin = originOfURL(url);
-  if (!origin) return;
-  const tabOrigin = originOfURL(tabURL);
+  const pk = postingKey(url);
+  if (!pk) return;
+  const tabPk = postingKey(tabURL);
   await tabJobLock(async () => {
     const m = await loadTabJobs();
-    m[String(tabId)] = { result, url, origin, tabOrigin, expires: Date.now() + TAB_JOB_TTL_MS };
+    m[String(tabId)] = { result, url, postingKey: pk, tabPostingKey: tabPk, expires: Date.now() + TAB_JOB_TTL_MS };
     await saveTabJobs(m);
   });
 }
@@ -401,8 +420,12 @@ async function readTabJobContext(tabId: number | undefined, url: string, tabURL:
   if (tabId === undefined || !Number.isInteger(tabId) || tabId < 0) return null;
   const entry = await tabJobLock(async () => (await loadTabJobs())[String(tabId)] ?? null);
   if (!entry) return null;
-  const origins = new Set([originOfURL(url), originOfURL(tabURL)].filter((x): x is string => x !== null));
-  if (origins.has(entry.origin) || (entry.tabOrigin !== null && origins.has(entry.tabOrigin))) {
+  const pk = postingKey(url);
+  const tabPk = postingKey(tabURL);
+  if (
+    (pk !== null && pk === entry.postingKey) ||
+    (tabPk !== null && entry.tabPostingKey !== null && tabPk === entry.tabPostingKey)
+  ) {
     return entry.result;
   }
   return null;
@@ -428,6 +451,7 @@ export const findCache = {
   clear() {
     rawFindCache.clear();
     tabJobMemory = {};
+    tabJobUnsaved = false;
     void clearTabJobContext();
   },
 };
@@ -848,7 +872,7 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 
 // Navigation clears a tab's badge; put it back while the question waits, and forget a closed tab's.
 chrome.tabs.onUpdated.addListener((tabId, info) => {
-  // Clear an unconfirmed submit lock when the applicant navigates to a different posting.
+  // Clear an unconfirmed submit lock and cached tab job context when the applicant navigates to a different posting.
   if (typeof info.url === "string" && info.url !== "") {
     const nextKey = pageKey(info.url);
     void submitTracker.get(tabId).then(rec => {
@@ -857,9 +881,21 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
       }
       return undefined;
     }, () => undefined);
+    if (info.status !== "loading") {
+      const nextPosting = postingKey(info.url);
+      void tabJobLock(async () => {
+        const m = await loadTabJobs();
+        const k = String(tabId);
+        const entry = m[k];
+        if (!entry) return;
+        if (nextPosting !== null && (nextPosting === entry.postingKey || nextPosting === entry.tabPostingKey)) return;
+        delete m[k];
+        await saveTabJobs(m);
+      }).catch(() => undefined);
+    }
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
-  if (info.status === "loading") { clearFillGate(tabId); tabLoading.add(tabId); void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
+  if (info.status === "loading") { clearFillGate(tabId); tabLoading.add(tabId); void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); void clearTabJobContext(tabId); } // the browser clears the tab's badge on a navigation too
   if (info.status === "complete") {
     tabLoading.delete(tabId);
     void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);

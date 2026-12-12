@@ -400,6 +400,37 @@ describe("frame registry", () => {
     await r.add(4, 10);
     expect(await r.list(4)).toEqual([1, 2, 9, 10]);
   });
+
+  test("failed store.save does not let stale store.load resurrect forgotten frames", async () => {
+    let stored: Awaited<ReturnType<FrameStore["load"]>> = {};
+    let failSave = false;
+    const store: FrameStore = {
+      load: async () => structuredClone(stored),
+      save: async v => {
+        if (failSave) throw new Error("quota exceeded");
+        stored = structuredClone(v);
+      },
+    };
+    const r = createFrameRegistry({ store });
+    await r.add(7, 4, "https://boards.greenhouse.io", "https://boards.greenhouse.io/acme/jobs/2");
+    expect(await r.list(7)).toEqual([4]);
+    expect(await r.pages(7)).toEqual(["https://boards.greenhouse.io/acme/jobs/2"]);
+
+    // Save fails during forget while load still returns the stale persisted entry.
+    failSave = true;
+    await r.forget(7);
+    expect(stored["7"]).toBeDefined();
+    expect(await r.list(7)).toEqual([]);
+    expect(await r.pages(7)).toEqual([]);
+
+    // Once save recovers, a subsequent write clears unsaved and persists the updated table.
+    failSave = false;
+    await r.add(8, 2, "https://careers.acme.com", "https://careers.acme.com/jobs/1");
+    expect(stored["7"]).toBeUndefined();
+    expect(stored["8"]).toBeDefined();
+    expect(await r.list(7)).toEqual([]);
+    expect(await r.list(8)).toEqual([2]);
+  });
 });
 
 describe("content script replies", () => {
