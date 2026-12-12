@@ -7,7 +7,10 @@ struct ActivityView: View {
     var body: some View {
         List(Array(model.activity.enumerated()), id: \.offset) { _, e in
             HStack(spacing: 10) {
-                Image(systemName: symbol(e.source)).frame(width: 18).foregroundStyle(.secondary)
+                Image(systemName: symbol(e.source))
+                    .frame(width: 18)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title(e))
                     Text(detail(e)).font(.caption).foregroundStyle(.secondary)
