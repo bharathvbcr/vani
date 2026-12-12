@@ -198,7 +198,8 @@ describe("content.ts same-origin iframe wiring pins", () => {
     expect(content).toContain("frameRectInWindow(target, window)");
     expect(content).toContain("finals: finalLabels(scan.roots)");
     expect(content).toContain("findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText)");
-    expect(content).toContain("scopedSubmitDocuments(document, target)");
+    // The clicked control is the one re-found after submitBegin (#334), so the scope follows it.
+    expect(content).toContain("scopedSubmitDocuments(document, freshTarget)");
     expect(content).toContain("observeSubmitConfirmation(");
     expect(content).not.toContain("confirmedInDocuments");
     expect(content).not.toContain("instanceof HTMLElement");

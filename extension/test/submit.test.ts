@@ -868,7 +868,9 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     let releaseBegin!: () => void;
     submitBeginReply = () => new Promise(resolve => { releaseBegin = () => resolve({ ok: true }); });
     onButtonClick = () => {
+      // A real DOM change always queues a MutationObserver record; the submit observer counts only post-click deltas.
       bodyText = "Thank you for your application!";
+      for (const cb of [...moCallbacks]) cb();
     };
 
     const p1 = callSubmitPage();
@@ -935,7 +937,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
 
     // Once the other frame finishes, this frame can submit immediately without needing an edit.
     submitBeginReply = () => ({ ok: true });
-    onButtonClick = () => { bodyText = "Thank you for your application!"; };
+    onButtonClick = () => { bodyText = "Thank you for your application!"; for (const cb of [...moCallbacks]) cb(); };
     const afterPend = await callSubmitPage();
     expect(afterPend).toEqual({ sent: true });
     expect(clickCount).toBe(1);
@@ -962,7 +964,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
 
       // Advance clock past SUBMIT_PENDING_TTL_MS -> local lock auto-expires.
       fakeNow += SUBMIT_PENDING_TTL_MS;
-      onButtonClick = () => { bodyText = "Thank you for your application!"; };
+      onButtonClick = () => { bodyText = "Thank you for your application!"; for (const cb of [...moCallbacks]) cb(); };
       const unlocked = await callSubmitPage();
       expect(unlocked).toEqual({ sent: true });
       expect(clickCount).toBe(1);
