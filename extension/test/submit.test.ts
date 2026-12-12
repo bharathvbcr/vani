@@ -8,12 +8,14 @@ import {
   SUBMIT_REDIRECT_WAIT_MS,
   type SubmitRecord,
   type SubmitStore,
+  confirmationFromMutations,
   createSubmitTracker,
   decideSubmit,
   hasConfirmationInDom,
   isNotASubmit,
   looksConfirmed,
   looksConfirmedUrl,
+  observeSubmitConfirmation,
   waitForConfirmation,
   waitForSubmitConfirmation,
 } from "../src/submit";
@@ -177,6 +179,46 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(persisted["3"]?.status).toBe("unconfirmed");
   });
 
+  test("stores optional frameId and origin and reads legacy SubmitRecords without them", async () => {
+    const clock = 10_000;
+    let persisted: Record<string, SubmitRecord> = {
+      // Legacy session record written before frameId/origin existed.
+      "11": {
+        status: "pending",
+        url: "https://legacy.example/apply",
+        tabURL: "https://legacy.example/job/1",
+        expires: clock + SUBMIT_PENDING_TTL_MS,
+      },
+    };
+    const store: SubmitStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { persisted = structuredClone(v); },
+    };
+    const t = createSubmitTracker({ now: () => clock, store });
+
+    // Legacy record without frameId/origin deserializes cleanly.
+    const legacy = await t.get(11);
+    expect(legacy?.status).toBe("pending");
+    expect(legacy?.url).toBe("https://legacy.example/apply");
+    expect(legacy?.frameId).toBeUndefined();
+    expect(legacy?.origin).toBeUndefined();
+
+    // New record stores frameId and origin and preserves them across markUnconfirmed.
+    expect(await t.begin(12, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", {
+      frameId: 4,
+      origin: "https://embed.ats.example",
+    })).toEqual({ ok: true });
+    const live = await t.get(12);
+    expect(live?.frameId).toBe(4);
+    expect(live?.origin).toBe("https://embed.ats.example");
+
+    await t.markUnconfirmed(12);
+    const unconfirmed = await t.get(12);
+    expect(unconfirmed?.status).toBe("unconfirmed");
+    expect(unconfirmed?.frameId).toBe(4);
+    expect(unconfirmed?.origin).toBe("https://embed.ats.example");
+  });
+
   test("separates redirect waitUntil from lock expires and records submitting frameId", async () => {
     let clock = 50_000;
     const t = createSubmitTracker({ now: () => clock });
@@ -239,6 +281,54 @@ describe("waitForConfirmation", () => {
     const doc = { body: { innerText: "Still on the form" } } as unknown as Document;
     expect(await waitForConfirmation(doc, 30, { pollMs: 10 })).toBe(false);
   });
+
+  test("ignores hidden templates and display:none nodes while confirming rendered text or confirmation URLs", async () => {
+    const templateEl = {
+      nodeType: 1,
+      tagName: "TEMPLATE",
+      textContent: "Thank you for your application!",
+      innerText: "Thank you for your application!",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      parentElement: null,
+    };
+    const hiddenDiv = {
+      nodeType: 1,
+      tagName: "DIV",
+      textContent: "Your application has been submitted",
+      innerText: "Your application has been submitted",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      style: { display: "none" },
+      parentElement: null,
+    };
+    const visibleP = {
+      nodeType: 1,
+      tagName: "P",
+      textContent: "Please fix email",
+      innerText: "Please fix email",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      parentElement: null,
+    };
+    const docWithHidden = {
+      body: {
+        nodeType: 1,
+        tagName: "BODY",
+        childNodes: [templateEl, hiddenDiv, visibleP],
+        innerText: "Thank you for your application! Please fix email",
+        textContent: "Thank you for your application! Please fix email",
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        parentElement: null,
+      },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    expect(await waitForConfirmation(docWithHidden, 0, { href: () => "https://jobs.example/apply#confirmation" })).toBe(false);
+    expect(await waitForConfirmation(docWithHidden, 0, { href: () => "https://jobs.example/apply/confirmation" })).toBe(true);
+    expect(await waitForConfirmation(docWithHidden, 0, { href: () => "https://jobs.example/apply#!/thank-you" })).toBe(true);
+  });
 });
 
 describe("async submit confirmation observer", () => {
@@ -247,12 +337,16 @@ describe("async submit confirmation observer", () => {
     expect(SUBMIT_CONFIRM_TIMEOUT_MS).toBeLessThan(FRAME_REPLY_MS);
   });
 
-  test("looksConfirmedUrl matches confirmation routes and rejects normal form routes", () => {
+  test("looksConfirmedUrl matches confirmation routes and rejects normal form routes and validation hash anchors", () => {
     expect(looksConfirmedUrl("https://boards.greenhouse.io/acme/jobs/123/confirmation")).toBe(true);
     expect(looksConfirmedUrl("https://jobs.lever.co/acme/123/thanks")).toBe(true);
     expect(looksConfirmedUrl("https://jobs.ashbyhq.com/acme/123/application/submitted")).toBe(true);
     expect(looksConfirmedUrl("https://company.example/careers/thank-you")).toBe(true);
     expect(looksConfirmedUrl("https://company.example/apply#/confirmation")).toBe(true);
+    expect(looksConfirmedUrl("https://company.example/apply#!/thank-you?id=42")).toBe(true);
+    expect(looksConfirmedUrl("https://company.example/apply#confirmation")).toBe(false);
+    expect(looksConfirmedUrl("https://company.example/apply#email-confirmation")).toBe(false);
+    expect(looksConfirmedUrl("https://company.example/apply#submitted")).toBe(false);
     expect(looksConfirmedUrl("https://company.example/apply/step-2")).toBe(false);
     expect(looksConfirmedUrl("https://company.example/apply/error")).toBe(false);
     expect(looksConfirmedUrl("not a url")).toBe(false);
@@ -457,6 +551,144 @@ describe("async submit confirmation observer", () => {
     });
     expect(ok).toBe(false);
     expect(disconnected).toBe(true);
+  });
+
+  test("confirmationFromMutations ignores hidden templates and accepts newly added or revealed confirmation elements", () => {
+    const makeEl = (
+      tagName: string,
+      text: string,
+      opts: { attrs?: Record<string, string>; style?: Record<string, string>; parent?: object | null; childNodes?: object[] } = {},
+    ) => {
+      const attrs = opts.attrs ?? {};
+      const style = opts.style ?? {};
+      return {
+        nodeType: 1,
+        tagName,
+        textContent: text,
+        innerText: text,
+        childNodes: opts.childNodes ?? [],
+        hasAttribute: (k: string) => k in attrs,
+        getAttribute: (k: string) => attrs[k] ?? null,
+        parentElement: opts.parent ?? null,
+        ownerDocument: { defaultView: { getComputedStyle: () => style } },
+      };
+    };
+
+    // Hidden <template>, hidden attr, aria-hidden, and display:none nodes must be rejected.
+    const tpl = makeEl("TEMPLATE", "Thank you for your application");
+    const hiddenEl = makeEl("DIV", "Thank you for your application", { attrs: { hidden: "" } });
+    const ariaHiddenEl = makeEl("DIV", "Thank you for your application", { attrs: { "aria-hidden": "true" } });
+    const noneEl = makeEl("DIV", "Thank you for your application", { style: { display: "none" } });
+    expect(confirmationFromMutations([{ type: "childList", addedNodes: [tpl, hiddenEl, ariaHiddenEl, noneEl] } as unknown as MutationRecord])).toBe(false);
+
+    // Newly added rendered banner confirms.
+    const banner = makeEl("DIV", "Thank you for your application!", { style: { display: "block" } });
+    expect(confirmationFromMutations([{ type: "childList", addedNodes: [banner] } as unknown as MutationRecord])).toBe(true);
+
+    // characterData mutation confirms only when parent element is rendered.
+    const hiddenText = { nodeType: 3, textContent: "Your application has been submitted", parentElement: noneEl };
+    expect(confirmationFromMutations([{ type: "characterData", target: hiddenText } as unknown as MutationRecord])).toBe(false);
+    const visibleText = { nodeType: 3, textContent: "Your application has been submitted", parentElement: makeEl("P", "") };
+    expect(confirmationFromMutations([{ type: "characterData", target: visibleText } as unknown as MutationRecord])).toBe(true);
+
+    // Attribute reveal on an ancestor container (CSS class toggle) walks rendered descendants while skipping still-hidden siblings.
+    const revealedChild = makeEl("P", "We have received your application", { style: { display: "block" } });
+    const stillHiddenChild = makeEl("DIV", "Thank you for your application", { attrs: { hidden: "" } });
+    const modal = makeEl("DIV", "", { style: { display: "block" }, childNodes: [stillHiddenChild, revealedChild] });
+    expect(confirmationFromMutations([{ type: "attributes", attributeName: "class", target: modal } as unknown as MutationRecord])).toBe(true);
+
+    // Container whose only confirmation child is still hidden does not confirm.
+    const stillHiddenModal = makeEl("DIV", "", { style: { display: "block" }, childNodes: [stillHiddenChild] });
+    expect(confirmationFromMutations([{ type: "attributes", attributeName: "class", target: stillHiddenModal } as unknown as MutationRecord])).toBe(false);
+  });
+
+  test("observeSubmitConfirmation ignores pre-existing body text on unrelated mutations and rejects validation hash anchors or pre-existing /confirmation routes", async () => {
+    const callbacks: Array<(records?: MutationRecord[]) => void> = [];
+    class RecordMO {
+      constructor(cb: (records?: MutationRecord[]) => void) { callbacks.push(cb); }
+      observe(): void {}
+      disconnect(): void {}
+      takeRecords(): MutationRecord[] { return []; }
+    }
+
+    // Document already contains pre-existing confirmation text in body before click.
+    const doc = {
+      body: { innerText: "Thank you for your application (example preview)" },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    // 1. Unrelated post-click mutation + validation hash anchor (#email-confirmation) must NOT confirm.
+    let href = "https://jobs.example/acme/apply";
+    const obs1 = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: href,
+      href: () => href,
+      timeoutMs: 50,
+      pollMs: 15,
+      MutationObserver: RecordMO as unknown as typeof MutationObserver,
+    });
+    const errorNode = {
+      nodeType: 1,
+      tagName: "DIV",
+      textContent: "Please enter a valid email",
+      innerText: "Please enter a valid email",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      parentElement: null,
+    };
+    href = "https://jobs.example/acme/apply#email-confirmation";
+    for (const cb of callbacks) cb([{ type: "childList", addedNodes: [errorNode] } as unknown as MutationRecord]);
+    expect(await obs1.wait()).toBe(false);
+
+    // 2. Starting on an existing /confirmation review route and changing query/hash must NOT confirm.
+    callbacks.length = 0;
+    let reviewHref = "https://jobs.example/acme/apply/confirmation";
+    const obs2 = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: reviewHref,
+      href: () => reviewHref,
+      timeoutMs: 40,
+      pollMs: 15,
+      MutationObserver: RecordMO as unknown as typeof MutationObserver,
+    });
+    reviewHref = "https://jobs.example/acme/apply/confirmation?error=missing_phone";
+    expect(await obs2.wait()).toBe(false);
+  });
+
+  test("observeSubmitConfirmation detects false-to-true rendered DOM transitions across click even without MutationObserver records", async () => {
+    class NoopMO {
+      observe(): void {}
+      disconnect(): void {}
+    }
+
+    // Document has no confirmation text before click, then renders confirmation text during/after click.
+    let bodyText = "Application form";
+    const doc = {
+      body: { get innerText() { return bodyText; } },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const obs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 100,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    bodyText = "Thank you for your application! We have received your application.";
+    expect(await obs.wait()).toBe(true);
+
+    // Pre-existing confirmation text before click must still NOT confirm with a no-op observer.
+    const preExistingObs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 40,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    expect(await preExistingObs.wait()).toBe(false);
   });
 });
 
