@@ -5,7 +5,7 @@
 import { mergeCapture } from "../src/bank";
 import { scanForm } from "../src/extract";
 import { beginFill, fillAll, undoFill } from "../src/fill";
-import { auditForm } from "../src/formaudit";
+import { auditForm, resetUploadedFields } from "../src/formaudit";
 import { detectPortal } from "../src/portal";
 import { isResumeField, type ResumeFetch } from "../src/resume";
 import { createSearchMemo } from "../src/searchmemo";
@@ -20,6 +20,10 @@ function check(name: string, ok: boolean, detail = ""): void {
 const J = (v: unknown): string => JSON.stringify(v);
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const page = window as unknown as { __log: string[]; __mount(mode: string): void };
+// Each mode is an independent page. formaudit remembers Vani's attaches per page by field identity (name "resume"), and
+// undo does not forget them, so a remount would read the clean mode's upload as already attached (holdsFile: has_value).
+// Reset at the mode boundary only, never between an upload and its audit.
+const mount = (mode: string): void => { resetUploadedFields(); page.__mount(mode); };
 
 const PDF = new TextEncoder().encode("%PDF-1.4\n%neutral ashby test resume\n%%EOF\n");
 const goodResume: ResumeFetch = { ok: true, name: "Resume_Test.pdf", bytes: PDF, pickedAt: "2026-12-04T12:00:00Z" };
@@ -46,7 +50,7 @@ async function main(): Promise<void> {
   const bank = testBank();
 
   // --- Mode: clean ---
-  page.__mount("clean");
+  mount("clean");
   const portal = detectPortal(document, "https://jobs.ashbyhq.com/examplecloud/abc-123/application");
   check("portal: detects Ashby application form (not job board)", portal.id === "ashby" && portal.isATS && !portal.isJobBoard, J(portal));
 
@@ -107,7 +111,7 @@ async function main(): Promise<void> {
     J(undo));
 
   // --- Mode: typeahead ---
-  page.__mount("typeahead");
+  mount("typeahead");
   const taRef1 = scanForm(document).refs.filter(r => r.els[0]?.id === "ashby-loc");
   beginFill();
   const taOff = await fillAll(taRef1, bank, "jobs.ashbyhq.com", { typeahead: false, searchBoxes: createSearchMemo() });
@@ -121,7 +125,7 @@ async function main(): Promise<void> {
     taOn[0]?.filled === true && singleValue() === "Remote - US", J({ taOn, single: singleValue() }));
 
   // --- Mode: clear_input ---
-  page.__mount("clear_input");
+  mount("clear_input");
   const clearRefs = scanForm(document).refs.filter(r => r.els[0]?.id === "ashby-resume");
   beginFill();
   const clearOut = await fillAll(clearRefs, bank, "jobs.ashbyhq.com", { resume: resumeSource() });
@@ -133,7 +137,7 @@ async function main(): Promise<void> {
     J({ clearOut, files: clearInput.files?.length, clearAudit }));
 
   // --- Mode: existing ---
-  page.__mount("existing");
+  mount("existing");
   const existingRefs = scanForm(document).refs.filter(r => r.els[0]?.id === "ashby-loc" || r.els[0]?.id === "ashby-skills");
   beginFill();
   const existingOut = await fillAll(existingRefs, bank, "jobs.ashbyhq.com", { searchBoxes: createSearchMemo() });
