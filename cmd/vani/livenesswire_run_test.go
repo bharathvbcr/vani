@@ -9,25 +9,33 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
 
 // runBoardsOffline runs the production board read (readBoards, as runOnce
-// calls it) over cfg with an empty watchlist: no request leaves the process,
-// and the run's Reconciler is still built and used for the report.
+// calls it) over cfg with a real watched Greenhouse board served by
+// srctest.Doer: zero network access, and both adapter wiring and the run's
+// Reconciler are exercised end to end.
 func runBoardsOffline(t *testing.T, cfg config.Config, l *ledger.File) (*wired, error) {
 	t.Helper()
-	cfg.Watchlist = nil
-	d, err := egress.New(egress.Config{AllowedHosts: []string{"boards.example.com"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := sources.Board{ATS: posting.Greenhouse, Token: "offline-acme", Company: "Offline Acme"}
+	cfg.Watchlist = []sources.Board{b}
+	d := srctest.NewFunc(func(req srctest.Request) (srctest.Reply, bool) {
+		if req.URL == "https://boards-api.greenhouse.io/v1/boards/offline-acme/jobs?content=true" {
+			return srctest.Reply{Status: 200, Body: []byte(`{"jobs":[]}`)}, true
+		}
+		return srctest.Reply{}, false
+	})
 	w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
-	_, err = w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil)
+	w.watch(cfg.Watchlist, time.Now())
+	_, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil)
+	if err == nil && len(d.URLs()) == 0 {
+		t.Fatal("readBoards did not invoke the injected srctest.Doer")
+	}
 	return w, err
 }
 
@@ -41,7 +49,7 @@ func TestRunBoardsAgeWithTheConfigsLiveness(t *testing.T) {
 	l := newTestLedger(t)
 	k := posting.Key("gh:snap:1")
 	p := posting.Posting{Key: k, ATS: posting.Greenhouse, Company: "Snap", Title: "T", Description: "Body."}
-	first := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	first := time.Now().UTC().Truncate(time.Second).Add(-24 * time.Hour)
 	stamp := first.Format(time.RFC3339Nano)
 	for _, e := range []ledger.Event{
 		{V: ledger.SchemaVersion, At: first.Add(-24 * time.Hour), Key: k, Status: posting.Live, Posting: &p},
@@ -149,14 +157,19 @@ func TestRunReconcilerHasTheConfigsLivenessAndThePendingReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	warn := &bytes.Buffer{}
-	d, err := egress.New(egress.Config{AllowedHosts: []string{"boards.example.com"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Watchlist = nil
+	d := srctest.NewFunc(func(req srctest.Request) (srctest.Reply, bool) {
+		if req.URL == "https://boards-api.greenhouse.io/v1/boards/snap/jobs?content=true" {
+			return srctest.Reply{Status: 200, Body: []byte(`{"jobs":[]}`)}, true
+		}
+		return srctest.Reply{}, false
+	})
 	w = &wired{cfg: cfg, stateDir: stateDir, led: l, warn: warn, live: &liveNote{}}
+	w.watch(cfg.Watchlist, marked)
 	if _, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
 		t.Fatal(err)
+	}
+	if len(d.URLs()) == 0 {
+		t.Fatal("readBoards did not call srctest.Doer for the watched Greenhouse board")
 	}
 	if !strings.Contains(warn.String(), "pending reopens: 0 applied, 0 judged again and left dropped, 0 cleared unseen, 1 still waiting") {
 		t.Fatalf("readBoards did not attach the pending reopens to its Reconciler:\n%s", warn)

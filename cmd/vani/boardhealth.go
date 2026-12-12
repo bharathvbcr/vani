@@ -110,6 +110,10 @@ type boardHealthRec struct {
 	// A failed attempt leaves them as they are.
 	ZeroSince time.Time `json:"zero_since,omitzero"`
 	ZeroReads int       `json:"zero_reads,omitempty"`
+	// GoneSince is when the board first failed with srcutil.ErrBoardNotFound
+	// since LastOK. Sticky across subsequent transient failures (timeout, 5xx,
+	// 429, skipped) and cleared only on a good read. Additive.
+	GoneSince time.Time `json:"gone_since,omitzero"`
 }
 
 type boardHealthDoc struct {
@@ -148,6 +152,9 @@ func (r boardHealthRec) sane(at time.Time) boardHealthRec {
 	if ahead(r.ZeroSince) {
 		r.ZeroSince, r.ZeroReads = time.Time{}, 0
 	}
+	if ahead(r.GoneSince) {
+		r.GoneSince = at
+	}
 	return r
 }
 
@@ -171,17 +178,74 @@ type staleBoard struct {
 	// LastOK is the last good read, absent when none is known.
 	LastOK *time.Time `json:"last_ok,omitempty"`
 	// Since is what the age is measured from: LastOK, else the first failure.
-	Since   time.Time `json:"since"`
-	Fails   int       `json:"fails"`
-	Outcome string    `json:"outcome,omitempty"`
-	Error   string    `json:"error,omitempty"`
-	Seeded  bool      `json:"seeded,omitempty"`
+	Since     time.Time  `json:"since"`
+	Fails     int        `json:"fails"`
+	Outcome   string     `json:"outcome,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	Seeded    bool       `json:"seeded,omitempty"`
+	GoneSince *time.Time `json:"gone_since,omitempty"`
 }
 
-// boardHealthKey names a board in the file: its ATS and token as the run
-// record bounds them.
+// boardHealthKey names a board in the file: its ATS and token normalized to
+// lowercase trimmed form to match starvedKey and sources.Board.KeyPrefix.
 func boardHealthKey(ats, token string) string {
-	return ats + ":" + oneLine(token, maxBoardNameRunes)
+	return strings.ToLower(strings.TrimSpace(ats)) + ":" + strings.ToLower(strings.TrimSpace(oneLine(strings.TrimSpace(token), maxBoardNameRunes)))
+}
+
+// normalizeBoardHealthKey normalizes a stored health.json map key into
+// boardHealthKey form.
+func normalizeBoardHealthKey(k string) string {
+	ats, token, ok := strings.Cut(k, ":")
+	if !ok {
+		return strings.ToLower(strings.TrimSpace(k))
+	}
+	return boardHealthKey(ats, token)
+}
+
+// recFreshest returns the newest of LastOK and LastTried for merging legacy
+// mixed-case keys.
+func recFreshest(r boardHealthRec) time.Time {
+	if r.LastTried.After(r.LastOK) {
+		return r.LastTried
+	}
+	return r.LastOK
+}
+
+// newerBoardHealthRec reports whether a should win over b when merging legacy
+// mixed-case keys in loadBoardHealthAt. Deterministic regardless of map order.
+func newerBoardHealthRec(a, b boardHealthRec) bool {
+	fa, fb := recFreshest(a), recFreshest(b)
+	if !fa.Equal(fb) {
+		return fa.After(fb)
+	}
+	if !a.LastOK.Equal(b.LastOK) {
+		return a.LastOK.After(b.LastOK)
+	}
+	if !a.LastTried.Equal(b.LastTried) {
+		return a.LastTried.After(b.LastTried)
+	}
+	if a.Fails != b.Fails {
+		return a.Fails > b.Fails
+	}
+	if a.GoneSince.IsZero() != b.GoneSince.IsZero() {
+		return !a.GoneSince.IsZero()
+	}
+	if !a.GoneSince.Equal(b.GoneSince) {
+		return a.GoneSince.Before(b.GoneSince)
+	}
+	if a.ZeroReads != b.ZeroReads {
+		return a.ZeroReads > b.ZeroReads
+	}
+	if a.ZeroSince.IsZero() != b.ZeroSince.IsZero() {
+		return !a.ZeroSince.IsZero()
+	}
+	if !a.ZeroSince.Equal(b.ZeroSince) {
+		return a.ZeroSince.Before(b.ZeroSince)
+	}
+	if a.Outcome != b.Outcome {
+		return a.Outcome > b.Outcome
+	}
+	return a.LastError > b.LastError
 }
 
 // goodRead is whether a tried board's entry is a good full read.
@@ -194,6 +258,18 @@ func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) bo
 		return boardHealthRec{LastOK: at, LastTried: at, Outcome: boardRead, DeferredSince: r.DeferredSince, ShortSince: r.ShortSince,
 			UnansweredSince: r.UnansweredSince, ZeroSince: r.ZeroSince, ZeroReads: r.ZeroReads}
 	}
+	// Preserve sticky gone state from a pre-upgrade health record whose prior
+	// attempt failed with ErrBoardNotFound before GoneSince existed.
+	if r.GoneSince.IsZero() && r.Fails > 0 && r.Outcome == boardFailed && strings.Contains(r.LastError, srcutil.ErrBoardNotFound.Error()) {
+		switch {
+		case !r.LastTried.IsZero():
+			r.GoneSince = r.LastTried
+		case !r.FailSince.IsZero():
+			r.GoneSince = r.FailSince
+		default:
+			r.GoneSince = at
+		}
+	}
 	r.LastTried = at
 	r.Outcome = e.Outcome
 	if r.Fails == 0 || r.FailSince.IsZero() {
@@ -201,6 +277,9 @@ func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) bo
 	}
 	r.Fails = min(r.Fails+1, maxBoardFailCount)
 	r.LastError = healthErrorText(oneLine(e.Error, maxBoardErrorRunes))
+	if r.GoneSince.IsZero() && (e.BoardNotFound || (seeded && e.Outcome == boardFailed && strings.Contains(e.Error, srcutil.ErrBoardNotFound.Error()))) {
+		r.GoneSince = at
+	}
 	r.Seeded = r.Seeded || seeded
 	return r
 }
@@ -238,7 +317,7 @@ func openBoardHealth(stateDir string, warnf func(string, ...any)) *boardHealth {
 		return nil
 	}
 	h := &boardHealth{path: boardHealthPath(stateDir)}
-	doc, ok, warn := loadBoardHealth(h.path)
+	doc, ok, warn := loadBoardHealthAt(h.path, now())
 	if warn != "" {
 		warnf("%s", warn)
 	}
@@ -249,9 +328,18 @@ func openBoardHealth(stateDir string, warnf func(string, ...any)) *boardHealth {
 	return h
 }
 
-// loadBoardHealth reads the file. ok is false when there is none (the caller
-// may seed it); a file that cannot be used is none too, with a warning.
+// loadBoardHealth reads the file without clock-skew clamping. ok is false when
+// there is none (the caller may seed it); a file that cannot be used is none
+// too, with a warning.
 func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
+	return loadBoardHealthAt(path, time.Time{})
+}
+
+// loadBoardHealthAt reads the file, normalizing legacy mixed-case keys in
+// deterministic key order. When at is non-zero, each candidate record is
+// sanitized at at before duplicate keys are ranked so a future-skewed record
+// cannot displace a valid duplicate.
+func loadBoardHealthAt(path string, at time.Time) (doc boardHealthDoc, ok bool, warn string) {
 	doc = boardHealthDoc{Version: boardHealthVersion, Boards: map[string]boardHealthRec{}}
 	f, err := atomicfile.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -273,16 +361,35 @@ func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
 		return doc, false, fmt.Sprintf("board health ignored: %s is not a version %d board health file", path, boardHealthVersion)
 	}
 	doc.Updated = got.Updated
-	for k, r := range got.Boards {
-		if len(doc.Boards) >= maxBoardHealthEntries {
-			break
-		}
+	rawKeys := make([]string, 0, len(got.Boards))
+	for k := range got.Boards {
+		rawKeys = append(rawKeys, k)
+	}
+	sort.Strings(rawKeys)
+	for _, k := range rawKeys {
+		r := got.Boards[k]
 		if k == "" || len(k) > 4*maxBoardNameRunes || r.Fails < 0 {
+			continue
+		}
+		nk := normalizeBoardHealthKey(k)
+		if nk == "" || nk == ":" {
 			continue
 		}
 		r.Fails = min(r.Fails, maxBoardFailCount)
 		r.LastError = healthErrorText(oneLine(r.LastError, maxBoardErrorRunes))
-		doc.Boards[k] = r
+		if !at.IsZero() {
+			r = r.sane(at)
+		}
+		if existing, exists := doc.Boards[nk]; exists {
+			if newerBoardHealthRec(r, existing) {
+				doc.Boards[nk] = r
+			}
+			continue
+		}
+		if len(doc.Boards) >= maxBoardHealthEntries {
+			continue
+		}
+		doc.Boards[nk] = r
 	}
 	return doc, true, ""
 }
@@ -384,6 +491,10 @@ func staleOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) ([]sta
 			t := r.LastOK
 			s.LastOK = &t
 		}
+		if !r.GoneSince.IsZero() {
+			t := r.GoneSince
+			s.GoneSince = &t
+		}
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -428,7 +539,7 @@ func readStaleBoardPrefixes(stateDir string, watchlist []sources.Board, at time.
 	if stateDir == "" || len(watchlist) == 0 {
 		return nil
 	}
-	doc, ok, _ := loadBoardHealth(boardHealthPath(stateDir))
+	doc, ok, _ := loadBoardHealthAt(boardHealthPath(stateDir), at)
 	if !ok {
 		return nil
 	}
@@ -500,12 +611,39 @@ type boardHealthView struct {
 	// ZeroCandidates are the watched boards whose good reads keep listing
 	// nothing; the ledger has not been asked (boardszero.go).
 	ZeroCandidates []zeroBoard
+	// EmptyCandidates are the watched boards whose current zero-listing streak
+	// is active (ZeroReads > 0); the ledger has not been asked (boardsnone.go).
+	EmptyCandidates []emptyBoard
+}
+
+// emptyCandidatesOf names the watched boards whose health entry has an active
+// zero-listing streak (ZeroReads > 0), deduplicated in watchlist order.
+func emptyCandidatesOf(doc boardHealthDoc, boards []sources.Board, at time.Time) []emptyBoard {
+	var out []emptyBoard
+	seen := map[string]bool{}
+	for _, b := range boards {
+		k := boardHealthKey(string(b.ATS), b.Token)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		r, ok := doc.Boards[k]
+		if !ok {
+			continue
+		}
+		r = r.sane(at)
+		if r.ZeroReads > 0 {
+			out = append(out, emptyBoard{ATS: string(b.ATS), Token: oneLine(b.Token, maxBoardNameRunes),
+				Company: oneLine(b.Company, maxBoardNameRunes)})
+		}
+	}
+	return out
 }
 
 // readBoardHealthView reads the file as it stands, judged at at. It writes
 // nothing and seeds nothing. Tracked is false when there is no file yet.
 func readBoardHealthView(stateDir string, watchlist []sources.Board, at time.Time) boardHealthView {
-	doc, ok, warn := loadBoardHealth(boardHealthPath(stateDir))
+	doc, ok, warn := loadBoardHealthAt(boardHealthPath(stateDir), at)
 	if !ok {
 		return boardHealthView{Warn: warn}
 	}
@@ -513,18 +651,24 @@ func readBoardHealthView(stateDir string, watchlist []sources.Board, at time.Tim
 	v.Stale, v.StaleCount = staleOf(doc, watchlist, at)
 	v.Untracked, v.UntrackedN = untrackedOf(doc, watchlist)
 	v.ZeroCandidates = zeroCandidatesOf(doc, watchlist, at)
+	v.EmptyCandidates = emptyCandidatesOf(doc, watchlist, at)
 	return v
 }
 
-// boardGone is whether the ATS no longer has this board: its last attempt
-// failed with the sources "board not found" answer (a 404 from the ATS, which
-// is how every adapter that can tell reports an unknown board). Board health
-// keeps only the last error, so this is the last attempt's reading, not a proof
-// about every attempt since the last good read; a transient failure (timeout,
-// 5xx, rate limit) carries another text and never reads as gone. A board no run
-// has tried since its last good read (Fails 0) has no failure to read.
+// boardGone is whether the ATS no longer has this board: either a sticky
+// GoneSince timestamp was recorded when a failed attempt returned
+// srcutil.ErrBoardNotFound (surviving subsequent transient timeouts, 5xx, or
+// 429s until a good read clears it), or — for legacy records predating
+// GoneSince — the last attempt failed with ErrBoardNotFound text. A board no
+// run has tried since its last good read (Fails 0) has no failure to read.
 func (s staleBoard) boardGone() bool {
-	return s.Fails > 0 && s.Outcome == boardFailed && strings.Contains(s.Error, srcutil.ErrBoardNotFound.Error())
+	if s.Fails == 0 {
+		return false
+	}
+	if s.GoneSince != nil && !s.GoneSince.IsZero() {
+		return true
+	}
+	return s.Outcome == boardFailed && strings.Contains(s.Error, srcutil.ErrBoardNotFound.Error())
 }
 
 // goneAdvice is what to do about a board the ATS no longer has. The command is
