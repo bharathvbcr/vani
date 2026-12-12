@@ -1,0 +1,168 @@
+package main
+
+import (
+	"strings"
+	"time"
+
+	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/posting"
+)
+
+// rankContextOpts configures optional inputs and resident/memoized lookup
+// overrides for newRankContext.
+type rankContextOpts struct {
+	Now             time.Time
+	HalfLifeDays    float64
+	ConfigErr       error
+	IncludeSemantic bool
+	Profile         profileFunc
+	Target          bool
+	Hits            func(ledger.Record) (title, body int)
+	BelowStaff      func(ledger.Record) (level string, ok bool)
+	TitleRankWrap   func(func(string) int) func(string) int
+
+	// Optional lookup overrides used by callers with resident caches (newInsightWith).
+	SemanticLookup func(cfg config.Config, stateDir string, profile profileFunc) (func(ledger.Record) (float64, bool), string)
+	KBMatchLookup  func(cfg config.Config, stateDir string, profile profileFunc) (func(ledger.Record) (jobinsight.Slot, bool), string)
+	ManualLookup   func(stateDir string) (func(ledger.Record, string) (string, bool), string)
+}
+
+// builtRankContext is the shared RankContext factory's output: the assembled
+// RankContext, the weights provenance label ("hand" or "fitted <date>"), and
+// any bounded warnings from unreadable or unusable ranking stores.
+type builtRankContext struct {
+	rc          jobinsight.RankContext
+	weightsUsed string
+	warnings    []string
+}
+
+func (b builtRankContext) warningString() string {
+	return strings.Join(b.warnings, "; ")
+}
+
+func (b *builtRankContext) addWarning(w string) {
+	if w != "" {
+		b.warnings = append(b.warnings, w)
+	}
+}
+
+// newRankContext is the single shared factory that builds a complete
+// jobinsight.RankContext for `vani jobs`, the digest, and every pipeline
+// scheduler (advance order, semantic warm, notes relevance, and notes drain).
+// Every caller reads the same fitted weights, Platt calibration, drop rules,
+// title signals, escalation threshold, age-neutral employers, kbmatch reads,
+// manual readings, and user marks.
+func newRankContext(cfg config.Config, stateDir string, all []ledger.Record, mk map[posting.Key]marks.Mark, opts rankContextOpts) builtRankContext {
+	at := opts.Now
+	if at.IsZero() {
+		at = now()
+	}
+	halfLife := opts.HalfLifeDays
+	if !(halfLife > 0) {
+		halfLife = jobinsight.DefaultScoreHalfLifeDays
+	}
+	out := builtRankContext{
+		rc:          jobinsight.NewRankContext(all, mk, at),
+		weightsUsed: rankWeightsHand,
+	}
+	out.rc.HalfLifeDays = halfLife
+	out.rc.Target, out.rc.Hits = opts.Target, opts.Hits
+	out.rc.BelowStaff = opts.BelowStaff
+
+	if opts.ConfigErr == nil {
+		profile := opts.Profile
+		if profile == nil {
+			profile = onceProfile(cfg)
+		}
+		if opts.SemanticLookup != nil {
+			var warn string
+			out.rc.Semantic, warn = opts.SemanticLookup(cfg, stateDir, profile)
+			out.addWarning(warn)
+		} else if opts.IncludeSemantic && stateDir != "" {
+			m, warn := semanticLookupKept(cfg, stateDir, nil, profile)
+			out.rc.Semantic = semanticRank(m)
+			out.addWarning(warn)
+		}
+		out.rc.DropRules, out.rc.TitleRank = rankRules(cfg)
+		if out.rc.TitleRank != nil && opts.TitleRankWrap != nil {
+			out.rc.TitleRank = opts.TitleRankWrap(out.rc.TitleRank)
+		}
+		out.rc.EscalateBelowP = rankEscalateBelowP(cfg)
+		out.rc.AgeNeutral = jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies)
+		if opts.KBMatchLookup != nil {
+			var warn string
+			out.rc.KBMatch, warn = opts.KBMatchLookup(cfg, stateDir, profile)
+			out.addWarning(warn)
+		} else if stateDir != "" {
+			kb, warn, _ := kbmatchLookupKeyed(cfg, stateDir, nil, profile)
+			out.rc.KBMatch = kb
+			out.addWarning(warn)
+		}
+		w, used, warn := rankWeights(cfg)
+		out.rc.Weights = w
+		out.weightsUsed = used
+		out.addWarning(warn)
+	}
+
+	// Manual readings live beside the ledger and need no config.
+	if opts.ManualLookup != nil {
+		var warn string
+		out.rc.Manual, warn = opts.ManualLookup(stateDir)
+		out.addWarning(warn)
+	} else if stateDir != "" {
+		manual, warn := manualLookup(stateDir)
+		out.rc.Manual = manual
+		out.addWarning(warn)
+	}
+
+	return out
+}
+
+// readMarksForRanking loads the owner's marks once for a pipeline ranking
+// stage. Unreadable stores emit a bounded warning and fall back to nil marks
+// rather than aborting the run.
+func readMarksForRanking(stateDir string, warnf func(string, ...any)) map[posting.Key]marks.Mark {
+	if stateDir == "" {
+		return nil
+	}
+	mk, err := marks.ReadMarks(marks.Dir(stateDir))
+	if err != nil {
+		if warnf != nil {
+			warnf("ranking: marks unreadable, continuing without marks: %s", oneLine(err.Error(), 200))
+		}
+		return nil
+	}
+	return mk
+}
+
+// readMarkEntriesForRanking loads full mark entries once for callers that build
+// an insight (notesRelevance, orderNotesDrain). Unreadable stores emit a
+// bounded warning and fall back to nil marks.
+func readMarkEntriesForRanking(stateDir string, warnf func(string, ...any)) map[posting.Key]marks.Entry {
+	if stateDir == "" {
+		return nil
+	}
+	m, err := marks.Read(marks.Dir(stateDir))
+	if err != nil {
+		if warnf != nil {
+			warnf("ranking: marks unreadable, continuing without marks: %s", oneLine(err.Error(), 200))
+		}
+		return nil
+	}
+	return m
+}
+
+// marksOnly projects full mark entries to the Mark map RankContext reads.
+func marksOnly(m map[posting.Key]marks.Entry) map[posting.Key]marks.Mark {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[posting.Key]marks.Mark, len(m))
+	for k, e := range m {
+		out[k] = e.Mark
+	}
+	return out
+}
