@@ -249,12 +249,19 @@ func (c *VectorCache) Len() int {
 // oldest vectors past the entry cap and MaxCacheBytes, and writes the file
 // atomically. It writes nothing when nothing changed since the last Save.
 func (c *VectorCache) Save() error {
+	return c.SaveContext(context.Background())
+}
+
+// SaveContext is Save whose wait for semantic-vectors.lock also ends with ctx
+// (it returns ctx's error then, and what it holds stays unsaved in memory for
+// a later Save).
+func (c *VectorCache) SaveContext(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.dirty {
 		return nil
 	}
-	unlock, err := lockVectorCache(context.Background(), filepath.Dir(c.path), vectorLockWait)
+	unlock, err := lockVectorCache(ctx, filepath.Dir(c.path), vectorLockWait)
 	if err != nil {
 		return err
 	}

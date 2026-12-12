@@ -46,8 +46,19 @@ var (
 	// idleFlushWait bounds the final score save of a window, made on a fresh
 	// context because the window's own has usually ended. It runs before the
 	// embedder join, and together they fit inside idleYieldWait.
+	// The duplicate-vector flush shares this one deadline with the score flush.
 	idleFlushWait = 10 * time.Second
-	idleChunkTime = 2 * time.Minute
+	// idleDupSaveEvery is how many new duplicate vectors the idle warm holds in
+	// memory between saves of semantic-vectors.json. Every save reloads and
+	// rewrites the whole file (up to DefaultVectorEntries vectors, about 100 MB
+	// at 768 dimensions), so a save per chunk made the warm quadratic in the
+	// file's size; a crash loses at most this many, and the next warm embeds
+	// them again.
+	idleDupSaveEvery = 500
+	// idleVectorEntries is the entry cap the idle warm opens the vector cache
+	// with: semantic.DefaultVectorEntries, the cap every other opener uses.
+	idleVectorEntries = semantic.DefaultVectorEntries
+	idleChunkTime     = 2 * time.Minute
 	// idleWindowMax bounds one window (one model load); the loop looks again
 	// after it.
 	idleWindowMax = 2 * time.Hour
@@ -413,6 +424,9 @@ type idleWarmer struct {
 	gate     *idleGate
 
 	lastKind string // the last kind logged, so a repeated reason is said once
+	// lastDupBeyond is the last count of duplicate texts said to be past the
+	// working set, so it is said once per change.
+	lastDupBeyond int
 }
 
 // idleWarmLoop runs until ctx ends: look at the backlog, warm it if there is
@@ -568,25 +582,49 @@ func (w *idleWarmer) backlog(ctx context.Context, cfg config.Config) (docs []sem
 	return docs, ranks, prof, nil
 }
 
+// idleDupWorkingSet is how many distinct duplicate texts the idle warm keeps
+// vectors for: four fifths of the vector cache's cap, the rest left to the
+// other vectors the cache holds (labels, the run's near-duplicate stage). A
+// set larger than the cap could never be held: each window's saves would evict
+// vectors the next check finds missing and embeds again, without end.
+func idleDupWorkingSet() int { return max(1, idleVectorEntries*4/5) }
+
 // dupBacklog returns the interleaved dupWarmDocs postings that lack a cached
-// KindSimilarity vector under the configured model prefix. It loads no model.
+// KindSimilarity vector under the configured model prefix, taken only from the
+// first idleDupWorkingSet distinct texts in dupWarmDocs order (the newest
+// first, stable while the ledger is unchanged); the distinct texts past that
+// set are not warmed, and dupBacklog says how many once each time the number
+// changes. It loads no model.
 func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]semantic.Doc, error) {
+	out, beyond, err := w.dupWorkingSet(cfg, recs)
+	if err == nil && beyond != w.lastDupBeyond {
+		if beyond > 0 {
+			fmt.Fprintf(w.stderr, "vani: idle warm: %d distinct posting text(s) past the newest %d are not warmed: the vector cache keeps %d\n", beyond, idleDupWorkingSet(), idleVectorEntries)
+		}
+		w.lastDupBeyond = beyond
+	}
+	return out, err
+}
+
+// dupWorkingSet is dupBacklog's selection, with the count of distinct texts
+// left past the working set.
+func (w *idleWarmer) dupWorkingSet(cfg config.Config, recs []ledger.Record) (out []semantic.Doc, beyond int, err error) {
 	candidates := dupWarmDocs(recs)
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
-	vc, err := semantic.OpenVectorCache(semanticDir(w.stateDir), 0)
+	vc, err := semantic.OpenVectorCache(semanticDir(w.stateDir), idleVectorEntries)
 	if errors.Is(err, semantic.ErrCache) {
 		vc = nil // unreadable cache is rebuilt when the window runs
 	} else if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var models []string
 	if vc != nil {
 		models = vc.Models(semanticModelPrefix(cfg))
 	}
 	seen := make(map[string]struct{}, len(candidates))
-	var out []semantic.Doc
+	limit := idleDupWorkingSet()
 	for _, d := range candidates {
 		if strings.TrimSpace(d.Description) == "" {
 			continue
@@ -596,6 +634,10 @@ func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]sema
 			continue
 		}
 		seen[text] = struct{}{}
+		if len(seen) > limit {
+			beyond++
+			continue
+		}
 		cached := false
 		for _, m := range models {
 			if vc.Has(m, semantic.KindSimilarity, text) {
@@ -607,7 +649,7 @@ func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]sema
 			out = append(out, d)
 		}
 	}
-	return out, nil
+	return out, beyond, nil
 }
 
 // window loads the model once and warms docs and dupDocs in chunks until they
@@ -645,6 +687,17 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 		}
 	}()
 
+	// flushCtx bounds the window's final saves (the scores and the duplicate
+	// vectors) by one shared idleFlushWait, counted from the first of them, so
+	// together they still fit before the embedder join inside idleYieldWait.
+	var flushBy time.Time
+	flushCtx := func() (context.Context, context.CancelFunc) {
+		if flushBy.IsZero() {
+			flushBy = time.Now().Add(idleFlushWait)
+		}
+		return context.WithDeadline(context.Background(), flushBy)
+	}
+
 	var m *semantic.Matcher
 	if len(docs) > 0 {
 		m, _, err = openScoreCache(emb, prof, semanticDir(w.stateDir))
@@ -657,7 +710,7 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 		// a run's pause, a power stop, a failure or the daemon stopping, what they
 		// still hold is saved here, before the gate is released.
 		defer func() {
-			fctx, fcancel := context.WithTimeout(context.Background(), idleFlushWait)
+			fctx, fcancel := flushCtx()
 			defer fcancel()
 			if ferr := m.FlushWarm(fctx); ferr != nil {
 				fmt.Fprintf(w.stderr, "vani: idle warm: saving the deferred scores failed (the next warm rebuilds them from the vector log): %s\n", oneLine(ferr.Error(), 160))
@@ -749,10 +802,10 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 
 	if wctx.Err() == nil && len(dupDocs) > 0 {
 		dir := semanticDir(w.stateDir)
-		vc, vcErr := semantic.OpenVectorCache(dir, 0)
+		vc, vcErr := semantic.OpenVectorCache(dir, idleVectorEntries)
 		if errors.Is(vcErr, semantic.ErrCache) {
 			if rerr := semantic.ResetVectorCache(dir); rerr == nil {
-				vc, vcErr = semantic.OpenVectorCache(dir, 0)
+				vc, vcErr = semantic.OpenVectorCache(dir, idleVectorEntries)
 			}
 		}
 		if vcErr != nil {
@@ -760,6 +813,18 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 			return w.stopped(ctx, wctx, st, "the vector cache could not be opened: "+oneLine(vcErr.Error(), 200))
 		}
 		fmt.Fprintf(w.stderr, "vani: idle warm: %d posting(s) without a duplicate vector; warming in chunks of %d\n", len(dupDocs), idleChunkDocs)
+		// The chunks below leave their vectors in vc's memory (DeferSave): a save
+		// rewrites the whole file, so it is saved every idleDupSaveEvery new
+		// vectors and, whichever way the window ends, here before the gate is
+		// released.
+		unsaved := 0
+		defer func() {
+			fctx, fcancel := flushCtx()
+			defer fcancel()
+			if serr := vc.SaveContext(fctx); serr != nil {
+				fmt.Fprintf(w.stderr, "vani: idle warm: saving the duplicate vectors failed (the next warm embeds them again): %s\n", oneLine(serr.Error(), 160))
+			}
+		}()
 		bad = 0
 		for i := 0; i < len(dupDocs); i += idleChunkDocs {
 			if wctx.Err() != nil {
@@ -774,9 +839,19 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 			}
 			chunk := dupDocs[i:min(i+idleChunkDocs, len(dupDocs))]
 			cctx, ccancel := context.WithTimeout(wctx, idleChunkTime)
-			r, werr := semantic.WarmDupVectors(cctx, emb, vc, chunk, len(chunk))
+			r, werr := semantic.WarmDupVectorsWith(cctx, emb, vc, chunk, len(chunk), semantic.WarmOptions{DeferSave: true})
 			chunkDeadline := errors.Is(cctx.Err(), context.DeadlineExceeded) && errors.Is(werr, context.DeadlineExceeded)
 			ccancel()
+			// A chunk that ended with an error saved what it embedded itself.
+			if unsaved += r.Scored; werr != nil {
+				unsaved = 0
+			} else if unsaved >= idleDupSaveEvery {
+				if serr := vc.SaveContext(wctx); serr != nil {
+					werr = serr // busy is retried below; the final flush tries again
+				} else {
+					unsaved = 0
+				}
+			}
 			win.Chunks++
 			win.DupWarmed += r.Scored
 			win.Failed += r.Failed
