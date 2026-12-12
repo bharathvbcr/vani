@@ -995,4 +995,3 @@ func TestDropListedDefersRemoteExclusionForPlaceScopedPosting(t *testing.T) {
 		t.Errorf("place-scoped remote posting dropped post-fetch: %s", why)
 	}
 }
-
