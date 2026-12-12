@@ -248,6 +248,7 @@ func MergeAdvanceReports(drain, main AdvanceReport) AdvanceReport {
 	out.Notes.Below += drain.Notes.Below
 	out.Notes.UnknownRelevance += drain.Notes.UnknownRelevance
 	out.Notes.BudgetSpent += drain.Notes.BudgetSpent
+	out.Notes.Paused += drain.Notes.Paused
 	out.FailOpen.EmptyDescription += drain.FailOpen.EmptyDescription
 	out.FailOpen.TitleUnread += drain.FailOpen.TitleUnread
 	out.FailOpen.LocationUnreadable += drain.FailOpen.LocationUnreadable
@@ -264,8 +265,12 @@ func FillFunnelReport(rep *AdvanceReport, r *Runner, warnf func(string, ...any))
 	if n := rep.FailOpen.Total(); n > 0 {
 		warnf("%d posting(s) kept because a check could not run: %+v", n, rep.FailOpen)
 	}
-	if n := rep.Notes.UnknownRelevance + rep.Notes.BudgetSpent; n > 0 {
-		warnf("%d note(s) deferred (%d relevance unknown, %d notes budget spent); they stay scored for a later run", n, rep.Notes.UnknownRelevance, rep.Notes.BudgetSpent)
+	if n := rep.Notes.UnknownRelevance + rep.Notes.BudgetSpent + rep.Notes.Paused; n > 0 {
+		if rep.Notes.Paused > 0 {
+			warnf("%d note(s) deferred (%d relevance unknown, %d notes budget spent, %d notes paused); they stay scored for a later run", n, rep.Notes.UnknownRelevance, rep.Notes.BudgetSpent, rep.Notes.Paused)
+		} else {
+			warnf("%d note(s) deferred (%d relevance unknown, %d notes budget spent); they stay scored for a later run", n, rep.Notes.UnknownRelevance, rep.Notes.BudgetSpent)
+		}
 	}
 }
 

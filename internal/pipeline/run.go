@@ -98,7 +98,8 @@ type RunStages struct {
 	Warm func(ctx context.Context)
 	// DrainNotes runs after Warm and before the main advance phase to explain
 	// scored postings deferred by an earlier day's notes budget. Optional. A
-	// non-nil error ends the run after handing its report to Advanced.
+	// non-cancellation error is isolated so main Advance still runs and its
+	// report is merged; context cancellation aborts the run immediately.
 	DrainNotes func(ctx context.Context) (AdvanceReport, error)
 	// Deps is what the advance phase runs against, read after Warm. Required.
 	Deps func() AdvanceDeps
@@ -167,11 +168,20 @@ func Run(ctx context.Context, st RunStages) error {
 		var derr error
 		drainRep, derr = st.DrainNotes(ctx)
 		if derr != nil {
-			if st.Advanced != nil {
-				st.Advanced(drainRep)
+			if ctx.Err() != nil || errors.Is(derr, context.Canceled) || errors.Is(derr, context.DeadlineExceeded) {
+				if st.Advanced != nil {
+					st.Advanced(drainRep)
+				}
+				return derr
 			}
-			return derr
+			plan.warnf("notes drain failed, continuing to main advance: %v", derr)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		if st.Advanced != nil {
+			st.Advanced(drainRep)
+		}
+		return err
 	}
 	rep, err := Advance(ctx, plan, st.Deps())
 	rep = MergeAdvanceReports(drainRep, rep)

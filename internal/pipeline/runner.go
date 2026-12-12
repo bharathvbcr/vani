@@ -280,11 +280,17 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 			}
 			text, err := r.Explainer.Explain(ctx, rec)
 			if err != nil {
+				if ctx.Err() == nil {
+					r.Notes.RecordFailure(err)
+				}
 				return fmt.Errorf("pipeline: explain %s: %w", key, err)
 			}
 			if text == "" {
-				return fmt.Errorf("pipeline: explain %s: empty explanation", key)
+				err := fmt.Errorf("pipeline: explain %s: empty explanation", key)
+				r.Notes.RecordFailure(err)
+				return err
 			}
+			r.Notes.RecordSuccess()
 			if rs := []rune(text); len(rs) > maxExplanationRunes {
 				text = string(rs[:maxExplanationRunes])
 			}
