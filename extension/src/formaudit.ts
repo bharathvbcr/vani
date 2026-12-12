@@ -1,6 +1,7 @@
 // Audit form fields for missed fillings, unattached required files, and invalid inputs.
 // Allows applicants to immediately spot what is missing before submitting and jump to it.
 import type { FieldRef } from "./extract";
+import type { FieldInfo } from "./types";
 import { overLimit } from "./guards";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
@@ -29,13 +30,27 @@ export interface FormAuditReport {
 // attach, are remembered per page: by the element, and by the field's name and automation id for a widget that
 // re-renders its input. A change with no file forgets the field, as the owner removing it does.
 const MAX_UPLOAD_FIELDS = 128;
-const uploadedEls = new WeakSet<Element>();
+let uploadedEls = new WeakSet<Element>();
 const uploadedFields = new Set<string>();
 const watchedDocs = new WeakSet<Document>();
+
+const UPLOAD_CONTAINER_SEL = ".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']";
+const UPLOAD_PREVIEW_SEL = ".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']";
+
+/** Current page origin and pathname for scoping remembered file uploads. */
+function currentPage(el?: Element): string {
+  const loc = el?.ownerDocument?.location
+    ?? (typeof location !== "undefined" ? location : undefined);
+  return `${loc?.origin ?? ""}${loc?.pathname ?? ""}`;
+}
 
 /** The field's identity as FieldInfo has it (extract.ts: name or id, and the automation id); null when it has neither. */
 function fieldIdentity(name: string, automationId: string): string | null {
   return name || automationId ? `${name}\t${automationId}` : null;
+}
+
+function pageFieldKey(el: Element | undefined, id: string): string {
+  return `${currentPage(el)}\t${id}`;
 }
 
 function inputIdentity(el: Element): string | null {
@@ -51,9 +66,34 @@ function remember(el: Element): void {
   uploadedEls.add(el);
   const id = inputIdentity(el);
   if (id === null) return;
-  uploadedFields.delete(id);
-  uploadedFields.add(id);
+  const key = pageFieldKey(el, id);
+  uploadedFields.delete(key);
+  uploadedFields.add(key);
   if (uploadedFields.size > MAX_UPLOAD_FIELDS) uploadedFields.delete(uploadedFields.values().next().value as string);
+}
+
+/** Clear remembered file uploads (e.g. on SPA route change or between tests). */
+export function resetUploadedFields(): void {
+  uploadedFields.clear();
+  uploadedEls = new WeakSet<Element>();
+}
+
+/** Whether `el` (or its field identity on the current page) has a tracked upload that has not been cleared or reset. */
+export function isTrackedUpload(el: Element, info?: Pick<FieldInfo, "name" | "automationId">): boolean {
+  if (uploadedEls.has(el)) return true;
+  const id = info ? fieldIdentity(info.name, info.automationId) : inputIdentity(el);
+  return id !== null && uploadedFields.has(pageFieldKey(el, id));
+}
+
+/** Whether the file input's immediate upload container renders an uploaded-file indicator or preview. */
+export function hasUploadedPreview(el: Element): boolean {
+  const container = typeof el.closest === "function"
+    ? (el.closest(UPLOAD_CONTAINER_SEL) ?? el.parentElement)
+    : el.parentElement;
+  if (!container) return false;
+  if (typeof container.querySelectorAll !== "function" || typeof container.querySelector !== "function") return false;
+  const otherInputs = container.querySelectorAll("input[type='file']");
+  return otherInputs.length <= 1 && Boolean(container.querySelector(UPLOAD_PREVIEW_SEL));
 }
 
 /** A 'change' on a file input: counts only when the owner made it (isTrusted) and the input holds a file at that moment. */
@@ -63,7 +103,7 @@ export function noteFileChange(e: Event): void {
   if ((el.files?.length ?? 0) > 0) { remember(el); return; }
   uploadedEls.delete(el);
   const id = inputIdentity(el);
-  if (id !== null) uploadedFields.delete(id);
+  if (id !== null) uploadedFields.delete(pageFieldKey(el, id));
 }
 
 /** Vani put a file in this input and read it back (fill.ts attachResume / attachCover). */
@@ -113,19 +153,9 @@ export function hasValue(ref: FieldRef): boolean {
     const input = el as HTMLInputElement;
     if (input.files && input.files.length > 0) return true;
     if (el.getAttribute("data-file-attached")) return true;
-    if (uploadedEls.has(el)) return true;
-    const id = fieldIdentity(ref.info.name, ref.info.automationId);
-    if (id !== null && uploadedFields.has(id)) return true;
+    if (isTrackedUpload(el, ref.info)) return true;
     // Check if immediate container shows an uploaded file pill / preview
-    const container = typeof el.closest === "function"
-      ? (el.closest(".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']") ?? el.parentElement)
-      : el.parentElement;
-    if (container) {
-      const otherInputs = container.querySelectorAll("input[type='file']");
-      if (otherInputs.length <= 1 && container.querySelector(".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']")) {
-        return true;
-      }
-    }
+    if (hasUploadedPreview(el)) return true;
     return false;
   }
 
