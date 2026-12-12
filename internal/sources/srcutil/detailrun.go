@@ -317,6 +317,148 @@ type detailFetchOut struct {
 	err error
 }
 
+// adaptiveRampStreak is the number of consecutive HTTP 200 responses required
+// before concurrencyGate increases its active permit limit by 1.
+const adaptiveRampStreak = 4
+
+// concurrencyGate is a stdlib-only AIMD adaptive concurrency controller for
+// DetailStep. It starts at maxLimit, halves the active permit ceiling on HTTP
+// 429 down to a floor of 1, increments by 1 up to maxLimit after
+// adaptiveRampStreak consecutive HTTP 200 responses, and drops to 0 on a
+// terminal error so no further work is dispatched. Every blocking wait selects
+// on ctx.Done() to avoid goroutine leaks.
+type concurrencyGate struct {
+	mu       sync.Mutex
+	maxLimit int
+	limit    int
+	inFlight int
+	streak   int
+	stopped  bool
+	notify   chan struct{}
+}
+
+func newConcurrencyGate(maxLimit int) *concurrencyGate {
+	if maxLimit < 1 {
+		maxLimit = 1
+	}
+	return &concurrencyGate{
+		maxLimit: maxLimit,
+		limit:    maxLimit,
+		notify:   make(chan struct{}),
+	}
+}
+
+func (g *concurrencyGate) wakeLocked() {
+	close(g.notify)
+	g.notify = make(chan struct{})
+}
+
+// Acquire blocks until an active permit is available, the gate is stopped
+// (limit dropped to 0), or ctx is canceled. It returns true when a permit was
+// acquired.
+func (g *concurrencyGate) Acquire(ctx context.Context) bool {
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+		g.mu.Lock()
+		if g.stopped || g.limit <= 0 {
+			g.mu.Unlock()
+			return false
+		}
+		if g.inFlight < g.limit {
+			g.inFlight++
+			g.mu.Unlock()
+			return true
+		}
+		wait := g.notify
+		g.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// Release returns an acquired permit and wakes waiting Acquire callers when
+// capacity is available.
+func (g *concurrencyGate) Release() {
+	g.mu.Lock()
+	if g.inFlight > 0 {
+		g.inFlight--
+	}
+	if !g.stopped && g.inFlight < g.limit {
+		g.wakeLocked()
+	}
+	g.mu.Unlock()
+}
+
+// OnStatus adjusts the active permit limit from an observed HTTP status code.
+func (g *concurrencyGate) OnStatus(status int) {
+	switch status {
+	case http.StatusTooManyRequests:
+		g.OnRateLimit()
+	case http.StatusOK:
+		g.OnSuccess()
+	}
+}
+
+// OnRateLimit performs multiplicative decrease: halves the active permit limit
+// down to 1 (unless already stopped at 0) and resets the success streak.
+func (g *concurrencyGate) OnRateLimit() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return
+	}
+	g.streak = 0
+	if next := max(1, g.limit/2); next < g.limit {
+		g.limit = next
+	}
+}
+
+// OnSuccess records an HTTP 200 and performs additive increase (+1 up to
+// maxLimit) after adaptiveRampStreak consecutive successes.
+func (g *concurrencyGate) OnSuccess() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return
+	}
+	if g.limit >= g.maxLimit {
+		g.streak = 0
+		return
+	}
+	g.streak++
+	if g.streak >= adaptiveRampStreak {
+		g.streak = 0
+		g.limit++
+		if g.inFlight < g.limit {
+			g.wakeLocked()
+		}
+	}
+}
+
+// Stop drops the permit limit to 0 and wakes all waiting Acquire callers.
+func (g *concurrencyGate) Stop() {
+	g.mu.Lock()
+	if !g.stopped {
+		g.stopped = true
+		g.limit = 0
+		g.streak = 0
+		g.wakeLocked()
+	}
+	g.mu.Unlock()
+}
+
+// Limit returns the current active permit limit.
+func (g *concurrencyGate) Limit() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.limit
+}
+
 // isTerminalErr reports whether err from Fetch ends the step immediately
 // (ErrRateLimited or any non-Gone, non-BadRow, non-Transient error) rather
 // than being absorbable in commit order.
@@ -358,7 +500,11 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 	}
 	total := len(d.Plan.Fetch)
 	workers := min(d.Concurrency, total)
-	workCtx, cancelWork := context.WithCancel(ctx)
+	// gate adapts how many of the workers may have a request out at once
+	// (AIMD on the 200s and 429s the step's requests see); it never exceeds
+	// workers.
+	gate := newConcurrencyGate(workers)
+	workCtx, cancelWork := context.WithCancel(withStatusHook(ctx, gate.OnStatus))
 	dispatchCtx, cancelDispatch := context.WithCancel(workCtx)
 	done := make(chan struct{})
 	slots := make(chan struct{}, workers)
@@ -474,9 +620,17 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 			if !dispatchable(n) {
 				return
 			}
+			if !gate.Acquire(dispatchCtx) {
+				return
+			}
+			if !dispatchable(n) {
+				gate.Release()
+				return
+			}
 			select {
 			case jobs <- n:
 			case <-dispatchCtx.Done():
+				gate.Release()
 				return
 			}
 		}
@@ -500,6 +654,7 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 			for n := range jobs {
 				fctx, ok, canceledEarly := begin(n)
 				if !ok {
+					gate.Release()
 					if canceledEarly {
 						select {
 						case results <- detailFetchOut{n: n, err: context.Canceled}:
@@ -510,6 +665,7 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 					continue
 				}
 				p, err := func() (*posting.Posting, error) {
+					defer gate.Release()
 					defer end(n)
 					return d.Fetch(fctx, d.Plan.Fetch[n])
 				}()
@@ -648,6 +804,7 @@ loop:
 					if got.n < stopAt {
 						stopAt = got.n
 						cutAfter(got.n)
+						gate.Stop()
 					}
 					if errors.Is(got.err, ErrRateLimited) {
 						onRateLimited(got.n, got.err)

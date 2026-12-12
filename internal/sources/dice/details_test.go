@@ -309,3 +309,34 @@ func TestBadRows(t *testing.T) {
 		},
 	})
 }
+
+// One job whose detail answers without a description is a bad row: with the
+// run's BadRowSink it is skipped and counted (the board lists the rest and
+// reads as short), not a failure of the whole search board. Without a sink it
+// still fails (TestOtherDetailToolErrorFails), and more than MaxGone fail.
+func TestDetailWithoutDescriptionIsABadRow(t *testing.T) {
+	gs := guids(0, 10)
+	f := newFake(t, map[string][]string{"ml": gs})
+	bad := map[string]bool{gs[3]: true}
+	f.detail = func(g string) (answer, bool) {
+		if bad[g] {
+			return answer{sc: map[string]any{"skills": []any{}}}, true
+		}
+		return answer{}, false
+	}
+	var skipped int
+	ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { skipped += n })
+	var st Stats
+	got, err := src(f.doer(), &Options{Report: func(_ sources.Board, x Stats) { st = x }}).List(ctx, diceBoard("ml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 9 || st.Bad != 1 || skipped != 1 {
+		t.Fatalf("got %d, stats %+v, skipped %d; want 9, Bad 1, skipped 1", len(got), st, skipped)
+	}
+	// Two of ten is over MaxGone(10): the detail tool's shape changed.
+	bad[gs[7]] = true
+	if _, err := src(f.doer(), nil).List(ctx, diceBoard("ml")); !errors.Is(err, ErrShape) {
+		t.Fatalf("two bad of ten: err = %v, want ErrShape", err)
+	}
+}

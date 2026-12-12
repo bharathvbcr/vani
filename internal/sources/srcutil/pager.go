@@ -55,9 +55,9 @@ type PageStep struct {
 }
 
 // ApproxPager tracks approximate-count pagination across search-backed job
-// boards (Himalayas, Dice, Adzuna). Page 1's reported total is a floor so a
-// drifting lower total on a later page cannot truncate the walk, while a higher
-// total extends it. Zero-growth or empty final pages within ApproxShortfall
+// boards (Himalayas, Dice, Adzuna). The highest total reported so far (page
+// 1's at first) is a floor so a drifting lower total on a later page cannot
+// truncate the walk, while a higher total extends it and stays. Zero-growth or empty final pages within ApproxShortfall
 // finish cleanly without triggering a shape error.
 type ApproxPager struct {
 	// Limit is the maximum total postings allowed before ErrTooManyPostings.
@@ -79,7 +79,7 @@ type ApproxPager struct {
 	tolerated int
 }
 
-// Target is the highest total observed so far (floored at page 1's total).
+// Target is the highest total observed so far (never below page 1's total).
 func (p *ApproxPager) Target() int { return p.target }
 
 // Read is the cumulative distinct rows added across all stepped pages.
@@ -111,9 +111,9 @@ func (p *ApproxPager) Step(st PageStep) (PageDecision, error) {
 			return PageContinue, err
 		}
 	}
-	p.target = max(p.want, st.Total)
+	p.target = max(p.target, p.want, st.Total)
 	if p.HasTotalPages {
-		p.lastPage = max(p.wantPages, st.TotalPages)
+		p.lastPage = max(p.lastPage, p.wantPages, st.TotalPages)
 	}
 	if p.read >= p.target {
 		return PageDone, nil

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -31,11 +32,16 @@ func stepOf(rows, newRows, refresh int, errs map[int]error) (DetailStep, *[]int)
 			pl.Reuse = append(pl.Reuse, i)
 		}
 	}
-	var asked []int
+	var (
+		askedMu sync.Mutex // Fetch runs on several workers when Concurrency > 1
+		asked   []int
+	)
 	return DetailStep{
 		Rows: rows, Plan: pl, CanDefer: true,
 		Fetch: func(_ context.Context, i int) (*posting.Posting, error) {
+			askedMu.Lock()
 			asked = append(asked, i)
+			askedMu.Unlock()
 			if err := errs[i]; err != nil {
 				return nil, err
 			}

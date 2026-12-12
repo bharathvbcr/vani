@@ -90,3 +90,27 @@ func TestApproxPagerDriftingTotalsAndZeroGrowthFinalPages(t *testing.T) {
 		}
 	})
 }
+
+// A total raised mid-walk stays the floor: a later page answering a lower
+// total (here back to page 1's) cannot end the walk short of the raise, so the
+// postings the raise counted are not silently missing (they would age as
+// absent). The empty tail 10 short of 50 is over ApproxShortfall(50) and fails.
+func TestApproxPagerMidWalkRaiseStaysTheFloor(t *testing.T) {
+	p := ApproxPager{}
+	if dec, err := p.Step(PageStep{Page: 1, Total: 40, RawRows: 20, Added: 20}); err != nil || dec != PageContinue {
+		t.Fatalf("page 1: %v %v", dec, err)
+	}
+	if dec, err := p.Step(PageStep{Page: 2, Total: 50, RawRows: 20, Added: 20}); err != nil || dec != PageContinue {
+		t.Fatalf("page 2: %v %v", dec, err)
+	}
+	if p.Target() != 50 {
+		t.Fatalf("target after the raise = %d, want 50", p.Target())
+	}
+	dec, err := p.Step(PageStep{Page: 3, Total: 40, RawRows: 0, Added: 0})
+	if !errors.Is(err, ErrPageIncomplete) {
+		t.Fatalf("page 3 (total back to 40, empty, 40 of 50 read): dec %v err %v, want ErrPageIncomplete", dec, err)
+	}
+	if p.Target() != 50 {
+		t.Fatalf("target after the drop = %d, want 50", p.Target())
+	}
+}

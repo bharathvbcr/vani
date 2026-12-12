@@ -164,6 +164,9 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 		c.mu.Lock()
 		f.waiters--
 		if f.waiters == 0 {
+			if c.inflight[host] == f {
+				delete(c.inflight, host)
+			}
 			f.cancel()
 		}
 		c.mu.Unlock()

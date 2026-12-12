@@ -616,3 +616,130 @@ func TestInRunCooldownAnsweredWakesWaiters(t *testing.T) {
 		t.Fatalf("leader after release: %v", err)
 	}
 }
+
+// Four concurrent workers sharing a 2m BoardRetryBudget during a 30s
+// inRunDefaultCool deduct 30s once and send one probe (the other three wait on
+// e.probing until the probe answers).
+func TestInRunDefaultCoolChargesBudgetOnceAndSendsOneProbe(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	noJitter(t)
+
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var probeOnce sync.Once
+	f := newFakeHosts(func(_ string, n int) srctest.Reply {
+		if n <= 6 {
+			return srctest.Reply{Status: 429} // no Retry-After -> inRunDefaultCool (30s)
+		}
+		if n == 7 {
+			probeOnce.Do(func() { close(probeStarted) })
+			<-releaseProbe
+		}
+		return ok200
+	})
+	run, _ := coolRun(clk)
+	clockedWait(t, clk)
+	wantWhy(t, getFrom(boardCtx(run), f, "gh.test"), "")
+	runBefore, _ := RunRetryBudgetLeft(run)
+
+	oldSleep := sleep
+	t.Cleanup(func() { sleep = oldSleep })
+	entered := make(chan struct{}, 4)
+	releaseCool := make(chan struct{})
+	var sleepMu sync.Mutex
+	var waits []time.Duration
+	sleep = func(ctx context.Context, d time.Duration) error {
+		sleepMu.Lock()
+		waits = append(waits, d)
+		sleepMu.Unlock()
+		entered <- struct{}{}
+		select {
+		case <-releaseCool:
+			clk.advance(d)
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	board := boardCtx(run)
+	const workers = 4
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = getFrom(board, f, "gh.test")
+		}()
+	}
+
+	<-entered
+	time.Sleep(10 * time.Millisecond)
+	close(releaseCool)
+
+	<-probeStarted
+	time.Sleep(10 * time.Millisecond)
+	// While the probe (request 7) is in flight, no other worker may send.
+	if got := f.count("gh.test"); got != 7 {
+		close(releaseProbe)
+		wg.Wait()
+		t.Fatalf("requests while probe in flight = %d, want 7 (one probe only)", got)
+	}
+	close(releaseProbe)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("worker %d: %v", i, err)
+		}
+	}
+	sleepMu.Lock()
+	gotWaits := append([]time.Duration(nil), waits...)
+	sleepMu.Unlock()
+	if len(gotWaits) != 1 || gotWaits[0] != inRunDefaultCool {
+		t.Fatalf("sleep calls = %v; want one wait of %v", gotWaits, inRunDefaultCool)
+	}
+	if left, _ := RetryBudgetLeft(board); left != BoardRetryBudget-inRunDefaultCool {
+		t.Errorf("board budget left %v; want %v (deducted once)", left, BoardRetryBudget-inRunDefaultCool)
+	}
+	if left, _ := RunRetryBudgetLeft(run); left != runBefore-inRunDefaultCool {
+		t.Errorf("run budget left %v; want %v (deducted once)", left, runBefore-inRunDefaultCool)
+	}
+}
+
+// When the elected cooldown lease holder lacks retry budget, it refuses without
+// sleeping or clearing e.until, waking waiting followers so a funded follower
+// acquires the lease for the remaining window.
+func TestInRunCooldownLeaderWithoutBudgetHandsOffToFollower(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	waits := clockedWait(t, clk)
+	noJitter(t)
+	f := newFakeHosts(func(_ string, n int) srctest.Reply {
+		if n == 1 {
+			return retryAfterReply("35")
+		}
+		return ok200
+	})
+	run, th := coolRun(clk)
+	wantWhy(t, getFrom(boardCtx(run), f, "gh.test"), "")
+
+	poor := WithRetryBudget(run, 10*time.Second)
+	rich := boardCtx(run)
+	rl := wantWhy(t, getFrom(poor, f, "gh.test"), "the board's retry budget is spent")
+	if !rl.noRequest {
+		t.Fatal("poor caller refusal had noRequest=false")
+	}
+	if e := th.hosts["gh.test"]; e == nil || !e.cooling || !clk.now().Before(e.until) || e.coolingWait != nil {
+		t.Fatalf("cooldown state after budget refusal: %+v; want intact e.until and nil coolingWait", e)
+	}
+	if err := getFrom(rich, f, "gh.test"); err != nil {
+		t.Fatalf("funded follower after handoff: %v", err)
+	}
+	if got := *waits; len(got) != 1 || got[0] != 35*time.Second {
+		t.Fatalf("waits = %v; want [35s]", got)
+	}
+	if left, _ := RetryBudgetLeft(rich); left != BoardRetryBudget-35*time.Second {
+		t.Errorf("funded follower budget left %v; want %v", left, BoardRetryBudget-35*time.Second)
+	}
+}

@@ -221,6 +221,9 @@ type Stats struct {
 	// Unanswered rows' detail call failed transiently (srcutil.DetailMisses): a
 	// stored one was returned as stored, a new one left for a later run.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad rows' detail answered without a description (srcutil.MarkBadRow):
+	// skipped and counted through the run's BadRowSink as a shortfall.
+	Bad int `json:"bad,omitempty"`
 	// Windowed is set when the board's listing is only a recency window
 	// (posted_within_days), not the search's whole word.
 	Windowed bool `json:"windowed,omitempty"`
@@ -669,7 +672,7 @@ func (s *source) details(ctx context.Context, c *mcphttp.Client, pace *srcutil.P
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].guid, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +693,7 @@ func (s *source) detail(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 		return posting.Posting{}, toolErr(err)
 	}
 	if d.Description == nil {
-		return posting.Posting{}, fmt.Errorf("%w: get_job_details answered no description", ErrShape)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: get_job_details answered no description", ErrShape))
 	}
 	skills := make([]string, 0, len(d.Skills))
 	for _, sk := range d.Skills {

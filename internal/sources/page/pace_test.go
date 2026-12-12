@@ -590,3 +590,58 @@ func TestPacedRespectsHostThrottleBlockedCoolingAndProbe(t *testing.T) {
 		}
 	})
 }
+
+// Even when Paced already cached a host's interval, a blocked host in
+// HostThrottle stops Load and LoadPage without invoking the browser or
+// recording a visit.
+func TestPacedCachedIntervalHonorsHostThrottleBlock(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+	inner := &timingBrowser{}
+	p := mustPaced(t, inner, 100*time.Millisecond)
+	cur := now
+	p.now = func() time.Time { return cur }
+
+	ctx := srcutil.WithHostThrottle(context.Background(), th)
+	// First load populates p.intervals["careers.example.com"].
+	cur = cur.Add(time.Second)
+	if _, err := p.Load(ctx, "https://careers.example.com/1"); err != nil {
+		t.Fatalf("first Load: %v", err)
+	}
+	// Advance past the host's rest interval so the next load won't block in rest().
+	cur = cur.Add(time.Second)
+
+	// Block the host in HostThrottle via a 429 with a long Retry-After.
+	rlDoer := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {"600"}},
+			Body:       io.NopCloser(strings.NewReader("rate limited")),
+			Request:    req,
+		}, nil
+	}}
+	if _, err := srcutil.GetExchange(srcutil.WithRetryBudget(ctx, 0), rlDoer, "https://careers.example.com/api", nil, "", 1024, nil); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("seed 429: got %v, want srcutil.ErrRateLimited", err)
+	}
+
+	p.mu.Lock()
+	freeBefore := p.hosts["careers.example.com"].free
+	p.mu.Unlock()
+
+	if _, err := p.Load(ctx, "https://careers.example.com/2"); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("Load on blocked host: got %v, want srcutil.ErrRateLimited", err)
+	}
+	if _, err := p.LoadPage(ctx, "https://careers.example.com/3", LoadOptions{}); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("LoadPage on blocked host: got %v, want srcutil.ErrRateLimited", err)
+	}
+
+	if spans, _ := inner.recorded(); len(spans) != 1 {
+		t.Fatalf("inner runs = %d, want 1 (blocked loads must not run)", len(spans))
+	}
+	p.mu.Lock()
+	freeAfter := p.hosts["careers.example.com"].free
+	p.mu.Unlock()
+	if !freeAfter.Equal(freeBefore) {
+		t.Fatalf("slot.free changed from %v to %v; blocked load must not call visited", freeBefore, freeAfter)
+	}
+}
