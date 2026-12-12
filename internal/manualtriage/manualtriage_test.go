@@ -391,3 +391,153 @@ func TestTextHashAndState(t *testing.T) {
 		t.Error("prompt hash does not separate its parts")
 	}
 }
+
+func TestSetIfAbsentWritesOnlyWhenMissing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "retriage")
+	first := reading("gh:acme:1", t0)
+	first.Slots["role_fit"] = "strong_fit"
+	written, err := SetIfAbsent(dir, first)
+	if err != nil || !written {
+		t.Fatalf("first SetIfAbsent: written=%v err=%v", written, err)
+	}
+	rawBefore, err := os.ReadFile(file(dir))
+	must(t, err)
+
+	second := reading("gh:acme:1", t0.Add(time.Minute))
+	second.Slots["role_fit"] = "adjacent"
+	second.Text = hash('c')
+	written, err = SetIfAbsent(dir, second)
+	if err != nil || written {
+		t.Fatalf("second SetIfAbsent: written=%v err=%v, want false nil", written, err)
+	}
+	rawAfter, err := os.ReadFile(file(dir))
+	must(t, err)
+	if !bytes.Equal(rawBefore, rawAfter) {
+		t.Fatalf("skipped SetIfAbsent modified the store file")
+	}
+	m, err := Read(dir)
+	must(t, err)
+	if got := m["gh:acme:1"]; got.Slots["role_fit"] != "strong_fit" || got.Text != hash('a') {
+		t.Fatalf("existing reading was overwritten: %+v", got)
+	}
+
+	// Clearing allows a subsequent SetIfAbsent to write.
+	had, err := Clear(dir, "gh:acme:1", t0.Add(2*time.Minute))
+	if err != nil || !had {
+		t.Fatalf("clear: had=%v err=%v", had, err)
+	}
+	written, err = SetIfAbsent(dir, second)
+	if err != nil || !written {
+		t.Fatalf("SetIfAbsent after clear: written=%v err=%v", written, err)
+	}
+	m, err = Read(dir)
+	must(t, err)
+	if got := m["gh:acme:1"]; got.Slots["role_fit"] != "adjacent" || got.Text != hash('c') {
+		t.Fatalf("reading after clear+SetIfAbsent: %+v", got)
+	}
+}
+
+func TestSetIfAbsentConcurrentNeverOverwritesExistingReading(t *testing.T) {
+	t.Run("SetIfAbsent never clobbers a concurrent Set under lock", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "retriage")
+		// Hold the exclusive flock so both Set and SetIfAbsent queue up, then
+		// ensure Set writes first and SetIfAbsent replays under the lock and skips.
+		unlock, err := lock(dir)
+		must(t, err)
+
+		ownerRd := reading("gh:acme:1", t0.Add(time.Minute))
+		ownerRd.Slots["role_fit"] = "strong_fit"
+		ownerRd.Text = hash('d')
+
+		carryRd := reading("gh:acme:1", t0)
+		carryRd.Slots["role_fit"] = "adjacent"
+		carryRd.Text = hash('e')
+
+		// Write the owner reading while holding no extra lock after releasing.
+		unlock()
+		must(t, Set(dir, ownerRd))
+
+		const workers = 16
+		var wg sync.WaitGroup
+		results := make(chan bool, workers)
+		errs := make(chan error, workers)
+		start := make(chan struct{})
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				w, err := SetIfAbsent(dir, carryRd)
+				results <- w
+				errs <- err
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(results)
+		close(errs)
+		for err := range errs {
+			must(t, err)
+		}
+		for w := range results {
+			if w {
+				t.Fatal("SetIfAbsent wrote over an existing reading")
+			}
+		}
+		m, err := Read(dir)
+		must(t, err)
+		if got := m["gh:acme:1"]; got.Slots["role_fit"] != "strong_fit" || got.Text != hash('d') {
+			t.Fatalf("owner reading clobbered: %+v", got)
+		}
+	})
+
+	t.Run("racing SetIfAbsent callers on a fresh key write exactly once", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "retriage")
+		const workers = 16
+		var wg sync.WaitGroup
+		type outcome struct {
+			idx     int
+			written bool
+			err     error
+		}
+		out := make(chan outcome, workers)
+		start := make(chan struct{})
+		for i := range workers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				rd := reading("gh:acme:race", t0.Add(time.Duration(idx)*time.Second))
+				w, err := SetIfAbsent(dir, rd)
+				out <- outcome{idx: idx, written: w, err: err}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		close(out)
+
+		winner := -1
+		wins := 0
+		for o := range out {
+			must(t, o.err)
+			if o.written {
+				wins++
+				winner = o.idx
+			}
+		}
+		if wins != 1 {
+			t.Fatalf("%d callers wrote, want exactly 1", wins)
+		}
+		m, err := Read(dir)
+		must(t, err)
+		wantAt := t0.Add(time.Duration(winner) * time.Second)
+		if got := m["gh:acme:race"]; !got.At.Equal(wantAt) {
+			t.Fatalf("stored reading At=%v, want winner %d At=%v", got.At, winner, wantAt)
+		}
+		raw, err := os.ReadFile(file(dir))
+		must(t, err)
+		if n := bytes.Count(raw, []byte("\n")); n != 1 {
+			t.Fatalf("%d lines written, want 1", n)
+		}
+	})
+}

@@ -880,3 +880,44 @@ func TestDigestOptionsCarryTheManualReadings(t *testing.T) {
 		t.Fatalf("a corrupt store: lookup %v, warning %q", opts.Manual != nil, warn)
 	}
 }
+
+// A carried-over reading whose Text hash came from a different-text job-board
+// copy surfaces in jobview.ManualTriage as stale (text_changed) and is ignored
+// by manualReadingSet.value so it never affects ranking until re-triaged.
+func TestCarriedTextChangedReadingIsStaleInViewAndIgnoredForRanking(t *testing.T) {
+	copyP := rtPosting("dc:dice:1", "Inference Engineer")
+	copyP.Description = "Abbreviated job-board summary of inference role."
+	survP := rtPosting("gh:acme:1", "Inference Engineer")
+	survP.Description = rtDesc
+	survRec := ledger.Record{Key: survP.Key, Status: posting.Digested, Posting: survP}
+
+	carried := manualtriage.Reading{
+		Key:    survP.Key,
+		Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+		Model:  rtSonnet,
+		At:     jobsT0,
+		Text:   manualtriage.TextSHA256(copyP),
+		Prompt: strings.Repeat("b", 64),
+	}
+	set := &manualReadingSet{m: map[posting.Key]manualtriage.Reading{survP.Key: carried}}
+
+	mt := set.view(survRec)
+	if mt == nil {
+		t.Fatal("view returned nil for carried stale reading")
+	}
+	if mt.Current {
+		t.Fatalf("view.Current = true, want false: %+v", mt)
+	}
+	if mt.StaleReason != string(manualtriage.TextChanged) {
+		t.Fatalf("view.StaleReason = %q, want %q", mt.StaleReason, manualtriage.TextChanged)
+	}
+	if mt.Model != rtSonnet || mt.Slots["role_fit"] != "strong_fit" {
+		t.Fatalf("view did not preserve reading details: %+v", mt)
+	}
+
+	for _, slot := range []string{"role_fit", "seniority", "sponsorship", "work_mode"} {
+		if v, ok := set.value(survRec, slot); ok || v != "" {
+			t.Fatalf("value(%q) = (%q, %v), want (\"\", false) for carried TextChanged reading", slot, v, ok)
+		}
+	}
+}
