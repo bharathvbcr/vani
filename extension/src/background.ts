@@ -84,13 +84,12 @@ const INGEST_CALL_MS = 40_000;
 export const SIMILAR_MS = 10_000;
 
 const SIMILAR_KEY = "vani.similarCache";
-/** Replies of the meaning check, kept for the same labels on the next Fill (simcache.ts), in chrome.storage.session so a stopped worker keeps them. Exported for the tests to clear. */
-export const similarCache = createSimilarCache(Date.now, undefined, undefined, chrome.storage.session
-  ? {
-      load: async () => (await chrome.storage.session!.get(SIMILAR_KEY))[SIMILAR_KEY],
-      save: entries => chrome.storage.session!.set({ [SIMILAR_KEY]: entries }),
-    }
-  : undefined);
+/** Replies of the meaning check, kept in memory only (simcache.ts). Exported for the tests to clear. */
+export const similarCache = createSimilarCache(Date.now);
+// Drop any entries an earlier build persisted in chrome.storage.session so serialized request texts never linger there.
+try {
+  void chrome.storage?.session?.remove?.(SIMILAR_KEY)?.catch?.(() => undefined);
+} catch { /* session storage unavailable */ }
 
 /** The meaning check's calls by frame, with what answered each and the Mac app's own time for it, until that frame's fill
  *  report takes them (ms.similar). The page never supplies or sees these. */

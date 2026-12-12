@@ -25,7 +25,7 @@ public enum Classifier {
         "ssn", "social security", "social insurance", "national insurance", "passport", "tax id", "tin",
         "itin", "ein", "drivers? licen[cs]e", "driving licen[cs]e", "bank", "routing", "iban", "swift",
         "account number", "credit card", "debit card", "card number", "cvv", "cvc", "expiry", "expiration",
-        "date of birth", "birth date", "birthdate", "dob", "password", "passcode", "pin", "captcha",
+        "date of birth", "birth date", "birthdate", "birthday", "birth day", "dob", "password", "passcode", "pin", "captcha",
         "security question", "mother s maiden", "maiden name", "one time code", "verification code",
     ]
     private static let selfIDWords = [
