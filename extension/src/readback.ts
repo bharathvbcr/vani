@@ -89,6 +89,25 @@ export function fileAttached(el: Element, expected: ExpectedFile): boolean {
   return hasUploadedPreview(el);
 }
 
+/**
+ * Whether a drafted field (data-vani-draft) still holds its draft: the person edited it, so it is theirs to keep, or it reads the
+ * draft's expected value (DRAFT_VALUE_ATTR, else data-vani-draft-text). undefined: the field carries no draft. The one rule for
+ * "the draft owns this field", used by readback here and by Fill (fill.ts draftOwns) to tell a live draft from one the page reverted.
+ */
+export function draftHeld(ref: FieldRef, userEdited: ElementSetLike = userEditedDrafts): boolean | undefined {
+  const el = ref.els[0];
+  if (!el || el.getAttribute("data-vani-draft") !== "1") return undefined;
+  if (isDraftUserEdited(ref, userEdited)) return true;
+  const draftValueRaw = el.getAttribute(DRAFT_VALUE_ATTR);
+  if (draftValueRaw !== null) {
+    const want = parseDraftValue(draftValueRaw);
+    return want !== null && sameValues(readRefValue(ref), want);
+  }
+  const want = el.getAttribute("data-vani-draft-text") ?? "";
+  const now = ref.widget === "contenteditable" ? (el.textContent ?? "") : ((el as HTMLInputElement).value ?? "");
+  return now === want;
+}
+
 /** Pure pre-submit write readback check across scanned form refs. */
 export function evaluateWrites(
   refs: readonly FieldRef[],
@@ -98,20 +117,9 @@ export function evaluateWrites(
   for (const ref of refs) {
     const el = ref.els[0];
     if (!el) continue;
-    if (el.getAttribute("data-vani-draft") === "1") {
-      if (isDraftUserEdited(ref, userEdited)) {
-        out.push({ label: ref.info.label, held: true });
-        continue;
-      }
-      const draftValueRaw = el.getAttribute(DRAFT_VALUE_ATTR);
-      if (draftValueRaw !== null) {
-        const want = parseDraftValue(draftValueRaw);
-        out.push({ label: ref.info.label, held: want !== null && sameValues(readRefValue(ref), want) });
-        continue;
-      }
-      const want = el.getAttribute("data-vani-draft-text") ?? "";
-      const now = ref.widget === "contenteditable" ? (el.textContent ?? "") : ((el as HTMLInputElement).value ?? "");
-      out.push({ label: ref.info.label, held: now === want });
+    const drafted = draftHeld(ref, userEdited);
+    if (drafted !== undefined) {
+      out.push({ label: ref.info.label, held: drafted });
       continue;
     }
     const mark = el.getAttribute("data-vani-file");
