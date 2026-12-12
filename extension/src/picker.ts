@@ -389,7 +389,10 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
 }
 
 // Auto-boot when loaded in the extension tab (picker.html).
-if (typeof document !== "undefined" && typeof chrome !== "undefined" && chrome?.runtime?.sendMessage) {
+// popup.ts imports buildPickerPath from this module, so the boot must key on the page actually being picker.html:
+// any other page that happens to have a #mode-resume element must not start a picker.
+const onPickerPage = typeof window !== "undefined" && /\/picker\.html$/.test(window.location?.pathname ?? "");
+if (onPickerPage && typeof document !== "undefined" && typeof chrome !== "undefined" && chrome?.runtime?.sendMessage) {
   if (document.getElementById("mode-resume")) {
     void initPicker({
       doc: document,
