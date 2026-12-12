@@ -23,7 +23,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
-	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 )
 
 // A board that listed fewer jobs than it counts (workday.Stats.Short) carries
@@ -86,7 +85,6 @@ func TestAdapterStatsReachTheBoardFetch(t *testing.T) {
 		"dice repeats only": {diceFetch(dice.Stats{Listed: 9, Read: 9, Repeated: 2, Searches: []dice.SearchNote{{Term: "x", Counted: 9, Read: 9, Repeated: 2}}}), boardFetch{}},
 		"adzuna windowed":   {adzunaFetch(adzuna.Stats{Listed: 40, Windowed: true}), boardFetch{Windowed: true}},
 		"adzuna whole":      {adzunaFetch(adzuna.Stats{Listed: 40}), boardFetch{}},
-		"ziprecruiter":      {zipRecruiterFetch(ziprecruiter.Stats{Listed: 30, Matched: 900, Windowed: true}), boardFetch{Windowed: true}},
 		"remoteok":          {remoteOKFetch(remoteok.Stats{Listed: 98, Windowed: true}), boardFetch{Windowed: true}},
 		"rippling":          {ripplingFetch(rippling.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
 		"workable":          {workableFetch(workable.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},

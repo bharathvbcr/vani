@@ -398,3 +398,70 @@ func mustWrite(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 }
+
+func TestOnDemandBoardBatchSerializationAndAttribution(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	hmBatch := Batch{
+		V: Version, ReceivedAt: now, ATS: posting.Himalayas, Token: "himalayas", Company: "Himalayas",
+		Page: Page{URL: "https://himalayas.app/jobs", Title: "Himalayas"},
+		Jobs: []Job{{
+			Key:        "hm:himalayas:acme:ml-engineer",
+			Title:      "ML Engineer",
+			Company:    "Acme",
+			Location:   "Worldwide",
+			URL:        "https://himalayas.app/companies/acme/jobs/ml-engineer",
+			ApplyURL:   "https://himalayas.app/companies/acme/jobs/ml-engineer?utm_source=api",
+			Remote:     true,
+			Department: "Engineering",
+			Snippet:    "Build models",
+			Posted:     "2026-12-10T00:00:00Z",
+		}},
+	}
+	dcBatch := Batch{
+		V: Version, ReceivedAt: now, ATS: posting.Dice, Token: "dice", Company: "Dice",
+		Page: Page{URL: "https://www.dice.com/jobs", Title: "Dice"},
+		Jobs: []Job{{
+			Key:     "dc:dice:46f0d513-ff59-4049-b4ab-9b45d8002fbe",
+			Title:   "Staff Engineer",
+			Company: "Globex",
+			URL:     "https://www.dice.com/job-detail/46f0d513-ff59-4049-b4ab-9b45d8002fbe",
+			Snippet: "Full description",
+		}},
+	}
+	if _, err := Write(dir, hmBatch); err != nil {
+		t.Fatalf("write hm batch: %v", err)
+	}
+	if _, err := Write(dir, dcBatch); err != nil {
+		t.Fatalf("write dc batch: %v", err)
+	}
+	var got []posting.Posting
+	rep, err := Drain(context.Background(), dir, 10, func(b Batch) error {
+		got = append(got, b.Postings()...)
+		return nil
+	})
+	if err != nil || rep.Folded != 2 || len(got) != 2 {
+		t.Fatalf("drain: rep=%+v err=%v got=%d", rep, err, len(got))
+	}
+	if got[0].Key != "hm:himalayas:acme:ml-engineer" || got[0].ATS != posting.Himalayas ||
+		got[0].ApplyURL != "https://himalayas.app/companies/acme/jobs/ml-engineer?utm_source=api" || !got[0].Remote {
+		t.Errorf("hm posting = %+v", got[0])
+	}
+	if src := posting.SourceOf(got[1].Key); src.Name != "Dice" || src.Note == "" {
+		t.Errorf("dc attribution = %+v, want Dice with AI note", src)
+	}
+
+	// Reject malformed on-demand batches and forged keys on page batches.
+	badBatches := map[string]Batch{
+		"unsupported ats": {V: Version, ReceivedAt: now, ATS: posting.Greenhouse, Token: "acme", Jobs: []Job{job(1)}},
+		"key on pg batch": {V: Version, ReceivedAt: now, Token: "acme-scrape", Jobs: []Job{{Key: "dc:dice:1", Title: "A", URL: "https://a.example/1"}}},
+		"missing key":     {V: Version, ReceivedAt: now, ATS: posting.Dice, Token: "dice", Jobs: []Job{{Title: "A", URL: "https://www.dice.com/job-detail/1"}}},
+		"wrong ats key":   {V: Version, ReceivedAt: now, ATS: posting.Dice, Token: "dice", Jobs: []Job{{Key: "hm:himalayas:a:b", Title: "A", URL: "https://www.dice.com/job-detail/1"}}},
+		"bad apply_url":   {V: Version, ReceivedAt: now, ATS: posting.Himalayas, Token: "himalayas", Jobs: []Job{{Key: "hm:himalayas:a:b", Title: "A", URL: "https://himalayas.app/companies/a/jobs/b", ApplyURL: "javascript:alert(1)"}}},
+	}
+	for name, b := range badBatches {
+		if err := b.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}

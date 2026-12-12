@@ -791,7 +791,7 @@ func drainInbox(ctx context.Context, led ledger.Ledger, stateDir string, protect
 	var keys []posting.Key
 	rep, err := inbox.Drain(ctx, filepath.Join(stateDir, inbox.Dir), inboxDrainLimit, func(b inbox.Batch) error {
 		ps := b.Postings()
-		board := sources.Board{ATS: posting.Page, Token: b.Token, Company: b.Company}
+		board := sources.Board{ATS: b.BoardATS(), Token: b.Token, Company: b.Company}
 		sum, err := rec.ReconcilePartial(ctx, board, ps, now())
 		if err != nil {
 			return fmt.Errorf("fold batch: %w", err)

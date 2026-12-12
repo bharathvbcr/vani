@@ -108,7 +108,7 @@ func scrapeClockEvidence(all []ledger.Record, now time.Time) clockEvidence {
 	var far int
 	var farNewest time.Time
 	for _, r := range all {
-		if !posting.IsScrapeKey(r.Key) {
+		if !posting.IsStalenessKey(r.Key) {
 			continue
 		}
 		t := r.LastEvent
@@ -150,7 +150,7 @@ func ExpireScrapes(ctx context.Context, l ledger.Ledger, now time.Time, opt Scra
 	all := l.All()
 	var open []ledger.Record
 	for _, r := range all {
-		if !closed(r.Status) && posting.IsScrapeKey(r.Key) {
+		if !closed(r.Status) && posting.IsStalenessKey(r.Key) {
 			open = append(open, r)
 		}
 	}

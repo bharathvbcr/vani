@@ -20,7 +20,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
-	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
 	"github.com/bharathvbcr/Vani/internal/sources/amazon"
 	"github.com/bharathvbcr/Vani/internal/sources/apple"
 	"github.com/bharathvbcr/Vani/internal/sources/ashby"
@@ -29,14 +28,12 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/bamboohr"
 	"github.com/bharathvbcr/Vani/internal/sources/breezy"
 	"github.com/bharathvbcr/Vani/internal/sources/deshaw"
-	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
 	"github.com/bharathvbcr/Vani/internal/sources/feed"
 	"github.com/bharathvbcr/Vani/internal/sources/gem"
 	"github.com/bharathvbcr/Vani/internal/sources/google"
 	"github.com/bharathvbcr/Vani/internal/sources/greenhouse"
 	"github.com/bharathvbcr/Vani/internal/sources/hibob"
-	"github.com/bharathvbcr/Vani/internal/sources/himalayas"
 	"github.com/bharathvbcr/Vani/internal/sources/hirehive"
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
 	"github.com/bharathvbcr/Vani/internal/sources/jibe"
@@ -57,7 +54,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/tiktok"
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
-	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -470,17 +466,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return pipeline.BoardCounts{}, err
 	}
 	srcs[posting.SmartRecruiters] = sr
-	// ZipRecruiter's search serves at most 30 rows, so its listing is a window
-	// (ziprecruiter.Stats.Windowed): the report carries that to reconcileBoard.
-	zr, err := ziprecruiter.NewWith(d, ziprecruiter.Options{
-		Report: func(b sources.Board, st ziprecruiter.Stats) { w.noteBoardFetch(b, zipRecruiterFetch(st)) },
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.ZipRecruiter] = zr
 	// Remote OK's one page of recent jobs is a window (remoteok.Stats.Windowed),
-	// carried to reconcileBoard the same way.
+	// carried to reconcileBoard the same way. Himalayas (hm), Dice (dc),
+	// Adzuna (ad) and ZipRecruiter (zr) are not polled on a schedule; hm/dc/ad
+	// are fetched on demand via `vani boards fetch`, and zr via browser ingest.
 	ro, err := remoteok.NewWith(d, remoteok.Options{
 		Report: func(b sources.Board, st remoteok.Stats) { w.noteBoardFetch(b, remoteOKFetch(st)) },
 	})
@@ -488,38 +477,6 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return pipeline.BoardCounts{}, err
 	}
 	srcs[posting.RemoteOK] = ro
-	// Dice is SmartRecruiters' shape over MCP: a get_job_details call per new
-	// posting, bounded the same way (stored postings reused, listed rows
-	// prefiltered, at most dice.MaxDetails calls a board a run), and a window
-	// when the board limits it by age (dice.Stats.Windowed).
-	dc, err := dice.NewWith(d, dice.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st dice.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			if line := diceShortLine(b, st); line != "" {
-				w.warnf("%s", line)
-			}
-			w.noteBoardFetch(b, diceFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Dice] = dc
-	// Adzuna is read with the owner's own app id and key (adzunaCredentials:
-	// environment, else the login Keychain), and its listing is a window when
-	// the board limits it by age (adzuna.Stats.Windowed).
-	adz, err := adzuna.NewWith(d, adzuna.Options{
-		Credentials: w.adzunaCredentials,
-		Stored:      storedFor,
-		Report:      func(b sources.Board, st adzuna.Stats) { w.noteBoardFetch(b, adzunaFetch(st)) },
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Adzuna] = adz
 	// Oracle HCM costs a detail request per posting too, bounded the same way.
 	oc, err := oraclehcm.NewWith(d, oraclehcm.Options{
 		Stored:   storedFor,
@@ -1264,11 +1221,7 @@ func apiSources(d egress.Doer) map[posting.ATS]sources.Source {
 		posting.Manatal:         manatal.New(d),
 		posting.TikTok:          tiktok.New(d),
 		posting.TalentBrew:      talentbrew.New(d),
-		posting.Himalayas:       himalayas.New(d),
 		posting.RemoteOK:        remoteok.New(d),
-		posting.ZipRecruiter:    ziprecruiter.New(d),
-		posting.Adzuna:          adzuna.New(d),
-		posting.Dice:            dice.New(d),
 		posting.Feed:            feed.New(d),
 	}
 }

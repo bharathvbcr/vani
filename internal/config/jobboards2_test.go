@@ -9,7 +9,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
-	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 )
 
 // ZipRecruiter is a job board read through its MCP server: a fixed host and
@@ -31,15 +30,11 @@ func TestZipRecruiterBoard(t *testing.T) {
 		b    sources.Board
 		want string
 	}{
-		"other token":       {with(zr, func(b *sources.Board) { b.Token = "zip" }), "must be ziprecruiter"},
-		"no search":         {with(zr, func(b *sources.Board) { b.Search = "" }), "needs at least one search"},
-		"unknown filter":    {with(zr, func(b *sources.Board) { b.Filters["salary_min"] = []string{"100000"} }), "not one of"},
-		"bad country":       {with(zr, func(b *sources.Board) { b.Filters["country"] = []string{"GB"} }), "country"},
-		"two locations":     {with(zr, func(b *sources.Board) { b.Filters["location"] = []string{"Austin, TX", "Dallas, TX"} }), "location"},
-		"bad posted":        {with(zr, func(b *sources.Board) { b.Filters["posted_within_days"] = []string{"0"} }), "posted_within_days"},
-		"bad location type": {with(zr, func(b *sources.Board) { b.Filters["location_type"] = []string{"moon"} }), "location_type"},
-		"host":              {with(zr, func(b *sources.Board) { b.Host = "evil.example.com" }), "host applies"},
-		"max postings":      {with(zr, func(b *sources.Board) { b.MaxPostings = 10 }), "applies to wd, oc, ad, dc and hm only"},
+		"other token":    {with(zr, func(b *sources.Board) { b.Token = "zip" }), "must be ziprecruiter"},
+		"no search":      {with(zr, func(b *sources.Board) { b.Search = "" }), "needs at least one search"},
+		"unknown filter": {with(zr, func(b *sources.Board) { b.Filters["salary_min"] = []string{"100000"} }), "not one of"},
+		"host":           {with(zr, func(b *sources.Board) { b.Host = "evil.example.com" }), "host applies"},
+		"max postings":   {with(zr, func(b *sources.Board) { b.MaxPostings = 10 }), "applies to wd, oc, ad, dc and hm only"},
 	} {
 		if err := ValidBoard(bad.b); err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Errorf("%s: got %v, want an error containing %q", name, err, bad.want)
@@ -54,9 +49,8 @@ func TestZipRecruiterBoard(t *testing.T) {
 // is written out there; it must be the adapter's own.
 func TestJobBoardFilterKeysMatchTheirAdapters(t *testing.T) {
 	for ats, want := range map[posting.ATS][]string{
-		posting.ZipRecruiter: ziprecruiter.FilterKeys,
-		posting.Dice:         dice.FilterKeys,
-		posting.Adzuna:       adzuna.FilterKeys,
+		posting.Dice:   dice.FilterKeys,
+		posting.Adzuna: adzuna.FilterKeys,
 	} {
 		got := slices.Clone(sources.FilterKeys[ats])
 		w := slices.Clone(want)

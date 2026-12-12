@@ -261,9 +261,9 @@ func TestShapeFailures(t *testing.T) {
 	}
 }
 
-// Jobs closing mid-walk leave an empty trailing page just shy of totalCount:
-// within 1% shortfall (at least 1) is kept; anything larger or a non-empty
-// repeating page is still ErrShape.
+// Himalayas documents totalCount as approximate: an empty trailing page
+// (page > 1) within approxShortfall (20% or one page) is kept; severe
+// truncation or a non-empty repeating page is still ErrShape.
 func TestSmallShortfallOnEmptyTrailingPage(t *testing.T) {
 	serve := func(total, listed int, trailingDup bool) *srctest.Doer {
 		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
@@ -284,13 +284,17 @@ func TestSmallShortfallOnEmptyTrailingPage(t *testing.T) {
 			return srctest.Reply{Status: 200, Body: []byte(page(total, rows))}, true
 		})
 	}
-	// 2 missing of 205 (within shortfall(205)=2): kept.
+	// 2 missing of 205: kept.
 	if got, err := withDoer(serve(205, 203, false)).List(context.Background(), board); err != nil || len(got) != 203 {
 		t.Fatalf("2 missing of 205: got %d postings, err %v; want 203", len(got), err)
 	}
-	// 3 missing of 205 (past shortfall(205)=2): ErrShape.
-	if _, err := withDoer(serve(205, 202, false)).List(context.Background(), board); !errors.Is(err, ErrShape) {
-		t.Fatalf("3 missing of 205: err = %v, want ErrShape", err)
+	// 15 missing of 205 (approximate totalCount drift within approxShortfall(205)=41): kept.
+	if got, err := withDoer(serve(205, 190, false)).List(context.Background(), board); err != nil || len(got) != 190 {
+		t.Fatalf("15 missing of 205: got %d postings, err %v; want 190", len(got), err)
+	}
+	// 42 missing of 205 (past approxShortfall(205)=41): ErrShape.
+	if _, err := withDoer(serve(205, 163, false)).List(context.Background(), board); !errors.Is(err, ErrShape) {
+		t.Fatalf("42 missing of 205: err = %v, want ErrShape", err)
 	}
 	// Duplicate non-empty trailing page even when within shortfall: ErrShape.
 	if _, err := withDoer(serve(205, 203, true)).List(context.Background(), board); !errors.Is(err, ErrShape) {
@@ -499,12 +503,12 @@ func TestDroppingTotalCountDoesNotTruncate(t *testing.T) {
 				return srctest.Reply{Status: 200, Body: []byte(page(total, rowsRange(start, end)))}, true
 			})
 		}
-		// 203 of 205 read (within shortfall(205)=2) with trailing totalCount dropped to 0: kept.
+		// 203 of 205 read (within approxShortfall(205)=41) with trailing totalCount dropped to 0: kept.
 		if got, err := withDoer(serve(203, 0)).List(context.Background(), board); err != nil || len(got) != 203 {
 			t.Fatalf("within shortfall: got %d postings, err %v; want 203", len(got), err)
 		}
-		// 202 of 205 read (past shortfall(205)=2) with trailing totalCount dropped to 202: ErrShape.
-		if _, err := withDoer(serve(202, 202)).List(context.Background(), board); !errors.Is(err, ErrShape) {
+		// 163 of 205 read (past approxShortfall(205)=41) with trailing totalCount dropped to 163: ErrShape.
+		if _, err := withDoer(serve(163, 163)).List(context.Background(), board); !errors.Is(err, ErrShape) {
 			t.Fatalf("past shortfall: err = %v, want ErrShape", err)
 		}
 	})
@@ -587,5 +591,91 @@ func TestValidGUIDTrimmedBeforeDedup(t *testing.T) {
 	got, err := withDoer(d).List(context.Background(), board)
 	if err != nil || len(got) != 25 {
 		t.Fatalf("got %d postings, err %v; want 25 distinct", len(got), err)
+	}
+}
+
+func TestOptionalAPIKey(t *testing.T) {
+	const secret = "hml_test_secret_token_12345"
+	var gotAuth []string
+	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+		return srctest.Reply{Status: 200, Body: []byte(page(1, []string{row("1")}))}, true
+	})
+
+	// With API key: sends Authorization: Bearer <key>.
+	s, err := NewWith(d, Options{
+		APIKey: func(context.Context) (string, error) { return "  " + secret + "\n", nil },
+		Wait:   func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("with key: got %d, err %v", len(got), err)
+	}
+	if len(gotAuth) != 1 || gotAuth[0] != "Bearer "+secret {
+		t.Fatalf("Authorization headers = %v, want [Bearer %s]", gotAuth, secret)
+	}
+
+	// Empty API key: sends keyless request (no Authorization header).
+	gotAuth = nil
+	s2, err := NewWith(d, Options{
+		APIKey: func(context.Context) (string, error) { return "", nil },
+		Wait:   func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s2.List(context.Background(), board); err != nil || len(got) != 1 {
+		t.Fatalf("empty key: got %d, err %v", len(got), err)
+	}
+	if len(gotAuth) != 1 || gotAuth[0] != "" {
+		t.Fatalf("empty key sent Authorization = %v, want empty", gotAuth)
+	}
+
+	// Malformed API key: refused without sending requests or echoing the key.
+	for name, bad := range map[string]string{
+		"whitespace": "hml_bad key",
+		"control":    "hml_bad\x00key",
+		"too long":   "hml_" + strings.Repeat("x", maxAPIKey),
+	} {
+		t.Run(name, func(t *testing.T) {
+			called := false
+			dBad := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+				called = true
+				return srctest.Reply{}, false
+			})
+			sb, _ := NewWith(dBad, Options{
+				APIKey: func(context.Context) (string, error) { return bad, nil },
+				Wait:   func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+			})
+			_, err := sb.List(context.Background(), board)
+			if !errors.Is(err, ErrBadAPIKey) {
+				t.Fatalf("err = %v, want ErrBadAPIKey", err)
+			}
+			if called {
+				t.Fatal("sent a request with a malformed API key")
+			}
+			if strings.Contains(err.Error(), bad) {
+				t.Fatalf("error leaked malformed key: %v", err)
+			}
+		})
+	}
+
+	// Transport error containing the key: scrubbed before returning.
+	dErr := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Err: fmt.Errorf("transport failed with %s", secret)}, true
+	})
+	se, _ := NewWith(dErr, Options{
+		APIKey: func(context.Context) (string, error) { return secret, nil },
+		Wait:   func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+	})
+	_, err = se.List(context.Background(), board)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaked API key: %v", err)
 	}
 }

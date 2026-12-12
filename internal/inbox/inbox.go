@@ -91,14 +91,18 @@ type Page struct {
 	Title string `json:"title,omitempty"`
 }
 
-// Job is one scraped job. Snippet is untrusted page text.
+// Job is one scraped or on-demand fetched job. Snippet is untrusted page text.
 type Job struct {
-	Title    string `json:"title"`
-	Company  string `json:"company,omitempty"`
-	Location string `json:"location,omitempty"`
-	URL      string `json:"url"`
-	Snippet  string `json:"snippet,omitempty"`
-	Posted   string `json:"posted,omitempty"`
+	Key        posting.Key `json:"key,omitempty"`
+	Title      string      `json:"title"`
+	Company    string      `json:"company,omitempty"`
+	Location   string      `json:"location,omitempty"`
+	URL        string      `json:"url"`
+	ApplyURL   string      `json:"apply_url,omitempty"`
+	Remote     bool        `json:"remote,omitempty"`
+	Department string      `json:"department,omitempty"`
+	Snippet    string      `json:"snippet,omitempty"`
+	Posted     string      `json:"posted,omitempty"`
 }
 
 // Request is the JSON `vani jobs ingest --json` reads on stdin.
@@ -175,6 +179,8 @@ func (p Page) check(saveSearch bool) error {
 func (r Request) Validate() (jobs []Job, duplicates int, rejected []Rejection) {
 	seen := map[string]bool{}
 	for i, j := range r.Jobs {
+		// Stdin requests are browser scrapes (pg); never accept forged keys.
+		j.Key = ""
 		v, reason := checkJob(j)
 		if reason != "" {
 			rejected = append(rejected, Rejection{Index: i, Reason: reason})
@@ -193,9 +199,13 @@ func (r Request) Validate() (jobs []Job, duplicates int, rejected []Rejection) {
 // checkJob returns the job as it is spooled (trimmed, canonical URL) or the
 // reason it is refused.
 func checkJob(j Job) (Job, string) {
+	j.Key = posting.Key(strings.TrimSpace(string(j.Key)))
 	j.Title, j.Company, j.Location = strings.TrimSpace(j.Title), strings.TrimSpace(j.Company), strings.TrimSpace(j.Location)
-	j.URL, j.Posted = strings.TrimSpace(j.URL), strings.TrimSpace(j.Posted)
+	j.URL, j.ApplyURL = strings.TrimSpace(j.URL), strings.TrimSpace(j.ApplyURL)
+	j.Department, j.Posted = strings.TrimSpace(j.Department), strings.TrimSpace(j.Posted)
 	switch {
+	case len(j.Key) > MaxTitle:
+		return Job{}, fmt.Sprintf("key exceeds %d bytes", MaxTitle)
 	case j.Title == "":
 		return Job{}, "title is required"
 	case len(j.Title) > MaxTitle:
@@ -204,14 +214,24 @@ func checkJob(j Job) (Job, string) {
 		return Job{}, fmt.Sprintf("company exceeds %d bytes", MaxCompany)
 	case len(j.Location) > MaxLocation:
 		return Job{}, fmt.Sprintf("location exceeds %d bytes", MaxLocation)
+	case len(j.Department) > MaxLocation:
+		return Job{}, fmt.Sprintf("department exceeds %d bytes", MaxLocation)
 	case j.URL == "":
 		return Job{}, "url is required"
 	case len(j.URL) > MaxURL:
 		return Job{}, fmt.Sprintf("url exceeds %d bytes", MaxURL)
+	case len(j.ApplyURL) > MaxURL:
+		return Job{}, fmt.Sprintf("apply_url exceeds %d bytes", MaxURL)
 	case len(j.Snippet) > MaxSnippet:
 		return Job{}, fmt.Sprintf("snippet exceeds %d bytes", MaxSnippet)
 	case len(j.Posted) > MaxPosted:
 		return Job{}, fmt.Sprintf("posted exceeds %d bytes", MaxPosted)
+	}
+	if j.ApplyURL != "" {
+		u, err := url.Parse(j.ApplyURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+			return Job{}, "apply_url is not http(s)"
+		}
 	}
 	canon, err := posting.CanonicalURL(j.URL)
 	if err != nil {
@@ -225,16 +245,35 @@ func checkJob(j Job) (Job, string) {
 }
 
 // Batch is one spooled file: the request's validated jobs, when they were
-// received, and the board they fold under. Token is the pg board token
+// received, and the board they fold under. ATS is empty or posting.Page for
+// browser scrapes, or posting.Himalayas / posting.Dice / posting.Adzuna for
+// on-demand job board fetches (`vani boards fetch`). Token is the board token
 // (a lower-case slug), Company the fallback for a job with no company.
 type Batch struct {
-	V          int       `json:"v"`
-	ReceivedAt time.Time `json:"received_at"`
-	Token      string    `json:"token"`
-	Company    string    `json:"company,omitempty"`
-	Page       Page      `json:"page"`
-	SaveSearch bool      `json:"save_search,omitempty"`
-	Jobs       []Job     `json:"jobs"`
+	V          int         `json:"v"`
+	ReceivedAt time.Time   `json:"received_at"`
+	ATS        posting.ATS `json:"ats,omitempty"`
+	Token      string      `json:"token"`
+	Company    string      `json:"company,omitempty"`
+	Page       Page        `json:"page"`
+	SaveSearch bool        `json:"save_search,omitempty"`
+	Jobs       []Job       `json:"jobs"`
+}
+
+// BoardATS returns the batch's ATS, defaulting to posting.Page when empty.
+func (b Batch) BoardATS() posting.ATS {
+	if b.ATS == "" {
+		return posting.Page
+	}
+	return b.ATS
+}
+
+func validBatchATS(a posting.ATS) bool {
+	switch a {
+	case "", posting.Page, posting.Himalayas, posting.Dice, posting.Adzuna:
+		return true
+	}
+	return false
 }
 
 var tokenRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -250,6 +289,8 @@ func (b Batch) Validate() error {
 	switch {
 	case b.V != Version:
 		return fmt.Errorf("batch version %d, want %d", b.V, Version)
+	case !validBatchATS(b.ATS):
+		return fmt.Errorf("batch ats %q is not supported", b.ATS)
 	case !ValidToken(b.Token):
 		return errors.New("batch token is not a slug")
 	case b.ReceivedAt.IsZero():
@@ -262,33 +303,59 @@ func (b Batch) Validate() error {
 	if err := b.Page.check(false); err != nil {
 		return err
 	}
-	seen := map[string]bool{}
+	ats := b.BoardATS()
+	prefix := string(ats) + ":" + b.Token + ":"
+	seenURL := map[string]bool{}
+	seenKey := map[posting.Key]bool{}
 	for i, j := range b.Jobs {
 		v, reason := checkJob(j)
 		if reason != "" {
 			return fmt.Errorf("job %d: %s", i, reason)
 		}
-		if v.URL != j.URL || seen[v.URL] {
+		if v.URL != j.URL || seenURL[v.URL] {
 			return fmt.Errorf("job %d: url is not canonical or repeats an earlier job", i)
 		}
-		seen[v.URL] = true
+		seenURL[v.URL] = true
+		if ats == posting.Page {
+			if v.Key != "" {
+				return fmt.Errorf("job %d: key is not allowed on a page batch", i)
+			}
+		} else {
+			if v.Key == "" || v.Key.ATS() != ats || !strings.HasPrefix(string(v.Key), prefix) || len(string(v.Key)) == len(prefix) {
+				return fmt.Errorf("job %d: key does not match batch board %s/%s", i, ats, b.Token)
+			}
+			if seenKey[v.Key] {
+				return fmt.Errorf("job %d: key repeats an earlier job", i)
+			}
+			seenKey[v.Key] = true
+		}
 	}
 	return nil
 }
 
-// Postings turns the batch into ledger postings, each keyed
-// posting.PageKey(Token, url) so a repeat of one URL is one record. SeenAt is
-// when the batch was received; PostedAt is set only from an RFC 3339 `posted`.
+// Postings turns the batch into ledger postings. Browser-scraped batches key
+// each job with posting.PageKey(Token, url); on-demand job-board batches keep
+// the adapter's attributed key, ATS, ApplyURL, Remote and Department. SeenAt
+// is when the batch was received; PostedAt is set only from an RFC 3339
+// `posted`.
 func (b Batch) Postings() []posting.Posting {
+	ats := b.BoardATS()
 	out := make([]posting.Posting, 0, len(b.Jobs))
 	for _, j := range b.Jobs {
-		key, err := posting.PageKey(b.Token, j.URL)
-		if err != nil {
+		key := j.Key
+		if ats == posting.Page {
+			var err error
+			key, err = posting.PageKey(b.Token, j.URL)
+			if err != nil {
+				continue
+			}
+		} else if key == "" || key.ATS() != ats {
 			continue
 		}
 		p := posting.Posting{
-			Key: key, ATS: posting.Page, Company: j.Company, Title: j.Title, Location: j.Location,
-			URL: j.URL, Description: j.Snippet, SeenAt: b.ReceivedAt,
+			Key: key, ATS: ats, Company: j.Company, Title: j.Title, Location: j.Location,
+			Remote: j.Remote, Department: j.Department,
+			URL: j.URL, ApplyURL: j.ApplyURL, Description: j.Snippet, SeenAt: b.ReceivedAt,
 		}
 		if p.Company == "" {
 			p.Company = b.Company
