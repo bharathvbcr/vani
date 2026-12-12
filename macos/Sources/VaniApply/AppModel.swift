@@ -23,6 +23,8 @@ final class AppModel {
     /// The last failed action, shown as an alert.
     var actionError: String?
     var notice: String?
+    /// True when `bank.pre-import.json` is available in the store folder for one-click restore.
+    private(set) var hasPreImportBackup = false
     /// The sidebar's selection: Home at launch; a notification click sets it to
     /// Jobs.
     var pane: Pane? = .home
@@ -465,6 +467,7 @@ final class AppModel {
             activityStamp = nil
             activity = []
             storeError = nil
+            hasPreImportBackup = store.hasPreImportBackup()
             if let problem = draftSettingsProblem { actionError = problem }
             Task { await self.refreshActivity(store) }
         } catch {
@@ -649,10 +652,24 @@ final class AppModel {
         }
     }
 
-    func importBank(from url: URL) async {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
+    struct PendingImport: Equatable, Sendable {
+        let fileName: String
+        let currentAnswerCount: Int
+        let incomingAnswerCount: Int
+        let droppedSecretCount: Int
+        let baseRev: Int
+        let bank: Bank
+    }
+
+    /// Read and validate an import file off the main actor without modifying the store.
+    /// Returns nil and sets `actionError` when the file is unreadable, oversized, or invalid.
+    func prepareImport(from url: URL) async -> PendingImport? {
+        let currentCount = snapshot.bank.answers.count
+        let baseRev = snapshot.rev
+        let fileName = url.lastPathComponent
+        let result = await BlockingWork.run { () throws -> BankValidator.Result in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             switch PathProbe.leaf(url) {
             case .regular(let bytes) where bytes > Int64(Limits.maxBankBytes):
                 throw BankError("bank file is larger than \(Limits.maxBankBytes) bytes")
@@ -662,15 +679,114 @@ final class AppModel {
                 break
             }
             let data = try Data(contentsOf: url)
-            let checked = try BankValidator.validate(json: data)
-            let imported = checked.bank
-            let droppedSecret = checked.droppedSecret
-            if await change(.import, counts: ["answers": imported.answers.count, "droppedSecret": droppedSecret], { $0 = imported }) {
-                notice = "Imported \(imported.answers.count) answers" + (droppedSecret > 0 ? "; dropped \(droppedSecret) secret-looking answers." : ".")
-            }
-        } catch {
-            actionError = "Import refused: \(error)"
+            return try BankValidator.validate(json: data)
         }
+        switch result {
+        case let .success(checked):
+            return PendingImport(
+                fileName: fileName,
+                currentAnswerCount: currentCount,
+                incomingAnswerCount: checked.bank.answers.count,
+                droppedSecretCount: checked.droppedSecret,
+                baseRev: baseRev,
+                bank: checked.bank
+            )
+        case let .failure(error):
+            actionError = "Import refused: \(error)"
+            return nil
+        }
+    }
+
+    /// Commit a previously validated import: saves a pre-import backup copy in the store folder,
+    /// replaces `bank.json` under the store lock with revision checking, and logs the import.
+    @discardableResult
+    func commitImport(_ pending: PendingImport) async -> Bool {
+        guard let store, storeError == nil else {
+            actionError = storeError ?? "The answer bank is unavailable."
+            return false
+        }
+        let previous = activityStamp
+        let result = await BlockingWork.run { () throws -> (ReplaceResult, BankStore.ActivityStamp, [ActivityEntry]?) in
+            let replaced = try store.replaceWithBackup(bank: pending.bank, baseRev: pending.baseRev)
+            if case .stored = replaced {
+                try? store.log(ActivityEntry(source: .app, event: .import, counts: [
+                    "answers": pending.incomingAnswerCount,
+                    "droppedSecret": pending.droppedSecretCount,
+                ]))
+            }
+            let stamp = store.activityStamp()
+            let entries: [ActivityEntry]? = stamp == previous ? nil : (try? store.recentActivity())
+            return (replaced, stamp, entries)
+        }
+        switch result {
+        case let .success((.stored(snap, _), stamp, entries)):
+            bankGeneration += 1
+            if snap.rev >= snapshot.rev {
+                snapshot = snap
+                if stamp != activityStamp, let entries {
+                    activityStamp = stamp
+                    activity = entries
+                }
+            }
+            hasPreImportBackup = true
+            notice = "Imported \(pending.incomingAnswerCount) answers" + (pending.droppedSecretCount > 0 ? "; dropped \(pending.droppedSecretCount) secret-looking answers." : ".")
+            return true
+        case let .success((.conflict(current), _, _)):
+            bankGeneration += 1
+            if current.rev >= snapshot.rev {
+                snapshot = current
+            }
+            actionError = "The answer bank changed in another browser while you were confirming. Import again to review the updated count."
+            return false
+        case let .failure(error):
+            bankGeneration += 1
+            actionError = String(describing: error)
+            return false
+        }
+    }
+
+    /// Restore the answer bank saved immediately before the last import.
+    @discardableResult
+    func restorePreImportBackup() async -> Bool {
+        guard let store, storeError == nil else {
+            actionError = storeError ?? "The answer bank is unavailable."
+            return false
+        }
+        let previous = activityStamp
+        let result = await BlockingWork.run { () throws -> (Snapshot, BankStore.ActivityStamp, [ActivityEntry]?) in
+            let snap = try store.restorePreImportBackup()
+            try? store.log(ActivityEntry(source: .app, event: .import, counts: [
+                "answers": snap.bank.answers.count,
+                "restored": 1,
+            ]))
+            let stamp = store.activityStamp()
+            let entries: [ActivityEntry]? = stamp == previous ? nil : (try? store.recentActivity())
+            return (snap, stamp, entries)
+        }
+        switch result {
+        case let .success((snap, stamp, entries)):
+            bankGeneration += 1
+            if snap.rev >= snapshot.rev {
+                snapshot = snap
+                if stamp != activityStamp, let entries {
+                    activityStamp = stamp
+                    activity = entries
+                }
+            }
+            hasPreImportBackup = false
+            let count = snap.bank.answers.count
+            notice = "Restored \(count) answer\(count == 1 ? "" : "s") from the previous bank."
+            return true
+        case let .failure(error):
+            bankGeneration += 1
+            actionError = "Restore failed: \(error)"
+            return false
+        }
+    }
+
+    func importBank(from url: URL) async {
+        guard let pending = await prepareImport(from: url) else { return }
+        await commitImport(pending)
     }
 
     func exportData() -> Data? {

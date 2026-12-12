@@ -157,6 +157,16 @@ describe("edit modal mutation error handling", () => {
   });
 });
 
+/** Del asks first (#modal-confirm); accept it and let the delete run. */
+async function confirmDelete(e: Env, del: Any): Promise<void> {
+  const pending = del.onclick();
+  await settle(5);
+  expect(e.el("#modal-confirm").open).toBe(true);
+  e.el("#modal-confirm-ok").onclick();
+  await pending;
+  await settle();
+}
+
 describe("delete answer mutation error handling", () => {
   test("keeps row visible, skips toast, shows dismissible #answers-error with Retry, and succeeds on retry", async () => {
     const e = await boot(makeBank([makeAnswer("city", "San Francisco")]));
@@ -164,8 +174,7 @@ describe("delete answer mutation error handling", () => {
 
     e.setHandler("deleteAnswer", async () => ({ error: "disk full" }));
     const { del } = rowButtons(e, 0);
-    await del.onclick();
-    await settle();
+    await confirmDelete(e, del);
 
     expect(e.el("#answers").kids.length).toBe(1);
     expect(e.el("#toast").textContent).not.toBe("Answer deleted.");
@@ -192,8 +201,7 @@ describe("delete answer mutation error handling", () => {
   test("dismiss button hides #answers-error", async () => {
     const e = await boot(makeBank([makeAnswer("city", "San Francisco")]));
     e.setHandler("deleteAnswer", async () => ({ error: "boom" }));
-    await rowButtons(e, 0).del.onclick();
-    await settle();
+    await confirmDelete(e, rowButtons(e, 0).del);
     expect(e.el("#answers-error").hidden).toBe(false);
     e.el("#answers-error-dismiss").onclick();
     expect(e.el("#answers-error").hidden).toBe(true);

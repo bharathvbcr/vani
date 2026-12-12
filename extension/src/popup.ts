@@ -1,6 +1,6 @@
 // Popup: act on the current page and manage saved answers.
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
-import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
+import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, parseBank, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
@@ -447,9 +447,15 @@ function render(): void {
     del.disabled = deletingKeys.has(a.key);
     del.onclick = async () => {
       if (!bankReady || del.disabled || deletingKeys.has(a.key)) return;
-      if (confirm(`Forget "${a.key}"?`)) {
-        await runDeleteAnswer(a.key, del);
-      }
+      const ok = await openConfirmModal({
+        title: "Forget Saved Answer?",
+        message: `Forget "${a.key}"? Future forms will leave this question blank until you answer it again.`,
+        confirmLabel: "Forget Answer",
+        destructive: true,
+        trigger: del,
+      });
+      if (!ok) return;
+      await runDeleteAnswer(a.key, del);
     };
 
     act.append(copy, edit, del);
@@ -500,6 +506,56 @@ async function runDeleteAnswer(key: string, triggerBtn?: HTMLButtonElement | nul
     if (triggerBtn) triggerBtn.disabled = false;
     if (retryBtn) retryBtn.disabled = false;
   }
+}
+
+// --- interactive confirm modal --------------------------------------------------------
+
+interface ConfirmModalOptions {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  destructive?: boolean;
+  trigger?: HTMLElement | null;
+}
+
+/** Resolves the pending openConfirmModal() promise; set only while the dialog is open. */
+let confirmResolve: ((confirmed: boolean) => void) | null = null;
+let confirmAnswer = false;
+
+const confirmModal = createModalController($("#modal-confirm") as HTMLDialogElement, {
+  onClose: () => {
+    const resolve = confirmResolve;
+    confirmResolve = null;
+    resolve?.(confirmAnswer);
+  },
+});
+
+function finishConfirm(confirmed: boolean): void {
+  if (!confirmResolve) return;
+  confirmAnswer = confirmed;
+  confirmModal.close();
+}
+
+$("#modal-confirm-ok").onclick = () => finishConfirm(true);
+$("#modal-confirm-cancel").onclick = () => finishConfirm(false);
+$("#modal-confirm-close").onclick = () => finishConfirm(false);
+
+/** One confirmation at a time: a second request declines the first. Escape and backdrop clicks decline. */
+function openConfirmModal(opts: ConfirmModalOptions): Promise<boolean> {
+  if (confirmResolve) finishConfirm(false);
+  ($("#modal-confirm-title") as HTMLElement).textContent = opts.title;
+  ($("#modal-confirm-body") as HTMLElement).textContent = opts.message;
+  const okBtn = $<HTMLButtonElement>("#modal-confirm-ok");
+  okBtn.textContent = opts.confirmLabel;
+  okBtn.className = opts.destructive === false ? "primary" : "danger";
+  confirmAnswer = false;
+  return new Promise<boolean>(resolve => {
+    confirmResolve = resolve;
+    confirmModal.open({
+      initialFocus: $<HTMLButtonElement>("#modal-confirm-cancel"),
+      fallbackFocus: () => opts.trigger ?? null,
+    });
+  });
 }
 
 // --- interactive edit modal -----------------------------------------------------------
@@ -2385,9 +2441,35 @@ $("#import").onchange = async ev => {
   const file = input.files?.[0];
   input.value = "";
   if (!file) return;
-  if (!confirm("Replace all saved answers with this file?")) return;
+  let json: string;
+  let parsed: ReturnType<typeof parseBank>;
   try {
-    const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json: await file.text() });
+    if (file.size > MAX_BANK_BYTES) {
+      throw new Error(`bank file is larger than ${MAX_BANK_BYTES} bytes`);
+    }
+    json = await file.text();
+    parsed = parseBank(json);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    status(`Import refused: ${msg}`);
+    toast("Import refused");
+    return;
+  }
+  const currentCount = current ? Object.keys(current.answers).length : 0;
+  const incomingCount = Object.keys(parsed.bank.answers).length;
+  const droppedNote = parsed.droppedSecret > 0
+    ? ` ${parsed.droppedSecret} secret-looking ${parsed.droppedSecret === 1 ? "entry" : "entries"} will be dropped.`
+    : "";
+  const ok = await openConfirmModal({
+    title: "Replace Saved Answers?",
+    message: `"${file.name}" has ${incomingCount} ${incomingCount === 1 ? "answer" : "answers"} and will replace your ${currentCount} current ${currentCount === 1 ? "answer" : "answers"}.${droppedNote}`,
+    confirmLabel: "Replace Bank",
+    destructive: true,
+    trigger: $("#import-btn"),
+  });
+  if (!ok) return;
+  try {
+    const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json });
     status(r.error ? `Import refused: ${r.error}` : `Imported ${r.answers} answers` + (r.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : "."));
     toast(r.error ? "Import refused" : `Imported ${r.answers} answers!`);
     await refresh();

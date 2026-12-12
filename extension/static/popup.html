@@ -1153,6 +1153,13 @@
     gap: 8px;
     margin-top: 16px;
   }
+  .modal-confirm-body {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
 
   /* Contextual inline error banners (modals, answers tab, settings card) */
   .inline-error {
@@ -1769,6 +1776,21 @@
       <div class="modal-actions">
         <button id="modal-add-cancel" type="button">Cancel</button>
         <button id="modal-add-save" type="button" class="primary"><span class="lbl">Add to Bank</span></button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Interactive Modal: Confirm Action -->
+  <dialog id="modal-confirm" class="modal-overlay" role="alertdialog" aria-modal="true" aria-labelledby="modal-confirm-title" aria-describedby="modal-confirm-body">
+    <div class="modal-card">
+      <div class="modal-title">
+        <span id="modal-confirm-title">Confirm Action</span>
+        <button type="button" id="modal-confirm-close" class="sm" aria-label="Close" style="border:none; background:transparent;">✕</button>
+      </div>
+      <div id="modal-confirm-body" class="modal-confirm-body"></div>
+      <div class="modal-actions">
+        <button type="button" id="modal-confirm-cancel">Cancel</button>
+        <button type="button" id="modal-confirm-ok" class="danger">Confirm</button>
       </div>
     </div>
   </dialog>
