@@ -158,6 +158,16 @@ type Match struct {
 	Thin bool
 }
 
+// DupPoolReport holds per-pool counts for a pool-aware duplicate-vector warm
+// (WarmDupPools). Scored + Cached + Failed + Skipped covers the distinct
+// postings attributed to that pool.
+type DupPoolReport struct {
+	Scored  int `json:"scored"`
+	Cached  int `json:"cached"`
+	Failed  int `json:"failed"`
+	Skipped int `json:"skipped"`
+}
+
 // Report says what a Warm call did. Scored + Cached + Rescored + Failed +
 // Skipped covers the distinct postings it was given.
 type Report struct {
@@ -169,6 +179,11 @@ type Report struct {
 	Unavailable bool   // the embedding model was unavailable
 	Canceled    bool   // the context ended before the run did
 	Err         string // first problem, empty when none
+
+	// Pool-aware duplicate-vector warm counts (WarmDupPools). Nil for regular
+	// semantic matching warms and single-slice WarmDupVectors calls.
+	EmployerPool *DupPoolReport
+	BoardPool    *DupPoolReport
 
 	// The chunk-vector log (vectors.go). None of these changes how a posting is
 	// counted above: a posting whose vectors could not be used is embedded.

@@ -466,3 +466,69 @@ func TestJobJSONOmitsSemanticWhenUnknown(t *testing.T) {
 		t.Errorf("job JSON %s", raw)
 	}
 }
+
+func TestSemanticWarmDupVectorsJSONAndBoardShare(t *testing.T) {
+	_, state := semanticSetup(t)
+	var seeds []insightSeed
+	for i := 0; i < 6; i++ {
+		seeds = append(seeds, insightSeed{
+			key:     fmt.Sprintf("gh:acme:emp-%d", i),
+			company: "Acme",
+			title:   fmt.Sprintf("Employer Role %d", i),
+			status:  posting.Explained,
+			desc:    fmt.Sprintf("Employer description %d for Go systems", i),
+			posted:  daysAgo(2),
+			seenAgo: time.Duration(i+1) * time.Hour,
+		})
+	}
+	for i := 0; i < 6; i++ {
+		seeds = append(seeds, insightSeed{
+			key:     fmt.Sprintf("dc:acme:board-%d", i),
+			company: "Acme",
+			title:   fmt.Sprintf("Board Role %d", i),
+			status:  posting.Digested,
+			desc:    fmt.Sprintf("Board description %d for Go systems", i),
+			posted:  daysAgo(2),
+			seenAgo: time.Duration(i+1) * time.Hour,
+		})
+	}
+	seedInsight(t, state, seeds...)
+
+	// Flag validation errors.
+	mustCode(t, 2, "semantic", "warm", "--dup-vectors", "--board-share", "5")
+	mustCode(t, 2, "semantic", "warm", "--dup-vectors", "--board-share", "95")
+	mustCode(t, 2, "semantic", "warm", "--board-share", "50") // missing --dup-vectors
+
+	// Regular semantic warm --json must omit employer_pool and board_pool.
+	regOut, _ := mustCode(t, 0, "semantic", "warm", "--max", "2", "--json")
+	if strings.Contains(regOut, "employer_pool") || strings.Contains(regOut, "board_pool") {
+		t.Errorf("regular semantic warm --json unexpectedly included pool fields: %s", regOut)
+	}
+
+	// --dup-vectors --max 4 --board-share 25 --json => 1 board, 3 employer.
+	out, _ := mustCode(t, 0, "semantic", "warm", "--dup-vectors", "--max", "4", "--board-share", "25", "--json")
+	var reply semanticWarmReply
+	if err := json.Unmarshal([]byte(out), &reply); err != nil {
+		t.Fatalf("unmarshal --json reply: %v\n%s", err, out)
+	}
+	if reply.Limit != 4 || !reply.Report.Ran || reply.Report.Scored != 4 || reply.Report.Skipped != 8 {
+		t.Fatalf("unexpected totals: %+v", reply)
+	}
+	if reply.Report.EmployerPool == nil || reply.Report.BoardPool == nil {
+		t.Fatalf("expected employer_pool and board_pool in --dup-vectors --json: %s", out)
+	}
+	if reply.Report.BoardPool.Scored != 1 || reply.Report.BoardPool.Skipped != 5 {
+		t.Errorf("board pool = %+v, want scored=1 skipped=5", *reply.Report.BoardPool)
+	}
+	if reply.Report.EmployerPool.Scored != 3 || reply.Report.EmployerPool.Skipped != 3 {
+		t.Errorf("employer pool = %+v, want scored=3 skipped=3", *reply.Report.EmployerPool)
+	}
+
+	// Text output on a second run shows cached + newly embedded per-pool counts.
+	textOut, _ := mustCode(t, 0, "semantic", "warm", "--dup-vectors", "--max", "4")
+	for _, want := range []string{"scored 4, cached 4, failed 0, skipped 4", "employer: scored 2, cached 3, failed 0, skipped 1", "board: scored 2, cached 1, failed 0, skipped 3"} {
+		if !strings.Contains(textOut, want) {
+			t.Errorf("text output %q missing %q", textOut, want)
+		}
+	}
+}

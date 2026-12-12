@@ -339,6 +339,56 @@ func TestDupWarmDocsInterleavesAndSortsLargeLedger(t *testing.T) {
 	}
 }
 
+func TestDupWarmPoolsSorts50kNewestFirst(t *testing.T) {
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	const n = 50000
+	recs := make([]ledger.Record, n)
+	wantEmp, wantBoard := 0, 0
+	for i := 0; i < n; i++ {
+		k := posting.Key(fmt.Sprintf("gh:acme:%05d", i))
+		st := posting.Live
+		if i%5 == 0 {
+			k = posting.Key(fmt.Sprintf("dc:acme:%05d", i))
+			st = posting.Digested
+			wantBoard++
+		} else {
+			wantEmp++
+		}
+		recs[i] = ledger.Record{
+			Key:       k,
+			Status:    st,
+			FirstSeen: base.Add(time.Duration(i) * time.Second),
+			Posting:   posting.Posting{Key: k, Company: "Acme", Title: "Engineer", Description: "desc"},
+		}
+	}
+	start := time.Now()
+	emp, board := dupWarmPools(recs)
+	elapsed := time.Since(start)
+	if len(emp) != wantEmp || len(board) != wantBoard {
+		t.Fatalf("got emp=%d board=%d, want emp=%d board=%d", len(emp), len(board), wantEmp, wantBoard)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("dupWarmPools on %d records took %v (expected O(n log n))", n, elapsed)
+	}
+	// Ascending FirstSeen input must be reversed to strictly newest-first in both pools.
+	if emp[0].Key != "gh:acme:49999" || emp[len(emp)-1].Key != "gh:acme:00001" {
+		t.Errorf("employer order endpoints = %q .. %q", emp[0].Key, emp[len(emp)-1].Key)
+	}
+	if board[0].Key != "dc:acme:49995" || board[len(board)-1].Key != "dc:acme:00000" {
+		t.Errorf("board order endpoints = %q .. %q", board[0].Key, board[len(board)-1].Key)
+	}
+	for i := 1; i < len(emp); i++ {
+		if emp[i-1].Key <= emp[i].Key {
+			t.Fatalf("employer pool out of newest-first order at %d: %q <= %q", i, emp[i-1].Key, emp[i].Key)
+		}
+	}
+	for i := 1; i < len(board); i++ {
+		if board[i-1].Key <= board[i].Key {
+			t.Fatalf("board pool out of newest-first order at %d: %q <= %q", i, board[i-1].Key, board[i].Key)
+		}
+	}
+}
+
 func TestWarmDupVectorsCachesAllDigestedBoardUnderBudget(t *testing.T) {
 	const (
 		nEmployer = 2000
