@@ -23,20 +23,34 @@ const (
 	GradeYes   = 2
 )
 
+// SignalKind identifies how a training label was produced.
+type SignalKind string
+
+const (
+	// SignalJudged is an audit or manual judgment.
+	SignalJudged SignalKind = "judged"
+	// SignalMark is an explicit owner mark (saved, applied, or hidden).
+	SignalMark SignalKind = "mark"
+	// SignalPassed is a shown posting left unmarked.
+	SignalPassed SignalKind = "passed"
+)
+
 // Target is one posting's training label.
 type Target struct {
 	Grade int
 	// Judged is true when Grade is an audit judgment (feedback), the ground
 	// truth the fit is evaluated on, rather than a mark or an impression.
 	Judged bool
+	// Signal identifies whether this label came from a judgment, an explicit
+	// mark, or a passed impression.
+	Signal SignalKind
 	// Scores are Score's parts as the owner saw them: when judged, or when a
 	// surface last showed the posting. Nil means none were recorded and the
 	// caller scores the posting now.
 	Scores *feedback.Scores
 	// Source and PSelect are the audit's sampling stratum and inclusion
 	// probability of a judgment (eval.Entry). A judgment drawn by the audit has
-	// both; a manual one, a mark and an impression have neither, and train at
-	// weight 1.
+	// both; a manual one, a mark and an impression have neither.
 	Source  string
 	PSelect float64
 }
@@ -63,6 +77,20 @@ func StratumOf(source string) string {
 		return StratumDropped
 	}
 	return ""
+}
+
+// CellOf maps an audit source to its post-stratification cell, matching
+// eval.AuditCell and internal/eval/droprecall.go: score deciles ("decile:*")
+// group under eval.CellKept, each drop class ("dropped:*") and any other
+// sampled stratum stays its own cell, and unsampled sources return "".
+func CellOf(source string) string {
+	if !Sampled(source) {
+		return ""
+	}
+	if strings.HasPrefix(source, "decile:") {
+		return eval.CellKept
+	}
+	return source
 }
 
 // checkInclusion validates a label's sampling: a sampled one needs PSelect in
@@ -193,7 +221,7 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 			}
 			continue
 		}
-		t := Target{Judged: true, Scores: scores(k), Source: e.Source, PSelect: e.PSelect}
+		t := Target{Judged: true, Signal: SignalJudged, Scores: scores(k), Source: e.Source, PSelect: e.PSelect}
 		switch v {
 		case "yes":
 			t.Grade = GradeYes
@@ -216,10 +244,10 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 		}
 		switch m[k] {
 		case marks.Saved, marks.Applied:
-			out[k] = Target{Grade: GradeYes, Scores: scores(k)}
+			out[k] = Target{Grade: GradeYes, Signal: SignalMark, Scores: scores(k)}
 			c.Saved++
 		case marks.Hidden:
-			out[k] = Target{Grade: GradeNo, Scores: scores(k)}
+			out[k] = Target{Grade: GradeNo, Signal: SignalMark, Scores: scores(k)}
 			c.Hidden++
 		}
 	}
@@ -227,7 +255,7 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 		if _, labelled := out[k]; labelled || m[k] != marks.None || excluded[k] || !passable[k] {
 			continue
 		}
-		out[k] = Target{Grade: GradeNo, Scores: scores(k)}
+		out[k] = Target{Grade: GradeNo, Signal: SignalPassed, Scores: scores(k)}
 		c.Passed++
 	}
 	return out, c, nil

@@ -78,7 +78,9 @@ func TestRankfitFlagsAreChecked(t *testing.T) {
 	setup(t)
 	for _, args := range [][]string{
 		{"--part", "everything"}, {"--holdout", "0"}, {"--holdout", "95"}, {"--lambda", "0"},
-		{"--lambda", "NaN"}, {"--max-pairs", "0"}, {"stray"},
+		{"--lambda", "NaN"}, {"--max-pairs", "0"}, {"--mark-weight", "0"}, {"--mark-weight", "-1"},
+		{"--mark-weight", "NaN"}, {"--passed-weight", "0"}, {"--passed-weight", "-0.5"},
+		{"--passed-weight", "NaN"}, {"stray"},
 	} {
 		mustCode(t, 2, append([]string{"rankfit"}, args...)...)
 	}
@@ -281,7 +283,7 @@ func TestRankfitWeightsFromAuditJudgments(t *testing.T) {
 	mustCode(t, 0, "init")
 	seedJudgments(t, stateDir, 400)
 	o, e := mustCode(t, 0, "rankfit", "--part", "weights")
-	for _, want := range []string{"audit judgments: ", "400 labelled postings with the scores recorded when judged or shown, 0 scored now", "held-out pairwise accuracy: fitted", "held-out pairs", "gain interval (95%, 1000 item resamples): [+", "stratum scored", "stratum dropped", "wrote "} {
+	for _, want := range []string{"audit judgments: ", "400 labelled postings with the scores recorded when judged or shown, 0 scored now", "n_eff ", "held-out pairwise accuracy: fitted", "post-stratified stratum weights", "held-out pairs", "gain interval (95%, 1000 item resamples): [+", "stratum scored", "stratum dropped", "wrote "} {
 		if !strings.Contains(o, want) {
 			t.Errorf("output lacks %q:\n%s", want, o)
 		}
@@ -304,5 +306,36 @@ func TestRankfitWeightsFromAuditJudgments(t *testing.T) {
 	}
 	if s := f.Shares; !(s.Coverage/s.Fit > 0.2/0.3) {
 		t.Errorf("coverage did not gain on fit: %+v", s)
+	}
+}
+
+func TestRankfitPoolCountsMatchesAuditCellModel(t *testing.T) {
+	if got := rankfitPoolCounts(nil, nil); got != nil {
+		t.Fatalf("empty ledger gave %v, want nil", got)
+	}
+	recs := []ledger.Record{
+		{Key: "gh:a:1", Status: posting.Explained},
+		{Key: "gh:a:2", Status: posting.Scored},
+		{Key: "gh:a:1", Status: posting.Explained}, // duplicate key counted once
+		{Key: "gh:a:3", Status: posting.Dropped, Annotations: map[string]string{"drop.reason": "title:exclude_title=intern"}},
+		{Key: "gh:a:4", Status: posting.Dropped, Annotations: map[string]string{"drop.reason": "title:exclude_title=intern"}},
+		{Key: "gh:a:5", Status: posting.Dead},
+		{Key: "gh:a:6", Status: posting.Duplicate},
+		{Key: "gh:a:7", Status: posting.Status("untriaged")},
+	}
+	got := rankfitPoolCounts(recs, nil)
+	if got[eval.CellKept] != 2 {
+		t.Errorf("kept count = %d, want 2 (got %v)", got[eval.CellKept], got)
+	}
+	droppedTotal := 0
+	for k, v := range got {
+		if strings.HasPrefix(k, eval.DroppedPrefix) {
+			droppedTotal += v
+		} else if k != eval.CellKept {
+			t.Errorf("unexpected cell %q: %d", k, v)
+		}
+	}
+	if droppedTotal != 2 {
+		t.Errorf("dropped total = %d, want 2 (got %v)", droppedTotal, got)
 	}
 }
