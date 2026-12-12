@@ -92,11 +92,11 @@ func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) 
 	}
 	title := line(j.Title)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty title", ErrShape)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: empty title", ErrShape))
 	}
 	posted, err := parseDate(strings.TrimSpace(j.DatePosted))
 	if err != nil {
-		return posting.Posting{}, fmt.Errorf("%w: %v", ErrShape, err)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: %v", ErrShape, err))
 	}
 	loc, remote := places(j.JobLocation)
 	remote = remote || strings.EqualFold(strings.TrimSpace(j.JobLocationType), "TELECOMMUTE")

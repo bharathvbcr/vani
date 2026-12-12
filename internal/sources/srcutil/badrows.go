@@ -2,11 +2,40 @@ package srcutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
+
+// ErrBadRow marks a per-row validation error (empty title, invalid URL,
+// unparseable date, invalid key, single-row ID mismatch) that DetailStep may
+// isolate via Rows.Bad when a BadRowSink is active. Transport errors, HTTP 5xx
+// responses, malformed JSON bodies, oversized payloads, and ErrRateLimited must
+// never be wrapped with BadRow.
+var ErrBadRow = errors.New("bad row")
+
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string        { return e.err.Error() }
+func (e badRowError) Unwrap() error        { return e.err }
+func (e badRowError) Is(target error) bool { return target == ErrBadRow }
+
+// BadRow wraps err as an ErrBadRow while preserving err's message and unwrap
+// chain. It returns nil if err is nil and err unchanged if it is already marked
+// as a bad row.
+func BadRow(err error) error {
+	if err == nil || IsBadRow(err) {
+		return err
+	}
+	return badRowError{err: err}
+}
+
+// IsBadRow reports whether err is or wraps ErrBadRow.
+func IsBadRow(err error) bool {
+	return errors.Is(err, ErrBadRow)
+}
 
 // Bad rows. A listing is a list of rows an adapter turns into postings, and
 // one row that cannot become a posting (an empty title, a URL with a bad

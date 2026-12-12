@@ -216,6 +216,9 @@ type Stats struct {
 	// stored one was returned as stored, a new one was left for a later run
 	// like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad rows returned a malformed detail and were skipped via Rows.Bad
+	// (reported to the BadRowSink as a shortfall).
+	Bad int `json:"bad,omitempty"`
 	// Short is the requisitions the board's searches counted and did not list,
 	// within the allowance that keeps a search (shortfall), summed over its
 	// terms and never below zero per term; markers the pages serve are listed
@@ -438,7 +441,7 @@ func (s *source) details(ctx context.Context, b sources.Board, t target, rows []
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %s: %w", rows[i].ID, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -466,22 +469,22 @@ func (s *source) detail(ctx context.Context, b sources.Board, t target, r row, s
 	}
 	d := resp.Items[0]
 	if d.ID.String() != id {
-		return posting.Posting{}, fmt.Errorf("%w: asked for requisition %s, got %q", errShape, id, d.ID.String())
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: asked for requisition %s, got %q", errShape, id, d.ID.String()))
 	}
 	key, err := posting.OracleHCMKey(t.tenant, t.site, id)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	title := srcutil.Title(d.Title)
 	if title == "" {
 		title = srcutil.Title(r.Title)
 	}
 	if title == "" {
-		return posting.Posting{}, errors.New("empty title")
+		return posting.Posting{}, srcutil.BadRow(errors.New("empty title"))
 	}
 	pub := publicURL(t, id)
 	if err := srcutil.CheckURL("job url", pub); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	location := rowLocation(r)
 	if location == "" {

@@ -20,8 +20,8 @@ import (
 //
 // The byte caps below are declared by the seam, derived from what the adapters
 // can emit and not copied from any one of them. A cap under an adapter's own
-// bound refuses rows that adapter lists, and a board whose adapter is in
-// failsBoardOnBadRow then fails whole on one such row. So each cap is the
+// bound refuses rows that adapter lists, skipping them as shortfalls (or
+// failing the board without a BadRowSink). So each cap is the
 // largest legitimate adapter output, with headroom:
 //   - MaxLocation: the largest place count any adapter allows is 50 (ibm
 //     maxCities, talentbrew maxPlaces; workday and oraclehcm allow 20), each

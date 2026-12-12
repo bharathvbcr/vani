@@ -514,3 +514,77 @@ func TestDetailStepCounterTotalsEveryListedRow(t *testing.T) {
 		t.Fatalf("no counter: res=%+v err=%v", res, err)
 	}
 }
+
+func TestDetailStepMatchesSharedErrBadRowByDefault(t *testing.T) {
+	cause := errors.New("invalid url")
+	badErr := BadRow(cause)
+
+	makeStep := func(conc int, errs map[int]error) DetailStep {
+		d, _ := stepOf(20, 20, 0, errs)
+		d.Concurrency = conc
+		d.BadRow = nil // rely on default IsBadRow matching
+		d.Fetch = func(_ context.Context, i int) (*posting.Posting, error) {
+			if err := errs[i]; err != nil {
+				return nil, err
+			}
+			return &posting.Posting{Key: posting.Key(fmt.Sprint("fetched-", i))}, nil
+		}
+		return d
+	}
+
+	for _, conc := range []int{0, 4} {
+		t.Run(fmt.Sprintf("concurrency=%d", conc), func(t *testing.T) {
+			// Without a BadRowSink, BadRow(cause) fails the board with FetchErr.
+			d := makeStep(conc, map[int]error{3: badErr})
+			res, err := d.Run(context.Background())
+			if !errors.Is(err, cause) || !IsBadRow(err) || !strings.HasPrefix(err.Error(), "row 3: ") || res.Bad != 0 {
+				t.Fatalf("without sink: res=%+v err=%v", res, err)
+			}
+
+			// With a BadRowSink, up to MaxGone(20)=2 bad rows are skipped and counted.
+			var sinkCalls []int
+			var sinkFirst []string
+			ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, first string) {
+				sinkCalls = append(sinkCalls, skipped)
+				sinkFirst = append(sinkFirst, first)
+			})
+			ctx, count := CountBadRows(ctx)
+			d = makeStep(conc, map[int]error{3: badErr, 11: badErr})
+			res, err = d.Run(ctx)
+			if err != nil {
+				t.Fatalf("within bound: %v", err)
+			}
+			if res.Bad != 2 || res.Fetched != 18 || len(Postings(res.Slots)) != 18 {
+				t.Fatalf("within bound: %+v", res)
+			}
+			if len(sinkCalls) != 1 || sinkCalls[0] != 2 || sinkFirst[0] != "invalid url" {
+				t.Fatalf("sink got %v %q, want [2] %q", sinkCalls, sinkFirst, "invalid url")
+			}
+			if lc := count(); lc.Total != 20 || lc.Skipped != 2 || !lc.Used {
+				t.Fatalf("CountBadRows = %+v, want Total=20 Skipped=2 Used=true", lc)
+			}
+
+			// Over MaxGone(20)=2 fails the board and reports nothing to the sink.
+			sinkCalls = nil
+			d = makeStep(conc, map[int]error{1: badErr, 5: badErr, 9: badErr})
+			_, err = d.Run(WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+				sinkCalls = append(sinkCalls, skipped)
+			}))
+			if !errors.Is(err, cause) || !IsBadRow(err) || len(sinkCalls) != 0 {
+				t.Fatalf("over bound: err=%v sink=%v", err, sinkCalls)
+			}
+
+			// A non-BadRow error (e.g. HTTP 500) still fails the board even with a sink.
+			sinkCalls = nil
+			boom := errors.New("HTTP 500")
+			d = makeStep(conc, map[int]error{4: boom})
+			_, err = d.Run(WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+				sinkCalls = append(sinkCalls, skipped)
+			}))
+			if !errors.Is(err, boom) || IsBadRow(err) || len(sinkCalls) != 0 {
+				t.Fatalf("non-bad-row error: err=%v sink=%v", err, sinkCalls)
+			}
+		})
+	}
+}
+

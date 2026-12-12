@@ -154,6 +154,9 @@ type Stats struct {
 	// stored one was returned as stored, a new one was left for a later run
 	// like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad rows returned a malformed detail and were skipped via Rows.Bad
+	// (reported to the BadRowSink as a shortfall).
+	Bad int `json:"bad,omitempty"`
 	// Short is the postings the board's queries counted and did not list,
 	// within the allowance that keeps a query (shortfall), summed over its
 	// country queries and never below zero per query. Set only when List
@@ -578,7 +581,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %s: %w", rows[i].ID, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -617,29 +620,29 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, company string
 		return posting.Posting{}, err
 	}
 	if d.ID != r.ID {
-		return posting.Posting{}, fmt.Errorf("%w: details are for posting %q, the listing row named %q", ErrShape, d.ID, r.ID)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: details are for posting %q, the listing row named %q", ErrShape, d.ID, r.ID))
 	}
 	key, err := posting.SmartRecruitersKey(b.Token, r.ID)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	title := line(d.Name)
 	if title == "" {
 		title = line(r.Name)
 	}
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty name", ErrShape)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: empty name", ErrShape))
 	}
 	owner := strings.TrimSpace(d.Company.Identifier)
 	if owner == "" {
 		owner = b.Token
 	}
 	if err := postingPage("postingUrl", d.PostingURL, owner, r.ID); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	if d.ApplyURL != "" {
 		if err := postingPage("applyUrl", d.ApplyURL, owner, r.ID); err != nil {
-			return posting.Posting{}, err
+			return posting.Posting{}, srcutil.BadRow(err)
 		}
 	}
 	// Detail and listing carry the same stamp; the detail's is read, the row's
@@ -650,7 +653,7 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, company string
 	}
 	posted, err := parseStamp(stampText)
 	if err != nil {
-		return posting.Posting{}, fmt.Errorf("%w: %v", ErrShape, err)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: %v", ErrShape, err))
 	}
 	loc := d.Location
 	if placeOf(loc) == "" {

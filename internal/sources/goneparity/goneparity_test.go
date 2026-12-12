@@ -24,15 +24,20 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/apple"
+	"github.com/bharathvbcr/Vani/internal/sources/ashby"
 	"github.com/bharathvbcr/Vani/internal/sources/avature"
+	"github.com/bharathvbcr/Vani/internal/sources/bamboohr"
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
+	"github.com/bharathvbcr/Vani/internal/sources/jobvite"
+	"github.com/bharathvbcr/Vani/internal/sources/meta"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
 	"github.com/bharathvbcr/Vani/internal/sources/rippling"
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/sources/talentbrew"
+	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 )
 
@@ -41,18 +46,21 @@ import (
 type fake struct {
 	name string
 	// build returns the source, its board, and a pointer to the reports seen
-	// (listed, gone) in call order.
+	// (listed, gone, bad) in call order.
 	build func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports)
+	// badRow returns a valid-envelope detail reply with a malformed per-row
+	// field for posting i (triggers srcutil.BadRow).
+	badRow func(t *testing.T, i int) srctest.Reply
 }
 
 type reports struct {
 	mu    sync.Mutex
-	calls [][2]int // listed, gone
+	calls [][3]int // listed, gone, bad
 }
 
-func (r *reports) add(listed, gone int) {
+func (r *reports) add(listed, gone, bad int) {
 	r.mu.Lock()
-	r.calls = append(r.calls, [2]int{listed, gone})
+	r.calls = append(r.calls, [3]int{listed, gone, bad})
 	r.mu.Unlock()
 }
 
@@ -97,12 +105,14 @@ func workdayFake() fake {
 		})
 		s, err := workday.NewWith(d, workday.Options{
 			Stored: func(sources.Board) []posting.Posting { return nil },
-			Report: func(_ sources.Board, st workday.Stats) { rep.add(st.Listed, st.Gone) },
+			Report: func(_ sources.Board, st workday.Stats) { rep.add(st.Listed, st.Gone, st.Bad) },
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s, b, rep
+	}, func(_ *testing.T, i int) srctest.Reply {
+		return ok(fmt.Sprintf(`{"jobPostingInfo":{"jobReqId":"JR%d","title":"T%d","location":"Loc","externalUrl":"javascript:alert(1)","jobDescription":"<p>d</p>"}}`, i, i))
 	}}
 }
 
@@ -156,8 +166,11 @@ func eightfoldFake() fake {
 			raw, _ := json.Marshal(map[string]any{"status": 200, "error": map[string]any{}, "data": data})
 			return srctest.Reply{Status: 200, Body: raw}, true
 		})
-		s := eightfold.NewWith(d, eightfold.Options{Report: func(_ sources.Board, st eightfold.Stats) { rep.add(st.Listed, st.Gone) }, Wait: noWait})
+		s := eightfold.NewWith(d, eightfold.Options{Report: func(_ sources.Board, st eightfold.Stats) { rep.add(st.Listed, st.Gone, st.Bad) }, Wait: noWait})
 		return s, sources.Board{ATS: posting.Eightfold, Token: "microsoft.com", Company: "Microsoft", Host: host, Searches: []string{"t"}}, rep
+	}, func(_ *testing.T, i int) srctest.Reply {
+		id := fmt.Sprint(7000000000 + i)
+		return ok(fmt.Sprintf(`{"status":200,"error":{},"data":{"id":%s,"name":"","publicUrl":"javascript:alert(1)"}}`, id))
 	}}
 }
 
@@ -202,8 +215,18 @@ func appleFake() fake {
 			c["positionId"], c["jobNumber"], c["postingTitle"] = id, id+"-0001", "Role "+id
 			return ok(page(c)), true
 		})
-		s := apple.NewWith(d, apple.Options{Report: func(_ sources.Board, st apple.Stats) { rep.add(st.Listed, st.Gone) }})
+		s := apple.NewWith(d, apple.Options{Report: func(_ sources.Board, st apple.Stats) { rep.add(st.Listed, st.Gone, st.Bad) }})
 		return s, sources.Board{ATS: posting.Apple, Token: "apple", Company: "Apple", Searches: []string{"t"}}, rep
+	}, func(t *testing.T, i int) srctest.Reply {
+		var jd map[string]any
+		if err := json.Unmarshal(read(t, "../apple/testdata/jobsdata.json"), &jd); err != nil {
+			t.Fatal(err)
+		}
+		id := fmt.Sprint(400000000 + i)
+		jd["positionId"], jd["jobNumber"], jd["postingTitle"] = id, id+"-0001", ""
+		doc, _ := json.Marshal(map[string]any{"loaderData": map[string]any{"root": map[string]any{"locale": "en-us"}, "jobDetails": map[string]any{"jobsData": jd}}})
+		lit, _ := json.Marshal(string(doc))
+		return ok(`<html><head><script>window.__staticRouterHydrationData = JSON.parse(` + string(lit) + `);</script></head><body>x</body></html>`)
 	}}
 }
 
@@ -239,13 +262,18 @@ func smartrecruitersFake() fake {
 		})
 		s, err := smartrecruiters.NewWith(d, smartrecruiters.Options{
 			Stored: func(sources.Board) []posting.Posting { return nil },
-			Report: func(_ sources.Board, st smartrecruiters.Stats) { rep.add(st.Listed, st.Gone) },
+			Report: func(_ sources.Board, st smartrecruiters.Stats) { rep.add(st.Listed, st.Gone, st.Bad) },
 			Wait:   noWait,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s, sources.Board{ATS: posting.SmartRecruiters, Token: "ServiceNow", Company: "ServiceNow"}, rep
+	}, func(_ *testing.T, i int) srctest.Reply {
+		id := fmt.Sprint(744000000000 + i)
+		return ok(fmt.Sprintf(`{"id":"%s","name":"","releasedDate":"not-a-date",`+
+			`"postingUrl":"https://jobs.smartrecruiters.com/ServiceNow/%s-r","company":{"identifier":"ServiceNow","name":"ServiceNow"},`+
+			`"jobAd":{"sections":{"jobDescription":{"title":"Job Description","text":"<p>d</p>"}}}}`, id, id))
 	}}
 }
 
@@ -282,17 +310,23 @@ func oracleFake() fake {
 		})
 		s, err := oraclehcm.NewWith(d, oraclehcm.Options{
 			Stored: func(sources.Board) []posting.Posting { return nil },
-			Report: func(_ sources.Board, st oraclehcm.Stats) { rep.add(st.Listed, st.Gone) },
+			Report: func(_ sources.Board, st oraclehcm.Stats) { rep.add(st.Listed, st.Gone, st.Bad) },
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s, sources.Board{ATS: posting.OracleHCM, Token: "jpmc/CX_1001", Company: "JPMorgan Chase", Host: host}, rep
+	}, func(_ *testing.T, _ int) srctest.Reply {
+		return ok(`{"items":[{"Id":"999999999","Title":"T","ExternalDescriptionStr":"<p>d</p>"}]}`)
 	}}
 }
 
 func all() []fake {
 	return []fake{workdayFake(), eightfoldFake(), appleFake(), smartrecruitersFake(), avatureFake(), oracleFake(), talentbrewFake(), ripplingFake(), diceFake()}
+}
+
+func allDetailStep() []fake {
+	return append(all(), ashbyFake(), bamboohrFake(), jobviteFake(), metaFake(), workableFake())
 }
 
 // ---- rippling ----
@@ -325,12 +359,15 @@ func ripplingFake() fake {
 		})
 		s, err := rippling.NewWith(d, rippling.Options{
 			Stored: func(sources.Board) []posting.Posting { return nil },
-			Report: func(_ sources.Board, st rippling.Stats) { rep.add(st.Listed, st.Gone) },
+			Report: func(_ sources.Board, st rippling.Stats) { rep.add(st.Listed, st.Gone, st.Bad) },
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s, sources.Board{ATS: posting.Rippling, Token: "acme", Company: "Acme"}, rep
+	}, func(_ *testing.T, i int) srctest.Reply {
+		id := fmt.Sprintf("j%d", i)
+		return ok(fmt.Sprintf(`{"uuid":%q,"name":"","url":"javascript:alert(1)","createdOn":"2026-10-01T10:00:00Z","companyName":"Acme","workLocations":["Austin, TX"],"department":{"name":"Eng"},"description":{"role":"<p>d</p>"}}`, id))
 	}}
 }
 
@@ -371,13 +408,16 @@ func talentbrewFake() fake {
 		})
 		s, err := talentbrew.NewWith(d, talentbrew.Options{
 			Stored: func(sources.Board) []posting.Posting { return nil },
-			Report: func(_ sources.Board, st talentbrew.Stats) { rep.add(st.Listed, st.Gone) },
+			Report: func(_ sources.Board, st talentbrew.Stats) { rep.add(st.Listed, st.Gone, st.Bad) },
 			Wait:   noWait,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s, sources.Board{ATS: posting.TalentBrew, Token: "intuit", Company: "Intuit", Host: host}, rep
+	}, func(_ *testing.T, i int) srctest.Reply {
+		u := fmt.Sprintf("https://jobs.intuit.com/job/mountain-view/role-%d/27595/%d", i, 102000000000+i)
+		return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"","datePosted":"2026-10-27","description":"<p>d</p>","url":%q}</script></head></html>`, u))
 	}}
 }
 
@@ -418,8 +458,11 @@ func avatureFake() fake {
 			}
 			return ok(strings.Replace(detail, "/13045\"", "/"+idOf(i)+"\"", 1)), true
 		})
-		s := avature.NewWith(d, avature.Options{Report: func(_ sources.Board, st avature.Stats) { rep.add(st.Listed, st.Gone) }, Wait: noWait})
+		s := avature.NewWith(d, avature.Options{Report: func(_ sources.Board, st avature.Stats) { rep.add(st.Listed, st.Gone, st.Bad) }, Wait: noWait})
 		return s, sources.Board{ATS: posting.Avature, Token: "twosigma", Company: "Two Sigma", Host: host, URL: "https://" + host + "/careers/OpenRoles"}, rep
+	}, func(t *testing.T, _ int) srctest.Reply {
+		// Unchanged detail.html keeps canonical /13045, mismatching 14000+i.
+		return ok(string(read(t, "../avature/testdata/detail.html")))
 	}}
 }
 
@@ -518,6 +561,9 @@ func diceFake() fake {
 						text := strings.TrimSuffix(goneText, zero) + g
 						return sse(msg.ID, map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": true}), true
 					}
+					if rp.Header != nil && rp.Header.Get("X-Test-Bad-Row") == "1" {
+						return tool(msg.ID, map[string]any{"skills": []any{}}), true
+					}
 					return rp, true
 				}
 				return tool(msg.ID, map[string]any{"description": "<p>d</p>", "skills": []any{map[string]any{"name": "Go"}}}), true
@@ -526,13 +572,241 @@ func diceFake() fake {
 		})
 		s, err := dice.NewWith(d, dice.Options{
 			Stored: func(sources.Board) []posting.Posting { return nil },
-			Report: func(_ sources.Board, st dice.Stats) { rep.add(st.Listed, st.Gone) },
+			Report: func(_ sources.Board, st dice.Stats) { rep.add(st.Listed, st.Gone, st.Bad) },
 			Wait:   noWait,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s, sources.Board{ATS: posting.Dice, Token: dice.Token, Company: "Dice", Search: "machine learning engineer"}, rep
+	}, func(_ *testing.T, _ int) srctest.Reply {
+		return srctest.Reply{Status: 200, Header: http.Header{"X-Test-Bad-Row": {"1"}}}
+	}}
+}
+
+// ---- ashby (job-board fallback) ----
+
+func ashbyFake() fake {
+	return fake{"ashby", func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports) {
+		rep := &reports{}
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if r.Method == http.MethodGet {
+				// Force job-board GraphQL fallback via 404 on posting API.
+				return srctest.Reply{Status: http.StatusNotFound, Body: []byte(`{"error":"not found"}`)}, true
+			}
+			var req struct {
+				OperationName string         `json:"operationName"`
+				Variables     map[string]any `json:"variables"`
+			}
+			if json.Unmarshal(r.Body, &req) != nil {
+				return srctest.Reply{}, false
+			}
+			switch req.OperationName {
+			case "ApiJobBoardWithTeams":
+				var jobs []map[string]any
+				for i := 0; i < n; i++ {
+					jobs = append(jobs, map[string]any{
+						"id": fmt.Sprintf("job-%d", i), "title": fmt.Sprintf("Role %d", i),
+						"locationName": "Remote", "workplaceType": "Remote",
+					})
+				}
+				raw, _ := json.Marshal(map[string]any{"data": map[string]any{"jobBoard": map[string]any{"teams": []any{}, "jobPostings": jobs}}})
+				return srctest.Reply{Status: 200, Body: raw}, true
+			case "ApiJobPosting":
+				id, _ := req.Variables["jobPostingId"].(string)
+				var i int
+				if _, err := fmt.Sscanf(id, "job-%d", &i); err != nil {
+					return srctest.Reply{}, false
+				}
+				if rp, hit := bad[i]; hit {
+					return rp, true
+				}
+				raw, _ := json.Marshal(map[string]any{"data": map[string]any{"jobPosting": map[string]any{
+					"id": id, "title": fmt.Sprintf("Role %d", i), "isListed": true,
+					"publishedDate": "2026-10-01", "descriptionPlain": "desc",
+					"locationName": "Remote", "workplaceType": "Remote",
+				}}})
+				return srctest.Reply{Status: 200, Body: raw}, true
+			}
+			return srctest.Reply{}, false
+		})
+		s, err := ashby.NewWithForms(d, ashby.FormOptions{
+			Known:        func(posting.Key) (posting.Posting, bool) { return posting.Posting{}, false },
+			Stored:       func(sources.Board) []posting.Posting { return nil },
+			DetailReport: func(_ sources.Board, st srcutil.DetailStats) { rep.add(st.Listed, st.Gone, st.Bad) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, sources.Board{ATS: posting.Ashby, Token: "acme", Company: "Acme"}, rep
+	}, func(_ *testing.T, _ int) srctest.Reply {
+		raw, _ := json.Marshal(map[string]any{"data": map[string]any{"jobPosting": map[string]any{
+			"id": "wrong-id", "title": "Role", "isListed": true,
+			"publishedDate": "2026-10-01", "descriptionPlain": "desc",
+		}}})
+		return srctest.Reply{Status: 200, Body: raw}
+	}}
+}
+
+// ---- bamboohr ----
+
+func bamboohrFake() fake {
+	return fake{"bamboohr", func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports) {
+		rep := &reports{}
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			if u.Path == "/careers/list" {
+				var rows []string
+				for i := 0; i < n; i++ {
+					rows = append(rows, fmt.Sprintf(`{"id":"%d","jobOpeningName":"R%d"}`, 100+i, i))
+				}
+				return ok(fmt.Sprintf(`{"meta":{"totalCount":%d},"result":[%s]}`, n, strings.Join(rows, ","))), true
+			}
+			if strings.HasPrefix(u.Path, "/careers/") && strings.HasSuffix(u.Path, "/detail") {
+				idStr := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/careers/"), "/detail")
+				var id int
+				fmt.Sscan(idStr, &id)
+				i := id - 100
+				if rp, hit := bad[i]; hit {
+					return rp, true
+				}
+				return ok(fmt.Sprintf(`{"result":{"jobOpening":{"jobOpeningShareUrl":"https://acme.bamboohr.com/careers/%d","jobOpeningName":"R%d","description":"<p>d</p>","datePosted":"2026-10-01"}}}`, id, i)), true
+			}
+			return srctest.Reply{}, false
+		})
+		s := bamboohr.NewWith(d, bamboohr.Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st srcutil.DetailStats) { rep.add(st.Listed, st.Gone, st.Bad) },
+			Wait:   noWait,
+		})
+		return s, sources.Board{ATS: posting.BambooHR, Token: "acme", Company: "Acme"}, rep
+	}, func(_ *testing.T, i int) srctest.Reply {
+		return ok(fmt.Sprintf(`{"result":{"jobOpening":{"jobOpeningShareUrl":"https://acme.bamboohr.com/careers/%d","jobOpeningName":"R","description":"<p>d</p>","datePosted":"not-a-date"}}}`, 100+i))
+	}}
+}
+
+// ---- jobvite ----
+
+func jobviteFake() fake {
+	return fake{"jobvite", func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports) {
+		rep := &reports{}
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			switch {
+			case u.Path == "/robots.txt":
+				return ok("User-agent: *\nAllow: /\n"), true
+			case u.Path == "/acme/jobs":
+				var b strings.Builder
+				b.WriteString("<html><body><table>")
+				for i := 0; i < n; i++ {
+					fmt.Fprintf(&b, `<tr><td class="jv-job-list-name"><a href="/acme/job/j%d">R%d</a></td><td class="jv-job-list-location">Remote</td></tr>`, i, i)
+				}
+				b.WriteString("</table></body></html>")
+				return ok(b.String()), true
+			case strings.HasPrefix(u.Path, "/acme/job/j"):
+				var i int
+				fmt.Sscan(strings.TrimPrefix(u.Path, "/acme/job/j"), &i)
+				if rp, hit := bad[i]; hit {
+					return rp, true
+				}
+				return ok(fmt.Sprintf(`<html><body><h2 class="jv-header">R%d</h2><p class="jv-job-detail-meta">Eng<span class='jv-inline-separator'></span>Remote</p><div class="jv-job-detail-description"><p>d</p></div><div class="jv-job-detail-bottom-actions"></div></body></html>`, i)), true
+			}
+			return srctest.Reply{}, false
+		})
+		s, err := jobvite.NewWith(d, jobvite.Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st jobvite.Stats) { rep.add(st.Listed, st.Gone, st.Bad) },
+			Wait:   noWait,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, sources.Board{ATS: posting.Jobvite, Token: "acme", Company: "Acme"}, rep
+	}, func(_ *testing.T, _ int) srctest.Reply {
+		return ok(`<html><body><h2 class="jv-header">R</h2><div class="jv-job-detail-description">   </div><div class="jv-job-detail-bottom-actions"></div></body></html>`)
+	}}
+}
+
+// ---- meta ----
+
+func metaFake() fake {
+	return fake{"meta", func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports) {
+		rep := &reports{}
+		const base = 1000000000
+		var site strings.Builder
+		site.WriteString(`<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&site, `<url><loc>https://%s/profile/job_details/%d/</loc></url>`, meta.Host, base+i)
+		}
+		site.WriteString("</urlset>")
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			switch u.Path {
+			case "/robots.txt":
+				return ok("User-agent: *\nAllow: /\n"), true
+			case "/jobsearch/sitemap.xml":
+				return ok(site.String()), true
+			}
+			idStr := strings.Trim(strings.TrimPrefix(u.Path, "/profile/job_details/"), "/")
+			var id int
+			fmt.Sscan(idStr, &id)
+			i := id - base
+			if i < 0 || i >= n {
+				return srctest.Reply{}, false
+			}
+			if rp, hit := bad[i]; hit {
+				return rp, true
+			}
+			return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"R%d","datePosted":"2026-10-01T00:00:00Z","description":"<p>d</p>"}</script></head></html>`, i)), true
+		})
+		s, err := meta.NewWith(d, meta.Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st meta.Stats) { rep.add(st.Listed, st.Gone, st.Bad) },
+			Wait:   noWait,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, sources.Board{ATS: posting.Meta, Token: "meta", Company: "Meta"}, rep
+	}, func(_ *testing.T, _ int) srctest.Reply {
+		return ok(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"","datePosted":"not-a-date","description":"<p>d</p>"}</script></head></html>`)
+	}}
+}
+
+// ---- workable ----
+
+func workableFake() fake {
+	return fake{"workable", func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports) {
+		rep := &reports{}
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			if u.Path == "/api/v1/widget/accounts/acme" {
+				var rows []string
+				for i := 0; i < n; i++ {
+					rows = append(rows, fmt.Sprintf(`{"title":"R%d","shortcode":"S%d","url":"https://apply.workable.com/acme/j/S%d/"}`, i, i, i))
+				}
+				return ok(fmt.Sprintf(`{"name":"Acme","jobs":[%s]}`, strings.Join(rows, ","))), true
+			}
+			if strings.HasPrefix(u.Path, "/api/v2/accounts/acme/jobs/S") {
+				var i int
+				fmt.Sscan(strings.TrimPrefix(u.Path, "/api/v2/accounts/acme/jobs/S"), &i)
+				if rp, hit := bad[i]; hit {
+					return rp, true
+				}
+				return ok(fmt.Sprintf(`{"shortcode":"S%d","title":"R%d","state":"published","published":"2026-10-01T00:00:00Z","description":"<p>d</p>"}`, i, i)), true
+			}
+			return srctest.Reply{}, false
+		})
+		s, err := workable.NewWith(d, workable.Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st workable.Stats) { rep.add(st.Listed, st.Gone, st.Bad) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, sources.Board{ATS: posting.Workable, Token: "acme", Company: "Acme"}, rep
+	}, func(_ *testing.T, i int) srctest.Reply {
+		return ok(fmt.Sprintf(`{"shortcode":"S%d","title":"R%d","state":"published","published":"not-a-date","description":"<p>d</p>"}`, i, i))
 	}}
 }
 
@@ -656,6 +930,116 @@ func TestReportOnDetailFailureDivergence(t *testing.T) {
 			t.Fatalf("%s: want error", f.name)
 		}
 		t.Logf("%s: Report calls after a 500 detail failure: %v", f.name, r.calls)
+	}
+}
+
+// TestBadRowParity verifies that every DetailStep adapter isolates malformed
+// per-row detail fields via srcutil.ErrBadRow when a BadRowSink is installed,
+// fails closed without a sink or over MaxGone, and never classifies HTTP 500,
+// malformed JSON/HTML bodies, or oversized responses as bad rows.
+func TestBadRowParity(t *testing.T) {
+	const n = 20 // MaxGone(20) == 2
+	for _, f := range allDetailStep() {
+		t.Run(f.name, func(t *testing.T) {
+			t.Run("no_sink_fails", func(t *testing.T) {
+				s, b, rep := f.build(t, n, map[int]srctest.Reply{3: f.badRow(t, 3)})
+				if _, err := s.List(context.Background(), b); err == nil {
+					t.Fatal("1 bad row without BadRowSink must fail the board")
+				}
+				rep.mu.Lock()
+				defer rep.mu.Unlock()
+				for _, c := range rep.calls {
+					if c[2] != 0 {
+						t.Errorf("reported bad=%d without a sink, want 0", c[2])
+					}
+				}
+			})
+
+			t.Run("within_bound_skips", func(t *testing.T) {
+				var mu sync.Mutex
+				var sinkCalls, sinkSkipped int
+				ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+					mu.Lock()
+					sinkCalls++
+					sinkSkipped += skipped
+					mu.Unlock()
+				})
+				ctx, count := srcutil.CountBadRows(ctx)
+				s, b, rep := f.build(t, n, map[int]srctest.Reply{
+					2: f.badRow(t, 2),
+					7: f.badRow(t, 7),
+				})
+				ps, err := s.List(ctx, b)
+				if err != nil {
+					t.Fatalf("2 bad rows of %d failed: %v", n, err)
+				}
+				if len(ps) != n-2 {
+					t.Fatalf("got %d postings, want %d", len(ps), n-2)
+				}
+				if sinkCalls != 1 || sinkSkipped != 2 {
+					t.Fatalf("sink calls=%d skipped=%d, want 1 and 2", sinkCalls, sinkSkipped)
+				}
+				if lc := count(); lc.Total < n || lc.Skipped != 2 || !lc.Used {
+					t.Fatalf("CountBadRows = %+v, want Total>=%d Skipped=2 Used=true", lc, n)
+				}
+				rep.mu.Lock()
+				defer rep.mu.Unlock()
+				if len(rep.calls) != 1 || rep.calls[0][2] != 2 {
+					t.Fatalf("Report calls = %v, want single call with bad=2", rep.calls)
+				}
+			})
+
+			t.Run("over_bound_fails", func(t *testing.T) {
+				var sinkCalls int
+				ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {
+					sinkCalls++
+				})
+				s, b, _ := f.build(t, n, map[int]srctest.Reply{
+					1: f.badRow(t, 1),
+					4: f.badRow(t, 4),
+					9: f.badRow(t, 9),
+				})
+				if _, err := s.List(ctx, b); err == nil {
+					t.Fatal("3 bad rows of 20 (over MaxGone=2) must fail the board")
+				}
+				if sinkCalls != 0 {
+					t.Fatalf("failed board called sink %d times, want 0", sinkCalls)
+				}
+			})
+
+			malformed := ok("{not json <html>")
+			if f.name == "meta" {
+				// Meta treats a page with no JSON-LD script block as gone; a
+				// malformed JSON-LD payload is a board failure.
+				malformed = ok(`<html><head><script type="application/ld+json">{not json</script></head></html>`)
+			}
+			for errName, reply := range map[string]srctest.Reply{
+				"http_500":       {Status: 500, Body: []byte("{}")},
+				"malformed_body": malformed,
+				"oversized_body": ok(strings.Repeat("x", srcutil.MaxBody+1)),
+			} {
+				t.Run("board_failure/"+errName, func(t *testing.T) {
+					var sinkCalls int
+					ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {
+						sinkCalls++
+					})
+					s, b, rep := f.build(t, n, map[int]srctest.Reply{5: reply})
+					if _, err := s.List(ctx, b); err == nil {
+						t.Fatalf("%s must fail the board even with a BadRowSink", errName)
+					}
+					if sinkCalls != 0 {
+						t.Fatalf("%s called sink %d times, want 0", errName, sinkCalls)
+					}
+					rep.mu.Lock()
+					defer rep.mu.Unlock()
+					for _, c := range rep.calls {
+						if c[2] != 0 {
+							t.Errorf("%s counted bad=%d, want 0", errName, c[2])
+						}
+					}
+				})
+			}
+		})
 	}
 }
 
