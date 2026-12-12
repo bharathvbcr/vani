@@ -1590,6 +1590,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	}
 	if !o.demoted && !digestedEmployer {
 		if digestedBoard {
+			if !haveSib && !haveCand && d.opt.CachedVector != nil {
+				keepSemanticReading(want, a.rec.Annotations)
+			}
 			d.digested[i] = digestedCand{
 				haveCand: noted && dup.widen&(widenCompany|widenAgency) == 0 || (!haveSib && haveCand),
 				candJ:    cand.j,
@@ -1749,6 +1752,21 @@ func annotationEvent(now time.Time, a *dupRec, want map[string]string) *ledger.E
 		Annotations: ann, Reason: "near-duplicate annotation"}
 }
 
+// keepSemanticReading copies into want the digested job-board posting's
+// earlier semantic reading (a candidate with no shingle score, from
+// semanticCandidate: dup.candidate_of, dup.cosine, dup.veto), so a semantic
+// search that does not finish this run does not forget it.
+func keepSemanticReading(want, had map[string]string) {
+	if had[AnnDupCandidateOf] == "" || had[AnnDupScore] != "" || had[AnnDupSiblingOf] != "" {
+		return
+	}
+	for _, k := range []string{AnnDupCandidateOf, AnnDupCosine, AnnDupVeto} {
+		if v := had[k]; v != "" {
+			want[k] = v
+		}
+	}
+}
+
 // annotateDigestedSimilarity runs Phase 2 similarity for a non-demoted digested
 // job-board posting i inside the digested similarity budget. It never changes
 // Status from Digested to Duplicate (Rule 7).
@@ -1791,14 +1809,23 @@ func (d *nearDup) annotateDigestedSimilarity(i int) bool {
 		if d.opt.CachedVector == nil {
 			return true
 		}
+		// decide kept the earlier semantic reading in want
+		// (keepSemanticReading): a search that does not finish leaves it, a
+		// finished one replaces or clears it.
 		if d.simOpen || d.digestedSimSpent >= d.digestedSimBudget {
 			d.rep.DigestedSimilaritySkipped++
 			return true
 		}
-		bestJ, bestCos, found, ok := d.semanticCandidate(i)
+		bestJ, bestCos, found, skipped, ok := d.semanticCandidate(i)
 		if !ok {
 			return false
 		}
+		if skipped {
+			return true
+		}
+		delete(want, AnnDupCandidateOf)
+		delete(want, AnnDupCosine)
+		delete(want, AnnDupVeto)
 		if found {
 			want[AnnDupCandidateOf] = string(d.recs[bestJ].rec.Key)
 			want[AnnDupCosine] = strconv.FormatFloat(bestCos, 'f', 3, 64)
@@ -1907,8 +1934,10 @@ func suffixNorms(v []float32) (tail1, tail2 float64) {
 // semanticCandidate searches cached employer vectors for the closest
 // same-country (boardPlaceFit != placeConflict) employer posting to digested
 // job-board posting i. Never invokes the embedder. It returns ok == false when
-// the stage deadline expires during index construction or scan.
-func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, ok bool) {
+// the stage deadline expires during index construction or scan, and skipped
+// when the digested budget stops the search before it finishes (neither is a
+// finished search that found nothing).
+func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, skipped, ok bool) {
 	a := d.recs[i]
 	// The deferred charge is the only one: every budget skip below is taken
 	// when the time so far reaches the budget, so charging that time leaves
@@ -1921,7 +1950,7 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 	}()
 	vecA, hasVec := d.opt.CachedVector(a.rec.Posting.Title, a.sourceDesc())
 	if !hasVec || len(vecA) == 0 {
-		return -1, 0, false, true
+		return -1, 0, false, false, true
 	}
 	if !d.empVecsBuilt {
 		var idx empVecIndex
@@ -1936,11 +1965,11 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 				if d.expired() {
 					d.simOverran = true
 					d.cut = true
-					return -1, 0, false, false
+					return -1, 0, false, false, false
 				}
 				if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
 					d.rep.DigestedSimilaritySkipped++
-					return -1, 0, false, true
+					return -1, 0, false, true, true
 				}
 			}
 			if d.out[j] != nil && d.out[j].demoted {
@@ -1955,11 +1984,11 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 		if d.expired() {
 			d.simOverran = true
 			d.cut = true
-			return -1, 0, false, false
+			return -1, 0, false, false, false
 		}
 		if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
 			d.rep.DigestedSimilaritySkipped++
-			return -1, 0, false, true
+			return -1, 0, false, true, true
 		}
 		d.empVecs = idx
 		d.empVecsBuilt = true
@@ -2008,7 +2037,7 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 	if abortedDeadline {
 		d.simOverran = true
 		d.cut = true
-		return -1, 0, false, false
+		return -1, 0, false, false, false
 	}
 	// A walk that ends without abortedBudget visited every candidate, so its
 	// best is the real best even when the walk itself ran past the budget (as
@@ -2016,9 +2045,9 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 	// annotated, and the spent budget skips the postings after it.
 	if abortedBudget {
 		d.rep.DigestedSimilaritySkipped++
-		return -1, 0, false, true
+		return -1, 0, false, true, true
 	}
-	return bestJ, bestCos, bestJ >= 0, true
+	return bestJ, bestCos, bestJ >= 0, false, true
 }
 
 func dot32(a, b []float32) float64 {

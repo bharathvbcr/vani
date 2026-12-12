@@ -15,6 +15,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/semantic"
 )
 
 // Untriaged open postings always take priority over digested job-board postings
@@ -413,6 +414,86 @@ func TestNearDupDigestedSemanticFindsEmployerSeenLater(t *testing.T) {
 	rep := annotate(t, l, t1.Add(2*time.Hour), NearDupOptions{CachedVector: cached, DigestedSimilarityBudget: time.Minute})
 	if r := rec(t, l, board); r.Annotations[AnnDupCandidateOf] != string(emp) || rep.DigestedSemanticCandidates != 1 {
 		t.Fatalf("candidate %q, want %q; report %+v", r.Annotations[AnnDupCandidateOf], emp, rep)
+	}
+}
+
+// A semantic search that does not finish (the digested budget, or the stage
+// deadline, stops it) leaves the posting's earlier semantic reading as it was;
+// a finished search with no match clears it.
+func TestNearDupDigestedSemanticUnfinishedSearchKeepsEarlierReading(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		jump        time.Duration // at the board posting's own vector read
+		vec         []float32     // the board posting's vector
+		wantKept    bool
+		wantPartial bool
+	}{
+		{"budget cut", 2 * time.Hour, []float32{1, 0, 0}, true, false},
+		{"deadline cut", 200 * time.Hour, []float32{1, 0, 0}, true, true},
+		{"finished, no match", 0, []float32{0, 1, 0}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			emp := ndPut(t, l, boardKey(t, "gh", "emp-1"), "EmpCo", "Role 1", "Austin, TX, USA", words("empword", 80), t0, posting.Digested)
+			b := ndPut(t, l, boardKey(t, "dc", "dice-1"), "StaffingA", "Unmatched A", "Austin, TX, USA", words("dicea", 80), t1, posting.Digested)
+			earlier := map[string]string{AnnDupCandidateOf: string(emp), AnnDupCosine: "0.950", AnnDupVeto: "seniority"}
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: b, Status: posting.Digested, Annotations: earlier, Reason: "test"}); err != nil {
+				t.Fatal(err)
+			}
+			clk := newStepClock()
+			cached := func(title, _ string) ([]float32, bool) {
+				if strings.HasPrefix(title, "Unmatched ") {
+					clk.jump(tc.jump)
+					return tc.vec, true
+				}
+				return []float32{1, 0, 0}, true
+			}
+			rep, err := AnnotateNearDuplicates(ctx, l, t1.Add(time.Hour), NearDupOptions{
+				Deadline:                 100 * time.Hour,
+				DigestedSimilarityBudget: time.Hour,
+				CachedVector:             cached,
+				clock:                    clk.now,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Partial != tc.wantPartial || rep.DigestedSemanticCandidates != 0 {
+				t.Fatalf("report %+v", rep)
+			}
+			got := rec(t, l, b).Annotations
+			for k, v := range earlier {
+				if kept := got[k] == v; kept != tc.wantKept {
+					t.Fatalf("%s = %q, earlier %q, want kept=%v (annotations %v)", k, got[k], v, tc.wantKept, got)
+				}
+			}
+			if !tc.wantKept && (got[AnnDupCandidateOf] != "" || got[AnnDupCosine] != "" || got[AnnDupVeto] != "") {
+				t.Fatalf("finished search with no match left %v", got)
+			}
+		})
+	}
+}
+
+// A new semantic match replaces the earlier reading whole: the earlier
+// candidate's veto does not stay on the new match.
+func TestNearDupDigestedSemanticNewMatchReplacesEarlierVeto(t *testing.T) {
+	l := openLedger(t)
+	old := ndPut(t, l, boardKey(t, "gh", "emp-0"), "OldCo", "Role 0", "Denver, CO, USA", words("oldword", 80), t0, posting.Digested)
+	emp := ndPut(t, l, boardKey(t, "gh", "emp-1"), "EmpCo", "Role 1", "Austin, TX, USA", words("empword", 80), t0.Add(time.Second), posting.Digested)
+	b := ndPut(t, l, boardKey(t, "dc", "dice-1"), "StaffingA", "Unmatched A", "Austin, TX, USA", words("dicea", 80), t1, posting.Digested)
+	earlier := map[string]string{AnnDupCandidateOf: string(old), AnnDupCosine: "0.950", AnnDupVeto: "stale-veto"}
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: b, Status: posting.Digested, Annotations: earlier, Reason: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	cached := func(title, _ string) ([]float32, bool) {
+		if title == "Role 0" {
+			return []float32{0, 1, 0}, true
+		}
+		return []float32{1, 0, 0}, true
+	}
+	rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{CachedVector: cached, DigestedSimilarityBudget: time.Minute})
+	got := rec(t, l, b).Annotations
+	if got[AnnDupCandidateOf] != string(emp) || got[AnnDupCosine] != "1.000" || got[AnnDupVeto] != semantic.JobLexicalVeto("Unmatched A", "Role 1") || got[AnnDupScore] != "" {
+		t.Fatalf("annotations %v, report %+v", got, rep)
 	}
 }
 
