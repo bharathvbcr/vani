@@ -543,6 +543,59 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 			})
 		}
 	})
+	// From PR #362: a job-board posting that arrives after a weakly keyed
+	// employer page with the same tuple and link does not demote that page
+	// (markWeakTwins); wrong-way repair would only reopen it.
+	t.Run("live_job_board_arriving_after_weak_employer_page_does_not_demote_it", func(t *testing.T) {
+		l := openLedger(t)
+		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
+		pg := posting.Posting{
+			Key: posting.Key("pg:acme:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: sharedURL, Description: "d",
+		}
+		jb := dcJob(t, "100", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, acmePageBoard, t0, pg)
+		s := reconcileOne(t, l, dcBoard, t0.Add(time.Hour), jb)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, pg.Key, jb.Key)
+	})
+
+	t.Run("live_job_board_arriving_after_weak_job_board_scrape_still_demotes_it", func(t *testing.T) {
+		l := openLedger(t)
+		liBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"}
+		li := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: sharedURL, Description: "d",
+		}
+		jb := dcJob(t, "100", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, liBoard, t0, li)
+		reconcileOne(t, l, dcBoard, t0.Add(time.Hour), jb)
+		wantLive(t, l, jb.Key)
+		wantDuplicate(t, l, li.Key, jb.Key)
+	})
+
+	t.Run("weak_employer_page_still_folds_onto_live_employer_ats", func(t *testing.T) {
+		l := openLedger(t)
+		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
+		emp := ghJob(t, "12345", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, board, t0, emp)
+
+		pg := posting.Posting{
+			Key: posting.Key("pg:acme:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Platform Lead", Location: "Berlin",
+			URL: sharedURL, Description: "d",
+		}
+		s := reconcileOne(t, l, acmePageBoard, t0.Add(time.Hour), pg)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, pg.Key, emp.Key)
+	})
 }
 
 func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
