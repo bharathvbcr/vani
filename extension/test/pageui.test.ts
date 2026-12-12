@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
   boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
-import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
+import { DARK_TOKENS, LIGHT_TOKENS, TOKEN_END, TOKEN_START, injectHtmlTokens } from "../src/tokens";
 
 // bun has no DOM, so this is the small slice of one that pageui.ts uses.
 class FakeNode {
@@ -125,7 +125,25 @@ describe("design tokens match the popup", () => {
   });
 
   test("popup.html token block stays synced with extension/src/tokens.ts", () => {
-    expect(injectPopupTokens(popup)).toBe(popup);
+    expect(injectHtmlTokens(popup, "popup.html")).toBe(popup);
+  });
+
+  test("every static HTML page in extension/static/ contains @vani-tokens markers and stays synced with tokens.ts", () => {
+    const staticDir = join(import.meta.dir, "../static");
+    const htmlFiles = readdirSync(staticDir).filter(f => f.endsWith(".html")).sort();
+    expect(htmlFiles).toContain("popup.html");
+    expect(htmlFiles).toContain("picker.html");
+    for (const file of htmlFiles) {
+      const html = readFileSync(join(staticDir, file), "utf8");
+      expect(html).toContain(TOKEN_START);
+      expect(html).toContain(TOKEN_END);
+      expect(injectHtmlTokens(html, file)).toBe(html);
+    }
+  });
+
+  test("injectHtmlTokens names the failing HTML file when markers are missing or reversed", () => {
+    expect(() => injectHtmlTokens("<style></style>", "picker.html")).toThrow("picker.html is missing @vani-tokens markers");
+    expect(() => injectHtmlTokens(`${TOKEN_END}\n${TOKEN_START}`, "custom.html")).toThrow("custom.html is missing @vani-tokens markers");
   });
 
   test("WCAG 2.2 contrast: all text pairings reach >= 4.5:1 and focus indicators reach >= 3:1 in light and dark modes", () => {
