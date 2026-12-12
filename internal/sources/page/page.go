@@ -233,9 +233,10 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 
 // build turns one posting page into a Posting. keep is false when the
 // JobPosting chosen for this page is expired. A page with no chosen
-// JobPosting prefers Lightpanda structuredData, rejects unresolved bot walls
-// or loading placeholder shells with ErrBotChallenge, then prefers
-// owner-declared Extract CSS fields, and finally falls back to its <title>
+// JobPosting prefers Lightpanda structuredData, then owner-declared Extract
+// CSS fields (skipping bot-wall/shell checks when both title and description
+// are extracted), otherwise rejects unresolved bot walls or loading
+// placeholder shells with ErrBotChallenge before falling back to its <title>
 // and MainText body.
 func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) (posting.Posting, bool, error) {
 	doc := string(pd.HTML)
@@ -260,10 +261,6 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			p.Company = jp.company
 		}
 	} else {
-		m := inspectShell(doc)
-		if m.isBotWall() || m.isPlaceholderShell() {
-			return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
-		}
 		if len(pd.Extracted) > 0 {
 			if t := htmltext.Plain(pd.Extracted["title"], srcutil.MaxTitle); t != "" {
 				p.Title = t
@@ -276,6 +273,12 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			}
 			if comp := htmltext.Plain(pd.Extracted["company"], 200); comp != "" {
 				p.Company = comp
+			}
+		}
+		if p.Title == "" || p.Description == "" {
+			m := inspectShell(doc)
+			if m.isBotWall() || m.isPlaceholderShell() {
+				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
 		}
 		if p.Description == "" {

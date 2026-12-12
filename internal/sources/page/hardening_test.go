@@ -831,6 +831,18 @@ func TestLooksLikeBotWallAndPlaceholderShell(t *testing.T) {
 			wantPlaceholder: false,
 		},
 		{
+			name:            "concise security role under 1024 bytes mentioning captcha and ddos protection",
+			doc:             `<html><head><title>Security Engineer — Bot &amp; DDoS Protection</title></head><body><main><h1>Security Engineer</h1><p>Own our edge WAF, CAPTCHA pipeline, DDoS protection, and bot protection systems to mitigate unusual traffic and automated access without causing false access denied or human verification friction.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "concise security ops role mentioning attention required",
+			doc:             `<html><head><title>Incident Response Engineer</title></head><body><main><h1>Incident Response Engineer</h1><p>Triage alerts marked attention required and harden DDoS protection across edge services.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
 			name:            "unterminated title hostile input",
 			doc:             `<html><head><title>Just a moment` + strings.Repeat("!", 2000),
 			wantBotWall:     false,
@@ -907,6 +919,33 @@ func TestMCPLoadPagePlaceholderTitleTriggersHydrationWait(t *testing.T) {
 	}
 }
 
+func TestMCPLoadPageConciseSecurityRoleSkipsHydrationWait(t *testing.T) {
+	secPage := `<html><head><title>Security Engineer — DDoS Protection</title></head><body><main><h1>Security Engineer</h1><p>Own our CAPTCHA pipeline, DDoS protection, and bot protection systems against unusual traffic and automated access.</p><a href="/apply">Apply</a></main></body></html>`
+	m := inspectShell(secPage)
+	if m.nonChromeBytes >= botWallMaxBytes {
+		t.Fatalf("precondition failed: nonChromeBytes=%d, want <%d", m.nonChromeBytes, botWallMaxBytes)
+	}
+	if m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
+		t.Fatalf("precondition failed: shell=%v botWall=%v placeholder=%v, want all false", m.isShell(), m.isBotWall(), m.isPlaceholderShell())
+	}
+
+	b, log := fakeLP(t, map[string]fakePage{
+		pageA: {HTML: secPage},
+	}, 5*time.Second)
+
+	pd, err := b.LoadPage(context.Background(), pageA, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pd.HTML) != secPage {
+		t.Fatalf("HTML = %q, want %q", pd.HTML, secPage)
+	}
+	wantCalls := []string{"goto " + pageA, "html"}
+	if got := toolCalls(t, log); !slices.Equal(got, wantCalls) {
+		t.Fatalf("calls = %q, want %q", got, wantCalls)
+	}
+}
+
 func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 	const (
 		goodURL = "https://careers.example.com/jobs/good-1"
@@ -915,22 +954,59 @@ func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 	goodPage := ldPage("Good Role", `{"@type":"JobPosting","title":"Good Role","description":"Real job"}`)
 
 	t.Run("http 200 bot wall posting fails whole board without retry", func(t *testing.T) {
-		b := board()
-		b.Extract = &sources.PageExtract{Title: "h1", Description: "p"}
 		r := &fakeRichBrowser{pages: map[string]PageDoc{
 			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/wall-2"))},
 			goodURL: {HTML: []byte(goodPage)},
 			wallURL: {
-				HTML:      []byte(`<html><head><title>Just a moment...</title></head><body><main><h1>Verify you are human</h1><p>Checking your browser before accessing careers.example.com.</p></main></body></html>`),
-				Extracted: map[string]string{"title": "Verify you are human", "description": "Checking your browser"},
+				HTML: []byte(`<html><head><title>Just a moment...</title></head><body><main><h1>Verify you are human</h1><p>Checking your browser before accessing careers.example.com.</p></main></body></html>`),
 			},
 		}}
-		got, err := newSrc(r).List(context.Background(), b)
+		got, err := newSrc(r).List(context.Background(), board())
 		if !errors.Is(err, ErrBotChallenge) || got != nil {
 			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
 		}
 		if n := countRichCalls(r, wallURL); n != 1 {
 			t.Fatalf("bot wall posting fetched %d times, want 1 (must not retry)", n)
+		}
+	})
+
+	t.Run("configured b.Extract with title and description trusts extracted fields and skips isBotWall", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: ".job-title", Description: ".job-desc"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/wall-2"))},
+			goodURL: {HTML: []byte(goodPage)},
+			wallURL: {
+				HTML: []byte(`<html><head><title>Security Engineer</title></head><body><main><h1 class="job-title">Security Engineer</h1><p class="job-desc">Investigate verify you are human challenge false positives.</p></main></body></html>`),
+				Extracted: map[string]string{
+					"title":       "Security Engineer",
+					"description": "Investigate verify you are human challenge false positives.",
+				},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if err != nil {
+			t.Fatalf("configured b.Extract posting failed: %v", err)
+		}
+		if len(got) != 2 || got[1].Title != "Security Engineer" || !strings.Contains(got[1].Description, "verify you are human") {
+			t.Fatalf("unexpected postings: %+v", got)
+		}
+	})
+
+	t.Run("partial b.Extract missing description still rejects bot wall", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: ".job-title", Description: ".job-desc"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/wall-2"))},
+			goodURL: {HTML: []byte(goodPage)},
+			wallURL: {
+				HTML:      []byte(`<html><head><title>Just a moment...</title></head><body><main><h1>Verify you are human</h1><p>Checking your browser before accessing careers.example.com.</p></main></body></html>`),
+				Extracted: map[string]string{"title": "Verify you are human"},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
 		}
 	})
 
@@ -977,6 +1053,27 @@ func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 			t.Fatalf("long security role failed: %v", err)
 		}
 		if len(got) != 1 || got[0].Title != "Staff Security Engineer" || !strings.Contains(got[0].Description, "DDoS protection") {
+			t.Fatalf("unexpected posting: %+v", got)
+		}
+	})
+
+	t.Run("concise security role under 1024 bytes mentioning captcha, ddos protection, and bot protection succeeds", func(t *testing.T) {
+		secHTML := `<html><head><title>Security Engineer</title></head><body><main>` +
+			`<h1>Security Engineer</h1><p>` +
+			`Build our CAPTCHA, DDoS protection, and bot protection platform to stop automated access and unusual traffic.` +
+			`</p></main></body></html>`
+		if m := inspectShell(secHTML); m.nonChromeBytes >= botWallMaxBytes {
+			t.Fatalf("precondition failed: nonChromeBytes=%d, want <%d", m.nonChromeBytes, botWallMaxBytes)
+		}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1"))},
+			goodURL: {HTML: []byte(secHTML)},
+		}}
+		got, err := newSrc(r).List(context.Background(), board())
+		if err != nil {
+			t.Fatalf("concise security role failed: %v", err)
+		}
+		if len(got) != 1 || got[0].Title != "Security Engineer" || !strings.Contains(got[0].Description, "DDoS protection") {
 			t.Fatalf("unexpected posting: %+v", got)
 		}
 	})
