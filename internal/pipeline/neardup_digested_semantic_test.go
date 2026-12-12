@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -365,6 +367,52 @@ func TestNearDupDigestedSemanticBudgetSkipChargesElapsedOnce(t *testing.T) {
 				t.Fatalf("SimilarityTook %v != DigestedSimilarityTook %v with no open postings", rep.SimilarityTook, rep.DigestedSimilarityTook)
 			}
 		})
+	}
+}
+
+// nearDupRank sorts by tier before anything else, so every employer record
+// precedes every job-board record whatever their first-seen times and keys.
+// semanticCandidate's employer-vector build stops at the first job-board record
+// on that guarantee.
+func TestNearDupRankPutsEmployersFirst(t *testing.T) {
+	if tierEmployer >= tierJobBoard {
+		t.Fatalf("tierEmployer %d must rank before tierJobBoard %d", tierEmployer, tierJobBoard)
+	}
+	rng := rand.New(rand.NewPCG(7, 391))
+	for range 200 {
+		var recs []*dupRec
+		for i := range 2 + rng.IntN(40) {
+			tier := tierEmployer
+			if rng.IntN(2) == 0 {
+				tier = tierJobBoard
+			}
+			recs = append(recs, &dupRec{tier: tier, rec: ledger.Record{
+				Key:       posting.Key(fmt.Sprintf("k%03d-%d", rng.IntN(1000), i)),
+				FirstSeen: t0.Add(time.Duration(rng.IntN(1000)-500) * time.Hour),
+			}})
+		}
+		slices.SortFunc(recs, nearDupRank)
+		seenBoard := false
+		for j, r := range recs {
+			if r.tier != tierEmployer {
+				seenBoard = true
+			} else if seenBoard {
+				t.Fatalf("employer record at %d follows a job-board record", j)
+			}
+		}
+	}
+}
+
+// An employer posting first seen after the digested job-board posting, under a
+// key that sorts after it too, is still in the semantic search.
+func TestNearDupDigestedSemanticFindsEmployerSeenLater(t *testing.T) {
+	l := openLedger(t)
+	board := ndPut(t, l, boardKey(t, "dc", "dice-1"), "StaffingA", "Unmatched A", "Austin, TX, USA", words("dicea", 80), t0, posting.Digested)
+	emp := ndPut(t, l, boardKey(t, "gh", "zz-late"), "EmpCo", "Role Z", "Austin, TX, USA", words("empword", 80), t1.Add(time.Hour), posting.Digested)
+	cached := func(_, _ string) ([]float32, bool) { return []float32{1, 0, 0}, true }
+	rep := annotate(t, l, t1.Add(2*time.Hour), NearDupOptions{CachedVector: cached, DigestedSimilarityBudget: time.Minute})
+	if r := rec(t, l, board); r.Annotations[AnnDupCandidateOf] != string(emp) || rep.DigestedSemanticCandidates != 1 {
+		t.Fatalf("candidate %q, want %q; report %+v", r.Annotations[AnnDupCandidateOf], emp, rep)
 	}
 }
 

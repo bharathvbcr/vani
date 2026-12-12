@@ -1909,6 +1909,9 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 	if !d.empVecsBuilt {
 		var idx empVecIndex
 		for j, b := range d.recs {
+			// d.recs is sorted by nearDupRank, tier first and tierEmployer
+			// lowest, so the employer records are a prefix and the first other
+			// record ends them (TestNearDupRankPutsEmployersFirst).
 			if b.tier != tierEmployer {
 				break
 			}
