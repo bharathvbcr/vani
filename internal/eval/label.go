@@ -179,6 +179,19 @@ func showPosting(out io.Writer, i, n int, r ledger.Record, names Names, blind bo
 		if !any {
 			b.WriteString("  (none)\n")
 		}
+		if cand := r.Annotations["dup.candidate_of"]; cand != "" {
+			line := fmt.Sprintf("Duplicate candidate: %s", plain(cand))
+			if cos := r.Annotations["dup.cosine"]; cos != "" {
+				line += " (cosine " + plain(cos)
+				if veto := r.Annotations["dup.veto"]; veto != "" {
+					line += ", veto " + plain(veto)
+				}
+				line += ")"
+			} else if veto := r.Annotations["dup.veto"]; veto != "" {
+				line += " (veto " + plain(veto) + ")"
+			}
+			b.WriteString(line + "\n")
+		}
 	}
 	_, err := io.WriteString(out, b.String())
 	return err

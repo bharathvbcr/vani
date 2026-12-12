@@ -36,6 +36,10 @@ func TestMultiLocationJobIsListedOnce(t *testing.T) {
 	if n := w4cDetailRequests(d); n != 2 {
 		t.Fatalf("%d detail requests, want one per job", n)
 	}
+	wantLoc := "Paris, Île-de-France, France; List city, United States; List city, Germany"
+	if got[0].Location != wantLoc {
+		t.Fatalf("got location %q, want %q", got[0].Location, wantLoc)
+	}
 }
 
 // A job is prefiltered only when every place it is listed at is: one wanted
@@ -56,6 +60,10 @@ func TestMultiLocationJobIsDroppedOnlyWhenEveryPlaceIs(t *testing.T) {
 	}
 	if !strings.HasSuffix(string(got[0].Key), ":abc") && !strings.HasSuffix(string(got[0].Key), ":ABC") {
 		t.Fatalf("kept %s, want ABC", got[0].Key)
+	}
+	wantLoc := "Paris, Île-de-France, France; List city, United States"
+	if got[0].Location != wantLoc {
+		t.Fatalf("got location %q, want %q", got[0].Location, wantLoc)
 	}
 }
 

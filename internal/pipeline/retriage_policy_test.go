@@ -87,7 +87,7 @@ func TestRetriagePolicyDropsReturnsAModelDropTheRulesNoLongerDrop(t *testing.T) 
 	}
 	for key, want := range map[string]string{
 		"triage.backend": "d1-ultra", "triage.seniority": "staff_plus", "triage.seniority.reading": "answered",
-		"triage.seniority.p": "0.9500", "triage.role_fit": "strong_fit", ledger.AnnLCA: "LCA: 3 filings",
+		"triage.seniority.p": "0.95", "triage.role_fit": "strong_fit", ledger.AnnLCA: "LCA: 3 filings",
 	} {
 		if after.Annotations[key] != want {
 			t.Errorf("%s = %q, want %q (the reading and badges are kept)", key, after.Annotations[key], want)

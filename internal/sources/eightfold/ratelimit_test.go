@@ -103,7 +103,7 @@ func TestRateLimitedDetailMidFanOut(t *testing.T) {
 // the v2 fallback (a 403 signal only) must not be tried: after the board's one
 // robots.txt read there is the one pcsx search and nothing else.
 func TestRateLimitedFirstSearchDoesNotTryV2(t *testing.T) {
-	s, seen := throttled(t, func(path string, q url.Values) bool { return true })
+	s, seen := throttled(t, func(path string, q url.Values) bool { return path != "/robots.txt" })
 	_, err := s.List(noRetry(), board("LLM inference"))
 	wantRateLimited(t, err)
 	if len(*seen) != 2 || !strings.HasPrefix((*seen)[0], "/robots.txt") || !strings.HasPrefix((*seen)[1], "/api/pcsx/search") {

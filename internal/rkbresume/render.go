@@ -15,10 +15,10 @@ const (
 	CodeEdit = "bad_edit"
 
 	// RenderDeadline bounds Render without fit (export, lint, render);
-	// RenderFitDeadline adds rkb's fit. PoolDeadline bounds Pool. Each applies when
-	// Config.Deadline is zero.
+	// RenderFitDeadline adds rkb's single-session CDP fit (and Chrome lock wait).
+	// PoolDeadline bounds Pool. Each applies when Config.Deadline is zero.
 	RenderDeadline    = 100 * time.Second
-	RenderFitDeadline = 260 * time.Second
+	RenderFitDeadline = 160 * time.Second
 	PoolDeadline      = 45 * time.Second
 )
 
@@ -114,7 +114,7 @@ func (b *builder) render(ctx context.Context, req Request, edit []byte, r reply,
 	if err := b.refuseIneligible(r, p); err != nil {
 		return Result{}, err
 	}
-	ch, err := b.ownerChoice(edit, p, keywordText(req))
+	ch, err := b.ownerChoice(edit, p, scrubKeywordText(req, b.frameScrub))
 	if err != nil {
 		return Result{}, fail(CodeEdit, "%v", err)
 	}

@@ -70,6 +70,9 @@ describe("classify", () => {
     expect(classify(field({ label: "Card", autocomplete: "cc-number" }))).toBe("secret");
     expect(classify(field({ label: "Social Security Number" }))).toBe("secret");
     expect(classify(field({ label: "Date of Birth" }))).toBe("secret");
+    expect(classify(field({ label: "Birthday" }))).toBe("secret");
+    expect(classify(field({ label: "Birth day" }))).toBe("secret");
+    expect(classify(field({ label: "x", name: "birthday" }))).toBe("secret");
     expect(classify(field({ label: "x", name: "ssn" }))).toBe("secret");
   });
   test("self-id is separate from secrets", () => {

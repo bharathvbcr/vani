@@ -42,7 +42,9 @@ func TestSelectIncludeExcludeAndOrder(t *testing.T) {
 		rec("gh:a:10", posting.Explained, "WasUnsure", map[string]string{"rank": "99", "triage.unsure": `slot "sponsorship" abstained`}),
 	}
 	md, keys := Render(recs, nil, day, Counts{New: 5, Dropped: 2, Dead: 1})
-	want := []posting.Key{"gh:a:6", "gh:a:5", "gh:a:7", "gh:a:8", "gh:a:10", "gh:a:9"}
+	// Ranked and unsure roles share the priority-ordered primary bucket, ahead
+	// of DevPrism-unscored roles (gh:a:7, gh:a:8).
+	want := []posting.Key{"gh:a:6", "gh:a:10", "gh:a:9", "gh:a:5", "gh:a:7", "gh:a:8"}
 	if len(keys) != len(want) {
 		t.Fatalf("keys %v, want %v", keys, want)
 	}
@@ -59,8 +61,8 @@ func TestSelectIncludeExcludeAndOrder(t *testing.T) {
 	if !strings.Contains(md, "New today: 5 | Dropped today: 2 | Dead today: 1") {
 		t.Errorf("footer missing:\n%s", md)
 	}
-	if strings.Index(md, "High") > strings.Index(md, "UnsureHigh") {
-		t.Error("explained must precede unsure regardless of score")
+	if strings.Index(md, "UnsureHigh") > strings.Index(md, "NoScore") {
+		t.Error("scored/unsure roles must precede Not ranked roles")
 	}
 	if strings.Contains(md, "Awaiting triage") {
 		t.Error("footer names a backlog that is not there")

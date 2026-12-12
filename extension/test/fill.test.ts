@@ -1,0 +1,426 @@
+// Multi-round retryable outcomes and deferred search-box caching across native <select>,
+// single-select combobox, multi-select combobox, and Workday prompt widgets.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { type Answer, type Bank, type FieldInfo, type Match, emptyBank } from "../src/types";
+import type { FieldRef } from "../src/extract";
+import {
+  COMBO_FILL_CAP_MS,
+  PROMPT_TIMING,
+  TYPE_TO_SEARCH,
+  type FillOutcome,
+  createEmptyListCollector,
+  fillAll,
+  fillRef,
+  newPromptBudget,
+} from "../src/fill";
+import { runRounds } from "../src/rounds";
+import { createSearchMemo } from "../src/searchmemo";
+import { FakeDoc, FakeEl, FakeInput, mutate } from "./fakedom";
+
+class FakeOption {
+  selected = false;
+  constructor(public text: string, public value: string) {}
+}
+
+class FakeSelect extends FakeEl {
+  options: FakeOption[] = [];
+  multiple = false;
+  private current = "";
+  constructor(doc: FakeDoc) { super(doc, "select"); }
+  get value(): string { return this.current; }
+  set value(v: string) {
+    this.current = v;
+    if (this.multiple) return;
+    let hit = false;
+    for (const o of this.options) {
+      const on = !hit && o.value === v;
+      o.selected = on;
+      if (on) hit = true;
+    }
+  }
+  get selectedIndex(): number { return this.options.findIndex(o => o.selected); }
+  get selectedOptions(): FakeOption[] { return this.options.filter(o => o.selected); }
+}
+
+const saved: Record<string, unknown> = {};
+beforeAll(() => {
+  for (const k of ["Node", "NodeFilter"]) saved[k] = (globalThis as Record<string, unknown>)[k];
+  Object.assign(globalThis, {
+    Node: { ELEMENT_NODE: 1 },
+    NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, FILTER_ACCEPT: 1, FILTER_REJECT: 2 },
+  });
+});
+afterAll(() => { Object.assign(globalThis, saved); });
+
+const makeAnswer = (key: string, value: string[], labels: string[] = [key]): Answer => ({
+  key,
+  labels,
+  kind: "select",
+  value,
+  sensitivity: "standard",
+  signatures: [],
+  uses: 1,
+  fills: 0,
+  updatedAt: "2026-12-01T00:00:00Z",
+  review: false,
+});
+
+const makeBank = (answers: Answer[]): Bank => {
+  const b = emptyBank();
+  for (const a of answers) b.answers[a.key] = a;
+  return b;
+};
+
+const makeMatch = (key: string, value: string[]): Match => ({
+  answer: makeAnswer(key, value),
+  via: "label",
+  score: 0.9,
+  value,
+  review: false,
+});
+
+const baseInfo = (label: string, kind: FieldInfo["kind"], options: string[] = [], extra: Partial<FieldInfo> = {}): FieldInfo => ({
+  kind,
+  label,
+  name: "",
+  autocomplete: "",
+  automationId: "",
+  options,
+  required: false,
+  value: [],
+  ...extra,
+});
+
+function addOpt(sel: FakeSelect, text: string, value: string): void {
+  sel.options.push(new FakeOption(text, value));
+}
+
+function scanSelect(sel: FakeSelect, label: string): FieldRef {
+  const options = sel.options.map(o => o.text);
+  const selected = sel.options.find(o => o.selected);
+  const value = selected && selected.value !== "" ? [selected.text] : [];
+  return {
+    info: baseInfo(label, "select", options, { value }),
+    els: [sel as unknown as HTMLElement],
+    widget: "native",
+    manual: "",
+  };
+}
+
+/** A dynamic combobox whose option list can be populated between rounds. */
+function dynamicCombo(doc: FakeDoc, id: string, opts: { multi?: boolean } = {}) {
+  const trigger = doc.body.append(new FakeInput(doc, () => {})) as FakeInput;
+  trigger.attrs["role"] = "combobox";
+  trigger.attrs["aria-controls"] = id;
+  const list = doc.body.append(new FakeEl(doc, "div"));
+  list.attrs["role"] = "listbox";
+  doc.ids.set(id, list);
+  let available: string[] = [];
+  let chosen: string[] = [];
+  const state = {
+    trigger,
+    list,
+    clicks: 0,
+    setOptions: (texts: string[]) => { available = texts; },
+    values: () => chosen.slice(),
+  };
+  const render = (): void => {
+    list.children = [];
+    for (const t of available) {
+      const opt = list.append(new FakeEl(doc, "div", t));
+      opt.attrs["role"] = "option";
+      opt.on("click", () => {
+        if (opts.multi) {
+          if (!chosen.includes(t)) chosen.push(t);
+          opt.setAttribute("aria-selected", "true");
+        } else {
+          chosen = [t];
+          trigger.value = t;
+          list.children = [];
+        }
+        mutate();
+      });
+    }
+    mutate();
+  };
+  trigger.on("click", () => { state.clicks++; if (available.length > 0) render(); });
+  return state;
+}
+
+function scanCombo(box: ReturnType<typeof dynamicCombo>, label: string, name: string, multi = false): FieldRef {
+  return {
+    info: baseInfo(label, "select", [], { name, multi, value: box.values() }),
+    els: [box.trigger as unknown as HTMLElement],
+    widget: "combobox",
+    manual: "",
+  };
+}
+
+describe("cascading native <select> with placeholder options", () => {
+  test("placeholder-initialized State <select> retries in Round 2 and fills after Country populates options", async () => {
+    const doc = new FakeDoc();
+    const country = doc.body.append(new FakeSelect(doc)) as FakeSelect;
+    addOpt(country, "Select country...", "");
+    addOpt(country, "United States", "US");
+    const state = doc.body.append(new FakeSelect(doc)) as FakeSelect;
+    addOpt(state, "Select state...", "");
+
+    // Populating Country asynchronously loads State options after Round 1 settles.
+    let countrySelected = false;
+    country.on("change", () => {
+      if (country.value === "US") countrySelected = true;
+    });
+
+    const bank = makeBank([
+      makeAnswer("country", ["United States"], ["Country"]),
+      makeAnswer("state", ["California"], ["State"]),
+    ]);
+
+    const rounds: string[][] = [];
+    const outcomes = await runRounds<FieldRef, FillOutcome>({
+      scan: () => [scanSelect(country, "Country"), scanSelect(state, "State")],
+      fill: async (refs, round) => {
+        rounds.push(refs.map(r => r.info.label));
+        return fillAll(refs, bank, "jobs.example", { overwrite: false });
+      },
+      settle: async () => {
+        if (countrySelected && state.options.length === 1) {
+          addOpt(state, "California", "CA");
+          addOpt(state, "New York", "NY");
+        }
+      },
+      now: () => 0,
+    });
+
+    expect(rounds).toEqual([["Country", "State"], ["State"]]);
+    // Round 1 State outcome keeps reason "no_match" with retryable: true
+    const r1State = outcomes.find(o => o.label === "State" && !o.filled);
+    expect(r1State).toMatchObject({ label: "State", filled: false, reason: "no_match", retryable: true });
+    // Round 2 State outcome fills California
+    const r2State = outcomes.find(o => o.label === "State" && o.filled);
+    expect(r2State).toMatchObject({ label: "State", filled: true });
+    expect(state.value).toBe("CA");
+  });
+
+  test("native <select> with no saved answer is not retryable and is not retried in Round 2", async () => {
+    const doc = new FakeDoc();
+    const country = doc.body.append(new FakeSelect(doc)) as FakeSelect;
+    addOpt(country, "Select country...", "");
+    addOpt(country, "United States", "US");
+    const unknown = doc.body.append(new FakeSelect(doc)) as FakeSelect;
+    addOpt(unknown, "Select referral...", "");
+
+    const bank = makeBank([makeAnswer("country", ["United States"], ["Country"])]);
+    const rounds: string[][] = [];
+    const outcomes = await runRounds<FieldRef, FillOutcome>({
+      scan: () => [scanSelect(country, "Country"), scanSelect(unknown, "Referral")],
+      fill: async refs => {
+        rounds.push(refs.map(r => r.info.label));
+        return fillAll(refs, bank, "jobs.example");
+      },
+      settle: async () => {},
+      now: () => 0,
+    });
+
+    expect(rounds).toEqual([["Country", "Referral"]]);
+    const refOutcome = outcomes.find(o => o.label === "Referral");
+    expect(refOutcome).toMatchObject({ filled: false, reason: "no_match" });
+    expect(refOutcome?.retryable).toBeUndefined();
+  });
+});
+
+describe("deferred search-box caching and cascading comboboxes", () => {
+  test("single-select combobox empty in Round 1 retries in Round 2, fills, and is not written to searchBoxes", async () => {
+    const doc = new FakeDoc();
+    const country = doc.body.append(new FakeSelect(doc)) as FakeSelect;
+    addOpt(country, "Select country...", "");
+    addOpt(country, "United States", "US");
+    const stateBox = dynamicCombo(doc, "lb-state");
+
+    const bank = makeBank([
+      makeAnswer("country", ["United States"], ["Country"]),
+      makeAnswer("state", ["California"], ["State"]),
+    ]);
+    const memo = createSearchMemo();
+    const emptyLists = createEmptyListCollector();
+    const rounds: string[][] = [];
+
+    const outcomes = await runRounds<FieldRef, FillOutcome>({
+      scan: () => [scanSelect(country, "Country"), scanCombo(stateBox, "State", "state_id")],
+      fill: async refs => {
+        rounds.push(refs.map(r => r.info.label));
+        return fillAll(refs, bank, "jobs.example", { searchBoxes: memo, emptyLists, typeahead: false });
+      },
+      settle: async () => {
+        if (country.value === "US") stateBox.setOptions(["California", "Texas"]);
+      },
+      now: () => 0,
+    });
+    await emptyLists.flush(memo);
+
+    expect(rounds).toEqual([["Country", "State"], ["State"]]);
+    expect(outcomes.find(o => o.label === "State" && !o.filled)).toMatchObject({
+      filled: false,
+      reason: "manual",
+      code: "list_empty",
+      detail: TYPE_TO_SEARCH,
+      retryable: true,
+    });
+    expect(outcomes.find(o => o.label === "State" && o.filled)).toMatchObject({ filled: true });
+    expect(stateBox.trigger.value).toBe("California");
+    expect(await memo.has("jobs.example", { name: "state_id", automationId: "" })).toBe(false);
+  });
+
+  test("standalone search-as-you-type combobox remaining empty on final round is persisted to searchBoxes after flush", async () => {
+    const doc = new FakeDoc();
+    const cityBox = dynamicCombo(doc, "lb-city");
+    const bank = makeBank([makeAnswer("city", ["Austin"], ["City"])]);
+    const memo = createSearchMemo();
+    const emptyLists = createEmptyListCollector();
+
+    const outcomes = await runRounds<FieldRef, FillOutcome>({
+      scan: () => [scanCombo(cityBox, "City", "city_search")],
+      fill: async refs => fillAll(refs, bank, "jobs.example", { searchBoxes: memo, emptyLists, typeahead: false }),
+      settle: async () => {},
+      now: () => 0,
+    });
+    // Not written until flush
+    expect(await memo.has("jobs.example", { name: "city_search", automationId: "" })).toBe(false);
+    await emptyLists.flush(memo);
+    expect(await memo.has("jobs.example", { name: "city_search", automationId: "" })).toBe(true);
+    expect(outcomes[0]).toMatchObject({ filled: false, reason: "manual", code: "list_empty", detail: TYPE_TO_SEARCH, retryable: true });
+
+    // On a subsequent fill with typeahead off, it short-circuits without probing
+    const clicksBefore = cityBox.clicks;
+    const second = await fillAll([scanCombo(cityBox, "City", "city_search")], bank, "jobs.example", { searchBoxes: memo, typeahead: false });
+    expect(second[0]).toMatchObject({ filled: false, reason: "manual", detail: TYPE_TO_SEARCH });
+    expect(second[0]?.retryable).toBeUndefined();
+    expect(cityBox.clicks).toBe(clicksBefore);
+  });
+
+  test("combobox that later fills successfully evicts any stale searchBoxes entry", async () => {
+    const doc = new FakeDoc();
+    const stateBox = dynamicCombo(doc, "lb-evict");
+    stateBox.setOptions(["California", "Oregon"]);
+    const memo = createSearchMemo();
+    await memo.add("jobs.example", { name: "state_id", automationId: "" });
+    expect(await memo.has("jobs.example", { name: "state_id", automationId: "" })).toBe(true);
+
+    const out = await fillRef(scanCombo(stateBox, "State", "state_id"), makeMatch("state", ["California"]), {
+      searchBoxes: memo,
+      host: "jobs.example",
+      typeahead: true,
+    });
+    expect(out.filled).toBe(true);
+    expect(await memo.has("jobs.example", { name: "state_id", automationId: "" })).toBe(false);
+  });
+
+  test("multi-select combobox with zero matching options in Round 1 retries and fills in Round 2", async () => {
+    const doc = new FakeDoc();
+    const country = doc.body.append(new FakeSelect(doc)) as FakeSelect;
+    addOpt(country, "Select country...", "");
+    addOpt(country, "United States", "US");
+    const multiBox = dynamicCombo(doc, "lb-multi", { multi: true });
+
+    const bank = makeBank([
+      makeAnswer("country", ["United States"], ["Country"]),
+      makeAnswer("regions", ["California", "Texas"], ["Preferred Regions"]),
+    ]);
+    const rounds: string[][] = [];
+
+    const outcomes = await runRounds<FieldRef, FillOutcome>({
+      scan: () => [scanSelect(country, "Country"), scanCombo(multiBox, "Preferred Regions", "regions", true)],
+      fill: async refs => {
+        rounds.push(refs.map(r => r.info.label));
+        return fillAll(refs, bank, "jobs.example", { typeahead: false });
+      },
+      settle: async () => {
+        if (country.value === "US") multiBox.setOptions(["California", "Texas", "New York"]);
+      },
+      now: () => 0,
+    });
+
+    expect(rounds).toEqual([["Country", "Preferred Regions"], ["Preferred Regions"]]);
+    expect(outcomes.find(o => o.label === "Preferred Regions" && !o.filled)).toMatchObject({
+      filled: false,
+      reason: "manual",
+      retryable: true,
+    });
+    expect(outcomes.find(o => o.label === "Preferred Regions" && o.filled)).toMatchObject({ filled: true });
+    expect(multiBox.values()).toEqual(["California", "Texas"]);
+  });
+});
+
+describe("terminal failures are never marked retryable", () => {
+  test("has_value, too_long, search_slow, and fill_error are not retryable", async () => {
+    const doc = new FakeDoc();
+    const filledInput = doc.body.append(new FakeInput(doc, () => {})) as FakeInput;
+    filledInput.value = "Existing";
+    const shortInput = doc.body.append(new FakeInput(doc, () => {})) as FakeInput;
+    shortInput.attrs["maxlength"] = "3";
+
+    const slowCombo = dynamicCombo(doc, "lb-slow");
+    const spentBudget = { ...newPromptBudget(), comboSpent: COMBO_FILL_CAP_MS };
+
+    const brokenRef: FieldRef = {
+      info: baseInfo("Broken", "text"),
+      els: [{
+        isConnected: true,
+        localName: "input",
+        get value() { throw new Error("boom"); },
+      } as unknown as HTMLElement],
+      widget: "native",
+      manual: "",
+    };
+
+    const hasValOut = await fillRef(
+      { info: baseInfo("First Name", "text", [], { value: ["Existing"] }), els: [filledInput as unknown as HTMLElement], widget: "native", manual: "" },
+      makeMatch("first_name", ["Alice"]),
+    );
+    expect(hasValOut).toMatchObject({ filled: false, reason: "has_value" });
+    expect(hasValOut.retryable).toBeUndefined();
+
+    const tooLongOut = await fillRef(
+      { info: baseInfo("Code", "text"), els: [shortInput as unknown as HTMLElement], widget: "native", manual: "" },
+      makeMatch("code", ["ABCDEF"]),
+    );
+    expect(tooLongOut).toMatchObject({ filled: false, reason: "too_long" });
+    expect(tooLongOut.retryable).toBeUndefined();
+
+    const searchSlowOut = await fillRef(
+      scanCombo(slowCombo, "Slow Box", "slow_box"),
+      makeMatch("slow", ["Alpha"]),
+      { typeahead: true, promptBudget: spentBudget },
+    );
+    expect(searchSlowOut).toMatchObject({ filled: false, reason: "manual", code: "search_slow" });
+    expect(searchSlowOut.retryable).toBeUndefined();
+
+    const fillErrOut = await fillRef(brokenRef, makeMatch("broken", ["Value"]));
+    expect(fillErrOut).toMatchObject({ filled: false, reason: "manual", code: "fill_error" });
+    expect(fillErrOut.retryable).toBeUndefined();
+  });
+
+  test("Workday prompt returns retryable: true only on no_option_matched and not on prompt_slow", async () => {
+    const doc = new FakeDoc();
+    const box = doc.body.append(new FakeEl(doc, "div"));
+    box.attrs["data-uxi-widget-type"] = "multiselect";
+    box.attrs["id"] = "prompt-box-1";
+    const input = box.append(new FakeInput(doc, () => {})) as FakeInput;
+    input.attrs["data-uxi-widget-type"] = "selectinput";
+    input.closest = () => box;
+
+    const promptRef: FieldRef = {
+      info: baseInfo("Field of Study", "select", [], { automationId: "fieldOfStudy" }),
+      els: [input as unknown as HTMLElement],
+      widget: "combobox",
+      manual: "",
+    };
+
+    // Exhausted prompt budget -> prompt_slow, must NOT be retryable
+    const spent = newPromptBudget();
+    spent.spent = PROMPT_TIMING.total;
+    const slowOut = await fillRef(promptRef, makeMatch("field_of_study", ["Computer Science"]), { promptBudget: spent });
+    expect(slowOut).toMatchObject({ filled: false, reason: "manual", code: "prompt_slow" });
+    expect(slowOut.retryable).toBeUndefined();
+  });
+});

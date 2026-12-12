@@ -128,21 +128,24 @@ func squashPrefix(s string) string {
 	return q
 }
 
-// relKey is a related-company index key: a role title and either one word of
-// the company ("w" kind) or its squashPrefix ("p" kind).
+// relKey is a related-company index key: a role title (or, when cut is true,
+// a folded cut-title head) and either one word of the company ("w" kind) or
+// its squashPrefix ("p" kind).
 type relKey struct {
 	role, part string
 	prefix     bool
+	cut        bool
 }
 
-// relKeys are a company's index keys under role.
-func relKeys(role, company string) []relKey {
+// relKeys are a company's index keys under role (exact role when cut is false,
+// folded cut-title head when cut is true).
+func relKeys(role, company string, cut bool) []relKey {
 	ws := strings.Fields(company)
 	ks := make([]relKey, 0, len(ws)+1)
 	for _, w := range ws {
-		ks = append(ks, relKey{role: role, part: w})
+		ks = append(ks, relKey{role: role, part: w, cut: cut})
 	}
-	return append(ks, relKey{role: role, part: squashPrefix(company), prefix: true})
+	return append(ks, relKey{role: role, part: squashPrefix(company), prefix: true, cut: cut})
 }
 
 // NearDupRelatedMaxNames is the most distinct employer names a related-company
@@ -173,86 +176,161 @@ type relIndex struct {
 }
 
 // buildRelIndex indexes the employer postings of recs (in rank order) by role
-// and company part, for relatedMatches. Every related pair shares a key: two
+// and company part, for relatedMatches. When any record has cutOK, employer
+// titles longer than a needed titleCutRunes length are also indexed by their
+// folded cut-title head with cut: true. Every related pair shares a key: two
 // names with a word in common share that word, and two equal or
 // prefix-related once squashed share the squashPrefix. Each key holds at most
 // NearDupRelatedMaxNames groups; its group lookup is bounded by that.
 func buildRelIndex(recs []*dupRec) relIndex {
 	ix := relIndex{groups: map[relKey][]relGroup{}, wide: map[relKey]bool{}}
+	var cutLens []int
+	minCutLen := 0
+	for _, r := range recs {
+		if r.cutOK {
+			if n, ok := titleCutRunes[r.rec.Key.ATS()]; ok && !slices.Contains(cutLens, n) {
+				cutLens = append(cutLens, n)
+				if minCutLen == 0 || n < minCutLen {
+					minCutLen = n
+				}
+			}
+		}
+	}
+	add := func(k relKey, i int, company string) {
+		if ix.wide[k] {
+			return
+		}
+		gs := ix.groups[k]
+		switch n := slices.IndexFunc(gs, func(g relGroup) bool { return g.name == company }); {
+		case n >= 0:
+			if l := gs[n].idx; l[len(l)-1] != i {
+				gs[n].idx = append(l, i)
+			}
+		case len(gs) >= NearDupRelatedMaxNames:
+			ix.wide[k] = true
+			delete(ix.groups, k)
+		default:
+			ix.groups[k] = append(gs, relGroup{name: company, idx: []int{i}})
+		}
+	}
 	for i, r := range recs {
 		if r.tier != tierEmployer || r.company == "" || r.role == "" {
 			continue
 		}
-		for _, k := range relKeys(r.role, r.company) {
-			if ix.wide[k] {
-				continue
-			}
-			gs := ix.groups[k]
-			switch n := slices.IndexFunc(gs, func(g relGroup) bool { return g.name == r.company }); {
-			case n >= 0:
-				if l := gs[n].idx; l[len(l)-1] != i {
-					gs[n].idx = append(l, i)
+		for _, k := range relKeys(r.role, r.company, false) {
+			add(k, i, r.company)
+		}
+		if len(cutLens) > 0 && len(r.rec.Posting.Title) > minCutLen {
+			for _, n := range cutLens {
+				if head, longer := cutTitleHead(r.rec.Posting.Title, n); longer && head != "" {
+					for _, k := range relKeys(head, r.company, true) {
+						add(k, i, r.company)
+					}
 				}
-			case len(gs) >= NearDupRelatedMaxNames:
-				ix.wide[k] = true
-				delete(ix.groups, k)
-			default:
-				ix.groups[k] = append(gs, relGroup{name: r.company, idx: []int{i}})
 			}
 		}
 	}
 	return ix
 }
 
-// relatedMatches are the employer postings ranked before job-board posting a
-// with a's role under a related company name (relatedCompany), in rank order,
-// at most NearDupMaxCandidates of them; capped says some were left out. Any
-// other posting has none. skipped says the guard left some of the lookup out:
-// a wide index key, or a name related to more than NearDupRelatedMaxNames
-// employer names, which then returns no match at all. Every loop is bounded
-// before its per-entry work: a's keys, at most NearDupRelatedMaxNames names a
-// key, one relatedCompany per name, and at most NearDupMaxCandidates+1
-// postings a name. The cap keeps the highest ranked rather than the closest:
-// with at most NearDupRelatedMaxNames names of one role, a capped list is one
-// employer posting the role more than NearDupMaxCandidates times.
+// relatedMatches are the location-compatible employer postings ranked before
+// job-board posting a with a's role (or, when a.cutOK is true, whose title is
+// longer than a's cut and starts with it) under a related company name
+// (relatedCompany), exact looseLocation matches ahead of boardPlaceFit matches
+// and then in rank order, at most NearDupMaxCandidates of them; capped says
+// some compatible postings were left out. Conflicting places are skipped here
+// because decide never folds or annotates related-company pairs whose places
+// conflict. Any other posting has none. skipped says the guard left some of
+// the lookup out: a wide index key, or a name related to more than
+// NearDupRelatedMaxNames employer names across both lookups, which then
+// returns no match at all. Every loop over keys and names is bounded before
+// its per-entry work: a's keys, at most NearDupRelatedMaxNames names a key,
+// one relatedCompany per name.
 func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
 	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
 		return nil, false, false
 	}
-	var names []string
-	related := 0
-	for _, k := range relKeys(a.role, a.company) {
-		if ix.wide[k] {
-			skipped = true
-			continue
-		}
-		for _, g := range ix.groups[k] {
-			if slices.Contains(names, g.name) {
+	type rankedMatch struct {
+		j    int
+		tier uint8
+	}
+	var matches []rankedMatch
+	var relNames, nonRelNames []string
+	scan := func(keys []relKey) bool {
+		var passNames []string
+		for _, k := range keys {
+			if ix.wide[k] {
+				skipped = true
 				continue
 			}
-			names = append(names, g.name)
-			if !relatedCompany(a.company, g.name) {
-				continue
-			}
-			if related++; related > NearDupRelatedMaxNames {
-				return nil, false, true
-			}
-			for n, j := range g.idx {
-				if j >= i || n > NearDupMaxCandidates {
-					break
+			for _, g := range ix.groups[k] {
+				if slices.Contains(passNames, g.name) {
+					continue
 				}
-				if recs[j].rec.Key == a.rec.Key {
-					continue // never its own survivor (a key listed twice)
+				passNames = append(passNames, g.name)
+				if slices.Contains(nonRelNames, g.name) {
+					continue
 				}
-				out = append(out, dupMatch{j: j})
+				if !slices.Contains(relNames, g.name) {
+					if !relatedCompany(a.company, g.name) {
+						nonRelNames = append(nonRelNames, g.name)
+						continue
+					}
+					if len(relNames) >= NearDupRelatedMaxNames {
+						return true
+					}
+					relNames = append(relNames, g.name)
+				}
+				for _, j := range g.idx {
+					if j >= i {
+						break
+					}
+					b := recs[j]
+					if b.rec.Key == a.rec.Key {
+						continue // never its own survivor (a key listed twice)
+					}
+					// decide never folds or annotates a related-company pair
+					// whose places conflict, so such a posting takes no slot.
+					tier := uint8(0)
+					if a.loc != b.loc {
+						if placeFitOf(a.place(), b.place()) == placeConflict {
+							continue
+						}
+						tier = 1
+					}
+					matches = append(matches, rankedMatch{j: j, tier: tier})
+				}
 			}
 		}
+		return false
 	}
-	slices.SortFunc(out, func(x, y dupMatch) int { return cmp.Compare(x.j, y.j) })
-	if len(out) > NearDupMaxCandidates {
-		return out[:NearDupMaxCandidates], true, skipped
+	if scan(relKeys(a.role, a.company, false)) {
+		return nil, false, true
 	}
-	return out, false, skipped
+	if a.cutOK {
+		if key := foldTitleText(a.rec.Posting.Title); key != "" && scan(relKeys(key, a.company, true)) {
+			return nil, false, true
+		}
+	}
+	slices.SortFunc(matches, func(x, y rankedMatch) int {
+		return cmp.Or(cmp.Compare(x.j, y.j), cmp.Compare(x.tier, y.tier))
+	})
+	matches = slices.CompactFunc(matches, func(x, y rankedMatch) bool { return x.j == y.j })
+	slices.SortStableFunc(matches, func(x, y rankedMatch) int {
+		return cmp.Or(cmp.Compare(x.tier, y.tier), cmp.Compare(x.j, y.j))
+	})
+	if len(matches) > NearDupMaxCandidates {
+		matches = matches[:NearDupMaxCandidates]
+		capped = true
+	}
+	if len(matches) == 0 {
+		return nil, capped, skipped
+	}
+	out = make([]dupMatch, len(matches))
+	for k, m := range matches {
+		out[k] = dupMatch{j: m.j}
+	}
+	return out, capped, skipped
 }
 
 // titleCutRunes is where a job board cuts the titles it serves, in runes,
@@ -260,6 +338,16 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 // trailing space trimmed leaves 79); Vani's own adapter cuts only at
 // srcutil.MaxTitle (300), so the cut is the source's.
 var titleCutRunes = map[posting.ATS]int{posting.Himalayas: 80}
+
+// cutTitleHead is the folded first n runes of title (with whitespace collapsed
+// inside maxLooseTitleBytes) and whether title has more runes after them.
+func cutTitleHead(title string, n int) (string, bool) {
+	head, longer := firstRunes(strings.Join(strings.Fields(truncateBytes(title, maxLooseTitleBytes)), " "), n)
+	if !longer {
+		return "", false
+	}
+	return foldTitleText(head), true
+}
 
 // cutTitleOf reports whether a's title is b's title as a's source cuts it: a
 // has a cut title the rule may read as one (a.cutOK, set by markCutTitles), b's
@@ -272,8 +360,8 @@ func cutTitleOf(a, b *dupRec) bool {
 	if !ok || !a.cutOK {
 		return false
 	}
-	head, longer := firstRunes(strings.Join(strings.Fields(truncateBytes(b.rec.Posting.Title, maxLooseTitleBytes)), " "), n)
-	return longer && foldTitleText(head) == foldTitleText(a.rec.Posting.Title)
+	head, longer := cutTitleHead(b.rec.Posting.Title, n)
+	return longer && head == foldTitleText(a.rec.Posting.Title)
 }
 
 // firstRunes is s's first n runes, and whether s has more.
@@ -303,12 +391,13 @@ func isCutTitle(k posting.Key, title string) bool {
 
 // markCutTitles sets cutOK on the job-board postings of recs whose title has
 // the length their source cuts at (isCutTitle) and whose company has no
-// employer posting, open (recs) or closed (closedRecs), with that title's
-// role title. Such a posting is a real full title, or the twin it would fold
-// onto by its own title was closed: either way the cut-title rule does not
-// read it as a cut. Its cost is one pass over recs, and, only when some
-// posting has a cut title, one looseCompany for each closed employer posting
-// and a roleTitle for those of a company with a cut title.
+// employer posting or non-cutting job-board posting, open (recs) or closed
+// (closedRecs), with that title's role title. Such a posting is a real full
+// title, or the twin it would fold onto by its own title was closed: either
+// way the cut-title rule does not read it as a cut. Its cost is one pass over
+// recs, and, only when some posting has a cut title, one looseCompany for each
+// closed employer or non-cutting job-board posting and a roleTitle for those
+// of a company with a cut title.
 func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 	need := map[string]map[string]bool{} // company: role titles of its cut titles, true once taken
 	for _, r := range recs {
@@ -330,12 +419,12 @@ func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 		}
 	}
 	for _, r := range recs {
-		if r.tier == tierEmployer {
+		if r.tier == tierEmployer || titleCutRunes[r.rec.Key.ATS()] == 0 {
 			take(r.company, r.role)
 		}
 	}
 	for _, r := range closedRecs {
-		if tierOf(r.Key) != tierEmployer {
+		if tierOf(r.Key) != tierEmployer && titleCutRunes[r.Key.ATS()] != 0 {
 			continue
 		}
 		if co := looseCompany(r.Posting.Company); need[co] != nil {
@@ -373,6 +462,15 @@ const NearDupFullTextMaxBytes = 256 << 10
 // block of boilerplate sits whole inside many different jobs' texts, so its
 // containment says nothing about the job.
 const NearDupContainMinWords = 100
+
+// NearDupContainMinShingles is the fewest distinct shingles a window needs to
+// be looked up in the other side's whole text, in either direction: textsim.Shingles
+// deduplicates 5-word runs into a set, so low-entropy text (such as a repeated
+// single word or short phrase) can reach NearDupContainMinWords with only a
+// handful of shingles and match unrelated postings at 1.00. A floor of 50
+// accepts normal 100-word prose with modest repetition while rejecting
+// repeated words and short loops.
+const NearDupContainMinShingles = 50
 
 // NearDupContainMinRatio is the least share of the employer's whole text, in
 // words, the job board's whole text must have for the board's window to be
@@ -435,11 +533,6 @@ func (d *dupRec) bodyShingles() []uint64 {
 	return d.body
 }
 
-// minContainShingles is the fewest distinct 5-word shingles a window of
-// NearDupContainMinWords words must have for standard containment, blocking
-// repetitive single-token or low-diversity stubs.
-const minContainShingles = NearDupContainMinWords - NearDupShingleWords + 1
-
 // NearDupExcerptBodyShare is the minimum fraction of a below-ratio board
 // excerpt's distinct window shingles that must match non-opening body text of
 // the employer posting.
@@ -450,21 +543,46 @@ const NearDupExcerptBodyShare = 0.50
 // posting (emp): 1 when the employer's text sits whole inside a board's
 // wrapper, or the board's inside the employer's after a prefix. Each direction
 // has its own guard: the employer's window counts with NearDupContainMinWords
-// words (and at least minContainShingles distinct shingles) or more; the
-// board's window counts with NearDupContainMinWords words (and at least
-// minContainShingles distinct shingles) or more and a board text of at least
+// words and NearDupContainMinShingles distinct shingles or more; the board's
+// window counts with NearDupContainMinWords words, NearDupContainMinShingles
+// distinct shingles or more, and a board text of at least
 // NearDupContainMinRatio of the employer's, in words. A direction that fails
 // its guard reads 0. Both windows must be shingled (text()).
 func containment(board, emp *dupRec) float64 {
 	c := 0.0
-	if emp.words >= NearDupContainMinWords && len(emp.shingle) >= minContainShingles {
+	if emp.words >= NearDupContainMinWords && len(emp.shingle) >= NearDupContainMinShingles {
 		c = shareIn(emp.shingle, board.fullText())
 	}
-	if board.words >= NearDupContainMinWords && len(board.shingle) >= minContainShingles {
+	if board.words >= NearDupContainMinWords && len(board.shingle) >= NearDupContainMinShingles {
 		fe := emp.fullText()
 		board.fullText() // sets board.fullWords
 		if emp.fullWords > 0 && float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) {
 			c = max(c, shareIn(board.shingle, fe))
+		}
+	}
+	return c
+}
+
+// crossBoardContainment is containment for two job-board postings: both
+// directions require NearDupContainMinWords words and NearDupContainMinShingles
+// distinct shingles on the window and at least
+// NearDupContainMinRatio of the other side's full word count, since neither
+// board is the canonical employer posting. Both windows must be shingled
+// (text()).
+func crossBoardContainment(a, b *dupRec) float64 {
+	c := 0.0
+	if a.words >= NearDupContainMinWords && len(a.shingle) >= NearDupContainMinShingles {
+		fb := b.fullText()
+		a.fullText() // sets a.fullWords
+		if b.fullWords > 0 && float64(a.fullWords) >= NearDupContainMinRatio*float64(b.fullWords) {
+			c = shareIn(a.shingle, fb)
+		}
+	}
+	if b.words >= NearDupContainMinWords && len(b.shingle) >= NearDupContainMinShingles {
+		fa := a.fullText()
+		b.fullText() // sets b.fullWords
+		if a.fullWords > 0 && float64(b.fullWords) >= NearDupContainMinRatio*float64(a.fullWords) {
+			c = max(c, shareIn(b.shingle, fa))
 		}
 	}
 	return c
@@ -497,7 +615,7 @@ func excerptContainment(board, emp *dupRec) float64 {
 }
 
 func shareIn(win textsim.Set, full []uint64) float64 {
-	if len(win) == 0 || len(full) == 0 {
+	if len(win) < NearDupContainMinShingles || len(full) == 0 {
 		return 0
 	}
 	n := 0

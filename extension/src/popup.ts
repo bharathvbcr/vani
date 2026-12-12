@@ -22,15 +22,23 @@ import { draftStartError, type JobInfo } from "./draft";
 import { UNDRAFTED_NOTE, draftButton, draftEnabled, isDraftOffer } from "./suggest";
 import { formatJobDetails } from "./jobinfo";
 import { resumeRow } from "./resumerow";
+import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
-import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { type MutationResult, runMutation } from "./mutation";
+import { createModalController } from "./modal";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
 function bg<T>(msg: ExtensionToBackground): Promise<T> {
   return chrome.runtime.sendMessage<T>(msg);
+}
+
+/** Send a mutating message to the background worker and normalize any error reply or rejection. */
+function bgMutate<T = { ok?: boolean }>(msg: ExtensionToBackground, fallback?: string): Promise<MutationResult<T>> {
+  return runMutation<T>(() => bg<unknown>(msg), fallback);
 }
 
 /** The frames of a tab whose content script registered with the background (frames.ts). */
@@ -132,14 +140,41 @@ let note: string | null = null;
 let activeFilter = "all";
 let activeSort = "recent";
 
+function iconSpan(symbol: string): HTMLSpanElement {
+  const s = document.createElement("span");
+  s.setAttribute("aria-hidden", "true");
+  s.textContent = symbol;
+  return s;
+}
+
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let toastFrame: number | undefined;
 function toast(msg: string): void {
   const el = $("#toast");
   if (!el) return;
-  el.textContent = msg;
-  el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+  if (toastFrame !== undefined && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(toastFrame);
+    toastFrame = undefined;
+  }
+  if (el.textContent === msg) {
+    el.textContent = "";
+    if (typeof requestAnimationFrame === "function") {
+      toastFrame = requestAnimationFrame(() => {
+        toastFrame = undefined;
+        el.textContent = msg;
+      });
+    } else {
+      el.textContent = msg;
+    }
+  } else {
+    el.textContent = msg;
+  }
+  el.classList.add("show");
+  toastTimer = setTimeout(() => {
+    el.classList.remove("show");
+    el.textContent = "";
+  }, 2400);
 }
 
 function flashCopied(btn: HTMLButtonElement | null, text = "✓ Copied"): void {
@@ -175,17 +210,69 @@ function statusError(e: unknown, prefix = ""): void {
   status(prefix ? `${prefix}: ${f.line}` : f.line, "error", f.detail);
 }
 
+/** Show an inline error banner inside a modal (plain copy + raw detail tooltip). */
+function showModalError(id: string, err: FriendlyError): void {
+  const banner = $(id);
+  if (!banner) return;
+  banner.textContent = err.line;
+  banner.title = err.detail;
+  banner.hidden = false;
+}
+
+function clearModalError(id: string): void {
+  const banner = $(id);
+  if (!banner) return;
+  banner.hidden = true;
+  banner.textContent = "";
+  banner.title = "";
+}
+
+/** Show a contextual dismissible inline error banner with an optional Retry action. */
+function showBannerError(id: string, err: FriendlyError, onRetry?: () => void): void {
+  const banner = $(id);
+  if (!banner) return;
+  const textEl = $(`${id}-text`);
+  if (textEl) textEl.textContent = err.line;
+  banner.title = err.detail;
+  const retryBtn = $(`${id}-retry`) as HTMLButtonElement | null;
+  if (retryBtn) {
+    retryBtn.hidden = !onRetry;
+    retryBtn.disabled = false;
+    retryBtn.onclick = onRetry ?? null;
+  }
+  const dismissBtn = $(`${id}-dismiss`) as HTMLButtonElement | null;
+  if (dismissBtn) {
+    dismissBtn.onclick = () => clearBannerError(id);
+  }
+  banner.hidden = false;
+}
+
+function clearBannerError(id: string): void {
+  const banner = $(id);
+  if (!banner) return;
+  banner.hidden = true;
+  banner.title = "";
+  const textEl = $(`${id}-text`);
+  if (textEl) textEl.textContent = "";
+  const retryBtn = $(`${id}-retry`) as HTMLButtonElement | null;
+  if (retryBtn) {
+    retryBtn.onclick = null;
+    retryBtn.disabled = false;
+  }
+}
+
 /** Swap a button's label while it works; returns the restore. The icon stays. */
-function busy(btn: HTMLButtonElement | null, label: string): () => void {
+function busy(btn: HTMLButtonElement | null, label: string, isDisabled?: () => boolean): () => void {
   if (!btn) return () => undefined;
   const lbl = btn.querySelector<HTMLElement>(".lbl");
   const before = lbl?.textContent ?? "";
+  const wasDisabled = btn.disabled;
   btn.disabled = true;
   working.add(btn);
   if (lbl) lbl.textContent = label;
   return () => {
     working.delete(btn);
-    btn.disabled = false;
+    btn.disabled = isDisabled ? isDisabled() : wasDisabled;
     if (lbl) lbl.textContent = before;
   };
 }
@@ -352,18 +439,25 @@ function render(): void {
     const edit = document.createElement("button");
     edit.className = "sm";
     edit.textContent = "Edit";
+    edit.dataset.editKey = a.key;
     edit.onclick = () => openEditModal(a);
 
     const del = document.createElement("button");
     del.className = "sm danger";
     del.textContent = "Del";
     del.title = `Forget "${a.key}"`;
+    del.disabled = deletingKeys.has(a.key);
     del.onclick = async () => {
-      if (confirm(`Forget "${a.key}"?`)) {
-        await bg({ type: "deleteAnswer", key: a.key });
-        toast("Answer deleted.");
-        await refresh();
-      }
+      if (!bankReady || del.disabled || deletingKeys.has(a.key)) return;
+      const ok = await openConfirmModal({
+        title: "Forget Saved Answer?",
+        message: `Forget "${a.key}"? Future forms will leave this question blank until you answer it again.`,
+        confirmLabel: "Forget Answer",
+        destructive: true,
+        trigger: del,
+      });
+      if (!ok) return;
+      await runDeleteAnswer(a.key, del);
     };
 
     act.append(copy, edit, del);
@@ -385,57 +479,175 @@ function render(): void {
   ($("#disabled") as HTMLInputElement).checked = hostDisabled(current, host);
 }
 
+// --- answer delete mutation -----------------------------------------------------------
+
+const deletingKeys = new Set<string>();
+
+async function runDeleteAnswer(key: string, triggerBtn?: HTMLButtonElement | null): Promise<void> {
+  if (!bankReady || deletingKeys.has(key)) return;
+  deletingKeys.add(key);
+  const retryBtn = $("#answers-error-retry") as HTMLButtonElement | null;
+  if (triggerBtn) triggerBtn.disabled = true;
+  if (retryBtn) retryBtn.disabled = true;
+  try {
+    const res = await bgMutate(
+      { type: "deleteAnswer", key },
+      `Could not delete "${key}". Try again.`,
+    );
+    if (!res.ok) {
+      showBannerError("#answers-error", res.error, () => {
+        void runDeleteAnswer(key, $("#answers-error-retry") as HTMLButtonElement | null);
+      });
+      return;
+    }
+    clearBannerError("#answers-error");
+    toast("Answer deleted.");
+    await refresh({ reloadContacts: false });
+  } finally {
+    deletingKeys.delete(key);
+    if (triggerBtn) triggerBtn.disabled = false;
+    if (retryBtn) retryBtn.disabled = false;
+  }
+}
+
+// --- interactive confirm modal --------------------------------------------------------
+
+interface ConfirmModalOptions {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  destructive?: boolean;
+  trigger?: HTMLElement | null;
+}
+
+/** Resolves the pending openConfirmModal() promise; set only while the dialog is open. */
+let confirmResolve: ((confirmed: boolean) => void) | null = null;
+let confirmAnswer = false;
+
+const confirmModal = createModalController($("#modal-confirm") as HTMLDialogElement, {
+  onClose: () => {
+    const resolve = confirmResolve;
+    confirmResolve = null;
+    resolve?.(confirmAnswer);
+  },
+});
+
+function finishConfirm(confirmed: boolean): void {
+  if (!confirmResolve) return;
+  confirmAnswer = confirmed;
+  confirmModal.close();
+}
+
+$("#modal-confirm-ok").onclick = () => finishConfirm(true);
+$("#modal-confirm-cancel").onclick = () => finishConfirm(false);
+$("#modal-confirm-close").onclick = () => finishConfirm(false);
+
+/** One confirmation at a time: a second request declines the first. Escape and backdrop clicks decline. */
+function openConfirmModal(opts: ConfirmModalOptions): Promise<boolean> {
+  if (confirmResolve) finishConfirm(false);
+  ($("#modal-confirm-title") as HTMLElement).textContent = opts.title;
+  ($("#modal-confirm-body") as HTMLElement).textContent = opts.message;
+  const okBtn = $<HTMLButtonElement>("#modal-confirm-ok");
+  okBtn.textContent = opts.confirmLabel;
+  okBtn.className = opts.destructive === false ? "primary" : "danger";
+  confirmAnswer = false;
+  return new Promise<boolean>(resolve => {
+    confirmResolve = resolve;
+    confirmModal.open({
+      initialFocus: $<HTMLButtonElement>("#modal-confirm-cancel"),
+      fallbackFocus: () => opts.trigger ?? null,
+    });
+  });
+}
+
 // --- interactive edit modal -----------------------------------------------------------
 
 let editingKey: string | null = null;
+function editFallbackFocus(key: string | null): HTMLElement | null {
+  if (key) {
+    for (const el of document.querySelectorAll<HTMLButtonElement>("#answers button[data-edit-key]")) {
+      if (el.dataset.editKey === key) return el;
+    }
+  }
+  return ($("#answers button") as HTMLElement | null) ?? ($("#add-btn") as HTMLElement | null) ?? ($("#filter") as HTMLElement | null);
+}
+
+const editModal = createModalController($("#modal-edit") as HTMLDialogElement, {
+  onClose: () => { editingKey = null; },
+  fallbackFocus: () => editFallbackFocus(null),
+});
+
 function openEditModal(a: Answer): void {
   editingKey = a.key;
+  clearModalError("#modal-edit-error");
   ($("#edit-key") as HTMLInputElement).value = a.key;
   ($("#edit-value") as HTMLTextAreaElement).value = a.value.join(", ");
   ($("#edit-review") as HTMLInputElement).checked = !!a.review;
-  $("#modal-edit").hidden = false;
-  ($("#edit-value") as HTMLTextAreaElement).focus();
+  editModal.open({
+    initialFocus: $("#edit-value") as HTMLTextAreaElement,
+    fallbackFocus: () => editFallbackFocus(a.key),
+  });
 }
 
 function closeEditModal(): void {
-  $("#modal-edit").hidden = true;
-  editingKey = null;
+  clearModalError("#modal-edit-error");
+  editModal.close();
 }
 
 $("#modal-edit-close").onclick = closeEditModal;
 $("#modal-edit-cancel").onclick = closeEditModal;
 $("#modal-edit-save").onclick = async () => {
   if (!bankReady || !editingKey) return;
+  const saveBtn = $("#modal-edit-save") as HTMLButtonElement;
+  if (saveBtn.disabled || working.has(saveBtn)) return;
+  const key = editingKey;
+  clearModalError("#modal-edit-error");
   const next = ($("#edit-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#edit-review") as HTMLInputElement).checked;
-  const a = current ? ownAnswer(current.answers, editingKey) : undefined;
+  const a = current ? ownAnswer(current.answers, key) : undefined;
   const kind = a?.kind ?? "text";
   const val = kind === "checkbox" || kind === "select" || kind === "radio"
     ? next.split(",").map(s => s.trim()).filter(Boolean)
     : [next];
-  await bg({ type: "editAnswer", key: editingKey, value: val, review });
-  closeEditModal();
-  toast("Answer updated.");
-  await refresh();
+  const done = busy(saveBtn, "Saving…");
+  try {
+    const res = await bgMutate(
+      { type: "editAnswer", key, value: val, review },
+      "Could not save your changes. Try again.",
+    );
+    if (!res.ok) {
+      if (editingKey === key) showModalError("#modal-edit-error", res.error);
+      return;
+    }
+    if (editingKey === key) closeEditModal();
+    toast("Answer updated.");
+    await refresh({ reloadContacts: false });
+  } finally {
+    done();
+  }
 };
 
 // --- interactive add modal -------------------------------------------------------------
 
+const addModal = createModalController($("#modal-add") as HTMLDialogElement, {
+  fallbackFocus: () => ($("#add-btn") as HTMLElement | null) ?? ($("#filter") as HTMLElement | null) ?? ($("#fill") as HTMLElement | null),
+});
+
 function openAddModal(label?: string): void {
   if (!bankReady) return;
+  clearModalError("#modal-add-error");
   ($("#add-label") as HTMLInputElement).value = typeof label === "string" ? label : "";
   ($("#add-value") as HTMLTextAreaElement).value = "";
   ($("#add-review") as HTMLInputElement).checked = false;
-  $("#modal-add").hidden = false;
-  if (typeof label === "string" && label) {
-    ($("#add-value") as HTMLTextAreaElement).focus();
-  } else {
-    ($("#add-label") as HTMLInputElement).focus();
-  }
+  const initialFocus = typeof label === "string" && label
+    ? ($("#add-value") as HTMLTextAreaElement)
+    : ($("#add-label") as HTMLInputElement);
+  addModal.open({ initialFocus });
 }
 
 function closeAddModal(): void {
-  $("#modal-add").hidden = true;
+  clearModalError("#modal-add-error");
+  addModal.close();
 }
 
 $("#add-btn").onclick = () => openAddModal();
@@ -443,6 +655,9 @@ $("#modal-add-close").onclick = closeAddModal;
 $("#modal-add-cancel").onclick = closeAddModal;
 $("#modal-add-save").onclick = async () => {
   if (!bankReady) return;
+  const saveBtn = $("#modal-add-save") as HTMLButtonElement;
+  if (saveBtn.disabled || working.has(saveBtn)) return;
+  clearModalError("#modal-add-error");
   const label = ($("#add-label") as HTMLInputElement).value.trim();
   const val = ($("#add-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#add-review") as HTMLInputElement).checked;
@@ -460,21 +675,38 @@ $("#modal-add-save").onclick = async () => {
     required: false,
     value: [val],
   };
-  const r = await bg<CaptureReply | { error?: string } | undefined>({
-    type: "capture",
-    host: BASICS_HOST,
-    fields: [f],
-  });
-  if (r && "added" in r) {
+  const done = busy(saveBtn, "Adding…");
+  try {
+    const cap = await bgMutate<CaptureReply>(
+      {
+        type: "capture",
+        host: BASICS_HOST,
+        fields: [f],
+      },
+      "Could not save answer. Try again.",
+    );
+    if (!cap.ok || !("added" in cap.data)) {
+      const err = cap.ok ? friendlyError("", "Could not save answer. Try again.") : cap.error;
+      showModalError("#modal-add-error", err);
+      return;
+    }
     if (review) {
       const key = answerKey(f);
-      await bg({ type: "editAnswer", key, value: [val], review: true });
+      const ed = await bgMutate(
+        { type: "editAnswer", key, value: [val], review: true },
+        "Answer was saved, but the review flag could not be set. Try again.",
+      );
+      if (!ed.ok) {
+        showModalError("#modal-add-error", ed.error);
+        await refresh({ reloadContacts: false });
+        return;
+      }
     }
     closeAddModal();
     toast("Answer added to bank.");
-    await refresh();
-  } else {
-    toast("Could not save answer.");
+    await refresh({ reloadContacts: false });
+  } finally {
+    done();
   }
 };
 
@@ -564,9 +796,10 @@ async function saveBasics(): Promise<void> {
   const allFields = basicsFields(values, saved);
   const groupOf = (f: FieldInfo) => BASICS.find(b => b.label === f.label);
   let fields = allFields.filter(f => groupOf(f)?.group !== "contact");
+  const basicsVisible = (): boolean => !!out && ($("#tab-basics")?.classList?.contains("active") ?? false);
   if (fields.length === 0 && edits.puts.length === 0 && edits.cleared.length === 0) {
     if (out) out.textContent = "Nothing new to save.";
-    toast("No changes in basics.");
+    if (!basicsVisible()) toast("No changes in basics.");
     return;
   }
   savingBasics = true;
@@ -578,16 +811,34 @@ async function saveBasics(): Promise<void> {
   // whenever Jarvis cannot be asked (fill.ts), so it is never lost.
   const unstored = new Set<string>();
   let noJarvis = edits.puts.length > 0;
-  for (const put of edits.puts) {
-    const raw = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
+  let abortedNoJarvis = false;
+  const putResults = await mapBounded(
+    edits.puts,
+    CONTACTS_CONCURRENCY,
+    async put => {
+      const raw = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
+      if (noJarvisHere(raw)) abortedNoJarvis = true;
+      return raw;
+    },
+    () => abortedNoJarvis,
+  );
+  const nextOverlay = { ...(contactOverlay ?? saved) };
+  for (let i = 0; i < edits.puts.length; i++) {
+    const put = edits.puts[i]!;
+    const raw = putResults[i];
+    if (abortedNoJarvis && raw === undefined) {
+      unstored.add(idForJarvis(put.key));
+      continue;
+    }
     noJarvis &&= noJarvisHere(raw);
     if (putStored(raw)) {
       storedPuts++;
-      contactOverlay = { ...(contactOverlay ?? saved), [idForJarvis(put.key)]: put.text };
+      nextOverlay[idForJarvis(put.key)] = put.text;
     } else {
       unstored.add(idForJarvis(put.key));
     }
   }
+  if (storedPuts > 0) contactOverlay = nextOverlay;
   const fallback = contactFallback(allFields, unstored, noJarvis);
   fields = [...fields, ...fallback.fields];
   if (fallback.note) putNotes.push(fallback.note);
@@ -597,7 +848,7 @@ async function saveBasics(): Promise<void> {
     if (button) button.disabled = false;
     const why = putNotes[0] ?? NOT_RUN_NOTE;
     if (out) out.textContent = why;
-    toast(why);
+    if (!basicsVisible()) toast(why);
     return;
   }
   let reply: unknown;
@@ -612,38 +863,86 @@ async function saveBasics(): Promise<void> {
   const o = basicsSaveOutcome(reply);
   const extra = putNotes.length ? ` ${putNotes[0]}` : storedPuts ? ` Saved ${storedPuts} contact ${storedPuts === 1 ? "value" : "values"} in Jarvis.` : "";
   if (out) out.textContent = `${o.status}${extra}`;
-  toast(o.toast + extra);
+  if (!basicsVisible()) toast(o.toast + extra);
   if (!o.saved) return; // what was typed stays in the boxes for another try
   basicsTyped = false;
   // The save landed; a failure to redraw from the bank is reported as that, not as a failed save.
   try {
-    await refresh();
+    await refresh({ reloadContacts: unstored.size > 0 && !noJarvis });
   } catch (e) {
     if (out) out.textContent = `${o.status} The list could not be redrawn: ${friendlyError(e).line}`;
   }
 }
 
-async function refresh(): Promise<void> {
+/** Maximum concurrent native contact calls from the popup (matches nativeport.ts maxInFlight). */
+const CONTACTS_CONCURRENCY = 4;
+
+/**
+ * Run `fn` over `items` with at most `limit` in flight at once, preserving result order.
+ * Once `stop()` returns true, no further items are started.
+ */
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+  stop: () => boolean = () => false,
+): Promise<Array<R | undefined>> {
+  const out = new Array<R | undefined>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (!stop()) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i]!, i);
+    }
+  };
+  const count = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(Array.from({ length: count }, worker));
+  return out;
+}
+
+type ContactsLoadResult =
+  | { ok: true; overlay: Record<string, string> }
+  | { ok: false; errorMsg?: string };
+
+async function refresh(opts: { reloadContacts?: boolean } = {}): Promise<void> {
   const mine = ++refreshSeq;
+  let aborted = false;
   // An older read that settles after a newer one started, or after the popup went away, draws nothing.
-  const stale = (): boolean => closed || mine !== refreshSeq;
+  const stale = (): boolean => closed || aborted || mine !== refreshSeq;
+  const shouldLoadContacts = opts.reloadContacts !== false;
+  const bankPromise = bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+  const contactsPromise: Promise<ContactsLoadResult | null> = shouldLoadContacts ? loadContacts(stale) : Promise.resolve(null);
   let r: { bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string };
   try {
-    r = await bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+    r = await bankPromise;
   } catch (e) {
-    if (stale()) return; // a read that was superseded fails quietly; the current one's failure propagates
+    aborted = true;
+    if (closed || mine !== refreshSeq) return; // a read that was superseded fails quietly; the current one's failure propagates
     throw e;
   }
   if (stale()) return;
   if (r.error || !r.bank) {
+    aborted = true;
     status("Could not read your saved answers.", "error", r.error ?? "no reply from the extension");
     if (!bankReady) showBankUnavailable();
     return;
   }
   // The bank is held until its contacts are read too: nothing draws or acts on a bank whose contact overlay is still missing.
   const bank = r.bank;
-  const contactsRead = await loadContacts(stale);
+  const contactsResult = await contactsPromise;
   if (stale()) return;
+  let contactsRead = false;
+  if (contactsResult) {
+    if (contactsResult.ok) {
+      contactOverlay = contactsResult.overlay;
+      contactsRead = true;
+    } else {
+      if (!contactOverlay) contactOverlay = null;
+      const out = $("#basic-status");
+      if (out && !out.textContent && contactsResult.errorMsg) out.textContent = contactsResult.errorMsg;
+    }
+  }
   current = bank;
   prefillJobSites(current);
   mode = r.mode ?? "browser";
@@ -659,34 +958,46 @@ function idForJarvis(key: string): string {
   return Object.entries(CONTACT_BY_ID).find(([, jarvis]) => jarvis === key)?.[0] ?? key;
 }
 
-/** Read stored contact keys. A failed read leaves the overlay null so blank boxes are not an empty catalog. */
-async function loadContacts(stale: () => boolean = () => false): Promise<boolean> {
+/** Read stored contact keys. A failed read leaves the overlay unchanged so blank boxes are not an empty catalog. */
+async function loadContacts(stale: () => boolean = () => false): Promise<ContactsLoadResult> {
   const listed = await bg<{ keys?: string[]; error?: string }>({ type: "contacts", op: "list" }).catch(() => null);
-  if (stale()) return false;
+  if (stale()) return { ok: false };
   if (!listed || listed.error || !Array.isArray(listed.keys)) {
     // A failed read is not an empty catalog. Keep values a put just stored.
-    const msg = listed && typeof listed.error === "string" && listed.error.includes("bank executable is missing")
+    const errorMsg = listed && typeof listed.error === "string" && listed.error.includes("bank executable is missing")
       ? `${NOT_RUN_NOTE}: bank executable is missing`
       : NOT_RUN_NOTE;
-    if (!contactOverlay) contactOverlay = null;
-    const out = $("#basic-status");
-    if (out && !out.textContent) out.textContent = msg;
-    return false;
+    return { ok: false, errorMsg };
   }
   const overlay: Record<string, string> = {};
   for (const id of Object.keys(CONTACT_BY_ID)) overlay[id] = "";
-  for (const key of listed.keys) {
-    const got = await bg<{ text?: string; error?: string }>({ type: "contacts", op: "get", key }).catch(() => null);
-    if (stale()) return false;
-    if (!got || got.error || typeof got.text !== "string") {
-      const out = $("#basic-status");
-      if (out && !out.textContent) out.textContent = got?.error?.includes("bank executable is missing") ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE;
-      return false;
-    }
-    overlay[idForJarvis(key)] = got.text;
+  let failed = false;
+  let missingExec = false;
+  const replies = await mapBounded(
+    listed.keys,
+    CONTACTS_CONCURRENCY,
+    async key => {
+      const got = await bg<{ text?: string; error?: string }>({ type: "contacts", op: "get", key }).catch(() => null);
+      if (stale()) return null;
+      if (!got || got.error || typeof got.text !== "string") {
+        failed = true;
+        if (got?.error?.includes("bank executable is missing")) missingExec = true;
+        return null;
+      }
+      return got.text;
+    },
+    () => stale() || failed,
+  );
+  if (stale()) return { ok: false };
+  if (failed) {
+    return { ok: false, errorMsg: missingExec ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE };
   }
-  contactOverlay = overlay;
-  return true;
+  for (let i = 0; i < listed.keys.length; i++) {
+    const text = replies[i];
+    if (typeof text !== "string") return { ok: false, errorMsg: NOT_RUN_NOTE };
+    overlay[idForJarvis(listed.keys[i]!)] = text;
+  }
+  return { ok: true, overlay };
 }
 
 function copyContactsOnce(): Promise<void> {
@@ -922,26 +1233,34 @@ function renderFrames(t: TabCoverage): void {
 /**
  * A page Vani tracks as a job: offer to mark it Applied.
  */
-async function appliedRow(tabId: number, url: string | undefined): Promise<void> {
+async function appliedRow(tabId: number, url: string | undefined, seq: number): Promise<void> {
   const row = $("#applied");
   const text = $("#applied-text");
   const yes = $("#applied-yes") as HTMLButtonElement;
   const no = $("#applied-no") as HTMLButtonElement;
+  row.hidden = true;
   let offer = (await bg<{ offer?: Offer | null }>({ type: "appliedPending", tabId }).catch(() => undefined))?.offer ?? null;
+  if (closed || seq !== rescanSeq) return;
   if (!offer && url) {
     const r = await bg<{ offer?: Offer | null }>({ type: "appliedSignal", url, tabId }).catch(() => undefined);
+    if (closed || seq !== rescanSeq) return;
     offer = r?.offer ?? null;
   }
-  if (!offer) return;
+  if (!offer) {
+    row.hidden = true;
+    return;
+  }
   const subject = offerSubject(offer);
   text.textContent = `Tracked job on this page: ${subject}.`;
   yes.hidden = no.hidden = false;
   yes.disabled = no.disabled = false;
   row.hidden = false;
   yes.onclick = async () => {
+    if (closed || seq !== rescanSeq) return;
     yes.disabled = no.disabled = true;
     const r: { ok?: boolean; error?: string } | undefined = await bg<{ ok?: boolean; error?: string }>({ type: "appliedMark", tabId })
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+    if (closed || seq !== rescanSeq) return;
     if (r?.ok) {
       text.textContent = `Marked ${subject} as Applied.`;
       yes.hidden = no.hidden = true;
@@ -952,35 +1271,58 @@ async function appliedRow(tabId: number, url: string | undefined): Promise<void>
     }
   };
   no.onclick = async () => {
+    if (closed || seq !== rescanSeq) return;
     await bg({ type: "appliedDismiss", tabId }).catch(() => undefined);
+    if (closed || seq !== rescanSeq) return;
     row.hidden = true;
   };
 }
 
 function initTabs(): void {
-  const tabs = document.querySelectorAll<HTMLButtonElement>(".tab-btn");
-  tabs.forEach(btn => {
-    btn.onclick = () => {
-      const target = btn.dataset.tab;
-      if (!target) return;
-      if (basicsTyped && target !== "basics") {
-        void saveBasics();
-      }
-      tabs.forEach(t => {
-        t.classList.toggle("active", t === btn);
-        t.setAttribute("aria-selected", String(t === btn));
-      });
-      document.querySelectorAll<HTMLElement>(".tab-pane").forEach(pane => {
-        pane.classList.toggle("active", pane.id === `tab-${target}`);
-      });
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".tab-btn"));
+  const activateTab = (btn: HTMLButtonElement): void => {
+    const target = btn.dataset.tab;
+    if (!target) return;
+    if (basicsTyped && target !== "basics") {
+      void saveBasics();
+    }
+    tabs.forEach(t => {
+      const selected = t === btn;
+      t.classList.toggle("active", selected);
+      t.setAttribute("aria-selected", String(selected));
+      t.setAttribute("tabindex", selected ? "0" : "-1");
+    });
+    document.querySelectorAll<HTMLElement>(".tab-pane").forEach(pane => {
+      pane.classList.toggle("active", pane.id === `tab-${target}`);
+    });
+  };
+  tabs.forEach((btn, idx) => {
+    btn.onclick = () => activateTab(btn);
+    btn.onkeydown = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      let nextIdx: number | null = null;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = tabs.length - 1;
+      if (nextIdx === null) return;
+      e.preventDefault();
+      const nextTab = tabs[nextIdx];
+      if (!nextTab) return;
+      activateTab(nextTab);
+      nextTab.focus();
     };
   });
 
   // Filter chips on Answers tab
-  const chips = document.querySelectorAll<HTMLButtonElement>(".chip-btn");
+  const chips = document.querySelectorAll<HTMLButtonElement>("#tab-answers .chip-btn");
   chips.forEach(chip => {
     chip.onclick = () => {
-      chips.forEach(c => c.classList.toggle("active", c === chip));
+      chips.forEach(c => {
+        const selected = c === chip;
+        c.classList.toggle("active", selected);
+        c.setAttribute("aria-pressed", String(selected));
+      });
       activeFilter = chip.dataset.filter || "all";
       render();
     };
@@ -1113,7 +1455,12 @@ function renderJobDetails(job?: JobInfo, pageUrl?: string): void {
 
   const compEl = $("#job-company-text");
   if (compEl) {
-    compEl.textContent = company ? `🏢 ${company}` : (host ? `🌐 ${host}` : "");
+    compEl.textContent = "";
+    if (company) {
+      compEl.append(iconSpan("🏢"), ` ${company}`);
+    } else if (host) {
+      compEl.append(iconSpan("🌐"), ` ${host}`);
+    }
   }
 
   const snippetEl = $("#job-desc-snippet");
@@ -1130,18 +1477,22 @@ function renderJobDetails(job?: JobInfo, pageUrl?: string): void {
   }
 
   if (toggleBtn && fullDescEl) {
+    toggleBtn.setAttribute("aria-expanded", "false");
+    fullDescEl.style.display = "none";
     if (desc && desc.length > 200) {
       toggleBtn.style.display = "inline-flex";
+      toggleBtn.textContent = "Show full description ▾";
       fullDescEl.textContent = desc;
       let expanded = false;
       toggleBtn.onclick = () => {
         expanded = !expanded;
         fullDescEl.style.display = expanded ? "block" : "none";
+        toggleBtn.setAttribute("aria-expanded", String(expanded));
         toggleBtn.textContent = expanded ? "Hide description ▴" : "Show full description ▾";
       };
     } else {
       toggleBtn.style.display = "none";
-      fullDescEl.style.display = "none";
+      toggleBtn.onclick = null;
     }
   }
 
@@ -1209,15 +1560,24 @@ function renderRelevance(rel?: RelevanceResult): void {
   $("#rel-fit-label").textContent = rel.fitLabel;
   const wpEl = $("#rel-workplace");
   if (wpEl) {
-    const parts: string[] = [];
+    wpEl.textContent = "";
+    const items: Array<{ icon?: string; text: string }> = [];
     if (rel.workplaceType && rel.workplaceType !== "Unknown") {
-      parts.push(rel.workplaceType === "Remote" ? "🏡 Remote" : rel.workplaceType === "Hybrid" ? "🏢 Hybrid" : `📍 ${rel.workplaceType}`);
+      const icon = rel.workplaceType === "Remote" ? "🏡" : rel.workplaceType === "Hybrid" ? "🏢" : "📍";
+      items.push({ icon, text: rel.workplaceType });
     }
     if (rel.salaryRange) {
-      parts.push(`💰 ${rel.salaryRange}`);
+      items.push({ icon: "💰", text: rel.salaryRange });
     }
-    wpEl.textContent = parts.length > 0 ? parts.join(" · ") : (rel.workplaceType ?? "");
-    wpEl.style.display = wpEl.textContent ? "inline-flex" : "none";
+    if (items.length === 0 && rel.workplaceType) {
+      items.push({ text: rel.workplaceType });
+    }
+    items.forEach((item, idx) => {
+      if (idx > 0) wpEl.append(" · ");
+      if (item.icon) wpEl.append(iconSpan(item.icon), ` ${item.text}`);
+      else wpEl.append(item.text);
+    });
+    wpEl.style.display = items.length > 0 ? "inline-flex" : "none";
   }
 
   const skillsRow = $("#rel-skills-row");
@@ -1248,7 +1608,8 @@ function renderRelevance(rel?: RelevanceResult): void {
   const dbEl = $("#rel-dealbreaker");
   if (dbEl) {
     if (rel.dealbreakers.length > 0) {
-      dbEl.textContent = `⛔ Dealbreaker: ${rel.dealbreakers.join("; ")}`;
+      dbEl.textContent = "";
+      dbEl.append(iconSpan("⛔"), ` Dealbreaker: ${rel.dealbreakers.join("; ")}`);
       dbEl.style.display = "block";
     } else {
       dbEl.style.display = "none";
@@ -1262,7 +1623,7 @@ function syncSubmit(): void {
   const arm = document.querySelector<HTMLInputElement>("#submit-arm");
   const button = document.querySelector<HTMLButtonElement>("#submit-page");
   if (!arm || !button) return;
-  button.disabled = !arm.checked || !submitReady;
+  button.disabled = !arm.checked || !submitReady || working.has(button);
 }
 
 function renderMissedChecklist(audit?: FormAuditReport): void {
@@ -1285,8 +1646,7 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
     const descWrap = document.createElement("div");
     descWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex:1;overflow:hidden;";
 
-    const icon = document.createElement("span");
-    icon.textContent = m.reason === "invalid" || m.reason === "too_long" ? "❌" : "⚠️";
+    const icon = iconSpan(m.reason === "invalid" || m.reason === "too_long" ? "❌" : "⚠️");
     icon.style.cssText = "font-size:12px;flex-shrink:0;";
 
     const desc = document.createElement("span");
@@ -1836,23 +2196,32 @@ async function rescanTab(notify = false): Promise<void> {
       if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(host);
     }
     if (tab?.id !== undefined) {
-      void appliedRow(tab.id, tab.url);
+      void appliedRow(tab.id, tab.url, seq);
       void chrome.tabs
         .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
         .then(r => {
+          if (closed || seq !== rescanSeq) return;
           syncCrawlButtons(r?.running === true);
           const out = $("#scraper-save-result");
           if (r?.running === true && out && r.text) out.textContent = r.text;
         })
-        .catch(() => syncCrawlButtons(false));
+        .catch(() => { if (!closed && seq === rescanSeq) syncCrawlButtons(false); });
+    } else {
+      $("#applied").hidden = true;
     }
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),
-      pick: $("#resume-pick"), view: $("#resume-view"), remove: $("#resume-remove"),
+      pick: $("#resume-pick") as HTMLButtonElement, view: $("#resume-view") as HTMLButtonElement, remove: $("#resume-remove") as HTMLButtonElement,
     }, bg, async () => {
       const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { url: t?.url, tabId: t?.id };
-    }, tab?.id);
+    }, tab?.id, {
+      isCurrent: () => !closed && seq === rescanSeq,
+      openPicker: async target => {
+        const path = buildPickerPath({ mode: "resume", url: target.url, tabId: target.tabId, title: activeJob?.title });
+        await chrome.tabs.create({ url: chrome.runtime.getURL(path) });
+      },
+    });
     // The popup is already drawn: the bank read (up to the store's own 5 s per native call, store.ts CALL_TIMEOUT_MS) runs
     // beside the page scan, and what needs the bank says so until it lands. A rejected read is held and thrown below,
     // after the scan, so it reaches the same error state as before.
@@ -1931,15 +2300,16 @@ document.querySelector("#submit-arm")?.addEventListener("change", syncSubmit);
 $("#submit-page")?.addEventListener("click", async () => {
   const button = $("#submit-page") as HTMLButtonElement | null;
   if (!button || button.disabled) return;
-  const done = busy(button, "Submitting…");
+  const done = busy(button, "Submitting…", () => !($("#submit-arm") as HTMLInputElement | null)?.checked || !submitReady);
   try {
-    const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
-      { type: "submitPage", armed: true },
-      { registered },
-    );
-    const reply = r.answered.map(a => a.reply).find(x => x && (x.sent === true || typeof x.code === "string" || typeof x.error === "string"));
-    if (!reply) {
-      status(r.failed[0]?.error ?? "Submit did not get an answer from the page", "error");
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const reply = await bg<{ sent?: boolean; code?: string; detail?: string; error?: string }>({
+      type: "submitPage",
+      armed: true,
+      ...(typeof tab?.id === "number" ? { tabId: tab.id } : {}),
+    });
+    if (!reply || typeof reply !== "object") {
+      status("Submit did not get an answer from the page", "error");
       return;
     }
     if (reply.sent === true) status("Submitted. A confirmation is on the page. This does not mark the job Applied.", "ok");
@@ -1953,7 +2323,7 @@ $("#submit-page")?.addEventListener("click", async () => {
 
 $("#fill").onclick = async () => {
   if (!bankReady) return;
-  const done = busy($("#fill") as HTMLButtonElement | null, "Filling…");
+  const done = busy($("#fill") as HTMLButtonElement | null, "Filling…", () => !formFound || !bankReady);
   try {
     // busy() only covers this click. The background gate is what stops a second fill, including after a frame timeout.
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -1976,7 +2346,7 @@ $("#fill").onclick = async () => {
       (tooLong ? `, ${tooLong} too long for the field (left empty, yellow: shorten by hand)` : "") +
       (r.answered.length > 1 ? ` across ${r.answered.length} frames` : "") + ". Check the page, then submit yourself." + notAnswered(r), "ok");
     toast(`Filled ${f.length} fields!`);
-    await refresh();
+    await refresh({ reloadContacts: false });
     const t = await scanTabExtended().catch(() => null);
     if (t) {
       renderMissedChecklist(t.audit);
@@ -1991,7 +2361,7 @@ $("#fill").onclick = async () => {
 
 $("#save").onclick = async () => {
   if (!bankReady) return;
-  const done = busy($("#save") as HTMLButtonElement | null, "Saving…");
+  const done = busy($("#save") as HTMLButtonElement | null, "Saving…", () => !bankReady);
   try {
     const r = await toFrames<CaptureReply>({ type: "capture" }, { registered });
     const c = sumCaptures(r);
@@ -2002,7 +2372,7 @@ $("#save").onclick = async () => {
     }
     status(`Saved ${c.added + c.updated} answers` + (c.unchanged ? ` (${c.unchanged} already saved)` : "") + (c.skippedSecret ? `; ${c.skippedSecret} sensitive fields not saved.` : ".") + (c.skippedFull ? ` ${c.skippedFull} not saved: ${BANK_FULL}` : "") + notAnswered(r), "ok");
     toast(`Saved ${c.added + c.updated} answers!`);
-    await refresh();
+    await refresh({ reloadContacts: false });
   } catch (e) {
     statusError(e, "Save failed");
   } finally {
@@ -2024,10 +2394,39 @@ if (clearMarksBtn) {
 
 $("#basic-save").onclick = () => { void saveBasics(); };
 $("#filter").oninput = render;
+async function saveSelfIdSetting(targetChecked: boolean): Promise<void> {
+  if (!bankReady) return;
+  const box = $("#selfid") as HTMLInputElement;
+  if (box.disabled) return;
+  const prev = !targetChecked;
+  const retryBtn = $("#settings-error-retry") as HTMLButtonElement | null;
+  box.checked = targetChecked;
+  box.disabled = true;
+  if (retryBtn) retryBtn.disabled = true;
+  clearBannerError("#settings-error");
+  try {
+    const res = await bgMutate(
+      { type: "setSettings", settings: { captureSelfId: targetChecked } },
+      "Could not save Voluntary Self-ID setting. Try again.",
+    );
+    if (!res.ok) {
+      box.checked = prev;
+      showBannerError("#settings-error", res.error, () => {
+        void saveSelfIdSetting(targetChecked);
+      });
+      return;
+    }
+    toast(targetChecked ? "Voluntary Self-ID answers enabled." : "Voluntary Self-ID answers disabled.");
+    await refresh({ reloadContacts: false });
+  } finally {
+    box.disabled = !bankReady;
+    if (retryBtn) retryBtn.disabled = false;
+  }
+}
+
 $("#selfid").onchange = async () => {
   if (!bankReady) return;
-  await bg({ type: "setSettings", settings: { captureSelfId: ($("#selfid") as HTMLInputElement).checked } });
-  await refresh();
+  await saveSelfIdSetting(($("#selfid") as HTMLInputElement).checked);
 };
 // "Type into search-as-you-type fields" is kept (chrome.storage.local), so the panel's Fill and the shortcut use it too.
 const typeaheadBox = $("#typeahead") as HTMLInputElement | null;
@@ -2085,12 +2484,40 @@ if (providerSelect) {
     }
   };
 }
+async function saveDisabledSetting(targetChecked: boolean): Promise<void> {
+  if (!bankReady || !current || !host) return;
+  const box = $("#disabled") as HTMLInputElement;
+  if (box.disabled) return;
+  const prev = !targetChecked;
+  const retryBtn = $("#settings-error-retry") as HTMLButtonElement | null;
+  box.checked = targetChecked;
+  box.disabled = true;
+  if (retryBtn) retryBtn.disabled = true;
+  clearBannerError("#settings-error");
+  const hosts = withHostDisabled(current.settings.disabledHosts, host, targetChecked);
+  try {
+    const res = await bgMutate(
+      { type: "setSettings", settings: { disabledHosts: hosts } },
+      "Could not save site setting. Try again.",
+    );
+    if (!res.ok) {
+      box.checked = prev;
+      showBannerError("#settings-error", res.error, () => {
+        void saveDisabledSetting(targetChecked);
+      });
+      return;
+    }
+    toast(targetChecked ? `Disabled on ${host}.` : `Enabled on ${host}.`);
+    await refresh({ reloadContacts: false });
+  } finally {
+    box.disabled = !bankReady;
+    if (retryBtn) retryBtn.disabled = false;
+  }
+}
+
 $("#disabled").onchange = async () => {
   if (!bankReady || !current || !host) return;
-  const on = ($("#disabled") as HTMLInputElement).checked;
-  const hosts = withHostDisabled(current.settings.disabledHosts, host, on);
-  await bg({ type: "setSettings", settings: { disabledHosts: hosts } });
-  await refresh();
+  await saveDisabledSetting(($("#disabled") as HTMLInputElement).checked);
 };
 $("#export").onclick = async () => {
   if (!bankReady || !current) return;
@@ -2107,20 +2534,9 @@ $("#export").onclick = async () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast("Answers exported to JSON.");
 };
-$("#import-btn").onclick = () => { $("#import").click(); };
-$("#import").onchange = async ev => {
+$("#import-btn").onclick = () => {
   if (!bankReady) return;
-  const input = ev.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file) return;
-  if (!confirm("Replace all saved answers with this file?")) return;
-  try {
-    const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json: await file.text() });
-    status(r.error ? `Import refused: ${r.error}` : `Imported ${r.answers} answers` + (r.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : "."));
-    toast(r.error ? "Import refused" : `Imported ${r.answers} answers!`);
-    await refresh();
-  } catch (e) { status(`Import failed: ${e instanceof Error ? e.message : String(e)}`); }
+  void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
 
 buildBasics();

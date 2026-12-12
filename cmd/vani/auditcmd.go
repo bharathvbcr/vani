@@ -686,6 +686,11 @@ type auditPickJSON struct {
 	// such a pick is no ledger row, so a screen has no jobs row to read them
 	// from. Absent for a ledger pick.
 	Listed *auditListedJSON `json:"listed,omitempty"`
+	// Near-duplicate candidate annotations for audit review (omitted when
+	// absent or when --blind is set).
+	DupCandidateOf string   `json:"dup_candidate_of,omitempty"`
+	DupCosine      *float64 `json:"dup_cosine,omitempty"`
+	DupVeto        string   `json:"dup_veto,omitempty"`
 }
 
 // auditListedJSON is what a listing said of a row dropped before the ledger.
@@ -741,6 +746,16 @@ func (e *env) cmdAudit(args []string) error {
 				pj := auditPickJSON{Key: p.Key, Stratum: p.Source, PSelect: p.PSelect}
 				if r, ok := d.prefilter[p.Key]; ok {
 					pj.Listed = &auditListedJSON{ATS: r.ATS, Company: r.Company, Title: r.Title, Location: r.Location}
+				} else if !*blind {
+					if r, ok := d.recordOf(p.Key); ok && r.Annotations[pipeline.AnnDupCandidateOf] != "" {
+						pj.DupCandidateOf = jobview.CleanText(r.Annotations[pipeline.AnnDupCandidateOf], jobview.FieldRunes, false)
+						if s := r.Annotations[pipeline.AnnDupCosine]; s != "" {
+							if f, perr := strconv.ParseFloat(s, 64); perr == nil && f >= -1 && f <= 1 {
+								pj.DupCosine = &f
+							}
+						}
+						pj.DupVeto = jobview.CleanText(r.Annotations[pipeline.AnnDupVeto], jobview.FieldRunes, false)
+					}
 				}
 				out.Picks = append(out.Picks, pj)
 			}

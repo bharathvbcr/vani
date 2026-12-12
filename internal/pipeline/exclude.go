@@ -107,18 +107,23 @@ func ApplyExclusions(ctx context.Context, l ledger.Ledger, now time.Time, p Drop
 	all := l.All()
 	recs := all[:0:0]
 	unavailable := 0
+	needsDesc := p.excludeReadsDescriptions()
 	for _, r := range all {
 		// An exclusion on descriptions is judged against the text, which a
 		// Dropped record keeps out of memory; without it the exclusion would
-		// look lifted and the record would be reopened.
-		if r.BodyEvicted && (Excluded(r) || excludable[r.Status]) {
-			if r = ledger.Full(l, r); r.BodyEvicted {
-				// The body cannot be read back, so the exclusions cannot be
-				// judged: leave the record as it is (a check that could not
-				// run is not a pass, and a refused reopen would fail the whole
-				// batch and starve every other drop), and count it.
-				unavailable++
-				continue
+		// look lifted and the record would be reopened. Skip hydration when no
+		// description exclusions are configured, or when a non-description rule
+		// already matches the in-memory fields.
+		if needsDesc && r.BodyEvicted && (Excluded(r) || excludable[r.Status]) {
+			if _, matched := p.excluded(r.Posting); !matched {
+				if r = ledger.Full(l, r); r.BodyEvicted {
+					// The body cannot be read back, so the exclusions cannot be
+					// judged: leave the record as it is (a check that could not
+					// run is not a pass, and a refused reopen would fail the whole
+					// batch and starve every other drop), and count it.
+					unavailable++
+					continue
+				}
 			}
 		}
 		recs = append(recs, r)

@@ -79,6 +79,13 @@ const sub = { tab: { id: 3, url: "https://top.example/" }, frameId: 4, url: "htt
 const lookups = () => nativeSent.filter(m => m.op === "jobFind");
 const URL_TYPES = ["appliedSignal", "jobRow", "jobKey"] as const;
 
+const DOC_TYPES = ["coverGet", "resumeGet", "resumePut", "resumeUseRecent", "resumePreview"] as const;
+const PDF_B64 = btoa("%PDF-1.4\n%%EOF\n");
+const bodyOf = (type: (typeof URL_TYPES)[number] | (typeof DOC_TYPES)[number]): Record<string, unknown> =>
+  type === "resumePut" ? { type, name: "Resume_Test.pdf", pdf: PDF_B64 } : { type };
+const expectedOp = (type: (typeof DOC_TYPES)[number]): string => (type === "resumePreview" ? "resumeOpen" : type);
+const docCalls = (type: (typeof DOC_TYPES)[number]) => nativeSent.filter(m => m.op === expectedOp(type));
+
 describe("page url on appliedSignal, jobRow and jobKey (single-page boards)", () => {
   test("a same-origin pushed URL is the one looked up, from the top frame and from a subframe", async () => {
     nativeReply = () => ({ row: null });
@@ -87,7 +94,10 @@ describe("page url on appliedSignal, jobRow and jobKey (single-page boards)", ()
       const url = s === top ? PUSHED : "https://x.myworkdayjobs.com/embed/job/9";
       const r = await ask({ type, url }, s);
       expect([type, refused(r)]).toEqual([type, false]);
-      expect([type, lookups().map(m => m.url)]).toEqual([type, [url]]);
+      // The pushed URL is looked up first. A cross-origin subframe whose own URL misses then probes the embedding
+      // page (#195); a top frame never probes its own stale load URL.
+      const fallback = s === sub && type === "jobRow" ? ["https://top.example/"] : [];
+      expect([type, lookups().map(m => m.url)]).toEqual([type, [url, ...fallback]]);
     }
   });
 
@@ -172,7 +182,7 @@ describe("page url on appliedSignal, jobRow and jobKey (single-page boards)", ()
 
   test("messages that use the browser's URL still refuse a page-sent url, even a same-origin one", async () => {
     nativeSent = [];
-    for (const body of [{ type: "coverGet" }, { type: "resumeGet" }, { type: "resumePut", name: "R.pdf", pdf: "JVBERi0=" }, { type: "frameReady" }, { type: "frames" }, { type: "resumePreview" }]) {
+    for (const body of [{ type: "frameReady" }, { type: "frames" }, { type: "resumeRecent" }]) {
       for (const s of [top, sub]) {
         const r = await ask({ ...body, url: PUSHED }, s);
         expect([body.type, (r.replies[0] as { error?: string }).error]).toEqual([body.type, `${body.type} from a page carries no url`]);
@@ -182,8 +192,101 @@ describe("page url on appliedSignal, jobRow and jobKey (single-page boards)", ()
   });
 
   test("a page-sent tabId and a resumePreview key stay refused; ingestJobs keeps its origin check", async () => {
-    for (const type of URL_TYPES) expect(refused(await ask({ type, tabId: 9 }, top))).toBe(true);
+    for (const type of [...URL_TYPES, ...DOC_TYPES]) expect(refused(await ask({ ...bodyOf(type), tabId: 9 }, top))).toBe(true);
     expect(refused(await ask({ type: "resumePreview", key: "k" }, top))).toBe(true);
     expect(refused(await ask({ type: "ingestJobs", page: { url: "https://evil.example/", title: "t" }, saveSearch: true, jobs: [{ title: "Engineer", company: "Acme", location: "Remote", url: "https://x.myworkdayjobs.com/j/1", snippet: "s" }] }, top))).toBe(true);
+  });
+});
+
+const PUSHED_KEY = "https://x.myworkdayjobs.com/careers/job/123"; // postingKey strips Workday's locale prefix
+
+describe("page url on coverGet, resumeGet, resumePut, resumeUseRecent and resumePreview (single-page boards)", () => {
+  test("a same-origin pushed URL resolves keys from the pushed URL, from the top frame and from a subframe", async () => {
+    nativeReply = m => (m.op === "resumePut" ? { ok: true } : m.op === "resumeOpen" ? { ok: true, name: "Resume_Test.pdf", bytes: 16 } : { found: true });
+    for (const type of DOC_TYPES) for (const s of [top, sub]) {
+      nativeSent = [];
+      const url = s === top ? PUSHED : "https://x.myworkdayjobs.com/embed/job/9";
+      const expectedKey = s === top ? PUSHED_KEY : url;
+      const r = await ask({ ...bodyOf(type), url }, s);
+      expect([type, refused(r)]).toEqual([type, false]);
+      expect([type, docCalls(type).map(m => m.key)]).toEqual([type, [expectedKey]]);
+    }
+  });
+
+  test("with no url the browser's sender URL is used, as before", async () => {
+    nativeReply = m => (m.op === "resumePut" ? { ok: true } : m.op === "resumeOpen" ? { ok: true, name: "Resume_Test.pdf", bytes: 16 } : { found: true });
+    for (const type of DOC_TYPES) {
+      nativeSent = [];
+      const r = await ask(bodyOf(type), top);
+      expect([type, refused(r)]).toEqual([type, false]);
+      expect([type, docCalls(type).map(m => m.key)]).toEqual([type, [LOAD]]);
+    }
+  });
+
+  test("a subframe's url must match the subframe's origin, not the top frame's", async () => {
+    nativeReply = () => ({ found: false });
+    const topOnly = "https://top.example/jobs/1";
+    for (const type of DOC_TYPES) {
+      nativeSent = [];
+      expect([type, refused(await ask({ ...bodyOf(type), url: topOnly }, sub))]).toEqual([type, true]);
+      expect(nativeSent).toEqual([]);
+    }
+    const other = { tab: { id: 3, url: "https://top.example/" }, frameId: 0, url: "https://top.example/", origin: "https://top.example" };
+    for (const type of DOC_TYPES) expect(refused(await ask({ ...bodyOf(type), url: PUSHED }, other))).toBe(true);
+    expect(nativeSent).toEqual([]);
+  });
+
+  const badDoc: Array<[string, unknown]> = [
+    ["cross-origin", "https://evil.example/job/1"],
+    ["lookalike suffix", "https://x.myworkdayjobs.com.evil.example/job/1"],
+    ["userinfo trick", "https://x.myworkdayjobs.com@evil.example/job/1"],
+    ["http vs https", "http://x.myworkdayjobs.com/job/1"],
+    ["explicit port", "https://x.myworkdayjobs.com:8443/job/1"],
+    ["javascript:", "javascript:alert(1)"],
+    ["data:", "data:text/html,x"],
+    ["relative", "/job/1"],
+    ["empty", ""],
+    ["number", 7],
+    ["object", { href: PUSHED }],
+    ["array", [PUSHED]],
+    ["null", null],
+    ["undefined", undefined],
+    ["oversized", PUSHED + "?q=" + "x".repeat(MAX_JOB_URL)],
+  ];
+
+  test("every bad url on document messages is refused with bad_request and makes zero native calls", async () => {
+    nativeReply = () => ({ found: false });
+    for (const type of DOC_TYPES) for (const s of [top, sub]) for (const [name, url] of badDoc) {
+      nativeSent = [];
+      const r = await ask({ ...bodyOf(type), url }, s);
+      expect([type, name, refused(r)]).toEqual([type, name, true]);
+      expect([type, name, nativeSent]).toEqual([type, name, []]);
+    }
+  });
+
+  test("subframe coverGet falls back to ctx.tabURL when frame lookup returns found: false", async () => {
+    const tabURL = "https://top.example/careers/job/42";
+    const embed = { tab: { id: 3, url: tabURL }, frameId: 4, url: "https://x.myworkdayjobs.com/embed", origin: ORIGIN };
+    const pushedFrame = "https://x.myworkdayjobs.com/embed/job/9";
+    nativeReply = m => (m.key === tabURL ? { found: true, name: "Cover_Letter.pdf", body: "Hello team." } : { found: false });
+    nativeSent = [];
+    const r = await ask({ type: "coverGet", url: pushedFrame }, embed);
+    expect(refused(r)).toBe(false);
+    expect(nativeSent.map(m => ({ op: m.op, key: m.key }))).toEqual([
+      { op: "coverGet", key: pushedFrame },
+      { op: "coverGet", key: tabURL },
+    ]);
+    expect(r.replies[0]).toEqual({ found: true, name: "Cover_Letter.pdf", body: "Hello team." });
+  });
+
+  test("subframe coverGet does not fall back when ctx.tabURL has no valid coverKey", async () => {
+    const embed = { tab: { id: 3, url: "chrome://extensions" }, frameId: 4, url: "https://x.myworkdayjobs.com/embed", origin: ORIGIN };
+    nativeReply = () => ({ found: false });
+    nativeSent = [];
+    const r = await ask({ type: "coverGet" }, embed);
+    expect(nativeSent.map(m => ({ op: m.op, key: m.key }))).toEqual([
+      { op: "coverGet", key: "https://x.myworkdayjobs.com/embed" },
+    ]);
+    expect(r.replies[0]).toEqual({ found: false });
   });
 });

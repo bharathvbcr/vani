@@ -18,9 +18,10 @@ import (
 )
 
 // `vani jobs serve` answers the Jobs views (list, stats, gaps, show), the
-// browser extension's page lookup (find) and the Jobs export (export) for the app from one long-lived process, so a sort,
-// filter or view change, or an export, does not pay a process start, a
-// checkpoint load and a facts store load every time.
+// interactive writes (mark, note), the browser extension's page lookup (find)
+// and the Jobs export (export) for the app from one long-lived process, so a
+// sort, filter, view change, mark, note, or export does not pay a process
+// start, a checkpoint load and a facts store load every time.
 //
 // The wire is Manvi's serve contract (manvi/serve/protocol.go), copied, not
 // imported: NDJSON on stdin and stdout, one request per line,
@@ -38,10 +39,10 @@ import (
 // params.input, only for export, is what the command would read on stdin (the
 // keys of --keys-stdin); serve never hands a request its own stdin.
 //
-// export is serve's one op that writes. A request still computing at its
-// deadline is answered E_TIMEOUT and then writes nothing (env.commit); one that
-// has begun writing has no deadline left and is answered by its outcome, so an
-// answer never says an export failed that wrote its workbook.
+// export, mark and note are serve's ops that write. A request still computing
+// at its deadline is answered E_TIMEOUT and then writes nothing (env.commit);
+// one that has begun writing has no deadline left and is answered by its
+// outcome, so an answer never says a write failed that committed its change.
 // Errors are values: a failed request never ends the session. Unknown fields are
 // ignored. The process exits when stdin closes, once every accepted request has
 // its response.
@@ -137,6 +138,8 @@ var serveOps = map[string]func(*env, []string) error{
 	"show":   (*env).jobsShow,
 	"export": (*env).jobsExport,
 	"find":   (*env).jobsFind,
+	"mark":   (*env).jobsMark,
+	"note":   (*env).jobsNote,
 }
 
 // serveTakesInput are the ops whose request may carry params.input.
@@ -144,8 +147,8 @@ var serveTakesInput = []string{"export"}
 
 // serveSupersedes are the ops whose newer request replaces an older one: the
 // views a host re-asks for as its controls change. show and find are per job
-// (find per page) and are not; export writes, and one export never cancels
-// another.
+// (find per page) and are not; export, mark and note write, and one write
+// never cancels another.
 var serveSupersedes = []string{"list", "stats", "gaps"}
 
 func (e *env) jobsServe(args []string) error {

@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -110,6 +111,7 @@ func listBoards(ctx context.Context, watchlist []sources.Board, srcs map[posting
 		}
 	}()
 	ctx = srcutil.WithHostThrottle(srcutil.WithRunRetryBudget(ctx, srcutil.RunRetryBudget), throttle)
+	ctx = page.WithRobotsCache(ctx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
 	tried := make([]boardReport, 0, len(watchlist))
 	snapshot := func() []boardReport {
 		triedMu.Lock()

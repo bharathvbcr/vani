@@ -53,7 +53,11 @@ public final class CoverStore: @unchecked Sendable {
         let s = raw.trimmingCharacters(in: .whitespaces)
         guard s.count > 4, s.count <= maxNameChars, s.lowercased().hasSuffix(".pdf") else { return nil }
         let bad = s.unicodeScalars.contains { scalar in
-            scalar == "/" || scalar == "\\" || scalar.value < 0x20
+            if scalar == "/" || scalar == "\\" || scalar == "\u{2028}" || scalar == "\u{2029}" { return true }
+            switch scalar.properties.generalCategory {
+            case .control, .format: return true
+            default: return false
+            }
         }
         return bad ? nil : s
     }

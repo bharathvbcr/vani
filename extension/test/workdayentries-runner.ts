@@ -68,7 +68,7 @@ async function owner(): Promise<void> {
   check("owner page: four Work Experience entries and no Education", count("Work Experience") === 4 && count("Education") === 0, [count("Work Experience"), count("Education")].join());
   const box = scanForm(document).refs.filter(r => r.info.kind === "checkbox");
   check("checkboxes: the four boxes that share a name are four fields, each its own label and entry number", box.length === 4 && box.every(r => r.els.length === 1 && r.info.options.length === 0)
-    && J(box.map(r => r.info.label)) === J(["I currently work here", "I currently work here (vani section 2)", "I currently work here (vani section 3)", "I currently work here (vani section 4)"]), J(box.map(r => [r.info.label, r.els.length])));
+    && J(box.map(r => r.info.label)) === J(["Work Experience I currently work here", "Work Experience I currently work here (vani section 2)", "Work Experience I currently work here (vani section 3)", "Work Experience I currently work here (vani section 4)"]), J(box.map(r => [r.info.label, r.els.length])));
   check("dates: Work Experience From/To are named for their section and numbered by entry", J(labelsIn("Work Experience", "date")) === J(N(["Work Experience From", "Work Experience To", "Work Experience From (vani section 2)", "Work Experience To (vani section 2)", "Work Experience From (vani section 3)", "Work Experience To (vani section 3)", "Work Experience From (vani section 4)", "Work Experience To (vani section 4)"])), J(labelsIn("Work Experience", "date")));
 
   // A saved text answer whose key only shares words with a date's label ("education to" is "education actual expected" once "to" and "or" are
@@ -88,10 +88,10 @@ async function owner(): Promise<void> {
   check("dates: Education From / To (Actual or Expected) are year-only fields named for their section, numbered by entry", J(labelsIn("Education", "date")) === J(N(["Education From", "Education To (Actual or Expected)", "Education From (vani section 2)", "Education To (Actual or Expected) (vani section 2)"])), J(labelsIn("Education", "date")));
   const edu = scanForm(document).refs.filter(x => section("Education").contains(x.els[0]!));
   check("dates: a year-only date is one split-date field of one year control", edu.filter(x => x.info.kind === "date").every(x => x.widget === "split-date" && x.els.length === 1 && J(x.parts) === J(["year"])), J(edu.map(x => [x.info.label, x.widget])));
-  check("fields: Degree and Field of Study in entry 2 are numbered by entry", edu.some(x => x.info.label === "Degree (vani section 2)") && edu.some(x => x.info.label === "Field of Study (vani section 2)"), J(edu.map(x => x.info.label)));
+  check("fields: Degree and Field of Study in entry 2 are numbered by entry", edu.some(x => x.info.label === "Education Degree (vani section 2)") && edu.some(x => x.info.label === "Education Field of Study (vani section 2)"), J(edu.map(x => x.info.label)));
 
   check("dates: From and To of an entry are told apart by their form field, not by the part's own id (every part is dateSectionYear-input)", J(edu.filter(x => x.info.kind === "date").map(x => x.info.automationId)) === J(["formField-firstYearAttended", "formField-lastYearAttended", "formField-firstYearAttended@2", "formField-lastYearAttended@2"]), J(edu.filter(x => x.info.kind === "date").map(x => x.info.automationId)));
-  check("ids: a name that falls back to an id drops the page's counter, so the field has one name on every visit", J(edu.filter(x => x.info.label.startsWith("Field of Study")).map(x => x.info.name)) === J(["education--fieldOfStudy", "education--fieldOfStudy@2"]), J(edu.map(x => x.info.name)));
+  check("ids: a name that falls back to an id drops the page's counter, so the field has one name on every visit", J(edu.filter(x => x.info.label.startsWith("Education Field of Study")).map(x => x.info.name)) === J(["education--fieldOfStudy", "education--fieldOfStudy@2"]), J(edu.map(x => x.info.name)));
 
   const gradYear = scanForm(document).refs.find(x => x.els[0]!.id === "gradYear")!;
   check("dates: a year-looking control with a neighbour in its fieldset is still its own question, not the fieldset's date", gradYear.info.kind === "text" && gradYear.widget === "native" && gradYear.info.label === "Graduation year", J([gradYear.info.kind, gradYear.widget, gradYear.info.label]));
@@ -118,7 +118,7 @@ async function owner(): Promise<void> {
   entriesOf(section("Work Experience"))[0]!.el.querySelector<HTMLElement>("button")!.click();
   await new Promise(res => setTimeout(res, 300));
   const after = scanForm(document).refs.filter(x => x.info.kind === "checkbox").map(x => x.info.label);
-  check("delete: after Delete of entry 1 the boxes read as entries 1..3", count("Work Experience") === 3 && J(after) === J(["I currently work here", "I currently work here (vani section 2)", "I currently work here (vani section 3)"]), J(after));
+  check("delete: after Delete of entry 1 the boxes read as entries 1..3", count("Work Experience") === 3 && J(after) === J(["Work Experience I currently work here", "Work Experience I currently work here (vani section 2)", "Work Experience I currently work here (vani section 3)"]), J(after));
 }
 
 async function main(): Promise<void> {

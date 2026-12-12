@@ -37,4 +37,17 @@ func TestJobBoardRowsNameTheirSourceAndCarryTheirNotes(t *testing.T) {
 	if strings.Contains(only, dice) || strings.Contains(only, adzuna) || strings.Contains(only, "- Source:") {
 		t.Fatalf("notes or sources without job-board rows:\n%s", only)
 	}
+
+	scraped := []ledger.Record{
+		rec("pg:www-linkedin-com-scrape:1", posting.Explained, "LinkedIn role", map[string]string{"rank": "80", "explanation": "x"}),
+		rec("pg:www-glassdoor-co-uk-scrape:2", posting.Explained, "Glassdoor role", map[string]string{"rank": "70", "explanation": "y"}),
+		rec("pg:careers-acme-com-scrape:3", posting.Explained, "Careers role", map[string]string{"rank": "60", "explanation": "z"}),
+	}
+	smd, _ := Render(scraped, nil, day, Counts{})
+	if strings.Count(smd, "- Source: LinkedIn\n") != 1 || strings.Count(smd, "- Source: Glassdoor\n") != 1 {
+		t.Fatalf("scraped aggregator source lines wrong:\n%s", smd)
+	}
+	if strings.Count(smd, "- Source:") != 2 {
+		t.Fatalf("non-aggregator careers scrape got a source line:\n%s", smd)
+	}
 }

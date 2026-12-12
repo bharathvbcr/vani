@@ -233,9 +233,9 @@ func TestNearDupNeverDemotesAMarkedOrDigestedPosting(t *testing.T) {
 			t.Fatalf("annotations %v", got)
 		}
 	})
-	// An employer's digested posting was already shown: it is indexed (a
-	// survivor for later postings) but never demoted or annotated, even when it
-	// is the later of two identical postings.
+	// An employer's digested posting was already shown: it is a fold-only
+	// subject that waits when its only strict match is not yet digested, so it
+	// is neither demoted nor annotated.
 	t.Run("digested", func(t *testing.T) {
 		l := openLedger(t)
 		first := ndAdd(t, l, "1", "Acme", "Engineer", "Remote", jd, t0)
@@ -245,7 +245,7 @@ func TestNearDupNeverDemotesAMarkedOrDigestedPosting(t *testing.T) {
 		}
 		before := l.All()
 		rep := annotate(t, l, t1, NearDupOptions{})
-		if rep.Records != 2 || rep.Subjects != 1 || rep.Examined != 1 || rep.Written != 0 || !reflect.DeepEqual(l.All(), before) {
+		if rep.Records != 2 || rep.Subjects != 2 || rep.DigestedEmployerSubjects != 1 || rep.DigestedEmployerWaiting != 1 || rep.Examined != 2 || rep.Written != 0 || !reflect.DeepEqual(l.All(), before) {
 			t.Fatalf("report %+v", rep)
 		}
 		wantLive(t, l, first)
@@ -467,5 +467,132 @@ func TestLooseNames(t *testing.T) {
 	}
 	if loc("", false) != loc("", false) || loc("", false) == loc("Austin, TX", false) {
 		t.Error("an unplaced posting must equal only another unplaced one")
+	}
+	// Remote scopes distinguish otherwise identical cities, and equivalent
+	// multi-country scopes compare equal regardless of order.
+	if loc("Portland; Remote - US", false) == loc("Portland; Remote - Canada", false) {
+		t.Error("same city with different remote country scopes must not compare equal")
+	}
+	if loc("Portland; Remote - Europe", false) == loc("Portland; Remote - APAC", false) {
+		t.Error("same city with different remote region scopes must not compare equal")
+	}
+	if loc("Remote (US, Canada)", false) != loc("Remote (Canada, US)", false) {
+		t.Error("reordered multi-country remote scopes must compare equal")
+	}
+	if loc("Portland; Remote (US, Canada)", false) != loc("Portland; Remote (Canada, US)", false) {
+		t.Error("same city with reordered multi-country remote scopes must compare equal")
+	}
+	if loc("Austin, TX; Remote - US", false) == loc("Austin, TX", false) {
+		t.Error("remote-scoped posting must not equal onsite posting at the same city")
+	}
+	if loc("Remote - US", false) == loc("Remote", false) {
+		t.Error("scoped remote posting must not equal unscoped remote posting")
+	}
+	if got := remoteScopeKey("US, Canada, us, "); got != "canada,us" {
+		t.Errorf("remoteScopeKey = %q, want %q", got, "canada,us")
+	}
+	if got := remoteScopeKey(""); got != "" {
+		t.Errorf("remoteScopeKey(\"\") = %q, want empty", got)
+	}
+}
+
+func TestNearDupEmployerOntoEmployerRemoteScopes(t *testing.T) {
+	jd := words("duty", 100)
+	for _, tc := range []struct {
+		name, firstLoc, secondLoc string
+		wantDup                   bool
+	}{
+		{"same city, conflicting country scopes", "Portland; Remote - US", "Portland; Remote - Canada", false},
+		{"same city, conflicting region scopes", "Portland; Remote - Europe", "Portland; Remote - APAC", false},
+		{"reordered multi-country scopes", "Remote (US, Canada)", "Remote (Canada, US)", true},
+		{"same city, reordered multi-country scopes", "Portland; Remote (US, Canada)", "Portland; Remote (Canada, US)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			first := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", tc.firstLoc, jd, t0, posting.Live)
+			second := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", tc.secondLoc, jd, t1, posting.Live)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if !tc.wantDup {
+				if rep.Duplicates != 0 || rep.Siblings != 1 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantLive(t, l, first, second)
+				if got := rec(t, l, second).Annotations[AnnDupSiblingOf]; got != string(first) {
+					t.Fatalf("sibling_of %q, want %q", got, first)
+				}
+				return
+			}
+			wantDuplicate(t, l, second, first)
+			if got := rec(t, l, second).Annotations[AnnDupMethod]; got != DupMethodShingle {
+				t.Fatalf("method %q, want %q", got, DupMethodShingle)
+			}
+		})
+	}
+}
+
+func TestNearDupTitleMatchesPrioritizesLocationBeforeCap(t *testing.T) {
+	jd := words("duty", 100)
+	const decoys = NearDupMaxCandidates + 5
+	for _, tc := range []struct {
+		name       string
+		twinLoc    string
+		copyLoc    string
+		wantMethod string
+	}{
+		{"exact location twin past cap", "Austin, TX", "Austin, TX", DupMethodShingle},
+		{"boardPlaceFit twin past cap", "Austin, TX; Denver, CO", "Austin, TX", DupMethodShingleBoard},
+		{"unnamed board location prefers exact match over non-equal fits", "Remote", "Remote", DupMethodShingle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			for i := range decoys {
+				ndPut(t, l, boardKey(t, "gh", fmt.Sprint(i)), "Acme", "Software Engineer", "Seattle, WA",
+					words(fmt.Sprintf("other%dw", i), 100), t0.Add(time.Duration(i)*time.Second), posting.Digested)
+			}
+			twin := ndPut(t, l, boardKey(t, "gh", "twin"), "Acme", "Software Engineer", tc.twinLoc, jd,
+				t0.Add(time.Duration(decoys+1)*time.Second), posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Software Engineer", tc.copyLoc, jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			// The copy's lookup is capped; since PR #180 the digested employer
+			// decoys are subjects too (subjDigestedEmployer) and the later ones
+			// cap their own lookups, so the count is at least 1.
+			if rep.CandidatesCapped < 1 || rep.Duplicates != 1 {
+				t.Fatalf("report %+v, want the copy's lookup capped and 1 duplicate", rep)
+			}
+			wantDuplicate(t, l, copyK, twin)
+			if got := rec(t, l, copyK).Annotations[AnnDupMethod]; got != tc.wantMethod {
+				t.Fatalf("dup.method = %q, want %q", got, tc.wantMethod)
+			}
+		})
+	}
+}
+
+func TestNearDupConcurrentPreWarmPlaceSafe(t *testing.T) {
+	jd := words("duty", 100)
+	const decoys = NearDupMaxCandidates + 5
+	const copies = 40 // >= 32 so AnnotateNearDuplicates runs the concurrent pre-warm pool
+	l := openLedger(t)
+	for i := range decoys {
+		ndPut(t, l, boardKey(t, "gh", fmt.Sprint(i)), "Acme", "Software Engineer", "Seattle, WA",
+			words(fmt.Sprintf("other%dw", i), 100), t0.Add(time.Duration(i)*time.Second), posting.Digested)
+	}
+	twin := ndPut(t, l, boardKey(t, "gh", "twin"), "Acme", "Software Engineer", "Austin, TX; Denver, CO", jd,
+		t0.Add(time.Duration(decoys+1)*time.Second), posting.Digested)
+	var copyKeys []posting.Key
+	for i := range copies {
+		co := "Acme"
+		if i%2 == 1 {
+			co = "Acme Systems"
+		}
+		k := ndPut(t, l, boardKey(t, "dc", fmt.Sprint(i)), co, "Software Engineer", "Austin, TX", jd,
+			t1.Add(time.Duration(i)*time.Second), posting.Digested)
+		copyKeys = append(copyKeys, k)
+	}
+	rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
+	if rep.Duplicates != copies {
+		t.Fatalf("report %+v, want %d duplicates", rep, copies)
+	}
+	for _, k := range copyKeys {
+		wantDuplicate(t, l, k, twin)
 	}
 }

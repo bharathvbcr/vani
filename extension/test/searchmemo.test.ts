@@ -110,4 +110,40 @@ describe("search box memo", () => {
     t = 1000;
     expect(await m.has("a.example", f("loc"))).toBe(false);
   });
+
+  test("remove evicts an existing entry from memory and store without affecting others", async () => {
+    const s = session();
+    const m = createSearchMemo(s.store);
+    await m.add("a.example", f("state"));
+    await m.add("a.example", f("city"));
+    expect(await m.has("a.example", f("state"))).toBe(true);
+    await m.remove("a.example", f("state"));
+    expect(await m.has("a.example", f("state"))).toBe(false);
+    expect(await m.has("a.example", f("city"))).toBe(true);
+    // Persisted across restart
+    const reloaded = createSearchMemo(s.store);
+    expect(await reloaded.has("a.example", f("state"))).toBe(false);
+    expect(await reloaded.has("a.example", f("city"))).toBe(true);
+  });
+
+  test("remove is a no-op for missing or unkeyable fields and handles store save failures", async () => {
+    const s = session();
+    let saves = 0;
+    const countingStore: SearchMemoStore = {
+      load: () => s.store.load(),
+      save: async entries => { saves++; return s.store.save(entries); },
+    };
+    const m = createSearchMemo(countingStore);
+    await m.add("a.example", f("state"));
+    const before = saves;
+    await m.remove("a.example", f("missing"));
+    await m.remove("a.example", f(""));
+    await m.remove("", f("state"));
+    expect(saves).toBe(before);
+
+    // If save fails during remove, memory still reflects the removal
+    s.fail.save = true;
+    await m.remove("a.example", f("state"));
+    expect(await m.has("a.example", f("state"))).toBe(false);
+  });
 });

@@ -1,0 +1,248 @@
+package digest
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
+)
+
+func TestDigestVisibilityGatingAcrossSections(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	mk := func(key posting.Key, status posting.Status, title string, missed int, ann map[string]string, ageDays int) ledger.Record {
+		a := map[string]string{
+			ledger.AnnRank:     "80",
+			ledger.AnnCoverage: "80",
+			"triage.role_fit":  "strong_fit",
+			"triage.backend":   "title",
+		}
+		for k, v := range ann {
+			a[k] = v
+		}
+		at := now.Add(-time.Duration(ageDays) * 24 * time.Hour)
+		return ledger.Record{
+			Key:         key,
+			Status:      status,
+			FirstSeen:   at,
+			LastEvent:   at,
+			MissedRuns:  missed,
+			Annotations: a,
+			Posting: posting.Posting{
+				Key:         key,
+				Company:     "Co-" + string(key),
+				Title:       title,
+				URL:         "https://example.com/" + string(key),
+				Description: "Build distributed Go services",
+				PostedAt:    at,
+			},
+		}
+	}
+
+	massAnn := map[string]string{pipeline.MassMissedSinceKey: now.Add(-48 * time.Hour).Format(time.RFC3339)}
+	unreadableAnn := map[string]string{pipeline.MassMissedSinceKey: now.Add(-72 * time.Hour).Format(time.RFC3339), pipeline.MassShortKey: "unreadable"}
+
+	recs := []ledger.Record{
+		// New (Explained)
+		mk("gh:ok:new", posting.Explained, "Active New", 0, nil, 1),
+		mk("gh:abs:new", posting.Explained, "Absent New", 1, nil, 1),
+		mk("gh:held:new", posting.Explained, "Held New", 2, massAnn, 1),
+		mk("hm:himalayas:co:unread-new", posting.Explained, "Unreadable New", 3, unreadableAnn, 1),
+		mk("sr:servicenow:stale-new", posting.Explained, "Stale New", 0, nil, 1),
+		mk("pg:indeed:expired-new", posting.Explained, "Expired Partial New", 0, nil, 20),
+
+		// Top open (Digested)
+		mk("gh:ok:top", posting.Digested, "Active Top", 0, nil, 5),
+		mk("gh:abs:top", posting.Digested, "Absent Top", 1, nil, 5),
+		mk("gh:held:top", posting.Digested, "Held Top", 2, massAnn, 5),
+		mk("sr:servicenow:stale-top", posting.Digested, "Stale Top", 0, nil, 5),
+		mk("pg:indeed:expired-top", posting.Digested, "Expired Partial Top", 0, nil, 20),
+
+		// Explore dropped (Dropped)
+		mk("gh:ok:drop", posting.Dropped, "Active Drop", 0, nil, 2),
+		mk("sr:servicenow:stale-drop", posting.Dropped, "Stale Drop", 0, nil, 2),
+		mk("gh:held:drop", posting.Dropped, "Held Drop", 2, massAnn, 2),
+	}
+
+	opts := Options{
+		TopOpen:             10,
+		ExploreBelowFold:    5,
+		ExploreDropped:      5,
+		StaleBoards:         map[string]bool{"sr:servicenow:": true},
+		PartialFreshnessTTL: 14 * 24 * time.Hour,
+		TopOpenMaxAge:       30 * 24 * time.Hour,
+	}
+
+	md, keys, shown := RenderShown(recs, nil, now, Counts{}, opts)
+	if len(keys) != 1 || keys[0] != "gh:ok:new" {
+		t.Fatalf("new keys = %v, want [gh:ok:new]", keys)
+	}
+	gotBySection := map[string][]posting.Key{}
+	for _, s := range shown {
+		gotBySection[s.Section] = append(gotBySection[s.Section], s.Key)
+	}
+	if len(gotBySection[SectionRanked]) != 1 || gotBySection[SectionRanked][0] != "gh:ok:new" {
+		t.Fatalf("ranked = %v, want [gh:ok:new]", gotBySection[SectionRanked])
+	}
+	if len(gotBySection[SectionTopOpen]) != 1 || gotBySection[SectionTopOpen][0] != "gh:ok:top" {
+		t.Fatalf("top_open = %v, want [gh:ok:top]", gotBySection[SectionTopOpen])
+	}
+	if len(gotBySection[SectionExplore]) != 1 || gotBySection[SectionExplore][0] != "gh:ok:drop" {
+		t.Fatalf("explore = %v, want [gh:ok:drop]", gotBySection[SectionExplore])
+	}
+
+	// Open paused roles: 2 absent + 3 held (2 mass + 1 unreadable) + 2 stale + 2 unrefreshed = 9.
+	wantFooter := "Paused (unverified): 9 open role(s) (2 absent, 3 held, 2 on stale boards, 2 unrefreshed)"
+	if !strings.Contains(md, wantFooter) {
+		t.Fatalf("footer missing %q:\n%s", wantFooter, md)
+	}
+}
+
+func TestTopOpenMaxAgeRotation(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	mkDigested := func(key posting.Key, postedAt, firstSeen time.Time) ledger.Record {
+		return ledger.Record{
+			Key:       key,
+			Status:    posting.Digested,
+			FirstSeen: firstSeen,
+			LastEvent: firstSeen,
+			Annotations: map[string]string{
+				ledger.AnnRank:     "90",
+				ledger.AnnCoverage: "90",
+				"triage.role_fit":  "strong_fit",
+			},
+			Posting: posting.Posting{
+				Key:         key,
+				Company:     "Co-" + string(key),
+				Title:       "Role " + string(key),
+				URL:         "https://example.com/" + string(key),
+				Description: "Distributed systems",
+				PostedAt:    postedAt,
+			},
+		}
+	}
+
+	recs := []ledger.Record{
+		mkDigested("gh:a:fresh", now.Add(-10*24*time.Hour), now.Add(-10*24*time.Hour)),
+		mkDigested("gh:a:old-posted", now.Add(-35*24*time.Hour), now.Add(-5*24*time.Hour)),
+		mkDigested("gh:a:old-firstseen", time.Time{}, now.Add(-35*24*time.Hour)),
+		mkDigested("gh:a:zero-ts", time.Time{}, time.Time{}),
+		mkDigested("gh:a:future-ts", now.Add(48*time.Hour), now.Add(24*time.Hour)),
+	}
+
+	_, _, shown := RenderShown(recs, nil, now, Counts{}, Options{TopOpen: 10, TopOpenMaxAge: 30 * 24 * time.Hour})
+	got := map[posting.Key]bool{}
+	for _, s := range shown {
+		if s.Section == SectionTopOpen {
+			got[s.Key] = true
+		}
+	}
+	if !got["gh:a:fresh"] || !got["gh:a:zero-ts"] || !got["gh:a:future-ts"] {
+		t.Fatalf("expected fresh, zero-ts, and future-ts in Top open, got %v", got)
+	}
+	if got["gh:a:old-posted"] || got["gh:a:old-firstseen"] {
+		t.Fatalf("ancient roles should be rotated out of Top open, got %v", got)
+	}
+}
+
+func TestSavedRetainsUnverifiedWithInlineLabels(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	mk := func(key posting.Key, title string, missed int, ann map[string]string, ageDays int) ledger.Record {
+		at := now.Add(-time.Duration(ageDays) * 24 * time.Hour)
+		return ledger.Record{
+			Key:         key,
+			Status:      posting.Digested,
+			FirstSeen:   at,
+			LastEvent:   at,
+			MissedRuns:  missed,
+			Annotations: ann,
+			Posting: posting.Posting{
+				Key:     key,
+				Company: "Acme",
+				Title:   title,
+				URL:     "https://example.com/" + string(key),
+			},
+		}
+	}
+	recs := []ledger.Record{
+		mk("gh:ok:1", "Active Saved", 0, nil, 2),
+		mk("gh:abs:1", "Absent Saved", 1, nil, 2),
+		mk("gh:held:1", "Held Saved", 2, map[string]string{pipeline.MassMissedSinceKey: now.Add(-24 * time.Hour).Format(time.RFC3339)}, 2),
+		mk("sr:servicenow:1", "Stale Saved", 0, nil, 2),
+		mk("pg:indeed:1", "Unrefreshed Saved", 0, nil, 20),
+	}
+	m := map[posting.Key]marks.Mark{
+		"gh:ok:1":         marks.Saved,
+		"gh:abs:1":        marks.Saved,
+		"gh:held:1":       marks.Saved,
+		"sr:servicenow:1": marks.Saved,
+		"pg:indeed:1":     marks.Saved,
+	}
+	md, _, shown := RenderShown(recs, m, now, Counts{}, Options{
+		StaleBoards:         map[string]bool{"sr:servicenow:": true},
+		PartialFreshnessTTL: 14 * 24 * time.Hour,
+	})
+
+	savedCount := 0
+	for _, s := range shown {
+		if s.Section == SectionSaved {
+			savedCount++
+		}
+	}
+	if savedCount != 5 {
+		t.Fatalf("savedCount = %d, want 5 (all saved roles must remain visible)", savedCount)
+	}
+	for _, want := range []string{
+		"- Active Saved at Acme: <https://example.com/gh:ok:1>\n",
+		"- Absent Saved at Acme: <https://example.com/gh:abs:1> (unverified: absent)\n",
+		"- Held Saved at Acme: <https://example.com/gh:held:1> (unverified: held)\n",
+		"- Stale Saved at Acme: <https://example.com/sr:servicenow:1> (unverified: board stale)\n",
+		"- Unrefreshed Saved at Acme: <https://example.com/pg:indeed:1> (unverified: unrefreshed)\n",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("saved section missing %q:\n%s", want, md)
+		}
+	}
+}
+
+func TestDigestRecoveryAfterCleanReconcile(t *testing.T) {
+	ctx := context.Background()
+	l, err := ledger.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open ledger: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	b := sources.Board{ATS: posting.SmartRecruiters, Token: "ServiceNow", Company: "ServiceNow"}
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	p1 := posting.Posting{Key: "sr:servicenow:1", ATS: posting.SmartRecruiters, Company: "ServiceNow", Title: "Staff Engineer", Description: "Build systems", URL: "https://example.com/1"}
+	p2 := posting.Posting{Key: "sr:servicenow:2", ATS: posting.SmartRecruiters, Company: "ServiceNow", Title: "Senior Engineer", Description: "Build more", URL: "https://example.com/2"}
+
+	if _, err := pipeline.Reconcile(ctx, l, b, []posting.Posting{p1, p2}, t0); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	// Mark p1 Explained so it is eligible for New.
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: p1.Key, Status: posting.Explained, Annotations: map[string]string{ledger.AnnRank: "80"}}); err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	// Empty listing triggers mass hold.
+	if _, err := pipeline.Reconcile(ctx, l, b, nil, t0.Add(24*time.Hour)); err != nil {
+		t.Fatalf("empty reconcile: %v", err)
+	}
+	_, keys, _ := RenderShown(l.All(), nil, t0.Add(24*time.Hour), Counts{}, Options{})
+	if len(keys) != 0 {
+		t.Fatalf("held posting must not surface in digest, got %v", keys)
+	}
+	// Clean listing clears miss marks: p1 immediately surfaces again.
+	if _, err := pipeline.Reconcile(ctx, l, b, []posting.Posting{p1, p2}, t0.Add(48*time.Hour)); err != nil {
+		t.Fatalf("recovery reconcile: %v", err)
+	}
+	_, keys, _ = RenderShown(l.All(), nil, t0.Add(48*time.Hour), Counts{}, Options{})
+	if len(keys) != 1 || keys[0] != p1.Key {
+		t.Fatalf("recovered posting must surface in digest, got %v", keys)
+	}
+}

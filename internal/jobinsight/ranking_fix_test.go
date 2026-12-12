@@ -289,4 +289,39 @@ func TestDiversify(t *testing.T) {
 			t.Errorf("got %+v", got)
 		}
 	})
+	t.Run("nil title skips folding and caps only by company", func(t *testing.T) {
+		rows := []dv{
+			{"Acme", "ML Engineer"},
+			{"Acme", "ML Engineer"},
+			{"Acme", "ML Engineer"},
+			{"Acme", "ML Engineer"},
+			{"Beta", "Data Engineer"},
+			{"Gamma", "Backend Engineer"},
+		}
+		got := Diversify(len(rows), func(i int) string { return rows[i].company }, nil, 3, 5)
+		want := []int{0, 1, 2, 4, 5, 3}
+		if !reflect.DeepEqual(idx(got), want) {
+			t.Fatalf("order %v, want %v", idx(got), want)
+		}
+		for _, r := range got {
+			if len(r.Similar) != 0 {
+				t.Errorf("row %+v has Similar entries in company-cap-only mode", r)
+			}
+		}
+	})
+	t.Run("empty company keys are not capped against each other", func(t *testing.T) {
+		rows := []dv{{"", "R1"}, {"", "R2"}, {"", "R3"}, {"", "R4"}, {"Beta", "R5"}}
+		got := Diversify(len(rows), func(i int) string { return rows[i].company }, nil, 2, 4)
+		want := []int{0, 1, 2, 3, 4}
+		if !reflect.DeepEqual(idx(got), want) {
+			t.Fatalf("order %v, want %v", idx(got), want)
+		}
+	})
+	t.Run("nil company and nil title keep input order without panicking", func(t *testing.T) {
+		got := Diversify(4, nil, nil, 2, 3)
+		want := []int{0, 1, 2, 3}
+		if !reflect.DeepEqual(idx(got), want) {
+			t.Fatalf("order %v, want %v", idx(got), want)
+		}
+	})
 }

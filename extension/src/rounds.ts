@@ -22,16 +22,17 @@ export interface RoundRef {
 export interface RoundOutcome {
   filled: boolean;
   reason?: string;
+  retryable?: boolean;
 }
 
 /**
  * Remember which fields a round tried, so a later round never touches them again: a value the user
- * typed or cleared in between is theirs. A field that failed with "no_option" is the one exception, since
- * its list may simply not have loaded yet; it stays eligible (while it is still empty).
+ * typed or cleared in between is theirs. A field that failed with "no_option" or `retryable: true`
+ * is the exception, since its list may simply not have loaded yet; it stays eligible (while it is still empty).
  */
 export function recordAttempts<R extends RoundRef>(attempted: WeakSet<Element>, refs: R[], outcomes: RoundOutcome[]): void {
   for (let i = 0; i < refs.length; i++) {
-    if (outcomes[i]?.reason === "no_option") continue;
+    if (outcomes[i]?.reason === "no_option" || outcomes[i]?.retryable === true) continue;
     for (const el of refs[i]!.els) attempted.add(el);
   }
 }
@@ -209,11 +210,20 @@ const sameField = (a: Matchable, b: Matchable): boolean =>
   a.info.options.length === b.info.options.length && a.info.options.every((o, i) => o === b.info.options[i]) &&
   a.els.length === b.els.length && a.els.every((e, i) => e === b.els[i]);
 
+/** A select option that only asks for a choice ("Select One", "-- Choose --"): not a real option. */
+const PLACEHOLDER_OPTION = /^(select|choose|please select|pick|none selected|search|type to search)\b/i;
+const isPlaceholderOption = (v: string): boolean => {
+  const t = v.trim().replace(/^[-\s]+/, "");
+  return t === "" || PLACEHOLDER_OPTION.test(t);
+};
+
 /**
  * A scan makes new field objects, so matches computed for the previous scan are keyed by objects that no
  * longer exist. Carry one over to a fresh field only when it is provably the same: the very same elements,
  * all still attached, with the same label, kind, name and options. Anything else is left out, and the
- * caller matches it again. The caller must also know the bank is the same one the matches came from.
+ * caller matches it again. Native `<select>` fields with empty or placeholder-only options never carry a
+ * `null` match, so they are re-matched once dependent options load. The caller must also know the bank is
+ * the same one the matches came from.
  */
 export function carryMatches<R extends Matchable, M>(fresh: R[], previous: { refs: R[]; matches: Map<R, M> }): Map<R, M> {
   const byFirst = new Map<Element, R>();
@@ -223,7 +233,9 @@ export function carryMatches<R extends Matchable, M>(fresh: R[], previous: { ref
     const old = r.els[0] ? byFirst.get(r.els[0]) : undefined;
     if (!old || !previous.matches.has(old)) continue;
     if (!r.els.every(e => e.isConnected) || !sameField(old, r)) continue;
-    out.set(r, previous.matches.get(old) as M);
+    const m = previous.matches.get(old) as M;
+    if (m === null && r.widget === "native" && (r.info.kind === "select" || r.els[0]?.localName === "select") && r.info.options.every(isPlaceholderOption)) continue;
+    out.set(r, m);
   }
   return out;
 }

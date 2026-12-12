@@ -92,6 +92,10 @@ type Config struct {
 	// TracksDir holds track decider files (<id>.json). Empty means
 	// <state dir>/tracks.
 	TracksDir string `json:"tracks_dir,omitempty"`
+	// EvalLabelsDirs are extra eval label directories (each holding
+	// labels.jsonl, as passed to `vani label --labels`) whose labeled postings
+	// the near-duplicate stage protects alongside <state dir>/eval/labels.
+	EvalLabelsDirs []string `json:"eval_labels_dirs,omitempty"`
 	// EmployerPreferences are employer attributes (employer.Attributes) the
 	// active track favours. They boost rank only, never change a posting's
 	// status, and never enter a model prompt: they imply work authorization.
@@ -161,16 +165,27 @@ type Digest struct {
 	// most MaxDigestExplore each.
 	ExploreBelowFold *int `json:"explore_below_fold,omitempty"`
 	ExploreDropped   *int `json:"explore_dropped,omitempty"`
+	// TopOpenMaxAgeDays caps how old (in days from PostedAt or FirstSeen) a
+	// role shown in "Top open" may be. Nil means DefaultDigestTopOpenMaxAgeDays.
+	TopOpenMaxAgeDays *int `json:"top_open_max_age_days,omitempty"`
+	// PartialFreshnessDays is how many days a partial-ingest posting
+	// (ReconcilePartial / extension or Indeed scrape) stays active without a
+	// new sighting. Nil means DefaultPartialFreshnessDays.
+	PartialFreshnessDays *int `json:"partial_freshness_days,omitempty"`
 }
 
 // Digest section defaults and bounds (the bounds match digest.MaxTopOpen and
 // digest.MaxExplore; a test in cmd/vani holds them equal).
 const (
-	DefaultDigestTopOpen          = 20
-	DefaultDigestExploreBelowFold = 2
-	DefaultDigestExploreDropped   = 1
-	MaxDigestTopOpen              = 50
-	MaxDigestExplore              = 10
+	DefaultDigestTopOpen           = 20
+	DefaultDigestExploreBelowFold  = 2
+	DefaultDigestExploreDropped    = 1
+	MaxDigestTopOpen               = 50
+	MaxDigestExplore               = 10
+	DefaultDigestTopOpenMaxAgeDays = 30
+	MaxDigestTopOpenMaxAgeDays     = 365
+	DefaultPartialFreshnessDays    = 14
+	MaxPartialFreshnessDays        = 365
 )
 
 func orDefault(p *int, d int) int {
@@ -193,6 +208,18 @@ func (c Config) DigestExploreDropped() int {
 	return orDefault(c.Digest.ExploreDropped, DefaultDigestExploreDropped)
 }
 
+// DigestTopOpenMaxAge is Digest.TopOpenMaxAgeDays as a duration, with absent
+// read as DefaultDigestTopOpenMaxAgeDays.
+func (c Config) DigestTopOpenMaxAge() time.Duration {
+	return time.Duration(orDefault(c.Digest.TopOpenMaxAgeDays, DefaultDigestTopOpenMaxAgeDays)) * 24 * time.Hour
+}
+
+// PartialFreshnessTTL is Digest.PartialFreshnessDays as a duration, with absent
+// read as DefaultPartialFreshnessDays.
+func (c Config) PartialFreshnessTTL() time.Duration {
+	return time.Duration(orDefault(c.Digest.PartialFreshnessDays, DefaultPartialFreshnessDays)) * 24 * time.Hour
+}
+
 // Semantic configures embedding-based matching against the knowledge base.
 type Semantic struct {
 	// Snapshot is the absolute path of a google/embeddinggemma-2 Hugging Face
@@ -205,6 +232,9 @@ type Semantic struct {
 
 // MaxRankPenalties bounds Config.RankPenalties.
 const MaxRankPenalties = 32
+
+// MaxEvalLabelsDirs bounds Config.EvalLabelsDirs.
+const MaxEvalLabelsDirs = 32
 
 // MaxAgeNeutralCompanies and MaxAgeNeutralNameBytes bound
 // Config.AgeNeutralCompanies.
@@ -253,6 +283,23 @@ func (c Config) AdvanceWorkers() int {
 		return DefaultAdvanceConcurrency
 	}
 	return c.AdvanceConcurrency
+}
+
+// DevPrismWorkers is the bounded DevPrism scorer pool ceiling:
+// devprism.max_workers when set, otherwise AdvanceWorkers(), capped at
+// MaxAdvanceConcurrency.
+func (c Config) DevPrismWorkers() int {
+	n := c.DevPrism.MaxWorkers
+	if n == 0 {
+		n = c.AdvanceWorkers()
+	}
+	if n < 1 {
+		return 1
+	}
+	if n > MaxAdvanceConcurrency {
+		return MaxAdvanceConcurrency
+	}
+	return n
 }
 
 // PageInterval is PageIntervalMS as a duration; zero means no wait.
@@ -634,8 +681,9 @@ func (l LLM) Prices() (input, output int64, err error) {
 
 // DevPrism locates the deterministic resume tools.
 type DevPrism struct {
-	Binary    string `json:"binary"`
-	ToolsHash string `json:"tools_hash"`
+	Binary     string `json:"binary"`
+	ToolsHash  string `json:"tools_hash"`
+	MaxWorkers int    `json:"max_workers,omitempty"`
 }
 
 // RankPenalty demotes a kept posting whose triage slot reads one of Values.
@@ -1539,6 +1587,21 @@ func (c Config) Validate() error {
 			add("%s %q must be an absolute path", name, p)
 		}
 	}
+	if n := len(c.EvalLabelsDirs); n > MaxEvalLabelsDirs {
+		add("eval_labels_dirs lists %d directories, at most %d", n, MaxEvalLabelsDirs)
+	}
+	seenLabelDir := map[string]bool{}
+	for i, p := range c.EvalLabelsDirs {
+		switch {
+		case !filepath.IsAbs(p):
+			add("eval_labels_dirs[%d] %q must be an absolute path", i, p)
+		case strings.ContainsFunc(p, unicode.IsControl):
+			add("eval_labels_dirs[%d] contains a control character", i)
+		case seenLabelDir[filepath.Clean(p)]:
+			add("eval_labels_dirs[%d] lists %q twice", i, p)
+		}
+		seenLabelDir[filepath.Clean(p)] = true
+	}
 	if maxMS := int(page.MaxInterval / time.Millisecond); c.PageIntervalMS < 0 || c.PageIntervalMS > maxMS {
 		add("page_interval_ms %d must be within 0..%d", c.PageIntervalMS, maxMS)
 	}
@@ -1579,6 +1642,16 @@ func (c Config) Validate() error {
 	if n := c.DigestExploreDropped(); n < 0 || n > MaxDigestExplore {
 		add("digest.explore_dropped %d must be within 0..%d (absent means %d)", n, MaxDigestExplore, DefaultDigestExploreDropped)
 	}
+	if c.Digest.TopOpenMaxAgeDays != nil {
+		if n := *c.Digest.TopOpenMaxAgeDays; n < 1 || n > MaxDigestTopOpenMaxAgeDays {
+			add("digest.top_open_max_age_days %d must be within 1..%d (absent means %d)", n, MaxDigestTopOpenMaxAgeDays, DefaultDigestTopOpenMaxAgeDays)
+		}
+	}
+	if c.Digest.PartialFreshnessDays != nil {
+		if n := *c.Digest.PartialFreshnessDays; n < 1 || n > MaxPartialFreshnessDays {
+			add("digest.partial_freshness_days %d must be within 1..%d (absent means %d)", n, MaxPartialFreshnessDays, DefaultPartialFreshnessDays)
+		}
+	}
 	if c.AdvancePerRun < 0 || c.AdvancePerRun > MaxAdvancePerRun {
 		add("advance_per_run %d must be within 0..%d (0 means %d)", c.AdvancePerRun, MaxAdvancePerRun, DefaultAdvancePerRun)
 	}
@@ -1587,6 +1660,9 @@ func (c Config) Validate() error {
 	}
 	if c.AdvanceConcurrency < 0 || c.AdvanceConcurrency > MaxAdvanceConcurrency {
 		add("advance_concurrency %d must be within 0..%d (0 means %d)", c.AdvanceConcurrency, MaxAdvanceConcurrency, DefaultAdvanceConcurrency)
+	}
+	if c.DevPrism.MaxWorkers < 0 || c.DevPrism.MaxWorkers > MaxAdvanceConcurrency {
+		add("devprism.max_workers %d must be within 0..%d (0 means advance_concurrency)", c.DevPrism.MaxWorkers, MaxAdvanceConcurrency)
 	}
 	switch c.Decide.ShadowMode {
 	case "", ShadowModeSample:

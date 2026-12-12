@@ -142,10 +142,11 @@ func (c RankContext) CloseOrder(b *Blend, r ledger.Record) Result {
 // company's marks less its own.
 func (c RankContext) ClosingFor(r ledger.Record) Closing {
 	cl := Closing{HalfLifeDays: c.HalfLifeDays, AgeDays: -1, AgeNeutral: c.AgeNeutral[companyKey(r.Posting.Company)]}
-	if at, _, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known {
+	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known && !(cl.AgeNeutral && src == FromSeen) {
 		cl.AgeDays, cl.AgeKnown = AgeDays(at, c.Now), true
 	} else if !at.IsZero() {
-		// Age unknown, but the first sighting bounds it from below (Score).
+		// Age unknown (or an undated sighting of an age-neutral employer), but
+		// the first sighting bounds it from below (Score).
 		cl.SeenDays, cl.SeenKnown = AgeDays(at, c.Now), true
 	}
 	cl.Company = c.Company[companyKey(r.Posting.Company)]
@@ -207,11 +208,47 @@ func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time
 
 func companyKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
-// IsUnsure reports whether triage could not decide this posting. The pipeline
-// keeps scoring unsure postings, so after scoring their status is Scored or
-// Explained and the flag lives on as the "triage.unsure" annotation.
+// IsPartialOutage reports whether triage recorded a partial outage
+// ("triage.partial_outage"): some slots were unavailable or not_asked while at
+// least one other slot had a non-outage reading.
+func IsPartialOutage(r ledger.Record) bool {
+	return strings.TrimSpace(r.Annotations[ledger.AnnTriagePartialOutage]) != ""
+}
+
+// IsUnsure reports whether triage could not semantically decide this posting.
+// The pipeline keeps scoring unsure postings, so after scoring their status is
+// Scored or Explained and the flag lives on as the "triage.unsure" annotation.
+// An outage-only partial triage (status Unsure with triage.partial_outage and
+// no triage.unsure) is not semantically unsure.
 func IsUnsure(r ledger.Record) bool {
-	return r.Status == posting.Unsure || strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+"unsure"]) != ""
+	if strings.TrimSpace(r.Annotations[ledger.AnnTriageUnsure]) != "" {
+		return true
+	}
+	return r.Status == posting.Unsure && !IsPartialOutage(r)
+}
+
+// IsUnsure reports whether r is still unsure under c's effective triage
+// readings: false when the ledger does not mark r unsure, or when every triage
+// slot in jdtriage.Slots is answered with a listed value by c.SlotFor via
+// current Manual or EscalateBelowP readings (leaving no primary reading under
+// EscalateBelowP unresolved).
+func (c RankContext) IsUnsure(r ledger.Record) bool {
+	if !IsUnsure(r) {
+		return false
+	}
+	resolved := false
+	for _, spec := range jdtriage.Slots {
+		s := c.SlotFor(r, spec.Name)
+		if !s.Answered || !slices.Contains(listedValues[spec.Name], s.Value) {
+			return true
+		}
+		if s.Backend == BackendManual || s.Backend == ShadowEscalate {
+			resolved = true
+		} else if c.EscalateBelowP > 0 && c.EscalateBelowP <= 1 && s.HasP && s.P < c.EscalateBelowP {
+			return true
+		}
+	}
+	return !resolved
 }
 
 // parseFloat reads a float annotation strictly: surrounding space is allowed,
@@ -324,10 +361,11 @@ func InputsFor(r ledger.Record, c RankContext) Inputs {
 func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 	ann := r.Annotations
 	in := Inputs{
-		RoleFit:   c.SlotFor(r, "role_fit"),
-		Seniority: c.SlotFor(r, seniorityName),
-		Unsure:    IsUnsure(r),
-		AgeDays:   -1,
+		RoleFit:       c.SlotFor(r, "role_fit"),
+		Seniority:     c.SlotFor(r, seniorityName),
+		Unsure:        c.IsUnsure(r),
+		PartialOutage: IsPartialOutage(r),
+		AgeDays:       -1,
 	}
 
 	rank, hasRank := parseFloat(ann[ledger.AnnRank])

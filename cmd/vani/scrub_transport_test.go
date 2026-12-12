@@ -1,0 +1,247 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
+	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/draft"
+)
+
+// TestProviderWrapsExternalAdapterWithScrubbing verifies that wired.provider
+// centrally wraps every external llm.Provider in llmbackend.ScrubbingProvider
+// using owner headers from kb.base_selection / kb.bank, redacting PII inside
+// untrusted frames before bytes leave the process while keeping trusted
+// sections byte-for-byte unchanged.
+func TestProviderWrapsExternalAdapterWithScrubbing(t *testing.T) {
+	ctx := context.Background()
+	url, bodies := sseMessages(t, "ok")
+
+	dir := t.TempDir()
+	basePath := filepath.Join(dir, "base.json")
+	if err := os.WriteFile(basePath, []byte(`{
+		"header": {
+			"name": "Ada Lovelace",
+			"email": "ada.owner@example.com",
+			"phone": "+1 415-555-0199"
+		},
+		"sections": []
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := anthropicWired(t)
+	w.cfg.KB.BaseSelection = basePath
+	t.Setenv("ANTHROPIC_BASE_URL", url)
+	t.Setenv("ANTHROPIC_WORKSPACE_ID", "")
+
+	p, err := w.provider(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bp, ok := p.(*budget.Provider)
+	if !ok {
+		t.Fatalf("provider is %T, want *budget.Provider", p)
+	}
+	if _, ok := bp.Inner.(*llmbackend.ScrubbingProvider); !ok {
+		t.Fatalf("budget.Provider.Inner is %T, want *llmbackend.ScrubbingProvider", bp.Inner)
+	}
+
+	trustedSystem := "Trusted system prompt: do not alter JSON schema."
+	trustedEvidence := "Trusted evidence bullet: designed distributed consensus engine."
+	untrusted := "Posting from #content: Ada Lovelace leaked ada.owner@example.com, other@personal.io, and +1 415-555-0199 / 650-555-0142."
+	userText := trustedEvidence + "\n" + llmbackend.BeginMarker + "\n" + untrusted + "\n" + llmbackend.EndMarker + "\nTrusted footer."
+
+	req := llm.Request{
+		Model:     "claude-opus-5-5",
+		MaxTokens: 64,
+		System:    trustedSystem,
+		Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userText}}}},
+	}
+	llmbackend.Shape(p, &req)
+	if _, err := llmbackend.Turn(ctx, p, req); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	if len(*bodies) != 1 {
+		t.Fatalf("got %d outbound requests, want 1", len(*bodies))
+	}
+	body := (*bodies)[0]
+	for _, forbidden := range []string{"Ada Lovelace", "ada.owner@example.com", "other@personal.io", "415-555-0199", "650-555-0142"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("outbound HTTP body leaked %q: %s", forbidden, body)
+		}
+	}
+	for _, kept := range []string{trustedSystem, trustedEvidence, "Trusted footer.", llmbackend.RedactedMask} {
+		if !strings.Contains(body, kept) {
+			t.Errorf("outbound HTTP body missing trusted text %q: %s", kept, body)
+		}
+	}
+}
+
+// TestRedTeamDraftSuggestAndResumeScrubUntrustedPII verifies across draft,
+// suggest (field triage + answer batch), and resume prompt flows that injected
+// applicant names, emails, and phone numbers inside untrusted frames cannot
+// reach an underlying mock llm.Provider, while trusted prompt sections remain
+// byte-for-byte unchanged.
+func TestRedTeamDraftSuggestAndResumeScrubUntrustedPII(t *testing.T) {
+	ctx := context.Background()
+	ownerHeaders := []string{"Ada Lovelace", "ada.owner@example.com", "+1 415-555-0199"}
+	evidence := []draft.Evidence{{
+		Title:   "Staff Engineer",
+		Org:     "EngineCo",
+		Dates:   "2021-2025",
+		Bullets: []string{"Designed a distributed storage engine handling 10M requests per second."},
+	}}
+
+	// 1. Draft flow
+	t.Run("draft", func(t *testing.T) {
+		mock := &draftLLM{text: "I designed a distributed storage engine at EngineCo and want to bring that systems focus to Acme."}
+		wrapped := llmbackend.WrapScrubbing(mock, ownerHeaders)
+		d, err := draft.New(wrapped, draft.Config{Model: "mock-model"}, evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The draft gate (internal/draft/privacy.go) refuses a question that itself carries
+		// contact data before any provider call; the transport scrub is the layer behind it.
+		if _, err := d.Draft(ctx, draft.Request{
+			Question: "Why do you want to join Acme? (Ada Lovelace / applicant@example.com)",
+			Job:      draft.Job{Company: "Acme", Title: "Staff Go Engineer", Description: "Build distributed storage systems in Go."},
+			MaxWords: 120,
+		}); err == nil {
+			t.Fatal("Draft accepted a question carrying contact data")
+		}
+		if len(mock.reqs) != 0 {
+			t.Fatalf("a refused question still reached the provider (%d requests)", len(mock.reqs))
+		}
+		_, err = d.Draft(ctx, draft.Request{
+			Question: "Why do you want to join Acme?",
+			Job: draft.Job{
+				Company:     "Acme",
+				Title:       "Staff Go Engineer",
+				Description: "Build distributed storage systems in Go.\nLeaked form: Ada Lovelace, ada.owner@example.com, +1 415-555-0199, 650-555-0142.",
+			},
+			MaxWords: 120,
+		})
+		if err != nil {
+			t.Fatalf("Draft failed: %v", err)
+		}
+		if len(mock.reqs) == 0 {
+			t.Fatal("mock provider received no requests")
+		}
+		sent := mock.reqs[0].Messages[0].Content[0].(llm.TextBlock).Text
+		for _, forbidden := range []string{"Ada Lovelace", "applicant@example.com", "ada.owner@example.com", "415-555-0199", "650-555-0142"} {
+			if strings.Contains(sent, forbidden) {
+				t.Errorf("draft flow leaked %q to provider: %s", forbidden, sent)
+			}
+		}
+		if !strings.Contains(sent, "Designed a distributed storage engine handling 10M requests per second.") {
+			t.Errorf("trusted evidence bullet corrupted: %s", sent)
+		}
+	})
+
+	// 2. Suggest flow (field triage + batched fact/choice answer)
+	t.Run("suggest", func(t *testing.T) {
+		triageMock := &draftLLM{text: `{"kind":"essay"}`}
+		triageWrapped := llmbackend.WrapScrubbing(triageMock, ownerHeaders)
+		lb, err := llmbackend.New(triageWrapped, llmbackend.Config{Model: "mock-model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := fieldtriage.Question(fieldtriage.Field{
+			ID:    "f1",
+			Label: "Tell us why you fit this role, Ada Lovelace (ada.owner@example.com, 415-555-0199)",
+			Kind:  fieldtriage.KindLong,
+		})
+		if _, err := lb.Decide(ctx, q); err != nil {
+			t.Fatalf("fieldtriage Decide failed: %v", err)
+		}
+		triageSent := triageMock.reqs[0].Messages[0].Content[0].(llm.TextBlock).Text
+		for _, forbidden := range []string{"Ada Lovelace", "ada.owner@example.com", "415-555-0199"} {
+			if strings.Contains(triageSent, forbidden) {
+				t.Errorf("suggest triage leaked %q to provider: %s", forbidden, triageSent)
+			}
+		}
+
+		answerReply, _ := json.Marshal(map[string]any{
+			"answers": []map[string]any{
+				{"choice": "Yes", "evidence": []string{"e1"}},
+			},
+		})
+		ansMock := &draftLLM{text: string(answerReply)}
+		ansWrapped := llmbackend.WrapScrubbing(ansMock, ownerHeaders)
+		d, err := draft.New(ansWrapped, draft.Config{Model: "mock-model"}, evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leakyJob := draft.Job{
+			Company:     "Acme",
+			Title:       "Staff Go Engineer",
+			Description: "Distributed storage in Go. Leaked: Ada Lovelace, leak@personal.io, 650-555-0142.",
+		}
+		// A label or option that itself carries contact data is refused before any provider call.
+		if _, err := d.Answer(ctx, draft.AnswerRequest{
+			Job: leakyJob,
+			Questions: []draft.Question{{
+				Label:   "Do you have distributed storage experience? (Ada Lovelace / leak@personal.io)",
+				Options: []string{"Yes", "No (call 415-555-0199)"},
+			}},
+		}); err == nil {
+			t.Fatal("Answer accepted a question carrying contact data")
+		}
+		if len(ansMock.reqs) != 0 {
+			t.Fatalf("a refused question still reached the provider (%d requests)", len(ansMock.reqs))
+		}
+		_, err = d.Answer(ctx, draft.AnswerRequest{
+			Job: leakyJob,
+			Questions: []draft.Question{{
+				Label:   "Do you have distributed storage experience?",
+				Options: []string{"Yes", "No"},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("Answer failed: %v", err)
+		}
+		ansSent := ansMock.reqs[0].Messages[0].Content[0].(llm.TextBlock).Text
+		for _, forbidden := range []string{"Ada Lovelace", "leak@personal.io", "415-555-0199", "650-555-0142"} {
+			if strings.Contains(ansSent, forbidden) {
+				t.Errorf("suggest answer leaked %q to provider: %s", forbidden, ansSent)
+			}
+		}
+		if !strings.Contains(ansSent, "[e1] Designed a distributed storage engine handling 10M requests per second.") {
+			t.Errorf("trusted evidence corrupted in suggest answer: %s", ansSent)
+		}
+	})
+
+	// 3. Resume flow (verified through ScrubbingProvider over a framed resume prompt)
+	t.Run("resume", func(t *testing.T) {
+		resMock := &draftLLM{text: `{"sections":[],"jd_keywords":[]}`}
+		resWrapped := llmbackend.WrapScrubbing(resMock, ownerHeaders)
+		trustedHead := "Choose what goes on a two-page resume for the posting at the end.\nEvidence (trusted, the seeker's own):\n  b1: Designed a distributed storage engine.\n"
+		untrustedJD := "Company: Acme\nJob title: Staff Go Engineer\nPosting:\nBuild distributed Go systems. Leaked: Ada Lovelace, ada.owner@example.com, 415-555-0199."
+		msg := trustedHead + "\n" + llmbackend.BeginMarker + "\n" + llmbackend.Unmark(untrustedJD) + "\n" + llmbackend.EndMarker + "\n"
+		req := llm.Request{
+			Model:    "mock-model",
+			System:   "You choose which of a job seeker's own evidence goes on a two-page resume.",
+			Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: msg}}}},
+		}
+		if _, err := llmbackend.Turn(ctx, resWrapped, req); err != nil {
+			t.Fatalf("resume Turn failed: %v", err)
+		}
+		sent := resMock.reqs[0].Messages[0].Content[0].(llm.TextBlock).Text
+		for _, forbidden := range []string{"Ada Lovelace", "ada.owner@example.com", "415-555-0199"} {
+			if strings.Contains(sent, forbidden) {
+				t.Errorf("resume flow leaked %q to provider: %s", forbidden, sent)
+			}
+		}
+		if !strings.HasPrefix(sent, trustedHead+"\n"+llmbackend.BeginMarker+"\n") {
+			t.Errorf("trusted resume prefix was altered: %s", sent)
+		}
+	})
+}

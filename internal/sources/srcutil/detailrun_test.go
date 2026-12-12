@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 var errRowGone = errors.New("row gone")
@@ -228,5 +229,112 @@ func TestUniquePostingsKeepsTheFirstOfEachKey(t *testing.T) {
 	got := UniquePostings([]*posting.Posting{&a, nil, &b})
 	if len(got) != 1 || got[0].Title != "first" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestDetailStepBadRowSkipsWithinBoundAndFailsWithoutSink(t *testing.T) {
+	errBad := errors.New("empty title")
+	isBad := func(err error) bool { return errors.Is(err, errBad) }
+
+	// Without a BadRowSink, the first bad row fails the board with FetchErr.
+	d, _ := stepOf(20, 20, 0, map[int]error{2: errBad})
+	d.BadRow = isBad
+	res, err := d.Run(context.Background())
+	if !errors.Is(err, errBad) || !strings.HasPrefix(err.Error(), "row 2: ") || res.Fetched != 2 || res.Bad != 0 {
+		t.Fatalf("without sink: res=%+v err=%v", res, err)
+	}
+
+	// With a BadRowSink, up to MaxGone(20)=2 bad rows are skipped and reported once.
+	var sinkCalls []int
+	var sinkFirst []string
+	ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, first string) {
+		sinkCalls = append(sinkCalls, skipped)
+		sinkFirst = append(sinkFirst, first)
+	})
+	ctx, count := CountBadRows(ctx)
+	d, _ = stepOf(20, 20, 0, map[int]error{2: errBad, 5: errBad})
+	d.BadRow = isBad
+	res, err = d.Run(ctx)
+	if err != nil {
+		t.Fatalf("within bound: %v", err)
+	}
+	if res.Bad != 2 || res.Fetched != 18 || len(Postings(res.Slots)) != 18 {
+		t.Fatalf("within bound: %+v", res)
+	}
+	if len(sinkCalls) != 1 || sinkCalls[0] != 2 || sinkFirst[0] != "empty title" {
+		t.Fatalf("sink got %v %q, want [2] %q", sinkCalls, sinkFirst, "empty title")
+	}
+	if lc := count(); lc.Total != 20 || lc.Skipped != 2 || lc.Held != 0 || !lc.Used {
+		t.Fatalf("CountBadRows = %+v, want Total=20 Skipped=2 Held=0 Used=true", lc)
+	}
+
+	// Over MaxGone(20)=2 fails the board and reports nothing to the sink.
+	sinkCalls = nil
+	d, _ = stepOf(20, 20, 0, map[int]error{0: errBad, 1: errBad, 2: errBad})
+	d.BadRow = isBad
+	_, err = d.Run(WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	}))
+	if !errors.Is(err, errBad) || !strings.HasPrefix(err.Error(), "row 2: ") || len(sinkCalls) != 0 {
+		t.Fatalf("over bound: err=%v sink=%v", err, sinkCalls)
+	}
+}
+
+func TestDetailStepCombinesHeldAndBadRowsWithoutDoubleCounting(t *testing.T) {
+	errBad := errors.New("invalid datePosted")
+	// 25 rows: 10 new, 15 unusable stored with limit=20 -> 5 unusable held, 5 new + 15 unusable?
+	// PlanDetails prioritizes unusable over new: 15 unusable fit, 5 new fit, 5 new deferred.
+	// Instead, use 25 unusable stored + 5 new with limit=20 -> 20 unusable fetched, 5 unusable held, 5 new deferred.
+	rows := make([]DetailRow, 30)
+	for i := range 25 {
+		rows[i] = DetailRow{ID: fmt.Sprintf("u%d", i), Stored: true, Unusable: true}
+	}
+	for i := 25; i < 30; i++ {
+		rows[i] = DetailRow{ID: fmt.Sprintf("n%d", i)}
+	}
+	pl := PlanDetails(rows, 100, 20)
+	if len(pl.Held) != 5 || len(pl.Fetch) != 20 || pl.Deferred != 5 {
+		t.Fatalf("unexpected plan: %+v", pl)
+	}
+
+	var sinkCalls []int
+	var sinkFirst []string
+	ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, first string) {
+		sinkCalls = append(sinkCalls, skipped)
+		sinkFirst = append(sinkFirst, first)
+	})
+	ctx, count := CountBadRows(ctx)
+
+	res, err := DetailStep{
+		Board: sources.Board{ATS: posting.BambooHR, Token: "acme"},
+		Rows:  len(rows), Plan: pl, CanDefer: true,
+		Fetch: func(_ context.Context, i int) (*posting.Posting, error) {
+			if i == 1 || i == 3 {
+				return nil, errBad
+			}
+			return &posting.Posting{Key: posting.Key(fmt.Sprintf("k-%d", i))}, nil
+		},
+		Reuse:    func(i int) posting.Posting { return posting.Posting{Key: posting.Key(fmt.Sprintf("s-%d", i))} },
+		BadRow:   func(err error) bool { return errors.Is(err, errBad) },
+		FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+	}.Run(ctx)
+	if err != nil {
+		t.Fatalf("combined held + bad failed: %v", err)
+	}
+	if res.Held != 5 || res.Bad != 2 || res.Refreshed != 18 {
+		t.Fatalf("res = %+v, want Held=5 Bad=2 Refreshed=18", res)
+	}
+	// Sink receives one combined report of Held + Bad = 7, with the bad-row error taking priority.
+	if len(sinkCalls) != 1 || sinkCalls[0] != 7 || sinkFirst[0] != "invalid datePosted" {
+		t.Fatalf("sink got %v %q, want [7] %q", sinkCalls, sinkFirst, "invalid datePosted")
+	}
+	// CountBadRows sees Total=30 once (not doubled), Skipped=2, Held=5.
+	if lc := count(); lc.Total != 30 || lc.Skipped != 2 || lc.Held != 5 || !lc.Used {
+		t.Fatalf("CountBadRows = %+v, want Total=30 Skipped=2 Held=5 Used=true", lc)
+	}
+	st := res.Stats(len(rows), pl.Deferred, pl.Prefiltered)
+	want := DetailStats{Listed: 30, Refreshed: 18, Deferred: 5, Held: 5, Bad: 2}
+	if st != want {
+		t.Fatalf("Stats = %+v, want %+v", st, want)
 	}
 }

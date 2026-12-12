@@ -676,6 +676,30 @@ func (in *insight) RankedFit(i int, r ledger.Record) (string, bool) {
 	return s.Value, true
 }
 
+// RankedSlot is jobview.SlotRanker: the reading of slot the ranking reads for
+// r when it is not triage's (the owner's current manual reading, else the
+// escalation tier's reading of an unsure primary). An untriaged posting has
+// none: Rank does not score it.
+func (in *insight) RankedSlot(i int, r ledger.Record, slot string) (string, bool) {
+	if jobview.Untriaged(r) {
+		return "", false
+	}
+	if slot == "role_fit" {
+		return in.RankedFit(i, r)
+	}
+	s := in.rc.SlotFor(r, slot)
+	if s.Backend != jobinsight.BackendManual && s.Backend != jobinsight.ShadowEscalate {
+		return "", false
+	}
+	return s.Value, true
+}
+
+// IsUnsure is jobview.SlotRanker: whether r is still unsure after effective
+// manual and escalated triage readings.
+func (in *insight) IsUnsure(r ledger.Record) bool {
+	return in.rc.IsUnsure(r)
+}
+
 // Hits is the keyword hits Finish returns for r, without finishing a job.
 func (in *insight) Hits(r ledger.Record) []jobinsight.Hit {
 	if jobview.Untriaged(r) {
@@ -708,6 +732,9 @@ func (in *insight) Finish(j *jobview.Job, r ledger.Record, kwLimit int, paid boo
 	in.semanticInto(j, r)
 	j.ManualTriage = in.manual.view(r)
 	j.RankedFit, _ = in.RankedFit(-1, r)
+	if !in.IsUnsure(r) {
+		j.Unsure = ""
+	}
 	if !paid {
 		j.Pay = in.payOf(r)
 	}
@@ -723,14 +750,19 @@ func (in *insight) Finish(j *jobview.Job, r ledger.Record, kwLimit int, paid boo
 // a triage reading, and a score computed without one would look like a rank.
 func (in *insight) enrichUntriaged(j *jobview.Job, r ledger.Record) {
 	j.Logo = in.logos.path(r.Key, r.Posting.Company)
-	// Marked postings are never dropped by exclusions (hideExcluded, protectMarked).
 	// A posting held without its text is judged only by rules that read none.
-	if in.drop == nil || (r.BodyEvicted && in.dropReadsText) || j.Mark != marks.None {
+	if in.drop == nil || (r.BodyEvicted && in.dropReadsText) {
 		return
+	}
+	// Marked postings are never dropped by exclusions (hideExcluded, protectMarked),
+	// though deterministic title rules still run at triage.
+	var protect func(posting.Key) bool
+	if j.Mark != marks.None {
+		protect = func(posting.Key) bool { return true }
 	}
 	// The kind is the backend the policy names, not its reason text, which
 	// carries the rule.
-	if a, _, dropped := in.drop.EvaluatePosting(r.Posting); dropped {
+	if a, _, dropped := in.drop.EvaluatePostingProtected(r.Key, r.Posting, protect); dropped {
 		j.PrefilterDrop = "title"
 		if a.Backend == pipeline.ExcludeBackend {
 			j.PrefilterDrop = "excluded"

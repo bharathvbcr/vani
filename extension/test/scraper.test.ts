@@ -719,6 +719,11 @@ describe("scraped links are http(s) or empty", () => {
     expect(r.jobs[0]!.title).toBe("Backend Engineer");
     expect(exportJobsAsJSON(r.jobs)).not.toContain("javascript");
   });
+
+  test("a JSON-LD posting url is kept as the posting's identity even without a job path word (fetch eligibility is gated separately in the crawler)", () => {
+    expect(urlOf("https://acme.com/j/AbC123x")).toBe("https://acme.com/j/AbC123x");
+    expect(urlOf("https://acme.com/account/settings")).toBe("https://acme.com/account/settings");
+  });
 });
 
 describe("adversarial: scraped link shapes", () => {

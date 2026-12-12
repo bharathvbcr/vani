@@ -6,7 +6,7 @@ import { fieldDigest, pendingDiff } from "../src/capture";
 import { MAX_LISTED, bucketOf, coverageLine, coverageOf, questionRows, tabCoverage } from "../src/coverage";
 import { DRAFT_EMPTY_NOTE } from "../src/suggest";
 import {
-  assignSections, codeDigits, composeDate, composePhone, datePartRole, entryReadings, isPhoneCode, legacyEntryKey, monthIndex, parseDate, parsePhone, sectionLabel, sectionOf,
+  assignSections, codeDigits, composeDate, composePhone, datePartRole, entryReadings, isPhoneCode, legacyEntryKey, monthIndex, parseDate, parsePhone, pickPhoneCode, sectionLabel, sectionOf,
 } from "../src/sections";
 import { normalizeLabel } from "../src/normalize";
 
@@ -244,18 +244,43 @@ describe("split dates", () => {
 describe("split phone", () => {
   test("compose from code and number, number alone when the code is unreadable", () => {
     expect(composePhone("United States (+1)", "555 0100")).toBe("+1 555 0100");
+    expect(composePhone("American Samoa (+1 684)", "555 0100")).toBe("+1684 555 0100");
     expect(composePhone("United States", "555 0100")).toBe("555 0100");
     expect(codeDigits("+44")).toBe("44");
     expect(codeDigits("1")).toBe("1");
     expect(codeDigits("Section 12")).toBe("");
+    expect(codeDigits("United States (+1)")).toBe("1");
+    expect(codeDigits("American Samoa (+1 684)")).toBe("1684");
+    expect(codeDigits("American Samoa (+1-684)")).toBe("1684");
+    expect(codeDigits("American Samoa +1 (684)")).toBe("1684");
+    expect(codeDigits("Bahamas (+1242)")).toBe("1242");
   });
   test("parse splits only when unambiguous", () => {
     expect(parsePhone("+1 555 0100")).toEqual({ cc: "1", national: "555 0100" });
+    expect(parsePhone("+1684 555 0100")).toEqual({ cc: "1684", national: "555 0100" });
     expect(parsePhone("555-0100")).toEqual({ cc: "", national: "555-0100" });
     expect(parsePhone("+15550100")).toBeNull(); // cannot know where the code ends
     expect(parsePhone("+15550100", ["1", "44"])).toEqual({ cc: "1", national: "5550100" });
+    expect(parsePhone("+15550100", ["1", "1684", "44"])).toEqual({ cc: "1", national: "5550100" });
     expect(parsePhone("+15550100", ["1", "15"])).toBeNull(); // two prefixes fit
     expect(parsePhone("")).toBeNull();
+  });
+  test("pickPhoneCode disambiguates shared codes with the saved country and refuses to guess on ties", () => {
+    const opts = ["American Samoa (+1 684)", "Canada (+1)", "United States (+1)", "United Kingdom (+44)", "India (+91)"];
+    // Single-match codes select directly without a saved country.
+    expect(pickPhoneCode(opts, "44")).toBe("United Kingdom (+44)");
+    expect(pickPhoneCode(opts, "91")).toBe("India (+91)");
+    // Area-coded NANP labels do not match bare +1.
+    expect(pickPhoneCode(["American Samoa (+1 684)", "United States (+1)"], "1")).toBe("United States (+1)");
+    // Shared +1 uses the saved country (including folded synonyms like USA).
+    expect(pickPhoneCode(opts, "1", "United States")).toBe("United States (+1)");
+    expect(pickPhoneCode(opts, "1", "USA")).toBe("United States (+1)");
+    expect(pickPhoneCode(opts, "1", "Canada")).toBe("Canada (+1)");
+    // Ambiguous +1 without a saved country or with a non-matching country returns null.
+    expect(pickPhoneCode(opts, "1")).toBeNull();
+    expect(pickPhoneCode(opts, "1", "United Kingdom")).toBeNull();
+    // Options that still tie after country matching return null.
+    expect(pickPhoneCode(["United States (+1)", "United States of America (+1)"], "1", "USA")).toBeNull();
   });
   test("code controls are told from number controls", () => {
     expect(isPhoneCode({ label: "Country Phone Code", autocomplete: "", ids: [] })).toBe(true);

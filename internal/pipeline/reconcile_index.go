@@ -26,6 +26,8 @@ type recInfo struct {
 	// reqs are the record's requisition ids (requisitionIDs): what a record
 	// under another ATS must share with it to be the same job.
 	reqs []string
+	// dupOf is the survivor key when status is Duplicate, else "".
+	dupOf posting.Key
 }
 
 // ledgerIndex is the ledger as reconcile reads it at the start of a board:
@@ -40,6 +42,8 @@ type ledgerIndex struct {
 	weak map[posting.Key][]posting.Key // tuple -> weakly keyed records not yet terminal, sorted
 	// byURL: identity link (identityURL) -> records of any status carrying it, sorted.
 	byURL map[string][]posting.Key
+	// dupChildren: survivor key -> Duplicate records whose duplicate_of names it, sorted.
+	dupChildren map[posting.Key][]posting.Key
 	// touched holds the keys written since the index was last refreshed.
 	touched map[posting.Key]bool
 	// events is every record's last event time (zero ones left out), sorted:
@@ -51,6 +55,9 @@ type ledgerIndex struct {
 
 func infoOf(r ledger.Record) recInfo {
 	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: requisitionIDs(r.Key, r.Posting)}
+	if r.Status == posting.Duplicate {
+		in.dupOf = posting.Key(r.Annotations[DuplicateOfKey])
+	}
 	if r.Posting.Company != "" && r.Posting.Title != "" {
 		if fk, err := posting.FallbackKey(r.Posting.Company, r.Posting.Title, r.Posting.Location); err == nil {
 			in.tuple = fk
@@ -63,7 +70,8 @@ func buildIndex(l ledger.Ledger) *ledgerIndex {
 	all := l.All()
 	x := &ledgerIndex{
 		keys: make([]posting.Key, 0, len(all)), info: make(map[posting.Key]recInfo, len(all)),
-		ats: map[posting.Key][]posting.Key{}, weak: map[posting.Key][]posting.Key{}, byURL: map[string][]posting.Key{}, touched: map[posting.Key]bool{},
+		ats: map[posting.Key][]posting.Key{}, weak: map[posting.Key][]posting.Key{}, byURL: map[string][]posting.Key{},
+		dupChildren: map[posting.Key][]posting.Key{}, touched: map[posting.Key]bool{},
 	}
 	for _, r := range all { // sorted by key, so each tuple list is built sorted
 		x.keys = append(x.keys, r.Key)
@@ -80,6 +88,9 @@ func (x *ledgerIndex) add(k posting.Key, in recInfo) {
 	x.info[k] = in
 	for _, u := range in.urls {
 		x.byURL[u] = insertSorted(x.byURL[u], k)
+	}
+	if in.dupOf != "" {
+		x.dupChildren[in.dupOf] = insertSorted(x.dupChildren[in.dupOf], k)
 	}
 	if in.tuple == "" {
 		return
@@ -99,6 +110,9 @@ func (x *ledgerIndex) remove(k posting.Key) {
 	}
 	for _, u := range in.urls {
 		dropKey(x.byURL, u, k)
+	}
+	if in.dupOf != "" {
+		dropKey(x.dupChildren, in.dupOf, k)
 	}
 	if in.tuple == "" {
 		return
@@ -159,6 +173,26 @@ func dropTime(ts []time.Time, t time.Time) []time.Time {
 		return slices.Delete(ts, i, i+1)
 	}
 	return ts
+}
+
+// dupRoot follows duplicate_of hops from k while each target is Duplicate in
+// the index, returning the non-Duplicate root key. ok is false on a cycle or
+// a Duplicate with an empty duplicate_of.
+func (x *ledgerIndex) dupRoot(k posting.Key) (posting.Key, bool) {
+	visited := map[posting.Key]bool{}
+	cur := k
+	for cur != "" {
+		if visited[cur] {
+			return "", false
+		}
+		visited[cur] = true
+		in, ok := x.info[cur]
+		if !ok || in.status != posting.Duplicate {
+			return cur, true
+		}
+		cur = in.dupOf
+	}
+	return "", false
 }
 
 // atsFor is the ATS-keyed record a weak posting with this tuple repeats: the

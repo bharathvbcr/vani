@@ -176,7 +176,7 @@ func TestDropListedSkipsNewJobsButNotStoredOnes(t *testing.T) {
 }
 
 func TestBoundedDetailFailureStillFailsTheBoardAndReports(t *testing.T) {
-	d := boardDoer([]string{"a", "b"}, map[string]srctest.Reply{"b": {Status: 404, Body: []byte(`{}`)}})
+	d := boardDoer([]string{"a", "b"}, map[string]srctest.Reply{"b": {Status: 500, Body: []byte(`{}`)}})
 	s, reps := bounded(t, d, Options{Stored: func(sources.Board) []posting.Posting { return nil }})
 	got, err := s.List(context.Background(), board)
 	if err == nil || errors.Is(err, ErrBoardNotFound) || got != nil {

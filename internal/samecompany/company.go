@@ -88,6 +88,24 @@ func (c *Companies) domainOfName(name string) string {
 	return c.byName[name]
 }
 
+// ID is the company identity of a posting with key k and company name company:
+// "d:<domain>" when its board or folded name resolves to a watchlist domain in
+// c, "n:<folded>" otherwise, or "" when neither is known. A nil c resolves by
+// folded name alone (Name).
+func (c *Companies) ID(k posting.Key, company string) string {
+	if d := c.domainOfBoard(k); d != "" {
+		return "d:" + d
+	}
+	n := Name(company)
+	if n == "" {
+		return ""
+	}
+	if d := c.domainOfName(n); d != "" {
+		return "d:" + d
+	}
+	return "n:" + n
+}
+
 // Name is a company name folded for comparison: case, punctuation, legal
 // suffixes ("Inc.", "LLC", "Corporation"; pipeline.LooseCompany), accents and
 // full-width letters. It is "" for a name with no letter or digit in it, which
