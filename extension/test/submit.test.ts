@@ -637,4 +637,62 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(afterNav).toEqual({ sent: true });
     expect(clickCount).toBe(4);
   }, 25_000);
+
+  test("editing a drafted field clears data-vani-draft and data-vani-draft-text on trusted user edits outside fills, unblocking submit", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    const fields = page.doc.querySelectorAll("*") as Array<{
+      value: string;
+      attrs: Record<string, string>;
+      getAttribute(k: string): string | null;
+      setAttribute(k: string, v: string): void;
+      removeAttribute(k: string): void;
+    }>;
+    const first = fields[0]!;
+    first.value = "Drafted answer";
+    first.setAttribute("data-vani-draft", "1");
+    first.setAttribute("data-vani-draft-text", "Drafted answer");
+
+    // Synthetic events and events during active fills must NOT clear draft attributes.
+    for (const fn of page.docListeners.input ?? []) fn({ type: "input", isTrusted: false, target: first, composedPath: () => [first] });
+    expect(first.getAttribute("data-vani-draft")).toBe("1");
+    expect(first.getAttribute("data-vani-draft-text")).toBe("Drafted answer");
+
+    expect(tryClaimFill()).toBe(true);
+    try {
+      for (const fn of page.docListeners.input ?? []) fn({ type: "input", isTrusted: true, target: first, composedPath: () => [first] });
+    } finally {
+      releaseFillClaim();
+    }
+    expect(first.getAttribute("data-vani-draft")).toBe("1");
+
+    byFill(() => {
+      for (const fn of page.docListeners.change ?? []) fn({ type: "change", isTrusted: true, target: first, composedPath: () => [first] });
+    });
+    expect(first.getAttribute("data-vani-draft")).toBe("1");
+
+    // If the page reverts or mutates the draft without a trusted user edit, submit is blocked by readback.
+    first.value = "Edited by user";
+    const blocked = await callSubmitPage();
+    expect(blocked.sent).toBe(false);
+    expect(blocked.code).toBe("readback");
+    expect(clickCount).toBe(0);
+
+    // Once the trusted user edit arrives via onLiveInput, draft attrs are removed and armed submit succeeds.
+    for (const fn of page.docListeners.input ?? []) fn({ type: "input", isTrusted: true, target: first, composedPath: () => [first] });
+    expect(first.getAttribute("data-vani-draft")).toBeNull();
+    expect(first.getAttribute("data-vani-draft-text")).toBeNull();
+
+    onButtonClick = () => {
+      setTimeout(() => {
+        bodyText = "Thank you for your application!";
+        for (const cb of [...moCallbacks]) cb();
+      }, 20);
+    };
+    const res = await callSubmitPage();
+    expect(res).toEqual({ sent: true });
+    expect(clickCount).toBe(1);
+    first.value = "";
+  });
 });
