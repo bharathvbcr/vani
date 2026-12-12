@@ -224,6 +224,10 @@ func TestPartialOutageAndRetriagePartial(t *testing.T) {
 			{"semantic failed only", map[string]string{"triage.remote.reading": "failed", ledger.AnnTriageUnsure: "failed"}, false},
 			{"shadow unavailable ignored", map[string]string{"triage.remote.reading": "answered", "triage.remote.shadow_reading": "unavailable"}, false},
 			{"blank partial_outage ignored", map[string]string{ledger.AnnTriagePartialOutage: "  "}, false},
+			// A slot name with a dot is still a slot: its outage counts, as before
+			// structural skip reasons were read.
+			{"dotted slot unavailable", map[string]string{"triage.team.remote.reading": "unavailable"}, true},
+			{"dotted slot structural not_asked", map[string]string{"triage.team.remote.reading": "not_asked", "triage.team.remote.reason": "not_served"}, false},
 		}
 		for _, c := range cases {
 			if got := PartialOutage(ledger.Record{Annotations: c.ann}); got != c.want {

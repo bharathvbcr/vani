@@ -77,7 +77,7 @@ func PartialOutage(r ledger.Record) bool {
 			continue
 		}
 		slot, ok = strings.CutSuffix(slot, ledger.AnnTriageSuffixReading)
-		if !ok || slot == "" || strings.Contains(slot, ".") {
+		if !ok || slot == "" {
 			continue
 		}
 		rd := decide.Reading(v)
