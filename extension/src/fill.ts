@@ -9,7 +9,7 @@ import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
-import { mapChoiceFor, matchField } from "./match";
+import { mapChoiceFor, matchField, refusalOf } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
 import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./normalize";
@@ -22,7 +22,7 @@ import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
-import { type SearchMemo, createSearchMemo } from "./searchmemo";
+import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
@@ -57,6 +57,8 @@ export interface FillOutcome {
    * `review` cannot say this for a match that is already a review one, as Review's Apply always is.
    */
   check?: boolean;
+  /** True when the field failed only because its options had not loaded yet, so a later round may retry it. */
+  retryable?: boolean;
 }
 
 const COLORS = { ok: "#2e8b57", review: "#d4a017" } as const;
@@ -221,6 +223,35 @@ const searchBoxes: SearchMemo = createSearchMemo(typeof chrome !== "undefined" &
       save: entries => chrome.storage.local.set({ [SEARCH_MEMO_KEY]: entries }),
     }
   : undefined);
+
+/**
+ * Per-fill collector for comboboxes that opened empty during a multi-round fill.
+ * Defers writes to `vani.searchBoxes` until all retry rounds complete so dependent comboboxes
+ * that populate in Round 2/3 are not prematurely cached or short-circuited.
+ */
+export interface EmptyListCollector {
+  note(host: string, field: { name: string; automationId: string }): void;
+  clear(host: string, field: { name: string; automationId: string }): void;
+  flush(memo?: SearchMemo): Promise<void>;
+}
+
+export function createEmptyListCollector(): EmptyListCollector {
+  const pending = new Map<string, { host: string; field: { name: string; automationId: string } }>();
+  return {
+    note(host, field) {
+      const k = searchKey(host, field);
+      if (k !== null) pending.set(k, { host, field: { name: field.name, automationId: field.automationId } });
+    },
+    clear(host, field) {
+      const k = searchKey(host, field);
+      if (k !== null) pending.delete(k);
+    },
+    async flush(memo: SearchMemo = searchBoxes): Promise<void> {
+      for (const { host, field } of pending.values()) await memo.add(host, field);
+      pending.clear();
+    },
+  };
+}
 
 export const TYPE_TO_SEARCH = "it is a search box that shows choices only once something is typed: turn on \"Type into search-as-you-type fields\" in the Vani popup, or fill it by hand";
 
@@ -750,8 +781,9 @@ async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, 
     const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead, seen, undefined, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
     if (ok !== false) { chosen++; check ||= ok === "check" || p.inferred(); }
   }
+  const retryable = seen.why === "list_empty" || seen.why === "no_option_matched" || seen.why === undefined;
   return chosen === 0
-    ? { ok: false, reason: "manual", code: seen.why ?? "no_option_matched", ...(seen.options !== undefined ? { options: seen.options } : {}) }
+    ? { ok: false, reason: "manual", code: seen.why ?? "no_option_matched", ...(retryable ? { retryable: true } : {}), ...(seen.options !== undefined ? { options: seen.options } : {}) }
     : { ok: true, review: chosen < values.length || check, ...(seen.options !== undefined ? { options: seen.options } : {}) };
 }
 
@@ -1115,7 +1147,7 @@ async function drivePrompt(el: HTMLElement, values: string[], question: string, 
     if ((present > 0 || stoppedHas) && missed === 0) return { ok: false, reason: "has_value" };
     const detail = [why, open ? PROMPT_WHY.open : ""].filter(Boolean).join("; ");
     const code = promptCode(why); // the first reason: the joined text is for the person, the report names one thing
-    return { ok: false, reason: "manual", ...(detail ? { detail } : {}), ...(code ? { code } : {}) };
+    return { ok: false, reason: "manual", ...(detail ? { detail } : {}), ...(code ? { code } : {}), ...(code === "no_option_matched" ? { retryable: true } : {}) };
   }
   return { ok: true, review: missed > 0 || review, ...(open ? { detail: PROMPT_WHY.open } : {}) };
 }
@@ -1601,7 +1633,7 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
   if (opts.forget !== false) forgetFills();
 }
 
-type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; recheck?: () => boolean };
+type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; retryable?: boolean; recheck?: () => boolean };
 
 /** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it. */
 function keptResult(w: WriteResult): Result {
@@ -1663,7 +1695,7 @@ interface Typing {
   places?: (city: string) => string[];
   /** The owner's saved country, to disambiguate shared phone calling codes in split-phone controls. */
   country?: string;
-  memo: SearchMemo; host: string; overwrite: boolean; budget: PromptBudget; excluding?: FillOptions["excluding"];
+  memo: SearchMemo; emptyLists?: EmptyListCollector; host: string; overwrite: boolean; budget: PromptBudget; excluding?: FillOptions["excluding"];
   /** Whether the person has edited this field since Fill began writing it: a split date stops there (fillSplitDate). */
   edited?: () => boolean;
 }
@@ -1691,11 +1723,21 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
         : undefined;
       const r = await driveCombo(el, p.pick, value, typeahead, seen, late, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
       const options = seen.options !== undefined ? { options: seen.options } : {};
-      if (r && picked !== null) return { ok: true, review: true, meaning: true, detail: `Your saved "${value.slice(0, 60)}" read as "${String(picked).slice(0, 60)}" by meaning, on this Mac: check it` };
-      // The owner's city typed into a search box is a guess at which place the site's list means: yellow.
-      if (r) return { ok: true, review: r === "check" || p.inferred() || (typing.city && seen.typed === true), ...options };
-      if (seen.emptyList) await typing.memo.add(typing.host, ref.info);
-      return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}), ...(seen.why ? { code: seen.why } : {}), ...options };
+      if (r) {
+        typing.emptyLists?.clear(typing.host, ref.info);
+        if (el.localName === "input") await typing.memo.remove(typing.host, ref.info);
+        if (picked !== null) return { ok: true, review: true, meaning: true, detail: `Your saved "${value.slice(0, 60)}" read as "${String(picked).slice(0, 60)}" by meaning, on this Mac: check it` };
+        // The owner's city typed into a search box is a guess at which place the site's list means: yellow.
+        return { ok: true, review: r === "check" || p.inferred() || (typing.city && seen.typed === true), ...options };
+      }
+      if (seen.emptyList) {
+        if (typing.emptyLists) typing.emptyLists.note(typing.host, ref.info);
+        else await typing.memo.add(typing.host, ref.info);
+      } else {
+        typing.emptyLists?.clear(typing.host, ref.info);
+      }
+      const retryable = seen.why === "list_empty" || seen.why === "no_option_matched";
+      return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}), ...(seen.why ? { code: seen.why } : {}), ...(retryable ? { retryable: true } : {}), ...options };
     }
     case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
@@ -1748,6 +1790,8 @@ export interface FillOptions {
   host?: string;
   /** Where search boxes found empty-until-typed are remembered; chrome.storage.local by default. */
   searchBoxes?: SearchMemo;
+  /** Per-fill collector for empty-list search boxes; when set, memo writes are deferred until `flush()`. */
+  emptyLists?: EmptyListCollector;
   /**
    * The resume chosen for this job, asked for only when the form has a resume input, and at most
    * once per fill. Without it every file input is left alone ("untouchable").
@@ -2139,7 +2183,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
     const city = opts.typeCity === true && isCityPicker(ref.info);
     const typing: Typing = {
-      city, cityField: isCityPicker(ref.info), memo: opts.searchBoxes ?? searchBoxes, host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "",
+      city, cityField: isCityPicker(ref.info), memo: opts.searchBoxes ?? searchBoxes, ...(opts.emptyLists ? { emptyLists: opts.emptyLists } : {}), host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "",
       overwrite: opts.overwrite === true, budget: opts.promptBudget ?? newPromptBudget(), ...(opts.excluding ? { excluding: opts.excluding } : {}),
       edited: () => personSince(ref, seq0, true),
       ...(opts.cityPlaces ? { places: opts.cityPlaces } : {}),
@@ -2151,7 +2195,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
       mark(ref, true, r.detail);
       return no({ label, filled: false, reason: "too_long", detail: r.detail, key });
     }
-    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), key });
+    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), ...(r.retryable ? { retryable: true } : {}), key });
     const review = m.review || r.review === true;
     // Yellow only for an embedding's reading (Match.meaning, or a pick made while the list was open for a match that was
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
@@ -2436,9 +2480,13 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
   const ms = new Array<number>(refs.length).fill(0);
   // A host with no Jarvis behind it (contacts.ts absent) skipped nothing: what the bank cannot answer is a new question.
   let jarvisAbsent = opts.chooseBudget?.absent === true;
-  const notRun = (label: string, note?: string): FillOutcome => {
-    if (jarvisAbsent) return { label, filled: false, reason: "no_match" };
-    return { label, filled: false, reason: "not_run", detail: note && note.includes(NOT_RUN_NOTE) ? note : NOT_RUN_NOTE };
+  const noMatch = (ref: FieldRef): FillOutcome => {
+    const retryable = ref.els[0]?.localName === "select" && refusalOf(ref.info, bank, host)?.kind === "options";
+    return { label: ref.info.label, filled: false, reason: "no_match", ...(retryable ? { retryable: true } : {}) };
+  };
+  const notRun = (ref: FieldRef, note?: string): FillOutcome => {
+    if (jarvisAbsent) return noMatch(ref);
+    return { label: ref.info.label, filled: false, reason: "not_run", detail: note && note.includes(NOT_RUN_NOTE) ? note : NOT_RUN_NOTE };
   };
   const one = async (ref: FieldRef): Promise<FillOutcome> => {
     if (ref.info.kind === "file" && isCoverField(ref.info)) {
@@ -2477,13 +2525,13 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
       }
     }
     const found = opts.matches?.has(ref) ? opts.matches.get(ref) ?? null : matchField(ref.info, bank, host, Date.now(), opts.pageKey ?? null);
-    if (!found && contactsDown !== undefined) return notRun(ref.info.label, contactsDown);
+    if (!found && contactsDown !== undefined) return notRun(ref, contactsDown);
     // Jarvis owns a contact once it holds one, and the popup's edits go there, so the bank's copy may be the older
     // one: filled for a look, never as confident as Jarvis's own value.
     const m = found && jarvisMayBeNewer ? { ...found, review: true, note: CONTACT_FROM_BANK } : found;
     if (!m && opts.contacts && mayAskContactKey(ref.info)) {
-      if (chooseDown || budget?.down === true) return notRun(ref.info.label);
-      if (budget ? budget.chooseLeft <= 0 || budget.chooseMsLeft <= 0 : asks >= MAX_CONTACT_ASKS) return notRun(ref.info.label);
+      if (chooseDown || budget?.down === true) return notRun(ref);
+      if (budget ? budget.chooseLeft <= 0 || budget.chooseMsLeft <= 0 : asks >= MAX_CONTACT_ASKS) return notRun(ref);
       asks++;
       if (budget) budget.chooseLeft--;
       const t0 = now();
@@ -2501,10 +2549,10 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
         if (t.written) written.push(t.written);
         return t.outcome;
       }
-      if (choice.status === "not_run") return notRun(ref.info.label, choice.note);
-      return { label: ref.info.label, filled: false, reason: "no_match" };
+      if (choice.status === "not_run") return notRun(ref, choice.note);
+      return noMatch(ref);
     }
-    if (!m) return { label: ref.info.label, filled: false, reason: "no_match" };
+    if (!m) return noMatch(ref);
     const t = await fillTracked(ref, m, await fillOptsFor(ref));
     if (t.written) written.push(t.written);
     return t.outcome;

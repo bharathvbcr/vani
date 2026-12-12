@@ -16,7 +16,7 @@ import { type FieldRef, readRefValue, readWidgetValue } from "../src/extract";
 import { PROMPT_TIMING, beginFill, fillRef, peekLazyOptions, undoFill } from "../src/fill";
 import * as fillMod from "../src/fill";
 import { FRAME_REPLY_MS } from "../src/frames";
-import { ROUNDS_BUDGET_MS } from "../src/rounds";
+import { ROUNDS_BUDGET_MS, runRounds } from "../src/rounds";
 import { DETAILS } from "../src/fillreportwire";
 
 class Evt {
@@ -861,11 +861,54 @@ describe("a prompt left undone says why, as the fill report names it", () => {
     expect(await fillRef(ref(p, "How Did You Hear About Us?"), match("source", ["Example Referral"]))).toMatchObject({ filled: false, reason: "manual", code: "only_categories" });
   });
 
-  test("a search with no results, and results none of which reads like the answer, are one report name", async () => {
+  test("a search with no results, and results none of which reads like the answer, are one report name and retryable", async () => {
     const none = workday(new FDoc(), { items: [] });
-    expect(await fillRef(ref(none, "School"), match("school", ["Example University"]))).toMatchObject({ filled: false, code: "no_option_matched" });
+    expect(await fillRef(ref(none, "School"), match("school", ["Example University"]))).toMatchObject({ filled: false, code: "no_option_matched", retryable: true });
     const other = workday(new FDoc(), { items: [{ label: "Unrelated Place" }] });
-    expect(await fillRef(ref(other, "School"), match("school", ["Example University"]))).toMatchObject({ filled: false, code: "no_option_matched" });
+    expect(await fillRef(ref(other, "School"), match("school", ["Example University"]))).toMatchObject({ filled: false, code: "no_option_matched", retryable: true });
+  });
+
+  test("a dependent Workday prompt with zero matching options in Round 1 retries and fills in Round 2", async () => {
+    const doc = new FDoc();
+    const items: Array<{ label: string; kind?: "leaf" | "category" }> = [];
+    const p = workday(doc, { items });
+    const country = doc.body.append(new FEl(doc, "input"));
+    country.attrs["type"] = "text";
+    const countryRef = (): FieldRef => ({
+      info: { kind: "text", label: "Country", name: "country", autocomplete: "", automationId: "", options: [], required: false, value: country.value ? [country.value] : [] },
+      els: [country as unknown as HTMLElement],
+      widget: "native",
+      manual: "",
+    });
+    const promptRef = (): FieldRef => ({
+      ...ref(p, "School"),
+      info: { ...ref(p, "School").info, value: p.chips() },
+    });
+    const rounds: string[][] = [];
+    const outcomes = await runRounds<FieldRef, fillMod.FillOutcome>({
+      scan: () => [countryRef(), promptRef()],
+      fill: async refs => {
+        rounds.push(refs.map(r => r.info.label));
+        const out: fillMod.FillOutcome[] = [];
+        for (const r of refs) {
+          if (r.info.label === "Country") {
+            country.value = "United States";
+            out.push({ label: "Country", filled: true });
+          } else {
+            out.push(await fillRef(r, match("school", ["Example University"])));
+          }
+        }
+        return out;
+      },
+      settle: async () => {
+        if (country.value === "United States" && items.length === 0) items.push({ label: "Example University" });
+      },
+      now: () => 0,
+    });
+    expect(rounds).toEqual([["Country", "School"], ["School"]]);
+    expect(outcomes.find(o => o.label === "School" && !o.filled)).toMatchObject({ filled: false, reason: "manual", code: "no_option_matched", retryable: true });
+    expect(outcomes.find(o => o.label === "School" && o.filled)).toMatchObject({ filled: true });
+    expect(p.chips()).toEqual(["Example University"]);
   });
 
   test("a prompt that never opens is the page being slow", async () => {

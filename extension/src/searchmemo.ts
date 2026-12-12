@@ -21,6 +21,7 @@ export interface SearchMemoStore {
 export interface SearchMemo {
   has(host: string, field: { name: string; automationId: string }): Promise<boolean>;
   add(host: string, field: { name: string; automationId: string }): Promise<void>;
+  remove(host: string, field: { name: string; automationId: string }): Promise<void>;
 }
 
 /** The key for a field, or null when it has no name or id to tell it apart by (then nothing is remembered). */
@@ -69,6 +70,18 @@ export function createSearchMemo(store?: SearchMemoStore, entries = SEARCH_MEMO_
         const kept = (await read()).filter(e => e[0] !== k);
         kept.push([k, now()]);
         memory = kept.slice(-entries);
+        if (!store) return;
+        try { await store.save(memory); behind = false; } catch { behind = true; }
+      });
+    },
+    remove: (host, field) => {
+      const k = searchKey(host, field);
+      if (k === null) return Promise.resolve();
+      return locked(async () => {
+        const current = await read();
+        const kept = current.filter(e => e[0] !== k);
+        if (kept.length === current.length) return;
+        memory = kept;
         if (!store) return;
         try { await store.save(memory); behind = false; } catch { behind = true; }
       });
