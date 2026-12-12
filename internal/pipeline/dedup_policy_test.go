@@ -289,11 +289,15 @@ func TestDirectionalPlaceFitAndRemoteScopeEnforcement(t *testing.T) {
 		wantDuplicate(t, l, single, multi)
 	})
 
-	t.Run("cross_board_never_folds_multi_city_subject_onto_state_only_survivor", func(t *testing.T) {
-		sub := parsePlace(posting.Posting{Location: "Seattle, WA; Bellevue, WA"})
+	t.Run("cross_board_multi_city_onto_state_only_survivor", func(t *testing.T) {
+		multiState := parsePlace(posting.Posting{Location: "Seattle, WA; Austin, TX"})
+		sameState := parsePlace(posting.Posting{Location: "Seattle, WA; Bellevue, WA"})
 		surv := parsePlace(posting.Posting{Location: "Washington, USA"})
-		if got := directionalPlaceFit(sub, surv, true); got != placeConflict {
-			t.Fatalf("directionalPlaceFit(multi-city onto state-only) = %d, want placeConflict", got)
+		if got := directionalPlaceFit(multiState, surv, true); got != placeConflict {
+			t.Fatalf("directionalPlaceFit(multi-state cities onto state-only) = %d, want placeConflict", got)
+		}
+		if got := directionalPlaceFit(sameState, surv, true); got != placeState {
+			t.Fatalf("directionalPlaceFit(same-state cities onto state-only) = %d, want placeState", got)
 		}
 	})
 

@@ -561,6 +561,22 @@ func TestBoardPlaceFitWrittenAnotherWay(t *testing.T) {
 		{"New York, New York, USA", "United States - NY New York; San Francisco, CA", true},
 		{"New York, New York, USA", "US-NY-New York", true},
 		{"New York, New York, USA", "Albany, New York; Buffalo, NY", false},
+		// A single place naming a distinct city with both state name and USPS
+		// code does not fold against New York, NY in either direction.
+		{"New York, NY", "Buffalo, New York (NY)", false},
+		{"Buffalo, New York (NY)", "New York, NY", false},
+		{"New York, NY", "Albany, New York, NY", false},
+		{"Albany, New York, NY", "New York, NY", false},
+		{"New York, NY", "Albany, NY (New York) (HQ)", false},
+		{"Albany, NY (New York) (HQ)", "New York, NY", false},
+		{"New York, NY", "Rochester, New York (NY) (HQ)", false},
+		{"Rochester, New York (NY) (HQ)", "New York, NY", false},
+		{"Buffalo, NY", "Buffalo, New York (NY)", true},
+		{"Albany, NY", "Albany, New York, NY", true},
+		// A hyphenated code area that names another city past the state code
+		// does not let the repeated state name stand for New York City.
+		{"New York, NY", "NY-Buffalo-New York; Austin, TX", false},
+		{"NY-Buffalo-New York; Austin, TX", "New York, NY", false},
 		// The state-name exception belongs to its state: a New York in another
 		// state does not take it, even when another place of both sides fits.
 		{"New York, TX; Austin, TX", "United States - NY New York; Austin, TX", false},

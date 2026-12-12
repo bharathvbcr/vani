@@ -26,12 +26,16 @@ const minIDDigits = 3
 // identityURL reduces a posting link to the form identity is compared on: the
 // joburl form (tracking parameters, fragment and default port gone, Greenhouse
 // hosts folded) with http read as https, application sub-page tails stripped
-// (joburl.ApplyBase), and Workday routes folded (joburl.WorkdayPosting). ok is
-// false for a link that does not parse, and for one that names no posting: a
-// careers homepage is shared by every job a company lists, so only a
-// Workday-folded posting URL, a link whose path holds an id segment (at least
-// minIDDigits digits or a structured short alphanumeric posting id), or one
-// that keeps a job-naming parameter counts.
+// (joburl.ApplyBase), and Workday routes folded (joburl.WorkdayPosting) when
+// the normalized URL carries no job-naming query parameter that WorkdayPosting
+// would drop and the posting slug itself carries a posting id. On a Workday
+// route only the posting segments count (workdayIdentity): the site segment
+// names a board, so a numeric site such as recruiting/acme/1234 is not an id.
+// ok is false for a
+// link that does not parse, and for one that names no posting: a careers
+// homepage is shared by every job a company lists, so only a link whose path
+// holds an id segment (at least minIDDigits digits or a structured short
+// alphanumeric posting id) or one that keeps a job-naming parameter counts.
 func identityURL(raw string) (string, bool) {
 	n, err := joburl.Normalize(raw)
 	if err != nil {
@@ -41,13 +45,54 @@ func identityURL(raw string) (string, bool) {
 	if base, ok := joburl.ApplyBase(n); ok {
 		n = base
 	}
-	if wd, ok := joburl.WorkdayPosting(n); ok {
-		return wd, true
+	if !strings.Contains(n, "?") {
+		if wd, ok := joburl.WorkdayPosting(n); ok {
+			return workdayIdentity(n, wd)
+		}
 	}
 	if !carriesID(n) {
 		return "", false
 	}
 	return n, true
+}
+
+// workdayIdentity is identityURL for a recognised Workday posting route: n is
+// the normalised link with no query, wd its WorkdayPosting fold. A slug that
+// carries an id gives the folded URL. Otherwise n keeps its literal form only
+// when one of its posting segments (those after the job or details segment
+// that follows the site) carries an id; the locale, tenant and site segments
+// never do, since every posting on the board shares them.
+func workdayIdentity(n, wd string) (string, bool) {
+	slugAt := strings.LastIndex(wd, "/job/")
+	if slugAt < 0 {
+		return "", false
+	}
+	if segmentID(wd[slugAt+len("/job/"):], true) {
+		return wd, true
+	}
+	// wd[:slugAt] is scheme://host/site; n holds the same site path, possibly
+	// after a locale segment, followed by job/ or details/.
+	_, afterScheme, _ := strings.Cut(wd[:slugAt], "://")
+	_, sitePath, _ := strings.Cut(afterScheme, "/")
+	_, nAfterScheme, _ := strings.Cut(n, "://")
+	_, nPath, _ := strings.Cut(nAfterScheme, "/")
+	segs := strings.Split(nPath, "/")
+	siteSegs := strings.Split(sitePath, "/")
+	for i := 0; i+len(siteSegs) < len(segs); i++ {
+		if strings.Join(segs[i:i+len(siteSegs)], "/") != sitePath {
+			continue
+		}
+		if route := segs[i+len(siteSegs)]; route != "job" && route != "details" {
+			continue
+		}
+		for _, seg := range segs[i+len(siteSegs)+1:] {
+			if segmentID(seg, true) {
+				return n, true
+			}
+		}
+		return "", false
+	}
+	return "", false
 }
 
 // carriesID reports whether a normalised link names one posting.
@@ -59,20 +104,26 @@ func carriesID(n string) bool {
 	_, afterScheme, _ := strings.Cut(rest, "://")
 	_, path, _ := strings.Cut(afterScheme, "/")
 	for k, seg := range strings.Split(path, "/") {
-		digits := 0
-		for _, r := range seg {
-			if r >= '0' && r <= '9' {
-				digits++
-			}
-		}
 		// A short alphanumeric token counts only below the first path segment:
 		// the first names a board, team or company (jobs.ashbyhq.com/Team17 is
 		// a board homepage shared by every job it lists).
-		if digits >= minIDDigits || k > 0 && isShortAlnumID(seg) {
+		if segmentID(seg, k > 0) {
 			return true
 		}
 	}
 	return false
+}
+
+// segmentID reports whether one path segment is a posting id: at least
+// minIDDigits digits, or, when allowShort, a structured short alphanumeric id.
+func segmentID(seg string, allowShort bool) bool {
+	digits := 0
+	for _, r := range seg {
+		if r >= '0' && r <= '9' {
+			digits++
+		}
+	}
+	return digits >= minIDDigits || allowShort && isShortAlnumID(seg)
 }
 
 // minShortAlnumIDLen is the shortest compact alphanumeric path segment that
@@ -279,12 +330,14 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	if !ok || r.Status.Terminal() || policy.isProtected(claim) || policy.jobBoardRetainsSurvivor(claim, r.Status, p.Key) {
 		return 0, nil
 	}
-	ev := ledger.Event{
+	evs := []ledger.Event{{
 		V: ledger.SchemaVersion, At: now, Key: claim, Status: posting.Duplicate,
 		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
 		Reason:      "duplicate of " + string(p.Key) + " (same url)",
-	}
-	return appendBatched(ctx, l, []ledger.Event{ev})
+	}}
+	evs = append(evs, reparentEvents(l, idx, claim, p.Key, now, nil)...)
+	n, err := appendBatched(ctx, l, evs)
+	return min(n, 1), err
 }
 
 // crossCandidates are the live records under a different ATS with p's tuple

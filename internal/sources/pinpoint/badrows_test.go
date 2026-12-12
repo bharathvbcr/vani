@@ -10,7 +10,7 @@ import (
 )
 
 func TestBadRows(t *testing.T) {
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			s, _ := newSource(payload)
 			return s.List(ctx, board)
@@ -26,9 +26,10 @@ func TestBadRows(t *testing.T) {
 			return data(rows...)
 		},
 		BadRows: map[string]string{
-			"blank title":    `{"id":"bad","title":"  ","url":"https://workwithus.pinpointhq.com/p"}`,
-			"javascript url": `{"id":"bad","title":"T","url":"javascript:alert(1)"}`,
-			"id separator":   `{"id":"a:b","title":"T","url":"https://workwithus.pinpointhq.com/p"}`,
+			"blank title":       `{"id":"bad","title":"  ","url":"https://workwithus.pinpointhq.com/p"}`,
+			"javascript url":    `{"id":"bad","title":"T","url":"javascript:alert(1)"}`,
+			"id separator":      `{"id":"a:b","title":"T","url":"https://workwithus.pinpointhq.com/p"}`,
+			"location a string": `{"id":"bad","title":"T","url":"https://workwithus.pinpointhq.com/p","location":"Remote"}`,
 		},
 	})
 }

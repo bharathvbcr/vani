@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/letterstore"
@@ -405,8 +406,9 @@ func neardupSeedPosting(t *testing.T, led *ledger.File, p posting.Posting, st po
 
 // End-to-end carryover through AnnotateNearDuplicates: a digested job-board
 // copy holding only a current re-triage reading transfers it to its digested
-// employer survivor and folds, clearing provenance hashes when descriptions
-// differ and preserving them when they match.
+// employer survivor and folds only when the rendered (Title, Location,
+// Description) TextSHA256 matches exactly; any difference fails closed and
+// keeps the copy unfolded under DigestedBoardKept.
 func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Hour)
@@ -414,8 +416,7 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 	fixHash := strings.Repeat("b", 64)
 	promptHash := strings.Repeat("c", 64)
 
-	runCase := func(t *testing.T, copyDesc, survDesc string, wantProv bool) {
-		t.Helper()
+	t.Run("identical rendered text carries over with exact provenance", func(t *testing.T) {
 		state := t.TempDir()
 		led, err := ledger.Open(filepath.Join(state, "ledger"))
 		if err != nil {
@@ -423,8 +424,9 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		}
 		defer led.Close()
 
-		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: survDesc}
-		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: copyDesc}
+		jd := neardupTestJD("exact match")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
 		neardupSeedPosting(t, led, surv, posting.Digested, t0)
 		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
 
@@ -467,31 +469,150 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		if !ok {
 			t.Fatalf("survivor %s has no carried-over reading", surv.Key)
 		}
-		if got.Key != surv.Key || got.Text != manualtriage.TextSHA256(surv) || got.Model != orig.Model || !got.At.Equal(orig.At) || got.Prompt != orig.Prompt {
+		if got.Key != surv.Key || got.Text != orig.Text || got.Model != orig.Model || !got.At.Equal(orig.At) || got.Prompt != orig.Prompt {
 			t.Fatalf("carried reading mismatch:\ngot  %+v\norig %+v", got, orig)
+		}
+		if got.StateOf(surv, false) != manualtriage.Current {
+			t.Fatalf("carried reading state = %s, want current", got.StateOf(surv, false))
 		}
 		if got.Slots["role_fit"] != "strong_fit" || got.Slots["seniority"] != "senior" {
 			t.Fatalf("slots not preserved: %v", got.Slots)
 		}
-		if wantProv {
-			if got.TextSHA256 != provHash || got.FixtureSHA != fixHash || got.PromptHash != promptHash {
-				t.Fatalf("expected provenance preserved, got %+v", got)
-			}
-		} else {
-			if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
-				t.Fatalf("expected provenance cleared when descriptions differ, got %+v", got)
-			}
+		if got.TextSHA256 != provHash || got.FixtureSHA != fixHash || got.PromptHash != promptHash {
+			t.Fatalf("expected provenance preserved, got %+v", got)
 		}
-	}
-
-	t.Run("identical descriptions preserve provenance", func(t *testing.T) {
-		jd := neardupTestJD("exact match")
-		runCase(t, jd, jd, true)
 	})
 
-	t.Run("different descriptions clear provenance", func(t *testing.T) {
+	t.Run("differing title, location, or description fails closed without carryover", func(t *testing.T) {
 		base := neardupTestJD("")
-		runCase(t, base+" Apply via Dice today.", base, false)
+		for _, tc := range []struct {
+			name                         string
+			copyTitle, copyLoc, copyDesc string
+			survTitle, survLoc, survDesc string
+		}{
+			{"different description", "Senior ML Engineer", "Remote", base + " Apply via Dice today.", "Senior ML Engineer", "Remote", base},
+			{"different title", "URGENT: Senior ML Engineer", "Remote", base, "Senior ML Engineer", "Remote", base},
+			{"different location", "Senior ML Engineer", "United States", base, "Senior ML Engineer", "Denver, CO", base},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				led, err := ledger.Open(filepath.Join(state, "ledger"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer led.Close()
+
+				surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: tc.survTitle, Location: tc.survLoc, Description: tc.survDesc}
+				copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: tc.copyTitle, Location: tc.copyLoc, Description: tc.copyDesc}
+				neardupSeedPosting(t, led, surv, posting.Digested, t0)
+				neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+				orig := manualtriage.Reading{
+					Key:        copyP.Key,
+					Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+					Model:      rtSonnet,
+					At:         t1,
+					Text:       manualtriage.TextSHA256(copyP),
+					Prompt:     manualtriage.PromptSHA256("test-prompt"),
+					TextSHA256: provHash,
+					FixtureSHA: fixHash,
+					PromptHash: promptHash,
+				}
+				if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+					t.Fatal(err)
+				}
+
+				w := readWorkedOn(state, led.All(), nil)
+				if w.carryOver(copyP.Key, surv.Key) {
+					t.Fatalf("carryOver returned true for %s", tc.name)
+				}
+				rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+					WorkedOn:  w.protects,
+					CarryOver: w.carryOver,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rep.DigestedBoardKept != 1 || rep.DigestedBoardCarriedOver != 0 || rep.Duplicates != 0 {
+					t.Fatalf("report %+v, want kept=1 carriedOver=0 duplicates=0", rep)
+				}
+				if n := w.note(); n != "" {
+					t.Fatalf("unexpected note: %q", n)
+				}
+				rec, ok := led.Get(copyP.Key)
+				if !ok || rec.Status != posting.Digested {
+					t.Fatalf("copy status = %v, want Digested", rec.Status)
+				}
+				if _, has := rtStored(t, state)[surv.Key]; has {
+					t.Fatalf("survivor unexpectedly received a carried-over reading for %s", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("carryOver rejects reading whose Text hash does not match copy", func(t *testing.T) {
+		state := t.TempDir()
+		jd := neardupTestJD("exact")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		recs := []ledger.Record{
+			{Key: surv.Key, Status: posting.Digested, Posting: surv},
+			{Key: copyP.Key, Status: posting.Digested, Posting: copyP},
+		}
+		w := readWorkedOn(state, recs, nil)
+		w.readings[copyP.Key] = manualtriage.Reading{
+			Key:    copyP.Key,
+			Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Model:  rtSonnet,
+			At:     t1,
+			Text:   strings.Repeat("0", 64),
+			Prompt: manualtriage.PromptSHA256("test-prompt"),
+		}
+		if w.carryOver(copyP.Key, surv.Key) {
+			t.Fatal("carryOver succeeded despite rd.Text != TextSHA256(copy)")
+		}
+		if _, has := rtStored(t, state)[surv.Key]; has {
+			t.Fatal("survivor unexpectedly received a reading when rd.Text mismatched")
+		}
+	})
+
+	t.Run("descriptions differing past the rendered cut carry over without teacher provenance", func(t *testing.T) {
+		state := t.TempDir()
+		long := neardupTestJD("") + strings.Repeat(" shared filler words", 2000)
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: long}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: long + " Apply via Dice today."}
+		if manualtriage.TextSHA256(copyP) != manualtriage.TextSHA256(surv) {
+			t.Fatal("test setup: rendered hashes differ; the tail must sit past the rendered cut")
+		}
+		recs := []ledger.Record{
+			{Key: surv.Key, Status: posting.Digested, Posting: surv},
+			{Key: copyP.Key, Status: posting.Digested, Posting: copyP},
+		}
+		w := readWorkedOn(state, recs, nil)
+		w.readings[copyP.Key] = manualtriage.Reading{
+			Key:        copyP.Key,
+			Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Model:      rtSonnet,
+			At:         t1,
+			Text:       manualtriage.TextSHA256(copyP),
+			Prompt:     manualtriage.PromptSHA256("test-prompt"),
+			TextSHA256: provHash,
+			FixtureSHA: fixHash,
+			PromptHash: promptHash,
+		}
+		if !w.carryOver(copyP.Key, surv.Key) {
+			t.Fatal("carryOver refused a reading whose rendered text matches the survivor")
+		}
+		got, ok := rtStored(t, state)[surv.Key]
+		if !ok {
+			t.Fatal("survivor has no carried-over reading")
+		}
+		if got.StateOf(surv, false) != manualtriage.Current {
+			t.Fatalf("carried reading state = %s, want current", got.StateOf(surv, false))
+		}
+		if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
+			t.Fatalf("teacher provenance copied although raw descriptions differ: %+v", got)
+		}
 	})
 
 	t.Run("two copies targeting same survivor do not overwrite", func(t *testing.T) {
@@ -892,4 +1013,248 @@ func TestWorkedOnProtectsDigestedEmployerPostings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Duplicate employer posting folded onto a non-terminal, unprotected
+// job-board record is reopened by RepairWrongWayFolds before readWorkedOn runs
+// in annotateNearDups, so its current manual-triage reading is loaded into
+// openRecs, triage, survTriage, and readings during the same Stage 7 run.
+func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
+	t0 := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	t2 := t1.Add(time.Hour)
+	jd := ndWords("duty", 100)
+
+	const (
+		jbKey  posting.Key = "pg:www-linkedin-com-scrape:1"
+		empOld posting.Key = "gh:acme:1"
+		empRep posting.Key = "gh:acme:8"
+	)
+	empRepPost := posting.Posting{Key: empRep, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: jd}
+	empOldPost := posting.Posting{Key: empOld, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: jd}
+	jbPost := posting.Posting{Key: jbKey, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: jd}
+
+	t.Run("reopened employer keeps manual triage protection in the same run", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = led.Close() })
+
+		// Older Digested employer posting (no manual-triage reading), an
+		// unprotected Live job-board copy, and a newer employer posting wrong-way
+		// folded onto the job-board copy with DuplicateFromKey=Digested.
+		for _, ev := range []ledger.Event{
+			{V: ledger.SchemaVersion, At: t0, Key: empOld, Status: posting.Digested, Posting: &empOldPost},
+			{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: posting.Live, Posting: &jbPost},
+			{V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Live, Posting: &empRepPost},
+			{
+				V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Duplicate,
+				Annotations: map[string]string{
+					pipeline.DuplicateOfKey:   string(jbKey),
+					pipeline.DuplicateFromKey: string(posting.Digested),
+					pipeline.AnnDupMethod:     pipeline.DupMethodShingle,
+					pipeline.AnnDupScore:      "1.00",
+				},
+				Reason: "historical wrong-way fold",
+			},
+		} {
+			if err := led.Append(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Current manual-triage reading on the wrong-way folded employer posting.
+		rd := manualtriage.Reading{
+			Key:    empRep,
+			Model:  rtSonnet,
+			At:     jobsT0,
+			Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(empRepPost),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+			t.Fatal(err)
+		}
+
+		// Before repair, readWorkedOn does not see empRep because it is Duplicate.
+		before := readWorkedOn(state, led.All(), nil)
+		if _, ok := before.openRecs[empRep]; ok || before.triage[empRep] || before.survTriage[empRep] {
+			t.Fatalf("before repair: empRep unexpectedly present in workedOn")
+		}
+
+		w := &wired{cfg: config.Default(), stateDir: state, led: led, warn: &bytes.Buffer{}}
+		rep, err := w.annotateNearDups(context.Background(), nil, t2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.WrongWayRepaired != 1 {
+			t.Fatalf("WrongWayRepaired = %d, want 1 (report %+v)", rep.WrongWayRepaired, rep)
+		}
+		// Because readWorkedOn ran after RepairWrongWayFolds, empRep's current
+		// manual-triage reading was loaded into the owner-work state and
+		// protects it in the same run. CarryOver is limited to digested
+		// job-board copies (#252), so the reopened employer posting is kept
+		// (DigestedEmployerKept) with its own reading rather than folded onto
+		// empOld.
+		readings, err := manualtriage.Read(manualtriage.Dir(state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readings[empOld]; ok {
+			t.Fatalf("empOld received a carried-over reading from an employer posting; readings=%v", readings)
+		}
+		if _, ok := readings[empRep]; !ok {
+			t.Fatalf("empRep lost its manual triage reading; readings=%v", readings)
+		}
+		if gotRep, ok := led.Get(empRep); !ok || gotRep.Status != posting.Digested {
+			t.Fatalf("empRep = %v (%v), want Digested (kept by its manual triage reading)", gotRep.Status, ok)
+		}
+		if rep.DigestedEmployerKept != 1 {
+			t.Fatalf("DigestedEmployerKept = %d, want 1 (report %+v)", rep.DigestedEmployerKept, rep)
+		}
+		gotJB, ok := led.Get(jbKey)
+		if !ok || gotJB.Status != posting.Duplicate {
+			t.Fatalf("jbKey = %v (%v), want Duplicate", gotJB.Status, ok)
+		}
+	})
+
+	t.Run("reopened employer stays Digested when carryover cannot run and appears in all workedOn maps", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = led.Close() })
+
+		// Older Digested employer posting (with no manual-triage reading) and
+		// newer employer posting wrong-way folded onto an unprotected Live
+		// job-board copy.
+		for _, ev := range []ledger.Event{
+			{V: ledger.SchemaVersion, At: t0, Key: empOld, Status: posting.Digested, Posting: &empOldPost},
+			{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: posting.Live, Posting: &jbPost},
+			{V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Live, Posting: &empRepPost},
+			{
+				V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Duplicate,
+				Annotations: map[string]string{
+					pipeline.DuplicateOfKey:   string(jbKey),
+					pipeline.DuplicateFromKey: string(posting.Digested),
+					pipeline.AnnDupMethod:     pipeline.DupMethodShingle,
+					pipeline.AnnDupScore:      "1.00",
+				},
+				Reason: "historical wrong-way fold",
+			},
+		} {
+			if err := led.Append(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		rd := manualtriage.Reading{
+			Key:    empRep,
+			Model:  rtSonnet,
+			At:     jobsT0,
+			Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(empRepPost),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+			t.Fatal(err)
+		}
+
+		n, err := pipeline.RepairWrongWayFolds(context.Background(), led, t2, nil, nil)
+		if err != nil || n != 1 {
+			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
+		}
+
+		after := readWorkedOn(state, led.All(), nil)
+		if _, ok := after.openRecs[empRep]; !ok {
+			t.Fatalf("empRep missing from openRecs")
+		}
+		if !after.triage[empRep] || !after.survTriage[empRep] {
+			t.Fatalf("empRep missing from triage/survTriage: triage=%v survTriage=%v", after.triage[empRep], after.survTriage[empRep])
+		}
+		if _, ok := after.readings[empRep]; !ok {
+			t.Fatalf("empRep missing from readings")
+		}
+
+		// With CarryOver disabled, WorkedOn protects empRep so it stays Digested.
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t2, pipeline.NearDupOptions{
+			WorkedOn:   after.protects,
+			SkipRepair: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.WrongWayRepaired != 0 || rep.DigestedEmployerKept != 1 || rep.DigestedEmployerDuplicates != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 DigestedEmployerKept=1 DigestedEmployerDuplicates=0", rep)
+		}
+		gotRep, ok := led.Get(empRep)
+		if !ok || gotRep.Status != posting.Digested {
+			t.Fatalf("empRep = %v (%v), want Digested", gotRep.Status, ok)
+		}
+	})
+
+	t.Run("worked-on digested or protected job-board survivor is not reopened by annotateNearDups", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			status  posting.Status
+			protect bool
+			worked  bool
+		}{
+			{"worked_on_digested", posting.Digested, false, true},
+			{"protected", posting.Live, true, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = led.Close() })
+				for _, ev := range []ledger.Event{
+					{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: tc.status, Posting: &jbPost},
+					{V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Live, Posting: &empRepPost},
+					{
+						V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Duplicate,
+						Annotations: map[string]string{pipeline.DuplicateOfKey: string(jbKey)},
+					},
+				} {
+					if err := led.Append(context.Background(), ev); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.worked {
+					rd := manualtriage.Reading{
+						Key:    jbKey,
+						Model:  rtSonnet,
+						At:     jobsT0,
+						Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+						Text:   manualtriage.TextSHA256(jbPost),
+						Prompt: manualtriage.PromptSHA256("p"),
+					}
+					if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var protect func(posting.Key) bool
+				if tc.protect {
+					protect = func(k posting.Key) bool { return k == jbKey }
+				}
+				w := &wired{cfg: config.Default(), stateDir: state, led: led, warn: &bytes.Buffer{}}
+				rep, err := w.annotateNearDups(context.Background(), protect, t2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+					t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+				}
+				gotRep, _ := led.Get(empRep)
+				if gotRep.Status != posting.Duplicate || gotRep.Annotations[pipeline.DuplicateOfKey] != string(jbKey) {
+					t.Fatalf("empRep = %s %v, want Duplicate of %s", gotRep.Status, gotRep.Annotations, jbKey)
+				}
+			})
+		}
+	})
 }

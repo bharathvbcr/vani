@@ -70,7 +70,7 @@ func (p survivorPolicy) canDemote(copyKey posting.Key, copyStatus posting.Status
 		return false, false
 	}
 	if copyStatus == posting.Digested && p.WorkedOn != nil && p.WorkedOn(copyKey, survivorKey) {
-		if p.CarryOver != nil && p.CarryOver(copyKey, survivorKey) {
+		if tierOf(copyKey) == tierJobBoard && p.CarryOver != nil && p.CarryOver(copyKey, survivorKey) {
 			return true, true
 		}
 		return false, false

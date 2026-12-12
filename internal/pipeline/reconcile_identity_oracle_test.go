@@ -184,6 +184,9 @@ func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting,
 	if err := l.Append(ctx, e); err != nil {
 		return 0, err
 	}
+	if err := oracleReparent(ctx, l, existing, found.Key, p.Key, now, nil); err != nil {
+		return 1, err
+	}
 	return 1, nil
 }
 
