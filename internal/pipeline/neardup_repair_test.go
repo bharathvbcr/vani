@@ -9,6 +9,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 // All 17 scraped aggregator domains classify as tierJobBoard so an earlier
@@ -80,99 +81,225 @@ func TestNearDupRepairsWrongWayFoldAndIsIdempotent(t *testing.T) {
 	wantDuplicate(t, l, liKey, empKey)
 }
 
-// A never-digested employer posting folded onto a Digested LinkedIn copy
-// reopens as Live (so it flows through exclusions and triage rather than
-// skipping directly to Digested). The Digested LinkedIn copy waits as a
-// candidate until the employer posting is digested, then folds on the next run.
-func TestNearDupRepairDigestedBoardCopyWaitsForReopenedLiveEmployer(t *testing.T) {
+// An employer posting folded onto a Digested or Protected job-board survivor
+// (including via exact-identity urlTwin or crossSurvivor) stays Duplicate after
+// Stage 7 runs: repair uses the same identityTier precedence as exact-identity.
+func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) {
 	jd := words("duty", 100)
-	l := openLedger(t)
-	liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Digested)
-	empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
-	if err := l.Append(ctx, ledger.Event{
-		V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
-		Annotations: map[string]string{DuplicateOfKey: string(liKey), AnnDupMethod: DupMethodShingle, AnnDupScore: "1.00"},
-		Reason:      "historical wrong-way fold",
-	}); err != nil {
-		t.Fatal(err)
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	dcJob := func(t *testing.T, id, title, loc, url string) posting.Posting {
+		t.Helper()
+		k, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if url == "" {
+			url = roleLink("www.dice.com", id, title, loc)
+		}
+		return posting.Posting{Key: k, ATS: posting.Dice, Company: "Acme", Title: title, Location: loc, URL: url, Description: jd}
+	}
+	empJob := func(t *testing.T, id, title, loc, url string) posting.Posting {
+		t.Helper()
+		p := ghJob(t, id, title, loc, url)
+		p.Description = jd
+		return p
 	}
 
-	t2 := t1.Add(time.Hour)
-	rep := annotate(t, l, t2, NearDupOptions{})
-	if rep.WrongWayRepaired != 1 || rep.DigestedBoardWaiting != 1 || rep.Duplicates != 0 {
-		t.Fatalf("first run report %+v", rep)
-	}
-	wantStatus(t, l, empKey, posting.Live)
-	wantNoDupAnnotations(t, l, empKey)
-	wantStatus(t, l, liKey, posting.Digested)
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/4012345"
 
-	// Once the employer posting completes triage and is Digested, the next run
-	// folds the LinkedIn copy onto it and reports zero repairs.
-	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t2.Add(time.Minute), Key: empKey, Status: posting.Digested, Reason: "digested"}); err != nil {
-		t.Fatal(err)
-	}
-	rep2 := annotate(t, l, t2.Add(time.Hour), NearDupOptions{})
-	if rep2.WrongWayRepaired != 0 || rep2.Duplicates != 1 || rep2.DigestedBoardDuplicates != 1 {
-		t.Fatalf("second run report %+v", rep2)
-	}
-	wantStatus(t, l, empKey, posting.Digested)
-	wantDuplicate(t, l, liKey, empKey)
+	t.Run("urlTwin onto Digested job-board survivor stays Duplicate", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "d1", "Staff Engineer", "Remote", sharedURL)
+		emp := empJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, l, dcBoard, t0, jb)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
+			t.Fatal(err)
+		}
+		reconcileOne(t, l, board, t1, emp)
+		wantDuplicate(t, l, emp.Key, jb.Key)
+
+		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		}
+		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantStatus(t, l, jb.Key, posting.Digested)
+	})
+
+	t.Run("crossSurvivor onto Digested job-board survivor stays Duplicate", func(t *testing.T) {
+		l := openLedger(t)
+		jb := dcJob(t, "d1", "Staff Engineer", "Remote", "")
+		emp := empJob(t, "1", "Staff Engineer", "Remote", "")
+		reconcileOne(t, l, dcBoard, t0, jb)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: jb.Key, Status: posting.Digested}); err != nil {
+			t.Fatal(err)
+		}
+		reconcileOne(t, l, board, t1, emp)
+		wantDuplicate(t, l, emp.Key, jb.Key)
+
+		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		}
+		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantStatus(t, l, jb.Key, posting.Digested)
+	})
+
+	t.Run("urlTwin and crossSurvivor onto Protected Live job-board survivor stay Duplicate", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			url  string
+		}{
+			{"urlTwin", sharedURL},
+			{"crossSurvivor", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jb := dcJob(t, "d1", "Staff Engineer", "Remote", tc.url)
+				emp := empJob(t, "4012345", "Staff Engineer", "Remote", tc.url)
+				reconcileOne(t, l, dcBoard, t0, jb)
+				protect := func(k posting.Key) bool { return k == jb.Key }
+				rc := NewReconciler(l)
+				rc.Protect(protect)
+				if _, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t1); err != nil {
+					t.Fatal(err)
+				}
+				wantDuplicate(t, l, emp.Key, jb.Key)
+
+				rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{Protected: protect})
+				if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+					t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+				}
+				wantDuplicate(t, l, emp.Key, jb.Key)
+				wantStatus(t, l, jb.Key, posting.Live)
+			})
+		}
+	})
+
+	t.Run("chained fold onto Digested or Protected job-board survivor stays Duplicate", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			status  posting.Status
+			protect bool
+		}{
+			{"digested", posting.Digested, false},
+			{"protected", posting.Live, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jbRoot := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, tc.status)
+				jbMid := ndPut(t, l, posting.Key("pg:www-indeed-com-scrape:2"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Live)
+				if err := l.Append(ctx, ledger.Event{
+					V: ledger.SchemaVersion, At: t0, Key: jbMid, Status: posting.Duplicate,
+					Annotations: map[string]string{DuplicateOfKey: string(jbRoot)},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+				if err := l.Append(ctx, ledger.Event{
+					V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+					Annotations: map[string]string{DuplicateOfKey: string(jbMid)},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var protect func(posting.Key) bool
+				if tc.protect {
+					protect = func(k posting.Key) bool { return k == jbRoot }
+				}
+				rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{Protected: protect})
+				if rep.WrongWayRepaired != 0 {
+					t.Fatalf("report %+v, want WrongWayRepaired=0", rep)
+				}
+				wantStatus(t, l, empKey, posting.Duplicate)
+			})
+		}
+	})
 }
 
-// When the owner marked or worked on (e.g. drafted a resume for) the digested
-// LinkedIn copy, the repair pass still reopens the employer posting, while
-// NearDupStage preserves the worked-on LinkedIn copy under Protected / WorkedOn.
-func TestNearDupRepairPreservesWorkedOnOrMarkedLinkedInCopy(t *testing.T) {
+// RepairWrongWayFolds can be called before AnnotateNearDuplicates (with
+// SkipRepair: true) so callers can read owner-work state after reopened
+// employer records are visible, while remaining idempotent and guarded.
+func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 	jd := words("duty", 100)
-	for _, tc := range []struct {
-		name string
-		opt  func(li posting.Key) NearDupOptions
-	}{
-		{
-			name: "marked",
-			opt: func(li posting.Key) NearDupOptions {
-				return NearDupOptions{Protected: func(k posting.Key) bool { return k == li }}
-			},
-		},
-		{
-			name: "worked-on-drafted",
-			opt: func(li posting.Key) NearDupOptions {
-				return NearDupOptions{WorkedOn: func(copyKey, _ posting.Key) bool { return copyKey == li }}
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			l := openLedger(t)
-			liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Digested)
-			empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
-			// Employer posting remembers Digested so it is immediately eligible as a survivor for the digested LinkedIn copy.
-			if err := l.Append(ctx, ledger.Event{
-				V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
-				Annotations: map[string]string{
-					DuplicateOfKey:   string(liKey),
-					DuplicateFromKey: string(posting.Digested),
-					AnnDupMethod:     DupMethodShingle,
-					AnnDupScore:      "1.00",
-				},
-				Reason: "historical wrong-way fold",
-			}); err != nil {
-				t.Fatal(err)
-			}
 
-			t2 := t1.Add(time.Hour)
-			rep := annotate(t, l, t2, tc.opt(liKey))
-			if rep.WrongWayRepaired != 1 || rep.Duplicates != 0 || rep.DigestedBoardKept != 1 {
-				t.Fatalf("report %+v", rep)
-			}
-			r := wantStatus(t, l, empKey, posting.Digested)
-			wantNoDupAnnotations(t, l, empKey)
-			if _, has := r.Annotations[DuplicateFromKey]; has {
-				t.Fatalf("duplicate_from not cleared: %v", r.Annotations)
-			}
-			// Worked-on LinkedIn copy stays Digested and protected.
-			wantStatus(t, l, liKey, posting.Digested)
-		})
-	}
+	t.Run("reopens unprotected non-terminal fold and SkipRepair avoids double repair", func(t *testing.T) {
+		l := openLedger(t)
+		liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Live)
+		empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+			Annotations: map[string]string{
+				DuplicateOfKey:   string(liKey),
+				DuplicateFromKey: string(posting.Digested),
+				AnnDupMethod:     DupMethodShingle,
+				AnnDupScore:      "1.00",
+			},
+			Reason: "historical wrong-way fold",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		t2 := t1.Add(time.Hour)
+		n, err := RepairWrongWayFolds(ctx, l, t2, nil)
+		if err != nil || n != 1 {
+			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
+		}
+		r := wantStatus(t, l, empKey, posting.Digested)
+		wantNoDupAnnotations(t, l, empKey)
+		if _, has := r.Annotations[DuplicateFromKey]; has {
+			t.Fatalf("duplicate_from not cleared: %v", r.Annotations)
+		}
+
+		// Calling RepairWrongWayFolds again is a zero-write no-op.
+		n2, err := RepairWrongWayFolds(ctx, l, t2.Add(time.Minute), nil)
+		if err != nil || n2 != 0 {
+			t.Fatalf("second RepairWrongWayFolds = %d, %v; want 0, nil", n2, err)
+		}
+
+		// AnnotateNearDuplicates with SkipRepair: true folds the Live job-board copy onto empKey.
+		rep := annotate(t, l, t2, NearDupOptions{SkipRepair: true})
+		if rep.WrongWayRepaired != 0 || rep.Duplicates != 1 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Duplicates=1", rep)
+		}
+		wantDuplicate(t, l, liKey, empKey)
+	})
+
+	t.Run("SkipRepair skips un-repaired folds inside AnnotateNearDuplicates", func(t *testing.T) {
+		l := openLedger(t)
+		liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Live)
+		empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(liKey)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{SkipRepair: true})
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		}
+		wantDuplicate(t, l, empKey, liKey)
+	})
+
+	t.Run("cancelled context returns error without writing", func(t *testing.T) {
+		l := openLedger(t)
+		liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Live)
+		empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(liKey)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		n, err := RepairWrongWayFolds(cctx, l, t1.Add(time.Hour), nil)
+		if !errors.Is(err, context.Canceled) || n != 0 {
+			t.Fatalf("RepairWrongWayFolds(canceled) = %d, %v; want 0, context.Canceled", n, err)
+		}
+		wantDuplicate(t, l, empKey, liKey)
+	})
 }
 
 // Guardrails: never reopen Dead or Dropped employer postings; never reopen
