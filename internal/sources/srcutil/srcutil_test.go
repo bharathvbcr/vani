@@ -726,3 +726,75 @@ func TestCheckCountAndURLAndTime(t *testing.T) {
 		t.Error("garbage time accepted")
 	}
 }
+
+func TestGetExchange(t *testing.T) {
+	t.Run("custom ok and headers", func(t *testing.T) {
+		var gotUA, gotAccept string
+		var hasAccept bool
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			gotUA = r.Header.Get("User-Agent")
+			_, hasAccept = r.Header["Accept"]
+			gotAccept = r.Header.Get("Accept")
+			return srctest.Reply{
+				Status: http.StatusNoContent,
+				Header: http.Header{"X-Test": {"ok"}},
+				Body:   []byte("body"),
+			}, true
+		})
+		x, err := GetExchange(context.Background(), d, u, http.Header{"User-Agent": {"Vani/0.1"}}, "", 1024, func(code int) bool {
+			return code >= 200 && code < 300
+		})
+		if err != nil {
+			t.Fatalf("GetExchange: %v", err)
+		}
+		if x.Status != http.StatusNoContent || string(x.Body) != "body" || x.Header.Get("X-Test") != "ok" {
+			t.Fatalf("exchange = %+v", x)
+		}
+		if gotUA != "Vani/0.1" || hasAccept || gotAccept != "" {
+			t.Errorf("headers: UA=%q hasAccept=%v accept=%q", gotUA, hasAccept, gotAccept)
+		}
+	})
+
+	t.Run("body limit", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{u: {Status: 200, Body: []byte("0123456789")}})
+		if _, err := GetExchange(context.Background(), d, u, nil, "", 5, nil); !errors.Is(err, ErrBodyTooLarge) {
+			t.Fatalf("got %v, want ErrBodyTooLarge", err)
+		}
+	})
+
+	t.Run("429 retries and updates HostThrottle", func(t *testing.T) {
+		noWait(t)
+		th := NewHostThrottle(nil, nil)
+		ctx := WithHostThrottle(context.Background(), th)
+		d := seq(t, tooMany(maxAttempts, nil)...)
+		_, err := GetExchange(ctx, d, u, nil, "", 1024, nil)
+		rateLimited(t, err)
+		if c := th.Cooldowns()["example.test"]; c.Runs != 1 {
+			t.Errorf("cooldowns = %+v, want Runs=1 for example.test", th.Cooldowns())
+		}
+	})
+
+	t.Run("robots.txt 200 preserves prior probe state", func(t *testing.T) {
+		at := time.Date(2026, 10, 23, 9, 0, 0, 0, time.UTC)
+		th := NewHostThrottle(map[string]HostCooldown{
+			"example.test": {Runs: 2, Last: at.Add(-24 * time.Hour)},
+		}, func() time.Time { return at })
+		ctx := WithHostThrottle(WithRetryBudget(context.Background(), BoardRetryBudget), th)
+		robotsURL := "https://example.test/robots.txt"
+		d := srctest.New(map[string]srctest.Reply{
+			robotsURL: {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			u:         {Status: 429},
+		})
+		if _, err := GetExchange(ctx, d, robotsURL, nil, "", 1024, nil); err != nil {
+			t.Fatalf("robots GetExchange: %v", err)
+		}
+		// The API request after /robots.txt must still act as the single probe.
+		var v struct{}
+		err := GetJSON(ctx, d, u, &v)
+		rl := rateLimited(t, err)
+		if !strings.Contains(rl.Why, "host in cooldown after 3 rate-limited runs; probed once") {
+			t.Errorf("why = %q, want cooldown probe message", rl.Why)
+		}
+	})
+}
+

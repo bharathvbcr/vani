@@ -447,6 +447,21 @@ func PostExchange(ctx context.Context, d egress.Doer, rawURL string, body []byte
 	}, nil)
 }
 
+// GetExchange GETs rawURL under DoJSON's status, body-cap (limit, at most
+// MaxBody), retry and host-throttle rules, accepting any status for which ok
+// returns true (200 OK when ok is nil) and returning the status, headers and
+// body. header carries request headers (such as User-Agent); accept sets
+// Accept when non-empty.
+func GetExchange(ctx context.Context, d egress.Doer, rawURL string, header http.Header, accept string, limit int64, ok func(int) bool) (Exchange, error) {
+	if limit <= 0 || limit > maxBody {
+		limit = maxBody
+	}
+	if ok == nil {
+		ok = onlyOK
+	}
+	return fetchX(ctx, d, http.MethodGet, rawURL, nil, header, accept, limit, ok)
+}
+
 // GetBody GETs rawURL and returns the body under DoJSON's status, body-cap
 // and retry rules, for sources that read an HTML page rather than an API.
 func GetBody(ctx context.Context, d egress.Doer, rawURL string) ([]byte, error) {
@@ -492,9 +507,10 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 		return Exchange{}, errors.New("sources: no http doer configured")
 	}
 	th, _ := ctx.Value(throttleKey{}).(*HostThrottle)
-	var host string
+	var host, path string
 	if u, err := url.Parse(rawURL); err == nil {
 		host = strings.ToLower(u.Hostname())
+		path = u.Path
 	}
 	if th == nil || host == "" {
 		return fetchLoop(ctx, d, method, rawURL, body, header, accept, limit, "", ok, rateLimited)
@@ -510,7 +526,15 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 	}
 	switch {
 	case err == nil:
-		th.answered(host)
+		if path == "/robots.txt" {
+			// A CDN-cached /robots.txt 200 does not prove a rate-limited API
+			// host has reopened; leave any probe state for the board's own
+			// request while still clearing silent.
+			th.heard(host)
+			th.inconclusive(host, probeWhy != "")
+		} else {
+			th.answered(host)
+		}
 	case errors.As(err, &rl) && !rl.noRequest:
 		th.limitedBy(host, probeWhy != "", rl)
 	default:
@@ -587,7 +611,9 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 		for k, vs := range header {
 			req.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), vs...)
 		}
-		req.Header.Set("Accept", accept)
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
 		reqHost := strings.ToLower(req.URL.Hostname())
 		if err := paceFamily(ctx, reqHost); err != nil {
 			return Exchange{}, fmt.Errorf("sources: %s %s: waiting for the %s family's turn: %w", verb, req.URL.Redacted(), RateFamily(reqHost), err)

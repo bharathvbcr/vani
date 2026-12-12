@@ -51,7 +51,7 @@ func TestParseAllowed(t *testing.T) {
 }
 
 func TestRobotsAllows(t *testing.T) {
-	ctx := context.Background()
+	ctx := srcutil.WithRetryBudget(context.Background(), 0)
 	for _, c := range []struct {
 		name    string
 		d       *robotsDoer
@@ -105,7 +105,7 @@ func TestRobotsAllowsPathsOneRead(t *testing.T) {
 	if err != nil || len(got) != 2 || !got[0] || !got[1] {
 		t.Errorf("404: got %v, %v; want both allowed", got, err)
 	}
-	got, err = RobotsAllowsPaths(context.Background(), robotsReply(503, ""), "x.example.com", "/a", "/b")
+	got, err = RobotsAllowsPaths(srcutil.WithRetryBudget(context.Background(), 0), robotsReply(503, ""), "x.example.com", "/a", "/b")
 	if err == nil || got != nil {
 		t.Errorf("503: got %v, %v; want an error and no answers", got, err)
 	}
