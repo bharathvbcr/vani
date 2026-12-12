@@ -329,6 +329,26 @@ final class ResumeStoreTests: XCTestCase {
         XCTAssertEqual(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer"], listed: both)?.name, "Resume_New.pdf")
     }
 
+    /// PR #383 review: the Mac app before 44a2e9fb percent-decoded every path escape, so a resume it bound for
+    /// .../JR-1001/Engineer%2DII sits under .../job/Engineer-II, which neither the current posting key nor main's
+    /// extension key (it keeps %2D) reads. The old spelling is read as a fallback, so the job still finds it.
+    func testMatchReadsKeysTheOldSwiftNormalizerWrote() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let w = "https://acme.wd5.myworkdayjobs.com"
+        _ = try put("\(w)/careers/job/Engineer-II", pdf(), name: "Resume_Workday.pdf", store)
+        _ = try put("https://jobs.example.com/a-b", pdf(fill: 0x43), name: "Resume_Board.pdf", store)
+        let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes"))
+        let listed = try resumes.catalog()
+        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer%2DII"], listed: listed)?.name, "Resume_Workday.pdf")
+        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/en-US/careers/job/Austin-TX/JR-1001/Engineer%2dII/apply"], listed: listed)?.name, "Resume_Workday.pdf")
+        XCTAssertEqual(ResumeStore.match(urls: ["https://jobs.example.com/a%2Db"], listed: listed)?.name, "Resume_Board.pdf")
+        XCTAssertNil(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer%2DIII"], listed: listed))
+        XCTAssertNil(ResumeStore.match(urls: ["https://jobs.example.com/a%2Dc"], listed: listed))
+        // A binding under the current key still comes first.
+        _ = try put("\(w)/careers/job/JR-1001/Engineer-II", pdf(fill: 0x44), name: "Resume_New.pdf", store)
+        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer%2DII"], listed: try resumes.catalog())?.name, "Resume_New.pdf")
+    }
+
     // MARK: - The most recent resume, offered for a job with none
 
     /// Bind `bytes` under `key` and make sure the next binding is strictly newer (pickedAt has millisecond resolution).

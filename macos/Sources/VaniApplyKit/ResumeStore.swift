@@ -166,12 +166,13 @@ public final class ResumeStore: @unchecked Sendable {
 
     /// The binding whose key is a URL's posting key, else one of its older keys in the order the extension
     /// reads them (resume.ts runResume): the posting key before Workday ID segments were kept
-    /// (`ResumePageKey.legacyPostingKey`), then the page key. The first URL that hits wins.
+    /// (`ResumePageKey.legacyPostingKey`), then the page key, then the key this app wrote before its normalizer kept
+    /// path escapes (`ResumePageKey.oldSwiftPostingKey`; read only). The first URL that hits wins.
     public static func match(urls: [String], listed: [Listed]) -> Listed? {
         for raw in urls {
             guard let post = ResumePageKey.postingKey(raw) else { continue }
             var keys = [post]
-            for old in [ResumePageKey.legacyPostingKey(raw), ResumePageKey.pageKey(raw)] {
+            for old in [ResumePageKey.legacyPostingKey(raw), ResumePageKey.pageKey(raw), ResumePageKey.oldSwiftPostingKey(raw)] {
                 if let old, !keys.contains(old) { keys.append(old) }
             }
             for key in keys {

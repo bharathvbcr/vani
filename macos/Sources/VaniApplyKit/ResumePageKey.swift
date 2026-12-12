@@ -23,6 +23,11 @@ public enum ResumePageKey {
     /// Scheme, host, path and the job-naming parameters, or nil. A Greenhouse embedded
     /// form is the posting it embeds.
     public static func pageKey(_ raw: String) -> String? {
+        pageKey(raw, decoding: false)
+    }
+
+    /// pageKey, with `decoding` reproducing the normalizer the Mac app had before 44a2e9fb (normalizePath).
+    private static func pageKey(_ raw: String, decoding: Bool) -> String? {
         guard raw.utf16.count <= maxBytes, raw.utf8.count <= maxBytes else { return nil }
         let s = trim(raw)
         guard !s.isEmpty, !refused(s), hasHTTPHost(s), let parts = split(s) else { return nil }
@@ -32,7 +37,7 @@ public enum ResumePageKey {
         } else if host == "job-boards.eu.greenhouse.io" {
             host = "boards.eu.greenhouse.io"
         }
-        let path = normalizePath(parts.path)
+        let path = normalizePath(parts.path, decoding: decoding)
         let hostPort = parts.port.map { "\(host):\($0)" } ?? host
         if hostPort == "boards.greenhouse.io" || hostPort == "boards.eu.greenhouse.io", path == "/embed/job_app" {
             let q = formMap(parts.query)
@@ -182,15 +187,25 @@ public enum ResumePageKey {
         return "\(p.base)/\(p.slug)"
     }
 
+    /// The posting key the Mac app itself wrote before 44a2e9fb, whose normalizer percent-decoded every path
+    /// escape: .../JR-1001/Engineer%2DII was bound under .../job/Engineer-II, and /a%2Db under /a-b. Neither
+    /// postingKey nor legacyPostingKey (main's extension key, which kept %2D) reads those bindings, so
+    /// ResumeStore.match tries this last. Read only, never written: the extension never computes it.
+    public static func oldSwiftPostingKey(_ raw: String) -> String? {
+        guard let page = pageKey(raw, decoding: true) else { return nil }
+        guard let p = workdayPosting(page, canonical: false, decoding: true) else { return page }
+        return "\(p.base)/\(p.slug)"
+    }
+
     /// A Workday posting page's parts (`base` is scheme://host/site/job), or nil for any other page.
     /// `canonical` applies canonicalSegment to each segment (postingKey); legacyPostingKey passes
     /// false so it reproduces main's key, which kept a segment's escapes as the page wrote them.
-    private static func workdayPosting(_ page: String, canonical: Bool) -> (base: String, posting: [String], slug: String, query: String)? {
+    private static func workdayPosting(_ page: String, canonical: Bool, decoding: Bool = false) -> (base: String, posting: [String], slug: String, query: String)? {
         guard let parts = split(page) else { return nil }
         let shared = matches(parts.host, sharedHost)
         guard shared || parts.host.hasSuffix(".myworkdayjobs.com") else { return nil }
         // Main's legacy key took the segments as the page spelled them; the current key canonicalizes their escapes.
-        var segs = normalizePath(parts.path).split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var segs = normalizePath(parts.path, decoding: decoding).split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         if canonical { segs = segs.map(canonicalSegment) }
         if let first = segs.first, matches(first, localeValue) { segs.removeFirst() }
         let site: String
@@ -304,12 +319,24 @@ public enum ResumePageKey {
     }
 
     /// WHATWG path serialisation, then the extension's own slash collapse and trailing-slash strip.
-    private static func normalizePath(_ raw: String) -> String {
+    /// `decoding` is the normalizer before 44a2e9fb, kept for oldSwiftPostingKey only: it percent-decoded each
+    /// segment and re-encoded only what the serializer escapes, so a%2Db read a-b and a%2Fb two segments.
+    private static func normalizePath(_ raw: String, decoding: Bool = false) -> String {
         guard !raw.isEmpty else { return "/" }
         let parts = raw.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         var out: [String] = []
         for (i, part) in parts.enumerated() {
             if i == 0, part.isEmpty { continue }
+            if decoding {
+                let decoded = percentDecode(part)
+                if decoded == "." { continue }
+                if decoded == ".." {
+                    if !out.isEmpty { out.removeLast() }
+                    continue
+                }
+                out.append(pathEncode(decoded))
+                continue
+            }
             // WHATWG keeps the escapes a page used (a%2Db stays a%2Db, a%2Fb stays one
             // segment); only "." and ".." in any spelling are dot segments.
             let dots = part.lowercased().replacingOccurrences(of: "%2e", with: ".")
