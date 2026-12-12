@@ -270,4 +270,98 @@ describe("redirect-aware submit tracking", () => {
     const afterExpiry = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
     expect(afterExpiry.ok).toBe(true);
   });
+
+  test("post-redirect checkConfirm queries origin-pinned cross-origin ATS iframe (frameId: 4) first without fanning out to unrelated frames", async () => {
+    const TOP_URL = "https://careers.acme.com/jobs/42";
+    const ATS_ORIGIN = "https://embed.ats.example";
+    const ATS_APPLY = `${ATS_ORIGIN}/form/42`;
+    const ATS_THANKS = `${ATS_ORIGIN}/form/42/thanks`;
+    tabsById = [{ id: 7, url: TOP_URL }];
+    nativeReply = m => (m.op === "jobFind" && (m.url === TOP_URL || m.url === ATS_APPLY) ? { ...TRACKED, url: TOP_URL } : { found: false });
+
+    const topSender = { tab: { id: 7, url: TOP_URL }, frameId: 0, url: TOP_URL, origin: "https://careers.acme.com" };
+    const atsSender = { tab: { id: 7, url: TOP_URL }, frameId: 4, url: ATS_APPLY, origin: ATS_ORIGIN };
+    const unrelatedSender = { tab: { id: 7, url: TOP_URL }, frameId: 9, url: "https://analytics.example/widget", origin: "https://analytics.example" };
+    await ask({ type: "frameReady" }, topSender);
+    await ask({ type: "frameReady" }, atsSender);
+    await ask({ type: "frameReady" }, unrelatedSender);
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        if (frameId === 4) {
+          return ask({ type: "submitBegin", url: ATS_APPLY }, atsSender).then(() => {
+            throw new Error("The message port closed before a response was received.");
+          });
+        }
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none." };
+      }
+      if (m.type === "checkConfirm") {
+        return { confirmed: frameId === 4 };
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    // Simulate ATS iframe reload on same origin (frame 4 re-registers after load).
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: TOP_URL });
+    await ask({ type: "frameReady" }, topSender);
+    await ask({ type: "frameReady" }, { ...atsSender, url: ATS_THANKS });
+    await ask({ type: "frameReady" }, unrelatedSender);
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+
+    const res = await submitPromise;
+    expect(res).toEqual({ sent: true });
+    // checkConfirm was sent ONLY to the origin-pinned ATS iframe (frameId: 4), not frame 0 or 9.
+    const checkFrames = tabSent.filter(s => (s.msg as { type?: string }).type === "checkConfirm").map(s => s.frameId);
+    expect(checkFrames).toEqual([4]);
+    expect(tabSent.some(s => (s.msg as { type?: string }).type === "appliedShow")).toBe(true);
+    expect(jobMarks().length).toBe(0);
+  });
+
+  test("post-redirect checkConfirm falls back to all registered frames when a submit redirects across origins", async () => {
+    const TOP_URL = "https://careers.acme.com/jobs/42";
+    const ATS_ORIGIN = "https://embed.ats.example";
+    const ATS_APPLY = `${ATS_ORIGIN}/form/42`;
+    const THANKS_URL = "https://careers.acme.com/thank-you";
+    tabsById = [{ id: 7, url: THANKS_URL }];
+    nativeReply = m => (m.op === "jobFind" && (m.url === TOP_URL || m.url === ATS_APPLY) ? { ...TRACKED, url: TOP_URL } : { found: false });
+
+    const atsSender = { tab: { id: 7, url: TOP_URL }, frameId: 4, url: ATS_APPLY, origin: ATS_ORIGIN };
+    await ask({ type: "frameReady" }, atsSender);
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        if (frameId === 4) {
+          return ask({ type: "submitBegin", url: ATS_APPLY }, atsSender).then(() => {
+            throw new Error("The message port closed before a response was received.");
+          });
+        }
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none." };
+      }
+      if (m.type === "checkConfirm") {
+        return { confirmed: frameId === 0 };
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    // Simulate cross-origin redirect to the company's own thank-you page in frame 0 (no ATS origin frames remain).
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: THANKS_URL });
+    await ask({ type: "frameReady" }, { tab: { id: 7, url: THANKS_URL }, frameId: 0, url: THANKS_URL, origin: "https://careers.acme.com" });
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+
+    const res = await submitPromise;
+    expect(res).toEqual({ sent: true });
+    // Fallback fan-out queried frame 0 and confirmed without calling jobMark automatically.
+    const checkFrames = tabSent.filter(s => (s.msg as { type?: string }).type === "checkConfirm").map(s => s.frameId);
+    expect(checkFrames).toContain(0);
+    expect(tabSent.some(s => (s.msg as { type?: string }).type === "appliedShow")).toBe(true);
+    expect(jobMarks().length).toBe(0);
+  });
 });

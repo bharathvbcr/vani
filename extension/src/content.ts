@@ -54,8 +54,8 @@ import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, decideSubmit, looksConfirmed, waitForConfirmation, waitForSubmitConfirmation } from "./submit";
-import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow } from "./iframes";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, decideSubmit, observeSubmitConfirmation, waitForConfirmation } from "./submit";
+import { collectSubmitControls, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
 import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
 import { isHttpUrl } from "./joblink";
@@ -2704,20 +2704,25 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
   }
   const startHref = location.href;
+  const scopedDocs = scopedSubmitDocuments(document, target);
   submitInFlight = true;
+  let observer: ReturnType<typeof observeSubmitConfirmation> | undefined;
   try {
     target.setAttribute("data-vani-suppress-applied", "1");
+    observer = observeSubmitConfirmation({
+      docs: scopedDocs,
+      win: window,
+      startHref,
+      timeoutMs: CONFIRM_WAIT_MS,
+    });
     try {
       target.click();
     } finally {
       target.removeAttribute("data-vani-suppress-applied");
     }
-    // A same-origin child frame can show the confirmation (#168). The top document can show it after an async
-    // render, an ARIA live region or an SPA route change (#159), bounded by CONFIRM_WAIT_MS so the background's
-    // submitPage wait (#195, CONFIRM_WAIT_MS + 3 s) outlasts it.
-    const confirmed = confirmedInDocuments(document, scan.roots, looksConfirmed)
-      || await waitForSubmitConfirmation({ doc: document, win: window, startHref, timeoutMs: CONFIRM_WAIT_MS })
-      || confirmedInDocuments(document, scan.roots, looksConfirmed);
+    // Observe only post-click mutation deltas on the clicked submit control's document and its ancestors
+    // (plus SPA route transitions), bounded by CONFIRM_WAIT_MS so the background's submitPage wait outlasts it.
+    const confirmed = await observer.wait();
     if (confirmed) {
       clearSubmitUnconfirmed();
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
@@ -2730,6 +2735,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     void send({ type: "submitUnconfirmed" }).catch(() => undefined);
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } finally {
+    observer?.stop();
     submitInFlight = false;
   }
 }
@@ -2772,7 +2778,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     scan,
     fill,
     submitPage: () => submitThisPage(),
-    checkConfirm: async () => ({ confirmed: await waitForConfirmation(document, POST_REDIRECT_CONFIRM_WAIT_MS) }),
+    checkConfirm: async () => ({ confirmed: await waitForConfirmation(document, POST_REDIRECT_CONFIRM_WAIT_MS, { href: () => location.href }) }),
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
     noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); },
