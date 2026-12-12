@@ -632,6 +632,34 @@ func (p DropPolicy) EvaluatePosting(post posting.Posting) (a decide.Answer, reas
 	return p.EvaluatePostingProtected("", post, nil)
 }
 
+// EvaluatePostingFor is EvaluatePosting restricted to the fields enabled in
+// mask. Fields omitted from mask are cleared before evaluation; omitting
+// FieldLocation clears both Location and Remote so neither Locations nor
+// OnlyLocations exclusions fire on incomplete listing locations.
+func (p DropPolicy) EvaluatePostingFor(post posting.Posting, mask ListedFieldMask) (a decide.Answer, reason string, dropped bool) {
+	if mask == 0 {
+		return decide.Answer{}, "", false
+	}
+	masked := post
+	if mask&FieldTitle == 0 {
+		masked.Title = ""
+	}
+	if mask&FieldCompany == 0 {
+		masked.Company = ""
+	}
+	if mask&FieldLocation == 0 {
+		masked.Location = ""
+		masked.Remote = false
+	}
+	if mask&FieldRemote == 0 {
+		masked.Remote = false
+	}
+	if mask&FieldDescription == 0 {
+		masked.Description = ""
+	}
+	return p.EvaluatePostingProtected("", masked, nil)
+}
+
 // EvaluatePostingProtected is EvaluatePosting for an existing ledger record:
 // when protect reports key as protected (marked by the owner, or unreadable
 // marks failing open), exclusions are skipped and EvaluateTitle still runs.

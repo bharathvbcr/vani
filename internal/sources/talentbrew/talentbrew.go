@@ -167,6 +167,22 @@ type Stats struct {
 	// stored one was returned as stored, a new one was left for a later run
 	// like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad jobs returned a malformed detail page skipped via BadRowSink.
+	Bad int `json:"bad,omitempty"`
+}
+
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -533,9 +549,10 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d job pages are gone (HTTP 404, or sent to the home page); the site is not answering", gone, fetch)
 		},
+		BadRow:   isBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -559,7 +576,7 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	}
 	jp, ok := findJobPosting(string(page), host, company, r.id)
 	if !ok {
-		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id))
 	}
 	return jp.posting(b, r, key, seen)
 }

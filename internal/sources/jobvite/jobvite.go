@@ -83,8 +83,22 @@ var (
 // the list with error=404, under a list that named it.
 var errDetailGone = errors.New("detail is gone (HTTP 404, or sent back to the list as not found)")
 
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
+}
+
 // Stats counts what one List did. Every listed job is counted once, in Reused,
-// Fetched, Refreshed, Prefiltered, Deferred, Gone or Unanswered.
+// Fetched, Refreshed, Prefiltered, Deferred, Gone, Unanswered or Bad.
 type Stats struct {
 	Listed      int `json:"listed"`
 	Reused      int `json:"reused"`
@@ -94,6 +108,7 @@ type Stats struct {
 	Deferred    int `json:"deferred,omitempty"`
 	Gone        int `json:"gone,omitempty"`
 	Unanswered  int `json:"unanswered,omitempty"`
+	Bad         int `json:"bad,omitempty"`
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -311,9 +326,10 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d job pages are gone (HTTP 404, or sent back to the list); the site is not answering", gone, fetch)
 		},
+		BadRow:   isBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +358,7 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	}
 	if final := tr.Final(); final != nil && (!strings.EqualFold(final.Hostname(), Host) || final.Scheme != "https" ||
 		final.EscapedPath() != "/"+b.Token+"/job/"+r.id) {
-		return posting.Posting{}, fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
+		return posting.Posting{}, badRow(fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath()))
 	}
 	return parseDetail(string(body), b, r, key, addr, seen)
 }
@@ -352,16 +368,16 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 func parseDetail(doc string, b sources.Board, r row, key posting.Key, addr string, seen time.Time) (posting.Posting, error) {
 	open := strings.Index(doc, descOpen)
 	if open < 0 {
-		return posting.Posting{}, fmt.Errorf("%w: job %s's page has no description block", ErrShape, r.id)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: job %s's page has no description block", ErrShape, r.id))
 	}
 	gt := strings.IndexByte(doc[open:], '>')
 	if gt < 0 {
-		return posting.Posting{}, fmt.Errorf("%w: job %s's description block is cut", ErrShape, r.id)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: job %s's description block is cut", ErrShape, r.id))
 	}
 	start := open + gt + 1
 	end := strings.Index(doc[start:], descEnd)
 	if end < 0 {
-		return posting.Posting{}, fmt.Errorf("%w: job %s's description block has no end", ErrShape, r.id)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: job %s's description block has no end", ErrShape, r.id))
 	}
 	title := r.title
 	if m := headerRE.FindStringSubmatch(doc); m != nil {
@@ -380,7 +396,7 @@ func parseDetail(doc string, b sources.Board, r row, key posting.Key, addr strin
 	}
 	desc := htmltext.Text(doc[start:start+end], srcutil.MaxDescription-len(lead))
 	if strings.TrimSpace(desc) == "" {
-		return posting.Posting{}, fmt.Errorf("%w: job %s has an empty description", ErrShape, r.id)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: job %s has an empty description", ErrShape, r.id))
 	}
 	return posting.Posting{
 		Key:         key,

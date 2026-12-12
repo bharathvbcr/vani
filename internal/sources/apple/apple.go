@@ -74,6 +74,20 @@ var (
 // answered: the posting closed after it was listed.
 var errDetailGone = errors.New("detail is gone (HTTP 404)")
 
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
+}
+
 // Stats counts what one List did. Every listed position is counted once, in
 // Reused, Fetched, Refreshed, Deferred, Gone or Unanswered (Options.Stored set;
 // without it every position is fetched).
@@ -97,6 +111,8 @@ type Stats struct {
 	// (srcutil.DetailMisses): a stored one was returned as stored, a new one
 	// was left for a later run like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad positions returned a malformed detail page skipped via BadRowSink.
+	Bad int `json:"bad,omitempty"`
 }
 
 // Options configures NewWith.
@@ -205,12 +221,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("apple %q: %d of %d posting details are gone (HTTP 404); the details endpoint is not answering", b.Token, gone, fetch)
 		},
+		BadRow: isBadRow,
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("apple %q: posting %s: %w", b.Token, rows[i].jobNumber, err)
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("apple %q: %w", b.Token, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -434,10 +451,10 @@ func (s *source) detail(ctx context.Context, b sources.Board, r row, seen time.T
 	}
 	jd, err := decodeJobsData(body)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	if jd.PositionID != r.position {
-		return posting.Posting{}, fmt.Errorf("%w: details page is position %q, the search row named %q", ErrShape, jd.PositionID, r.position)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: details page is position %q, the search row named %q", ErrShape, jd.PositionID, r.position))
 	}
 	return jd.posting(b, u, seen)
 }
@@ -474,19 +491,19 @@ var positionID = regexp.MustCompile(`^[0-9]{1,15}$`)
 
 func (jd jobsData) posting(b sources.Board, u string, seen time.Time) (posting.Posting, error) {
 	if !positionID.MatchString(jd.PositionID) {
-		return posting.Posting{}, fmt.Errorf("%w: position id %q", ErrShape, jd.PositionID)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: position id %q", ErrShape, jd.PositionID))
 	}
 	key, err := posting.AppleKey(b.Token, jd.PositionID)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	title := srcutil.Title(jd.PostingTitle)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty postingTitle", ErrShape)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: empty postingTitle", ErrShape))
 	}
 	posted, err := srcutil.ParseTime("postDateInGMT", jd.PostDateInGMT)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	var locs []string
 	for _, l := range jd.Locations {

@@ -665,13 +665,14 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 			w.noteBoardFetch(b, avatureFetch(st))
 		},
 	})
-	// BambooHR's careers list has no description: stored postings are reused
-	// (re-read on their turn), new ones DropListed drops are never fetched, and
-	// at most bamboohr.MaxDetails detail requests go out per board per run.
+	// BambooHR's careers list has no description and omits addressCountry until
+	// /careers/{id}/detail: prefilter on title and company only so location
+	// rules run after detail retrieval, while keeping listedPosting populated
+	// for prefilter audit sampling.
 	srcs[posting.BambooHR] = bamboohr.NewWith(d, bamboohr.Options{
 		Stored:     storedFor,
 		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		DropListed: w.listedDropsFor(policy, pipeline.FieldTitle|pipeline.FieldCompany),
 		Report: func(b sources.Board, st srcutil.DetailStats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, detailFetch(st))

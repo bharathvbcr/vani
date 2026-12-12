@@ -186,7 +186,7 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		}
 		if len(urls) == beforePostings && addedNext == 0 {
 			m := inspectShell(string(pd.HTML))
-			if m.isBotWall() || m.isPlaceholderShell() {
+			if m.isListingBotWall() || m.isPlaceholderShell() {
 				return nil, fmt.Errorf("page: listing %s: %w", cur.canon, ErrBotChallenge)
 			}
 		}
@@ -268,6 +268,9 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			extComp = htmltext.Plain(pd.Extracted["company"], 200)
 		}
 		if extDesc != "" {
+			if isChallengeStatus(pd.StatusCode) {
+				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
+			}
 			em := shellMetrics{
 				titleText:      firstNonEmpty(extTitle, sc.title),
 				nonChromeText:  extDesc,
@@ -280,16 +283,24 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			// description.
 			xm := shellMetrics{titleText: extTitle, nonChromeText: extDesc, nonChromeBytes: len(extDesc)}
 			placeholder := xm.isPlaceholderShell()
-			if extTitle == "" && !placeholder {
-				dm := inspectShell(doc)
-				placeholder = shellMetrics{titleText: sc.title, nonChromeBytes: dm.nonChromeBytes}.isPlaceholderShell()
+			var dm shellMetrics
+			var dmLoaded bool
+			loadDoc := func() shellMetrics {
+				if !dmLoaded {
+					dm = inspectShell(doc)
+					dmLoaded = true
+				}
+				return dm
 			}
-			if em.isBotWall() || placeholder || (extTitle != "" && hasChallengeTitle(extTitle) && inspectShell(doc).isBotWall()) {
+			if extTitle == "" && !placeholder {
+				placeholder = shellMetrics{titleText: sc.title, nonChromeBytes: loadDoc().nonChromeBytes}.isPlaceholderShell()
+			}
+			if em.isBotWall() || placeholder || loadDoc().hasChallengeDOM || (extTitle != "" && hasChallengeTitle(extTitle) && loadDoc().isBotWall()) {
 				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
 		} else {
 			m := inspectShell(doc)
-			if m.isBotWall() || m.isPlaceholderShell() {
+			if m.isPostingBotWall(pd.StatusCode) || m.isPlaceholderShell() {
 				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
 			if extTitle != "" {

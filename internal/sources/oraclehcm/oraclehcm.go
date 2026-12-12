@@ -225,6 +225,22 @@ type Stats struct {
 	// Relocated reused rows were listed with a place other than the stored
 	// posting's, and were returned with the listed one.
 	Relocated int `json:"relocated,omitempty"`
+	// Bad rows returned a malformed detail payload skipped via BadRowSink.
+	Bad int `json:"bad,omitempty"`
+}
+
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
 }
 
 // NewWith returns the Oracle HCM source with the bounded detail step: stored
@@ -436,9 +452,10 @@ func (s *source) details(ctx context.Context, b sources.Board, t target, rows []
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d posting details are gone; the detail endpoint is not answering", gone, fetch)
 		},
+		BadRow:   isBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %s: %w", rows[i].ID, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -462,26 +479,26 @@ func (s *source) detail(ctx context.Context, b sources.Board, t target, r row, s
 		return posting.Posting{}, errDetailGone
 	case 1:
 	default:
-		return posting.Posting{}, fmt.Errorf("%w: %d requisitions answered one id", errShape, len(resp.Items))
+		return posting.Posting{}, badRow(fmt.Errorf("%w: %d requisitions answered one id", errShape, len(resp.Items)))
 	}
 	d := resp.Items[0]
 	if d.ID.String() != id {
-		return posting.Posting{}, fmt.Errorf("%w: asked for requisition %s, got %q", errShape, id, d.ID.String())
+		return posting.Posting{}, badRow(fmt.Errorf("%w: asked for requisition %s, got %q", errShape, id, d.ID.String()))
 	}
 	key, err := posting.OracleHCMKey(t.tenant, t.site, id)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	title := srcutil.Title(d.Title)
 	if title == "" {
 		title = srcutil.Title(r.Title)
 	}
 	if title == "" {
-		return posting.Posting{}, errors.New("empty title")
+		return posting.Posting{}, badRow(errors.New("empty title"))
 	}
 	pub := publicURL(t, id)
 	if err := srcutil.CheckURL("job url", pub); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	location := rowLocation(r)
 	if location == "" {

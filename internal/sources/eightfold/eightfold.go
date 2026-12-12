@@ -113,6 +113,20 @@ var (
 // answered: the position closed after it was listed.
 var errDetailGone = errors.New("detail is gone (HTTP 404)")
 
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
+}
+
 // shortfall is how many rows of a counted search may be missing before the
 // listing is refused: a hundredth, at least one. A position closing mid-walk
 // shifts later rows up a page, so one is skipped; more is the listing failing.
@@ -148,6 +162,8 @@ type Stats struct {
 	// V2 is set when the board was read through /api/apply/v2: its pcsx search
 	// answered 403, or its host's robots.txt disallows pcsx.
 	V2 bool `json:"v2,omitempty"`
+	// Bad positions returned a malformed detail payload skipped via BadRowSink.
+	Bad int `json:"bad,omitempty"`
 }
 
 // Options configures NewWith.
@@ -376,12 +392,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("eightfold %q: %d of %d position details are gone (HTTP 404); the detail endpoint is not answering", b.Token, gone, fetch)
 		},
+		BadRow: isBadRow,
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("eightfold %q: position %s: %w", b.Token, ids[i].id, err)
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("eightfold %q: %w", b.Token, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -656,26 +673,29 @@ func (s *source) detail(ctx context.Context, a api, host, domain string, l listi
 	id := l.id
 	d, err := s.fetchDetail(ctx, a, domain, id)
 	if err != nil {
+		if errors.Is(err, ErrShape) {
+			return posting.Posting{}, badRow(err)
+		}
 		return posting.Posting{}, err
 	}
 	if strings.TrimSpace(d.WorkLocationOption) == "" {
 		d.WorkLocationOption = l.work // v2 answers it on the search row, null on the detail
 	}
 	if d.ID.String() != id {
-		return posting.Posting{}, fmt.Errorf("%w: details are for position %q", ErrShape, d.ID.String())
+		return posting.Posting{}, badRow(fmt.Errorf("%w: details are for position %q", ErrShape, d.ID.String()))
 	}
 	key, err := posting.EightfoldKey(domain, id)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	title := srcutil.Title(d.Name)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty name", ErrShape)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: empty name", ErrShape))
 	}
 	// The posting URL must be the careers site's own page for this position.
 	u := "https://" + host + "/careers/job/" + id
 	if d.PublicURL != "" && d.PublicURL != u {
-		return posting.Posting{}, fmt.Errorf("%w: publicUrl %q is not %s", ErrShape, d.PublicURL, u)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: publicUrl %q is not %s", ErrShape, d.PublicURL, u))
 	}
 	company := b.Company
 	if company == "" {

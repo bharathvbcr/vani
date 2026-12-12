@@ -180,6 +180,20 @@ func ParseListURL(raw, host string) (ListPage, error) {
 // answered: the posting closed after it was listed.
 var errDetailGone = errors.New("detail is gone (HTTP 404)")
 
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
+}
+
 // Stats counts what one List did. Every listed row is counted once, in
 // Reused, Fetched, Refreshed, Prefiltered, Deferred, Gone or Unanswered.
 type Stats struct {
@@ -204,6 +218,8 @@ type Stats struct {
 	// Relocated reused rows were listed with a place other than the stored
 	// posting's, and were returned with the listed one.
 	Relocated int `json:"relocated,omitempty"`
+	// Bad rows returned a malformed detail page skipped via BadRowSink.
+	Bad int `json:"bad,omitempty"`
 }
 
 // Options configures NewWith.
@@ -356,12 +372,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("avature %q: %d of %d posting details are gone (HTTP 404); the detail pages are not answering", b.Token, gone, fetch)
 		},
+		BadRow: isBadRow,
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("avature %q: posting %s: %w", b.Token, rows[i].id, err)
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("avature %q: %w", b.Token, err) },
 	}.Run(ctx)
-	stats.Gone, stats.Reused, stats.Fetched, stats.Refreshed, stats.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	stats.Gone, stats.Reused, stats.Fetched, stats.Refreshed, stats.Unanswered, stats.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -569,18 +586,18 @@ func (s *source) detail(ctx context.Context, st *site, b sources.Board, token st
 	}
 	body := string(raw)
 	if err := st.checkCanonical(body, r.id); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	side, main, err := splitDetail(body)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	main, inline := splitFields(main, r.title)
 	fields := sidebar(side + inline)
 	location := firstNonEmpty(r.location, fields["location"])
 	key, err := posting.AvatureKey(token, r.id)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	company := b.Company
 	if company == "" {
@@ -591,7 +608,7 @@ func (s *source) detail(ctx context.Context, st *site, b sources.Board, token st
 	lead, room := srcutil.Lead(payLine(htmltext.Text(main, len(main)+1), location))
 	text := htmltext.Text(main, room)
 	if text == "" {
-		return posting.Posting{}, fmt.Errorf("%w: the description section is empty", ErrShape)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: the description section is empty", ErrShape))
 	}
 	return posting.Posting{
 		Key:         key,

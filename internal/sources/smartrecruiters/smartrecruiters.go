@@ -162,6 +162,22 @@ type Stats struct {
 	// Relocated reused rows were listed with a place other than the stored
 	// posting's, and were returned with the listed one.
 	Relocated int `json:"relocated,omitempty"`
+	// Bad rows returned a malformed detail payload skipped via BadRowSink.
+	Bad int `json:"bad,omitempty"`
+}
+
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -576,9 +592,10 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d posting details are gone (HTTP 404); the detail endpoint is not answering", gone, fetch)
 		},
+		BadRow:   isBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %s: %w", rows[i].ID, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -617,29 +634,29 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, company string
 		return posting.Posting{}, err
 	}
 	if d.ID != r.ID {
-		return posting.Posting{}, fmt.Errorf("%w: details are for posting %q, the listing row named %q", ErrShape, d.ID, r.ID)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: details are for posting %q, the listing row named %q", ErrShape, d.ID, r.ID))
 	}
 	key, err := posting.SmartRecruitersKey(b.Token, r.ID)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	title := line(d.Name)
 	if title == "" {
 		title = line(r.Name)
 	}
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty name", ErrShape)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: empty name", ErrShape))
 	}
 	owner := strings.TrimSpace(d.Company.Identifier)
 	if owner == "" {
 		owner = b.Token
 	}
 	if err := postingPage("postingUrl", d.PostingURL, owner, r.ID); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	if d.ApplyURL != "" {
 		if err := postingPage("applyUrl", d.ApplyURL, owner, r.ID); err != nil {
-			return posting.Posting{}, err
+			return posting.Posting{}, badRow(err)
 		}
 	}
 	// Detail and listing carry the same stamp; the detail's is read, the row's
@@ -650,7 +667,7 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, company string
 	}
 	posted, err := parseStamp(stampText)
 	if err != nil {
-		return posting.Posting{}, fmt.Errorf("%w: %v", ErrShape, err)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: %v", ErrShape, err))
 	}
 	loc := d.Location
 	if placeOf(loc) == "" {

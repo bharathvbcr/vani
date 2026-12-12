@@ -139,6 +139,22 @@ type Stats struct {
 	// Relocated reused rows were listed with a place other than the stored
 	// posting's, and were returned with the listed one (see listedPlace).
 	Relocated int `json:"relocated,omitempty"`
+	// Bad rows returned a malformed detail payload skipped via BadRowSink.
+	Bad int `json:"bad,omitempty"`
+}
+
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
 }
 
 // NewWith returns the Workday source with the bounded detail step: stored
@@ -382,6 +398,7 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d posting details are gone (HTTP 404/403); the detail endpoint is not answering", gone, fetch)
 		},
+		BadRow:   isBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %q: %w", rows[i].ExternalPath, err) },
 		LeftOut: func(i int, err error) error {
 			key, ok := repostOf(i)
@@ -427,7 +444,7 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 			return nil
 		},
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -585,7 +602,7 @@ func otherHostForm(host, tenant string) string {
 func (s *source) detail(ctx context.Context, base, host, tenant, site string, row listedJob, b sources.Board, seen time.Time) (posting.Posting, error) {
 	path, err := escapePath(row.ExternalPath)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	var d detailResponse
 	if err := srcutil.GetJSONLimit(ctx, s.d, base+path, srcutil.MaxDetailBody, &d); err != nil {
@@ -600,21 +617,21 @@ func (s *source) detail(ctx context.Context, base, host, tenant, site string, ro
 	info := d.JobPostingInfo
 	key, err := posting.WorkdayKey(tenant, site, reqID(info.JobReqID, info.JobPostingID, row.ExternalPath, row.BulletFields))
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	title := srcutil.Title(info.Title)
 	if title == "" {
 		title = srcutil.Title(row.Title)
 	}
 	if title == "" {
-		return posting.Posting{}, errors.New("empty title")
+		return posting.Posting{}, badRow(errors.New("empty title"))
 	}
 	pubURL := info.ExternalURL
 	if pubURL == "" {
 		pubURL = "https://" + host + "/" + pagePrefix(host, url.PathEscape(tenant), url.PathEscape(site)) + path
 	}
 	if err := srcutil.CheckURL("externalUrl", pubURL); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, badRow(err)
 	}
 	location := detailLocation(info.Location, info.AdditionalLocations)
 	if location == "" {
