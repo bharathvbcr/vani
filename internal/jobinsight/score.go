@@ -398,7 +398,7 @@ func DefaultWeights() Weights {
 		KBMatch:      0.15,
 		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
 		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
-		FreshFloor: 0.25, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
+		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
 		// Thin evidence shrinks toward the prior hard: a posting known only by its
 		// semantic score reads well below one with every part known at that value.
@@ -407,16 +407,16 @@ func DefaultWeights() Weights {
 }
 
 // unknownAgeHalfLives is the age, in half-lives, an undated posting is assumed
-// to have when first seen (Weights.UnknownAgeDays unset): 2^-1.5 puts its
-// freshness at 0.25 + 0.75*0.354 = 0.52 at the default floor.
-const unknownAgeHalfLives = 1.5
+// to have when first seen (Weights.UnknownAgeDays unset): 2^-1 puts its
+// freshness at 0.35 + 0.65*0.50 = 0.675 at the default floor.
+const unknownAgeHalfLives = 1.0
 
 // undatedBoardHalfLives is the gentler assumed age, in half-lives, for an
 // initial-crawl posting on a board detected as omitting posted dates: 2^-0.75
-// puts its day-0 freshness at 0.25 + 0.75*0.595 = 0.696 at the default floor,
-// strictly below same-day dated (1.0) and DefaultNeutralFresh (0.78), well
-// above unknownAgeHalfLives (0.515), while still decaying monotonically as
-// SeenDays grows.
+// puts its day-0 freshness at 0.35 + 0.65*0.595 = 0.736 at the default floor,
+// strictly below same-day dated (1.0) and DefaultNeutralFresh (0.78), above
+// unknownAgeHalfLives (0.675), while still decaying monotonically as SeenDays
+// grows.
 const undatedBoardHalfLives = 0.75
 
 // finite reports whether v is neither NaN nor infinite.

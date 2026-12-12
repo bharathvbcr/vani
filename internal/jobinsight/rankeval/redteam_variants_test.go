@@ -44,16 +44,18 @@ func baseRT(w *world) rtWorld {
 	return rw
 }
 
-// observedAge is the age a board shows for a posting of true age a.
-func observedAge(w *world, p *posting, a int) int {
+// observedAge is the age a board shows for a posting of true age a, plus its
+// first-seen age when the posting is undated and predates the first crawl
+// (matching RankContext.ClosingFor).
+func observedAge(w *world, p *posting, a int) (ageDays, seenDays int) {
 	co := w.companies[p.company]
 	switch {
 	case p.dated:
-		return a
+		return a, -1
 	case a <= co.crawlAge:
-		return a
+		return a, -1
 	}
-	return -1
+	return -1, co.crawlAge
 }
 
 func rtGrades(adj []float64, age []int, h float64) []int {
@@ -77,13 +79,8 @@ func rtGrades(adj []float64, age []int, h float64) []int {
 func setObservedAge(in *jobinsight.Inputs, w *world, p *posting, a int) {
 	co := w.companies[p.company]
 	in.UndatedBoard = !co.dated
-	obs := observedAge(w, p, a)
-	setAge(in, obs)
-	if obs < 0 {
-		in.SeenKnown, in.SeenDays = true, co.crawlAge
-	} else {
-		in.SeenKnown, in.SeenDays = false, 0
-	}
+	aObs, sObs := observedAge(w, p, a)
+	setAge(in, aObs, sObs)
 }
 
 // cloneAt appends a copy of posting i with true age a to rw.
@@ -188,20 +185,30 @@ var rtVariants = []rtVariant{
 				pu = 0.8 // the best matches are the undated ones
 			}
 			if r.Float64() < pu {
-				co := w.companies[w.postings[i].company]
-				if rw.age[i] <= co.crawlAge {
-					// Post-initial-crawl sighting on an undated board: FreshAge
-					// anchors freshness to FirstSeen (AgeKnown = true).
-					setAge(&rw.in[i], rw.age[i])
-					rw.in[i].SeenKnown, rw.in[i].SeenDays = false, 0
-				} else {
-					setAge(&rw.in[i], -1)
-					rw.in[i].SeenKnown, rw.in[i].SeenDays = true, co.crawlAge
-				}
+				setAge(&rw.in[i], -1, rw.age[i])
 				rw.in[i].UndatedBoard = true
 			} else {
 				setAge(&rw.in[i], rw.age[i])
-				rw.in[i].SeenKnown, rw.in[i].SeenDays = false, 0
+				rw.in[i].UndatedBoard = false
+			}
+		}
+		return rw
+	}},
+	{"e2-undated-no-seen", defaultHs, func(w *world, r *rand.Rand) rtWorld {
+		rw := baseRT(w)
+		cut := append([]float64(nil), rw.adj...)
+		sort.Float64s(cut)
+		top := cut[len(cut)*8/10]
+		for i := range rw.in {
+			pu := 0.55
+			if rw.adj[i] >= top {
+				pu = 0.8 // the best matches are the undated ones
+			}
+			if r.Float64() < pu {
+				setAge(&rw.in[i], -1)
+				rw.in[i].UndatedBoard = true
+			} else {
+				setAge(&rw.in[i], rw.age[i])
 				rw.in[i].UndatedBoard = false
 			}
 		}
