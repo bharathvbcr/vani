@@ -221,7 +221,16 @@ describe("builders", () => {
     expect(title.textContent).toBe("Vani");
     expect(status.textContent).toContain("Filled 7 of 9");
     expect(status.textContent).toContain("2 need you");
-    expect(asNode(p.fill).getAttribute("aria-label")).toBe("Fill (Alt+F)");
+    expect(root.getAttribute("role")).toBe("region");
+    expect(root.getAttribute("aria-label")).toBe("Vani");
+    expect(asNode(p.fill).getAttribute("aria-label")).toBeNull();
+    expect(asNode(p.fill).getAttribute("aria-keyshortcuts")).toBe("Alt+Shift+F");
+    expect(asNode(p.fill).getAttribute("title")).toBe("Fill this form (Alt+F)");
+    const kbd = asNode(p.fill).walk().find(n => n.getAttribute("class") === "kbd")!;
+    expect(kbd).toBeDefined();
+    expect(kbd.getAttribute("aria-hidden")).toBe("true");
+    expect(kbd.textContent).toBe("Alt+F");
+    expect(asNode(p.move).getAttribute("aria-label")).toBe("Move panel");
     expect(asNode(p.suggest).getAttribute("class")).toContain("accent");
     expect(asNode(p.review).getAttribute("class")).not.toContain("accent");
     expect(asNode(p.minimize).getAttribute("aria-label")).toBe("Minimise");
@@ -282,6 +291,20 @@ describe("builders", () => {
     expect(asNode(b.stop).attrs.has("hidden")).toBe(false);
     b.setText("12 jobs");
     expect(asNode(b.el).textContent).toContain("12 jobs");
+  });
+
+  test("panel landmark uses clipped name or falls back to Vani; Fill without shortcut omits kbd and aria-keyshortcuts", () => {
+    const named = asNode(panel(doc, opts({ name: "  Custom Assistant  ", shortcut: "" })).el);
+    expect(named.getAttribute("role")).toBe("region");
+    expect(named.getAttribute("aria-label")).toBe("Custom Assistant");
+    const blank = asNode(panel(doc, opts({ name: "   " })).el);
+    expect(blank.getAttribute("role")).toBe("region");
+    expect(blank.getAttribute("aria-label")).toBe("Vani");
+    const noShortcut = panel(doc, opts({ shortcut: "" }));
+    expect(asNode(noShortcut.fill).getAttribute("aria-label")).toBeNull();
+    expect(asNode(noShortcut.fill).getAttribute("aria-keyshortcuts")).toBeNull();
+    expect(asNode(noShortcut.fill).getAttribute("title")).toBe("Fill this form");
+    expect(asNode(noShortcut.fill).walk().find(n => n.getAttribute("class") === "kbd")).toBeUndefined();
   });
 });
 
@@ -827,6 +850,114 @@ describe("the kit, running", () => {
       expect(again).not.toBe(ui);
       expect(again.host.isConnected).toBe(true);
     } finally { pg.end(); }
+  });
+
+  test("move button cycles corners on click, maps arrow keys to corners, persists pos, and resists auto-relocation", () => {
+    const pg = livePage(1280, 800);
+    try {
+      const saved: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(884, 584, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+
+      // Single-pointer clicks cycle br -> bl -> tr -> tl -> br
+      asNode(p.move).click();
+      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+      asNode(p.move).click();
+      expect(rulesText()).toContain("right: 16px; bottom: 584px;");
+      expect(stack.getAttribute("data-side")).toBeNull();
+      asNode(p.move).click();
+      expect(rulesText()).toContain("right: 884px; bottom: 584px;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+      asNode(p.move).click();
+      expect(rulesText()).toContain("right: 16px; bottom: 16px;");
+      expect(stack.getAttribute("data-side")).toBeNull();
+      expect(saved).toEqual([
+        { right: 884, bottom: 16 },
+        { right: 16, bottom: 584 },
+        { right: 884, bottom: 584 },
+        { right: 16, bottom: 16 }
+      ]);
+
+      // Arrow keys move to matching corners and prevent default page scrolling
+      let prevented = 0;
+      const key = (k: string): void => {
+        for (const f of asNode(p.move).listeners.get("keydown") ?? []) f({ key: k, preventDefault: () => { prevented++; } });
+      };
+      key("Tab");
+      expect(prevented).toBe(0);
+      key("ArrowUp");
+      expect(rulesText()).toContain("right: 16px; bottom: 584px;");
+      expect(stack.getAttribute("data-side")).toBeNull();
+      key("ArrowLeft");
+      expect(rulesText()).toContain("right: 884px; bottom: 584px;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+      key("ArrowDown");
+      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+      key("ArrowRight");
+      expect(rulesText()).toContain("right: 16px; bottom: 16px;");
+      expect(stack.getAttribute("data-side")).toBeNull();
+      expect(prevented).toBe(4);
+      expect(saved.length).toBe(8);
+
+      // Once moved by the user (dragged = true), decideDock does not move it back to another corner
+      key("ArrowLeft");
+      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      pg.advance(1000);
+      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+    } finally { pg.end(); }
+  });
+
+  test("move button clamps when viewport is smaller than stack, respects bar lifts, and handles defaultView === null", () => {
+    // 1. defaultView === null in fakeDoc does not throw
+    const { doc } = fakeDoc();
+    const savedNull: Array<{ right: number; bottom: number }> = [];
+    const uiNull = mountUi(doc, { setPos: p => { savedNull.push(p); } });
+    const pNull = panel(doc, opts());
+    uiNull.dock.append(pNull.el);
+    uiNull.drag(pNull.dragHandle, pNull.move);
+    expect(() => asNode(pNull.move).click()).not.toThrow();
+    expect(savedNull).toEqual([{ right: 0, bottom: 0 }]);
+
+    // 2. viewport smaller than stack clamps to >= 0
+    const small = livePage(300, 120);
+    try {
+      const savedSmall: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(small.doc, { setPos: p => { savedSmall.push(p); } });
+      const p = panel(small.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(0, 0, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(0, 0, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      asNode(p.move).click();
+      expect(savedSmall).toEqual([{ right: 0, bottom: 0 }]);
+    } finally { small.end(); }
+
+    // 3. sticky footer bar lifts bottom corners
+    const withBar = livePage(1280, 800);
+    try {
+      const bar = new PageEl("DIV", "", rectAt(0, 740, 1280, 60));
+      (withBar.doc as unknown as Record<string, unknown>)["elementsFromPoint"] = (_x: number, y: number) => y > 700 ? [bar] : [];
+      (withBar.view as unknown as Record<string, unknown>)["getComputedStyle"] = (el: unknown) => ({ position: el === bar ? "fixed" : "static" });
+      const savedBar: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(withBar.doc, { setPos: p => { savedBar.push(p); } });
+      const p = panel(withBar.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(884, 584, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      asNode(p.move).click();
+      expect(savedBar).toEqual([{ right: 884, bottom: 76 }]);
+    } finally { withBar.end(); }
   });
 });
 

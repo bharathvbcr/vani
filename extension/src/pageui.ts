@@ -378,8 +378,8 @@ export interface Ui {
   notices: HTMLElement;
   /** The tooltip and the resume preview. */
   overlay: HTMLElement;
-  /** Make the element a drag handle for the dock. */
-  drag(handle: HTMLElement): void;
+  /** Make the element a drag handle for the dock, and optionally wire a corner-move button for single-pointer and keyboard movement. */
+  drag(handle: HTMLElement, moveBtn?: HTMLElement): void;
   /** Put the overlay tooltip at viewport coordinates (a rule in the shadow root, not an inline style). */
   placeTip(x: number, y: number): void;
   destroy(): void;
@@ -685,9 +685,47 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     schedule();
   }
 
+  const metrics = (): { win: Window | null; vw: number; vh: number; stackWidth: number; size: { width: number; height: number } } => {
+    const win = doc.defaultView;
+    const vw = doc.documentElement?.clientWidth || win?.innerWidth || 0;
+    const vh = doc.documentElement?.clientHeight || win?.innerHeight || 0;
+    const sr = stack.getBoundingClientRect();
+    const stackWidth = sr.width;
+    const size = footprint() ?? { width: sr.width, height: sr.height };
+    return { win, vw, vh, stackWidth, size };
+  };
+  const currentCorner = (vw: number, vh: number, stackWidth: number, height: number): Corner => {
+    if (corner) return corner;
+    if (vw > 0 && vh > 0) {
+      const left = pos.right + stackWidth / 2 > vw / 2;
+      const top = pos.bottom + height / 2 > vh / 2;
+      return top ? (left ? "tl" : "tr") : (left ? "bl" : "br");
+    }
+    return CORNERS[0]!;
+  };
+  const moveToCorner = (target: Corner): void => {
+    const { win, vw, vh, stackWidth, size } = metrics();
+    const bars = win && typeof doc.elementsFromPoint === "function" && typeof win.getComputedStyle === "function" ? scanBars(doc, win, host) : [];
+    const lifts = barLifts(vw, vh, bars);
+    const roomX = vw - stackWidth;
+    const roomY = vh - size.height;
+    const side: Side = target === "br" || target === "tr" ? "right" : "left";
+    const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
+    const bottom = target === "br" || target === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
+    applyPlacement({
+      corner: target,
+      side,
+      right: Math.round(clampInset(right, roomX)),
+      bottom: Math.round(clampInset(bottom, roomY))
+    });
+    dragged = true;
+    opts.setPos?.({ ...pos });
+    if (view && live) schedule();
+  };
+
   const ui: Ui = {
     host, root, dock, notices, overlay,
-    drag(handle) {
+    drag(handle, moveBtn) {
       handle.addEventListener("pointerdown", (down: PointerEvent) => {
         if (down.button !== 0) return;
         const win = doc.defaultView;
@@ -713,6 +751,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
           stack.removeAttribute("data-drag");
           // A click on the handle is not a drag: only a move makes the spot the person's own.
           if (!moved) return;
+          corner = null;
           dragged = true;
           const w = stack.getBoundingClientRect().width;
           const vw = doc.documentElement?.clientWidth || win?.innerWidth || 0;
@@ -724,6 +763,23 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
         doc.addEventListener("pointerup", up);
         doc.addEventListener("pointercancel", up);
       });
+      if (moveBtn) {
+        moveBtn.addEventListener("click", () => {
+          const { vw, vh, stackWidth, size } = metrics();
+          const cur = currentCorner(vw, vh, stackWidth, size.height);
+          moveToCorner(CORNERS[(CORNERS.indexOf(cur) + 1) % CORNERS.length]!);
+        });
+        moveBtn.addEventListener("keydown", (ev: Event) => {
+          const key = (ev as KeyboardEvent).key;
+          if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "ArrowUp" && key !== "ArrowDown") return;
+          (ev as { preventDefault?: () => void }).preventDefault?.();
+          const { vw, vh, stackWidth, size } = metrics();
+          const cur = currentCorner(vw, vh, stackWidth, size.height);
+          const v = key === "ArrowUp" ? "t" : key === "ArrowDown" ? "b" : cur.charAt(0);
+          const h = key === "ArrowLeft" ? "l" : key === "ArrowRight" ? "r" : cur.charAt(1);
+          moveToCorner((v + h) as Corner);
+        });
+      }
     },
     placeTip(x, y) { tip = { x: coord(x, 0), y: coord(y, 0) }; writeRules(); },
     destroy() {
@@ -780,6 +836,8 @@ export interface PanelHandle {
   el: HTMLElement;
   /** Drag this to move the dock (give it to Ui.drag). */
   dragHandle: HTMLElement;
+  /** Move the dock between viewport corners with a click or arrow keys (give it to Ui.drag). */
+  move: HTMLButtonElement;
   fill: HTMLButtonElement;
   /** Fill on the folded pill (shown only while the panel is minimised or folded out of the way). */
   quickFill: HTMLButtonElement;
@@ -799,6 +857,7 @@ export interface PanelHandle {
   setPortal(portal: { text: string; tone?: BadgeTone } | null): void;
 }
 
+const MOVE_PATH = "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3";
 const MIN_PATH = "M5 12h14";
 const CLOSE_PATH = "M6 6l12 12M18 6L6 18";
 
@@ -822,11 +881,14 @@ export function boardCard(doc: Document, o: BoardOptions): BoardHandle {
 
 export function panel(doc: Document, o: PanelOptions): PanelHandle {
   const el = make(doc, "div", "card panel");
+  el.setAttribute("role", "region");
+  el.setAttribute("aria-label", clip(o.name).replace(/[<>]/g, "").trim() || "Vani");
   const dragHandle = make(doc, "div", "drag");
   const name = make(doc, "h2", "card-title", o.name);
   const portalSlot = make(doc, "span", "");
   dragHandle.append(name, portalSlot);
 
+  const move = iconButton(doc, "Move panel", MOVE_PATH);
   const min = iconButton(doc, "Minimise", MIN_PATH);
   const close = iconButton(doc, "Close", CLOSE_PATH, o.onClose);
   const headActions = make(doc, "div", "head-actions");
@@ -835,7 +897,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   const quickFill = button(doc, "sm primary quick-fill", "Fill", o.onFill, o.isTrusted ?? ((ev: Event) => ev.isTrusted === true));
   quickFill.setAttribute("aria-label", o.shortcut ? `Fill (${clip(o.shortcut, 24)})` : "Fill");
   quickFill.setAttribute("title", o.shortcut ? `Fill this form (${clip(o.shortcut, 24)})` : "Fill this form");
-  headActions.append(quickFill, min, close);
+  headActions.append(quickFill, move, min, close);
   const head = make(doc, "div", "card-head");
   head.append(dragHandle, headActions);
 
@@ -855,9 +917,12 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
 
   const shortcut = clip(o.shortcut ?? "", 24);
   const fill = button(doc, "primary", "Fill", o.onFill, trusted);
+  fill.setAttribute("title", shortcut ? "Fill this form (" + shortcut + ")" : "Fill this form");
   if (shortcut) {
-    fill.append(make(doc, "span", "kbd", shortcut));
-    fill.setAttribute("aria-label", "Fill (" + shortcut + ")");
+    const kbd = make(doc, "span", "kbd", shortcut);
+    kbd.setAttribute("aria-hidden", "true");
+    fill.append(kbd);
+    fill.setAttribute("aria-keyshortcuts", "Alt+Shift+F");
   }
   const save = button(doc, "", "Save", o.onSave);
   const clear = button(doc, "", "Clear", o.onClear);
@@ -908,7 +973,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   });
 
   const handle: PanelHandle = {
-    el, dragHandle, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
+    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
     setStatus(m, s) {
       main.textContent = clip(m);
       subText.textContent = clip(s ?? "");
