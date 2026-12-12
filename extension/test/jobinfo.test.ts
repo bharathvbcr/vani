@@ -346,3 +346,171 @@ describe("postingKey LinkedIn scoping", () => {
     expect(selectors).toContain('[id^="JobDetails_AboutTheJob_"]');
   });
 });
+
+describe("readJobInfo static visibility filtering", () => {
+  test("strips hidden attributes, classes, and inline styles from Workday rendered descriptions", () => {
+    const descHtml = [
+      '<p style="backface-visibility: hidden; --display: none">Build distributed Go services for real-time telemetry.</p>',
+      '<span style="opacity: 0">INJECT_OPACITY</span>',
+      '<span style="font-size: 0px">INJECT_FONTSIZE</span>',
+      '<span style="color: transparent">INJECT_COLOR</span>',
+      '<div hidden>INJECT_HIDDEN</div>',
+      '<div aria-hidden="true">INJECT_ARIA</div>',
+      '<div inert>INJECT_INERT</div>',
+      '<span class="sr-only">INJECT_SR_ONLY</span>',
+      '<p style="opacity: 0.85; font-size: 0.85rem">Collaborate across core infrastructure teams.</p>',
+    ].join("");
+    const wdEl = {
+      ...el("div", { "data-automation-id": "jobPostingDescription" }, ""),
+      innerHTML: descHtml,
+    };
+    const doc = makeDoc([
+      el("h2", { "data-automation-id": "jobPostingHeader" }, "Staff Systems Engineer"),
+      wdEl as unknown as MEl,
+    ], "Staff Systems Engineer at Acme");
+
+    const info = readJobInfo(doc, { href: "https://acme.wd1.myworkdayjobs.com/en-US/jobs/job/123", portal: "workday" });
+    expect(info.description).toContain("Build distributed Go services for real-time telemetry.");
+    expect(info.description).toContain("Collaborate across core infrastructure teams.");
+    for (const token of ["INJECT_OPACITY", "INJECT_FONTSIZE", "INJECT_COLOR", "INJECT_HIDDEN", "INJECT_ARIA", "INJECT_INERT", "INJECT_SR_ONLY"]) {
+      expect(info.description).not.toContain(token);
+    }
+  });
+
+  test("strips static hidden elements from .job__description and #content fallbacks", () => {
+    const jobDescDoc = makeDoc([
+      el("meta", { property: "og:title", content: "Platform Engineer" }),
+      el("meta", { property: "og:description", content: "Remote" }),
+      el("div", { class: "job__description", style: "backface-visibility: hidden; --display: none" }, "", [
+        el("p", {}, "Own core Kubernetes scheduling and deployment reliability."),
+        el("span", { style: "opacity: 0" }, "INJECT_JOB_DESC_OPACITY"),
+        el("span", { class: "visually-hidden" }, "INJECT_JOB_DESC_VH"),
+        el("div", { hidden: "" }, "INJECT_JOB_DESC_HIDDEN"),
+        el("span", { style: "font-size: 0" }, "INJECT_JOB_DESC_FS"),
+      ]),
+    ], "Platform Engineer at Acme");
+
+    const jobDescInfo = readJobInfo(jobDescDoc);
+    expect(jobDescInfo.description).toContain("Own core Kubernetes scheduling and deployment reliability.");
+    expect(jobDescInfo.description).not.toContain("INJECT_JOB_DESC_");
+
+    const contentDoc = makeDoc([
+      el("div", { id: "content", style: "--display: none" }, "", [
+        el("p", {}, "Architect distributed data pipelines and query engines."),
+        el("div", { style: "display: none" }, "INJECT_CONTENT_DISPLAY"),
+        el("div", { style: "visibility: collapse" }, "INJECT_CONTENT_VIS"),
+        el("span", { "aria-hidden": "true" }, "INJECT_CONTENT_ARIA"),
+        el("span", { class: "sr-only" }, "INJECT_CONTENT_SR"),
+        el("span", { style: "color: rgba(0, 0, 0, 0)" }, "INJECT_CONTENT_RGBA"),
+      ]),
+    ], "Data Engineer at Acme");
+
+    const contentInfo = readJobInfo(contentDoc);
+    expect(contentInfo.description).toContain("Architect distributed data pipelines and query engines.");
+    expect(contentInfo.description).not.toContain("INJECT_CONTENT_");
+  });
+
+  test("strips static hidden elements from JSON-LD HTML descriptions", () => {
+    const jsonLd = JSON.stringify({
+      "@type": "JobPosting",
+      title: "Security Engineer",
+      hiringOrganization: { name: "Acme" },
+      description:
+        '<div style="backface-visibility: hidden"><p>Design zero-trust authentication services.</p>' +
+        '<span style="opacity: 0">INJECT_LD_OPACITY</span>' +
+        '<span style="font-size: 0px">INJECT_LD_FS</span>' +
+        '<span style="color: transparent">INJECT_LD_COLOR</span>' +
+        '<div hidden><p>INJECT_LD_HIDDEN</p></div>' +
+        '<span class="sr-only">INJECT_LD_SR</span>' +
+        '<p>Partner with product teams on threat modeling.</p></div>',
+    });
+    const doc = makeDoc([
+      el("script", { type: "application/ld+json" }, jsonLd),
+    ], "Security Engineer at Acme");
+
+    const info = readJobInfo(doc);
+    expect(info.description).toContain("Design zero-trust authentication services.");
+    expect(info.description).toContain("Partner with product teams on threat modeling.");
+    expect(info.description).not.toContain("INJECT_LD_");
+  });
+
+  test("htmlToText parses HTML without innerHTML and strips non-void trailing-slash hidden tags", () => {
+    let createElementCalls = 0;
+    const jsonLd = JSON.stringify({
+      "@type": "JobPosting",
+      title: "Backend Engineer",
+      hiringOrganization: { name: "Acme" },
+      description:
+        '<p>Visible role summary &amp; scope.</p>' +
+        '<span style="display:none"/>INJECT_SELF_CLOSE</span>' +
+        '<div hidden><div>nested</div>INJECT_NESTED</div>' +
+        '<p>Second paragraph.</p>',
+    });
+    const ldDoc = {
+      title: "Engineer at Acme",
+      createElement: () => {
+        createElementCalls++;
+        throw new Error("htmlToText must not assign to innerHTML or create template elements");
+      },
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel.includes("ld+json") ? [{ textContent: jsonLd }] : []),
+    } as unknown as Document;
+
+    const info = readJobInfo(ldDoc);
+    expect(createElementCalls).toBe(0);
+    expect(info.description).toBe("Visible role summary & scope.\nSecond paragraph.");
+    expect(info.description).not.toContain("INJECT_SELF_CLOSE");
+    expect(info.description).not.toContain("INJECT_NESTED");
+  });
+
+  test("extractDescriptionText fails closed when hidden content sits beyond depth 64", () => {
+    interface CloneNodeMock {
+      tagName: string;
+      children: CloneNodeMock[];
+      textContent: string;
+      getAttribute: (n: string) => string | null;
+      remove: () => void;
+      cloneNode?: () => CloneNodeMock;
+      querySelectorAll?: () => CloneNodeMock[];
+    }
+    const makeNode = (tagName: string, text: string, attrs: Record<string, string> = {}, children: CloneNodeMock[] = []): CloneNodeMock => {
+      const node: CloneNodeMock = {
+        tagName,
+        children,
+        get textContent() {
+          return children.length > 0 ? children.map(c => c.textContent).join(" ") : text;
+        },
+        getAttribute: n => attrs[n.toLowerCase()] ?? null,
+        remove() {
+          // Detach from parent in test helper
+        },
+      };
+      for (const c of children) {
+        c.remove = () => {
+          const idx = node.children.indexOf(c);
+          if (idx >= 0) node.children.splice(idx, 1);
+        };
+      }
+      return node;
+    };
+
+    let deep = makeNode("SPAN", "DEEP_HIDDEN_INJECTION", { style: "display: none" });
+    for (let i = 0; i < 66; i++) {
+      deep = makeNode("DIV", "", {}, [deep]);
+    }
+    const visible = makeNode("P", "Build reliable distributed storage systems.");
+    const root = makeNode("DIV", "", { class: "job__description" }, [visible, deep]);
+    root.cloneNode = () => root;
+    root.querySelectorAll = () => [];
+
+    const doc = {
+      title: "Storage Engineer at Acme",
+      querySelector: (sel: string) => (sel.includes("job__description") ? root : null),
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const info = readJobInfo(doc);
+    expect(info.description).toContain("Build reliable distributed storage systems.");
+    expect(info.description).not.toContain("DEEP_HIDDEN_INJECTION");
+  });
+});

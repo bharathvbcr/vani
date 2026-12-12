@@ -7,6 +7,7 @@ import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
 import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { isHiddenElement, isHiddenRawHtmlTag, VOID_HTML_TAGS } from "./visibility";
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -15,36 +16,173 @@ function text(x: unknown): string {
   return typeof x === "string" ? x : "";
 }
 
-// Tags after which a line ends, so "<b>Title:</b></p>AI Engineer" or adjacent cells do not run together.
-const LINE_END = /<\s*(br|\/p|\/li|\/h[1-6]|\/div|\/tr|\/td|\/th|\/section|\/ul|\/ol|\/dd|\/dt)\s*\/?>/gi;
+// Block/line-ending tags that separate lines when flattening HTML to text.
+const LINE_END_CLOSING_TAGS: ReadonlySet<string> = new Set([
+  "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "div", "tr", "td", "th", "section", "ul", "ol", "dd", "dt",
+  "article", "blockquote", "pre", "table",
+]);
+const RAW_NOT_PROSE_TAGS: ReadonlySet<string> = new Set([
+  "script", "style", "noscript", "template", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+]);
 
 /**
- * Drops script, style, noscript and template elements, whose text is code or a fallback
- * and never posting prose (textContent would include it). One pass: a lazy regex over the
- * same text is quadratic on unclosed tags, which page content controls. An unclosed one
- * runs to the end, as a browser reads it.
+ * Removes statically hidden descendant elements from a DOM container.
+ * Fails closed when depth or node traversal limits are reached by removing uninspected subtrees
+ * so hidden text cannot survive past traversal bounds.
  */
-function stripNotProse(html: string): string {
-  const open = /<(script|style|noscript|template)\b/gi;
-  const lower = html.toLowerCase();
-  let out = "", from = 0;
-  for (let m = open.exec(html); m; m = open.exec(html)) {
-    out += html.slice(from, m.index) + " ";
-    const close = lower.indexOf(`</${m[1]!.toLowerCase()}`, open.lastIndex);
-    if (close < 0) return out;
-    const end = lower.indexOf(">", close);
-    from = end < 0 ? html.length : end + 1;
-    open.lastIndex = from;
+function pruneHiddenDescendants(root: ParentNode): void {
+  const stack: Array<{ parent: ParentNode; depth: number }> = [{ parent: root, depth: 0 }];
+  let visited = 0;
+  let truncated = false;
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    const kids = cur.parent.children;
+    if (!kids || kids.length === 0) continue;
+    if (cur.depth >= 64) {
+      for (const child of Array.from(kids)) child.remove?.();
+      continue;
+    }
+    for (const child of Array.from(kids)) {
+      if (truncated || ++visited > 20_000) {
+        truncated = true;
+        child.remove?.();
+        continue;
+      }
+      if (isHiddenElement(child)) {
+        child.remove?.();
+      } else {
+        stack.push({ parent: child, depth: cur.depth + 1 });
+      }
+    }
+    if (truncated) {
+      while (stack.length > 0) {
+        const rem = stack.pop()!;
+        const remKids = rem.parent.children;
+        if (remKids) {
+          for (const child of Array.from(remKids)) child.remove?.();
+        }
+      }
+    }
   }
-  return out + html.slice(from);
 }
 
-/** HTML in a JSON-LD description, flattened to text without running or loading anything. */
-export function htmlToText(html: string, doc: Document): string {
-  const t = doc.createElement("template") as HTMLTemplateElement; // inert: no scripts run, no images load
-  t.innerHTML = stripNotProse(html).replace(LINE_END, "$&\n");
-  const raw = (t.content?.textContent || t.textContent) ?? "";
-  return raw.replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+/** Finds the closing `>` of an HTML tag starting at `lt`, respecting quoted attribute values. */
+function findTagEnd(html: string, lt: number): number {
+  let quote = "";
+  for (let i = lt + 1; i < html.length; i++) {
+    const ch = html[i]!;
+    if (quote) {
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ">") return i;
+  }
+  return -1;
+}
+
+/**
+ * HTML in a JSON-LD or rendered description, flattened to text in a single linear pass
+ * without assigning to `innerHTML` or running/loading anything. Drops comments, non-prose
+ * raw elements (script/style/noscript/template/...), and statically hidden subtrees.
+ */
+export function htmlToText(html: string, _doc?: Document): string {
+  if (!html) return "";
+  const lower = html.toLowerCase();
+  const parts: string[] = [];
+  let i = 0;
+  let skipTag = "";
+  let skipDepth = 0;
+  const len = html.length;
+
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) {
+      if (!skipTag) parts.push(decodeEntities(html.slice(i)));
+      break;
+    }
+    if (!skipTag && lt > i) parts.push(decodeEntities(html.slice(i, lt)));
+
+    const nextCh = html[lt + 1] ?? "";
+    if (!/[A-Za-z/!?]/.test(nextCh)) {
+      if (!skipTag) parts.push("<");
+      i = lt + 1;
+      continue;
+    }
+
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      if (end < 0) break;
+      i = end + 3;
+      continue;
+    }
+
+    const gt = findTagEnd(html, lt);
+    if (gt < 0) break;
+
+    const inner = html.slice(lt + 1, gt);
+    const closing = inner.startsWith("/");
+    const nameMatch = /^\/?\s*([a-zA-Z][a-zA-Z0-9:-]*)/.exec(inner);
+    if (!nameMatch) {
+      i = gt + 1;
+      continue;
+    }
+    const tag = nameMatch[1]!.toLowerCase();
+
+    if (closing) {
+      if (skipTag) {
+        if (tag === skipTag) {
+          skipDepth--;
+          if (skipDepth <= 0) {
+            skipTag = "";
+            skipDepth = 0;
+            parts.push(" ");
+          }
+        }
+      } else if (LINE_END_CLOSING_TAGS.has(tag)) {
+        parts.push("\n");
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    if (RAW_NOT_PROSE_TAGS.has(tag)) {
+      const close = lower.indexOf(`</${tag}`, gt + 1);
+      if (!skipTag) parts.push(" ");
+      if (close < 0) break;
+      const end = html.indexOf(">", close);
+      if (end < 0) break;
+      i = end + 1;
+      continue;
+    }
+
+    // In HTML5, only void elements are self-closing; trailing `/` on non-void tags is ignored.
+    const isVoid = VOID_HTML_TAGS.has(tag);
+    if (skipTag) {
+      if (tag === skipTag && !isVoid) skipDepth++;
+      i = gt + 1;
+      continue;
+    }
+
+    const rawAttrs = inner.slice(nameMatch[0].length).replace(/\/\s*$/, "");
+    if (isHiddenRawHtmlTag(rawAttrs, decodeEntities)) {
+      parts.push(" ");
+      if (!isVoid) {
+        skipTag = tag;
+        skipDepth = 1;
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    if (tag === "br") parts.push("\n");
+    i = gt + 1;
+  }
+
+  return parts.join("").replace(/[ \t\f\v]+/g, " ").replace(/ *\n\s*/g, "\n").trim();
 }
 
 function postings(node: unknown, out: Record<string, unknown>[], depth = 0): void {
@@ -104,6 +242,7 @@ function elementTag(el: Element): string {
 }
 
 function isExcludedElement(el: Element): boolean {
+  if (isHiddenElement(el)) return true;
   if (EXCLUDED_TAGS.has(elementTag(el))) return true;
   const role = el.getAttribute?.("role")?.trim().toLowerCase() ?? "";
   if (role && EXCLUDED_ROLES.has(role)) return true;
@@ -146,6 +285,7 @@ function extractDescriptionText(el: Element | null, doc: Document): string {
         bad.remove();
       }
     }
+    pruneHiddenDescendants(clone);
     if (typeof clone.innerHTML === "string" && clone.innerHTML !== "") {
       return htmlToText(clone.innerHTML.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
     }
@@ -184,14 +324,17 @@ export function routeChanged(href: string, loadedHref: string | undefined): bool
   return (pageKey(href) ?? href) !== (pageKey(loadedHref) ?? loadedHref);
 }
 
-const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", shy: "",
+  rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—", hellip: "…", bull: "•", middot: "·",
+};
 
-/** The few HTML entities a JSON-LD title carries, decoded so "R&amp;D" compares equal to "R&D". */
+/** HTML character references decoded in one pass, so "R&amp;D" compares equal to "R&D". */
 function decodeEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,6});/gi, (m, e: string) => {
+  return s.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,8});/gi, (m, e: string) => {
     if (e[0] !== "#") return ENTITIES[e.toLowerCase()] ?? m;
     const cp = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-    return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : m;
   });
 }
 
@@ -254,10 +397,34 @@ function ends(s: string): string {
   return `${w.slice(0, 400)}\u0000${w.slice(-400)}`;
 }
 
+function collectVisibleMockText(el: Element, chunks: string[], budget: { rem: number }): void {
+  if (budget.rem <= 0 || isHiddenElement(el)) return;
+  const tag = elementTag(el);
+  if (tag === "script" || tag === "style" || tag === "noscript" || tag === "template") return;
+  const kids = (el as unknown as { children?: readonly Element[] }).children;
+  if (Array.isArray(kids) && kids.length > 0) {
+    for (const child of kids) {
+      collectVisibleMockText(child, chunks, budget);
+      if (budget.rem <= 0) return;
+    }
+    return;
+  }
+  const t = (el.textContent ?? "").slice(0, budget.rem);
+  if (t) {
+    chunks.push(t);
+    budget.rem -= t.length;
+  }
+}
+
 function renderedText(el: Element | null, doc: Document): string {
-  if (!el) return "";
-  // Bounded before parsing; block boundaries become line breaks and script/style text is dropped (htmlToText).
-  return htmlToText((el.innerHTML ?? "").slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+  if (!el || isHiddenElement(el)) return "";
+  if (typeof el.innerHTML === "string") {
+    // Bounded before parsing; block boundaries become line breaks and script/style/hidden text is dropped (htmlToText).
+    return htmlToText(el.innerHTML.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+  }
+  const chunks: string[] = [];
+  collectVisibleMockText(el, chunks, { rem: MAX_RENDERED_CHARS * 2 });
+  return clean(chunks.join(" ")).slice(0, MAX_RENDERED_CHARS);
 }
 
 /** A title and enough description to rate: anything less is not a posting read from this page. */

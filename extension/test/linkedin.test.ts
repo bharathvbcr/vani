@@ -1279,4 +1279,27 @@ describe("crawlLinkedIn live-DOM virtualized scroll + split-pane capture + pagin
       expect(report.notes.length).toBeGreaterThan(0);
     }
   });
+
+  test("readLinkedInDetail skips statically hidden elements in job descriptions", () => {
+    const detailDom = el(
+      "div",
+      { class: "job-view-layout" },
+      el("h1", { class: "top-card-layout__title" }, "Staff Infrastructure Engineer"),
+      el("a", { class: "topcard__org-name-link", href: "/company/acme/" }, "Acme"),
+      el(
+        "div",
+        { id: "job-details" },
+        el("p", { style: "backface-visibility: hidden" }, "Build fault-tolerant Go and Rust services."),
+        el("span", { style: "opacity: 0" }, "INJECT_LI_OPACITY"),
+        el("span", { style: "font-size: 0px" }, "INJECT_LI_FS"),
+        el("div", { hidden: "" }, "INJECT_LI_HIDDEN"),
+        el("span", { class: "sr-only" }, "INJECT_LI_SR"),
+      ),
+    );
+    const detailUrl = "https://www.linkedin.com/jobs/view/4499112233/";
+    const detail = readLinkedInDetail(makeDoc([detailDom], { url: detailUrl }), detailUrl);
+    expect(detail).not.toBeNull();
+    expect(detail!.description).toContain("Build fault-tolerant Go and Rust services.");
+    expect(detail!.description).not.toContain("INJECT_LI_");
+  });
 });

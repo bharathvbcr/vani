@@ -4,6 +4,7 @@
 
 import { clean, isRecord } from "./guards";
 import { MAX_SNIPPET } from "./ingest";
+import { isHiddenElement, isHiddenRawHtmlTag, VOID_HTML_TAGS } from "./visibility";
 
 export const MAX_DETAIL_NODES = 8000;
 export const MAX_DETAIL_DEPTH = 40;
@@ -87,19 +88,28 @@ function normalizeProse(s: string): string {
 
 /**
  * HTML flattened to text without running or loading anything, in one forward pass (no backtracking
- * on hostile input). Script and style bodies are dropped; an element left open drops the rest.
+ * on hostile input). Script, style, and statically hidden subtrees are dropped; an element left open drops the rest.
  */
 export function plainText(html: string): string {
   const lower = html.toLowerCase();
   const parts: string[] = [];
   let i = 0;
   let gtAt = -2; // the next ">" found so far, kept so "<a<a<a…" is scanned once, not once per "<"
+  let skipTag = "";
+  let skipDepth = 0;
   while (i < html.length) {
     const lt = html.indexOf("<", i);
-    if (lt < 0) { parts.push(decodeEntities(html.slice(i))); break; }
-    if (lt > i) parts.push(decodeEntities(html.slice(i, lt)));
+    if (lt < 0) {
+      if (!skipTag) parts.push(decodeEntities(html.slice(i)));
+      break;
+    }
+    if (!skipTag && lt > i) parts.push(decodeEntities(html.slice(i, lt)));
     const c = html[lt + 1] ?? "";
-    if (!/[A-Za-z/!?]/.test(c)) { parts.push("<"); i = lt + 1; continue; } // "a < b" is text
+    if (!/[A-Za-z/!?]/.test(c)) {
+      if (!skipTag) parts.push("<");
+      i = lt + 1;
+      continue;
+    } // "a < b" is text
     if (html.startsWith("<!--", lt)) {
       const end = html.indexOf("-->", lt + 4);
       if (end < 0) break;
@@ -110,16 +120,54 @@ export function plainText(html: string): string {
     const gt = gtAt;
     if (gt < 0) break; // an unclosed tag: the rest is markup, never text
     const inner = html.indexOf("<", lt + 1);
-    if (inner >= 0 && inner < gt) { parts.push(" "); i = inner; continue; } // "<scr<script>": the inner "<" opens the tag
-    const name = /^\/?\s*([a-z][a-z0-9-]*)/.exec(lower.slice(lt + 1, Math.min(gt, lt + 40)))?.[1] ?? "";
+    if (inner >= 0 && inner < gt) {
+      if (!skipTag) parts.push(" ");
+      i = inner;
+      continue;
+    } // "<scr<script>": the inner "<" opens the tag
+    const tagSlice = html.slice(lt + 1, gt);
+    const nameMatch = /^\/?\s*([a-zA-Z][a-zA-Z0-9:-]*)/.exec(tagSlice);
+    const name = (nameMatch?.[1] ?? "").toLowerCase();
     const closing = html[lt + 1] === "/";
-    if (!closing && RAW_TAG.test(name)) {
+    if (closing) {
+      if (skipTag) {
+        if (name === skipTag) {
+          skipDepth--;
+          if (skipDepth <= 0) {
+            skipTag = "";
+            skipDepth = 0;
+            parts.push(" ");
+          }
+        }
+      } else {
+        parts.push(BLOCK_TAG.test(name) ? "\n" : " ");
+      }
+      i = gt + 1;
+      continue;
+    }
+    if (RAW_TAG.test(name)) {
       const close = lower.indexOf(`</${name}`, gt + 1);
+      if (!skipTag) parts.push(" ");
       if (close < 0) break; // a raw element left open drops everything after it
       const end = html.indexOf(">", close);
-      parts.push(" ");
       if (end < 0) break;
       i = end + 1;
+      continue;
+    }
+    const isVoid = VOID_HTML_TAGS.has(name);
+    if (skipTag) {
+      if (name === skipTag && !isVoid) skipDepth++;
+      i = gt + 1;
+      continue;
+    }
+    const rawAttrs = nameMatch ? tagSlice.slice(nameMatch[0].length).replace(/\/\s*$/, "") : "";
+    if (isHiddenRawHtmlTag(rawAttrs, decodeEntities)) {
+      parts.push(" ");
+      if (!isVoid) {
+        skipTag = name;
+        skipDepth = 1;
+      }
+      i = gt + 1;
       continue;
     }
     parts.push(BLOCK_TAG.test(name) ? "\n" : " ");
@@ -282,13 +330,6 @@ function tagOf(e: Element): string {
 
 function attrLower(e: Element, name: string): string {
   return typeof e.getAttribute === "function" ? (e.getAttribute(name) ?? "").toLowerCase() : "";
-}
-
-function isHiddenElement(e: Element): boolean {
-  if (typeof e.getAttribute === "function" && e.getAttribute("hidden") !== null) return true;
-  if (attrLower(e, "aria-hidden") === "true") return true;
-  const style = attrLower(e, "style");
-  return style !== "" && /\bdisplay\s*:\s*none\b|\bvisibility\s*:\s*hidden\b/i.test(style);
 }
 
 function isBoilerplateElement(e: Element, inSection: boolean): boolean {
