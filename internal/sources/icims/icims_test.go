@@ -87,9 +87,9 @@ func TestSitemapIndex(t *testing.T) {
   <url><loc>https://careers-simventions.icims.com/jobs/100/ml-engineer/job</loc></url>
 </urlset>`
 	d := srctest.New(map[string]srctest.Reply{
-		"https://careers-simventions.icims.com/robots.txt":                         okText(robotsOK),
-		"https://careers-simventions.icims.com/sitemap.xml":                        okText(idx),
-		"https://careers-simventions.icims.com/sitemap-1.xml":                      okText(child),
+		"https://careers-simventions.icims.com/robots.txt":                           okText(robotsOK),
+		"https://careers-simventions.icims.com/sitemap.xml":                          okText(idx),
+		"https://careers-simventions.icims.com/sitemap-1.xml":                        okText(child),
 		"https://careers-simventions.icims.com/jobs/100/ml-engineer/job?in_iframe=1": okText(detailHTML("ML Engineer", "<p>Train models.</p>", "2026-12-01", "", "Remote", "US")),
 	})
 	s := &source{d: d, now: time.Now, wait: noWait}
@@ -144,8 +144,8 @@ func TestTooManyGoneFailsBoard(t *testing.T) {
 		<url><loc>https://careers-simventions.icims.com/jobs/2/b/job</loc></url>
 	</urlset>`
 	d := srctest.New(map[string]srctest.Reply{
-		"https://careers-simventions.icims.com/robots.txt":            okText(robotsOK),
-		"https://careers-simventions.icims.com/sitemap.xml":           okText(sm),
+		"https://careers-simventions.icims.com/robots.txt":               okText(robotsOK),
+		"https://careers-simventions.icims.com/sitemap.xml":              okText(sm),
 		"https://careers-simventions.icims.com/jobs/1/a/job?in_iframe=1": {Status: 404},
 		"https://careers-simventions.icims.com/jobs/2/b/job?in_iframe=1": {Status: 410},
 	})
@@ -222,8 +222,8 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 
 	// Detail page missing JobPosting fails with ErrShape.
 	d := srctest.New(map[string]srctest.Reply{
-		"https://careers-simventions.icims.com/robots.txt":  {Status: 404},
-		"https://careers-simventions.icims.com/sitemap.xml": okText(`<urlset><url><loc>https://careers-simventions.icims.com/jobs/1/a/job</loc></url></urlset>`),
+		"https://careers-simventions.icims.com/robots.txt":               {Status: 404},
+		"https://careers-simventions.icims.com/sitemap.xml":              okText(`<urlset><url><loc>https://careers-simventions.icims.com/jobs/1/a/job</loc></url></urlset>`),
 		"https://careers-simventions.icims.com/jobs/1/a/job?in_iframe=1": okText("<html><body>no jsonld</body></html>"),
 	})
 	s := &source{d: d, now: time.Now, wait: noWait}

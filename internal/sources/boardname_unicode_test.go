@@ -15,7 +15,7 @@ func TestBoardNameAcceptsUnicodeLettersAndDigits(t *testing.T) {
 		"Zürich Labs",                        // precomposed Latin
 		"Zürich",                             // the example the 2026-10-22 follow-up named
 		"Cafe\u0301",                         // NFD Latin (e + combining acute Mn)
-		"प्रौद्योगिकी",                        // Devanagari with Mn/Mc vowel signs
+		"प्रौद्योगिकी",                       // Devanagari with Mn/Mc vowel signs
 		"กรุงเทพ",                            // Thai with Mn marks
 		"Việt Nam",                           // Vietnamese
 		"a\u0301\u0302\u0303",                // 3 combining marks on one letter (at bound)
@@ -45,17 +45,17 @@ func TestBoardNameRefusesWhatUnicodeMustNotSmuggle(t *testing.T) {
 		"word joiner":             "Acme⁠Labs",
 		"BOM":                     "\ufeff" + "Acme",
 		"soft hyphen":             "Acme­Labs",
-		"lone combining mark":       "\u0301",
-		"mark after space":          "Acme \u0301Labs",
-		"mark after digit":          "Acme1\u0301",
-		"mark after hyphen":         "Acme-\u0301Labs",
-		"mark after underscore":     "Acme_\u0301Labs",
-		"Zalgo 4 marks":             "A\u0301\u0302\u0303\u0304",
-		"Zalgo stack":               "Z" + strings.Repeat("\u0301", 10) + "algo",
-		"enclosing mark (Me)":       "Acme\u20dd",
-		"variation selector":        "Acme\ufe0f",
-		"variation selector 1":      "Acme\ufe00",
-		"variation selector supp":   "Acme\U000e0100",
+		"lone combining mark":     "\u0301",
+		"mark after space":        "Acme \u0301Labs",
+		"mark after digit":        "Acme1\u0301",
+		"mark after hyphen":       "Acme-\u0301Labs",
+		"mark after underscore":   "Acme_\u0301Labs",
+		"Zalgo 4 marks":           "A\u0301\u0302\u0303\u0304",
+		"Zalgo stack":             "Z" + strings.Repeat("\u0301", 10) + "algo",
+		"enclosing mark (Me)":     "Acme\u20dd",
+		"variation selector":      "Acme\ufe0f",
+		"variation selector 1":    "Acme\ufe00",
+		"variation selector supp": "Acme\U000e0100",
 		"non-breaking space":      "Acme Labs",
 		"ideographic space":       "Acme　Labs",
 		"em space":                "Acme Labs",

@@ -202,8 +202,8 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 	}
 
 	for name, body := range map[string]string{
-		"empty":       "",
-		"non jazzhr":  "<html><body>502 Bad Gateway</body></html>",
+		"empty":      "",
+		"non jazzhr": "<html><body>502 Bad Gateway</body></html>",
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := srctest.New(map[string]srctest.Reply{

@@ -52,13 +52,13 @@ func TestBoardFromURL(t *testing.T) {
 		"adzuna us":              {raw: "https://www.adzuna.com/details/123", known: true, ats: posting.Adzuna, token: "us"},
 		"adzuna gb":              {raw: "https://www.adzuna.co.uk/details/123", known: true, ats: posting.Adzuna, token: "gb"},
 		// Oracle HCM vanity host
-		"oracle vanity host":     {raw: "https://enterpriseplatform.dell.com/hcmUI/CandidateExperience/en/sites/CX/jobs?keyword=ml", known: true, ats: posting.OracleHCM, token: "dell/CX", host: "enterpriseplatform.dell.com", search: "ml"},
+		"oracle vanity host": {raw: "https://enterpriseplatform.dell.com/hcmUI/CandidateExperience/en/sites/CX/jobs?keyword=ml", known: true, ats: posting.OracleHCM, token: "dell/CX", host: "enterpriseplatform.dell.com", search: "ml"},
 		// JazzHR and classic iCIMS
-		"jazzhr":                 {raw: "https://brightvisiontechnologies.applytojob.com/apply/aGh6pP1Lol/ML-Systems-Engineer", known: true, ats: posting.JazzHR, token: "brightvisiontechnologies"},
-		"jazzhr www":             {raw: "https://www.applytojob.com/"},
-		"icims":                  {raw: "https://careers-simventions.icims.com/jobs/1650/ai-ml-engineer/job", known: true, ats: posting.ICIMS, token: "careers-simventions"},
-		"icims www":              {raw: "https://www.icims.com/"},
-		"icims login":            {raw: "https://login.icims.com/"},
+		"jazzhr":      {raw: "https://brightvisiontechnologies.applytojob.com/apply/aGh6pP1Lol/ML-Systems-Engineer", known: true, ats: posting.JazzHR, token: "brightvisiontechnologies"},
+		"jazzhr www":  {raw: "https://www.applytojob.com/"},
+		"icims":       {raw: "https://careers-simventions.icims.com/jobs/1650/ai-ml-engineer/job", known: true, ats: posting.ICIMS, token: "careers-simventions"},
+		"icims www":   {raw: "https://www.icims.com/"},
+		"icims login": {raw: "https://login.icims.com/"},
 		// A TalentBrew site is on the customer's own host and its token is the
 		// owner's choice, so, like Eightfold's, Jibe's and Avature's, its job
 		// page names no board.
