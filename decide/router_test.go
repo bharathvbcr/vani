@@ -228,6 +228,38 @@ func TestRouterAuthDisabledBeatsUnserved(t *testing.T) {
 	}
 }
 
+// A fallback that only declines (NotAsked/no_route) after an auth-disabled
+// backend must not replace the transient auth skip with a structural one; an
+// Answered fallback still wins.
+func TestRouterFallbackSkipKeepsAuth(t *testing.T) {
+	remote := &fakeBackend{name: "remote", serves: true, fn: func(context.Context, Question) (Answer, error) {
+		return Answer{}, ErrAuth
+	}}
+	local := &fakeBackend{name: "local", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		slots := map[string]SlotReading{}
+		for _, s := range q.Slots {
+			slots[s.Name] = SlotReading{Reading: NotAsked, Detail: "no_route"}
+		}
+		return Answer{Slots: slots}, nil
+	}}
+	r := NewRouter(remote, local)
+	ra, _ := r.Route(context.Background(), twoSlots()) // disables remote
+	if got := ra.Slots["a"]; got.Reading != Unavailable || got.Detail != "auth;backend=remote" {
+		t.Errorf("first call: a = %+v", got)
+	}
+	ra, _ = r.Route(context.Background(), twoSlots())
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.Detail != "auth;backend=remote" {
+		t.Errorf("disabled remote, declining local: a = %+v", got)
+	}
+
+	answered := NewRouter(remote, answering("local", map[string]string{"a": "a1", "b": "b1"}))
+	_, _ = answered.Route(context.Background(), twoSlots()) // disables remote
+	ra, _ = answered.Route(context.Background(), twoSlots())
+	if got := ra.Slots["a"]; got.Reading != Answered || got.Value != "a1" {
+		t.Errorf("disabled remote, answering local: a = %+v", got)
+	}
+}
+
 func TestRouterContainsBackendPanic(t *testing.T) {
 	p := &fakeBackend{name: "p", serves: true, fn: func(context.Context, Question) (Answer, error) { panic("boom") }}
 	good := answering("good", map[string]string{"a": "a1", "b": "b1"})

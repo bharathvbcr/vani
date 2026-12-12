@@ -246,8 +246,9 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 			rd, present := ans.Slots[s.Name]
 			rd = sanitize(s, rd, present)
 			// A backend that declined to ask (NotAsked) must not overwrite a
-			// more informative earlier reading.
-			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && prev.Reading != NotAsked {
+			// more informative earlier reading, nor an earlier transient auth
+			// skip (NotAsked/auth) with a structural one.
+			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && (prev.Reading != NotAsked || prev.Detail == "auth") {
 				still = append(still, s)
 				continue
 			}
