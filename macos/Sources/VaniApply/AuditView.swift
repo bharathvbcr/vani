@@ -138,6 +138,8 @@ private struct Cards: View {
                 Text(session.position).foregroundStyle(.secondary).monospacedDigit()
             }
             ProgressView(value: Double(session.answered), total: Double(max(session.picks.count, 1)))
+                .accessibilityLabel("Audit progress")
+                .accessibilityValue(session.position)
             if let card = model.card {
                 CardBody(card: card)
             } else if let err = model.cardError {
@@ -160,6 +162,8 @@ private struct Cards: View {
                     .keyboardShortcut(KeyEquivalent(v.shortcut), modifiers: [])
                     .controlSize(.large)
                     .disabled(model.card == nil || model.saving)
+                    .accessibilityLabel(v.title)
+                    .accessibilityHint("Shortcut: \(String(v.shortcut).uppercased())")
                 }
             }
             if let pending = model.pendingVerdict {
@@ -190,11 +194,15 @@ private struct ReasonRow: View {
                         Text("\(r.title)  \(String(r.shortcut))").frame(maxWidth: .infinity)
                     }
                     .keyboardShortcut(KeyEquivalent(r.shortcut), modifiers: [])
+                    .accessibilityLabel(r.title)
+                    .accessibilityHint("Shortcut: \(String(r.shortcut))")
                 }
                 Button("No reason") { Task { await model.giveReason(nil) } }
                     .keyboardShortcut(.return, modifiers: [])
+                    .accessibilityHint("Shortcut: Return")
                 Button("Cancel", role: .cancel) { model.cancelReason() }
                     .keyboardShortcut(.escape, modifiers: [])
+                    .accessibilityHint("Shortcut: Escape")
             }
             .disabled(model.saving)
         }

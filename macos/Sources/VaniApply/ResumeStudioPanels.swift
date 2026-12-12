@@ -90,6 +90,7 @@ struct ResumeCoveragePanel: View {
                 Button { Task { await editor.loadCoverage(force: true) } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless)
                     .help("Measure again.")
+                    .accessibilityLabel("Refresh coverage")
                     .accessibilityIdentifier("studio.coverage.refresh")
             }
             Text(verbatim: v.scopeLine).font(.caption).foregroundStyle(.secondary)

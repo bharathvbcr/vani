@@ -177,6 +177,20 @@ private struct RelevanceScatterOverlay: View {
                     .fill(.clear)
                     .contentShape(Rectangle())
                     .onTapGesture { loc in select(at: loc, geo: geo) }
+                    .focusable()
+                    .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .space]) { press in
+                        stepSelection(for: press.key)
+                    }
+                    .accessibilityLabel("Select role in scatter plot")
+                    .accessibilityValue(selectedSummary)
+                    .accessibilityHint("Use arrow keys to step through roles")
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: stepSelection(by: 1)
+                        case .decrement: stepSelection(by: -1)
+                        @unknown default: break
+                        }
+                    }
                 if let key = jobs.selection,
                    let selected = jobs.pageIndex.byKey[key],
                    let age = selected.ageDays,
@@ -222,6 +236,42 @@ private struct RelevanceScatterOverlay: View {
         }
         if let i = ChartHit.nearest(to: loc, among: placed) { jobs.selection = points[i].key }
     }
+
+    private var selectedSummary: String {
+        guard let key = jobs.selection, let selected = points.first(where: { $0.key == key }) else {
+            return "None selected"
+        }
+        return "\(selected.title), \(selected.company)"
+    }
+
+    private func stepSelection(for key: KeyEquivalent) -> KeyPress.Result {
+        guard !points.isEmpty else { return .ignored }
+        switch key {
+        case .rightArrow, .downArrow:
+            stepSelection(by: 1)
+            return .handled
+        case .leftArrow, .upArrow:
+            stepSelection(by: -1)
+            return .handled
+        case .return, .space:
+            if jobs.selection == nil || !points.contains(where: { $0.key == jobs.selection }) {
+                jobs.selection = points.first?.key
+            }
+            return .handled
+        default:
+            return .ignored
+        }
+    }
+
+    private func stepSelection(by delta: Int) {
+        guard !points.isEmpty else { return }
+        if let key = jobs.selection, let idx = points.firstIndex(where: { $0.key == key }) {
+            let next = (idx + delta + points.count) % points.count
+            jobs.selection = points[next].key
+        } else {
+            jobs.selection = delta >= 0 ? points.first?.key : points.last?.key
+        }
+    }
 }
 
 private struct FitBars: View {
@@ -261,35 +311,46 @@ struct LabeledBars: View {
         // VoiceOver elements per row.
         VStack(alignment: .leading, spacing: 5) {
             ForEach(rows) { row in
-                HStack(spacing: 6) {
-                    Text(verbatim: row.label)
-                        .font(.caption)
-                        .lineLimit(1)
-                        .frame(width: 104, alignment: .leading)
-                    GeometryReader { geo in
-                        HStack(spacing: 0) {
-                            ForEach(Array(row.segments.enumerated()), id: \.offset) { _, s in
-                                Rectangle().fill(s.color)
-                                    .frame(width: geo.size.width * CGFloat(s.n) / CGFloat(top))
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 2))
+                if let onTap {
+                    Button {
+                        onTap(row.id)
+                    } label: {
+                        barRowContent(row, top: top)
                     }
-                    .frame(height: 9)
-                    Text("\(row.total)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, alignment: .trailing)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(row.label): \(row.total)")
+                } else {
+                    barRowContent(row, top: top)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(row.label): \(row.total)")
                 }
-                .contentShape(Rectangle())
-                .onTapGesture { onTap?(row.id) }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(row.label): \(row.total)")
-                .accessibilityAddTraits(onTap == nil ? [] : .isButton)
-                .accessibilityAction { onTap?(row.id) }
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func barRowContent(_ row: BarRow, top: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: row.label)
+                .font(.caption)
+                .lineLimit(1)
+                .frame(width: 104, alignment: .leading)
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    ForEach(Array(row.segments.enumerated()), id: \.offset) { _, s in
+                        Rectangle().fill(s.color)
+                            .frame(width: geo.size.width * CGFloat(s.n) / CGFloat(top))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+            }
+            .frame(height: 9)
+            Text("\(row.total)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 28, alignment: .trailing)
+        }
+        .contentShape(Rectangle())
     }
 }
 

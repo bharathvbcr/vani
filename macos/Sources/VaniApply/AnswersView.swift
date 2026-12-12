@@ -34,6 +34,7 @@ struct AnswersView: View {
                 HStack(spacing: 6) {
                     if a.sensitivity == .selfID {
                         Text("•••••• self-identification").foregroundStyle(.secondary)
+                            .accessibilityLabel("Hidden self-identification answer")
                     } else {
                         Text(a.value.joined(separator: ", ")).lineLimit(2)
                     }
@@ -130,6 +131,7 @@ struct AnswerEditor: View {
                     .font(.body)
                     .frame(minHeight: 120)
                     .border(.separator)
+                    .accessibilityLabel(answer.kind.isChoice ? "Choices, one per line" : "Answer")
             }
             Text(caption).font(.caption).foregroundStyle(.secondary)
             HStack {
@@ -187,6 +189,7 @@ struct AddAnswerSheet: View {
             Text(kind.isChoice ? "Choices to pick, one per line (matched to the form's options)" : "Answer")
                 .font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $text).frame(minHeight: 100).border(.separator)
+                .accessibilityLabel(kind.isChoice ? "Choices, one per line" : "Answer")
             switch sensitivity {
             case .secret:
                 Label(EditError.secret.description, systemImage: "lock.fill").foregroundStyle(.red).font(.callout)

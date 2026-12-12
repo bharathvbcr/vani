@@ -138,6 +138,7 @@ private struct DoctorHeadline: View {
                         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
                     } label: { Image(systemName: "ellipsis.circle") }
                         .menuStyle(.borderlessButton).fixedSize()
+                        .accessibilityLabel("Report actions")
                 }
             }
             ForEach(DoctorPresentation.gaps(report), id: \.self) { gap in
@@ -186,7 +187,9 @@ struct DoctorConfirmSheet: View {
                     TextField("Budget", value: $doctor.budget, format: .currency(code: "USD").locale(Locale(identifier: "en_US")))
                         .frame(width: 100).monospacedDigit()
                         .accessibilityIdentifier("pipeline.doctor.budget")
-                    Stepper("", value: $doctor.budget, in: 0.25...DoctorClient.maxBudgetUSD, step: 0.25).labelsHidden()
+                    Stepper("", value: $doctor.budget, in: 0.25...DoctorClient.maxBudgetUSD, step: 0.25)
+                        .labelsHidden()
+                        .accessibilityLabel("Maximum budget")
                 }
                 Text("Vani refuses before sending anything when the worst case is over this or over what is left of today's LLM cap. It sends board ids, counts and log lines with secrets, your home folder and identifying words removed, and the sampled postings' titles and descriptions. Nothing about sponsorship is sent.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

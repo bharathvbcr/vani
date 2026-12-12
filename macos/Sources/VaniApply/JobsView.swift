@@ -870,6 +870,7 @@ private struct ActiveFiltersBar: View {
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
                             .help("Remove filter: \(chip.label)")
+                            .accessibilityLabel("Remove filter: \(chip.label)")
                         }
                         .font(.caption)
                         .padding(.horizontal, 7)
@@ -1362,8 +1363,10 @@ private struct JobList: View {
             Spacer()
             if let ledger = page.ledger {
                 // A count vani did not send is unknown, not zero postings.
+                let ledgerLabel = page.records.map { "Reading \(ledger) (\($0) postings)" } ?? "Reading \(ledger)"
                 Image(systemName: "externaldrive")
-                    .help(page.records.map { "Reading \(ledger) (\($0) postings)" } ?? "Reading \(ledger)")
+                    .help(ledgerLabel)
+                    .accessibilityLabel(ledgerLabel)
             }
         }
         .font(.caption)
@@ -1821,6 +1824,7 @@ private struct JobDetailContent: View {
                 .buttonStyle(.borderless)
                 .controlSize(.small)
                 .help("Copy job title")
+                .accessibilityLabel(copiedTitle ? "Copied job title" : "Copy job title")
             }
             Text(verbatim: [job.company, job.whereLabel ?? "", job.department ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                 .foregroundStyle(.secondary)
@@ -1915,6 +1919,7 @@ private struct JobDetailContent: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("More: Hide (⌘⌫), Copy Details (⇧⌘C), Copy Title, Description or Link, Share")
+            .accessibilityLabel("More actions")
         }
         .controlSize(.large)
     }
@@ -1982,6 +1987,7 @@ private struct JobDetailContent: View {
         }
         .buttonStyle(.bordered)
         .tint(active ? JobBadge.tint(for: mark) : nil)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     /// Relevance, priority and freshness, with what each rests on.

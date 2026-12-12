@@ -259,6 +259,7 @@ struct SettingsView: View {
             LabeledContent(label) {
                 HStack {
                     TextField("", text: $path, prompt: Text("default")).font(.body.monospaced())
+                        .accessibilityLabel(label)
                     Button("Choose…") {
                         let panel = NSOpenPanel()
                         panel.canChooseFiles = !directory
@@ -297,6 +298,7 @@ struct SettingsView: View {
                     }
                     HStack {
                         TextField("", text: $draft, prompt: Text(prompt))
+                            .accessibilityLabel("Add to \(label)")
                             .onSubmit(add)
                             .onChange(of: draft) { refused = nil }
                         Button("Add", action: add)
