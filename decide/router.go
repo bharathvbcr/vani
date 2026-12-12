@@ -208,10 +208,18 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 		if len(pending) == 0 || ctx.Err() != nil {
 			break
 		}
-		if r.isDisabled(i) || !b.Serves(q.Task) {
+		unserved := !b.Serves(q.Task)
+		disabled := r.isDisabled(i)
+		if unserved || disabled {
+			// An auth-disabled backend is a transient outage even when it also
+			// reports Serves=false (a rejected key turns Serves off): auth wins.
+			detail := "auth"
+			if unserved && !disabled {
+				detail = "not_served"
+			}
 			for _, s := range pending {
-				if _, has := final[s.Name]; !has {
-					final[s.Name] = SlotReading{Reading: NotAsked}
+				if prev, has := final[s.Name]; !has || (detail == "auth" && prev.Reading == NotAsked) {
+					final[s.Name] = SlotReading{Reading: NotAsked, Detail: detail}
 					owner[s.Name] = b.Name()
 				}
 			}
@@ -238,8 +246,9 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 			rd, present := ans.Slots[s.Name]
 			rd = sanitize(s, rd, present)
 			// A backend that declined to ask (NotAsked) must not overwrite a
-			// more informative earlier reading.
-			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && prev.Reading != NotAsked {
+			// more informative earlier reading, nor an earlier transient auth
+			// skip (NotAsked/auth) with a structural one.
+			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && (prev.Reading != NotAsked || prev.Detail == "auth") {
 				still = append(still, s)
 				continue
 			}

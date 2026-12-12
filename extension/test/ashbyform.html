@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vani Ashby form tests</title>
+  <style>
+    body { font: 13px system-ui, sans-serif; margin: 16px; color: #1f2937; }
+    pre { background: #f4f4f4; padding: 8px; border-radius: 4px; overflow: auto; }
+    .ashby-application-form { max-width: 680px; border: 1px solid #d1d5db; border-radius: 6px; padding: 16px; background: #fff; }
+    .field { margin: 12px 0; position: relative; }
+    .field > label, .field > .label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .field input[type=text], .field input[type=email], .field input[type=tel] { width: 100%; max-width: 440px; padding: 6px 8px; border: 1px solid #9ca3af; border-radius: 4px; box-sizing: border-box; }
+    .select__control { border: 1px solid #9ca3af; border-radius: 4px; padding: 4px 8px; max-width: 440px; background: #fff; }
+    .select__value-container { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+    .select__value-container input { border: none; outline: none; flex: 1; min-width: 120px; padding: 4px; }
+    .select__single-value { font-size: 13px; color: #111827; padding: 2px 4px; }
+    .select__multi-value { display: inline-flex; align-items: center; gap: 4px; background: #e0f2fe; color: #0369a1; border-radius: 12px; padding: 2px 8px; font-size: 12px; }
+    .select__multi-value__remove { border: none; background: transparent; cursor: pointer; font-weight: 700; color: #0369a1; padding: 0 2px; }
+    .ashby-listbox { border: 1px solid #9ca3af; border-radius: 4px; background: #fff; max-width: 440px; margin-top: 2px; box-shadow: 0 4px 10px rgba(0,0,0,0.08); }
+    .ashby-listbox [role=option] { padding: 6px 10px; cursor: pointer; }
+    .ashby-listbox [role=option]:hover, .ashby-listbox [role=option][aria-selected=true] { background: #eff6ff; }
+    .dropzone, .ashby-upload-widget { border: 1px dashed #6b7280; border-radius: 6px; padding: 10px 12px; max-width: 440px; background: #f9fafb; }
+    .file-preview { margin-top: 6px; padding: 4px 8px; background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 4px; display: inline-block; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+  </style>
+</head>
+<body>
+<h1>Vani Ashby form tests</h1>
+<pre id="results">running…</pre>
+<!--
+  Synthetic Ashby application form harness for offline browser regression tests (100% synthetic labels and neutral test values).
+  VERIFIED FROM CODEBASE (extension/src/portal.ts, extension/src/resume.ts, extension/src/formaudit.ts, extension/test/dom-runner.ts):
+    - Portal detection markers: [class*="ashby-application"] and [data-ashby-embed].
+    - Upload idioms: "Autofill from resume" dropzone (excluded by isResumeField), hidden Resume input inside .ashby-upload-widget
+      (display:none, aria-hidden="true", tabindex="-1"), and Cover Letter dropzone.
+    - Ashby submit rows may clear input.files after receiving a file (formaudit.ts:L26).
+  INFERRED / SYNTHETIC BEHAVIOR (not captured from a live Ashby tenant):
+    - React single-select combobox using .select__single-value + aria-controls listbox with click/ArrowDown/Escape/typeahead filtering.
+    - Multi-select pill input using .select__value-container--is-multi + .select__multi-value pill chips with remove buttons.
+    - Hidden negative-guardrail containers (inactive role="tabpanel" hidden, aria-hidden="true" section) holding required fields.
+  window.__mount(mode) renders the form in one of these deterministic modes:
+    clean        fresh Ashby form with immediate combobox/pill lists, resume upload (.file-preview), autofill parser box, and hidden guardrails;
+    typeahead    location combobox starts with an empty listbox until typed into (renders filtered options after 60 ms);
+    clear_input  resume upload renders .file-preview and clears input.value = "" (simulating immediate-upload clear);
+    existing     combobox already holds "Hybrid" and multi-select already holds pill "TypeScript".
+  The paired runner (test/ashbyform-runner.ts) drives real scanForm, fillAll, undoFill, and auditForm against this page.
+-->
+<div id="mount"></div>
+<script>
+window.__log = [];
+
+const LOCATIONS = ["Remote - US", "Hybrid - New York", "On-site - Austin"];
+const SKILLS = ["TypeScript", "Go", "Rust", "SQL"];
+
+window.__mount = (mode = "clean") => {
+  const mount = document.getElementById("mount");
+  mount.innerHTML = "";
+  window.__log.length = 0;
+
+  const form = document.createElement("form");
+  form.className = "ashby-application-form";
+  form.setAttribute("data-ashby-embed", "1");
+  form.setAttribute("action", "#");
+  form.innerHTML = `
+    <h2>Software Engineer — Example Cloud</h2>
+
+    <div class="field">
+      <div class="label">Autofill from resume</div>
+      <div class="dropzone" id="ashby-autofill-box" role="button" tabindex="0">
+        Drag and drop your resume here to autofill
+        <input id="ashby-autofill" name="autofill_resume" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="ashby-name">Full Name *</label>
+      <input id="ashby-name" name="full_name" type="text" autocomplete="name" required>
+    </div>
+
+    <div class="field">
+      <label for="ashby-email">Email *</label>
+      <input id="ashby-email" name="email" type="email" autocomplete="email" required>
+    </div>
+
+    <div class="field">
+      <label for="ashby-phone">Phone</label>
+      <input id="ashby-phone" name="phone" type="tel" autocomplete="tel">
+    </div>
+
+    <div class="field">
+      <label id="ashby-loc-label" for="ashby-loc">Work Location Preference *</label>
+      <div class="select__control">
+        <div class="select__value-container" id="ashby-loc-vc">
+          <input id="ashby-loc" name="work_location" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ashby-loc-list" aria-labelledby="ashby-loc-label" aria-required="true" autocomplete="off">
+        </div>
+      </div>
+      <div id="ashby-loc-list" class="ashby-listbox" role="listbox" hidden></div>
+    </div>
+
+    <div class="field">
+      <label id="ashby-skills-label" for="ashby-skills">Technical Skills</label>
+      <div class="select__control">
+        <div class="select__value-container select__value-container--is-multi" id="ashby-skills-vc">
+          <input id="ashby-skills" name="technical_skills" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ashby-skills-list" aria-labelledby="ashby-skills-label" autocomplete="off">
+        </div>
+      </div>
+      <div id="ashby-skills-list" class="ashby-listbox" role="listbox" aria-multiselectable="true" hidden></div>
+    </div>
+
+    <div class="field">
+      <div class="label">Resume *</div>
+      <div class="ashby-upload-widget" id="ashby-resume-box">
+        <button type="button" id="ashby-resume-btn">Upload File</button>
+        <input id="ashby-resume" name="resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+        <div id="ashby-resume-preview"></div>
+      </div>
+    </div>
+
+    <div class="field">
+      <div class="label">Cover Letter</div>
+      <div class="dropzone" id="ashby-cover-box" role="button" tabindex="0">
+        Drag and drop your cover letter here
+        <input id="ashby-cover" name="cover_letter" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+      </div>
+    </div>
+
+    <!-- Negative visibility guardrails: must never be scanned or flagged by auditForm -->
+    <div id="ashby-inactive-tab" role="tabpanel" hidden>
+      <div class="field">
+        <div class="label">Hidden Tab Resume</div>
+        <div class="ashby-upload-widget"><button type="button">Upload File</button><input id="ashby-neg-tab-file" type="file" required style="display:none"></div>
+      </div>
+      <div class="field">
+        <label for="ashby-neg-tab-text">Hidden Tab Answer</label>
+        <input id="ashby-neg-tab-text" type="text" required>
+      </div>
+    </div>
+    <div id="ashby-aria-hidden" aria-hidden="true">
+      <div class="field">
+        <div class="label">Aria Hidden Resume</div>
+        <button type="button">Upload</button>
+        <input id="ashby-neg-aria-file" type="file" required class="sr-only">
+      </div>
+    </div>
+
+    <button type="submit">Submit Application</button>
+  `;
+
+  mount.append(form);
+
+  // --- Single-select React combobox ---
+  const locInput = form.querySelector("#ashby-loc");
+  const locVc = form.querySelector("#ashby-loc-vc");
+  const locList = form.querySelector("#ashby-loc-list");
+  let selectedLoc = mode === "existing" ? "Hybrid - New York" : "";
+
+  const renderLocValue = () => {
+    const old = locVc.querySelector(".select__single-value");
+    if (old) old.remove();
+    if (selectedLoc) {
+      const sv = document.createElement("div");
+      sv.className = "select__single-value";
+      sv.textContent = selectedLoc;
+      locVc.insertBefore(sv, locInput);
+    }
+  };
+
+  const renderLocOptions = (query) => {
+    locList.innerHTML = "";
+    const q = (query || "").trim().toLowerCase();
+    if (mode === "typeahead" && q === "") return;
+    for (const opt of LOCATIONS) {
+      if (q && !opt.toLowerCase().includes(q)) continue;
+      const el = document.createElement("div");
+      el.setAttribute("role", "option");
+      el.setAttribute("aria-selected", String(opt === selectedLoc));
+      el.textContent = opt;
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        selectedLoc = opt;
+        locInput.value = "";
+        renderLocValue();
+        locList.hidden = true;
+        locInput.setAttribute("aria-expanded", "false");
+        window.__log.push("pick:loc:" + opt);
+      });
+      locList.append(el);
+    }
+  };
+
+  const openLoc = () => {
+    locList.hidden = false;
+    locInput.setAttribute("aria-expanded", "true");
+    renderLocOptions(locInput.value);
+  };
+  const closeLoc = () => {
+    locList.hidden = true;
+    locInput.setAttribute("aria-expanded", "false");
+  };
+
+  locInput.addEventListener("click", openLoc);
+  locInput.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); openLoc(); }
+    else if (e.key === "Escape") closeLoc();
+  });
+  let locTimer = null;
+  locInput.addEventListener("input", () => {
+    locList.hidden = false;
+    locInput.setAttribute("aria-expanded", "true");
+    if (locTimer) clearTimeout(locTimer);
+    if (mode === "typeahead") {
+      locList.innerHTML = "";
+      locTimer = setTimeout(() => renderLocOptions(locInput.value), 60);
+    } else {
+      renderLocOptions(locInput.value);
+    }
+  });
+  renderLocValue();
+
+  // --- Multi-select pill combobox ---
+  const skillsInput = form.querySelector("#ashby-skills");
+  const skillsVc = form.querySelector("#ashby-skills-vc");
+  const skillsList = form.querySelector("#ashby-skills-list");
+  const selectedSkills = mode === "existing" ? ["TypeScript"] : [];
+
+  const renderSkillPills = () => {
+    skillsVc.querySelectorAll(".select__multi-value").forEach(n => n.remove());
+    for (const sk of selectedSkills) {
+      const chip = document.createElement("div");
+      chip.className = "select__multi-value pill";
+      const lbl = document.createElement("span");
+      lbl.className = "select__multi-value__label";
+      lbl.textContent = sk;
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "select__multi-value__remove";
+      rm.setAttribute("aria-label", "Remove " + sk);
+      rm.textContent = "×";
+      rm.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = selectedSkills.indexOf(sk);
+        if (idx >= 0) selectedSkills.splice(idx, 1);
+        window.__log.push("remove:skill:" + sk);
+        renderSkillPills();
+        if (!skillsList.hidden) renderSkillOptions(skillsInput.value);
+      });
+      chip.append(lbl, rm);
+      skillsVc.insertBefore(chip, skillsInput);
+    }
+  };
+
+  const renderSkillOptions = (query) => {
+    skillsList.innerHTML = "";
+    const q = (query || "").trim().toLowerCase();
+    for (const sk of SKILLS) {
+      if (q && !sk.toLowerCase().includes(q)) continue;
+      const el = document.createElement("div");
+      el.setAttribute("role", "option");
+      const on = selectedSkills.includes(sk);
+      el.setAttribute("aria-selected", String(on));
+      el.textContent = sk;
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!selectedSkills.includes(sk)) {
+          selectedSkills.push(sk);
+          window.__log.push("pick:skill:" + sk);
+        }
+        skillsInput.value = "";
+        renderSkillPills();
+        renderSkillOptions("");
+      });
+      skillsList.append(el);
+    }
+  };
+
+  const openSkills = () => {
+    skillsList.hidden = false;
+    skillsInput.setAttribute("aria-expanded", "true");
+    renderSkillOptions(skillsInput.value);
+  };
+  const closeSkills = () => {
+    skillsList.hidden = true;
+    skillsInput.setAttribute("aria-expanded", "false");
+  };
+
+  skillsInput.addEventListener("click", openSkills);
+  skillsInput.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); openSkills(); }
+    else if (e.key === "Escape") closeSkills();
+  });
+  skillsInput.addEventListener("input", () => {
+    skillsList.hidden = false;
+    skillsInput.setAttribute("aria-expanded", "true");
+    renderSkillOptions(skillsInput.value);
+  });
+  renderSkillPills();
+
+  // --- Hidden upload inputs ---
+  const autofillInput = form.querySelector("#ashby-autofill");
+  autofillInput.addEventListener("change", () => {
+    window.__log.push("change:autofill:" + (autofillInput.files ? autofillInput.files.length : 0));
+  });
+
+  const resumeInput = form.querySelector("#ashby-resume");
+  const resumePreview = form.querySelector("#ashby-resume-preview");
+  resumeInput.addEventListener("change", () => {
+    const count = resumeInput.files ? resumeInput.files.length : 0;
+    window.__log.push("change:resume:" + count);
+    if (count > 0) {
+      const name = resumeInput.files[0].name;
+      resumePreview.innerHTML = "";
+      const p = document.createElement("div");
+      p.className = "file-preview";
+      p.textContent = name;
+      resumePreview.append(p);
+      if (mode === "clear_input") {
+        setTimeout(() => { resumeInput.value = ""; }, 20);
+      }
+    }
+  });
+};
+</script>
+<script>
+  // ?plain: the page alone for manual inspection; without it the in-page runner runs.
+  if (!location.search.includes("plain")) {
+    const s = document.createElement("script");
+    s.src = "../dist-test/ashbyform-runner.js";
+    document.body.append(s);
+  } else {
+    window.__mount("clean");
+    document.getElementById("results").textContent = "plain mode (manual inspection)";
+  }
+</script>
+</body>
+</html>

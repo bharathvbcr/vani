@@ -151,8 +151,10 @@ func placeFitOf(b, e *placeParse) placeFit {
 	if sb.nothing() || se.nothing() {
 		return placeUnnamed
 	}
-	if bs, es := remoteScopeKey(b.loc.RemoteScope), remoteScopeKey(e.loc.RemoteScope); bs != "" && es != "" && bs != es {
-		return placeConflict
+	if b.loc.RemoteScope != "" && e.loc.RemoteScope != "" {
+		if bs, es := remoteScopeKey(b.loc.RemoteScope), remoteScopeKey(e.loc.RemoteScope); bs != "" && es != "" && bs != es {
+			return placeConflict
+		}
 	}
 	if len(sb.countries) > 0 || len(se.countries) > 0 {
 		if sb.unknownCountry || se.unknownCountry || !sharesCountry(sb.countries, se.countries) {
@@ -179,6 +181,35 @@ func placeFitOf(b, e *placeParse) placeFit {
 		}
 	}
 	return placeSubset
+}
+
+// crossBoardPlaceFit is the directional place test for a same-company pair
+// across two different job boards (subject folding onto survivor). Unlike a
+// blind symmetric placeFitOf, it rejects folding whenever the subject
+// introduces a city or state absent from the survivor; reverse placeState
+// matching is allowed only when the survivor names no finer city and every
+// parsed place in the subject belongs to a state named by the survivor.
+func crossBoardPlaceFit(subject, survivor *placeParse) placeFit {
+	if fit := placeFitOf(subject, survivor); fit != placeConflict {
+		return fit
+	}
+	if len(subject.loc.Places) == 0 || len(survivor.loc.Places) == 0 {
+		return placeConflict
+	}
+	for i, p := range survivor.loc.Places {
+		if p.Area != "" || survivor.states[i] == "" {
+			return placeConflict
+		}
+	}
+	for _, st := range subject.states {
+		if st == "" || !slices.Contains(survivor.states, st) {
+			return placeConflict
+		}
+	}
+	if placeFitOf(survivor, subject) == placeState {
+		return placeState
+	}
+	return placeConflict
 }
 
 // minAreaRunes is the shortest area the area-text fit looks for.
@@ -312,30 +343,89 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 	return found, false
 }
 
+// placeNamesDistinctCity reports whether p already names a city in p.Area
+// distinct from stateName (a normalized US state name), rather than an empty
+// area, a country name, an unparsed hyphenated code, or stateName itself.
+func placeNamesDistinctCity(p location.Place, pState, stateName string) bool {
+	if p.Area == "" {
+		return false
+	}
+	if _, ok := location.CanonicalCountry(p.Area); ok {
+		return false
+	}
+	if p.State == "" && isHyphenCodeArea(p.Area, pState) {
+		// "US-NY-New York" names no city past its country, state code and
+		// state name; "NY-Buffalo-New York" names Buffalo.
+		code := strings.ToLower(pState)
+		for _, tok := range strings.Split(p.Area, "-") {
+			norm := location.NormArea(tok)
+			if norm == "" || norm == stateName || norm == code {
+				continue
+			}
+			if _, ok := location.CanonicalCountry(tok); ok {
+				continue
+			}
+			return true
+		}
+		return false
+	}
+	if strings.Contains(p.Area, ",") {
+		for _, part := range strings.Split(p.Area, ",") {
+			norm := location.NormArea(part)
+			if norm == "" || norm == stateName {
+				continue
+			}
+			if _, ok := location.CanonicalCountry(part); ok {
+				continue
+			}
+			return true
+		}
+		return false
+	}
+	return location.NormArea(p.Area) != stateName
+}
+
 // stateNamedWithCode reports whether y writes both the USPS code and the full
-// state name for state in the same place (in that place's Region, or in y.hay
-// when y has only one place), indicating the state name can stand for a city
-// of the same name (e.g. "United States - NY New York").
+// state name for state in the same place (in that place's Region, in an
+// unparsed hyphenated code Area, or in y.hay when y has only one place)
+// without already naming a distinct city in Area, indicating the state name
+// can stand for a city of the same name (e.g. "United States - NY New York"
+// or "US-NY-New York", but not "Buffalo, New York (NY)" or
+// "Albany, NY (New York) (HQ)").
 func stateNamedWithCode(y *placeParse, state, code, stateName string) bool {
 	codeWord, nameWord := " "+code+" ", " "+stateName+" "
 	for i, p := range y.loc.Places {
-		if y.states[i] != state || p.Region == "" {
+		if y.states[i] != state || placeNamesDistinctCity(p, state, stateName) {
 			continue
 		}
-		reg := " " + location.NormArea(p.Region) + " "
-		if strings.Contains(reg, codeWord) && strings.Contains(reg, nameWord) {
-			return true
+		if p.Region != "" {
+			reg := " " + location.NormArea(p.Region) + " "
+			if strings.Contains(reg, codeWord) && strings.Contains(reg, nameWord) {
+				return true
+			}
+		}
+		if p.State == "" && isHyphenCodeArea(p.Area, state) {
+			area := " " + location.NormArea(p.Area) + " "
+			if strings.Contains(area, codeWord) && strings.Contains(area, nameWord) {
+				return true
+			}
 		}
 	}
-	return len(y.loc.Places) == 1 && strings.Contains(y.hay, codeWord) && strings.Contains(y.hay, nameWord)
+	return len(y.loc.Places) == 1 && y.states[0] == state &&
+		!placeNamesDistinctCity(y.loc.Places[0], state, stateName) &&
+		strings.Contains(y.hay, codeWord) && strings.Contains(y.hay, nameWord)
 }
 
 // placeAccountsForArea reports whether parsed place q (with US state qState
 // from placeStateOf) legitimately accounts for normalized area ar, without
-// matching ar as a proper substring inside a longer parsed city name.
+// matching ar as a proper substring inside a longer parsed city name or
+// matching a repeated state name when q already names a distinct city.
 func placeAccountsForArea(q location.Place, qState, ar string) bool {
 	if location.NormArea(q.Area) == ar {
 		return true
+	}
+	if qState != "" && ar == location.NormArea(location.StateName(qState)) && placeNamesDistinctCity(q, qState, ar) {
+		return false
 	}
 	if strings.Contains(q.Area, ",") {
 		for _, part := range strings.Split(q.Area, ",") {

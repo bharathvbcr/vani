@@ -11,7 +11,7 @@ import (
 )
 
 func TestBadRows(t *testing.T) {
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			return New(reply(payload)).List(ctx, board())
 		},
@@ -26,9 +26,10 @@ func TestBadRows(t *testing.T) {
 			return "[" + strings.Join(rows, ",") + "]"
 		},
 		BadRows: map[string]string{
-			"empty title":   `{"id":"bad","name":"  ","url":"https://thirdchannel-inc.breezy.hr/p/bad"}`,
-			"off host":      `{"id":"bad","name":"Role","url":"https://evil.test/p/bad"}`,
-			"wrong company": `{"id":"bad","name":"Role","url":"https://thirdchannel-inc.breezy.hr/p/bad","company":{"friendly_id":"other-co"}}`,
+			"empty title":       `{"id":"bad","name":"  ","url":"https://thirdchannel-inc.breezy.hr/p/bad"}`,
+			"off host":          `{"id":"bad","name":"Role","url":"https://evil.test/p/bad"}`,
+			"wrong company":     `{"id":"bad","name":"Role","url":"https://thirdchannel-inc.breezy.hr/p/bad","company":{"friendly_id":"other-co"}}`,
+			"location a string": `{"id":"bad","name":"Role","url":"https://thirdchannel-inc.breezy.hr/p/bad","location":"Remote"}`,
 		},
 	})
 }

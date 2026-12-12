@@ -161,6 +161,10 @@ type NearDupOptions struct {
 	// Deadline bounds the stage; zero is NearDupDeadline, and a negative value
 	// is an already-expired deadline (for tests).
 	Deadline time.Duration
+	// SkipRepair skips the wrong-way fold repair pass at the start of
+	// AnnotateNearDuplicates. Set this when the caller already ran
+	// RepairWrongWayFolds before reading owner-work state.
+	SkipRepair bool
 }
 
 // NearDupReport says what one stage did, and how much of the ledger it read.
@@ -432,6 +436,24 @@ type dupRec struct {
 	subj        subjKind    // what the stage may do to it (subjectOf)
 	srcDesc     string      // sourceDesc: SourceText cached without shingling
 	srcDescDone bool
+	modes       uint8 // workModes: the title's explicit work-mode bits
+	modesDone   bool
+}
+
+// workModes returns titleWorkModes of the posting's title, read once. Only
+// called from the decide phase, like sourceDesc.
+func (d *dupRec) workModes() uint8 {
+	if !d.modesDone {
+		d.modes = titleWorkModes(d.rec.Posting.Title)
+		d.modesDone = true
+	}
+	return d.modes
+}
+
+// conflictingModes reports whether a and b state explicit, mutually exclusive
+// work modes (conflictingWorkMode over the cached bits).
+func conflictingModes(a, b *dupRec) bool {
+	return workModesConflict(a.workModes(), b.workModes())
 }
 
 // sourceDesc returns srcutil.SourceText(d.rec.Posting.Description) without
@@ -546,11 +568,16 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	setupStart := time.Now()
 
 	all := led.All()
-	repaired, repairedN, err := repairWrongWayFolds(ctx, led, all, now, opt)
-	rep.WrongWayRepaired = repairedN
-	rep.Written += repairedN
-	if err != nil {
-		return rep, err
+	var repaired map[posting.Key]ledger.Record
+	if !opt.SkipRepair {
+		var repairedN int
+		var err error
+		repaired, repairedN, err = repairWrongWayFolds(ctx, led, all, now, opt)
+		rep.WrongWayRepaired = repairedN
+		rep.Written += repairedN
+		if err != nil {
+			return rep, err
+		}
 	}
 
 	// Every open posting is indexed: it can be a survivor. Which of them the
@@ -1053,7 +1080,10 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// candidates. "Staff" vs "Senior Staff", "(Federal)" vs "(SLED)" and
 			// "(Summer 2027)" vs "(Winter 2027)" share a templated JD but are
 			// different jobs, so they stay candidates.
-			sameRole := a.role == b.role
+			// roleTitle strips work-mode tags, so an explicit "Remote" against
+			// an explicit "Onsite" is a different job on every path.
+			modesConflict := conflictingModes(a, b)
+			sameRole := a.role == b.role && !modesConflict
 			// The place test is equality, except for a job board's copy of an
 			// employer's posting (onto) or a same-company pair across two
 			// different job boards (crossBoard), where places that do not
@@ -1062,7 +1092,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			onto := a.tier == tierJobBoard && b.tier == tierEmployer
 			crossBoard := a.tier == tierJobBoard && b.tier == tierJobBoard && a.rec.Key.ATS() != b.rec.Key.ATS()
 			widenPair := onto || crossBoard
-			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole
+			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole && !modesConflict
 			samePlace := a.loc == b.loc
 			fit, fitRead := placeEqual, false
 			placeFits := func() bool {
@@ -1073,7 +1103,11 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					return false
 				}
 				if !fitRead {
-					fit = placeFitOf(a.place(), b.place())
+					if crossBoard {
+						fit = crossBoardPlaceFit(a.place(), b.place())
+					} else {
+						fit = placeFitOf(a.place(), b.place())
+					}
 					fitRead = true
 				}
 				return fit != placeConflict
@@ -1182,55 +1216,85 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	// or related-company duplicate yet, search the bounded (role, country)
 	// rare-shingle index over employer postings under unrelated company names.
 	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
+		// Index preparation stops on a cancelled caller always, and on the
+		// stage deadline except for the newest posting, which keeps its
+		// deadline exemption (see decide's doc): its index work is bounded by
+		// the role's employer postings, one bottom-K pass each.
 		stop := func() bool {
-			if newest {
-				return d.pctx.Err() != nil
-			}
-			return d.expired()
+			return d.pctx.Err() != nil || !newest && d.expired()
 		}
 		if !d.agencyIndex.ensureRole(a.role, d.recs, stop) {
 			d.cut = true
 			return false
 		}
-		for _, tm := range agencyMatches(a, i, d.recs, d.agencyIndex) {
-			if !d.decide(tm.j, false) {
-				if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
-					d.cut = true
-					return false
-				}
-			}
-			if d.out[tm.j].demoted {
-				continue
-			}
-			b := d.recs[tm.j]
-			if a.role != b.role {
-				continue
-			}
-			fit := placeFitOf(a.place(), b.place())
-			if fit == placeConflict {
-				continue
-			}
-			a.text()
-			b.text()
-			if a.shingle == nil || b.shingle == nil {
-				skipped++
-				continue
-			}
-			compared++
-			m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), widen: widenAgency}
-			if a.loc != b.loc {
-				m.widened = true
-				if placeFitWidens(fit) {
-					m.widen |= widenPlace
-				}
-			}
-			if m.score < NearDupDuplicate {
-				if m.contain = containment(a, b); m.contain < NearDupDuplicate {
+		var tried map[int]bool
+		scoreAgency := func(cands []dupMatch, recordTried bool) bool {
+			for _, tm := range cands {
+				if tried[tm.j] {
 					continue
 				}
-				m.widen |= widenText
+				if recordTried {
+					if tried == nil {
+						tried = map[int]bool{}
+					}
+					tried[tm.j] = true
+				}
+				if !d.decide(tm.j, false) {
+					if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
+						d.cut = true
+						return false
+					}
+				}
+				if d.out[tm.j].demoted {
+					continue
+				}
+				b := d.recs[tm.j]
+				if a.role != b.role || conflictingModes(a, b) {
+					continue
+				}
+				fit := placeFitOf(a.place(), b.place())
+				if fit == placeConflict {
+					continue
+				}
+				a.text()
+				b.text()
+				if a.shingle == nil || b.shingle == nil {
+					skipped++
+					continue
+				}
+				compared++
+				m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), widen: widenAgency}
+				if a.loc != b.loc {
+					m.widened = true
+					if placeFitWidens(fit) {
+						m.widen |= widenPlace
+					}
+				}
+				if m.score < NearDupDuplicate {
+					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
+						continue
+					}
+					if m.contain = agencyContainment(a, b); m.contain < NearDupDuplicate {
+						continue
+					}
+					m.widen |= widenText
+				}
+				addDup(m)
 			}
-			addDup(m)
+			return true
+		}
+		canRetry := len(a.rec.Posting.Description) > textsim.DefaultMaxBytes
+		if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes, nil), canRetry) {
+			return false
+		}
+		// If the board posting wraps an employer posting past the 4 KiB window
+		// and the first-window pass yielded no duplicate, retry once over the
+		// bounded full text. Candidates the first pass already scored are left
+		// out before the candidate cap, so they cannot crowd out new ones.
+		if !haveDup && canRetry {
+			if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, tried), false) {
+				return false
+			}
 		}
 	}
 	if newest && d.pctx.Err() != nil || !newest && d.expired() {
@@ -1265,7 +1329,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		case d.opt.Protected != nil && d.opt.Protected(a.rec.Key):
 			protected = true
 		case digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key):
-			if d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
+			if digestedBoard && d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
 				carriedOver = true
 			} else {
 				protected = true
@@ -1871,14 +1935,16 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, 
 		exactRole := a.role != "" && a.role == b.role
 		normRole := onto && !exactRole && a.normRole != "" && a.normRole == b.normRole
 		// Place: an exact looseLocation ranks ahead of a non-conflicting
-		// directional placeFitOf for job-board-onto-employer or cross-board
-		// pairs, which ranks ahead of any other place, all under exactRole
+		// place fit for job-board-onto-employer or cross-board pairs,
+		// which ranks ahead of any other place, all under exactRole
 		// then normRole.
 		pri := 0
 		switch {
 		case a.loc == b.loc:
 			pri = 2
-		case (onto || crossBoard) && placeFitOf(a.place(), b.place()) != placeConflict:
+		case onto && placeFitOf(a.place(), b.place()) != placeConflict:
+			pri = 1
+		case crossBoard && crossBoardPlaceFit(a.place(), b.place()) != placeConflict:
 			pri = 1
 		}
 		if exactRole {
