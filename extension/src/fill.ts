@@ -17,7 +17,8 @@ import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
 import { noteVaniAttach } from "./formaudit";
-import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
+import { UPLOAD_CONFIRM_MS, uploadWaitMs, uploadWidget } from "./wdupload";
+import { getUploadAdapter } from "./uploadadapters";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
@@ -1691,8 +1692,8 @@ function hasValue(ref: FieldRef): boolean {
   const k = ref.info.kind;
   if (k === "radio" || (k === "checkbox" && ref.els.length > 1)) return ref.els.some(e => (e as HTMLInputElement).checked);
   if (k === "checkbox") return (first as HTMLInputElement).checked;
-  // A Workday widget shows its file as an item, and may have emptied the input once it had it.
-  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0 || uploadItems(first) > 0;
+  // An ATS upload widget may show its file as an item and empty the input once it has it.
+  if (k === "file") return getUploadAdapter(first).verifyAttachment(first);
   return ((first as HTMLInputElement).value ?? "") !== "";
 }
 
@@ -2386,12 +2387,15 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
   return { label, filled: true, review: true };
 }
 
+/** Short probe window on non-alwaysAsync portals to detect spinners, cleared inputs, or error banners. */
+const ASYNC_PROBE_MS = 120;
+
 /**
- * Put a file into an input through DataTransfer, the way a drop does, and read it back. "refused": the page dropped it.
- * A Workday upload widget takes the file as a request to its server and may empty the input, so there the input proves nothing: the
- * send is "taken" when the widget shows it (wdupload.uploadChanged, within the wait, which ends by opts.until and is off the rounds'
- * clock), "refused" when the page emptied the input and showed nothing new, and otherwise "unconfirmed": it was sent, so it is for the
- * person to check and is never sent again (wdupload.uploadWasSent).
+ * Put a file into an input through DataTransfer, the way a drop does, and verify it through the active
+ * portal UploadAdapter. "refused": the page dropped it or showed an upload error banner. "taken": the
+ * adapter confirmed the uploaded item (or a synchronous form kept el.files intact with no async activity).
+ * "unconfirmed": sent to an async widget whose confirmation did not arrive before the bounded wait expired,
+ * so it is flagged for review and protected from duplicate sends.
  */
 async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, opts: FillOptions): Promise<"taken" | "unconfirmed" | "refused"> {
   const w = winOf(el);
@@ -2404,21 +2408,103 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   }
   const got = el.files?.[0];
   if (el.files?.length !== 1 || !got || got.name !== name || got.size !== bytes.length) return "refused";
-  const widget = uploadRoot(el);
-  const before = widget ? uploadSnapshot(widget) : null;
+  const expected = { name, size: bytes.length };
+  const adapter = getUploadAdapter(el);
+  const before = adapter.snapshot(el);
   fire(el, "input");
   fire(el, "change");
-  if (!widget || !before) return "taken";
-  noteUploadSent(el);
-  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now()), el.ownerDocument);
-  if (await (opts.excluding ? opts.excluding(wait) : wait)) return "taken";
+
   const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
-  if (kept() === 0) { forgetUploadSent(el); return "refused"; }
+  if (!before.container) {
+    if (kept() === 0) return "refused";
+    adapter.noteSent(el, expected, false);
+    return "taken";
+  }
+
+  const runWait = <T>(p: Promise<T>): Promise<T> => (opts.excluding ? opts.excluding(p) : p);
+  const budget = (): number => uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now());
+  const containerOf = (): Element | null =>
+    before.container && before.container.isConnected !== false ? before.container : adapter.resolveContainer(el);
+
+  if (adapter.detectError(el, containerOf(), before) !== null) {
+    adapter.forgetSent(el);
+    return "refused";
+  }
+  if (!adapter.isPending(el, containerOf()) && adapter.hasConfirmed(el, before, expected)) {
+    adapter.noteSent(el, expected, true);
+    return "taken";
+  }
+
+  if (!adapter.alwaysAsync) {
+    const probeMs = Math.min(ASYNC_PROBE_MS, budget());
+    if (probeMs > 0 && !adapter.isPending(el, containerOf()) && kept() > 0) {
+      await runWait(waitFor(() => {
+        const root = containerOf();
+        if (!root) return true;
+        return (
+          adapter.detectError(el, root, before) !== null ||
+          adapter.isPending(el, root) ||
+          adapter.hasConfirmed(el, before, expected) ||
+          kept() === 0
+        );
+      }, probeMs, el.ownerDocument));
+    }
+    const root = containerOf();
+    if (adapter.detectError(el, root, before) !== null) {
+      adapter.forgetSent(el);
+      return "refused";
+    }
+    if (!adapter.isPending(el, root) && adapter.hasConfirmed(el, before, expected)) {
+      adapter.noteSent(el, expected, true);
+      return "taken";
+    }
+    if (!adapter.isPending(el, root) && kept() > 0) {
+      const cur = el.files?.[0];
+      if (cur && cur.name === name && cur.size === bytes.length) {
+        adapter.noteSent(el, expected, false);
+        return "taken";
+      }
+    }
+  }
+
+  adapter.noteSent(el, expected, true);
+
+  let rejected = false;
+  let confirmed = false;
+  const wait = waitFor(() => {
+    const root = containerOf();
+    if (!root) return false;
+    if (adapter.detectError(el, root, before) !== null) {
+      rejected = true;
+      return true;
+    }
+    if (adapter.isPending(el, root)) return false;
+    if (adapter.hasConfirmed(el, before, expected)) {
+      confirmed = true;
+      return true;
+    }
+    return false;
+  }, budget(), el.ownerDocument);
+  await runWait(wait);
+
+  const finalRoot = containerOf();
+  if (rejected || adapter.detectError(el, finalRoot, before) !== null) {
+    adapter.forgetSent(el);
+    return "refused";
+  }
+  if (confirmed || (!adapter.isPending(el, finalRoot) && adapter.hasConfirmed(el, before, expected))) {
+    return "taken";
+  }
+  if (kept() === 0) {
+    adapter.forgetSent(el);
+    return "refused";
+  }
   return "unconfirmed";
 }
 
-/** A Workday widget that shows a file, or was sent one, keeps it, overwrite or not: a second attach there uploads a second file. */
-const holdsFile = (ref: FieldRef, el: HTMLInputElement, opts: FillOptions): boolean => uploadWasSent(el) || uploadItems(el) > 0 || (!opts.overwrite && hasValue(ref));
+/** An upload widget that shows a file, or was sent one, keeps it, overwrite or not: a second attach would upload a second file. */
+const holdsFile = (ref: FieldRef, el: HTMLInputElement, opts: FillOptions): boolean =>
+  getUploadAdapter(el).holdsAttachment(el) || (!opts.overwrite && hasValue(ref));
 
 /**
  * Put the chosen resume into a file input and read it back: a page that drops the file is "refused", never "filled". Outlined yellow,
@@ -2433,7 +2519,7 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  if (uploadWasSent(el) || uploadItems(el) > 0) return { label, filled: false, reason: "has_value" }; // one appeared while the file was fetched
+  if (getUploadAdapter(el).holdsAttachment(el)) return { label, filled: false, reason: "has_value" }; // one appeared while the file was fetched
   const res = await putFile(el, r.name, r.bytes, opts);
   if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
@@ -2458,7 +2544,7 @@ async function attachCover(ref: FieldRef, get: () => Promise<CoverFetch>, opts: 
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
   if (!r.hasPDF || r.bytes.length === 0) return { label, filled: false, reason: "no_cover", detail: NO_PDF };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  if (uploadWasSent(el) || uploadItems(el) > 0) return { label, filled: false, reason: "has_value" };
+  if (getUploadAdapter(el).holdsAttachment(el)) return { label, filled: false, reason: "has_value" };
   const res = await putFile(el, r.name, r.bytes, opts);
   if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);

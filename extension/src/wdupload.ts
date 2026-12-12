@@ -82,9 +82,24 @@ export function noteUploadSent(el: Element): void {
   sent.set(k.key, { page: k.page, saw: false });
 }
 
-/** Forget every record (a test starting a new page). */
+const resetListeners: Array<() => void> = [];
+let resetting = false;
+
+/** Register a callback invoked whenever resetUploadsSent() runs. */
+export function onUploadsReset(fn: () => void): void {
+  if (!resetListeners.includes(fn)) resetListeners.push(fn);
+}
+
+/** Forget every record (a test starting a new page or an SPA route change). */
 export function resetUploadsSent(): void {
   sent.clear();
+  if (resetting) return;
+  resetting = true;
+  try {
+    for (const fn of resetListeners) fn();
+  } finally {
+    resetting = false;
+  }
 }
 
 export function forgetUploadSent(el: Element): void {

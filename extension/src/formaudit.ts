@@ -2,6 +2,7 @@
 // Allows applicants to immediately spot what is missing before submitting and jump to it.
 import type { FieldRef } from "./extract";
 import { overLimit } from "./guards";
+import { getUploadAdapter } from "./uploadadapters";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -29,9 +30,15 @@ export interface FormAuditReport {
 // attach, are remembered per page: by the element, and by the field's name and automation id for a widget that
 // re-renders its input. A change with no file forgets the field, as the owner removing it does.
 const MAX_UPLOAD_FIELDS = 128;
-const uploadedEls = new WeakSet<Element>();
+let uploadedEls = new WeakSet<Element>();
 const uploadedFields = new Set<string>();
 const watchedDocs = new WeakSet<Document>();
+
+/** Clear all page-scoped upload audit memory (invoked on SPA route changes). */
+export function resetFormAuditUploads(): void {
+  uploadedFields.clear();
+  uploadedEls = new WeakSet<Element>();
+}
 
 /** The field's identity as FieldInfo has it (extract.ts: name or id, and the automation id); null when it has neither. */
 function fieldIdentity(name: string, automationId: string): string | null {
@@ -113,19 +120,18 @@ export function hasValue(ref: FieldRef): boolean {
     const input = el as HTMLInputElement;
     if (input.files && input.files.length > 0) return true;
     if (el.getAttribute("data-file-attached")) return true;
-    if (uploadedEls.has(el)) return true;
     const id = fieldIdentity(ref.info.name, ref.info.automationId);
-    if (id !== null && uploadedFields.has(id)) return true;
-    // Check if immediate container shows an uploaded file pill / preview
-    const container = typeof el.closest === "function"
-      ? (el.closest(".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']") ?? el.parentElement)
-      : el.parentElement;
-    if (container) {
-      const otherInputs = container.querySelectorAll("input[type='file']");
-      if (otherInputs.length <= 1 && container.querySelector(".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']")) {
-        return true;
-      }
+    const adapter = getUploadAdapter(el);
+    if (adapter.itemCount(el) > 0) return true;
+    if (adapter.wasDeleted(el)) {
+      uploadedEls.delete(el);
+      if (id !== null) uploadedFields.delete(id);
+      return false;
     }
+    if (adapter.detectError(el) !== null) return false;
+    if (adapter.wasSent(el)) return true;
+    if (uploadedEls.has(el)) return true;
+    if (id !== null && uploadedFields.has(id)) return true;
     return false;
   }
 

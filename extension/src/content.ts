@@ -12,7 +12,8 @@
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
-import { uploadItems, uploadRoot } from "./wdupload";
+import { getUploadAdapter, parseVaniFileMark } from "./uploadadapters";
+import { resetPageUploadState } from "./uploadlifecycle";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, loadReviewContacts, readChoice, readGet } from "./contacts";
@@ -2643,13 +2644,13 @@ function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
       continue;
     }
     const mark = el.getAttribute("data-vani-file");
-    if (mark !== null && ref.info.kind === "file") {
-      const [name, size] = mark.split("\t");
-      // A Workday widget takes the file and may empty its input: it holds the file while the widget shows an item.
-      const f = (el as HTMLInputElement).files?.[0];
-      if (uploadRoot(el)) { out.push({ label: ref.info.label, held: uploadItems(el) > 0 || (!!f && f.name === name && String(f.size) === size) }); continue; }
-      out.push({ label: ref.info.label, held: !!f && f.name === name && String(f.size) === size });
-      continue;
+    if (ref.info.kind === "file") {
+      const adapter = getUploadAdapter(el);
+      const expected = parseVaniFileMark(mark) ?? adapter.sentFile(el);
+      if (mark !== null || expected !== null) {
+        out.push({ label: ref.info.label, held: adapter.verifyAttachment(el, expected ?? undefined) });
+        continue;
+      }
     }
     const status = writeStatus(el, readRefValue(ref));
     if (status === "none") continue;
@@ -2663,9 +2664,10 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
   if (required.length === 0) return "absent";
   const got = await coverForThisJob();
   if (!got.ok || !got.hasPDF) return "missing";
+  const expected = { name: got.name, size: got.bytes.length };
   const ok = required.every(r => {
-    const f = (r.els[0] as HTMLInputElement | undefined)?.files?.[0];
-    return !!f && f.name === got.name && f.size === got.bytes.length;
+    const el = r.els[0];
+    return !!el && getUploadAdapter(el).verifyAttachment(el, expected);
   });
   return ok ? "attached" : "missing";
 }
@@ -2754,6 +2756,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
     onStep: reason => {
       if (reason === "route change") {
+        resetPageUploadState();
         panelDismissed = false; // a new page: a panel the owner closed may come back
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
