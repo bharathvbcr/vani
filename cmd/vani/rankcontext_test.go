@@ -422,7 +422,7 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 		if got := keysOf(todo); !slices.Equal(got, []string{"gh:a:1", "gh:a:2"}) {
 			t.Errorf("orderNotesDrain fallback order = %v", got)
 		}
-		if !strings.Contains(drainWarn.String(), "ranking marks unavailable") {
+		if !strings.Contains(drainWarn.String(), "marks unreadable") {
 			t.Errorf("expected marks warning, got %q", drainWarn.String())
 		}
 

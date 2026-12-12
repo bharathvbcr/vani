@@ -131,7 +131,7 @@ func readMarksForRanking(stateDir string, warnf func(string, ...any)) map[postin
 	mk, err := marks.ReadMarks(marks.Dir(stateDir))
 	if err != nil {
 		if warnf != nil {
-			warnf("ranking marks unavailable: %s", oneLine(err.Error(), 200))
+			warnf("ranking: marks unreadable, continuing without marks: %s", oneLine(err.Error(), 200))
 		}
 		return nil
 	}
@@ -148,7 +148,7 @@ func readMarkEntriesForRanking(stateDir string, warnf func(string, ...any)) map[
 	m, err := marks.Read(marks.Dir(stateDir))
 	if err != nil {
 		if warnf != nil {
-			warnf("ranking marks unavailable: %s", oneLine(err.Error(), 200))
+			warnf("ranking: marks unreadable, continuing without marks: %s", oneLine(err.Error(), 200))
 		}
 		return nil
 	}
