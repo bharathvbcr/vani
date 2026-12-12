@@ -192,7 +192,7 @@ func embedLabelled(ctx context.Context, cfg config.Config, stateDir string, recs
 		notes = append(notes, "the judged postings could not be pinned in the vector log's live set: "+oneLine(err.Error(), 200))
 	}
 	if len(docs) > 0 {
-		_, ranks := warmRanked(recs, mk, cfg)
+		_, ranks := warmRankedWith(recs, mk, cfg, stateDir, nil)
 		rep = warmSemanticWith(ctx, cfg, stateDir, docs, ranks, len(docs))
 	} else {
 		rep.Ran = true

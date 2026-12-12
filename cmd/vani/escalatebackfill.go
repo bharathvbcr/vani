@@ -192,7 +192,7 @@ func (w *wired) runEscalateBackfill(ctx context.Context, runner *pipeline.Runner
 		note = "the Jobs marks could not be read: " + oneLine(err.Error(), maxStageNote)
 		mk = nil
 	}
-	todo, _ := warmRecords(w.led.All(), mk, warmOrder(cfg)...)
+	todo, _ := warmRecords(w.led.All(), mk, warmOrderWith(cfg, w.stateDir, mk, w.warnf)...)
 	kept := todo[:0:0]
 	for _, r := range todo {
 		// Only kept postings: a closed one's last event day is what the digest footer counts.

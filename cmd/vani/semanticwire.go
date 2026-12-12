@@ -643,13 +643,42 @@ func notRun(rep semanticReport, why string, err error) semanticReport {
 }
 
 // warmOrder is the order a warm embeds in, for a cfg: the best Score first
-// (jobinsight.Score with no semantic reading, the rank context the advance
+// (RankContext.ScoreOf with no semantic reading, the rank context the advance
 // phase and kbmatch's candidates use, so the posting most worth reading is
 // scored first), freshness as the tiebreak. Order only (Rule 7): a warm that
 // the budget cuts short leaves the lowest-ranked postings for the next one.
 func warmOrder(cfg config.Config) []orderOption {
+	return warmOrderWith(cfg, "", nil, nil)
+}
+
+// warmOrderWith is warmOrder with loaded marks and stateDir-backed lookups
+// (kbmatch, manual readings) and bounded warnings routed to warnf when non-nil.
+func warmOrderWith(cfg config.Config, stateDir string, mk map[posting.Key]marks.Mark, warnf func(string, ...any)) []orderOption {
 	rules, titleRank := rankRules(cfg)
-	return []orderOption{withWarmPriority(), withAgeNeutral(jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies)), withRank(rules, titleRank), withEscalation(rankEscalateBelowP(cfg))}
+	weights, _, weightsWarn := rankWeights(cfg)
+	if weightsWarn != "" && warnf != nil {
+		warnf("warm order: %s", weightsWarn)
+	}
+	opts := []orderOption{
+		withWarmPriority(),
+		withAgeNeutral(jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies)),
+		withRank(rules, titleRank),
+		withEscalation(rankEscalateBelowP(cfg)),
+		withRankWeights(weights),
+		withMarks(mk),
+	}
+	if stateDir != "" {
+		kb, kbWarn := kbmatchLookup(cfg, stateDir)
+		if kbWarn != "" && warnf != nil {
+			warnf("warm order: %s", kbWarn)
+		}
+		manual, manualWarn := manualLookup(stateDir)
+		if manualWarn != "" && warnf != nil {
+			warnf("warm order: %s", manualWarn)
+		}
+		opts = append(opts, withKBMatch(kb), withManual(manual))
+	}
+	return opts
 }
 
 // warmDocs are the postings the Jobs views can list (kept, or marked). With no
@@ -673,7 +702,10 @@ func warmRecords(recs []ledger.Record, mk map[posting.Key]marks.Mark, opts ...or
 			todo = append(todo, r)
 		}
 	}
-	scores := orderAdvance(todo, recs, nil, opts...)
+	allOpts := make([]orderOption, 0, len(opts)+1)
+	allOpts = append(allOpts, withMarks(mk))
+	allOpts = append(allOpts, opts...)
+	scores := orderAdvance(todo, recs, nil, allOpts...)
 	return todo, scores
 }
 
@@ -681,7 +713,13 @@ func warmRecords(recs []ledger.Record, mk map[posting.Key]marks.Mark, opts ...or
 // chunk-vector log keeps their vectors by: the same Score that ordered them, so
 // what a warm embeds first is what a full log evicts last.
 func warmRanked(recs []ledger.Record, mk map[posting.Key]marks.Mark, cfg config.Config) ([]semantic.Doc, map[string]float64) {
-	todo, scores := warmRecords(recs, mk, warmOrder(cfg)...)
+	return warmRankedWith(recs, mk, cfg, "", nil)
+}
+
+// warmRankedWith is warmRanked with stateDir-backed lookups (kbmatch, manual
+// readings) and bounded warnings routed to warnf when non-nil.
+func warmRankedWith(recs []ledger.Record, mk map[posting.Key]marks.Mark, cfg config.Config, stateDir string, warnf func(string, ...any)) ([]semantic.Doc, map[string]float64) {
+	todo, scores := warmRecords(recs, mk, warmOrderWith(cfg, stateDir, mk, warnf)...)
 	return recordDocs(todo), vectorRanks(todo, scores)
 }
 
@@ -733,7 +771,7 @@ func openScoreCache(emb semantic.Embedder, p semantic.Profile, dir string) (m *s
 // owner's knowledge base and caches the scores under stateDir. It never returns
 // an error: whatever stopped it is in the report.
 func warmSemantic(ctx context.Context, cfg config.Config, stateDir string, recs []ledger.Record, mk map[posting.Key]marks.Mark, max int) semanticReport {
-	docs, ranks := warmRanked(recs, mk, cfg)
+	docs, ranks := warmRankedWith(recs, mk, cfg, stateDir, nil)
 	return warmSemanticWith(ctx, cfg, stateDir, docs, ranks, max)
 }
 
@@ -820,16 +858,16 @@ func postAdvanceBudget(limit int, pre *semanticReport) int {
 }
 
 // preAdvanceDocs are the live postings the title rule would not drop: the ones
-// the advance phase may hand to the decision model. They go freshest first, or
-// by warmOrder's opts best Score first.
-func preAdvanceDocs(recs []ledger.Record, drop func(ledger.Record) bool, opts ...orderOption) []semantic.Doc {
+// the advance phase may hand to the decision model. They go by rank (titleRank)
+// and opts (warmOrder's Score order, usFirst), freshest first on ties.
+func preAdvanceDocs(recs []ledger.Record, drop func(ledger.Record) bool, rank func(posting.Posting) int, opts ...orderOption) []semantic.Doc {
 	var todo []ledger.Record
 	for _, r := range recs {
 		if r.Status == posting.Live && (drop == nil || !drop(r)) {
 			todo = append(todo, r)
 		}
 	}
-	orderAdvance(todo, recs, nil, opts...)
+	orderAdvance(todo, recs, rank, opts...)
 	return recordDocs(todo)
 }
 
@@ -837,7 +875,7 @@ func preAdvanceDocs(recs []ledger.Record, drop func(ledger.Record) bool, opts ..
 // advanceOrder can put the best matches first. It only orders (Rule 7) and
 // never fails the run: whatever stopped it is in the report kept for the run
 // record, and the advance phase goes on regardless.
-func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, drop func(ledger.Record) bool) {
+func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, drop func(ledger.Record) bool, rank func(posting.Posting) int, usFirst bool) {
 	if !w.cfg.SemanticOn() || ctx.Err() != nil {
 		return
 	}
@@ -845,11 +883,23 @@ func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, dro
 	// browsable posting, ranked by Score, so it needs the marks. Marks that cannot
 	// be read give no live set at all, never a partial one: the log then evicts by
 	// age alone rather than treat a marked posting as closed.
-	var ranks map[string]float64
-	if mk, err := marks.ReadMarks(marks.Dir(w.stateDir)); err == nil {
-		_, ranks = warmRanked(recs, mk, w.cfg)
+	var (
+		mk      map[posting.Key]marks.Mark
+		ranks   map[string]float64
+		marksOK bool
+	)
+	if loaded, err := marks.ReadMarks(marks.Dir(w.stateDir)); err != nil {
+		w.warnf("before advance: marks unreadable: %s", oneLine(err.Error(), 200))
+	} else {
+		mk, marksOK = loaded, true
 	}
-	rep := warmSemanticWith(ctx, w.cfg, w.stateDir, preAdvanceDocs(recs, drop, warmOrder(w.cfg)...), ranks, preAdvanceBudget(w.cfg.SemanticWarmLimit()))
+	opts := warmOrderWith(w.cfg, w.stateDir, mk, w.warnf)
+	if marksOK {
+		todo, scores := warmRecords(recs, mk, opts...)
+		ranks = vectorRanks(todo, scores)
+	}
+	preOpts := append(slices.Clone(opts), withUSFirst(usFirst))
+	rep := warmSemanticWith(ctx, w.cfg, w.stateDir, preAdvanceDocs(recs, drop, rank, preOpts...), ranks, preAdvanceBudget(w.cfg.SemanticWarmLimit()))
 	w.mu.Lock()
 	w.semPre = &rep
 	w.mu.Unlock()
@@ -870,11 +920,32 @@ func (w *wired) advanceOrder() orderOption {
 	}
 	neutral := jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 	rules, titleRank := rankRules(w.cfg)
+	weights, _, weightsWarning := rankWeights(w.cfg)
+	if weightsWarning != "" {
+		w.warnf("advance order: %s", weightsWarning)
+	}
+	mk, marksErr := marks.ReadMarks(marks.Dir(w.stateDir))
+	if marksErr != nil {
+		w.warnf("advance order: marks unreadable: %s", oneLine(marksErr.Error(), 200))
+		mk = nil
+	}
+	kb, kbWarning := kbmatchLookup(w.cfg, w.stateDir)
+	if kbWarning != "" {
+		w.warnf("advance order: %s", kbWarning)
+	}
+	manual, manualWarning := manualLookup(w.stateDir)
+	if manualWarning != "" {
+		w.warnf("advance order: %s", manualWarning)
+	}
 	return func(s *orderSettings) {
 		withSemantic(semanticRank(m))(s)
 		withAgeNeutral(neutral)(s)
 		withRank(rules, titleRank)(s)
 		withEscalation(rankEscalateBelowP(w.cfg))(s)
+		withRankWeights(weights)(s)
+		withMarks(mk)(s)
+		withKBMatch(kb)(s)
+		withManual(manual)(s)
 	}
 }
 

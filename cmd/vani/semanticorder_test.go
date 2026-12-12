@@ -128,7 +128,7 @@ func TestWarmBeforeAdvanceIsBoundedAndRecorded(t *testing.T) {
 
 	var warn bytes.Buffer
 	w := newWired(cfg, state, &warn)
-	w.warmBeforeAdvance(context.Background(), recs, drop)
+	w.warmBeforeAdvance(context.Background(), recs, drop, w.titleRank(), false)
 	pre := w.runReport().SemanticPre
 	if pre == nil || !pre.Ran || pre.Scored != 3 || pre.Skipped != 2 {
 		t.Fatalf("report %+v (warn %q)", pre, warn.String())
@@ -149,7 +149,7 @@ func TestWarmBeforeAdvanceIsBoundedAndRecorded(t *testing.T) {
 func TestWarmBeforeAdvanceOffRecordsNothing(t *testing.T) {
 	_, state := setup(t)
 	w := newWired(config.Default(), state, io.Discard)
-	w.warmBeforeAdvance(context.Background(), []ledger.Record{semRec("gh:a:1", "Engineer", infraDesc)}, nil)
+	w.warmBeforeAdvance(context.Background(), []ledger.Record{semRec("gh:a:1", "Engineer", infraDesc)}, nil, w.titleRank(), false)
 	if w.runReport().SemanticPre != nil {
 		t.Error("a report with semantic matching off")
 	}
@@ -169,7 +169,7 @@ func TestWarmFailureBeforeAdvanceDoesNotStopAdvance(t *testing.T) {
 	recs := []ledger.Record{semRec("gh:a:1", "Engineer", infraDesc), semRec("gh:a:2", "Engineer", salesDesc)}
 	var warn bytes.Buffer
 	w := newWired(cfg, state, &warn)
-	w.warmBeforeAdvance(context.Background(), recs, nil)
+	w.warmBeforeAdvance(context.Background(), recs, nil, w.titleRank(), false)
 	pre := w.runReport().SemanticPre
 	if pre == nil || pre.Ran || !pre.Unavailable || !strings.Contains(pre.Note, "semantic matching not run") {
 		t.Fatalf("report %+v", pre)

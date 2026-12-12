@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/bharathvbcr/Vani/internal/config"
@@ -8,6 +9,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -43,20 +45,25 @@ func notesRelevance(cfg config.Config, stateDir string, all func() []ledger.Reco
 	)
 	return func(r ledger.Record) (float64, bool) {
 		once.Do(func() {
-			mk, merr := marks.Read(marks.Dir(stateDir))
-			if merr != nil {
+			var me map[posting.Key]marks.Entry
+			if m, merr := marks.Read(marks.Dir(stateDir)); merr != nil {
 				if warnf != nil {
-					warnf("notes relevance: marks unreadable, continuing without marks: %v", merr)
+					warnf("notes relevance: marks unreadable: %s", oneLine(merr.Error(), 200))
 				}
-				mk = nil
+			} else {
+				me = m
 			}
 			var err error
-			in, err = newInsightFor(cfg, nil, stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all()}, mk)
+			in, err = newInsightFor(cfg, nil, stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all()}, me)
 			if err != nil {
 				if warnf != nil {
 					warnf("notes relevance unavailable, notes deferred: %v", err)
 				}
 				in = nil
+				return
+			}
+			if warnf != nil && cfg.RankWeightsFile != "" && strings.Contains(in.info.Warning, "rank_weights_file") {
+				warnf("notes relevance: %s", oneLine(in.info.Warning, 300))
 			}
 		})
 		if in == nil {

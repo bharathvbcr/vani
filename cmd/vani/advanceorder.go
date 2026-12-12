@@ -8,6 +8,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -35,6 +36,15 @@ type orderSettings struct {
 	titleRank func(string) int
 	// escalateBelowP is jobinsight.RankContext.EscalateBelowP.
 	escalateBelowP float64
+	// weights, marks, kbMatch, manual, target, and hits populate the remaining
+	// RankContext fields so orderAdvance ranks identically to `vani jobs` and
+	// the digest.
+	weights *jobinsight.Weights
+	marks   map[posting.Key]marks.Mark
+	kbMatch func(ledger.Record) (jobinsight.Slot, bool)
+	manual  func(ledger.Record, string) (string, bool)
+	target  bool
+	hits    func(ledger.Record) (title, body int)
 	// usFirst puts postings in the US (jobview.InUS) before the rest
 	// (withUSFirst).
 	usFirst bool
@@ -91,6 +101,34 @@ func withEscalation(belowP float64) orderOption {
 	return func(s *orderSettings) { s.escalateBelowP = belowP }
 }
 
+// withRankWeights passes fitted weights and Platt calibration (rankWeights) to
+// the Score order; nil means DefaultWeights.
+func withRankWeights(w *jobinsight.Weights) orderOption {
+	return func(s *orderSettings) { s.weights = w }
+}
+
+// withMarks passes loaded user marks to the Score order so company mark counts
+// take effect in RankContext.
+func withMarks(m map[posting.Key]marks.Mark) orderOption {
+	return func(s *orderSettings) { s.marks = m }
+}
+
+// withKBMatch passes kbmatchLookup to the Score order.
+func withKBMatch(f func(ledger.Record) (jobinsight.Slot, bool)) orderOption {
+	return func(s *orderSettings) { s.kbMatch = f }
+}
+
+// withManual passes manualLookup to the Score order.
+func withManual(f func(ledger.Record, string) (string, bool)) orderOption {
+	return func(s *orderSettings) { s.manual = f }
+}
+
+// withTargetHits passes target summary presence and keyword hit reader to the
+// Score order.
+func withTargetHits(target bool, hits func(ledger.Record) (title, body int)) orderOption {
+	return func(s *orderSettings) { s.target, s.hits = target, hits }
+}
+
 // withUSFirst puts postings whose location is in the United States
 // (jobview.InUS) ahead of the rest when on (advance_us_first, --us-first). A
 // title the title signals exclude (rank below 0) still goes after every other
@@ -131,10 +169,14 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 	at := now()
 	var rc jobinsight.RankContext
 	if set.scoreOrder {
-		rc = jobinsight.NewRankContext(all, nil, at)
+		rc = jobinsight.NewRankContext(all, set.marks, at)
 		rc.Semantic, rc.AgeNeutral = set.semantic, set.ageNeutral
 		rc.DropRules, rc.TitleRank = set.rules, set.titleRank
 		rc.EscalateBelowP = set.escalateBelowP
+		rc.Weights = set.weights
+		rc.KBMatch = set.kbMatch
+		rc.Manual = set.manual
+		rc.Target, rc.Hits = set.target, set.hits
 	}
 	firstCrawl := map[string]time.Time{}
 	for _, r := range all {
@@ -165,7 +207,7 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 			o.fresh = time.Time{} // unknown ages tie, in ledger order
 		}
 		if set.scoreOrder {
-			o.score = jobinsight.Score(jobinsight.InputsFor(r, rc)).Score
+			o.score = rc.ScoreOf(r).Score
 			scores[r.Key] = o.score
 		}
 		if set.usFirst {
