@@ -25,6 +25,7 @@ import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
+import { DRAFT_VALUE_ATTR, clearDraftUserEdit } from "./readback";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -2352,7 +2353,8 @@ async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: F
     putBackDone(w.ref);
     // A Suggest answer filled here was tagged a draft, and a Review apply tagged with its answer or as the provider's;
     // with it undone, what the person writes next is their own.
-    for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", AI_ATTR, ANSWER_OF_ATTR]) e.removeAttribute(a);
+    for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", DRAFT_VALUE_ATTR, AI_ATTR, ANSWER_OF_ATTR]) e.removeAttribute(a);
+    clearDraftUserEdit(w.ref);
     report.restored++;
     onRestored?.(w.ref);
   }
@@ -2443,8 +2445,10 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
       if (!textKept(input.value, again, before)) return { label, filled: false, reason: "manual", detail: KEPT_NOT };
     }
   }
+  clearDraftUserEdit(ref);
   el.setAttribute("data-vani-draft", "1");
   el.setAttribute("data-vani-draft-text", text);
+  el.removeAttribute(DRAFT_VALUE_ATTR);
   mark(ref, true, "draft: review before you submit");
   return { label, filled: true, review: true };
 }
