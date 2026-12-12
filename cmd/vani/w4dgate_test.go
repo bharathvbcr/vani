@@ -13,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
@@ -277,6 +278,12 @@ func TestRankfitWeightsPrintsScoredIntervalAndBlocksRegression(t *testing.T) {
 		t.Fatal(err)
 	}
 	fits := []string{"strong_fit", "partial_fit", "adjacent"}
+	// The weight fit post-stratifies sampled judgments by the ledger's pool per
+	// audit cell, so the dropped cell is named as eval.AuditCell names a dropped
+	// record with no triage readings, and the ledger below gives it a pool far
+	// larger than the kept one (as on live data), which lets the dropped pairs
+	// carry the pooled accuracy.
+	droppedCell := eval.DroppedPrefix + "unknown:other"
 	var rows []feedback.Impression
 	addItem := func(id string, cov float64, fitIdx int, verdict, src string, p float64) {
 		in := jobinsight.Inputs{
@@ -312,11 +319,11 @@ func TestRankfitWeightsPrintsScoredIntervalAndBlocksRegression(t *testing.T) {
 	for i := range 360 {
 		switch i % 3 {
 		case 0:
-			addItem(fmt.Sprintf("gh:dr:%04d", i), 90, 2, "yes", "dropped:d1-ultra:role_fit", 0.5)
+			addItem(fmt.Sprintf("gh:dr:%04d", i), 90, 2, "yes", droppedCell, 0.5)
 		case 1:
-			addItem(fmt.Sprintf("gh:dr:%04d", i), 50, 1, "maybe", "dropped:d1-ultra:role_fit", 0.5)
+			addItem(fmt.Sprintf("gh:dr:%04d", i), 50, 1, "maybe", droppedCell, 0.5)
 		default:
-			addItem(fmt.Sprintf("gh:dr:%04d", i), 10, 0, "no", "dropped:d1-ultra:role_fit", 0.5)
+			addItem(fmt.Sprintf("gh:dr:%04d", i), 10, 0, "no", droppedCell, 0.5)
 		}
 	}
 	for len(rows) > 0 {
@@ -325,6 +332,32 @@ func TestRankfitWeightsPrintsScoredIntervalAndBlocksRegression(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows = rows[m:]
+	}
+
+	var evs []ledger.Event
+	pool := func(id string, st posting.Status) {
+		k := posting.Key(id)
+		evs = append(evs, ledger.Event{V: 1, At: jobsT0, Key: k, Status: st,
+			Posting: &posting.Posting{Key: k, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}})
+	}
+	for i := range 90 {
+		pool(fmt.Sprintf("gh:sc:%04d", i), posting.Scored)
+	}
+	for i := range 360 {
+		pool(fmt.Sprintf("gh:dr:%04d", i), posting.Dropped)
+	}
+	for i := range 1500 {
+		pool(fmt.Sprintf("gh:pool:%04d", i), posting.Dropped)
+	}
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.AppendBatch(context.Background(), evs); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
 	}
 
 	o, e := mustCode(t, 1, "rankfit", "--part", "weights")
