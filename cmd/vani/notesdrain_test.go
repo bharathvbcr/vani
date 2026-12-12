@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -353,5 +354,168 @@ func TestNotesDrainExplainerFailureReturnsError(t *testing.T) {
 	}
 	if rep.Failed != 2 || rep.Stopped != pipeline.StopNoneAdvanced {
 		t.Fatalf("rep = %+v, want Failed=2 Stopped=none_advanced", rep)
+	}
+}
+
+func seedDeferredWithOpts(t *testing.T, l *ledger.File, key posting.Key, ats posting.ATS, cov string, extraAnn map[string]string, at time.Time) {
+	t.Helper()
+	p := posting.Posting{
+		Key:         key,
+		ATS:         ats,
+		Title:       "Staff Backend Engineer",
+		Company:     "Acme",
+		Location:    "Remote, US",
+		Description: fmt.Sprintf("Role %s: %s", key, strings.Repeat("distributed systems Go infrastructure ", 20)),
+		PostedAt:    at,
+	}
+	if err := l.Append(context.Background(), ledger.Event{
+		V:       ledger.SchemaVersion,
+		At:      at,
+		Key:     key,
+		Status:  posting.Live,
+		Posting: &p,
+		Reason:  "listed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ann := map[string]string{
+		"triage.role_fit":         "strong",
+		"triage.role_fit.p":       "0.95",
+		ledger.AnnCoverage:        cov,
+		ledger.AnnRank:            cov,
+		pipeline.AnnNotesDeferred: pipeline.DeferBudget,
+	}
+	for k, v := range extraAnn {
+		ann[k] = v
+	}
+	if err := l.Append(context.Background(), ledger.Event{
+		V:           ledger.SchemaVersion,
+		At:          at.Add(time.Minute),
+		Key:         key,
+		Status:      posting.Scored,
+		Annotations: ann,
+		Reason:      "seeded",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNotesDrainSkipsUnverifiedPostings(t *testing.T) {
+	oldNow := now
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now = func() time.Time { return fixed }
+	t.Cleanup(func() { now = oldNow })
+
+	cfg := config.Default()
+	cfg.AdvanceConcurrency = 1
+	cfg.Watchlist = []sources.Board{
+		{ATS: posting.Greenhouse, Token: "acme"},
+		{ATS: posting.SmartRecruiters, Token: "ServiceNow"},
+	}
+	w, _ := openWired(t, cfg)
+	w.boards = &boardsReport{
+		stalePrefixes: map[string]bool{"sr:servicenow:": true},
+	}
+
+	recent := fixed.Add(-24 * time.Hour)
+	expired := fixed.Add(-20 * 24 * time.Hour)
+
+	// Active posting has lower coverage than the 4 paused postings so any
+	// missing visibility check would explain the paused ones first.
+	seedDeferredWithOpts(t, w.led, "gh:acme:active", posting.Greenhouse, "70.0", nil, recent)
+	seedDeferredWithOpts(t, w.led, "gh:acme:absent", posting.Greenhouse, "95.0", map[string]string{
+		ledger.MissedRunsKey: "1",
+	}, recent)
+	seedDeferredWithOpts(t, w.led, "gh:acme:held", posting.Greenhouse, "96.0", map[string]string{
+		pipeline.MassMissedSinceKey: fixed.Add(-2 * time.Hour).Format(time.RFC3339),
+	}, recent)
+	seedDeferredWithOpts(t, w.led, "sr:servicenow:stale", posting.SmartRecruiters, "97.0", nil, recent)
+	seedDeferredWithOpts(t, w.led, "pg:indeed-scrape:expired", posting.Page, "98.0", nil, expired)
+
+	capUSD := newNotesBudgetCap(t, w.stateDir, 1.00)
+	ex := &recordingExplainer{spend: capUSD, costUSD: 0.01}
+	runner := &pipeline.Runner{
+		Ledger:    w.led,
+		Explainer: ex,
+		Funnel:    buildFunnel(cfg, false, capUSD, notesRelevance(cfg, w.stateDir, w.led.All, w.warnf)),
+	}
+
+	rep, err := w.drainDeferredNotes(context.Background(), runner)
+	if err != nil {
+		t.Fatalf("drainDeferredNotes: %v", err)
+	}
+	wantExplained := []posting.Key{"gh:acme:active"}
+	if !slices.Equal(ex.keys(), wantExplained) {
+		t.Fatalf("explained = %v, want %v", ex.keys(), wantExplained)
+	}
+	if rep.Attempted != 1 || rep.Eligible != 1 || rep.Paused != 4 || rep.PausedScored != 4 {
+		t.Fatalf("rep = %+v, want Attempted=1 Eligible=1 Paused=4 PausedScored=4", rep)
+	}
+	// Paused postings must remain unmutated in the ledger.
+	for _, k := range []posting.Key{"gh:acme:absent", "gh:acme:held", "sr:servicenow:stale", "pg:indeed-scrape:expired"} {
+		rec, ok := w.led.Get(k)
+		if !ok || rec.Status != posting.Scored || rec.Annotations[pipeline.AnnNotesDeferred] != pipeline.DeferBudget {
+			t.Fatalf("paused record %s mutated: %+v", k, rec)
+		}
+	}
+	if rec, _ := w.led.Get("gh:acme:absent"); rec.MissedRuns != 1 {
+		t.Fatalf("absent record MissedRuns = %d, want 1", rec.MissedRuns)
+	}
+	if rec, _ := w.led.Get("gh:acme:held"); rec.Annotations[pipeline.MassMissedSinceKey] == "" {
+		t.Fatalf("held record lost MassMissedSinceKey: %+v", rec)
+	}
+}
+
+func TestNotesDrainAllPausedSkipsAdvance(t *testing.T) {
+	oldNow := now
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now = func() time.Time { return fixed }
+	t.Cleanup(func() { now = oldNow })
+
+	cfg := config.Default()
+	cfg.AdvanceConcurrency = 1
+	cfg.Watchlist = []sources.Board{
+		{ATS: posting.Greenhouse, Token: "acme"},
+		{ATS: posting.SmartRecruiters, Token: "ServiceNow"},
+	}
+	w, _ := openWired(t, cfg)
+	w.boards = &boardsReport{
+		stalePrefixes: map[string]bool{"sr:servicenow:": true},
+	}
+
+	recent := fixed.Add(-24 * time.Hour)
+	expired := fixed.Add(-20 * 24 * time.Hour)
+	seedDeferredWithOpts(t, w.led, "gh:acme:absent", posting.Greenhouse, "95.0", map[string]string{
+		ledger.MissedRunsKey: "1",
+	}, recent)
+	seedDeferredWithOpts(t, w.led, "gh:acme:held", posting.Greenhouse, "96.0", map[string]string{
+		pipeline.MassMissedSinceKey: fixed.Add(-2 * time.Hour).Format(time.RFC3339),
+	}, recent)
+	seedDeferredWithOpts(t, w.led, "sr:servicenow:stale", posting.SmartRecruiters, "97.0", nil, recent)
+	seedDeferredWithOpts(t, w.led, "pg:indeed-scrape:expired", posting.Page, "98.0", nil, expired)
+
+	capUSD := newNotesBudgetCap(t, w.stateDir, 1.00)
+	ex := &recordingExplainer{spend: capUSD, costUSD: 0.01}
+	runner := &pipeline.Runner{
+		Ledger:    w.led,
+		Explainer: ex,
+		Funnel:    buildFunnel(cfg, false, capUSD, notesRelevance(cfg, w.stateDir, w.led.All, w.warnf)),
+	}
+
+	var progressSnapshots []runProgress
+	w.live = &liveNote{fn: func(p runProgress) { progressSnapshots = append(progressSnapshots, p) }}
+
+	rep, err := w.drainDeferredNotes(context.Background(), runner)
+	if err != nil {
+		t.Fatalf("drainDeferredNotes: %v", err)
+	}
+	if rep.Attempted != 0 || rep.Eligible != 0 || rep.Paused != 0 {
+		t.Fatalf("rep = %+v, want zero report when Advance is skipped", rep)
+	}
+	if len(ex.keys()) != 0 {
+		t.Fatalf("explained = %v, want empty", ex.keys())
+	}
+	if len(progressSnapshots) != 0 {
+		t.Fatalf("expected no drain progress snapshot when all deferred postings are paused, got %+v", progressSnapshots)
 	}
 }

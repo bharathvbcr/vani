@@ -187,14 +187,16 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	if runner != nil && runner.Notes != nil {
 		stopEarly = runner.Notes.Exhausted
 	}
+	vis := w.visibilityOptions(now())
 	p := pipeline.AdvancePlan{
-		Limit:     notesDrainLimit,
-		Workers:   workers,
-		Select:    sel,
-		Order:     w.orderNotesDrain,
-		QuietCap:  true,
-		Warn:      w.warnf,
-		StopEarly: stopEarly,
+		Limit:      notesDrainLimit,
+		Workers:    workers,
+		Select:     sel,
+		Visibility: &vis,
+		Order:      w.orderNotesDrain,
+		QuietCap:   true,
+		Warn:       w.warnf,
+		StopEarly:  stopEarly,
 	}
 	p.Progress = func(attempted, limit, eligible int) {
 		var activeWorkers int
@@ -268,7 +270,7 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 	recs := w.led.All()
 	hasDeferred := false
 	for _, r := range recs {
-		if plan.Select(r) {
+		if plan.Select(r) && (plan.Visibility == nil || pipeline.IsActiveForSurface(r, *plan.Visibility)) {
 			hasDeferred = true
 			break
 		}

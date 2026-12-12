@@ -212,3 +212,154 @@ func TestPublishDigestExcludesPausedFromFooterCountsAndSurfaces(t *testing.T) {
 		t.Fatalf("missing paused footer summary:\n%s", md)
 	}
 }
+
+func TestStalePrefixesOfReturnsNonNilEmptyWhenHealthy(t *testing.T) {
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	wl := []sources.Board{
+		{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"},
+		{ATS: posting.SmartRecruiters, Token: "ServiceNow", Company: "ServiceNow"},
+	}
+	doc := boardHealthDoc{
+		Version: boardHealthVersion,
+		Updated: at,
+		Boards: map[string]boardHealthRec{
+			boardHealthKey(string(wl[0].ATS), wl[0].Token): {LastOK: at.Add(-time.Hour), Outcome: boardRead},
+			boardHealthKey(string(wl[1].ATS), wl[1].Token): {LastOK: at.Add(-time.Hour), Outcome: boardRead},
+		},
+	}
+
+	got := stalePrefixesOf(doc, wl, at)
+	if got == nil {
+		t.Fatal("stalePrefixesOf returned nil when zero watched boards are stale, want non-nil empty map")
+	}
+	if len(got) != 0 {
+		t.Fatalf("stalePrefixesOf returned %v, want empty map", got)
+	}
+
+	// readStaleBoardPrefixes must still return nil when stateDir is empty,
+	// watchlist is empty, or loadBoardHealth fails.
+	if got := readStaleBoardPrefixes("", wl, at); got != nil {
+		t.Fatalf("empty stateDir returned %#v, want nil", got)
+	}
+	if got := readStaleBoardPrefixes(t.TempDir(), nil, at); got != nil {
+		t.Fatalf("empty watchlist returned %#v, want nil", got)
+	}
+	if got := readStaleBoardPrefixes(t.TempDir(), wl, at); got != nil {
+		t.Fatalf("missing health file returned %#v, want nil", got)
+	}
+}
+
+func TestRecoveredEmptyStalePrefixesClearsDiskFallback(t *testing.T) {
+	oldNow := now
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now = func() time.Time { return fixed }
+	t.Cleanup(func() { now = oldNow })
+
+	dir := t.TempDir()
+	staleBoard := sources.Board{ATS: posting.SmartRecruiters, Token: "ServiceNow", Company: "ServiceNow"}
+	wl := []sources.Board{staleBoard}
+
+	// Seed disk boards/health.json with an outdated stale entry.
+	outdated := boardHealthDoc{
+		Version: boardHealthVersion,
+		Updated: fixed.Add(-time.Hour),
+		Boards: map[string]boardHealthRec{
+			boardHealthKey(string(staleBoard.ATS), staleBoard.Token): {
+				LastOK:    fixed.Add(-48 * time.Hour),
+				FailSince: fixed.Add(-40 * time.Hour),
+				Fails:     3,
+				Outcome:   boardFailed,
+			},
+		},
+	}
+	healthPath := boardHealthPath(dir)
+	if err := saveBoardHealth(healthPath, outdated); err != nil {
+		t.Fatalf("saveBoardHealth: %v", err)
+	}
+
+	// Simulate board recovery in memory while saveBoardHealth fails to write disk state.
+	h := openBoardHealth(dir, func(string, ...any) {})
+	boardsDir := filepath.Dir(healthPath)
+	if err := os.Chmod(boardsDir, 0o500); err != nil {
+		t.Fatalf("chmod read-only: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(boardsDir, 0o700) })
+
+	_, staleCount, saveErr := h.record(wl, []boardReport{{
+		ATS: string(staleBoard.ATS), Token: staleBoard.Token, Company: staleBoard.Company, Outcome: boardRead,
+	}}, true, fixed, func(string, ...any) {})
+	if staleCount != 0 {
+		t.Fatalf("staleCount = %d, want 0 after recovery", staleCount)
+	}
+	if saveErr == "" {
+		t.Fatal("expected saveBoardHealth error on read-only boards dir")
+	}
+
+	// Disk still contains the outdated stale board entry.
+	diskStale := readStaleBoardPrefixes(dir, wl, fixed)
+	if !diskStale["sr:servicenow:"] {
+		t.Fatalf("expected outdated disk health.json to report sr:servicenow: stale, got %v", diskStale)
+	}
+
+	// In-memory boards.stalePrefixes is a non-nil empty map from stalePrefixesOf.
+	recoveredPrefixes := stalePrefixesOf(h.doc, wl, fixed)
+	if recoveredPrefixes == nil || len(recoveredPrefixes) != 0 {
+		t.Fatalf("recoveredPrefixes = %#v, want non-nil empty map", recoveredPrefixes)
+	}
+
+	// 1. visibilityOptions must use the authoritative empty in-memory map, not disk.
+	w := &wired{
+		stateDir: dir,
+		cfg:      config.Config{Watchlist: wl},
+		boards:   &boardsReport{stalePrefixes: recoveredPrefixes},
+		warn:     io.Discard,
+	}
+	vis := w.visibilityOptions(fixed)
+	if len(vis.StaleBoards) != 0 {
+		t.Fatalf("visibilityOptions.StaleBoards = %v, want empty (must not fall back to disk)", vis.StaleBoards)
+	}
+
+	// 2. publishDigest must override disk-loaded opts.StaleBoards with the empty in-memory map.
+	l := &memLedger{recs: map[posting.Key]*ledger.Record{
+		"sr:servicenow:live": {
+			Key: "sr:servicenow:live", Status: posting.Live, FirstSeen: fixed, LastEvent: fixed,
+			Posting: posting.Posting{Key: "sr:servicenow:live", Company: "ServiceNow", Title: "Recovered Live", URL: "https://example.com/live"},
+		},
+		"sr:servicenow:saved": {
+			Key: "sr:servicenow:saved", Status: posting.Digested, FirstSeen: fixed.Add(-48 * time.Hour), LastEvent: fixed.Add(-48 * time.Hour),
+			Posting: posting.Posting{Key: "sr:servicenow:saved", Company: "ServiceNow", Title: "Saved Recovered", URL: "https://example.com/saved"},
+		},
+	}}
+	if _, err := marks.SetMark(marks.Dir(dir), "sr:servicenow:saved", marks.Saved, fixed); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &env{stateDir: dir, stdout: io.Discard, stderr: io.Discard}
+	app := &App{
+		Ledger: l,
+		RunReport: func() runDetail {
+			return runDetail{Boards: &boardsReport{stalePrefixes: recoveredPrefixes}}
+		},
+	}
+	pub, err := e.publishDigest(context.Background(), app, fixed, time.UTC, digest.Options{
+		TopOpen:     10,
+		StaleBoards: diskStale,
+	})
+	if err != nil {
+		t.Fatalf("publishDigest: %v", err)
+	}
+	raw, err := os.ReadFile(pub.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := string(raw)
+	if !strings.Contains(md, "Awaiting triage: 1 ") {
+		t.Fatalf("expected recovered role in Awaiting triage, got:\n%s", md)
+	}
+	if strings.Contains(md, "(unverified: board stale)") {
+		t.Fatalf("recovered saved role must not be labeled board stale:\n%s", md)
+	}
+	if strings.Contains(md, "Paused (unverified):") {
+		t.Fatalf("recovered board must not produce paused footer summary:\n%s", md)
+	}
+}

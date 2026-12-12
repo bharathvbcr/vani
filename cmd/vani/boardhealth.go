@@ -401,7 +401,9 @@ func staleOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) ([]sta
 
 // stalePrefixesOf returns the complete set of board key prefixes
 // (sources.Board.KeyPrefix) for every watched board that is stale at at,
-// without applying the maxStaleListed display truncation.
+// without applying the maxStaleListed display truncation. It returns a
+// non-nil empty map when zero watched boards are stale so callers can
+// distinguish a healthy zero-stale result from unavailable health state.
 func stalePrefixesOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) map[string]bool {
 	out := map[string]bool{}
 	for k, b := range watchedHealthKeys(watchlist) {
@@ -414,9 +416,6 @@ func stalePrefixesOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time
 				out[p] = true
 			}
 		}
-	}
-	if len(out) == 0 {
-		return nil
 	}
 	return out
 }
