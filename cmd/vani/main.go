@@ -937,6 +937,9 @@ func (e *env) cmdConfig(args []string) error {
 		if note := adzunaKeyNote(cfg.Watchlist, os.Getenv); note != "" {
 			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
 		}
+		if note := himalayasKeyNote(cfg.Watchlist, os.Getenv); note != "" {
+			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
+		}
 	}
 	return e.reply(*asJSON, configCheckReply{e.configPath, len(cfg.Watchlist), len(cfg.AllowedHosts)}, err, func() {
 		fmt.Fprintf(e.stdout, "ok: %s (%d boards, %d allowed hosts)\n", e.configPath, len(cfg.Watchlist), len(cfg.AllowedHosts))

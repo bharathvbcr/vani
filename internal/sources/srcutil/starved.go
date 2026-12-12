@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"sort"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -99,4 +100,92 @@ func SaveStarved(path string, keys []string, at time.Time) error {
 		return fmt.Errorf("starved boards: %w", err)
 	}
 	return nil
+}
+
+// RotateStarved moves items whose key appears in starvedKeys to the front of
+// the returned slice without mutating items.
+//
+// Fair rotation rules:
+//   - Items belonging to a rate-limit family (familyOf(item) != "") are ordered
+//     within their family by their rank in starvedKeys (longest-starved first),
+//     so consecutive runs cycle fairly through every board behind a rolling-cap
+//     edge rather than repeating the same front-of-watchlist boards.
+//   - Independent items (familyOf(item) == "") keep their original relative
+//     watchlist order.
+//   - Starved items from different families (and independent items) are
+//     interleaved round-robin at the front so a large block of starved boards
+//     in one throttled family does not starve unrelated families.
+//   - Non-starved items follow in their original order.
+func RotateStarved[T any](items []T, starvedKeys []string, keyOf func(T) string, familyOf func(T) string) []T {
+	if len(items) == 0 || len(starvedKeys) == 0 {
+		return items
+	}
+	rank := make(map[string]int, len(starvedKeys))
+	for _, k := range starvedKeys {
+		if _, exists := rank[k]; !exists {
+			rank[k] = len(rank)
+		}
+	}
+	type rankedItem struct {
+		item T
+		rank int
+		pos  int
+	}
+	groups := map[string][]rankedItem{}
+	var groupOrder []string
+	var rest []T
+	hasFamilyStarved := false
+	for pos, item := range items {
+		k := keyOf(item)
+		r, ok := rank[k]
+		if !ok {
+			rest = append(rest, item)
+			continue
+		}
+		fam := ""
+		if familyOf != nil {
+			fam = familyOf(item)
+		}
+		if fam != "" {
+			hasFamilyStarved = true
+		}
+		if _, seen := groups[fam]; !seen {
+			groupOrder = append(groupOrder, fam)
+		}
+		groups[fam] = append(groups[fam], rankedItem{item: item, rank: r, pos: pos})
+	}
+	if len(groupOrder) == 0 {
+		return items
+	}
+	if len(rest) == 0 && !hasFamilyStarved && len(groupOrder) == 1 {
+		return items
+	}
+	for _, fam := range groupOrder {
+		if fam == "" {
+			// Independent hosts preserve watchlist order.
+			continue
+		}
+		g := groups[fam]
+		sort.SliceStable(g, func(i, j int) bool {
+			if g[i].rank != g[j].rank {
+				return g[i].rank < g[j].rank
+			}
+			return g[i].pos < g[j].pos
+		})
+		groups[fam] = g
+	}
+	out := make([]T, 0, len(items))
+	idx := make([]int, len(groupOrder))
+	remaining := len(items) - len(rest)
+	for remaining > 0 {
+		for gi, fam := range groupOrder {
+			g := groups[fam]
+			if idx[gi] < len(g) {
+				out = append(out, g[idx[gi]].item)
+				idx[gi]++
+				remaining--
+			}
+		}
+	}
+	return append(out, rest...)
 }

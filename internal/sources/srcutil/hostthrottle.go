@@ -89,11 +89,11 @@ const (
 	maxInRunProbeFailures = 3
 	// maxStatedQuiet bounds how long after a 429 a host's own Retry-After keeps
 	// it unasked (HostCooldown.Until). A longer or absurd value is clamped to
-	// it, never trusted. It is deliberately maxProbeGap, the longest backoff
-	// window, so "a host is probed at least every maxProbeGap, and a daily run
-	// always probes" still holds: a server's say-so never leaves a host unasked
-	// longer than its own repeated 429s would.
-	maxStatedQuiet = maxProbeGap
+	// it, never trusted. Explicit daily-quota Retry-After headers (such as
+	// Himalayas' 22874 s until 00:00 UTC) are honored up to 24 hours, while
+	// implicit backoff windows without a long Retry-After remain bounded by
+	// maxProbeGap (6 hours).
+	maxStatedQuiet = 24 * time.Hour
 )
 
 // probeGap is how long after its last rate-limited run a host with runs
@@ -304,24 +304,32 @@ func refusal(host, method, path, why string) *RateLimitedError {
 }
 
 // HostBlocked returns the *RateLimitedError that a request to host would be
-// refused with by ctx's HostThrottle, and nil when it would be sent: the host is
-// open, a probe is due or out, or ctx carries no throttle. A host cooling in
-// this run is waited for first (coolWait), so the caller then sends. It sends
-// and reserves nothing, so a request made outside DoJSON (a robots.txt read)
-// can keep the rule that a blocked host is asked for nothing more this run.
+// refused with by ctx's EdgeController or HostThrottle, and nil when it would
+// be sent: the host is open, a probe is due or out, or ctx carries no throttle.
+// A host cooling in this run is waited for first (coolWait), so the caller then
+// sends. It sends and reserves nothing, so a request made outside DoJSON (a
+// robots.txt read) can keep the rule that a blocked host is asked for nothing
+// more this run.
 func HostBlocked(ctx context.Context, host, method, rawURL string) error {
+	if ec := edgeController(ctx); ec != nil {
+		return ec.blocked(ctx, host, method, rawURL)
+	}
 	t, _ := ctx.Value(throttleKey{}).(*HostThrottle)
 	if t == nil {
 		return nil
 	}
 	host = strings.ToLower(host)
+	return t.blockedKey(ctx, host, host, method, rawURL)
+}
+
+func (t *HostThrottle) blockedKey(ctx context.Context, key, host, method, rawURL string) error {
 	path := rawURL
 	if u, err := url.Parse(rawURL); err == nil {
 		path = u.Path
 	}
 	for {
 		t.mu.Lock()
-		e := t.hosts[host]
+		e := t.hosts[key]
 		switch {
 		case e == nil || e.phase == hostOpen:
 			t.mu.Unlock()
@@ -349,7 +357,7 @@ func HostBlocked(ctx context.Context, host, method, rawURL string) error {
 			ch := make(chan struct{})
 			e.coolingWait = ch
 			t.mu.Unlock()
-			if err := t.coolWait(ctx, host, method, path, e, wait, deadline, ch); err != nil {
+			if err := t.coolWait(ctx, key, host, method, path, e, wait, deadline, ch); err != nil {
 				return err
 			}
 			continue
@@ -370,12 +378,12 @@ func HostBlocked(ctx context.Context, host, method, rawURL string) error {
 // without spending budget, and the host stays cooling; ctx ending ends the
 // wait with its error. ch is the e.coolingWait channel the caller claimed;
 // closing it wakes any concurrent callers waiting on the same cooldown.
-func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, e *hostEntry, wait time.Duration, deadline time.Time, ch chan struct{}) error {
+func (t *HostThrottle) coolWait(ctx context.Context, key, host, method, path string, e *hostEntry, wait time.Duration, deadline time.Time, ch chan struct{}) error {
 	waited := false
 	defer func() {
 		t.mu.Lock()
 		if waited {
-			if cur := t.hosts[host]; cur == e && e.until.Equal(deadline) {
+			if cur := t.hosts[key]; cur == e && e.until.Equal(deadline) {
 				e.until = time.Time{} // waited: the next request through is the probe
 			}
 		}
@@ -404,6 +412,10 @@ func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, 
 // says it is the host's probe; an error is a *RateLimitedError for a request
 // that must not be sent. It waits for a probe already out, ending with ctx.
 func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (probeWhy string, err error) {
+	return t.admitKey(ctx, host, host, method, rawURL)
+}
+
+func (t *HostThrottle) admitKey(ctx context.Context, key, host, method, rawURL string) (probeWhy string, err error) {
 	path := rawURL
 	if u, perr := url.Parse(rawURL); perr == nil {
 		path = u.Path
@@ -411,7 +423,7 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 	refuse := func(why string) error { return refusal(host, method, path, why) }
 	for {
 		t.mu.Lock()
-		e := t.hosts[host]
+		e := t.hosts[key]
 		if e == nil || e.phase == hostOpen {
 			t.mu.Unlock()
 			return "", nil
@@ -448,7 +460,7 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 			ch := make(chan struct{})
 			e.coolingWait = ch
 			t.mu.Unlock()
-			if err := t.coolWait(ctx, host, method, path, e, wait, deadline, ch); err != nil {
+			if err := t.coolWait(ctx, key, host, method, path, e, wait, deadline, ch); err != nil {
 				return "", err
 			}
 			continue
@@ -515,6 +527,9 @@ func (t *HostThrottle) markSilent(host string) {
 // hostSilent reports whether ctx's throttle has host as one that did not answer
 // a request and its retry earlier this run.
 func hostSilent(ctx context.Context, host string) bool {
+	if ec := edgeController(ctx); ec != nil {
+		return ec.isSilent(host)
+	}
 	t, _ := ctx.Value(throttleKey{}).(*HostThrottle)
 	if t == nil {
 		return false
@@ -527,6 +542,10 @@ func hostSilent(ctx context.Context, host string) bool {
 
 // noteSilent is markSilent on ctx's throttle, if it carries one.
 func noteSilent(ctx context.Context, host string) {
+	if ec := edgeController(ctx); ec != nil {
+		ec.markSilent(host)
+		return
+	}
 	if t, _ := ctx.Value(throttleKey{}).(*HostThrottle); t != nil {
 		t.markSilent(host)
 	}
@@ -613,18 +632,35 @@ func (t *HostThrottle) inconclusive(host string, probe bool) {
 	}
 }
 
-// hostLimitedWhy reports whether ctx's throttle has host out of the open state,
-// and what a request retrying on it should say.
+func (t *HostThrottle) phaseOf(key string) hostPhase {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.hosts[key]
+	if e == nil {
+		return hostOpen
+	}
+	return e.phase
+}
+
+func (t *HostThrottle) limitedWhyKey(key, msg string) (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.hosts[key]
+	if e == nil || e.phase == hostOpen {
+		return "", false
+	}
+	return msg, true
+}
+
+// hostLimitedWhy reports whether ctx's EdgeController or HostThrottle has host
+// out of the open state, and what a request retrying on it should say.
 func hostLimitedWhy(ctx context.Context, host string) (string, bool) {
+	if ec := edgeController(ctx); ec != nil {
+		return ec.limitedWhy(host)
+	}
 	t, _ := ctx.Value(throttleKey{}).(*HostThrottle)
 	if t == nil {
 		return "", false
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	e := t.hosts[strings.ToLower(host)]
-	if e == nil || e.phase == hostOpen {
-		return "", false
-	}
-	return "host rate limited earlier this run", true
+	return t.limitedWhyKey(strings.ToLower(host), "host rate limited earlier this run")
 }

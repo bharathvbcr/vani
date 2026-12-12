@@ -96,8 +96,26 @@ func TestFamilyPaceSlowsOnA429UpToItsBound(t *testing.T) {
 	for range 5 {
 		familyLimited(ctx, "b.wd1.myworkdayjobs.com")
 	}
-	if p.Every() != maxFamilyPaceEvery || p.Slowed() != 1 {
-		t.Fatalf("past the bound: every %s slowed %d; want %s and 1", p.Every(), p.Slowed(), maxFamilyPaceEvery)
+	// 1s -> 2s -> 4s -> 8s -> 16s = 4 doublings.
+	if p.Every() != maxFamilyPaceEvery || p.Slowed() != 4 {
+		t.Fatalf("past the bound: every %s slowed %d; want %s and 4", p.Every(), p.Slowed(), maxFamilyPaceEvery)
+	}
+	// Sustained 200 OKs step the pace down additively and clear degraded state.
+	if !p.Degraded() {
+		t.Fatal("family should be degraded after 429s")
+	}
+	for range aimdRecoveryStreak - 1 {
+		p.Answered()
+		if !p.Degraded() {
+			t.Fatal("family cleared degraded before reaching aimdRecoveryStreak")
+		}
+	}
+	p.Answered()
+	if p.Degraded() {
+		t.Fatal("family still degraded after aimdRecoveryStreak consecutive 200 OKs")
+	}
+	if want := maxFamilyPaceEvery - aimdAdditiveStep; p.Every() != want {
+		t.Fatalf("every after additive recovery = %s, want %s", p.Every(), want)
 	}
 	// A zero or negative start cannot turn the pace off.
 	if q := NewFamilyPace("Workday", 0); q.Every() <= 0 {

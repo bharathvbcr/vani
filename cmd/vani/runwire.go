@@ -559,9 +559,12 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		Report: func(b sources.Board, st ibm.Stats) { w.noteBoardFetch(b, ibmFetch(st)) },
 	})
 	// Himalayas lists in one step; its report carries only the rows its
-	// searches counted and did not list.
+	// searches counted and did not list. An optional Bearer key
+	// (himalayasCredentials: environment, else the login Keychain) avoids the
+	// shared keyless daily quota while falling back to keyless mode when unset.
 	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
-		Report: func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
+		Credentials: w.himalayasCredentials,
+		Report:      func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
 	})
 	// Rippling's list has no description either: the same bounds as
 	// SmartRecruiters (stored postings reused, listed rows prefiltered, at most
