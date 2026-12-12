@@ -83,6 +83,7 @@ func TestBoardPlaceFit(t *testing.T) {
 // conflict with the employer's, and says so on the event (shingle-board); a
 // copy at an equal place stays a plain shingle fold, and places that conflict
 // (a parse gap included) stay siblings.
+
 func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct {
@@ -108,10 +109,11 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"different regional remote scopes", "Remote - Europe", "Remote - APAC", false, ""},
 		{"regional remote APAC against non-remote Europe", "Remote - APAC", "Europe", false, ""},
 		{"identical regional remote scopes", "Remote - Europe", "Remote - Europe", true, DupMethodShingle},
-		{"synonymous regional remote scopes", "Remote - EU", "Remote - Europe", true, DupMethodShingleBoard},
+		{"synonymous regional remote scopes", "Remote - EU", "Remote - Europe", true, DupMethodShingle},
 		{"mixed country and regional remote scope against country remote", "Remote (US, Europe)", "Remote - US", false, ""},
 		{"global remote scope against US city", "Remote (Anywhere)", "Austin, TX", false, ""},
-		{"synonymous global remote scopes", "Remote (Anywhere)", "Remote - Worldwide", true, DupMethodShingleBoard},
+		{"synonymous global remote scopes", "Remote (Anywhere)", "Remote - Worldwide", true, DupMethodShingle},
+		{"reordered regional remote scopes", "Remote (Europe, APAC)", "Remote (APAC, Europe)", true, DupMethodShingle},
 		{"one city of several", "Austin, Texas, USA", "Austin, TX; Milpitas, CA", true, DupMethodShingleBoard},
 		{"different city", "Seattle, WA", "Austin, TX", false, ""},
 		{"parser gap (an area-text fit since stage 7)", "United States, Washington, Redmond", "Redmond, Washington, USA", true, DupMethodShingleBoard},
