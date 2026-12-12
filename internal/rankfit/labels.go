@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
@@ -114,17 +115,32 @@ func (c TargetCounts) Judged() int { return c.Yes + c.Maybe + c.No }
 // Targets merges the signals the owner chose (docs/RANKING_PLAN.md, Owner
 // decisions). An audit judgment (the eval store's would_apply label, which
 // `vani audit answer` writes once per posting) wins where there is one: yes
-// above maybe above no; skip labels nothing. Else a mark: saved or applied is
-// a yes, hidden a no. Else a posting a digest or Jobs impression shows was
-// shown and left unmarked is a no; an unmarked posting only an audit card
-// showed, or nothing showed, is no label at all, and neither is a posting whose
-// judgment came from a closed stratum (kept out of the fit on purpose). Scores come from the newest impression; a posting no surface
-// showed has none, and the caller scores it now.
+// above maybe above no; skip labels nothing and keeps impressions from turning
+// the posting into a passed negative. Else a mark: saved or applied is a yes,
+// hidden a no. Else a posting a digest or Jobs impression shows was shown and
+// left unmarked is a no; an unmarked posting only an audit card showed, or
+// nothing showed, is no label at all, and neither is a posting whose judgment
+// came from a closed stratum (kept out of the fit unconditionally, from both
+// marks and impressions).
+//
+// For overlay strata kept out of the fit (eval.SelectedOnReading and
+// eval.EngineeringStratum), impressions are blocked and a mark is admitted only
+// when its MarkedAt is non-zero and strictly precedes the posting's earliest
+// audit exposure time (the earlier of eval.Entry.LabeledAt and the earliest
+// feedback.SurfaceAudit impression At); missing timestamps fail closed. StageAt
+// is never consulted because post-apply stage changes occur after the initial
+// mark. Note: admitting pre-audit marks carries a residual selection-bias risk
+// for eval.CellTeacherRejects, since top-decile postings are shown in the
+// digest/Jobs and are therefore more likely to carry pre-audit marks than
+// average pool postings.
+//
+// Scores come from the newest impression with recorded scores; a posting no
+// surface showed has none, and the caller scores it now.
 //
 // A judgment keeps its stratum and inclusion probability (Source, PSelect),
 // which Fit turns into a Horvitz-Thompson weight; a sampled judgment whose
 // probability is not in (0, 1] is an error, not a label.
-func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m map[posting.Key]marks.Mark) (map[posting.Key]Target, TargetCounts, error) {
+func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m map[posting.Key]marks.Entry) (map[posting.Key]Target, TargetCounts, error) {
 	var c TargetCounts
 	newest := map[posting.Key]int{} // index of each key's newest impression
 	// scored is each key's newest impression that recorded Score's parts. An
@@ -137,6 +153,17 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 	// passing the posting over, so an audit impression alone never makes a
 	// negative.
 	passable := map[posting.Key]bool{}
+	// auditExposed holds each key's earliest non-zero audit exposure time,
+	// combining feedback.SurfaceAudit impressions and eval.Entry.LabeledAt.
+	auditExposed := map[posting.Key]time.Time{}
+	recordExposure := func(k posting.Key, at time.Time) {
+		if at.IsZero() {
+			return
+		}
+		if prev, ok := auditExposed[k]; !ok || at.Before(prev) {
+			auditExposed[k] = at
+		}
+	}
 	for i, im := range shown {
 		if j, ok := newest[im.Key]; !ok || !im.At.Before(shown[j].At) {
 			newest[im.Key] = i
@@ -146,13 +173,22 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 				scored[im.Key] = i
 			}
 		}
-		if im.Surface != feedback.SurfaceAudit {
+		if im.Surface == feedback.SurfaceAudit {
+			recordExposure(im.Key, im.At)
+		} else {
 			passable[im.Key] = true
 		}
 	}
-	// excluded holds the keys whose judgment is kept out of the fit on purpose
-	// (the closed strata). No other signal may bring them back in as a pass.
-	excluded := map[posting.Key]bool{}
+	// closedExcluded holds closed-stratum keys (dead or duplicate), excluded
+	// unconditionally from both marks and impressions.
+	closedExcluded := map[posting.Key]bool{}
+	// overlayExcluded holds disagreement, yes-neighbour and engineering overlay
+	// keys: blocked from impressions, and admitted via marks only when MarkedAt
+	// strictly precedes the earliest audit exposure time.
+	overlayExcluded := map[posting.Key]bool{}
+	// skipped holds keys answered with eval.Skip on non-overlay, non-closed
+	// strata so digest or Jobs impressions never turn them into passed negatives.
+	skipped := map[posting.Key]bool{}
 	scores := func(k posting.Key) *feedback.Scores {
 		if i, ok := scored[k]; ok {
 			s := shown[i].Scores
@@ -167,10 +203,12 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 			continue // a triage-slot label only
 		}
 		e := labels[k]
+		recordExposure(k, e.LabeledAt)
 		if eval.SelectedOnReading(e.Source) {
 			// Drawn because of a model's reading: a weight here would make the
-			// fit chase that model, so it is kept out, and no pass brings it back.
-			excluded[k] = true
+			// fit chase that model, so it is kept out, and no pass or post-audit
+			// mark brings it back.
+			overlayExcluded[k] = true
 			if v != eval.Skip {
 				c.Selected++
 			} else {
@@ -181,15 +219,21 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 		if err := checkInclusion(string(k), e.Source, e.PSelect); err != nil {
 			return nil, TargetCounts{}, err
 		}
-		if strings.HasPrefix(e.Source, eval.ClosedPrefix) || eval.EngineeringStratum(e.Source) {
-			excluded[k] = true
-			switch {
-			case v == eval.Skip:
+		if strings.HasPrefix(e.Source, eval.ClosedPrefix) {
+			closedExcluded[k] = true
+			if v == eval.Skip {
 				c.Skipped++ // a skip labels nothing, whatever stratum drew it
-			case eval.EngineeringStratum(e.Source):
-				c.Engineering++
-			default:
+			} else {
 				c.Closed++
+			}
+			continue
+		}
+		if eval.EngineeringStratum(e.Source) {
+			overlayExcluded[k] = true
+			if v == eval.Skip {
+				c.Skipped++ // a skip labels nothing, whatever stratum drew it
+			} else {
+				c.Engineering++
 			}
 			continue
 		}
@@ -205,16 +249,27 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 			t.Grade = GradeNo
 			c.No++
 		default: // eval.Skip
+			skipped[k] = true
 			c.Skipped++
 			continue
 		}
 		out[k] = t
 	}
 	for _, k := range slices.Sorted(maps.Keys(m)) {
-		if _, judged := out[k]; judged {
+		if _, judged := out[k]; judged || closedExcluded[k] {
 			continue
 		}
-		switch m[k] {
+		en := m[k]
+		if overlayExcluded[k] {
+			// Fail closed on missing timestamps: only a mark with a non-zero
+			// MarkedAt strictly before the earliest audit exposure enters the fit.
+			// StageAt is intentionally ignored (post-apply stages happen later).
+			exp, hasExp := auditExposed[k]
+			if en.MarkedAt.IsZero() || !hasExp || !en.MarkedAt.Before(exp) {
+				continue
+			}
+		}
+		switch en.Mark {
 		case marks.Saved, marks.Applied:
 			out[k] = Target{Grade: GradeYes, Scores: scores(k)}
 			c.Saved++
@@ -224,7 +279,7 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(newest)) {
-		if _, labelled := out[k]; labelled || m[k] != marks.None || excluded[k] || !passable[k] {
+		if _, labelled := out[k]; labelled || m[k].Mark != marks.None || closedExcluded[k] || overlayExcluded[k] || skipped[k] || !passable[k] {
 			continue
 		}
 		out[k] = Target{Grade: GradeNo, Scores: scores(k)}
