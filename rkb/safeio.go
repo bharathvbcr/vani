@@ -95,6 +95,36 @@ func (g guard) commit(b []byte) error {
 	return nil
 }
 
+// joinSafeOutput joins dir and filename after verifying that filename is a
+// single safe filename and that the cleaned target path stays inside dir.
+func joinSafeOutput(dir, filename string) (string, error) {
+	if err := validateBasenameStem(filename, "output filename"); err != nil {
+		return "", err
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve output directory %q: %w", dir, err)
+	}
+	absDir = filepath.Clean(absDir)
+	absTarget := filepath.Clean(filepath.Join(absDir, filename))
+	rel, err := filepath.Rel(absDir, absTarget)
+	if err != nil {
+		return "", fmt.Errorf("output path %q escapes output directory %q: %w", filename, dir, err)
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("output path %q escapes output directory %q", filename, dir)
+	}
+	return filepath.Join(dir, filename), nil
+}
+
+func mustJoinSafeOutput(dir, filename string) string {
+	p, err := joinSafeOutput(dir, filename)
+	if err != nil {
+		die("%v", err)
+	}
+	return p
+}
+
 // writeAtomic replaces p with b via temp file + fsync + rename.
 func writeAtomic(p string, b []byte) error {
 	dir := filepath.Dir(p)

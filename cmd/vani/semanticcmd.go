@@ -29,6 +29,7 @@ func (e *env) cmdSemantic(args []string) error {
 func (e *env) cmdSemanticWarm(args []string) error {
 	fs := e.newFlags("semantic warm")
 	max := fs.Int("max", 0, fmt.Sprintf("most postings to embed (default semantic.warm_per_run; at most %d)", semantic.MaxWarmDocs))
+	dupVectors := fs.Bool("dup-vectors", false, "pre-populate semantic-vectors.json for open employer and digested job-board postings (outside the near-duplicate stage deadline)")
 	asJSON := e.jsonFlag(fs, `{"limit","report"} on stdout: the warm's counts, as a run records them`)
 	if err := parse(fs, args); err != nil {
 		return err
@@ -39,6 +40,31 @@ func (e *env) cmdSemanticWarm(args []string) error {
 	cfg, err := e.loadConfig()
 	if err != nil {
 		return err
+	}
+	if *dupVectors {
+		if cfg.Semantic.Snapshot == "" {
+			return errors.New("semantic matching is not configured: set semantic.snapshot")
+		}
+		limit := *max
+		if limit == 0 {
+			limit = cfg.SemanticWarmLimit()
+		}
+		recs, err := e.ledgerRecords() // no lock: works while the daemon runs
+		if err != nil {
+			return err
+		}
+		ctx, stop := signalContext()
+		defer stop()
+		rep := warmDupVectors(ctx, cfg, e.stateDir, recs, limit)
+		werr := warmShortfall(rep)
+		if *asJSON {
+			return e.reply(true, &semanticWarmReply{Limit: limit, Report: rep}, werr, nil)
+		}
+		fmt.Fprintln(e.stdout, rep.countsLine())
+		if rep.Rebuilt {
+			fmt.Fprintln(e.stdout, "the vector cache was unreadable and was started again")
+		}
+		return werr
 	}
 	if !cfg.SemanticOn() {
 		return errors.New("semantic matching is not configured: set semantic.snapshot and kb.bank")

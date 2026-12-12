@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -293,13 +294,31 @@ func (e *env) jobsShow(args []string) error {
 	}()
 	return e.reply(*asJSON, out, err, func() {
 		fmt.Fprintf(e.stdout, "%s at %s\n%s\n", out.Title, out.Company, out.URL)
-		for _, line := range []string{sourceLine(out.Key), out.ApplyFormNote, jobview.SponsorshipLine(out)} {
+		for _, line := range []string{sourceLine(out.Key), dupCandidateLine(out), out.ApplyFormNote, jobview.SponsorshipLine(out)} {
 			if line != "" {
 				fmt.Fprintln(e.stdout, line)
 			}
 		}
 		fmt.Fprintf(e.stdout, "\n%s\n", out.Description)
 	})
+}
+
+func dupCandidateLine(j jobview.Job) string {
+	if j.DupCandidateOf == "" {
+		return ""
+	}
+	line := "Possible duplicate of " + j.DupCandidateOf
+	var parts []string
+	if j.DupCosine != nil {
+		parts = append(parts, fmt.Sprintf("cosine %.3f", *j.DupCosine))
+	}
+	if j.DupVeto != "" {
+		parts = append(parts, "veto: "+j.DupVeto)
+	}
+	if len(parts) > 0 {
+		line += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return line
 }
 
 // sourceLine is "Source: Dice. <its note>" for a job board's posting
@@ -399,6 +418,11 @@ func (e *env) jobsNote(args []string) error {
 	})
 }
 
+// jobsWriteBeforeCommit is a test hook called right before jobsWrite commits
+// to writing marks, so a serve deadline test can hold a request past its
+// deadline and verify nothing is written.
+var jobsWriteBeforeCommit func()
+
 // jobsWrite checks the key names a posting the ledger has, applies set, and
 // fills out with the updated job. Marking a posting Vani never saw is refused:
 // a typo must not become an orphan entry.
@@ -407,9 +431,15 @@ func (e *env) jobsWrite(raw string, out *jobview.Job, set func(string, posting.K
 	if err != nil {
 		return err
 	}
-	snap, err := ledger.ReadSnapshotScoped(filepath.Join(e.stateDir, "ledger"), rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true }))
+	rd, snap, _, release, err := e.jobsReader()
 	if err != nil {
-		return fmt.Errorf("jobs: read the ledger: %w", err)
+		return err
+	}
+	defer release()
+	if keep := rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true })(snap); keep != nil {
+		if err := rd.Hydrate(snap.Records, keep); err != nil {
+			return fmt.Errorf("jobs: read the ledger: %w", err)
+		}
 	}
 	r, ok, err := rowRecord(snap, k)
 	if err != nil {
@@ -417,6 +447,12 @@ func (e *env) jobsWrite(raw string, out *jobview.Job, set func(string, posting.K
 	}
 	if !ok {
 		return fmt.Errorf("jobs: no posting %q in the ledger", k)
+	}
+	if jobsWriteBeforeCommit != nil {
+		jobsWriteBeforeCommit()
+	}
+	if e.commit != nil && !e.commit() {
+		return errors.New("jobs: the request was answered before the change was written (it took too long); nothing written")
 	}
 	entry, err := set(marks.Dir(e.stateDir), k)
 	if err != nil {
@@ -464,6 +500,23 @@ func (e *env) jobsReaderOptions() ledger.ReaderOptions {
 		return ledger.ReaderOptions{} // a read that must write nothing keeps no checkpoint
 	}
 	return ledger.ReaderOptions{Checkpoint: filepath.Join(e.stateDir, "readmodel", "ledger.ckpt"), SaveAfter: jobsCheckpointAfter}
+}
+
+// readOnlyLedgerOptions loads the shared ledger checkpoint when valid without
+// ever saving one (SaveAfter: 0), for one-shot commands that must stay
+// read-only with respect to readmodel/ledger.ckpt.
+func readOnlyLedgerOptions(stateDir string) ledger.ReaderOptions {
+	return ledger.ReaderOptions{Checkpoint: filepath.Join(stateDir, "readmodel", "ledger.ckpt")}
+}
+
+// readLedgerScopedWithOptions is ledger.ReadSnapshotScopedWithOptions; a
+// variable so a test can observe the ReaderOptions passed by one-shot callers.
+var readLedgerScopedWithOptions = ledger.ReadSnapshotScopedWithOptions
+
+// readLedgerScoped folds the ledger in stateDir using readOnlyLedgerOptions
+// and hydrates only the records scope keeps. Nothing is written to disk.
+func (e *env) readLedgerScoped(scope func(ledger.Snapshot) func(ledger.Record) bool) (ledger.Snapshot, error) {
+	return readLedgerScopedWithOptions(filepath.Join(e.stateDir, "ledger"), readOnlyLedgerOptions(e.stateDir), scope)
 }
 
 // jobsTextScope keeps the description of every record a jobs view can read

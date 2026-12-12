@@ -1,17 +1,25 @@
 // The popup's "Resume for this job" row: shows which PDF is bound to the active
-// tab's job page, binds one (Choose PDF), opens it in Preview (View) and unbinds it
-// (Remove). The bytes stay in the Mac app. View asks the app to open Preview; the
-// popup never receives the file.
+// tab's job page, opens the dedicated picker tab to bind one (Attach PDF), opens it in
+// Preview (View) and unbinds it (Remove). The bytes stay in the Mac app. View asks the
+// app to open Preview; the popup never receives the file.
 import type { ExtensionToBackground } from "./messages";
-import { MAX_RESUME_BYTES, parseResumeInfo, parseResumeOpen, resumeKey, toBase64 } from "./resume";
+import { buildPickerPath } from "./picker";
+import { parseResumeInfo, parseResumeOpen, resumeKey } from "./resume";
 
 export interface ResumeRowEls {
   row: HTMLElement;
   name: HTMLElement;
   status: HTMLElement;
-  pick: HTMLInputElement;
+  pick: HTMLButtonElement;
   view: HTMLButtonElement;
   remove: HTMLButtonElement;
+}
+
+export interface ResumeRowOptions {
+  /** Returns false once a newer rescan started or the popup closed; stale async replies are dropped. */
+  isCurrent?: () => boolean;
+  /** Opens the dedicated picker extension tab for this job posting. Defaults to chrome.tabs.create. */
+  openPicker?: (target: { url: string; tabId?: number }) => Promise<void> | void;
 }
 
 type Send = <T>(msg: ExtensionToBackground) => Promise<T>;
@@ -31,7 +39,10 @@ export async function resumeRow(
   liveURL?: () => Promise<string | { url?: string; tabId?: number } | undefined>,
   /** The tab the row was drawn for. The background re-reads this tab; the message never carries its URL as the page to open. */
   tabId?: number,
+  opts?: ResumeRowOptions,
 ): Promise<void> {
+  const stale = (): boolean => opts?.isCurrent ? !opts.isCurrent() : false;
+  if (stale()) return;
   if (!tabUrl || !resumeKey(tabUrl)) { els.row.hidden = true; return; }
   els.row.hidden = false;
   let pageURL = tabUrl;
@@ -41,9 +52,10 @@ export async function resumeRow(
 
   /** The live tab must still be the posting this row was drawn for. A move or a failed read does not open, choose, or remove. */
   async function stillThisPage(action: "opened" | "chosen" | "removed"): Promise<boolean> {
-    if (!liveURL) return true;
+    if (!liveURL) return !stale();
     let now: { url?: string; tabId?: number };
     try { now = asLive(await liveURL()); } catch { now = {}; }
+    if (stale()) return false;
     if (now.url === undefined) {
       els.status.hidden = false;
       els.status.textContent = `Could not check which page is open, so the resume was not ${action}.`;
@@ -58,6 +70,7 @@ export async function resumeRow(
         els.view.hidden = true;
         els.remove.hidden = true;
       }
+      if (stale()) return false;
       els.status.hidden = false;
       els.status.textContent = `This page changed, so that resume was not ${action}.`;
       return false;
@@ -72,6 +85,9 @@ export async function resumeRow(
         boundTab === undefined ? { type: "resumeInfo", url: pageURL } : { type: "resumeInfo", url: pageURL, tabId: boundTab },
       ));
     } catch (e) { info = { error: String(e) }; }
+    if (stale()) return;
+    // This row owns the buttons now: a View an older row left pending must not keep them disabled.
+    els.view.disabled = false;
     els.remove.hidden = true;
     els.view.hidden = true;
     els.status.hidden = true;
@@ -94,6 +110,7 @@ export async function resumeRow(
   }
 
   els.view.onclick = async () => {
+    if (stale()) return;
     els.view.disabled = true;
     els.status.hidden = false;
     try {
@@ -107,12 +124,14 @@ export async function resumeRow(
         ...(key ? { key } : {}),
         ...(boundTab !== undefined ? { tabId: boundTab } : {}),
       }));
+      if (stale()) return;
       if ("ok" in r) els.status.textContent = `Opened ${r.name} in Preview`;
       else if ("found" in r && r.changed) {
         // The background read the tab after we did. If that page is already a different posting, show it.
         if (liveURL) {
           try {
             const again = asLive(await liveURL());
+            if (stale()) return;
             if (again.tabId !== undefined) boundTab = again.tabId;
             if (again.url && resumeKey(again.url) && resumeKey(again.url) !== resumeKey(pageURL)) {
               pageURL = again.url;
@@ -120,6 +139,7 @@ export async function resumeRow(
             }
           } catch { /* the sentence below still says we did not open */ }
         }
+        if (stale()) return;
         els.status.hidden = false;
         els.status.textContent = "This page changed, so that resume was not opened.";
       } else if ("found" in r && r.several) {
@@ -134,36 +154,46 @@ export async function resumeRow(
         els.remove.hidden = true;
       } else els.status.textContent = `Could not open it: ${r.error}`;
     } catch (e) {
-      els.status.textContent = `Could not open it: ${e instanceof Error ? e.message : String(e)}`;
+      if (!stale()) els.status.textContent = `Could not open it: ${e instanceof Error ? e.message : String(e)}`;
     } finally {
-      els.view.disabled = false;
+      if (!stale()) els.view.disabled = false;
     }
   };
 
-  els.pick.onchange = async () => {
-    const file = els.pick.files?.[0];
-    els.pick.value = ""; // so the same file can be chosen again
-    if (!file) return;
+  els.pick.onclick = async () => {
+    if (stale()) return;
     if (!await stillThisPage("chosen")) return;
-    if (file.size > MAX_RESUME_BYTES) { els.name.textContent = `${file.name} is over ${MAX_RESUME_BYTES / 1024} KB; not chosen`; return; }
-    try {
-      const pdf = toBase64(new Uint8Array(await file.arrayBuffer()));
-      const r = await send<{ ok?: boolean; error?: string }>({ type: "resumePut", url: shownKey ?? pageURL, name: file.name, pdf });
-      if (r?.error) { els.name.textContent = `not chosen: ${r.error}`; return; }
-    } catch (e) {
-      els.name.textContent = `not chosen: ${e instanceof Error ? e.message : String(e)}`;
+    const targetUrl = shownKey ?? pageURL;
+    if (!resumeKey(targetUrl)) {
+      els.status.hidden = false;
+      els.status.textContent = "This page is not a job posting, so no resume picker was opened.";
       return;
     }
-    await show();
+    const target = boundTab === undefined ? { url: targetUrl } : { url: targetUrl, tabId: boundTab };
+    try {
+      if (opts?.openPicker) {
+        await opts.openPicker(target);
+      } else {
+        const pickerUrl = chrome.runtime.getURL(buildPickerPath({ mode: "resume", ...target }));
+        await chrome.tabs.create({ url: pickerUrl });
+      }
+    } catch (e) {
+      if (!stale()) {
+        els.status.hidden = false;
+        els.status.textContent = `Could not open resume picker: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
   };
 
   els.remove.onclick = async () => {
+    if (stale()) return;
     if (!await stillThisPage("removed")) return;
     try {
       const r = await send<{ ok?: boolean; error?: string }>({ type: "resumeDelete", url: shownKey ?? pageURL });
+      if (stale()) return;
       if (r?.error) { els.name.textContent = `not removed: ${r.error}`; return; }
     } catch (e) {
-      els.name.textContent = `not removed: ${e instanceof Error ? e.message : String(e)}`;
+      if (!stale()) els.name.textContent = `not removed: ${e instanceof Error ? e.message : String(e)}`;
       return;
     }
     await show();

@@ -93,8 +93,7 @@ func TestFirstRunFetchesMaxDetailsAndDefersTheRest(t *testing.T) {
 			t.Fatalf("posting %d is %s", i, p.Key)
 		}
 	}
-	// One wait before every request but the first: the second robots.txt read,
-	// the sitemap and each detail.
+	// One wait before every request but the first: the sitemap and each detail.
 	if len(*waits) != upfront-1+MaxDetails {
 		t.Fatalf("%d waits for %d requests", len(*waits), upfront+MaxDetails)
 	}

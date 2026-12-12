@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
@@ -115,11 +116,28 @@ type Options struct {
 
 // Provider is one CLI behind Manvi's llm.Provider seam.
 type Provider struct {
-	opt  Options
-	bin  string
-	home string
-	run  runner
+	opt       Options
+	bin       string
+	home      string
+	run       runner
+	probe     func(ctx context.Context, bin string, env []string) agyTransport
+	agyMu     sync.Mutex
+	agyProbed bool
+	agyMode   agyTransport
 }
+
+// agyTransport is how an Antigravity invocation passes its prompt to agy.
+type agyTransport int
+
+const (
+	agyTransportArgv agyTransport = iota
+	agyTransportStdin
+	agyTransportStdinFlag
+	agyTransportPromptFile
+	agyTransportPrintFile
+)
+
+const agyProbeTimeout = 5 * time.Second
 
 // runner starts one CLI process. It is replaced in tests.
 type runner func(ctx context.Context, inv invocation) (stdout, stderr []byte, err error)
@@ -353,7 +371,29 @@ func (p *Provider) Stream(ctx context.Context, req llm.Request) (llm.Stream, err
 		inv.args = claudeArgs(req.System, model, req.Effort, schema)
 		inv.stdin = []byte(prompt)
 	case Antigravity:
-		inv.args = agyArgs(req.System, prompt, model, schema, p.opt.Timeout)
+		full := agyPrompt(req.System, prompt)
+		switch p.agyTransportMode(ctx, inv.env) {
+		case agyTransportPromptFile:
+			promptPath := filepath.Join(dir, "prompt.txt")
+			if err := os.WriteFile(promptPath, []byte(full), 0o600); err != nil {
+				return nil, fail(CodeProvider, "agentcli: write prompt file: %v", err)
+			}
+			inv.args = append(agyBaseArgs(model, schema, p.opt.Timeout), "--prompt-file", promptPath)
+		case agyTransportPrintFile:
+			promptPath := filepath.Join(dir, "prompt.txt")
+			if err := os.WriteFile(promptPath, []byte(full), 0o600); err != nil {
+				return nil, fail(CodeProvider, "agentcli: write prompt file: %v", err)
+			}
+			inv.args = append(agyBaseArgs(model, schema, p.opt.Timeout), "--print-file", promptPath)
+		case agyTransportStdinFlag:
+			inv.args = append(agyBaseArgs(model, schema, p.opt.Timeout), "--print", "--stdin")
+			inv.stdin = []byte(full)
+		case agyTransportStdin:
+			inv.args = append(agyBaseArgs(model, schema, p.opt.Timeout), "--print")
+			inv.stdin = []byte(full)
+		default:
+			inv.args = agyArgs(req.System, prompt, model, schema, p.opt.Timeout)
+		}
 	}
 	start := time.Now()
 	stdout, stderr, runErr := p.run(ctx, inv)
@@ -477,7 +517,77 @@ func (p *Provider) forget(ctx context.Context, inv invocation, stdout []byte) {
 	_, _, _ = p.run(cctx, invocation{bin: inv.bin, env: inv.env, dir: inv.dir, timeout: forgetTimeout, args: []string{"conversations", "clean", "--yes", env.ID}})
 }
 
-func agyArgs(system, prompt, model string, schema json.RawMessage, timeout time.Duration) []string {
+// instructionsTagRE matches literal <instructions> and </instructions> tags
+// (any case, optional whitespace or attributes) so untrusted prompt text
+// cannot close or reopen the system instructions wrapper sent to agy.
+var instructionsTagRE = regexp.MustCompile(`(?i)<\s*/?\s*instructions\b[^>]*>`)
+
+const instructionsTagRemoved = "[instructions tag removed]"
+
+func neutralizeInstructions(s string) string {
+	return instructionsTagRE.ReplaceAllString(s, instructionsTagRemoved)
+}
+
+func agyPrompt(system, prompt string) string {
+	safePrompt := neutralizeInstructions(prompt)
+	if system != "" {
+		return "<instructions>\n" + system + "\n</instructions>\n\n" + safePrompt
+	}
+	return safePrompt
+}
+
+var agyStdinHelpRE = regexp.MustCompile(`(?i)--print[^\n]*(?:\bstdin\b|standard input)`)
+
+func detectAgyTransport(help string) agyTransport {
+	switch {
+	case strings.Contains(help, "--prompt-file"):
+		return agyTransportPromptFile
+	case strings.Contains(help, "--print-file"):
+		return agyTransportPrintFile
+	case strings.Contains(help, "--stdin"):
+		return agyTransportStdinFlag
+	case agyStdinHelpRE.MatchString(help):
+		return agyTransportStdin
+	default:
+		return agyTransportArgv
+	}
+}
+
+func probeAgyTransport(ctx context.Context, bin string, env []string) agyTransport {
+	stdout, stderr, _ := runProcess(ctx, invocation{
+		bin:     bin,
+		args:    []string{"--help"},
+		env:     env,
+		dir:     os.TempDir(),
+		timeout: agyProbeTimeout,
+	})
+	return detectAgyTransport(string(stdout) + "\n" + string(stderr))
+}
+
+func (p *Provider) agyTransportMode(ctx context.Context, env []string) agyTransport {
+	p.agyMu.Lock()
+	if p.agyProbed {
+		mode := p.agyMode
+		p.agyMu.Unlock()
+		return mode
+	}
+	p.agyMu.Unlock()
+
+	probe := p.probe
+	if probe == nil {
+		probe = probeAgyTransport
+	}
+	mode := probe(ctx, p.bin, env)
+	if ctx.Err() == nil {
+		p.agyMu.Lock()
+		p.agyMode = mode
+		p.agyProbed = true
+		p.agyMu.Unlock()
+	}
+	return mode
+}
+
+func agyBaseArgs(model string, schema json.RawMessage, timeout time.Duration) []string {
 	args := []string{"--output-format", "json", "--disable-slash-commands", "--settings", agyDeny,
 		"--print-timeout", strconv.Itoa(int(timeout.Seconds())) + "s"}
 	if model != "" {
@@ -486,10 +596,12 @@ func agyArgs(system, prompt, model string, schema json.RawMessage, timeout time.
 	if len(schema) > 0 {
 		args = append(args, "--json-schema", string(schema))
 	}
-	full := prompt
-	if system != "" {
-		full = "<instructions>\n" + system + "\n</instructions>\n\n" + prompt
-	}
+	return args
+}
+
+func agyArgs(system, prompt, model string, schema json.RawMessage, timeout time.Duration) []string {
+	args := agyBaseArgs(model, schema, timeout)
+	full := agyPrompt(system, prompt)
 	// --print=VALUE, so a prompt that starts with "-" is never read as a flag.
 	return append(args, "--print="+full)
 }

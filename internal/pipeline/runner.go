@@ -47,6 +47,49 @@ func noReading(a decide.Answer) bool {
 	return true
 }
 
+// partialOutageSlots returns the sorted slot names in a that had an outage
+// reading (Unavailable or NotAsked) when at least one other slot in a had a
+// non-outage reading. It returns nil when every slot was an outage (noReading)
+// or when no slot was an outage.
+func partialOutageSlots(a decide.Answer) []string {
+	if len(a.Slots) == 0 {
+		return nil
+	}
+	var outaged []string
+	hasNonOutage := false
+	for name, sr := range a.Slots {
+		if structuralNotAsked(sr) {
+			// No backend is set up to read this slot: settled, not an outage.
+			continue
+		}
+		if outageReading(sr.Reading) {
+			outaged = append(outaged, name)
+		} else {
+			hasNonOutage = true
+		}
+	}
+	if len(outaged) == 0 || !hasNonOutage {
+		return nil
+	}
+	sort.Strings(outaged)
+	return outaged
+}
+
+// structuralNotAsked reports a NotAsked reading that no retry can change:
+// the backend chain has no route, no trained task or no backend for the slot
+// (Lappi's "no_route" and lappi.KindTaskNotTrained, the router's
+// "no_backend"). A Lappi-only setup reads category this way on every posting.
+func structuralNotAsked(sr decide.SlotReading) bool {
+	if sr.Reading != decide.NotAsked {
+		return false
+	}
+	switch sr.Detail {
+	case "no_route", "task_not_trained", "no_backend":
+		return true
+	}
+	return false
+}
+
 // Triager asks the decision backends about a posting. Its answer only
 // annotates; the DropPolicy decides what happens.
 type Triager interface {
@@ -84,6 +127,10 @@ type Runner struct {
 	PreferEmployers []string
 	// Funnel holds the spend and fail-open hooks (see triagestep.go).
 	Funnel
+	// Protect reports postings that exclusions must never drop (marked by the
+	// owner, or every posting when the marks directory is unreadable). Nil
+	// protects nothing.
+	Protect func(posting.Key) bool
 }
 
 // Badger returns a short sponsorship-history badge for a company.
@@ -184,8 +231,13 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 					ann[ledger.AnnEmployer] = info.Badge
 				}
 			}
-			if st == posting.Unsure {
-				ann["triage.unsure"] = reason
+			if st == posting.Unsure && rd.semanticUnsure {
+				ann[ledger.AnnTriageUnsure] = reason
+			}
+			if st != posting.Dropped {
+				if slots := partialOutageSlots(rd.ans); len(slots) > 0 {
+					ann[ledger.AnnTriagePartialOutage] = strings.Join(slots, ",")
+				}
 			}
 			switch {
 			case rd.ans.Backend == ExcludeBackend:
@@ -255,9 +307,15 @@ func (r *Runner) scoreAnnotations(ctx context.Context, rec ledger.Record) (map[s
 	if r.Scorer == nil {
 		return nil, fmt.Errorf("%w: scorer", ErrStageMissing)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	gap, err := r.Scorer.Gap(ctx, rec.Posting.Description, "")
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: gap %s: %w", rec.Key, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	sc, err := r.Scorer.Score(ctx, rec.Posting.Description, "")
 	if err != nil {
@@ -368,13 +426,15 @@ func triageAnnotations(a decide.Answer) map[string]string {
 		if b := slotBackend(a, sr); b != "" {
 			ann[ledger.AnnTriagePrefix+name+".backend"] = b
 		}
-		// Calibration and shadow keys are evidence for the eval report only;
-		// DropPolicy reads the answer, never these.
+		// Calibration keys are serialized at full float64 precision because
+		// DropPolicy reads them back through answerFromAnnotations (for
+		// ReadCache hits and policy re-evaluation). Shadow keys are never read
+		// by DropPolicy.
 		if sr.Jev != nil {
-			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixP] = strconv.FormatFloat(sr.Jev.Probability, 'f', 4, 64)
+			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixP] = strconv.FormatFloat(sr.Jev.Probability, 'g', -1, 64)
 		}
 		if sr.Lappi != nil {
-			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixLappiScore] = strconv.FormatFloat(sr.Lappi.Score, 'f', 4, 64)
+			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixLappiScore] = strconv.FormatFloat(sr.Lappi.Score, 'g', -1, 64)
 		}
 		// A NotAsked shadow reading (a slot-filtered shadow, or a slot the
 		// shadow never ran) is not a shadow reading: record nothing for it.
@@ -497,6 +557,11 @@ type DropPolicy struct {
 	// (config.Exclude.LocationUnreadable); nil reports nothing. The exclusion
 	// stage counts such a posting as kept unchecked (CauseLocationUnreadable).
 	ExcludeUnreadable func(p posting.Posting) bool
+	// ExcludeReadsDescriptions reports whether Exclude inspects
+	// Posting.Description (config.Exclude.ReadsDescriptions). A nil function
+	// conservatively assumes Exclude reads descriptions whenever Exclude is
+	// non-nil, keeping direct DropPolicy{Exclude: ...} callers safe.
+	ExcludeReadsDescriptions func() bool
 }
 
 // TitleBackend is the backend name a title reading is recorded under.
@@ -509,6 +574,17 @@ const ExcludeBackend = "exclude"
 // AnnExcluded is the drop reason on a posting an exclusion dropped, at triage
 // or by ApplyExclusions; it is cleared when the posting is reopened.
 const AnnExcluded = "exclude.matched"
+
+// excludeReadsDescriptions reports whether p's exclusions need
+// Posting.Description. When Exclude is nil, nothing is excluded so descriptions
+// are not read; when Exclude is set and ExcludeReadsDescriptions is nil, it
+// conservatively returns true.
+func (p DropPolicy) excludeReadsDescriptions() bool {
+	if p.Exclude == nil {
+		return false
+	}
+	return p.ExcludeReadsDescriptions == nil || p.ExcludeReadsDescriptions()
+}
 
 // excluded reports the drop reason p's exclusions give post, if any.
 func (p DropPolicy) excluded(post posting.Posting) (string, bool) {
@@ -530,8 +606,17 @@ func (p DropPolicy) Prefilters() bool { return p.Exclude != nil || p.ReadTitle !
 // exclusion drops first, then EvaluateTitle. dropped false means the backends
 // must read the posting, and the answer is to be discarded.
 func (p DropPolicy) EvaluatePosting(post posting.Posting) (a decide.Answer, reason string, dropped bool) {
-	if why, ok := p.excluded(post); ok {
-		return decide.Answer{Backend: ExcludeBackend}, why, true
+	return p.EvaluatePostingProtected("", post, nil)
+}
+
+// EvaluatePostingProtected is EvaluatePosting for an existing ledger record:
+// when protect reports key as protected (marked by the owner, or unreadable
+// marks failing open), exclusions are skipped and EvaluateTitle still runs.
+func (p DropPolicy) EvaluatePostingProtected(key posting.Key, post posting.Posting, protect func(posting.Key) bool) (a decide.Answer, reason string, dropped bool) {
+	if protect == nil || !protect(key) {
+		if why, ok := p.excluded(post); ok {
+			return decide.Answer{Backend: ExcludeBackend}, why, true
+		}
 	}
 	return p.EvaluateTitle(post.Title, post.Description)
 }
@@ -548,15 +633,18 @@ type TitleReading struct {
 // backends must read the posting, and the answer is to be discarded.
 //
 // description is the posting's own text, read only for its year figures: a
-// title read as staff_plus abstains when they ask for fewer than staff-level
-// years (expyears.BelowStaff), since some companies title every role "Staff".
+// title read as staff_plus requires non-empty description text and abstains
+// when stated years ask for fewer than staff-level years (expyears.BelowStaff),
+// since some companies title every role "Staff".
 func (p DropPolicy) EvaluateTitle(title, description string) (a decide.Answer, reason string, dropped bool) {
 	if p.ReadTitle == nil {
 		return decide.Answer{}, "", false
 	}
 	reads := p.ReadTitle(title)
 	if slices.ContainsFunc(reads, isStaffReading) {
-		if _, below := expyears.BelowStaff(description); below {
+		if strings.TrimSpace(description) == "" {
+			reads = slices.DeleteFunc(slices.Clone(reads), isStaffReading)
+		} else if _, below := expyears.BelowStaff(description); below {
 			reads = slices.DeleteFunc(slices.Clone(reads), isStaffReading)
 		}
 	}
@@ -588,32 +676,84 @@ func isStaffReading(r TitleReading) bool {
 	return r.Slot == "seniority" && r.Value == expyears.ValueStaff
 }
 
+// answerReadsStaff reports whether a carries an answered seniority reading of
+// staff_plus, the one model verdict that depends on the posting's description.
+func answerReadsStaff(a decide.Answer) bool {
+	sr, ok := a.Slots["seniority"]
+	return ok && sr.Reading == decide.Answered && sr.Value == expyears.ValueStaff
+}
+
+// effectiveSlotValue applies expyears.BelowStaff to a staff_plus seniority
+// reading during rule evaluation without mutating the stored reading (Rule 7).
+func effectiveSlotValue(slot, value, description string) string {
+	if slot == "seniority" && value == expyears.ValueStaff {
+		if level, below := expyears.BelowStaff(description); below {
+			return level
+		}
+	}
+	return value
+}
+
 // Evaluate maps an answer to Dropped, Unsure or Triaged with a reason that
 // names the slot and value. A confident drop wins over an uncertain slot.
 func (p DropPolicy) Evaluate(a decide.Answer) (posting.Status, string) {
-	var unsure []string
+	st, reason, _ := p.evaluate(a, "")
+	return st, reason
+}
+
+// EvaluateForDescription is Evaluate with the posting's description available
+// to guard staff_plus seniority readings via expyears.BelowStaff. The stored
+// answer is never modified (Rule 7): any senior/mid substitution applies only
+// while matching p.Rules.
+func (p DropPolicy) EvaluateForDescription(a decide.Answer, description string) (posting.Status, string) {
+	st, reason, _ := p.evaluate(a, description)
+	return st, reason
+}
+
+// evaluate is EvaluateForDescription, also reporting whether an Unsure verdict
+// came from semantic uncertainty (missing slot, Abstained, Refused, Failed, or
+// unknown reading) rather than purely from outage readings (Unavailable,
+// NotAsked). Rule 7: a posting with a missing or outaged ruled slot is never
+// dropped on that slot.
+func (p DropPolicy) evaluate(a decide.Answer, description string) (status posting.Status, reason string, semanticUnsure bool) {
+	var semantic, outage []string
 	for _, rule := range p.Rules {
 		sr, ok := a.Slots[rule.Slot]
 		if !ok {
-			unsure = append(unsure, fmt.Sprintf("slot %q missing from answer", rule.Slot))
+			semantic = append(semantic, fmt.Sprintf("slot %q missing from answer", rule.Slot))
 			continue
 		}
 		if sr.Reading != decide.Answered {
-			unsure = append(unsure, fmt.Sprintf("slot %q %s", rule.Slot, sr.Reading))
+			msg := fmt.Sprintf("slot %q %s", rule.Slot, sr.Reading)
+			if outageReading(sr.Reading) {
+				outage = append(outage, msg)
+			} else {
+				semantic = append(semantic, msg)
+			}
 			continue
 		}
-		if !contains(rule.Values, sr.Value) {
+		val := effectiveSlotValue(rule.Slot, sr.Value, description)
+		if !contains(rule.Values, val) {
 			continue
 		}
 		if why, ok := p.calibrated(slotBackend(a, sr), sr, rule); ok {
-			return posting.Dropped, fmt.Sprintf("slot %q = %q: %s", rule.Slot, sr.Value, why)
+			return posting.Dropped, fmt.Sprintf("slot %q = %q: %s", rule.Slot, val, why), false
 		}
 	}
-	if len(unsure) > 0 {
-		sort.Strings(unsure)
-		return posting.Unsure, unsure[0]
+	if len(semantic) > 0 {
+		sort.Strings(semantic)
+		return posting.Unsure, semantic[0], true
 	}
-	return posting.Triaged, "triaged"
+	if len(outage) > 0 {
+		sort.Strings(outage)
+		for _, sr := range a.Slots {
+			if sr.Reading != decide.Answered && !outageReading(sr.Reading) {
+				return posting.Unsure, outage[0], true
+			}
+		}
+		return posting.Unsure, outage[0], false
+	}
+	return posting.Triaged, "triaged", false
 }
 
 // calibrated reports whether the backend's own calibration clears the rule.

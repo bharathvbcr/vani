@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/inbox"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/localserver"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -55,6 +58,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
+	"github.com/bharathvbcr/decide"
 )
 
 // advanceKind names who asks for the advance phase. The callers share one
@@ -107,7 +111,7 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 //	            US first: the tuned --us-first   US first: advance_us_first
 //	            or advance_us_first
 //	FillFunnel  yes (the run record + warnings)    yes (warnings; it keeps no record)
-func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeline.AdvancePlan {
+func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protect func(posting.Key) bool) pipeline.AdvancePlan {
 	w.mu.Lock()
 	limit, workers := w.cfg.AdvanceLimit(), w.cfg.AdvanceWorkers()
 	capOverride, workersOverride, listOnly := w.tuned.Advance, w.tuned.Workers, w.tuned.ListOnly
@@ -117,7 +121,7 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 	w.mu.Unlock()
 	rank := w.titleRank()
 	p := baseAdvancePlan(kind, limit, workers, w.warnf)
-	p.TitleDrop = policy.PrefilterDropper()
+	p.TitleDrop = policy.PrefilterDropperProtected(protect)
 	switch kind {
 	case kindRun:
 		if capOverride > 0 {
@@ -127,6 +131,8 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 			p.Workers = workersOverride
 		}
 		p.Skip = listOnly
+		vis := w.visibilityOptions(now())
+		p.Visibility = &vis
 		// The semantic order reads the cache the warm before the advance phase
 		// fills, so it is resolved when the phase orders, not when it is planned.
 		slots := withSlots(p.Limit)
@@ -135,6 +141,8 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 	case kindInbox:
 		// An inbox poll is not a run and takes no run options; the config's
 		// advance_us_first orders it all the same.
+		vis := w.visibilityOptions(now())
+		p.Visibility = &vis
 		slots := withSlots(p.Limit)
 		p.Order = func(todo, all []ledger.Record) { orderAdvance(todo, all, rank, inboxUSFirst, slots) }
 	}
@@ -148,6 +156,158 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 		w.noteLive(runProgress{Stage: progressAdvance, Attempted: attempted, Limit: limit, Eligible: eligible, Workers: activeWorkers})
 	}
 	return p
+}
+
+// notesDrainLimit explicitly bounds the pre-advance drain pass for
+// budget-deferred notes per run so a misconfigured or nil Spend never runs
+// unbounded.
+const notesDrainLimit = 1000
+
+// drainNotesPlan builds the AdvancePlan for the pre-advance notes drain pass:
+// only scored postings deferred by an earlier day's notes budget, ordered by
+// relevance and Score descending, stopping as soon as the notes gate sees
+// decide.ErrBudget.
+func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
+	w.mu.Lock()
+	workers := w.cfg.AdvanceWorkers()
+	workersOverride := w.tuned.Workers
+	tuned := w.tuned
+	w.mu.Unlock()
+	if workersOverride > 0 {
+		workers = workersOverride
+	}
+	sel := pipeline.NotesDeferredByBudget
+	if tuned.scoped() {
+		sc := tuned.scope()
+		sel = func(r ledger.Record) bool {
+			return pipeline.NotesDeferredByBudget(r) && sc.Keep(r.Posting)
+		}
+	}
+	var stopEarly func() bool
+	if runner != nil && runner.Notes != nil {
+		stopEarly = runner.Notes.Exhausted
+	}
+	p := pipeline.AdvancePlan{
+		Limit:     notesDrainLimit,
+		Workers:   workers,
+		Select:    sel,
+		Order:     w.orderNotesDrain,
+		QuietCap:  true,
+		Warn:      w.warnf,
+		StopEarly: stopEarly,
+	}
+	p.Progress = func(attempted, limit, eligible int) {
+		var activeWorkers int
+		if p.Workers > 1 {
+			activeWorkers = p.Workers
+		}
+		w.noteLive(runProgress{Stage: progressAdvance, Attempted: attempted, Limit: limit, Eligible: eligible, Workers: activeWorkers})
+	}
+	return p
+}
+
+// orderNotesDrain sorts budget-deferred scored postings by relevance
+// descending, then jobinsight.Score descending, preserving ledger order on ties.
+func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
+	if len(todo) <= 1 {
+		return
+	}
+	var rc jobinsight.RankContext
+	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, nil); err == nil && in != nil {
+		rc = in.rc
+	} else {
+		rc = jobinsight.NewRankContext(all, nil, now())
+		rc.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
+		rc.DropRules, rc.TitleRank = rankRules(w.cfg)
+		rc.EscalateBelowP = rankEscalateBelowP(w.cfg)
+	}
+	type rankKey struct {
+		known bool
+		rel   float64
+		score float64
+	}
+	keys := make(map[posting.Key]rankKey, len(todo))
+	for _, r := range todo {
+		res := jobinsight.Score(jobinsight.InputsFor(r, rc))
+		keys[r.Key] = rankKey{
+			known: res.RelevanceKnown > 0,
+			rel:   res.Relevance,
+			score: res.Score,
+		}
+	}
+	slices.SortStableFunc(todo, func(a, b ledger.Record) int {
+		x, y := keys[a.Key], keys[b.Key]
+		if c := cmp.Compare(boolInt(!x.known), boolInt(!y.known)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(y.rel, x.rel); c != 0 {
+			return c
+		}
+		return cmp.Compare(y.score, x.score)
+	})
+}
+
+// drainDeferredNotes runs the bounded pre-advance drain pass over scored
+// postings deferred by an earlier day's notes budget. When the notes budget is
+// already exhausted or cannot be read, it fails closed and skips the pass with
+// zero postings attempted.
+func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner) (pipeline.AdvanceReport, error) {
+	if err := ctx.Err(); err != nil {
+		return pipeline.AdvanceReport{}, err
+	}
+	if runner == nil || runner.SkipExplain || runner.Notes == nil || runner.Notes.Spend == nil {
+		return pipeline.AdvanceReport{}, nil
+	}
+	if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
+		if !errors.Is(err, decide.ErrBudget) {
+			w.warnf("notes drain skipped: budget unreadable: %v", err)
+		}
+		return pipeline.AdvanceReport{}, nil
+	}
+	plan := w.drainNotesPlan(runner)
+	recs := w.led.All()
+	hasDeferred := false
+	for _, r := range recs {
+		if plan.Select(r) {
+			hasDeferred = true
+			break
+		}
+	}
+	if !hasDeferred {
+		return pipeline.AdvanceReport{}, nil
+	}
+	rep, err := pipeline.Advance(ctx, plan, pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
+	if err != nil {
+		if plan.Workers > 1 {
+			rep.Workers = plan.Workers
+		}
+		pipeline.FillFunnelReport(&rep, runner, w.warnf)
+	}
+	return rep, err
+}
+
+// visibilityOptions builds the pipeline visibility options for this wired app
+// at at, using the run's complete (untruncated) stale-board prefix set when
+// available and falling back to <state>/boards/health.json on disk.
+func (w *wired) visibilityOptions(at time.Time) pipeline.VisibilityOptions {
+	w.mu.Lock()
+	ttl := w.cfg.PartialFreshnessTTL()
+	var stale map[string]bool
+	if w.boards != nil && w.boards.stalePrefixes != nil {
+		stale = w.boards.stalePrefixes
+	}
+	stateDir := w.stateDir
+	w.mu.Unlock()
+	watched := w.wholeWatchlist()
+	if stale == nil {
+		stale = readStaleBoardPrefixes(stateDir, watched, at)
+	}
+	return pipeline.VisibilityOptions{
+		Now:                 at,
+		StaleBoards:         stale,
+		WatchedBoards:       pipeline.WatchedPrefixSet(watched),
+		PartialFreshnessTTL: ttl,
+	}
 }
 
 // skipsAdvance reports whether the run being started is a --list-only one (the
@@ -184,6 +344,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 		},
 		Boards: func(ctx context.Context) (pipeline.BoardCounts, error) {
 			protect = w.markProtector()
+			runner.Protect = protect
 			return w.readBoards(ctx, d, runner.Policy, protect)
 		},
 		NearDups: func(ctx context.Context) error {
@@ -199,10 +360,13 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressLogos})
 			w.refreshLogos(ctx)
 		},
-		Plan: func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy) },
+		Plan: func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy, protect) },
 		Warm: func(ctx context.Context) {
 			w.noteLive(runProgress{Stage: progressWarm})
-			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropper())
+			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropperProtected(protect))
+		},
+		DrainNotes: func(ctx context.Context) (pipeline.AdvanceReport, error) {
+			return w.drainDeferredNotes(ctx, runner)
 		},
 		Deps: func() pipeline.AdvanceDeps {
 			return pipeline.AdvanceDeps{Records: w.led.All(), Advance: runner.Advance, Runner: runner}
@@ -229,6 +393,12 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	removed, err := w.closeRemovedBoards(ctx, now())
 	if err != nil {
 		return pipeline.BoardCounts{}, err // the warn lines name what closed
+	}
+	// Browser-scraped postings (pg:*-scrape:*) are folded through
+	// ReconcilePartial with no absence pass, so unrefreshed, unmarked scrapes
+	// expire here before boards and near-duplicates run.
+	if err := w.expireScrapes(ctx, protect, now()); err != nil {
+		return pipeline.BoardCounts{}, err
 	}
 	// Snapshot the sorted ledger once so concurrent detail-fetching boards
 	// (Workday, SmartRecruiters, Oracle HCM, Rippling, TalentBrew, Avature)
@@ -263,7 +433,7 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return pipeline.BoardCounts{}, err
 	}
 	srcs[posting.Greenhouse] = gh
-	ab, err := w.ashbySource(d, policy)
+	ab, err := w.ashbySourceWith(d, policy, storedFor, unusable.has)
 	if err != nil {
 		return pipeline.BoardCounts{}, err
 	}
@@ -470,6 +640,18 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 			w.noteBoardFetch(b, avatureFetch(st))
 		},
 	})
+	// BambooHR's careers list has no description: stored postings are reused
+	// (re-read on their turn), new ones DropListed drops are never fetched, and
+	// at most bamboohr.MaxDetails detail requests go out per board per run.
+	srcs[posting.BambooHR] = bamboohr.NewWith(d, bamboohr.Options{
+		Stored:     storedFor,
+		Unusable:   unusable.has,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st srcutil.DetailStats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, detailFetch(st))
+		},
+	})
 	// Apple renders its details pages slowly (appleTimeout): its source gets a
 	// client of its own with a longer timeout, under the same allowlist, so
 	// every other host keeps egress's default.
@@ -537,6 +719,9 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		health.fetches = w.fetchSnapshot()
 	}
 	boards.Stale, boards.StaleCount, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
+	if health != nil {
+		boards.stalePrefixes = stalePrefixesOf(health.doc, w.watchedBoards(), at)
+	}
 	for _, s := range boards.Stale {
 		w.warnf("stale board: %s", staleBoardLine(s, at))
 	}
@@ -564,6 +749,37 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	return pipeline.BoardCounts{Configured: boards.Configured, Read: boards.Read}, err
 }
 
+// expireScrapes closes open, unmarked, unworked-on browser-scraped postings
+// (pg:*-scrape:*) whose latest sighting exceeds the configured staleness
+// window. It logs aggregate counts and clock/store warnings only, never
+// posting titles, URLs, or personal data.
+func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) bool, at time.Time) error {
+	w.mu.Lock()
+	maxAge := w.cfg.Liveness.ScrapeExpiry()
+	labelDirs := w.cfg.EvalLabelsDirs
+	w.mu.Unlock()
+	worked := readWorkedOn(w.stateDir, w.led.All(), labelDirs)
+	rep, err := pipeline.ExpireScrapes(ctx, w.led, at, pipeline.ScrapeExpiryOptions{
+		MaxAge:    maxAge,
+		Protected: protect,
+		WorkedOn:  func(k posting.Key) bool { return worked.protects(k, "") },
+	})
+	if note := worked.note(); note != "" {
+		w.warnf("scrape expiry: %s", note)
+	}
+	if err != nil {
+		return fmt.Errorf("scrape expiry: %w", err)
+	}
+	if rep.ClockBehind {
+		w.warnf("scrape expiry: skipped (clock behind newest ledger event %s)", rep.ClockAhead.UTC().Format(time.RFC3339))
+		return nil
+	}
+	if rep.Expired > 0 || rep.Deferred > 0 {
+		w.warnf("scrape expiry: %d expired, %d deferred, %d protected (%d open)", rep.Expired, rep.Deferred, rep.Protected, rep.Open)
+	}
+	return nil
+}
+
 // annotateNearDups runs the near-duplicate stage over the ledger, with the
 // embedding cosine as its optional second opinion (nearDupSimilarity). The
 // shingle rules decide every status; the cosine is only an annotation, and
@@ -572,9 +788,9 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 // digested job-board posting, and a store it could not read guards them all
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
-	sim, finish := w.nearDupSimilarity(ctx)
-	worked := readWorkedOn(w.stateDir)
-	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, Similarity: sim})
+	sim, cachedVec, finish := w.nearDupSemantic(ctx)
+	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, CarryOver: worked.carryOver, Similarity: sim, CachedVector: cachedVec})
 	finish() // saves the vector cache once, whatever the stage returned
 	if err != nil {
 		err = fmt.Errorf("near-duplicates: %w", err)
@@ -784,7 +1000,9 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 		return nil
 	}
 	defer stop()
-	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
+	protect := w.markProtector()
+	runner.Protect = protect
+	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy, protect), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	w.warnShadowNotes(runner)
 	if err != nil {
 		st.Error = err.Error()
@@ -941,6 +1159,10 @@ func (u *unusableKeys) has(k posting.Key) bool {
 // reused while a posting's text is unchanged, a posting the policy drops is
 // never asked, and a board spends at most ashby.MaxFormsPerBoard requests a run.
 func (w *wired) ashbySource(d egress.Doer, policy pipeline.DropPolicy) (sources.Source, error) {
+	return w.ashbySourceWith(d, policy, w.storedFor, nil)
+}
+
+func (w *wired) ashbySourceWith(d egress.Doer, policy pipeline.DropPolicy, stored func(sources.Board) []posting.Posting, unusable func(posting.Key) bool) (sources.Source, error) {
 	return ashby.NewWithForms(d, ashby.FormOptions{
 		Known: func(k posting.Key) (posting.Posting, bool) {
 			r, ok := w.led.Get(k)
@@ -950,6 +1172,13 @@ func (w *wired) ashbySource(d egress.Doer, policy pipeline.DropPolicy) (sources.
 		KeepsBody: w.keepsBody,
 		Report: func(b sources.Board, st ashby.FormStats) {
 			w.warnf("board %s/%s: forms %+v", b.ATS, b.Token, st)
+		},
+		Stored:     stored,
+		Unusable:   unusable,
+		DropListed: w.listedDrops(policy),
+		DetailReport: func(b sources.Board, st srcutil.DetailStats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, detailFetch(st))
 		},
 	})
 }

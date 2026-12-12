@@ -13,9 +13,9 @@
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { uploadItems, uploadRoot } from "./wdupload";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
-import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
+import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, loadReviewContacts, readChoice, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
@@ -25,10 +25,11 @@ import {
   suggestMessage, tallyChoice, tallyInsert,
 } from "./suggest";
 import { isReadableJob, navigationHref, postingKey, readJobInfo } from "./jobinfo";
-import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, MAX_ATTEMPT, type DraftReply, type JobInfo, buildDraftRequest, draftHelp, maxWordsFor, parseDraftReply } from "./draft";
+import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, DRAFT_HELP, MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo, buildDraftRequest, draftHelp, maxWordsFor, parseDraftReply } from "./draft";
+import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
 import { classify } from "./classify";
 import { BANK_FULL, hostDisabled } from "./bank";
-import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, postingKey as applicationKey } from "./applied";
+import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, pageKey, postingKey as applicationKey } from "./applied";
 import {
   DRAFT_JOB_TIMEOUT_MS, type FieldSuggestion, OLDER_VANI, SUGGEST_TIMEOUT_MS, type SuggestField, type SuggestRequest,
   buildSuggestRequest, runJob, runSuggest,
@@ -43,6 +44,7 @@ import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "
 import { type FindRow, applyVaniRow, withRowError } from "./jobrow";
 import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
+import { type ModalController, createModalController } from "./modal";
 import {
   fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
@@ -52,7 +54,8 @@ import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { decideSubmit, looksConfirmed } from "./submit";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, decideSubmit, looksConfirmed, waitForConfirmation, waitForSubmitConfirmation } from "./submit";
+import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow } from "./iframes";
 import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
 import { isHttpUrl } from "./joblink";
@@ -184,8 +187,8 @@ function vaniRowResult(): FindRow | { error: string } | undefined {
  * and the owner has not closed the panel. An arriving row starts no lookup: the redraw finds it held.
  */
 function requestVaniRow(): Promise<void> | undefined {
-  if (window.top !== window) return undefined;
   const url = location.href;
+  if (window.top !== window && (coveredByParent() || pageKey(url) === null)) return undefined;
   if (vaniRow?.url !== url) vaniRow = { url, at: 0, ttl: 0 };
   const entry = vaniRow;
   if (entry.inflight) return entry.inflight;
@@ -241,6 +244,7 @@ const BANK_UNREADABLE = "Vani could not read your saved answers.";
 async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnreadable: boolean }> {
   const b = await (cached ? scanBank() : bank());
   const s = scanForm(document);
+  wireDocuments(s.roots);
   lastBank = b;
   lastRefs = s.refs;
   lastStats = statsOf(s);
@@ -260,11 +264,13 @@ async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnread
   const estimate = isReadableJob(job)
     ? evaluateRelevance({ title: job.title, company: job.company, description: job.description }, targetProfileFromBank(b))
     : undefined;
-  if (estimate) void requestVaniRow(); // no scan waits for the row: the popup follows it with getRelevance
+  const disabled = disabledHere(b);
+  const shouldLookupRow = !disabled && (Boolean(estimate) || portal.isATS || coverage.found >= MIN_FORM_FIELDS);
+  if (shouldLookupRow) void requestVaniRow(); // no scan waits for the row: the popup follows it with getRelevance
   const relevance = estimate ? vaniRelevance(estimate) : undefined;
   lastRelevance = relevance;
-  const repeatApply = relevance ? vaniRepeatApply() : undefined;
-  const formNote = relevance ? vaniFormNote() : undefined;
+  const repeatApply = shouldLookupRow ? vaniRepeatApply() : undefined;
+  const formNote = shouldLookupRow ? vaniFormNote() : undefined;
 
   return {
     bankUnreadable: b === null,
@@ -272,7 +278,7 @@ async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnread
       fields: coverage.found,
       matched: coverage.known,
       host: location.hostname,
-      disabled: disabledHere(b),
+      disabled,
       coverage,
       audit,
       relevance,
@@ -295,7 +301,7 @@ function observeDom(roots: readonly Node[]): (onChange: () => void) => () => voi
  */
 async function coverForThisJob(until?: number): Promise<CoverFetch> {
   try {
-    return parseCoverGet(await askWithin(until, budgetMs => send<unknown>({ type: "coverGet", ...budgetField(budgetMs) })));
+    return parseCoverGet(await askWithin(until, budgetMs => send<unknown>({ type: "coverGet", url: location.href, ...budgetField(budgetMs) })));
   } catch {
     return parseCoverGet({ error: "the extension's background did not answer", code: "background" });
   }
@@ -303,7 +309,7 @@ async function coverForThisJob(until?: number): Promise<CoverFetch> {
 
 async function resumeForThisJob(until?: number): Promise<ResumeFetch> {
   try {
-    return parseResumeGet(await askWithin(until, budgetMs => send<unknown>({ type: "resumeGet", ...budgetField(budgetMs) })));
+    return parseResumeGet(await askWithin(until, budgetMs => send<unknown>({ type: "resumeGet", url: location.href, ...budgetField(budgetMs) })));
   } catch {
     return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
   }
@@ -631,6 +637,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // The first scan was taken before the meaning wait: round 1 fills from it only while every element is still on the page, else
     // the rounds scan again, and the matches carry over to the fields provably unchanged (carryMatches below).
     const fresh = initialIfFresh(first.refs);
+    const emptyLists = createEmptyListCollector();
     let roundsCut = false;
     const outcomes = await runRounds<FieldRef, FillOutcome>({
       ...(fresh ? { initial: fresh } : {}),
@@ -652,6 +659,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
           overwrite: overwrite && round === 1,
           typeahead,
           typeCity,
+          emptyLists,
           // Every native wait of the Fill ends by its hard deadline (nativewait.ts); the first fetch of a Fill that cannot be answered is a coded reason, as for an unreachable app.
           resume: () => resumeForThisJob(deadline.hard),
           cover: () => coverForThisJob(deadline.hard),
@@ -693,6 +701,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
         if (s.round === 1 && s.stop === undefined) toast(`Filled ${s.filled}, checking for new fields...`);
       },
     });
+    await emptyLists.flush();
     const cut = roundsCut || promptBudget.cut === true; // the deadline ended some of the work above (the entries phase and the sweep say so themselves)
     const swept: Swept = await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => ({ removed: 0, stuck: 0, left: 0 })); // an entry Fill made and could not fill is not left empty
     meaning = await meaningRun; // already over when a late field waited for it; a fill with none to wait for ends it here
@@ -818,6 +827,14 @@ function getUi(): Ui {
   return u;
 }
 
+/** Tear down the shadow host, timers, and observers once dock, notices, and overlay are all empty. */
+function destroyIdleUi(): void {
+  if (!ui) return;
+  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0) return;
+  ui.destroy();
+  ui = null;
+}
+
 function details(): HTMLDetailsElement {
   const d = document.createElement("details");
   d.className = "card";
@@ -911,6 +928,11 @@ function ensurePanel(reopen = false): void {
 
 /** The cards that hold an offer, a note or a result, stacked above the dock; each key keeps one card. */
 const notices = createNoticeStack(() => getUi().notices);
+const rawNoticePut = notices.put;
+notices.put = (key, card) => {
+  rawNoticePut(key, card);
+  if (!card) destroyIdleUi();
+};
 
 function putNotice(key: string, card: HTMLElement | null): void {
   notices.put(key, card);
@@ -1108,6 +1130,7 @@ function dismissPanel(): void {
   listEl = null;
   listBadge = null;
   panelDismissed = true; // scans leave it closed until the route changes or Vani is asked for
+  destroyIdleUi();
 }
 
 /** The panel's badge slot: the portal while nothing is open, "Draft open" while a draft or Suggest holds the list (a minimised panel still says so). */
@@ -1180,15 +1203,18 @@ function jobInfo(): JobInfo {
 
 /** One draft. The request is the question and the posting; the field's text never leaves the page. */
 async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
+  const idents = bankIdentifyingWords(lastBank);
+  if (isPersonalQuestion(question, idents)) return { ok: false, code: "not_drafted", error: DRAFT_HELP.not_drafted };
+  const scrubbedJob = scrubJobInfo(job, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
   let r: DraftResponse;
   try {
-    r = await send<DraftResponse>({ type: "draft", question, job, attempt, ...(maxWords !== undefined ? { maxWords } : {}) });
+    r = await send<DraftResponse>({ type: "draft", question, job: scrubbedJob, attempt, ...(maxWords !== undefined ? { maxWords } : {}) });
   } catch (e) {
     r = { ok: false, code: "unreachable", error: e instanceof Error ? e.message : String(e) };
   }
   if (!r || typeof r !== "object" || !("ok" in r)) r = { ok: false, code: "bad_reply", error: "No reply from the extension." };
   // Safari's extension cannot start vani: the same draft runs as a job in the agent.
-  if (!r.ok && r.code === "unsupported") r = await draftJob(question, job, attempt, maxWords);
+  if (!r.ok && r.code === "unsupported") r = await draftJob(question, scrubbedJob, attempt, maxWords);
   return r;
 }
 
@@ -1328,7 +1354,7 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
 async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
   let request: object;
   try {
-    request = buildDraftRequest(question, job, maxWords, attempt).request;
+    request = buildDraftRequest(question, job, maxWords, attempt, lastBank).request;
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }
@@ -1360,9 +1386,10 @@ async function suggestAll(): Promise<void> {
   if (helpBusy) { toast("Finish or close the open draft in the list first, then Suggest."); return; }
   if (reviewing || reviewOpen) { toast("Close Review's list first, then Suggest."); return; }
   const job = jobInfo();
+  const idents = bankIdentifyingWords(lastBank);
   // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
   // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
-  const split = splitUnknown(lastUnknown);
+  const split = splitUnknown(lastUnknown, idents);
   const refs = split.eligible;
   const asks = split.choiceAsk;
   // Nothing is started for a posting too short to draft from: the model would be asked, and paid, for a draft that has nothing to stand on.
@@ -1375,11 +1402,11 @@ async function suggestAll(): Promise<void> {
       id: `f${i}`, label: labelOf(r), kind: r.info.kind === "text" ? "text" : "textarea",
       ...(r.info.maxChars !== undefined ? { maxChars: r.info.maxChars } : {}),
     })),
-    ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r) ?? [] })),
+    ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r, idents) ?? [] })),
   ];
   let request: SuggestRequest;
   try {
-    request = buildSuggestRequest(fields, job);
+    request = buildSuggestRequest(fields, job, lastBank);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     // Counts only, never labels or values: enough to tell which filter emptied the list.
@@ -1485,6 +1512,9 @@ async function readProvider(): Promise<Provider> {
 }
 
 
+/** Bounded budget for reading Jarvis contact basics before AI Review builds its request. */
+const REVIEW_CONTACTS_BUDGET_MS = 15_000;
+
 async function reviewAll(): Promise<void> {
   if (reviewing) { toast("Review is already running on this page."); return; }
   if (suggesting || helpBusy) { toast("Finish Suggest or the open draft first, then Review."); return; }
@@ -1500,6 +1530,16 @@ async function reviewAll(): Promise<void> {
   reviewing = true;
   if (button) button.disabled = true;
   try {
+    // Load Jarvis contact basics locally before building the request so Jarvis-only PII is scrubbed.
+    // Fails closed if Jarvis is configured and unreachable; succeeds with {} if Jarvis is absent.
+    const contactsUntil = Date.now() + REVIEW_CONTACTS_BUDGET_MS;
+    const loadedContacts = await loadReviewContacts(key =>
+      askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })).then(readGet),
+    );
+    if (!loadedContacts.ok) {
+      toast(`Review cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
+      return;
+    }
     // A dropdown that loads its choices only when opened is read first, so the provider picks one of them
     // instead of guessing words no option has (it is closed again with nothing chosen).
     const peeked = await peekLazyOptions(refs);
@@ -1513,7 +1553,7 @@ async function reviewAll(): Promise<void> {
         match: matchField(info, b, location.hostname, Date.now(), page), reason: lastFillReasons.get(ref.info.label),
       };
     });
-    const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page });
+    const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page, contacts: loadedContacts.contacts });
     if (!made.ok) { toast(`Review: ${made.error}.`); return; }
     const built = made.built;
     const count = built.request.fields.length;
@@ -1757,7 +1797,7 @@ async function saveOne(ref: FieldRef): Promise<void> {
   }
   let reply: CaptureReply | { error?: string } | undefined;
   try {
-    reply = await send<CaptureReply | { error: string }>({ type: "capture", host: location.hostname, fields: [field] });
+    reply = await send<CaptureReply | { error: string }>({ type: "capture", fields: [field] });
   } catch (e) {
     toast(`Could not save: ${e instanceof Error ? e.message : String(e)}`);
     return;
@@ -1800,7 +1840,7 @@ function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false
   const ref = lastRefs[picked];
   if (!ref) return { ok: false, error: DRAFT_FIELD_ABSENT };
   const job = jobInfo();
-  const o = draftOffer(ref.info, ref.manual, job.description.trim().length);
+  const o = draftOffer(ref.info, ref.manual, job.description.trim().length, bankIdentifyingWords(lastBank));
   if (!draftEnabled(o.offer)) return { ok: false, error: o.note };
   ensurePanel(true); // the popup asked for this draft: it reopens a panel the owner closed
   if (!listEl) return { ok: false, error: "This frame has no panel to show the draft in." };
@@ -1846,9 +1886,10 @@ function renderUnknown(c: Coverage): void {
     listEl.append(li);
     return;
   }
+  const idents = bankIdentifyingWords(lastBank);
   for (const ref of lastUnknown.slice(0, PANEL_LIST)) {
     const label = labelOf(ref);
-    const o = draftOffer(ref.info, ref.manual, posting);
+    const o = draftOffer(ref.info, ref.manual, posting, idents);
     const li = document.createElement("li");
     li.dataset.q = label;
     li.dataset.i = String(lastRefs.indexOf(ref));
@@ -2111,13 +2152,13 @@ async function scheduleScan(): Promise<void> {
   const c = s.coverage;
   // relevance is present only for a posting read from this page (scan()); the score bar is home.ts's looksLikeJob's.
   const isJobPage = s.portal?.isJobBoard || (s.relevance !== undefined && s.relevance.score > 0);
-  if (s.disabled || (!isJobPage && (!c || c.found < MIN_FORM_FIELDS))) {
+  const note = noticeOf(s.repeatApply, s.formNote);
+  if (s.disabled || (!isJobPage && (!c || c.found < MIN_FORM_FIELDS) && !(s.portal?.isATS && note))) {
     // An in-app navigation away from a posting: its score must not stay on a panel left open.
     showRelevance(undefined);
     showRepeat(undefined, location.href);
     return;
   }
-  const note = noticeOf(s.repeatApply, s.formNote);
   // The owner closed the panel: nothing of it is drawn again until the route changes or Vani is asked for (popup, shortcut, Fill).
   if (panelDismissed) { showRepeat(undefined, location.href); return; }
   ensurePanel();
@@ -2209,17 +2250,59 @@ const appliedUi: AppliedUi = {
 
 // --- field tooltips -------------------------------------------------------------
 
+const TIP_HIDE_DELAY_MS = 150;
 let tipEl: HTMLElement | null = null;
+let tipTarget: HTMLElement | null = null;
+let tipHovered = false;
+let tipHideTimer: ReturnType<typeof setTimeout> | undefined;
+let tipDismissedTarget: HTMLElement | null = null;
+
+function cancelHideTooltip(): void {
+  if (tipHideTimer !== undefined) {
+    clearTimeout(tipHideTimer);
+    tipHideTimer = undefined;
+  }
+}
+
+function scheduleHideTooltip(): void {
+  cancelHideTooltip();
+  tipHideTimer = setTimeout(() => {
+    tipHideTimer = undefined;
+    if (!tipHovered) hideFieldTooltip();
+  }, TIP_HIDE_DELAY_MS);
+}
+
+function announceFieldStatus(target: HTMLElement): void {
+  const fillType = target.getAttribute("data-vani-fill");
+  const why = target.getAttribute("data-vani-why");
+  if (!fillType || !why) return;
+  const label = fillType === "ok" ? "Confident" : "Review";
+  getUi().announce(label + ": " + why);
+}
+
+function clearFieldAnnouncement(): void {
+  ui?.announce("");
+}
 
 function showFieldTooltip(target: HTMLElement): void {
   const fillType = target.getAttribute("data-vani-fill");
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
-  const u = getUi();
   hideFieldTooltip();
-  tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why);
+  const u = getUi();
+  const tone: BadgeTone = fillType === "ok" ? "ok" : "rev";
+  tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why, tone);
+  tipTarget = target;
+  tipEl.addEventListener("pointerenter", () => {
+    tipHovered = true;
+    cancelHideTooltip();
+  });
+  tipEl.addEventListener("pointerleave", () => {
+    tipHovered = false;
+    if (!tipTarget?.contains(tipTarget.ownerDocument.activeElement)) scheduleHideTooltip();
+  });
   u.overlay.append(tipEl);
-  const rect = target.getBoundingClientRect();
+  const rect = frameRectInWindow(target, window);
   const tipWidth = 260;
   let left = rect.left;
   if (left + tipWidth > window.innerWidth) left = window.innerWidth - tipWidth - 10;
@@ -2230,19 +2313,93 @@ function showFieldTooltip(target: HTMLElement): void {
 }
 
 function hideFieldTooltip(): void {
-  tipEl?.remove();
+  cancelHideTooltip();
+  tipHovered = false;
+  tipTarget = null;
+  if (!tipEl) return;
+  tipEl.remove();
   tipEl = null;
+  destroyIdleUi();
 }
 
-function wireTooltips(): void {
-  document.addEventListener("pointerover", (e: PointerEvent) => {
-    const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]") as HTMLElement | null;
-    if (target) showFieldTooltip(target);
+const tooltipDocs = new WeakSet<Document>();
+/** Hover, focus and Escape handling for filled fields, attached once per same-origin Document (the top page and each wired frame). */
+function wireTooltips(doc: Document): void {
+  if (tooltipDocs.has(doc)) return;
+  tooltipDocs.add(doc);
+  doc.addEventListener("pointerover", (e: PointerEvent) => {
+    const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target || target === tipDismissedTarget) return;
+    cancelHideTooltip();
+    if (tipTarget === target && tipEl) return;
+    showFieldTooltip(target);
   }, true);
-  document.addEventListener("pointerout", (e: PointerEvent) => {
-    const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]");
-    if (target) hideFieldTooltip();
+  doc.addEventListener("pointerout", (e: PointerEvent) => {
+    const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target) return;
+    const related = (e.relatedTarget as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (related === target) return;
+    if (tipDismissedTarget === target && !target.contains(doc.activeElement)) {
+      tipDismissedTarget = null;
+    }
+    if (tipTarget === target && !target.contains(doc.activeElement)) {
+      scheduleHideTooltip();
+    }
   }, true);
+  doc.addEventListener("focusin", (e: FocusEvent) => {
+    const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target || target === tipDismissedTarget) return;
+    cancelHideTooltip();
+    announceFieldStatus(target);
+    if (tipTarget === target && tipEl) return;
+    showFieldTooltip(target);
+  }, true);
+  doc.addEventListener("focusout", (e: FocusEvent) => {
+    const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (!target) return;
+    const related = (e.relatedTarget as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (related === target) return;
+    if (tipDismissedTarget === target) tipDismissedTarget = null;
+    clearFieldAnnouncement();
+    if (tipTarget === target && !tipHovered) hideFieldTooltip();
+  }, true);
+  doc.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || !tipEl) return;
+    tipDismissedTarget = tipTarget;
+    hideFieldTooltip();
+    clearFieldAnnouncement();
+    e.stopPropagation();
+  }, true);
+}
+
+// Real-time reactivity as user types or selects options in form controls
+let liveInputTimer: ReturnType<typeof setTimeout> | undefined;
+function onLiveInput(ev?: Event): void {
+  // An edit after an unconfirmed submit lifts this frame's lock and asks the background to clear its record (#195).
+  // Typing in Vani's own panel is not an edit of the application (#159).
+  const target = ev?.target;
+  const fromPanel = typeof Node !== "undefined" && target instanceof Node && !!panelH?.el?.contains?.(target);
+  if (submitUnconfirmed && !fromPanel) {
+    clearSubmitUnconfirmed();
+    void send({ type: "submitClear" }).catch(() => undefined);
+  }
+  clearTimeout(liveInputTimer);
+  liveInputTimer = setTimeout(() => { void scheduleScan(); }, 300);
+}
+
+const wiredDocs = new WeakSet<Document>();
+/** Attach parent-owned listeners once per discovered same-origin Document. */
+function wireDocument(doc: Document): void {
+  if (wiredDocs.has(doc)) return;
+  wiredDocs.add(doc);
+  watchUploads(doc); // the owner's own uploads count as attached in the audit even when the page clears the input
+  wireTooltips(doc);
+  doc.addEventListener("input", onLiveInput, true);
+  doc.addEventListener("change", onLiveInput, true);
+}
+
+function wireDocuments(roots: readonly ParentNode[]): void {
+  for (const r of roots) if (r.nodeType === 9) wireDocument(r as Document);
 }
 // --- build or choose a resume ---------------------------------------------------------
 // After a Fill that left the resume box empty because no resume is chosen for this job,
@@ -2289,7 +2446,7 @@ const resumeUi: OfferUi = {
   },
 };
 
-let resumeView: { back: HTMLElement; url: string; onKey: (e: KeyboardEvent) => void } | null = null;
+let resumeView: { back: HTMLDialogElement; url: string; modal: ModalController } | null = null;
 let resumeNoteTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Preview opened. The popup closes when Preview takes focus, so the confirmation stays on the page. The name is text, in a closed shadow the page cannot read. No page URL. */
@@ -2301,10 +2458,7 @@ function showResumeNote(name: string): void {
 
 function closeResumeOverlay(): void {
   if (!resumeView) return;
-  window.removeEventListener("keydown", resumeView.onKey, true);
-  URL.revokeObjectURL(resumeView.url);
-  resumeView.back.remove();
-  resumeView = null;
+  resumeView.modal.close();
 }
 
 /**
@@ -2316,15 +2470,17 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   closeResumeOverlay();
   const u = getUi();
   const url = URL.createObjectURL(new Blob([bytes.slice()], { type: "application/pdf" }));
-  const back = document.createElement("div");
+  const back = document.createElement("dialog");
   back.className = "rv-back";
   const box = document.createElement("div");
   box.className = "card rv-box";
   const bar = document.createElement("div");
   bar.className = "rv-bar";
   const title = document.createElement("h3");
+  title.id = "vani-rv-title";
   title.className = "card-title";
   title.textContent = name;
+  back.setAttribute("aria-labelledby", title.id);
   const close = btn("s", "Close");
   close.addEventListener("click", () => closeResumeOverlay());
   bar.append(title, close);
@@ -2337,12 +2493,18 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   pdf.setAttribute("src", url);
   box.append(bar, note, pdf);
   back.append(box);
-  back.addEventListener("click", e => { if (e.target === back) closeResumeOverlay(); });
-  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeResumeOverlay(); };
-  window.addEventListener("keydown", onKey, true);
   u.overlay.append(back);
-  close.focus();
-  resumeView = { back, url, onKey };
+  const modal = createModalController(back, {
+    captureEscape: true,
+    onClose: () => {
+      URL.revokeObjectURL(url);
+      back.remove();
+      if (resumeView?.back === back) resumeView = null;
+      destroyIdleUi();
+    },
+  });
+  resumeView = { back, url, modal };
+  modal.open({ initialFocus: close });
 }
 
 /** A file input clicked from the button press (a user gesture), resolved on its choice or Cancel. */
@@ -2411,13 +2573,13 @@ const resumeOffer = createResumeOffer({
   },
   useRecent: async () => {
     try {
-      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent" }));
+      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent", url: location.href }));
     } catch {
       return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
     }
   },
   save: async (name, pdf) => {
-    const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", name, pdf });
+    const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", url: location.href, name, pdf });
     return r?.error ? { error: r.error } : {};
   },
   open: r => openHeldResume(
@@ -2446,21 +2608,26 @@ const resumeOffer = createResumeOffer({
 
 // --- wiring -------------------------------------------------------------------
 
-watchUploads(document); // the owner's own uploads count as attached in the audit even when the page clears the input
-
 let submitUnconfirmed = false;
+let submitUnconfirmedUrl: string | null = null;
+let submitInFlight = false;
+
+function clearSubmitUnconfirmed(): void {
+  submitUnconfirmed = false;
+  submitUnconfirmedUrl = null;
+}
 
 function controlText(el: Element): string {
   const input = el as HTMLInputElement;
   return (el.textContent || input.value || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 80);
 }
 
-function finalLabels(root: ParentNode): string[] {
+function finalLabels(roots: readonly ParentNode[]): string[] {
   const out: string[] = [];
-  root.querySelectorAll("button, input[type='submit'], [role='button']").forEach(el => {
+  for (const el of collectSubmitControls(roots)) {
     const label = controlText(el);
     if (appliedFinal(label)) out.push(label);
-  });
+  }
   return out;
 }
 
@@ -2505,30 +2672,66 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
 
 /** The explicit Submit this page action. Fill, Draft and scan do not call it, and it does not mark a job. */
 async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string }> {
-  const refs = scanForm(document).refs;
+  if (submitInFlight) {
+    return { sent: false, code: "unconfirmed", detail: "A submit is already in progress." };
+  }
+  if (submitUnconfirmed && submitUnconfirmedUrl !== null && location.href !== submitUnconfirmedUrl) {
+    clearSubmitUnconfirmed();
+  }
+  const scan = scanForm(document);
+  const refs = scan.refs;
   const audit = auditForm(refs);
   const decision = decideSubmit({
     armed: true,
     missed: audit.missedCount,
-    finals: finalLabels(document),
+    finals: finalLabels(scan.roots),
     writes: writesOf(refs),
     cover: await coverGate(refs),
     unconfirmed: submitUnconfirmed,
   });
   if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
-  const buttons = [...document.querySelectorAll("button, input[type='submit'], [role='button']")];
-  const target = buttons.find(el => appliedFinal(controlText(el)) && controlText(el) === decision.label);
-  if (!(target instanceof HTMLElement)) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
-  target.setAttribute("data-vani-suppress-applied", "1");
-  target.click();
-  target.removeAttribute("data-vani-suppress-applied");
-  const text = document.body?.innerText || document.body?.textContent || "";
-  if (looksConfirmed(text)) {
-    submitUnconfirmed = false;
-    return { sent: true };
+  const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
+  if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+  let began: { ok?: boolean; code?: string; detail?: string } | undefined;
+  try {
+    began = await send<{ ok?: boolean; code?: string; detail?: string }>({ type: "submitBegin", url: location.href });
+  } catch { /* background unavailable; fall back to local guard */ }
+  if (began && began.ok === false) {
+    if (began.code === "unconfirmed") {
+      submitUnconfirmed = true;
+      submitUnconfirmedUrl = location.href;
+    }
+    return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
   }
-  submitUnconfirmed = true;
-  return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
+  const startHref = location.href;
+  submitInFlight = true;
+  try {
+    target.setAttribute("data-vani-suppress-applied", "1");
+    try {
+      target.click();
+    } finally {
+      target.removeAttribute("data-vani-suppress-applied");
+    }
+    // A same-origin child frame can show the confirmation (#168). The top document can show it after an async
+    // render, an ARIA live region or an SPA route change (#159), bounded by CONFIRM_WAIT_MS so the background's
+    // submitPage wait (#195, CONFIRM_WAIT_MS + 3 s) outlasts it.
+    const confirmed = confirmedInDocuments(document, scan.roots, looksConfirmed)
+      || await waitForSubmitConfirmation({ doc: document, win: window, startHref, timeoutMs: CONFIRM_WAIT_MS })
+      || confirmedInDocuments(document, scan.roots, looksConfirmed);
+    if (confirmed) {
+      clearSubmitUnconfirmed();
+      // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
+      try { await send({ type: "submitConfirm", url: location.href }); } catch { /* ignore */ }
+      if (window.top === window) void applied?.resume();
+      return { sent: true };
+    }
+    submitUnconfirmed = true;
+    submitUnconfirmedUrl = location.href;
+    void send({ type: "submitUnconfirmed" }).catch(() => undefined);
+    return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
+  } finally {
+    submitInFlight = false;
+  }
 }
 
 if (!window.__vaniApply && !coveredByParent()) {
@@ -2540,16 +2743,21 @@ if (!window.__vaniApply && !coveredByParent()) {
     getBank: fresh => (fresh ? bank() : scanBank()),
     send: async (fields, ctx) => {
       const key = applicationKey(location.href);
-      const r = await send<CaptureReply | { error: string }>({ type: "capture", host: location.hostname, fields, ...(key ? { postingKey: key } : {}), ...(ctx?.final && learnableNow() ? { submitted: true } : {}) });
+      const r = await send<CaptureReply | { error: string }>({ type: "capture", fields, ...(key ? { postingKey: key } : {}), ...(ctx?.final && learnableNow() ? { submitted: true } : {}) });
       bankMemo.invalidate(); // the scan that follows must see what was just saved
       if (r && "added" in r) return r;
       return r && typeof r.error === "string" ? { error: r.error } : null;
     },
     onDom: () => { void scheduleScan(); },
+    onRoot: root => { if (root.nodeType === 9) wireDocument(root as Document); },
     onResult: r => announce(r),
     onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
     onStep: reason => {
-      if (reason === "route change") panelDismissed = false; // a new page: a panel the owner closed may come back
+      if (reason === "route change") {
+        panelDismissed = false; // a new page: a panel the owner closed may come back
+        if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
+        clearSubmitUnconfirmed();
+      }
       reportStep("step", reason === "route change");
     },
     onCorrection: noteCorrection,
@@ -2564,6 +2772,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     scan,
     fill,
     submitPage: () => submitThisPage(),
+    checkConfirm: async () => ({ confirmed: await waitForConfirmation(document, POST_REDIRECT_CONFIRM_WAIT_MS) }),
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
     noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); },
@@ -2660,7 +2869,7 @@ if (!window.__vaniApply && !coveredByParent()) {
   }));
   // The popup cannot list a cross-origin frame it may not script; this frame tells the background it is here.
   void send({ type: "frameReady" }).catch(() => undefined);
-  wireTooltips();
+  wireDocument(document);
   // The board card shows Stop while a crawl runs; the save row's crawl button and status line follow it.
   onCrawlState((active, text) => {
     panelH?.board?.setRunning(active);
@@ -2670,15 +2879,6 @@ if (!window.__vaniApply && !coveredByParent()) {
       if (text) crawlSlot.note.textContent = text;
     }
   });
-
-  // Real-time reactivity as user types or selects options in form controls
-  let liveInputTimer: ReturnType<typeof setTimeout> | undefined;
-  const onLiveInput = (): void => {
-    clearTimeout(liveInputTimer);
-    liveInputTimer = setTimeout(() => { void scheduleScan(); }, 300);
-  };
-  document.addEventListener("input", onLiveInput, true);
-  document.addEventListener("change", onLiveInput, true);
 
   void scheduleScan();
 }

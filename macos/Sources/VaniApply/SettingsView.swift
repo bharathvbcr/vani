@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(JobsModel.self) private var jobs
     @State private var newHost = ""
     @State private var importing = false
+    @State private var pendingImport: AppModel.PendingImport?
     @State private var draftConfig = ""
     @State private var draftState = ""
     @State private var draftAccount = ""
@@ -190,6 +191,18 @@ struct SettingsView: View {
                         Button("Show Store in Finder") { NSWorkspace.shared.activateFileViewerSelecting([dir]) }
                     }
                 }
+                if model.hasPreImportBackup {
+                    HStack {
+                        Label("Previous bank backup available.", systemImage: "clock.arrow.circlepath")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Restore Previous Bank") {
+                            Task { await model.restorePreImportBackup() }
+                        }
+                        .disabled(model.storeError != nil)
+                    }
+                }
                 Text("Import replaces every answer with the file's, after the same checks capture applies (secret-looking answers are dropped). The bank is a private file in Vani Apply's App Group folder on this Mac; nothing is sent anywhere.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -197,9 +210,26 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
             switch result {
-            case let .success(url): Task { await model.importBank(from: url) }
-            case let .failure(err): model.actionError = err.localizedDescription
+            case let .success(url):
+                Task { pendingImport = await model.prepareImport(from: url) }
+            case let .failure(err):
+                model.actionError = err.localizedDescription
             }
+        }
+        .confirmationDialog(
+            pendingImport.map { "Replace \($0.currentAnswerCount) saved answer\($0.currentAnswerCount == 1 ? "" : "s")?" } ?? "",
+            isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
+            presenting: pendingImport
+        ) { pending in
+            Button("Replace Bank", role: .destructive) {
+                pendingImport = nil
+                Task { await model.commitImport(pending) }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingImport = nil
+            }
+        } message: { pending in
+            Text(importConfirmationMessage(pending))
         }
         .navigationTitle("Settings")
         .onAppear {
@@ -352,6 +382,20 @@ struct SettingsView: View {
     private func addHost() {
         let host = newHost
         Task { if await model.disable(host: host) { newHost = "" } }
+    }
+
+    private func importConfirmationMessage(_ pending: AppModel.PendingImport) -> String {
+        let currentWord = pending.currentAnswerCount == 1 ? "answer" : "answers"
+        let incomingWord = pending.incomingAnswerCount == 1 ? "answer" : "answers"
+        var parts = [
+            "“\(pending.fileName)” has \(pending.incomingAnswerCount) \(incomingWord) and will replace your \(pending.currentAnswerCount) current \(currentWord)."
+        ]
+        if pending.droppedSecretCount > 0 {
+            let droppedWord = pending.droppedSecretCount == 1 ? "entry" : "entries"
+            parts.append("\(pending.droppedSecretCount) secret-looking \(droppedWord) will be dropped.")
+        }
+        parts.append("A backup of your current bank will be saved automatically so you can restore it.")
+        return parts.joined(separator: " ")
     }
 
     private func export() {

@@ -105,7 +105,7 @@ func TestJobsServeAnswersAsTheCommand(t *testing.T) {
 		`{"id":"h","op":"hello","params":{"protocol":1}}`,
 		`not json`,
 		`{"op":"list"}`,
-		req("u", "mark", "gh:co1:01", "saved"),
+		req("u", "resume", "gh:co1:01"),
 		req("j", "list", "--json=false"),
 		req("f", "list", "--no-such-flag"),
 		req("nf", "show", "gh:nope:0"),

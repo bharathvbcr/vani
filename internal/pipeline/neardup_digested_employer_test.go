@@ -73,9 +73,9 @@ func TestNearDupDigestedEmployerDuplicatesFoldStrictly(t *testing.T) {
 func TestNearDupDigestedEmployerUsesStrictRulesOnly(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct {
-		name               string
-		co2, title2, loc2  string
-		desc2              string
+		name              string
+		co2, title2, loc2 string
+		desc2             string
 	}{
 		{"related company", "Acme Systems", "Engineer", "Denver, CO", jd},
 		{"country-only place", "Acme", "Engineer", "United States", jd},

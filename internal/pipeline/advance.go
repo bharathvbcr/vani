@@ -14,12 +14,14 @@ import (
 // Why an advance phase ended before it had worked through every eligible
 // posting (AdvanceReport.Stopped).
 const (
-	StopCap          = "cap"           // advance_per_run reached
-	StopUnreadStreak = "unread_streak" // MaxConsecutiveUnread unread in a row
-	StopNoneRead     = "none_read"     // no backend read any posting
-	StopFailStreak   = "fail_streak"   // MaxConsecutiveFailed stage failures in a row
-	StopNoneAdvanced = "none_advanced" // every attempted posting failed or went unread
-	StopCancelled    = "cancelled"
+	StopCap                 = "cap"                   // advance_per_run reached
+	StopUnreadStreak        = "unread_streak"         // MaxConsecutiveUnread unread in a row
+	StopPartialOutageStreak = "partial_outage_streak" // MaxConsecutivePartialOutage partial outages in a row
+	StopNoneRead            = "none_read"             // no backend read any posting
+	StopFailStreak          = "fail_streak"           // MaxConsecutiveFailed stage failures in a row
+	StopNoneAdvanced        = "none_advanced"         // every attempted posting failed or went unread
+	StopCancelled           = "cancelled"
+	StopEarly               = "early" // StopEarly predicate signalled to stop dispatching
 )
 
 // MaxConsecutiveUnread stops a run's advance phase once this many postings in
@@ -32,6 +34,13 @@ const MaxConsecutiveUnread = 20
 // down, the explainer refused): that many in a row is an outage, not a bad
 // posting, and the run fails rather than publish a digest that hides it.
 const MaxConsecutiveFailed = 20
+
+// MaxConsecutivePartialOutage stops a run's advance phase once this many
+// postings in a row advance with a partial triage outage (for example, local
+// Lappi answered promoted slots while the remote backend was down or out of
+// budget), so the full daily cap is not silently consumed while still keeping
+// a bounded batch visible.
+const MaxConsecutivePartialOutage = 20
 
 // MaxUnreadExamples bounds the per-posting lines for unread postings; the rest
 // are counted in one summary line.
@@ -50,12 +59,21 @@ var ErrAdvanceFailing = errors.New("advance: postings keep failing a stage")
 type AdvanceReport struct {
 	// Eligible postings were waiting for a stage when the phase started.
 	Eligible int `json:"eligible"`
+	// Paused postings were advanceable by status but skipped because they are
+	// currently unverified (absent, held, stale board, or unrefreshed partial
+	// ingest). They remain open in the ledger.
+	Paused       int `json:"paused,omitempty"`
+	PausedLive   int `json:"paused_live,omitempty"`
+	PausedScored int `json:"paused_scored,omitempty"`
 	// Limit is the per-run cap (config advance_per_run).
 	Limit     int `json:"limit"`
 	Workers   int `json:"workers,omitempty"`
 	Attempted int `json:"attempted"`
 	// Unread postings no decision backend could read; they stay live.
 	Unread int `json:"unread"`
+	// PartialOutage postings advanced with at least one unavailable or not_asked
+	// triage slot alongside a non-outage reading.
+	PartialOutage int `json:"partial_outage,omitempty"`
 	// Failed postings hit another stage error; they wait for the next run.
 	Failed   int    `json:"failed"`
 	Deferred int    `json:"deferred"`
@@ -91,6 +109,12 @@ type AdvancePlan struct {
 	// Select says which records the phase advances, in place of the
 	// pipeline-status rule (Advanceable). Nil keeps it.
 	Select func(ledger.Record) bool
+	// Visibility gates selected/Advanceable records through IsActiveForSurface.
+	// Records that fail visibility are counted in AdvanceReport.Paused (and
+	// PausedLive / PausedScored) instead of Eligible, and stay open in the
+	// ledger. When nil and Select is nil, default liveness checks (MissedRuns
+	// == 0 and no MassMissedSinceKey) still apply.
+	Visibility *VisibilityOptions
 	// Order sorts the selected records in the order they advance, given every
 	// ledger record (it says when each board was first crawled). Nil keeps
 	// ledger order. It only orders (Rule 7): no posting is dropped. It lives
@@ -102,6 +126,11 @@ type AdvancePlan struct {
 	// is no backend reading: it neither ends an unread streak nor keeps the
 	// phase from failing when no backend read anything. Nil: none.
 	TitleDrop func(ledger.Record) bool
+	// PartialOutage reports whether a posting that finished advancing without
+	// error recorded a partial triage outage. When nil and deps.Runner has a
+	// Ledger, Advance checks whether a Live posting acquired
+	// ledger.AnnTriagePartialOutage.
+	PartialOutage func(posting.Key) bool
 	// QuietCap leaves out the "advance cap reached" line, for a caller whose
 	// cap is not advance_per_run (rescore's --limit).
 	QuietCap bool
@@ -121,6 +150,12 @@ type AdvancePlan struct {
 	// not called when the plan is refused before the loop. It never receives
 	// a posting key.
 	Progress func(attempted, limit, eligible int)
+	// StopEarly, when set, is checked on the dispatch goroutine before
+	// starting each posting and after each finished posting is counted. When
+	// it returns true, Advance stops dispatching new postings, waits for those
+	// in flight, and returns without error unless cancellation, a streak, or
+	// total failure also occurred.
+	StopEarly func() bool
 }
 
 // AdvanceDeps is what an advance runs against: the records it may advance,
@@ -139,6 +174,12 @@ func Advanceable(r ledger.Record) bool {
 		return true
 	}
 	return false
+}
+
+// AdvanceableActive reports whether r is waiting for a stage (Advanceable) and
+// currently verified as active for surfacing (IsActiveForSurface).
+func AdvanceableActive(r ledger.Record, opts VisibilityOptions) bool {
+	return Advanceable(r) && IsActiveForSurface(r, opts)
 }
 
 // Advance advances up to plan.Limit postings. They go in plan.Order (the
@@ -185,6 +226,37 @@ func (p AdvancePlan) warnf(format string, a ...any) {
 	}
 }
 
+// MergeAdvanceReports folds a pre-advance drain pass's counts into the main
+// advance report so the run record reflects both passes without losing the
+// main pass's cap, remaining deferred count, or stop reason.
+func MergeAdvanceReports(drain, main AdvanceReport) AdvanceReport {
+	if drain.Attempted == 0 && drain.Failed == 0 && drain.Unread == 0 &&
+		drain.Notes == (NotesCounts{}) && drain.FailOpen == (FailOpenCounts{}) {
+		return main
+	}
+	out := main
+	out.Attempted += drain.Attempted
+	out.Failed += drain.Failed
+	out.Unread += drain.Unread
+	out.Eligible += drain.Attempted
+	if out.Limit == 0 {
+		out.Limit = drain.Limit
+	}
+	if out.Workers == 0 {
+		out.Workers = drain.Workers
+	}
+	out.Notes.Below += drain.Notes.Below
+	out.Notes.UnknownRelevance += drain.Notes.UnknownRelevance
+	out.Notes.BudgetSpent += drain.Notes.BudgetSpent
+	out.FailOpen.EmptyDescription += drain.FailOpen.EmptyDescription
+	out.FailOpen.TitleUnread += drain.FailOpen.TitleUnread
+	out.FailOpen.LocationUnreadable += drain.FailOpen.LocationUnreadable
+	out.FailOpen.PrescoreFailed += drain.FailOpen.PrescoreFailed
+	out.FailOpen.CoverageUnknown += drain.FailOpen.CoverageUnknown
+	out.FailOpen.Other += drain.FailOpen.Other
+	return out
+}
+
 // FillFunnelReport copies the run's fail-open and notes-gate counts into the
 // advance report and says so when any check could not run.
 func FillFunnelReport(rep *AdvanceReport, r *Runner, warnf func(string, ...any)) {
@@ -210,21 +282,43 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	}
 	recs := deps.Records
 	var todo []ledger.Record
+	var paused, pausedLive, pausedScored int
+	recordPaused := func(r ledger.Record) {
+		paused++
+		switch r.Status {
+		case posting.Live:
+			pausedLive++
+		case posting.Scored:
+			pausedScored++
+		}
+	}
 	for _, r := range recs {
 		if plan.Select != nil {
 			if plan.Select(r) {
+				if plan.Visibility != nil && !IsActiveForSurface(r, *plan.Visibility) {
+					recordPaused(r)
+					continue
+				}
 				todo = append(todo, r)
 			}
 			continue
 		}
 		if Advanceable(r) {
+			var vis VisibilityOptions
+			if plan.Visibility != nil {
+				vis = *plan.Visibility
+			}
+			if !IsActiveForSurface(r, vis) {
+				recordPaused(r)
+				continue
+			}
 			todo = append(todo, r)
 		}
 	}
 	if plan.Order != nil {
 		plan.Order(todo, recs)
 	}
-	rep := AdvanceReport{Eligible: len(todo), Limit: limit}
+	rep := AdvanceReport{Eligible: len(todo), Paused: paused, PausedLive: pausedLive, PausedScored: pausedScored, Limit: limit}
 	if plan.Progress != nil {
 		plan.Progress(0, limit, rep.Eligible)
 	}
@@ -246,6 +340,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	const (
 		pending byte = iota
 		wasRead
+		wasPartialOutage
 		wasUnread
 		wasFailed
 		neutral // dropped by title or cut short by cancellation: ends nothing
@@ -255,7 +350,9 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		kind         byte
 		since, count int
 	}
-	unreadRun, failRun := streakOf{kind: wasUnread, since: -1}, streakOf{kind: wasFailed, since: -1}
+	unreadRun := streakOf{kind: wasUnread, since: -1}
+	failRun := streakOf{kind: wasFailed, since: -1}
+	partialRun := streakOf{kind: wasPartialOutage, since: -1}
 	next := 0 // postings dispatched so far
 	fold := func(s *streakOf, i int) {
 		switch c := outcomes[i]; {
@@ -263,7 +360,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			if i > s.since {
 				s.count++
 			}
-		case c == wasRead || c == wasUnread || c == wasFailed:
+		case c == wasRead || c == wasPartialOutage || c == wasUnread || c == wasFailed:
 			if i > s.since {
 				s.since, s.count = i, 0
 				for j := i + 1; j < next; j++ {
@@ -296,11 +393,11 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	var cancelErr error
 	// classify counts one finished posting into the report and says what it
 	// was for the stop rules. free: the posting was dropped by its title, so
-	// no backend was asked.
-	classify := func(key posting.Key, free bool, err error) byte {
+	// no backend was asked. wasLive: the posting started Live and ran triage.
+	classify := func(key posting.Key, free, wasLive bool, err error) byte {
 		if err != nil && ctx.Err() != nil {
 			// Cut short by cancellation: neither unread nor failed.
-			if stopped == "" {
+			if stopped == "" || stopped == StopEarly {
 				stopped, cancelErr = StopCancelled, ctx.Err()
 			}
 			return neutral
@@ -317,6 +414,18 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			return wasUnread
 		}
 		if err == nil {
+			partial := false
+			if plan.PartialOutage != nil {
+				partial = plan.PartialOutage(key)
+			} else if wasLive && deps.Runner != nil && deps.Runner.Ledger != nil {
+				if rec, ok := deps.Runner.Ledger.Get(key); ok {
+					partial = strings.TrimSpace(rec.Annotations[ledger.AnnTriagePartialOutage]) != ""
+				}
+			}
+			if partial {
+				rep.PartialOutage++
+				return wasPartialOutage
+			}
 			return wasRead
 		}
 		rep.Failed++
@@ -334,11 +443,12 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		return wasFailed
 	}
 	// count folds the posting dispatched i-th into the report and the stop rules.
-	count := func(i int, key posting.Key, free bool, err error) {
-		outcomes[i] = classify(key, free, err)
+	count := func(i int, key posting.Key, free, wasLive bool, err error) {
+		outcomes[i] = classify(key, free, wasLive, err)
 		fold(&unreadRun, i)
 		fold(&failRun, i)
-		if stopped != "" {
+		fold(&partialRun, i)
+		if stopped != "" && stopped != StopEarly {
 			return
 		}
 		switch {
@@ -346,6 +456,8 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			stopped = StopUnreadStreak
 		case failRun.count >= MaxConsecutiveFailed:
 			stopped = StopFailStreak
+		case partialRun.count >= MaxConsecutivePartialOutage:
+			stopped = StopPartialOutageStreak
 		}
 	}
 
@@ -353,6 +465,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		idx      int
 		key      posting.Key
 		free     bool
+		wasLive  bool
 		err      error
 		panicked bool
 		value    any
@@ -367,9 +480,14 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 				stopped, cancelErr = StopCancelled, err
 				break
 			}
+			if plan.StopEarly != nil && plan.StopEarly() {
+				stopped = StopEarly
+				break
+			}
 			idx, key := next, todo[next].Key
 			// Decided here, before the posting advances and its status moves.
 			free := plan.TitleDrop != nil && plan.TitleDrop(todo[next])
+			wasLive := todo[next].Status == posting.Live
 			next++
 			inflight++
 			rep.Attempted++
@@ -386,7 +504,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 					}
 				}()
 				err := deps.Advance(ctx, key)
-				results <- result{idx: idx, key: key, free: free, err: err}
+				results <- result{idx: idx, key: key, free: free, wasLive: wasLive, err: err}
 			}()
 		}
 		if inflight == 0 {
@@ -400,7 +518,10 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			}
 			continue
 		}
-		count(r.idx, r.key, r.free, r.err)
+		count(r.idx, r.key, r.free, r.wasLive, r.err)
+		if stopped == "" && plan.StopEarly != nil && plan.StopEarly() {
+			stopped = StopEarly
+		}
 		if plan.OnCounted != nil {
 			plan.OnCounted(r.key, stopped != "")
 		}
@@ -418,11 +539,19 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		reportCauses()
 		return done(StopFailStreak), fmt.Errorf("%d postings in a row failed a stage; stopped advancing after %d (they wait for the next run; see the errors above): %w",
 			MaxConsecutiveFailed, rep.Attempted, ErrAdvanceFailing)
+	case StopPartialOutageStreak:
+		reportCauses()
+		warnf("%d postings in a row had partial triage outages; stopped advancing after %d (run `vani retriage --partial` once the backend recovers)",
+			MaxConsecutivePartialOutage, rep.Attempted)
+		return done(StopPartialOutageStreak), nil
 	}
-	if len(todo) > limit && !plan.QuietCap {
+	if stopped != StopEarly && len(todo) > limit && !plan.QuietCap {
 		warnf("advance cap %d reached; %d posting(s) wait for the next run (advance_per_run)", limit, len(todo)-rep.Attempted)
 	}
 	reportCauses()
+	if rep.PartialOutage > 0 {
+		warnf("%d posting(s) had partial triage outages (run `vani retriage --partial` once the backend recovers)", rep.PartialOutage)
+	}
 	if byTitle > 0 {
 		warnf("%d posting(s) dropped by title before triage (title_signals.read); no backend was asked", byTitle)
 	}
@@ -438,6 +567,9 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	if asked := rep.Attempted - byTitle; asked > 0 && rep.Unread+rep.Failed == asked {
 		return done(StopNoneAdvanced), fmt.Errorf("no posting advanced: %d failed a stage and %d were unread, of %d attempted (they wait for the next run; see the errors above): %w",
 			rep.Failed, rep.Unread, rep.Attempted, ErrAdvanceFailing)
+	}
+	if stopped == StopEarly {
+		return done(StopEarly), nil
 	}
 	if rep.Attempted >= limit && rep.Attempted < rep.Eligible {
 		return done(StopCap), nil

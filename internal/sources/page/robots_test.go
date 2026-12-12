@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func TestParseCrawlDelay(t *testing.T) {
@@ -155,20 +156,30 @@ func TestNewRobotsPacedBounds(t *testing.T) {
 	}
 }
 
-// A 4xx is no robots.txt: the run goes ahead at the floor. Any other status
-// leaves the delay unknown, so the run is not made.
+// A non-429 4xx is no robots.txt: the run goes ahead at the floor. HTTP 429
+// fails closed with srcutil.ErrRateLimited, and any other status leaves the
+// delay unknown, so the run is not made.
 func TestRobotsStatus(t *testing.T) {
-	for _, status := range []int{400, 401, 403, 404, 410, 429, 451} {
+	noRetry := srcutil.WithRetryBudget(context.Background(), 0)
+	for _, status := range []int{400, 401, 403, 404, 410, 451} {
 		inner := &timingBrowser{}
 		p := mustRobotsPaced(t, inner, robotsReply(status, "User-agent: *\nCrawl-delay: 60\n"), 0)
-		if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err != nil {
+		if _, err := p.Load(noRetry, "https://careers.example.com/a"); err != nil {
 			t.Errorf("status %d: %v", status, err)
 		}
+	}
+	{
+		inner := &timingBrowser{}
+		p := mustRobotsPaced(t, inner, robotsReply(http.StatusTooManyRequests, "User-agent: *\nCrawl-delay: 60\n"), 0)
+		if _, err := p.Load(noRetry, "https://careers.example.com/a"); !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Errorf("status 429: got %v, want srcutil.ErrRateLimited", err)
+		}
+		noRuns(t, inner)
 	}
 	for _, status := range []int{100, 301, 302, 304, 500, 502, 503, 599} {
 		inner := &timingBrowser{}
 		p := mustRobotsPaced(t, inner, robotsReply(status, ""), 0)
-		if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err == nil || !strings.Contains(err.Error(), "unknown") {
+		if _, err := p.Load(noRetry, "https://careers.example.com/a"); err == nil || !strings.Contains(err.Error(), "unknown") {
 			t.Errorf("status %d: %v", status, err)
 		}
 		noRuns(t, inner)
@@ -204,11 +215,12 @@ func TestRobotsFailureNotCached(t *testing.T) {
 		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 	}}
 	p := mustRobotsPaced(t, inner, d, 0)
-	if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err == nil {
+	ctx := srcutil.WithRetryBudget(context.Background(), 0)
+	if _, err := p.Load(ctx, "https://careers.example.com/a"); err == nil {
 		t.Fatal("503 robots.txt ran")
 	}
 	status = 404
-	if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err != nil {
+	if _, err := p.Load(ctx, "https://careers.example.com/a"); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(d.requests()); n != 2 {
@@ -248,11 +260,12 @@ func TestRobotsReadIsAVisit(t *testing.T) {
 		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 	}}
 	p := mustRobotsPaced(t, inner, d, floor)
-	if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err == nil {
+	ctx := srcutil.WithRetryBudget(context.Background(), 0)
+	if _, err := p.Load(ctx, "https://careers.example.com/a"); err == nil {
 		t.Fatal("503 robots.txt ran")
 	}
 	status = 404
-	if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err != nil {
+	if _, err := p.Load(ctx, "https://careers.example.com/a"); err != nil {
 		t.Fatal(err)
 	}
 	spans, _ := inner.recorded()

@@ -243,4 +243,43 @@ final class JobsModelTests: XCTestCase {
         XCTAssertNil(m.gapsError)
         XCTAssertNil(m.impressionsError)
     }
+
+    /// `pageIndex` rebuilds when `page` reloads or patches via `applyWrite`, and stays
+    /// unchanged when interactive state (`selection`, `selectedKeys`, `query`, `noteDrafts`,
+    /// or `wouldApply`) changes.
+    func testPageIndexRebuildsOnPageUpdatesOnly() async throws {
+        let f = try JobsFixture(self)
+        let m = model(f)
+        m.reconcileDelay = 5
+        XCTAssertEqual(m.pageIndexRevision, 0)
+        XCTAssertEqual(m.pageIndex.allKeys, [])
+
+        await m.refresh()
+        let afterRefreshRevision = m.pageIndexRevision
+        let afterRefreshIndex = m.pageIndex
+        XCTAssertEqual(afterRefreshRevision, 1)
+        XCTAssertEqual(afterRefreshIndex.allKeys, JobsFixture.standardOrder)
+        XCTAssertEqual(afterRefreshIndex.byKey.count, JobsFixture.roles.count)
+
+        // Interactive state changes must not rebuild pageIndex.
+        let firstKey = JobsFixture.roles[0].key
+        let secondKey = JobsFixture.roles[1].key
+        m.selection = firstKey
+        XCTAssertEqual(m.selected?.key, firstKey)
+        m.selectedKeys = [firstKey, secondKey]
+        m.selection = secondKey
+        m.query = "engineer"
+        m.editNote(firstKey, "draft note")
+        await m.chooseWouldApply(firstKey, .yes)
+
+        XCTAssertEqual(m.pageIndexRevision, afterRefreshRevision, "interactive mutations must not rebuild pageIndex")
+        XCTAssertEqual(m.pageIndex, afterRefreshIndex)
+
+        // A write that patches the page via applyWrite must rebuild pageIndex.
+        try f.setWriteReply(secondKey, note: "patched note")
+        let saved = await m.saveNote(secondKey, "patched note")
+        XCTAssertTrue(saved)
+        XCTAssertEqual(m.pageIndexRevision, afterRefreshRevision + 1)
+        XCTAssertEqual(m.pageIndex.byKey[secondKey]?.note, "patched note")
+    }
 }

@@ -95,6 +95,13 @@ func (e *RPCError) Error() string {
 // Client is one server's session. It is not safe for concurrent use: an
 // adapter's List makes its calls one after another.
 type Client struct {
+	// RateLimited, when set, reports whether a tools/call tool-error message
+	// (isError: true, cleaned with Clean) represents an upstream rate limit.
+	// Matching replies are classified as HTTP 429 inside srcutil so Call
+	// retries with backoff, records on ctx's HostThrottle, and returns a
+	// *srcutil.RateLimitedError if retries give up.
+	RateLimited func(text string) bool
+
 	d        egress.Doer
 	endpoint string
 	session  string
@@ -170,7 +177,14 @@ func (c *Client) Call(ctx context.Context, tool string, args any, out any) error
 	if err != nil {
 		return err
 	}
-	raw, err := srcutil.PostBodyLimit(ctx, c.d, c.endpoint, body, c.headers(), accept, MaxReply)
+	var check func([]byte) bool
+	if c.RateLimited != nil {
+		check = func(raw []byte) bool {
+			text, ok := toolErrorText(raw, id)
+			return ok && c.RateLimited(text)
+		}
+	}
+	raw, err := srcutil.PostBodyLimitCheck(ctx, c.d, c.endpoint, body, c.headers(), accept, MaxReply, check)
 	if err != nil {
 		return fmt.Errorf("mcphttp: tools/call %s: %w", tool, gone(err))
 	}
@@ -178,29 +192,12 @@ func (c *Client) Call(ctx context.Context, tool string, args any, out any) error
 	if err != nil {
 		return err
 	}
-	var r struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		StructuredContent json.RawMessage `json:"structuredContent"`
-		IsError           bool            `json:"isError"`
-	}
+	var r toolResult
 	if err := json.Unmarshal(result, &r); err != nil {
 		return fmt.Errorf("%w: tools/call %s: result: %v", ErrProtocol, tool, err)
 	}
 	if r.IsError {
-		var text string
-		for _, ct := range r.Content {
-			if ct.Type == "text" && ct.Text != "" {
-				text = ct.Text
-				break
-			}
-		}
-		if text == "" {
-			text = "(no message)"
-		}
-		return &ToolError{Tool: tool, Text: Clean(text)}
+		return &ToolError{Tool: tool, Text: r.errorText()}
 	}
 	sc := bytes.TrimSpace(r.StructuredContent)
 	if len(sc) == 0 || bytes.Equal(sc, []byte("null")) || sc[0] != '{' {
@@ -210,6 +207,38 @@ func (c *Client) Call(ctx context.Context, tool string, args any, out any) error
 		return fmt.Errorf("%w: tools/call %s: structuredContent: %v", ErrProtocol, tool, err)
 	}
 	return nil
+}
+
+type toolResult struct {
+	Content []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+	StructuredContent json.RawMessage `json:"structuredContent"`
+	IsError           bool            `json:"isError"`
+}
+
+func (r toolResult) errorText() string {
+	for _, ct := range r.Content {
+		if ct.Type == "text" && ct.Text != "" {
+			return Clean(ct.Text)
+		}
+	}
+	return "(no message)"
+}
+
+// toolErrorText inspects a raw tools/call HTTP 200 body for a matching
+// JSON-RPC response carrying isError: true and returns its cleaned error text.
+func toolErrorText(raw []byte, id json.RawMessage) (string, bool) {
+	result, err := response(raw, id, "tools/call")
+	if err != nil {
+		return "", false
+	}
+	var r toolResult
+	if err := json.Unmarshal(result, &r); err != nil || !r.IsError {
+		return "", false
+	}
+	return r.errorText(), true
 }
 
 // request encodes one JSON-RPC request and returns its id.

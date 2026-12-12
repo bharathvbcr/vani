@@ -45,11 +45,10 @@ describe("popup.html home page UI and UX structure", () => {
   test("contains resume attachment card and controls", () => {
     expect(html).toContain('id="resume"');
     expect(html).toContain('id="resume-name"');
-    expect(html).toContain('id="resume-pick"');
+    expect(html).toContain('<button type="button" id="resume-pick"');
     expect(html).toContain('id="resume-view"');
     expect(html).toContain('id="resume-status"');
     expect(html).toContain('id="resume-remove"');
-    expect(html).toContain('accept="application/pdf,.pdf"');
   });
 
   test("contains job details and portal cards", () => {
@@ -132,6 +131,40 @@ describe("popup.html home page UI and UX structure", () => {
     // Fill options is present in the form view
     expect(fillOptionsPos).toBeGreaterThan(meterCardPos);
   });
+
+  test("live regions, toast cleanup, and dynamic decorative emojis follow a11y requirements", () => {
+    const popupTsPath = join(import.meta.dir, "../src/popup.ts");
+    const ts = readFileSync(popupTsPath, "utf-8");
+
+    // #toast and #basic-status declare atomic polite status live regions
+    expect(html).toContain('id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"');
+    expect(html).toContain('id="basic-status" class="muted" role="status" aria-live="polite" aria-atomic="true"');
+
+    // toast() clears textContent on hide so repeated messages re-announce
+    const toastFn = ts.slice(ts.indexOf("function toast("), ts.indexOf("function flashCopied("));
+    expect(toastFn).toContain('el.textContent = ""');
+    expect(toastFn).toContain("requestAnimationFrame");
+
+    // Dynamic decorative emojis are rendered inside aria-hidden="true" spans via iconSpan()
+    expect(ts).toContain('function iconSpan(symbol: string)');
+    expect(ts).toContain('s.setAttribute("aria-hidden", "true")');
+    for (const emoji of ["🏢", "🌐", "🏡", "📍", "💰", "⛔", "❌", "⚠️"]) {
+      expect(ts).toContain(`"${emoji}"`);
+    }
+    expect(ts).not.toMatch(/textContent\s*=\s*`[^`]*\p{Extended_Pictographic}/u);
+  });
+
+  test("renders #modal-edit and #modal-add as native <dialog> elements with accessible titles and close buttons", () => {
+    expect(html).toContain('<dialog id="modal-edit" class="modal-overlay" aria-labelledby="modal-edit-title">');
+    expect(html).toContain('<span id="modal-edit-title">Edit Answer</span>');
+    expect(html).toContain('id="modal-edit-close" type="button" class="sm" aria-label="Close Edit Answer dialog"');
+
+    expect(html).toContain('<dialog id="modal-add" class="modal-overlay" aria-labelledby="modal-add-title">');
+    expect(html).toContain('<span id="modal-add-title">Add Saved Answer</span>');
+    expect(html).toContain('id="modal-add-close" type="button" class="sm" aria-label="Close Add Saved Answer dialog"');
+
+    expect(html).toContain("dialog.modal-overlay::backdrop");
+  });
 });
 
 describe("a scraped job's link in the popup", () => {
@@ -163,3 +196,98 @@ describe("a scraped job's link in the popup", () => {
     expect(isHttpUrl(7)).toBe(false);
   });
 });
+
+describe("popup ARIA and keyboard accessibility", () => {
+  const html = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf-8");
+  const script = readFileSync(join(import.meta.dir, "../src/popup.ts"), "utf-8");
+
+  test("all 5 tabs declare unique ids and roving tabindex, and all 5 tabpanels declare role=tabpanel and matching aria-labelledby", () => {
+    const tabMatches = [...html.matchAll(/<button\b[^>]*class="tab-btn[^"]*"[^>]*>/g)];
+    expect(tabMatches.length).toBe(5);
+
+    const seenIds = new Set<string>();
+    const expected = [
+      { tab: "page", panel: "tab-page", active: true },
+      { tab: "scraper", panel: "tab-scraper", active: false },
+      { tab: "basics", panel: "tab-basics", active: false },
+      { tab: "answers", panel: "tab-answers", active: false },
+      { tab: "settings", panel: "tab-settings", active: false },
+    ];
+
+    for (let i = 0; i < expected.length; i++) {
+      const tag = tabMatches[i]![0];
+      const spec = expected[i]!;
+      const idMatch = /\bid="([^"]+)"/.exec(tag);
+      expect(idMatch).not.toBeNull();
+      const tabId = idMatch![1]!;
+      expect(seenIds.has(tabId)).toBe(false);
+      seenIds.add(tabId);
+
+      expect(tag).toContain(`data-tab="${spec.tab}"`);
+      expect(tag).toContain('role="tab"');
+      expect(tag).toContain(`aria-controls="${spec.panel}"`);
+      expect(tag).toContain(`aria-selected="${spec.active ? "true" : "false"}"`);
+      expect(tag).toContain(`tabindex="${spec.active ? "0" : "-1"}"`);
+
+      const panelRegex = new RegExp(`<(?:main|section)\\b[^>]*id="${spec.panel}"[^>]*>`);
+      const panelMatch = panelRegex.exec(html);
+      expect(panelMatch).not.toBeNull();
+      const panelTag = panelMatch![0];
+      expect(panelTag).toContain('role="tabpanel"');
+      expect(panelTag).toContain(`aria-labelledby="${tabId}"`);
+    }
+  });
+
+  test("#tab-answers chips row exposes group role, label, type=button, and aria-pressed", () => {
+    const answersStart = html.indexOf('id="tab-answers"');
+    const settingsStart = html.indexOf('id="tab-settings"');
+    const answersPane = html.slice(answersStart, settingsStart);
+
+    expect(answersPane).toContain('<div class="chips-row" role="group" aria-label="Answer categories">');
+
+    const chipMatches = [...answersPane.matchAll(/<button\b[^>]*class="chip-btn[^"]*"[^>]*>/g)];
+    expect(chipMatches.length).toBe(5);
+    for (const m of chipMatches) {
+      const tag = m[0];
+      expect(tag).toContain('type="button"');
+      if (tag.includes('data-filter="all"')) {
+        expect(tag).toContain('aria-pressed="true"');
+      } else {
+        expect(tag).toContain('aria-pressed="false"');
+      }
+    }
+  });
+
+  test("#toggle-job-desc declares type=button, aria-expanded=false, and aria-controls=job-desc-full", () => {
+    const match = /<button\b[^>]*id="toggle-job-desc"[^>]*>/.exec(html);
+    expect(match).not.toBeNull();
+    const tag = match![0];
+    expect(tag).toContain('type="button"');
+    expect(tag).toContain('aria-expanded="false"');
+    expect(tag).toContain('aria-controls="job-desc-full"');
+  });
+
+  test("popup.ts manages roving tabindex, arrow/Home/End tab keys, scoped Answers chips, and job-desc aria-expanded", () => {
+    const initTabsStart = script.indexOf("function initTabs(): void");
+    const initTabsEnd = script.indexOf("let scrapedJobs:", initTabsStart);
+    const initTabsSrc = script.slice(initTabsStart, initTabsEnd);
+
+    expect(initTabsSrc).toContain('setAttribute("tabindex"');
+    expect(initTabsSrc).toContain('"ArrowRight"');
+    expect(initTabsSrc).toContain('"ArrowLeft"');
+    expect(initTabsSrc).toContain('"Home"');
+    expect(initTabsSrc).toContain('"End"');
+    expect(initTabsSrc).toContain(".focus()");
+    expect(initTabsSrc).toContain('"#tab-answers .chip-btn"');
+    expect(initTabsSrc).not.toContain('querySelectorAll<HTMLButtonElement>(".chip-btn")');
+    expect(initTabsSrc).toContain('setAttribute("aria-pressed"');
+
+    const renderJobStart = script.indexOf("function renderJobDetails(");
+    const renderJobEnd = script.indexOf("function renderRelevance(", renderJobStart);
+    const renderJobSrc = script.slice(renderJobStart, renderJobEnd);
+
+    expect(renderJobSrc).toContain('toggleBtn.setAttribute("aria-expanded", "false")');
+    expect(renderJobSrc).toContain('toggleBtn.setAttribute("aria-expanded", String(expanded))');
+  });
+});
+

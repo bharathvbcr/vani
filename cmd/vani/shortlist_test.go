@@ -2,18 +2,25 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
+	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
+	"github.com/bharathvbcr/Vani/internal/sources/rippling"
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
@@ -70,16 +77,20 @@ func TestAdapterStatsReachTheBoardFetch(t *testing.T) {
 	}{
 		"workday":         {workdayFetch(workday.Stats{Deferred: 2, Gone: 3, Short: 5}), boardFetch{Deferred: 2, Gone: 3, Short: 5}},
 		"smartrecruiters": {smartRecruitersFetch(smartrecruiters.Stats{Deferred: 2, Gone: 3, Short: 5}), boardFetch{Deferred: 2, Gone: 3, Short: 5}},
+		"eightfold":       {eightfoldFetch(eightfold.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Short: 5, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Short: 5, Unanswered: 1}},
 		"oraclehcm":       {oracleFetch(oraclehcm.Stats{Deferred: 2, Gone: 3, Short: 5}), boardFetch{Deferred: 2, Gone: 3, Short: 5}},
 		"ibm":             {ibmFetch(ibm.Stats{Listed: 9, Short: 5}), boardFetch{Short: 5}},
-		"dice":            {diceFetch(dice.Stats{Listed: 9, Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1, Windowed: true}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1, Windowed: true}},
-		// Counted-versus-read diagnostics are for the run log only: none reaches the record.
-		"dice diagnostics": {diceFetch(dice.Stats{Listed: 9, Read: 8, Tolerated: 1, Repeated: 2, ShortSearches: 1, Searches: []dice.SearchNote{{Term: "x", Counted: 9, Read: 8, Tolerated: 1}}}), boardFetch{}},
-		"adzuna windowed":  {adzunaFetch(adzuna.Stats{Listed: 40, Windowed: true}), boardFetch{Windowed: true}},
-		"adzuna whole":     {adzunaFetch(adzuna.Stats{Listed: 40}), boardFetch{}},
-		"ziprecruiter":     {zipRecruiterFetch(ziprecruiter.Stats{Listed: 30, Matched: 900, Windowed: true}), boardFetch{Windowed: true}},
-		"remoteok":         {remoteOKFetch(remoteok.Stats{Listed: 98, Windowed: true}), boardFetch{Windowed: true}},
-		"workable":         {workableFetch(workable.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
+		"dice":            {diceFetch(dice.Stats{Listed: 9, Deferred: 2, Gone: 3, Prefiltered: 4, Tolerated: 5, Unanswered: 1, Windowed: true}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Short: 5, Unanswered: 1, Windowed: true}},
+		// Tolerated reaches Short; the other counted-versus-read diagnostics are for the run log only.
+		"dice diagnostics":  {diceFetch(dice.Stats{Listed: 9, Read: 8, Tolerated: 1, Repeated: 2, ShortSearches: 1, Searches: []dice.SearchNote{{Term: "x", Counted: 9, Read: 8, Tolerated: 1}}}), boardFetch{Short: 1}},
+		"dice repeats only": {diceFetch(dice.Stats{Listed: 9, Read: 9, Repeated: 2, Searches: []dice.SearchNote{{Term: "x", Counted: 9, Read: 9, Repeated: 2}}}), boardFetch{}},
+		"adzuna windowed":   {adzunaFetch(adzuna.Stats{Listed: 40, Windowed: true}), boardFetch{Windowed: true}},
+		"adzuna whole":      {adzunaFetch(adzuna.Stats{Listed: 40}), boardFetch{}},
+		"ziprecruiter":      {zipRecruiterFetch(ziprecruiter.Stats{Listed: 30, Matched: 900, Windowed: true}), boardFetch{Windowed: true}},
+		"remoteok":          {remoteOKFetch(remoteok.Stats{Listed: 98, Windowed: true}), boardFetch{Windowed: true}},
+		"rippling":          {ripplingFetch(rippling.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
+		"workable":          {workableFetch(workable.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
+		"detail":            {detailFetch(srcutil.DetailStats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1, Held: 5, Bad: 6}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s: %+v, want %+v", name, tc.got, tc.want)
@@ -192,5 +203,89 @@ func TestRunsShowShortListingIsBounded(t *testing.T) {
 		if !strings.Contains(text.Text, want) {
 			t.Errorf("report missing %q\n%s", want, text.Text)
 		}
+	}
+}
+
+// A non-windowed Dice board with Stats.Tolerated > 0 carries the shortfall
+// into boardFetch.Short so reconcileBoard runs ReconcileShort and holds absent
+// postings as a mass absence instead of aging them out by the ordinary rule.
+// A windowed Dice board with Stats.Tolerated > 0 still uses ReconcileWindow
+// and reports shortfall() == 0.
+func TestDiceShortfallReconcilesShortOnNonWindowedBoard(t *testing.T) {
+	l := newTestLedger(t)
+	b := sources.Board{ATS: posting.Dice, Token: dice.Token, Company: "Dice"}
+	t0 := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	var all []posting.Posting
+	for i := 1; i <= 5; i++ {
+		p := posting.Posting{
+			Key:         posting.Key(fmt.Sprintf("%s%08x-0000-4000-8000-%012x", b.KeyPrefix(), i, i)),
+			ATS:         posting.Dice,
+			Company:     "Example Corp",
+			Title:       fmt.Sprintf("Engineer %d", i),
+			Description: fmt.Sprintf("Body %d.", i),
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, p)
+	}
+	warn := &bytes.Buffer{}
+	w := &wired{cfg: config.Default(), stateDir: t.TempDir(), led: l, warn: warn, live: &liveNote{}}
+
+	// Non-windowed Dice board with 1 tolerated shortfall: absent posting is held
+	// via ReconcileShort (Mass == true, MassMarked == 1, Dead == 0) across two
+	// consecutive runs instead of dying on the second miss.
+	for day := 1; day <= 2; day++ {
+		at := t0.Add(time.Duration(day) * 24 * time.Hour)
+		w.mu.Lock()
+		w.fetches = nil
+		w.mu.Unlock()
+		w.noteBoardFetch(b, diceFetch(dice.Stats{Listed: 4, Matched: 5, Read: 4, Tolerated: 1, ShortSearches: 1}))
+		rec, finish, err := w.runReconciler(nil, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := w.reconcileBoard(context.Background(), rec, b, all[:4], at)
+		finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !s.Mass || s.Dead != 0 {
+			t.Fatalf("day %d: non-windowed short Dice reconcile = %+v, want Mass=true Dead=0", day, s)
+		}
+		if st, _ := ledgerStatusOf(t, w, all[4].Key); st != posting.Live {
+			t.Fatalf("day %d: absent posting status = %s, want live (held)", day, st)
+		}
+	}
+	if !strings.Contains(warn.String(), "counted 1 job(s) it did not list") {
+		t.Fatalf("expected short-reconcile warning in log, got %q", warn.String())
+	}
+
+	// Windowed Dice board with Tolerated > 0 still takes ReconcileWindow and
+	// reports shortfall() == 0.
+	bf := diceFetch(dice.Stats{Listed: 4, Matched: 5, Read: 4, Tolerated: 1, Windowed: true})
+	if bf.Short != 1 || !bf.Windowed || bf.shortfall() != 0 {
+		t.Fatalf("windowed diceFetch = %+v, shortfall = %d", bf, bf.shortfall())
+	}
+	warn.Reset()
+	w.mu.Lock()
+	w.fetches = nil
+	w.mu.Unlock()
+	w.noteBoardFetch(b, bf)
+	at := t0.Add(72 * time.Hour)
+	rec, finish, err := w.runReconciler(nil, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := w.reconcileBoard(context.Background(), rec, b, all[:4], at)
+	finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Dead != 0 {
+		t.Fatalf("windowed Dice reconcile = %+v, want Dead=0", s)
+	}
+	if strings.Contains(warn.String(), "counted 1 job(s)") || strings.Contains(warn.String(), "listed 1 job(s) fewer") {
+		t.Fatalf("windowed Dice board should not warn about shortfall, got %q", warn.String())
 	}
 }

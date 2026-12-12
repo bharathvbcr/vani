@@ -468,11 +468,15 @@ describe("skill tokens that never matched, or matched English", () => {
     ["Go, Rust and Python", "go"],
     ["Experience with Go and Kubernetes", "go"],
     ["We write Go", "go"],
+    ["We write Go.", "go"],
     ["Go (the language)", "go"],
     ["Go-lang services", "go"],
     ["Design the REST API", "rest"],
     ["REST and GraphQL", "rest"],
     ["Version control with Git.", "git"],
+    ["Build apps with Next.js and Node.js.", "next.js"],
+    ["Backend services in Node.js", "node.js"],
+    ["You will go Go", "go"],
   ] as const) {
     test(`still a skill: ${text}`, () => {
       expect(extractSkills(text)).toContain(skill);

@@ -407,4 +407,60 @@ final class BankStoreTests: XCTestCase {
         XCTAssertEqual(mirror.bank.answers["note text"]?.fills, 0)
         XCTAssertEqual(mirror.rev, 4)
     }
+
+    func testReplaceWithBackupSavesSingleBackupAndRestores() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        _ = try store.update { $0.answers["first name"] = answer("first name", "Ada") }
+        XCTAssertFalse(store.hasPreImportBackup())
+
+        let incoming1 = Bank(answers: ["city": answer("city", "London")])
+        guard case let .stored(snap1, dropped1) = try store.replaceWithBackup(bank: incoming1, baseRev: 1) else {
+            return XCTFail("expected .stored")
+        }
+        XCTAssertEqual(snap1.rev, 2)
+        XCTAssertEqual(dropped1, 0)
+        XCTAssertTrue(store.hasPreImportBackup())
+        XCTAssertEqual(try store.read().bank.answers["city"]?.value, ["London"])
+        XCTAssertNil(try store.read().bank.answers["first name"])
+
+        let mode = try (FileManager.default.attributesOfItem(atPath: store.preImportBackupURL.path)[.posixPermissions] as! NSNumber).intValue
+        XCTAssertEqual(mode, 0o600)
+
+        // A second import overwrites the single backup slot so only one backup file exists.
+        let incoming2 = Bank(answers: ["role": answer("role", "Engineer")])
+        guard case let .stored(snap2, _) = try store.replaceWithBackup(bank: incoming2, baseRev: 2) else {
+            return XCTFail("expected .stored")
+        }
+        XCTAssertEqual(snap2.rev, 3)
+        let backupFiles = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains("pre-import") }
+        XCTAssertEqual(backupFiles, ["bank.pre-import.json"])
+
+        let restored = try store.restorePreImportBackup()
+        XCTAssertEqual(restored.rev, 4)
+        XCTAssertEqual(restored.bank.answers["city"]?.value, ["London"])
+        XCTAssertNil(restored.bank.answers["role"])
+        XCTAssertFalse(store.hasPreImportBackup())
+    }
+
+    func testReplaceWithBackupDetectsRevisionConflict() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        _ = try store.update { $0.answers["first name"] = answer("first name", "Ada") }
+        _ = try store.update { $0.answers["last name"] = answer("last name", "Lovelace") }
+
+        let incoming = Bank(answers: ["city": answer("city", "London")])
+        guard case let .conflict(current) = try store.replaceWithBackup(bank: incoming, baseRev: 1) else {
+            return XCTFail("expected .conflict for stale baseRev")
+        }
+        XCTAssertEqual(current.rev, 2)
+        XCTAssertEqual(current.bank.answers.count, 2)
+        XCTAssertFalse(store.hasPreImportBackup())
+        XCTAssertEqual(try store.read().rev, 2)
+    }
+
+    func testRestorePreImportBackupRefusesMissingBackup() throws {
+        let store = BankStore(directory: try tempDir(self))
+        XCTAssertThrowsError(try store.restorePreImportBackup())
+    }
 }

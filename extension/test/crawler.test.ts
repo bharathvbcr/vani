@@ -840,6 +840,52 @@ describe("crawlPages: same-origin detail fetching", () => {
     expect(r.complete).toBe(false);
     expect(r.notes.join(" ")).toContain("5 thin jobs left without full descriptions (descriptions fetched for the top 50)");
   });
+
+  test("enforces maxRequests across page loads and detail fetches without dropping collected jobs", async () => {
+    const items = Array.from({ length: 5 }, (_, i) => job(i));
+    let fetched = 0;
+    const r = await crawlPages(
+      fakeDoc(() => []),
+      page,
+      {
+        scrape: () => items,
+        loadDetail: async url => {
+          fetched++;
+          return detailDoc({ mainText: `Detail for ${url}` });
+        },
+        sleep: async () => {},
+      },
+      { delayMs: 0, maxRequests: 2 },
+    );
+    expect(fetched).toBe(2);
+    expect(r.requests).toBe(2);
+    expect(r.jobs).toHaveLength(5);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("stopped at the limit of 2 requests");
+  });
+
+  test("enforces deadlineMs and stops cleanly with collected jobs and a time-limit note", async () => {
+    const items = Array.from({ length: 5 }, (_, i) => job(i));
+    let fetched = 0;
+    const r = await crawlPages(
+      fakeDoc(() => []),
+      page,
+      {
+        scrape: () => items,
+        loadDetail: async url => {
+          fetched++;
+          await new Promise(res => setTimeout(res, 25));
+          return detailDoc({ mainText: `Detail for ${url}` });
+        },
+        sleep: async ms => { if (ms > 0) await new Promise(res => setTimeout(res, ms)); },
+      },
+      { delayMs: 0, deadlineMs: 15 },
+    );
+    expect(fetched).toBeLessThan(5);
+    expect(r.jobs).toHaveLength(5);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+  });
 });
 
 describe("findNext and sameListing", () => {

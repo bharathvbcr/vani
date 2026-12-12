@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -47,11 +48,11 @@ func TestCancelBetweenDetails(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := goneSource(t, 20, nil)
-	served := 0
+	var served atomic.Int32
 	s.d = hookDoer{inner: s.d.(*srctest.Doer), pre: func(r *http.Request) (*http.Response, error) {
 		if detailReq(r) {
-			if served++; served == 3 {
-				cancel() // the third detail is still served; the loop must stop before the fourth
+			if served.Add(1) == 3 {
+				cancel()
 			}
 		}
 		return nil, nil
@@ -62,8 +63,8 @@ func TestCancelBetweenDetails(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "gone") {
 		t.Fatalf("err %v, want context.Canceled and no gone message (got %d postings)", err, len(ps))
 	}
-	if served != 3 {
-		t.Errorf("%d details fetched after cancel, want 3", served)
+	if n := served.Load(); n < 3 || n >= 20 {
+		t.Errorf("%d details fetched after cancel, want 3..19", n)
 	}
 	if len(rec.calls) != 1 || rec.calls[0].Gone != 0 || rec.calls[0].Listed != 20 {
 		t.Errorf("reports %+v, want one {20 0}", rec.calls)

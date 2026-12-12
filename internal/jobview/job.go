@@ -279,10 +279,12 @@ type Job struct {
 	// Near-duplicate display (pipeline.AnnotateNearDuplicates): the posting
 	// this one repeats (status duplicate), may repeat (candidate) or is the
 	// same role elsewhere as (sibling), and the description overlap behind it.
-	DupOf          string  `json:"dup_of,omitempty"`
-	DupCandidateOf string  `json:"dup_candidate_of,omitempty"`
-	DupSiblingOf   string  `json:"dup_sibling_of,omitempty"`
-	DupScore       float64 `json:"dup_score,omitempty"`
+	DupOf          string   `json:"dup_of,omitempty"`
+	DupCandidateOf string   `json:"dup_candidate_of,omitempty"`
+	DupSiblingOf   string   `json:"dup_sibling_of,omitempty"`
+	DupScore       float64  `json:"dup_score,omitempty"`
+	DupCosine      *float64 `json:"dup_cosine,omitempty"`
+	DupVeto        string   `json:"dup_veto,omitempty"`
 	// RepeatApply warns that other postings at this company were applied to
 	// lately and Repost that this is likely an earlier role relisted
 	// (internal/samecompany); notes for a person, never a filter.
@@ -515,6 +517,12 @@ func toJob(r ledger.Record, entry marks.Entry, st rowStatic) Job {
 			}
 		}
 	}
+	if s := ann[pipeline.AnnDupCosine]; s != "" {
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f >= -1 && f <= 1 {
+			j.DupCosine = &f
+		}
+	}
+	j.DupVeto = CleanText(ann[pipeline.AnnDupVeto], FieldRunes, false)
 	return j
 }
 

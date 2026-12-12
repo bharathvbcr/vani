@@ -1,7 +1,8 @@
 import { type Answer, type Bank, type FieldInfo, type FieldKind, type Sensitivity, CHOICE_KINDS, emptyBank, ownAnswer } from "./types";
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, dialCodeOnly, normalizeLabel, signature, tokens } from "./normalize";
 import { classify, untouchable } from "./classify";
-import { intentOf } from "./intents";
+import { intentByKey, intentOf } from "./intents";
+import { canonicalYesNo, polarityOf } from "./polarity";
 import { personalValueText, personalWording } from "./legal";
 import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
 
@@ -476,7 +477,17 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // The answer that already holds this question, under this key or a sibling
     // wording's ("LinkedIn" / "LinkedIn Profile URL"): stored into, never renamed.
     const hinted = ai ? undefined : hintedOwner(out.answers, f, sens, value);
-    const prev = ai ? own : hinted ?? owners.find(f, sens);
+    const foundPrev = ai ? own : hinted ?? owners.find(f, sens);
+    const want = ai || page ? "" : intentOf(f.label);
+    const wantIntent = want ? intentByKey(want) : undefined;
+    const yesNoPol = wantIntent?.answer === "yesno" && value.length === 1 ? polarityOf(value[0]!) : null;
+    // For yes/no intents, a verbose ("No, I will not require sponsorship") or caveated/non-polarity capture
+    // keeps its own wording row instead of overwriting a differently-keyed sibling (such as the canonical
+    // "visa sponsorship" basic): literal rematching stays intact on this portal while siblings receive only
+    // canonical Yes/No (or remain untouched when polarity is ambiguous).
+    const prev = !f.filledBy && !ai && !hinted && wantIntent?.answer === "yesno" && foundPrev && foundPrev.key !== key && (!yesNoPol || yesNoPol.verbose)
+      ? undefined
+      : foundPrev;
     const target = prev?.key ?? key;
     // The value is still what Fill wrote: Vani's own fill coming back, not the user answering. It entrenches
     // nothing (no use, wording, signature, timestamp or propagation), lands only on the answer that filled
@@ -540,16 +551,20 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     if (sig) takeSignature(out.answers, target, sig);
 
     // Every other answer that shares this intent (a basic or a captured wording) takes the new value. Not an AI value.
-    const want = ai || page ? "" : intentOf(f.label);
     if (want) {
-      for (const [k, a] of Object.entries(out.answers)) {
-        if (k !== target && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
-          out.answers[k] = {
-            ...a,
-            value,
-            updatedAt: now.toISOString(),
-            review: host === BASICS_HOST ? false : long,
-          };
+      const propagated = wantIntent?.answer === "yesno"
+        ? (yesNoPol ? [canonicalYesNo(yesNoPol.polarity)] : null)
+        : value;
+      if (propagated !== null) {
+        for (const [k, a] of Object.entries(out.answers)) {
+          if (k !== target && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
+            out.answers[k] = {
+              ...a,
+              value: propagated,
+              updatedAt: now.toISOString(),
+              review: host === BASICS_HOST ? false : long,
+            };
+          }
         }
       }
     }

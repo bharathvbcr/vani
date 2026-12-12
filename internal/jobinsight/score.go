@@ -164,8 +164,10 @@ type Inputs struct {
 	SeenDays  int
 	// AgeNeutral is true when the posting's employer closes postings by an
 	// application cap, not by age (the config's age_neutral_companies). Its age is
-	// then no evidence of staleness: when AgeKnown is false the guess is held at
-	// Weights.NeutralFresh and does not age. A date the board gave still counts.
+	// then no evidence of staleness: RankContext.ClosingFor routes FromSeen
+	// sightings to SeenKnown (leaving AgeKnown false) for age-neutral employers so
+	// the guess is held at Weights.NeutralFresh and does not age. A date the board
+	// gave (FromPosted) still counts.
 	AgeNeutral bool
 
 	// KBMatch is a language model's read of whether the posting's work is the
@@ -174,8 +176,17 @@ type Inputs struct {
 	// out of the blend entirely, so they score exactly as without it.
 	KBMatch Slot
 
-	// Unsure is true when triage could not decide and kept the posting.
+	// Unsure is true when triage could not semantically decide and kept the
+	// posting (missing slot, Abstained, Refused, Failed). Outage-only partial
+	// triage sets PartialOutage without Unsure.
 	Unsure bool
+
+	// PartialOutage is true when triage recorded a partial outage
+	// (triage.partial_outage) — at least one slot was Unavailable or NotAsked
+	// alongside at least one non-outage reading. Outage-only partial triage
+	// avoids UnsureGate (0.85); note that when role_fit itself is unavailable,
+	// its 0.30 fit weight is still absent (fitConf == 0) until retried.
+	PartialOutage bool
 
 	// Penalties are the drop rules this posting matched but was kept by.
 	Penalties []Penalty

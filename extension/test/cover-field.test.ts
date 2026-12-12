@@ -39,6 +39,36 @@ describe("cover letter fields", () => {
     if (!none.ok) expect(none.reason).toBe("cover_unavailable");
   });
 
+  test("parseCoverGet validates cover letter filenames with checkResumeName and falls back to Cover_Letter.pdf", () => {
+    const valid = parseCoverGet({ found: true, body: "Dear team,", name: "  Acme_Cover.PDF  " });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) expect(valid.name).toBe("Acme_Cover.PDF");
+
+    const unsafeNames = [
+      "../escape.pdf",
+      "sub\\escape.pdf",
+      "null\u0000byte.pdf",
+      "ctrl\u001f.pdf",
+      "del\u007f.pdf",
+      "c1\u0085nextline.pdf",
+      "c1\u009f.pdf",
+      "linesep\u2028.pdf",
+      "parasep\u2029.pdf",
+      "Cover_\u202Efdp.pdf",
+      "zwsp\u200B.pdf",
+      "a\uFEFFbom.pdf",
+      "bad\uD800surrogate.pdf",
+      ".pdf",
+      "notes.txt",
+      "x".repeat(201) + ".pdf",
+    ];
+    for (const bad of unsafeNames) {
+      const parsed = parseCoverGet({ found: true, body: "Dear team,", name: bad });
+      expect([bad, parsed.ok]).toEqual([bad, true]);
+      if (parsed.ok) expect([bad, parsed.name]).toEqual([bad, "Cover_Letter.pdf"]);
+    }
+  });
+
   test("fill asks for the cover letter before the resume and does not give a cover field the resume", () => {
     const fill = readFileSync(join(import.meta.dir, "../src/fill.ts"), "utf8");
     const one = fill.slice(fill.indexOf("const one = async"), fill.indexOf("for (const wave"));

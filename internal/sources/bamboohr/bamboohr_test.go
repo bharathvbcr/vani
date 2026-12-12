@@ -409,8 +409,6 @@ func TestADetailThatCannotBeReadFailsTheBoard(t *testing.T) {
 		details[id] = detailJSON(id, "")
 	}
 	for name, rep := range map[string]srctest.Reply{
-		"404":                  {Status: 404, Body: []byte(`{}`)},
-		"410":                  {Status: 410, Body: []byte(`{}`)},
 		"429":                  {Status: 429, Header: http.Header{"Retry-After": {"0"}}},
 		"500":                  {Status: 500, Body: []byte(`{}`)},
 		"503":                  {Status: 503, Body: []byte(`{}`), Header: http.Header{"Retry-After": {"0"}}},
@@ -420,7 +418,6 @@ func TestADetailThatCannotBeReadFailsTheBoard(t *testing.T) {
 		"empty body":           ok(``),
 		"null":                 ok(`null`),
 		"empty object":         ok(`{}`),
-		"null job opening":     ok(`{"result":{"jobOpening":null}}`),
 		"no share url":         ok(strings.Replace(detailJSON("2", ""), `"jobOpeningShareUrl":"https://sortitt.bamboohr.com/careers/2",`, ``, 1)),
 		"blank share url":      ok(strings.Replace(detailJSON("2", ""), `"jobOpeningShareUrl":"https://sortitt.bamboohr.com/careers/2"`, `"jobOpeningShareUrl":"  "`, 1)),
 		"file share url":       ok(strings.Replace(detailJSON("2", ""), `https://sortitt.bamboohr.com/careers/2`, `file:///etc/passwd`, 1)),
@@ -686,5 +683,199 @@ func TestUnicodeTitleIsCleaned(t *testing.T) {
 	got, err := s.List(context.Background(), board)
 	if err != nil || got[0].Title != "Ingénieur Logiciel – 日本語 & Co" {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+func TestGoneDetailsAreToleratedWithinBound(t *testing.T) {
+	ids := []string{"1", "2", "3", "4"}
+	details := map[string]string{}
+	for _, id := range ids {
+		details[id] = detailJSON(id, "")
+	}
+	goneReplies := map[string]srctest.Reply{
+		"404":              {Status: 404, Body: []byte(`{}`)},
+		"410":              {Status: 410, Body: []byte(`{}`)},
+		"null job opening": ok(`{"result":{"jobOpening":null}}`),
+	}
+	for name, rep := range goneReplies {
+		t.Run(name, func(t *testing.T) {
+			// 1 of 4 gone is within MaxGone(4)=1: tolerated and reported.
+			var stats srcutil.DetailStats
+			w := &waits{}
+			d := site(listJSON(4, ids...), details, map[string]srctest.Reply{"2": rep})
+			s := NewWith(d, Options{Wait: w.wait, Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st }}).(*source)
+			s.now = func() time.Time { return fixedNow }
+			got, err := s.List(context.Background(), board)
+			if err != nil || len(got) != 3 || stats.Gone != 1 || stats.Fetched != 3 {
+				t.Fatalf("1 of 4 gone: got %d, err=%v, stats=%+v", len(got), err, stats)
+			}
+
+			// 2 of 4 gone exceeds MaxGone(4)=1: fails the board, not as ErrBoardNotFound.
+			d2 := site(listJSON(4, ids...), details, map[string]srctest.Reply{"2": rep, "3": rep})
+			s2, _ := newSource(d2)
+			got, err = s2.List(context.Background(), board)
+			if err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
+				t.Fatalf("2 of 4 gone: got %v, err=%v", got, err)
+			}
+
+			// 1 of 1 gone with nothing reused fails the board.
+			d3 := site(listJSON(1, "1"), nil, map[string]srctest.Reply{"1": rep})
+			s3, _ := newSource(d3)
+			got, err = s3.List(context.Background(), board)
+			if err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
+				t.Fatalf("1 of 1 gone: got %v, err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestOverMaxDetailsWithStoredDefersReusesAndPacesOnlyLiveCalls(t *testing.T) {
+	// 360 postings: 50 stored (reused except any due refresh on fixedNow), 10 prefiltered, 300 new.
+	const total = 360
+	ids := make([]string, total)
+	details := map[string]string{}
+	var stored []posting.Posting
+	for i := range total {
+		id := fmt.Sprint(i + 1)
+		ids[i] = id
+		details[id] = detailJSON(id, "")
+		if i < 50 {
+			stored = append(stored, posting.Posting{
+				Key:         posting.Key("bh:sortitt:" + id),
+				ATS:         posting.BambooHR,
+				Company:     board.Company,
+				Title:       "Stored " + id,
+				Description: "Stored body " + id,
+			})
+		}
+	}
+	var stats srcutil.DetailStats
+	w := &waits{}
+	d := site(listJSON(total, ids...), details, nil)
+	s := NewWith(d, Options{
+		Wait:   w.wait,
+		Stored: func(sources.Board) []posting.Posting { return stored },
+		DropListed: func(p posting.Posting) bool {
+			// Drop jobs 51..60 (new rows)
+			for i := 51; i <= 60; i++ {
+				if p.Title == fmt.Sprintf("Job %d", i) {
+					return true
+				}
+			}
+			return false
+		},
+		Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+	}).(*source)
+	s.now = func() time.Time { return fixedNow }
+
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatalf("large board with Stored failed: %v", err)
+	}
+	// All 50 stored are reused (0 fit for refresh because 300 new fill MaxDetails),
+	// 10 are prefiltered, 300 new are fetched -> 350 listed, 0 deferred?
+	// 360 total - 50 stored - 10 prefiltered = 300 new -> let's verify exact numbers with 370?
+	// With 360: 50 reused + 300 fetched = 350 posted, 10 prefiltered, 0 deferred.
+	// Let's check live requests and pacing first!
+	if stats.Listed != total || stats.Reused != 50 || stats.Prefiltered != 10 || stats.Fetched != 300 || len(got) != 350 {
+		t.Fatalf("stats=%+v len(got)=%d", stats, len(got))
+	}
+	// 1 list + 300 live detail calls = 301 HTTP calls; 300 waits (list is first, not waited; reused/prefiltered never waited).
+	if len(d.URLs()) != 301 || len(w.d) != 300 {
+		t.Fatalf("urls=%d waits=%d, want 301 urls and 300 waits", len(d.URLs()), len(w.d))
+	}
+
+	// Now test with 380 postings (320 new): 20 new rows are deferred past MaxDetails=300.
+	ids2 := make([]string, 380)
+	details2 := map[string]string{}
+	for i := range 380 {
+		id := fmt.Sprint(i + 1)
+		ids2[i] = id
+		details2[id] = detailJSON(id, "")
+	}
+	w2 := &waits{}
+	d2 := site(listJSON(380, ids2...), details2, nil)
+	var stats2 srcutil.DetailStats
+	s2 := NewWith(d2, Options{
+		Wait:   w2.wait,
+		Stored: func(sources.Board) []posting.Posting { return stored },
+		Report: func(_ sources.Board, st srcutil.DetailStats) { stats2 = st },
+	}).(*source)
+	s2.now = func() time.Time { return fixedNow }
+	got2, err := s2.List(context.Background(), board)
+	if err != nil {
+		t.Fatalf("380-job board failed: %v", err)
+	}
+	if stats2.Listed != 380 || stats2.Reused != 50 || stats2.Fetched != 300 || stats2.Deferred != 30 || len(got2) != 350 {
+		t.Fatalf("380-job stats=%+v len=%d", stats2, len(got2))
+	}
+	if len(d2.URLs()) != 301 || len(w2.d) != 300 {
+		t.Fatalf("380-job urls=%d waits=%d, want 301 and 300", len(d2.URLs()), len(w2.d))
+	}
+}
+
+func TestBadDetailRowsSkippedWithSinkAndRateLimitKeepsReadPostings(t *testing.T) {
+	// 20 jobs: job 2 has invalid datePosted, job 3 has invalid share URL.
+	ids := make([]string, 20)
+	details := map[string]string{}
+	for i := range 20 {
+		id := fmt.Sprint(i + 1)
+		ids[i] = id
+		details[id] = detailJSON(id, "")
+	}
+	bad := map[string]srctest.Reply{
+		"2": ok(detailJSON("2", `,"datePosted":"not-a-date"`)),
+		"3": ok(strings.Replace(detailJSON("3", ""), `https://sortitt.bamboohr.com/careers/3`, `javascript:alert(1)`, 1)),
+	}
+	var sinkCalls []int
+	ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	})
+	ctx, count := srcutil.CountBadRows(ctx)
+	var stats srcutil.DetailStats
+	w := &waits{}
+	s := NewWith(site(listJSON(20, ids...), details, bad), Options{
+		Wait:   w.wait,
+		Stored: func(sources.Board) []posting.Posting { return nil },
+		Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+	}).(*source)
+	s.now = func() time.Time { return fixedNow }
+	got, err := s.List(ctx, board)
+	if err != nil {
+		t.Fatalf("bad rows with sink failed: %v", err)
+	}
+	if len(got) != 18 || stats.Bad != 2 || stats.Fetched != 18 {
+		t.Fatalf("len=%d stats=%+v", len(got), stats)
+	}
+	if len(sinkCalls) != 1 || sinkCalls[0] != 2 {
+		t.Fatalf("sinkCalls=%v, want [2]", sinkCalls)
+	}
+	if lc := count(); lc.Total != 20 || lc.Skipped != 2 || lc.Held != 0 {
+		t.Fatalf("CountBadRows=%+v", lc)
+	}
+
+	// Rate limit on job 3 with Stored stops further requests and keeps jobs 1..2.
+	rl := map[string]srctest.Reply{
+		"3": {Status: 429, Header: http.Header{"Retry-After": {"0"}}},
+	}
+	dRL := site(listJSON(5, "1", "2", "3", "4", "5"), details, rl)
+	var rlStats srcutil.DetailStats
+	sRL := NewWith(dRL, Options{
+		Wait:   (&waits{}).wait,
+		Stored: func(sources.Board) []posting.Posting { return nil },
+		Report: func(_ sources.Board, st srcutil.DetailStats) { rlStats = st },
+	}).(*source)
+	sRL.now = func() time.Time { return fixedNow }
+	gotRL, err := sRL.List(context.Background(), board)
+	if err != nil {
+		t.Fatalf("rate limit with Stored failed: %v", err)
+	}
+	if len(gotRL) != 2 || rlStats.Fetched != 2 || rlStats.Unanswered != 3 {
+		t.Fatalf("rl len=%d stats=%+v", len(gotRL), rlStats)
+	}
+	for _, u := range dRL.URLs() {
+		if strings.HasSuffix(u, "/4/detail") || strings.HasSuffix(u, "/5/detail") {
+			t.Fatalf("sent request after 429: %s", u)
+		}
 	}
 }

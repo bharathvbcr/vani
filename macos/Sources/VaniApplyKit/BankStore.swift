@@ -17,6 +17,12 @@ public enum PutResult: Equatable, Sendable {
     case conflict(Snapshot)
 }
 
+public enum ReplaceResult: Equatable, Sendable {
+    case stored(Snapshot, droppedSecret: Int)
+    /// Someone else wrote first; this is what they wrote.
+    case conflict(Snapshot)
+}
+
 /// Who wrote, for the activity log.
 public enum Source: String, Codable, Sendable {
     case chrome, safari, app
@@ -90,6 +96,7 @@ public enum PathProbe {
 public final class BankStore: @unchecked Sendable {
     public let directory: URL
     var bankURL: URL { directory.appendingPathComponent("bank.json") }
+    public var preImportBackupURL: URL { directory.appendingPathComponent("bank.pre-import.json") }
     var lockURL: URL { directory.appendingPathComponent("bank.lock") }
     var activityURL: URL { directory.appendingPathComponent("activity.jsonl") }
 
@@ -191,6 +198,53 @@ public final class BankStore: @unchecked Sendable {
             try writeUnlocked(next)
             mirror(Snapshot(rev: next.rev, bank: next.bank))
             return Snapshot(rev: next.rev, bank: next.bank)
+        }
+    }
+
+    /// True when a pre-import backup file is present in the store directory.
+    public func hasPreImportBackup() -> Bool {
+        if case .regular = PathProbe.leaf(preImportBackupURL) { return true }
+        return false
+    }
+
+    /// Atomically save a single pre-import backup copy of the current bank (`bank.pre-import.json`,
+    /// overwriting any earlier backup so disk usage stays bounded) and replace `bank.json` with
+    /// `incoming` under the exclusive store lock. When `baseRev` is supplied and another process
+    /// wrote first, returns `.conflict(current)` without modifying `bank.json` or the backup.
+    public func replaceWithBackup(bank incoming: Bank, baseRev: Int? = nil) throws -> ReplaceResult {
+        try withLock(exclusive: true) {
+            let current = try readUnlocked()
+            if let baseRev, current.rev != baseRev {
+                return .conflict(current)
+            }
+            let checked = try BankValidator.validate(incoming)
+            try writeFileUnlocked(StoredFile(rev: current.rev, bank: current.bank), to: preImportBackupURL, what: "the pre-import bank backup")
+            let next = StoredFile(rev: current.rev + 1, bank: checked.bank)
+            try writeUnlocked(next)
+            let snap = Snapshot(rev: next.rev, bank: next.bank)
+            mirror(snap)
+            return .stored(snap, droppedSecret: checked.droppedSecret)
+        }
+    }
+
+    /// Restore the bank from the pre-import backup under the exclusive lock, bumping the revision
+    /// so browser extensions observe the restored bank, and remove the backup file once restored.
+    @discardableResult
+    public func restorePreImportBackup() throws -> Snapshot {
+        try withLock(exclusive: true) {
+            let backup = try readStoredFileUnlocked(at: preImportBackupURL, what: "the pre-import bank backup", emptyIfAbsent: false)
+            let current = try readUnlocked()
+            let next = StoredFile(rev: current.rev + 1, bank: backup.bank)
+            try writeUnlocked(next)
+            let snap = Snapshot(rev: next.rev, bank: next.bank)
+            mirror(snap)
+            try? FileManager.default.removeItem(at: preImportBackupURL)
+            let dirFd = open(directory.path, O_RDONLY | O_CLOEXEC)
+            if dirFd >= 0 {
+                if fcntl(dirFd, F_FULLFSYNC) != 0 { _ = fsync(dirFd) }
+                close(dirFd)
+            }
+            return snap
         }
     }
 
@@ -342,49 +396,59 @@ public final class BankStore: @unchecked Sendable {
 
     // MARK: - Unlocked primitives (callers hold the lock)
 
-    private func readUnlocked() throws -> Snapshot {
+    private func readStoredFileUnlocked(at url: URL, what: String, emptyIfAbsent: Bool) throws -> Snapshot {
         // Size and type come from lstat (stat only to follow a symlink). The body is not read until
         // the file is a regular file within Limits.maxBankBytes, matching the validator's `>` check.
-        switch PathProbe.leaf(bankURL) {
+        switch PathProbe.leaf(url) {
         case .absent:
-            return Snapshot(rev: 0, bank: .empty)
+            if emptyIfAbsent { return Snapshot(rev: 0, bank: .empty) }
+            throw BankError("\(what) is not available")
         case .danglingLink:
-            throw BankError("the stored answer bank is unreadable (a link to a missing file); it was left untouched")
+            throw BankError("\(what) is unreadable (a link to a missing file); it was left untouched")
         case .notRegular, .unavailable:
-            throw BankError("the stored answer bank is unreadable; it was left untouched")
+            throw BankError("\(what) is unreadable; it was left untouched")
         case .regular(let bytes) where bytes > Int64(Limits.maxBankBytes):
-            throw BankError("the stored answer bank is larger than \(Limits.maxBankBytes) bytes; it was left untouched")
+            throw BankError("\(what) is larger than \(Limits.maxBankBytes) bytes; it was left untouched")
         case .regular:
             break
         }
         let data: Data
-        do { data = try Data(contentsOf: bankURL) } catch let e as NSError
+        do { data = try Data(contentsOf: url) } catch let e as NSError
             where (e.domain == NSCocoaErrorDomain && e.code == CocoaError.fileReadNoSuchFile.rawValue)
                 || (e.domain == NSPOSIXErrorDomain && e.code == Int(ENOENT)) {
             // Only a path that is truly absent is a bank never written. A dangling symlink answers
             // "no such file" too, but something is there: it is unreadable, and writing would replace it.
-            guard PathProbe.isAbsent(bankURL) else {
-                throw BankError("the stored answer bank is unreadable (a link to a missing file); it was left untouched")
+            guard PathProbe.isAbsent(url) else {
+                throw BankError("\(what) is unreadable (a link to a missing file); it was left untouched")
             }
-            return Snapshot(rev: 0, bank: .empty)
+            if emptyIfAbsent { return Snapshot(rev: 0, bank: .empty) }
+            throw BankError("\(what) is not available")
         }
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rev = BankValidator.strictInt(obj["rev"]), rev >= 0,
               let rawBank = obj["bank"] else {
-            throw BankError("the stored answer bank is unreadable; it was left untouched")
+            throw BankError("\(what) is unreadable; it was left untouched")
         }
         let checked: BankValidator.Result
         do { checked = try BankValidator.validate(rawBank) } catch {
-            throw BankError("the stored answer bank is invalid (\(error)); it was left untouched")
+            throw BankError("\(what) is invalid (\(error)); it was left untouched")
         }
         return Snapshot(rev: rev, bank: checked.bank)
     }
 
-    private func writeUnlocked(_ file: StoredFile) throws {
+    private func readUnlocked() throws -> Snapshot {
+        try readStoredFileUnlocked(at: bankURL, what: "the stored answer bank", emptyIfAbsent: true)
+    }
+
+    private func writeFileUnlocked(_ file: StoredFile, to url: URL, what: String) throws {
         try ensureDirectory()
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        try atomicWrite(try enc.encode(file), to: bankURL, what: "the answer bank")
+        try atomicWrite(try enc.encode(file), to: url, what: what)
+    }
+
+    private func writeUnlocked(_ file: StoredFile) throws {
+        try writeFileUnlocked(file, to: bankURL, what: "the answer bank")
     }
 
     private func ensureDirectory() throws {

@@ -185,7 +185,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		defer func() { s.opt.Report(b, st) }()
 	}
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil && s.opt.Stored != nil,
+		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil && s.opt.Stored != nil, Concurrency: 4,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, b, rows[i], seen)
 			return &p, err
@@ -316,6 +316,12 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 			}
 			jobNumbers[r.jobNumber] = true
 			rows = append(rows, r)
+		}
+		if page == 1 {
+			// A page cannot list more jobs than the search counts.
+			if err := srcutil.TotalCoversRows(count, len(jobNumbers)); err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrShape, err)
+			}
 		}
 		slots += len(onPage)
 		if len(jobNumbers) >= count || (slots >= count && slots-len(jobNumbers) <= page) {

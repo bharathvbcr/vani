@@ -6,47 +6,159 @@ import Foundation
 
 /// Postings of one role. Boards repost a role (a new requisition, a second
 /// location), so the same company and title can appear under several keys.
-public struct PostingGroups: Sendable {
+public struct PostingGroups: Equatable, Sendable {
     /// Job keys by group, in the order each group first appears in the list.
     public let groups: [[String]]
-    private let siblingsByKey: [String: [Job]]
+    /// Only groups with more than one member, stored once in O(N) total space.
+    private let groupMembers: [[Job]]
+    /// Maps a job key to its index in `groupMembers`.
+    private let groupIndexByKey: [String: Int]
+    /// Maps a normalized company/title role to its index in `groupMembers`, for a posting that is not on the page.
+    private let groupIndexByRole: [String: Int]
+
+    /// Incremental builder shared by `PostingGroups.init` and `JobsPageIndex.init`
+    /// so indexing runs in a single pass over the page's jobs.
+    struct Builder {
+        private var out: [[String]] = []
+        private var members: [[Job]] = []
+        private var slotByGroupKey: [String: (out: Int, members: Int)] = [:]
+        private var roleByMemberSlot: [Int: String] = [:]
+        private var normalizedCompanies: [String: String] = [:]
+        private var normalizedTitles: [String: String] = [:]
+
+        init(capacity: Int = 0) {
+            out.reserveCapacity(capacity)
+        }
+
+        mutating func append(_ job: Job) {
+            let c: String
+            if let cached = normalizedCompanies[job.company] {
+                c = cached
+            } else {
+                c = JobListPresentation.normalized(job.company)
+                normalizedCompanies[job.company] = c
+            }
+            let t: String
+            if let cached = normalizedTitles[job.title] {
+                t = cached
+            } else {
+                t = JobListPresentation.normalized(job.title)
+                normalizedTitles[job.title] = t
+            }
+            guard !c.isEmpty, !t.isEmpty else {
+                out.append([job.key])
+                return
+            }
+            let k = c + "\u{1F}" + t
+            if let slot = slotByGroupKey[k] {
+                out[slot.out].append(job.key)
+                members[slot.members].append(job)
+            } else {
+                let outSlot = out.count
+                let memberSlot = members.count
+                slotByGroupKey[k] = (out: outSlot, members: memberSlot)
+                out.append([job.key])
+                members.append([job])
+                roleByMemberSlot[memberSlot] = k
+            }
+        }
+
+        func build() -> PostingGroups {
+            var multiMembers: [[Job]] = []
+            var indexByKey: [String: Int] = [:]
+            var indexByRole: [String: Int] = [:]
+            for (slot, all) in members.enumerated() where all.count > 1 {
+                let idx = multiMembers.count
+                multiMembers.append(all)
+                if let role = roleByMemberSlot[slot] { indexByRole[role] = idx }
+                for job in all {
+                    indexByKey[job.key] = idx
+                }
+            }
+            return PostingGroups(groups: out, groupMembers: multiMembers, groupIndexByKey: indexByKey, groupIndexByRole: indexByRole)
+        }
+    }
+
+    private init(groups: [[String]], groupMembers: [[Job]], groupIndexByKey: [String: Int], groupIndexByRole: [String: Int]) {
+        self.groupIndexByRole = groupIndexByRole
+        self.groups = groups
+        self.groupMembers = groupMembers
+        self.groupIndexByKey = groupIndexByKey
+    }
 
     /// Groups by the normalized (company, title). A job with a blank company or
     /// title is its own group: two unnamed postings are not known to be one role.
     public init(_ jobs: [Job]) {
-        var order: [String] = []
-        var members: [String: [Job]] = [:]
-        var slot: [String: Int] = [:]
-        var out: [[String]] = []
+        var builder = Builder(capacity: jobs.count)
         for job in jobs {
-            guard let k = JobListPresentation.groupKey(company: job.company, title: job.title) else {
-                out.append([job.key])
-                continue
-            }
-            if members[k] == nil {
-                order.append(k)
-                slot[k] = out.count
-                out.append([])
-            }
-            members[k, default: []].append(job)
-            out[slot[k]!].append(job.key)
+            builder.append(job)
         }
-        var sib: [String: [Job]] = [:]
-        for k in order {
-            let all = members[k] ?? []
-            guard all.count > 1 else { continue }
-            for job in all {
-                // A repeated key is one posting listed twice, not a sibling.
-                sib[job.key] = all.filter { $0.key != job.key }
-            }
-        }
-        groups = out
-        siblingsByKey = sib
+        self = builder.build()
     }
 
     /// The other postings of the same role, in list order. Empty when this one
     /// stands alone or the key is unknown.
-    public func others(of key: String) -> [Job] { siblingsByKey[key] ?? [] }
+    public func others(of key: String) -> [Job] {
+        guard let idx = groupIndexByKey[key] else { return [] }
+        // A repeated key is one posting listed twice, not a sibling.
+        return groupMembers[idx].filter { $0.key != key }
+    }
+
+    /// Like `others(of:)`, but a posting that is not on the page (an open detail a refresh or an
+    /// Insights link left outside the list) is matched by its normalized company and title.
+    public func others(of job: Job) -> [Job] {
+        if groupIndexByKey[job.key] != nil { return others(of: job.key) }
+        let c = JobListPresentation.normalized(job.company)
+        let t = JobListPresentation.normalized(job.title)
+        guard !c.isEmpty, !t.isEmpty, let idx = groupIndexByRole[c + "\u{1F}" + t] else { return [] }
+        return groupMembers[idx].filter { $0.key != job.key }
+    }
+}
+
+/// Precomputed per-page indexes built in one pass over `JobsPage.jobs` so SwiftUI
+/// views and interactive actions avoid repeated O(N) scans and Unicode folding.
+public struct JobsPageIndex: Equatable, Sendable {
+    public let postingGroups: PostingGroups
+    public let byKey: [String: Job]
+    public let withoutPossibleDuplicates: [Job]
+    public let allKeys: [String]
+    public let withoutPossibleDuplicatesKeys: [String]
+    public let scatterPoints: [Job]
+
+    public init(_ jobs: [Job]) {
+        var groupBuilder = PostingGroups.Builder(capacity: jobs.count)
+        var byKey: [String: Job] = Dictionary(minimumCapacity: jobs.count)
+        var withoutPossibleDuplicates: [Job] = []
+        withoutPossibleDuplicates.reserveCapacity(jobs.count)
+        var allKeys: [String] = []
+        allKeys.reserveCapacity(jobs.count)
+        var withoutPossibleDuplicatesKeys: [String] = []
+        withoutPossibleDuplicatesKeys.reserveCapacity(jobs.count)
+        var scatterPoints: [Job] = []
+        scatterPoints.reserveCapacity(jobs.count)
+
+        for job in jobs {
+            groupBuilder.append(job)
+            if byKey[job.key] == nil {
+                byKey[job.key] = job
+            }
+            allKeys.append(job.key)
+            if (job.dupCandidateOf ?? "").isEmpty {
+                withoutPossibleDuplicates.append(job)
+                withoutPossibleDuplicatesKeys.append(job.key)
+            }
+            if job.ageDays != nil && job.relevance != nil {
+                scatterPoints.append(job)
+            }
+        }
+
+        self.postingGroups = groupBuilder.build()
+        self.byKey = byKey
+        self.withoutPossibleDuplicates = withoutPossibleDuplicates
+        self.allKeys = allKeys
+        self.withoutPossibleDuplicatesKeys = withoutPossibleDuplicatesKeys
+        self.scatterPoints = scatterPoints
+    }
 }
 
 /// A company's identity mark: up to two initials and a stable hue.

@@ -53,7 +53,7 @@ func TestATimedOutNewDetailIsLeftForTheNextRun(t *testing.T) {
 		t.Fatalf("reports %+v", *reps)
 	}
 	st := (*reps)[0]
-	if st.Unanswered != 1 || len(got) != 19 || st.Reused+st.Fetched+st.Refreshed+st.Deferred+st.Prefiltered+st.Unlisted+st.Unanswered != st.Listed {
+	if st.Unanswered != 1 || len(got) != 19 || st.Reused+st.Fetched+st.Refreshed+st.Deferred+st.Prefiltered+st.Unlisted+st.Gone+st.Unanswered != st.Listed {
 		t.Fatalf("stats %+v, %d postings", st, len(got))
 	}
 	if _, ok := hasJob(got, "n5"); ok {
@@ -104,15 +104,14 @@ func TestATimedOutDetailFailsTheBoardWithoutStoredPostings(t *testing.T) {
 	}
 }
 
-// A 500 is an answer, and a 404 is "not on the board": neither is a miss, and
-// the 404 keeps its rewrite.
+// A 500 or 410 is an answer, not a transient miss or a 404 gone.
 func TestOtherDetailFailuresStillFailTheBoardWithStoredPostings(t *testing.T) {
 	for name, tc := range map[string]struct {
 		rep  srctest.Reply
 		want string
 	}{
 		"500": {srctest.Reply{Status: 500, Body: []byte("{}")}, "500"},
-		"404": {srctest.Reply{Status: 404, Body: []byte("{}")}, "is not on the board"},
+		"410": {srctest.Reply{Status: 410, Body: []byte("{}")}, "410"},
 	} {
 		ids := []string{"n0", "n1", "n2", "n3", "n4", "n5"}
 		s, reps := bounded(t, boardDoer(ids, map[string]srctest.Reply{"n2": tc.rep}), Options{Stored: func(sources.Board) []posting.Posting { return nil }})

@@ -4,6 +4,8 @@
 // through textContent. No inline style attributes (hidden uses the [hidden] attribute, positions are rules in a
 // <style> inside the shadow root), no web-accessible resources, and no non-ASCII characters in this file.
 
+import { renderTokenCss } from "./tokens";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const HOST_ATTR = "data-vani-ui";
 
@@ -15,26 +17,7 @@ export const SECTION_MAX_CEILING = 50;
 const MAX_COORD = 20000;
 
 export const PAGE_CSS = [
-  ":host { all: initial; color-scheme: light dark;",
-  "    --ok: #10b981; --ok-dark: #059669; --ok-bg: rgba(16, 185, 129, 0.12); --ok-border: rgba(16, 185, 129, 0.28);",
-  "    --rev: #f59e0b; --rev-dark: #d97706; --rev-bg: rgba(245, 158, 11, 0.12); --rev-border: rgba(245, 158, 11, 0.28);",
-  "    --ai: #8b5cf6; --ai-bg: rgba(139, 92, 246, 0.12); --ai-border: rgba(139, 92, 246, 0.28);",
-  "    --danger: #ef4444; --danger-bg: rgba(239, 68, 68, 0.12); --danger-border: rgba(239, 68, 68, 0.28);",
-  "    --bg: #ffffff; --surface: #f8fafc; --surface-card: #ffffff; --surface-hover: #f1f5f9; --surface-active: #e2e8f0;",
-  "    --border: #e2e8f0; --border-hover: #cbd5e1; --text: #0f172a; --muted: #64748b;",
-  "    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05); --shadow: 0 4px 16px rgba(0, 0, 0, 0.08); --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);",
-  "    --radius-sm: 6px; --radius: 10px; --radius-lg: 14px;",
-  "    --accent: #047857; --accent-hover: #065f46; --accent-text: #047857; --rev-text: #b45309; --danger-text: #b91c1c;",
-  "    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px;",
-  "}",
-  "@media (prefers-color-scheme: dark) {",
-  "  :host {",
-  "    --accent-hover: #059669; --accent-text: #34d399; --rev-text: #fbbf24; --danger-text: #f87171;",
-  "    --bg: #090d16; --surface: #0f172a; --surface-card: #141e33; --surface-hover: #1c2944; --surface-active: #243555;",
-  "    --border: #212e47; --border-hover: #314468; --text: #f8fafc; --muted: #94a3b8;",
-  "    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35); --shadow: 0 4px 20px rgba(0, 0, 0, 0.45); --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.6);",
-  "  }",
-  "}",
+  renderTokenCss(":host", { extraRootDecls: ["all: initial;"] }),
   "* { box-sizing: border-box; }",
   "[hidden] { display: none !important; }",
   ".stack { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex; flex-direction: column;",
@@ -80,7 +63,7 @@ export const PAGE_CSS = [
   ".badge { display: inline-flex; align-items: center; gap: 4px; padding: 2.5px 8px; border-radius: 9999px; font-size: 11px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }",
   ".badge-ok { background: var(--ok-bg); color: var(--accent-text); border: 1px solid var(--ok-border); }",
   ".badge-rev { background: var(--rev-bg); color: var(--rev-text); border: 1px solid var(--rev-border); }",
-  ".badge-ai { background: var(--ai-bg); color: var(--ai); border: 1px solid var(--ai-border); }",
+  ".badge-ai { background: var(--ai-bg); color: var(--ai-text); border: 1px solid var(--ai-border); }",
   ".badge-muted { background: var(--surface-active); color: var(--muted); border: 1px solid var(--border); }",
   ".badge-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }",
   "button { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);",
@@ -94,13 +77,13 @@ export const PAGE_CSS = [
   "button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }",
   "button.accent { background: var(--ai); color: #fff; border-color: var(--ai); }",
   "button.danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }",
-  "button.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }",
+  "button.danger:hover:not(:disabled) { background: var(--danger-fill); color: #fff; }",
   "button.sm { padding: 3px 8px; font-size: 11px; border-radius: 5px; }",
   ".icon-btn { width: 28px; height: 28px; padding: 0; background: var(--bg); color: var(--muted); }",
   ".icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }",
   ".link-btn { padding: 0; border: none; background: none; color: var(--accent-text); font-size: 11px; }",
   ".link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }",
-  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.24); border: 1px solid rgba(255, 255, 255, 0.35);",
+  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); border: 1px solid rgba(255, 255, 255, 0.35);",
   "  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }",
   "details.card > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); cursor: pointer; list-style: none; }",
   "details.card > summary::-webkit-details-marker { display: none; }",
@@ -121,7 +104,7 @@ export const PAGE_CSS = [
   ".u li.bad { color: var(--danger-text); }",
   ".q { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }",
   ".chip { display: inline-block; margin-top: var(--s1); font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 9999px; background: var(--surface-active); color: var(--muted); }",
-  ".chip.on { background: var(--ai-bg); color: var(--ai); }",
+  ".chip.on { background: var(--ai-bg); color: var(--ai-text); }",
   ".chip.warn { background: var(--rev-bg); color: var(--rev-text); }",
   ".snip { margin-top: var(--s1); font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }",
   ".why, .m { margin-top: var(--s1); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }",
@@ -129,7 +112,7 @@ export const PAGE_CSS = [
   ".h { display: flex; flex-wrap: wrap; gap: var(--s1); margin-top: var(--s2); }",
   ".dr { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".dr textarea { font: inherit; width: 100%; min-height: 96px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--s2); resize: vertical; }",
-  ".dr textarea:focus-visible { outline: 2px solid var(--ai); outline-offset: 1px; }",
+  ".dr textarea:focus-visible { outline: 2px solid var(--ai-text); outline-offset: 1px; }",
   ".sjob { display: flex; gap: var(--s2); align-items: flex-start; justify-content: space-between; }",
   ".sjob-main { min-width: 0; flex: 1; }",
   ".stitle { display: block; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }",
@@ -137,8 +120,12 @@ export const PAGE_CSS = [
   ".ssub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
   ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
-  ".overlay > .tip { pointer-events: none; }",
-  ".rv-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; }",
+  ".overlay > .tip { pointer-events: auto; }",
+  ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }",
+  "dialog.rv-back { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; }",
+  "dialog.rv-back:not([open]) { display: none; }",
+  "dialog.rv-back[open] { display: flex; align-items: center; justify-content: center; }",
+  "dialog.rv-back::backdrop { background: rgba(0, 0, 0, 0.5); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; gap: var(--s2); }",
   ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }"
@@ -378,6 +365,10 @@ export interface Ui {
   notices: HTMLElement;
   /** The tooltip and the resume preview. */
   overlay: HTMLElement;
+  /** Visually hidden polite live region inside the closed shadow root for screen reader announcements. */
+  live: HTMLElement;
+  /** Update (or clear with "") the polite live region inside the closed shadow root. */
+  announce(text: string): void;
   /** Make the element a drag handle for the dock, and optionally wire a corner-move button for single-pointer and keyboard movement. */
   drag(handle: HTMLElement, moveBtn?: HTMLElement): void;
   /** Put the overlay tooltip at viewport coordinates (a rule in the shadow root, not an inline style). */
@@ -398,12 +389,15 @@ export const PRIMARY_SELECTOR = [
   '[data-automation-id*="pagefooter" i] button'
 ].join(", ");
 /** Every button-like control that could carry primary wording (Next, Continue, Submit...): read for its wording before its rectangle. */
-export const WORDED_SELECTOR = 'button, input[type="button" i], [role="button"]';
+// Image submit inputs (<input type="image" aria-label="Submit">) are read by wording here too: the secondary BUTTON_SELECTOR
+// pass can be skipped, so a primary action must never be findable only through it.
+export const WORDED_SELECTOR = 'button, input[type="button" i], input[type="image" i], [role="button"]';
 export const BUTTON_SELECTOR = 'button, input[type="button" i], input[type="reset" i], input[type="image" i], [role="button"], a[href]';
 export const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
 /** On-screen elements weighed per pass (the bound); the most elements one pass walks (a wording read each); and the rectangle reads one check makes in all, on screen or not. */
 const MAX_EXAMINED = 1500;
 const MAX_LOOKED_AT = 6000;
+const MAX_PRIMARY_RECT_READS = 400;
 const MAX_RECT_READS = 2000;
 /** Sent up from the panel when a person folds or expands it, so the kit lets go of a fold it made itself. */
 export const PERSON_EVENT = "vani-person";
@@ -425,24 +419,30 @@ function labelOf(el: Element): string {
 const isLink = (el: Element): boolean => el.tagName === "A" && el.getAttribute("role") !== "button";
 const primaryOf = (el: Element): boolean => !isLink(el) && isPrimaryLabel(labelOf(el), el.getAttribute("type") ?? "", el.getAttribute("data-automation-id") ?? "");
 
+export interface ScanControlsOptions {
+  /** Current dock rectangle; when supplied and no primary action overlaps it, secondary tie-breaker passes are skipped. */
+  currentBox?: Box | null;
+  /** Skip secondary tie-breaker passes unconditionally (e.g. a dragged dock, where decideDock only checks primary overlap). */
+  primaryOnly?: boolean;
+}
+
 /**
  * The controls in view, weighed. Primary actions first, in two passes of their own so one that comes late in a long page is
  * still found: the selector of submit buttons and Workday's footer ids, then every button whose wording reads as Next, Continue,
  * Submit... (looked at by wording before its rectangle is read). Then buttons and links styled as buttons, then fields, as
- * tie-breakers only. At most MAX_EXAMINED on-screen elements are weighed per pass, MAX_LOOKED_AT walked per pass, and
- * MAX_RECT_READS rectangles read in all (the primary passes read only the rectangles of what is worded or marked as primary, so
- * they come first and are never starved); an element off screen costs a read but is not counted against the bound on those weighed.
+ * tie-breakers only. When `opts.currentBox` is given and no primary action overlaps it (or `opts.primaryOnly` is true), the
+ * secondary passes are skipped because `decideDock` only moves on primary overlap.
  */
-export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element): AvoidControl[] {
+export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element, opts?: ScanControlsOptions): AvoidControl[] {
   const vw = doc.documentElement?.clientWidth || view.innerWidth;
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
   const seen = new Set<Element>();
   let reads = 0;
-  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean): void => {
+  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number): void => {
     let onScreen = 0;
     const n = Math.min(list.length, MAX_LOOKED_AT);
-    for (let i = 0; i < n && onScreen < MAX_EXAMINED && reads < MAX_RECT_READS && out.length < MAX_AVOID_CONTROLS; i++) {
+    for (let i = 0; i < n && onScreen < MAX_EXAMINED && reads < readCap && out.length < MAX_AVOID_CONTROLS; i++) {
       const el = list[i]!;
       if (seen.has(el) || el === host || host.contains(el)) continue;
       const primary = primaryOf(el);
@@ -458,10 +458,16 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
       out.push({ box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, weight: primary ? PRIMARY_WEIGHT : base });
     }
   };
-  pass(Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)), CONTROL_WEIGHT, false);
-  pass(Array.from(doc.querySelectorAll(WORDED_SELECTOR)), CONTROL_WEIGHT, true);
-  pass(Array.from(doc.querySelectorAll(BUTTON_SELECTOR)), CONTROL_WEIGHT, false);
-  pass(Array.from(doc.querySelectorAll(FIELD_SELECTOR)), CONTROL_WEIGHT, false);
+  pass(Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)), CONTROL_WEIGHT, false, MAX_PRIMARY_RECT_READS);
+  pass(Array.from(doc.querySelectorAll(WORDED_SELECTOR)), CONTROL_WEIGHT, true, MAX_PRIMARY_RECT_READS);
+  if (opts?.primaryOnly) return out;
+  if (opts?.currentBox) {
+    const maxArea = vw * vh * MAX_CONTROL_SHARE;
+    const primaries = boundControls(out).filter(c => (c.box.right - c.box.left) * (c.box.bottom - c.box.top) <= maxArea);
+    if (overlapOf(opts.currentBox, primaries).primary <= 0) return out;
+  }
+  pass(Array.from(doc.querySelectorAll(BUTTON_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS);
+  pass(Array.from(doc.querySelectorAll(FIELD_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS);
   return out;
 }
 
@@ -471,19 +477,21 @@ export function scanBars(doc: Document, view: Window, host: Element): Box[] {
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const bars: Box[] = [];
   const seen = new Set<Element>();
+  const visited = new Set<Element>();
   for (const y of [3, vh - 4]) {
     for (const x of [vw * 0.25, vw * 0.5, vw * 0.75]) {
       for (const hit of doc.elementsFromPoint(x, y).slice(0, 6)) {
         if (hit === host || host.contains(hit)) continue;
         let el: Element | null = hit;
         for (let depth = 0; el && el !== doc.documentElement && el !== doc.body && depth < 12; depth++, el = el.parentElement) {
+          if (seen.has(el)) break;
+          if (visited.has(el)) continue;
+          visited.add(el);
           const pos = view.getComputedStyle(el).position;
           if (pos !== "fixed" && pos !== "sticky") continue;
-          if (!seen.has(el)) {
-            seen.add(el);
-            const r = el.getBoundingClientRect();
-            bars.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
-          }
+          seen.add(el);
+          const r = el.getBoundingClientRect();
+          bars.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
           break;
         }
       }
@@ -507,8 +515,12 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const notices = make(doc, "div", "notices");
   const dock = make(doc, "div", "dock");
   const overlay = make(doc, "div", "overlay");
+  const liveRegion = make(doc, "div", "sr-only");
+  liveRegion.setAttribute("role", "status");
+  liveRegion.setAttribute("aria-live", "polite");
+  liveRegion.setAttribute("aria-atomic", "true");
   stack.append(notices, dock);
-  root.append(css, rules, stack, overlay);
+  root.append(css, rules, stack, overlay, liveRegion);
 
   /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
   let pos: Pos = { right: 16, bottom: 16 };
@@ -598,12 +610,30 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     if (!yielded && !folded) full = size;
     const stackWidth = stack.getBoundingClientRect().width;
     if (dragged) setSide(pos.right + stackWidth / 2 > vw / 2 ? "left" : "right");
+    const effectiveSize = yielded && full ? full : size;
+    const bars = scanBars(doc, view, host);
+    let scanOpts: ScanControlsOptions;
+    if (dragged) {
+      scanOpts = { primaryOnly: true };
+    } else if (positive(vw) && positive(vh)) {
+      const effStackWidth = positive(stackWidth) ? stackWidth : effectiveSize.width;
+      const lifts = barLifts(vw, vh, bars);
+      const roomX = vw - effStackWidth;
+      const roomY = vh - effectiveSize.height;
+      const curCorner: Corner = corner ?? CORNERS[0]!;
+      const curSide: Side = curCorner === "br" || curCorner === "tr" ? "right" : "left";
+      const curBottom = curCorner === "br" || curCorner === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
+      const curRight = curSide === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
+      scanOpts = { currentBox: contentBox(vw, vh, clampInset(curRight, roomX), clampInset(curBottom, roomY), curSide, effectiveSize, effStackWidth) };
+    } else {
+      scanOpts = {};
+    }
     const input: AvoidInput = {
       viewport: { width: vw, height: vh },
-      size: yielded && full ? full : size,
+      size: effectiveSize,
       stackWidth,
-      controls: scanControls(doc, view, host),
-      bars: scanBars(doc, view, host),
+      controls: scanControls(doc, view, host, scanOpts),
+      bars,
       current: corner,
       dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
     };
@@ -647,16 +677,17 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   let trailing: number | undefined;
   let lastRun = 0;
   const schedule = (): void => {
-    if (destroyed || frame || !view) return;
+    if (destroyed || frame || !view || doc.hidden) return;
     frame = view.requestAnimationFrame(() => { frame = 0; lastRun = Date.now(); check(); });
   };
   /** A scroll or resize fires continuously: look at most once per SCROLL_CHECK_MS, and once more when it stops. */
   const throttled = (): void => {
+    if (destroyed || doc.hidden) return;
     const wait = lastRun + SCROLL_CHECK_MS - Date.now();
     if (wait <= 0) schedule(); else later(wait);
   };
   const later = (ms: number): void => {
-    if (trailing !== undefined || !view) return;
+    if (trailing !== undefined || !view || doc.hidden) return;
     trailing = view.setTimeout(() => { trailing = undefined; schedule(); }, ms);
   };
 
@@ -664,10 +695,16 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const opt = { capture: true, passive: true } as const;
     view.addEventListener("scroll", throttled, opt);
     view.addEventListener("resize", throttled, opt);
-    stops.push(() => { view.removeEventListener("scroll", throttled, opt); view.removeEventListener("resize", throttled, opt); });
+    const onVisibility = (): void => { if (!doc.hidden) schedule(); };
+    doc.addEventListener("visibilitychange", onVisibility);
+    stops.push(() => {
+      view.removeEventListener("scroll", throttled, opt);
+      view.removeEventListener("resize", throttled, opt);
+      doc.removeEventListener("visibilitychange", onVisibility);
+    });
     let debounce: number | undefined;
     const pageChanged = new MutationObserver(() => {
-      if (debounce !== undefined) return;
+      if (destroyed || doc.hidden || debounce !== undefined) return;
       debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
     });
     const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] }); };
@@ -679,7 +716,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const resized = new ResizeObserver(schedule);
     resized.observe(stack);
     stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
-    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden) schedule(); }, SAFETY_MS);
+    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden && footprint()) schedule(); }, SAFETY_MS);
     stops.push(() => view.clearInterval(safety));
     stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
     schedule();
@@ -724,7 +761,8 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   };
 
   const ui: Ui = {
-    host, root, dock, notices, overlay,
+    host, root, dock, notices, overlay, live: liveRegion,
+    announce(text) { liveRegion.textContent = clip(text); },
     drag(handle, moveBtn) {
       handle.addEventListener("pointerdown", (down: PointerEvent) => {
         if (down.button !== 0) return;
@@ -777,7 +815,10 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
           const cur = currentCorner(vw, vh, stackWidth, size.height);
           const v = key === "ArrowUp" ? "t" : key === "ArrowDown" ? "b" : cur.charAt(0);
           const h = key === "ArrowLeft" ? "l" : key === "ArrowRight" ? "r" : cur.charAt(1);
-          moveToCorner((v + h) as Corner);
+          const target = (v + h) as Corner;
+          // An arrow toward the edge the dock already sits on is a no-op: it must not pin an auto-placed dock.
+          if (target === cur) return;
+          moveToCorner(target);
         });
       }
     },
@@ -1078,9 +1119,9 @@ export function createNoticeStack(layer: () => HTMLElement): NoticeStack {
   };
 }
 
-export function tooltip(doc: Document, badgeText: string, text: string): HTMLElement {
+export function tooltip(doc: Document, badgeText: string, text: string, tone: BadgeTone = "ok"): HTMLElement {
   const el = make(doc, "div", "tip");
   el.setAttribute("role", "tooltip");
-  el.append(badge(doc, badgeText, "ok"), make(doc, "p", "", text));
+  el.append(badge(doc, badgeText, tone), make(doc, "p", "", text));
   return el;
 }

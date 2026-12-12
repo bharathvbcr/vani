@@ -102,9 +102,10 @@ const (
 // Bounds. All are ceilings.
 const (
 	// DefaultDeadline is the whole build: room for a tailored build, one retry
-	// and nothing else (minForModel). The Mac app's agent allows a resume job
-	// 375 s (Agent.swift JobKind.timeout), so the build ends before it.
-	DefaultDeadline = 360 * time.Second
+	// and a base fallback (minForModel). With single-session CDP Chrome reuse in
+	// rkb fit, each fit pass finishes in seconds rather than tens of seconds;
+	// 300 s stays well under the Mac app's 375 s resume job timeout.
+	DefaultDeadline = 300 * time.Second
 	MaxDeadline     = 10 * time.Minute
 	DefaultMaxPDF   = 512 << 10
 	// MaxPages bounds the base selection's meta.pages.
@@ -113,7 +114,9 @@ const (
 	exportTimeout = 30 * time.Second
 	lintTimeout   = 30 * time.Second
 	renderTimeout = 30 * time.Second
-	fitTimeout    = 100 * time.Second
+	// fitTimeout bounds one rkb fit call (and the wait for resume-chrome.lock).
+	// Single-session CDP reuse cuts fit wall-clock time by >70% vs cold launches.
+	fitTimeout = 45 * time.Second
 
 	maxReadHTML = 4 << 20
 )

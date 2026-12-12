@@ -350,7 +350,7 @@ function extractDescriptionFromElement(el: Element): string {
 }
 
 function findAboutTheJobRoot(doc: Document): Element | null {
-  const withId = Array.from(doc.querySelectorAll("[id]"));
+  const withId = Array.from(doc.querySelectorAll('[id^="JobDetails_AboutTheJob_"]'));
   for (const el of withId) {
     if (/^JobDetails_AboutTheJob_\d+$/.test(attrOf(el, "id"))) return el;
   }

@@ -156,6 +156,8 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		snapshots = append(snapshots, pd.HTML)
 		snapshots = append(snapshots, pd.ExtraHTML...)
 
+		beforePostings := len(urls)
+		var addedNext int
 		for _, raw := range snapshots {
 			sc := scanHTML(string(raw))
 			if sc.truncated != "" {
@@ -179,6 +181,13 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 				}
 				seenPages[np.canon] = true
 				queue = append(queue, pageTarget{canon: np.canon, docURL: np.rawAbs})
+				addedNext++
+			}
+		}
+		if len(urls) == beforePostings && addedNext == 0 {
+			m := inspectShell(string(pd.HTML))
+			if m.isBotWall() || m.isPlaceholderShell() {
+				return nil, fmt.Errorf("page: listing %s: %w", cur.canon, ErrBotChallenge)
 			}
 		}
 	}
@@ -202,7 +211,10 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		if err != nil {
 			return nil, err
 		}
-		p, keep := s.build(b, u, pd, seenAt)
+		p, keep, err := s.build(b, u, pd, seenAt)
+		if err != nil {
+			return nil, err
+		}
 		if !keep {
 			continue
 		}
@@ -221,9 +233,11 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 
 // build turns one posting page into a Posting. keep is false when the
 // JobPosting chosen for this page is expired. A page with no chosen
-// JobPosting prefers Lightpanda structuredData, then owner-declared Extract
-// CSS fields, and finally falls back to its <title> and MainText body.
-func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) (posting.Posting, bool) {
+// JobPosting prefers Lightpanda structuredData, rejects unresolved bot walls
+// or loading placeholder shells with ErrBotChallenge, then prefers
+// owner-declared Extract CSS fields, and finally falls back to its <title>
+// and MainText body.
+func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) (posting.Posting, bool, error) {
 	doc := string(pd.HTML)
 	sc := scanHTML(doc)
 	p := posting.Posting{
@@ -238,7 +252,7 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 	}
 	if ok {
 		if jp.expired(seenAt) {
-			return p, false
+			return p, false, nil
 		}
 		p.Title, p.Location, p.Remote, p.PostedAt = jp.title, jp.location, jp.remote, jp.postedAt
 		p.Description = jp.description
@@ -246,6 +260,10 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			p.Company = jp.company
 		}
 	} else {
+		m := inspectShell(doc)
+		if m.isBotWall() || m.isPlaceholderShell() {
+			return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
+		}
 		if len(pd.Extracted) > 0 {
 			if t := htmltext.Plain(pd.Extracted["title"], srcutil.MaxTitle); t != "" {
 				p.Title = t
@@ -271,7 +289,7 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 	if p.Title == "" {
 		p.Title = firstNonEmpty(sc.title, u.text, u.canon)
 	}
-	return p, true
+	return p, true, nil
 }
 
 func firstNonEmpty(ss ...string) string {
@@ -346,6 +364,12 @@ func (s *source) fetchPageOnce(ctx context.Context, rawURL string, opts LoadOpti
 // is then a bare "<!DOCTYPE html>"). Accepting that would turn a posting into
 // an empty one, so it fails the board.
 var ErrEmptyDocument = errors.New("page: lightpanda loaded an empty document (the page did not load in time)")
+
+// ErrBotChallenge is an HTTP 200 page that still shows an unresolved bot
+// challenge, WAF interstitial, or loading placeholder shell after waiting.
+// Accepting it would store challenge text as a posting or mistake a blocked
+// listing for an empty board, so it fails the board without retrying.
+var ErrBotChallenge = errors.New("page: unresolved bot challenge or loading shell")
 
 // ErrTruncatedDocument is a listing document that ends inside markup (an
 // unterminated comment, tag, quoted value, or script/style/textarea/title): its

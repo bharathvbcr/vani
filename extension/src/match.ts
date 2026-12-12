@@ -7,6 +7,7 @@ import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./inten
 import { authorizationWording } from "./legal";
 import { canonPlacePart } from "./places";
 import { familyOption } from "./optionfamilies";
+import { NO, YES, polarityOf, polarityOfNormalized } from "./polarity";
 
 /** Below this a fuzzy label match is not trusted at all. */
 export const MIN_FUZZY = 0.6;
@@ -15,8 +16,6 @@ export const CONFIDENT = 0.85;
 /** An entry of a repeated section read through another wording of its question: just under CONFIDENT, so it is looked at. */
 const BORROWED_ENTRY = 0.84;
 
-const YES = new Set(["yes", "y", "true", "i do", "i am", "i agree", "agree", "checked"]);
-const NO = new Set(["no", "n", "false", "i do not", "i am not", "unchecked"]);
 /** An acknowledgement option, and the refusals that read like one (on normalized text). */
 const ACK = /\b(agree|accept|acknowledge|understand|consent|confirm|will read|have read)\b/;
 const REFUSAL = /\b(not|disagree|decline|dont|refuse|reject)\b/;
@@ -89,22 +88,26 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     const declines = norm.flatMap((o, i) => (DECLINE.test(o) ? [i] : []));
     return declines.length === 1 ? sure(options[declines[0]!]!) : null;
   }
-  const yesNo = (polarity: "yes" | "no"): number => {
+  const yesNoHits = (polarity: "yes" | "no"): number[] => {
     const set = polarity === "yes" ? YES : NO;
-    return norm.findIndex(o => set.has(o) || o.startsWith(polarity + " "));
+    return norm.flatMap((o, i) => (set.has(o) || o.startsWith(polarity + " ") ? [i] : []));
   };
-  const polarity = YES.has(v) ? "yes" : NO.has(v) ? "no" : "";
-  if (polarity) {
-    const i = yesNo(polarity);
+  const yesNo = (polarity: "yes" | "no"): number => yesNoHits(polarity)[0] ?? -1;
+  const pol = polarityOfNormalized(v);
+  if (pol && !pol.verbose) {
+    const i = yesNo(pol.polarity);
     if (i >= 0) return sure(options[i]!);
-  }
-  if (polarity === "yes") {
-    // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
-    const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
-    if (acks.length === 1) return sure(options[acks[0]!]!);
+    if (pol.polarity === "yes") {
+      // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
+      const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
+      if (acks.length === 1) return sure(options[acks[0]!]!);
+    }
+  } else if (pol && pol.verbose) {
+    const hit = onlyOne(options, yesNoHits(pol.polarity));
+    if (hit !== null) return { option: hit, inferred: true };
   }
   const q = normalizeLabel(question);
-  if (q && !polarity) {
+  if (q && !pol) {
     const concept = SELF_ID_CONCEPTS.find(re => re.test(q) && re.test(v));
     const yes = yesNo("yes"), no = yesNo("no");
     if (concept && yes >= 0 && no >= 0) return { option: options[negated(v) ? no : yes]!, inferred: true };
@@ -161,10 +164,8 @@ export function valueChoice(field: FieldInfo, a: Answer): { value: string[]; inf
   const many = field.kind === "checkbox" || field.multi === true;
   if (field.kind === "checkbox" && field.options.length <= 1 && field.multi !== true) {
     // A single checkbox: the answer's meaning decides checked or not.
-    const v = normalizeLabel(a.value[0] ?? "");
-    if (YES.has(v)) return { value: ["yes"], inferred: false };
-    if (NO.has(v)) return { value: ["no"], inferred: false };
-    return null;
+    const pol = polarityOf(a.value[0] ?? "");
+    return pol ? { value: [pol.polarity], inferred: pol.verbose } : null;
   }
   if (CHOICE_KINDS.has(field.kind) && field.options.length === 0) {
     // A widget whose options are not on the page until it is opened (combobox,
@@ -370,9 +371,25 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     // Entry n>=2 reads through the other wordings of its question: when the page's wording is a key or label of an
     // answer (or is its intent), that answer's own entry n is this field's, whatever wording it was saved under.
     // A borrowed reading, so below CONFIDENT: it fills yellow, and one that cannot map the field's options does not end the search.
-    for (const i of otherWordingEntries(idx, page.base, page.n)) {
+    const borrowed = new Set<number>(otherWordingEntries(idx, page.base, page.n));
+    // Section-prefixed fields (e.g. "Work Experience Location") check their exact prefixed key first above, and fall
+    // back to an unprefixed legacy bank key ("location", "location vani section 2") only at yellow review confidence.
+    const prefixNorm = field.sectionPrefix ? normalizeLabel(field.sectionPrefix) : "";
+    if (prefixNorm && page.base.startsWith(prefixNorm + " ")) {
+      const unprefixedBase = page.base.slice(prefixNorm.length + 1).trim();
+      if (unprefixedBase.length >= 2) {
+        const unprefixedLabel = page.n >= 2 ? normalizeLabel(sectionLabel(unprefixedBase, page.n)) : unprefixedBase;
+        const unprefixedOld = page.n >= 2 ? legacyEntryKey(unprefixedLabel) : "";
+        for (const i of idx.byKeyOrLabel.get(unprefixedLabel) ?? []) borrowed.add(i);
+        if (unprefixedOld) for (const i of idx.byKeyOrLabel.get(unprefixedOld) ?? []) borrowed.add(i);
+        for (const i of otherWordingEntries(idx, unprefixedBase, page.n)) borrowed.add(i);
+      }
+    }
+    for (const i of [...borrowed].sort((x, y) => x - y)) {
       const a = answers[i]!;
-      if (usable(a) && !exact.has(i) && !old.has(i)) candidates.push({ a, via: "label", score: BORROWED_ENTRY });
+      if (!usable(a) || exact.has(i) || old.has(i)) continue;
+      if (direction && opposesDirection(a, direction)) continue;
+      candidates.push({ a, via: "label", score: BORROWED_ENTRY });
     }
   }
 

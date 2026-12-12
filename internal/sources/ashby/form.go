@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,6 +52,9 @@ var (
 	maxFormBody int64 = 1 << 20
 	// formRequestTimeout bounds one form request, retries included.
 	formRequestTimeout = 15 * time.Second
+	// formFanOut is how many form requests are in flight at once. A variable
+	// only so tests and benchmarks can compare sequential vs fan-out.
+	formFanOut = 4
 )
 
 // FormOptions turns on the application-form read for boards listed through the
@@ -74,6 +78,20 @@ type FormOptions struct {
 	// Report, when set, receives each board's form counts after List reads it.
 	// The counts carry no question text.
 	Report func(sources.Board, FormStats)
+	// Stored returns the postings an earlier run stored for b (every record
+	// under b.KeyPrefix()). Used by the job-board GraphQL fallback to reuse
+	// stored postings and defer new jobs past MaxDetails. Nil fails fallback
+	// boards needing more than MaxDetails detail requests.
+	Stored func(b sources.Board) []posting.Posting
+	// Unusable reports a stored posting whose text must not be reused (see
+	// srcutil.DetailRow.Unusable). Nil marks none.
+	Unusable func(k posting.Key) bool
+	// DropListed reports whether the engine drops a posting from what a
+	// job-board list row says before any detail request. Nil drops nothing.
+	DropListed func(p posting.Posting) bool
+	// DetailReport, when set, receives each job-board fallback listing's
+	// detail counts.
+	DetailReport func(sources.Board, srcutil.DetailStats)
 }
 
 // FormStats counts what one board's form step did. Every posting the posting
@@ -138,7 +156,7 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 			r.opt.Report(b, st)
 		}
 	}()
-	asked := 0
+	var need []int
 	for i := range out {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -159,28 +177,104 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 			st.Kept++
 			continue
 		}
-		if asked >= MaxFormsPerBoard || st.Failed >= maxFormFailures || r.left.Add(-1) < 0 {
-			st.Skipped++
-			continue
-		}
-		asked++
-		form, err := s.fetchForm(ctx, b, ids[i])
-		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case errors.Is(err, srcutil.ErrBoardNotFound):
-			st.NotFound++
-		case err != nil:
-			st.Failed++
-			if st.FirstError == "" {
-				st.FirstError = err.Error()
+		need = append(need, i)
+	}
+	if len(need) > MaxFormsPerBoard {
+		st.Skipped += len(need) - MaxFormsPerBoard
+		need = need[:MaxFormsPerBoard]
+	}
+	if len(need) == 0 {
+		return nil
+	}
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		panicked any
+	)
+	// A panic in a worker (an injected Doer, say) is carried back to this
+	// goroutine and re-raised once every worker has stopped, so the board's
+	// own recovery (cmd/vani listOneBoard) still turns it into one board's
+	// error instead of ending the process.
+	feedCtx, stopFeed := context.WithCancel(ctx)
+	defer stopFeed()
+	work := make(chan int)
+	workers := min(max(formFanOut, 1), len(need))
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if v := recover(); v != nil {
+					mu.Lock()
+					if panicked == nil {
+						panicked = v
+					}
+					mu.Unlock()
+					stopFeed()
+				}
+			}()
+			for i := range work {
+				if ctx.Err() != nil {
+					return
+				}
+				mu.Lock()
+				stop := st.Failed >= maxFormFailures
+				mu.Unlock()
+				if stop {
+					mu.Lock()
+					st.Skipped++
+					mu.Unlock()
+					continue
+				}
+				if r.left.Add(-1) < 0 {
+					mu.Lock()
+					st.Skipped++
+					mu.Unlock()
+					continue
+				}
+				form, err := s.fetchForm(ctx, b, ids[i])
+				switch {
+				case ctx.Err() != nil:
+					return
+				case errors.Is(err, srcutil.ErrBoardNotFound):
+					mu.Lock()
+					st.NotFound++
+					mu.Unlock()
+				case err != nil:
+					mu.Lock()
+					st.Failed++
+					if st.FirstError == "" {
+						st.FirstError = err.Error()
+					}
+					mu.Unlock()
+				case form == nil:
+					mu.Lock()
+					st.Unread++
+					mu.Unlock()
+				default:
+					out[i].Form = form
+					mu.Lock()
+					st.Fetched++
+					mu.Unlock()
+				}
 			}
-		case form == nil:
-			st.Unread++
-		default:
-			p.Form = form
-			st.Fetched++
+		}()
+	}
+feed:
+	for _, i := range need {
+		select {
+		case work <- i:
+		case <-feedCtx.Done():
+			break feed
 		}
+	}
+	close(work)
+	wg.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return nil
 }
