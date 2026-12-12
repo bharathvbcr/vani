@@ -2,7 +2,7 @@
 // test/dom.html. Writes PASS/FAIL lines into #results and sets document.title.
 import { MAX_LABEL, OWN_TEXT_SKIP, collectFields, ownText, readRefValue, sameValues, scanForm } from "../src/extract";
 import { beginFill, clearMarks, fillAll, fillRef, insertDraft, undoFill } from "../src/fill";
-import { auditForm, noteFileChange } from "../src/formaudit";
+import { auditForm, noteFileChange, resetUploadedFields } from "../src/formaudit";
 import { askableChoice, currentText, draftOffer, draftable, suggest } from "../src/suggest";
 import { readJobInfo } from "../src/jobinfo";
 import { scrapePageJobs } from "../src/scraper";
@@ -2193,6 +2193,11 @@ async function platformAgnosticUploadWidgets(): Promise<void> {
     </form>
   `;
   document.body.append(box);
+  // This page is one origin and path for every section, and formaudit remembers an upload per page by field identity:
+  // earlier sections' attaches to a field named or id'd "resume" (resumeAttach, the Greenhouse cases above) would read
+  // lever-resume as attached.
+  // These widgets are a fresh page's, so start from no remembered uploads (as ashbyform-runner's mount() does).
+  resetUploadedFields();
 
   try {
     const refs = scanForm(box).refs;
