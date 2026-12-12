@@ -91,4 +91,60 @@ describe("request-boundary sanitizers", () => {
     expect(autofill.job.description).not.toContain("leak@example.com");
     expect(autofill.bank[0]!.updated_at).toBe("2026-12-09T12:00:00.000Z");
   });
+
+  test("sanitizeDraftPayload and sanitizeJobStartPayload scrub bank and Jarvis identifying words while keeping structural keys", async () => {
+    const { mergedIdentifyingWords } = await import("../src/privacy");
+    const idents = mergedIdentifyingWords(
+      {
+        answers: {
+          "street address": {
+            key: "street address",
+            labels: ["Street Address"],
+            kind: "text",
+            value: ["742 Evergreen Terrace"],
+            sensitivity: "standard",
+            signatures: [],
+            uses: 1,
+            fills: 1,
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+        },
+      },
+      {
+        given_name: "Zqjarvisgiven",
+        family_name: "Zqjarvisfamily",
+        linkedin: "https://linkedin.com/in/zqjarvislink",
+      },
+    );
+
+    const draftOut = sanitizeDraftPayload(
+      "Why Acme, Zqjarvisgiven?",
+      {
+        company: "Acme for Zqjarvisgiven",
+        title: "Staff Engineer",
+        description: [
+          "Distributed systems in Go.",
+          "Signed in as Zqjarvisgiven Zqjarvisfamily.",
+          "Lives at 742 Evergreen Terrace.",
+          "Profile: https://linkedin.com/in/zqjarvislink",
+        ].join("\n"),
+      },
+      idents,
+    );
+    expect(draftOut.question).toBe("");
+    expect(draftOut.job.company).toBe("");
+    expect(draftOut.job.title).toBe("Staff Engineer");
+    expect(draftOut.job.description).toBe("Distributed systems in Go.");
+
+    const jobOut = sanitizeJobStartPayload("resume", {
+      job: {
+        company: "Acme for Zqjarvisfamily",
+        title: "Engineer",
+        description: "Work on Go systems.\nApplicant: Zqjarvisgiven\nURL: https://linkedin.com/in/zqjarvislink",
+      },
+    }, idents) as { job: { company: string; title: string; description: string } };
+    expect(jobOut.job.company).toBe("");
+    expect(jobOut.job.title).toBe("Engineer");
+    expect(jobOut.job.description).toBe("Work on Go systems.");
+  });
 });

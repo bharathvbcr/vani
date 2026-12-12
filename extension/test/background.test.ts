@@ -517,7 +517,9 @@ describe("autofill job", () => {
   const last = () => nativeSent.at(-1) as Record<string, unknown> | undefined;
 
   test("a page's Review request reaches the host as a jobStart of kind autofill", async () => {
-    nativeReply = () => ({ job: "j1" });
+    nativeReply = m => (m as { op?: string }).op === "contacts"
+      ? { status: "missing" }
+      : ({ job: "j1" });
     try {
       const request = { v: 1, job: { company: "Acme", title: "Engineer", description: "", url: "" }, fields: [], bank: [] };
       const r = await ask({ type: "jobStart", kind: "autofill", request }, content);

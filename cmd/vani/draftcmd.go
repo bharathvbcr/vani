@@ -13,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/draft"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/Vani/internal/track"
@@ -126,6 +127,9 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
 	p, err := draftProvider(ctx, w)
 	if err != nil {
+		if errors.Is(err, errJarvisUnavailable) {
+			return draft.Result{}, jarvisio.CodeUnavailable, err
+		}
 		return draft.Result{}, codeConfig, err
 	}
 	d, code, err := e.drafterWith(ctx, cfg, p, 0)
@@ -180,12 +184,19 @@ func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p l
 	return d, "", nil
 }
 
-// ownerWordsMatcher returns a predicate matching only the owner's identifying
-// terms from track.WordsFile, or nil when no owner terms are configured.
-func ownerWordsMatcher(words track.Words) func(string) bool {
+// ownerWordsMatcher returns a predicate matching the owner's identifying
+// terms from track.WordsFile and any extra owner strings (such as Jarvis
+// contacts), or nil when neither is configured.
+func ownerWordsMatcher(words track.Words, extra ...string) func(string) bool {
 	owner := words.OwnerOnly()
-	if !owner.Personal {
+	jarvisMatch := jarvisWordMatcher(extra)
+	if !owner.Personal && jarvisMatch == nil {
 		return nil
 	}
-	return func(s string) bool { return len(owner.Found(s)) > 0 }
+	return func(s string) bool {
+		if owner.Personal && len(owner.Found(s)) > 0 {
+			return true
+		}
+		return jarvisMatch != nil && jarvisMatch(s)
+	}
 }

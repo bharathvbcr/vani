@@ -21,7 +21,7 @@ const (
 	// ordinary words and does not identify anyone.
 	minScrubRunes = 3
 	maxScrubRunes = 300
-	maxScrubItems = 64
+	maxScrubItems = 256
 )
 
 // scrubber's zero value replaces nothing.

@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
@@ -102,6 +103,9 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	// One metered provider for triage and drafts: one budget ledger per process.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
+		if errors.Is(err, errJarvisUnavailable) {
+			return nil, jarvisio.CodeUnavailable, err
+		}
 		return nil, codeConfig, err
 	}
 	jarvisMatch, code, err := e.loadIdentifyingMatcher(ctx, cfg, "suggest")

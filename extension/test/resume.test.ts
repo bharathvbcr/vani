@@ -483,3 +483,63 @@ describe("the most recently chosen resume (offered for a job with none)", () => 
     expect(parseResumeGet({ found: false })).toMatchObject({ ok: false, reason: "no_resume" });
   });
 });
+
+describe("buildResumeRequest PII scrubbing", () => {
+  test("scrubs bank and Jarvis identifying words from company, title, and description while keeping clean job text", async () => {
+    const { mergedIdentifyingWords } = await import("../src/privacy");
+    const bank = {
+      answers: {
+        address: {
+          key: "street address",
+          labels: ["Street Address"],
+          kind: "text" as const,
+          value: ["742 Evergreen Terrace"],
+          sensitivity: "standard" as const,
+          signatures: [],
+          uses: 1,
+          fills: 1,
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      },
+    };
+    const idents = mergedIdentifyingWords(bank, {
+      given_name: "Zqjarvisgiven",
+      family_name: "Zqjarvisfamily",
+      linkedin: "https://linkedin.com/in/zqjarvislink",
+      github: "https://github.com/zqjarvishandle",
+    });
+    const req = buildResumeRequest({
+      company: "Acme Corp — welcome Zqjarvisgiven",
+      title: "Staff Engineer (https://github.com/zqjarvishandle)",
+      description: [
+        "Build distributed storage engines in Go and Rust.",
+        "Signed in as Zqjarvisgiven Zqjarvisfamily.",
+        "Address on file: 742 Evergreen Terrace.",
+        "Profile: https://linkedin.com/in/zqjarvislink",
+        "Contact recruiting at jobs@acme.example or 415-555-0199.",
+        "Read our engineering blog at https://acme.example/engineering.",
+      ].join("\n"),
+    }, idents) as { job: { company: string; title: string; description: string } };
+
+    expect(req.job.company).toBe("");
+    expect(req.job.title).toBe("");
+    expect(req.job.description).toContain("Build distributed storage engines in Go and Rust.");
+    expect(req.job.description).toContain("https://acme.example/engineering");
+    expect(req.job.description).not.toContain("Zqjarvisgiven");
+    expect(req.job.description).not.toContain("Zqjarvisfamily");
+    expect(req.job.description).not.toContain("742 Evergreen Terrace");
+    expect(req.job.description).not.toContain("zqjarvislink");
+    expect(req.job.description).not.toContain("jobs@acme.example");
+    expect(req.job.description).not.toContain("415-555-0199");
+  });
+
+  test("throws when scrubbing removes every line of the description", async () => {
+    const { mergedIdentifyingWords } = await import("../src/privacy");
+    const idents = mergedIdentifyingWords(null, { given_name: "Zqjarvisgiven" });
+    expect(() => buildResumeRequest({
+      company: "Acme",
+      title: "Engineer",
+      description: "Welcome back Zqjarvisgiven",
+    }, idents)).toThrow(/no job description/);
+  });
+});

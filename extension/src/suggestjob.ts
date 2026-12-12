@@ -10,7 +10,7 @@
 import { clean, clip, isRecord } from "./guards";
 import type { DraftCode, JobInfo } from "./draft";
 import { DRAFT_HELP, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, ungroundedHelp, ungroundedKind } from "./draft";
-import { bankIdentifyingWords, isPersonalOption, isPersonalQuestion, scrubJobInfo } from "./privacy";
+import { isPersonalOption, isPersonalQuestion, resolveIdentifyingWords, scrubJobInfo } from "./privacy";
 import type { Bank } from "./types";
 
 export const MAX_FIELDS = 60;
@@ -114,10 +114,10 @@ export function choiceOptions(options: readonly string[] | undefined): string[] 
 export function buildSuggestRequest(
   fields: SuggestField[],
   job: JobInfo,
-  bank?: Pick<Bank, "answers"> | null,
+  bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null,
   contacts?: Readonly<Record<string, string>>,
 ): SuggestRequest {
-  const idents = bankIdentifyingWords(bank, contacts);
+  const idents = resolveIdentifyingWords(bankOrIdents, contacts);
   const seen = new Set<string>();
   const out: WireField[] = [];
   let optionChars = 0;

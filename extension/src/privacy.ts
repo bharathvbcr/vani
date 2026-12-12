@@ -2,8 +2,8 @@
 // and Suggest. Bank-backed identifying words and contact-shape checks stay in
 // one place so every extension request builder enforces the same privacy
 // boundary before any text leaves the browser.
-import { ANSWER_KEY_BY_JARVIS } from "./contacts";
 import { clean, clip } from "./guards";
+import { ANSWER_KEY_BY_JARVIS, type ContactGet, loadReviewContacts } from "./contacts";
 import { MAX_LINE_READ_RUNES, contactShaped, contactToken, personalShape, personalWording, sensitiveWording } from "./legal";
 import { autocompleteKey } from "./normalize";
 import type { JobInfo } from "./draft";
@@ -151,8 +151,8 @@ const JARVIS_CONTACT_KINDS: Readonly<Record<string, FieldKind>> = {
   website: "url",
 };
 
-/** Local-only personal answers synthesized from Jarvis contacts for idents and heldValues; never added to request.bank. */
-export function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>): Answer[] {
+/** Local-only personal answers synthesized from Jarvis contacts for identifyingWords and heldValues; never emitted on the wire. */
+export function jarvisContactAnswers(contacts?: Readonly<Record<string, string>> | null): Answer[] {
   if (!contacts) return [];
   const out: Answer[] = [];
   for (const [jarvisKey, raw] of Object.entries(contacts)) {
@@ -167,14 +167,45 @@ export function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>
 /** Identifying words extracted from a bank and optional Jarvis contacts, or an empty list when neither is loaded. */
 export function bankIdentifyingWords(
   bank?: Pick<Bank, "answers"> | null,
-  contacts?: Readonly<Record<string, string>>,
+  contacts?: Readonly<Record<string, string>> | null,
+): string[] {
+  return mergedIdentifyingWords(bank, contacts);
+}
+
+/** Identifying words merged from a bank and optional Jarvis contacts using the same rules across every workflow. */
+export function mergedIdentifyingWords(
+  bank?: Pick<Bank, "answers"> | null,
+  contacts?: Readonly<Record<string, string>> | null,
 ): string[] {
   const bankAnswers = bank && typeof bank.answers === "object" && bank.answers !== null
-    ? Object.values(bank.answers)
+    ? Object.values(bank.answers).filter((a): a is Answer => typeof a === "object" && a !== null)
     : [];
   const jarvisAnswers = jarvisContactAnswers(contacts);
   if (bankAnswers.length === 0 && jarvisAnswers.length === 0) return [];
   return identifyingWords([...bankAnswers, ...jarvisAnswers]);
+}
+
+/** Resolve either a pre-merged identifying-words list or a Bank (with optional Jarvis contacts) into identifying words. */
+export function resolveIdentifyingWords(
+  bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null,
+  contacts?: Readonly<Record<string, string>> | null,
+): readonly string[] {
+  if (Array.isArray(bankOrIdents)) return bankOrIdents;
+  return mergedIdentifyingWords(bankOrIdents as Pick<Bank, "answers"> | null | undefined, contacts);
+}
+
+/**
+ * Load Jarvis contacts via `loadReviewContacts` and merge them with bank identifying words.
+ * Fails closed if Jarvis is configured and any lookup fails; succeeds with bank-only words when Jarvis is absent.
+ */
+export async function loadPrivacyIdents(
+  bank: Pick<Bank, "answers"> | null | undefined,
+  get: (key: string) => Promise<ContactGet>,
+  keys?: readonly string[],
+): Promise<{ ok: true; idents: string[]; contacts: Record<string, string> } | { ok: false; note: string }> {
+  const loaded = await loadReviewContacts(get, keys);
+  if (!loaded.ok) return loaded;
+  return { ok: true, idents: mergedIdentifyingWords(bank, loaded.contacts), contacts: loaded.contacts };
 }
 
 /** Whether a key or wording leaks: it has the shape of a contact value or holds an identifying word (vani's PersonalShape and holds). */

@@ -1237,21 +1237,27 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
-      if (msg.kind === "draft" || msg.kind === "suggest") {
+      if (msg.kind === "resumeJob") return native({ op: "jobStart", kind: msg.kind, request: msg.request });
+      if (msg.kind === "draft" || msg.kind === "suggest" || msg.kind === "resume") {
         let held: Bank;
         try {
           held = await loadBank();
         } catch {
-          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your saved answers.`, code: "unavailable" };
+          const prefix = msg.kind === "draft" ? "Draft" : msg.kind === "suggest" ? "Suggest" : "Resume";
+          return { error: `${prefix} cancelled: could not read your saved answers.`, code: "unavailable" };
         }
         const loadedContacts = await loadBackgroundContacts();
         if (!loadedContacts.ok) {
-          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
+          const prefix = msg.kind === "draft" ? "Draft" : msg.kind === "suggest" ? "Suggest" : "Resume";
+          return { error: `${prefix} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
         }
         const idents = bankIdentifyingWords(held, loadedContacts.contacts);
-        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
-        if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
-        return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request });
+        if (msg.kind === "draft" || msg.kind === "suggest") {
+          const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
+          if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
+          return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request });
+        }
+        return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request, idents) });
       }
       return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) });
     }

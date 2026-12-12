@@ -1209,6 +1209,13 @@ async function loadContainmentContacts(): Promise<{ ok: true; contacts: Record<s
   );
 }
 
+/** Load bank + Jarvis identifying words locally with a bounded timeout before sending page text. */
+async function loadPagePrivacyIdents(b: Pick<Bank, "answers"> | null = lastBank): Promise<{ ok: true; idents: string[]; contacts: Record<string, string> } | { ok: false; note: string }> {
+  const loaded = await loadContainmentContacts();
+  if (!loaded.ok) return loaded;
+  return { ok: true, idents: bankIdentifyingWords(b, loaded.contacts), contacts: loaded.contacts };
+}
+
 /** One draft. The request is the question and the posting; the field's text never leaves the page. */
 async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
   const loadedContacts = await loadContainmentContacts();
@@ -2579,6 +2586,7 @@ function pickPdf(): Promise<PickedFile | null> {
 const resumeOffer = createResumeOffer({
   ui: resumeUi,
   job: () => jobInfo(),
+  loadIdents: () => loadPagePrivacyIdents(lastBank),
   find: async () => {
     try {
       const r = await send<{ key: string | null; ambiguous?: boolean } | { error: string } | undefined>({ type: "jobKey", url: location.href });

@@ -4,7 +4,7 @@
 // field values and nothing from the answer bank. A draft is never filled as a
 // confident answer; the page shows it yellow, for review.
 import { clean, clip } from "./guards";
-import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
+import { isPersonalQuestion, resolveIdentifyingWords, scrubJobInfo } from "./privacy";
 import type { Transport } from "./store";
 import { NATIVE_HOST } from "./store";
 import type { Bank } from "./types";
@@ -180,13 +180,21 @@ export function createDrafter(transport: Transport = draftTransport, timeoutMs =
     job: JobInfo,
     maxWords?: number,
     attempt?: number,
-    bank?: Pick<Bank, "answers"> | null,
+    bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null,
     contacts?: Readonly<Record<string, string>>,
   ): Promise<DraftReply> => {
     if (inFlight) return { ok: false, code: "busy", error: DRAFT_HELP.busy };
     inFlight = true;
     try {
-      return await requestDraft(question, job, { maxWords, attempt, transport, timeoutMs, bank, contacts });
+      return await requestDraft(question, job, {
+        maxWords,
+        attempt,
+        transport,
+        timeoutMs,
+        ...(Array.isArray(bankOrIdents)
+          ? { idents: bankOrIdents }
+          : { bank: bankOrIdents as Pick<Bank, "answers"> | null | undefined, contacts }),
+      });
     } finally {
       inFlight = false;
     }
@@ -199,10 +207,10 @@ export function buildDraftRequest(
   job: JobInfo,
   maxWords = DEFAULT_WORDS,
   attempt = 0,
-  bank?: Pick<Bank, "answers"> | null,
+  bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null,
   contacts?: Readonly<Record<string, string>>,
 ): { op: "draft"; request: object } {
-  const idents = bankIdentifyingWords(bank, contacts);
+  const idents = resolveIdentifyingWords(bankOrIdents, contacts);
   const q = clip(clean(question), MAX_QUESTION_CHARS);
   if (q.length < 3) throw new Error("this field has no readable question to draft an answer for");
   if (isPersonalQuestion(q, idents)) throw new Error("Vani does not draft personal or contact questions.");
@@ -247,11 +255,12 @@ export async function requestDraft(
     timeoutMs?: number;
     bank?: Pick<Bank, "answers"> | null;
     contacts?: Readonly<Record<string, string>>;
+    idents?: readonly string[];
   } = {},
 ): Promise<DraftReply> {
   let msg: { op: "draft"; request: object };
   try {
-    msg = buildDraftRequest(question, job, opts.maxWords, opts.attempt ?? 0, opts.bank, opts.contacts);
+    msg = buildDraftRequest(question, job, opts.maxWords, opts.attempt ?? 0, opts.idents ?? opts.bank, opts.idents ? undefined : opts.contacts);
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }
