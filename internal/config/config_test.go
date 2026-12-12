@@ -122,6 +122,18 @@ func TestValidateRules(t *testing.T) {
 				c.KB.Selections = append(c.KB.Selections, fakepath.Abs(fmt.Sprintf("/b/resumes/%d.json", i)))
 			}
 		}, "at most"},
+		{"relative eval_labels_dirs", func(c *Config) { c.EvalLabelsDirs = []string{"eval/jd_triage"} }, "eval_labels_dirs[0]"},
+		{"duplicate eval_labels_dirs", func(c *Config) {
+			c.EvalLabelsDirs = []string{fakepath.Abs("/repo/eval/jd_triage"), fakepath.Abs("/repo/eval/../eval/jd_triage")}
+		}, "twice"},
+		{"control char in eval_labels_dirs", func(c *Config) {
+			c.EvalLabelsDirs = []string{fakepath.Abs("/repo/eval/\x00labels")}
+		}, "control character"},
+		{"too many eval_labels_dirs", func(c *Config) {
+			for i := 0; i <= MaxEvalLabelsDirs; i++ {
+				c.EvalLabelsDirs = append(c.EvalLabelsDirs, fakepath.Abs(fmt.Sprintf("/repo/eval/%d", i)))
+			}
+		}, "at most"},
 		{"negative price", func(c *Config) { c.LLM.OutputNanoUSDPerToken = -1 }, "needs input_nano_usd_per_token"},
 		{"drop rule", func(c *Config) { c.DropRules = []DropRule{{Slot: "", MinOpenRouterProb: 2}} }, "drop_rules[0]"},
 		{"drop rule slot typo", func(c *Config) {
@@ -939,11 +951,35 @@ func TestDigestSectionKnobs(t *testing.T) {
 
 func TestDigestKnobsLoadFromJSON(t *testing.T) {
 	var c Config
-	if err := json.Unmarshal([]byte(`{"digest":{"top_open":0,"explore_dropped":3}}`), &c); err != nil {
+	if err := json.Unmarshal([]byte(`{"digest":{"top_open":0,"explore_dropped":3,"top_open_max_age_days":21,"partial_freshness_days":7}}`), &c); err != nil {
 		t.Fatal(err)
 	}
 	if c.DigestTopOpen() != 0 || c.DigestExploreDropped() != 3 || c.DigestExploreBelowFold() != 2 {
 		t.Fatalf("%d/%d/%d", c.DigestTopOpen(), c.DigestExploreBelowFold(), c.DigestExploreDropped())
+	}
+	if c.DigestTopOpenMaxAge() != 21*24*time.Hour || c.PartialFreshnessTTL() != 7*24*time.Hour {
+		t.Fatalf("age/ttl = %v/%v, want 21d/7d", c.DigestTopOpenMaxAge(), c.PartialFreshnessTTL())
+	}
+
+	def := valid()
+	if def.DigestTopOpenMaxAge() != DefaultDigestTopOpenMaxAgeDays*24*time.Hour || def.PartialFreshnessTTL() != DefaultPartialFreshnessDays*24*time.Hour {
+		t.Fatalf("defaults %v/%v", def.DigestTopOpenMaxAge(), def.PartialFreshnessTTL())
+	}
+	zero, over := 0, MaxDigestTopOpenMaxAgeDays+1
+	for name, tc := range map[string]struct {
+		d    Digest
+		want string
+	}{
+		"top_open_max_age zero":  {Digest{TopOpenMaxAgeDays: &zero}, "digest.top_open_max_age_days 0"},
+		"top_open_max_age over":  {Digest{TopOpenMaxAgeDays: &over}, "digest.top_open_max_age_days 366"},
+		"partial_freshness zero": {Digest{PartialFreshnessDays: &zero}, "digest.partial_freshness_days 0"},
+		"partial_freshness over": {Digest{PartialFreshnessDays: &over}, "digest.partial_freshness_days 366"},
+	} {
+		cc := valid()
+		cc.Digest = tc.d
+		if err := cc.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
 	}
 }
 
@@ -987,6 +1023,42 @@ func TestAdvanceWorkers(t *testing.T) {
 		c.AdvanceConcurrency = bad
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "advance_concurrency") {
 			t.Fatalf("advance_concurrency %d: err %v", bad, err)
+		}
+	}
+}
+
+func TestDevPrismWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		adv, maxW, want int
+	}{
+		{0, 0, DefaultAdvanceConcurrency},
+		{1, 0, 1},
+		{6, 0, 6},
+		{6, 2, 2},
+		{2, 8, 8},
+		{0, MaxAdvanceConcurrency, MaxAdvanceConcurrency},
+	} {
+		c := valid()
+		c.AdvanceConcurrency = tc.adv
+		c.DevPrism.MaxWorkers = tc.maxW
+		if err := c.Validate(); err != nil {
+			t.Fatalf("adv=%d max_workers=%d: %v", tc.adv, tc.maxW, err)
+		}
+		if got := c.DevPrismWorkers(); got != tc.want {
+			t.Fatalf("adv=%d max_workers=%d: got %d, want %d", tc.adv, tc.maxW, got, tc.want)
+		}
+	}
+	// Unvalidated out-of-range values are still clamped by DevPrismWorkers.
+	c := valid()
+	c.DevPrism.MaxWorkers = MaxAdvanceConcurrency + 5
+	if got := c.DevPrismWorkers(); got != MaxAdvanceConcurrency {
+		t.Fatalf("clamped high: got %d, want %d", got, MaxAdvanceConcurrency)
+	}
+	for _, bad := range []int{-1, MaxAdvanceConcurrency + 1, math.MaxInt} {
+		c := valid()
+		c.DevPrism.MaxWorkers = bad
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "devprism.max_workers") {
+			t.Fatalf("devprism.max_workers %d: err %v", bad, err)
 		}
 	}
 }

@@ -37,15 +37,14 @@ describe("learned rows", () => {
     expect(report?.trigger).toBe("capture");
     expect(report?.rows).toEqual([row]);
   });
-  test("a label that carries the owner's own value is scrubbed like any other row's", () => {
-    const row = rowOf({ info: info({ label: "Is your name Ada Lovelace? ada@example.com" }) }, "learned", {}, PERSONAL);
-    expect(row.label).not.toMatch(/Ada|Lovelace|ada@/);
-    expect(row.label).toContain("[you]");
-    expect(rowOf({ info: info({ label: "Call 555 123 4567 back" }) }, "learned", {}, []).label).toBe("Call [number] back");
+  test("a label that carries the owner's own value or contact shape is withheld fail-closed", () => {
+    const row = rowOf({ info: info({ label: "Is your name Ada Lovelace? ada@example.com", name: "full_name", automationId: "nameField" }) }, "learned", {}, PERSONAL);
+    expect(row).toMatchObject({ label: "", name: "", automationId: "" });
+    expect(rowOf({ info: info({ label: "Call 555 123 4567 back", name: "cb", automationId: "cbField" }) }, "learned", {}, [])).toMatchObject({ label: "", name: "", automationId: "" });
   });
-  test("a self-ID or secret field's label is withheld, its class says what it was", () => {
-    expect(rowOf({ info: info({ label: "Gender", name: "gender", kind: "select" }) }, "learned", {}, [])).toMatchObject({ cls: "self_id", label: "" });
-    expect(rowOf({ info: info({ label: "Password", name: "pw", kind: "password" }) }, "learned", {}, [])).toMatchObject({ cls: "secret", label: "" });
+  test("a self-ID or secret field's label, name, and automationId are withheld; its class says what it was", () => {
+    expect(rowOf({ info: info({ label: "Gender", name: "gender", automationId: "genderDD", kind: "select" }) }, "learned", {}, [])).toMatchObject({ cls: "self_id", label: "", name: "", automationId: "" });
+    expect(rowOf({ info: info({ label: "Password", name: "pw", automationId: "pwInput", kind: "password" }) }, "learned", {}, [])).toMatchObject({ cls: "secret", label: "", name: "", automationId: "" });
   });
   test("more learned rows than MAX_ROWS are counted, not sent", () => {
     const rows = Array.from({ length: MAX_ROWS + 20 }, (_, i) => rowOf({ info: info({ label: `Question ${i}`, name: `q${i}` }) }, "learned", {}, []));
@@ -118,10 +117,28 @@ describe("rowOf", () => {
     const r = rowOf(ref({ kind: "select", label: "Source", name: "src", automationId: "srcDD", autocomplete: "off", options: ["a", "b", "c"], required: true }, "combobox"), "no_option", {}, []);
     expect(r).toMatchObject({ kind: "select", widget: "combobox", name: "src", automationId: "srcDD", autocomplete: "off", options: 3, required: true, label: "Source", cls: "standard" });
   });
-  test("scrubs the owner's name and email out of a label", () => {
-    const r = rowOf(ref({ label: "Hi Ada Lovelace, confirm ada@example.com" }), "manual", {}, PERSONAL);
-    expect(r.label).not.toMatch(/ada|lovelace|example\.com/i);
-    expect(r.label).toContain("[you]");
+  test("withholds label, name, and automationId when a field matches personal wording, residence wording, personal shape, identifying values, or birthday", () => {
+    const cases: Array<[Partial<FieldInfo>, readonly string[], string]> = [
+      [{ label: "Hi Ada Lovelace, confirm ada@example.com", name: "confirm_q", automationId: "confirmId" }, PERSONAL, "identifying + personalShape in label"],
+      [{ label: "Street address", name: "line1", automationId: "addr1" }, [], "personalWording in label"],
+      [{ label: "Where do you currently live?", name: "q_loc", automationId: "locInput" }, [], "residenceWording in label"],
+      [{ label: "Hometown", name: "ht", automationId: "htInput" }, [], "residenceWording hometown"],
+      [{ label: "Line 1", name: "streetAddress", automationId: "line1Id" }, [], "personalWording camelCase in name"],
+      [{ label: "Line 1", name: "q1", automationId: "homeAddressInput" }, [], "personalWording camelCase in automationId"],
+      [{ label: "Line 1", name: "q1", automationId: "line1Id", autocomplete: "street-address" }, [], "personalWording in autocomplete"],
+      [{ label: "Note", name: "ada_lovelace_note", automationId: "note1" }, PERSONAL, "holdsIdentifying in name"],
+      [{ label: "Note", name: "note1", automationId: "field_Lovelace" }, PERSONAL, "holdsIdentifying in automationId"],
+      [{ label: "Reach out at https://example.com/u", name: "q2", automationId: "a2" }, [], "personalShape URL in label"],
+      [{ label: "Birthday", name: "bday", automationId: "bdayInput" }, [], "birthday secret"],
+      [{ label: "Birth day", name: "bd", automationId: "bdInput" }, [], "birth day secret"],
+    ];
+    for (const [p, personal] of cases) {
+      const r = rowOf(ref(p), "manual", {}, personal);
+      expect({ label: r.label, name: r.name, automationId: r.automationId }).toEqual({ label: "", name: "", automationId: "" });
+      expect(validateFillReport(buildFillReport(input([r])))).not.toBeNull();
+    }
+    expect(rowOf(ref({ label: "Birthday", name: "bday" }), "manual", {}, []).cls).toBe("secret");
+    expect(rowOf(ref({ label: "Birth day", name: "bd" }), "manual", {}, []).cls).toBe("secret");
   });
   test("a word that merely contains a name stays", () => {
     expect(rowOf(ref({ label: "Adapt to change" }), "manual", {}, PERSONAL).label).toBe("Adapt to change");
@@ -315,9 +332,9 @@ describe("personalValues", () => {
     for (const want of ["Ada", "Byron Lovelace", "Byron", "Lovelace", "ada@example.com", "Testville", "Grace Hopper", "Grace", "Hopper", "grace@example.com"]) expect(v).toContain(want);
     expect(v).not.toContain("Yes");
   });
-  test("a label holding any of them is scrubbed end to end", () => {
+  test("a label holding any of them is withheld fail-closed end to end", () => {
     const v = personalValues({ bank, contacts: [] });
-    expect(rowOf(ref({ label: "Hello Byron, is ada@example.com right?" }), "manual", {}, v).label).toBe("Hello [you], is [email] right?");
+    expect(rowOf(ref({ label: "Hello Byron, is ada@example.com right?", name: "q_byron", automationId: "id_byron" }), "manual", {}, v)).toMatchObject({ label: "", name: "", automationId: "" });
   });
   test("null bank and no contacts is empty", () => {
     expect(personalValues({ bank: null, contacts: [] })).toEqual([]);

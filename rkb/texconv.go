@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Conversion between the LaTeX CV sources and the bank's inline markup:
@@ -279,6 +281,35 @@ func escPlain(t string) string {
 
 var mdSplit = regexp.MustCompile(`\*\*.+?\*\*|\x00\d+\x00|\*[^*]+?\*`)
 
+var texURLReplacer = strings.NewReplacer(
+	`%`, `\%`,
+	`#`, `\#`,
+	`{`, `\%7B`,
+	`}`, `\%7D`,
+	`\`, `\%5C`,
+)
+
+// sanitizeTeXURL validates an http/https URL for safe interpolation inside
+// \href{...}{...} and escapes or percent-encodes TeX-active characters.
+func sanitizeTeXURL(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return "", false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", false
+	}
+	return texURLReplacer.Replace(raw), true
+}
+
 func mdToTeX(s string, boldFigures bool) string {
 	var holders []string
 	hold := func(x string) string {
@@ -287,7 +318,11 @@ func mdToTeX(s string, boldFigures bool) string {
 	}
 	s = linkRe.ReplaceAllStringFunc(s, func(m string) string {
 		g := linkRe.FindStringSubmatch(m)
-		return hold(`\href{` + g[2] + `}{` + mdToTeX(g[1], boldFigures) + `}`)
+		safeURL, ok := sanitizeTeXURL(g[2])
+		if !ok {
+			return hold(escPlain(m))
+		}
+		return hold(`\href{` + safeURL + `}{` + mdToTeX(g[1], boldFigures) + `}`)
 	})
 	s = tokenRe.ReplaceAllStringFunc(s, func(m string) string {
 		id := tokenRe.FindStringSubmatch(m)[1]

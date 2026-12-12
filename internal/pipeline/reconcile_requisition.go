@@ -102,13 +102,27 @@ func sharesIdentity(p posting.Posting, in recInfo) bool {
 	return sharesRequisition(requisitionIDs(p.Key, p), in.reqs)
 }
 
-// atsTwinSharing is the first live ATS-keyed record of tuple that shares a link
-// or requisition id with p (rule 3 of twinOf).
+// atsTwinSharing is the first non-dead ATS-keyed record of tuple that shares a
+// link or requisition id with p (rule 3 of twinOf). If that record is itself a
+// Duplicate, its non-Duplicate root is returned (provided the root exists and
+// is not Dead) so no multi-hop duplicate_of chain is created.
 func (x *ledgerIndex) atsTwinSharing(p posting.Posting, tuple posting.Key) (posting.Key, bool) {
 	for _, k := range x.ats[tuple] {
-		if x.info[k].status != posting.Dead && sharesIdentity(p, x.info[k]) {
-			return k, true
+		in := x.info[k]
+		if in.status == posting.Dead || !sharesIdentity(p, in) {
+			continue
 		}
+		if in.status == posting.Duplicate {
+			root, ok := x.dupRoot(k)
+			if !ok {
+				continue
+			}
+			if r, exists := x.info[root]; !exists || r.status == posting.Dead {
+				continue
+			}
+			return root, true
+		}
+		return k, true
 	}
 	return "", false
 }

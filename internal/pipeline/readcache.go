@@ -33,12 +33,18 @@ func normText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
 
+// readKeyFromHash builds a triage reading cache key from a precomputed
+// description hash, title, location and model id.
+func readKeyFromHash(descHash, title, location, modelID string) string {
+	return strings.Join([]string{descHash, normText(title), normText(location), modelID}, "\x1f")
+}
+
 // readKey identifies what a triage reading depends on: the description (by the
 // posting package's own hash, the owner of "same description"), the title, the
 // location and the model id. Location is part of the key, so a reading, and a
 // drop made on it, is never carried to a posting in another location.
 func readKey(p posting.Posting, modelID string) string {
-	return strings.Join([]string{p.DescriptionHash(), normText(p.Title), normText(p.Location), modelID}, "\x1f")
+	return readKeyFromHash(p.DescriptionHash(), p.Title, p.Location, modelID)
 }
 
 type readEntry struct {
@@ -54,9 +60,9 @@ type readEntry struct {
 // others wait for it. Seeded lazily from the ledger, so a reading made in an
 // earlier run is reused too.
 type ReadCache struct {
-	mu      sync.Mutex
-	entries map[string]*readEntry
-	seeded  bool
+	seedOnce sync.Once
+	mu       sync.Mutex
+	entries  map[string]*readEntry
 }
 
 // NewReadCache returns an empty cache.
@@ -74,12 +80,18 @@ func inheritable(rec ledger.Record, modelID string) bool {
 	}
 	backend := a[ledger.AnnTriagePrefix+"backend"]
 	return a[AnnTriageModel] == modelID && backend != "" && backend != TitleBackend &&
-		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" && !Unread(rec)
+		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" &&
+		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec)
 }
 
+// escalateShadowBackend is the shadow_backend name of the escalation tier
+// (matching jobinsight.ShadowEscalate). Only non-outage readings from this
+// tier are carried across ReadCache hits; evaluation shadows are never copied.
+const escalateShadowBackend = "escalate"
+
 // answerFromAnnotations rebuilds the answer a record's triage annotations
-// describe, with the calibration fields DropPolicy reads. Shadow readings are
-// left out: they are evidence about the asked posting, never about a copy.
+// describe, with the calibration fields DropPolicy reads and any non-outage
+// escalation shadow readings. Evaluation shadows and outages are left out.
 func answerFromAnnotations(a map[string]string) decide.Answer {
 	ans := decide.Answer{Backend: a[ledger.AnnTriagePrefix+"backend"], Slots: map[string]decide.SlotReading{}}
 	for k, v := range a {
@@ -103,36 +115,71 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 			sr.Lappi = &decide.LappiCalib{Score: s}
 		}
 		ans.Slots[slot] = sr
+		shBackend := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowBackend])
+		shReading := decide.Reading(strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowReading]))
+		if shBackend == escalateShadowBackend && shReading != "" && !outageReading(shReading) {
+			if ans.Shadow == nil {
+				ans.Shadow = map[string]decide.SlotReading{}
+			}
+			ans.Shadow[slot] = decide.SlotReading{
+				Reading: shReading,
+				Value:   a[pre+ledger.AnnTriageSuffixShadow],
+				Detail:  TagModel("backend="+shBackend, a[pre+ledger.AnnTriageSuffixShadowModel]),
+			}
+		}
 	}
 	return ans
 }
 
 // seed loads earlier readings from the ledger once; the first record in
-// ledger order wins a key. Caller holds c.mu.
+// ledger order wins a key. Ledger scanning and any fallback disk hydration run
+// outside c.mu so concurrent workers are not blocked on disk I/O.
 func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
-	if c.seeded {
-		return
-	}
-	c.seeded = true
-	for _, rec := range l.All() {
-		if !inheritable(rec, modelID) {
-			continue
+	c.seedOnce.Do(func() {
+		staged := make(map[string]*readEntry)
+		for _, rec := range l.All() {
+			if !inheritable(rec, modelID) {
+				continue
+			}
+			var descHash string
+			if rec.BodyEvicted {
+				descHash = rec.Annotations[DescHashKey]
+				if descHash == "" {
+					// No stored description hash: read the evicted description
+					// back from disk. A body that cannot be read back would key
+					// the reading under the hash of empty text, so a posting
+					// with no text would inherit it: skip it.
+					rec = ledger.Full(l, rec)
+					if rec.BodyEvicted {
+						continue
+					}
+					descHash = rec.Posting.DescriptionHash()
+				}
+			} else {
+				descHash = rec.Posting.DescriptionHash()
+			}
+			k := readKeyFromHash(descHash, rec.Posting.Title, rec.Posting.Location, modelID)
+			if _, dup := staged[k]; dup {
+				continue
+			}
+			done := make(chan struct{})
+			close(done)
+			staged[k] = &readEntry{done: done, ok: true, ans: answerFromAnnotations(rec.Annotations), from: rec.Key}
 		}
-		// readKey hashes the description, which a Dropped record keeps out of memory.
-		// A body that cannot be read back would key the reading under the hash
-		// of empty text, so a posting with no text would inherit it: skip it.
-		rec = ledger.Full(l, rec)
-		if rec.BodyEvicted {
-			continue
+		if len(staged) == 0 {
+			return
 		}
-		k := readKey(rec.Posting, modelID)
-		if _, dup := c.entries[k]; dup {
-			continue
+		c.mu.Lock()
+		if c.entries == nil {
+			c.entries = make(map[string]*readEntry, len(staged))
 		}
-		done := make(chan struct{})
-		close(done)
-		c.entries[k] = &readEntry{done: done, ok: true, ans: answerFromAnnotations(rec.Annotations), from: rec.Key}
-	}
+		for k, e := range staged {
+			if _, dup := c.entries[k]; !dup {
+				c.entries[k] = e
+			}
+		}
+		c.mu.Unlock()
+	})
 }
 
 // lookup returns the cached reading for key, or leader true when the caller
@@ -140,9 +187,12 @@ func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
 // failed becomes the next leader. hit false and leader false means the only
 // reading held is the caller's own: ask without registering.
 func (c *ReadCache) lookup(ctx context.Context, l ledger.Ledger, self posting.Key, key, modelID string) (ans decide.Answer, from posting.Key, hit, leader bool, err error) {
+	c.seed(l, modelID)
 	for {
 		c.mu.Lock()
-		c.seed(l, modelID)
+		if c.entries == nil {
+			c.entries = map[string]*readEntry{}
+		}
 		e, ok := c.entries[key]
 		if !ok {
 			c.entries[key] = &readEntry{done: make(chan struct{})}
@@ -179,7 +229,16 @@ func (c *ReadCache) finish(key string, self posting.Key, ans decide.Answer, ok b
 	default:
 	}
 	if ok {
-		ans.Shadow = nil
+		var esc map[string]decide.SlotReading
+		for slot, sh := range ans.Shadow {
+			if slotBackend(decide.Answer{}, sh) == escalateShadowBackend && sh.Reading != "" && !outageReading(sh.Reading) {
+				if esc == nil {
+					esc = map[string]decide.SlotReading{}
+				}
+				esc[slot] = sh
+			}
+		}
+		ans.Shadow = esc
 		e.ok, e.ans, e.from = true, ans, self
 	} else {
 		delete(c.entries, key)

@@ -74,6 +74,7 @@ async function boot(onGetBank?: () => Promise<unknown>, found = 2, contacts?: ()
     coverage: { found, known: 0, fillable: 0, unknown: found, manual: 0, skipped: 0, capped: false, unread: 0, unknownLabels: found > 0 ? ["Q one", "Q two"] : [], unknownListed: found > 0 ? 2 : 0, questions: [], manualLabels: [], manualQuestions: [], held: [] },
     portal: { id: "general", name: "General", badge: "", isJobBoard: false },
   };
+  const createdTabs: string[] = [];
   g.chrome = {
     runtime: {
       sendMessage(m: { type: string; op?: string }) {
@@ -91,6 +92,7 @@ async function boot(onGetBank?: () => Promise<unknown>, found = 2, contacts?: ()
       getManifest: () => ({ version: "1.0.0" }),
     },
     tabs: {
+      create: async ({ url }: { url: string }) => { createdTabs.push(url); return { id: 99, url }; },
       query: () => {
         if (holdQuery) {
           holdQuery = false;
@@ -167,7 +169,7 @@ describe("controls that write wait for the first successful read", () => {
     await e.el("#modal-edit-save").onclick();
     await e.el("#selfid").onchange();
     await e.el("#disabled").onchange();
-    await e.el("#import").onchange({ target: { files: [{ text: async () => "{}" }], value: "" } });
+    await e.el("#import-btn").onclick();
     await settle();
     expect(writes(e)).toEqual([]);
     expect(e.sent.filter(m => m.type === "getBank").length).toBe(1); // no click started a refresh either

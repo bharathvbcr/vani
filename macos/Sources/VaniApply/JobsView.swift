@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import VaniApplyKit
@@ -138,7 +139,7 @@ struct JobsView: View {
 
     /// The rows ⌘A and the Triage menu act on: the list as it is drawn, duplicates hidden when that is on.
     private var jobsOnScreen: [Job] {
-        hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
+        hideDuplicates ? jobs.pageIndex.withoutPossibleDuplicates : jobs.jobs
     }
 
     private var topTriagePrompt: RetriageBatchPresentation.TopPrompt {
@@ -343,10 +344,10 @@ private struct ExportMenu: View {
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
 
     var body: some View {
-        let onScreen = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
+        let index = jobs.pageIndex
+        let keys = hideDuplicates ? index.withoutPossibleDuplicatesKeys : index.allKeys
         let pageTotal = jobs.page?.total ?? 0
-        let total = OnScreenExport.menuTotal(hideDuplicates: hideDuplicates, onScreenCount: onScreen.count, pageTotal: pageTotal)
-        let keys = onScreen.map(\.key)
+        let total = OnScreenExport.menuTotal(hideDuplicates: hideDuplicates, onScreenCount: keys.count, pageTotal: pageTotal)
         let selected = jobs.selectedJobs.map(\.key)
         Menu {
             ForEach(JobsClient.exportSizes.filter { $0 < total }, id: \.self) { n in
@@ -387,7 +388,7 @@ private struct TriageTopMenu: View {
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
 
     var body: some View {
-        let shown = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
+        let shown = hideDuplicates ? jobs.pageIndex.withoutPossibleDuplicates : jobs.jobs
         let choices = RetriageBatchPresentation.topPrompt(shown: shown.count).choices
         Menu {
             ForEach(choices, id: \.count) { choice in
@@ -1039,10 +1040,22 @@ private struct BackToTopFade: View {
     }
 }
 
-private extension View {
-    /// Overlays `BackToTopButton` while `shown`.
-    func backToTop(_ shown: Bool, scroll: @escaping () -> Void) -> some View {
-        overlay(alignment: .bottomTrailing) { BackToTopFade(shown: shown, scroll: scroll) }
+/// Tracks whether the detail header card has scrolled out of view, held outside
+/// `JobDetailContent`'s view state so scroll updates redraw only `DetailBackToTopOverlay`.
+@MainActor
+@Observable
+private final class DetailScrollTracker {
+    var headerScrolledOff = false
+}
+
+/// `BackToTopButton` while the detail pane's header has scrolled off, read here
+/// so scrolling does not re-evaluate `JobDetailContent` or its sibling sections.
+private struct DetailBackToTopOverlay: View {
+    let tracker: DetailScrollTracker
+    let scroll: () -> Void
+
+    var body: some View {
+        BackToTopFade(shown: tracker.headerScrolledOff, scroll: scroll)
     }
 }
 
@@ -1209,7 +1222,7 @@ private struct JobList: View {
                             TriageNowButton(waiting: waiting)
                         }
                     }
-                } else if hideDuplicates && Job.hidingPossibleDuplicates(jobs.jobs).isEmpty {
+                } else if hideDuplicates && jobs.pageIndex.withoutPossibleDuplicates.isEmpty {
                     ContentUnavailableView {
                         Label("Only possible duplicates here", systemImage: "square.on.square")
                     } description: {
@@ -1222,10 +1235,11 @@ private struct JobList: View {
                     // acting on the one open job key; a repost is noted on its rows and
                     // listed in the detail. Several selected rows (⌘-click, ⇧-click)
                     // open the selection pane instead, whose action is the batch re-triage.
-                    let postings = PostingGroups(jobs.jobs)
-                    let shown = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
+                    let index = jobs.pageIndex
+                    let postings = index.postingGroups
+                    let shown = hideDuplicates ? index.withoutPossibleDuplicates : jobs.jobs
                     // Targets are named from the whole loaded list, hidden rows included.
-                    let loaded = Dictionary(jobs.jobs.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+                    let loaded = index.byKey
                     ScrollViewReader { proxy in
                         List(shown, selection: $jobs.selectedKeys) { job in
                             JobRow(job: job, others: postings.others(of: job.key), duplicates: job.duplicateBadges(loaded: loaded))
@@ -1236,7 +1250,11 @@ private struct JobList: View {
                         .listStyle(.inset)
                         // Right-click acts on the selection when the row is in it, else on the row.
                         .contextMenu(forSelectionType: String.self) { keys in
-                            let picked = jobs.jobs.filter { keys.contains($0.key) }
+                            let picked: [Job] = if keys.count == 1, let key = keys.first {
+                                index.byKey[key].map { [$0] } ?? []
+                            } else {
+                                jobs.jobs.filter { keys.contains($0.key) }
+                            }
                             if picked.count == 1, let job = picked.first {
                                 JobMenu(job: job)
                             } else if picked.count > 1 {
@@ -1653,29 +1671,17 @@ private struct JobDetail: View {
 private struct JobDetailContent: View {
     @Environment(JobsModel.self) private var jobs
     let job: Job
-    @State private var noteDraft = ""
-    @State private var savingNote = false
-    @State private var saveStatusMessage: String?
-    @State private var showDescription = true
-    @State private var noteOpen = false
     @State private var copiedDetails = false
     @State private var copiedTitle = false
-    @State private var copiedDescription = false
     // While the note has focus, ⌘⌫ and ⌘S belong to the note, not to Hide and Save.
-    @FocusState private var noteFocused: Bool
-    /// The header card has scrolled out of view: offer the way back.
-    @State private var headerScrolledOff = false
+    @State private var noteFocused = false
+    /// Tracks whether the header card has scrolled out of view without redrawing this view.
+    @State private var scrollTracker = DetailScrollTracker()
     private static let topID = "jobDetailTop"
-
-    private var noteBytes: Int { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count }
-    private var noteChanged: Bool { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != (job.note ?? "") }
 
     /// Other postings in the list of the same company and title.
     private var otherPostings: [Job] {
-        guard let mine = JobListPresentation.groupKey(company: job.company, title: job.title) else { return [] }
-        return jobs.jobs.filter {
-            $0.key != job.key && JobListPresentation.groupKey(company: $0.company, title: $0.title) == mine
-        }
+        jobs.pageIndex.postingGroups.others(of: job)
     }
 
     private func otherPostingsCard(_ others: [Job]) -> some View {
@@ -1713,7 +1719,7 @@ private struct JobDetailContent: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     headerCard
-                        .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY < 0 } action: { headerScrolledOff = $0 }
+                        .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY < 0 } action: { scrollTracker.headerScrolledOff = $0 }
                     ApplyKitView(job: job, description: currentDescription)
                     ResumeSection(job: job, shortcutEnabled: !noteFocused)
                     if !job.reasons.isEmpty { reasons }
@@ -1723,37 +1729,16 @@ private struct JobDetailContent: View {
                     let others = otherPostings
                     if !others.isEmpty { otherPostingsCard(others) }
                     facts
-                    note
-                    description
+                    JobDetailNoteSection(jobKey: job.key, savedNote: job.note, noteAt: job.noteAt, isFocused: $noteFocused)
+                    JobDetailDescriptionSection(description: currentDescription, detailError: jobs.detailError)
                         .cardStyle()
                 }
                 .padding(20)
                 .frame(maxWidth: 760, alignment: .leading)
                 .id(Self.topID)
             }
-            .backToTop(headerScrolledOff) { proxy.scrollTo(Self.topID, anchor: .top) }
-        }
-        // This view is rebuilt for each job (.id), so the typed note lives in the model, keyed by job,
-        // and the model saves it when the selection moves away (JobsModel.selection).
-        .onAppear { noteDraft = jobs.noteDrafts[job.key] ?? job.note ?? "" }
-        .onChange(of: noteDraft) { _, text in jobs.editNote(job.key, text) }
-        .onDisappear { Task { await jobs.commitNote(job.key) } }
-        .onChange(of: noteFocused) { _, isFocused in
-            if !isFocused && noteChanged && noteBytes <= JobsClient.maxNoteBytes && !savingNote {
-                saveNoteAction()
-            }
-        }
-    }
-
-    private func saveNoteAction() {
-        savingNote = true
-        Task {
-            let success = await jobs.saveNote(job.key, noteDraft)
-            savingNote = false
-            if success {
-                saveStatusMessage = "Saved"
-                try? await Task.sleep(for: .seconds(2))
-                saveStatusMessage = nil
+            .overlay(alignment: .bottomTrailing) {
+                DetailBackToTopOverlay(tracker: scrollTracker) { proxy.scrollTo(Self.topID, anchor: .top) }
             }
         }
     }
@@ -2245,26 +2230,67 @@ private struct JobDetailContent: View {
         }
     }
 
-    /// A one-line prompt until there is a note or you start one; then the editor.
-    @ViewBuilder
-    private var note: some View {
-        if noteOpen || noteFocused || !noteDraft.isEmpty {
-            noteEditor
-        } else {
-            HStack(spacing: 8) {
-                Button {
-                    noteOpen = true
-                } label: {
-                    Label("Add a private note", systemImage: "square.and.pencil")
+    private func reasonTint(_ k: Job.Reason.Kind) -> Color {
+        switch k {
+        case .fits: .green
+        case .gap: .orange
+        case .check: .blue
+        case .other: .secondary
+        }
+    }
+}
+
+/// Private note prompt and editor isolated from `JobDetailContent` so typing
+/// in `TextEditor` does not re-evaluate sibling detail sections.
+private struct JobDetailNoteSection: View {
+    @Environment(JobsModel.self) private var jobs
+    let jobKey: String
+    let savedNote: String?
+    let noteAt: Date?
+    @Binding var isFocused: Bool
+
+    @State private var noteDraft = ""
+    @State private var savingNote = false
+    @State private var saveStatusMessage: String?
+    @State private var noteOpen = false
+    @FocusState private var noteFocused: Bool
+
+    private var noteBytes: Int { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count }
+    private var noteChanged: Bool { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != (savedNote ?? "") }
+
+    var body: some View {
+        Group {
+            if noteOpen || noteFocused || !noteDraft.isEmpty {
+                noteEditor
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        noteOpen = true
+                    } label: {
+                        Label("Add a private note", systemImage: "square.and.pencil")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Write a note for this role. It stays on this Mac and is never sent to a model.")
+                    Text("Kept on this Mac; never sent to a model.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
                 }
-                .buttonStyle(.borderless)
-                .help("Write a note for this role. It stays on this Mac and is never sent to a model.")
-                Text("Kept on this Mac; never sent to a model.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                Spacer()
+                .padding(.vertical, 2)
             }
-            .padding(.vertical, 2)
+        }
+        // `JobDetailContent` is rebuilt for each job (.id), so the typed note lives in the model,
+        // keyed by job, and the model saves it when the selection moves away (`JobsModel.selection`).
+        .onAppear { noteDraft = jobs.noteDrafts[jobKey] ?? savedNote ?? "" }
+        .onChange(of: noteDraft) { _, text in jobs.editNote(jobKey, text) }
+        .onDisappear { Task { await jobs.commitNote(jobKey) } }
+        .onChange(of: noteFocused) { _, focused in
+            isFocused = focused
+            // An empty note that lost focus folds back to the prompt.
+            if !focused && noteDraft.isEmpty { noteOpen = false }
+            if !focused && noteChanged && noteBytes <= JobsClient.maxNoteBytes && !savingNote {
+                saveNoteAction()
+            }
         }
     }
 
@@ -2278,15 +2304,11 @@ private struct JobDetailContent: View {
                     .frame(minHeight: 56, maxHeight: 160)
                     .scrollContentBackground(.hidden)
                     .onAppear { if noteOpen { noteFocused = true } }
-                    .onChange(of: noteFocused) { _, isFocused in
-                        // An empty note that lost focus folds back to the prompt.
-                        if !isFocused && noteDraft.isEmpty { noteOpen = false }
-                    }
                 HStack {
                     if let msg = saveStatusMessage {
                         Label(msg, systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
-                    } else if let at = job.noteAt, !noteChanged {
+                    } else if let at = noteAt, !noteChanged {
                         Text("Saved \(at.formatted(date: .abbreviated, time: .shortened)). Kept on this Mac; never sent to a model.")
                     } else {
                         Text("Kept on this Mac in Vani's state folder. Never sent to a model.")
@@ -2309,24 +2331,33 @@ private struct JobDetailContent: View {
         .cardStyle(padding: 12)
     }
 
-    @ViewBuilder
-    private var description: some View {
+    private func saveNoteAction() {
+        savingNote = true
+        Task {
+            let success = await jobs.saveNote(jobKey, noteDraft)
+            savingNote = false
+            if success {
+                saveStatusMessage = "Saved"
+                try? await Task.sleep(for: .seconds(2))
+                saveStatusMessage = nil
+            }
+        }
+    }
+}
+
+/// Job description section isolated from `JobDetailContent` so note keystrokes,
+/// focus changes, and scroll-overlay changes never re-split paragraphs or word counts.
+private struct JobDetailDescriptionSection: View {
+    let description: String?
+    let detailError: String?
+    @State private var showDescription = true
+    @State private var copiedDescription = false
+
+    var body: some View {
         DisclosureGroup(isExpanded: $showDescription) {
-            if let text = currentDescription {
-                // Posting text is shown verbatim, a paragraph at a time.
-                let paragraphs = JobListPresentation.paragraphs(text)
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if paragraphs.isEmpty {
-                        Text("The board gave no description.").foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, p in
-                        Text(verbatim: p)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(.top, 8)
-            } else if let err = jobs.detailError {
+            if let text = description {
+                JobDescriptionParagraphs(text: text)
+            } else if let err = detailError {
                 Text(verbatim: err).foregroundStyle(.red)
             } else {
                 ProgressView().controlSize(.small)
@@ -2334,14 +2365,11 @@ private struct JobDetailContent: View {
         } label: {
             HStack {
                 Text("Job description")
-                if let text = currentDescription, !text.isEmpty {
-                    let words = text.split(whereSeparator: \.isWhitespace).count
-                    Text("· \(words) words")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if let text = description, !text.isEmpty {
+                    JobDescriptionWordCount(text: text)
                 }
                 Spacer()
-                if let text = currentDescription, !text.isEmpty {
+                if let text = description, !text.isEmpty {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(text, forType: .string)
@@ -2360,14 +2388,36 @@ private struct JobDetailContent: View {
             }
         }
     }
+}
 
-    private func reasonTint(_ k: Job.Reason.Kind) -> Color {
-        switch k {
-        case .fits: .green
-        case .gap: .orange
-        case .check: .blue
-        case .other: .secondary
+private struct JobDescriptionParagraphs: View {
+    let text: String
+
+    var body: some View {
+        // Posting text is shown verbatim, a paragraph at a time.
+        let paragraphs = JobListPresentation.paragraphs(text)
+        LazyVStack(alignment: .leading, spacing: 10) {
+            if paragraphs.isEmpty {
+                Text("The board gave no description.").foregroundStyle(.secondary)
+            }
+            ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, p in
+                Text(verbatim: p)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .padding(.top, 8)
+    }
+}
+
+private struct JobDescriptionWordCount: View {
+    let text: String
+
+    var body: some View {
+        let words = text.split(whereSeparator: \.isWhitespace).count
+        Text("· \(words) words")
+            .font(.caption)
+            .foregroundStyle(.secondary)
     }
 }
 
@@ -2417,10 +2467,25 @@ private struct CompanyAvatar: View {
     var logo: String? = nil
     var size: CGFloat = 34
 
+    @State private var loaded: (path: String, image: NSImage)? = nil
+
+    @MainActor
+    private var displayImage: NSImage? {
+        guard let path = logo else { return nil }
+        switch CompanyLogoImages.cachedImage(for: path) {
+        case .hit(let image):
+            return image
+        case .missing:
+            return nil
+        case .uncached:
+            return loaded?.path == path ? loaded?.image : nil
+        }
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
         Group {
-            if let image = logo.flatMap(CompanyLogoImages.image) {
+            if let image = displayImage {
                 shape.fill(Color.white)
                     .overlay {
                         Image(nsImage: image)
@@ -2443,24 +2508,209 @@ private struct CompanyAvatar: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+        .task(id: logo) {
+            guard let path = logo else {
+                loaded = nil
+                return
+            }
+            switch CompanyLogoImages.cachedImage(for: path) {
+            case .hit(let image):
+                loaded = (path, image)
+                return
+            case .missing:
+                loaded = nil
+                return
+            case .uncached:
+                break
+            }
+            let image = await CompanyLogoImages.load(path)
+            guard !Task.isCancelled else { return }
+            loaded = image.map { (path, $0) }
+        }
     }
 }
 
 /// Decoded company icons by file path, so a list of a thousand rows reads each
-/// file once. A file that does not decode is remembered as absent. Icons are
-/// refetched monthly at the same path; a running app keeps the one it read.
+/// file once off the main actor. A file that does not decode is remembered as
+/// absent. Icons are refetched monthly at the same path; a running app keeps
+/// the one it read in a bounded LRU cache.
 @MainActor
-private enum CompanyLogoImages {
-    private static var cache: [String: NSImage?] = [:]
-    private static let maxEntries = 512
+enum CompanyLogoImages {
+    enum Lookup {
+        case hit(NSImage)
+        case missing
+        case uncached
+    }
 
-    static func image(_ path: String) -> NSImage? {
-        if let hit = cache[path] { return hit }
-        var image = NSImage(contentsOf: URL(fileURLWithPath: path))
-        if let i = image, !i.isValid || i.size.width <= 0 || i.size.height <= 0 { image = nil }
-        if cache.count >= maxEntries { cache.removeAll() }
-        cache[path] = image
-        return image
+    typealias Decoder = @Sendable (String) -> CGImage?
+
+    static let defaultMaxEntries = 1024
+    static var maxEntries = defaultMaxEntries
+
+    private final class Node {
+        let key: String
+        var value: NSImage?
+        var prev: Node?
+        var next: Node?
+
+        init(key: String, value: NSImage?) {
+            self.key = key
+            self.value = value
+        }
+    }
+
+    private final class InFlight {
+        var task: Task<Void, Never>!
+        var result: NSImage?
+    }
+
+    private static var entries: [String: Node] = [:]
+    private static var head: Node?
+    private static var tail: Node?
+    private static var inFlight: [String: InFlight] = [:]
+    private static var generation: UInt64 = 0
+    private static var decoder: Decoder = { CompanyLogoImages.decodeCGImage(at: $0) }
+
+    static var count: Int { entries.count }
+
+    static func cachedImage(for path: String) -> Lookup {
+        guard let node = entries[path] else { return .uncached }
+        moveToHead(node)
+        if let image = node.value {
+            return .hit(image)
+        }
+        return .missing
+    }
+
+    static func load(_ path: String) async -> NSImage? {
+        switch cachedImage(for: path) {
+        case .hit(let image):
+            return image
+        case .missing:
+            return nil
+        case .uncached:
+            break
+        }
+        if let existing = inFlight[path] {
+            await existing.task.value
+            return existing.result
+        }
+        let gen = generation
+        let decode = decoder
+        let flight = InFlight()
+        flight.task = Task<Void, Never> { @MainActor in
+            let cgImage = await BlockingWork.value { decode(path) }
+            let image = cgImage.map {
+                NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height))
+            }
+            flight.result = image
+            if generation == gen {
+                inFlight.removeValue(forKey: path)
+                store(image, for: path)
+            }
+        }
+        inFlight[path] = flight
+        await flight.task.value
+        return flight.result
+    }
+
+    nonisolated static func decodeCGImage(at path: String) -> CGImage? {
+        let url = URL(fileURLWithPath: path)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+        let count = CGImageSourceGetCount(source)
+        guard count > 0 else { return nil }
+        var bestIndex = 0
+        if count > 1 {
+            var bestArea = 0
+            for index in 0..<count {
+                if let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                   let w = props[kCGImagePropertyPixelWidth] as? Int,
+                   let h = props[kCGImagePropertyPixelHeight] as? Int,
+                   w * h > bestArea {
+                    bestArea = w * h
+                    bestIndex = index
+                }
+            }
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        let cgImage = CGImageSourceCreateImageAtIndex(source, bestIndex, options as CFDictionary)
+            ?? (bestIndex != 0 ? CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) : nil)
+        guard let cgImage, cgImage.width > 0, cgImage.height > 0 else {
+            return nil
+        }
+        return cgImage
+    }
+
+    static func reset(
+        maxEntries: Int = defaultMaxEntries,
+        decoder: @escaping Decoder = { CompanyLogoImages.decodeCGImage(at: $0) }
+    ) {
+        var cur = head
+        while let node = cur {
+            let next = node.next
+            node.prev = nil
+            node.next = nil
+            cur = next
+        }
+        head = nil
+        tail = nil
+        entries.removeAll()
+        inFlight.removeAll()
+        generation &+= 1
+        self.maxEntries = maxEntries
+        self.decoder = decoder
+    }
+
+    private static func store(_ image: NSImage?, for path: String) {
+        guard maxEntries > 0 else { return }
+        if let existing = entries[path] {
+            existing.value = image
+            moveToHead(existing)
+            return
+        }
+        let node = Node(key: path, value: image)
+        insertAtHead(node)
+        entries[path] = node
+        while entries.count > maxEntries {
+            removeTail()
+        }
+    }
+
+    private static func insertAtHead(_ node: Node) {
+        node.prev = nil
+        node.next = head
+        head?.prev = node
+        head = node
+        if tail == nil {
+            tail = node
+        }
+    }
+
+    private static func moveToHead(_ node: Node) {
+        guard head !== node else { return }
+        node.prev?.next = node.next
+        node.next?.prev = node.prev
+        if tail === node {
+            tail = node.prev
+        }
+        insertAtHead(node)
+    }
+
+    private static func removeTail() {
+        guard let victim = tail else { return }
+        entries.removeValue(forKey: victim.key)
+        tail = victim.prev
+        tail?.next = nil
+        if head === victim {
+            head = nil
+        }
+        victim.prev = nil
+        victim.next = nil
     }
 }
 

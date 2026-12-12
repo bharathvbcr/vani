@@ -4,7 +4,7 @@ import { MAX_OBSERVED_ROOTS, carryMatches, observeRoots, recordAttempts, runRoun
 // A fake page: fields appear when another is filled, as a state list does after the country.
 interface FakeEl { id: string; isConnected: boolean }
 interface FakeRef { id: string; els: FakeEl[]; info: { value: string[]; kind: string; label: string; name: string; options: string[] }; widget: string; manual: string }
-interface FakeOutcome { filled: boolean; reason?: string }
+interface FakeOutcome { filled: boolean; reason?: string; retryable?: boolean }
 
 const el = (id: string, isConnected = true): FakeEl => ({ id, isConnected });
 const field = (id: string, e: FakeEl = el(id), value: string[] = []): FakeRef =>
@@ -160,6 +160,32 @@ describe("runRounds", () => {
     expect(out.length).toBe(3);
   });
 
+  test("a field marked retryable is tried again in round 2, while terminal failures stay locked out", async () => {
+    const { p, deps } = page([field("country"), field("state"), field("locked_val"), field("locked_long"), field("locked_slow"), field("locked_err")]);
+    let stateTries = 0;
+    const fill = deps.fill;
+    deps.fill = async (refs, round) => {
+      const out = await fill(refs, round);
+      return refs.map((r, i) => {
+        if (r.id === "state" && stateTries++ === 0) {
+          r.info.value = [];
+          return { filled: false, reason: "manual", retryable: true };
+        }
+        if (r.id === "locked_val") { r.info.value = []; return { filled: false, reason: "has_value" }; }
+        if (r.id === "locked_long") { r.info.value = []; return { filled: false, reason: "too_long" }; }
+        if (r.id === "locked_slow") { r.info.value = []; return { filled: false, reason: "manual" }; }
+        if (r.id === "locked_err") { r.info.value = []; return { filled: false, reason: "manual" }; }
+        return out[i]!;
+      });
+    };
+    const out = await runRounds<FakeRef, FakeOutcome>(deps as never);
+    expect(p.rounds).toEqual([
+      ["country", "state", "locked_val", "locked_long", "locked_slow", "locked_err"],
+      ["state"],
+    ]);
+    expect(out.at(-1)?.filled).toBe(true);
+  });
+
   test("the round number is passed through, so the caller can restrict overwriting to round 1", async () => {
     const seen: number[] = [];
     const { p, deps } = page([field("country")]);
@@ -186,6 +212,37 @@ describe("untriedRefs / recordAttempts", () => {
     const again: FakeRef = { ...field("g"), els: [radios.els[1]!] };
     expect(untriedRefs(seen, [again] as never)).toEqual([]);
     expect(seen.has(asEl(radios.els[0]!))).toBe(true);
+  });
+
+  test("recordAttempts skips retryable outcomes and records non-retryable terminal failures", () => {
+    const retryable = field("retryable");
+    const noOpt = field("no_opt");
+    const hasVal = field("has_value");
+    const tooLong = field("too_long");
+    const detached = field("detached");
+    const refused = field("refused");
+    const untouchable = field("untouchable");
+    const manual = field("manual");
+    const seen = new WeakSet<Element>();
+    recordAttempts(
+      seen,
+      [retryable, noOpt, hasVal, tooLong, detached, refused, untouchable, manual] as never,
+      [
+        { filled: false, reason: "manual", retryable: true },
+        { filled: false, reason: "no_option" },
+        { filled: false, reason: "has_value" },
+        { filled: false, reason: "too_long" },
+        { filled: false, reason: "detached" },
+        { filled: false, reason: "refused" },
+        { filled: false, reason: "untouchable" },
+        { filled: false, reason: "manual" },
+      ],
+    );
+    expect(seen.has(asEl(retryable.els[0]!))).toBe(false);
+    expect(seen.has(asEl(noOpt.els[0]!))).toBe(false);
+    for (const f of [hasVal, tooLong, detached, refused, untouchable, manual]) {
+      expect(seen.has(asEl(f.els[0]!))).toBe(true);
+    }
   });
 });
 
@@ -219,6 +276,34 @@ describe("carryMatches", () => {
     const oldA = withInfo("a", e1);
     const out = carryMatches([withInfo("a", e1)] as never, { refs: [oldA] as never, matches: new Map() as never });
     expect(out.size).toBe(0);
+  });
+
+  test("does not carry a null match for native select fields with empty or placeholder-only options", () => {
+    const eEmpty = el("s1"), ePlaceholder = el("s2"), ePopulated = el("s3");
+    const mkSelect = (id: string, e: FakeEl, options: string[]): FakeRef => ({
+      ...field(id, e),
+      info: { value: [], kind: "select", label: id, name: id, options },
+      widget: "native",
+    });
+    const oldEmpty = mkSelect("state1", eEmpty, []);
+    const oldPlaceholder = mkSelect("state2", ePlaceholder, ["", "Select state...", "-- Choose --"]);
+    const oldPopulated = mkSelect("state3", ePopulated, ["Select state...", "California", "Texas"]);
+    const matches = new Map<FakeRef, string | null>([
+      [oldEmpty, null],
+      [oldPlaceholder, null],
+      [oldPopulated, null],
+    ]);
+    const freshEmpty = mkSelect("state1", eEmpty, []);
+    const freshPlaceholder = mkSelect("state2", ePlaceholder, ["", "Select state...", "-- Choose --"]);
+    const freshPopulated = mkSelect("state3", ePopulated, ["Select state...", "California", "Texas"]);
+    const out = carryMatches(
+      [freshEmpty, freshPlaceholder, freshPopulated] as never,
+      { refs: [oldEmpty, oldPlaceholder, oldPopulated] as never, matches: matches as never },
+    );
+    expect(out.has(freshEmpty as never)).toBe(false);
+    expect(out.has(freshPlaceholder as never)).toBe(false);
+    expect(out.has(freshPopulated as never)).toBe(true);
+    expect(out.get(freshPopulated as never)).toBeNull();
   });
 });
 

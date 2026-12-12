@@ -40,7 +40,7 @@ var ErrInvalid = errors.New("not a usable http(s) URL")
 // posting from one path (Greenhouse's gh_jid on a company's own careers page).
 // They are kept, in this order, when their value is a plain identifier; every
 // other parameter is dropped. extension/src/applied.ts has the same list.
-var IDParams = []string{"gh_jid", "jid", "job_id", "jobid", "req_id"}
+var IDParams = []string{"gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"}
 
 var (
 	idValue    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -78,8 +78,11 @@ func Normalize(raw string) (string, error) {
 	if host == "" {
 		return "", fmt.Errorf("%w: no host", ErrInvalid)
 	}
-	if host == "job-boards.greenhouse.io" {
+	switch host {
+	case "job-boards.greenhouse.io":
 		host = "boards.greenhouse.io"
+	case "job-boards.eu.greenhouse.io":
+		host = "boards.eu.greenhouse.io"
 	}
 	if strings.Contains(host, ":") { // an IPv6 literal
 		host = "[" + host + "]"
@@ -93,7 +96,7 @@ func Normalize(raw string) (string, error) {
 	}
 	p := path.Clean("/" + u.EscapedPath())
 	q := u.Query()
-	if host == "boards.greenhouse.io" && p == "/embed/job_app" && ghBoard.MatchString(q.Get("for")) && ghToken.MatchString(q.Get("token")) {
+	if (host == "boards.greenhouse.io" || host == "boards.eu.greenhouse.io") && p == "/embed/job_app" && ghBoard.MatchString(q.Get("for")) && ghToken.MatchString(q.Get("token")) {
 		return scheme + "://" + host + "/" + q.Get("for") + "/jobs/" + q.Get("token"), nil
 	}
 	var kept []string

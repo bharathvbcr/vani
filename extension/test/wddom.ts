@@ -107,7 +107,7 @@ function parse(sel: string): Complex[] {
   const hit = cache.get(sel);
   if (hit) return hit;
   const out = splitTop(sel, ",").map(part => {
-    const toks = part.trim().replace(/\s*>\s*/g, " > ").split(/\s+/).filter(Boolean);
+    const toks = splitTop(part.trim().replace(/\s*>\s*/g, " > "), " ").filter(Boolean);
     if (toks.length === 0) throw new Error(`wddom: empty selector in ${JSON.stringify(sel)}`);
     const cx: Complex = [];
     let comb: " " | ">" = " ";

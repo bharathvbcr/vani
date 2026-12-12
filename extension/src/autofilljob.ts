@@ -11,11 +11,17 @@
 // a field goes without its value, and a reply that names a withheld answer is filled here from the bank
 // (checkProposal). vani applies the same rule again before it builds the prompt. Pure: no DOM, no chrome APIs.
 import { classify } from "./classify";
+import { ANSWER_KEY_BY_JARVIS } from "./contacts";
 import { clean, clip, isRecord } from "./guards";
 import { genericFollowUp, motivationEssay } from "./intents";
-import { contactShaped, contactToken, personalShape, personalValueText, personalWording } from "./legal";
+import { personalShape, personalValueText, personalWording } from "./legal";
 import { mapChoiceFor, reviewHeld } from "./match";
 import { autocompleteKey, normalizeLabel } from "./normalize";
+import {
+  CONTACT_KINDS, camelWords, holdsIdentifying, identifyingWording, identifyingWords, leaks, leaksNamed, ownNameWording,
+  residenceWording, scrub, scrubPostingLines,
+} from "./privacy";
+export { camelWords, holdsIdentifying, identifyingWording, identifyingWords, ownNameWording, residenceWording };
 import { type JobFailure, jobError } from "./suggestjob";
 import type { JobInfo } from "./draft";
 import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type FieldKind, type Match } from "./types";
@@ -180,28 +186,8 @@ export function answerExcluded(a: Pick<Answer, "key" | "labels" | "kind" | "sens
   return false;
 }
 
-/** Kinds whose value is a contact detail whatever the wording says (vani: autofill.contactKinds). */
-const CONTACT_KINDS: ReadonlySet<string> = new Set(["email", "tel", "url"]);
 /** The shortest personal value a field's own value is compared with (vani: minHeldRunes): "Yes", "No" and "USA" are everyday options. */
 const MIN_HELD_CHARS = 4;
-
-/**
- * A wording (as words) that asks where the applicant lives or is based without an address word personalWording reads
- * ("Where do you live?", "Where will you be working from?", "Your current location", "Hometown"): its answer is the
- * applicant's city or address all the same. vani's residenceRE (autofill/personal.go) is the same pattern;
- * residence_wordings in test/vectors/personal-containment.json is the check.
- */
-const RESIDENCE = /(?:^| )(?:where (?:do|did) you (?:currently )?(?:live|reside)|where (?:are|were) you (?:currently )?(?:located|based|living|residing)|where you (?:currently )?(?:live|reside)|where (?:you ll|youll|you will|will you) (?:be )?(?:work|working|based)(?: from)?|address from which you|(?:your|current) (?:current )?(?:location|residence)|(?:city|state|country|place|county|province|region) of residence|home ?town|current city)(?: |$)/;
-
-/** Whether a wording asks where the applicant lives (RESIDENCE); vani's residenceWording. */
-export function residenceWording(w: string): boolean {
-  return RESIDENCE.test(words(camelWords(w)));
-}
-
-/** A machine name's camelCase read as words ("streetAddress" is "street Address", "cityOfResidence" "city Of Residence"); vani's camelWords. */
-export function camelWords(w: string): string {
-  return w.replace(/([\p{Ll}\p{Nd}])(\p{Lu})/gu, "$1 $2");
-}
 
 /** Whether a wording names personal data, read as written and, for an autocomplete token, as the meaning it names. */
 function personalToken(s: string): boolean {
@@ -248,128 +234,6 @@ export function personalField(
   if (personalWording(info.label) || residenceWording(info.label) || personalWording(info.name) || personalWording(camelWords(info.name)) || residenceWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
   if (fillKey !== undefined && fillKey !== "" && (personalKeys.has(fillKey) || personalToken(fillKey))) return true;
   return value.some(v => personalValueText(v) || heldValues.has(norm(v)));
-}
-
-/** The values looked for inside other text: at most this many, each this many characters at most and at least. */
-const MAX_IDENT = 2000;
-/**
- * Stands alone in identifyingWords' list when the bank held more identifying words than MAX_IDENT: nothing can then be
- * checked against all of them, so every non-empty text holds one (holdsIdentifying fails closed). vani's identOverflow.
- */
-const IDENT_OVERFLOW = "\u0000overflow";
-const MAX_IDENT_CHARS = 200;
-const MIN_IDENT_CHARS = 3;
-
-/** Lowercase words of s, accents dropped, one space apart: what a whole-word comparison reads ("Ada" is not in "Adapt"). */
-function words(s: string): string {
-  // NFKD folds lookalikes (fullwidth, math letters) and splits accents off, which are dropped: "Zqéda" and "Zqe\u0301da" read
-  // alike (vani's compatFold and foldAccents; test/vectors/accent-fold.json).
-  return s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-}
-
-/**
- * Whether a personal answer's values identify the person wherever they appear on a page: a contact kind or a value with
- * a contact shape, or a wording that names the applicant's own name or a contact detail of the applicant
- * (identifyingWording). Not one that is personal only for its subject (a work-authorization "Yes" is everyday text
- * elsewhere), not a place (a saved city or country is an option in many lists), and not a contact word in another
- * wording ("Phone Device Type" = "Mobile").
- */
-function identifyingAnswer(a: Pick<Answer, "key" | "labels" | "kind" | "value">): boolean {
-  if (CONTACT_KINDS.has(a.kind) || a.value.some(v => contactShaped(v))) return true;
-  const ws = [a.key, ...(Array.isArray(a.labels) ? a.labels : [])].filter((w): w is string => typeof w === "string");
-  return ws.some(identifyingWording);
-}
-
-/**
- * The allow-lists (vani's autofill/personal.go: ownNameQualifiers, ownNameWords, nameWords, otherParty, contactDetailRE; these
- * must match its lists word for word, and test/vectors/personal-containment.json, own_names and scenarios, is the check).
- * Which saved answers are looked for inside other text is decided by allow-list, never by the words personalWording reads
- * as personal (that reading withholds a value as an answer; "Phone Device Type" = "Mobile" is withheld but must not hide
- * a "Mobile development experience?" field). A wording with a name word names the APPLICANT'S OWN NAME when it is just
- * "name", or carries an own-name qualifier, and names no other person or party. A wording with no name word names a
- * contact detail of the applicant when it is, whole, one of CONTACT_DETAIL (an autocomplete token such as "address-line1"
- * reads as its words). A value with a contact shape is searched for whatever it is filed under (identifyingAnswer). The
- * value of any personal answer is withheld whatever this says.
- */
-const OWN_NAME_QUALIFIERS: readonly string[] = ["first", "last", "given", "family", "middle", "full", "legal", "preferred", "additional", "your"];
-const OWN_NAME_WORDS: readonly string[] = ["surname", "forename", "nickname", "firstname", "lastname", "fullname"];
-const NAME_WORDS: readonly string[] = ["name", "names", "username"];
-const OTHER_PARTY: readonly string[] = [
-  "contact", "emergency", "reference", "referee", "referrer", "referring", "referral", "employee", "employer",
-  "manager", "supervisor", "recruiter", "spouse", "partner", "parent", "guardian", "mother", "father", "relative",
-  "friend", "company", "school", "university", "college", "institution", "organisation", "organization",
-  "position", "role", "job", "title", "file", "document", "user", "username", "login",
-];
-
-const wordsOf = (w: string): string[] => words(w).split(" ").filter(p => p !== "");
-
-/** Whether a wording names the applicant's own name (vani's ownNameWording). */
-export function ownNameWording(w: string): boolean {
-  const ps = wordsOf(w);
-  if (ps.some(p => OTHER_PARTY.includes(p))) return false;
-  if (ps.length === 1 && ps[0] === "name") return true;
-  if (ps.some(p => OWN_NAME_WORDS.includes(p))) return true;
-  return ps.some(p => p === "name" || p === "names") && ps.some(p => OWN_NAME_QUALIFIERS.includes(p));
-}
-
-/**
- * A whole wording (as words) that names a contact detail of the applicant: optional lead words ("what is your", "home",
- * "preferred"), the detail, optional trailing words ("number", "address", "profile", "line 2", "optional"), brackets left
- * out. Whole, so "Phone Device Type", "Address type", "Preferred contact method" and "Work site" are not. The same pattern
- * as vani's contactDetailRE.
- */
-const CONTACT_DETAIL = /^(?:(?:your|my|primary|secondary|personal|home|current|mailing|permanent|residential|billing|work|business|preferred|legal|contact|alternate|main|what|is|the|please|enter|provide|a|an|optional|required) )*(?:e ?mail|emails|contact number|(?:phone|telephone|tel|mobile|cell|cellphone|fax)|(?:street )?address|street|(?:zip|postal)(?: (?:or )?(?:zip|postal))?(?: ?code)?|(?:post|pin) ?code|linked ?in|git ?hub|git ?lab|twitter|instagram|facebook|mastodon|bluesky|skype|telegram|whatsapp|discord|handle|contact (?:info|information|details?)|web ?site|personal site|homepage|home page|portfolio|url|link|links)(?: (?:optional|required|number|no|phone|handle|address|url|link|profile|page|account|national|line ?[0-9]|[0-9]))*$/;
-
-/** The bracketed parts of a wording ("Street address (optional)"); vani's asides. */
-const ASIDES = /\([^)]*\)|\[[^\]]*\]/g;
-
-/** Whether one wording of an answer makes its value searchable inside other text (vani's identifyingWording). */
-export function identifyingWording(w: string): boolean {
-  if (wordsOf(w).some(p => NAME_WORDS.includes(p) || OWN_NAME_WORDS.includes(p))) return ownNameWording(w);
-  return CONTACT_DETAIL.test(words(w.replace(ASIDES, " ")));
-}
-
-/**
- * The identifying values (identifyingAnswer) as words, longest first: each value, and each word of three letters or more
- * of a name, so "Ada" is found in "Thanks, Ada" when "Ada Lovelace" is saved.
- */
-export function identifyingWords(answers: readonly Answer[]): string[] {
-  const out = new Set<string>();
-  let overflow = false;
-  const add = (s: string): void => {
-    let w = words(s);
-    // A value longer than the bound is looked for by its leading whole words up to the bound (a page that repeats it holds
-    // them); one with no word break inside the bound cannot be, so nothing is checked against a partial list: holdsIdentifying
-    // fails closed. vani's identWords.
-    if (w.length > MAX_IDENT_CHARS) {
-      const cut = w.lastIndexOf(" ", MAX_IDENT_CHARS);
-      if (cut < MIN_IDENT_CHARS) { overflow = true; return; }
-      w = w.slice(0, cut);
-    }
-    if (w.length < MIN_IDENT_CHARS || out.has(w)) return;
-    if (out.size >= MAX_IDENT) { overflow = true; return; }
-    out.add(w);
-  };
-  for (const a of answers) {
-    if (!Array.isArray(a.value) || !identifyingAnswer(a)) continue;
-    const named = [a.key, ...a.labels].some(w => typeof w === "string" && ownNameWording(w));
-    for (const v of a.value) {
-      if (typeof v !== "string") continue;
-      add(v);
-      // Its words as words reads them, so "Ada," in "Ada, Lovelace" is "ada".
-      if (named && v.length <= 60) for (const p of wordsOf(v)) if (/^\p{L}{3,}$/u.test(p)) add(p);
-    }
-  }
-  if (overflow) return [IDENT_OVERFLOW];
-  return [...out].sort((x, y) => y.length - x.length);
-}
-
-/** Whether text holds one of the identifying words as a whole word, in any case. */
-export function holdsIdentifying(text: string, idents: readonly string[]): boolean {
-  if (idents.length === 0) return false;
-  if (idents.length === 1 && idents[0] === IDENT_OVERFLOW) return text.trim() !== "";
-  const t = ` ${words(text)} `;
-  return idents.some(w => t.includes(` ${w} `));
 }
 
 const utf8 = new TextEncoder();
@@ -422,28 +286,6 @@ function pageOptions(options: readonly string[]): string[] {
 
 function wireValues(vs: readonly string[]): string[] {
   return vs.filter(v => typeof v === "string" && v.trim() !== "").slice(0, MAX_VALUES).map(v => clip(v, MAX_VALUE_CHARS));
-}
-
-/** Whether a key or wording leaks: it has the shape of a contact value or holds an identifying word (vani's PersonalShape and holds). */
-function leaksNamed(s: string, idents: readonly string[]): boolean {
-  return personalShape(s) || holdsIdentifying(s, idents);
-}
-
-/** Whether any string leaks: a saved identifying word as whole words, or an email- or phone-shaped token (vani's withholding.leaks). */
-function leaks(s: string, idents: readonly string[]): boolean {
-  return holdsIdentifying(s, idents) || contactToken(s);
-}
-
-/**
- * The one place every string of the request passes before it is sent: any string that still leaks is blanked, whichever
- * input it came from. The reads in buildAutofillRequest decide what is left out whole (a field, an answer, a wording, a
- * posting line); this holds when an input is added and none of them knows it (vani's withholding.scrub).
- */
-function scrub<T>(x: T, idents: readonly string[]): T {
-  if (typeof x === "string") return (leaks(x, idents) ? "" : x) as T;
-  if (Array.isArray(x)) return x.map(v => scrub(v, idents)) as T;
-  if (typeof x === "object" && x !== null) return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, scrub(v, idents)])) as T;
-  return x;
 }
 
 function wireAnswer(a: Answer, withheld: boolean, idents: readonly string[]): WireAnswer | null {
@@ -504,6 +346,29 @@ export interface BuildOptions {
   bank: Bank;
   /** The page's posting key, as Fill is given it (FillOptions.pageKey): a review answer saved for another posting is not sent. */
   pageKey?: string | null;
+  /** Jarvis-stored contact values keyed by Jarvis catalog key; used only for local PII containment and never emitted on the wire. */
+  contacts?: Readonly<Record<string, string>>;
+}
+
+const JARVIS_CONTACT_KINDS: Readonly<Record<string, FieldKind>> = {
+  email: "email",
+  phone: "tel",
+  linkedin: "url",
+  github: "url",
+  website: "url",
+};
+
+/** Local-only personal answers synthesized from Jarvis contacts for idents and heldValues; never added to request.bank. */
+function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>): Answer[] {
+  if (!contacts) return [];
+  const out: Answer[] = [];
+  for (const [jarvisKey, raw] of Object.entries(contacts)) {
+    if (typeof raw !== "string" || raw.trim() === "") continue;
+    const key = ANSWER_KEY_BY_JARVIS[jarvisKey] ?? jarvisKey;
+    const kind: FieldKind = JARVIS_CONTACT_KINDS[jarvisKey] ?? "text";
+    out.push({ key, labels: [key], kind, value: [raw], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false });
+  }
+  return out;
 }
 
 /** The largest n in [0, max] for which fits(n) holds, given fits is monotone (true then false). */
@@ -532,8 +397,16 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   const leftOut = new Set<string>();
   const all = Object.values(o.bank.answers ?? {}).filter((a): a is Answer => typeof a === "object" && a !== null);
   trimmed.excludedAnswers += Object.values(o.bank.answers ?? {}).length - all.length;
-  // A name or contact detail is looked for inside every other value, question and option, wherever it is saved.
-  const idents = identifyingWords(all.filter(a => personalAnswer(a)));
+  const jarvisAnswers = jarvisContactAnswers(o.contacts);
+  // A name or contact detail is looked for inside every other value, question and option, wherever it is saved (bank or Jarvis).
+  const idents = identifyingWords([...all, ...jarvisAnswers].filter(a => personalAnswer(a)));
+  for (const a of jarvisAnswers) {
+    personalKeys.add(a.key);
+    for (const v of a.value) {
+      const n = norm(v);
+      if (n.length >= MIN_HELD_CHARS) heldValues.add(n);
+    }
+  }
   for (const a of all) {
     const personal = personalAnswer(a) || (Array.isArray(a.value) && a.value.some(v => typeof v === "string" && holdsIdentifying(v, idents)));
     if (personal) {
@@ -618,7 +491,7 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   const job = scrub({
     company: clip(clean(o.job.company), 200),
     title: clip(clean(o.job.title), 300),
-    description: clip(o.job.description.trim(), MAX_DESCRIPTION_CHARS).split("\n").filter(line => !leaks(line, idents)).join("\n"),
+    description: scrubPostingLines(o.job.description, idents, MAX_DESCRIPTION_CHARS),
     url: pageUrl(o.href),
   }, idents);
   const make = (nf: number, nb: number): AutofillRequest => ({

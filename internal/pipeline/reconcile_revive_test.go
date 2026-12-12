@@ -91,7 +91,13 @@ func TestDuplicateStaysWhileSurvivorStands(t *testing.T) {
 	for _, st := range []posting.Status{posting.Live, posting.Triaged, posting.Digested, posting.Dropped, posting.Duplicate} {
 		t.Run(string(st), func(t *testing.T) {
 			l, gh, lv := reviveWorld(t)
-			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: reviveDay(1), Key: gh.Key, Status: st, Reason: "test"}); err != nil {
+			ev := ledger.Event{V: ledger.SchemaVersion, At: reviveDay(1), Key: gh.Key, Status: st, Reason: "test"}
+			if st == posting.Duplicate {
+				root := ghJob(t, "root", "Other Role", "Remote", "")
+				reconcileOne(t, l, board, t0, gh, root)
+				ev.Annotations = map[string]string{DuplicateOfKey: string(root.Key)}
+			}
+			if err := l.Append(ctx, ev); err != nil {
 				t.Fatal(err)
 			}
 			before := rec(t, l, lv.Key)
@@ -310,4 +316,268 @@ func TestReviveDemotesTheLiveTwinsItOutranks(t *testing.T) {
 		wantLive(t, l, gh.Key)
 		wantDuplicate(t, l, fk, gh.Key)
 	})
+}
+
+// seedChain creates a three-link chain dc:dice:7 -> hm:himalayas:7 -> gh:acme:7
+// where gh:acme:7 has rootStatus, hm:himalayas:7 is Duplicate of gh:acme:7, and
+// dc:dice:7 is Duplicate of hm:himalayas:7 (carrying extra annotations if given).
+func seedChain(t *testing.T, rootStatus posting.Status, dcAnn map[string]string) (l *ledger.File, dc, hm, gh posting.Posting) {
+	t.Helper()
+	l = openLedger(t)
+	gh = posting.Posting{Key: "gh:acme:7", ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: "d", URL: "https://boards.greenhouse.io/acme/jobs/7"}
+	hm = posting.Posting{Key: "hm:himalayas:7", ATS: posting.Himalayas, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: "d", URL: "https://himalayas.app/jobs/7"}
+	dc = posting.Posting{Key: "dc:dice:7", ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: "d", URL: "https://dice.com/job-detail/7"}
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: gh.Key, Status: rootStatus, Posting: &gh,
+		Annotations: map[string]string{DescHashKey: gh.DescriptionHash()}, Reason: "seed root"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: hm.Key, Status: posting.Duplicate, Posting: &hm,
+		Annotations: map[string]string{DescHashKey: hm.DescriptionHash(), DuplicateOfKey: string(gh.Key), AnnDupMethod: DupMethodShingleBoard, AnnDupScore: "0.95"}, Reason: "seed mid"}); err != nil {
+		t.Fatal(err)
+	}
+	ann := map[string]string{DescHashKey: dc.DescriptionHash(), DuplicateOfKey: string(hm.Key), AnnDupMethod: DupMethodShingle, AnnDupScore: "0.96"}
+	for k, v := range dcAnn {
+		ann[k] = v
+	}
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: dc.Key, Status: posting.Duplicate, Posting: &dc,
+		Annotations: ann, Reason: "seed leaf"}); err != nil {
+		t.Fatal(err)
+	}
+	return l, dc, hm, gh
+}
+
+// A three-link chain dc:dice:7 -> hm:himalayas:7 -> gh:acme:7 revives dc:dice:7
+// when gh:acme:7 dies while hm:himalayas:7 is absent and stays Duplicate.
+func TestDuplicateChainRevivesWhenRootDies(t *testing.T) {
+	l, dc, hm, gh := seedChain(t, posting.Live, nil)
+	for i := 1; i <= MissesToDead; i++ {
+		reconcileOne(t, l, board, reviveDay(i)) // gh:acme:7 is no longer listed
+		s := reconcileOne(t, l, diceBoard, reviveDay(i), dc)
+		if i < MissesToDead {
+			if s.Revived != 0 || s.Unchanged != 1 {
+				t.Fatalf("run %d, root not dead yet: %+v", i, s)
+			}
+			wantDuplicate(t, l, dc.Key, hm.Key)
+			continue
+		}
+		if r := rec(t, l, gh.Key); r.Status != posting.Dead {
+			t.Fatalf("root %s, want dead", r.Status)
+		}
+		if s.Revived != 1 || s.Unchanged != 0 {
+			t.Fatalf("run %d: %+v", i, s)
+		}
+	}
+	wantRevived(t, l, dc.Key, hm.Key)
+	// The absent intermediate link retains its original ledger provenance.
+	mid := rec(t, l, hm.Key)
+	if mid.Status != posting.Duplicate || mid.Annotations[DuplicateOfKey] != string(gh.Key) || mid.Annotations[AnnDupMethod] != DupMethodShingleBoard {
+		t.Fatalf("intermediate record altered: %+v", mid)
+	}
+	// Rerun is idempotent.
+	if s := reconcileOne(t, l, diceBoard, reviveDay(MissesToDead+1), dc); s.Revived != 0 || s.Unchanged != 1 {
+		t.Fatalf("rerun: %+v", s)
+	}
+}
+
+// A three-link chain where the root stands (Live, Triaged, Digested, or Dropped
+// without duplicate_from) keeps the leaf Duplicate with no new ledger event.
+func TestDuplicateChainStaysWhileRootStands(t *testing.T) {
+	for _, st := range []posting.Status{posting.Live, posting.Triaged, posting.Digested, posting.Dropped} {
+		t.Run(string(st), func(t *testing.T) {
+			l, dc, _, _ := seedChain(t, st, nil)
+			before := rec(t, l, dc.Key)
+			s := reconcileOne(t, l, diceBoard, reviveDay(1), dc)
+			if s.Revived != 0 || s.Unchanged != 1 {
+				t.Fatalf("%+v", s)
+			}
+			if after := rec(t, l, dc.Key); after.Status != posting.Duplicate || after.LastEvent != before.LastEvent {
+				t.Fatalf("changed: %+v -> %+v", before, after)
+			}
+		})
+	}
+}
+
+// For a leaf duplicate that remembers a prior shown status (duplicate_from),
+// a Dropped root in a multi-hop chain is gone and revives the leaf.
+func TestDuplicateChainDroppedRootRevivesRememberedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		desc       string
+		wantStatus posting.Status
+	}{
+		{"unchanged text restores Digested", "d", posting.Digested},
+		{"changed text revives Live", "an entirely different job description", posting.Live},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, dc, _, _ := seedChain(t, posting.Dropped, map[string]string{DuplicateFromKey: string(posting.Digested)})
+			listed := dc
+			listed.Description = tc.desc
+			s := reconcileOne(t, l, diceBoard, reviveDay(1), listed)
+			if s.Revived != 1 || s.Unchanged != 0 {
+				t.Fatalf("%+v", s)
+			}
+			r := rec(t, l, dc.Key)
+			if r.Status != tc.wantStatus {
+				t.Fatalf("status %s, want %s", r.Status, tc.wantStatus)
+			}
+			if _, ok := r.Annotations[DuplicateFromKey]; ok {
+				t.Fatalf("%s not cleared: %v", DuplicateFromKey, r.Annotations)
+			}
+			if _, ok := r.Annotations[DuplicateOfKey]; ok {
+				t.Fatalf("%s not cleared: %v", DuplicateOfKey, r.Annotations)
+			}
+		})
+	}
+}
+
+// Cyclic chains and dangling Duplicate records with an empty duplicate_of
+// terminate safely and revive the listed posting.
+func TestDuplicateChainAdversarialTerminatesAndRevives(t *testing.T) {
+	t.Run("two-node cycle A->B->A", func(t *testing.T) {
+		l := openLedger(t)
+		a := lvJob(t, "a1", "Staff Engineer", "Remote", "")
+		b := ghJob(t, "b1", "Staff Engineer", "Remote", "")
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: a.Key, Status: posting.Duplicate, Posting: &a,
+			Annotations: map[string]string{DescHashKey: a.DescriptionHash(), DuplicateOfKey: string(b.Key)}, Reason: "cycle a"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: b.Key, Status: posting.Duplicate, Posting: &b,
+			Annotations: map[string]string{DescHashKey: b.DescriptionHash(), DuplicateOfKey: string(a.Key)}, Reason: "cycle b"}); err != nil {
+			t.Fatal(err)
+		}
+		s := reconcileOne(t, l, lvBoard, reviveDay(1), a)
+		if s.Revived != 1 {
+			t.Fatalf("%+v", s)
+		}
+		wantRevived(t, l, a.Key, b.Key)
+	})
+	t.Run("self-cycle A->A", func(t *testing.T) {
+		l := openLedger(t)
+		a := lvJob(t, "a1", "Staff Engineer", "Remote", "")
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: a.Key, Status: posting.Duplicate, Posting: &a,
+			Annotations: map[string]string{DescHashKey: a.DescriptionHash(), DuplicateOfKey: string(a.Key)}, Reason: "self cycle"}); err != nil {
+			t.Fatal(err)
+		}
+		s := reconcileOne(t, l, lvBoard, reviveDay(1), a)
+		if s.Revived != 1 {
+			t.Fatalf("%+v", s)
+		}
+		wantRevived(t, l, a.Key, a.Key)
+	})
+	t.Run("three-node cycle A->B->C->B", func(t *testing.T) {
+		l := openLedger(t)
+		a := lvJob(t, "a1", "Staff Engineer", "Remote", "")
+		b := ghJob(t, "b1", "Staff Engineer", "Remote", "")
+		c := ghJob(t, "c1", "Staff Engineer", "Remote", "")
+		for _, ev := range []ledger.Event{
+			{V: ledger.SchemaVersion, At: t0, Key: a.Key, Status: posting.Duplicate, Posting: &a, Annotations: map[string]string{DescHashKey: a.DescriptionHash(), DuplicateOfKey: string(b.Key)}, Reason: "a"},
+			{V: ledger.SchemaVersion, At: t0, Key: b.Key, Status: posting.Duplicate, Posting: &b, Annotations: map[string]string{DescHashKey: b.DescriptionHash(), DuplicateOfKey: string(c.Key)}, Reason: "b"},
+			{V: ledger.SchemaVersion, At: t0, Key: c.Key, Status: posting.Duplicate, Posting: &c, Annotations: map[string]string{DescHashKey: c.DescriptionHash(), DuplicateOfKey: string(b.Key)}, Reason: "c"},
+		} {
+			if err := l.Append(ctx, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := reconcileOne(t, l, lvBoard, reviveDay(1), a)
+		if s.Revived != 1 {
+			t.Fatalf("%+v", s)
+		}
+		wantRevived(t, l, a.Key, b.Key)
+	})
+	t.Run("dangling target Duplicate with empty duplicate_of", func(t *testing.T) {
+		l := openLedger(t)
+		a := lvJob(t, "a1", "Staff Engineer", "Remote", "")
+		b := ghJob(t, "b1", "Staff Engineer", "Remote", "")
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: b.Key, Status: posting.Duplicate, Posting: &b,
+			Annotations: map[string]string{DescHashKey: b.DescriptionHash()}, Reason: "dangling"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: a.Key, Status: posting.Duplicate, Posting: &a,
+			Annotations: map[string]string{DescHashKey: a.DescriptionHash(), DuplicateOfKey: string(b.Key)}, Reason: "points to dangling"}); err != nil {
+			t.Fatal(err)
+		}
+		s := reconcileOne(t, l, lvBoard, reviveDay(1), a)
+		if s.Revived != 1 {
+			t.Fatalf("%+v", s)
+		}
+		wantRevived(t, l, a.Key, b.Key)
+	})
+	t.Run("dangling self Duplicate with empty duplicate_of", func(t *testing.T) {
+		l := openLedger(t)
+		a := lvJob(t, "a1", "Staff Engineer", "Remote", "")
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: a.Key, Status: posting.Duplicate, Posting: &a,
+			Annotations: map[string]string{DescHashKey: a.DescriptionHash()}, Reason: "dangling self"}); err != nil {
+			t.Fatal(err)
+		}
+		s := reconcileOne(t, l, lvBoard, reviveDay(1), a)
+		if s.Revived != 1 {
+			t.Fatalf("%+v", s)
+		}
+		wantRevived(t, l, a.Key, "")
+	})
+	t.Run("missing root in chain", func(t *testing.T) {
+		l := openLedger(t)
+		a := lvJob(t, "a1", "Staff Engineer", "Remote", "")
+		b := ghJob(t, "b1", "Staff Engineer", "Remote", "")
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: b.Key, Status: posting.Duplicate, Posting: &b,
+			Annotations: map[string]string{DescHashKey: b.DescriptionHash(), DuplicateOfKey: "gh:acme:404"}, Reason: "mid"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: a.Key, Status: posting.Duplicate, Posting: &a,
+			Annotations: map[string]string{DescHashKey: a.DescriptionHash(), DuplicateOfKey: string(b.Key)}, Reason: "leaf"}); err != nil {
+			t.Fatal(err)
+		}
+		s := reconcileOne(t, l, lvBoard, reviveDay(1), a)
+		if s.Revived != 1 {
+			t.Fatalf("%+v", s)
+		}
+		wantRevived(t, l, a.Key, b.Key)
+	})
+}
+
+// When a dead chain is walked during revival, every key in the dead chain is
+// excluded from twin retargeting, while a live exact-identity twin outside the
+// chain is selected.
+func TestDuplicateChainExcludesDeadChainWhenRetargeting(t *testing.T) {
+	l := openLedger(t)
+	gh1 := ghJob(t, "1", "Staff Engineer", "Remote", "")
+	gh2 := ghJob(t, "2", "Staff Engineer", "Remote", "")
+	gh3 := ghJob(t, "3", "Staff Engineer", "Remote", "")
+	lv := lvJob(t, "a1", "Staff Engineer", "Remote", "")
+	// Chain: lv -> gh1 -> gh2 (Dead); gh3 is a live exact-identity twin.
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: gh2.Key, Status: posting.Dead, Posting: &gh2,
+		Annotations: map[string]string{DescHashKey: gh2.DescriptionHash()}, Reason: "dead root"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: gh1.Key, Status: posting.Duplicate, Posting: &gh1,
+		Annotations: map[string]string{DescHashKey: gh1.DescriptionHash(), DuplicateOfKey: string(gh2.Key)}, Reason: "mid"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: gh3.Key, Status: posting.Live, Posting: &gh3,
+		Annotations: map[string]string{DescHashKey: gh3.DescriptionHash()}, Reason: "live twin"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: reviveDay(1), Key: lv.Key, Status: posting.Duplicate, Posting: &lv,
+		Annotations: map[string]string{DescHashKey: lv.DescriptionHash(), DuplicateOfKey: string(gh1.Key)}, Reason: "leaf"}); err != nil {
+		t.Fatal(err)
+	}
+
+	gone, chain := survivorGone(l, lv.Key, gh1.Key, false)
+	if !gone {
+		t.Fatalf("expected chain to be gone")
+	}
+	for _, k := range []posting.Key{lv.Key, gh1.Key, gh2.Key} {
+		if !chain[k] {
+			t.Fatalf("chain missing dead-chain key %s: %v", k, chain)
+		}
+	}
+	if chain[gh3.Key] {
+		t.Fatalf("chain unexpectedly includes live twin %s: %v", gh3.Key, chain)
+	}
+
+	s := reconcileOne(t, l, lvBoard, reviveDay(2), lv)
+	if s.Revived != 1 {
+		t.Fatalf("%+v", s)
+	}
+	wantDuplicate(t, l, lv.Key, gh3.Key)
 }

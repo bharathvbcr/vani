@@ -510,6 +510,23 @@ func loadResumeErr(p string) (*Composed, []string) {
 		if err := json.Unmarshal(raw, &c); err != nil {
 			return nil, []string{fmt.Sprintf("%s: %v", p, err)}
 		}
+		var errs []string
+		errs = append(errs, validateMetaStyle(c.Meta.Style)...)
+		if err := validateOutputBasename(c.Meta.OutputBasename); err != nil {
+			errs = append(errs, err.Error())
+		}
+		for si, s := range c.Sections {
+			if s == nil {
+				errs = append(errs, fmt.Sprintf("section %d is null", si+1))
+				continue
+			}
+			if !isValidSectionKind(s.Kind) {
+				errs = append(errs, fmt.Sprintf("section %q: kind %q is not bullets, lines or entries", s.Title, s.Kind))
+			}
+		}
+		if len(errs) > 0 {
+			return nil, errs
+		}
 		return &c, nil
 	}
 	if probe.Bank == "" {
@@ -520,6 +537,9 @@ func loadResumeErr(p string) (*Composed, []string) {
 	}
 	var sel Selection
 	if err := json.Unmarshal(raw, &sel); err != nil {
+		return nil, []string{fmt.Sprintf("%s: %v", p, err)}
+	}
+	if err := validateOutputBasename(sel.Meta.OutputBasename); err != nil {
 		return nil, []string{fmt.Sprintf("%s: %v", p, err)}
 	}
 	return composeErr(p, &sel)
@@ -577,6 +597,10 @@ func composeErr(selPath string, sel *Selection) (*Composed, []string) {
 	bank := loadBank(bp)
 	groups, gerr := loadGroups()
 	var errs []string
+	errs = append(errs, validateMetaStyle(sel.Meta.Style)...)
+	if err := validateOutputBasename(sel.Meta.OutputBasename); err != nil {
+		errs = append(errs, err.Error())
+	}
 	c := &Composed{Composed: true, Selection: selPath, BankPath: bp, BankSHA: bank.guard.sha, Meta: sel.Meta}
 
 	// header: a name in bank.headers, or inline
@@ -855,11 +879,94 @@ func (c *Composed) paper() string {
 	return p
 }
 
-func (c *Composed) basename(selPath string) string {
-	if c.Meta.OutputBasename != "" {
-		return c.Meta.OutputBasename
+// validateBasenameStem verifies that name is a single safe filename stem
+// without path separators, parent traversal segments, volume prefixes, or NUL
+// bytes.
+func validateBasenameStem(name, field string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("%s must not be empty or whitespace-only", field)
 	}
-	return strings.TrimSuffix(filepath.Base(selPath), filepath.Ext(selPath))
+	if strings.ContainsRune(name, '\x00') {
+		return fmt.Errorf("%s must not contain NUL bytes", field)
+	}
+	if strings.ContainsAny(name, "/\\") || strings.ContainsRune(name, os.PathSeparator) {
+		return fmt.Errorf("%s %q must not contain path separators", field, name)
+	}
+	if filepath.VolumeName(name) != "" || (len(name) >= 2 && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')) && name[1] == ':') {
+		return fmt.Errorf("%s %q must not contain a volume name", field, name)
+	}
+	if name == "." || name == ".." {
+		return fmt.Errorf("%s %q must not be '.' or '..'", field, name)
+	}
+	if filepath.Base(name) != name || filepath.Clean(name) != name {
+		return fmt.Errorf("%s %q must be a single safe filename stem", field, name)
+	}
+	return nil
+}
+
+// validateOutputBasename validates meta.output_basename when non-empty.
+func validateOutputBasename(name string) error {
+	if name == "" {
+		return nil
+	}
+	return validateBasenameStem(name, "meta.output_basename")
+}
+
+func (c *Composed) basenameErr(selPath string) (string, error) {
+	if c.Meta.OutputBasename != "" {
+		if err := validateBasenameStem(c.Meta.OutputBasename, "meta.output_basename"); err != nil {
+			return "", err
+		}
+		return c.Meta.OutputBasename, nil
+	}
+	stem := strings.TrimSuffix(filepath.Base(selPath), filepath.Ext(selPath))
+	if err := validateBasenameStem(stem, "output basename"); err != nil {
+		return "", err
+	}
+	return stem, nil
+}
+
+func (c *Composed) basename(selPath string) string {
+	base, err := c.basenameErr(selPath)
+	if err != nil {
+		die("%v", err)
+	}
+	return base
+}
+
+var styleKeyRe = regexp.MustCompile(`^--[a-zA-Z0-9-]+$`)
+
+// validateStyleVar checks that a Meta.Style entry is a safe CSS custom
+// property declaration and cannot break out of <style> or invoke external or
+// dynamic CSS features.
+func validateStyleVar(k, v string) error {
+	if !styleKeyRe.MatchString(k) {
+		return fmt.Errorf("meta.style key %q must match ^--[a-zA-Z0-9-]+$", k)
+	}
+	if strings.ContainsAny(v, "<>{};\\\r\n\f\x00") || strings.Contains(v, "/*") || strings.Contains(v, "*/") {
+		return fmt.Errorf("meta.style[%q] contains disallowed HTML/CSS character", k)
+	}
+	lower := strings.ToLower(v)
+	for _, bad := range []string{"url(", "expression(", "@import"} {
+		if strings.Contains(lower, bad) {
+			return fmt.Errorf("meta.style[%q] contains disallowed CSS directive %q", k, bad)
+		}
+	}
+	return nil
+}
+
+func validateMetaStyle(style map[string]string) []string {
+	var errs []string
+	for _, k := range sortedKeys(style) {
+		if err := validateStyleVar(k, style[k]); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	return errs
+}
+
+func isValidSectionKind(kind string) bool {
+	return kind == "" || kind == "bullets" || kind == "lines" || kind == "entries"
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)

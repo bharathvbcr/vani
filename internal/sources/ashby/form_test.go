@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -605,7 +606,9 @@ func TestStoredFormIsReusedWhileTheTextIsUnchanged(t *testing.T) {
 	if got[1].Form == nil || got[1].Form.Questions != 1 || got[2].Form == nil || got[2].Form.Questions != 1 {
 		t.Fatalf("b, c: %+v %+v", got[1].Form, got[2].Form)
 	}
-	if fmt.Sprint(fd.posts) != "[b c]" || stats.Reused != 1 || stats.Fetched != 2 {
+	asked := slices.Clone(fd.posts)
+	slices.Sort(asked)
+	if fmt.Sprint(asked) != "[b c]" || stats.Reused != 1 || stats.Fetched != 2 {
 		t.Fatalf("asked %v, %+v", fd.posts, stats)
 	}
 }
@@ -691,7 +694,8 @@ func TestFormFailureLimitStopsAskingTheBoard(t *testing.T) {
 	if err != nil || len(got) != 20 {
 		t.Fatalf("%d %v", len(got), err)
 	}
-	if len(fd.posts) != maxFormFailures || stats.Failed != maxFormFailures || stats.Skipped != 20-maxFormFailures || stats.FirstError == "" {
+	if len(fd.posts) < maxFormFailures || len(fd.posts) > maxFormFailures+formFanOut-1 ||
+		stats.Failed != len(fd.posts) || stats.Skipped != 20-stats.Failed || stats.FirstError == "" {
 		t.Fatalf("asked %d, %+v", len(fd.posts), stats)
 	}
 }
@@ -758,7 +762,7 @@ func TestFormCancelStopsTheBoard(t *testing.T) {
 		onPost: func(string) { cancel() }, fallback: srctest.Reply{Status: 500, Body: []byte(`{}`)}}
 	s := newFormSource(t, fd, FormOptions{})
 	got, err := s.List(ctx, board)
-	if err == nil || got != nil || len(fd.posts) != 1 {
+	if err == nil || got != nil || len(fd.posts) < 1 || len(fd.posts) > formFanOut {
 		t.Fatalf("%v %v asked %v", got, err, fd.posts)
 	}
 }

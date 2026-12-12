@@ -315,11 +315,11 @@ describe("attachResume routing", () => {
     expect(sentToTabs()).toEqual([]);
   });
 
-  test("a frame that throws yields no outcomes from it and never reaches another tab", async () => {
+  test("a frame that replies with an error yields no outcomes from it and never reaches another tab", async () => {
     reset();
     activeTabs = [{ id: 9 }];
     await ask({ type: "frameReady" }, { tab: { id: 12 }, frameId: 0, url: "https://a.example/" });
-    tabReply = () => { throw new Error("boom"); };
+    tabReply = () => ({ error: "boom" });
     const r = await sendAttach({}, { tab: { id: 12 }, frameId: 0, url: "https://a.example/" });
     expect(r.replies).toEqual([{ outcomes: [] }]);
     expect(sentToTabs().every(s => s.tabId === 12)).toBe(true);
@@ -348,12 +348,13 @@ describe("sender policy", () => {
     jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" },
     similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: { url: own }, appliedPending: {}, jobRow: { url: own }, jobKey: { url: own }, appliedMark: {}, appliedDismiss: {},
-    frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
+    bootContent: {}, frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
     resumeGet: { url: own }, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     resumeDelete: { url: own }, resumePreview: {}, resumeShow: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
     fillSettled: {}, fillRun: {},
+    submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -531,11 +532,12 @@ describe("autofill job", () => {
 describe("resume messages", () => {
   const own = "https://boards.greenhouse.io/acme/jobs/1";
   const claimed = "https://boards.greenhouse.io/other/jobs/2";
+  const crossOrigin = "https://evil.example/other/jobs/2";
   const last = () => nativeSent.at(-1) as { op?: string; key?: string } | undefined;
 
-  test("a content script gets the resume keyed by its own frame's URL; a message that names another URL is refused", async () => {
+  test("a content script gets the resume keyed by its own frame's URL; a cross-origin URL is refused", async () => {
     const before = nativeSent.length;
-    expect((await ask({ type: "resumeGet", url: claimed }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies).toEqual([{ error: "resumeGet from a page carries no url", code: "bad_request" }]);
+    expect((await ask({ type: "resumeGet", url: crossOrigin }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies).toEqual([{ error: "resumeGet carries a url that is not on the sender's origin", code: "bad_request" }]);
     expect(nativeSent.length).toBe(before);
     const r = await ask({ type: "resumeGet" }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toEqual({ op: "resumeGet", key: own });
@@ -545,7 +547,7 @@ describe("resume messages", () => {
 
   test("a content script's resumePut binds to its own page too", async () => {
     const before = nativeSent.length;
-    expect((await ask({ type: "resumePut", url: claimed, name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
+    expect((await ask({ type: "resumePut", url: crossOrigin, name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
     expect(nativeSent.length).toBe(before);
     await ask({ type: "resumePut", name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toMatchObject({ op: "resumePut", key: own, name: "Resume_Test.pdf" });
@@ -567,10 +569,10 @@ describe("resume messages", () => {
     } finally { nativeReply = undefined; }
   });
 
-  test("resumeUseRecent binds under the sender's own frame URL, never a URL the page names, and not from the popup", async () => {
+  test("resumeUseRecent binds under the sender's own frame URL, refuses a cross-origin URL, and is not accepted from the popup", async () => {
     const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
     const before = nativeSent.length;
-    for (const claim of [{ url: claimed }, { tabId: 9 }]) {
+    for (const claim of [{ url: crossOrigin }, { tabId: 9 }]) {
       expect((await ask({ type: "resumeUseRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
     }
     expect((await ask({ type: "resumeUseRecent" }, {})).replies).toEqual([{ error: "resumeUseRecent is not accepted from the popup", code: "bad_request" }]);
@@ -619,7 +621,7 @@ describe("resume messages", () => {
     await ask({ type: "resumePreview" }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toEqual({ op: "resumeOpen", key: own });
     const before = nativeSent.length;
-    for (const claim of [{ url: claimed }, { key: claimed }, { tabId: 9 }]) {
+    for (const claim of [{ url: crossOrigin }, { key: claimed }, { tabId: 9 }]) {
       expect((await ask({ type: "resumePreview", ...claim }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
     }
     expect(nativeSent.length).toBe(before);
@@ -1153,7 +1155,7 @@ describe("Mac app bank round trips", () => {
     // The owner's concurrent save turns capture off for this site (the bank's settings.disabledHosts).
     host.onConflict = () => { host.disabledHosts = ["jobs.example"]; };
     const field = { kind: "text", label: "Favourite tool", name: "", autocomplete: "", automationId: "", options: [], required: false, value: ["Zqhammer"] };
-    const r = (await ask({ type: "capture", host: "jobs.example", fields: [field] }, { tab: { id: 9, url: "https://jobs.example/apply" }, frameId: 0, url: "https://jobs.example/apply" })).replies[0] as { error?: string; code?: string };
+    const r = (await ask({ type: "capture", fields: [field] }, { tab: { id: 9, url: "https://jobs.example/apply" }, frameId: 0, url: "https://jobs.example/apply" })).replies[0] as { error?: string; code?: string };
     expect(r.code).toBe("host_disabled");
     expect(host.calls.filter(c => c.op === "patch").length).toBe(1); // nothing written after the refusal
     expect(host.answers["favourite tool"]).toBeUndefined();
@@ -1200,44 +1202,79 @@ describe("capture from a page honours disabledHosts", () => {
     await ask({ type: "getBank", fresh: true });
   });
 
-  test("a disabled host's capture is refused and stores nothing, whatever host the body claims", async () => {
+  test("a disabled host's capture is refused and stores nothing", async () => {
     local = { vaniBank: bankWith(["jobs.example"]) };
-    const r = (await ask({ type: "capture", host: "elsewhere.example", fields: [field] }, page("https://jobs.example/apply"))).replies[0];
+    const r = (await ask({ type: "capture", fields: [field] }, page("https://jobs.example/apply"))).replies[0];
     expect(r).toMatchObject({ code: "host_disabled" });
     expect(Object.keys(stored())).toEqual([]);
   });
 
-  test("an enabled host still saves, and a body host that is on the list cannot block it", async () => {
+  test("a page capture that supplies host is refused with bad_request and stores nothing", async () => {
+    local = { vaniBank: bankWith([]) };
+    for (const host of ["elsewhere.example", "jobs.example", "vani-basics", undefined]) {
+      for (const sender of [page("https://other.example/apply"), { tab: { id: 9, url: "https://company.example/careers" }, frameId: 4, url: "https://boards.embed.example/form" }]) {
+        const r = (await ask({ type: "capture", host, fields: [field] }, sender)).replies[0];
+        expect(r, String(host)).toEqual({ error: "capture from a page carries no host", code: "bad_request" });
+      }
+    }
+    expect(Object.keys(stored())).toEqual([]);
+  });
+
+  test("an enabled host saves under the browser sender's host", async () => {
     local = { vaniBank: bankWith(["jobs.example"]) };
-    const ok = (await ask({ type: "capture", host: "jobs.example", fields: [field] }, page("https://other.example/apply"))).replies[0];
+    const namedField = { ...field, name: "city_input" };
+    const ok = (await ask({ type: "capture", fields: [namedField] }, page("https://other.example/apply"))).replies[0];
     expect(ok).toMatchObject({ added: 1 });
+    const city = stored().city as { signatures?: string[] } | undefined;
+    expect(city?.signatures).toContain("other.example|city_input");
+  });
+
+  test("a prototype-inherited host on a page capture is ignored and cannot trigger BASICS_HOST deletion", async () => {
+    local = {
+      vaniBank: {
+        version: 1,
+        answers: {
+          city: { key: "city", labels: ["City"], kind: "text", value: ["Testville"], sensitivity: "standard", uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00.000Z", signatures: [] },
+        },
+        settings: { captureSelfId: false, disabledHosts: [] },
+      },
+    };
+    const clearCity = { ...field, value: [""] };
+    const msg = Object.assign(Object.create({ host: "vani-basics" }), { type: "capture", fields: [clearCity] });
+    const r = (await ask(msg, page("https://other.example/apply"))).replies[0];
+    expect(r).toMatchObject({ added: 0, updated: 0, skippedEmpty: 1 });
+    expect((stored().city as { value: string[] } | undefined)?.value).toEqual(["Testville"]);
   });
 
   test("the list matches in any case and with a trailing dot, on either side", async () => {
     for (const [listed, url] of [["JOBS.Example", "https://jobs.example/a"], ["jobs.example.", "https://jobs.example/a"], [" jobs.example", "https://JOBS.EXAMPLE./a"]] as const) {
       local = { vaniBank: bankWith([listed]) };
-      const r = (await ask({ type: "capture", host: "x", fields: [field] }, page(url))).replies[0];
+      const r = (await ask({ type: "capture", fields: [field] }, page(url))).replies[0];
       expect(r, `${listed} vs ${url}`).toMatchObject({ code: "host_disabled" });
       expect(Object.keys(stored())).toEqual([]);
     }
   });
 
-  test("rule: an iframe is refused when its own host or its tab's top host is disabled", async () => {
+  test("rule: an iframe is refused when its own host or its tab's top host is disabled, and attributes signatures to its own frame host", async () => {
     const frame = (top: string) => ({ tab: { id: 9, url: top }, frameId: 4, url: "https://boards.embed.example/form" });
     local = { vaniBank: bankWith(["company.example"]) };
-    expect((await ask({ type: "capture", host: "x", fields: [field] }, frame("https://company.example/careers"))).replies[0]).toMatchObject({ code: "host_disabled" });
+    expect((await ask({ type: "capture", fields: [field] }, frame("https://company.example/careers"))).replies[0]).toMatchObject({ code: "host_disabled" });
     expect(Object.keys(stored())).toEqual([]);
     local = { vaniBank: bankWith(["boards.embed.example"]) };
-    expect((await ask({ type: "capture", host: "x", fields: [field] }, frame("https://company.example/careers"))).replies[0]).toMatchObject({ code: "host_disabled" });
+    expect((await ask({ type: "capture", fields: [field] }, frame("https://company.example/careers"))).replies[0]).toMatchObject({ code: "host_disabled" });
     local = { vaniBank: bankWith(["unrelated.example"]) };
-    expect((await ask({ type: "capture", host: "x", fields: [field] }, frame("https://company.example/careers"))).replies[0]).toMatchObject({ added: 1 });
+    const namedField = { ...field, name: "city_input" };
+    expect((await ask({ type: "capture", fields: [namedField] }, frame("https://company.example/careers"))).replies[0]).toMatchObject({ added: 1 });
+    const city = stored().city as { signatures?: string[] } | undefined;
+    expect(city?.signatures).toContain("embed.example|city_input");
+    expect(city?.signatures?.some(s => s.startsWith("company.example|"))).toBe(false);
   });
 
   test("a bank that cannot be read refuses the capture instead of allowing it", async () => {
     local = { vaniBank: bankWith([]) };
     localGetFails = "storage unavailable";
     try {
-      const r = (await ask({ type: "capture", host: "x", fields: [field] }, page("https://jobs.example/apply"))).replies[0];
+      const r = (await ask({ type: "capture", fields: [field] }, page("https://jobs.example/apply"))).replies[0];
       expect(r).toMatchObject({ code: "bank_unreadable" });
     } finally {
       localGetFails = null;
@@ -1248,15 +1285,28 @@ describe("capture from a page honours disabledHosts", () => {
   test("a page sender whose URL has no host is refused", async () => {
     local = { vaniBank: bankWith([]) };
     for (const url of [undefined, "", "not a url", "about:blank"]) {
-      const r = (await ask({ type: "capture", host: "x", fields: [field] }, { tab: { id: 9 }, frameId: 0, ...(url === undefined ? {} : { url }) })).replies[0];
+      const r = (await ask({ type: "capture", fields: [field] }, { tab: { id: 9 }, frameId: 0, ...(url === undefined ? {} : { url }) })).replies[0];
       expect(r, String(url)).toMatchObject({ code: "bad_request" });
     }
     expect(Object.keys(stored())).toEqual([]);
   });
 
-  test("the popup (no tab) is not subject to the page rule: the owner's own save lands", async () => {
+  test("the popup (no tab) is not subject to the page rule: the owner's own save and BASICS_HOST clear land", async () => {
     local = { vaniBank: bankWith(["vani-basics"]) };
     expect((await ask({ type: "capture", host: "vani-basics", fields: [field] })).replies[0]).toMatchObject({ added: 1 });
+    expect((stored().city as { value: string[] } | undefined)?.value).toEqual(["Testville"]);
+    // Clearing a basic from the popup (including when host is omitted and defaults to BASICS_HOST) removes it.
+    expect((await ask({ type: "capture", fields: [{ ...field, value: [""] }] })).replies[0]).toMatchObject({ updated: 1 });
+    expect(stored().city).toBeUndefined();
+  });
+
+  test("capture schema accepts absent or bounded host and rejects empty or oversized host", () => {
+    expect(checkToBackground({ type: "capture", fields: [] })).toHaveProperty("msg");
+    expect(checkToBackground({ type: "capture", host: "vani-basics", fields: [] })).toHaveProperty("msg");
+    expect(checkToBackground({ type: "capture", host: "a".repeat(255), fields: [] })).toHaveProperty("msg");
+    expect(checkToBackground({ type: "capture", host: "", fields: [] })).toEqual({ error: "malformed capture message" });
+    expect(checkToBackground({ type: "capture", host: "a".repeat(256), fields: [] })).toEqual({ error: "malformed capture message" });
+    expect(checkToBackground({ type: "capture", host: 123, fields: [] })).toEqual({ error: "malformed capture message" });
   });
 });
 
@@ -1280,17 +1330,18 @@ describe("sender context: no page message steers a native call", () => {
   const job = { title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" };
   /** One valid body per key; url and tabId fields are what a page must not send. */
   const body: Record<PolicyKey, Record<string, unknown>> = {
-    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, setSettings: { settings: { captureSelfId: true } },
+    getBank: {}, capture: { fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, setSettings: { settings: { captureSelfId: true } },
     deleteAnswer: { key: "k" }, editAnswer: { key: "k", value: ["v"] }, replaceBank: { json: "{}" }, draft: { question: "Why?" },
     "contacts.get": { op: "get", key: "email" }, "contacts.choose": { op: "choose", label: "Email", kind: "email" },
     "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
     contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },
-    appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, frameReady: {}, frames: {},
+    appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, bootContent: {}, frameReady: {}, frames: {},
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
     coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
     fillSettled: {}, fillRun: {},
+    submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 

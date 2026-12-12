@@ -1,0 +1,105 @@
+// Shared design tokens for both Vani extension UI surfaces (toolbar popup and in-page shadow DOM kit).
+// Single source of truth for light and dark themes; ASCII-only and zero runtime dependencies.
+
+export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
+  "--ok": "#10b981",
+  "--ok-dark": "#059669",
+  "--ok-bg": "rgba(16, 185, 129, 0.12)",
+  "--ok-border": "rgba(16, 185, 129, 0.28)",
+  "--rev": "#f59e0b",
+  "--rev-dark": "#d97706",
+  "--rev-bg": "rgba(245, 158, 11, 0.12)",
+  "--rev-border": "rgba(245, 158, 11, 0.28)",
+  "--ai": "#6d28d9",
+  "--ai-text": "#6d28d9",
+  "--ai-bg": "rgba(139, 92, 246, 0.12)",
+  "--ai-border": "rgba(139, 92, 246, 0.28)",
+  "--danger": "#ef4444",
+  "--danger-fill": "#b91c1c",
+  "--danger-bg": "rgba(239, 68, 68, 0.12)",
+  "--danger-border": "rgba(239, 68, 68, 0.28)",
+  "--bg": "#ffffff",
+  "--surface": "#f8fafc",
+  "--surface-card": "#ffffff",
+  "--surface-hover": "#f1f5f9",
+  "--surface-active": "#e2e8f0",
+  "--border": "#e2e8f0",
+  "--border-hover": "#cbd5e1",
+  "--text": "#0f172a",
+  "--muted": "#475569",
+  "--shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.05)",
+  "--shadow": "0 4px 16px rgba(0, 0, 0, 0.08)",
+  "--shadow-lg": "0 8px 24px rgba(0, 0, 0, 0.12)",
+  "--radius-sm": "6px",
+  "--radius": "10px",
+  "--radius-lg": "14px",
+  "--accent": "#047857",
+  "--accent-hover": "#065f46",
+  "--accent-text": "#047857",
+  "--rev-text": "#92400e",
+  "--danger-text": "#b91c1c",
+  "--kbd-bg": "rgba(0, 0, 0, 0.28)",
+  "--s1": "4px",
+  "--s2": "8px",
+  "--s3": "12px",
+  "--s4": "16px",
+};
+
+export const DARK_TOKENS: Readonly<Record<string, string>> = {
+  "--accent-hover": "#065f46",
+  "--accent-text": "#34d399",
+  "--rev-text": "#fbbf24",
+  "--ai-text": "#c4b5fd",
+  "--danger-text": "#f87171",
+  "--bg": "#090d16",
+  "--surface": "#0f172a",
+  "--surface-card": "#141e33",
+  "--surface-hover": "#1c2944",
+  "--surface-active": "#243555",
+  "--border": "#212e47",
+  "--border-hover": "#314468",
+  "--text": "#f8fafc",
+  "--muted": "#94a3b8",
+  "--shadow-sm": "0 1px 3px rgba(0, 0, 0, 0.35)",
+  "--shadow": "0 4px 20px rgba(0, 0, 0, 0.45)",
+  "--shadow-lg": "0 8px 30px rgba(0, 0, 0, 0.6)",
+};
+
+export const TOKEN_START = "/* @vani-tokens:start */";
+export const TOKEN_END = "/* @vani-tokens:end */";
+
+function formatDecls(entries: Readonly<Record<string, string>>, pad: string): string[] {
+  return Object.entries(entries).map(([name, value]) => `${pad}${name}: ${value};`);
+}
+
+export function renderTokenCss(
+  selector: ":root" | ":host",
+  opts: { extraRootDecls?: string[]; indent?: string } = {},
+): string {
+  const indent = opts.indent ?? "";
+  const extra = (opts.extraRootDecls ?? []).map(d => `${indent}  ${d}`);
+  const lines = [
+    `${indent}${selector} {`,
+    ...extra,
+    `${indent}  color-scheme: light dark;`,
+    ...formatDecls(LIGHT_TOKENS, `${indent}  `),
+    `${indent}}`,
+    `${indent}@media (prefers-color-scheme: dark) {`,
+    `${indent}  ${selector} {`,
+    ...formatDecls(DARK_TOKENS, `${indent}    `),
+    `${indent}  }`,
+    `${indent}}`,
+  ];
+  return lines.join("\n");
+}
+
+export function injectPopupTokens(html: string): string {
+  const start = html.indexOf(TOKEN_START);
+  const end = html.indexOf(TOKEN_END);
+  if (start === -1 || end === -1 || end < start) {
+    throw new Error("popup.html is missing @vani-tokens markers");
+  }
+  const before = html.slice(0, start + TOKEN_START.length);
+  const after = html.slice(end);
+  return `${before}\n${renderTokenCss(":root", { indent: "  " })}\n  ${after}`;
+}

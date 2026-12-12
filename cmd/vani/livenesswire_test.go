@@ -36,6 +36,11 @@ func TestLivenessDefaultsAgree(t *testing.T) {
 	if time.Duration(config.MinMassHoldHours)*time.Hour != pipeline.OrdinaryHold || time.Duration(config.MaxMassHoldHours)*time.Hour != pipeline.MaxMassHold {
 		t.Fatal("hold bounds differ")
 	}
+	if config.Default().Liveness.ScrapeExpiry() != pipeline.DefaultScrapeExpiry ||
+		time.Duration(config.MinScrapeExpiryDays)*24*time.Hour != pipeline.MinScrapeExpiry ||
+		time.Duration(config.MaxScrapeExpiryDays)*24*time.Hour != pipeline.MaxScrapeExpiry {
+		t.Fatal("scrape expiry defaults or bounds differ")
+	}
 	// Every value config accepts, pipeline accepts: the edges of its ranges.
 	share := 1.0
 	edge := config.Liveness{MassShare: &share, MassMinOpen: 1, MassHoldHours: config.MinMassHoldHours}

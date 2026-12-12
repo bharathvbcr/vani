@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanControls, section, tooltip, boardCard,
+  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
+import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
 
 // bun has no DOM, so this is the small slice of one that pageui.ts uses.
 class FakeNode {
@@ -122,13 +123,122 @@ describe("design tokens match the popup", () => {
   test("the kit follows the system colour scheme", () => {
     expect(PAGE_CSS).toContain("color-scheme: light dark");
   });
+
+  test("popup.html token block stays synced with extension/src/tokens.ts", () => {
+    expect(injectPopupTokens(popup)).toBe(popup);
+  });
+
+  test("WCAG 2.2 contrast: all text pairings reach >= 4.5:1 and focus indicators reach >= 3:1 in light and dark modes", () => {
+    type Rgba = [number, number, number, number];
+    const parseColor = (raw: string): Rgba => {
+      const c = raw.trim();
+      if (c.startsWith("#")) {
+        const h = c.length === 4 ? `${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}` : c.slice(1);
+        return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+      }
+      const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(c);
+      if (!m) throw new Error(`Unsupported color format: ${raw}`);
+      return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+    };
+    const composite = (fg: Rgba, bg: Rgba): Rgba => {
+      const a = fg[3];
+      return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+    };
+    const luminance = (c: Rgba): number => {
+      const lin = (ch: number) => {
+        const s = ch / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    };
+    const contrast = (fg: string, bg: string, under?: string): number => {
+      const base = under ? composite(parseColor(bg), parseColor(under)) : parseColor(bg);
+      const top = composite(parseColor(fg), base);
+      const l1 = luminance(top);
+      const l2 = luminance(base);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const themes: Array<{ name: string; t: Record<string, string> }> = [
+      { name: "light", t: { ...LIGHT_TOKENS } },
+      { name: "dark", t: { ...LIGHT_TOKENS, ...DARK_TOKENS } },
+    ];
+
+    for (const { name, t } of themes) {
+      const textPairings: Array<[string, string, string, string?]> = [
+        ["text on bg", t["--text"]!, t["--bg"]!],
+        ["text on surface", t["--text"]!, t["--surface"]!],
+        ["text on surface-card", t["--text"]!, t["--surface-card"]!],
+        ["muted on bg", t["--muted"]!, t["--bg"]!],
+        ["muted on surface", t["--muted"]!, t["--surface"]!],
+        ["muted on surface-card", t["--muted"]!, t["--surface-card"]!],
+        ["muted on surface-hover", t["--muted"]!, t["--surface-hover"]!],
+        ["muted on surface-active (badge-muted, th, chip)", t["--muted"]!, t["--surface-active"]!],
+        ["accent-text on surface-card", t["--accent-text"]!, t["--surface-card"]!],
+        ["accent-text on ok-bg over surface", t["--accent-text"]!, t["--ok-bg"]!, t["--surface"]!],
+        ["accent-text on ok-bg over surface-card", t["--accent-text"]!, t["--ok-bg"]!, t["--surface-card"]!],
+        ["rev-text on surface-card (#missed-card title)", t["--rev-text"]!, t["--surface-card"]!],
+        ["rev-text on rev-bg over surface", t["--rev-text"]!, t["--rev-bg"]!, t["--surface"]!],
+        ["rev-text on rev-bg over surface-card", t["--rev-text"]!, t["--rev-bg"]!, t["--surface-card"]!],
+        ["ai-text on ai-bg over surface", t["--ai-text"]!, t["--ai-bg"]!, t["--surface"]!],
+        ["ai-text on ai-bg over surface-card", t["--ai-text"]!, t["--ai-bg"]!, t["--surface-card"]!],
+        ["danger-text on danger-bg over surface", t["--danger-text"]!, t["--danger-bg"]!, t["--surface"]!],
+        ["danger-text on danger-bg over surface-card", t["--danger-text"]!, t["--danger-bg"]!, t["--surface-card"]!],
+        ["white on accent (primary/hero-cta)", "#ffffff", t["--accent"]!],
+        ["white on accent-hover (primary:hover)", "#ffffff", t["--accent-hover"]!],
+        ["white on ai (button.accent)", "#ffffff", t["--ai"]!],
+        ["white on danger-fill (button.danger:hover)", "#ffffff", t["--danger-fill"]!],
+        ["white on kbd-bg over accent", "#ffffff", t["--kbd-bg"]!, t["--accent"]!],
+        ["white on kbd-bg over accent-hover", "#ffffff", t["--kbd-bg"]!, t["--accent-hover"]!],
+      ];
+
+      for (const [label, fg, bg, under] of textPairings) {
+        const ratio = contrast(fg, bg, under);
+        expect({ theme: name, label, ok: ratio >= 4.5, ratio: Number(ratio.toFixed(2)) }).toEqual({
+          theme: name,
+          label,
+          ok: true,
+          ratio: Number(ratio.toFixed(2)),
+        });
+      }
+
+      const focusPairings: Array<[string, string, string]> = [
+        ["accent-text focus on bg", t["--accent-text"]!, t["--bg"]!],
+        ["accent-text focus on surface", t["--accent-text"]!, t["--surface"]!],
+        ["accent-text focus on surface-card", t["--accent-text"]!, t["--surface-card"]!],
+        ["ai-text focus on bg", t["--ai-text"]!, t["--bg"]!],
+        ["ai-text focus on surface", t["--ai-text"]!, t["--surface"]!],
+      ];
+
+      for (const [label, fg, bg] of focusPairings) {
+        const ratio = contrast(fg, bg);
+        expect({ theme: name, label, ok: ratio >= 3.0, ratio: Number(ratio.toFixed(2)) }).toEqual({
+          theme: name,
+          label,
+          ok: true,
+          ratio: Number(ratio.toFixed(2)),
+        });
+      }
+    }
+  });
+
+  test("semantic text and fill tokens replace bright fill tokens across popup.html and PAGE_CSS", () => {
+    expect(popup).not.toMatch(/(?<![a-z-])color:\s*var\(--(ok|danger|ai|rev-dark)\)/);
+    expect(PAGE_CSS).not.toMatch(/(?<![a-z-])color:\s*var\(--(ok|danger|ai|rev-dark)\)/);
+    expect(popup).toContain("background: var(--danger-fill);");
+    expect(PAGE_CSS).toContain("background: var(--danger-fill);");
+    expect(popup).toContain("background: var(--kbd-bg);");
+    expect(PAGE_CSS).toContain("background: var(--kbd-bg);");
+  });
 });
 
 describe("source hygiene", () => {
   test("PAGE_CSS and the module source are ASCII only", () => {
     const src = readFileSync(join(import.meta.dir, "../src/pageui.ts"), "utf8");
+    const tok = readFileSync(join(import.meta.dir, "../src/tokens.ts"), "utf8");
     expect(/[^\x00-\x7f]/.test(PAGE_CSS)).toBe(false);
     expect(/[^\x00-\x7f]/.test(src)).toBe(false);
+    expect(/[^\x00-\x7f]/.test(tok)).toBe(false);
   });
 
   test("no web accessible resource is referenced", () => {
@@ -915,6 +1025,35 @@ describe("the kit, running", () => {
     } finally { pg.end(); }
   });
 
+  test("an arrow toward the corner the dock already holds neither moves, persists nor pins it", () => {
+    const pg = livePage(1280, 800);
+    try {
+      const saved: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(884, 584, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      const before = rulesText();
+      let prevented = 0;
+      const key = (k: string): void => {
+        for (const f of asNode(p.move).listeners.get("keydown") ?? []) f({ key: k, preventDefault: () => { prevented++; } });
+      };
+      // The dock starts bottom-right: Down and Right point at the corner it already holds.
+      key("ArrowDown");
+      key("ArrowRight");
+      expect(prevented).toBe(2);
+      expect(saved).toEqual([]);
+      expect(rulesText()).toBe(before);
+      // A real move still works afterwards.
+      key("ArrowLeft");
+      expect(saved).toEqual([{ right: 884, bottom: 16 }]);
+    } finally { pg.end(); }
+  });
+
   test("move button clamps when viewport is smaller than stack, respects bar lifts, and handles defaultView === null", () => {
     // 1. defaultView === null in fakeDoc does not throw
     const { doc } = fakeDoc();
@@ -1009,4 +1148,189 @@ describe("scanControls", () => {
       expect(scan(pg).map(c => c.weight)).toEqual([PRIMARY_WEIGHT, PRIMARY_WEIGHT]);
     } finally { pg.end(); }
   });
+
+  test("skips BUTTON_SELECTOR and FIELD_SELECTOR queries when currentBox has zero primary overlap", () => {
+    const pg = livePage();
+    try {
+      const queried: string[] = [];
+      let secondaryRectReads = 0;
+      const d = pg.doc as unknown as Record<string, unknown>;
+      const origQsa = d["querySelectorAll"] as (s: string) => PageEl[];
+      const secBtn = btn("Cancel", 100, 100, 80, 30);
+      const origRect = secBtn.getBoundingClientRect.bind(secBtn);
+      secBtn.getBoundingClientRect = () => { secondaryRectReads++; return origRect(); };
+      pg.lists.primary.push(btn("Next", 30, 30, 120, 40, "BUTTON", { type: "submit" })); // top-left, clear of bottom-right dock
+      pg.lists.buttons.push(secBtn);
+      pg.lists.fields.push(btn("", 200, 200, 150, 30, "INPUT"));
+      d["querySelectorAll"] = (sel: string) => { queried.push(sel); return origQsa(sel); };
+
+      const host = new FakeNode("div") as unknown as Element;
+      const brBox: Box = { left: 884, top: 584, right: 1264, bottom: 784 };
+      const clear = scanControls(pg.doc, view, host, { currentBox: brBox });
+      expect(clear.map(c => c.weight)).toEqual([PRIMARY_WEIGHT]);
+      expect(queried).toEqual([PRIMARY_SELECTOR, WORDED_SELECTOR]);
+      expect(secondaryRectReads).toBe(0);
+
+      // When currentBox DOES overlap the primary action, secondary passes run for tie-breaking.
+      queried.length = 0;
+      const tlBox: Box = { left: 16, top: 16, right: 396, bottom: 216 };
+      const overlapped = scanControls(pg.doc, view, host, { currentBox: tlBox });
+      expect(queried).toEqual([PRIMARY_SELECTOR, WORDED_SELECTOR, BUTTON_SELECTOR, FIELD_SELECTOR]);
+      expect(secondaryRectReads).toBe(1);
+      expect(overlapped.length).toBe(3);
+    } finally { pg.end(); }
+  });
 });
+
+describe("primary passes cover every control the skipped secondary pass could rate primary", () => {
+  test("image submit inputs are in a primary pass, so skipping BUTTON_SELECTOR never hides them", () => {
+    const parts = (s: string) => s.split(",").map(p => p.trim());
+    const primaryPasses = new Set([...parts(PRIMARY_SELECTOR), ...parts(WORDED_SELECTOR)]);
+    // Reset inputs never submit, and links are only tie-breakers when styled as buttons.
+    const secondaryOnly = parts(BUTTON_SELECTOR).filter(p => !primaryPasses.has(p));
+    expect(secondaryOnly.sort()).toEqual(['a[href]', 'input[type="reset" i]']);
+    expect(parts(WORDED_SELECTOR)).toContain('input[type="image" i]');
+  });
+});
+
+describe("scanBars and visibility lifecycle", () => {
+  test("scanBars calls getComputedStyle at most once per shared ancestor across all six hit-test points", () => {
+    const { doc } = fakeDoc();
+    const d = doc as unknown as Record<string, unknown>;
+    const sharedParent = new FakeNode("div");
+    const sharedGrandparent = new FakeNode("header");
+    sharedGrandparent.rect = rectAt(0, 0, 1280, 64);
+    sharedGrandparent.append(sharedParent);
+    const leafA = new FakeNode("span");
+    const leafB = new FakeNode("span");
+    sharedParent.append(leafA, leafB);
+    // Wire parentElement (FakeNode uses .parent)
+    const wireParents = (n: FakeNode) => {
+      for (const c of n.children) {
+        (c as unknown as { parentElement: FakeNode | null }).parentElement = n;
+        wireParents(c);
+      }
+    };
+    (sharedGrandparent as unknown as { parentElement: FakeNode | null }).parentElement = null;
+    wireParents(sharedGrandparent);
+
+    d["elementsFromPoint"] = (x: number) => (x < 640 ? [leafA] : [leafB]);
+    const styleCalls = new Map<unknown, number>();
+    const view = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      getComputedStyle: (el: unknown) => {
+        styleCalls.set(el, (styleCalls.get(el) ?? 0) + 1);
+        return { position: el === sharedGrandparent ? "fixed" : "static" };
+      },
+    } as unknown as Window;
+
+    const bars = scanBars(doc, view, new FakeNode("div") as unknown as Element);
+    expect(bars).toEqual([{ left: 0, top: 0, right: 1280, bottom: 64 }]);
+    expect(styleCalls.get(sharedParent)).toBe(1);
+    expect(styleCalls.get(sharedGrandparent)).toBe(1);
+    expect(styleCalls.get(leafA)).toBe(1);
+    expect(styleCalls.get(leafB)).toBe(1);
+  });
+
+  test("pauses placement scans while doc.hidden is true or dock is empty, resumes on visibilitychange, and destroy removes all observers and listeners", () => {
+    const pg = livePage();
+    const docListeners = new Map<string, Set<() => void>>();
+    const d = pg.doc as unknown as Record<string, unknown>;
+    d["addEventListener"] = (t: string, fn: () => void) => { (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn); };
+    d["removeEventListener"] = (t: string, fn: () => void) => { docListeners.get(t)?.delete(fn); };
+    let moDisconnected = 0;
+    let roDisconnected = 0;
+    const realMO = (globalThis as Record<string, unknown>)["MutationObserver"];
+    const realRO = (globalThis as Record<string, unknown>)["ResizeObserver"];
+    class TrackMO { constructor(_cb: () => void) {} observe(): void {} disconnect(): void { moDisconnected++; } }
+    class TrackRO { constructor(_cb: () => void) {} observe(): void {} disconnect(): void { roDisconnected++; } }
+    (globalThis as Record<string, unknown>)["MutationObserver"] = TrackMO;
+    (globalThis as Record<string, unknown>)["ResizeObserver"] = TrackRO;
+    try {
+      d["hidden"] = true;
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      pg.advance(3200);
+      expect(pg.queries.primary).toBe(0);
+
+      // Becoming visible resumes checks via visibilitychange.
+      d["hidden"] = false;
+      for (const fn of [...(docListeners.get("visibilitychange") ?? [])]) fn();
+      pg.advance(32);
+      expect(pg.queries.primary).toBe(1);
+
+      // Emptying the dock pauses safety-interval scans.
+      asNode(p.el).remove();
+      const beforeEmpty = pg.queries.primary;
+      pg.advance(3200);
+      expect(pg.queries.primary).toBe(beforeEmpty);
+
+      // destroy() cleans up timers, both MutationObservers, ResizeObserver, scroll, resize, and visibilitychange.
+      ui.destroy();
+      expect(pg.intervals.size).toBe(0);
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
+      expect(pg.listeners.get("resize")?.size ?? 0).toBe(0);
+      expect(docListeners.get("visibilitychange")?.size ?? 0).toBe(0);
+      expect(moDisconnected).toBe(2);
+      expect(roDisconnected).toBe(1);
+    } finally {
+      (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
+      (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
+      pg.end();
+    }
+  });
+});
+
+describe("accessible tooltips and closed shadow live region", () => {
+  test(".overlay > .tip allows pointer events and .sr-only is defined in PAGE_CSS", () => {
+    expect(PAGE_CSS).toContain(".overlay > .tip { pointer-events: auto; }");
+    expect(PAGE_CSS).not.toContain(".overlay > .tip { pointer-events: none; }");
+    expect(PAGE_CSS).toContain(".sr-only {");
+  });
+
+  test("tooltip renders badge tone matching ok or rev and falls back to muted for unknown tones", () => {
+    const { doc } = fakeDoc();
+    const defTip = asNode(tooltip(doc, "Confident", "Matched email"));
+    expect(defTip.getAttribute("role")).toBe("tooltip");
+    expect(defTip.html()).toContain("badge badge-ok");
+    expect(defTip.html()).not.toContain("style=");
+
+    const okTip = asNode(tooltip(doc, "Confident", "Matched email", "ok"));
+    expect(okTip.html()).toContain("badge badge-ok");
+
+    const revTip = asNode(tooltip(doc, "Review", "Fuzzy match on years", "rev"));
+    expect(revTip.html()).toContain("badge badge-rev");
+    expect(revTip.html()).not.toContain("badge badge-ok");
+
+    const badTip = asNode(tooltip(doc, "Other", "Reason", "bogus" as never));
+    expect(badTip.html()).toContain("badge badge-muted");
+  });
+
+  test("mountUi creates a visually hidden polite live region inside the closed shadow root and announce clips and clears text", () => {
+    const { doc, root } = fakeDoc();
+    const ui = mountUi(doc);
+    // Zero extra host DOM nodes: only the single shadow host is in the document.
+    expect(root.children.filter(c => c.attrs.has("data-vani-ui")).length).toBe(1);
+    const live = asNode(ui.live);
+    expect(asNode(ui.root).contains(live)).toBe(true);
+    expect(live.getAttribute("class")).toBe("sr-only");
+    expect(live.getAttribute("role")).toBe("status");
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.getAttribute("aria-atomic")).toBe("true");
+    expect(live.html()).not.toContain("style=");
+
+    ui.announce("Review: <script>alert(1)</script>\u0000 " + "x".repeat(500));
+    expect(live.textContent).toContain("Review: <script>alert(1)</script>");
+    expect(live.textContent).not.toContain("\u0000");
+    expect(live.textContent.length).toBeLessThanOrEqual(401);
+    expect(live.children.length).toBe(0);
+
+    ui.announce("");
+    expect(live.textContent).toBe("");
+    ui.destroy();
+  });
+});
+

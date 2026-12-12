@@ -31,6 +31,18 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"country against remote in it", "United States", "Remote - United States", false, false, placeCountry},
 		{"a country against a city of another", "Germany", "Austin, TX", false, false, placeConflict},
 		{"remote scopes in two countries", "Remote - Canada", "Remote - US", false, false, placeConflict},
+		{"regional remote Europe against US city", "Remote - Europe", "Austin, TX", false, false, placeConflict},
+		{"US city against regional remote Europe", "Austin, TX", "Remote - Europe", false, false, placeConflict},
+		{"regional remote EMEA against remote US", "Remote - EMEA", "Remote - US", false, false, placeConflict},
+		{"regional remote APAC against remote Canada", "Remote - APAC", "Remote - Canada", false, false, placeConflict},
+		{"regional remote LATAM against US city", "Remote - LATAM", "Austin, TX", false, false, placeConflict},
+		{"different regional remote scopes", "Remote - Europe", "Remote - APAC", false, false, placeConflict},
+		{"regional remote APAC against non-remote Europe", "Remote - APAC", "Europe", false, false, placeConflict},
+		{"identical regional remote scopes", "Remote - Europe", "Remote - Europe", false, false, placeEqual},
+		{"synonymous regional remote scopes", "Remote - EU", "Remote - Europe", false, false, placeEqual},
+		{"mixed country and regional remote scope against country remote", "Remote (US, Europe)", "Remote - US", false, false, placeConflict},
+		{"global remote scope against US city", "Remote (Anywhere)", "Austin, TX", false, false, placeConflict},
+		{"synonymous global remote scopes", "Remote (Anywhere)", "Remote - Worldwide", false, false, placeEqual},
 		{"a country against a city abroad", "United States", "Bangalore, India", false, false, placeConflict},
 		{"the other way round", "Bangalore, India", "United States", false, false, placeConflict},
 		{"a region against a country", "Europe", "United States", false, false, placeConflict},
@@ -71,6 +83,7 @@ func TestBoardPlaceFit(t *testing.T) {
 // conflict with the employer's, and says so on the event (shingle-board); a
 // copy at an equal place stays a plain shingle fold, and places that conflict
 // (a parse gap included) stay siblings.
+
 func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct {
@@ -88,6 +101,19 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"reordered multi-country remote scopes", "Remote (US, Canada)", "Remote (Canada, US)", true, DupMethodShingle},
 		{"same city with reordered multi-country remote scopes", "Portland; Remote (US, Canada)", "Portland; Remote (Canada, US)", true, DupMethodShingle},
 		{"same city, board remote-scoped vs onsite employer", "Austin, TX; Remote - US", "Austin, TX", true, DupMethodShingleBoard},
+		{"regional remote Europe against US city", "Remote - Europe", "Austin, TX", false, ""},
+		{"US city against regional remote Europe", "Austin, TX", "Remote - Europe", false, ""},
+		{"regional remote EMEA against remote US", "Remote - EMEA", "Remote - US", false, ""},
+		{"regional remote APAC against remote Canada", "Remote - APAC", "Remote - Canada", false, ""},
+		{"regional remote LATAM against US city", "Remote - LATAM", "Austin, TX", false, ""},
+		{"different regional remote scopes", "Remote - Europe", "Remote - APAC", false, ""},
+		{"regional remote APAC against non-remote Europe", "Remote - APAC", "Europe", false, ""},
+		{"identical regional remote scopes", "Remote - Europe", "Remote - Europe", true, DupMethodShingle},
+		{"synonymous regional remote scopes", "Remote - EU", "Remote - Europe", true, DupMethodShingle},
+		{"mixed country and regional remote scope against country remote", "Remote (US, Europe)", "Remote - US", false, ""},
+		{"global remote scope against US city", "Remote (Anywhere)", "Austin, TX", false, ""},
+		{"synonymous global remote scopes", "Remote (Anywhere)", "Remote - Worldwide", true, DupMethodShingle},
+		{"reordered regional remote scopes", "Remote (Europe, APAC)", "Remote (APAC, Europe)", true, DupMethodShingle},
 		{"one city of several", "Austin, Texas, USA", "Austin, TX; Milpitas, CA", true, DupMethodShingleBoard},
 		{"different city", "Seattle, WA", "Austin, TX", false, ""},
 		{"parser gap (an area-text fit since stage 7)", "United States, Washington, Redmond", "Redmond, Washington, USA", true, DupMethodShingleBoard},
@@ -118,14 +144,15 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 	}
 }
 
-// The widened test is only for a job board's copy of an employer's posting:
-// two employer postings, two job-board postings, and an employer posting
-// first seen after a job board's copy all keep equality.
-func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployer(t *testing.T) {
+// The widened place test applies to a job board's copy of an employer's
+// posting and to same-company pairs across two different job boards. Two
+// employer postings or two postings from the same job board keep equality, and
+// an employer posting always ranks before a job board's copy.
+func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployerOrCrossBoard(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct{ name, earlierKind, laterKind string }{
 		{"employer onto employer", "gh", "gh"},
-		{"job board onto job board", "hm", "dc"},
+		{"same job board onto itself", "dc", "dc"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -147,4 +174,50 @@ func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployer(t *testing.T) {
 		wantLive(t, l, own)
 		wantNoDupAnnotations(t, l, own)
 	})
+}
+
+// Same-company cross-board pairs fold non-conflicting places (city vs state in
+// either arrival order, city vs remote country, area written another way),
+// while conflicting cities, states, and countries stay siblings.
+func TestNearDupCrossBoardPlaceFit(t *testing.T) {
+	jd := words("duty", 100)
+	for _, tc := range []struct {
+		name              string
+		earlierKind, locA string
+		laterKind, locB   string
+		wantDup           bool
+		wantMethod        string
+	}{
+		{"city then country", "dc", "Denver, CO", "hm", "United States", true, DupMethodShingleBoard},
+		{"country then city", "hm", "Remote - US", "dc", "Denver, CO", true, DupMethodShingleBoard},
+		{"city then state", "dc", "Seattle, WA", "hm", "Washington, USA", true, DupMethodShingleBoard},
+		{"state then city", "hm", "Washington, USA", "dc", "Seattle, WA", true, DupMethodShingleBoard},
+		{"area written another way", "hm", "United States, Washington, Redmond", "dc", "Redmond, Washington, USA", true, DupMethodShingleBoard},
+		{"different cities same state", "hm", "Seattle, WA", "dc", "Bellevue, WA", false, ""},
+		{"different states", "hm", "Washington, USA", "dc", "Oregon, USA", false, ""},
+		{"same city name different states", "hm", "Springfield, IL", "dc", "Springfield, MO", false, ""},
+		{"different countries", "hm", "Germany", "dc", "Austin, TX", false, ""},
+		{"remote in different countries", "hm", "Remote - Canada", "dc", "Remote - US", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			first := ndPut(t, l, boardKey(t, tc.earlierKind, "1"), "Acme", "Engineer", tc.locA, jd, t0, posting.Digested)
+			second := ndPut(t, l, boardKey(t, tc.laterKind, "1"), "Acme", "Engineer", tc.locB, jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if !tc.wantDup {
+				if rep.Duplicates != 0 || rep.Siblings != 1 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantStatus(t, l, second, posting.Digested)
+				if got := rec(t, l, second).Annotations[AnnDupSiblingOf]; got != string(first) {
+					t.Fatalf("sibling_of %q, want %q", got, first)
+				}
+				return
+			}
+			wantDuplicate(t, l, second, first)
+			if got := rec(t, l, second).Annotations[AnnDupMethod]; got != tc.wantMethod {
+				t.Fatalf("method %q, want %q", got, tc.wantMethod)
+			}
+		})
+	}
 }

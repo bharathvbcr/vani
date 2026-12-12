@@ -75,14 +75,26 @@ final class JobsModel {
     var isMultiSelection: Bool { selectedKeys.count > 1 }
 
     /// The selected roles in list order (selected rows a reload removed are left out).
-    var selectedJobs: [Job] { jobs.filter { selectedKeys.contains($0.key) } }
+    var selectedJobs: [Job] {
+        if selectedKeys.isEmpty { return [] }
+        if selectedKeys.count == 1, let key = selectedKeys.first {
+            return pageIndex.byKey[key].map { [$0] } ?? []
+        }
+        return jobs.filter { selectedKeys.contains($0.key) }
+    }
 
     private(set) var page: JobsPage? {
         didSet {
+            pageIndex = JobsPageIndex(page?.jobs ?? [])
+            pageIndexRevision += 1
             page?.jobs.forEach(learnNote)
             pruneNoteBookkeeping()
         }
     }
+    /// Precomputed posting groups, key lookup, duplicate-filtered slices, and scatter points for `page`.
+    private(set) var pageIndex = JobsPageIndex([])
+    /// Increments each time `pageIndex` is rebuilt from a `page` update.
+    private(set) var pageIndexRevision = 0
     /// When `page` was last read from vani without error. While `error` is set the rows on screen are
     /// from this time, not current (`lastGoodLoad`).
     private(set) var pageLoadedAt: Date?
@@ -209,7 +221,7 @@ final class JobsModel {
         self.resume.onChange = { [weak self] key in self?.reloadAfterResume(key) }
         self.resume.candidate = { [weak self] key in
             guard let self else { return nil }
-            return self.detail?.key == key ? self.detail : self.jobs.first { $0.key == key }
+            return self.detail?.key == key ? self.detail : self.pageIndex.byKey[key]
         }
         self.retriage.otherBusy = { [weak self] in self?.batch.isBusy ?? false }
         self.batch.otherBusy = { [weak self] in self?.retriage.isBusy ?? false }
@@ -221,7 +233,7 @@ final class JobsModel {
         self.retriage.onManualChange = { [weak self] key in await self?.reloadAfterManualTriage(key) }
         self.retriage.candidate = { [weak self] key in
             guard let self else { return nil }
-            return self.detail?.key == key ? self.detail : self.jobs.first { $0.key == key }
+            return self.detail?.key == key ? self.detail : self.pageIndex.byKey[key]
         }
     }
 
@@ -279,7 +291,7 @@ final class JobsModel {
 
     /// Select the roles whose fit Sonnet changed in the last batch, to look them over.
     func selectChanged() {
-        let keys = Set(batch.changedKeys).intersection(jobs.map(\.key))
+        let keys = Set(batch.changedKeys).intersection(pageIndex.byKey.keys)
         guard !keys.isEmpty else { return }
         selectedKeys = keys
     }
@@ -300,7 +312,7 @@ final class JobsModel {
     var selected: Job? {
         guard let selection else { return nil }
         if let detail, detail.key == selection { return detail }
-        return jobs.first { $0.key == selection }
+        return pageIndex.byKey[selection]
     }
 
     func reload() {
@@ -494,7 +506,7 @@ final class JobsModel {
             actionError = String(describing: err)
             return
         }
-        if selection == key, !jobs.contains(where: { $0.key == key }) {
+        if selection == key, pageIndex.byKey[key] == nil {
             selection = index.flatMap { jobs.isEmpty ? nil : jobs[min($0, jobs.count - 1)].key }
         }
     }
@@ -625,7 +637,7 @@ final class JobsModel {
             return
         }
         await refresh()
-        if selection == job.key, !jobs.contains(where: { $0.key == job.key }) {
+        if selection == job.key, pageIndex.byKey[job.key] == nil {
             selection = index.flatMap { jobs.isEmpty ? nil : jobs[min($0, jobs.count - 1)].key }
         }
     }
@@ -710,7 +722,7 @@ final class JobsModel {
     private func pruneNoteBookkeeping() {
         let held = Set(noteSaveGeneration.keys).union(notesConfirmedBySave).union(notesUnsettled)
         guard !held.isEmpty else { return }
-        var live = Set(page?.jobs.map(\.key) ?? [])
+        var live = Set(pageIndex.byKey.keys)
         if let detail { live.insert(detail.key) }
         live.formUnion(noteDrafts.keys)
         live.formUnion(notesSaving)

@@ -179,4 +179,148 @@ func TestLargeListingFailsClosed(t *testing.T) {
 			t.Fatalf("got %d postings, err %v", len(ps), err)
 		}
 	})
+	t.Run("empty first page with positive count fails even within shortfall", func(t *testing.T) {
+		s, _, _ := sized(t, nil, 1, nil)
+		ps, err := s.List(context.Background(), board("t"))
+		if !errors.Is(err, ErrShape) || ps != nil {
+			t.Fatalf("got %d postings, err %v; want ErrShape and no postings", len(ps), err)
+		}
+	})
+}
+
+// Cross-page duplicate overlap (a row from page 0 repeated on page 1) advances
+// the raw start cursor by len(positions) rather than len(ids), finishes the
+// walk without getting stuck, and reports the missing row in Stats.Short.
+func TestCrossPageDuplicateOverlapAdvancesRawCursor(t *testing.T) {
+	all := ids(25)
+	// Position 10 is replaced by a repeat of position 9 on page 1 (start=10),
+	// so page 1 yields 9 new ids + 1 duplicate out of 10 raw rows.
+	rows := append([]string{}, all...)
+	rows[10] = all[9]
+	s, f, stats := sized(t, rows, 25, nil)
+	var starts []string
+	s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+			starts = append(starts, u.Query().Get("start"))
+		}
+		return f.handle(r)
+	})
+	ps, err := s.List(context.Background(), board("t"))
+	if err != nil {
+		t.Fatalf("overlap failed: %v", err)
+	}
+	wantStarts := []string{"0", "10", "20"}
+	if len(starts) != len(wantStarts) {
+		t.Fatalf("search starts %v, want %v", starts, wantStarts)
+	}
+	for i := range wantStarts {
+		if starts[i] != wantStarts[i] {
+			t.Fatalf("search starts %v, want %v", starts, wantStarts)
+		}
+	}
+	st := (*stats)[0]
+	if len(ps) != 24 || st.Listed != 24 || st.Short != 1 {
+		t.Fatalf("got %d postings, stats %+v; want 24 listed and Short 1", len(ps), st)
+	}
+	if !accounted(st) {
+		t.Errorf("unaccounted: %+v", st)
+	}
+}
+
+// Mid-walk additions grow the live count: paging continues to the updated
+// total, and growth past MaxPostings fails with ErrTooManyPostings.
+func TestMidWalkAdditionsUpdateLiveTotal(t *testing.T) {
+	t.Run("growth within MaxPostings is listed", func(t *testing.T) {
+		s, f, stats := sized(t, ids(20), 20, nil)
+		page := 0
+		s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+				if page == 1 {
+					// Five postings arrive before page 1 is read.
+					f.positions["t"] = ids(25)
+					f.count["t"] = 25
+				}
+				page++
+			}
+			return f.handle(r)
+		})
+		ps, err := s.List(context.Background(), board("t"))
+		if err != nil {
+			t.Fatalf("mid-walk addition failed: %v", err)
+		}
+		st := (*stats)[0]
+		if len(ps) != 25 || st.Listed != 25 || st.Short != 0 {
+			t.Fatalf("got %d postings, stats %+v; want 25 listed and Short 0", len(ps), st)
+		}
+	})
+	t.Run("growth past MaxPostings fails with ErrTooManyPostings", func(t *testing.T) {
+		s, f, _ := sized(t, ids(MaxPostings), MaxPostings, nil)
+		asked := detailCounter(s)
+		inner := s.d.(*srctest.Doer).Handler
+		page := 0
+		s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+				if page == 1 {
+					f.count["t"] = MaxPostings + 1
+				}
+				page++
+			}
+			return inner(r)
+		})
+		ps, err := s.List(context.Background(), board("t"))
+		if !errors.Is(err, srcutil.ErrTooManyPostings) || ps != nil {
+			t.Fatalf("got %d postings, err %v; want ErrTooManyPostings", len(ps), err)
+		}
+		if len(*asked) != 0 {
+			t.Errorf("%d details asked after cap exceeded mid-walk", len(*asked))
+		}
+	})
+}
+
+// Closures within shortfall(count) keep the listing and report Stats.Short;
+// closures above shortfall(count) fail closed with ErrShape.
+func TestShortfallAllowance(t *testing.T) {
+	t.Run("within shortfall keeps listing and reports Short", func(t *testing.T) {
+		// count=200 => shortfall(200)=2; 198 rows served (2 missing).
+		s, _, stats := sized(t, ids(198), 200, nil)
+		ps, err := s.List(context.Background(), board("t"))
+		if err != nil {
+			t.Fatalf("within shortfall failed: %v", err)
+		}
+		st := (*stats)[0]
+		if len(ps) != MaxDetails || st.Listed != 198 || st.Short != 2 {
+			t.Fatalf("got %d postings, stats %+v; want %d returned, 198 listed, Short 2", len(ps), st, MaxDetails)
+		}
+		if !accounted(st) {
+			t.Errorf("unaccounted: %+v", st)
+		}
+	})
+	t.Run("above shortfall fails closed with ErrShape", func(t *testing.T) {
+		// count=200 => shortfall(200)=2; 197 rows served (3 missing).
+		s, _, _ := sized(t, ids(197), 200, nil)
+		ps, err := s.List(context.Background(), board("t"))
+		if !errors.Is(err, ErrShape) || ps != nil {
+			t.Fatalf("got %d postings, err %v; want ErrShape and no postings", len(ps), err)
+		}
+	})
+}
+
+// A board whose detail step fails reports Short == 0: a failed board is not
+// reconciled, so its unlisted rows age nothing.
+func TestShortIsZeroWhenDetailFails(t *testing.T) {
+	// count=20, 19 rows served => tolerated shortfall of 1.
+	s, f, stats := sized(t, ids(19), 20, nil)
+	s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/position_details" {
+			return srctest.Reply{Status: 500, Body: []byte("boom")}, true
+		}
+		return f.handle(r)
+	})
+	ps, err := s.List(context.Background(), board("t"))
+	if err == nil || ps != nil {
+		t.Fatalf("got %d postings, err %v; want detail failure", len(ps), err)
+	}
+	if len(*stats) != 1 || (*stats)[0].Short != 0 {
+		t.Fatalf("stats %+v; want 1 report with Short == 0 on detail failure", *stats)
+	}
 }

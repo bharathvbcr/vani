@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/childenv"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 )
@@ -58,8 +59,9 @@ type builder struct {
 	cost costMeter
 	// rd is the resolved redraft (nil for a build with no previous choice) and instr
 	// the owner's instruction as it enters the prompt and the record (redraft.go).
-	rd    *redraft
-	instr string
+	rd         *redraft
+	instr      string
+	frameScrub *llmbackend.Scrubber
 }
 
 // isCont reports whether a bank bullet's text refers back to an earlier bullet.
@@ -371,7 +373,9 @@ func (b *builder) load(ctx context.Context) *Error {
 	}
 	b.base = base
 	b.fp.BaseSelection = base.sha
-	b.scrub = newScrubber(headerStrings(base, b.bankPath))
+	hdrs := headerStrings(base, b.bankPath)
+	b.scrub = newScrubber(hdrs)
+	b.frameScrub = llmbackend.NewScrubber(hdrs)
 	claims, err := kbsync.RKB{Binary: b.cfg.RKB, CodeRoot: b.cfg.CodeRoot, Timeout: exportTimeout, Runner: claimsRunner{b.cfg.Runner, b.env, b.scrub}}.Claims(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -414,7 +418,7 @@ func (b *builder) tailor(ctx context.Context, req Request, baseCh choice, keepBu
 	if b.rd.keeps() {
 		p = b.restrictPool(p)
 	}
-	kw := keywordText(req)
+	kw := scrubKeywordText(req, b.frameScrub)
 	msgs := []llm.Message{userMsg(b.prompt(p, req, baseCh.count()))}
 	// soft is the last tailored build whose only flaw was a soft layout one. It
 	// is returned instead of the base when no better tailored build lands.
@@ -546,7 +550,12 @@ func kinds(ps []problem) string {
 // keywordText is what the model's keywords must occur in: the posting as it was
 // shown, without the labels this package adds.
 func keywordText(r Request) string {
-	return strings.Join([]string{oneLine(r.Company, 300), oneLine(r.Title, 300), runesPrefix(strings.TrimSpace(r.Description), MaxPostingRunes)}, "\n")
+	return scrubKeywordText(r, nil)
+}
+
+func scrubKeywordText(r Request, sc *llmbackend.Scrubber) string {
+	raw := strings.Join([]string{oneLine(r.Company, 300), oneLine(r.Title, 300), runesPrefix(strings.TrimSpace(r.Description), MaxPostingRunes)}, "\n")
+	return sc.Scrub(raw)
 }
 
 // exportedClaim is one claim's verification status from `rkb claims export`.

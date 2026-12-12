@@ -1,8 +1,25 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { decideSubmit, isNotASubmit, looksConfirmed } from "../src/submit";
+import {
+  MAX_SUBMIT_RECORDS,
+  SUBMIT_CONFIRM_TIMEOUT_MS,
+  SUBMIT_PENDING_TTL_MS,
+  type SubmitRecord,
+  type SubmitStore,
+  createSubmitTracker,
+  decideSubmit,
+  hasConfirmationInDom,
+  isNotASubmit,
+  looksConfirmed,
+  looksConfirmedUrl,
+  waitForConfirmation,
+  waitForSubmitConfirmation,
+} from "../src/submit";
 import { isFinalSubmit } from "../src/applied";
+import { FRAME_REPLY_MS } from "../src/frames";
+import { emptyBank } from "../src/types";
+import { createFakePage } from "./fakepage";
 
 const ready = {
   armed: true,
@@ -65,4 +82,461 @@ describe("submit this page", () => {
     expect(html).toContain('id="submit-page"');
     expect(html).toMatch(/id="submit-page"[^>]*disabled/);
   });
+});
+
+describe("createSubmitTracker", () => {
+  test("begin records pending, blocks duplicates, confirm clears, and unconfirmed stays locked until cleared or expired", async () => {
+    let clock = 1_000_000;
+    let persisted: Record<string, SubmitRecord> = {};
+    const store: SubmitStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { persisted = structuredClone(v); },
+    };
+    const t1 = createSubmitTracker({ now: () => clock, store });
+
+    expect(await t1.begin(5, "https://a.example/apply", "https://a.example/job/1")).toEqual({ ok: true });
+    // Duplicate click while pending is blocked.
+    const dup = await t1.begin(5, "https://a.example/apply");
+    expect(dup.ok).toBe(false);
+    if (!dup.ok) expect(dup.code).toBe("unconfirmed");
+
+    // Simulated MV3 service worker restart reads persisted state from session storage.
+    const t2 = createSubmitTracker({ now: () => clock, store });
+    const rec = await t2.get(5);
+    expect(rec?.status).toBe("pending");
+    expect(rec?.url).toBe("https://a.example/apply");
+
+    // Confirmation atomically clears and returns the record.
+    const confirmed = await t2.confirm(5);
+    expect(confirmed?.url).toBe("https://a.example/apply");
+    expect(await t2.get(5)).toBeNull();
+
+    // Unconfirmed blocks duplicate clicks until cleared or TTL expires.
+    expect(await t2.begin(5, "https://a.example/apply")).toEqual({ ok: true });
+    await t2.markUnconfirmed(5);
+    expect((await t2.begin(5, "https://a.example/apply")).ok).toBe(false);
+
+    // TTL expiry unlocks cleanly even after a service worker restart.
+    clock += SUBMIT_PENDING_TTL_MS + 1;
+    const t3 = createSubmitTracker({ now: () => clock, store });
+    expect(await t3.get(5)).toBeNull();
+    expect(await t3.begin(5, "https://a.example/apply")).toEqual({ ok: true });
+    await t3.clear(5);
+    expect(await t3.get(5)).toBeNull();
+  });
+
+  test("bounded to MAX_SUBMIT_RECORDS and survives storage failure", async () => {
+    let clock = 1000;
+    const failingStore: SubmitStore = {
+      load: async () => { throw new Error("quota"); },
+      save: async () => { throw new Error("quota"); },
+    };
+    const t = createSubmitTracker({ now: () => ++clock, store: failingStore });
+    for (let i = 1; i <= MAX_SUBMIT_RECORDS + 4; i++) {
+      expect((await t.begin(i, `https://a.example/${i}`)).ok).toBe(true);
+    }
+    expect(await t.get(1)).toBeNull();
+    expect((await t.get(MAX_SUBMIT_RECORDS + 4))?.status).toBe("pending");
+  });
+});
+
+describe("createSubmitTracker review fixes (#195)", () => {
+  test("a field-edit clear keeps a pending record but lifts an unconfirmed one", async () => {
+    let clock = 1000;
+    const t = createSubmitTracker({ now: () => clock });
+    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    await t.clear(7, { onlyUnconfirmed: true });
+    expect((await t.get(7))?.status).toBe("pending");
+    expect((await t.begin(7, "https://a.example/apply")).ok).toBe(false);
+    await t.markUnconfirmed(7);
+    await t.clear(7, { onlyUnconfirmed: true });
+    expect(await t.get(7)).toBeNull();
+    clock += 1;
+    // A navigation or tab close still clears a pending record.
+    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    await t.clear(7);
+    expect(await t.get(7)).toBeNull();
+  });
+
+  test("a failed save keeps the reservation visible even when a later load succeeds with older state", async () => {
+    let persisted: Record<string, SubmitRecord> = {};
+    let failSave = true;
+    const store: SubmitStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { if (failSave) throw new Error("quota"); persisted = structuredClone(v); },
+    };
+    const t = createSubmitTracker({ now: () => 1000, store });
+    expect(await t.begin(3, "https://a.example/apply")).toEqual({ ok: true });
+    // The store never saw the record, but the worker must not admit a second submit.
+    expect((await t.begin(3, "https://a.example/apply")).ok).toBe(false);
+    failSave = false;
+    await t.markUnconfirmed(3);
+    expect(persisted["3"]?.status).toBe("unconfirmed");
+  });
+});
+
+describe("waitForConfirmation", () => {
+  test("returns true immediately when confirmation text is already visible", async () => {
+    const doc = { body: { innerText: "Thank you for your application!" } } as unknown as Document;
+    expect(await waitForConfirmation(doc, 100)).toBe(true);
+  });
+
+  test("resolves true when confirmation text appears asynchronously via MutationObserver", async () => {
+    let cb: (() => void) | undefined;
+    let disconnected = false;
+    const g = globalThis as Record<string, unknown>;
+    const savedMO = g.MutationObserver;
+    g.MutationObserver = class {
+      constructor(fn: () => void) { cb = fn; }
+      observe() {}
+      disconnect() { disconnected = true; }
+    };
+    try {
+      const body = { innerText: "Submitting..." };
+      const doc = { body, documentElement: body } as unknown as Document;
+      const p = waitForConfirmation(doc, 500);
+      setTimeout(() => {
+        body.innerText = "Your application has been submitted.";
+        cb?.();
+      }, 15);
+      expect(await p).toBe(true);
+      expect(disconnected).toBe(true);
+    } finally {
+      g.MutationObserver = savedMO;
+    }
+  });
+
+  test("resolves false when timeout elapses without confirmation text", async () => {
+    const doc = { body: { innerText: "Still on the form" } } as unknown as Document;
+    expect(await waitForConfirmation(doc, 30, { pollMs: 10 })).toBe(false);
+  });
+});
+
+describe("async submit confirmation observer", () => {
+  test("timeout is bounded well below FRAME_REPLY_MS", () => {
+    expect(SUBMIT_CONFIRM_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(SUBMIT_CONFIRM_TIMEOUT_MS).toBeLessThan(FRAME_REPLY_MS);
+  });
+
+  test("looksConfirmedUrl matches confirmation routes and rejects normal form routes", () => {
+    expect(looksConfirmedUrl("https://boards.greenhouse.io/acme/jobs/123/confirmation")).toBe(true);
+    expect(looksConfirmedUrl("https://jobs.lever.co/acme/123/thanks")).toBe(true);
+    expect(looksConfirmedUrl("https://jobs.ashbyhq.com/acme/123/application/submitted")).toBe(true);
+    expect(looksConfirmedUrl("https://company.example/careers/thank-you")).toBe(true);
+    expect(looksConfirmedUrl("https://company.example/apply#/confirmation")).toBe(true);
+    expect(looksConfirmedUrl("https://company.example/apply/step-2")).toBe(false);
+    expect(looksConfirmedUrl("https://company.example/apply/error")).toBe(false);
+    expect(looksConfirmedUrl("not a url")).toBe(false);
+  });
+
+  test("hasConfirmationInDom checks body text and ARIA live regions", () => {
+    const bodyDoc = { body: { innerText: "Thank you for your application!" }, querySelectorAll: () => [] } as unknown as Document;
+    expect(hasConfirmationInDom(bodyDoc)).toBe(true);
+
+    const statusDoc = {
+      body: { innerText: "Submitting..." },
+      querySelectorAll: (sel: string) => (sel.includes('role="status"') ? [{ textContent: "Your application has been submitted." }] : []),
+    } as unknown as Document;
+    expect(hasConfirmationInDom(statusDoc)).toBe(true);
+
+    const alertDoc = {
+      body: { innerText: "Form" },
+      querySelectorAll: (sel: string) => (sel.includes('role="alert"') ? [{ textContent: "We have received your application" }] : []),
+    } as unknown as Document;
+    expect(hasConfirmationInDom(alertDoc)).toBe(true);
+
+    const emptyDoc = { body: { innerText: "Please fix email" }, querySelectorAll: () => [{ textContent: "Invalid email" }] } as unknown as Document;
+    expect(hasConfirmationInDom(emptyDoc)).toBe(false);
+  });
+
+  test("hasConfirmationInDom ignores hidden success templates in live regions", () => {
+    const region = (attrs: Record<string, string>, parent: object | null = null, style: Record<string, string> = {}) => ({
+      textContent: "Thank you for your application",
+      innerText: "Thank you for your application",
+      hasAttribute: (n: string) => n in attrs,
+      getAttribute: (n: string) => attrs[n] ?? null,
+      parentElement: parent,
+      ownerDocument: { defaultView: { getComputedStyle: () => style } },
+      _style: style,
+    });
+    const docWith = (el: object) => ({ body: { innerText: "Please fix the errors below" }, querySelectorAll: () => [el] }) as unknown as Document;
+    expect(hasConfirmationInDom(docWith(region({ role: "status", hidden: "" })))).toBe(false);
+    expect(hasConfirmationInDom(docWith(region({ role: "status", "aria-hidden": "true" })))).toBe(false);
+    expect(hasConfirmationInDom(docWith(region({ role: "status" }, null, { display: "none" })))).toBe(false);
+    const hiddenParent = { hasAttribute: (n: string) => n === "hidden", getAttribute: () => null, parentElement: null };
+    expect(hasConfirmationInDom(docWith(region({ role: "status" }, hiddenParent)))).toBe(false);
+    // The same region, rendered, still confirms.
+    expect(hasConfirmationInDom(docWith(region({ role: "status" }, null, { display: "block", visibility: "visible" })))).toBe(true);
+  });
+
+  test("waitForSubmitConfirmation resolves immediately on async DOM mutation and cleans up", async () => {
+    let bodyText = "Submitting...";
+    const callbacks: Array<() => void> = [];
+    let disconnected = false;
+    class FakeMO {
+      constructor(cb: () => void) { callbacks.push(cb); }
+      observe(): void {}
+      disconnect(): void { disconnected = true; }
+    }
+    const doc = {
+      body: { get innerText() { return bodyText; }, get textContent() { return bodyText; } },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const pending = waitForSubmitConfirmation({
+      doc,
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 2000,
+      pollMs: 500,
+      MutationObserver: FakeMO as unknown as typeof MutationObserver,
+    });
+
+    setTimeout(() => {
+      bodyText = "Thank you for your application!";
+      for (const cb of callbacks) cb();
+    }, 30);
+
+    const t0 = Date.now();
+    expect(await pending).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(disconnected).toBe(true);
+  });
+
+  test("waitForSubmitConfirmation detects ARIA live region mutation", async () => {
+    let liveText = "";
+    const callbacks: Array<() => void> = [];
+    class FakeMO {
+      constructor(cb: () => void) { callbacks.push(cb); }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    const doc = {
+      body: { innerText: "Application form" },
+      querySelectorAll: () => [{ get textContent() { return liveText; } }],
+    } as unknown as Document;
+
+    const pending = waitForSubmitConfirmation({
+      doc,
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 2000,
+      pollMs: 500,
+      MutationObserver: FakeMO as unknown as typeof MutationObserver,
+    });
+
+    setTimeout(() => {
+      liveText = "Application received";
+      for (const cb of callbacks) cb();
+    }, 25);
+
+    expect(await pending).toBe(true);
+  });
+
+  test("waitForSubmitConfirmation detects SPA confirmation route change and ignores non-confirmation routes", async () => {
+    let currentHref = "https://jobs.example/acme/apply";
+    const listeners = new Map<string, Set<() => void>>();
+    const win = {
+      location: { get href() { return currentHref; } },
+      addEventListener(ev: string, fn: () => void) {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev)!.add(fn);
+      },
+      removeEventListener(ev: string, fn: () => void) {
+        listeners.get(ev)?.delete(fn);
+      },
+    } as unknown as Window;
+    const doc = { body: { innerText: "" }, querySelectorAll: () => [] } as unknown as Document;
+
+    const pending = waitForSubmitConfirmation({
+      doc,
+      win,
+      startHref: currentHref,
+      timeoutMs: 2000,
+      pollMs: 500,
+    });
+
+    setTimeout(() => {
+      currentHref = "https://jobs.example/acme/apply/step-2";
+      for (const fn of listeners.get("popstate") ?? []) fn();
+    }, 20);
+    setTimeout(() => {
+      currentHref = "https://jobs.example/acme/apply/confirmation";
+      for (const fn of listeners.get("popstate") ?? []) fn();
+    }, 60);
+
+    expect(await pending).toBe(true);
+    expect(listeners.get("popstate")?.size ?? 0).toBe(0);
+  });
+
+  test("waitForSubmitConfirmation resolves false on timeout and cleans up", async () => {
+    let disconnected = false;
+    class FakeMO {
+      observe(): void {}
+      disconnect(): void { disconnected = true; }
+    }
+    const doc = { body: { innerText: "Validation error: email is required" }, querySelectorAll: () => [] } as unknown as Document;
+    const ok = await waitForSubmitConfirmation({
+      doc,
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 60,
+      pollMs: 20,
+      MutationObserver: FakeMO as unknown as typeof MutationObserver,
+    });
+    expect(ok).toBe(false);
+    expect(disconnected).toBe(true);
+  });
+});
+
+describe("submitThisPage async confirmation and unconfirmed recovery", () => {
+  type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
+  const g = globalThis as Record<string, unknown>;
+  const saved = { chrome: g.chrome, HTMLElement: g.HTMLElement };
+  const page = createFakePage("https://jobs.example/acme/apply", ["Full Name", "Email", "Phone"], null);
+  const sent: Array<{ type?: string; url?: string }> = [];
+  let listener: Listener | undefined;
+  let bodyText = "Application form";
+  let clickCount = 0;
+  let onButtonClick: () => void = () => {};
+  const moCallbacks = new Set<() => void>();
+
+  class FakeHtmlElement {
+    attrs: Record<string, string> = {};
+    constructor(public textContent: string) {}
+    getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
+    setAttribute(k: string, v: string): void { this.attrs[k] = v; }
+    removeAttribute(k: string): void { delete this.attrs[k]; }
+    click(): void { clickCount++; onButtonClick(); }
+  }
+
+  const submitButton = new FakeHtmlElement("Submit application");
+  const settle = async (n = 20): Promise<void> => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 1)); };
+
+  function callSubmitPage(): Promise<{ sent: boolean; code?: string; detail?: string }> {
+    return new Promise(resolve => {
+      listener!({ type: "submitPage", armed: true }, {}, r => resolve(r as { sent: boolean; code?: string; detail?: string }));
+    });
+  }
+
+  beforeAll(async () => {
+    page.install();
+    g.HTMLElement = FakeHtmlElement;
+    page.doc.body = {
+      get innerText() { return bodyText; },
+      get textContent() { return bodyText; },
+    };
+    const origQsa = page.doc.querySelectorAll.bind(page.doc);
+    page.doc.querySelectorAll = (sel: string) => {
+      if (sel.includes("button")) return [submitButton];
+      return origQsa(sel);
+    };
+    class ObservableMO {
+      private cb: () => void;
+      constructor(cb: () => void) { this.cb = cb; }
+      observe(): void { moCallbacks.add(this.cb); }
+      disconnect(): void { moCallbacks.delete(this.cb); }
+    }
+    page.view.MutationObserver = ObservableMO;
+    g.MutationObserver = ObservableMO;
+    g.chrome = {
+      runtime: {
+        onMessage: { addListener(cb: Listener) { listener = cb; } },
+        sendMessage(msg: { type?: string; url?: string }) {
+          sent.push(msg);
+          if (msg.type === "getBank") return Promise.resolve({ bank: emptyBank() });
+          if (msg.type === "appliedSignal") {
+            return Promise.resolve({ offer: { key: "gh:acme:1", company: "Acme", title: "Engineer" } });
+          }
+          if (msg.type === "jobRow") return Promise.resolve({ row: null });
+          return Promise.resolve({ ok: true });
+        },
+      },
+    };
+    await import("../src/content.ts?submit-async");
+    await settle();
+  });
+
+  afterAll(() => {
+    page.restore();
+    g.chrome = saved.chrome;
+    g.HTMLElement = saved.HTMLElement;
+  });
+
+  // With the background submit tracker (#195), a confirmed submit sends submitConfirm and the background raises the
+  // Mark Applied offer (notifyAppliedAfterConfirm); the page itself sends no appliedSignal and never marks.
+  test("resolves sent: true when confirmation text renders 1500 ms after click and offers Mark Applied without auto-marking", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    onButtonClick = () => {
+      setTimeout(() => {
+        bodyText = "Thank you for your application!";
+        for (const cb of [...moCallbacks]) cb();
+      }, 1500);
+    };
+
+    const res = await callSubmitPage();
+    await settle();
+    expect(res).toEqual({ sent: true });
+    expect(clickCount).toBe(1);
+    expect(sent.filter(m => m.type === "submitConfirm").length).toBe(1);
+    expect(sent.filter(m => m.type === "appliedMark").length).toBe(0);
+  }, 10_000);
+
+  test("returns unconfirmed on timeout, blocks immediate repeat click, and clears on field edit or route change", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    onButtonClick = () => {
+      bodyText = "Validation error: phone number is invalid";
+      for (const cb of [...moCallbacks]) cb();
+    };
+
+    const first = await callSubmitPage();
+    expect(first.sent).toBe(false);
+    expect(first.code).toBe("unconfirmed");
+    expect(clickCount).toBe(1);
+    expect(sent.filter(m => m.type === "submitConfirm").length).toBe(0);
+
+    // Immediate repeat click is blocked while unconfirmed.
+    const blocked = await callSubmitPage();
+    expect(blocked.sent).toBe(false);
+    expect(blocked.code).toBe("unconfirmed");
+    expect(clickCount).toBe(1);
+
+    // Editing a field clears submitUnconfirmed and allows retry.
+    for (const fn of page.docListeners.input ?? []) fn({ type: "input", target: {} });
+    onButtonClick = () => {
+      setTimeout(() => {
+        bodyText = "Your application has been submitted";
+        for (const cb of [...moCallbacks]) cb();
+      }, 30);
+    };
+    const retried = await callSubmitPage();
+    await settle();
+    expect(retried).toEqual({ sent: true });
+    expect(clickCount).toBe(2);
+    expect(sent.filter(m => m.type === "submitConfirm").length).toBe(1);
+    expect(sent.filter(m => m.type === "appliedMark").length).toBe(0);
+
+    // Trigger another unconfirmed submit, then clear via navigation to a new route.
+    bodyText = "Application form";
+    onButtonClick = () => {};
+    const secondUnconfirmed = await callSubmitPage();
+    expect(secondUnconfirmed.sent).toBe(false);
+    expect(secondUnconfirmed.code).toBe("unconfirmed");
+    expect(clickCount).toBe(3);
+
+    page.view.location.href = "https://jobs.example/acme/apply?step=retry";
+    onButtonClick = () => {
+      setTimeout(() => {
+        bodyText = "Application received";
+        for (const cb of [...moCallbacks]) cb();
+      }, 30);
+    };
+    const afterNav = await callSubmitPage();
+    expect(afterNav).toEqual({ sent: true });
+    expect(clickCount).toBe(4);
+  }, 25_000);
 });

@@ -33,8 +33,7 @@ func tierOf(k posting.Key) int8 {
 type subjKind int8
 
 const (
-	// notSubject is only ever a survivor: an employer's digested posting,
-	// already shown, is never demoted or annotated here.
+	// notSubject is only ever a survivor: never demoted or annotated here.
 	notSubject subjKind = iota
 	// subjOpen is a posting not yet digested (not terminal).
 	subjOpen
@@ -42,6 +41,10 @@ const (
 	// copy of an employer's posting that arrived later (or was digested before
 	// its twin arrived) is folded so the stock already shown is cleaned.
 	subjDigestedBoard
+	// subjDigestedEmployer is a digested employer posting: shown already, judged
+	// last and fold-only under strict rules so duplicate employer reposts fold
+	// without annotating non-duplicates or starving open or job-board subjects.
+	subjDigestedEmployer
 )
 
 // subjectOf is the subject kind of an open posting with status st and tier.
@@ -51,6 +54,8 @@ func subjectOf(st posting.Status, tier int8) subjKind {
 		return subjOpen
 	case st == posting.Digested && tier == tierJobBoard:
 		return subjDigestedBoard
+	case st == posting.Digested && tier == tierEmployer:
+		return subjDigestedEmployer
 	}
 	return notSubject
 }
@@ -63,18 +68,22 @@ func nearDupRank(a, b *dupRec) int {
 // decideOrder is the subjects of recs (sorted by nearDupRank), in the order
 // the decide phase takes them: the open postings newest first seen first (the
 // first of them is the newest posting, which the deadline does not cut; see
-// decide), then the digested job-board postings, newest first. The open
-// postings come first because they are what the run is about to triage and
-// digest; the digested ones keep the rest of the deadline, and a cut among
-// them is reported as Partial like any other.
+// decide), then the digested job-board postings newest first, then the digested
+// employer postings newest first. The open postings come first because they are
+// what the run is about to triage and digest; the digested job-board postings
+// follow, and digested employer postings run last so a deadline cut never
+// starves open or job-board subjects (and is reported as Partial like any
+// other).
 func decideOrder(recs []*dupRec) []int {
-	var open, digested []int
+	var open, board, employer []int
 	for i, r := range recs {
 		switch r.subj {
 		case subjOpen:
 			open = append(open, i)
 		case subjDigestedBoard:
-			digested = append(digested, i)
+			board = append(board, i)
+		case subjDigestedEmployer:
+			employer = append(employer, i)
 		}
 	}
 	newestFirst := func(x, y int) int {
@@ -84,6 +93,7 @@ func decideOrder(recs []*dupRec) []int {
 		return cmp.Or(b.rec.FirstSeen.Compare(a.rec.FirstSeen), cmp.Compare(b.rec.Key, a.rec.Key), cmp.Compare(y, x))
 	}
 	slices.SortFunc(open, newestFirst)
-	slices.SortFunc(digested, newestFirst)
-	return append(open, digested...)
+	slices.SortFunc(board, newestFirst)
+	slices.SortFunc(employer, newestFirst)
+	return slices.Concat(open, board, employer)
 }

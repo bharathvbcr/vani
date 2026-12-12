@@ -225,21 +225,30 @@ type nearDupSummary struct {
 	// counts the job-board postings whose related-company candidates were
 	// capped, and RelatedSkipped those whose related-company lookup the
 	// generic-name guard cut (not "no match"). Additive.
-	Subjects                int `json:"subjects,omitempty"`
-	DigestedBoardSubjects   int `json:"digested_board_subjects,omitempty"`
-	DigestedBoardDuplicates int `json:"digested_board_duplicates,omitempty"`
-	DigestedBoardKept       int `json:"digested_board_kept,omitempty"`
-	DigestedBoardWaiting    int `json:"digested_board_waiting,omitempty"`
-	PlaceWidened            int `json:"place_widened,omitempty"`
-	PlaceFitWidened         int `json:"place_fit_widened,omitempty"`
-	CompanyWidened          int `json:"company_widened,omitempty"`
-	TextWidened             int `json:"text_widened,omitempty"`
-	TitleWidened            int `json:"title_widened,omitempty"`
-	RelatedCapped           int `json:"related_capped,omitempty"`
-	RelatedSkipped          int `json:"related_skipped,omitempty"`
+	Subjects                   int `json:"subjects,omitempty"`
+	DigestedBoardSubjects      int `json:"digested_board_subjects,omitempty"`
+	DigestedBoardDuplicates    int `json:"digested_board_duplicates,omitempty"`
+	DigestedBoardCarriedOver   int `json:"digested_board_carried_over,omitempty"`
+	DigestedBoardKept          int `json:"digested_board_kept,omitempty"`
+	DigestedBoardWaiting       int `json:"digested_board_waiting,omitempty"`
+	DigestedEmployerSubjects   int `json:"digested_employer_subjects,omitempty"`
+	DigestedEmployerDuplicates int `json:"digested_employer_duplicates,omitempty"`
+	DigestedEmployerKept       int `json:"digested_employer_kept,omitempty"`
+	DigestedEmployerWaiting    int `json:"digested_employer_waiting,omitempty"`
+	PlaceWidened               int `json:"place_widened,omitempty"`
+	PlaceFitWidened            int `json:"place_fit_widened,omitempty"`
+	CompanyWidened             int `json:"company_widened,omitempty"`
+	TextWidened                int `json:"text_widened,omitempty"`
+	TitleWidened               int `json:"title_widened,omitempty"`
+	AgencyFolds                int `json:"agency_folds,omitempty"`
+	ExcerptFolds               int `json:"excerpt_folds,omitempty"`
+	ExactRoleRescued           int `json:"exact_role_rescued,omitempty"`
+	RelatedCapped              int `json:"related_capped,omitempty"`
+	RelatedSkipped             int `json:"related_skipped,omitempty"`
+	WrongWayRepaired           int `json:"wrong_way_repaired,omitempty"`
 	// WorkedOnUnread names the owner's-work checks that could not run (a store
-	// not read protected every digested job-board posting). A check that could
-	// not run makes the run need attention; it is not a pass. Additive.
+	// not read protected every digested posting). A check that could not run
+	// makes the run need attention; it is not a pass. Additive.
 	WorkedOnUnread string `json:"worked_on_unread,omitempty"`
 	// WorkedOnTolerated names the owner's-work stores read in part by key
 	// (a line another schema wrote, or a store its own reader refused): every
@@ -248,9 +257,13 @@ type nearDupSummary struct {
 	// SimilarityFirstError is the first failed reading's error, one line;
 	// SimilarityNoData the pairs with nothing to compare (a blank
 	// description), which are not errors.
-	SimilarityFirstError string `json:"similarity_first_error,omitempty"`
-	SimilarityNoData     int    `json:"similarity_no_data,omitempty"`
-	Note                 string `json:"note,omitempty"`
+	SimilarityFirstError       string `json:"similarity_first_error,omitempty"`
+	SimilarityNoData           int    `json:"similarity_no_data,omitempty"`
+	DigestedSimilarityRead     int    `json:"digested_similarity_read,omitempty"`
+	DigestedSimilaritySkipped  int    `json:"digested_similarity_skipped,omitempty"`
+	DigestedSemanticCandidates int    `json:"digested_semantic_candidates,omitempty"`
+	DigestedVetoed             int    `json:"digested_vetoed,omitempty"`
+	Note                       string `json:"note,omitempty"`
 	// SimilarityOff is why the cosine did not run. Empty when it ran, and when
 	// semantic matching is off: a load failure is not a shingles-only pass.
 	SimilarityOff string `json:"similarity_off,omitempty"`
@@ -265,10 +278,15 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		Duplicates: nd.Duplicates, Siblings: nd.Siblings, Candidates: nd.Candidates,
 		Partial: nd.Partial, SimilarityErrors: nd.SimilarityErrors, SimilaritySkipped: nd.SimilaritySkipped,
 		SimilarityFirstError: oneLine(nd.SimilarityFirstError, maxStageNote), SimilarityNoData: nd.SimilarityNoData,
+		DigestedSimilarityRead: nd.DigestedSimilarityRead, DigestedSimilaritySkipped: nd.DigestedSimilaritySkipped,
+		DigestedSemanticCandidates: nd.DigestedSemanticCandidates, DigestedVetoed: nd.DigestedVetoed,
 		Subjects: nd.Subjects, DigestedBoardSubjects: nd.DigestedBoardSubjects, DigestedBoardDuplicates: nd.DigestedBoardDuplicates,
-		DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting, PlaceWidened: nd.PlaceWidened,
+		DigestedBoardCarriedOver: nd.DigestedBoardCarriedOver, DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting,
+		DigestedEmployerSubjects: nd.DigestedEmployerSubjects, DigestedEmployerDuplicates: nd.DigestedEmployerDuplicates,
+		DigestedEmployerKept: nd.DigestedEmployerKept, DigestedEmployerWaiting: nd.DigestedEmployerWaiting, PlaceWidened: nd.PlaceWidened,
 		PlaceFitWidened: nd.PlaceFitWidened, CompanyWidened: nd.CompanyWidened, TextWidened: nd.TextWidened, TitleWidened: nd.TitleWidened,
-		RelatedCapped: nd.RelatedCapped, RelatedSkipped: nd.RelatedSkipped,
+		AgencyFolds: nd.AgencyFolds, ExcerptFolds: nd.ExcerptFolds, ExactRoleRescued: nd.ExactRoleRescued,
+		RelatedCapped: nd.RelatedCapped, RelatedSkipped: nd.RelatedSkipped, WrongWayRepaired: nd.WrongWayRepaired,
 	}
 	if err != nil {
 		s.Note = oneLine(err.Error(), maxStageNote)
@@ -510,6 +528,9 @@ type boardsReport struct {
 	// all is every tried board, uncut, for this process (board health and the
 	// empty list). Never written.
 	all []boardReport
+	// stalePrefixes is the complete set of stale board key prefixes computed
+	// from boardHealth without maxStaleListed truncation. Never written.
+	stalePrefixes map[string]bool
 }
 
 // boardReport is one board in one run.

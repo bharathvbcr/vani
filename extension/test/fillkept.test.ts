@@ -1,17 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, FieldInfo, Match } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { MAX_PEEKS, PEEK_BUDGET_MS, TYPE_TO_SEARCH, fillAll, fillRef, peekLazyOptions, peekOptions } from "../src/fill";
+import { KEPT_NOT, MAX_PEEKS, PEEK_BUDGET_MS, TYPE_TO_SEARCH, fillAll, fillRef, peekLazyOptions, peekOptions } from "../src/fill";
 import { emptyBank } from "../src/types";
 import { createSearchMemo } from "../src/searchmemo";
 
 // bun test has no DOM. This fake is only enough for fillRef to drive a combobox, a select, and a
 // checkbox/radio group, and to read back what the control kept. Overlapping labels are synthetic tokens.
 
-type Handler = (e: { type: string }) => void;
+type Handler = (e: FEvent) => void;
 
 class FEvent {
-  constructor(public type: string) {}
+  inputType?: string;
+  constructor(public type: string, init?: { inputType?: string }) {
+    this.inputType = init?.inputType;
+  }
 }
 
 class FakeMO {
@@ -88,7 +91,15 @@ class FakeEl {
     return out;
   }
   on(type: string, h: Handler): void { this.handlers.set(type, [...(this.handlers.get(type) ?? []), h]); }
-  dispatchEvent(e: { type: string }): boolean { for (const h of this.handlers.get(e.type) ?? []) h(e); return true; }
+  dispatchEvent(e: FEvent): boolean { for (const h of this.handlers.get(e.type) ?? []) h(e); return true; }
+}
+
+class FakeInput extends FakeEl {
+  type = "tel";
+  value = "";
+  maxLength = -1;
+  constructor(doc: FakeDoc) { super(doc, "input"); }
+  setSelectionRange(): void {}
 }
 
 function matchesSel(el: FakeEl, sel: string): boolean {
@@ -1275,5 +1286,174 @@ describe("peekLazyOptions reads only lazy single dropdowns, within its bounds", 
     expect(seen).toEqual([throws, empty, good]);
     expect([...out.keys()]).toEqual([good]);
     expect(out.get(good)).toEqual(["Only"]);
+  });
+});
+
+describe("split phone disambiguates shared codes and verifies text writes", () => {
+  const nanp = ["American Samoa (+1 684)", "Canada (+1)", "United States (+1)", "United Kingdom (+44)"];
+
+  function splitSelect(doc: FakeDoc, labels: string[]): { ref: FieldRef; sel: FakeSelect; num: FakeInput } {
+    const sel = doc.body.append(new FakeSelect(doc)) as FakeSelect;
+    for (const t of labels) addOption(sel, t, t);
+    const num = doc.body.append(new FakeInput(doc)) as FakeInput;
+    const ref: FieldRef = {
+      info: { ...baseInfo("Phone", "tel"), autocomplete: "tel" },
+      els: [sel as unknown as HTMLElement, num as unknown as HTMLElement],
+      widget: "split-phone",
+      manual: "",
+      parts: ["code", "number"],
+    };
+    return { ref, sel, num };
+  }
+
+  function splitCombo(doc: FakeDoc, id: string, labels: string[], show: "self" | ((clicked: FakeEl) => string) = "self"): { ref: FieldRef; c: Combo; num: FakeInput } {
+    const c = combo(doc, id, labels, show);
+    const num = doc.body.append(new FakeInput(doc)) as FakeInput;
+    const ref: FieldRef = {
+      info: { ...baseInfo("Phone", "tel"), autocomplete: "tel" },
+      els: [c.trigger as unknown as HTMLElement, num as unknown as HTMLElement],
+      widget: "split-phone",
+      manual: "",
+      parts: ["code", "number"],
+    };
+    return { ref, c, num };
+  }
+
+  function splitText(doc: FakeDoc): { ref: FieldRef; code: FakeInput; num: FakeInput } {
+    const code = doc.body.append(new FakeInput(doc)) as FakeInput;
+    const num = doc.body.append(new FakeInput(doc)) as FakeInput;
+    const ref: FieldRef = {
+      info: { ...baseInfo("Phone", "tel"), autocomplete: "tel" },
+      els: [code as unknown as HTMLElement, num as unknown as HTMLElement],
+      widget: "split-phone",
+      manual: "",
+      parts: ["code", "number"],
+    };
+    return { ref, code, num };
+  }
+
+  function bankWith(entries: Array<[string, string]>): ReturnType<typeof emptyBank> {
+    const b = emptyBank();
+    for (const [key, val] of entries) b.answers[key] = answer(key, [val]);
+    return b;
+  }
+
+  test("select picks US or Canada from bank-saved country, ignoring +1 684, and leaves ambiguous +1 unfilled without country", async () => {
+    const us = splitSelect(new FakeDoc(), nanp);
+    const [usOut] = await fillAll([us.ref], bankWith([["phone", "+1 555 0100"], ["country", "United States"]]), "jobs.example");
+    expect(usOut).toMatchObject({ filled: true });
+    expect(picked(us.sel)).toBe("United States (+1)");
+    expect(us.num.value).toBe("555 0100");
+
+    const ca = splitSelect(new FakeDoc(), nanp);
+    const [caOut] = await fillAll([ca.ref], bankWith([["phone", "+1 555 0100"], ["country", "Canada"]]), "jobs.example");
+    expect(caOut).toMatchObject({ filled: true });
+    expect(picked(ca.sel)).toBe("Canada (+1)");
+    expect(ca.num.value).toBe("555 0100");
+
+    const none = splitSelect(new FakeDoc(), nanp);
+    const [noneOut] = await fillAll([none.ref], bankWith([["phone", "+1 555 0100"]]), "jobs.example");
+    expect(noneOut).toMatchObject({ filled: false, reason: "no_option" });
+    expect(picked(none.sel)).toBe("");
+    expect(none.num.value).toBe("");
+
+    // Single-match code (+44) fills without any saved country.
+    const uk = splitSelect(new FakeDoc(), nanp);
+    const [ukOut] = await fillAll([uk.ref], bankWith([["phone", "+44 20 7946 0958"]]), "jobs.example");
+    expect(ukOut).toMatchObject({ filled: true });
+    expect(picked(uk.sel)).toBe("United Kingdom (+44)");
+    expect(uk.num.value).toBe("20 7946 0958");
+  });
+
+  test("combobox code control resolves country from Jarvis contacts and propagates driveCombo check verdict as review", async () => {
+    const doc = new FakeDoc();
+    const sc = splitCombo(doc, "lb-phone-ca", nanp);
+    const contacts = {
+      get: async (key: string) => key === "phone"
+        ? { status: "value" as const, text: "+1 555 0100" }
+        : key === "country"
+          ? { status: "value" as const, text: "Canada" }
+          : { status: "missing" as const },
+      choose: async () => ({ status: "empty" as const }),
+    };
+    const [out] = await fillAll([sc.ref], emptyBank(), "jobs.example", { contacts });
+    expect(out).toMatchObject({ filled: true });
+    expect(out?.review).toBeFalsy();
+    expect(sc.c.shown()).toEqual(["Canada (+1)"]);
+    expect(sc.num.value).toBe("555 0100");
+
+    // A combobox that closes to a bare dialing code with no flag returns "check" -> review: true.
+    const checkDoc = new FakeDoc();
+    const dial = dialShown(checkDoc, null, "+9", null);
+    const num = checkDoc.body.append(new FakeInput(checkDoc)) as FakeInput;
+    const ref: FieldRef = {
+      info: { ...baseInfo("Phone", "tel"), autocomplete: "tel" },
+      els: [dial.trigger as unknown as HTMLElement, num as unknown as HTMLElement],
+      widget: "split-phone",
+      manual: "",
+      parts: ["code", "number"],
+    };
+    const checkOut = await fillRef(ref, match("phone", ["+9 5550100"]));
+    expect(checkOut).toMatchObject({ filled: true, review: true });
+    expect(dial.value.text).toBe("+9");
+    expect(num.value).toBe("5550100");
+  });
+
+  test("text code and national number writes retry controlled reverts and report permanent reverts as manual KEPT_NOT", async () => {
+    // First write reverts once on national number, retry via setTextAsTyped succeeds.
+    const doc1 = new FakeDoc();
+    const s1 = splitText(doc1);
+    const numWrites: Array<string | undefined> = [];
+    s1.num.on("input", e => {
+      numWrites.push(e.inputType);
+      if (numWrites.length === 1) setTimeout(() => { s1.num.value = ""; }, 5);
+    });
+    const ok = await fillRef(s1.ref, match("phone", ["+1 5550100"]));
+    expect(ok).toMatchObject({ filled: true });
+    expect(s1.code.value).toBe("+1");
+    expect(s1.num.value).toBe("5550100");
+    expect(numWrites).toEqual([undefined, "insertText"]);
+
+    // Code write succeeds, but national number permanently reverts -> manual with KEPT_NOT.
+    const doc2 = new FakeDoc();
+    const s2 = splitText(doc2);
+    s2.num.on("input", () => { setTimeout(() => { s2.num.value = ""; }, 5); });
+    const lostNum = await fillRef(s2.ref, match("phone", ["+1 5550100"]));
+    expect(lostNum).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+    expect(s2.code.value).toBe("+1");
+    expect(s2.num.value).toBe("");
+
+    // Text code permanently reverts -> manual with KEPT_NOT, and national number is never written.
+    const doc3 = new FakeDoc();
+    const s3 = splitText(doc3);
+    s3.code.on("input", () => { setTimeout(() => { s3.code.value = ""; }, 5); });
+    const lostCode = await fillRef(s3.ref, match("phone", ["+1 5550100"]));
+    expect(lostCode).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+    expect(s3.code.value).toBe("");
+    expect(s3.num.value).toBe("");
+
+    // Bare national number without "+" still writes and verifies only the national input.
+    const doc4 = new FakeDoc();
+    const s4 = splitText(doc4);
+    const bare = await fillRef(s4.ref, match("phone", ["555-0100"]));
+    expect(bare).toMatchObject({ filled: true });
+    expect(s4.code.value).toBe("");
+    expect(s4.num.value).toBe("555-0100");
+  });
+
+  test("hidden-tab confirmLate catches delayed reverts on either text code or national number input", async () => {
+    const doc1 = new FakeDoc();
+    doc1.hidden = true;
+    const s1 = splitText(doc1);
+    s1.code.on("input", () => { setTimeout(() => { s1.code.value = ""; }, 20); });
+    const codeLate = await fillRef(s1.ref, match("phone", ["+1 5550100"]));
+    expect(codeLate).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+
+    const doc2 = new FakeDoc();
+    doc2.hidden = true;
+    const s2 = splitText(doc2);
+    s2.num.on("input", () => { setTimeout(() => { s2.num.value = ""; }, 20); });
+    const numLate = await fillRef(s2.ref, match("phone", ["+1 5550100"]));
+    expect(numLate).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
   });
 });

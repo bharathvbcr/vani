@@ -77,6 +77,31 @@ describe("closing the panel sticks", () => {
     expect(between("function ensurePanel(", "/** The cards that hold an offer")).toContain("h.setMinimized(savedMin)");
     expect(content).toContain("getPos: () => savedPos, setPos: p => { savedPos = p; }");
   });
+
+  test("dismissPanel and notice/overlay close tear down an idle UI host only when dock, notices, and overlay are all empty", () => {
+    const teardown = between("function destroyIdleUi(", "function details(");
+    expect(teardown).toContain("ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0");
+    expect(teardown).toContain("ui.destroy()");
+    expect(teardown).toContain("ui = null");
+    expect(between("function dismissPanel(", "function syncBadge(")).toContain("destroyIdleUi()");
+    expect(between("const notices = createNoticeStack", "function putNotice(")).toContain("if (!card) destroyIdleUi()");
+    expect(between("function hideFieldTooltip(", "function wireTooltips(")).toContain("destroyIdleUi()");
+    // closeResumeOverlay closes the modal (#47); every close path (Close, Escape, backdrop) runs the modal's onClose, which tears down.
+    expect(between("function closeResumeOverlay(", "/**\n * The PDF")).toContain("resumeView.modal.close()");
+    expect(between("onClose: () => {\n      URL.revokeObjectURL(url);", "resumeView = { back, url, modal }")).toContain("destroyIdleUi()");
+  });
+
+  test("watchUploads(document) is gated behind !window.__vaniApply && !coveredByParent()", () => {
+    // Since #168 the owning frame wires each same-origin document once through wireDocument, which is where
+    // watchUploads runs; the top document is wired only inside the startup guard.
+    const guardStart = content.indexOf("if (!window.__vaniApply && !coveredByParent())");
+    const wireIdx = content.indexOf("wireDocument(document)");
+    expect(guardStart).toBeGreaterThan(0);
+    expect(wireIdx).toBeGreaterThan(guardStart);
+    expect(content.match(/wireDocument\(document\)/g)?.length).toBe(1);
+    expect(content.match(/watchUploads\(/g)?.length).toBe(1);
+    expect(between("function wireDocument(", "function wireDocuments(")).toContain("watchUploads(doc)");
+  });
 });
 
 describe("the crawl button and the repeat-apply card", () => {
@@ -213,3 +238,52 @@ describe("what a report or a learn may carry", () => {
     expect(content).toContain("values: bankAnswerValues(b)");
   });
 });
+
+describe("accessible field tooltips, live announcements, and outline patterns", () => {
+  const tipSection = between("// --- field tooltips", "// --- build or choose a resume");
+  const wire = between("function wireTooltips(", "// --- build or choose a resume");
+
+  test("wireTooltips listens for pointerover, pointerout, focusin, focusout, and capture-phase Escape", () => {
+    // Wired once per same-origin Document (#168 frames), so the listeners hang off the `doc` parameter.
+    expect(wire).toContain("function wireTooltips(doc: Document)");
+    expect(wire).toContain('doc.addEventListener("pointerover"');
+    expect(wire).toContain('doc.addEventListener("pointerout"');
+    expect(wire).toContain('doc.addEventListener("focusin"');
+    expect(wire).toContain('doc.addEventListener("focusout"');
+    expect(wire).toContain('doc.addEventListener("keydown"');
+    expect(wire).toContain('e.key !== "Escape" || !tipEl');
+    expect(wire).toContain("tipDismissedTarget = tipTarget");
+  });
+
+  test("showFieldTooltip passes matching ok/rev badge tone and wires hover persistence on the tooltip", () => {
+    const show = between("function showFieldTooltip(", "function hideFieldTooltip(");
+    expect(show).toContain('fillType === "ok" ? "ok" : "rev"');
+    expect(show).toContain("tooltip(document,");
+    expect(show).toContain('tipEl.addEventListener("pointerenter"');
+    expect(show).toContain('tipEl.addEventListener("pointerleave"');
+    expect(tipSection).toContain("scheduleHideTooltip");
+  });
+
+  test("focusin announces status and reason in the closed shadow live region, and focusout or Escape clears it", () => {
+    expect(tipSection).toContain("getUi().announce(");
+    expect(tipSection).toContain('ui?.announce("")');
+    expect(wire).toContain("announceFieldStatus(target)");
+    expect(wire).toContain("clearFieldAnnouncement()");
+  });
+
+  test("fill.ts uses 2px solid #2e8b57 for ok and 2px dashed #b45309 for review, and unmark clears outlines", () => {
+    const fillSrc = readFileSync(join(import.meta.dir, "../src/fill.ts"), "utf8");
+    expect(fillSrc).toContain('const COLORS = { ok: "#2e8b57", review: "#b45309" } as const;');
+    expect(fillSrc).not.toContain("#d4a017");
+    expect(fillSrc).toContain("review ? `2px dashed ${COLORS.review}` : `2px solid ${COLORS.ok}`");
+    expect(fillSrc).toContain('el.style.outline = "";');
+    expect(fillSrc).toContain('el.style.outlineOffset = "";');
+  });
+
+  test("popup.html legend describes both outline pattern and color", () => {
+    const popupHtml = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf8");
+    expect(popupHtml).toContain("Dashed amber outline means review it before you submit.");
+    expect(popupHtml).toContain("Solid green outline = match, dashed amber outline = review.");
+  });
+});
+

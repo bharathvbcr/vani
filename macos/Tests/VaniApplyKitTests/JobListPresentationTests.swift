@@ -25,6 +25,15 @@ final class JobListPresentationTests: XCTestCase {
         XCTAssertEqual(PostingGroups([job("x", "Café", "Chef"), job("y", "Cafe", "chef")]).groups, [["x", "y"]])
     }
 
+    func testOffPagePostingFindsSiblingsByRole() {
+        let g = PostingGroups([job("b", "Acme", "Dev"), job("c", "ACME", "dev"), job("z", "Zed", "Ops")])
+        let off = job("a", "Acme", "Dev")
+        XCTAssertEqual(g.others(of: off).map(\.key), ["b", "c"])
+        XCTAssertEqual(g.others(of: job("a", "Acme", "Other")), [])
+        XCTAssertEqual(g.others(of: job("a", "", "Dev")), [])
+        XCTAssertEqual(g.others(of: job("b", "Acme", "Dev")).map(\.key), ["c"], "on-page key keeps the indexed path")
+    }
+
     func testBlankCompanyOrTitleNeverGroups() {
         let g = PostingGroups([job("a", "Acme", "   "), job("b", "Acme", ""), job("c", "", "Dev"), job("d", " ", "Dev")])
         XCTAssertEqual(g.groups, [["a"], ["b"], ["c"], ["d"]])
@@ -36,12 +45,45 @@ final class JobListPresentationTests: XCTestCase {
         // The same key listed twice is one posting, not its own sibling.
         let g = PostingGroups([job("a", "Acme", "Dev"), job("a", "Acme", "Dev")])
         XCTAssertEqual(g.others(of: "a"), [])
+        // A duplicate key paired with distinct siblings excludes itself and preserves order.
+        let g2 = PostingGroups([
+            job("a", "Acme", "Dev"),
+            job("b", "Acme", "Dev"),
+            job("a", "Acme", "Dev"),
+            job("c", "Acme", "Dev"),
+        ])
+        XCTAssertEqual(g2.groups, [["a", "b", "a", "c"]])
+        XCTAssertEqual(g2.others(of: "a").map(\.key), ["b", "c"])
+        XCTAssertEqual(g2.others(of: "b").map(\.key), ["a", "a", "c"])
+        // A later singleton group with the same key does not erase an earlier multi-member group.
+        let g3 = PostingGroups([
+            job("a", "Acme", "Dev"),
+            job("b", "Acme", "Dev"),
+            job("a", "Solo", "Unique"),
+        ])
+        XCTAssertEqual(g3.others(of: "a").map(\.key), ["b"])
     }
 
     func testEmojiAndRTLNamesGroupWithoutTrapping() {
         let g = PostingGroups([job("a", "🚀 Rocket", "Dev"), job("b", "🚀 rocket", "DEV"),
                                job("c", "شركة النور", "مهندس"), job("d", "شركة  النور", "مهندس")])
         XCTAssertEqual(g.groups, [["a", "b"], ["c", "d"]])
+        XCTAssertEqual(g.others(of: "a").map(\.key), ["b"])
+        XCTAssertEqual(g.others(of: "c").map(\.key), ["d"])
+    }
+
+    func testLargeDuplicateGroupsBuildInLinearSpaceAndPreserveOrder() {
+        // 50 groups of G = 100 postings each (5,000 total).
+        let jobs = (0..<5_000).map { i in
+            job("k\(i)", "Company \(i % 50)", "Role \(i % 50)", age: i % 30)
+        }
+        let g = PostingGroups(jobs)
+        XCTAssertEqual(g.groups.count, 50)
+        XCTAssertEqual(g.groups[0].count, 100)
+        let others = g.others(of: "k0")
+        XCTAssertEqual(others.count, 99)
+        XCTAssertEqual(others.first?.key, "k50")
+        XCTAssertEqual(others.last?.key, "k4950")
     }
 
     func testTenThousandJobsGroupQuickly() {
@@ -49,6 +91,132 @@ final class JobListPresentationTests: XCTestCase {
         measure {
             let g = PostingGroups(jobs)
             XCTAssertEqual(g.groups.reduce(0) { $0 + $1.count }, 10_000)
+        }
+    }
+
+    func testLargeDuplicateGroupsBenchmark() {
+        // 5,000 rows with large duplicate groups (G = 100 >= 50) to guard against O(G^2) regressions.
+        let jobs = (0..<5_000).map { i in
+            job("k\(i)", "Company \(i % 50)", "Role \(i % 50)", age: i % 60)
+        }
+        measure {
+            let g = PostingGroups(jobs)
+            XCTAssertEqual(g.groups.count, 50)
+            XCTAssertEqual(g.others(of: "k0").count, 99)
+        }
+    }
+
+    // MARK: JobsPageIndex
+
+    private func richJob(_ key: String, company: String, title: String, age: Int? = nil,
+                         relevance: Double? = nil, dupCandidateOf: String? = nil) -> Job {
+        var j = Job(key: key, company: company, title: title)
+        j.ageDays = age
+        j.relevance = relevance
+        j.dupCandidateOf = dupCandidateOf
+        return j
+    }
+
+    func testPageIndexEmptyPage() {
+        let index = JobsPageIndex([])
+        XCTAssertEqual(index.postingGroups.groups, [])
+        XCTAssertEqual(index.byKey, [:])
+        XCTAssertEqual(index.withoutPossibleDuplicates, [])
+        XCTAssertEqual(index.allKeys, [])
+        XCTAssertEqual(index.withoutPossibleDuplicatesKeys, [])
+        XCTAssertEqual(index.scatterPoints, [])
+    }
+
+    func testPageIndexMatchesExistingHelpers() {
+        let jobs = [
+            richJob("a", company: "Acme", title: "Staff Engineer", age: 2, relevance: 88),
+            richJob("b", company: "  acme ", title: "staff  engineer", age: 10, relevance: 70, dupCandidateOf: "a"),
+            richJob("c", company: "Beta", title: "ML Engineer", age: nil, relevance: 90),
+            richJob("d", company: "Gamma", title: "Systems", age: 5, relevance: nil),
+            richJob("e", company: "Delta", title: "Infra", age: 1, relevance: 65, dupCandidateOf: ""),
+            richJob("a", company: "Acme Duplicate Key", title: "Other", age: 99, relevance: 10),
+        ]
+        let index = JobsPageIndex(jobs)
+        let expectedByKey = Dictionary(jobs.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let expectedWithoutDups = Job.hidingPossibleDuplicates(jobs)
+        let expectedScatter = jobs.filter { $0.ageDays != nil && $0.relevance != nil }
+        let expectedGroups = PostingGroups(jobs)
+
+        XCTAssertEqual(index.byKey, expectedByKey)
+        XCTAssertEqual(index.byKey["a"]?.company, "Acme", "first occurrence wins on duplicate keys")
+        XCTAssertEqual(index.withoutPossibleDuplicates, expectedWithoutDups)
+        XCTAssertEqual(index.allKeys, jobs.map(\.key))
+        XCTAssertEqual(index.withoutPossibleDuplicatesKeys, expectedWithoutDups.map(\.key))
+        XCTAssertEqual(index.scatterPoints, expectedScatter)
+        XCTAssertEqual(index.postingGroups, expectedGroups)
+        XCTAssertEqual(index.postingGroups.others(of: "a").map(\.key), ["b"])
+    }
+
+    func testPageIndexMatchesHelpersAtFiveThousandRows() {
+        let jobs = (0..<5_000).map { i in
+            richJob(
+                "k\(i)",
+                company: "Company \(i % 80)",
+                title: "Role \(i % 80)",
+                age: i % 5 == 0 ? nil : (i % 365),
+                relevance: i % 7 == 0 ? nil : Double(i % 101),
+                dupCandidateOf: i % 4 == 0 ? "k0" : nil
+            )
+        }
+        let index = JobsPageIndex(jobs)
+        let expectedWithoutDups = Job.hidingPossibleDuplicates(jobs)
+        let expectedScatter = jobs.filter { $0.ageDays != nil && $0.relevance != nil }
+        let expectedGroups = PostingGroups(jobs)
+
+        XCTAssertEqual(index.byKey.count, 5_000)
+        XCTAssertEqual(index.allKeys.count, 5_000)
+        XCTAssertEqual(index.withoutPossibleDuplicates, expectedWithoutDups)
+        XCTAssertEqual(index.withoutPossibleDuplicatesKeys, expectedWithoutDups.map(\.key))
+        XCTAssertEqual(index.scatterPoints, expectedScatter)
+        XCTAssertEqual(index.postingGroups, expectedGroups)
+    }
+
+    func testPageIndexOneThousandRowBuildAndLookupBenchmark() {
+        let jobs = (0..<1_000).map { i in
+            richJob(
+                "k\(i)",
+                company: "Company \(i % 20)",
+                title: "Role \(i % 20)",
+                age: i % 120,
+                relevance: Double(i % 101),
+                dupCandidateOf: i % 5 == 0 ? "k0" : nil
+            )
+        }
+        measure {
+            let index = JobsPageIndex(jobs)
+            var found = 0
+            for i in stride(from: 0, to: 1_000, by: 10) {
+                if index.byKey["k\(i)"] != nil { found += 1 }
+                found += index.postingGroups.others(of: "k\(i)").isEmpty ? 0 : 1
+            }
+            XCTAssertGreaterThan(found, 0)
+        }
+    }
+
+    func testPageIndexFiveThousandRowBuildAndLookupBenchmark() {
+        let jobs = (0..<5_000).map { i in
+            richJob(
+                "k\(i)",
+                company: "Company \(i % 50)",
+                title: "Role \(i % 50)",
+                age: i % 365,
+                relevance: Double(i % 101),
+                dupCandidateOf: i % 5 == 0 ? "k0" : nil
+            )
+        }
+        measure {
+            let index = JobsPageIndex(jobs)
+            var found = 0
+            for i in stride(from: 0, to: 5_000, by: 25) {
+                if index.byKey["k\(i)"] != nil { found += 1 }
+                found += index.postingGroups.others(of: "k\(i)").isEmpty ? 0 : 1
+            }
+            XCTAssertGreaterThan(found, 0)
         }
     }
 

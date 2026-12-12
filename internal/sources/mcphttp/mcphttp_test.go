@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -423,4 +424,88 @@ func TestServerRequestWithOurIDIsSkipped(t *testing.T) {
 	if err := c.Call(context.Background(), "t", nil, &o); err != nil || len(o.Rows) != 1 {
 		t.Fatalf("rows %v, err %v", o.Rows, err)
 	}
+}
+
+func TestRateLimitedPredicateRetriesAndRecordsThrottle(t *testing.T) {
+	is429 := func(text string) bool { return strings.Contains(text, "429") }
+
+	t.Run("recovers on retry", func(t *testing.T) {
+		calls := 0
+		s := &server{callReply: func(id string, _ map[string]any) srctest.Reply {
+			calls++
+			if calls < 3 {
+				return sseReply("data: {\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"upstream status 429\"}],\"isError\":true}}\n\n")
+			}
+			return okResult(id, `{"rows":["recovered"]}`)
+		}}
+		c := open(t, s)
+		c.RateLimited = is429
+		var o out
+		if err := c.Call(context.Background(), "search_jobs", nil, &o); err != nil {
+			t.Fatalf("Call failed: %v", err)
+		}
+		if calls != 3 || len(o.Rows) != 1 || o.Rows[0] != "recovered" {
+			t.Fatalf("calls=%d rows=%v", calls, o.Rows)
+		}
+	})
+
+	t.Run("exhausts retries and records HostThrottle cooldown", func(t *testing.T) {
+		calls := 0
+		s := &server{callReply: func(id string, _ map[string]any) srctest.Reply {
+			calls++
+			return jsonReply(`{"jsonrpc":"2.0","id":` + id + `,"result":{"content":[{"type":"text","text":"upstream status 429"}],"isError":true}}`)
+		}}
+		nowT := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return nowT })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+		c, err := New(s.doer(), endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.RateLimited = is429
+		if err := c.Open(ctx); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		err = c.Call(ctx, "search_jobs", nil, &out{})
+		var rl *srcutil.RateLimitedError
+		if !errors.As(err, &rl) || !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want *srcutil.RateLimitedError", err)
+		}
+		if calls != 5 || rl.Attempts != 5 {
+			t.Fatalf("calls=%d rl.Attempts=%d, want 5", calls, rl.Attempts)
+		}
+		cd := th.Cooldowns()
+		if entry, ok := cd["mcp.example.test"]; !ok || entry.Runs != 1 {
+			t.Fatalf("cooldowns = %+v, want mcp.example.test Runs=1", cd)
+		}
+	})
+
+	t.Run("plain tool error skips retries", func(t *testing.T) {
+		calls := 0
+		s := &server{callReply: func(id string, _ map[string]any) srctest.Reply {
+			calls++
+			return jsonReply(`{"jsonrpc":"2.0","id":` + id + `,"result":{"content":[{"type":"text","text":"Job not found"}],"isError":true}}`)
+		}}
+		c := open(t, s)
+		c.RateLimited = is429
+		err := c.Call(context.Background(), "get_job_details", nil, &out{})
+		var te *ToolError
+		if !errors.As(err, &te) || calls != 1 {
+			t.Fatalf("err=%v calls=%d, want *ToolError after 1 call", err, calls)
+		}
+	})
+
+	t.Run("nil predicate does not retry", func(t *testing.T) {
+		calls := 0
+		s := &server{callReply: func(id string, _ map[string]any) srctest.Reply {
+			calls++
+			return jsonReply(`{"jsonrpc":"2.0","id":` + id + `,"result":{"content":[{"type":"text","text":"upstream status 429"}],"isError":true}}`)
+		}}
+		c := open(t, s)
+		err := c.Call(context.Background(), "search_jobs", nil, &out{})
+		var te *ToolError
+		if !errors.As(err, &te) || calls != 1 {
+			t.Fatalf("err=%v calls=%d, want *ToolError after 1 call", err, calls)
+		}
+	})
 }

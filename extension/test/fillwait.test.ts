@@ -504,7 +504,7 @@ class FakeEditable extends FakeEl {
 // field's limit is therefore left out of the field (never truncated, never written past the limit, the saved answer
 // untouched) and the field is outlined yellow with the reason, so nobody believes it was answered.
 describe("a field's character limit (maxlength)", () => {
-  const YELLOW = "#d4a017", GREEN = "#2e8b57";
+  const YELLOW = "#b45309", GREEN = "#2e8b57";
   const mkInput = (attrs: Record<string, string> = {}, tag = "input"): FakeInput => {
     const el = new FakeInput(new FakeDoc(), () => {}, tag);
     Object.assign(el.attrs, attrs);
@@ -521,7 +521,7 @@ describe("a field's character limit (maxlength)", () => {
     const long = "x".repeat(5000);
     expect(await fillWith(el, long)).toMatchObject({ filled: true, review: false });
     expect(el.value).toBe(long);
-    expect(el.style["outline"]).toContain(GREEN);
+    expect(el.style["outline"]).toBe(`2px solid ${GREEN}`);
   });
   test("a malformed or negative maxlength is no limit", async () => {
     fresh();

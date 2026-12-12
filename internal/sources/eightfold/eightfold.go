@@ -113,6 +113,11 @@ var (
 // answered: the position closed after it was listed.
 var errDetailGone = errors.New("detail is gone (HTTP 404)")
 
+// shortfall is how many rows of a counted search may be missing before the
+// listing is refused: a hundredth, at least one. A position closing mid-walk
+// shifts later rows up a page, so one is skipped; more is the listing failing.
+func shortfall(count int) int { return max(1, count/100) }
+
 // Stats counts what one List did. Every listed position is counted once, in
 // Reused, Fetched, Refreshed, Prefiltered, Deferred, Gone or Unanswered.
 type Stats struct {
@@ -135,6 +140,11 @@ type Stats struct {
 	// (srcutil.DetailMisses): a stored one was returned as stored, a new one
 	// was left for a later run like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Short is the positions the board's searches counted and did not list,
+	// within the allowance that keeps a search (shortfall), summed over its
+	// search terms and never below zero per term. Set only when List succeeds.
+	// Not in Listed: stored postings among them are protected from aging.
+	Short int `json:"short,omitempty"`
 	// V2 is set when the board was read through /api/apply/v2: its pcsx search
 	// answered 403, or its host's robots.txt disallows pcsx.
 	V2 bool `json:"v2,omitempty"`
@@ -316,18 +326,20 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	var ids []listing
 	have := map[string]bool{}
+	listedShort := 0
 	for i, term := range terms {
-		got, err := s.search(ctx, a, domain, term, b.Filters, i == 0 && !a.v2)
+		got, short, err := s.search(ctx, a, domain, term, b.Filters, i == 0 && !a.v2)
 		var denied *pcsxForbidden
 		if errors.As(err, &denied) {
 			// The site does not serve pcsx. Read the whole board through v2 from
 			// this term on; a v2 that fails too reports both.
 			a = v2API(host, pace)
-			got, err = s.searchV2(ctx, a, host, domain, term, b.Filters, denied, acc.v2)
+			got, short, err = s.searchV2(ctx, a, host, domain, term, b.Filters, denied, acc.v2)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("eightfold %q: search %q: %w", b.Token, term, err)
 		}
+		listedShort += short
 		for _, l := range got {
 			if !have[l.id] {
 				have[l.id] = true
@@ -373,6 +385,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err != nil {
 		return nil, err
 	}
+	// Set only for a board that lists: a failed one is not reconciled, so
+	// its unlisted rows age nothing.
+	st.Short = listedShort
 	return srcutil.Postings(res.Slots), nil
 }
 
@@ -519,60 +534,68 @@ func (s *source) robots(ctx context.Context, pace *srcutil.Pacer, host string) (
 // (v2Allowed, from the board's one read). Every way it can fail reports denied
 // as well, and ErrBoardNotFound, ErrTooManyPostings and the like stay reachable
 // through errors.Is.
-func (s *source) searchV2(ctx context.Context, a api, host, domain, term string, filters map[string][]string, denied *pcsxForbidden, v2Allowed bool) ([]listing, error) {
-	both := func(err error) ([]listing, error) {
-		return nil, fmt.Errorf("pcsx search: %w; v2 fallback: %w", denied.err, err)
+func (s *source) searchV2(ctx context.Context, a api, host, domain, term string, filters map[string][]string, denied *pcsxForbidden, v2Allowed bool) ([]listing, int, error) {
+	both := func(err error) ([]listing, int, error) {
+		return nil, 0, fmt.Errorf("pcsx search: %w; v2 fallback: %w", denied.err, err)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !v2Allowed {
 		return both(fmt.Errorf("not tried, robots.txt of %s disallows %s", host, v2Root))
 	}
-	got, err := s.search(ctx, a, domain, term, filters, false)
+	got, short, err := s.search(ctx, a, domain, term, filters, false)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
-			return nil, cerr
+			return nil, 0, cerr
 		}
 		return both(err)
 	}
-	return got, nil
+	return got, short, nil
 }
 
-// search pages one term to its count; a count over the cap fails first. probe
-// marks the first search of a board over pcsx: its first page answering 403
-// is a *pcsxForbidden rather than a plain error.
-func (s *source) search(ctx context.Context, a api, domain, term string, filters map[string][]string, probe bool) ([]listing, error) {
+// search pages one term to its live count using a raw cursor offset; a count or
+// distinct listing over the cap fails first. probe marks the first search of a
+// board over pcsx: its first page answering 403 is a *pcsxForbidden rather than
+// a plain error. Returns the distinct listings and any tolerated shortfall
+// (count - len(ids), never below zero).
+func (s *source) search(ctx context.Context, a api, domain, term string, filters map[string][]string, probe bool) ([]listing, int, error) {
 	var ids []listing
 	have := map[string]bool{}
-	count := -1
-	for pg := 0; pg < maxPages; pg++ {
+	count, read := 0, 0
+	ended := false
+	for pg := 0; pg < maxPages && !ended; pg++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		var sd searchData
-		if err := s.searchPage(ctx, a, searchURL(a, domain, term, filters, len(ids)), &sd); err != nil {
+		if err := s.searchPage(ctx, a, searchURL(a, domain, term, filters, read), &sd); err != nil {
 			var se *egress.StatusError
 			if probe && pg == 0 && errors.As(err, &se) && se.Code == http.StatusForbidden {
-				return nil, &pcsxForbidden{err: err}
+				return nil, 0, &pcsxForbidden{err: err}
 			}
-			return nil, err
+			return nil, 0, err
 		}
 		if sd.Count == nil || *sd.Count < 0 {
-			return nil, fmt.Errorf("%w: no result count", ErrShape)
+			return nil, 0, fmt.Errorf("%w: no result count", ErrShape)
 		}
-		if count < 0 {
-			count = *sd.Count
-			if count > MaxPostings {
-				return nil, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the location filter",
-					srcutil.ErrTooManyPostings, count, MaxPostings)
+		count = *sd.Count
+		if count > MaxPostings {
+			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the location filter",
+				srcutil.ErrTooManyPostings, count, MaxPostings)
+		}
+		if len(sd.Positions) == 0 {
+			if pg == 0 && count > 0 {
+				return nil, 0, fmt.Errorf("%w: first page is empty though search counts %d postings", ErrShape, count)
 			}
+			ended = true
+			break
 		}
 		added := 0
 		for _, p := range sd.Positions {
 			id := p.ID.String()
 			if !idRE.MatchString(id) {
-				return nil, fmt.Errorf("%w: position id %q", ErrShape, id)
+				return nil, 0, fmt.Errorf("%w: position id %q", ErrShape, id)
 			}
 			if !have[id] {
 				have[id] = true
@@ -583,17 +606,26 @@ func (s *source) search(ctx context.Context, a api, domain, term string, filters
 		if pg == 0 {
 			// A page cannot list more positions than the search counts.
 			if err := srcutil.TotalCoversRows(count, len(ids)); err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrShape, err)
+				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
-		if len(ids) >= count {
-			return ids, nil
-		}
 		if added == 0 {
-			return nil, fmt.Errorf("%w: page at %d added nothing with %d of %d read", ErrShape, len(ids), len(ids), count)
+			return nil, 0, fmt.Errorf("%w: page at %d added nothing with %d of %d read", ErrShape, read, len(ids), count)
 		}
+		if len(ids) > MaxPostings {
+			return nil, 0, fmt.Errorf("%w: search listed more than %d postings; use a narrower term or the location filter",
+				srcutil.ErrTooManyPostings, MaxPostings)
+		}
+		read += len(sd.Positions)
+		ended = read >= count
 	}
-	return nil, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
+	if !ended {
+		return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
+	}
+	if len(ids) < count-shortfall(count) {
+		return nil, 0, fmt.Errorf("%w: search counts %d postings and listed %d", ErrShape, count, len(ids))
+	}
+	return ids, max(0, count-len(ids)), nil
 }
 
 // fetchDetail reads one position's detail through a. A 404 is errDetailGone.

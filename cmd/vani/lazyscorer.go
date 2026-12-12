@@ -14,7 +14,13 @@ func (w *wired) lazyScorer() *lazyScorer {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.scorer == nil {
-		w.scorer = &lazyScorer{cfg: resume.Config{BinaryPath: w.cfg.DevPrism.Binary, PinnedToolsHash: w.cfg.DevPrism.ToolsHash}}
+		w.scorer = &lazyScorer{
+			cfg: resume.Config{
+				BinaryPath:      w.cfg.DevPrism.Binary,
+				PinnedToolsHash: w.cfg.DevPrism.ToolsHash,
+			},
+			maxWorkers: w.cfg.DevPrismWorkers(),
+		}
 	}
 	return w.scorer
 }
@@ -33,24 +39,55 @@ type scorerClient interface {
 }
 
 // lazyScorer starts DevPrism on first use, so commands that never score never
-// spawn it. A failed start is remembered for scorerRetry: retrying a broken
-// binary on every posting would only repeat the error, but a daemon must not
-// keep a transient failure for the rest of its life.
+// spawn it. When maxWorkers > 1 it delegates to a bounded resume.Pool so
+// parallel advance and rescore workers do not serialize on one stdio client.
+// A failed start is remembered for scorerRetry: retrying a broken binary on
+// every posting would only repeat the error, but a daemon must not keep a
+// transient failure for the rest of its life.
 type lazyScorer struct {
-	cfg resume.Config
+	cfg        resume.Config
+	maxWorkers int
 	// start and now are resume.Start and time.Now; tests replace them.
 	start func(context.Context, resume.Config) (scorerClient, error)
 	now   func() time.Time
 
-	mu       sync.Mutex
-	client   scorerClient
-	err      error
-	failedAt time.Time
+	mu         sync.Mutex
+	pool       *resume.Pool
+	client     scorerClient
+	pinnedHash string
+	err        error
+	failedAt   time.Time
 	// gone is set when the client's process exited and it was dropped;
 	// restartedAt is when the last such restart started, so a replacement that
 	// dies too is not restarted again within scorerRetry.
 	gone        bool
 	restartedAt time.Time
+}
+
+func (s *lazyScorer) getPool() *resume.Pool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pool == nil {
+		var startFn func(context.Context, resume.Config) (resume.PoolWorker, error)
+		if s.start != nil {
+			start := s.start
+			startFn = func(ctx context.Context, cfg resume.Config) (resume.PoolWorker, error) {
+				c, err := start(ctx, cfg)
+				if err != nil {
+					return nil, err
+				}
+				return c, nil
+			}
+		}
+		s.pool = resume.NewPool(resume.PoolConfig{
+			Client:       s.cfg,
+			MaxWorkers:   s.maxWorkers,
+			RetryBackoff: scorerRetry,
+			Start:        startFn,
+			Now:          s.now,
+		})
+	}
+	return s.pool
 }
 
 func (s *lazyScorer) get(ctx context.Context) (scorerClient, error) {
@@ -81,7 +118,11 @@ func (s *lazyScorer) get(ctx context.Context) (scorerClient, error) {
 			return c, nil
 		}
 	}
-	c, err := start(ctx, s.cfg)
+	cfg := s.cfg
+	if cfg.PinnedToolsHash == "" && s.pinnedHash != "" {
+		cfg.PinnedToolsHash = s.pinnedHash
+	}
+	c, err := start(ctx, cfg)
 	if err != nil {
 		if ctx.Err() != nil {
 			// A cancelled start says nothing about the binary; do not remember it.
@@ -89,6 +130,11 @@ func (s *lazyScorer) get(ctx context.Context) (scorerClient, error) {
 		}
 		s.err, s.failedAt = err, now()
 		return nil, fmt.Errorf("devprism: %w", err)
+	}
+	if s.pinnedHash == "" {
+		if h, ok := c.(interface{ ToolsHash() string }); ok {
+			s.pinnedHash = h.ToolsHash()
+		}
 	}
 	s.client, s.err = c, nil
 	if s.gone {
@@ -98,6 +144,9 @@ func (s *lazyScorer) get(ctx context.Context) (scorerClient, error) {
 }
 
 func (s *lazyScorer) Gap(ctx context.Context, jd, persona string) (resume.Gap, error) {
+	if s.maxWorkers > 1 {
+		return s.getPool().Gap(ctx, jd, persona)
+	}
 	c, err := s.get(ctx)
 	if err != nil {
 		return resume.Gap{}, err
@@ -108,6 +157,9 @@ func (s *lazyScorer) Gap(ctx context.Context, jd, persona string) (resume.Gap, e
 }
 
 func (s *lazyScorer) Score(ctx context.Context, jd, persona string) (resume.Score, error) {
+	if s.maxWorkers > 1 {
+		return s.getPool().Score(ctx, jd, persona)
+	}
 	c, err := s.get(ctx)
 	if err != nil {
 		return resume.Score{}, err
@@ -138,11 +190,21 @@ func (s *lazyScorer) dropIfGone(ctx context.Context, c scorerClient, err error) 
 
 func (s *lazyScorer) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.client == nil {
-		return nil
-	}
+	p := s.pool
+	s.pool = nil
 	c := s.client
 	s.client = nil // a later use starts a fresh DevPrism
-	return c.Close()
+	s.mu.Unlock()
+	var errs []error
+	if p != nil {
+		if err := p.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c != nil {
+		if err := c.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

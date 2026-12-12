@@ -113,12 +113,12 @@ describe("createFillTelemetry", () => {
     expect(r.error?.message).toBe("bad value [value] for [value]");
   });
 
-  test("a label holding a contact text the page returned is scrubbed", () => {
+  test("a label holding a contact text the page returned is withheld fail-closed", () => {
     const tel = createFillTelemetry(() => 0);
     tel.contactText("Ada Lovelace");
     tel.onField(ref("Is Ada Lovelace your name"), out({ reason: "no_match" }), 1);
     const r = tel.toReport({ trigger: "fill", exit: "done", portal: "other", scan, personal: tel.contactTexts() })!;
-    expect(r.rows[0]!.label).toBe("Is [you] your name");
+    expect(r.rows[0]).toMatchObject({ label: "", name: "", automationId: "" });
   });
 
   test("contact texts and rounds are bounded", () => {

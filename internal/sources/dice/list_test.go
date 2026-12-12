@@ -277,8 +277,8 @@ func TestRateLimitedSearch(t *testing.T) {
 	if !errors.As(err, &rl) || !errors.Is(err, srcutil.ErrRateLimited) {
 		t.Fatalf("err = %v, want a *srcutil.RateLimitedError", err)
 	}
-	if rl.Host != "mcp.dice.com" || rl.Method != "POST" || rl.Path != "/mcp" || rl.Attempts != 1 || !strings.Contains(rl.Why, "429") {
-		t.Fatalf("rate limit = %+v", rl)
+	if rl.Host != "mcp.dice.com" || rl.Method != "POST" || rl.Path != "/mcp" || rl.Attempts != 5 || f.count("search_jobs") != 5 {
+		t.Fatalf("rate limit = %+v, search calls = %d", rl, f.count("search_jobs"))
 	}
 	if rl.Status == nil || rl.Status.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %v", rl.Status)
@@ -289,6 +289,9 @@ func TestRateLimitedSearch(t *testing.T) {
 	}
 	if _, err := src(f2.doer(), nil).List(context.Background(), diceBoard("ml")); !errors.Is(err, srcutil.ErrRateLimited) {
 		t.Fatalf("rate limit exceeded err = %v, want ErrRateLimited", err)
+	}
+	if f2.count("search_jobs") != 5 {
+		t.Fatalf("search calls = %d, want 5", f2.count("search_jobs"))
 	}
 }
 
@@ -306,8 +309,117 @@ func TestRateLimitedDetail(t *testing.T) {
 	if n != 1 || st.Listed != 3 {
 		t.Fatalf("report %d times, stats %+v", n, st)
 	}
-	if f.count("get_job_details") != 1 {
-		t.Fatalf("detail calls after a rate limit: %d", f.count("get_job_details"))
+	ids := f.detailIDs()
+	if len(ids) != 5 {
+		t.Fatalf("detail calls = %d, want 5 retries on the first job", len(ids))
+	}
+	for _, id := range ids {
+		if id != guidOf(0) {
+			t.Fatalf("detail called for %s after rate limit on %s", id, guidOf(0))
+		}
+	}
+}
+
+func TestRateLimitedRecovery(t *testing.T) {
+	// Search recovers after two MCP 429 tool errors; detail recovers after one.
+	f := newFake(t, map[string][]string{"ml": guids(0, 2)})
+	searchAttempts := 0
+	f.search = func(map[string]any) (answer, bool) {
+		searchAttempts++
+		if searchAttempts <= 2 {
+			return answer{capture: "ratelimited.sse"}, true
+		}
+		return answer{}, false
+	}
+	detailAttempts := 0
+	f.detail = func(string) (answer, bool) {
+		detailAttempts++
+		if detailAttempts == 1 {
+			return answer{toolErr: "Error calling tool 'get_job_details': Too Many Requests"}, true
+		}
+		return answer{}, false
+	}
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return fixedNow })
+	ctx := srcutil.WithHostThrottle(context.Background(), th)
+	got, err := src(f.doer(), nil).List(ctx, diceBoard("ml"))
+	if err != nil {
+		t.Fatalf("List failed after recovery: %v", err)
+	}
+	if len(got) != 2 || searchAttempts != 3 || detailAttempts != 3 {
+		t.Fatalf("got %d postings, searchAttempts=%d, detailAttempts=%d", len(got), searchAttempts, detailAttempts)
+	}
+	if cd := th.Cooldowns(); len(cd) != 0 {
+		t.Fatalf("recovered board left cooldown: %+v", cd)
+	}
+}
+
+func TestRateLimitedHostThrottleAndBudget(t *testing.T) {
+	t.Run("records sawLimit after 200 initialize and respects hostBlocked", func(t *testing.T) {
+		f := newFake(t, map[string][]string{"ml": guids(0, 2)})
+		f.search = func(map[string]any) (answer, bool) { return answer{capture: "ratelimited.sse"}, true }
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return fixedNow })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+		if _, err := src(f.doer(), nil).List(ctx, diceBoard("ml")); !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want ErrRateLimited", err)
+		}
+		cd := th.Cooldowns()
+		if c, ok := cd[host]; !ok || c.Runs != 1 {
+			t.Fatalf("cooldowns = %+v, want %s with Runs=1", cd, host)
+		}
+
+		// When host is already in hostBlocked (active backoff window from prior
+		// runs), List refuses immediately without sending any HTTP request.
+		thBlocked := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			host: {Runs: 2, Last: fixedNow.Add(-time.Minute)},
+		}, func() time.Time { return fixedNow })
+		f2 := newFake(t, map[string][]string{"ml": guids(0, 2)})
+		d2 := f2.doer()
+		ctxBlocked := srcutil.WithHostThrottle(context.Background(), thBlocked)
+		if _, err := src(d2, nil).List(ctxBlocked, diceBoard("ml")); !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("blocked err = %v, want ErrRateLimited", err)
+		}
+		if len(d2.Requests()) != 0 {
+			t.Fatalf("blocked host sent %d requests, want 0", len(d2.Requests()))
+		}
+	})
+
+	t.Run("respects retry budget", func(t *testing.T) {
+		f := newFake(t, map[string][]string{"ml": guids(0, 2)})
+		f.search = func(map[string]any) (answer, bool) { return answer{capture: "ratelimited.sse"}, true }
+		ctx := srcutil.WithRetryBudget(context.Background(), 0)
+		_, err := src(f.doer(), nil).List(ctx, diceBoard("ml"))
+		var rl *srcutil.RateLimitedError
+		if !errors.As(err, &rl) || rl.Attempts != 1 || f.count("search_jobs") != 1 {
+			t.Fatalf("zero budget: err=%v calls=%d", err, f.count("search_jobs"))
+		}
+	})
+}
+
+func TestPlainToolErrorsSkipRetries(t *testing.T) {
+	// Validation error on search skips retries and returns *mcphttp.ToolError.
+	f := newFake(t, nil)
+	f.search = func(map[string]any) (answer, bool) { return answer{capture: "validation.sse"}, true }
+	_, err := src(f.doer(), nil).List(context.Background(), diceBoard("ml"))
+	var te *mcphttp.ToolError
+	if !errors.As(err, &te) || errors.Is(err, srcutil.ErrRateLimited) || f.count("search_jobs") != 1 {
+		t.Fatalf("validation err=%v calls=%d, want *mcphttp.ToolError after 1 call", err, f.count("search_jobs"))
+	}
+
+	// "Job not found" on detail skips retries and is treated as gone (errDetailGone).
+	f2 := newFake(t, map[string][]string{"ml": guids(0, 2)})
+	f2.detail = func(guid string) (answer, bool) {
+		if guid == guidOf(0) {
+			return answer{toolErr: "Job not found: " + guid}, true
+		}
+		return answer{}, false
+	}
+	var st Stats
+	got, err := src(f2.doer(), &Options{Report: func(_ sources.Board, x Stats) { st = x }}).List(context.Background(), diceBoard("ml"))
+	if err != nil {
+		t.Fatalf("List with one gone detail failed: %v", err)
+	}
+	if len(got) != 1 || st.Gone != 1 || f2.count("get_job_details") != 2 {
+		t.Fatalf("got=%d stats=%+v detail calls=%d", len(got), st, f2.count("get_job_details"))
 	}
 }
 
