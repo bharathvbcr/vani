@@ -5,12 +5,14 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/textfold"
 )
 
 // RedactedMask replaces contact shapes and owner header strings inside
@@ -27,56 +29,206 @@ const (
 // configured owner header strings inside untrusted content. Its zero value
 // redacts contact shapes only.
 type Scrubber struct {
-	ownerRE *regexp.Regexp
+	fullRE   *regexp.Regexp
+	wordRE   *regexp.Regexp
+	overflow bool
 }
 
 // NewScrubber compiles a Scrubber that redacts contact shapes and any of
-// ownerStrings (longest first, case-insensitive). Strings shorter than 3 runes
-// or longer than 300 runes are ignored so ordinary short tokens are not mangled.
-// Pipe/bullet-separated header lines are also split into segments so individual
-// header values (e.g. a name or phone segment) are matched independently.
+// ownerStrings (longest first, case-insensitive, compatibility- and
+// accent-folded). Strings shorter than 3 runes or longer than 300 runes are
+// ignored so ordinary short tokens are not mangled. Pipe/bullet-separated
+// header lines are split into segments, and multi-word segments are also split
+// into individual word tokens matched on word boundaries. If the unique pattern
+// count exceeds maxOwnerScrubItems, the Scrubber fails closed and redacts the
+// entire untrusted frame.
 func NewScrubber(ownerStrings []string) *Scrubber {
-	seen := map[string]bool{}
-	var keep []string
-	add := func(raw string) {
-		s := strings.TrimSpace(raw)
+	fullSeen := map[string]bool{}
+	var fullKeep []string
+	addFull := func(raw string) {
+		s := strings.TrimSpace(textfold.Fold(raw))
 		if n := utf8.RuneCountInString(s); n < minOwnerScrubRunes || n > maxOwnerScrubRunes {
 			return
 		}
 		key := strings.ToLower(s)
-		if seen[key] {
+		if fullSeen[key] {
 			return
 		}
-		seen[key] = true
-		keep = append(keep, s)
+		fullSeen[key] = true
+		fullKeep = append(fullKeep, s)
 	}
+
+	splitSegments := func(raw string) []string {
+		return strings.FieldsFunc(raw, func(r rune) bool {
+			return r == '|' || r == '•' || r == '·'
+		})
+	}
+
+	var segments []string
 	for _, raw := range ownerStrings {
-		add(raw)
-		for _, sep := range []string{"|", "•", "·"} {
-			if strings.Contains(raw, sep) {
-				for _, seg := range strings.Split(raw, sep) {
-					add(seg)
-				}
+		addFull(raw)
+		segs := splitSegments(raw)
+		for _, seg := range segs {
+			addFull(seg)
+		}
+		segments = append(segments, segs...)
+	}
+
+	wordSeen := map[string]bool{}
+	var wordKeep []string
+	for _, seg := range segments {
+		fields := strings.Fields(seg)
+		if len(fields) <= 1 {
+			continue
+		}
+		for _, f := range fields {
+			tok := strings.TrimFunc(textfold.Fold(f), func(r rune) bool {
+				return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+			})
+			if n := utf8.RuneCountInString(tok); n < minOwnerScrubRunes || n > maxOwnerScrubRunes {
+				continue
+			}
+			key := strings.ToLower(tok)
+			if fullSeen[key] || wordSeen[key] {
+				continue
+			}
+			wordSeen[key] = true
+			wordKeep = append(wordKeep, tok)
+		}
+	}
+
+	if len(fullKeep)+len(wordKeep) > maxOwnerScrubItems {
+		return &Scrubber{overflow: true}
+	}
+	if len(fullKeep) == 0 && len(wordKeep) == 0 {
+		return &Scrubber{}
+	}
+	return &Scrubber{
+		fullRE: compilePatterns(fullKeep),
+		wordRE: compilePatterns(wordKeep),
+	}
+}
+
+func compilePatterns(items []string) *regexp.Regexp {
+	if len(items) == 0 {
+		return nil
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if len(items[i]) != len(items[j]) {
+			return len(items[i]) > len(items[j])
+		}
+		return items[i] < items[j]
+	})
+	parts := make([]string, len(items))
+	for i, s := range items {
+		parts[i] = regexp.QuoteMeta(s)
+	}
+	return regexp.MustCompile(`(?i)` + strings.Join(parts, "|"))
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_'
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func hasOddTrailingBackslashes(s string) bool {
+	n := 0
+	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
+		n++
+	}
+	return n%2 == 1
+}
+
+// isJSONEscapeBefore reports whether s[:start] ends with a JSON escape sequence
+// (\n, \r, \t, \b, \f, or \uXXXX) so tokens immediately following escaped
+// whitespace or punctuation inside JSON payloads still match on word boundaries.
+func isJSONEscapeBefore(s string, start int) bool {
+	if start >= 2 {
+		switch s[start-1] {
+		case 'n', 'r', 't', 'b', 'f':
+			if hasOddTrailingBackslashes(s[:start-1]) {
+				return true
 			}
 		}
 	}
-	if len(keep) == 0 {
-		return &Scrubber{}
+	if start >= 6 && s[start-5] == 'u' &&
+		isHexDigit(s[start-4]) && isHexDigit(s[start-3]) &&
+		isHexDigit(s[start-2]) && isHexDigit(s[start-1]) &&
+		hasOddTrailingBackslashes(s[:start-5]) {
+		return true
 	}
-	sort.Slice(keep, func(i, j int) bool {
-		if len(keep[i]) != len(keep[j]) {
-			return len(keep[i]) > len(keep[j])
+	return false
+}
+
+func isWordBoundary(s string, start, end int) bool {
+	if start > 0 {
+		r, _ := utf8.DecodeLastRuneInString(s[:start])
+		if isWordRune(r) && !isJSONEscapeBefore(s, start) {
+			return false
 		}
-		return keep[i] < keep[j]
-	})
-	if len(keep) > maxOwnerScrubItems {
-		keep = keep[:maxOwnerScrubItems]
 	}
-	parts := make([]string, len(keep))
-	for i, s := range keep {
-		parts[i] = regexp.QuoteMeta(s)
+	if end < len(s) {
+		r, _ := utf8.DecodeRuneInString(s[end:])
+		if isWordRune(r) {
+			return false
+		}
 	}
-	return &Scrubber{ownerRE: regexp.MustCompile(`(?i)` + strings.Join(parts, "|"))}
+	return true
+}
+
+// scrubFolded matches re against compatibility- and accent-folded text and
+// replaces the corresponding original byte spans with RedactedMask.
+func scrubFolded(text string, re *regexp.Regexp, wholeWord bool) string {
+	if re == nil || text == "" {
+		return text
+	}
+	folded, starts, ends := textfold.FoldWithOffsets(text)
+	var matches [][2]int
+	if !wholeWord {
+		for _, m := range re.FindAllStringIndex(folded, -1) {
+			matches = append(matches, [2]int{m[0], m[1]})
+		}
+	} else {
+		pos := 0
+		for pos < len(folded) {
+			loc := re.FindStringIndex(folded[pos:])
+			if loc == nil {
+				break
+			}
+			start, end := pos+loc[0], pos+loc[1]
+			if isWordBoundary(folded, start, end) {
+				matches = append(matches, [2]int{start, end})
+				pos = end
+			} else {
+				_, n := utf8.DecodeRuneInString(folded[start:])
+				pos = start + n
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	last := 0
+	for _, m := range matches {
+		origStart := starts[m[0]]
+		origEnd := ends[m[1]-1]
+		if origStart < last {
+			origStart = last
+		}
+		if origEnd <= origStart {
+			continue
+		}
+		out.WriteString(text[last:origStart])
+		out.WriteString(RedactedMask)
+		last = origEnd
+	}
+	out.WriteString(text[last:])
+	return out.String()
 }
 
 // Scrub redacts contact shapes and owner header strings from untrusted text.
@@ -85,12 +237,16 @@ func (s *Scrubber) Scrub(text string) string {
 	if text == "" {
 		return text
 	}
+	if s != nil && s.overflow {
+		return RedactedMask
+	}
 	// Contacts first: an owner string can be part of a contact (a header domain such as
 	// "ada.dev"), and replacing it first would leave "jordan.rivera@[redacted]", which the
 	// contact shapes no longer match, so the identifying local part would reach the model.
 	text = fieldtriage.ScrubContacts(text, RedactedMask)
-	if s != nil && s.ownerRE != nil {
-		text = s.ownerRE.ReplaceAllLiteralString(text, RedactedMask)
+	if s != nil && (s.fullRE != nil || s.wordRE != nil) {
+		text = scrubFolded(text, s.fullRE, false)
+		text = scrubFolded(text, s.wordRE, true)
 		// An owner replacement can join neighbouring text into a new contact shape.
 		text = fieldtriage.ScrubContacts(text, RedactedMask)
 	}

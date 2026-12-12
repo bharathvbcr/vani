@@ -2,6 +2,7 @@ package llmbackend
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -200,5 +201,77 @@ func TestScrubRedactsWholeContactWhenOwnerStringOverlapsIt(t *testing.T) {
 	frame := BeginMarker + "contact jordan.rivera@ada.dev" + EndMarker
 	if got := s.ScrubFrames(frame); strings.Contains(got, "jordan.rivera") {
 		t.Errorf("ScrubFrames leaked the local part: %q", got)
+	}
+}
+
+func TestScrubberSplitsMultiWordOwnerStringsOnWordBoundaries(t *testing.T) {
+	sc := NewScrubber([]string{"Ada Lovelace", "Al Bo"}) // "Al" and "Bo" are < minOwnerScrubRunes
+	in := `{"note":"Thanks, Ada! Also Lovelace was here.\nAda on newline,\tLovelace on tab, \u003eAda after html. Adaptable metadata, nAda, and ada_key stay intact; al and bo separately too, but Al Bo together goes."}`
+	got := sc.Scrub(in)
+
+	for _, forbidden := range []string{"Ada!", `\nAda`, `\tLovelace`, `\u003eAda`, "Lovelace", "Al Bo"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("Scrub left owner token %q in output: %q", forbidden, got)
+		}
+	}
+	for _, kept := range []string{"Adaptable", "metadata", "nAda", "ada_key", "al and bo separately", RedactedMask} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("Scrub corrupted non-matching word %q in output: %q", kept, got)
+		}
+	}
+	if again := sc.Scrub(got); again != got {
+		t.Errorf("Scrub not idempotent:\nfirst:  %q\nsecond: %q", got, again)
+	}
+}
+
+func TestScrubberFoldsUnicodeAndAccentsPreservingOffsets(t *testing.T) {
+	sc := NewScrubber([]string{"José García", "Ada Lovelace"})
+	// Includes precomposed accents, NFD combining marks, fullwidth ASCII, and mathematical bold.
+	in := "Hello Jos\u00e9, Jose\u0301, Garc\u00eda, Garci\u0301a, \uFF21\uFF44\uFF41, and \U0001D40B\U0001D428\U0001D42F\U0001D41E\U0001D425\U0001D41A\U0001D41C\U0001D41E. Keep café and 東京."
+	got := sc.Scrub(in)
+
+	for _, forbidden := range []string{"Jos", "Garc", "\uFF21", "\U0001D40B", "\u0301"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("Scrub left folded owner variant %q in output: %q", forbidden, got)
+		}
+	}
+	for _, kept := range []string{"Hello ", "Keep café and 東京.", RedactedMask} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("Scrub corrupted surrounding UTF-8 text %q in output: %q", kept, got)
+		}
+	}
+	if again := sc.Scrub(got); again != got {
+		t.Errorf("Scrub not idempotent:\nfirst:  %q\nsecond: %q", got, again)
+	}
+}
+
+func TestScrubberOverflowFailsClosed(t *testing.T) {
+	owners := make([]string, maxOwnerScrubItems+1)
+	for i := range owners {
+		owners[i] = fmt.Sprintf("owneritem%03d", i)
+	}
+	sc := NewScrubber(owners)
+
+	if got := sc.Scrub(""); got != "" {
+		t.Errorf("Scrub empty on overflow = %q, want empty", got)
+	}
+	got := sc.Scrub("arbitrary untrusted text with owneritem064")
+	if got != RedactedMask {
+		t.Errorf("Scrub on overflow = %q, want %q", got, RedactedMask)
+	}
+	if again := sc.Scrub(got); again != got {
+		t.Errorf("Scrub on overflow not idempotent: %q then %q", got, again)
+	}
+
+	trustedHead := "Trusted instructions.\n"
+	trustedTail := "\nTrusted footer."
+	framed := trustedHead + BeginMarker + "\nSecret owneritem064 and everything else\n" + EndMarker + trustedTail
+	scrubbed := sc.ScrubFrames(framed)
+	want := trustedHead + BeginMarker + RedactedMask + EndMarker + trustedTail
+	if scrubbed != want {
+		t.Errorf("ScrubFrames on overflow:\ngot:  %q\nwant: %q", scrubbed, want)
+	}
+	if again := sc.ScrubFrames(scrubbed); again != scrubbed {
+		t.Errorf("ScrubFrames on overflow not idempotent: %q then %q", scrubbed, again)
 	}
 }
