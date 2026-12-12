@@ -269,7 +269,11 @@ func TestScoredStratumRegressionFailsBeats(t *testing.T) {
 		dropped[i].Source, dropped[i].PSelect = "dropped:title:role_fit", 0.5
 	}
 	items := append(scored, dropped...)
-	res, err := Fit(items, base, Options{Seed: 1})
+	// Pool sizes in proportion to the draws (equal inclusion probability), so
+	// the post-stratified weights let the larger dropped pool carry the pooled
+	// accuracy, as the audit's oversampled dropped stratum does on live data.
+	pools := map[string]int{eval.CellKept: 150, "dropped:title:role_fit": 600}
+	res, err := Fit(items, base, Options{Seed: 1, PoolCounts: pools})
 	if err != nil {
 		t.Fatal(err)
 	}
