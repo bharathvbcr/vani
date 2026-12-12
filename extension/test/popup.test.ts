@@ -132,6 +132,28 @@ describe("popup.html home page UI and UX structure", () => {
     // Fill options is present in the form view
     expect(fillOptionsPos).toBeGreaterThan(meterCardPos);
   });
+
+  test("live regions, toast cleanup, and dynamic decorative emojis follow a11y requirements", () => {
+    const popupTsPath = join(import.meta.dir, "../src/popup.ts");
+    const ts = readFileSync(popupTsPath, "utf-8");
+
+    // #toast and #basic-status declare atomic polite status live regions
+    expect(html).toContain('id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"');
+    expect(html).toContain('id="basic-status" class="muted" role="status" aria-live="polite" aria-atomic="true"');
+
+    // toast() clears textContent on hide so repeated messages re-announce
+    const toastFn = ts.slice(ts.indexOf("function toast("), ts.indexOf("function flashCopied("));
+    expect(toastFn).toContain('el.textContent = ""');
+    expect(toastFn).toContain("requestAnimationFrame");
+
+    // Dynamic decorative emojis are rendered inside aria-hidden="true" spans via iconSpan()
+    expect(ts).toContain('function iconSpan(symbol: string)');
+    expect(ts).toContain('s.setAttribute("aria-hidden", "true")');
+    for (const emoji of ["🏢", "🌐", "🏡", "📍", "💰", "⛔", "❌", "⚠️"]) {
+      expect(ts).toContain(`"${emoji}"`);
+    }
+    expect(ts).not.toMatch(/textContent\s*=\s*`[^`]*\p{Extended_Pictographic}/u);
+  });
 });
 
 describe("a scraped job's link in the popup", () => {
