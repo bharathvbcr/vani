@@ -861,15 +861,12 @@ private struct ActiveFiltersBar: View {
                     ForEach(filterChips) { chip in
                         HStack(spacing: 4) {
                             Text(chip.label)
-                            Button {
+                            AccessibleIconButton("Remove filter: \(chip.label)", systemImage: "xmark") {
                                 chip.remove()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 8, weight: .bold))
                             }
+                            .font(.system(size: 8, weight: .bold))
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
-                            .help("Remove filter: \(chip.label)")
                         }
                         .font(.caption)
                         .padding(.horizontal, 7)
@@ -1362,8 +1359,10 @@ private struct JobList: View {
             Spacer()
             if let ledger = page.ledger {
                 // A count vani did not send is unknown, not zero postings.
+                let ledgerLabel = page.records.map { "Reading \(ledger) (\($0) postings)" } ?? "Reading \(ledger)"
                 Image(systemName: "externaldrive")
-                    .help(page.records.map { "Reading \(ledger) (\($0) postings)" } ?? "Reading \(ledger)")
+                    .accessibilityLabel(ledgerLabel)
+                    .help(ledgerLabel)
             }
         }
         .font(.caption)
@@ -1672,7 +1671,6 @@ private struct JobDetailContent: View {
     @Environment(JobsModel.self) private var jobs
     let job: Job
     @State private var copiedDetails = false
-    @State private var copiedTitle = false
     // While the note has focus, ⌘⌫ and ⌘S belong to the note, not to Hide and Save.
     @State private var noteFocused = false
     /// Tracks whether the header card has scrolled out of view without redrawing this view.
@@ -1806,21 +1804,7 @@ private struct JobDetailContent: View {
                 Text(verbatim: job.title)
                     .font(.title2.bold())
                     .textSelection(.enabled)
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(job.title, forType: .string)
-                    copiedTitle = true
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(1500))
-                        copiedTitle = false
-                    }
-                } label: {
-                    Image(systemName: copiedTitle ? "checkmark" : "doc.on.doc")
-                        .foregroundStyle(copiedTitle ? .green : .secondary)
-                }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .help("Copy job title")
+                AccessibleCopyButton("Copy job title", text: job.title)
             }
             Text(verbatim: [job.company, job.whereLabel ?? "", job.department ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                 .foregroundStyle(.secondary)
@@ -1914,6 +1898,8 @@ private struct JobDetailContent: View {
             }
             .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityLabel("More actions")
+            .accessibilityValue(copiedDetails ? "Copied details" : "")
             .help("More: Hide (⌘⌫), Copy Details (⇧⌘C), Copy Title, Description or Link, Share")
         }
         .controlSize(.large)
@@ -1982,6 +1968,7 @@ private struct JobDetailContent: View {
         }
         .buttonStyle(.bordered)
         .tint(active ? JobBadge.tint(for: mark) : nil)
+        .accessibilitySelectable(active)
     }
 
     /// Relevance, priority and freshness, with what each rests on.
