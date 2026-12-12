@@ -275,7 +275,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 
 		switch {
 		case !known:
-			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
 			var orig posting.Key
 			if o, why, ok := twinOf(p, now, idx, rc.protected); ok {
@@ -337,10 +337,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			ann := clearMissMarks(staleAnnotations(rec.Annotations))
 			ann[DescHashKey] = hash
 			ann[DiedFromKey] = ""
-			if rec.Annotations[ScrapeSeenAtKey] != "" {
-				ann[ScrapeSeenAtKey] = ""
-			}
-			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: ann, Reason: "changed"}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
@@ -371,6 +368,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				break
 			}
 			e.Annotations = clearMissMarks(e.Annotations)
+			if e.Status != posting.Dropped {
+				e.SeenAt = now
+			}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -388,10 +388,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				st = from
 			}
 			ann := clearMissMarks(map[string]string{DescHashKey: hash, DiedFromKey: ""})
-			if rec.Annotations[ScrapeSeenAtKey] != "" {
-				ann[ScrapeSeenAtKey] = ""
-			}
-			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: st, Posting: &relist,
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: st, Posting: &relist,
 				Annotations: ann, Reason: "reappeared"}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
@@ -414,6 +411,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			// The ledger takes an equal stamp (validate checks only that it is set).
 			e := ledger.Event{V: ledger.SchemaVersion, At: rec.LastEvent, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
+			if rec.Status != posting.Dropped {
+				e.SeenAt = now
+			}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -423,7 +423,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			// (so the digest shows it) and keeps its status and annotations.
 			// A dropped posting is shown nowhere and gets no event: its last
 			// event dates the drop the digest footer counts.
-			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "re-rendered"}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
@@ -434,7 +434,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			// stored posting takes it so the advance order can rank it by
 			// freshness. Status and annotations stay. A stored date is never
 			// moved, as relative phrases drift a day between runs.
-			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "re-dated"}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
@@ -447,11 +447,8 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			// does. The title stays, being what triage and the title rules
 			// read; a title-only change waits for the text to change.
 			relist.Title = rec.Posting.Title
-			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
-			if rec.Annotations[ScrapeSeenAtKey] != "" {
-				e.Annotations = map[string]string{ScrapeSeenAtKey: ""}
-			}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -463,8 +460,8 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			// immediate re-folds stay idempotent.
 			seenAt, ok := scrapeSighting(rec, now)
 			if !ok || !now.Before(seenAt.Add(OrdinaryHold)) {
-				e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status,
-					Annotations: map[string]string{ScrapeSeenAtKey: stampOf(now)}, Reason: "re-scraped"}
+				e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: rec.Status,
+					Reason: "re-scraped"}
 				if err := l.Append(ctx, e); err != nil {
 					return s, err
 				}
@@ -505,6 +502,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 func reappearedEvent(rec ledger.Record, relist posting.Posting, hash string, rendered bool, now time.Time) ledger.Event {
 	e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: rec.Key, Status: rec.Status, Posting: &relist,
 		Annotations: clearMissMarks(nil), Reason: "reappeared"}
+	if rec.Status != posting.Dropped {
+		e.SeenAt = now
+	}
 	if rendered {
 		e.Annotations[DescHashKey] = hash
 	}

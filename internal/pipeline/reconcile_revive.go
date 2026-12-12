@@ -230,7 +230,7 @@ func reviveEvent(rec ledger.Record, p posting.Posting, hash string, now time.Tim
 			ann[DuplicateFromKey] = string(posting.Live)
 		}
 	}
-	e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: rec.Key, Status: st, Posting: &p, Annotations: ann}
+	e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: rec.Key, Status: st, Posting: &p, Annotations: ann}
 	gone := rec.Annotations[DuplicateOfKey]
 	if gone != "" {
 		e.Reason = "survivor " + gone + " gone: revived"

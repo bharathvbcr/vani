@@ -1,7 +1,9 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
+	"encoding/gob"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -555,5 +557,72 @@ func TestBodyFingerprintAgreesAcrossDecodes(t *testing.T) {
 		if got, want := BodyFingerprint([]byte(line[start:end])), bodyFingerprintOf(d); got != want {
 			t.Errorf("%q: cut %x, decoded %x", d, got, want)
 		}
+	}
+}
+
+// A cached gob checkpoint with checkpointFormat = 1 (written before Record.LastSeenAt
+// existed) is skipped on OpenReader and safely refolded from events.jsonl with
+// LastSeenAt populated; saving a format-2 checkpoint preserves LastSeenAt.
+func TestCheckpointFormatV1InvalidatedAndRebuiltWithLastSeenAt(t *testing.T) {
+	dir := t.TempDir()
+	f := mustOpen(t, dir)
+	ctx := context.Background()
+	seenAt := t0
+	deferAt := t0.Add(31 * 24 * time.Hour)
+
+	e1 := postEv("pg:ext-scrape:ck", posting.Live, seenAt, "Engineer", "body")
+	e1.SeenAt = seenAt
+	e2 := ev("pg:ext-scrape:ck", posting.Live, deferAt)
+	for _, e := range []Event{e1, e2} {
+		if err := f.Append(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ckPath := filepath.Join(t.TempDir(), "ledger.ckpt")
+	// Write a legacy format-1 checkpoint (empty LastSeenAt).
+	legacy := checkpointFile{Format: 1, Schema: SchemaVersion}
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicfile.Write(ckPath, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := OpenReader(dir, ReaderOptions{Checkpoint: ckPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := r.Info()
+	if !strings.Contains(info.Checkpoint, "format 1") {
+		t.Fatalf("expected format-1 checkpoint to be skipped, got %q", info.Checkpoint)
+	}
+	snap := r.Snapshot()
+	if len(snap.Records) != 1 || !snap.Records[0].LastSeenAt.Equal(seenAt) || !snap.Records[0].LastEvent.Equal(deferAt) {
+		t.Fatalf("refolded record = %+v, want LastSeenAt=%v LastEvent=%v", snap.Records, seenAt, deferAt)
+	}
+	if err := r.SaveCheckpoint(); err != nil {
+		t.Fatalf("SaveCheckpoint: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening with the format-2 checkpoint uses it and preserves LastSeenAt.
+	r2, err := OpenReader(dir, ReaderOptions{Checkpoint: ckPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	if got := r2.Info().Checkpoint; got != "loaded" {
+		t.Fatalf("format-2 checkpoint status = %q, want loaded", got)
+	}
+	snap2 := r2.Snapshot()
+	if len(snap2.Records) != 1 || !snap2.Records[0].LastSeenAt.Equal(seenAt) || !snap2.Records[0].LastEvent.Equal(deferAt) {
+		t.Fatalf("checkpoint-loaded record = %+v, want LastSeenAt=%v LastEvent=%v", snap2.Records, seenAt, deferAt)
 	}
 }

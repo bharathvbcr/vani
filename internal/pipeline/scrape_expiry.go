@@ -33,10 +33,9 @@ const (
 	MinScrapeExpiry = 24 * time.Hour
 	// MaxScrapeExpiry bounds MaxAge from above.
 	MaxScrapeExpiry = 365 * 24 * time.Hour
-	// ScrapeSeenAtKey stamps the latest sighting of a pg:*-scrape:* posting
-	// (RFC 3339, UTC) when refreshed by a re-scrape or preserved across an
-	// unwitnessed-gap deferral event.
-	ScrapeSeenAtKey = "scrape_seen_at"
+	// ScrapeSeenAtKey is the legacy annotation that stamped a pg:*-scrape:*
+	// posting's latest sighting before Record.LastSeenAt existed.
+	ScrapeSeenAtKey = ledger.AnnScrapeSeenAt
 )
 
 // ScrapeExpiryOptions tunes ExpireScrapes.
@@ -65,17 +64,24 @@ type ScrapeExpiryReport struct {
 }
 
 // scrapeSighting returns the latest trusted sighting timestamp of r at now.
-// When ScrapeSeenAtKey is set, it is validated with readStamp (rejecting
-// malformed, ahead-of-clock, or pre-FirstSeen stamps). Otherwise it falls back
-// to r.LastEvent (or r.FirstSeen if LastEvent is zero), rejecting stamps more
-// than MaxStampAhead past now.
+// It prefers r.LastSeenAt, falling back to ScrapeSeenAtKey, r.LastEvent, or
+// r.FirstSeen for legacy records, and rejects malformed legacy stamps or
+// timestamps more than MaxStampAhead past now.
 func scrapeSighting(r ledger.Record, now time.Time) (time.Time, bool) {
-	if r.Annotations[ScrapeSeenAtKey] != "" {
-		return readStamp(r, ScrapeSeenAtKey, now)
+	if v := r.Annotations[ScrapeSeenAtKey]; v != "" {
+		if _, err := time.Parse(time.RFC3339Nano, v); err != nil {
+			return time.Time{}, false
+		}
 	}
-	t := r.LastEvent
+	t := r.LastSeenAt
 	if t.IsZero() {
-		t = r.FirstSeen
+		if r.Annotations[ScrapeSeenAtKey] != "" {
+			return readStamp(r, ScrapeSeenAtKey, now)
+		}
+		t = r.LastEvent
+		if t.IsZero() {
+			t = r.FirstSeen
+		}
 	}
 	if t.IsZero() || t.After(now.Add(MaxStampAhead)) {
 		return time.Time{}, false
@@ -186,11 +192,10 @@ func ExpireScrapes(ctx context.Context, l ledger.Ledger, now time.Time, opt Scra
 		gap := now.Sub(r.LastEvent)
 		if !r.LastEvent.IsZero() && gap > ClockWindow {
 			evs = append(evs, ledger.Event{
-				V:           ledger.SchemaVersion,
-				At:          now,
-				Key:         r.Key,
-				Status:      r.Status,
-				Annotations: map[string]string{ScrapeSeenAtKey: stampOf(seenAt)},
+				V:      ledger.SchemaVersion,
+				At:     now,
+				Key:    r.Key,
+				Status: r.Status,
 				Reason: fmt.Sprintf("scrape unrefreshed for %s, held one more read: %s since its last event is more than the %s the rule takes on trust",
 					formatDays(maxAge), gap.Round(time.Hour), ClockWindow),
 			})

@@ -289,3 +289,272 @@ func TestExpireScrapesRejectsOutOfRangeMaxAge(t *testing.T) {
 		}
 	}
 }
+
+// A 31-day-old scrape deferred by ExpireScrapes updates LastEvent to now for
+// ClockWindow tracking while keeping LastSeenAt at its original sighting, so
+// SurfaceVisibility keeps it in VisibilityPartialStale.
+func TestExpireScrapesDeferralKeepsVisibilityPartialStale(t *testing.T) {
+	l := openLedger(t)
+	rc := NewReconciler(l)
+	b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5001", "Staff Engineer")
+
+	if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+		t.Fatal(err)
+	}
+	day31 := t0.Add(31 * 24 * time.Hour)
+	rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deferred != 1 || rep.Expired != 0 {
+		t.Fatalf("day 31: %+v, want Deferred=1 Expired=0", rep)
+	}
+	r := rec(t, l, p.Key)
+	if !r.LastEvent.Equal(day31) {
+		t.Fatalf("LastEvent = %v, want %v", r.LastEvent, day31)
+	}
+	if !r.LastSeenAt.Equal(t0) {
+		t.Fatalf("LastSeenAt = %v, want original sighting %v", r.LastSeenAt, t0)
+	}
+	if r.Annotations[ScrapeSeenAtKey] != "" {
+		t.Fatalf("deferral should not write %s annotation, got %q", ScrapeSeenAtKey, r.Annotations[ScrapeSeenAtKey])
+	}
+	if got := SurfaceVisibility(r, VisibilityOptions{Now: day31}); got != VisibilityPartialStale {
+		t.Fatalf("SurfaceVisibility after deferral = %q, want %q", got, VisibilityPartialStale)
+	}
+}
+
+// A future-dated LastSeenAt fails safe in ExpireScrapes (never expired or deferred).
+func TestExpireScrapesFutureLastSeenAtFailsSafe(t *testing.T) {
+	l := openLedger(t)
+	_, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5002", "Future Seen Role")
+	day31 := t0.Add(31 * 24 * time.Hour)
+	future := day31.Add(MaxStampAhead + time.Hour)
+
+	if err := l.Append(ctx, ledger.Event{
+		V: ledger.SchemaVersion, At: t0, SeenAt: future, Key: p.Key, Status: posting.Live, Posting: &p,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Expired != 0 || rep.Deferred != 0 {
+		t.Fatalf("future LastSeenAt: %+v, want Expired=0 Deferred=0", rep)
+	}
+	wantLive(t, l, p.Key)
+}
+
+// Re-scraping an open posting through keptEvent, restore, rendered, or re-dated
+// updates LastSeenAt to now and extends both SurfaceVisibility and 30-day expiry.
+func TestReconcileSightingBranchesUpdateLastSeenAt(t *testing.T) {
+	longDesc := strings.Repeat("build reliable distributed systems with clean interfaces and strong observability across teams ", 5)
+
+	t.Run("keptEvent", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6001", "Backend Engineer")
+		p.Description = longDesc
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+		// Add triage annotation so keepAcrossEdit is eligible.
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: p.Key, Status: posting.Triaged,
+			Annotations: map[string]string{"triage.role_fit": "strong_fit"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		day20 := t0.Add(20 * 24 * time.Hour)
+		pEdit := p
+		pEdit.Description = longDesc + "extra"
+		rc = NewReconciler(l)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{pEdit}, day20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Kept != 1 {
+			t.Fatalf("summary = %+v, want Kept=1", s)
+		}
+		r := rec(t, l, p.Key)
+		if !r.LastSeenAt.Equal(day20) {
+			t.Fatalf("LastSeenAt = %v, want %v", r.LastSeenAt, day20)
+		}
+		day31 := t0.Add(31 * 24 * time.Hour)
+		if got := SurfaceVisibility(r, VisibilityOptions{Now: day31}); got != VisibleOK {
+			t.Fatalf("SurfaceVisibility day 31 = %q, want VisibleOK", got)
+		}
+		if rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{}); err != nil || rep.Expired != 0 || rep.Deferred != 0 {
+			t.Fatalf("ExpireScrapes day 31 = %+v %v, want fresh", rep, err)
+		}
+	})
+
+	t.Run("rendered", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6002", "Platform Engineer")
+		p.Description = "Build cloud infrastructure."
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+
+		day20 := t0.Add(20 * 24 * time.Hour)
+		pRendered := p
+		pRendered.Description = "Compensation: $180,000 - $210,000 USD\n\nBuild cloud infrastructure."
+		rc = NewReconciler(l)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{pRendered}, day20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Rerendered != 1 {
+			t.Fatalf("summary = %+v, want Rerendered=1", s)
+		}
+		r := rec(t, l, p.Key)
+		if !r.LastSeenAt.Equal(day20) {
+			t.Fatalf("LastSeenAt = %v, want %v", r.LastSeenAt, day20)
+		}
+		day31 := t0.Add(31 * 24 * time.Hour)
+		if got := SurfaceVisibility(r, VisibilityOptions{Now: day31}); got != VisibleOK {
+			t.Fatalf("SurfaceVisibility day 31 = %q, want VisibleOK", got)
+		}
+		if rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{}); err != nil || rep.Expired != 0 || rep.Deferred != 0 {
+			t.Fatalf("ExpireScrapes day 31 = %+v %v, want fresh", rep, err)
+		}
+	})
+
+	t.Run("re_dated", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6003", "Infra Engineer")
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+
+		day20 := t0.Add(20 * 24 * time.Hour)
+		pDated := p
+		pDated.PostedAt = t0.Add(-24 * time.Hour)
+		rc = NewReconciler(l)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{pDated}, day20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Redated != 1 {
+			t.Fatalf("summary = %+v, want Redated=1", s)
+		}
+		r := rec(t, l, p.Key)
+		if !r.LastSeenAt.Equal(day20) {
+			t.Fatalf("LastSeenAt = %v, want %v", r.LastSeenAt, day20)
+		}
+		day31 := t0.Add(31 * 24 * time.Hour)
+		if got := SurfaceVisibility(r, VisibilityOptions{Now: day31}); got != VisibleOK {
+			t.Fatalf("SurfaceVisibility day 31 = %q, want VisibleOK", got)
+		}
+		if rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{}); err != nil || rep.Expired != 0 || rep.Deferred != 0 {
+			t.Fatalf("ExpireScrapes day 31 = %+v %v, want fresh", rep, err)
+		}
+	})
+
+	t.Run("restore_open_and_dropped", func(t *testing.T) {
+		b, pOpen := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6004", "Open Evicted Role")
+		_, pDrop := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/6005", "Dropped Evicted Role")
+		openHash := pOpen.DescriptionHash()
+		dropHash := pDrop.DescriptionHash()
+
+		// Use an in-memory stub ledger that returns BodyEvicted=true on Get (simulating
+		// an unreadable evicted body) so reconcileIn takes the restore branch.
+		stub := &evictedLedger{
+			recs: map[posting.Key]ledger.Record{
+				pOpen.Key: {
+					Key: pOpen.Key, Status: posting.Live, BodyEvicted: true,
+					FirstSeen: t0, LastEvent: t0, LastSeenAt: t0,
+					Posting:     posting.Posting{Key: pOpen.Key, ATS: pOpen.ATS, Company: pOpen.Company, Title: pOpen.Title, Location: pOpen.Location, URL: pOpen.URL},
+					Annotations: map[string]string{DescHashKey: openHash},
+				},
+				pDrop.Key: {
+					Key: pDrop.Key, Status: posting.Dropped, BodyEvicted: true,
+					FirstSeen: t0, LastEvent: t0, LastSeenAt: t0,
+					Posting:     posting.Posting{Key: pDrop.Key, ATS: pDrop.ATS, Company: pDrop.Company, Title: pDrop.Title, Location: pDrop.Location, URL: pDrop.URL},
+					Annotations: map[string]string{DescHashKey: dropHash},
+				},
+			},
+		}
+
+		day20 := t0.Add(20 * 24 * time.Hour)
+		rc := NewReconciler(stub)
+		s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{pOpen, pDrop}, day20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Refreshed != 2 {
+			t.Fatalf("summary = %+v, want Refreshed=2", s)
+		}
+
+		rOpen, _ := stub.Get(pOpen.Key)
+		if !rOpen.LastEvent.Equal(t0) {
+			t.Fatalf("open restore LastEvent = %v, want unchanged %v", rOpen.LastEvent, t0)
+		}
+		if !rOpen.LastSeenAt.Equal(day20) {
+			t.Fatalf("open restore LastSeenAt = %v, want %v", rOpen.LastSeenAt, day20)
+		}
+		day31 := t0.Add(31 * 24 * time.Hour)
+		if got := SurfaceVisibility(rOpen, VisibilityOptions{Now: day31}); got != VisibleOK {
+			t.Fatalf("SurfaceVisibility day 31 = %q, want VisibleOK", got)
+		}
+		if rep, err := ExpireScrapes(ctx, stub, day31, ScrapeExpiryOptions{}); err != nil || rep.Expired != 0 || rep.Deferred != 0 {
+			t.Fatalf("ExpireScrapes day 31 = %+v %v, want fresh", rep, err)
+		}
+
+		// Dropped record must keep its original drop date (At == t0) and not gain SeenAt.
+		rDrop, _ := stub.Get(pDrop.Key)
+		if !rDrop.LastEvent.Equal(t0) {
+			t.Fatalf("dropped restore LastEvent = %v, want unchanged drop date %v", rDrop.LastEvent, t0)
+		}
+	})
+}
+
+type evictedLedger struct {
+	recs map[posting.Key]ledger.Record
+}
+
+func (m *evictedLedger) Append(_ context.Context, e ledger.Event) error {
+	r := m.recs[e.Key]
+	r.LastEvent = e.At
+	r.Status = e.Status
+	if !e.SeenAt.IsZero() {
+		r.LastSeenAt = e.SeenAt
+	} else if e.Posting != nil {
+		r.LastSeenAt = e.At
+	}
+	if e.Posting != nil {
+		r.Posting = *e.Posting
+		r.BodyEvicted = false
+	}
+	m.recs[e.Key] = r
+	return nil
+}
+
+func (m *evictedLedger) AppendBatch(ctx context.Context, evs []ledger.Event) error {
+	for _, e := range evs {
+		if err := m.Append(ctx, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *evictedLedger) Get(k posting.Key) (ledger.Record, bool) {
+	r, ok := m.recs[k]
+	return r, ok
+}
+
+func (m *evictedLedger) All() []ledger.Record {
+	out := make([]ledger.Record, 0, len(m.recs))
+	for _, r := range m.recs {
+		out = append(out, r)
+	}
+	return out
+}
+
+func (m *evictedLedger) Close() error { return nil }

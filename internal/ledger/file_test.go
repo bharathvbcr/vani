@@ -328,3 +328,122 @@ func TestConcurrentAppends(t *testing.T) {
 		t.Fatal("replay of concurrently written file differs from live state")
 	}
 }
+
+func TestLastSeenAtFoldAndLegacyReplay(t *testing.T) {
+	t.Run("seen_at_and_non_sighting_events", func(t *testing.T) {
+		dir := t.TempDir()
+		f := mustOpen(t, dir)
+		ctx := context.Background()
+
+		p := posting.Posting{Key: "pg:ext-scrape:1", Title: "Staff Engineer"}
+		e1 := ev("pg:ext-scrape:1", posting.Live, t0)
+		e1.SeenAt = t0
+		e1.Posting = &p
+		// Internal mutation (triage/deferral) with zero SeenAt advances LastEvent only.
+		t1 := t0.Add(31 * 24 * time.Hour)
+		e2 := ev("pg:ext-scrape:1", posting.Triaged, t1)
+		e2.Annotations = map[string]string{"triage.role_fit": "strong_fit"}
+
+		for _, e := range []Event{e1, e2} {
+			if err := f.Append(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r, ok := f.Get("pg:ext-scrape:1")
+		if !ok {
+			t.Fatal("missing record")
+		}
+		if !r.LastEvent.Equal(t1) || !r.LastSeenAt.Equal(t0) {
+			t.Fatalf("LastEvent=%v LastSeenAt=%v, want %v and %v", r.LastEvent, r.LastSeenAt, t1, t0)
+		}
+		// Non-sighting event must omit seen_at from JSONL.
+		raw, err := os.ReadFile(filepath.Join(dir, eventsName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("got %d lines, want 2", len(lines))
+		}
+		if !strings.Contains(lines[0], `"seen_at"`) {
+			t.Fatalf("sighting line missing seen_at: %s", lines[0])
+		}
+		if strings.Contains(lines[1], `"seen_at"`) {
+			t.Fatalf("non-sighting line should omit seen_at: %s", lines[1])
+		}
+
+		// Re-sighting advances LastSeenAt.
+		t2 := t1.Add(24 * time.Hour)
+		e3 := ev("pg:ext-scrape:1", posting.Triaged, t2)
+		e3.SeenAt = t2
+		if err := f.Append(ctx, e3); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		g := mustOpen(t, dir)
+		defer g.Close()
+		r, _ = g.Get("pg:ext-scrape:1")
+		if !r.LastSeenAt.Equal(t2) || !r.LastEvent.Equal(t2) {
+			t.Fatalf("after reopen: LastEvent=%v LastSeenAt=%v, want %v", r.LastEvent, r.LastSeenAt, t2)
+		}
+	})
+
+	t.Run("legacy_jsonl_replay_seeds_last_seen_at", func(t *testing.T) {
+		dir := t.TempDir()
+		t1 := t0.Add(10 * 24 * time.Hour)
+		t2 := t0.Add(41 * 24 * time.Hour)
+		legacy := strings.Join([]string{
+			// Legacy initial sighting: Posting set, no seen_at.
+			fmt.Sprintf(`{"v":1,"at":%q,"key":"pg:ext-scrape:legacy","status":"live","posting":{"key":"pg:ext-scrape:legacy","title":"Engineer"}}`, t0.Format(time.RFC3339Nano)),
+			// Legacy internal event: no posting, no seen_at -> LastSeenAt stays t0.
+			fmt.Sprintf(`{"v":1,"at":%q,"key":"pg:ext-scrape:legacy","status":"digested"}`, t0.Add(time.Hour).Format(time.RFC3339Nano)),
+			// Legacy re-scrape: scrape_seen_at annotation advances LastSeenAt to t1.
+			fmt.Sprintf(`{"v":1,"at":%q,"key":"pg:ext-scrape:legacy","status":"digested","annotations":{"%s":%q}}`, t1.Format(time.RFC3339Nano), AnnScrapeSeenAt, t1.Format(time.RFC3339Nano)),
+			// Legacy expiry deferral at t2 preserving scrape_seen_at=t1.
+			fmt.Sprintf(`{"v":1,"at":%q,"key":"pg:ext-scrape:legacy","status":"digested","annotations":{"%s":%q}}`, t2.Format(time.RFC3339Nano), AnnScrapeSeenAt, t1.Format(time.RFC3339Nano)),
+			// Legacy plain ATS record with Posting only.
+			fmt.Sprintf(`{"v":1,"at":%q,"key":"gh:acme:1","status":"live","posting":{"key":"gh:acme:1","title":"Role"}}`, t0.Format(time.RFC3339Nano)),
+			fmt.Sprintf(`{"v":1,"at":%q,"key":"gh:acme:1","status":"triaged"}`, t1.Format(time.RFC3339Nano)),
+		}, "\n") + "\n"
+		if err := os.WriteFile(filepath.Join(dir, eventsName), []byte(legacy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f := mustOpen(t, dir)
+		defer f.Close()
+
+		r, ok := f.Get("pg:ext-scrape:legacy")
+		if !ok {
+			t.Fatal("missing legacy scrape record")
+		}
+		if !r.LastEvent.Equal(t2) || !r.LastSeenAt.Equal(t1) {
+			t.Fatalf("legacy scrape: LastEvent=%v LastSeenAt=%v, want %v and %v", r.LastEvent, r.LastSeenAt, t2, t1)
+		}
+		ats, ok := f.Get("gh:acme:1")
+		if !ok {
+			t.Fatal("missing legacy ats record")
+		}
+		if !ats.LastEvent.Equal(t1) || !ats.LastSeenAt.Equal(t0) {
+			t.Fatalf("legacy ats: LastEvent=%v LastSeenAt=%v, want %v and %v", ats.LastEvent, ats.LastSeenAt, t1, t0)
+		}
+	})
+
+	t.Run("malformed_seen_at_rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		bad := fmt.Sprintf(`{"v":1,"at":%q,"seen_at":"not-a-timestamp","key":"gh:acme:bad","status":"live"}`+"\n", t0.Format(time.RFC3339Nano))
+		if err := os.WriteFile(filepath.Join(dir, eventsName), []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(dir); !errors.Is(err, ErrCorrupt) {
+			t.Fatalf("Open malformed seen_at = %v, want ErrCorrupt", err)
+		}
+
+		// Out-of-range SeenAt rejected by validate.
+		e := ev("gh:acme:oor", posting.Live, t0)
+		e.SeenAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+		if err := validate(e); !errors.Is(err, ErrInvalidEvent) {
+			t.Fatalf("validate out-of-range seen_at = %v, want ErrInvalidEvent", err)
+		}
+	})
+}
