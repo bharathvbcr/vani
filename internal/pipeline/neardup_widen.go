@@ -387,12 +387,13 @@ func isCutTitle(k posting.Key, title string) bool {
 
 // markCutTitles sets cutOK on the job-board postings of recs whose title has
 // the length their source cuts at (isCutTitle) and whose company has no
-// employer posting, open (recs) or closed (closedRecs), with that title's
-// role title. Such a posting is a real full title, or the twin it would fold
-// onto by its own title was closed: either way the cut-title rule does not
-// read it as a cut. Its cost is one pass over recs, and, only when some
-// posting has a cut title, one looseCompany for each closed employer posting
-// and a roleTitle for those of a company with a cut title.
+// employer posting or non-cutting job-board posting, open (recs) or closed
+// (closedRecs), with that title's role title. Such a posting is a real full
+// title, or the twin it would fold onto by its own title was closed: either
+// way the cut-title rule does not read it as a cut. Its cost is one pass over
+// recs, and, only when some posting has a cut title, one looseCompany for each
+// closed employer or non-cutting job-board posting and a roleTitle for those
+// of a company with a cut title.
 func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 	need := map[string]map[string]bool{} // company: role titles of its cut titles, true once taken
 	for _, r := range recs {
@@ -414,12 +415,12 @@ func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 		}
 	}
 	for _, r := range recs {
-		if r.tier == tierEmployer {
+		if r.tier == tierEmployer || titleCutRunes[r.rec.Key.ATS()] == 0 {
 			take(r.company, r.role)
 		}
 	}
 	for _, r := range closedRecs {
-		if tierOf(r.Key) != tierEmployer {
+		if tierOf(r.Key) != tierEmployer && titleCutRunes[r.Key.ATS()] != 0 {
 			continue
 		}
 		if co := looseCompany(r.Posting.Company); need[co] != nil {
@@ -520,6 +521,30 @@ func containment(board, emp *dupRec) float64 {
 		board.fullText() // sets board.fullWords
 		if emp.fullWords > 0 && float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) {
 			c = max(c, shareIn(board.shingle, fe))
+		}
+	}
+	return c
+}
+
+// crossBoardContainment is containment for two job-board postings: both
+// directions require NearDupContainMinWords on the window and at least
+// NearDupContainMinRatio of the other side's full word count, since neither
+// board is the canonical employer posting. Both windows must be shingled
+// (text()).
+func crossBoardContainment(a, b *dupRec) float64 {
+	c := 0.0
+	if a.words >= NearDupContainMinWords {
+		fb := b.fullText()
+		a.fullText() // sets a.fullWords
+		if b.fullWords > 0 && float64(a.fullWords) >= NearDupContainMinRatio*float64(b.fullWords) {
+			c = shareIn(a.shingle, fb)
+		}
+	}
+	if b.words >= NearDupContainMinWords {
+		fa := a.fullText()
+		b.fullText() // sets b.fullWords
+		if a.fullWords > 0 && float64(b.fullWords) >= NearDupContainMinRatio*float64(a.fullWords) {
+			c = max(c, shareIn(b.shingle, fa))
 		}
 	}
 	return c

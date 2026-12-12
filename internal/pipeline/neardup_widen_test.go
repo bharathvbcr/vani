@@ -95,9 +95,9 @@ func TestNearDupRelatedCompanyNeedsEveryOtherGate(t *testing.T) {
 	}
 }
 
-// Every widening is for a job board's copy of an employer's posting only:
-// two employer postings, or two job-board copies, keep today's rule.
-func TestNearDupWideningsAreOnlyBoardOntoEmployer(t *testing.T) {
+// Employer-onto-employer and same-board pairs never widen. Cross-board pairs
+// still never widen related company names (buildRelIndex stays tierEmployer).
+func TestNearDupWideningsRestrictions(t *testing.T) {
 	jd := words("duty", 100)
 	wrapped := words("wrapper", 80) + jd
 	for _, tc := range []struct {
@@ -109,9 +109,10 @@ func TestNearDupWideningsAreOnlyBoardOntoEmployer(t *testing.T) {
 		{"employer onto employer, related company", "gh", "gh", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
 		{"employer onto employer, place written another way", "gh", "gh", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
 		{"employer onto employer, wrapped text", "gh", "gh", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
-		{"job board onto job board, related company", "hm", "dc", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
-		{"job board onto job board, place written another way", "hm", "dc", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
-		{"job board onto job board, wrapped text", "hm", "dc", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
+		{"same job board onto itself, related company", "dc", "dc", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
+		{"same job board onto itself, place written another way", "dc", "dc", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
+		{"same job board onto itself, wrapped text", "dc", "dc", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
+		{"cross-board, related company stays separate", "hm", "dc", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -988,5 +989,134 @@ func TestNearDupRelatedMatchesPrioritizesLocationBeforeCap(t *testing.T) {
 				t.Fatalf("dup.method = %q, want %q", got, DupMethodBoardFit)
 			}
 		})
+	}
+}
+
+// Same-company cross-board containment is symmetric and ratio-guarded on both
+// sides: wrappers that satisfy NearDupContainMinWords and
+// NearDupContainMinRatio fold in either direction, while short excerpts or
+// boilerplate under the guards do not fold in either direction.
+func TestNearDupCrossBoardContainment(t *testing.T) {
+	jd := words("duty", 100)
+	boiler := words("boiler", 40)
+	for _, tc := range []struct {
+		name      string
+		descA     string
+		descB     string
+		wantFold  bool
+	}{
+		{"later board wraps earlier", jd, words("wrapper", 60) + jd, true},
+		{"earlier board wraps later", words("wrapper", 60) + jd, jd, true},
+		{"later board short excerpt of earlier", words("duty", 900), words("duty", 130), false},
+		{"earlier board short excerpt of later", words("duty", 130), words("duty", 900), false},
+		{"short boilerplate in earlier", boiler, boiler + words("other", 300), false},
+		{"short boilerplate in later", words("other", 300) + boiler, boiler, false},
+		{"300-word earlier inside 1000-word later (ratio 0.3 < 0.4)", words("duty", 300), words("wrapper", 700) + words("duty", 300), false},
+		{"400-word earlier inside 900-word later (ratio 0.44 >= 0.4)", words("duty", 400), words("wrapper", 500) + words("duty", 400), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			first := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", "Engineer", "Austin, TX", tc.descA, t0, posting.Digested)
+			second := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Austin, TX", tc.descB, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if !tc.wantFold {
+				if rep.Duplicates != 0 || rep.TextWidened != 0 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantStatus(t, l, second, posting.Digested)
+				return
+			}
+			r := wantWidened(t, l, second, first, "text")
+			if r.Annotations[AnnDupContainment] != "1.00" || rep.TextWidened != 1 {
+				t.Fatalf("annotations %v report %+v", r.Annotations, rep)
+			}
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+	}
+}
+
+// Same-company cross-board cut-title matching: a Himalayas title cut at 80
+// runes (including inside an open bracket) folds onto a Dice full title, while
+// an open or closed Dice posting with the cut title's own role blocks the fold,
+// and two distinct full roles on Dice keep it separate.
+func TestNearDupCrossBoardCutTitle(t *testing.T) {
+	jd := words("duty", 100)
+	full := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2027"
+	other := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2026"
+	bracket := "Gadget Modeling Engineer, Synthetic Inference Fabric and Layout (Senior / Principal)"
+	engI := "Widget Platform Team, Rendering and Pipeline Tuning Groups - Software Engineer I"
+
+	t.Run("cut title folds onto Dice full title", func(t *testing.T) {
+		l := openLedger(t)
+		dc := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", full, "Santa Clara, CA", jd, t0, posting.Digested)
+		hm := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", cutTitle(t, full, 80), "Santa Clara, CA", jd, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		wantWidened(t, l, hm, dc, "title")
+		if rep.TitleWidened != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+	t.Run("cut inside bracket folds onto Dice full title", func(t *testing.T) {
+		l := openLedger(t)
+		dc := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", bracket, "Santa Clara, CA", jd, t0, posting.Digested)
+		hm := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", cutTitle(t, bracket, 80), "Santa Clara, CA", jd, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		wantWidened(t, l, hm, dc, "title")
+		if rep.TitleWidened != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+	})
+	t.Run("two distinct Dice full roles block cut-title fold", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "dc", "1"), "Acme", full, "Santa Clara, CA", jd, t0, posting.Digested)
+		ndPut(t, l, boardKey(t, "dc", "2"), "Acme", other, "Santa Clara, CA", jd, t0.Add(time.Minute), posting.Digested)
+		hm := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", cutTitle(t, full, 80), "Santa Clara, CA", jd, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.TitleWidened != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantStatus(t, l, hm, posting.Digested)
+	})
+	t.Run("closed Dice posting with cut title's own role blocks fold onto Engineer II", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "dc", "1"), "Acme", engI+"I", "Santa Clara, CA", jd, t0, posting.Digested)
+		ndPut(t, l, boardKey(t, "dc", "2"), "Acme", engI, "Santa Clara, CA", jd, t0.Add(time.Minute), posting.Dead)
+		hm := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", engI, "Santa Clara, CA", jd, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.TitleWidened != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantStatus(t, l, hm, posting.Digested)
+	})
+	t.Run("cross-board place + text + title widenings together", func(t *testing.T) {
+		l := openLedger(t)
+		dc := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", full, "Redmond, Washington, USA", jd, t0, posting.Digested)
+		hm := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", cutTitle(t, full, 80), "Washington, USA", words("wrapper", 60)+jd, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		wantWidened(t, l, hm, dc, "place,text,title")
+		if rep.PlaceFitWidened != 1 || rep.TextWidened != 1 || rep.TitleWidened != 1 || rep.CompanyWidened != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+	})
+}
+
+// buildRelIndex stays restricted to tierEmployer survivors: job-board postings
+// never enter relIndex and cross-board pairs with variant company spellings
+// never match via relatedMatches.
+func TestBuildRelIndexExcludesJobBoards(t *testing.T) {
+	mk := func(k posting.Key, co, title string) *dupRec {
+		return &dupRec{rec: ledger.Record{Key: k}, company: looseCompany(co), role: roleTitle(title), tier: tierOf(k)}
+	}
+	recs := []*dupRec{
+		mk(boardKey(t, "hm", "1"), "Snap", "Engineer"),
+		mk(boardKey(t, "dc", "1"), "Snapchat", "Engineer"),
+	}
+	idx := buildRelIndex(recs)
+	if len(idx.groups) != 0 || len(idx.wide) != 0 {
+		t.Fatalf("buildRelIndex indexed job-board records: groups=%d wide=%d", len(idx.groups), len(idx.wide))
+	}
+	if got, capped, skipped := relatedMatches(recs[1], 1, recs, idx); len(got) != 0 || capped || skipped {
+		t.Fatalf("relatedMatches returned %v capped=%v skipped=%v for cross-board pair", got, capped, skipped)
 	}
 }

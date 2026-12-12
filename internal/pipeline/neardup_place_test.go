@@ -144,14 +144,15 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 	}
 }
 
-// The widened test is only for a job board's copy of an employer's posting:
-// two employer postings, two job-board postings, and an employer posting
-// first seen after a job board's copy all keep equality.
-func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployer(t *testing.T) {
+// The widened place test applies to a job board's copy of an employer's
+// posting and to same-company pairs across two different job boards. Two
+// employer postings or two postings from the same job board keep equality, and
+// an employer posting always ranks before a job board's copy.
+func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployerOrCrossBoard(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct{ name, earlierKind, laterKind string }{
 		{"employer onto employer", "gh", "gh"},
-		{"job board onto job board", "hm", "dc"},
+		{"same job board onto itself", "dc", "dc"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -173,4 +174,50 @@ func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployer(t *testing.T) {
 		wantLive(t, l, own)
 		wantNoDupAnnotations(t, l, own)
 	})
+}
+
+// Same-company cross-board pairs fold non-conflicting places (city vs state in
+// either arrival order, city vs remote country, area written another way),
+// while conflicting cities, states, and countries stay siblings.
+func TestNearDupCrossBoardPlaceFit(t *testing.T) {
+	jd := words("duty", 100)
+	for _, tc := range []struct {
+		name               string
+		earlierKind, locA  string
+		laterKind, locB    string
+		wantDup            bool
+		wantMethod         string
+	}{
+		{"city then country", "dc", "Denver, CO", "hm", "United States", true, DupMethodShingleBoard},
+		{"country then city", "hm", "Remote - US", "dc", "Denver, CO", true, DupMethodShingleBoard},
+		{"city then state", "dc", "Seattle, WA", "hm", "Washington, USA", true, DupMethodShingleBoard},
+		{"state then city", "hm", "Washington, USA", "dc", "Seattle, WA", true, DupMethodShingleBoard},
+		{"area written another way", "hm", "United States, Washington, Redmond", "dc", "Redmond, Washington, USA", true, DupMethodShingleBoard},
+		{"different cities same state", "hm", "Seattle, WA", "dc", "Bellevue, WA", false, ""},
+		{"different states", "hm", "Washington, USA", "dc", "Oregon, USA", false, ""},
+		{"same city name different states", "hm", "Springfield, IL", "dc", "Springfield, MO", false, ""},
+		{"different countries", "hm", "Germany", "dc", "Austin, TX", false, ""},
+		{"remote in different countries", "hm", "Remote - Canada", "dc", "Remote - US", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			first := ndPut(t, l, boardKey(t, tc.earlierKind, "1"), "Acme", "Engineer", tc.locA, jd, t0, posting.Digested)
+			second := ndPut(t, l, boardKey(t, tc.laterKind, "1"), "Acme", "Engineer", tc.locB, jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if !tc.wantDup {
+				if rep.Duplicates != 0 || rep.Siblings != 1 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantStatus(t, l, second, posting.Digested)
+				if got := rec(t, l, second).Annotations[AnnDupSiblingOf]; got != string(first) {
+					t.Fatalf("sibling_of %q, want %q", got, first)
+				}
+				return
+			}
+			wantDuplicate(t, l, second, first)
+			if got := rec(t, l, second).Annotations[AnnDupMethod]; got != tc.wantMethod {
+				t.Fatalf("method %q, want %q", got, tc.wantMethod)
+			}
+		})
+	}
 }

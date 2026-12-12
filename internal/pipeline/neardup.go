@@ -872,20 +872,28 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// different jobs, so they stay candidates.
 			sameRole := a.role == b.role
 			// The place test is equality, except for a job board's copy of an
-			// employer's posting (onto), where places that do not conflict will
-			// do (boardPlaceFit, read once per pair and only when needed).
+			// employer's posting (onto) or a same-company pair across two
+			// different job boards (crossBoard), where places that do not
+			// conflict will do (placeFitOf, read once per pair and only when
+			// needed). Same-board pairs stay strict.
 			onto := a.tier == tierJobBoard && b.tier == tierEmployer
+			crossBoard := a.tier == tierJobBoard && b.tier == tierJobBoard && a.rec.Key.ATS() != b.rec.Key.ATS()
+			widenPair := onto || crossBoard
 			samePlace := a.loc == b.loc
 			fit, fitRead := placeEqual, false
 			placeFits := func() bool {
 				if samePlace {
 					return true
 				}
-				if !onto {
+				if !widenPair {
 					return false
 				}
 				if !fitRead {
-					fit, fitRead = placeFitOf(a.place(), b.place()), true
+					fit = placeFitOf(a.place(), b.place())
+					if crossBoard && fit == placeConflict {
+						fit = placeFitOf(b.place(), a.place())
+					}
+					fitRead = true
 				}
 				return fit != placeConflict
 			}
@@ -927,23 +935,28 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			case m.score >= NearDupDuplicate && sameRole && placeFits():
 				markPlace(&m)
 				addDup(m)
-				rolePass = rolePass || onto
+				rolePass = rolePass || widenPair
 			case m.score >= NearDupDuplicate && sameRole:
 				if better(m, sib, haveSib) {
 					sib, haveSib = m, true
 				}
 			default:
 				// A job board's copy whose window overlap is under the bar (or
-				// whose title its source cut) may still be the employer's
-				// posting: its window contained in the other's whole text, or
-				// the cut title a prefix of the employer's. Either way its
+				// whose title its source cut) may still match an employer's
+				// posting (onto) or a same-company posting on another job board
+				// (crossBoard): its window contained in the other's whole text,
+				// or the cut title a prefix of the full title. Either way its
 				// annotation below is judged on the window, as before.
-				if onto && (sameRole || cutTitleOf(a, b)) && placeFits() {
+				if widenPair && (sameRole || cutTitleOf(a, b)) && placeFits() {
 					w := m
 					markPlace(&w)
 					pass := w.score >= NearDupDuplicate
 					if !pass {
-						w.contain = containment(a, b)
+						if onto {
+							w.contain = containment(a, b)
+						} else {
+							w.contain = crossBoardContainment(a, b)
+						}
 						if pass = w.contain >= NearDupDuplicate; pass {
 							w.widen |= widenText
 						}
@@ -1303,7 +1316,10 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) 
 		if n > 0 {
 			sim = float64(n) / float64(len(a.title)+len(recs[j].title)-n)
 		}
-		if cut != nil && recs[j].tier == tierEmployer {
+		// A cut title scores an employer posting, or a same-company posting on
+		// another job board (crossBoard), on the better of its served title and
+		// its cut lookup.
+		if cut != nil && (recs[j].tier == tierEmployer || a.tier == tierJobBoard && recs[j].tier == tierJobBoard && a.rec.Key.ATS() != recs[j].rec.Key.ATS()) {
 			if cn := cut[j]; cn > 0 {
 				sim = max(sim, float64(cn)/float64(len(a.cutTitle)+len(recs[j].title)-cn))
 			}
