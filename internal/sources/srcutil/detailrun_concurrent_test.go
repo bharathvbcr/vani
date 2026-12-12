@@ -150,6 +150,155 @@ func TestDetailStepConcurrentCancelsWorkersOnRateLimit(t *testing.T) {
 	}
 }
 
+func TestDetailStepConcurrentOutOfOrderRateLimitStopsWorkers(t *testing.T) {
+	pl := DetailPlan{New: 3, Fetch: []int{0, 1, 2, 3, 4, 5, 6, 7}, Reuse: []int{8, 9}}
+	row0Started := make(chan struct{})
+	row1Started := make(chan struct{})
+	row3Started := make(chan struct{})
+	var (
+		row0Canceled atomic.Bool
+		row1Canceled atomic.Bool
+		row3Canceled atomic.Bool
+		lateStarted  atomic.Int32
+		leftCount    int
+	)
+
+	d := DetailStep{
+		Rows: 10, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			switch i {
+			case 0:
+				close(row0Started)
+				<-ctx.Done()
+				row0Canceled.Store(true)
+				return nil, ctx.Err()
+			case 1:
+				close(row1Started)
+				<-ctx.Done()
+				row1Canceled.Store(true)
+				return nil, ctx.Err()
+			case 2:
+				<-row0Started
+				<-row1Started
+				<-row3Started
+				return nil, stepLimited()
+			case 3:
+				close(row3Started)
+				<-ctx.Done()
+				row3Canceled.Store(true)
+				return nil, ctx.Err()
+			default:
+				lateStarted.Add(1)
+				return &posting.Posting{Key: posting.Key(fmt.Sprint("fetched-", i))}, nil
+			}
+		},
+		Reuse: func(i int) posting.Posting {
+			return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+		},
+		LeftOut: func(int, error) error {
+			leftCount++
+			return nil
+		},
+		FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+	}
+
+	res, err := d.Run(context.Background())
+	if err != nil {
+		t.Fatalf("out-of-order rate limit with reused/stored rows should keep partial listing: %v", err)
+	}
+	if !row0Canceled.Load() || !row1Canceled.Load() || !row3Canceled.Load() {
+		t.Fatalf("sibling workers not canceled: row0=%v row1=%v row3=%v",
+			row0Canceled.Load(), row1Canceled.Load(), row3Canceled.Load())
+	}
+	if n := lateStarted.Load(); n != 0 {
+		t.Fatalf("%d later jobs started after out-of-order ErrRateLimited, want 0", n)
+	}
+	if res.Fetched != 0 || res.Refreshed != 0 || res.Reused != 2 || res.Unanswered != 8 || res.LeftOut != 3 || leftCount != 3 {
+		t.Fatalf("result %+v, leftCount %d", res, leftCount)
+	}
+	want := "- - - stored-3 stored-4 stored-5 stored-6 stored-7 stored-8 stored-9"
+	if got := keysOf(res.Slots); got != want {
+		t.Fatalf("slots = %s, want %s", got, want)
+	}
+}
+
+func TestDetailStepConcurrentOutOfOrderRateLimitCommitsEarlierCompletedRows(t *testing.T) {
+	pl := DetailPlan{New: 3, Fetch: []int{0, 1, 2, 3, 4, 5}, Reuse: []int{6, 7}}
+	row0Done := make(chan struct{})
+	row1Started := make(chan struct{})
+	row3Started := make(chan struct{})
+	var (
+		row1Canceled  atomic.Bool
+		row3Canceled  atomic.Bool
+		lateStarted   atomic.Int32
+		acceptedOrder []int
+		leftCount     int
+	)
+
+	d := DetailStep{
+		Rows: 8, Plan: pl, CanDefer: true, Concurrency: 3,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			switch i {
+			case 0:
+				p := &posting.Posting{Key: "fetched-0"}
+				close(row0Done)
+				return p, nil
+			case 1:
+				close(row1Started)
+				<-ctx.Done()
+				row1Canceled.Store(true)
+				return nil, ctx.Err()
+			case 2:
+				<-row0Done
+				<-row1Started
+				<-row3Started
+				return nil, stepLimited()
+			case 3:
+				close(row3Started)
+				<-ctx.Done()
+				row3Canceled.Store(true)
+				return nil, ctx.Err()
+			default:
+				lateStarted.Add(1)
+				return &posting.Posting{Key: posting.Key(fmt.Sprint("fetched-", i))}, nil
+			}
+		},
+		Reuse: func(i int) posting.Posting {
+			return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+		},
+		Accepted: func(_, i int, _ posting.Posting) error {
+			acceptedOrder = append(acceptedOrder, i)
+			return nil
+		},
+		LeftOut: func(int, error) error {
+			leftCount++
+			return nil
+		},
+		FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+	}
+
+	res, err := d.Run(context.Background())
+	if err != nil {
+		t.Fatalf("out-of-order rate limit after row 0 should keep partial listing: %v", err)
+	}
+	if !row1Canceled.Load() || !row3Canceled.Load() {
+		t.Fatalf("sibling workers not canceled: row1=%v row3=%v", row1Canceled.Load(), row3Canceled.Load())
+	}
+	if n := lateStarted.Load(); n != 0 {
+		t.Fatalf("%d later jobs started after out-of-order ErrRateLimited, want 0", n)
+	}
+	if !slices.Equal(acceptedOrder, []int{0}) {
+		t.Fatalf("acceptedOrder = %v, want [0]", acceptedOrder)
+	}
+	if res.Fetched != 1 || res.Refreshed != 0 || res.Reused != 2 || res.Unanswered != 5 || res.LeftOut != 2 || leftCount != 2 {
+		t.Fatalf("result %+v, leftCount %d", res, leftCount)
+	}
+	want := "fetched-0 - - stored-3 stored-4 stored-5 stored-6 stored-7"
+	if got := keysOf(res.Slots); got != want {
+		t.Fatalf("slots = %s, want %s", got, want)
+	}
+}
+
 func TestDetailStepConcurrentCancelsWorkersOnFatalError(t *testing.T) {
 	boom := errors.New("HTTP 500")
 	pl := DetailPlan{New: 6, Fetch: []int{0, 1, 2, 3, 4, 5}}

@@ -320,6 +320,9 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		defer feederWG.Done()
 		defer close(jobs)
 		for n := range d.Plan.Fetch {
+			if workCtx.Err() != nil {
+				return
+			}
 			select {
 			case jobs <- n:
 			case <-workCtx.Done():
@@ -353,6 +356,10 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 				case <-done:
 					return
 				}
+				if err != nil && ctx.Err() == nil && errors.Is(err, ErrRateLimited) {
+					cancel()
+					return
+				}
 			}
 		}()
 	}
@@ -362,25 +369,49 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		close(results)
 	}()
 
-	var retErr error
+	var (
+		retErr          error
+		firstLimitedN   = -1
+		firstLimitedErr error
+	)
 	pending := make(map[int]detailFetchOut)
 	for next := 0; next < len(d.Plan.Fetch); {
 		r, ok := pending[next]
 		if !ok {
 			got, open := <-results
 			if !open {
-				retErr = ctx.Err()
-				break
+				panicMu.Lock()
+				hasPanic := panicked
+				panicMu.Unlock()
+				if !hasPanic && ctx.Err() == nil && firstLimitedN >= 0 {
+					r = detailFetchOut{n: next, err: firstLimitedErr}
+				} else {
+					retErr = ctx.Err()
+					break
+				}
+			} else {
+				if got.err != nil && ctx.Err() == nil && errors.Is(got.err, ErrRateLimited) {
+					if firstLimitedN == -1 || got.n < firstLimitedN {
+						firstLimitedN = got.n
+						firstLimitedErr = got.err
+					}
+					cancel()
+				}
+				pending[got.n] = got
+				continue
 			}
-			pending[got.n] = got
-			continue
+		} else {
+			delete(pending, next)
 		}
-		delete(pending, next)
 		if err := ctx.Err(); err != nil {
 			retErr = err
 			break
 		}
-		stop, ferr := commit(next, d.Plan.Fetch[next], r.p, r.err)
+		err := r.err
+		if firstLimitedN >= 0 && next < firstLimitedN && errors.Is(err, context.Canceled) {
+			err = firstLimitedErr
+		}
+		stop, ferr := commit(next, d.Plan.Fetch[next], r.p, err)
 		if ferr != nil {
 			retErr = ferr
 			break
