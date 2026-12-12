@@ -2,6 +2,7 @@
 // Allows applicants to immediately spot what is missing before submitting and jump to it.
 import type { FieldRef } from "./extract";
 import type { FieldInfo } from "./types";
+import { LIGHT_TOKENS } from "./tokens";
 import { overLimit } from "./guards";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
@@ -306,6 +307,11 @@ const activePulses = new WeakMap<HTMLElement, {
   origTransition: string;
 }>();
 
+function prefersReducedMotion(el: HTMLElement): boolean {
+  const win = el.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
+  return typeof win?.matchMedia === "function" && win.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
+}
+
 /** Smoothly scroll to a field and apply a temporary visual pulse to locate it. */
 export function jumpToField(ref: FieldRef): void {
   const el = ref.els[0];
@@ -317,8 +323,9 @@ export function jumpToField(ref: FieldRef): void {
     ? ((typeof el.closest === "function" ? el.closest("label, [class*='upload'], [class*='field'], [class*='container'], [data-automation-id]") as HTMLElement | null : null) ?? el.parentElement)
     : el;
 
+  const reduced = prefersReducedMotion(target);
   try {
-    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
     if ("focus" in target && typeof target.focus === "function") {
       target.focus({ preventScroll: true });
     } else if ("focus" in el && typeof el.focus === "function") {
@@ -341,9 +348,9 @@ export function jumpToField(ref: FieldRef): void {
     origTransition = existing.origTransition;
   }
 
-  target.style.transition = "all 0.2s ease";
-  target.style.outline = "3px solid #f59e0b";
-  target.style.boxShadow = "0 0 16px rgba(245, 158, 11, 0.6)";
+  target.style.transition = reduced ? "none" : "all 0.2s ease";
+  target.style.outline = `3px solid ${LIGHT_TOKENS["--rev"]}`;
+  target.style.boxShadow = `0 0 16px ${LIGHT_TOKENS["--rev-glow"]}`;
 
   const timer = setTimeout(() => {
     target.style.outline = origOutline;

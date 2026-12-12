@@ -15,11 +15,16 @@ export type OfferAction = "recent" | "build" | "choose" | "view" | "dismiss";
 /** A picked file: bytes is null when it was over the cap and so never read. */
 export interface PickedFile { name: string; size: number; bytes: Uint8Array | null }
 
+export interface OfferBusyOptions {
+  /** Whether this status update should announce in the polite live region (default true; false for elapsed-second ticks). */
+  announce?: boolean;
+}
+
 export interface OfferUi {
   /** Show the question (or a failure, with the same choices to try again). `recentLabel` is the label of the "recent" action when it is among them. */
   ask(text: string, actions: OfferAction[], recentLabel?: string): void;
   /** Working: the buttons are disabled and the text says what is happening. */
-  busy(text: string): void;
+  busy(text: string, opts?: OfferBusyOptions): void;
   /** The outcome; the bar goes away by itself. A built resume does not use this: View has to stay. */
   done(text: string): void;
   hide(): void;
@@ -162,8 +167,14 @@ export function createResumeOffer(d: OfferDeps) {
           }
         }
         const what = key ? "a version for this tracked job (saved in Vani)" : "a resume for this job (not saved as a version)";
-        d.ui.busy(`Building ${what} in your template…`);
-        const reply = await d.build(job, ms => d.ui.busy(`Building ${what} in your template… ${Math.round(ms / 1000)} s`));
+        d.ui.busy(`Building ${what} in your template…`, { announce: true });
+        let lastAnnouncedSec = 0;
+        const reply = await d.build(job, ms => {
+          const sec = Math.round(ms / 1000);
+          const milestone = sec >= 15 && sec - lastAnnouncedSec >= 15;
+          if (milestone) lastAnnouncedSec = sec;
+          d.ui.busy(`Building ${what} in your template… ${sec} s`, { announce: milestone });
+        });
         const built = parseBuiltResume(reply);
         const kept = !key ? notSaved : ` Saved in Vani as ${built.ok && built.version ? `v${built.version}` : "a version"} of this job's resume.`;
         await finish(built, "Building the resume", kept);

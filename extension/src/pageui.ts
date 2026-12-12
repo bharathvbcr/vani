@@ -68,34 +68,38 @@ export const PAGE_CSS = [
   ".badge-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }",
   "button { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);",
   "  background: var(--surface); color: var(--text); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;",
-  "  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1); }",
+  "  max-width: 100%; overflow-wrap: anywhere; transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1); }",
   "button:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-hover); }",
   "button:active:not(:disabled) { background: var(--surface-active); transform: translateY(1px); }",
-  "button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
+  "button:focus-visible, summary:focus-visible, .ssave input[type=\"checkbox\"]:focus-visible, .notice:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
   "button:disabled { opacity: 0.5; cursor: default; }",
   "button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }",
   "button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }",
   "button.accent { background: var(--ai); color: #fff; border-color: var(--ai); }",
   "button.danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }",
   "button.danger:hover:not(:disabled) { background: var(--danger-fill); color: #fff; }",
-  "button.sm { padding: 3px 8px; font-size: 11px; border-radius: 5px; }",
+  "button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-btn-sm); }",
   ".icon-btn { width: 28px; height: 28px; padding: 0; background: var(--bg); color: var(--muted); }",
   ".icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }",
-  ".link-btn { padding: 0; border: none; background: none; color: var(--accent-text); font-size: 11px; }",
+  ".link-btn { min-width: 24px; min-height: 24px; padding: 2px 4px; border: none; background: none; color: var(--accent-text); font-size: 11px; }",
   ".link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }",
-  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); border: 1px solid rgba(255, 255, 255, 0.35);",
+  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);",
   "  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }",
   "details.card > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); cursor: pointer; list-style: none; }",
   "details.card > summary::-webkit-details-marker { display: none; }",
+  "details.card > summary::before { content: \"\"; flex: none; width: 6px; height: 6px; border-right: 1.8px solid var(--muted); border-bottom: 1.8px solid var(--muted); transform: rotate(-45deg); transition: transform 0.15s ease; }",
+  "details.card[open] > summary::before { transform: rotate(45deg); }",
+  "details.card > summary > .card-title { flex: 1; }",
   "details.card > ul { margin: var(--s2) 0 0; padding: 0; list-style: none; max-height: 240px; overflow-y: auto; }",
   "details.card li { padding: 3px 0; font-size: 12px; color: var(--text); overflow-wrap: anywhere; }",
+  "details.card li .link-btn { justify-content: flex-start; text-align: left; }",
   "details.card li.more { color: var(--muted); }",
   ".notice { display: flex; flex-direction: column; gap: var(--s2); }",
   ".notice p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }",
   ".tip { position: fixed; max-width: min(320px, calc(100vw - 16px)); background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius);",
   "  padding: var(--s2) var(--s3); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: var(--s1); align-items: flex-start; }",
   ".tip p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }",
-  "@media (prefers-reduced-motion: reduce) { button, .stack { transition: none; } }",
+  "@media (prefers-reduced-motion: reduce) { button, details.card > summary::before, .stack { transition: none; } }",
   // Rules for the rows the panel's lists hold (questions, drafts, review, scraped jobs) and the overlay.
   ".extra { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }",
   ".extra > :empty { display: none; }",
@@ -117,6 +121,7 @@ export const PAGE_CSS = [
   ".sjob-main { min-width: 0; flex: 1; }",
   ".stitle { display: block; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }",
   "a.stitle:hover { text-decoration: underline; }",
+  "a.stitle:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; border-radius: var(--radius-xs); }",
   ".ssub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
   ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
@@ -127,7 +132,7 @@ export const PAGE_CSS = [
   "dialog.rv-back[open] { display: flex; align-items: center; justify-content: center; }",
   "dialog.rv-back::backdrop { background: rgba(0, 0, 0, 0.5); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
-  ".rv-bar { display: flex; align-items: center; gap: var(--s2); }",
+  ".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }",
   ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }"
 ].join("\n");
 
@@ -1067,41 +1072,176 @@ export function section(doc: Document, title: string, count: number, items: read
 
 export interface NoticeAction { label: string; onClick: () => void }
 
-export function notice(doc: Document, text: string, primary?: NoticeAction, secondary?: NoticeAction): HTMLElement {
-  const el = make(doc, "div", "card notice");
-  el.setAttribute("role", "status");
-  el.append(make(doc, "p", "", text));
-  if (primary || secondary) {
-    const actions = make(doc, "div", "card-actions");
-    if (primary) actions.append(button(doc, "primary sm", primary.label, primary.onClick));
-    if (secondary) actions.append(button(doc, "sm", secondary.label, secondary.onClick));
-    el.append(actions);
+/** `trusted`: runs for a person's click only (trustedClick), never one a page script dispatched; for a button that binds, attaches or spends. */
+export interface NoticeButton { key?: string; label: string; onClick: () => void; primary?: boolean; disabled?: boolean; trusted?: boolean }
+
+export interface NoticeOptions {
+  /** When false, updates the message text without triggering a polite live-region announcement (e.g. elapsed-second ticks). Defaults to true. */
+  announce?: boolean;
+}
+
+interface NoticeSpec {
+  text: string;
+  buttons: readonly NoticeButton[];
+  announce: boolean;
+}
+
+interface NoticeButtonEntry {
+  el: HTMLButtonElement;
+  fn: () => void;
+  trusted: boolean;
+}
+
+interface NoticeCardState {
+  doc: Document;
+  msg: HTMLParagraphElement;
+  actions: HTMLDivElement | null;
+  buttons: Map<string, NoticeButtonEntry>;
+}
+
+const noticeStates = new WeakMap<HTMLElement, NoticeCardState>();
+const noticeSpecs = new WeakMap<HTMLElement, NoticeSpec>();
+
+function activeInCard(card: HTMLElement): Element | null {
+  const root = typeof card.getRootNode === "function" ? card.getRootNode() : null;
+  const fromRoot = root && "activeElement" in root ? (root as Document | ShadowRoot).activeElement : null;
+  if (fromRoot && (fromRoot === card || (typeof card.contains === "function" && card.contains(fromRoot)))) return fromRoot;
+  const fromDoc = card.ownerDocument?.activeElement ?? null;
+  if (fromDoc && (fromDoc === card || (typeof card.contains === "function" && card.contains(fromDoc)))) return fromDoc;
+  return null;
+}
+
+function inLayer(container: HTMLElement, node: HTMLElement): boolean {
+  if (typeof container.contains === "function") return container.contains(node);
+  if ("parentElement" in node && node.parentElement === container) return true;
+  if ("parent" in node && (node as unknown as { parent: unknown }).parent === container) return true;
+  return false;
+}
+
+function reconcileNoticeCard(card: HTMLElement, state: NoticeCardState, spec: NoticeSpec): void {
+  const live = spec.announce ? "polite" : "off";
+  if (state.msg.getAttribute("aria-live") !== live) state.msg.setAttribute("aria-live", live);
+  const nextText = clip(spec.text);
+  if (state.msg.textContent !== nextText) state.msg.textContent = nextText;
+
+  const active = activeInCard(card);
+  const used = new Set<string>();
+  const resolved: Array<{ key: string; btn: NoticeButton }> = [];
+  for (let i = 0; i < spec.buttons.length; i++) {
+    const btn = spec.buttons[i]!;
+    let key = btn.key ?? btn.label;
+    if (used.has(key)) key = `${key}#${i}`;
+    used.add(key);
+    resolved.push({ key, btn });
   }
+
+  let ordered: HTMLButtonElement[] = [];
+  if (resolved.length === 0) {
+    for (const entry of state.buttons.values()) entry.el.remove();
+    state.buttons.clear();
+    if (state.actions) {
+      state.actions.remove();
+      state.actions = null;
+    }
+  } else {
+    if (!state.actions) {
+      state.actions = make(state.doc, "div", "card-actions");
+      card.append(state.actions);
+    }
+    const row = state.actions;
+    for (const [key, entry] of [...state.buttons]) {
+      if (!used.has(key)) {
+        entry.el.remove();
+        state.buttons.delete(key);
+      }
+    }
+    ordered = [];
+    for (const { key, btn } of resolved) {
+      const cls = btn.primary ? "primary sm" : "sm";
+      const label = clip(btn.label);
+      let entry = state.buttons.get(key);
+      if (entry) {
+        entry.fn = btn.onClick;
+        entry.trusted = Boolean(btn.trusted);
+        if (entry.el.getAttribute("class") !== cls) entry.el.setAttribute("class", cls);
+        if (entry.el.textContent !== label) entry.el.textContent = label;
+        if (entry.el.getAttribute("data-notice-key") !== key) entry.el.setAttribute("data-notice-key", key);
+        if (btn.disabled) {
+          if (entry.el.getAttribute("disabled") === null) entry.el.setAttribute("disabled", "");
+        } else if (entry.el.getAttribute("disabled") !== null) {
+          entry.el.removeAttribute("disabled");
+        }
+      } else {
+        const el = make(state.doc, "button", cls, btn.label);
+        el.setAttribute("type", "button");
+        el.setAttribute("data-notice-key", key);
+        if (btn.disabled) el.setAttribute("disabled", "");
+        entry = { el, fn: btn.onClick, trusted: Boolean(btn.trusted) };
+        const ref = entry;
+        el.addEventListener("click", (ev: Event) => {
+          if (!ref.trusted || ev.isTrusted === true) ref.fn();
+        });
+        state.buttons.set(key, entry);
+      }
+      ordered.push(entry.el);
+    }
+    for (let i = 0; i < ordered.length; i++) {
+      const el = ordered[i]!;
+      const cur = row.children[i] as HTMLElement | undefined;
+      if (cur === el) continue;
+      if (typeof row.insertBefore === "function") {
+        row.insertBefore(el, cur ?? null);
+      } else if (!cur) {
+        row.append(el);
+      } else {
+        for (let j = i; j < ordered.length; j++) {
+          ordered[j]!.remove();
+          row.append(ordered[j]!);
+        }
+        break;
+      }
+    }
+  }
+
+  if (active && active !== card) {
+    const stillInside = typeof card.contains === "function" ? card.contains(active) : false;
+    const isDisabled = typeof active.getAttribute === "function" && active.getAttribute("disabled") !== null;
+    if (!stillInside || isDisabled) {
+      const nextFocus = ordered.find(el => el.getAttribute("disabled") === null) ?? null;
+      const target = nextFocus ?? card;
+      if (typeof target.focus === "function") target.focus({ preventScroll: true });
+    }
+  }
+}
+
+export function notice(doc: Document, text: string, primary?: NoticeAction, secondary?: NoticeAction): HTMLElement {
+  const buttons: NoticeButton[] = [];
+  if (primary) buttons.push({ key: "primary", label: primary.label, onClick: primary.onClick, primary: true });
+  if (secondary) buttons.push({ key: "secondary", label: secondary.label, onClick: secondary.onClick });
+  return noticeCard(doc, text, buttons);
+}
+
+/** A notice card with any number of buttons (notice() holds two): the resume offer asks with up to four. */
+export function noticeCard(doc: Document, text: string, buttons: readonly NoticeButton[] = [], opts: NoticeOptions = {}): HTMLElement {
+  const el = make(doc, "div", "card notice");
+  el.setAttribute("tabindex", "-1");
+  const msg = make(doc, "p", "", "");
+  msg.setAttribute("role", "status");
+  msg.setAttribute("aria-live", opts.announce === false ? "off" : "polite");
+  el.append(msg);
+  const state: NoticeCardState = { doc, msg, actions: null, buttons: new Map() };
+  const spec: NoticeSpec = { text, buttons, announce: opts.announce !== false };
+  noticeStates.set(el, state);
+  noticeSpecs.set(el, spec);
+  reconcileNoticeCard(el, state, spec);
   return el;
 }
 
-/** `trusted`: runs for a person's click only (trustedClick), never one a page script dispatched; for a button that binds, attaches or spends. */
-export interface NoticeButton { label: string; onClick: () => void; primary?: boolean; disabled?: boolean; trusted?: boolean }
-
-/** A notice card with any number of buttons (notice() holds two): the resume offer asks with up to four. */
-export function noticeCard(doc: Document, text: string, buttons: readonly NoticeButton[] = []): HTMLElement {
-  const card = notice(doc, text);
-  if (buttons.length) {
-    const row = make(doc, "div", "card-actions");
-    for (const b of buttons) {
-      const el = button(doc, b.primary ? "primary sm" : "sm", b.label, b.onClick, b.trusted ? ev => ev.isTrusted === true : undefined);
-      if (b.disabled) el.setAttribute("disabled", "");
-      row.append(el);
-    }
-    card.append(row);
-  }
-  return card;
-}
-
-/** The cards stacked in the notices layer. Each key keeps one card: putting a key again replaces it, and null clears it. */
+/** The cards stacked in the notices layer. Each key keeps one persistent card updated in place, and null clears it. */
 export interface NoticeStack {
   put(key: string, card: HTMLElement | null): void;
   has(key: string): boolean;
+  get(key: string): HTMLElement | null;
 }
 
 /** `layer` is asked for each time a card is put, so a host the page removed and the kit mounted again is the one used. */
@@ -1109,13 +1249,27 @@ export function createNoticeStack(layer: () => HTMLElement): NoticeStack {
   const slots = new Map<string, HTMLElement>();
   return {
     put(key, card) {
-      slots.get(key)?.remove();
-      slots.delete(key);
-      if (!card) return;
-      layer().append(card);
+      if (!card) {
+        slots.get(key)?.remove();
+        slots.delete(key);
+        return;
+      }
+      const targetLayer = layer();
+      const existing = slots.get(key);
+      if (existing && inLayer(targetLayer, existing)) {
+        const state = noticeStates.get(existing);
+        const spec = noticeSpecs.get(card);
+        if (state && spec) {
+          reconcileNoticeCard(existing, state, spec);
+          return;
+        }
+      }
+      existing?.remove();
+      targetLayer.append(card);
       slots.set(key, card);
     },
-    has: key => slots.has(key)
+    has: key => slots.has(key),
+    get: key => slots.get(key) ?? null,
   };
 }
 

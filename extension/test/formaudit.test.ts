@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { auditForm, hasUploadedPreview, hasValue, isInvalid, jumpToField, noteFileChange, noteVaniAttach, resetUploadedFields, watchUploads } from "../src/formaudit";
+import { LIGHT_TOKENS } from "../src/tokens";
 import type { FieldRef } from "../src/extract";
 import type { FieldInfo } from "../src/types";
 
@@ -209,10 +210,37 @@ describe("form audit & missed fillings", () => {
 
     // Call jumpToField twice rapidly
     jumpToField(ref);
-    expect(el.style.outline).toBe("3px solid #f59e0b");
+    expect(el.style.outline).toBe(`3px solid ${LIGHT_TOKENS["--rev"]}`);
     jumpToField(ref);
-    expect(el.style.outline).toBe("3px solid #f59e0b");
+    expect(el.style.outline).toBe(`3px solid ${LIGHT_TOKENS["--rev"]}`);
     el.remove();
+  });
+
+  test("jumpToField respects prefers-reduced-motion: reduce with instant scroll, no transition, and token highlight colors", () => {
+    const scrollCalls: Array<unknown> = [];
+    const el = document.createElement("input");
+    el.scrollIntoView = (opts: unknown) => { scrollCalls.push(opts); };
+    const origWindow = (globalThis as Record<string, unknown>)["window"];
+    try {
+      (globalThis as Record<string, unknown>)["window"] = {
+        matchMedia: (q: string) => ({ matches: q === "(prefers-reduced-motion: reduce)" }),
+      };
+      jumpToField(mockRef({ label: "Reduced Motion Field" }, el));
+      expect(scrollCalls).toEqual([{ behavior: "instant", block: "center" }]);
+      expect(el.style.transition).toBe("none");
+      expect(el.style.outline).toBe(`3px solid ${LIGHT_TOKENS["--rev"]}`);
+      expect(el.style.boxShadow).toBe(`0 0 16px ${LIGHT_TOKENS["--rev-glow"]}`);
+
+      scrollCalls.length = 0;
+      (globalThis as Record<string, unknown>)["window"] = {
+        matchMedia: () => ({ matches: false }),
+      };
+      jumpToField(mockRef({ label: "Motion Field" }, el));
+      expect(scrollCalls).toEqual([{ behavior: "smooth", block: "center" }]);
+      expect(el.style.transition).toBe("all 0.2s ease");
+    } finally {
+      (globalThis as Record<string, unknown>)["window"] = origWindow;
+    }
   });
 
   test("characterization: a long value in a field with no limit is not a finding", () => {
