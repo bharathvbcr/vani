@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
@@ -96,7 +97,7 @@ func (d *dropShadower) Decide(ctx context.Context, q decide.Question) (decide.An
 // shadow reading yet, in q's slot order.
 func (d *dropShadower) candidates(q decide.Question, a decide.Answer) []decide.Slot {
 	drop := map[string]bool{}
-	for _, name := range d.policy.DropCandidates(a) {
+	for _, name := range d.policy.DropCandidates(a, descriptionFromContext(q.Context)) {
 		drop[name] = true
 	}
 	var out []decide.Slot
@@ -110,6 +111,28 @@ func (d *dropShadower) candidates(q decide.Question, a decide.Answer) []decide.S
 		out = append(out, s)
 	}
 	return out
+}
+
+// descriptionFromContext extracts the posting description from jdtriage.Render's
+// context layout ("{target}Title: {title}\nLocation: {location}\n\n{description}")
+// so an optional "Target roles:" summary is never scanned as job requirements.
+// If the layout markers are absent, it falls back to the raw context string.
+func descriptionFromContext(ctx []byte) string {
+	s := string(ctx)
+	rest := s
+	if strings.HasPrefix(rest, "Target roles: ") {
+		if _, after, ok := strings.Cut(rest, "\n\n"); ok {
+			rest = after
+		}
+	}
+	if strings.HasPrefix(rest, "Title: ") {
+		if _, afterLoc, ok := strings.Cut(rest, "\nLocation: "); ok {
+			if _, desc, ok := strings.Cut(afterLoc, "\n\n"); ok {
+				return desc
+			}
+		}
+	}
+	return s
 }
 
 // askSafely returns the shadow's readings by slot; any failure (not serving the

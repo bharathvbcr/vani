@@ -709,7 +709,16 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 		rd := app.RunReport()
 		adv, stats, boards = rd.Advance, rd.BackendStats, rd.Boards
 	}
-	counts := countsFor(recs, m, date, loc)
+	if boards != nil && boards.stalePrefixes != nil {
+		opts.StaleBoards = boards.stalePrefixes
+	}
+	vis := pipeline.VisibilityOptions{
+		Now:                 date,
+		StaleBoards:         opts.StaleBoards,
+		WatchedBoards:       opts.WatchedBoards,
+		PartialFreshnessTTL: opts.PartialFreshnessTTL,
+	}
+	counts := countsForWith(recs, m, date, loc, vis)
 	if adv != nil {
 		counts.CouldNotCheck = uncheckedCauses(adv.FailOpen)
 	}
@@ -773,6 +782,10 @@ type published struct {
 // whose last event was that day. A deferred note is counted only for a role the
 // digest could list (digest.Listable under the Jobs marks mk).
 func countsFor(recs []ledger.Record, mk map[posting.Key]marks.Mark, date time.Time, loc *time.Location) digest.Counts {
+	return countsForWith(recs, mk, date, loc, pipeline.VisibilityOptions{})
+}
+
+func countsForWith(recs []ledger.Record, mk map[posting.Key]marks.Mark, date time.Time, loc *time.Location, vis pipeline.VisibilityOptions) digest.Counts {
 	y, m, d := date.In(loc).Date()
 	same := func(t time.Time) bool {
 		ty, tm, td := t.In(loc).Date()
@@ -783,12 +796,15 @@ func countsFor(recs []ledger.Record, mk map[posting.Key]marks.Mark, date time.Ti
 		if same(r.FirstSeen) {
 			c.New++
 		}
-		if pipeline.NotesDeferred(r) && digest.Listable(mk[r.Key]) {
+		active := pipeline.IsActiveForSurface(r, vis)
+		if pipeline.NotesDeferred(r) && digest.Listable(mk[r.Key]) && active {
 			c.NotesDeferred++
 		}
 		switch r.Status {
 		case posting.Live:
-			c.AwaitingTriage++
+			if active {
+				c.AwaitingTriage++
+			}
 		case posting.Dropped:
 			if same(r.LastEvent) {
 				c.Dropped++

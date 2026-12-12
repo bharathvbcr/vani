@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,12 @@ func TestHelperProcess(t *testing.T) {
 }
 
 func runFakeServer() {
+	if p := os.Getenv("VANI_FAKE_PID_LOG"); p != "" {
+		if f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			fmt.Fprintf(f, "%d\n", os.Getpid())
+			_ = f.Close()
+		}
+	}
 	var logf *os.File
 	if p := os.Getenv("VANI_FAKE_LOG"); p != "" {
 		logf, _ = os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -160,6 +167,11 @@ func runFakeServer() {
 			case "BADSHAPE":
 				reply(map[string]any{"unexpected": 1})
 				continue
+			}
+			if msStr, ok := strings.CutPrefix(a.JD, "DELAY:"); ok {
+				if ms, err := strconv.Atoi(msStr); err == nil && ms > 0 {
+					time.Sleep(time.Duration(ms) * time.Millisecond)
+				}
 			}
 			switch req.Params.Name {
 			case "resume_gap_analysis":

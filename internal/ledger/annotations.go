@@ -26,11 +26,13 @@ const (
 	// readings ("triage.<slot>.reading"), the backend that answered each
 	// ("triage.<slot>.backend") and the unsure reason ("triage.unsure").
 	AnnTriagePrefix = "triage."
-	// Suffixes appended to "triage.<slot>". Calibration and shadow keys exist
-	// for evaluation only; no engine rule reads them.
+	// Suffixes appended to "triage.<slot>". Calibration keys (.p, .lappi_score)
+	// are persisted at full float64 precision so DropPolicy can re-evaluate
+	// stored readings through answerFromAnnotations; shadow keys are never read
+	// by DropPolicy.
 	//
 	// AnnTriageSuffixP is the OpenRouter decision model's probability of the
-	// chosen label (4 decimals).
+	// chosen label.
 	AnnTriageSuffixP = ".p"
 	// AnnTriageSuffixLappiScore is Lappi's top-two probability margin.
 	AnnTriageSuffixLappiScore = ".lappi_score"
@@ -59,6 +61,11 @@ const (
 	AnnTriageInheritedFrom = AnnTriagePrefix + "inherited_from"
 	// AnnTriageUnsure is the unsure reason ("triage.unsure").
 	AnnTriageUnsure = "triage.unsure"
+	// AnnTriagePartialOutage lists the comma-separated, sorted slot names whose
+	// reading was an outage (Unavailable or NotAsked) when at least one other
+	// slot had a non-outage reading ("triage.partial_outage"). It starts with
+	// AnnTriagePrefix, so a clean re-triage or reopen forgets it automatically.
+	AnnTriagePartialOutage = AnnTriagePrefix + "partial_outage"
 	// AnnTriageKept holds the score a posting had when its description changed
 	// in a near-identical way and its triage was kept ("triage.kept_across_edit").
 	// It starts with AnnTriagePrefix, so the next real change forgets it.

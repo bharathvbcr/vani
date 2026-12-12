@@ -359,3 +359,59 @@ func TestShadowModeWiring(t *testing.T) {
 		t.Fatalf("shadow name %q", ds.name)
 	}
 }
+
+func TestDropShadowSkipsStaffBelowSevenYearsAndIgnoresTargetSummary(t *testing.T) {
+	pol := pipeline.DropPolicy{OpenRouter: "d1-ultra", Rules: []pipeline.DropRule{
+		{Slot: "seniority", Values: []string{"staff_plus"}, MinOpenRouterProb: 0.9},
+	}}
+	staffAnswer := func(q decide.Question) decide.Answer {
+		a := primaryFor(q, nil)
+		for _, s := range q.Slots {
+			if s.Name == "seniority" {
+				rd := jevReading(s, 0.95)
+				rd.Value = "staff_plus"
+				a.Slots[s.Name] = rd
+			}
+		}
+		return a
+	}
+
+	// Description asks for 4 years -> BelowStaff is true -> seniority is not a drop candidate -> 0 shadow calls.
+	qUnder := jdtriage.Question(posting.Posting{
+		Key:         "gh:acme:under",
+		Title:       "Member of Data Staff",
+		Description: "Requires 4+ years of software engineering experience.",
+	})
+	fUnder := &dropShadowFake{}
+	dUnder := newDropShadower(&primaryStub{ans: staffAnswer(qUnder)}, decide.NewRouter(fUnder), fUnder.Name(), fUnder.Serves, pol, 1)
+	gotUnder, err := dUnder.Decide(context.Background(), qUnder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fUnder.calls.Load() != 0 || gotUnder.Shadow != nil {
+		t.Fatalf("shadow was called for below-staff description: calls=%d shadow=%+v", fUnder.calls.Load(), gotUnder.Shadow)
+	}
+
+	// Target roles summary mentions 3 years, but posting description asks for 10+ years -> shadow MUST be called.
+	qTarget := jdtriage.Question(posting.Posting{
+		Key:         "gh:acme:over",
+		Title:       "Staff Software Engineer",
+		Location:    "Remote",
+		Description: "Requires 10+ years of distributed systems experience.",
+	})
+	ctxBytes, _ := jdtriage.Render("Staff Software Engineer", "Remote", "Requires 10+ years of distributed systems experience.", "Software engineer with 3 years experience")
+	qTarget.Context = ctxBytes
+	fOver := &dropShadowFake{reply: func(q decide.Question) (decide.Answer, error) {
+		return decide.Answer{Backend: dropShadowName, Slots: map[string]decide.SlotReading{
+			"seniority": {Reading: decide.Answered, Value: "senior"},
+		}}, nil
+	}}
+	dOver := newDropShadower(&primaryStub{ans: staffAnswer(qTarget)}, decide.NewRouter(fOver), fOver.Name(), fOver.Serves, pol, 1)
+	gotOver, err := dOver.Decide(context.Background(), qTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fOver.calls.Load() != 1 || gotOver.Shadow["seniority"].Reading != decide.Answered {
+		t.Fatalf("shadow not called for 10+ year staff posting with 3-year target summary: calls=%d shadow=%+v", fOver.calls.Load(), gotOver.Shadow)
+	}
+}

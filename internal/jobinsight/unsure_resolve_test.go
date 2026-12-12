@@ -1,0 +1,168 @@
+package jobinsight
+
+import (
+	"testing"
+	"time"
+
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/posting"
+)
+
+func fullManualSlots() map[string]string {
+	slots := make(map[string]string, len(jdtriage.Slots))
+	for _, s := range jdtriage.Slots {
+		slots[s.Name] = s.Options[0].Value
+	}
+	return slots
+}
+
+func TestRankContextIsUnsureAndUnsureGate(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	baseAnn := map[string]string{
+		ledger.AnnRank:                    "70",
+		ledger.AnnCoverage:                "70",
+		ledger.AnnTriagePrefix + "unsure": `slot "sponsorship" abstained`,
+		"triage.role_fit":                 "strong_fit",
+		"triage.role_fit.reading":         "answered",
+		"triage.role_fit.p":               "0.95",
+		"triage.work_mode":                "remote",
+		"triage.work_mode.reading":        "answered",
+		"triage.work_mode.p":              "0.95",
+		"triage.seniority":                "mid",
+		"triage.seniority.reading":        "answered",
+		"triage.seniority.p":              "0.95",
+		"triage.sponsorship.reading":      "abstained",
+	}
+	r := ledger.Record{
+		Key:         "gh:acme:1",
+		Status:      posting.Unsure,
+		FirstSeen:   now.Add(-24 * time.Hour),
+		Posting:     posting.Posting{Key: "gh:acme:1", Company: "Acme", Title: "Systems Engineer", PostedAt: now.Add(-24 * time.Hour)},
+		Annotations: baseAnn,
+	}
+
+	// Raw ledger check stays true regardless of RankContext.
+	if !IsUnsure(r) {
+		t.Fatal("package-level IsUnsure should be true")
+	}
+
+	// Without manual or escalation, RankContext.IsUnsure is true and UnsureGate applies.
+	cPlain := NewRankContext([]ledger.Record{r}, nil, now)
+	if !cPlain.IsUnsure(r) {
+		t.Fatal("plain RankContext.IsUnsure should be true")
+	}
+	resPlain := cPlain.ScoreOf(r)
+
+	// With a current 4-slot manual reading, RankContext.IsUnsure is false and UnsureGate is lifted.
+	manSlots := fullManualSlots()
+	manSlots["role_fit"] = "strong_fit"
+	cManual := NewRankContext([]ledger.Record{r}, nil, now)
+	cManual.Manual = func(_ ledger.Record, slot string) (string, bool) {
+		v, ok := manSlots[slot]
+		return v, ok
+	}
+	if cManual.IsUnsure(r) {
+		t.Fatal("current 4-slot manual reading should clear RankContext.IsUnsure")
+	}
+	if !IsUnsure(r) {
+		t.Fatal("raw package-level IsUnsure must remain true")
+	}
+	resManual := cManual.ScoreOf(r)
+	if resManual.Gate <= resPlain.Gate {
+		t.Errorf("resolved posting gate %v should exceed unsure gate %v", resManual.Gate, resPlain.Gate)
+	}
+	if resManual.Score <= resPlain.Score {
+		t.Errorf("resolved posting score %v should exceed unsure score %v", resManual.Score, resPlain.Score)
+	}
+
+	// A stale manual reading (Manual returns false) does not clear IsUnsure.
+	cStale := NewRankContext([]ledger.Record{r}, nil, now)
+	cStale.Manual = func(_ ledger.Record, _ string) (string, bool) { return "", false }
+	if !cStale.IsUnsure(r) {
+		t.Fatal("stale manual reading must not clear RankContext.IsUnsure")
+	}
+
+	// A partial manual reading (missing the abstained slot) does not clear IsUnsure.
+	cPartialMan := NewRankContext([]ledger.Record{r}, nil, now)
+	cPartialMan.Manual = func(_ ledger.Record, slot string) (string, bool) {
+		if slot == "sponsorship" {
+			return "", false
+		}
+		return manSlots[slot], true
+	}
+	if !cPartialMan.IsUnsure(r) {
+		t.Fatal("partial manual reading must not clear RankContext.IsUnsure")
+	}
+
+	// Empty annotations on an unsure posting stay unsure.
+	empty := ledger.Record{Key: "gh:acme:empty", Status: posting.Unsure}
+	if !cPlain.IsUnsure(empty) {
+		t.Fatal("empty annotations must stay unsure")
+	}
+
+	// Non-unsure record always returns false.
+	sure := ledger.Record{Key: "gh:acme:sure", Status: posting.Explained}
+	if cPlain.IsUnsure(sure) {
+		t.Fatal("non-unsure record must return false")
+	}
+}
+
+func TestRankContextIsUnsureEscalationCases(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	mkRec := func(shadowVal, secondShadowVal string) ledger.Record {
+		ann := map[string]string{
+			ledger.AnnRank:                    "70",
+			ledger.AnnTriagePrefix + "unsure": "low confidence",
+			"triage.role_fit":                 "strong_fit",
+			"triage.role_fit.reading":         "answered",
+			"triage.role_fit.p":               "0.40",
+			"triage.work_mode":                "remote",
+			"triage.work_mode.reading":        "answered",
+			"triage.work_mode.p":              "0.40",
+			"triage.sponsorship":              "sponsors_visa",
+			"triage.sponsorship.reading":      "answered",
+			"triage.sponsorship.p":            "0.95",
+			"triage.seniority":                "mid",
+			"triage.seniority.reading":        "answered",
+			"triage.seniority.p":              "0.95",
+		}
+		if shadowVal != "" {
+			pre := ledger.AnnTriagePrefix + "role_fit"
+			ann[pre+ledger.AnnTriageSuffixShadow] = shadowVal
+			ann[pre+ledger.AnnTriageSuffixShadowBackend] = ShadowEscalate
+			ann[pre+ledger.AnnTriageSuffixShadowReading] = "answered"
+		}
+		if secondShadowVal != "" {
+			pre := ledger.AnnTriagePrefix + "work_mode"
+			ann[pre+ledger.AnnTriageSuffixShadow] = secondShadowVal
+			ann[pre+ledger.AnnTriageSuffixShadowBackend] = ShadowEscalate
+			ann[pre+ledger.AnnTriageSuffixShadowReading] = "answered"
+		}
+		return ledger.Record{Key: "gh:acme:esc", Status: posting.Unsure, Annotations: ann}
+	}
+
+	c := NewRankContext(nil, nil, now)
+	c.EscalateBelowP = 0.60
+
+	// All low-p slots resolved by valid listed escalation values -> clears IsUnsure.
+	if c.IsUnsure(mkRec("partial_fit", "hybrid")) {
+		t.Error("fully escalated posting should clear RankContext.IsUnsure")
+	}
+
+	// Partial escalation (work_mode still below p without escalation) -> stays unsure.
+	if !c.IsUnsure(mkRec("partial_fit", "")) {
+		t.Error("partial escalation must not clear RankContext.IsUnsure")
+	}
+
+	// Unlisted escalation value -> falls back to primary and must not clear IsUnsure.
+	if !c.IsUnsure(mkRec("partial_fit", "moon_base")) {
+		t.Error("unlisted escalation value must not clear RankContext.IsUnsure")
+	}
+
+	// Escalation disabled (EscalateBelowP == 0) -> raw unsure stays unsure even if all 4 primaries answered.
+	cOff := NewRankContext(nil, nil, now)
+	if !cOff.IsUnsure(mkRec("partial_fit", "hybrid")) {
+		t.Error("with EscalateBelowP=0, unsure record must stay unsure")
+	}
+}

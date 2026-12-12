@@ -69,7 +69,7 @@ func TestAdvancePlanLetsStarvedPostingsThrough(t *testing.T) {
 			cfg := config.Default()
 			cfg.AdvancePerRun = 8
 			w := newWired(cfg, t.TempDir(), io.Discard)
-			plan := w.advancePlan(kind, pipeline.DropPolicy{})
+			plan := w.advancePlan(kind, pipeline.DropPolicy{}, nil)
 			plan.Workers = 1
 			var mu sync.Mutex
 			var advanced []posting.Key

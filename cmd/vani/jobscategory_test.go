@@ -255,8 +255,8 @@ func TestAdvanceSingleFlowDecisionWithCategory(t *testing.T) {
 	if rec.Annotations[ledger.AnnTriagePrefix+"category"] != jobcategory.AIEngineer {
 		t.Errorf("triage.category = %q, want %q", rec.Annotations[ledger.AnnTriagePrefix+"category"], jobcategory.AIEngineer)
 	}
-	if rec.Annotations[ledger.AnnTriagePrefix+"category.p"] != "0.9600" {
-		t.Errorf("triage.category.p = %q, want 0.9600", rec.Annotations[ledger.AnnTriagePrefix+"category.p"])
+	if rec.Annotations[ledger.AnnTriagePrefix+"category.p"] != "0.96" {
+		t.Errorf("triage.category.p = %q, want 0.96", rec.Annotations[ledger.AnnTriagePrefix+"category.p"])
 	}
 }
 

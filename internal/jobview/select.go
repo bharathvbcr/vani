@@ -160,6 +160,18 @@ type FitRanker interface {
 	RankedFit(i int, r ledger.Record) (string, bool)
 }
 
+// SlotRanker is a Ranker whose ranking may read any triage slot from somewhere
+// other than triage's annotation (cmd/vani's: the owner's manual reading, or
+// the escalation tier's reading of an unsure primary), and whose effective
+// unsure status reflects those readings. RankedSlot returns that reading and
+// true, or false when the ranking reads triage's; i is r's index in the
+// snapshot being selected from (-1 outside a selection), as Rank's. IsUnsure
+// reports whether r is still unsure after effective slot readings.
+type SlotRanker interface {
+	RankedSlot(i int, r ledger.Record, slot string) (string, bool)
+	IsUnsure(r ledger.Record) bool
+}
+
 // rankedFit is the role_fit rk ranks r (record i) on: its FitRanker reading,
 // else triage's (triageFit).
 func rankedFit(rk Ranker, i int, r ledger.Record, triageFit string) string {
@@ -169,6 +181,20 @@ func rankedFit(rk Ranker, i int, r ledger.Record, triageFit string) string {
 		}
 	}
 	return triageFit
+}
+
+// rankedSlot is the reading of slot rk ranks r (record i) on: its SlotRanker
+// reading (or FitRanker reading for role_fit), else triage's (triageVal).
+func rankedSlot(rk Ranker, i int, r ledger.Record, slot, triageVal string) string {
+	if sr, ok := rk.(SlotRanker); ok {
+		if v, ok := sr.RankedSlot(i, r, slot); ok {
+			return v
+		}
+	}
+	if slot == "role_fit" {
+		return rankedFit(rk, i, r, triageVal)
+	}
+	return triageVal
 }
 
 // needsPay says whether o's selection or order reads a job's pay.
