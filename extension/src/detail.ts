@@ -4,6 +4,7 @@
 
 import { clean, isRecord } from "./guards";
 import { MAX_SNIPPET } from "./ingest";
+import { isHiddenElement } from "./visibility";
 
 export const MAX_DETAIL_NODES = 8000;
 export const MAX_DETAIL_DEPTH = 40;
@@ -282,13 +283,6 @@ function tagOf(e: Element): string {
 
 function attrLower(e: Element, name: string): string {
   return typeof e.getAttribute === "function" ? (e.getAttribute(name) ?? "").toLowerCase() : "";
-}
-
-function isHiddenElement(e: Element): boolean {
-  if (typeof e.getAttribute === "function" && e.getAttribute("hidden") !== null) return true;
-  if (attrLower(e, "aria-hidden") === "true") return true;
-  const style = attrLower(e, "style");
-  return style !== "" && /\bdisplay\s*:\s*none\b|\bvisibility\s*:\s*hidden\b/i.test(style);
 }
 
 function isBoilerplateElement(e: Element, inSection: boolean): boolean {

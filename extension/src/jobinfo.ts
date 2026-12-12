@@ -7,6 +7,7 @@ import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
 import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { isHiddenAttributes, isHiddenElement } from "./visibility";
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -39,11 +40,166 @@ function stripNotProse(html: string): string {
   return out + html.slice(from);
 }
 
+const VOID_HTML_TAGS: ReadonlySet<string> = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+]);
+const MAY_HAVE_VISIBILITY_ATTR = /\b(?:hidden|inert|aria-hidden|class|style)\b/i;
+
+/** Removes statically hidden descendant elements from a DOM container or template fragment. */
+function pruneHiddenDescendants(root: ParentNode): void {
+  const stack: Array<{ parent: ParentNode; depth: number }> = [{ parent: root, depth: 0 }];
+  let visited = 0;
+  while (stack.length > 0 && visited < 20_000) {
+    const cur = stack.pop()!;
+    if (cur.depth > 64) continue;
+    const kids = cur.parent.children;
+    if (!kids || kids.length === 0) continue;
+    for (const child of Array.from(kids)) {
+      if (++visited > 20_000) break;
+      if (isHiddenElement(child)) {
+        child.remove?.();
+      } else {
+        stack.push({ parent: child, depth: cur.depth + 1 });
+      }
+    }
+  }
+}
+
+/** Finds the closing `>` of an HTML tag starting at `lt`, respecting quoted attribute values. */
+function findTagEnd(html: string, lt: number): number {
+  let quote = "";
+  for (let i = lt + 1; i < html.length; i++) {
+    const ch = html[i]!;
+    if (quote) {
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ">") return i;
+  }
+  return -1;
+}
+
+/** Parses visibility-relevant attributes from an HTML opening tag's raw attribute slice. */
+function isHiddenRawTag(rawAttrs: string): boolean {
+  if (!rawAttrs || !MAY_HAVE_VISIBILITY_ATTR.test(rawAttrs)) return false;
+  let hidden = false;
+  let inert = false;
+  let ariaHidden: string | null = null;
+  let className: string | null = null;
+  let style: string | null = null;
+
+  const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+  for (const m of rawAttrs.matchAll(attrRe)) {
+    const k = m[1]!.toLowerCase();
+    const rawVal = m[2] ?? m[3] ?? m[4] ?? "";
+    if (k === "hidden") hidden = true;
+    else if (k === "inert") inert = true;
+    else if (k === "aria-hidden" && ariaHidden === null) ariaHidden = decodeEntities(rawVal);
+    else if (k === "class" && className === null) className = decodeEntities(rawVal);
+    else if (k === "style" && style === null) style = decodeEntities(rawVal);
+  }
+  return isHiddenAttributes({ hidden, inert, ariaHidden, className, style });
+}
+
+/**
+ * Single-pass HTML fallback filter used when `template.content` is unavailable (e.g. minimal mock DOMs).
+ * Strips elements whose attributes/classes/inline styles satisfy `isHiddenAttributes`.
+ */
+function stripHiddenHtml(html: string): string {
+  if (!MAY_HAVE_VISIBILITY_ATTR.test(html)) return html;
+  const parts: string[] = [];
+  let i = 0;
+  let skipTag = "";
+  let skipDepth = 0;
+  const len = html.length;
+
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) {
+      if (!skipTag) parts.push(html.slice(i));
+      break;
+    }
+    if (!skipTag && lt > i) parts.push(html.slice(i, lt));
+
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      if (end < 0) break;
+      i = end + 3;
+      continue;
+    }
+
+    const gt = findTagEnd(html, lt);
+    if (gt < 0) break;
+
+    const inner = html.slice(lt + 1, gt);
+    const closing = inner.startsWith("/");
+    const nameMatch = /^\/?\s*([a-zA-Z][a-zA-Z0-9:-]*)/.exec(inner);
+    if (!nameMatch) {
+      if (!skipTag) parts.push(html.slice(lt, gt + 1));
+      i = gt + 1;
+      continue;
+    }
+    const tag = nameMatch[1]!.toLowerCase();
+
+    if (closing) {
+      if (skipTag) {
+        if (tag === skipTag) {
+          skipDepth--;
+          if (skipDepth <= 0) {
+            skipTag = "";
+            skipDepth = 0;
+            parts.push(" ");
+          }
+        }
+      } else {
+        parts.push(html.slice(lt, gt + 1));
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    const selfClosing = /\/\s*$/.test(inner) || VOID_HTML_TAGS.has(tag);
+    if (skipTag) {
+      if (tag === skipTag && !selfClosing) skipDepth++;
+      i = gt + 1;
+      continue;
+    }
+
+    const rawAttrs = inner.slice(nameMatch[0].length).replace(/\/\s*$/, "");
+    if (isHiddenRawTag(rawAttrs)) {
+      parts.push(" ");
+      if (!selfClosing) {
+        skipTag = tag;
+        skipDepth = 1;
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    parts.push(html.slice(lt, gt + 1));
+    i = gt + 1;
+  }
+
+  return parts.join("");
+}
+
 /** HTML in a JSON-LD description, flattened to text without running or loading anything. */
 export function htmlToText(html: string, doc: Document): string {
   const t = doc.createElement("template") as HTMLTemplateElement; // inert: no scripts run, no images load
-  t.innerHTML = stripNotProse(html).replace(LINE_END, "$&\n");
-  const raw = (t.content?.textContent || t.textContent) ?? "";
+  const cleaned = stripNotProse(html).replace(LINE_END, "$&\n");
+  t.innerHTML = cleaned;
+  let raw: string;
+  if (t.content) {
+    pruneHiddenDescendants(t.content);
+    raw = t.content.textContent ?? "";
+  } else {
+    t.innerHTML = stripHiddenHtml(cleaned);
+    raw = t.textContent ?? "";
+  }
   return raw.replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
 }
 
@@ -104,6 +260,7 @@ function elementTag(el: Element): string {
 }
 
 function isExcludedElement(el: Element): boolean {
+  if (isHiddenElement(el)) return true;
   if (EXCLUDED_TAGS.has(elementTag(el))) return true;
   const role = el.getAttribute?.("role")?.trim().toLowerCase() ?? "";
   if (role && EXCLUDED_ROLES.has(role)) return true;
@@ -146,6 +303,7 @@ function extractDescriptionText(el: Element | null, doc: Document): string {
         bad.remove();
       }
     }
+    pruneHiddenDescendants(clone);
     if (typeof clone.innerHTML === "string" && clone.innerHTML !== "") {
       return htmlToText(clone.innerHTML.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
     }
@@ -254,10 +412,34 @@ function ends(s: string): string {
   return `${w.slice(0, 400)}\u0000${w.slice(-400)}`;
 }
 
+function collectVisibleMockText(el: Element, chunks: string[], budget: { rem: number }): void {
+  if (budget.rem <= 0 || isHiddenElement(el)) return;
+  const tag = elementTag(el);
+  if (tag === "script" || tag === "style" || tag === "noscript" || tag === "template") return;
+  const kids = (el as unknown as { children?: readonly Element[] }).children;
+  if (Array.isArray(kids) && kids.length > 0) {
+    for (const child of kids) {
+      collectVisibleMockText(child, chunks, budget);
+      if (budget.rem <= 0) return;
+    }
+    return;
+  }
+  const t = (el.textContent ?? "").slice(0, budget.rem);
+  if (t) {
+    chunks.push(t);
+    budget.rem -= t.length;
+  }
+}
+
 function renderedText(el: Element | null, doc: Document): string {
-  if (!el) return "";
-  // Bounded before parsing; block boundaries become line breaks and script/style text is dropped (htmlToText).
-  return htmlToText((el.innerHTML ?? "").slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+  if (!el || isHiddenElement(el)) return "";
+  if (typeof el.innerHTML === "string") {
+    // Bounded before parsing; block boundaries become line breaks and script/style/hidden text is dropped (htmlToText).
+    return htmlToText(el.innerHTML.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+  }
+  const chunks: string[] = [];
+  collectVisibleMockText(el, chunks, { rem: MAX_RENDERED_CHARS * 2 });
+  return clean(chunks.join(" ")).slice(0, MAX_RENDERED_CHARS);
 }
 
 /** A title and enough description to rate: anything less is not a posting read from this page. */
