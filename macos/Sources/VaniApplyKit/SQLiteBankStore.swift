@@ -12,6 +12,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
     public let directory: URL
     public let databaseURL: URL
     private let busyTimeoutMs: Int32 = 5000
+    private static let incompleteMigrationMetaKey = "incomplete_migration"
 
     public enum StoreError: Error, CustomStringConvertible {
         case openFailed(String)
@@ -70,6 +71,17 @@ public final class SQLiteBankStore: @unchecked Sendable {
         let db = try openConnection()
         defer { sqlite3_close(db) }
 
+        try ensureSchema(db: db)
+
+        // Check if migration from bank.json is needed
+        let jsonURL = directory.appendingPathComponent("bank.json")
+        let count = try rowCount(table: "answers", db: db)
+        if count == 0 && FileManager.default.fileExists(atPath: jsonURL.path) {
+            try migrateFromJSON(url: jsonURL, db: db)
+        }
+    }
+
+    private func ensureSchema(db: OpaquePointer) throws {
         try execute("""
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
@@ -115,13 +127,6 @@ public final class SQLiteBankStore: @unchecked Sendable {
 
         // Initialize revision in meta if not present
         try execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('rev', '0');", db: db)
-
-        // Check if migration from bank.json is needed
-        let jsonURL = directory.appendingPathComponent("bank.json")
-        let count = try rowCount(table: "answers", db: db)
-        if count == 0 && FileManager.default.fileExists(atPath: jsonURL.path) {
-            try migrateFromJSON(url: jsonURL, db: db)
-        }
     }
 
     private func rowCount(table: String, db: OpaquePointer) throws -> Int {
@@ -166,12 +171,17 @@ public final class SQLiteBankStore: @unchecked Sendable {
             // number until the next save. Inserting that 0 would claim the mirror matches the file.
             // Skip the row and say so; a later save writes the zeroed bank and mirrors it.
             let rawAnswers = rawAnswerMap(obj)
+            var skippedAny = false
             for (key, answer) in validated.bank.answers {
                 if mirrorCounterOverflows(rawAnswers[key]) {
                     noteMirrorCounterSkipped()
+                    skippedAny = true
                     continue
                 }
                 try insertOrReplaceAnswer(answer, db: db)
+            }
+            if skippedAny {
+                try execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('\(Self.incompleteMigrationMetaKey)', '1');", db: db)
             }
             try execute("COMMIT;", db: db)
         } catch {
@@ -219,6 +229,18 @@ public final class SQLiteBankStore: @unchecked Sendable {
         let rev = try getRevision(db: db) + 1
         try execute("UPDATE meta SET value = '\(rev)' WHERE key = 'rev';", db: db)
         return rev
+    }
+
+    private func hasIncompleteMigration(db: OpaquePointer) throws -> Bool {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = '\(Self.incompleteMigrationMetaKey)';", -1, &stmt, nil) == SQLITE_OK else {
+            throw StoreError.prepareFailed("hasIncompleteMigration prepare failed")
+        }
+        defer { sqlite3_finalize(stmt) }
+        if sqlite3_step(stmt) == SQLITE_ROW, let text = sqlite3_column_text(stmt, 0) {
+            return String(cString: text) == "1"
+        }
+        return false
     }
 
     // MARK: - Settings
@@ -459,6 +481,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
         let db = try openConnection()
         defer { sqlite3_close(db) }
 
+        try ensureSchema(db: db)
         try execute("BEGIN IMMEDIATE TRANSACTION;", db: db)
         do {
             try execute("DELETE FROM labels;", db: db)
@@ -468,6 +491,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
             for (_, answer) in snapshot.bank.answers {
                 try insertOrReplaceAnswer(answer, db: db)
             }
+            try execute("DELETE FROM meta WHERE key = '\(Self.incompleteMigrationMetaKey)';", db: db)
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('rev', ?);", -1, &stmt, nil) == SQLITE_OK else {
                 throw StoreError.prepareFailed("resync prepare failed")
@@ -509,7 +533,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
         public let droppedSecret: Int
     }
 
-    public func patch(upsert: [Answer], deleteKeys: [String], baseRev: Int? = nil) throws -> PatchResult {
+    public func patch(upsert: [Answer], deleteKeys: [String], baseRev: Int? = nil, settings: Settings? = nil) throws -> PatchResult {
         let db = try openConnection()
         defer { sqlite3_close(db) }
 
@@ -518,6 +542,10 @@ public final class SQLiteBankStore: @unchecked Sendable {
         try execute("BEGIN IMMEDIATE TRANSACTION;", db: db)
         do {
             let currentRev = try getRevision(db: db)
+            if try hasIncompleteMigration(db: db) {
+                try execute("ROLLBACK;", db: db)
+                throw StoreError.conflict(currentRev)
+            }
             if let base = baseRev, base != currentRev {
                 try execute("ROLLBACK;", db: db)
                 throw StoreError.conflict(currentRev)
@@ -528,6 +556,9 @@ public final class SQLiteBankStore: @unchecked Sendable {
             }
             for ans in validAnswers {
                 try insertOrReplaceAnswer(ans, db: db)
+            }
+            if let settings {
+                try writeSettings(settings, db: db)
             }
 
             let nextRev = try bumpRevision(db: db)

@@ -177,7 +177,7 @@ public final class BankStore: @unchecked Sendable {
             if current.rev != baseRev { return .conflict(current) }
             let rev = current.rev + 1
             try writeUnlocked(StoredFile(rev: rev, bank: checked.bank))
-            mirror(Snapshot(rev: rev, bank: checked.bank))
+            mirror(from: current, to: Snapshot(rev: rev, bank: checked.bank))
             return .stored(rev: rev, droppedSecret: checked.droppedSecret)
         }
     }
@@ -194,10 +194,10 @@ public final class BankStore: @unchecked Sendable {
             var bank = current.bank
             try change(&bank)
             let checked = try BankValidator.validate(bank)
-            let next = StoredFile(rev: current.rev + 1, bank: checked.bank)
-            try writeUnlocked(next)
-            mirror(Snapshot(rev: next.rev, bank: next.bank))
-            return Snapshot(rev: next.rev, bank: next.bank)
+            let next = Snapshot(rev: current.rev + 1, bank: checked.bank)
+            try writeUnlocked(StoredFile(rev: next.rev, bank: next.bank))
+            mirror(from: current, to: next)
+            return next
         }
     }
 
@@ -266,9 +266,17 @@ public final class BankStore: @unchecked Sendable {
             let checked = try BankValidator.validate(bank)
             let next = Snapshot(rev: current.rev + 1, bank: checked.bank)
             try writeUnlocked(StoredFile(rev: next.rev, bank: next.bank))
-            mirror(next)
+            mirror(from: current, to: next)
             return SQLiteBankStore.PatchResult(rev: next.rev, droppedSecret: droppedSecret)
         }
+    }
+
+    /// The answer rows that differ between two validated banks: what the SQLite mirror at `old`
+    /// must change to hold `new`. Sorted by key, so the patch is deterministic.
+    static func mirrorDelta(from old: Bank, to new: Bank) -> (upsert: [Answer], deleteKeys: [String]) {
+        let upsert = new.answers.values.filter { old.answers[$0.key] != $0 }.sorted { $0.key < $1.key }
+        let deleteKeys = old.answers.keys.filter { new.answers[$0] == nil }.sorted()
+        return (upsert, deleteKeys)
     }
 
     /// Bring the SQLite mirror to the snapshot just written to bank.json (callers hold the lock).
@@ -279,6 +287,27 @@ public final class BankStore: @unchecked Sendable {
         do { try sqlite.resync(snapshot) } catch {
             FileHandle.standardError.write(Data("vani: bank.sqlite mirror not updated (\(error)); bank.json is unaffected\n".utf8))
         }
+    }
+
+    /// Bring the mirror from `current` (what bank.json held) to `next` (what was just written) by
+    /// patching only the answer rows that changed (callers hold the lock). Settings are two rows and
+    /// always written, as a resync writes them, so a mirror that has never held any (a fresh one at
+    /// revision 0) ends up with the same rows a resync leaves. The patch names current.rev as
+    /// its base, so a mirror at another revision (it missed a write, another writer moved it, its
+    /// file was deleted) or one whose migration skipped rows refuses it, and the whole snapshot is
+    /// resynced instead, as every write did before.
+    private func mirror(from current: Snapshot, to next: Snapshot) {
+        guard let sqlite else { return }
+        let delta = Self.mirrorDelta(from: current.bank, to: next.bank)
+        do {
+            let res = try sqlite.patch(upsert: delta.upsert, deleteKeys: delta.deleteKeys, baseRev: current.rev,
+                                       settings: next.bank.settings)
+            if res.rev == next.rev && res.droppedSecret == 0 { return }
+        } catch {
+            // Refused (another revision, a migration that skipped rows) or failed: the resync below
+            // replaces the whole mirror, and reports on stderr if that fails too.
+        }
+        mirror(next)
     }
 
     /// Move an unreadable bank aside (bank.corrupt-<time>.json) so the app can start fresh. Never deletes it.
