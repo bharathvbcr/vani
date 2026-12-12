@@ -161,6 +161,10 @@ type NearDupOptions struct {
 	// Deadline bounds the stage; zero is NearDupDeadline, and a negative value
 	// is an already-expired deadline (for tests).
 	Deadline time.Duration
+	// SkipRepair skips the wrong-way fold repair pass at the start of
+	// AnnotateNearDuplicates. Set this when the caller already ran
+	// RepairWrongWayFolds before reading owner-work state.
+	SkipRepair bool
 }
 
 // NearDupReport says what one stage did, and how much of the ledger it read.
@@ -546,11 +550,16 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	setupStart := time.Now()
 
 	all := led.All()
-	repaired, repairedN, err := repairWrongWayFolds(ctx, led, all, now)
-	rep.WrongWayRepaired = repairedN
-	rep.Written += repairedN
-	if err != nil {
-		return rep, err
+	var repaired map[posting.Key]ledger.Record
+	if !opt.SkipRepair {
+		var repairedN int
+		var err error
+		repaired, repairedN, err = repairWrongWayFolds(ctx, led, all, now, opt.Protected)
+		rep.WrongWayRepaired = repairedN
+		rep.Written += repairedN
+		if err != nil {
+			return rep, err
+		}
 	}
 
 	// Every open posting is indexed: it can be a survivor. Which of them the
