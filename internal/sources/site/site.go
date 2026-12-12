@@ -53,10 +53,6 @@ var (
 	// literal, port, scheme, path, or userinfo), matching config.hostname.
 	hostRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 
-	// talentBrewJobPath matches TalentBrew job detail URLs on a site's own host,
-	// mirroring internal/sources/talentbrew.jobPath.
-	talentBrewJobPath = regexp.MustCompile(`^/job/([A-Za-z0-9%._~-]{1,1000})/([A-Za-z0-9%._~-]{1,1000})/([0-9]{1,10})/([0-9]{1,20})$`)
-
 	errBodyTooLarge = errors.New("site: response body exceeds size limit")
 )
 
@@ -458,68 +454,44 @@ func matchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {
 		return sources.Board{}, false
 	}
 	host := strings.ToLower(u.Hostname())
-	segs := splitPathSegments(u.EscapedPath())
-
-	// Check Greenhouse embed URLs BEFORE sources.BoardFromURL, because
-	// BoardFromURL treats the first segment ("embed") as the board token.
-	if host == "boards.greenhouse.io" || host == "job-boards.greenhouse.io" {
-		if len(segs) > 0 && strings.EqualFold(segs[0], "embed") {
-			if len(segs) >= 2 && (strings.EqualFold(segs[1], "job_board") || strings.EqualFold(segs[1], "job_app")) {
-				tok := strings.TrimSpace(u.Query().Get("for"))
-				if tok == "" {
-					return sources.Board{}, false
-				}
-				return sources.Board{ATS: posting.Greenhouse, Token: tok}, true
-			}
-			return sources.Board{}, false
-		}
-	}
 
 	if b, known, err := sources.BoardFromURL(u); known {
 		if err != nil {
 			return sources.Board{}, false
 		}
-		return b, true
-	}
-
-	// TalentBrew job URLs on domain: /job/{city}/{title}/{company_id}/{job_id}.
-	if strings.EqualFold(host, domain) {
-		if m := talentBrewJobPath.FindStringSubmatch(u.EscapedPath()); m != nil {
-			if strings.Trim(m[1], ".") != "" && strings.Trim(m[2], ".") != "" {
-				return sources.Board{
-					ATS:   posting.TalentBrew,
-					Token: hostSlug(domain),
-					Host:  domain,
-				}, true
+		if b.ATS == posting.Eightfold {
+			// If *.eightfold.ai had no ?domain= query parameter, BoardFromURL
+			// defaulted Token to the eightfold host; site.Discover knows the
+			// company domain and uses it instead.
+			if strings.HasSuffix(host, ".eightfold.ai") && strings.TrimSpace(u.Query().Get("domain")) == "" {
+				b.Token = domain
+			}
+			if b.Search == "" || len(b.Search) > sources.MaxSearchLen || strings.ContainsFunc(b.Search, unicode.IsControl) {
+				b.Search = defaultEightfoldQ
 			}
 		}
-	}
-
-	// Avature listing URLs on domain (or *.avature.net): /{portal}/SearchJobs or /{portal}/OpenRoles.
-	if b, ok := matchAvatureURL(u, host, domain); ok {
+		if b.ATS == posting.TalentBrew && !strings.EqualFold(host, domain) {
+			return sources.Board{}, false
+		}
+		if b.ATS == posting.Avature {
+			if _, err := avature.ParseListURL(b.URL, b.Host); err != nil {
+				return sources.Board{}, false
+			}
+		}
 		return b, true
 	}
 
-	// Eightfold hosts: *.eightfold.ai or careers.* with /careers?domain=<d>.
-	if b, ok := matchEightfoldURL(u, host, segs, domain); ok {
-		return b, true
+	// Same-domain Avature listing URLs: /{portal}/SearchJobs or /{portal}/OpenRoles.
+	if strings.EqualFold(host, domain) {
+		if b, ok := matchSameDomainAvatureURL(u, host, domain); ok {
+			return b, true
+		}
 	}
 
 	return sources.Board{}, false
 }
 
-func matchAvatureURL(u *url.URL, host, domain string) (sources.Board, bool) {
-	isSameHost := strings.EqualFold(host, domain)
-	isAvatureHost := strings.HasSuffix(host, ".avature.net")
-	if !isSameHost && !isAvatureHost {
-		return sources.Board{}, false
-	}
-	if isAvatureHost {
-		label := strings.TrimSuffix(host, ".avature.net")
-		if label == "" || label == "www" || label == "api" || label == "app" || strings.Contains(label, ".") {
-			return sources.Board{}, false
-		}
-	}
+func matchSameDomainAvatureURL(u *url.URL, host, domain string) (sources.Board, bool) {
 	cleanTarget := "https://" + host + u.EscapedPath()
 	lp, err := avature.ParseListURL(cleanTarget, host)
 	if err != nil {
@@ -529,59 +501,11 @@ func matchAvatureURL(u *url.URL, host, domain string) (sources.Board, bool) {
 	if !strings.EqualFold(suffix, "SearchJobs") && !strings.EqualFold(suffix, "OpenRoles") {
 		return sources.Board{}, false
 	}
-	tok := hostSlug(domain)
-	if !isSameHost {
-		tok = hostSlug(strings.TrimSuffix(host, ".avature.net"))
-	}
 	return sources.Board{
 		ATS:   posting.Avature,
-		Token: tok,
+		Token: hostSlug(domain),
 		Host:  host,
 		URL:   "https://" + host + lp.Path,
-	}, true
-}
-
-var reservedEightfoldSubdomains = map[string]bool{
-	"www": true, "api": true, "app": true, "docs": true, "support": true,
-}
-
-func matchEightfoldURL(u *url.URL, host string, segs []string, domain string) (sources.Board, bool) {
-	q := u.Query()
-	queryDomain := strings.ToLower(strings.TrimSpace(q.Get("domain")))
-
-	var token string
-	switch {
-	case strings.HasSuffix(host, ".eightfold.ai"):
-		prefix := strings.TrimSuffix(host, ".eightfold.ai")
-		if prefix == "" || reservedEightfoldSubdomains[prefix] || !hostRE.MatchString(host) {
-			return sources.Board{}, false
-		}
-		if hostRE.MatchString(queryDomain) {
-			token = queryDomain
-		} else {
-			token = domain
-		}
-	case strings.HasPrefix(host, "careers.") && len(segs) > 0 && strings.EqualFold(segs[0], "careers"):
-		if !hostRE.MatchString(queryDomain) {
-			return sources.Board{}, false
-		}
-		token = queryDomain
-	default:
-		return sources.Board{}, false
-	}
-
-	search := strings.TrimSpace(q.Get("query"))
-	if search == "" {
-		search = strings.TrimSpace(q.Get("q"))
-	}
-	if search == "" || len(search) > sources.MaxSearchLen || strings.ContainsFunc(search, unicode.IsControl) {
-		search = defaultEightfoldQ
-	}
-	return sources.Board{
-		ATS:    posting.Eightfold,
-		Token:  token,
-		Host:   host,
-		Search: search,
 	}, true
 }
 

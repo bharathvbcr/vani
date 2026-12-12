@@ -19,17 +19,46 @@ func TestBoardFromURL(t *testing.T) {
 		region string
 		search string
 		board  string
+		url    string
 	}{
 		"greenhouse posting":     {raw: "https://boards.greenhouse.io/acme/jobs/1", known: true, ats: posting.Greenhouse, token: "acme"},
 		"greenhouse new host":    {raw: "https://job-boards.greenhouse.io/acme/jobs/1?utm_source=x", known: true, ats: posting.Greenhouse, token: "acme"},
 		"greenhouse no board":    {raw: "https://boards.greenhouse.io/", known: true, err: "names no Greenhouse board"},
 		"greenhouse mixed case":  {raw: "https://Boards.Greenhouse.io/Acme/jobs/1", known: true, ats: posting.Greenhouse, token: "Acme"},
-		"greenhouse EU host":     {raw: "https://job-boards.eu.greenhouse.io/acme/jobs/1"},
+		"greenhouse EU host":     {raw: "https://job-boards.eu.greenhouse.io/acme/jobs/1", known: true, ats: posting.Greenhouse, token: "acme"},
+		"greenhouse embed board": {raw: "https://boards.greenhouse.io/embed/job_board?for=acme", known: true, ats: posting.Greenhouse, token: "acme"},
+		"greenhouse embed app":   {raw: "https://job-boards.eu.greenhouse.io/embed/job_app?for=prolific&token=123", known: true, ats: posting.Greenhouse, token: "prolific"},
+		"greenhouse embed empty": {raw: "https://boards.greenhouse.io/embed/job_board", known: true, err: "names no Greenhouse board"},
+		"greenhouse embed other": {raw: "https://boards.greenhouse.io/embed/other?for=acme", known: true, err: "names no Greenhouse board"},
 		"greenhouse custom page": {raw: "https://careers.acme.com/?gh_jid=1"},
-		// A TalentBrew site is on the customer's own host and its token is the
-		// owner's choice, so, like Eightfold's, Jibe's and Avature's, its job
-		// page names no board.
-		"talentbrew job page":    {raw: "https://jobs.intuit.com/job/san-diego/staff-software-engineer/27595/102521439872"},
+		"talentbrew job page":    {raw: "https://jobs.intuit.com/job/san-diego/staff-software-engineer/27595/102521439872", known: true, ats: posting.TalentBrew, token: "jobs-intuit-com", host: "jobs.intuit.com"},
+		"talentbrew uhg":         {raw: "https://careers.unitedhealthgroup.com/job/minnetonka/ai-ml-engineer/34088/99654623024?utm_source=freehire.me", known: true, ats: posting.TalentBrew, token: "careers-unitedhealthgroup-com", host: "careers.unitedhealthgroup.com"},
+		"oracle vanity host":     {raw: "https://enterpriseplatform.dell.com/hcmUI/CandidateExperience/en/sites/CX_1001/jobs?keyword=ml", known: true, ats: posting.OracleHCM, token: "dell/CX_1001", host: "enterpriseplatform.dell.com", search: "ml"},
+		"avature searchjobs":     {raw: "https://bloomberg.avature.net/careers/SearchJobs", known: true, ats: posting.Avature, token: "bloomberg", host: "bloomberg.avature.net", url: "https://bloomberg.avature.net/careers/SearchJobs"},
+		"avature openroles":      {raw: "https://acme.avature.net/portal/OpenRoles?jobOffset=10", known: true, ats: posting.Avature, token: "acme", host: "acme.avature.net", url: "https://acme.avature.net/portal/OpenRoles"},
+		"avature no portal":      {raw: "https://bloomberg.avature.net/", known: true, err: "names no Avature portal"},
+		"avature www":            {raw: "https://www.avature.net/careers/SearchJobs"},
+		"eightfold host":         {raw: "https://acme.eightfold.ai/careers?domain=acme.com&query=ml", known: true, ats: posting.Eightfold, token: "acme.com", host: "acme.eightfold.ai", search: "ml"},
+		"eightfold host no dom":  {raw: "https://acme.eightfold.ai/careers?q=rust", known: true, ats: posting.Eightfold, token: "acme.eightfold.ai", host: "acme.eightfold.ai", search: "rust"},
+		"eightfold vanity":       {raw: "https://apply.careers.microsoft.com/careers?domain=microsoft.com&query=ai", known: true, ats: posting.Eightfold, token: "microsoft.com", host: "apply.careers.microsoft.com", search: "ai"},
+		"eightfold www":          {raw: "https://www.eightfold.ai/careers"},
+		"jobvite":                {raw: "https://jobs.jobvite.com/nutanix/job/o1234", known: true, ats: posting.Jobvite, token: "nutanix"},
+		"jobvite careers prefix": {raw: "https://jobs.jobvite.com/careers/nutanix/jobs", known: true, ats: posting.Jobvite, token: "nutanix"},
+		"jobvite no board":       {raw: "https://jobs.jobvite.com/", known: true, err: "names no Jobvite board"},
+		"amazon":                 {raw: "https://www.amazon.jobs/en/search?base_query=ml+engineer", known: true, ats: posting.Amazon, token: "amazon", search: "ml engineer"},
+		"google careers":         {raw: "https://www.google.com/about/careers/applications/jobs/results?q=ml", known: true, ats: posting.Google, token: "google", search: "ml"},
+		"google search ignored":  {raw: "https://www.google.com/search?q=ml"},
+		"apple":                  {raw: "https://jobs.apple.com/en-us/search?search=ml", known: true, ats: posting.Apple, token: "apple", search: "ml"},
+		"ibm":                    {raw: "https://careers.ibm.com/job/123?q=ai", known: true, ats: posting.IBM, token: "ibm", search: "ai"},
+		"meta":                   {raw: "https://www.metacareers.com/profile/job_details/12345/", known: true, ats: posting.Meta, token: "meta"},
+		"atlassian":              {raw: "https://www.atlassian.com/company/careers/details/12345", known: true, ats: posting.Atlassian, token: "atlassian"},
+		"atlassian non-careers":  {raw: "https://www.atlassian.com/software/jira"},
+		"deshaw":                 {raw: "https://www.deshaw.com/careers/software-engineer", known: true, ats: posting.DEShaw, token: "deshaw"},
+		"deshaw non-careers":     {raw: "https://www.deshaw.com/who-we-are"},
+		"himalayas job":          {raw: "https://himalayas.app/companies/acme/jobs/ml-engineer?utm_source=x", known: true, ats: posting.Himalayas, token: "himalayas"},
+		"himalayas search":       {raw: "https://himalayas.app/jobs?q=ml+engineer", known: true, ats: posting.Himalayas, token: "himalayas", search: "ml engineer"},
+		"himalayas non-jobs":     {raw: "https://himalayas.app/about"},
+		"remoteok":               {raw: "https://remoteok.com/remote-jobs/remote-ml-engineer-12345", known: true, ats: posting.RemoteOK, token: "remoteok"},
 		"lever":                  {raw: "https://jobs.lever.co/acme/uuid", known: true, ats: posting.Lever, token: "acme"},
 		"lever eu":               {raw: "https://jobs.eu.lever.co/acme", known: true, ats: posting.Lever, token: "acme", region: "eu"},
 		"lever no board":         {raw: "https://jobs.lever.co", known: true, err: "names no Lever board"},
@@ -133,8 +162,8 @@ func TestBoardFromURL(t *testing.T) {
 				}
 				return
 			}
-			if b.ATS != tc.ats || b.Token != tc.token || b.Host != tc.host || b.Region != tc.region || b.Search != tc.search || b.BoardName != tc.board || b.Company != "" {
-				t.Errorf("board %+v, want %s/%s host %q region %q search %q board name %q", b, tc.ats, tc.token, tc.host, tc.region, tc.search, tc.board)
+			if b.ATS != tc.ats || b.Token != tc.token || b.Host != tc.host || b.Region != tc.region || b.Search != tc.search || b.BoardName != tc.board || b.URL != tc.url || b.Company != "" {
+				t.Errorf("board %+v, want %s/%s host %q region %q search %q board name %q url %q", b, tc.ats, tc.token, tc.host, tc.region, tc.search, tc.board, tc.url)
 			}
 		})
 	}

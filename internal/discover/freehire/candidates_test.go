@@ -91,6 +91,8 @@ func TestBoardsFromTheFixture(t *testing.T) {
 		// A Workable shortlink (/j/{id}) names the job only: the id names the account.
 		{posting.Workable, "workana-premium", 1, "", "", "Workana Premium"},
 		{posting.Manatal, "performacentric", 1, "", "", "Performacentric"},
+		{posting.TalentBrew, "careers-unitedhealthgroup-com", 3, "careers.unitedhealthgroup.com", "", "UnitedHealth Group"},
+		{posting.Himalayas, "himalayas", 4, "", "", "EdgeQ Technologies Private Limited"},
 	} {
 		b, ok := find(c, tc.ats, tc.token)
 		if !ok {
@@ -103,15 +105,15 @@ func TestBoardsFromTheFixture(t *testing.T) {
 		}
 	}
 
-	// Workday boards take the search that found them; the others do not.
+	// Workday and Himalayas boards take the search that found them; the others do not.
 	for _, b := range c.Boards {
-		if want := b.Board.ATS == posting.Workday; (b.Board.Search == "ml engineer") != want || (!want && b.Board.Search != "") {
+		if want := b.Board.ATS == posting.Workday || b.Board.ATS == posting.Himalayas; (b.Board.Search == "ml engineer") != want || (!want && b.Board.Search != "") {
 			t.Errorf("%s/%s search %q", b.Board.ATS, b.Board.Token, b.Board.Search)
 		}
 	}
 
 	// Sources Vani has no adapter for are named, with counts.
-	for source, n := range map[string]int{"aijobs": 6, "jazzhr": 6, "himalayas": 4, "radancy": 3, "loxo": 3, "icims": 2, "adp": 1} {
+	for source, n := range map[string]int{"aijobs": 6, "jazzhr": 6, "loxo": 3, "icims": 2, "adp": 1} {
 		if got := unreadableCount(c, source, ReasonNoAdapter); got != n {
 			t.Errorf("unreadable %s = %d, want %d", source, got, n)
 		}
@@ -182,7 +184,8 @@ func TestBoardsReasons(t *testing.T) {
 		token  string
 	}{
 		"unknown source":                {job("jazzhr", "x:1", "https://x.applytojob.com/apply/1", "X"), ReasonNoAdapter, "", ""},
-		"an aggregator":                 {job("himalayas", ":https://himalayas.app/c/a", "https://himalayas.app/c/a", "X"), ReasonNoAdapter, "", ""},
+		"himalayas":                     {job("himalayas", ":https://himalayas.app/c/a", "https://himalayas.app/companies/acme/jobs/eng", "X"), "", posting.Himalayas, "himalayas"},
+		"radancy":                       {job("radancy", "careers.acme.com:42", "https://careers.acme.com/job/seattle/engineer/123/42", "Acme"), "", posting.TalentBrew, "careers-acme-com"},
 		"source names are exact":        {job("greenhouse-eu", "x:1", "https://boards.greenhouse.io/x/jobs/1", "X"), ReasonNoAdapter, "", ""},
 		"lever":                         {job("lever", "x:1", "https://jobs.lever.co/x/uuid", "X"), "", posting.Lever, "x"},
 		"lever eu":                      {job("lever", "x:1", "https://jobs.eu.lever.co/x/uuid", "X"), "", posting.Lever, "x"},
@@ -313,13 +316,14 @@ func TestSourceTable(t *testing.T) {
 		"breezy": posting.Breezy, "teamtailor": posting.Teamtailor,
 		"hirehive": posting.HireHive, "hibob": posting.HiBob,
 		"manatal": posting.Manatal,
+		"radancy": posting.TalentBrew, "himalayas": posting.Himalayas,
 	} {
 		i := slices.IndexFunc(sourceATS, func(r sourceRow) bool { return r.Source == source })
 		if i < 0 || sourceATS[i].ATS != ats {
 			t.Errorf("source %q does not map to %s", source, ats)
 		}
 	}
-	if len(sourceATS) != 18 {
+	if len(sourceATS) != 20 {
 		t.Errorf("%d rows: a new row needs a case here and a host in sources.BoardFromURL", len(sourceATS))
 	}
 }
