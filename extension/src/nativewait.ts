@@ -46,6 +46,11 @@ export type NativeCall = (msg: object, ms: number) => Promise<unknown>;
  * `native` for one message that carries a budget (ms from now; absent means no budget and `native` itself). Each call made
  * through it starts only while time is left, waits min(its own limit, what is left) and is cut when that is spent, whatever
  * the transport does with its limit (the port clamps short ops to its own and retries a dropped one).
+ *
+ * When the budget is the shorter limit, the transport's own timer and the cut fall due at the same moment, and the transport's
+ * can fire first: the port's retry of a failed connect re-reads the millisecond clock and arms its timer up to 1 ms short of the
+ * cut's. What settles once the budget is spent is therefore the cut, not the transport's "timed out" (which native() reports as
+ * an unreachable app): only an answer inside the budget is the answer.
  */
 export function budgeted(native: NativeCall, budgetMs: number | undefined, now: () => number = Date.now): NativeCall {
   if (budgetMs === undefined) return native;
@@ -56,6 +61,9 @@ export function budgeted(native: NativeCall, budgetMs: number | undefined, now: 
     const wait = afterMs(left, DEADLINE_REPLY);
     const call = native(msg, Math.min(ms, left));
     call.catch(() => undefined);
-    try { return await Promise.race([call, wait.timer]); } finally { wait.stop(); }
+    try {
+      const r = await Promise.race([call, wait.timer]);
+      return end - now() > 0 ? r : DEADLINE_REPLY;
+    } finally { wait.stop(); }
   };
 }

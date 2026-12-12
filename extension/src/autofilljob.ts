@@ -11,14 +11,13 @@
 // a field goes without its value, and a reply that names a withheld answer is filled here from the bank
 // (checkProposal). vani applies the same rule again before it builds the prompt. Pure: no DOM, no chrome APIs.
 import { classify } from "./classify";
-import { ANSWER_KEY_BY_JARVIS } from "./contacts";
 import { clean, clip, isRecord } from "./guards";
 import { genericFollowUp, motivationEssay } from "./intents";
 import { personalShape, personalValueText, personalWording } from "./legal";
 import { mapChoiceFor, reviewHeld } from "./match";
 import { autocompleteKey, normalizeLabel } from "./normalize";
 import {
-  CONTACT_KINDS, camelWords, holdsIdentifying, identifyingWording, identifyingWords, leaks, leaksNamed, ownNameWording,
+  CONTACT_KINDS, camelWords, holdsIdentifying, identifyingWording, identifyingWords, jarvisContactAnswers, leaks, leaksNamed, ownNameWording,
   residenceWording, scrub, scrubPostingLines,
 } from "./privacy";
 export { camelWords, holdsIdentifying, identifyingWording, identifyingWords, ownNameWording, residenceWording };
@@ -348,27 +347,6 @@ export interface BuildOptions {
   pageKey?: string | null;
   /** Jarvis-stored contact values keyed by Jarvis catalog key; used only for local PII containment and never emitted on the wire. */
   contacts?: Readonly<Record<string, string>>;
-}
-
-const JARVIS_CONTACT_KINDS: Readonly<Record<string, FieldKind>> = {
-  email: "email",
-  phone: "tel",
-  linkedin: "url",
-  github: "url",
-  website: "url",
-};
-
-/** Local-only personal answers synthesized from Jarvis contacts for idents and heldValues; never added to request.bank. */
-function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>): Answer[] {
-  if (!contacts) return [];
-  const out: Answer[] = [];
-  for (const [jarvisKey, raw] of Object.entries(contacts)) {
-    if (typeof raw !== "string" || raw.trim() === "") continue;
-    const key = ANSWER_KEY_BY_JARVIS[jarvisKey] ?? jarvisKey;
-    const kind: FieldKind = JARVIS_CONTACT_KINDS[jarvisKey] ?? "text";
-    out.push({ key, labels: [key], kind, value: [raw], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false });
-  }
-  return out;
 }
 
 /** The largest n in [0, max] for which fits(n) holds, given fits is monotone (true then false). */

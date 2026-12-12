@@ -221,7 +221,25 @@ describe("a handle is not a URL", () => {
 });
 
 describe("intent sync", () => {
-  test("a captured intent updates every answer that shares it, not only answers[intent]", () => {
+  test("a captured non-yesno intent updates every answer that shares it, not only answers[intent]", () => {
+    const bank: Bank = {
+      ...emptyBank(),
+      answers: {
+        "how did you hear about us": row("how did you hear about us", { value: ["Old"] }),
+        "how did you hear about this job": row("how did you hear about this job", { value: ["Old"] }),
+        "where did you learn about this position": row("where did you learn about this position", { value: ["Old"] }),
+        "unrelated": row("unrelated", { value: ["keep"] }),
+      },
+    };
+    const r = capture(bank, [field("Where did you hear about this role?", "Referral")], "x.example.com", T1);
+    expect(r.answers["how did you hear about us"]!.value).toEqual(["Referral"]);
+    expect(r.answers["how did you hear about this job"]!.value).toEqual(["Referral"]);
+    expect(r.answers["where did you learn about this position"]!.value).toEqual(["Referral"]);
+    expect(r.answers["unrelated"]!.value).toEqual(["keep"]);
+    expect(Object.keys(r.answers)).toHaveLength(4);
+  });
+
+  test("a captured yesno intent updates only its target row and resolves across wordings at read time", () => {
     const bank: Bank = {
       ...emptyBank(),
       answers: {
@@ -232,11 +250,15 @@ describe("intent sync", () => {
       },
     };
     const r = capture(bank, [field("Will you require sponsorship?", "Yes", { kind: "radio" })], "x.example.com", T1);
-    expect(r.answers["visa sponsorship"]!.value).toEqual(["Yes"]);
-    expect(r.answers["do you need sponsorship"]!.value).toEqual(["Yes"]);
-    expect(r.answers["require sponsor now"]!.value).toEqual(["Yes"]);
+    // Only the target owner row updated; sibling rows keep their original value and timestamp.
+    const updatedKeys = Object.entries(r.answers).filter(([, a]) => a.updatedAt === T1.toISOString()).map(([k]) => k);
+    expect(updatedKeys).toHaveLength(1);
     expect(r.answers["unrelated"]!.value).toEqual(["keep"]);
     expect(Object.keys(r.answers)).toHaveLength(4);
+    // Read-time resolution returns the newest direct capture ("Yes") for every wording of the intent.
+    for (const q of ["Visa sponsorship", "Do you need sponsorship?", "Will you require sponsorship?"]) {
+      expect(matchField(field(q, "", { kind: "radio", options: ["Yes", "No"] }), r, "x.example.com")?.value).toEqual(["Yes"]);
+    }
   });
 
   test("basics clearing still removes every wording of the intent", () => {
