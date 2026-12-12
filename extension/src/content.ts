@@ -11,7 +11,7 @@
 // match, the extension cannot enter a cross-origin frame at all. The popup asks
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
-import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { uploadItems, uploadRoot } from "./wdupload";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
@@ -54,7 +54,7 @@ import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, decideSubmit, looksConfirmed, waitForConfirmation, waitForSubmitConfirmation } from "./submit";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, looksConfirmed, waitForConfirmation, waitForSubmitConfirmation } from "./submit";
 import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow } from "./iframes";
 import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
@@ -2379,7 +2379,7 @@ function onLiveInput(ev?: Event): void {
   // Typing in Vani's own panel is not an edit of the application (#159).
   const target = ev?.target;
   const fromPanel = typeof Node !== "undefined" && target instanceof Node && !!panelH?.el?.contains?.(target);
-  if (submitUnconfirmed && !fromPanel) {
+  if (submitUnconfirmed && !fromPanel && Boolean(ev?.isTrusted) && !fillActing()) {
     clearSubmitUnconfirmed();
     void send({ type: "submitClear" }).catch(() => undefined);
   }
@@ -2610,11 +2610,22 @@ const resumeOffer = createResumeOffer({
 
 let submitUnconfirmed = false;
 let submitUnconfirmedUrl: string | null = null;
+let submitUnconfirmedExpires = 0;
 let submitInFlight = false;
+
+function setSubmitUnconfirmed(url: string, expires?: number): void {
+  const maxExpires = Date.now() + SUBMIT_PENDING_TTL_MS;
+  submitUnconfirmed = true;
+  submitUnconfirmedUrl = url;
+  submitUnconfirmedExpires = typeof expires === "number" && Number.isFinite(expires)
+    ? Math.min(expires, maxExpires)
+    : maxExpires;
+}
 
 function clearSubmitUnconfirmed(): void {
   submitUnconfirmed = false;
   submitUnconfirmedUrl = null;
+  submitUnconfirmedExpires = 0;
 }
 
 function controlText(el: Element): string {
@@ -2673,51 +2684,89 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
 /** The explicit Submit this page action. Fill, Draft and scan do not call it, and it does not mark a job. */
 async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string }> {
   if (submitInFlight) {
-    return { sent: false, code: "unconfirmed", detail: "A submit is already in progress." };
+    return { sent: false, code: "pending", detail: "A submit is already in progress." };
   }
-  if (submitUnconfirmed && submitUnconfirmedUrl !== null && location.href !== submitUnconfirmedUrl) {
-    clearSubmitUnconfirmed();
-  }
-  const scan = scanForm(document);
-  const refs = scan.refs;
-  const audit = auditForm(refs);
-  const decision = decideSubmit({
-    armed: true,
-    missed: audit.missedCount,
-    finals: finalLabels(scan.roots),
-    writes: writesOf(refs),
-    cover: await coverGate(refs),
-    unconfirmed: submitUnconfirmed,
-  });
-  if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
-  const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
-  if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
-  let began: { ok?: boolean; code?: string; detail?: string } | undefined;
-  try {
-    began = await send<{ ok?: boolean; code?: string; detail?: string }>({ type: "submitBegin", url: location.href });
-  } catch { /* background unavailable; fall back to local guard */ }
-  if (began && began.ok === false) {
-    if (began.code === "unconfirmed") {
-      submitUnconfirmed = true;
-      submitUnconfirmedUrl = location.href;
-    }
-    return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
-  }
-  const startHref = location.href;
   submitInFlight = true;
   try {
-    target.setAttribute("data-vani-suppress-applied", "1");
+    if (submitUnconfirmed && (
+      (submitUnconfirmedUrl !== null && location.href !== submitUnconfirmedUrl)
+      || Date.now() >= submitUnconfirmedExpires
+    )) {
+      clearSubmitUnconfirmed();
+    }
+    const startHref = location.href;
+    const scan = scanForm(document);
+    const refs = scan.refs;
+    const audit = auditForm(refs);
+    const cover = await coverGate(refs);
+    const decision = decideSubmit({
+      armed: true,
+      missed: audit.missedCount,
+      finals: finalLabels(scan.roots),
+      writes: writesOf(refs),
+      cover,
+      unconfirmed: submitUnconfirmed,
+    });
+    if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
+    const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
+    if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+    let began: { ok?: boolean; code?: string; detail?: string; expires?: number } | undefined;
     try {
-      target.click();
+      began = await send<{ ok?: boolean; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
+    } catch { /* background unavailable; fall back to local guard */ }
+    if (began && began.ok === false) {
+      if (began.code === "unconfirmed") {
+        setSubmitUnconfirmed(location.href, began.expires);
+      }
+      return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
+    }
+
+    const releasePending = async (): Promise<void> => {
+      if (began?.ok === true) {
+        try { await send({ type: "submitClear", abort: true }); } catch { /* ignore */ }
+      }
+    };
+
+    if (location.href !== startHref) {
+      await releasePending();
+      return { sent: false, code: "controls", detail: "The page changed before submitting." };
+    }
+    if (!target.isConnected) {
+      await releasePending();
+      return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+    }
+    const freshScan = scanForm(document);
+    const freshAudit = auditForm(freshScan.refs);
+    const freshDecision = decideSubmit({
+      armed: true,
+      missed: freshAudit.missedCount,
+      finals: finalLabels(freshScan.roots),
+      writes: writesOf(freshScan.refs),
+      cover,
+      unconfirmed: submitUnconfirmed,
+    });
+    if (!freshDecision.click) {
+      await releasePending();
+      return { sent: false, code: freshDecision.code, detail: freshDecision.detail };
+    }
+    const freshTarget = findSubmitTarget(freshScan.roots, freshDecision.label, appliedFinal, controlText);
+    if (!freshTarget || !freshTarget.isConnected) {
+      await releasePending();
+      return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
+    }
+
+    freshTarget.setAttribute("data-vani-suppress-applied", "1");
+    try {
+      freshTarget.click();
     } finally {
-      target.removeAttribute("data-vani-suppress-applied");
+      freshTarget.removeAttribute("data-vani-suppress-applied");
     }
     // A same-origin child frame can show the confirmation (#168). The top document can show it after an async
     // render, an ARIA live region or an SPA route change (#159), bounded by CONFIRM_WAIT_MS so the background's
     // submitPage wait (#195, CONFIRM_WAIT_MS + 3 s) outlasts it.
-    const confirmed = confirmedInDocuments(document, scan.roots, looksConfirmed)
+    const confirmed = confirmedInDocuments(document, freshScan.roots, looksConfirmed)
       || await waitForSubmitConfirmation({ doc: document, win: window, startHref, timeoutMs: CONFIRM_WAIT_MS })
-      || confirmedInDocuments(document, scan.roots, looksConfirmed);
+      || confirmedInDocuments(document, freshScan.roots, looksConfirmed);
     if (confirmed) {
       clearSubmitUnconfirmed();
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
@@ -2725,8 +2774,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       if (window.top === window) void applied?.resume();
       return { sent: true };
     }
-    submitUnconfirmed = true;
-    submitUnconfirmedUrl = location.href;
+    setSubmitUnconfirmed(location.href);
     void send({ type: "submitUnconfirmed" }).catch(() => undefined);
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } finally {

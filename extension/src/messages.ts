@@ -99,8 +99,8 @@ export type PageToBackground =
   | { type: "submitConfirm"; url?: string }
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
   | { type: "submitUnconfirmed" }
-  /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated). */
-  | { type: "submitClear" };
+  /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
+  | { type: "submitClear"; abort?: boolean };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -260,7 +260,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   submitBegin: () => true,
   submitConfirm: () => true,
   submitUnconfirmed: () => true,
-  submitClear: () => true,
+  submitClear: m => optBool(m.abort),
 };
 
 /**
