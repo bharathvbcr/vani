@@ -365,11 +365,12 @@ const (
 	// who wants very recent postings.
 	DefaultScoreHalfLifeDays = 10.0
 	// DefaultFreshWeight is the default weight of freshness in the dampened
-	// freshness blend: (1 - FreshWeight) + FreshWeight*fresh. At 0.60 with
-	// FreshFloor 0.25, the effective freshness multiplier stays in [0.55, 1.0],
+	// freshness blend: (1 - FreshWeight) + FreshWeight*fresh. At 0.70 with
+	// FreshFloor 0.35, the effective freshness multiplier stays in [0.545, 1.0],
 	// so strong-fit undated roles (match >= 0.85) strictly outrank mediocre
-	// Day-0 roles (match <= 0.45) even when SeenKnown is false.
-	DefaultFreshWeight = 0.60
+	// Day-0 roles (match <= 0.45) even when SeenKnown is false, while preserving
+	// the recency trade-off for stale dated postings.
+	DefaultFreshWeight = 0.70
 	// DefaultNeutralFresh is the freshness an undated posting of an age-neutral
 	// employer holds: that of one about a week old at the default half-life (0.25
 	// floor + 0.75 x 2^-0.5 = 0.78), above the 0.34 the live ledger's dated
@@ -403,7 +404,7 @@ func DefaultWeights() Weights {
 		KBMatch:      0.15,
 		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
 		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
-		FreshFloor: 0.25, HalfLifeDays: DefaultScoreHalfLifeDays, FreshWeight: DefaultFreshWeight, NeutralFresh: DefaultNeutralFresh,
+		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, FreshWeight: DefaultFreshWeight, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
 		// Thin evidence shrinks toward the prior hard: a posting known only by its
 		// semantic score reads well below one with every part known at that value.
@@ -412,9 +413,9 @@ func DefaultWeights() Weights {
 }
 
 // unknownAgeHalfLives is the age, in half-lives, an undated posting is assumed
-// to have when first seen (Weights.UnknownAgeDays unset): 2^-1.5 puts its
-// freshness at 0.25 + 0.75*0.354 = 0.52 at the default floor.
-const unknownAgeHalfLives = 1.5
+// to have when first seen (Weights.UnknownAgeDays unset): 2^-1 puts its
+// freshness at 0.35 + 0.65*0.50 = 0.675 at the default floor.
+const unknownAgeHalfLives = 1.0
 
 // freshWeight returns w.FreshWeight when it lies in (0, 1], otherwise
 // DefaultFreshWeight so unset or hostile values stay bounded.

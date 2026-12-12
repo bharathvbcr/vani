@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "fixtures": [
+    {
+      "portal": "ashby",
+      "file": "ashby-acme-2026-12.html",
+      "host": "jobs.ashbyhq.com",
+      "capturedAt": "2026-12-11",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
+      "portal": "greenhouse",
+      "file": "greenhouse-anthropic-2026-10.html",
+      "host": "job-boards.greenhouse.io",
+      "capturedAt": "2026-10-19",
+      "sanitizedBy": "manual"
+    },
+    {
+      "portal": "icims",
+      "file": "icims-acme-2026-12.html",
+      "host": "careers-acme.icims.com",
+      "capturedAt": "2026-12-11",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
+      "portal": "lever",
+      "file": "lever-acme-2026-12.html",
+      "host": "jobs.lever.co",
+      "capturedAt": "2026-12-11",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    },
+    {
+      "portal": "successfactors",
+      "file": "successfactors-acme-2026-12.html",
+      "host": "career4.successfactors.com",
+      "capturedAt": "2026-12-11",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+    }
+  ]
+}

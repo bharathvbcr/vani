@@ -99,4 +99,27 @@ describe("decoupled repeatApply and formNote on /apply and iframes", () => {
       g.MutationObserver = prevMO;
     }
   });
+
+  test("checkConfirm resolves { confirmed: true } when post-redirect confirmation renders inside a same-origin child iframe", async () => {
+    const doc = document as unknown as {
+      body: { innerText: string } | null;
+      querySelectorAll: (sel: string) => unknown[];
+    };
+    const prevBody = doc.body;
+    const prevQsa = doc.querySelectorAll;
+    const childDoc = {
+      nodeType: 9,
+      body: { innerText: "Thank you for your application! Your application has been received." },
+      querySelectorAll: () => [],
+    };
+    doc.body = { innerText: "Careers portal frame" };
+    doc.querySelectorAll = (sel: string) => (sel.includes("iframe") ? [{ contentDocument: childDoc }] : []);
+    try {
+      const res = await sendToContent<{ confirmed: boolean }>({ type: "checkConfirm" });
+      expect(res).toEqual({ confirmed: true });
+    } finally {
+      doc.body = prevBody;
+      doc.querySelectorAll = prevQsa;
+    }
+  });
 });

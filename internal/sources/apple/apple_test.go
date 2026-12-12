@@ -248,7 +248,7 @@ func TestListQuotesALoosePhrase(t *testing.T) {
 
 // Live "human factors" (2026-10-28) displays 30 results and repeats one job
 // number on the next page, so the distinct job numbers stay at 29. That
-// repeat is the whole gap. List keeps both roles.
+// repeat is the whole gap. List keeps both roles and reports Short == 1.
 func TestRepeatedJobOnTheNextPage(t *testing.T) {
 	jd := fixture(t)
 	mk := func(id, title string) string {
@@ -263,10 +263,144 @@ func TestRepeatedJobOnTheNextPage(t *testing.T) {
 		detailURL(b[0], b[1], b[2]):      mk(b[0], "Role B"),
 	}
 	s, _ := newSource(pages)
+	var reported Stats
+	s.opt = &Options{Report: func(_ sources.Board, st Stats) { reported = st }}
 	got, err := s.List(context.Background(), board("human factors"))
 	if err != nil || len(got) != 2 {
 		t.Fatalf("got %d postings, err %v; want both roles", len(got), err)
 	}
+	if reported.Short != 1 {
+		t.Errorf("reported Short = %d, want 1", reported.Short)
+	}
+}
+
+// When a full page (pageSize rows) repeats a row from an earlier page, slots
+// reach count while distinct job numbers stay short. search must probe page+1
+// to recover a shifted tail job (Short == 0), and terminate cleanly with
+// Short == 1 when page+1 is empty or holds only already-seen rows.
+func TestFullPageRepeatProbesNextPage(t *testing.T) {
+	jd := fixture(t)
+	var rows [][3]string
+	baseDetails := map[string]string{}
+	for i := 0; i < 40; i++ {
+		id := fmt.Sprint(500000000 + i)
+		r := [3]string{id, "0001", "role-" + id}
+		rows = append(rows, r)
+		baseDetails[detailURL(id, "0001", "role-"+id)] = detailsPage(t, with(jd, "positionId", id, "jobNumber", id+"-0001", "postingTitle", "Role "+id))
+	}
+	page1 := rows[:20]
+	// Page 2 has 20 rows: one repeat from page 1 (rows[19]) plus 19 new rows (rows[20:39]).
+	page2 := append([][3]string{rows[19]}, rows[20:39]...)
+
+	t.Run("shifted tail row on page+1", func(t *testing.T) {
+		pages := map[string]string{
+			pageURL("q", nil, 1): searchPage("40", page1...),
+			pageURL("q", nil, 2): searchPage("40", page2...),
+			pageURL("q", nil, 3): searchPage("40", rows[39]),
+		}
+		for u, body := range baseDetails {
+			pages[u] = body
+		}
+		s, _ := newSource(pages)
+		var reported Stats
+		s.opt = &Options{Report: func(_ sources.Board, st Stats) { reported = st }}
+		got, err := s.List(context.Background(), board("q"))
+		if err != nil || len(got) != 40 {
+			t.Fatalf("got %d postings, err %v; want 40", len(got), err)
+		}
+		if reported.Short != 0 {
+			t.Errorf("reported Short = %d, want 0", reported.Short)
+		}
+	})
+
+	t.Run("empty page+1 reports shortfall", func(t *testing.T) {
+		pages := map[string]string{
+			pageURL("q", nil, 1): searchPage("40", page1...),
+			pageURL("q", nil, 2): searchPage("40", page2...),
+			pageURL("q", nil, 3): searchPage("40"),
+		}
+		for u, body := range baseDetails {
+			pages[u] = body
+		}
+		s, _ := newSource(pages)
+		var reported Stats
+		s.opt = &Options{Report: func(_ sources.Board, st Stats) { reported = st }}
+		got, err := s.List(context.Background(), board("q"))
+		if err != nil || len(got) != 39 {
+			t.Fatalf("got %d postings, err %v; want 39", len(got), err)
+		}
+		if reported.Short != 1 {
+			t.Errorf("reported Short = %d, want 1", reported.Short)
+		}
+	})
+
+	t.Run("already-seen rows on page+1 reports shortfall", func(t *testing.T) {
+		pages := map[string]string{
+			pageURL("q", nil, 1): searchPage("40", page1...),
+			pageURL("q", nil, 2): searchPage("40", page2...),
+			pageURL("q", nil, 3): searchPage("40", page1...),
+		}
+		for u, body := range baseDetails {
+			pages[u] = body
+		}
+		s, _ := newSource(pages)
+		var reported Stats
+		s.opt = &Options{Report: func(_ sources.Board, st Stats) { reported = st }}
+		got, err := s.List(context.Background(), board("q"))
+		if err != nil || len(got) != 39 {
+			t.Fatalf("got %d postings, err %v; want 39", len(got), err)
+		}
+		if reported.Short != 1 {
+			t.Errorf("reported Short = %d, want 1", reported.Short)
+		}
+	})
+
+	t.Run("excessive shortfall returns ErrShape", func(t *testing.T) {
+		// 5 repeats on page 2 -> 35 distinct out of 40, shortfall 5 > 3 pages.
+		excessivePage2 := append(append([][3]string{}, rows[15:20]...), rows[20:35]...)
+		pages := map[string]string{
+			pageURL("q", nil, 1): searchPage("40", page1...),
+			pageURL("q", nil, 2): searchPage("40", excessivePage2...),
+			pageURL("q", nil, 3): searchPage("40"),
+		}
+		s, _ := newSource(pages)
+		if _, err := s.List(context.Background(), board("q")); !errors.Is(err, ErrShape) {
+			t.Fatalf("err = %v, want ErrShape", err)
+		}
+	})
+
+	t.Run("no new rows before slots cover count returns ErrShape", func(t *testing.T) {
+		pages := map[string]string{
+			pageURL("q", nil, 1): searchPage("45", page1...),
+			pageURL("q", nil, 2): searchPage("45", page1...),
+		}
+		s, _ := newSource(pages)
+		if _, err := s.List(context.Background(), board("q")); !errors.Is(err, ErrShape) {
+			t.Fatalf("err = %v, want ErrShape", err)
+		}
+	})
+
+	t.Run("sums shortfall across multiple terms", func(t *testing.T) {
+		pages := map[string]string{
+			pageURL("t1", nil, 1): searchPage("3", rows[0], rows[1]),
+			pageURL("t1", nil, 2): searchPage("3", rows[1]),
+			pageURL("t2", nil, 1): searchPage("3", rows[2], rows[3]),
+			pageURL("t2", nil, 2): searchPage("3", rows[3]),
+		}
+		for u, body := range baseDetails {
+			pages[u] = body
+		}
+		s, _ := newSource(pages)
+		var reported Stats
+		s.opt = &Options{Report: func(_ sources.Board, st Stats) { reported = st }}
+		got, err := s.List(context.Background(), board("t1", "t2"))
+		if err != nil || len(got) != 4 {
+			t.Fatalf("got %d postings, err %v; want 4", len(got), err)
+		}
+		if reported.Short != 2 {
+			t.Errorf("reported Short = %d, want 2", reported.Short)
+		}
+	})
 }
 
 // Live "MLX" (2026-10-28) counts a details link with no team suffix

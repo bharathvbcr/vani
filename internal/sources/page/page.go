@@ -233,10 +233,10 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 
 // build turns one posting page into a Posting. keep is false when the
 // JobPosting chosen for this page is expired. A page with no chosen
-// JobPosting prefers Lightpanda structuredData, rejects unresolved bot walls
-// or loading placeholder shells with ErrBotChallenge, then prefers
-// owner-declared Extract CSS fields, and finally falls back to its <title>
-// and MainText body.
+// JobPosting prefers Lightpanda structuredData, then owner-declared Extract
+// CSS fields (validated so challenge text is still rejected with
+// ErrBotChallenge), and finally rejects unresolved bot walls or loading
+// placeholder shells before falling back to its <title> and MainText body.
 func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) (posting.Posting, bool, error) {
 	doc := string(pd.HTML)
 	sc := scanHTML(doc)
@@ -260,23 +260,60 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			p.Company = jp.company
 		}
 	} else {
-		m := inspectShell(doc)
-		if m.isBotWall() || m.isPlaceholderShell() {
-			return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
-		}
+		var extTitle, extDesc, extLoc, extComp string
 		if len(pd.Extracted) > 0 {
-			if t := htmltext.Plain(pd.Extracted["title"], srcutil.MaxTitle); t != "" {
-				p.Title = t
+			extTitle = htmltext.Plain(pd.Extracted["title"], srcutil.MaxTitle)
+			extDesc = htmltext.Plain(pd.Extracted["description"], srcutil.MaxDescription)
+			extLoc = htmltext.Plain(pd.Extracted["location"], 400)
+			extComp = htmltext.Plain(pd.Extracted["company"], 200)
+		}
+		if extDesc != "" {
+			em := shellMetrics{
+				titleText:      firstNonEmpty(extTitle, sc.title),
+				nonChromeText:  extDesc,
+				nonChromeBytes: len(extDesc),
 			}
-			if d := htmltext.Plain(pd.Extracted["description"], srcutil.MaxDescription); d != "" {
-				p.Description = d
+			// Placeholder evidence is weighed where it comes from: the
+			// extracted fields against their own size, and the document's
+			// <title> against the document's size. A loading title on a page
+			// whose body rendered says nothing about a short extracted
+			// description.
+			xm := shellMetrics{titleText: extTitle, nonChromeText: extDesc, nonChromeBytes: len(extDesc)}
+			placeholder := xm.isPlaceholderShell()
+			if extTitle == "" && !placeholder {
+				dm := inspectShell(doc)
+				placeholder = shellMetrics{titleText: sc.title, nonChromeBytes: dm.nonChromeBytes}.isPlaceholderShell()
 			}
-			if loc := htmltext.Plain(pd.Extracted["location"], 400); loc != "" {
-				p.Location = loc
+			if em.isBotWall() || placeholder || (extTitle != "" && hasChallengeTitle(extTitle) && inspectShell(doc).isBotWall()) {
+				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
-			if comp := htmltext.Plain(pd.Extracted["company"], 200); comp != "" {
-				p.Company = comp
+		} else {
+			m := inspectShell(doc)
+			if m.isBotWall() || m.isPlaceholderShell() {
+				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
+			if extTitle != "" {
+				em := shellMetrics{
+					titleText:      extTitle,
+					nonChromeText:  m.nonChromeText,
+					nonChromeBytes: m.nonChromeBytes,
+				}
+				if em.isBotWall() || em.isPlaceholderShell() {
+					return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
+				}
+			}
+		}
+		if extTitle != "" {
+			p.Title = extTitle
+		}
+		if extDesc != "" {
+			p.Description = extDesc
+		}
+		if extLoc != "" {
+			p.Location = extLoc
+		}
+		if extComp != "" {
+			p.Company = extComp
 		}
 		if p.Description == "" {
 			body := doc

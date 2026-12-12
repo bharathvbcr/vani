@@ -45,7 +45,9 @@ func notesRelevance(cfg config.Config, stateDir string, all func() []ledger.Reco
 			var err error
 			sc, err = newInsightRankScorer(cfg, stateDir, all(), warnf)
 			if err != nil {
-				warnf("notes relevance unavailable, notes deferred: %v", err)
+				if warnf != nil {
+					warnf("notes relevance unavailable, notes deferred: %v", err)
+				}
 				return
 			}
 			ok = true

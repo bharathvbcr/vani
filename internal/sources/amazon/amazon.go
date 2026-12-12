@@ -57,9 +57,9 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 func (*source) ATS() posting.ATS { return posting.Amazon }
 
 type response struct {
-	Error *string `json:"error"`
-	Hits  *int    `json:"hits"`
-	Jobs  []job   `json:"jobs"`
+	Error *string                   `json:"error"`
+	Hits  *int                      `json:"hits"`
+	Jobs  srcutil.DecodedSlice[job] `json:"jobs"`
 }
 
 type job struct {
@@ -109,7 +109,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			return nil, fmt.Errorf("amazon %q: search %q: %w", b.Token, term, err)
 		}
 		rows.Add(len(jobs))
-		for _, j := range jobs {
+		for _, r := range jobs {
+			if r.Err != nil {
+				if ferr := rows.Bad(r.Err); ferr != nil {
+					return nil, fmt.Errorf("amazon %q: search %q: %w", b.Token, term, ferr)
+				}
+				continue
+			}
+			j := r.Value
 			p, err := j.posting(b, seen)
 			if err != nil {
 				if ferr := rows.Bad(err); ferr != nil {
@@ -148,8 +155,8 @@ func pageURL(term string, filters map[string][]string, offset int) string {
 
 // search pages one term to its hit count. hits over the cap fails before any
 // paging; a page that adds nothing before the count is reached is ErrShape.
-func (s *source) search(ctx context.Context, term string, filters map[string][]string) ([]job, error) {
-	var out []job
+func (s *source) search(ctx context.Context, term string, filters map[string][]string) ([]srcutil.DecodedRow[job], error) {
+	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
 	hits := -1
 	for page := 0; page < maxPages; page++ {
@@ -175,10 +182,12 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 		}
 		added := 0
 		for _, j := range resp.Jobs {
-			if ids[j.IDIcims] {
-				continue // paging shifted under a changing listing
+			if j.Err == nil {
+				if ids[j.Value.IDIcims] {
+					continue // paging shifted under a changing listing
+				}
+				ids[j.Value.IDIcims] = true
 			}
-			ids[j.IDIcims] = true
 			out = append(out, j)
 			added++
 		}
