@@ -28,11 +28,10 @@ var rateFamilies = []struct {
 	suffixes []string
 }{
 	{"Workday", []string{".myworkdayjobs.com", ".myworkdaysite.com"}},
-	{"Oracle HCM", []string{".oraclecloud.com"}},
-	{"Eightfold", []string{".eightfold.ai"}},
-	{"Avature", []string{".avature.net"}},
-	{"Recruitee", []string{".recruitee.com"}},
-	{"BambooHR", []string{".bamboohr.com"}},
+	// Add a family only on evidence that its edge limits across tenants (as
+	// above): a family shares one pace, one retry budget, a list cap and one
+	// throttle entry, so a wrong one serializes and blocks tenants that are
+	// limited on their own.
 }
 
 // isKnownFamily reports whether name is a registered rate-limit family.

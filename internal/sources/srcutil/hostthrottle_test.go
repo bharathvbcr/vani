@@ -915,3 +915,37 @@ func TestHostThrottleFamilyStormBlocksSharedEntryAndPreservesHostTable(t *testin
 		t.Fatalf("/robots.txt 200 cleared Workday family cooldown: %+v", c)
 	}
 }
+
+// Only an ATS whose edge was seen rate limiting across tenants is a family
+// (Workday: family.go). Other multi-tenant ATS hosts keep their own throttle
+// entry, so one tenant's block does not refuse another tenant's board, and
+// their boards are not paced or capped together.
+func TestTenantsOutsideARecordedFamilyKeepTheirOwnThrottle(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"jpmc.fa.oraclecloud.com", "eeho.fa.us2.oraclecloud.com"},
+		{"acme.eightfold.ai", "nvidia.eightfold.ai"},
+		{"acme.avature.net", "other.avature.net"},
+		{"syrve.recruitee.com", "other.recruitee.com"},
+		{"sortitt.bamboohr.com", "other.bamboohr.com"},
+	} {
+		if fam := RateFamily(pair[0]); fam != "" {
+			t.Errorf("RateFamily(%q) = %q, want none", pair[0], fam)
+		}
+		th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
+		run := WithHostThrottle(context.Background(), th)
+		th.limitedBy(pair[0], true, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+		if err := HostBlocked(run, pair[0], "GET", "https://"+pair[0]+"/x"); !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("%s: not blocked after a probe 429 with a long Retry-After: %v", pair[0], err)
+		}
+		if err := HostBlocked(run, pair[1], "GET", "https://"+pair[1]+"/x"); err != nil {
+			t.Errorf("%s blocked by %s's 429: %v", pair[1], pair[0], err)
+		}
+	}
+	// Workday tenants do share one entry.
+	th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
+	run := WithHostThrottle(context.Background(), th)
+	th.limitedBy("a.wd5.myworkdayjobs.com", true, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+	if err := HostBlocked(run, "b.wd1.myworkdayjobs.com", "GET", "https://b.wd1.myworkdayjobs.com/x"); !errors.Is(err, ErrRateLimited) {
+		t.Errorf("Workday tenant not refused after another tenant's block: %v", err)
+	}
+}

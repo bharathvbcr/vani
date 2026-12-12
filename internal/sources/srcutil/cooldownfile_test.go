@@ -285,7 +285,9 @@ func TestCooldownsFamiliesRoundTripAndLegacyLoad(t *testing.T) {
 		t.Fatalf("legacy loaded %+v", legacy)
 	}
 
-	// 64 hosts + 3 families: families must not evict hosts or be evicted.
+	// 64 hosts + the Workday family: a family must not evict hosts or be
+	// evicted. Names that are not a registered family (nor a host) are not
+	// written.
 	in := map[string]HostCooldown{}
 	for i := range maxThrottleHosts {
 		in[fmt.Sprintf("h%02d.test", i)] = HostCooldown{Runs: 1, Last: t0.Add(-time.Duration(i) * time.Minute)}
@@ -309,10 +311,15 @@ func TestCooldownsFamiliesRoundTripAndLegacyLoad(t *testing.T) {
 	if warn != "" {
 		t.Fatalf("reload warning %q, want none", warn)
 	}
-	if len(got) != maxThrottleHosts+3 {
-		t.Fatalf("loaded %d entries, want %d (%d hosts + 3 families)", len(got), maxThrottleHosts+3, maxThrottleHosts)
+	if len(got) != maxThrottleHosts+1 {
+		t.Fatalf("loaded %d entries, want %d (%d hosts + the Workday family)", len(got), maxThrottleHosts+1, maxThrottleHosts)
 	}
-	for _, fam := range []string{"Workday", "Oracle HCM", "BambooHR"} {
+	for _, fam := range []string{"Oracle HCM", "BambooHR"} {
+		if _, ok := got[fam]; ok {
+			t.Errorf("unregistered family %q was saved", fam)
+		}
+	}
+	for _, fam := range []string{"Workday"} {
 		w := in[fam]
 		g, ok := got[fam]
 		if !ok || g.Runs != w.Runs || !g.Last.Equal(w.Last) || !g.Until.Equal(w.Until) {
