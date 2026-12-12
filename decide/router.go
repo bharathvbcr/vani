@@ -166,7 +166,9 @@ func sanitize(s Slot, rd SlotReading, present bool) SlotReading {
 			out.Jev = &JevCalib{Probability: rd.Jev.Probability}
 		}
 		return out
-	case Abstained, Refused, Failed, Unavailable, NotAsked:
+	case NotAsked:
+		return SlotReading{Reading: NotAsked, NotAskedReason: rd.NotAskedReason, Detail: rd.Detail}
+	case Abstained, Refused, Failed, Unavailable:
 		return SlotReading{Reading: rd.Reading, Detail: rd.Detail}
 	default:
 		return SlotReading{Reading: Failed, Detail: "unknown_reading"}
@@ -208,10 +210,14 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 		if len(pending) == 0 || ctx.Err() != nil {
 			break
 		}
-		if r.isDisabled(i) || !b.Serves(q.Task) {
+		if disabled := r.isDisabled(i); disabled || !b.Serves(q.Task) {
+			reason := ReasonNotServed
+			if disabled {
+				reason = ReasonAuth
+			}
 			for _, s := range pending {
-				if _, has := final[s.Name]; !has {
-					final[s.Name] = SlotReading{Reading: NotAsked}
+				if prev, has := final[s.Name]; !has || (prev.Reading == NotAsked && prev.IsStructuralNotAsked() && !IsStructuralNotAskedReason(string(reason))) {
+					final[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: reason}
 					owner[s.Name] = b.Name()
 				}
 			}
@@ -238,8 +244,9 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 			rd, present := ans.Slots[s.Name]
 			rd = sanitize(s, rd, present)
 			// A backend that declined to ask (NotAsked) must not overwrite a
-			// more informative earlier reading.
-			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && prev.Reading != NotAsked {
+			// more informative earlier reading, and a structural skip must not
+			// mask an earlier transient NotAsked (such as budget or auth).
+			if prev, has := final[s.Name]; has && rd.Reading == NotAsked && (prev.Reading != NotAsked || (!prev.IsStructuralNotAsked() && rd.IsStructuralNotAsked())) {
 				still = append(still, s)
 				continue
 			}
@@ -260,7 +267,7 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 	for _, s := range pending {
 		switch prev, has := final[s.Name]; {
 		case !has:
-			final[s.Name] = SlotReading{Reading: NotAsked, Detail: "no_backend"}
+			final[s.Name] = SlotReading{Reading: NotAsked, NotAskedReason: ReasonNoBackend, Detail: string(ReasonNoBackend)}
 			if ctx.Err() != nil {
 				final[s.Name] = SlotReading{Reading: Unavailable, Detail: "deadline"}
 			}

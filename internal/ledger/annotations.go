@@ -52,9 +52,12 @@ const (
 	// and chose different values.
 	AnnTriageSuffixDisagree = ".disagree"
 	// AnnTriageSuffixReading and AnnTriageSuffixBackend are the slot's reading
-	// and the backend whose reading it is.
+	// and the backend whose reading it is. AnnTriageSuffixReason is the typed
+	// NotAskedReason persisted for structural NotAsked slots so ledger readers
+	// distinguish structural skips from transient or legacy not_asked outages.
 	AnnTriageSuffixReading = ".reading"
 	AnnTriageSuffixBackend = ".backend"
+	AnnTriageSuffixReason  = ".reason"
 	// AnnTriageInheritedFrom is the key of the posting whose triage reading this
 	// posting copied instead of asking a backend. A copy is not a second
 	// observation: the evaluation leaves it out of every count.

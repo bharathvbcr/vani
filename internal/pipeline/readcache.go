@@ -105,6 +105,11 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 		}
 		pre := ledger.AnnTriagePrefix + slot
 		sr := decide.SlotReading{Reading: decide.Reading(v), Value: a[pre]}
+		if sr.Reading == decide.NotAsked {
+			if reason := a[pre+ledger.AnnTriageSuffixReason]; reason != "" {
+				sr.NotAskedReason = decide.NotAskedReason(reason)
+			}
+		}
 		if b := a[pre+ledger.AnnTriageSuffixBackend]; b != "" {
 			sr.Detail = "backend=" + b
 		}

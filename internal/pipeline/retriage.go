@@ -65,16 +65,27 @@ func RetriageUnread(ctx context.Context, l ledger.Ledger, now time.Time, dryRun 
 
 // PartialOutage reports whether r carries a triage.partial_outage annotation or
 // any primary slot reading ("triage.<slot>.reading") that was an outage
-// ("unavailable" or "not_asked"). Shadow readings are ignored.
+// ("unavailable" or a non-structural/legacy "not_asked"). Structural skips
+// persisted with a structural "triage.<slot>.reason" and shadow readings are
+// ignored.
 func PartialOutage(r ledger.Record) bool {
 	if strings.TrimSpace(r.Annotations[ledger.AnnTriagePartialOutage]) != "" {
 		return true
 	}
 	for k, v := range r.Annotations {
-		if !strings.HasPrefix(k, ledger.AnnTriagePrefix) || !strings.HasSuffix(k, ledger.AnnTriageSuffixReading) {
+		slot, ok := strings.CutPrefix(k, ledger.AnnTriagePrefix)
+		if !ok {
 			continue
 		}
-		if outageReading(decide.Reading(v)) {
+		slot, ok = strings.CutSuffix(slot, ledger.AnnTriageSuffixReading)
+		if !ok || slot == "" || strings.Contains(slot, ".") {
+			continue
+		}
+		rd := decide.Reading(v)
+		if rd == decide.NotAsked && decide.IsStructuralNotAskedReason(r.Annotations[ledger.AnnTriagePrefix+slot+ledger.AnnTriageSuffixReason]) {
+			continue
+		}
+		if outageReading(rd) {
 			return true
 		}
 	}

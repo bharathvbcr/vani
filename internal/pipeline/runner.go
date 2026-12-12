@@ -75,19 +75,11 @@ func partialOutageSlots(a decide.Answer) []string {
 	return outaged
 }
 
-// structuralNotAsked reports a NotAsked reading that no retry can change:
-// the backend chain has no route, no trained task or no backend for the slot
-// (Lappi's "no_route" and lappi.KindTaskNotTrained, the router's
-// "no_backend"). A Lappi-only setup reads category this way on every posting.
+// structuralNotAsked reports a NotAsked reading that no retry can change.
+// Classification lives in package decide so routing, caching, retriage, and
+// outage breakers share a single typed contract.
 func structuralNotAsked(sr decide.SlotReading) bool {
-	if sr.Reading != decide.NotAsked {
-		return false
-	}
-	switch sr.Detail {
-	case "no_route", "task_not_trained", "no_backend":
-		return true
-	}
-	return false
+	return sr.IsStructuralNotAsked()
 }
 
 // Triager asks the decision backends about a posting. Its answer only
@@ -422,9 +414,12 @@ func triageAnnotations(a decide.Answer) map[string]string {
 				ann[ledger.AnnCategory] = sr.Value
 			}
 		}
-		ann[ledger.AnnTriagePrefix+name+".reading"] = string(sr.Reading)
+		ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixReading] = string(sr.Reading)
+		if sr.IsStructuralNotAsked() {
+			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixReason] = string(sr.NotAskedReason)
+		}
 		if b := slotBackend(a, sr); b != "" {
-			ann[ledger.AnnTriagePrefix+name+".backend"] = b
+			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixBackend] = b
 		}
 		// Calibration keys are serialized at full float64 precision because
 		// DropPolicy reads them back through answerFromAnnotations (for

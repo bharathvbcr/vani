@@ -532,7 +532,7 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 	}
 	if b.spend != nil {
 		if err := b.spend.Allow(ctx, b.spendKey); err != nil {
-			return b.all(q, decide.SlotReading{Reading: decide.NotAsked, Detail: "budget"}, 0), nil
+			return b.all(q, decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.ReasonBudget, Detail: string(decide.ReasonBudget)}, 0), nil
 		}
 	}
 	if b.wire == WireGemini {
