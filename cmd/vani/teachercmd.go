@@ -407,6 +407,9 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 		return err
 	}
 	task := eval.JDTriageTask(summary)
+	if cfg.Decide.DomainFit {
+		task = eval.JDTriageTaskWithExtraSlots(summary, jdtriage.DomainFitSlot())
+	}
 	var digestBytes int
 	if o.task == teacherTaskKB {
 		// The knowledge base only through eligibleBank, which fails closed: with

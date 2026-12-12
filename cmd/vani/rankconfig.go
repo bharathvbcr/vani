@@ -85,6 +85,11 @@ type rankWeightsRead struct {
 // rankWeights, rankWeightsChecked and status all answer from.
 func readRankWeights(cfg config.Config) rankWeightsRead {
 	if cfg.RankWeightsFile == "" {
+		if cfg.Decide.UseDomainFit {
+			w := jobinsight.DefaultWeights()
+			w.UseDomainFit = true
+			return rankWeightsRead{w: &w, used: rankWeightsHand + " (domain_fit)", parts: []rankPart{{Part: "use_domain_fit", InUse: true}}}
+		}
 		return rankWeightsRead{used: rankWeightsHand}
 	}
 	f, err := rankfit.Load(cfg.RankWeightsFile)
@@ -112,7 +117,7 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 			switch {
 			case len(f.Calibration) > 0:
 				r.used += " (calibration only; shares refused)"
-			case len(f.SpareSeniorityMismatch) > 0:
+			case len(f.SpareSeniorityMismatch) > 0 || f.UseDomainFit || cfg.Decide.UseDomainFit:
 				r.used += " (shares refused)"
 			default:
 				r.used = rankWeightsHand
@@ -129,6 +134,9 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 	if len(f.SpareSeniorityMismatch) > 0 {
 		r.parts = append(r.parts, rankPart{Part: "spare_seniority_mismatch", InUse: true})
 	}
+	if f.UseDomainFit || cfg.Decide.UseDomainFit {
+		r.parts = append(r.parts, rankPart{Part: "use_domain_fit", InUse: true})
+	}
 	if f.Report != nil {
 		// The report is provenance; the gate above reads it, ranking does not.
 		p := rankPart{Part: "report", InUse: true}
@@ -138,6 +146,9 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 		r.parts = append(r.parts, p)
 	}
 	fitted := f.Apply(jobinsight.DefaultWeights())
+	if cfg.Decide.UseDomainFit {
+		fitted.UseDomainFit = true
+	}
 	r.w = &fitted
 	return r
 }

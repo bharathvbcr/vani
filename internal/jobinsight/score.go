@@ -117,6 +117,10 @@ type CompanyMarks struct {
 // posting nothing is known about; every field is optional.
 type Inputs struct {
 	RoleFit Slot
+	// DomainFit is the additive, seniority-free domain_fit slot reading.
+	// BlendOf reads it only when Weights.UseDomainFit is true, falling back to
+	// RoleFit when absent, unanswered, or malformed.
+	DomainFit Slot
 	// Seniority is the seniority slot's reading. Only
 	// Weights.SpareSeniorityMismatch reads it: a mismatch_seniority role_fit at
 	// a spared level is not a mismatch.
@@ -287,6 +291,12 @@ type Weights struct {
 	// nothing. Empty (the default) spares nothing. It only loosens: a spared
 	// posting can rank higher, never lower, and nothing is dropped by it.
 	SpareSeniorityMismatch []string
+	// UseDomainFit switches BlendOf to read Inputs.DomainFit as the additive fit
+	// signal and gate only on mismatch_domain, leaving level gating to seniority
+	// penalties. When Inputs.DomainFit is absent, unanswered, or malformed,
+	// BlendOf falls back to Inputs.RoleFit. False (the default) preserves
+	// bit-for-bit parity with role_fit scoring.
+	UseDomainFit bool
 	// ExcludedTitle and UnsureGate are the gates for an excluded title and
 	// an unsure triage.
 	ExcludedTitle, UnsureGate float64
@@ -341,6 +351,16 @@ func (w Weights) fitValue(v string) (val float64, ok bool) {
 		return fitBase[o], true
 	}
 	return 0, false
+}
+
+// domainFitValue is domain_fit option v's value under w; ok is false for
+// mismatch_seniority or any option outside domain_fit's four seniority-free
+// values.
+func (w Weights) domainFitValue(v string) (val float64, ok bool) {
+	if v == mismatchSeniority {
+		return 0, false
+	}
+	return w.fitValue(v)
 }
 
 // KBMatchOrder is the kb_match options from closest to the owner's work to
