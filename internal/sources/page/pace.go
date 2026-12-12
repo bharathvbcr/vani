@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // MaxInterval is the longest per-host wait Paced accepts. One board makes up
@@ -145,6 +147,9 @@ func (p *Paced) withHost(ctx context.Context, rawURL string, run func() error) e
 		return err
 	}
 	if err := p.rest(ctx, slot); err != nil {
+		return err
+	}
+	if err := srcutil.HostBlocked(ctx, host, http.MethodGet, rawURL); err != nil {
 		return err
 	}
 
