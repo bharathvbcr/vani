@@ -11,7 +11,7 @@ import { MAX_ATTEMPT, type DraftReply, type JobInfo } from "./draft";
 import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
-import type { RepeatApply } from "./repeatapply";
+import type { RepeatApply } from "./repeatapplywire";
 import type { FormAuditReport } from "./formaudit";
 import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
@@ -38,7 +38,7 @@ type ContactsMessage =
  */
 export type PageToBackground =
   | { type: "getBank"; fresh?: boolean } // fresh: skip the background's 2 s memo (Fill: the Mac app may have changed behind it)
-  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
+  | { type: "capture"; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
   | { type: "filled"; keys: string[] }
   /** What a Fill, step, Submit, Review, Apply, Suggest, correction or undo could not finish (fillreportwire.ts): page text and reasons, never values. The background adds the hosts from the sender. */
   | { type: "fillReport"; report: FillReport }
@@ -66,6 +66,8 @@ export type PageToBackground =
   | { type: "jobRow"; url?: string }
   /** The posting key Vani tracks the sender's page under (jobFind), to build a resume for that job; `{ key: null }` when none. */
   | { type: "jobKey"; url?: string }
+  /** A minimal frame bootstrap asks the background to inject content.js into the sender's own frame. */
+  | { type: "bootContent" }
   /** A content script started in the sender's frame (frames.ts): the frame is listed for the popup to ask. */
   | { type: "frameReady" }
   /** The registered frames of the sender's own tab. */
@@ -90,7 +92,15 @@ export type PageToBackground =
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean }
   /** The content fill() returned or threw. The sender's frame only. */
-  | { type: "fillSettled" };
+  | { type: "fillSettled" }
+  /** Record a pending submit for the sender's tab before clicking Submit. */
+  | { type: "submitBegin"; url?: string }
+  /** Confirmation text appeared on the sender's page after an explicit submit. */
+  | { type: "submitConfirm"; url?: string }
+  /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
+  | { type: "submitUnconfirmed" }
+  /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated). */
+  | { type: "submitClear" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -98,7 +108,7 @@ export type PageToBackground =
  */
 export type ExtensionToBackground =
   | { type: "getBank"; fresh?: boolean }
-  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
+  | { type: "capture"; host?: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
   | { type: "setSettings"; settings: Partial<Settings> }
   | { type: "deleteAnswer"; key: string }
   | { type: "editAnswer"; key: string; value: string[]; review?: boolean }
@@ -128,7 +138,9 @@ export type ExtensionToBackground =
    * Fill the active tab (or `tabId`) from the popup. The background claims the tab's fill gate, then asks each frame.
    * Refused, with no frames asked, when that tab already has a fill in flight.
    */
-  | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number };
+  | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
+  /** Explicit Submit this page from the popup, coordinated by the background across redirects. */
+  | { type: "submitPage"; armed: true; tabId?: number };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -144,6 +156,8 @@ export type ToContent =
   | { type: "stillFilling" }
   /** The owner turned Submit this page on. Fill, Draft and scan do not send it. */
   | { type: "submitPage"; armed: true }
+  /** Check whether the loaded post-redirect document shows visible confirmation text. */
+  | { type: "checkConfirm" }
   | { type: "capture" }
   | { type: "clearMarks" }
   /** To the top frame only: a form in a frame found a job to ask about, so show the question here. */
@@ -201,7 +215,7 @@ const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
 export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, unknown>) => boolean } = {
   getBank: m => m.fresh === undefined || typeof m.fresh === "boolean",
-  capture: m => Array.isArray(m.fields) && typeof m.host === "string" && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)) && (m.submitted === undefined || typeof m.submitted === "boolean"),
+  capture: m => Array.isArray(m.fields) && (m.host === undefined || (typeof m.host === "string" && m.host.length > 0 && m.host.length <= 255)) && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)) && (m.submitted === undefined || typeof m.submitted === "boolean"),
   filled: m => Array.isArray(m.keys) && m.keys.every(k => typeof k === "string"),
   fillReport: m => validateFillReport(m.report) !== null,
   setSettings: m => isRecord(m.settings),
@@ -224,6 +238,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   jobKey: () => true,
   appliedMark: optTabId,
   appliedDismiss: optTabId,
+  bootContent: () => true,
   frameReady: () => true,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
@@ -241,6 +256,11 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   fillSettled: () => true,
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
+  submitPage: m => optBool(m.armed) && optTabId(m),
+  submitBegin: () => true,
+  submitConfirm: () => true,
+  submitUnconfirmed: () => true,
+  submitClear: () => true,
 };
 
 /**
@@ -310,6 +330,7 @@ export const MAX_JOB_URL = 2048;
 export const PAGE_URL_TYPES: ReadonlySet<string> = new Set([
   "appliedSignal", "jobRow", "jobKey",
   "coverGet", "resumeGet", "resumePut", "resumeUseRecent", "resumePreview",
+  "submitBegin", "submitConfirm",
 ]);
 
 /**
@@ -372,6 +393,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   jobKey: PAGE,
   appliedMark: ANY,
   appliedDismiss: ANY,
+  bootContent: PAGE,
   frameReady: PAGE,
   frames: ANY,
   ingestJobs: ANY,
@@ -390,6 +412,11 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   fillSettled: PAGE,
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,
+  submitPage: POPUP,
+  submitBegin: PAGE,
+  submitConfirm: PAGE,
+  submitUnconfirmed: PAGE,
+  submitClear: PAGE,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -397,7 +424,7 @@ const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTa
 /**
  * Null when this sender may send this message; otherwise the refusal to reply with. A page sender's message
  * carries no `tabId` (the browser's sender says it), no `url` except on PAGE_URL_TYPES (and then one that
- * pageSentURL accepts), no `key` for resumePreview, and an ingestJobs
+ * pageSentURL accepts), no `host` for capture, no `key` for resumePreview, and an ingestJobs
  * `page.url` on the sender's own origin: a page cannot save a search for, or ingest jobs under, another site.
  */
 export function checkSender(msg: ToBackground, ctx: SenderContext): { error: string; code: "bad_request" } | null {
@@ -411,6 +438,12 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
     const sent = pageSentURL(msg, ctx);
     if ("error" in sent) return refuse(`${key} ${sent.error}`);
   }
+  if (msg.type === "bootContent") {
+    if (ctx.tabId === undefined || !Number.isInteger(ctx.tabId) || ctx.tabId < 0 || ctx.frameId === undefined || !Number.isInteger(ctx.frameId) || ctx.frameId < 0) {
+      return refuse("bootContent requires a valid tab and frame");
+    }
+  }
+  if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
   if (msg.type === "ingestJobs") {
     let pageOrigin: string | null = null;
@@ -426,6 +459,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   noFields: () => true,
   stillFilling: () => true,
   submitPage: m => m.armed === true,
+  checkConfirm: () => true,
   capture: () => true,
   clearMarks: () => true,
   appliedShow: () => true,

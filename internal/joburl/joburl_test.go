@@ -56,7 +56,7 @@ func TestNormalizeBounds(t *testing.T) {
 
 // extension/src/applied.ts keeps the same list; extension/test/applied.test.ts pins it too.
 func TestIDParamsMatchTheExtension(t *testing.T) {
-	if got := strings.Join(IDParams, ","); got != "gh_jid,jid,job_id,jobid,req_id" {
+	if got := strings.Join(IDParams, ","); got != "gh_jid,jid,job_id,jobid,req_id,career_job_req_id,jobId" {
 		t.Fatalf("IDParams = %s", got)
 	}
 }

@@ -152,6 +152,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   stillFilling: r => typeof r === "object" && r !== null && "shown" in r,
   noFields: r => typeof r === "object" && r !== null && "shown" in r,
   submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "code" in r || "error" in r),
+  checkConfirm: r => typeof r === "object" && r !== null && typeof (r as { confirmed?: unknown }).confirmed === "boolean",
   capture: isCaptureReply,
   clearMarks: () => true,
   appliedShow: r => typeof r === "object" && r !== null && "shown" in r,
@@ -402,6 +403,7 @@ export interface ContentHandlers {
   /** Say in this frame's panel that the tab-wide fill found no form field anywhere, and report it once. Only the top frame is asked. */
   noFields?(): void;
   submitPage?(): Promise<unknown> | unknown;
+  checkConfirm?(): Promise<{ confirmed: boolean }> | { confirmed: boolean };
   capture(): Promise<CaptureReply>;
   clearMarks?(): void | Promise<void>;
   /** Show a pending Applied question; only the top frame has one (null in a sub-frame). */
@@ -512,6 +514,11 @@ export function contentListener(h: ContentHandlers): Listener {
     if (msg.type === "submitPage") {
       void Promise.resolve().then(() => h.submitPage?.() ?? { error: "This frame cannot submit.", code: "off" })
         .then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e), code: "off" }));
+      return true;
+    }
+    if (msg.type === "checkConfirm") {
+      void Promise.resolve().then(() => h.checkConfirm?.() ?? { confirmed: false })
+        .then(sendResponse, () => sendResponse({ confirmed: false }));
       return true;
     }
     if (msg.type === "fill") {

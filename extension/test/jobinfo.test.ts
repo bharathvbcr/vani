@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatJobDetails, readJobInfo } from "../src/jobinfo";
+import { formatJobDetails, postingKey, readJobInfo } from "../src/jobinfo";
 
 interface MEl {
   tag: string;
@@ -317,3 +317,32 @@ describe("readJobInfo #content fallback form stripping", () => {
   });
 });
 
+describe("postingKey LinkedIn scoping", () => {
+  test("non-LinkedIn host executes zero [id] or LinkedIn marker queries", () => {
+    const selectors: string[] = [];
+    const doc = {
+      title: "Backend Engineer — Example Corp",
+      querySelector: (sel: string) => { selectors.push(sel); return null; },
+      querySelectorAll: (sel: string) => { selectors.push(sel); return []; },
+    } as unknown as Document;
+
+    const key = postingKey(doc, "https://example.com/jobs/1");
+    expect(key).toContain("https://example.com/jobs/1");
+    expect(selectors).not.toContain("[id]");
+    expect(selectors.some(s => s.includes("JobDetails_AboutTheJob_"))).toBe(false);
+    expect(selectors.some(s => s.includes("expandable-text-box"))).toBe(false);
+  });
+
+  test("LinkedIn host queries the scoped JobDetails_AboutTheJob_ prefix instead of [id]", () => {
+    const selectors: string[] = [];
+    const doc = {
+      title: "Staff Engineer | LinkedIn",
+      querySelector: (sel: string) => { selectors.push(sel); return null; },
+      querySelectorAll: (sel: string) => { selectors.push(sel); return []; },
+    } as unknown as Document;
+
+    postingKey(doc, "https://www.linkedin.com/jobs/view/4400001111/");
+    expect(selectors).not.toContain("[id]");
+    expect(selectors).toContain('[id^="JobDetails_AboutTheJob_"]');
+  });
+});
