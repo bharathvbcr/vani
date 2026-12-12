@@ -21,6 +21,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/samecompany"
 	"github.com/bharathvbcr/Vani/internal/semantic"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -937,7 +938,7 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 		Weights: weights, EscalateBelowP: rankEscalateBelowP(cfg), Manual: manual, TopOpen: cfg.DigestTopOpen(), ExploreBelowFold: cfg.DigestExploreBelowFold(),
 		ExploreDropped: cfg.DigestExploreDropped(), StaleBoards: readStaleBoardPrefixes(stateDir, cfg.Watchlist, now()),
 		WatchedBoards: pipeline.WatchedPrefixSet(cfg.Watchlist), PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
-		TopOpenMaxAge: cfg.DigestTopOpenMaxAge()}, warning
+		TopOpenMaxAge: cfg.DigestTopOpenMaxAge(), Companies: samecompany.NewCompanies(cfg.Watchlist)}, warning
 }
 
 // attachSemantic opens the lookup matcher into in (jobsinsight.go newInsight)

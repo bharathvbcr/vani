@@ -179,18 +179,36 @@ func TestDigestDiversifiesMergedAndNotRankedBuckets(t *testing.T) {
 	if len(keys) != len(recs) {
 		t.Fatalf("keys=%d, want %d (%v)", len(keys), len(recs), keys)
 	}
-	// Duplicate "Backend Engineer" folded in Ranked roles, duplicate "Unscored Dup" folded in Not ranked.
-	if len(shown) != len(recs)-2 {
-		t.Fatalf("shown=%d, want %d (2 duplicates folded)", len(shown), len(recs)-2)
+	// No title folding (#131): every returned key is rendered and shown once,
+	// so nothing is marked Digested unseen.
+	if len(shown) != len(recs) {
+		t.Fatalf("shown=%d, want %d (every role rendered)", len(shown), len(recs))
 	}
-	if n := strings.Count(md, "- Similar: 1 more listing(s) of this title at this company"); n != 2 {
-		t.Errorf("want 2 Similar lines (1 in Ranked, 1 in Not ranked), got %d:\n%s", n, md)
+	seen := map[posting.Key]int{}
+	for _, s := range shown {
+		seen[s.Key]++
 	}
-	// Company diversity in Ranked roles: OtherCo appears before BigCo's 4th distinct role (Infra Engineer).
+	for _, k := range keys {
+		if seen[k] != 1 {
+			t.Errorf("key %s shown %d times, want 1", k, seen[k])
+		}
+	}
+	if strings.Contains(md, "- Similar:") {
+		t.Errorf("no row may stand for unrendered roles:\n%s", md)
+	}
+	// Company capping: OtherCo appears before BigCo's 4th role.
 	idxOther := strings.Index(md, "### Staff Engineer at OtherCo")
-	idxBig4 := strings.Index(md, "### Infra Engineer at BigCo")
-	if idxOther < 0 || idxBig4 < 0 || idxOther > idxBig4 {
-		t.Errorf("company diversity did not promote OtherCo (%d) ahead of BigCo's 4th role (%d):\n%s", idxOther, idxBig4, md)
+	var big []int
+	for i := 0; ; {
+		j := strings.Index(md[i:], " at BigCo\n")
+		if j < 0 {
+			break
+		}
+		big = append(big, i+j)
+		i += j + 1
+	}
+	if idxOther < 0 || len(big) < 4 || idxOther > big[3] {
+		t.Errorf("company capping did not promote OtherCo (%d) ahead of BigCo's 4th role (%v):\n%s", idxOther, big, md)
 	}
 	_ = fmt.Sprint(jdtriage.Slots, jobinsight.DiversityPerCompany)
 }

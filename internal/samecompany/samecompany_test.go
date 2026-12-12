@@ -664,3 +664,39 @@ func TestRepostLookupIsBoundedAtScale(t *testing.T) {
 		t.Fatal("nothing was flagged: the scale case measured nothing")
 	}
 }
+
+func TestCompaniesID(t *testing.T) {
+	var nilCo *Companies
+	if got := nilCo.ID("gh:acme:1", "Acme, Inc."); got != "n:acme" {
+		t.Fatalf("nilCo.ID(Acme, Inc.) = %q, want n:acme", got)
+	}
+	if got := nilCo.ID("gh:acme:2", "Acme"); got != "n:acme" {
+		t.Fatalf("nilCo.ID(Acme) = %q, want n:acme", got)
+	}
+	if got := nilCo.ID("gh:cafe:1", "Café, LLC"); got != "n:cafe" {
+		t.Fatalf("nilCo.ID(Café, LLC) = %q, want n:cafe", got)
+	}
+	if got := nilCo.ID("gh:empty:1", " --- "); got != "" {
+		t.Fatalf("nilCo.ID(punctuation) = %q, want empty", got)
+	}
+
+	co := NewCompanies([]sources.Board{
+		{ATS: posting.Greenhouse, Token: "acme-us", Company: "Acme", Domain: "acme.com"},
+		{ATS: posting.Lever, Token: "acme-eu", Company: "Acme Europe", Domain: "acme.com"},
+		{ATS: posting.Greenhouse, Token: "amb1", Company: "Shared", Domain: "one.example"},
+		{ATS: posting.Lever, Token: "amb2", Company: "Shared", Domain: "two.example"},
+	})
+	if got := co.ID("gh:acme-us:1", "Unrelated Display"); got != "d:acme.com" {
+		t.Errorf("board domain lookup = %q, want d:acme.com", got)
+	}
+	if got := co.ID("lv:acme-eu:2", "Acme Europe"); got != "d:acme.com" {
+		t.Errorf("second board domain lookup = %q, want d:acme.com", got)
+	}
+	if got := co.ID("ab:other:3", "Acme, Inc."); got != "d:acme.com" {
+		t.Errorf("name-to-domain lookup = %q, want d:acme.com", got)
+	}
+	if got := co.ID("ab:other:4", "Shared"); got != "n:shared" {
+		t.Errorf("ambiguous name-to-domain lookup = %q, want n:shared", got)
+	}
+}
+
