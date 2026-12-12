@@ -77,8 +77,8 @@ type workedOn struct {
 	unread []string    // stores that could not be read: every posting is protected
 	stores []storeRead // what each line store gave
 
-	// setReading writes a carried-over reading; defaults to manualtriage.Set.
-	setReading func(dir string, rd manualtriage.Reading) error
+	// setReading writes a carried-over reading; defaults to manualtriage.SetIfNoCurrent.
+	setReading func(dir string, rd manualtriage.Reading) (bool, error)
 
 	mu         sync.Mutex
 	probed     map[posting.Key]bool
@@ -137,7 +137,7 @@ func readWorkedOn(stateDir string, recs []ledger.Record, labelDirs []string) *wo
 		probed:     map[posting.Key]bool{},
 		probeFails: map[string]int{},
 		letters:    letterstore.Dir(stateDir),
-		setReading: manualtriage.Set,
+		setReading: manualtriage.SetIfNoCurrent,
 	}
 	w.readMarks(stateDir, true)
 	w.readLabels(stateDir, labelDirs)
@@ -392,9 +392,14 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 // carryOver transfers a current re-triage reading from a digested job-board
 // copy to its digested survivor when the copy has no mark, note, eval label,
 // resume, or cover letter, and the survivor has no current reading and no mark.
-// It returns true only after manualtriage.Set succeeds; any write error fails
-// closed, keeps the copy unfolded, and is recorded in note().
+// It returns true only after manualtriage.SetIfNoCurrent writes the reading; if
+// a concurrent Current reading already exists on the survivor it records
+// w.survTriage[survivor] and returns false without counting a failure. Any
+// write error fails closed, keeps the copy unfolded, and is recorded in note().
 func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
+	if posting.SourceOf(copy).Name == "" {
+		return false
+	}
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return false
 	}
@@ -436,9 +441,10 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	}
 	setFn := w.setReading
 	if setFn == nil {
-		setFn = manualtriage.Set
+		setFn = manualtriage.SetIfNoCurrent
 	}
-	if err := setFn(manualtriage.Dir(w.stateDir), transferred); err != nil {
+	wrote, err := setFn(manualtriage.Dir(w.stateDir), transferred)
+	if err != nil {
 		w.mu.Lock()
 		w.carryFails++
 		w.mu.Unlock()
@@ -447,7 +453,7 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	w.mu.Lock()
 	w.survTriage[survivor] = true
 	w.mu.Unlock()
-	return true
+	return wrote
 }
 
 // probedWork reports whether a resume or letter was built for k, or whether
