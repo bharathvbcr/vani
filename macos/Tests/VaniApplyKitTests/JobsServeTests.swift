@@ -274,4 +274,96 @@ final class JobsServeTests: XCTestCase {
         XCTAssertEqual(serve.answered, before, "an oversized request was sent")
         XCTAssertTrue(FileManager.default.fileExists(atPath: ran.path))
     }
+
+    // MARK: mark, stage and note, against a fake vani
+
+    /// A vani at dir/vani whose `jobs serve` says hello offering `ops` and, for `mark` or `note`,
+    /// replies (`onWrite` "reply") or exits with the request open ("die"); anything else it
+    /// refuses. Run as a command, it appends its arguments to dir/ran and prints a job reply.
+    private func fakeWriteVani(offering ops: [String], onWrite: String) throws -> (vani: URL, ran: URL) {
+        let dir = try tempDir(self)
+        let vani = dir.appendingPathComponent("vani"), ran = dir.appendingPathComponent("ran")
+        let list = ops.map { "\"\($0)\"" }.joined(separator: ",")
+        let reply = #"{"key":"gh:a:1","company":"Acme","title":"Engineer","url":"https://x/1","status":"triaged","first_seen":"2026-10-10T12:00:00Z","last_seen":"2026-10-10T12:00:00Z","mark":"saved","stage":"interview","note":"check equity"}"#
+        let script = #"""
+        #!/bin/sh
+        if [ "$2" = serve ]; then
+          while IFS= read -r line; do
+            id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+            case "$line" in
+              *'"op":"hello"'*) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":[\#(list)]}}\n' "$id" ;;
+              *'"op":"mark"'*|*'"op":"note"'*) [ \#(onWrite) = die ] && exit 1; printf '{"id":"%s","ok":true,"result":\#(reply)}\n' "$id" ;;
+              *) printf '{"id":"%s","ok":false,"error":{"code":"E_BAD_REQUEST","message":"fake"}}\n' "$id" ;;
+            esac
+          done
+          exit 0
+        fi
+        echo "$@" >> '\#(ran.path)'
+        printf '%s\n' '\#(reply)'
+        """#
+        try Data(script.utf8).write(to: vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vani.path)
+        return (vani, ran)
+    }
+
+    /// mark, stage and note go to a serve that offers them, never to the command.
+    func testMarkStageAndNoteGoToServe() throws {
+        let (vani, ran) = try fakeWriteVani(offering: ["gaps", "hello", "list", "mark", "note", "show", "stats"], onWrite: "reply")
+        let serve = JobsServeClient(binary: vani, configPath: nil, stateDir: nil)
+        defer { serve.stop() }
+        try waitServed(serve)
+        let c = JobsClient(vaniBinary: vani, serve: serve)
+        let before = serve.answered
+        XCTAssertEqual(try c.mark("gh:a:1", .saved).mark, .saved)
+        XCTAssertEqual(try c.stage("gh:a:1", .interview).stage, .interview)
+        XCTAssertEqual(try c.note("gh:a:1", "check equity").note, "check equity")
+        XCTAssertEqual(serve.answered - before, 3, "mark, stage and note all went to serve")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path), "the command ran")
+    }
+
+    /// A serve from before mark and note (its hello does not offer them) stays in use for the
+    /// views, and mark, stage and note fall back cleanly to the command.
+    func testMarkStageAndNoteFallBackWhenServeDoesNotOfferThem() throws {
+        let (vani, ran) = try fakeWriteVani(offering: ["gaps", "hello", "list", "show", "stats"], onWrite: "reply")
+        let serve = JobsServeClient(binary: vani, configPath: nil, stateDir: nil)
+        defer { serve.stop() }
+        try waitServed(serve)
+        let c = JobsClient(vaniBinary: vani, serve: serve)
+        let before = serve.answered
+        XCTAssertEqual(try c.mark("gh:a:1", .saved).mark, .saved)
+        XCTAssertEqual(try c.stage("gh:a:1", .interview).stage, .interview)
+        XCTAssertEqual(try c.note("gh:a:1", "check equity").note, "check equity")
+        XCTAssertEqual(serve.answered, before, "serve was asked an op it does not offer")
+        let log = try String(contentsOf: ran, encoding: .utf8)
+        XCTAssertTrue(log.contains("jobs mark --json gh:a:1 saved"))
+        XCTAssertTrue(log.contains("jobs mark --json gh:a:1 interview"))
+        XCTAssertTrue(log.contains("jobs note --json gh:a:1 check equity"))
+        XCTAssertTrue(serve.isReady)
+        XCTAssertNil(serve.unavailable, "a serve without mark and note is not disabled")
+    }
+
+    /// A serve that dies with a mark or note open may have committed it: the call throws an
+    /// unsettled error and is not run again as the command.
+    func testMarkAndNoteServeDiedAreNotRunAgain() throws {
+        let (vani, ran) = try fakeWriteVani(offering: ["gaps", "hello", "list", "mark", "note", "show", "stats"], onWrite: "die")
+        let serve = JobsServeClient(binary: vani, configPath: nil, stateDir: nil)
+        defer { serve.stop() }
+        try waitServed(serve)
+        let c = JobsClient(vaniBinary: vani, serve: serve)
+        XCTAssertThrowsError(try c.mark("gh:a:1", .saved)) {
+            let msg = ($0 as? BankError)?.description ?? ""
+            XCTAssertTrue(msg.contains("did not settle"), "\(msg)")
+            XCTAssertFalse(msg.contains("exported"), "non-export write should not mention export: \(msg)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path), "mark ran a second time as the command")
+
+        Thread.sleep(forTimeInterval: JobsServeClient.restartBackoff + 0.2)
+        try waitServed(serve)
+        XCTAssertThrowsError(try c.note("gh:a:1", "hello")) {
+            let msg = ($0 as? BankError)?.description ?? ""
+            XCTAssertTrue(msg.contains("did not settle"), "\(msg)")
+            XCTAssertFalse(msg.contains("exported"), "non-export write should not mention export: \(msg)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path), "note ran a second time as the command")
+    }
 }

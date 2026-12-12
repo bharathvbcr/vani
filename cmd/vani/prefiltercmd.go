@@ -123,10 +123,16 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 	}
 	const rf = ledger.AnnTriagePrefix + "role_fit"
 	for _, r := range recs {
+		var (
+			reason string
+			drop   bool
+		)
 		if r.Status == posting.Live {
 			rep.Live++
+			_, reason, drop = p.EvaluatePostingProtected(r.Key, r.Posting, protect)
+		} else {
+			_, reason, drop = p.EvaluatePosting(r.Posting)
 		}
-		_, reason, drop := p.EvaluatePosting(r.Posting)
 		if !drop {
 			continue
 		}

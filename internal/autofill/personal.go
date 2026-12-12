@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 )
 
@@ -88,11 +89,61 @@ func camelWords(w string) string {
 	return camelBreak.ReplaceAllString(w, "$1 $2")
 }
 
+// jarvisContactKinds maps Jarvis catalog keys to their field kinds so
+// ContactAnswers synthesizes the same containment inputs as extension/src/autofilljob.ts.
+var jarvisContactKinds = map[string]string{
+	"email":    "email",
+	"phone":    "tel",
+	"linkedin": "url",
+	"github":   "url",
+	"website":  "url",
+}
+
+// ContactAnswers converts a Jarvis catalog key->value map into local-only
+// personal Answer entries for containment (withheldIn, UserPrompt, Check,
+// Withheld). Keys are mapped through contacts.AnswerKeys ("given_name" ->
+// "first name", etc.) and never emitted into saved_answers.
+func ContactAnswers(values map[string]string) []Answer {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make([]Answer, 0, len(keys))
+	for _, jarvisKey := range keys {
+		raw := values[jarvisKey]
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		key := jarvisKey
+		if mapped, ok := contacts.AnswerKeys[jarvisKey]; ok {
+			key = mapped
+		}
+		kind := "text"
+		if k, ok := jarvisContactKinds[jarvisKey]; ok {
+			kind = k
+		}
+		out = append(out, Answer{
+			Key:    key,
+			Labels: []string{key},
+			Kind:   kind,
+			Value:  []string{raw},
+		})
+	}
+	return out
+}
+
 // withholding is what one request keeps from the model: the saved answers
 // whose values are personal, by key, and the fields whose current values are.
 type withholding struct {
 	answers map[string]bool
-	fields  map[string]bool
+	// extraKeys are keys of local-only containment entries (such as Jarvis
+	// contacts) that are not in req.Bank and never counted in len(answers).
+	extraKeys map[string]bool
+	fields    map[string]bool
 	// omitted are fields whose question or name attribute has the shape of a
 	// contact value, or whose question, name or any option holds an
 	// identifying word: the field is left out of the prompt whole.
@@ -364,9 +415,28 @@ func (w withholding) holds(text string) bool {
 	return slices.ContainsFunc(w.idents, func(id string) bool { return strings.Contains(t, " "+id+" ") })
 }
 
-func withheldIn(req Request) withholding {
-	w := withholding{answers: map[string]bool{}, fields: map[string]bool{}, omitted: map[string]bool{}, heldValues: map[string]bool{}, leftOut: map[string]bool{}}
-	w.idents = identWords(slices.DeleteFunc(slices.Clone(req.Bank), func(a Answer) bool { return !PersonalAnswer(a) }))
+func withheldIn(req Request, extra ...Answer) withholding {
+	w := withholding{answers: map[string]bool{}, extraKeys: map[string]bool{}, fields: map[string]bool{}, omitted: map[string]bool{}, heldValues: map[string]bool{}, leftOut: map[string]bool{}}
+	personal := make([]Answer, 0, len(req.Bank)+len(extra))
+	for _, a := range req.Bank {
+		if PersonalAnswer(a) {
+			personal = append(personal, a)
+		}
+	}
+	for _, a := range extra {
+		if PersonalAnswer(a) {
+			personal = append(personal, a)
+		}
+		if a.Key != "" {
+			w.extraKeys[a.Key] = true
+		}
+		for _, v := range a.Value {
+			if n := norm(v); len([]rune(n)) >= minHeldRunes {
+				w.heldValues[n] = true
+			}
+		}
+	}
+	w.idents = identWords(personal)
 	for _, a := range req.Bank {
 		if fieldtriage.PersonalShape(a.Key) || w.holds(a.Key) {
 			w.leftOut[a.Key] = true
@@ -406,7 +476,7 @@ func (w withholding) personalField(f Field) bool {
 	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(camelWords(f.Name)) || fieldtriage.Personal(f.Autocomplete) || residenceWording(f.Label) || residenceWording(f.Name) {
 		return true
 	}
-	if k := f.Fill.Key; k != "" && (w.answers[k] || w.leftOut[k] || fieldtriage.Personal(k)) {
+	if k := f.Fill.Key; k != "" && (w.answers[k] || w.extraKeys[k] || w.leftOut[k] || fieldtriage.Personal(k)) {
 		return true
 	}
 	for _, v := range f.Value {
@@ -446,7 +516,7 @@ func (w withholding) count(req Request) int {
 }
 
 // Withheld is how many personal values in req are kept out of its prompt.
-func Withheld(req Request) int { return withheldIn(req).count(req) }
+func Withheld(req Request, extra ...Answer) int { return withheldIn(req, extra...).count(req) }
 
 // withheldOption stands in the prompt for an option shaped like a contact
 // value (an email address, a web address or a phone number), so the other

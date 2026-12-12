@@ -1,12 +1,15 @@
 // Build the extension with Bun (no runtime dependencies; the one devDependency, typescript, is only for
 // scripts/typecheck.sh and is never bundled or copied):
 //   bun run /Users/bharath/Code/apps/Vani/extension/build.ts
+// Pass --unminified (or set VANI_UNMINIFIED=1) for unminified local debugging builds.
 // Writes dist-chrome/ (load unpacked in Chrome), dist-safari/ (input for the
 // Safari web extension converter / Xcode project) and dist-test/ (DOM test page).
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { injectPopupTokens } from "./src/tokens";
 
 const root = import.meta.dir;
+const unminified = process.argv.includes("--unminified") || process.env.VANI_UNMINIFIED === "1";
 
 /** Longest a git call for the build id may take; past it the id is "" and the build goes on. */
 const BUILD_ID_MS = 5000;
@@ -29,14 +32,27 @@ const distTest = join(root, "dist-test");
 
 type Manifest = Record<string, unknown> & { permissions: string[] };
 
-async function bundle(entries: string[], outdir: string): Promise<void> {
-  const r = await Bun.build({ entrypoints: entries.map(e => join(root, e)), outdir, target: "browser", format: "iife", minify: false, define: { VANI_BUILD_ID: JSON.stringify(BUILD_ID) } });
+async function bundleEntry(entry: string, outdir: string, minify: boolean): Promise<void> {
+  const r = await Bun.build({
+    entrypoints: [join(root, entry)],
+    outdir,
+    target: "browser",
+    format: "iife",
+    minify,
+    define: { VANI_BUILD_ID: JSON.stringify(BUILD_ID) },
+  });
   if (!r.success) {
     for (const log of r.logs) console.error(log);
-    throw new Error(`build failed for ${entries.join(", ")}`);
+    throw new Error(`build failed for ${entry}`);
   }
   for (const out of r.outputs) {
     if (out.path.endsWith(".js")) await Bun.write(out.path, asciiOnly(await out.text()));
+  }
+}
+
+async function bundle(entries: string[], outdir: string, minify: boolean): Promise<void> {
+  for (const entry of entries) {
+    await bundleEntry(entry, outdir, minify);
   }
 }
 
@@ -59,8 +75,10 @@ async function readJson<T>(rel: string): Promise<T> {
 async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
-  await bundle(["src/content.ts", "src/background.ts", "src/popup.ts"], outdir);
+  await bundle(["src/content.ts", "src/content-boot.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified);
   await cp(join(root, "static"), outdir, { recursive: true });
+  const popupPath = join(outdir, "popup.html");
+  await Bun.write(popupPath, injectPopupTokens(await Bun.file(popupPath).text()));
   await rm(join(outdir, "chrome-key.json"), { force: true });
   await Bun.write(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 }
@@ -75,5 +93,5 @@ await buildTarget(distChrome, { ...base, permissions, key, background: { service
 await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"] } });
 
 await rm(distTest, { recursive: true, force: true });
-await bundle(["test/dom-runner.ts", "test/workdayprompt-runner.ts", "test/workdayentries-runner.ts", "test/workdayresume-runner.ts", "test/dockavoid-runner.ts"], distTest);
-console.log(`built ${distChrome}, ${distSafari} and ${distTest}`);
+await bundle(["test/dom-runner.ts", "test/workdayprompt-runner.ts", "test/workdayentries-runner.ts", "test/workdayresume-runner.ts", "test/dockavoid-runner.ts"], distTest, false);
+console.log(`built ${distChrome}, ${distSafari} and ${distTest}${unminified ? " (unminified)" : ""}`);

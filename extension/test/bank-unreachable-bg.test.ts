@@ -136,7 +136,7 @@ describe("a migrated install whose Mac app does not answer", () => {
 
   test("a page's capture is refused because the disabled list cannot be read, and nothing is written", async () => {
     await migratedThenGone();
-    const r = await ask({ type: "capture", host: "jobs.example", fields: [field] }, page);
+    const r = await ask({ type: "capture", fields: [field] }, page);
     expect(r).toMatchObject({ code: "bank_unreadable" });
     expect(local.vaniBank).toBeUndefined();
     expect(localSets.some(s => "vaniBank" in s)).toBe(false);
@@ -202,7 +202,7 @@ describe("an install that never reached the Mac app", () => {
     const r = await ask({ type: "getBank", fresh: true }, page);
     expect(r.mode).toBe("browser");
     expect(Object.keys(r.bank.answers)).toEqual(["own"]);
-    const c = await ask({ type: "capture", host: "jobs.example", fields: [field] }, page);
+    const c = await ask({ type: "capture", fields: [field] }, page);
     expect(c.error).toBeUndefined();
     expect(Object.keys((local.vaniBank as { answers: object }).answers).length).toBeGreaterThan(1);
   });
@@ -210,7 +210,7 @@ describe("an install that never reached the Mac app", () => {
   test("a site disabled in the browser bank still refuses capture and drops reports", async () => {
     hostGone = true;
     local = { vaniBank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: ["jobs.example"] } } };
-    expect(await ask({ type: "capture", host: "jobs.example", fields: [field] }, page)).toMatchObject({ code: "host_disabled" });
+    expect(await ask({ type: "capture", fields: [field] }, page)).toMatchObject({ code: "host_disabled" });
     expect(await ask({ type: "fillReport", report }, page)).toEqual({ ok: true });
     await settle();
     expect(reports()).toHaveLength(0);

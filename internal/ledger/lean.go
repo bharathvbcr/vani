@@ -279,7 +279,14 @@ func (l *leanState) read(rd io.ReaderAt, k posting.Key, limit int64) (string, er
 // unchanged and returns every body. It is a one-shot Reader with no
 // checkpoint: it writes nothing.
 func ReadSnapshotScoped(dir string, scope func(lean Snapshot) (keep func(Record) bool)) (Snapshot, error) {
-	r, err := OpenReader(dir, ReaderOptions{})
+	return ReadSnapshotScopedWithOptions(dir, ReaderOptions{}, scope)
+}
+
+// ReadSnapshotScopedWithOptions is ReadSnapshotScoped configured with opts
+// (for example, loading a read-only checkpoint with SaveAfter: 0 so one-shot
+// commands fold only events appended since the checkpoint was saved).
+func ReadSnapshotScopedWithOptions(dir string, opts ReaderOptions, scope func(lean Snapshot) (keep func(Record) bool)) (Snapshot, error) {
+	r, err := OpenReader(dir, opts)
 	if err != nil {
 		return Snapshot{}, err
 	}

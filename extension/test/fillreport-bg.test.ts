@@ -19,9 +19,8 @@ let reportReply: () => unknown = () => ({ ok: true });
 let tabReply: (tabId: number, frameId: number) => unknown = () => undefined;
 const SIM_OK = { available: true, split: 1, private: false, pairs: [] };
 let similarReply: () => unknown = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
-// chrome.storage.session, so the background's similar cache writes somewhere a test can slow down.
-let session: Record<string, unknown> = {};
-let similarSaveMs = 0;
+// chrome.storage.session seeded with a stale vani.similarCache entry so startup cleanup can be verified.
+let session: Record<string, unknown> = { "vani.similarCache": [["stale", { reply: SIM_OK, at: Date.now() }]] };
 
 function host(m: Record<string, unknown>): unknown {
   switch (m.op) {
@@ -64,7 +63,6 @@ beforeAll(async () => {
       session: {
         get: async (k: string | string[]) => Object.fromEntries((Array.isArray(k) ? k : [k]).filter(x => x in session).map(x => [x, session[x]])),
         set: async (items: Record<string, unknown>) => {
-          if (similarSaveMs > 0 && "vani.similarCache" in items) await new Promise(r => setTimeout(r, similarSaveMs));
           session = { ...session, ...items };
         },
         remove: async (k: string | string[]) => { for (const x of Array.isArray(k) ? k : [k]) delete session[x]; },
@@ -94,7 +92,6 @@ afterAll(async () => {
 beforeEach(async () => {
   nativeSent = []; tabsById = []; disabledHosts = []; reportReply = () => ({ ok: true }); tabReply = () => undefined;
   similarReply = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
-  similarSaveMs = 0;
   await (await import("../src/background.ts?fillreport-bg")).similarCache.clear();
 });
 
@@ -219,18 +216,13 @@ describe("the meaning check's native timing", () => {
     expect(validateFillReport(reports()[0]!.report)).toEqual(reports()[0]!.report);
   });
 
-  test("a call's wall time includes the cache write the page's request waits for", async () => {
-    similarSaveMs = 250;
-    const t0 = Date.now();
+  test("vani.similarCache is cleared from chrome.storage.session on startup and never persisted", async () => {
+    expect("vani.similarCache" in session).toBe(false);
     await ask(sim(["Start date", "Available from"]), top);
-    const waited = Date.now() - t0;
-    expect(waited).toBeGreaterThanOrEqual(240);
+    await ask({ ...sim(["Degree", "Degree type"]), private: true }, top);
+    expect("vani.similarCache" in session).toBe(false);
     await ask({ type: "fillReport", report: timedReport }, top);
     await until(() => reports().length === 1);
-    const calls = reports()[0]!.report.ms.similar as Array<Record<string, number>>;
-    expect(calls).toHaveLength(1);
-    expect(calls[0]!.native).toBe(420);
-    expect(calls[0]!.wall).toBeGreaterThanOrEqual(240);
   });
 
   test("a reply with no timing (an older Mac app, an error) is reported untimed, never as 0 ms", async () => {

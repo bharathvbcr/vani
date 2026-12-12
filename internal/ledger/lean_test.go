@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -262,5 +263,76 @@ func TestReadSnapshotScopedFallsBackToAWholeDecode(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) || got.Records[0].Posting.Description != "spaced out" || got.Records[0].BodyEvicted {
 		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestReadSnapshotScopedWithOptionsLoadsCheckpointReadOnly(t *testing.T) {
+	state := t.TempDir()
+	dir := filepath.Join(state, "ledger")
+	ckpt := filepath.Join(state, "readmodel", "ledger.ckpt")
+
+	f := mustOpen(t, dir)
+	ctx := context.Background()
+	if err := f.Append(ctx, postEv("gh:co:1", posting.Triaged, t0, "Eng 1", "body one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Append(ctx, postEv("gh:co:2", posting.Scored, t0.Add(time.Minute), "Eng 2", "body two")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read-only with no checkpoint yet must succeed and write nothing.
+	opts := ReaderOptions{Checkpoint: ckpt}
+	if _, err := ReadSnapshotScopedWithOptions(dir, opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ckpt); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("SaveAfter: 0 created a checkpoint: %v", err)
+	}
+
+	// Save a checkpoint covering the first two events, then append a third.
+	rd, err := OpenReader(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rd.SaveCheckpoint(); err != nil {
+		rd.Close()
+		t.Fatal(err)
+	}
+	rd.Close()
+
+	beforeBytes, err := os.ReadFile(ckpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Append(ctx, postEv("gh:co:3", posting.Live, t0.Add(2*time.Minute), "Eng 3", "body three")); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	scope := func(Snapshot) func(Record) bool {
+		return func(r Record) bool { return r.Key == "gh:co:2" || r.Key == "gh:co:3" }
+	}
+	got, err := ReadSnapshotScopedWithOptions(dir, opts, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := ReadSnapshotScoped(dir, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("checkpointed scoped read differed from fresh read:\n got: %+v\nwant: %+v", got, want)
+	}
+	if len(got.Records) != 3 || !got.Records[0].BodyEvicted || got.Records[1].Posting.Description != "body two" || got.Records[2].Posting.Description != "body three" {
+		t.Fatalf("unexpected hydration: %+v", got.Records)
+	}
+
+	afterBytes, err := os.ReadFile(ckpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBytes) != string(beforeBytes) {
+		t.Fatalf("SaveAfter: 0 modified the checkpoint file")
 	}
 }

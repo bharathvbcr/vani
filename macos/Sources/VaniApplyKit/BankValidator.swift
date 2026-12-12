@@ -19,7 +19,7 @@ public struct BankError: Error, Equatable, CustomStringConvertible {
 // hand-edited bank cannot smuggle in what capture refuses.
 
 public enum BankValidator {
-    public struct Result: Equatable {
+    public struct Result: Equatable, Sendable {
         public let bank: Bank
         public let droppedSecret: Int
     }

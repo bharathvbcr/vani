@@ -40,9 +40,9 @@ const (
 	robotsURL  = "https://www.metacareers.com/robots.txt"
 	sitemapURL = "https://www.metacareers.com/jobsearch/sitemap.xml"
 	fixtureID  = "1826062781882324"
-	// upfront is the requests before the first job page: robots.txt for the
-	// sitemap, robots.txt for the job pages, and the sitemap.
-	upfront = 3
+	// upfront is the requests before the first job page: robots.txt once
+	// (for the sitemap and job pages) and the sitemap.
+	upfront = 2
 )
 
 func fixture(t *testing.T, name string) string {
@@ -165,7 +165,7 @@ func TestListReadsTheSitemapAndAJobPage(t *testing.T) {
 		t.Errorf("responsibilities not split into lines:\n%s", p.Description)
 	}
 	urls := d.URLs()
-	if len(urls) != upfront+1 || urls[0] != robotsURL || urls[1] != robotsURL || urls[2] != sitemapURL || urls[3] != jobURL(fixtureID) {
+	if len(urls) != upfront+1 || urls[0] != robotsURL || urls[1] != sitemapURL || urls[2] != jobURL(fixtureID) {
 		t.Fatalf("requests %v", urls)
 	}
 	if len(*reps) != 1 || (*reps)[0] != (Stats{Listed: 1, Fetched: 1}) {

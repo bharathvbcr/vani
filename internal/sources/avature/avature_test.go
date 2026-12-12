@@ -560,12 +560,16 @@ func TestRobots(t *testing.T) {
 		case !tc.wantOK && err == nil:
 			t.Errorf("%s: listed %d postings", name, len(ps))
 		}
-		if !tc.wantOK {
-			for _, r := range f.reqs {
-				if r != "/robots.txt" {
-					t.Errorf("%s: requested %s past a robots.txt that refuses", name, r)
-				}
+		robotsReads := 0
+		for _, r := range f.reqs {
+			if r == "/robots.txt" {
+				robotsReads++
+			} else if !tc.wantOK {
+				t.Errorf("%s: requested %s past a robots.txt that refuses", name, r)
 			}
+		}
+		if robotsReads != 1 {
+			t.Errorf("%s: %d /robots.txt requests, want 1", name, robotsReads)
 		}
 	}
 }

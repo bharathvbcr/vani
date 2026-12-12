@@ -52,6 +52,8 @@ export interface TrackerDeps {
   send(fields: FieldInfo[], ctx?: { final: boolean }): Promise<CaptureReply | { error: string } | null>;
   /** The page changed shape (debounced, with a maximum wait so a mutation storm cannot starve it). */
   onDom?: () => void;
+  /** Called once for each Document or ShadowRoot the tracker wires (top document and discovered same-origin iframes/shadow roots). */
+  onRoot?: (root: Document | ShadowRoot) => void;
   onResult?: (r: FlushResult) => void;
   /** A button that sends the application was clicked (applied.isFinalSubmit); not Next, Continue, Save or Review. */
   onSubmit?: () => void;
@@ -166,11 +168,12 @@ function isAdvance(t: Element): boolean {
   return ADVANCE_ID.test(t.getAttribute("data-automation-id") ?? "");
 }
 
-/** The recorded draft wording stays on the page. A save sends the answer, not a second copy of it. */
+/** The recorded draft wording and local section prefix metadata stay on the page. A save sends the answer, not a second copy of it. */
 function forCapture(f: FieldInfo): FieldInfo {
-  if (f.draftText === undefined) return f;
+  if (f.draftText === undefined && f.sectionPrefix === undefined) return f;
   const copy = { ...f };
   delete copy.draftText;
+  delete copy.sectionPrefix;
   return copy;
 }
 
@@ -181,7 +184,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   const domMaxWait = d.domMaxWaitMs ?? 3000;
   const pending = new Map<string, FieldInfo>();
   const wired = new WeakSet<object>();
-  const observers: MutationObserver[] = [];
+  const observers = new Map<Document | ShadowRoot, MutationObserver>();
+  const rootCleanups = new Map<Document | ShadowRoot, Array<() => void>>();
   const cleanups: Array<() => void> = [];
   const seen = new WeakSet<Event>();
   let lastBank: Bank | null = null;
@@ -772,12 +776,33 @@ export function createTracker(d: TrackerDeps): Tracker {
     if (t?.localName === "input") setTimeout(() => { if (disposed) return; void flushByUser("enter"); try { d.onStep?.("enter"); } catch { /* see above */ } }, 150);
   }
 
+  function isStaleRoot(root: Document | ShadowRoot): boolean {
+    if (root.nodeType === 9) return (root as Document).defaultView === null;
+    const sr = root as ShadowRoot;
+    return sr.isConnected === false || sr.host?.isConnected === false || sr.ownerDocument?.defaultView === null;
+  }
+
+  function pruneObservers(): void {
+    for (const [r, mo] of observers) {
+      if (!isStaleRoot(r)) continue;
+      mo.disconnect();
+      observers.delete(r);
+      const offs = rootCleanups.get(r);
+      if (offs) {
+        for (const c of offs) c();
+        rootCleanups.delete(r);
+      }
+    }
+  }
+
   function wireRoot(root: Document | ShadowRoot): void {
     if (wired.has(root)) return;
     wired.add(root);
+    const rootOff: Array<() => void> = [];
+    rootCleanups.set(root, rootOff);
     const on = (type: string, fn: (e: Event) => void, capture = true) => {
       root.addEventListener(type, fn, capture);
-      cleanups.push(() => root.removeEventListener(type, fn, capture));
+      rootOff.push(() => root.removeEventListener(type, fn, capture));
     };
     // Provenance first: a user event marks and reads the one field it landed in; the bubble pass reads it again
     // once the page's own handlers (an input mask) have run.
@@ -790,15 +815,27 @@ export function createTracker(d: TrackerDeps): Tracker {
     on("change", ev => { touch(ev); if (isTrusted(ev) && once(ev)) commitSoon(); });   // `change` and `focusout` are separate events, and
     on("focusout", ev => { touch(ev); if (isTrusted(ev) && once(ev)) commitSoon(); }); // only focusout crosses a shadow boundary
     // A load does not bubble, so this capture listener hears every image, script and stylesheet too: only a frame's is ours.
-    on("load", ev => { if (isFrameLoad(ev)) commitSoon(50); }); // a frame finished loading: scan it, wire it
-    if (observers.length < MAX_OBSERVED_ROOTS) {
+    on("load", ev => {
+      if (!isFrameLoad(ev)) return;
+      indexStale = true;
+      missed = new WeakSet();
+      pruneObservers();
+      markDom();
+      commitSoon(50);
+    }); // a frame finished loading: invalidate index, rescan, wire it
+    pruneObservers();
+    if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
       const mo = new MutationObserver(() => { indexStale = true; missed = new WeakSet(); markDom(); });
       mo.observe(root, { childList: true, subtree: true });
-      observers.push(mo);
+      observers.set(root, mo);
     }
+    try {
+      d.onRoot?.(root);
+    } catch { /* a root hook failure must not stop tracking */ }
   }
 
   function wireRoots(roots: ParentNode[]): void {
+    pruneObservers();
     for (const r of roots) if (r.nodeType === 9 || r.nodeType === 11) wireRoot(r as Document | ShadowRoot);
   }
 
@@ -830,7 +867,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     commit(field) { fold(forCapture(field)); },
     retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
-    observedRoots: () => observers.length,
+    observedRoots: () => observers.size,
     dispose() {
       disposed = true;
       offPass();
@@ -838,7 +875,10 @@ export function createTracker(d: TrackerDeps): Tracker {
       deferred.clear();
       clearTimeout(commitTimer);
       clock.clearTimer(domTimer);
-      for (const o of observers) o.disconnect();
+      for (const o of observers.values()) o.disconnect();
+      observers.clear();
+      for (const offs of rootCleanups.values()) for (const c of offs) c();
+      rootCleanups.clear();
       for (const c of cleanups) c();
     },
   };

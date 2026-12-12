@@ -278,4 +278,73 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(XPCAgentClient.ingestCallTimeout, JobsClient.ingestTimeout + 5)
         XCTAssertNotEqual(XPCAgentClient.ingestCallTimeout, XPCAgentClient.jobCallTimeout)
     }
+
+    func testContactsXPCTimeoutsCoverDraftRunnerBudgets() {
+        XCTAssertGreaterThan(ContactsOp.shortXPCSeconds, ContactsOp.shortTimeout)
+        XCTAssertGreaterThan(ContactsOp.chooseXPCSeconds, ContactsOp.chooseTimeout)
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "get", "key": "email"]), ContactsOp.shortXPCSeconds)
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "put", "key": "email", "text": "a@example.test"]), ContactsOp.shortXPCSeconds)
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "list"]), ContactsOp.shortXPCSeconds)
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "import", "items": []]), ContactsOp.shortXPCSeconds)
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "choose", "label": "Hobby", "kind": "text"]), ContactsOp.chooseXPCSeconds)
+
+        var seen: [TimeInterval] = []
+        XPCAgentClient.replyWaitHook.wait = { _, timeout in
+            seen.append(timeout)
+            return .timedOut
+        }
+        defer { XPCAgentClient.replyWaitHook.wait = nil }
+        let client = XPCAgentClient(serviceName: "\(AppGroup.identifier).contacts-budget-\(UUID().uuidString)")
+        let getReply = client.run(["op": "get", "key": "email"])
+        let chooseReply = client.run(["op": "choose", "label": "Hobby", "kind": "text"])
+        XCTAssertEqual(getReply["status"] as? String, "not_run")
+        XCTAssertEqual(getReply["code"] as? String, "agent")
+        XCTAssertEqual(chooseReply["status"] as? String, "not_run")
+        XCTAssertEqual(chooseReply["code"] as? String, "agent")
+        XCTAssertEqual(seen, [ContactsOp.shortXPCSeconds, ContactsOp.chooseXPCSeconds])
+    }
+
+    func testContactsOpValidatesPayloadsAndHandlesUnconfiguredJarvis() throws {
+        // Adversarial / malformed payloads are rejected before invoking vani.
+        let bad: [Data] = [
+            Data(),
+            Data("not json".utf8),
+            Data("[]".utf8),
+            Data(#"{"op":"delete","key":"email"}"#.utf8),
+            Data(#"{"op":"get"}"#.utf8),
+            Data(#"{"op":"get","key":""}"#.utf8),
+            Data(#"{"op":"put","key":"email"}"#.utf8),
+            Data(#"{"op":"put","key":"email","text":""}"#.utf8),
+            Data(#"{"op":"choose","label":"","kind":"text"}"#.utf8),
+            Data(#"{"op":"choose","label":"Hobby"}"#.utf8),
+            Data(#"{"op":"import","items":"bad"}"#.utf8),
+            Data(#"{"op":"import","items":[{"key":"","text":"x"}]}"#.utf8),
+            Data(repeating: 0x20, count: ContactsOp.maxRequestBytes + 1),
+        ]
+        for (i, payload) in bad.enumerated() {
+            XCTAssertNil(ContactsOp.validatedRequest(from: payload), "case \(i)")
+        }
+
+        // Valid payloads strip unexpected fields and keep allowed ones.
+        let goodGet = try XCTUnwrap(ContactsOp.validatedRequest(from: Data(#"{"op":"get","key":"email","extra":"ignored"}"#.utf8)))
+        XCTAssertEqual(goodGet["op"] as? String, "get")
+        XCTAssertEqual(goodGet["key"] as? String, "email")
+        XCTAssertNil(goodGet["extra"])
+
+        let goodList = try XCTUnwrap(ContactsOp.validatedRequest(from: Data(#"{"op":"list"}"#.utf8)))
+        XCTAssertEqual(goodList["op"] as? String, "list")
+
+        // Unconfigured Jarvis returns code "unsupported" without invoking the runner.
+        let dir = try tempDir(self)
+        var runnerCalled = false
+        let res = ContactsOp.agentReply(request: Data(#"{"op":"get","key":"email"}"#.utf8), storeDir: dir) {
+            runnerCalled = true
+            return DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani"))
+        }
+        XCTAssertFalse(runnerCalled)
+        XCTAssertNil(res.error)
+        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(res.reply)) as? [String: Any])
+        XCTAssertEqual(obj["code"] as? String, "unsupported")
+        XCTAssertEqual(obj["status"] as? String, "not_run")
+    }
 }

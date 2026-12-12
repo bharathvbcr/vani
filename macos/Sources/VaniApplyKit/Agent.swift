@@ -259,6 +259,9 @@ public enum AgentConstants {
     /// start vani. Not a job: it spends nothing and answers at once, bounded by SimilarOp.processSeconds. Replies (the
     /// op's reply JSON, error).
     func similar(request: Data, reply: @escaping (Data?, String?) -> Void)
+    /// `vani contacts` on one request (the JSON `vani contacts` reads): Safari's sandboxed appex cannot start vani or
+    /// Jarvis. Replies (the op's reply JSON, error). Contact values are never logged.
+    func contacts(request: Data, reply: @escaping (Data?, String?) -> Void)
     /// The app bundle this agent runs from (AgentIdentity.bundlePath), whose `vani` it starts.
     func identity(reply: @escaping (String) -> Void)
 }

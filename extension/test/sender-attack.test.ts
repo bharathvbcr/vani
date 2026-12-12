@@ -114,6 +114,7 @@ describe("attack: message shape", () => {
 });
 
 const pageBodies: Record<string, Record<string, unknown>> = {
+  capture: { type: "capture", fields: [] },
   appliedSignal: { type: "appliedSignal" }, appliedPending: { type: "appliedPending" }, appliedMark: { type: "appliedMark" }, appliedDismiss: { type: "appliedDismiss" },
   frames: { type: "frames" }, resumePut: { type: "resumePut", name: "R.pdf", pdf: "JVBERi0=" }, resumePreview: { type: "resumePreview" },
   resumeGet: { type: "resumeGet" }, coverGet: { type: "coverGet" }, jobRow: { type: "jobRow" }, jobKey: { type: "jobKey" },
@@ -150,12 +151,55 @@ describe("attack: page messages carry no url or tabId", () => {
     expect(tabSent).toEqual([]);
   });
 
-  test("a symbol-keyed or JSON-nested url is ignored; resumePreview key from a page is refused", async () => {
+  test("a symbol-keyed or JSON-nested url is ignored; resumePreview key and capture host from a page are refused", async () => {
     const sym = { type: "jobRow", [Symbol("url")]: "https://evil.example/" };
     await ask(sym, top);
     for (const m of nativeSent) expect(JSON.stringify(m)).not.toContain("evil.example");
+    nativeSent = []; // the jobRow above may make a legitimate jobFind on a cold cache; the refusals below must send nothing
     expect(refused(await ask({ type: "resumePreview", key: "x" }, top))).toBe(true);
     expect(refused(await ask({ type: "resumePreview", key: undefined }, sub))).toBe(true);
+    for (const s of [top, sub]) {
+      for (const msg of [
+        { type: "capture", host: "vani-basics", fields: [] },
+        { type: "capture", host: "evil.example", fields: [] },
+        { type: "capture", host: undefined, fields: [] },
+        Object.defineProperty({ type: "capture", fields: [] }, "host", { value: "vani-basics", enumerable: false }),
+      ]) {
+        expect(refused(await ask(msg, s))).toBe(true);
+      }
+      for (const badHost of ["", "a".repeat(256), null, 42]) {
+        const r = await ask({ type: "capture", host: badHost, fields: [] }, s);
+        expect((r.replies[0] as { error?: string }).error).toBe("malformed capture message");
+      }
+    }
+    expect(nativeSent).toEqual([]);
+  });
+
+  test("capture with a prototype-inherited host uses the browser sender's host and cannot spoof BASICS_HOST", async () => {
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1, rev: 1 };
+      if (m.op === "get") return { bank: { version: 1, answers: { city: { key: "city", labels: ["City"], kind: "text", value: ["Testville"], sensitivity: "standard", uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00.000Z", signatures: [] } }, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      if (m.op === "patch") return { rev: 2, droppedSecret: 0 };
+      return { ok: true };
+    };
+    try {
+      const field = { kind: "text", label: "City", name: "city_box", autocomplete: "address-level2", automationId: "", options: [], required: false, value: ["Newtown"] };
+      const clearField = { ...field, value: [""] };
+      // Inherited BASICS_HOST must not delete existing answers on empty value.
+      const delMsg = Object.assign(Object.create({ host: "vani-basics" }), { type: "capture", fields: [clearField] });
+      const delReply = (await ask(delMsg, top)).replies[0];
+      expect(delReply).toMatchObject({ added: 0, updated: 0, skippedEmpty: 1 });
+      expect(nativeSent.filter(m => m.op === "patch" && Array.isArray(m.delete) && m.delete.length > 0)).toEqual([]);
+      // Inherited host must not poison signatures; signature uses ctx.hosts[0] ("a.example").
+      nativeSent = [];
+      const saveMsg = Object.assign(Object.create({ host: "evil.example" }), { type: "capture", fields: [field] });
+      await ask(saveMsg, top);
+      const patch = nativeSent.find(m => m.op === "patch") as { upsert?: Array<{ signatures?: string[] }> } | undefined;
+      expect(patch?.upsert?.[0]?.signatures).toContain("a.example|city_box");
+      expect(JSON.stringify(patch)).not.toContain("evil.example");
+    } finally {
+      local = {};
+    }
   });
 });
 
@@ -297,6 +341,7 @@ describe("attack: rights", () => {
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
+    submitPage: { type: "submitPage", armed: true },
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
     const popupOnly = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].every(s => !isPageKind(s)));

@@ -275,7 +275,7 @@ func TestWiredEscalationEndToEnd(t *testing.T) {
 	ann := rec.Annotations
 	want := map[string]string{
 		"triage.role_fit":                "strong_fit",
-		"triage.role_fit.p":              "0.3000",
+		"triage.role_fit.p":              "0.3",
 		"triage.role_fit.backend":        "d1-ultra",
 		"triage.role_fit.shadow":         "mismatch_domain",
 		"triage.role_fit.shadow_reading": "answered",
@@ -347,7 +347,7 @@ func TestWiredEscalationStopsAtTheLLMDailyCap(t *testing.T) {
 	}
 	rec, _ := rig.l.Get("gh:acme:1")
 	ann := rec.Annotations
-	if ann["triage.role_fit"] != "strong_fit" || ann["triage.role_fit.p"] != "0.3000" ||
+	if ann["triage.role_fit"] != "strong_fit" || ann["triage.role_fit.p"] != "0.3" ||
 		ann["triage.role_fit.shadow_reading"] != "unavailable" || ann["triage.role_fit.shadow_backend"] != "escalate" {
 		t.Fatalf("annotations %v", ann)
 	}

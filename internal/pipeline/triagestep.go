@@ -27,18 +27,20 @@ type Funnel struct {
 	MinDescriptionRunes int
 	// Notes gates the paid notes call. nil asks for every scored posting.
 	Notes *NotesGate
-	// ScoreFirst runs DevPrism before triage, so coverage is known by the time
-	// the posting is triaged. It is never a gate: a failed score does not stop
-	// triage, and a low or zero coverage does not drop or skip anything.
+	// ScoreFirst runs DevPrism concurrently with triage so coverage is known by
+	// the time a kept posting is triaged without blocking triage dispatch. It
+	// is never a gate: a failed score does not stop triage, and a low or zero
+	// coverage does not drop or skip anything.
 	ScoreFirst bool
 }
 
 // readResult is the outcome of the triage step for one live posting.
 type readResult struct {
-	ans    decide.Answer
-	status posting.Status
-	reason string
-	ann    map[string]string
+	ans            decide.Answer
+	status         posting.Status
+	reason         string
+	semanticUnsure bool
+	ann            map[string]string
 	// pre are the scoring annotations made before triage; kept unless dropped.
 	pre map[string]string
 }
@@ -53,6 +55,69 @@ func (r *Runner) descriptionTooShort(p posting.Posting) bool {
 	return n == 0 || n < r.MinDescriptionRunes
 }
 
+// preScoreHandle tracks a background preScore goroutine launched to overlap
+// with triage. Every handle is resolved via wait (for kept postings) or abort
+// (for dropped postings, errors, or panics) before Runner.read returns.
+type preScoreHandle struct {
+	cancel context.CancelFunc
+	done   <-chan preScoreResult
+	waited bool
+}
+
+// preScoreResult is what the background pre-score produced, or the value it
+// panicked with: the panic is re-raised on the goroutine that owns the handle,
+// where the advance phase's recovery can see it.
+type preScoreResult struct {
+	ann      map[string]string
+	panicked bool
+	value    any
+}
+
+func (res preScoreResult) get() map[string]string {
+	if res.panicked {
+		panic(res.value)
+	}
+	return res.ann
+}
+
+func (r *Runner) startPreScore(ctx context.Context, rec ledger.Record) *preScoreHandle {
+	if !r.ScoreFirst || r.SkipScoring || r.Scorer == nil || strings.TrimSpace(rec.Posting.Description) == "" {
+		return nil
+	}
+	preCtx, cancel := context.WithCancel(ctx)
+	done := make(chan preScoreResult, 1)
+	go func() {
+		var res preScoreResult
+		defer func() {
+			if v := recover(); v != nil {
+				res = preScoreResult{panicked: true, value: v}
+			}
+			done <- res
+		}()
+		res.ann = r.preScore(preCtx, rec)
+	}()
+	return &preScoreHandle{cancel: cancel, done: done}
+}
+
+func (h *preScoreHandle) wait() map[string]string {
+	if h == nil || h.waited {
+		return nil
+	}
+	h.waited = true
+	res := <-h.done
+	h.cancel()
+	return res.get()
+}
+
+func (h *preScoreHandle) abort() {
+	if h == nil || h.waited {
+		return
+	}
+	h.waited = true
+	h.cancel()
+	(<-h.done).get()
+}
+
 // read decides what triage says about a live posting, in order: a title read
 // that a rule drops, a description too short to read (kept, no paid call), a
 // reading inherited from a matching posting, then the backends.
@@ -63,17 +128,26 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	}
 	// An exclusion, or a title reading that a drop rule drops, ends triage
 	// before any backend is asked; every other title reading is discarded and
-	// the backends read the posting as before.
-	if ans, reason, dropped := r.Policy.EvaluatePosting(p); dropped {
-		return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
-	}
+	// the backends read the posting as before. When the description is too
+	// short to read, exclusions and non-staff title drops still run, while a
+	// staff_plus title reading abstains so the posting fails open as Unsure.
+	// A protected posting (marked, or marks unreadable) skips exclusions.
 	if r.descriptionTooShort(p) {
+		if why, ok := r.Policy.excluded(p); ok && (r.Protect == nil || !r.Protect(key)) {
+			ans := decide.Answer{Backend: ExcludeBackend}
+			return readResult{ans: ans, status: posting.Dropped, reason: why, ann: triageAnnotations(ans)}, nil
+		}
+		if ans, reason, dropped := r.Policy.EvaluateTitle(p.Title, ""); dropped {
+			return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
+		}
 		r.FailOpen.Note(CauseEmptyDescription)
 		reason := "description empty or too short to read; triage skipped, kept unread"
-		return readResult{status: posting.Unsure, reason: reason,
+		return readResult{status: posting.Unsure, reason: reason, semanticUnsure: true,
 			ann: map[string]string{AnnTriageSkipped: CauseEmptyDescription}}, nil
 	}
-	pre := r.preScore(ctx, rec)
+	if ans, reason, dropped := r.Policy.EvaluatePostingProtected(key, p, r.Protect); dropped {
+		return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
+	}
 
 	var (
 		k      string
@@ -89,11 +163,16 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		}
 		if hit {
 			// The drop rule runs again on the copied reading under today's
-			// policy; an answer it would now call unsure is asked afresh.
-			if st, reason := r.Policy.Evaluate(cached); st != posting.Unsure {
+			// policy (the description guarding a staff_plus reading); an answer it
+			// would now call unsure or partial-outage is asked afresh.
+			if st, reason, _ := r.Policy.evaluate(cached, p.Description); st != posting.Unsure && len(partialOutageSlots(cached)) == 0 {
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
+				var pre map[string]string
+				if st != posting.Dropped {
+					pre = r.preScore(ctx, rec)
+				}
 				return readResult{ans: cached, status: st, reason: reason, ann: ann, pre: pre}, nil
 			}
 		}
@@ -103,6 +182,13 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 			defer func() { r.Cache.finish(k, key, ans, ok) }()
 		}
 	}
+
+	// Overlap DevPrism scoring with the triage call so parallel workers do not
+	// serialize behind DevPrism before dispatching triage, and cancel promptly
+	// if triage drops the posting or fails.
+	pre := r.startPreScore(ctx, rec)
+	defer pre.abort()
+
 	var err error
 	ans, err = r.Triager.Triage(ctx, p)
 	if err != nil {
@@ -111,8 +197,8 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	if noReading(ans) {
 		return readResult{}, fmt.Errorf("%w: %s", ErrTriageUnavailable, key)
 	}
-	st, reason := r.Policy.Evaluate(ans)
-	ok = st != posting.Unsure
+	st, reason, semantic := r.Policy.evaluate(ans, p.Description)
+	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0
 	ann := triageAnnotations(ans)
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID
@@ -121,19 +207,28 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	// reading to that exact text. A copied reading above is not bound here, and
 	// Advance forgets an earlier binding it does not set.
 	bindText(ann, p, ledger.AnnTriageDescSHA256, ledger.AnnTriageTitleSHA256, ledger.AnnTriageLocationSHA256)
-	return readResult{ans: ans, status: st, reason: reason, ann: ann, pre: pre}, nil
+	if st == posting.Dropped {
+		return readResult{ans: ans, status: st, reason: reason, ann: ann}, nil
+	}
+	return readResult{ans: ans, status: st, reason: reason, semanticUnsure: semantic, ann: ann, pre: pre.wait()}, nil
 }
 
-// preScore runs DevPrism ahead of triage when ScoreFirst is set. It returns
-// the scoring annotations, or nil when scoring is off or failed; a failure is
-// counted and never stops triage, and the score stage tries again later.
+// preScore runs DevPrism ahead of or concurrently with triage when ScoreFirst
+// is set. It returns the scoring annotations, or nil when scoring is off,
+// cancelled, or failed; a non-cancellation failure is counted and never stops
+// triage, and the score stage tries again later.
 func (r *Runner) preScore(ctx context.Context, rec ledger.Record) map[string]string {
 	if !r.ScoreFirst || r.SkipScoring || r.Scorer == nil || strings.TrimSpace(rec.Posting.Description) == "" {
 		return nil
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	ann, err := r.scoreAnnotations(ctx, rec)
 	if err != nil {
-		r.FailOpen.Note(CausePrescoreFailed)
+		if ctx.Err() == nil {
+			r.FailOpen.Note(CausePrescoreFailed)
+		}
 		return nil
 	}
 	return ann

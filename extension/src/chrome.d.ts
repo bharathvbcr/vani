@@ -41,6 +41,7 @@ declare namespace chrome {
     const session: {
       get(keys: string | string[]): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
+      remove(keys: string | string[]): Promise<void>;
     } | undefined;
   }
   namespace tabs {
@@ -66,8 +67,8 @@ declare namespace chrome {
   namespace scripting {
     /** One entry per frame the script ran in; `result` is the function's return value (a returned promise is awaited). */
     interface InjectionResult<T> { frameId: number; result?: T }
-    function executeScript(d: { target: { tabId: number; allFrames?: boolean }; files: string[] }): Promise<InjectionResult<unknown>[]>;
-    function executeScript<T>(d: { target: { tabId: number; allFrames?: boolean }; func: () => T | Promise<T> }): Promise<InjectionResult<T>[]>;
+    function executeScript(d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; files: string[] }): Promise<InjectionResult<unknown>[]>;
+    function executeScript<T>(d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; func: () => T | Promise<T> }): Promise<InjectionResult<T>[]>;
   }
   namespace commands {
     const onCommand: { addListener(cb: (command: string) => void): void };

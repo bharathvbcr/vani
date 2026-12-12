@@ -9,6 +9,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/samecompany"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 func inCompany(r ledger.Record, company string) ledger.Record {
@@ -90,9 +92,9 @@ func TestDigestUsesGivenHalfLife(t *testing.T) {
 	}
 }
 
-// At most three roles of one company lead the ranked section, and exact
-// company + title duplicates are one row carrying a similar count; every
-// collapsed role is still returned as new, so it is marked Digested.
+// At most three roles of one company lead the ranked section, and no roles are
+// collapsed by title: every selected posting renders in full with its own
+// heading, URL, Digested key, and Shown entry.
 func TestDigestDiversity(t *testing.T) {
 	var recs []ledger.Record
 	for i := 0; i < 5; i++ {
@@ -105,7 +107,7 @@ func TestDigestDiversity(t *testing.T) {
 		r := aged(rec(k, posting.Explained, fmt.Sprintf("Small role %d", i), fit("partial_fit")), 1)
 		recs = append(recs, inCompany(r, fmt.Sprintf("Small%d", i)))
 	}
-	md, keys := Render(recs, nil, day, Counts{})
+	md, keys, shown := RenderShown(recs, nil, day, Counts{}, Options{})
 	if len(keys) != 8 {
 		t.Fatalf("every role is still new: %v", keys)
 	}
@@ -121,42 +123,153 @@ func TestDigestDiversity(t *testing.T) {
 	if !strings.Contains(md, "## Ranked roles (8)") {
 		t.Errorf("heading must count every role:\n%s", md)
 	}
+	if strings.Contains(md, "Similar:") {
+		t.Errorf("digest must not collapse rows into Similar:\n%s", md)
+	}
+	if got := sectionKeys(shown, SectionRanked); len(got) != len(keys) {
+		t.Fatalf("shown ranked %d != keys %d", len(got), len(keys))
+	}
 
-	dup := []ledger.Record{
-		aged(rec("gh:a:1", posting.Explained, "ML  Engineer", fit("strong_fit")), 1),
-		aged(rec("gh:a:2", posting.Explained, "ml engineer!", fit("strong_fit")), 1),
-		aged(rec("gh:a:3", posting.Explained, "Data Engineer", fit("strong_fit")), 1),
+	// Same-company roles with matching titles, language symbols (C++ vs C#), and
+	// distinct locations all render as full rows with a 1-to-1 match across keys,
+	// rendered URLs, and Shown entries.
+	locRec := func(key, title, loc string) ledger.Record {
+		r := aged(rec(key, posting.Explained, title, fit("strong_fit")), 1)
+		r.Posting.Location = loc
+		return r
 	}
-	md, keys = Render(dup, nil, day, Counts{})
-	if len(keys) != 3 {
-		t.Fatalf("collapsed roles must still be returned as new: %v", keys)
+	full := []ledger.Record{
+		locRec("gh:a:1", "ML  Engineer", "San Francisco, CA"),
+		locRec("gh:a:2", "ml engineer!", "New York, NY"),
+		locRec("gh:a:3", "Senior C++ Engineer", "Berlin"),
+		locRec("gh:a:4", "Senior C# Engineer", "Berlin"),
 	}
-	if n := strings.Count(md, "\n### "); n != 2 {
-		t.Errorf("%d role rows, want 2 (the duplicates collapse):\n%s", n, md)
+	md, keys, shown = RenderShown(full, nil, day, Counts{}, Options{})
+	if len(keys) != len(full) {
+		t.Fatalf("keys = %v, want %d", keys, len(full))
 	}
-	if !strings.Contains(md, "Similar: 1 more") {
-		t.Errorf("the collapsed row must carry a similar count:\n%s", md)
+	if n := strings.Count(md, "\n### "); n != len(full) {
+		t.Errorf("%d role headings, want %d (no title folding):\n%s", n, len(full), md)
+	}
+	if strings.Contains(md, "Similar:") {
+		t.Errorf("digest must not fold titles into Similar:\n%s", md)
+	}
+	shownRanked := sectionKeys(shown, SectionRanked)
+	if len(shownRanked) != len(keys) {
+		t.Fatalf("shown ranked %v != keys %v", shownRanked, keys)
+	}
+	for i, k := range keys {
+		if shownRanked[i] != string(k) {
+			t.Errorf("shown[%d] = %q, want %q", i, shownRanked[i], k)
+		}
+		wantURL := "<https://example.com/jobs/" + string(k) + ">"
+		if !strings.Contains(md, wantURL) {
+			t.Errorf("rendered digest missing URL %s for key %s:\n%s", wantURL, k, md)
+		}
+	}
+}
+
+// Legal-suffix variants (Acme, Acme, Inc.), accented names, and multiple boards
+// sharing a watchlist domain share a single 3-row budget in the top 50, with
+// surplus rows deferred below position 50 rather than dropped or folded.
+func TestDigestCanonicalCompanyCap(t *testing.T) {
+	co := samecompany.NewCompanies([]sources.Board{
+		{ATS: posting.Greenhouse, Token: "acme-us", Company: "Acme", Domain: "acme.com"},
+		{ATS: posting.Lever, Token: "acme-eu", Company: "Acme Europe", Domain: "acme.com"},
+	})
+	var recs []ledger.Record
+	acmeInputs := []struct {
+		key, company, title string
+	}{
+		{"gh:acme-us:1", "Acme", "Senior C++ Engineer"},
+		{"lv:acme-eu:2", "Acme Europe", "Senior C# Engineer"},
+		{"ab:other:3", "Acme, Inc.", "Staff Engineer"},
+		{"ab:other:4", "Acme LLC", "Platform Engineer"},
+		{"gh:acme-us:5", "Acme", "Distributed Systems Engineer"},
+	}
+	for _, a := range acmeInputs {
+		r := aged(rec(a.key, posting.Explained, a.title, fit("strong_fit")), 1)
+		recs = append(recs, inCompany(r, a.company))
+	}
+	// Fill 48 distinct employers so the top 50 window is full (3 Acme + 47 others)
+	// and Acme's 4th and 5th roles are pushed to positions 51 and 52.
+	for i := 0; i < 48; i++ {
+		k := fmt.Sprintf("gh:other%02d:1", i)
+		r := aged(rec(k, posting.Explained, fmt.Sprintf("Other Role %02d", i), fit("partial_fit")), 1)
+		recs = append(recs, inCompany(r, fmt.Sprintf("OtherCo%02d", i)))
+	}
+
+	md, keys, shown := RenderShown(recs, nil, day, Counts{}, Options{Companies: co})
+	if len(keys) != len(recs) {
+		t.Fatalf("keys = %d, want %d (no rows dropped)", len(keys), len(recs))
+	}
+	if strings.Contains(md, "Similar:") {
+		t.Errorf("digest must not contain Similar:\n%s", md)
+	}
+	isAcme := func(k posting.Key) bool {
+		return strings.HasPrefix(string(k), "gh:acme-us:") ||
+			strings.HasPrefix(string(k), "lv:acme-eu:") ||
+			strings.HasPrefix(string(k), "ab:other:")
+	}
+	acmeTop50 := 0
+	for _, k := range keys[:jobinsight.DiversityWindow] {
+		if isAcme(k) {
+			acmeTop50++
+		}
+	}
+	if acmeTop50 != jobinsight.DiversityPerCompany {
+		t.Errorf("acme rows in top %d = %d, want %d", jobinsight.DiversityWindow, acmeTop50, jobinsight.DiversityPerCompany)
+	}
+	acmeBelow50 := 0
+	for _, k := range keys[jobinsight.DiversityWindow:] {
+		if isAcme(k) {
+			acmeBelow50++
+		}
+	}
+	if acmeBelow50 != 2 {
+		t.Errorf("acme rows below top %d = %d, want 2", jobinsight.DiversityWindow, acmeBelow50)
+	}
+	shownRanked := sectionKeys(shown, SectionRanked)
+	if len(shownRanked) != len(keys) {
+		t.Fatalf("shown ranked %d != keys %d", len(shownRanked), len(keys))
+	}
+	for i, k := range keys {
+		if shownRanked[i] != string(k) {
+			t.Fatalf("shown[%d] = %q, want %q", i, shownRanked[i], k)
+		}
+		if !strings.Contains(md, "<https://example.com/jobs/"+string(k)+">") {
+			t.Fatalf("missing rendered URL for %s", k)
+		}
 	}
 }
 
 func TestTopOpenDiversity(t *testing.T) {
-	var recs []ledger.Record
-	for i := 0; i < 6; i++ {
-		r := aged(rec(fmt.Sprintf("gh:big:%d", i), posting.Digested, fmt.Sprintf("Big role %d", i), fit("strong_fit")), 3)
-		recs = append(recs, inCompany(r, "BigCo"))
+	co := samecompany.NewCompanies([]sources.Board{
+		{ATS: posting.Greenhouse, Token: "big-us", Company: "BigCo", Domain: "bigco.example"},
+		{ATS: posting.Lever, Token: "big-eu", Company: "BigCo Europe", Domain: "bigco.example"},
+	})
+	recs := []ledger.Record{
+		inCompany(aged(rec("gh:big-us:1", posting.Digested, "ML Engineer", fit("strong_fit")), 3), "BigCo"),
+		inCompany(aged(rec("gh:big-us:2", posting.Digested, "ML Engineer", fit("strong_fit")), 3), "BigCo, Inc."),
+		inCompany(aged(rec("lv:big-eu:3", posting.Digested, "Senior C++ Engineer", fit("strong_fit")), 3), "BigCo Europe"),
+		inCompany(aged(rec("ab:big:4", posting.Digested, "Senior C# Engineer", fit("strong_fit")), 3), "BigCo LLC"),
+		inCompany(aged(rec("gh:big-us:5", posting.Digested, "Platform Engineer", fit("strong_fit")), 3), "BigCo"),
 	}
 	for i := 0; i < 3; i++ {
 		r := aged(rec(fmt.Sprintf("gh:small:%d", i), posting.Digested, fmt.Sprintf("Small role %d", i), fit("partial_fit")), 3)
 		recs = append(recs, inCompany(r, fmt.Sprintf("Small%d", i)))
 	}
-	_, _, shown := RenderShown(recs, nil, day, Counts{}, Options{TopOpen: 6})
+	md, _, shown := RenderShown(recs, nil, day, Counts{}, Options{TopOpen: 6, Companies: co})
 	got := sectionKeys(shown, SectionTopOpen)
 	if len(got) != 6 {
 		t.Fatalf("top open %v", got)
 	}
+	if strings.Contains(md, "Similar:") {
+		t.Errorf("top open must not collapse rows into Similar:\n%s", md)
+	}
 	big := 0
 	for _, k := range got {
-		if strings.HasPrefix(k, "gh:big:") {
+		if strings.HasPrefix(k, "gh:big-us:") || strings.HasPrefix(k, "lv:big-eu:") || strings.HasPrefix(k, "ab:big:") {
 			big++
 		}
 	}

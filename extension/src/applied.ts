@@ -36,7 +36,7 @@ const HTTP_WITH_HOST = /^https?:\/\/[^/?#\s]/i;
  * The query parameters that name a job on boards serving every posting from one path
  * (internal/joburl.IDParams, in the same order). Every other parameter stays in the browser.
  */
-export const ID_PARAMS = ["gh_jid", "jid", "job_id", "jobid", "req_id"];
+export const ID_PARAMS = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"];
 const ID_VALUE = /^[A-Za-z0-9_-]{1,64}$/;
 const GH_BOARD = /^[A-Za-z0-9_-]{1,100}$/;
 const GH_TOKEN = /^[0-9]{1,20}$/;
@@ -55,11 +55,12 @@ export function pageKey(raw: unknown): string | null {
   let host = u.hostname.toLowerCase().replace(/\.$/, "");
   if (host === "") return null;
   if (host === "job-boards.greenhouse.io") host = "boards.greenhouse.io";
+  else if (host === "job-boards.eu.greenhouse.io") host = "boards.eu.greenhouse.io";
   const hostPort = `${host}${u.port ? `:${u.port}` : ""}`;
   let path = u.pathname.replace(/\/{2,}/g, "/");
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
   path = path || "/";
-  if (hostPort === "boards.greenhouse.io" && path === "/embed/job_app") {
+  if ((hostPort === "boards.greenhouse.io" || hostPort === "boards.eu.greenhouse.io") && path === "/embed/job_app") {
     const board = u.searchParams.get("for") ?? "", token = u.searchParams.get("token") ?? "";
     if (GH_BOARD.test(board) && GH_TOKEN.test(token)) return `${u.protocol}//${hostPort}/${board}/jobs/${token}`;
   }

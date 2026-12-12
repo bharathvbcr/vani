@@ -3,6 +3,7 @@
 // numbers split into country code + number. No DOM, so `bun test` covers them.
 import type { FieldInfo } from "./types";
 import { normalizeLabel } from "./normalize";
+import { mapChoiceFor } from "./match";
 
 // --- repeated sections ---------------------------------------------------------
 
@@ -196,12 +197,30 @@ function fix(y: string, mo: string, d: string): { y: string; m: string; d: strin
 
 export type PhonePart = "code" | "number";
 
-/** The calling-code digits in "United States (+1)", "+44", "1"; "" when there are none. */
+/** The calling-code digits in "United States (+1)", "American Samoa (+1 684)", "+44", "1"; "" when there are none. */
 export function codeDigits(text: string): string {
-  const plus = /\+\s*(\d{1,3})\b/.exec(text);
-  if (plus) return plus[1]!;
-  const bare = /^\s*(\d{1,3})\s*$/.exec(text);
-  return bare ? bare[1]! : "";
+  const plus = /\+\s*(\d{1,4})\b(?:[\s-]+(?:\((\d{1,4})\)|(\d{1,4})\b))?/.exec(text);
+  if (plus) return `${plus[1]!}${plus[2] ?? plus[3] ?? ""}`;
+  const bare = /^\s*(\d{1,4})(?:[\s-]+(\d{1,4}))?\s*$/.exec(text);
+  return bare ? `${bare[1]!}${bare[2] ?? ""}` : "";
+}
+
+/**
+ * Choose the one option whose calling code is `cc`. When several options share `cc`
+ * ("Canada (+1)" and "United States (+1)"), `country` (the owner's saved country) picks
+ * among them via `mapChoiceFor`; if no country is saved or several options still tie,
+ * returns null so the field is left for the person rather than guessed.
+ */
+export function pickPhoneCode(options: readonly string[], cc: string, country = ""): string | null {
+  if (!cc) return null;
+  const hits = options.filter(o => codeDigits(o) === cc);
+  if (hits.length === 0) return null;
+  if (hits.length === 1) return hits[0]!;
+  const unique = [...new Set(hits)];
+  if (unique.length === 1) return unique[0]!;
+  const c = country.trim();
+  if (!c) return null;
+  return mapChoiceFor(c, hits)?.option ?? null;
 }
 
 /** One saved answer from the two controls: "+1 5550100", or the number alone when the code is unreadable. */
@@ -222,7 +241,7 @@ export function parsePhone(v: string, knownCodes: string[] = []): { cc: string; 
   const s = v.trim();
   if (!s) return null;
   if (!s.startsWith("+")) return { cc: "", national: s };
-  const sp = /^\+\s*(\d{1,3})[\s.-]+(.+)$/.exec(s);
+  const sp = /^\+\s*(\d{1,4})[\s.-]+(.+)$/.exec(s);
   if (sp) return { cc: sp[1]!, national: sp[2]!.trim() };
   const bare = /^\+(\d{4,15})$/.exec(s);
   if (!bare) return null;

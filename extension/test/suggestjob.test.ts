@@ -14,10 +14,10 @@ describe("buildSuggestRequest", () => {
   test("sends labels, kinds and the posting only", () => {
     const r = buildSuggestRequest([
       { id: "f0", label: "  Why\n Acme? *", kind: "textarea" },
-      { id: "f1", label: "GitHub URL", kind: "text" },
+      { id: "f1", label: "Years of Go", kind: "text" },
     ], job) as Req;
     expect(Object.keys(r).sort()).toEqual(["fields", "job"]);
-    expect(r.fields).toEqual([{ id: "f0", label: "Why Acme? *", kind: "textarea" }, { id: "f1", label: "GitHub URL", kind: "text" }]);
+    expect(r.fields).toEqual([{ id: "f0", label: "Why Acme? *", kind: "textarea" }, { id: "f1", label: "Years of Go", kind: "text" }]);
     expect(Object.keys(r.fields[0]!).sort()).toEqual(["id", "kind", "label"]);
   });
 
@@ -257,7 +257,7 @@ describe("an older vani", () => {
   const field = (p: Partial<SuggestField> & Pick<SuggestField, "id" | "label" | "kind">): SuggestField => p as SuggestField;
   const fields = [
     field({ id: "f0", label: "Why us?", kind: "textarea", maxChars: 900 }),
-    field({ id: "f1", label: "GitHub", kind: "text" }),
+    field({ id: "f1", label: "Years of Go", kind: "text" }),
     field({ id: "c0", label: "Notice period", kind: "choice", options: ["Immediately", "2 weeks"] }),
   ];
   const noClock = { sleep: async () => undefined };
@@ -291,7 +291,7 @@ describe("an older vani", () => {
   test("the old shape is the text and textarea fields, none with a limit", () => {
     const req = buildSuggestRequest(fields, job);
     const old = legacyRequest(req)!;
-    expect(old.fields).toEqual([{ id: "f0", label: "Why us?", kind: "textarea" }, { id: "f1", label: "GitHub", kind: "text" }]);
+    expect(old.fields).toEqual([{ id: "f0", label: "Why us?", kind: "textarea" }, { id: "f1", label: "Years of Go", kind: "text" }]);
     expect(old.job).toEqual(req.job);
     expect(legacyRequest(buildSuggestRequest([fields[2]!], job))).toBeNull();
   });
@@ -303,7 +303,7 @@ describe("an older vani", () => {
     const first = h.sent[0] as { fields: Array<Record<string, unknown>> };
     const second = h.sent[1] as { fields: Array<Record<string, unknown>> };
     expect(first.fields.map(f => f.kind)).toEqual(["textarea", "text", "choice"]);
-    expect(second.fields).toEqual([{ id: "f0", label: "Why us?", kind: "textarea" }, { id: "f1", label: "GitHub", kind: "text" }]);
+    expect(second.fields).toEqual([{ id: "f0", label: "Why us?", kind: "textarea" }, { id: "f1", label: "Years of Go", kind: "text" }]);
     expect(JSON.stringify(second)).not.toMatch(/max_chars|options|choice/);
     expect(run.older).toBe(true);
     expect(run.result.ok && run.result.fields.map(f => [f.id, f.status])).toEqual([["f0", "drafted"], ["f1", "manual"]]);
@@ -347,7 +347,7 @@ describe("an older vani", () => {
     expect(other.sent.length).toBe(1);
     // Nothing the older vani would not know: the same request again could not do better.
     const plain = host(() => refusal("max_chars"));
-    const run = await runSuggest(buildSuggestRequest([field({ id: "f1", label: "GitHub", kind: "text" })], job), plain.driverFor, 60_000);
+    const run = await runSuggest(buildSuggestRequest([field({ id: "f1", label: "Years of Go", kind: "text" })], job), plain.driverFor, 60_000);
     expect(plain.sent.length).toBe(1);
     expect(run).toMatchObject({ older: false, result: { ok: false, code: "bad_request" } });
   });

@@ -264,7 +264,7 @@ public enum NativeProtocol {
                 return ["error": "contacts needs a request", "code": "E_BAD_REQUEST"]
             }
             var reply: [String: Any]
-            if let contacts {
+            if let contacts = contacts ?? (agent as? ContactsRunning) {
                 reply = contacts.run(body)
                 if op == "import", (reply["failed"] as? [Any])?.isEmpty != false, reply["error"] == nil, reply["stored"] is [Any] {
                     ContactsMarker.write(in: store.directory)

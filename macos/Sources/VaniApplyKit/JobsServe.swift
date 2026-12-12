@@ -2,7 +2,7 @@ import Foundation
 
 /// `vani jobs serve`, kept running for the Jobs tab and, in the vani agent, for the browser's page
 /// lookups: one process per vani binary, config and state folder, answering
-/// `jobs list|stats|gaps|show|export|find` over NDJSON on its stdin and stdout
+/// `jobs list|stats|gaps|show|export|find|mark|note` over NDJSON on its stdin and stdout
 /// (`cmd/vani/jobsserve.go`). Its result for a request is byte for byte the reply
 /// `vani jobs <op> --json` prints, so a reply decodes exactly as the command's does.
 ///
@@ -14,9 +14,10 @@ import Foundation
 /// with a newer request as `VaniCallCancelled`, and one serve gave up on at its deadline as the
 /// command's timeout, so falling back never doubles a slow wait.
 ///
-/// `export` writes. A write is asked of serve only when serve's hello offers it, and once it has
-/// been sent it never falls back to the command: a serve that dies with it open, or fails inside,
-/// may have written the file, so `ask` throws instead of letting the command export again.
+/// `export`, `mark` and `note` write. A write is asked of serve only when serve's hello offers it,
+/// and once it has been sent it never falls back to the command: a serve that dies with it open, or
+/// fails inside, may have committed the write, so `ask` throws instead of letting the command run it
+/// again.
 ///
 /// `find` (the browser's "is this page a posting Vani tracks?") is the vani agent's, and goes
 /// through `find(args:timeout:)`, not `ask`: a find that arrives while serve is starting waits for
@@ -30,7 +31,7 @@ public final class JobsServeClient: @unchecked Sendable {
     static let requiredOps: Set<String> = ["list", "stats", "gaps", "show"]
     /// The ops serve may answer; anything else always runs the command. One past `requiredOps`
     /// is asked only of a serve whose hello offers it, so an older vani still answers the rest.
-    public static let ops: Set<String> = requiredOps.union(["export", "find"])
+    public static let ops: Set<String> = requiredOps.union(["export", "find", "mark", "note"])
     /// The find flag that has serve read the ledger before it matches. Hello names ops but no flags;
     /// the flag ships in the same vani as serve's find op, so a serve that offers find knows it. A
     /// serve that refused it would answer E_BAD_REQUEST, which is that find's answer (an error).
@@ -485,9 +486,12 @@ public final class JobsServeClient: @unchecked Sendable {
         return r.id == id && !r.ok && r.error?.code == "E_BUSY"
     }
 
-    /// The error for a write serve took and did not settle: it may have written its file.
+    /// The error for a write serve took and did not settle: it may have committed its change.
     static func unsettled(_ name: String, _ why: String) -> BankError {
-        BankError("\(name) did not settle (\(why)). It may have written its file and recorded those roles as exported; check before exporting again.")
+        if name == "vani jobs export" {
+            return BankError("\(name) did not settle (\(why)). It may have written its file and recorded those roles as exported; check before exporting again.")
+        }
+        return BankError("\(name) did not settle (\(why)). The change may have been written; reload to check.")
     }
 
     /// Reads one response line for request `id`. Internal so tests can feed it lines. With `writes`,

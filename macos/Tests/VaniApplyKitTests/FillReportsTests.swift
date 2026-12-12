@@ -268,6 +268,25 @@ final class FillReportsTests: XCTestCase {
         XCTAssertGreaterThan(total, 0)
     }
 
+    func testWithheldPersonalRowValidates() throws {
+        let cases = try XCTUnwrap(try vectors()["cases"] as? [[String: Any]])
+        let base = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        var row = try XCTUnwrap((base["rows"] as? [[String: Any]])?.first)
+        row["cls"] = "standard"
+        row["label"] = ""
+        row["name"] = ""
+        row["automationId"] = ""
+        row["autocomplete"] = "street-address"
+        var report = base
+        report["rows"] = [row]
+        let kept = try XCTUnwrap(FillReports.validate(report))
+        let keptRow = try XCTUnwrap((kept["rows"] as? [[String: Any]])?.first)
+        XCTAssertEqual(keptRow["label"] as? String, "")
+        XCTAssertEqual(keptRow["name"] as? String, "")
+        XCTAssertEqual(keptRow["automationId"] as? String, "")
+        XCTAssertEqual(keptRow["autocomplete"] as? String, "street-address")
+    }
+
     func testActivityLogIsUnchanged() throws {
         let store = BankStore(directory: try tempDir(self), maxActivityBytes: 400)
         for _ in 0..<6 { try store.log(ActivityEntry(source: .chrome, event: .fill, host: "a.example", counts: ["filled": 1])) }

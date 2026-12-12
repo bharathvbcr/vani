@@ -235,7 +235,12 @@ const atEntry = (r: FieldRef, j: number): FieldInfo => entryAs(r.info, j);
 /** A label as the same question in any entry: the entry's mark is not part of it. */
 const sameLabel = (a: string, b: string): boolean => normalizeLabel(stripEntryMark(a)) === normalizeLabel(stripEntryMark(b));
 
-const keyOf = (r: FieldRef): string => r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
+const bareLabel = (info: FieldInfo): string => {
+  const base = normalizeLabel(stripEntryMark(info.label));
+  const pre = info.sectionPrefix ? normalizeLabel(info.sectionPrefix) : "";
+  return pre && base.startsWith(pre + " ") ? base.slice(pre.length + 1).trim() : base;
+};
+const keyOf = (r: FieldRef): string => r.info.kind + "|" + bareLabel(r.info);
 /** A label an entry has twice ("Year" and "Year 2") says nothing about how many entries are saved: it never decides. */
 const identifying = (r: FieldRef): boolean => r.entry?.repeated !== true;
 

@@ -2,6 +2,8 @@
 // the personal-value scrub, the error summary and the report builder. Nothing here reads a value from a page: a row
 // holds the field's own page text, its kind and widget, and why it was left. No DOM global is touched.
 import { classify } from "./classify";
+import { camelWords, holdsIdentifying, residenceWording } from "./autofilljob";
+import { personalShape, personalWording } from "./legal";
 import { basicsValues, BASICS } from "./basics";
 import { NOT_RUN_NOTE } from "./contacts";
 import type { FieldRef } from "./extract";
@@ -126,27 +128,60 @@ const clampInt = (x: unknown, min: number, max: number): number => {
   return Math.min(max, Math.max(min, n));
 };
 const KIND = /^[a-z-]{0,32}$/;
+const MAX_PERSONAL_CHECK_CHARS = 1000;
+const IDENT_OVERFLOW = "\u0000overflow";
 
-/** One row for a field Fill, the audit or a later step could not finish. Never a value; the label is withheld for a self-ID or secret field. */
+/** Normalize personal values into whole-word tokens for holdsIdentifying, preserving the overflow sentinel. */
+function identWordsFor(personal: readonly string[]): string[] {
+  if (personal.length === 1 && personal[0] === IDENT_OVERFLOW) return [IDENT_OVERFLOW];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const v of personal.slice(0, MAX_PERSONAL)) {
+    if (typeof v !== "string") continue;
+    const w = v.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (w.length < MIN_PERSONAL_CHARS || w.length > MAX_PERSONAL_CHARS || seen.has(w)) continue;
+    seen.add(w);
+    out.push(w);
+  }
+  return out;
+}
+
+/** Whether a text carries any personal wording, residence wording, contact shape, or identifying value. */
+function personalSignal(text: string, idents: readonly string[]): boolean {
+  if (text === "") return false;
+  return personalWording(text) || residenceWording(text) || personalShape(text) || holdsIdentifying(text, idents);
+}
+
+/** One row for a field Fill, the audit or a later step could not finish. Never a value; label, name and automationId are withheld on any non-standard or personal signal. */
 export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, reason: RowReason, extra: RowExtra, personal: readonly string[]): FillReportRow {
   const info = ref?.info;
   const kindRaw = typeof info?.kind === "string" ? info.kind : "";
   const labelRaw = typeof (info ? info.label : extra.label) === "string" ? (info ? info.label : extra.label) as string : "";
   const name = typeof info?.name === "string" ? info.name : "";
+  const automationIdRaw = typeof info?.automationId === "string" ? info.automationId : "";
   const autocomplete = typeof info?.autocomplete === "string" ? info.autocomplete : "";
   const cls = classify({ kind: (kindRaw || "other") as NonNullable<typeof info>["kind"], label: labelRaw, name, autocomplete });
   const widget: WidgetName = ref?.widget !== undefined && (WIDGETS as readonly string[]).includes(ref.widget) ? ref.widget as WidgetName : "";
-  const label = cls === "standard"
-    ? cleanText(scrubPersonal(cleanText(labelRaw, SCRUB_INPUT), personal), MAX_LABEL)
-    : "";
+  const idents = identWordsFor(personal);
+  const labelCheck = labelRaw.slice(0, MAX_PERSONAL_CHECK_CHARS);
+  const withheld = cls !== "standard"
+    || personalSignal(labelCheck, idents)
+    || personalSignal(name, idents)
+    || personalSignal(camelWords(name), idents)
+    || personalSignal(automationIdRaw, idents)
+    || personalSignal(camelWords(automationIdRaw), idents)
+    || personalSignal(autocomplete, idents);
+  const label = withheld
+    ? ""
+    : cleanText(scrubPersonal(cleanText(labelRaw, SCRUB_INPUT), personal), MAX_LABEL);
   const out: FillReportRow = {
     reason,
     kind: KIND.test(kindRaw) ? kindRaw : "",
     widget,
     cls,
     label,
-    name: cleanIdent(name),
-    automationId: cleanIdent(typeof info?.automationId === "string" ? info.automationId : ""),
+    name: withheld ? "" : cleanIdent(name),
+    automationId: withheld ? "" : cleanIdent(automationIdRaw),
     autocomplete: cleanIdent(autocomplete),
     required: info?.required === true,
     options: clampInt(Math.max(Array.isArray(info?.options) ? info.options.length : 0, extra.options ?? 0), 0, 10_000),

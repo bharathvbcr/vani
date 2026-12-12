@@ -69,51 +69,129 @@ func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Du
 	return secs, nil
 }
 
-// readRobots fetches https://host/robots.txt through d. found is false for a
-// 4xx (RFC 9309 §2.3.1: there is no robots.txt). A 5xx, a refused or failed
-// request, a timeout or a body over maxRobotsBytes is an error; unknown names
-// what the caller could not learn, for the 5xx message.
+// readRobots fetches https://host/robots.txt through d (sharing a run-scoped
+// RobotsCache when ctx carries one). found is false for a non-429 4xx
+// (RFC 9309 §2.3.1: there is no robots.txt). HTTP 429 retries through
+// srcutil.GetExchange, updates HostThrottle, and fails closed with
+// srcutil.ErrRateLimited. A 5xx, a refused or failed request, a timeout or a
+// body over maxRobotsBytes is an error; unknown names what the caller could
+// not learn, for the non-2xx/4xx status message.
 func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	host = strings.ToLower(host)
+	if cache := robotsCacheFrom(ctx); cache != nil {
+		body, found, err = cache.do(ctx, host, func(fetchCtx context.Context) ([]byte, bool, error) {
+			return readRobotsUncached(fetchCtx, d, host, timeout, unknown)
+		})
+		if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) && !strings.Contains(err.Error(), "page: robots.txt for ") {
+			return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+		}
+		return body, found, err
+	}
+	return readRobotsUncached(ctx, d, host, timeout, unknown)
+}
+
+func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
 	u := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
 	fail := func(err error) ([]byte, bool, error) {
-		if ctx.Err() == nil && errors.Is(rctx.Err(), context.DeadlineExceeded) {
-			return nil, false, fmt.Errorf("page: robots.txt for %s: timed out after %s: %w", host, timeout, context.DeadlineExceeded)
-		}
 		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 	}
-	// A host the run's throttle has blocked is asked for nothing more, this
-	// read included (srcutil.HostBlocked): a refused read is an error, never
-	// "no robots.txt".
-	if err := srcutil.HostBlocked(ctx, host, http.MethodGet, u); err != nil {
-		return fail(err)
+	if d == nil {
+		return fail(errors.New("sources: no http doer configured"))
 	}
-	req, err := http.NewRequestWithContext(rctx, http.MethodGet, u, nil)
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	defer cancelFetch()
+	td := &attemptTimeoutDoer{next: d, timeout: timeout, onTimeout: cancelFetch}
+	hdr := http.Header{"User-Agent": {UserAgent}}
+	x, err := srcutil.GetExchange(fetchCtx, td, u, hdr, "", maxRobotsBytes, func(code int) bool {
+		return code >= 200 && code < 300
+	})
 	if err != nil {
+		if errors.Is(err, srcutil.ErrBoardNotFound) {
+			return nil, false, nil
+		}
+		if errors.Is(err, srcutil.ErrBodyTooLarge) {
+			return fail(ErrRobotsTooLarge)
+		}
+		var se *egress.StatusError
+		if errors.As(err, &se) {
+			if se.Code >= 400 && se.Code < 500 && se.Code != http.StatusTooManyRequests {
+				return nil, false, nil
+			}
+			if !errors.Is(err, srcutil.ErrRateLimited) {
+				return fail(fmt.Errorf("status %d, so %s: %w", se.Code, unknown, err))
+			}
+		}
 		return fail(err)
 	}
-	req.Header.Set("User-Agent", UserAgent)
-	resp, err := d.Do(rctx, req)
+	return x.Body, true, nil
+}
+
+// attemptTimeoutDoer bounds each HTTP attempt (connection through body read)
+// to timeout without cutting short retry sleeps on the parent context. When an
+// attempt times out while the parent context is still active, onTimeout cancels
+// the fetch context so srcutil does not sleep to retry a hung robots.txt host.
+type attemptTimeoutDoer struct {
+	next      egress.Doer
+	timeout   time.Duration
+	onTimeout context.CancelFunc
+}
+
+func (a *attemptTimeoutDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	if a.timeout <= 0 {
+		return a.next.Do(ctx, req)
+	}
+	rctx, cancel := context.WithTimeout(ctx, a.timeout)
+	resp, err := a.next.Do(rctx, req.Clone(rctx))
 	if err != nil {
-		return fail(err)
+		timedOut := ctx.Err() == nil && errors.Is(rctx.Err(), context.DeadlineExceeded)
+		cancel()
+		if timedOut {
+			if a.onTimeout != nil {
+				a.onTimeout()
+			}
+			return nil, fmt.Errorf("timed out after %s: %w", a.timeout, context.DeadlineExceeded)
+		}
+		return nil, err
 	}
-	defer resp.Body.Close()
-	switch c := resp.StatusCode; {
-	case c >= 200 && c < 300:
-	case c >= 400 && c < 500:
-		return nil, false, nil
-	default:
-		return fail(fmt.Errorf("status %d, so %s", c, unknown))
+	if resp == nil || resp.Body == nil {
+		cancel()
+		return resp, nil
 	}
-	body, err = io.ReadAll(io.LimitReader(resp.Body, maxRobotsBytes+1))
-	if err != nil {
-		return fail(err)
+	resp.Body = &timeoutReadCloser{
+		ReadCloser: resp.Body,
+		cancel:     cancel,
+		parent:     ctx,
+		rctx:       rctx,
+		timeout:    a.timeout,
+		onTimeout:  a.onTimeout,
 	}
-	if len(body) > maxRobotsBytes {
-		return fail(ErrRobotsTooLarge)
+	return resp, nil
+}
+
+type timeoutReadCloser struct {
+	io.ReadCloser
+	cancel    context.CancelFunc
+	parent    context.Context
+	rctx      context.Context
+	timeout   time.Duration
+	onTimeout context.CancelFunc
+}
+
+func (t *timeoutReadCloser) Read(p []byte) (int, error) {
+	n, err := t.ReadCloser.Read(p)
+	if err != nil && t.parent.Err() == nil && errors.Is(t.rctx.Err(), context.DeadlineExceeded) {
+		if t.onTimeout != nil {
+			t.onTimeout()
+		}
+		return n, fmt.Errorf("timed out after %s: %w", t.timeout, context.DeadlineExceeded)
 	}
-	return body, true, nil
+	return n, err
+}
+
+func (t *timeoutReadCloser) Close() error {
+	err := t.ReadCloser.Close()
+	t.cancel()
+	return err
 }
 
 // parseCrawlDelay returns the Crawl-delay, in seconds, of the robots.txt

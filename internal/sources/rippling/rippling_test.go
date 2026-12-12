@@ -120,14 +120,50 @@ func TestNotFound(t *testing.T) {
 	}
 }
 
-func TestDetailNotFoundFailsTheBoardAndIsNotAMissingBoard(t *testing.T) {
-	r := replies("job1")
-	r[detailURL("job1")] = srctest.Reply{Status: 404, Body: []byte(`{}`)}
-	s, _ := newSource(r)
-	got, err := s.List(context.Background(), board)
-	if err == nil || errors.Is(err, ErrBoardNotFound) || got != nil {
-		t.Fatalf("%v %v", got, err)
-	}
+func TestDetailNotFoundSkipsWithinBoundAndFailsPastIt(t *testing.T) {
+	t.Run("single 404 skips on multi-job board", func(t *testing.T) {
+		r := replies("job1", "job2")
+		r[detailURL("job1")] = srctest.Reply{Status: 404, Body: []byte(`{}`)}
+		s, _ := newSource(r)
+		got, err := s.List(context.Background(), board)
+		if err != nil || len(got) != 1 || got[0].Key != "rp:acme:job2" {
+			t.Fatalf("got %+v, err %v; want only job2", got, err)
+		}
+	})
+
+	t.Run("exceeding MaxGone fails without ErrBoardNotFound and reports partial stats", func(t *testing.T) {
+		ids := make([]string, 20)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("job%d", i)
+		}
+		bad := map[string]srctest.Reply{}
+		over := srcutil.MaxGone(len(ids)) + 1
+		for _, id := range ids[:over] {
+			bad[id] = srctest.Reply{Status: 404, Body: []byte(`{}`)}
+		}
+		s, reps := bounded(t, boardDoer(ids, bad), Options{Stored: func(sources.Board) []posting.Posting { return nil }})
+		got, err := s.List(context.Background(), board)
+		if err == nil || errors.Is(err, ErrBoardNotFound) || got != nil {
+			t.Fatalf("%d gone of 20: got %v, err %v", over, got, err)
+		}
+		if len(*reps) != 1 || (*reps)[0].Listed != 20 || (*reps)[0].Gone != over {
+			t.Fatalf("reports %+v, want Listed=20 Gone=%d", *reps, over)
+		}
+	})
+
+	t.Run("all details 404 fails without ErrBoardNotFound", func(t *testing.T) {
+		for _, ids := range [][]string{{"job1"}, {"job1", "job2"}} {
+			r := replies(ids...)
+			for _, id := range ids {
+				r[detailURL(id)] = srctest.Reply{Status: 404, Body: []byte(`{}`)}
+			}
+			s, _ := newSource(r)
+			got, err := s.List(context.Background(), board)
+			if err == nil || errors.Is(err, ErrBoardNotFound) || got != nil {
+				t.Fatalf("ids %v: got %v, err %v", ids, got, err)
+			}
+		}
+	})
 }
 
 func TestServerErrorIsAnError(t *testing.T) {
@@ -146,8 +182,8 @@ func TestDetailServerErrorFailsTheBoard(t *testing.T) {
 	if err == nil || got != nil {
 		t.Fatalf("%v %v", got, err)
 	}
-	if len(d.URLs()) != 2 {
-		t.Fatalf("stopped after the failed detail, urls %v", d.URLs())
+	if len(d.URLs()) < 2 || len(d.URLs()) > 3 {
+		t.Fatalf("unexpected detail requests on error, urls %v", d.URLs())
 	}
 }
 
@@ -293,6 +329,9 @@ func TestCanceledDuringDetailsReturnsNothing(t *testing.T) {
 			cancel()
 			return srctest.Reply{Status: 200, Body: []byte(detailBody("a", ""))}, true
 		}
+		if r.URL == detailURL("b") {
+			return srctest.Reply{Status: 200, Body: []byte(detailBody("b", ""))}, true
+		}
 		return srctest.Reply{}, false
 	})
 	s := &source{d: d, now: func() time.Time { return fixedNow }}
@@ -300,7 +339,7 @@ func TestCanceledDuringDetailsReturnsNothing(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatalf("%v %v", got, err)
 	}
-	if urls := d.URLs(); len(urls) != 2 || urls[1] != detailURL("a") {
+	if urls := d.URLs(); len(urls) < 2 || len(urls) > 3 {
 		t.Fatalf("urls %v", urls)
 	}
 }

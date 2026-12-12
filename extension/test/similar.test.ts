@@ -120,6 +120,10 @@ describe("similarAllowed: what never reaches an embedding", () => {
       // fieldtriage's guard words, and screening questions beyond them
       ["Will you require H-1B transfer support?", {}], ["Do you need a green card?", {}], ["Do you hold an active TS/SCI?", {}],
       ["Are you a U.S. person under EAR?", {}], ["Do you need OPT/CPT?", {}], ["Are you 18 years or older?", {}], ["Have you ever been terminated?", {}],
+      // personal wording, residence wording, personal shape, and birthday
+      ["Street Address", {}], ["ZIP Code", {}], ["Where do you currently live?", {}], ["Hometown", {}],
+      ["Reach me at ada@example.com", {}], ["Birthday", {}], ["Birth day", {}],
+      ["Line 1", { name: "streetAddress" }], ["Line 1", { autocomplete: "postal-code" }],
     ] as Array<[string, Partial<FieldInfo>]>) {
       expect([label, similarAllowed(field("x", label, p).info)]).toEqual([label, false]);
     }
@@ -147,9 +151,9 @@ describe("new questions: one saved answer that reads alike fills, yellow, saying
     expect(m.note).toContain("degree type");
     expect(JSON.stringify(bank)).toBe(before);
     expect(report).toMatchObject({ newQuestions: 1, matched: 1, tied: 0, state: "ran" });
-    // One label request: the page's label first, the saved wordings after, the likely floor, not private.
+    // One label request: the page's label first, the saved wordings after, the likely floor, always private.
     expect(seen.length).toBe(1);
-    expect(seen[0]).toMatchObject({ split: 1, private: false, minCos: LIKELY_COS });
+    expect(seen[0]).toMatchObject({ split: 1, private: true, minCos: LIKELY_COS });
     expect(seen[0]!.texts[0]).toBe("Degree");
     expect(seen[0]!.texts).toContain("degree type");
   });
@@ -159,7 +163,9 @@ describe("new questions: one saved answer that reads alike fills, yellow, saying
     const rs = [field("d", "Degree"), field("s", "University attended"), field("y", "How many years of Rust?")];
     const seen: SimilarRequest[] = [];
     await settleBySimilarity(rs, matchAll(rs, bank, HOST), host({}, seen), { bank, host: HOST });
-    const sent = JSON.stringify(seen.filter(s => !s.private));
+    expect(seen.length).toBe(1);
+    expect(seen.every(s => s.private === true)).toBe(true);
+    const sent = JSON.stringify(seen);
     for (const v of ["Master's", "Example State University", "\"7\""]) expect(sent).not.toContain(v);
   });
 
@@ -180,24 +186,30 @@ describe("new questions: one saved answer that reads alike fills, yellow, saying
     expect(matches.get(r)).toBeNull();
   });
 
-  test("a legal, self-identification, review or contact answer is never offered, whatever reads alike", async () => {
+  test("a legal, self-identification, review, contact, personal, residence, or contact-shaped answer is never offered, whatever reads alike", async () => {
     const bank = bankOf(
       answer("authorized to work", ["Yes"], { labels: ["authorized to work"] }),
       answer("gender", ["Woman"], { labels: ["gender"], sensitivity: "self_id" }),
       answer("salary expectations", ["a draft"], { labels: ["salary expectations"], review: true }),
       answer("city", ["Springfield"], { labels: ["city"] }),
+      answer("street address", ["123 Main St"], { labels: ["street address"] }),
+      answer("where do you live", ["Springfield"], { labels: ["where do you live"] }),
+      answer("direct handle", ["ada@example.com"], { labels: ["direct handle"] }),
     );
-    const rs = [field("a", "Work status"), field("b", "Pay range"), field("c", "Hometown")];
+    const rs = [field("a", "Work status"), field("b", "Pay range"), field("c", "Hometown"), field("d", "Preferred handle")];
     const seen: SimilarRequest[] = [];
     const matches = matchAll(rs, bank, HOST);
     const before = rs.map(r => matches.get(r));
-    await settleBySimilarity(rs, matches, host({ "Work status|authorized to work": 0.99, "Pay range|salary expectations": 0.99, "Hometown|city": 0.99 }, seen), { bank, host: HOST });
+    await settleBySimilarity(rs, matches, host({
+      "Work status|authorized to work": 0.99, "Pay range|salary expectations": 0.99, "Hometown|city": 0.99,
+      "Preferred handle|direct handle": 0.99, "Preferred handle|street address": 0.99, "Preferred handle|where do you live": 0.99,
+    }, seen), { bank, host: HOST });
     // Whatever match.ts's own walk found stays exactly as it was (its intent match for "Pay range" is yellow and its own).
     expect(rs.map(r => matches.get(r))).toEqual(before);
     for (const r of rs) if (before[rs.indexOf(r)] === null) expect(matches.get(r)).toBeNull();
     // None of these answers' wordings is ever sent.
     const sent = JSON.stringify(seen);
-    for (const w of ["authorized to work", "gender", "salary expectations", "city"]) expect(sent).not.toContain(`"${w}"`);
+    for (const w of ["authorized to work", "gender", "salary expectations", "city", "street address", "where do you live", "direct handle"]) expect(sent).not.toContain(`"${w}"`);
   });
 
   test("a field that is not allowed, typed into, or by hand is not compared; overwrite compares a typed one", async () => {
@@ -328,7 +340,7 @@ describe("ambiguous: the id's wording and the field's", () => {
     const seen: SimilarRequest[] = [];
     const report = await settleBySimilarity(rs, matches, host({ "Notice period|When can you start?": 0.96 }, seen));
     expect(matches.get(rs[0]!)).toMatchObject({ answer: ids, via: "signature", value: ["Immediately"], review: false });
-    expect(seen).toEqual([{ texts: ["Notice period", "When can you start?"], split: 1, private: false, minCos: LIKELY_COS }]);
+    expect(seen).toEqual([{ texts: ["Notice period", "When can you start?"], split: 1, private: true, minCos: LIKELY_COS }]);
     expect(JSON.stringify(seen)).not.toContain("30 days");
     expect(report).toMatchObject({ ambiguous: 1, same: 1, state: "ran" });
   });
@@ -364,7 +376,7 @@ describe("ambiguous: the id's wording and the field's", () => {
     const report = await settleBySimilarity(rs, matches, () => new Promise(r => { release = r; }), { phaseMs: 40 });
     expect(Date.now() - t0).toBeLessThan(400);
     expect(report.state).toBe("timeout");
-    release({ available: true, split: 1, private: false, pairs: [{ a: 0, b: 1, cos: 0.99, tier: "likely" }] });
+    release({ available: true, split: 1, private: true, pairs: [{ a: 0, b: 1, cos: 0.99, tier: "likely" }] });
     await new Promise(r => setTimeout(r, 10));
     expect(matches.get(rs[0]!)).toBe(before);
     expect(similarLine(report)).toContain("ran out of time");

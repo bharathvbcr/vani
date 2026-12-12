@@ -1,3 +1,4 @@
+import { polarityOf } from "../src/polarity";
 import { describe, expect, test } from "bun:test";
 import { mapChoice, mapChoiceFor, matchField, valueChoice } from "../src/match";
 import { type Answer, type FieldInfo, emptyBank, TYPEAHEAD_KEY, TYPE_CITY_KEY, parseTypeCity, parseTypeahead } from "../src/types";
@@ -153,5 +154,81 @@ describe("mapChoiceFor: a place saved as its leading parts", () => {
   test("empty and comma-only values take nothing", () => {
     expect(mapChoiceFor(",", places)).toBe(null);
     expect(mapChoiceFor(", ,", places)).toBe(null);
+  });
+});
+
+describe("mapChoiceFor and valueChoice: verbose polarity matching", () => {
+  test("unambiguous leading Yes/No verbose answers map to plain Yes/No options as inferred", () => {
+    expect(mapChoiceFor("No, I will not require sponsorship", ["Yes", "No"], "Do you require visa sponsorship?"))
+      .toEqual({ option: "No", inferred: true });
+    expect(mapChoiceFor("Yes, I am legally authorized", ["Yes", "No"], "Are you legally authorized to work in the United States?"))
+      .toEqual({ option: "Yes", inferred: true });
+    expect(mapChoiceFor("No, I am a US citizen", ["Yes", "No"], "Do you require visa sponsorship?"))
+      .toEqual({ option: "No", inferred: true });
+  });
+
+  test("caveated, uncertain, opposite-cue, and truncated verbose answers are rejected", () => {
+    const rejected = [
+      "No, but I will require it after OPT",
+      "Yes, however I need sponsorship later",
+      "No, except for H-1B transfers",
+      "Yes, unless remote is allowed",
+      "Yes, depends on the location",
+      "No, unsure",
+      "No, not sure",
+      "Yes, unknown",
+      "No, N/A",
+      "Yes / No",
+      "No / Yes",
+      "Yes, I disagree",
+      "No, I agree",
+      "Yes, I do not",
+      "No, I do",
+      "Prefer not to say",
+      "Yes, " + "authorized ".repeat(30) + "but maybe not",
+    ];
+    for (const value of rejected) {
+      expect(mapChoiceFor(value, ["Yes", "No"], "Do you require visa sponsorship?")).toBe(null);
+    }
+  });
+
+  test("single checkbox valueChoice maps exact polarity confidently, verbose polarity as inferred, and rejects caveats", () => {
+    const cb = field({ kind: "checkbox", label: "Are you legally authorized to work in the United States?", options: [] });
+    expect(valueChoice(cb, answer("authorized to work", ["Yes"]))).toEqual({ value: ["yes"], inferred: false });
+    expect(valueChoice(cb, answer("authorized to work", ["No"]))).toEqual({ value: ["no"], inferred: false });
+    expect(valueChoice(cb, answer("authorized to work", ["Yes, I am legally authorized"]))).toEqual({ value: ["yes"], inferred: true });
+    expect(valueChoice(cb, answer("visa sponsorship", ["No, I will not require sponsorship"]))).toEqual({ value: ["no"], inferred: true });
+    expect(valueChoice(cb, answer("visa sponsorship", ["No, but I will require it after OPT"]))).toBe(null);
+    expect(valueChoice(cb, answer("visa sponsorship", ["Prefer not to say"]))).toBe(null);
+  });
+
+  test("verbose polarity does not blindly guess when multiple target options share the same polarity", () => {
+    expect(mapChoiceFor(
+      "Yes, I will need sponsorship later",
+      ["Yes, I require sponsorship now", "Yes, I will require sponsorship in the future", "No"],
+      "Do you require visa sponsorship?",
+    )).toBe(null);
+  });
+});
+
+describe("polarityOf: conditional, modal and negated tails are not a polarity", () => {
+  test("conditional or modal wording after a leading yes/no is rejected", () => {
+    for (const v of [
+      "Yes, if relocation assistance is provided",
+      "Yes, provided relocation assistance",
+      "Yes, I may require sponsorship",
+      "Yes, I might need a visa later",
+      "No, not until next year",
+      "Yes, once my visa is approved",
+    ]) expect(polarityOf(v), v).toBeNull();
+  });
+  test("a negated tail contradicts a leading yes", () => {
+    for (const v of ["Yes, I do not agree", "Yes, I don't agree", "Yes, I cannot relocate", "Yes, never"]) expect(polarityOf(v), v).toBeNull();
+    expect(mapChoiceFor("Yes, I do not agree", ["Yes", "No"])).toBeNull();
+  });
+  test("plain verbose answers keep their polarity", () => {
+    expect(polarityOf("No, I will not require sponsorship")).toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("Yes, I am authorized to work")).toEqual({ polarity: "yes", verbose: true });
+    expect(polarityOf("No, I do not need visa sponsorship")).toEqual({ polarity: "no", verbose: true });
   });
 });

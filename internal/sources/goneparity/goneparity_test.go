@@ -1,8 +1,8 @@
 // Package goneparity holds one table that puts Workday, Eightfold, Apple,
-// SmartRecruiters, Avature, Oracle HCM, TalentBrew and Dice side by side on the
-// same question: what does a detail that answers 404 (Dice's "Job not found"
-// tool error, which is its 404) or fails otherwise do to a board of n listed
-// postings. tenantparity_test.go
+// SmartRecruiters, Avature, Oracle HCM, TalentBrew, Rippling and Dice side by
+// side on the same question: what does a detail that answers 404 (Dice's "Job
+// not found" tool error, which is its 404) or fails otherwise do to a board of
+// n listed postings. tenantparity_test.go
 // does the same for the per-tenant boards (Recruitee, Pinpoint, BambooHR,
 // Personio, Breezy, Teamtailor, HireHive and HiBob), on the questions that apply to a board
 // read in one request.
@@ -28,6 +28,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
+	"github.com/bharathvbcr/Vani/internal/sources/rippling"
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -291,7 +292,46 @@ func oracleFake() fake {
 }
 
 func all() []fake {
-	return []fake{workdayFake(), eightfoldFake(), appleFake(), smartrecruitersFake(), avatureFake(), oracleFake(), talentbrewFake(), diceFake()}
+	return []fake{workdayFake(), eightfoldFake(), appleFake(), smartrecruitersFake(), avatureFake(), oracleFake(), talentbrewFake(), ripplingFake(), diceFake()}
+}
+
+// ---- rippling ----
+
+func ripplingFake() fake {
+	return fake{"rippling", func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports) {
+		rep := &reports{}
+		const listPath = "/platform/api/ats/v1/board/acme/jobs"
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			switch {
+			case u.Path == listPath:
+				var rows []string
+				for i := 0; i < n; i++ {
+					rows = append(rows, fmt.Sprintf(`{"uuid":"j%d","name":"R%d","url":"https://jobs.example/j%d","department":{"label":"Eng"},"workLocation":{"label":"Austin, TX"}}`, i, i, i))
+				}
+				return ok("[" + strings.Join(rows, ",") + "]"), true
+			case strings.HasPrefix(u.Path, listPath+"/"):
+				id := strings.TrimPrefix(u.Path, listPath+"/")
+				var i int
+				if _, err := fmt.Sscanf(id, "j%d", &i); err != nil || i < 0 || i >= n {
+					return srctest.Reply{}, false
+				}
+				if rp, hit := bad[i]; hit {
+					return rp, true
+				}
+				return ok(fmt.Sprintf(`{"uuid":%q,"name":"R%d","url":"https://jobs.example/%s","createdOn":"2026-10-01T10:00:00Z","companyName":"Acme","workLocations":["Austin, TX"],"department":{"name":"Eng"},"description":{"role":"<p>d</p>"}}`, id, i, id)), true
+			}
+			return srctest.Reply{}, false
+		})
+		s, err := rippling.NewWith(d, rippling.Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st rippling.Stats) { rep.add(st.Listed, st.Gone) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, sources.Board{ATS: posting.Rippling, Token: "acme", Company: "Acme"}, rep
+	}}
 }
 
 // ---- talentbrew ----

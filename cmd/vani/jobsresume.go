@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -63,7 +62,7 @@ const (
 )
 
 // Deadlines of each subcommand (the plan's table). Build's is rkbresume's own
-// (DefaultDeadline, 360 s) and render's are Render's own; the others bound the
+// (DefaultDeadline, 300 s) and render's are Render's own; the others bound the
 // whole command here. Variables only so tests need not wait.
 var (
 	resumeDryRunDeadline     = 45 * time.Second
@@ -252,7 +251,7 @@ func (e *env) resumeJobFor(rawKey string, needText bool) (resumeJob, *resumeErro
 		return resumeJob{}, jrErr(jrBadRequest, "jobs resume: the posting key is not usable: %s", oneLine(err.Error(), 200))
 	}
 	k := posting.Key(rawKey)
-	snap, err := ledger.ReadSnapshotScoped(filepath.Join(e.stateDir, "ledger"), rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true }))
+	snap, err := e.readLedgerScoped(rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true }))
 	if err != nil {
 		return resumeJob{}, jrErr(jrLedger, "jobs resume: read the ledger: %s", oneLine(err.Error(), 200))
 	}
