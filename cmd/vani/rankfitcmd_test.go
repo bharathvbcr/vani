@@ -560,3 +560,61 @@ func TestRankfitHierarchicalSlotCalibrationFallbackPromotionAndFailClosed(t *tes
 		t.Fatalf("fail-closed refusal left a weights file: %v", err)
 	}
 }
+
+// With --part all, a calibration that fails its held-out gate leaves the
+// calibration out; it must not stop the weight fit, which has its own gate
+// (before slot calibration, a refused backend never blocked the shares).
+func TestRankfitAllWritesSharesWhenCalibrationRefused(t *testing.T) {
+	_, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+	seedJudgments(t, stateDir, 400)
+
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 120 {
+		key := posting.Key(fmt.Sprintf("gh:fc:%03d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		gotFit := "strong_fit"
+		if i%10 >= 7 {
+			gotFit = "adjacent"
+		}
+		// No p and a true accuracy of 0.70, AnsweredConf itself: no curve can
+		// beat the uncalibrated baseline on held-out Brier and log-loss.
+		ann := map[string]string{
+			"triage.role_fit":         gotFit,
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.backend": "claude",
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: 1, At: jobsT0, Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: key, Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	o, e := mustCode(t, 0, "rankfit")
+	if !strings.Contains(o, "wrote ") {
+		t.Errorf("rankfit (all) wrote nothing:\n%s\nstderr:\n%s", o, e)
+	}
+	f, err := rankfit.Load(weightsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Shares == nil {
+		t.Errorf("shares missing from the file: %+v", f)
+	}
+	if f.HasCalibration() {
+		t.Errorf("a calibration that failed its gate was written: %+v %+v", f.Calibration, f.SlotCalibration)
+	}
+}

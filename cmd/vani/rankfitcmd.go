@@ -278,7 +278,12 @@ func (e *env) cmdRankfit(args []string) error {
 			rep.PlattSlotsRefused = nil
 		}
 		if !f.HasCalibration() {
-			return e.reply(*asJSON, jr, errRankfitPlattNoGain, nil)
+			if !doWeights {
+				return e.reply(*asJSON, jr, errRankfitPlattNoGain, nil)
+			}
+			// The weight fit has its own gate: a calibration that failed its
+			// held-out gate is left out, not a reason to skip the shares.
+			fmt.Fprintln(w, "platt: no slot or fallback calibration beat the uncalibrated baseline; fitting the weights without one")
 		}
 		base = f.Apply(base)
 	}
