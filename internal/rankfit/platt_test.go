@@ -193,3 +193,150 @@ func TestPlattDeterministic(t *testing.T) {
 		t.Fatalf("two fits differ: %+v %+v", a, b)
 	}
 }
+
+func TestPlattEnforcesNonNegativeSlope(t *testing.T) {
+	t.Parallel()
+	// Inverted data: higher p has LOWER accuracy. Unconstrained Newton would
+	// produce A < 0, which must be clamped to A == 0.
+	var inv []PlattSample
+	for i := range 200 {
+		k := posting.Key(fmt.Sprintf("gh:inv:%03d", i))
+		if i%2 == 0 {
+			inv = append(inv, PlattSample{Key: k, Slot: "role_fit", P: 0.9, HasP: true, Correct: i%10 == 0})
+		} else {
+			inv = append(inv, PlattSample{Key: k, Slot: "role_fit", P: 0.2, HasP: true, Correct: i%10 != 1})
+		}
+	}
+	fit, err := FitPlattWithOptions("d1-ultra role_fit", inv, PlattOptions{Ridge: DefaultPlattRidge, Seed: 1, HoldoutPct: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fit.Calibration.A < 0 {
+		t.Fatalf("slot fit produced negative slope A = %v", fit.Calibration.A)
+	}
+	if fit.Calibration.A != 0 {
+		t.Fatalf("inverted data should clamp to A = 0, got %v", fit.Calibration.A)
+	}
+	if !fit.Calibration.Valid() {
+		t.Fatalf("calibration %+v not valid", fit.Calibration)
+	}
+
+	fb, _, err := FitPlattFallback("d1-ultra", inv, PlattOptions{Ridge: DefaultPlattRidge, Seed: 1, HoldoutPct: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fb.Calibration.A < 0 || fb.Calibration.A != 0 {
+		t.Fatalf("fallback fit produced A = %v, want 0", fb.Calibration.A)
+	}
+}
+
+func TestPlattHeldOutGateAcceptsAndRefuses(t *testing.T) {
+	t.Parallel()
+	// Overconfident backend (claims 0.95, right 60% of the time): calibration
+	// must beat baseline on both held-out Brier and log-loss.
+	var over []PlattSample
+	for i := range 160 {
+		over = append(over, PlattSample{
+			Key:     posting.Key(fmt.Sprintf("gh:over:%03d", i)),
+			Slot:    "role_fit",
+			P:       0.95,
+			HasP:    true,
+			Correct: i%5 < 3,
+		})
+	}
+	fit, err := FitPlattWithOptions("d1-ultra role_fit", over, PlattOptions{Ridge: DefaultPlattRidge, Seed: 1, HoldoutPct: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fit.Beats() {
+		t.Fatalf("overconfident readings should pass held-out gate: %+v (%s)", fit.HeldOut, fit.NoGainReason())
+	}
+	if !(fit.HeldOut.HeldOutBrier < fit.HeldOut.BaselineBrier && fit.HeldOut.HeldOutLogLoss < fit.HeldOut.BaselineLogLoss) {
+		t.Fatalf("metrics %+v did not strictly beat baseline", fit.HeldOut)
+	}
+
+	// Already well-calibrated backend (no-p accuracy == AnsweredConf 0.70):
+	// calibration adds finite-sample noise and must fail the held-out gate.
+	var flat []PlattSample
+	for i := range 120 {
+		flat = append(flat, PlattSample{
+			Key:     posting.Key(fmt.Sprintf("gh:flat:%03d", i)),
+			Slot:    "role_fit",
+			HasP:    false,
+			Correct: i%10 < 7,
+		})
+	}
+	fitFlat, err := FitPlattWithOptions("claude role_fit", flat, PlattOptions{Ridge: DefaultPlattRidge, Seed: 1, HoldoutPct: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fitFlat.Beats() {
+		t.Fatalf("already-calibrated readings unexpectedly passed held-out gate: %+v", fitFlat.HeldOut)
+	}
+	if fitFlat.NoGainReason() == "" {
+		t.Error("expected non-empty NoGainReason")
+	}
+}
+
+func TestPlattFallbackRejectsSlotDegradationAndKeepsPostingSplitTogether(t *testing.T) {
+	t.Parallel()
+	// Verify all slots of the same posting stay in the same split:
+	// 140 postings, each with both role_fit and sponsorship readings.
+	// role_fit is wildly overconfident (p=0.95, acc=0.40); sponsorship is
+	// well-calibrated (p=0.90, acc=0.95). A pooled fallback shifts toward ~0.67,
+	// which improves role_fit but degrades sponsorship — so the fallback MUST
+	// be rejected because sponsorship degrades!
+	var pooled []PlattSample
+	for i := range 140 {
+		k := posting.Key(fmt.Sprintf("gh:fb:%03d", i))
+		pooled = append(pooled,
+			PlattSample{Key: k, Slot: "role_fit", P: 0.95, HasP: true, Correct: i%5 < 2},
+			PlattSample{Key: k, Slot: "sponsorship", P: 0.90, HasP: true, Correct: i%20 != 0},
+		)
+	}
+	fb, slotMetrics, err := FitPlattFallback("d1-ultra", pooled, PlattOptions{
+		Ridge:       DefaultPlattRidge,
+		Seed:        1,
+		HoldoutPct:  30,
+		SparseSlots: map[string]bool{"sponsorship": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every posting appears in both slots, so held-out posting counts for both
+	// slots must equal the overall held-out posting count (no posting split across train/test).
+	if slotMetrics["role_fit"].Postings != fb.HeldOut.Postings || slotMetrics["sponsorship"].Postings != fb.HeldOut.Postings {
+		t.Fatalf("posting split leaked across slots: overall %d, role_fit %d, sponsorship %d",
+			fb.HeldOut.Postings, slotMetrics["role_fit"].Postings, slotMetrics["sponsorship"].Postings)
+	}
+	if fb.TrainPostings+fb.HeldOut.Postings != 140 {
+		t.Fatalf("train (%d) + held-out (%d) postings != 140", fb.TrainPostings, fb.HeldOut.Postings)
+	}
+	if fb.Beats() {
+		t.Fatalf("fallback should be rejected when a slot degrades: %+v, slots %+v", fb, slotMetrics)
+	}
+
+	// When both slots are overconfident in the same direction (p=0.95, acc=0.50),
+	// the pooled fallback beats baseline overall and across sparse slots without
+	// degrading any slot.
+	var aligned []PlattSample
+	for i := range 140 {
+		k := posting.Key(fmt.Sprintf("gh:ok:%03d", i))
+		aligned = append(aligned, PlattSample{Key: k, Slot: "role_fit", P: 0.95, HasP: true, Correct: i%2 == 0})
+		if i < 60 {
+			aligned = append(aligned, PlattSample{Key: k, Slot: "sponsorship", P: 0.95, HasP: true, Correct: i%2 == 0})
+		}
+	}
+	fbOK, okSlots, err := FitPlattFallback("d1-ultra", aligned, PlattOptions{
+		Ridge:       DefaultPlattRidge,
+		Seed:        1,
+		HoldoutPct:  30,
+		SparseSlots: map[string]bool{"sponsorship": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fbOK.Beats() {
+		t.Fatalf("aligned fallback should pass gate: %+v (%s), slots %+v", fbOK, fbOK.NoGainReason(), okSlots)
+	}
+}

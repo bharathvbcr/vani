@@ -110,7 +110,7 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 			r.parts = append(r.parts, rankPart{Part: "shares", Reason: reason})
 			f.Shares = nil
 			switch {
-			case len(f.Calibration) > 0:
+			case f.HasCalibration():
 				r.used += " (calibration only; shares refused)"
 			case len(f.SpareSeniorityMismatch) > 0:
 				r.used += " (shares refused)"
@@ -123,7 +123,7 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 			r.parts = append(r.parts, rankPart{Part: "shares", InUse: true})
 		}
 	}
-	if len(f.Calibration) > 0 {
+	if f.HasCalibration() {
 		r.parts = append(r.parts, rankPart{Part: "calibration", InUse: true})
 	}
 	if len(f.SpareSeniorityMismatch) > 0 {

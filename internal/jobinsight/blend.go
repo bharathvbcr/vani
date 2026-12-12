@@ -101,7 +101,7 @@ func BlendOf(in Inputs, w Weights) Blend {
 	// When role_fit is unavailable (for example during a partial remote outage),
 	// fitConf is 0 so the posting still loses the 0.30 fit weight (w.Fit) until
 	// retried via `vani retriage --partial`.
-	fitConf := w.conf(in.RoleFit)
+	fitConf := w.conf("role_fit", in.RoleFit)
 	base, ok := w.fitValue(in.RoleFit.Value)
 	if !ok || w.sparesLevel(in) {
 		fitConf = 0
@@ -152,7 +152,7 @@ func BlendOf(in Inputs, w Weights) Blend {
 	// a listed option. Unknown, it takes no share at all rather than the prior, so
 	// the postings nobody asked about score as they would without the part.
 	parts[6] = blendPart{"kb_match", w.KBMatch, prior, false, 1}
-	if c := w.conf(in.KBMatch); c > 0 {
+	if c := w.conf("kb_match", in.KBMatch); c > 0 {
 		for i, o := range KBMatchOrder {
 			if o == in.KBMatch.Value {
 				parts[6].value, parts[6].known, parts[6].conf = kbMatchValues[i], true, c
@@ -236,7 +236,7 @@ func BlendOf(in Inputs, w Weights) Blend {
 		if mismatch && p.Slot.Value == in.RoleFit.Value {
 			continue // the same reading, penalised once by the mismatch gate below
 		}
-		f := 1 - clamp01(w.PenaltyStrength)*w.conf(p.Slot)
+		f := 1 - clamp01(w.PenaltyStrength)*w.conf(p.Name, p.Slot)
 		if mismatch && in.RoleFit.Value == mismatchSeniority && p.Name == seniorityName {
 			level = min(level, f)
 			continue
