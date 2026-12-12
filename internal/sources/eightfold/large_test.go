@@ -494,3 +494,37 @@ func TestShortIsZeroWhenDetailFails(t *testing.T) {
 		t.Fatalf("stats %+v; want 1 report with Short == 0 on detail failure", *stats)
 	}
 }
+
+// A tail page that only repeats a row already read ends the walk when the rows
+// still missing are within shortfall(count): count=20, pages 0..9 and 9..18
+// (19 distinct of 20 raw rows), then a page repeating 18. The listing is kept
+// with Short 1. Past the allowance the same page still fails closed.
+func TestDuplicateOnlyTailPageWithinShortfallEnds(t *testing.T) {
+	all := ids(20)
+	rows := make([]string, 0, 21)
+	rows = append(rows, all[:10]...)
+	rows = append(rows, all[9])
+	rows = append(rows, all[10:19]...)
+	rows = append(rows, all[18])
+	s, _, stats := sized(t, rows, 20, nil)
+	ps, err := s.List(context.Background(), board("t"))
+	if err != nil {
+		t.Fatalf("duplicate-only tail page within the allowance failed: %v", err)
+	}
+	st := (*stats)[0]
+	if len(ps) != 19 || st.Listed != 19 || st.Short != 1 {
+		t.Fatalf("got %d postings, stats %+v; want 19 listed and Short 1", len(ps), st)
+	}
+	if !accounted(st) {
+		t.Errorf("unaccounted: %+v", st)
+	}
+
+	// count=30 => shortfall 1; 28 distinct then a duplicate-only page: 2
+	// missing is over the allowance.
+	all = ids(30)
+	rows = append(append(append([]string{}, all[:28]...), all[27], all[27]), all[27])
+	s, _, _ = sized(t, rows, 30, nil)
+	if ps, err := s.List(context.Background(), board("t")); !errors.Is(err, ErrShape) || ps != nil {
+		t.Fatalf("got %d postings, err %v; want ErrShape past the allowance", len(ps), err)
+	}
+}

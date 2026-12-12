@@ -316,6 +316,10 @@ func NewHostThrottle(prior map[string]HostCooldown, clock func() time.Time) *Hos
 	// Second pass: load non-family hosts (bounded by maxThrottleHosts) and
 	// fold any legacy family-member hostnames into t.families.
 	legacyFam := map[string]HostCooldown{}
+	// legacyUntil is the latest unexpired stated reopening time among a
+	// family's legacy records, whichever record's Last wins: a tenant that
+	// named a time keeps it when a later-limited tenant named none.
+	legacyUntil := map[string]time.Time{}
 	for k, c := range prior {
 		if c.Runs < 1 || isKnownFamily(k) {
 			continue
@@ -323,6 +327,9 @@ func NewHostThrottle(prior map[string]HostCooldown, clock func() time.Time) *Hos
 		if fam := RateFamily(k); fam != "" {
 			if _, ok := t.families[fam]; ok {
 				continue
+			}
+			if u := boundStated(c.Until, c.Last, at); u.After(legacyUntil[fam]) {
+				legacyUntil[fam] = u
 			}
 			prev, seen := legacyFam[fam]
 			if !seen || c.Last.After(prev.Last) || (c.Last.Equal(prev.Last) && c.Runs > prev.Runs) {
@@ -336,7 +343,14 @@ func NewHostThrottle(prior map[string]HostCooldown, clock func() time.Time) *Hos
 		t.hosts[strings.ToLower(k)] = makeHostEntry(c, at)
 	}
 	for fam, c := range legacyFam {
-		t.families[fam] = makeHostEntry(c, at)
+		e := makeHostEntry(c, at)
+		if u := legacyUntil[fam]; u.After(e.stated) {
+			e.stated = u
+			if u.After(e.until) {
+				e.until = u
+			}
+		}
+		t.families[fam] = e
 	}
 	return t
 }

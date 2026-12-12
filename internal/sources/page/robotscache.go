@@ -140,10 +140,13 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 			body, found, err := fn(fetchCtx)
 			c.mu.Lock()
 			f.body, f.found, f.err = body, found, err
-			if err == nil {
-				c.putLocked(host, body, found)
-			}
+			// Only the host's current flight publishes: a flight detached when
+			// its callers all cancelled may finish after a replacement cached a
+			// newer policy, which its older read must not overwrite.
 			if c.inflight[host] == f {
+				if err == nil {
+					c.putLocked(host, body, found)
+				}
 				delete(c.inflight, host)
 			}
 			close(f.done)

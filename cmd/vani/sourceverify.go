@@ -93,18 +93,38 @@ func (e *env) cmdSource(args []string) error {
 		HmlCreds:    w.himalayasCredentials,
 		Now:         now,
 	}
-	res := verifySourceWith(ctx, ats, client, opts)
-	var cmdErr error
-	if !res.OK {
-		if res.Error != "" {
-			cmdErr = errors.New(res.Error)
-		} else {
-			cmdErr = fmt.Errorf("source verify %s failed", ats)
+	return e.replyVerify(*asJSON, verifySourceWith(ctx, ats, client, opts))
+}
+
+// replyVerify writes a verification result and returns the command's exit
+// error. A failed result is written too, checks and all, so the reader sees
+// which check failed: as text, then the error, and as JSON the result itself
+// (its error naming the failed checks when no command-level error was set),
+// with the exit still nonzero.
+func (e *env) replyVerify(asJSON bool, res verifyResult) error {
+	if res.OK {
+		return e.reply(asJSON, res, nil, func() {
+			printVerifyResult(e.stdout, res)
+		})
+	}
+	if res.Error == "" {
+		var failed []string
+		for _, c := range res.Checks {
+			if !c.OK {
+				failed = append(failed, c.Name)
+			}
+		}
+		res.Error = fmt.Sprintf("source verify %s failed", res.ATS)
+		if len(failed) > 0 {
+			res.Error += ": " + strings.Join(failed, ", ")
 		}
 	}
-	return e.reply(*asJSON, res, cmdErr, func() {
-		printVerifyResult(e.stdout, res)
-	})
+	cmdErr := errors.New(res.Error)
+	if asJSON {
+		return e.writeReply(res, cmdErr)
+	}
+	printVerifyResult(e.stdout, res)
+	return cmdErr
 }
 
 func printVerifyResult(w interface{ Write([]byte) (int, error) }, res verifyResult) {
@@ -366,13 +386,22 @@ func verifyAdzuna(ctx context.Context, d egress.Doer, opts verifyOptions, res *v
 			drifted++
 		}
 	}
-	if drifted > 0 {
+	switch {
+	case compared == 0:
+		// Nothing to compare (an empty search, or two first pages sharing no
+		// id) proves nothing: inconclusive, so the board keeps its tier.
+		res.Checks = append(res.Checks, verifyCheck{
+			Name:   "redirect_url_stability",
+			OK:     false,
+			Detail: fmt.Sprintf("inconclusive: no overlapping redirect_url values to compare (page 1 rows %d, then %d)", len(p1.Results), len(p1Again.Results)),
+		})
+	case drifted > 0:
 		res.Checks = append(res.Checks, verifyCheck{
 			Name:   "redirect_url_stability",
 			OK:     false,
 			Detail: fmt.Sprintf("%d of %d overlapping redirect_url values changed across calls", drifted, compared),
 		})
-	} else {
+	default:
 		res.Checks = append(res.Checks, verifyCheck{
 			Name:   "redirect_url_stability",
 			OK:     true,
@@ -599,14 +628,10 @@ func verifyDice(ctx context.Context, d egress.Doer, opts verifyOptions, res *ver
 
 	badLinks := 0
 	for _, r := range p1.Data {
-		if strings.TrimSpace(r.GUID) == "" {
+		// The adapter's own identity check: a row it would refuse is no
+		// evidence the board's identities are stable.
+		if _, err := dice.CheckIdentity(r.GUID, r.DetailsPageURL); err != nil {
 			badLinks++
-			continue
-		}
-		if u := strings.TrimSpace(r.DetailsPageURL); u != "" {
-			if err := srcutil.CheckURL("detailsPageUrl", u); err != nil {
-				badLinks++
-			}
 		}
 	}
 	if badLinks > 0 {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -85,5 +86,42 @@ func TestSaveBoardReadinessKeepsConcurrentDecisions(t *testing.T) {
 				t.Fatalf("round %d: %s lost its decision: %+v (ok=%v)", round, b, got, ok)
 			}
 		}
+	}
+}
+
+// A probe whose check failed without a command-level error (Dice page 2
+// failing, say) still shows which check failed: the text lists the checks and
+// the JSON reply is the result itself, checks included, with a nonzero exit.
+func TestReplyVerifyKeepsFailedChecks(t *testing.T) {
+	res := verifyResult{
+		ATS: posting.Dice, Name: "Dice", Tier: sources.ReadinessUnverified,
+		Checks: []verifyCheck{
+			{Name: "payload_shape", OK: true, Detail: "ok"},
+			{Name: "paging", OK: false, Detail: "page 2 timed out"},
+		},
+	}
+	var out, errb bytes.Buffer
+	e := &env{stdout: &out, stderr: &errb}
+	if err := e.replyVerify(false, res); err == nil {
+		t.Fatal("text: a failed verification returned no error")
+	}
+	if !strings.Contains(out.String(), "paging") || !strings.Contains(out.String(), "page 2 timed out") {
+		t.Errorf("text output %q does not name the failed check", out.String())
+	}
+
+	out.Reset()
+	err := e.replyVerify(true, res)
+	if err == nil {
+		t.Fatal("json: a failed verification returned no error")
+	}
+	var got verifyResult
+	if jerr := json.Unmarshal(out.Bytes(), &got); jerr != nil {
+		t.Fatalf("json reply %q: %v", out.String(), jerr)
+	}
+	if got.OK || len(got.Checks) != 2 || got.Checks[1].Name != "paging" || got.Checks[1].OK {
+		t.Errorf("json reply lost the checks: %s", out.String())
+	}
+	if !strings.Contains(got.Error, "paging") {
+		t.Errorf("json error = %q, want it to name the failed check", got.Error)
 	}
 }

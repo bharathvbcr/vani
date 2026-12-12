@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -196,7 +197,17 @@ func TestVerifyHimalayasSuccessWithBearerKey(t *testing.T) {
 }
 
 // diceOKDoer answers Dice's MCP initialize and search like a healthy board.
+// diceOKGUID is a guid the Dice adapter accepts (a UUID).
+const diceOKGUID = "0b6f3c2a-6d1e-4c8b-9a57-3f2e1d0c9b8a"
+
 func diceOKDoer() funcDoer {
+	return diceDoer(diceOKGUID, "https://www.dice.com/job-detail/"+diceOKGUID)
+}
+
+// diceDoer answers the MCP handshake and every search_jobs page with one row
+// carrying guid and detailsPageUrl page.
+func diceDoer(guid, page string) funcDoer {
+	row, _ := json.Marshal(map[string]string{"guid": guid, "title": "Go Developer", "companyName": "TechCo", "detailsPageUrl": page})
 	return funcDoer(func(req *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(req.Body)
 		var rpc struct {
@@ -218,7 +229,7 @@ func diceOKDoer() funcDoer {
 			return jsonResp(202, ``), nil
 		default:
 			idJSON, _ := json.Marshal(rpc.ID)
-			return jsonResp(200, `{"jsonrpc":"2.0","id":`+string(idJSON)+`,"result":{"structuredContent":{"data":[{"guid":"dc-1","title":"Go Developer","companyName":"TechCo","detailsPageUrl":"https://www.dice.com/job-detail/dc-1"}],"metadata":{"page":1,"pageSize":5,"total":1,"totalPages":1}}}}`), nil
+			return jsonResp(200, `{"jsonrpc":"2.0","id":`+string(idJSON)+`,"result":{"structuredContent":{"data":[`+string(row)+`],"metadata":{"page":1,"pageSize":5,"total":1,"totalPages":1}}}}`), nil
 		}
 	})
 }
@@ -367,5 +378,73 @@ func TestConfigCheckAndStatusExposeReadiness(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "zr ZipRecruiter") || !strings.Contains(stdout.String(), "quarantined") {
 		t.Fatalf("expected zr readiness line in status output, got:\n%s", stdout.String())
+	}
+}
+
+// Redirect stability is proven only by comparing at least one URL: an empty
+// search, or two first pages that share no id, compare nothing, and that is
+// inconclusive, not a pass that promotes the board.
+func TestVerifyAdzunaStabilityNeedsAComparison(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		page1 func(call int) string
+	}{
+		{"empty search", func(int) string { return `{"count":0,"results":[]}` }},
+		{"no shared ids", func(call int) string {
+			id := 2001 + call
+			return fmt.Sprintf(`{"count":1,"results":[{"id":"%d","title":"Go Engineer","redirect_url":"https://www.adzuna.com/land/ad/%d"}]}`, id, id)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			page1Calls := 0
+			doer := funcDoer(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/search/1") {
+					page1Calls++
+					return jsonResp(200, tc.page1(page1Calls)), nil
+				}
+				return jsonResp(200, `{"count":0,"results":[]}`), nil
+			})
+			res := verifySourceWith(context.Background(), posting.Adzuna, doer, verifyOptions{
+				StateDir:    stateDir,
+				AdzunaCreds: func(context.Context) (string, string, error) { return "id-1", "key-1", nil },
+			})
+			if res.OK || res.Tier == sources.ReadinessVerified {
+				t.Fatalf("verify passed with nothing compared: %+v", res)
+			}
+			var stab *verifyCheck
+			for i := range res.Checks {
+				if res.Checks[i].Name == "redirect_url_stability" {
+					stab = &res.Checks[i]
+				}
+			}
+			if stab == nil || stab.OK || !strings.Contains(stab.Detail, "inconclusive") {
+				t.Errorf("redirect_url_stability = %+v, want an inconclusive failure", stab)
+			}
+			if got, ok := readinessOf(stateDir, posting.Adzuna); ok && got.Tier == sources.ReadinessVerified {
+				t.Errorf("persisted tier = %q, want the current tier kept", got.Tier)
+			}
+		})
+	}
+}
+
+// Verification judges a row's identity as the adapter does: a guid that is not
+// a UUID, or a detailsPageUrl that is not the job's own page, is a row the
+// adapter would refuse, so the board is not recorded as Verified.
+func TestVerifyDiceRefusesRowsTheAdapterRefuses(t *testing.T) {
+	for _, tc := range []struct{ name, guid, page string }{
+		{"guid not a UUID", "dc-1", "https://www.dice.com/job-detail/dc-1"},
+		{"page of another job", diceOKGUID, "https://www.dice.com/job-detail/11111111-2222-3333-4444-555555555555"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			res := verifySourceWith(context.Background(), posting.Dice, diceDoer(tc.guid, tc.page), verifyOptions{StateDir: stateDir})
+			if res.OK || !res.VerifiedAt.IsZero() {
+				t.Fatalf("verify passed a row the adapter refuses: %+v", res)
+			}
+			if got, ok := readinessOf(stateDir, posting.Dice); ok && !got.VerifiedAt.IsZero() {
+				t.Errorf("persisted readiness = %+v, want no verification recorded", got)
+			}
+		})
 	}
 }
