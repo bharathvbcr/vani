@@ -158,6 +158,31 @@ func TestSurfaceVisibilityAdversarial(t *testing.T) {
 	if !IsActiveForSurface(pgOld, VisibilityOptions{Now: now, PartialFreshnessTTL: -time.Second}) {
 		t.Fatal("negative PartialFreshnessTTL should disable partial expiration")
 	}
+
+	// LastSighted takes precedence over a newer LastEvent (e.g. non-sighting
+	// annotation or Day-30 deferral event).
+	pgDeferred := ledger.Record{
+		Key:         "pg:www-linkedin-com-scrape:deferred",
+		Status:      posting.Live,
+		FirstSeen:   now.Add(-31 * 24 * time.Hour),
+		LastSighted: now.Add(-31 * 24 * time.Hour),
+		LastEvent:   now,
+	}
+	if got := SurfaceVisibility(pgDeferred, VisibilityOptions{Now: now}); got != VisibilityPartialStale {
+		t.Fatalf("stale LastSighted with fresh LastEvent = %q, want %q", got, VisibilityPartialStale)
+	}
+
+	// Future LastSighted (clock skew) fails safe as active even if LastEvent is old.
+	pgFutureSighted := ledger.Record{
+		Key:         "pg:www-linkedin-com-scrape:future-sighted",
+		Status:      posting.Live,
+		FirstSeen:   now.Add(-31 * 24 * time.Hour),
+		LastSighted: now.Add(48 * time.Hour),
+		LastEvent:   now.Add(-31 * 24 * time.Hour),
+	}
+	if got := SurfaceVisibility(pgFutureSighted, VisibilityOptions{Now: now}); got != VisibleOK {
+		t.Fatalf("future LastSighted = %q, want %q", got, VisibleOK)
+	}
 }
 
 func TestAdvanceSkipsUnverifiedAndCountsPaused(t *testing.T) {

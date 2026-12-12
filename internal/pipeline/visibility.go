@@ -117,7 +117,12 @@ func isPartialIngest(r ledger.Record, watched map[string]bool) bool {
 }
 
 // lastSightingOf returns the best available sighting timestamp for r.
+// Folded ledger records carry LastSighted; synthetic test records that leave
+// LastSighted zero fall back to LastEvent, FirstSeen, then Posting.SeenAt.
 func lastSightingOf(r ledger.Record) time.Time {
+	if !r.LastSighted.IsZero() {
+		return r.LastSighted
+	}
 	if !r.LastEvent.IsZero() {
 		return r.LastEvent
 	}

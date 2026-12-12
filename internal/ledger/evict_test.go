@@ -345,8 +345,15 @@ func refFold(recs map[posting.Key]*Record, e Event) {
 		r = &Record{Key: e.Key, Annotations: map[string]string{}, FirstSeen: e.At}
 		recs[e.Key] = r
 	}
+	prevLastEvent := r.LastEvent
 	r.LastEvent = e.At
 	r.Status = e.Status
+	bodyRestore := e.Posting != nil && e.Reason == "refreshed" && !prevLastEvent.IsZero() && e.At.Equal(prevLastEvent)
+	if (e.Posting != nil && !bodyRestore) || e.Reason == "re-scraped" {
+		if r.LastSighted.IsZero() || e.At.After(r.LastSighted) {
+			r.LastSighted = e.At
+		}
+	}
 	if e.Posting != nil {
 		r.Posting = *e.Posting
 		r.MissedRuns = 0
@@ -359,6 +366,11 @@ func refFold(recs map[posting.Key]*Record, e Event) {
 		if v == "" {
 			delete(r.Annotations, k)
 			continue
+		}
+		if k == scrapeSeenAtKey {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && (r.LastSighted.IsZero() || t.After(r.LastSighted)) {
+				r.LastSighted = t
+			}
 		}
 		r.Annotations[k] = v
 	}

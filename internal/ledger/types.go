@@ -38,6 +38,10 @@ type Record struct {
 	Annotations map[string]string `json:"annotations"`
 	FirstSeen   time.Time         `json:"first_seen"`
 	LastEvent   time.Time         `json:"last_event"`
+	// LastSighted is the timestamp of the latest sighting event for this posting
+	// (an event carrying a Posting, excluding body-restore heals, or an
+	// unchanged re-scrape). Non-sighting events do not advance it.
+	LastSighted time.Time `json:"last_sighted,omitempty"`
 	// MissedRuns counts consecutive board listings this posting was absent
 	// from; two in a row marks it dead.
 	MissedRuns int `json:"missed_runs"`

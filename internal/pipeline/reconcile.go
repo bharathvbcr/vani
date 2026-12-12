@@ -337,9 +337,6 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			ann := clearMissMarks(staleAnnotations(rec.Annotations))
 			ann[DescHashKey] = hash
 			ann[DiedFromKey] = ""
-			if rec.Annotations[ScrapeSeenAtKey] != "" {
-				ann[ScrapeSeenAtKey] = ""
-			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: ann, Reason: "changed"}
 			if err := l.Append(ctx, e); err != nil {
@@ -388,9 +385,6 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				st = from
 			}
 			ann := clearMissMarks(map[string]string{DescHashKey: hash, DiedFromKey: ""})
-			if rec.Annotations[ScrapeSeenAtKey] != "" {
-				ann[ScrapeSeenAtKey] = ""
-			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: st, Posting: &relist,
 				Annotations: ann, Reason: "reappeared"}
 			if err := l.Append(ctx, e); err != nil {
@@ -449,9 +443,6 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			relist.Title = rec.Posting.Title
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
-			if rec.Annotations[ScrapeSeenAtKey] != "" {
-				e.Annotations = map[string]string{ScrapeSeenAtKey: ""}
-			}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
@@ -464,7 +455,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			seenAt, ok := scrapeSighting(rec, now)
 			if !ok || !now.Before(seenAt.Add(OrdinaryHold)) {
 				e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status,
-					Annotations: map[string]string{ScrapeSeenAtKey: stampOf(now)}, Reason: "re-scraped"}
+					Reason: "re-scraped"}
 				if err := l.Append(ctx, e); err != nil {
 					return s, err
 				}

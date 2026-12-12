@@ -289,3 +289,117 @@ func TestExpireScrapesRejectsOutOfRangeMaxAge(t *testing.T) {
 		}
 	}
 }
+
+// Non-sighting events (near-duplicate annotations at Day 10, Day-30 deferral at
+// Day 31) advance LastEvent but must never advance LastSighted, so
+// SurfaceVisibility keeps the stale scrape paused (VisibilityPartialStale) and
+// ExpireScrapes still expires it on schedule. An unchanged re-scrape advances
+// LastSighted and restores VisibleOK.
+func TestNonSightingAndDeferralEventsNeverResurrectStaleScrape(t *testing.T) {
+	l := openLedger(t)
+	rc := NewReconciler(l)
+	b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5001", "Staff Engineer")
+
+	// Day 0: initial ingest.
+	if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Day 10: near-duplicate annotation (non-sighting event).
+	day10 := t0.Add(10 * 24 * time.Hour)
+	if err := l.Append(ctx, ledger.Event{
+		V:           ledger.SchemaVersion,
+		At:          day10,
+		Key:         p.Key,
+		Status:      posting.Live,
+		Annotations: map[string]string{AnnDupCandidateOf: "gh:acme:99"},
+		Reason:      "near-duplicate annotation",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Day 15 (> 14d from t0, only 5d from day10): must be paused as VisibilityPartialStale.
+	day15 := t0.Add(15 * 24 * time.Hour)
+	r := rec(t, l, p.Key)
+	if !r.LastSighted.Equal(t0) || !r.LastEvent.Equal(day10) {
+		t.Fatalf("after day-10 annotation: LastSighted=%v LastEvent=%v, want %v / %v", r.LastSighted, r.LastEvent, t0, day10)
+	}
+	if got := SurfaceVisibility(r, VisibilityOptions{Now: day15}); got != VisibilityPartialStale {
+		t.Fatalf("day 15 after day-10 near-dup annotation: SurfaceVisibility = %q, want %q", got, VisibilityPartialStale)
+	}
+
+	// Day 31: ExpireScrapes appends Day-30 deferral event with At=day31 and no Posting.
+	day31 := t0.Add(31 * 24 * time.Hour)
+	rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deferred != 1 || rep.Expired != 0 {
+		t.Fatalf("day 31: %+v, want Deferred=1 Expired=0", rep)
+	}
+	r = rec(t, l, p.Key)
+	if !r.LastSighted.Equal(t0) || !r.LastEvent.Equal(day31) {
+		t.Fatalf("after day-31 deferral: LastSighted=%v LastEvent=%v, want %v / %v", r.LastSighted, r.LastEvent, t0, day31)
+	}
+	// Immediately after Day-30 deferral in the same run, SurfaceVisibility must still be VisibilityPartialStale.
+	if got := SurfaceVisibility(r, VisibilityOptions{Now: day31}); got != VisibilityPartialStale {
+		t.Fatalf("day 31 immediately after deferral: SurfaceVisibility = %q, want %q", got, VisibilityPartialStale)
+	}
+
+	// Unchanged re-scrape at day31 + 1h advances LastSighted and restores VisibleOK.
+	rescrapeAt := day31.Add(time.Hour)
+	rc = NewReconciler(l)
+	s, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, rescrapeAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Refreshed != 1 {
+		t.Fatalf("unchanged re-scrape summary = %+v, want Refreshed=1", s)
+	}
+	r = rec(t, l, p.Key)
+	if !r.LastSighted.Equal(rescrapeAt) {
+		t.Fatalf("after unchanged re-scrape: LastSighted=%v, want %v", r.LastSighted, rescrapeAt)
+	}
+	if got := SurfaceVisibility(r, VisibilityOptions{Now: rescrapeAt}); got != VisibleOK {
+		t.Fatalf("after unchanged re-scrape: SurfaceVisibility = %q, want %q", got, VisibleOK)
+	}
+}
+
+func TestScrapeSightingClockAheadAndSyntheticZeroLastSighted(t *testing.T) {
+	now := t0.Add(40 * 24 * time.Hour)
+
+	// Clock-ahead LastSighted (> now + MaxStampAhead) is rejected.
+	ahead := ledger.Record{
+		Key:         "pg:www-linkedin-com-scrape:ahead",
+		FirstSeen:   t0,
+		LastEvent:   t0,
+		LastSighted: now.Add(MaxStampAhead + time.Minute),
+	}
+	if _, ok := scrapeSighting(ahead, now); ok {
+		t.Fatal("clock-ahead LastSighted must be rejected")
+	}
+
+	// Synthetic record with zero LastSighted falls back to LastEvent.
+	synth := ledger.Record{
+		Key:       "pg:www-linkedin-com-scrape:synth",
+		FirstSeen: t0,
+		LastEvent: t0.Add(5 * 24 * time.Hour),
+	}
+	got, ok := scrapeSighting(synth, now)
+	if !ok || !got.Equal(synth.LastEvent) {
+		t.Fatalf("synthetic zero LastSighted: got (%v, %v), want (%v, true)", got, ok, synth.LastEvent)
+	}
+
+	// Folded record with LastSighted newer than legacy ScrapeSeenAtKey uses LastSighted.
+	newer := ledger.Record{
+		Key:         "pg:www-linkedin-com-scrape:newer",
+		FirstSeen:   t0,
+		LastEvent:   now.Add(-24 * time.Hour),
+		LastSighted: now.Add(-24 * time.Hour),
+		Annotations: map[string]string{ScrapeSeenAtKey: stampOf(t0)},
+	}
+	got, ok = scrapeSighting(newer, now)
+	if !ok || !got.Equal(newer.LastSighted) {
+		t.Fatalf("LastSighted newer than legacy stamp: got (%v, %v), want (%v, true)", got, ok, newer.LastSighted)
+	}
+}
