@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vani Lever form tests</title>
+  <style>
+    body { font: 13px system-ui, sans-serif; margin: 16px; color: #1f2937; }
+    pre { background: #f4f4f4; padding: 8px; border-radius: 4px; overflow: auto; }
+    .application-form { max-width: 680px; border: 1px solid #d1d5db; border-radius: 6px; padding: 16px; background: #fff; }
+    .application-question { margin: 12px 0; }
+    .application-label { font-weight: 600; margin-bottom: 4px; }
+    .application-question input[type=text],
+    .application-question input[type=email],
+    .application-question input[type=tel],
+    .application-question input[type=url],
+    .application-question select,
+    .application-question textarea { width: 100%; max-width: 440px; padding: 6px 8px; border: 1px solid #9ca3af; border-radius: 4px; box-sizing: border-box; }
+    .application-file-input { display: inline-block; padding: 8px 12px; border: 1px dashed #4b5563; border-radius: 4px; color: #111827; text-decoration: none; background: #f9fafb; }
+    .lever-portfolio-btn { display: inline-block; padding: 8px 12px; border: 1px dashed #6b7280; border-radius: 4px; cursor: pointer; background: #f9fafb; }
+    .attached-document { margin-top: 6px; padding: 4px 8px; background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 4px; display: inline-flex; align-items: center; gap: 8px; }
+    .card-group { border: 1px solid #e5e7eb; border-radius: 6px; padding: 12px; margin: 14px 0; background: #fafafa; }
+    .card-group h3 { margin: 0 0 8px; font-size: 14px; }
+  </style>
+</head>
+<body>
+<h1>Vani Lever form tests</h1>
+<pre id="results">running…</pre>
+<!--
+  Synthetic Lever application form harness for offline browser regression tests (100% synthetic labels and neutral test values).
+  VERIFIED FROM CODEBASE (extension/src/portal.ts, extension/test/dom.html, extension/test/dom-runner.ts):
+    - Portal detection markers: .application-form and [data-qa="lever-application"].
+    - Linear .application-question / .application-label layout, urls[LinkedIn|GitHub|Portfolio] inputs, and cards[...] custom questions.
+    - Hidden file inputs inside <a class="application-file-input"> (visibility:hidden) and <label class="lever-portfolio-btn"> (display:none).
+  INFERRED / SYNTHETIC BEHAVIOR (not captured from a live Lever tenant):
+    - Uploading a file renders an .attached-document preview chip with .file-name and a Remove button.
+    - Controlled card input revert behavior (mode="revert") simulates a framework input reverting the first programmatic write once.
+    - Hidden negative-guardrail containers (display:none modal, inert panel) hold required inputs that must stay unseen.
+  window.__mount(mode) renders the form in one of these deterministic modes:
+    clean     fresh linear Lever form with card questions, hidden upload anchor, portfolio upload, and hidden negative guardrails;
+    existing  pre-filled email and pre-attached resume document (.attached-document + data-file-attached="1");
+    revert    controlled card input that reverts the first write once, plus an invalid email (aria-invalid="true") and missing required select.
+  The paired runner (test/leverform-runner.ts) drives real scanForm, fillAll, undoFill, and auditForm against this page.
+-->
+<div id="mount"></div>
+<script>
+window.__log = [];
+
+window.__mount = (mode = "clean") => {
+  const mount = document.getElementById("mount");
+  mount.innerHTML = "";
+  window.__log.length = 0;
+
+  const form = document.createElement("form");
+  form.className = "application-form";
+  form.setAttribute("data-qa", "lever-application");
+  form.setAttribute("action", "#");
+  form.innerHTML = `
+    <h2>Apply for Example Systems Engineer — Example Labs</h2>
+
+    <div class="application-question">
+      <div class="application-label">Resume/CV *</div>
+      <div class="file-upload" id="lever-resume-wrap">
+        <a class="application-file-input" id="lever-resume-box" href="#">
+          <span>Attach Resume/CV</span>
+          <input id="lever-resume" name="resume" type="file" required style="visibility:hidden">
+        </a>
+        <div id="lever-resume-preview"></div>
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Full name *</div>
+      <input id="lever-name" name="name" type="text" autocomplete="name" required>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Email *</div>
+      <input id="lever-email" name="email" type="email" autocomplete="email" required>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Phone</div>
+      <input id="lever-phone" name="phone" type="tel" autocomplete="tel">
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">LinkedIn URL</div>
+      <input id="lever-linkedin" name="urls[LinkedIn]" type="url">
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">GitHub URL</div>
+      <input id="lever-github" name="urls[GitHub]" type="url">
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Portfolio URL</div>
+      <input id="lever-portfolio-url" name="urls[Portfolio]" type="url">
+    </div>
+
+    <div class="card-group" data-qa="lever-card-questions">
+      <h3>Additional Questions</h3>
+      <div class="application-question">
+        <div role="radiogroup" aria-labelledby="lever-spons-q">
+          <div id="lever-spons-q" class="application-label">Do you require visa sponsorship now or in the future? *</div>
+          <label><input type="radio" name="cards[spons]" value="yes" required> Yes</label>
+          <label><input type="radio" name="cards[spons]" value="no"> No</label>
+        </div>
+      </div>
+
+      <div class="application-question">
+        <div class="application-label">Are you legally authorized to work in the United States? *</div>
+        <select id="lever-auth" name="cards[auth]" required>
+          <option value="">Select...</option>
+          <option value="yes">Yes</option>
+          <option value="no">No</option>
+        </select>
+      </div>
+
+      <div class="application-question">
+        <div class="application-label">Years of professional experience</div>
+        <input id="lever-years" name="cards[years]" type="text">
+      </div>
+
+      <div class="application-question">
+        <div class="application-label">Why do you want to join Example Labs?</div>
+        <textarea id="lever-comments" name="comments" rows="3"></textarea>
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Portfolio Attachment</div>
+      <label class="lever-portfolio-btn" id="lever-portfolio-box">
+        Attach Portfolio
+        <input id="lever-portfolio" name="portfolio" type="file" style="display:none">
+      </label>
+    </div>
+
+    <!-- Negative visibility guardrails: must never be scanned or flagged by auditForm -->
+    <div id="lever-hidden-modal" style="display:none">
+      <div class="application-question">
+        <div class="application-label">Hidden Modal Resume</div>
+        <a class="application-file-input" href="#"><span>Attach Resume</span><input id="lever-neg-file" type="file" required style="visibility:hidden"></a>
+      </div>
+      <div class="application-question">
+        <div class="application-label">Hidden Modal Code</div>
+        <input id="lever-neg-text" type="text" required>
+      </div>
+    </div>
+    <div id="lever-inert-panel" inert>
+      <div class="application-question">
+        <div class="application-label">Inert Referral Resume</div>
+        <a class="application-file-input" href="#"><span>Attach Resume</span><input id="lever-neg-inert" type="file" required style="display:none"></a>
+      </div>
+    </div>
+
+    <button type="submit">Submit application</button>
+  `;
+
+  mount.append(form);
+
+  const resumeInput = form.querySelector("#lever-resume");
+  const preview = form.querySelector("#lever-resume-preview");
+  const showAttached = (fileName) => {
+    preview.innerHTML = "";
+    const chip = document.createElement("div");
+    chip.className = "attached-document";
+    const span = document.createElement("span");
+    span.className = "file-name";
+    span.textContent = fileName;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "Remove";
+    btn.addEventListener("click", () => {
+      window.__log.push("remove:resume");
+      preview.innerHTML = "";
+      resumeInput.removeAttribute("data-file-attached");
+    });
+    chip.append(span, btn);
+    preview.append(chip);
+  };
+
+  resumeInput.addEventListener("change", () => {
+    const count = resumeInput.files ? resumeInput.files.length : 0;
+    window.__log.push("change:resume:" + count);
+    if (count > 0) {
+      resumeInput.setAttribute("data-file-attached", "1");
+      showAttached(resumeInput.files[0].name);
+    }
+  });
+
+  const portfolioInput = form.querySelector("#lever-portfolio");
+  portfolioInput.addEventListener("change", () => {
+    const count = portfolioInput.files ? portfolioInput.files.length : 0;
+    window.__log.push("change:portfolio:" + count);
+  });
+
+  if (mode === "existing") {
+    form.querySelector("#lever-email").value = "existing@example.invalid";
+    resumeInput.setAttribute("data-file-attached", "1");
+    const dt = new DataTransfer();
+    dt.items.add(new File(["%PDF-1.4\n%prior\n%%EOF\n"], "Prior_Resume.pdf", { type: "application/pdf" }));
+    resumeInput.files = dt.files;
+    showAttached("Prior_Resume.pdf");
+  } else if (mode === "revert") {
+    const email = form.querySelector("#lever-email");
+    email.value = "not-an-email";
+    email.setAttribute("aria-invalid", "true");
+    const years = form.querySelector("#lever-years");
+    let revertedOnce = false;
+    years.addEventListener("input", () => {
+      if (!revertedOnce && years.value) {
+        revertedOnce = true;
+        window.__log.push("revert:years");
+        queueMicrotask(() => { years.value = ""; });
+      }
+    });
+  }
+};
+</script>
+<script>
+  // ?plain: the page alone for manual inspection; without it the in-page runner runs.
+  if (!location.search.includes("plain")) {
+    const s = document.createElement("script");
+    s.src = "../dist-test/leverform-runner.js";
+    document.body.append(s);
+  } else {
+    window.__mount("clean");
+    document.getElementById("results").textContent = "plain mode (manual inspection)";
+  }
+</script>
+</body>
+</html>

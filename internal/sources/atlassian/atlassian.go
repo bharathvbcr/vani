@@ -85,7 +85,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var jobs []job
+	var jobs srcutil.DecodedSlice[job]
 	if err := srcutil.GetJSONLimit(ctx, s.d, listURL, maxBody, &jobs); err != nil {
 		return nil, fmt.Errorf("atlassian %q: %w", b.Token, err)
 	}
@@ -102,7 +102,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	out := make([]posting.Posting, 0, len(jobs))
 	byKey := map[posting.Key]posting.Posting{}
 	rows := srcutil.NewRows(ctx, b, len(jobs))
-	for i, j := range jobs {
+	for i, r := range jobs {
+		if r.Err != nil {
+			if ferr := rows.Bad(r.Err); ferr != nil {
+				return nil, fmt.Errorf("atlassian %q: row %d: %w", b.Token, i, ferr)
+			}
+			continue
+		}
+		j := r.Value
 		p, err := j.posting(b, seen)
 		if err != nil {
 			if ferr := rows.Bad(err); ferr != nil {

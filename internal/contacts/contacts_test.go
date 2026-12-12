@@ -237,3 +237,48 @@ func TestCanceledListIsNotRun(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestChooseBlocksPersonalShapesIdentifyingAndAdversarialLabels(t *testing.T) {
+	hasOwner := func(s string) bool {
+		return strings.Contains(strings.ToLower(s), "ada lovelace")
+	}
+	cases := []struct {
+		name  string
+		label string
+	}{
+		{"email", "Contact ada@example.com for details"},
+		{"phone", "Call +1 415-555-0199"},
+		{"local_phone", "Extension 555-0199"},
+		{"https_url", "Profile https://linkedin.com/in/adalovelace"},
+		{"www_url", "Site www.ada.example/cv"},
+		{"owner_name", "Portfolio for Ada Lovelace"},
+		{"oversized", strings.Repeat("a", maxLabelRunes+1)},
+		{"malformed_utf8", "Portfolio \xff\xfe label"},
+		{"mixed_script", "Preferred n\u0430me"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &mem{keys: []string{"website"}, text: map[string]string{"website": secret}}
+			route, claude := &ask{rd: answered("website")}, &ask{rd: answered("website")}
+			f := Field{Label: tc.label, Kind: "text"}
+			if !Blocked(f, hasOwner) {
+				t.Fatalf("Blocked(%q) = false, want true", tc.name)
+			}
+			got := Choose(context.Background(), f, store, route, claude, hasOwner)
+			if got.Status != Skipped || got.Detail != "blocked" {
+				t.Fatalf("Choose = %+v, want Skipped/blocked", got)
+			}
+			if route.hits != 0 || claude.hits != 0 || store.list != 0 || store.gets != 0 {
+				t.Fatalf("blocked label touched backend or store: route=%d claude=%d list=%d gets=%d", route.hits, claude.hits, store.list, store.gets)
+			}
+		})
+	}
+
+	// Clean label still passes when HasIdentifying returns false.
+	store := &mem{keys: []string{"website"}, text: map[string]string{"website": secret}}
+	route := &ask{rd: answered("website")}
+	got := Choose(context.Background(), field(), store, route, &ask{}, hasOwner)
+	if got.Status != Filled || got.Key != "website" || route.hits != 1 {
+		t.Fatalf("clean label failed: %+v route=%d", got, route.hits)
+	}
+}
