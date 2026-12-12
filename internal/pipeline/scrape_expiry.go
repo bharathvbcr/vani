@@ -65,6 +65,9 @@ type ScrapeExpiryReport struct {
 }
 
 // scrapeSighting returns the latest trusted sighting timestamp of r at now.
+// Shared by ExpireScrapes, SurfaceVisibility (via lastSightingOf), and
+// ReconcilePartial so expiry, visibility gating, and re-scrape throttling
+// apply identical timestamp validation rules.
 // When ScrapeSeenAtKey is set, it is validated with readStamp (rejecting
 // malformed, ahead-of-clock, or pre-FirstSeen stamps). Otherwise it falls back
 // to r.LastEvent (or r.FirstSeen if LastEvent is zero), rejecting stamps more

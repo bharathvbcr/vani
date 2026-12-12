@@ -378,7 +378,7 @@ func TestFiltersAndTermReachTheQuery(t *testing.T) {
 }
 
 func TestBadRows(t *testing.T) {
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			return withDoer(srctest.New(map[string]srctest.Reply{page1: {Status: 200, Body: []byte(payload)}})).List(ctx, board)
 		},
@@ -399,6 +399,7 @@ func TestBadRows(t *testing.T) {
 			"empty company":         `{"title":"T","companyName":" ","guid":"https://himalayas.app/companies/c/jobs/t-` + rowstest.Index + `"}`,
 			"company slug mismatch": `{"title":"T","companyName":"C","companySlug":"other","guid":"https://himalayas.app/companies/c/jobs/t-` + rowstest.Index + `"}`,
 			"javascript apply link": `{"title":"T","companyName":"C","applicationLink":"javascript:alert(1)","guid":"https://himalayas.app/companies/c/jobs/t-` + rowstest.Index + `"}`,
+			"salary a string":       `{"title":"T","companyName":"C","minSalary":"lots","guid":"https://himalayas.app/companies/c/jobs/t-` + rowstest.Index + `"}`,
 		},
 	})
 }
@@ -603,13 +604,10 @@ func TestOptionalAPIKey(t *testing.T) {
 	})
 
 	// With API key: sends Authorization: Bearer <key>.
-	s, err := NewWith(d, Options{
+	s := NewWith(d, Options{
 		APIKey: func(context.Context) (string, error) { return "  " + secret + "\n", nil },
 		Wait:   func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	got, err := s.List(context.Background(), board)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("with key: got %d, err %v", len(got), err)
@@ -620,13 +618,10 @@ func TestOptionalAPIKey(t *testing.T) {
 
 	// Empty API key: sends keyless request (no Authorization header).
 	gotAuth = nil
-	s2, err := NewWith(d, Options{
+	s2 := NewWith(d, Options{
 		APIKey: func(context.Context) (string, error) { return "", nil },
 		Wait:   func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if got, err := s2.List(context.Background(), board); err != nil || len(got) != 1 {
 		t.Fatalf("empty key: got %d, err %v", len(got), err)
 	}
@@ -646,7 +641,7 @@ func TestOptionalAPIKey(t *testing.T) {
 				called = true
 				return srctest.Reply{}, false
 			})
-			sb, _ := NewWith(dBad, Options{
+			sb := NewWith(dBad, Options{
 				APIKey: func(context.Context) (string, error) { return bad, nil },
 				Wait:   func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 			})
@@ -667,7 +662,7 @@ func TestOptionalAPIKey(t *testing.T) {
 	dErr := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
 		return srctest.Reply{Err: fmt.Errorf("transport failed with %s", secret)}, true
 	})
-	se, _ := NewWith(dErr, Options{
+	se := NewWith(dErr, Options{
 		APIKey: func(context.Context) (string, error) { return secret, nil },
 		Wait:   func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 	})
@@ -678,4 +673,96 @@ func TestOptionalAPIKey(t *testing.T) {
 	if strings.Contains(err.Error(), secret) {
 		t.Fatalf("error leaked API key: %v", err)
 	}
+}
+
+func TestReportShortfall(t *testing.T) {
+	newWith := func(d *srctest.Doer, o Options) sources.Source {
+		s := NewWith(d, o).(*source)
+		s.now = func() time.Time { return fixedNow }
+		s.wait = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+		return s
+	}
+	serveTerms := func(spec map[string][2]int) *srctest.Doer {
+		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			term := u.Query().Get("q")
+			p, _ := strconv.Atoi(u.Query().Get("page"))
+			pair, ok := spec[term]
+			if !ok {
+				return srctest.Reply{Status: 500}, true
+			}
+			total, listed := pair[0], pair[1]
+			start := (p - 1) * pageSize
+			if start >= listed {
+				return srctest.Reply{Status: 200, Body: []byte(page(total, nil))}, true
+			}
+			end := min(listed, start+pageSize)
+			var rows []string
+			prefix := strings.ReplaceAll(term, " ", "-")
+			for i := start; i < end; i++ {
+				rows = append(rows, row(fmt.Sprintf("%s-%d", prefix, i)))
+			}
+			return srctest.Reply{Status: 200, Body: []byte(page(total, rows))}, true
+		})
+	}
+
+	t.Run("tolerated empty trailing page reports shortfall", func(t *testing.T) {
+		var reports []Stats
+		d := serveTerms(map[string][2]int{"machine learning": {205, 203}})
+		got, err := newWith(d, Options{Report: func(_ sources.Board, st Stats) { reports = append(reports, st) }}).
+			List(context.Background(), board)
+		if err != nil || len(got) != 203 {
+			t.Fatalf("got %d postings, err %v; want 203", len(got), err)
+		}
+		if want := (Stats{Listed: 203, Short: 2}); len(reports) != 1 || reports[0] != want {
+			t.Fatalf("reports = %+v, want [%+v]", reports, want)
+		}
+	})
+
+	t.Run("multi-term shortfalls sum across terms", func(t *testing.T) {
+		var reports []Stats
+		b := board
+		b.Searches = []string{"data"}
+		d := serveTerms(map[string][2]int{
+			"machine learning": {205, 203}, // 2 short
+			"data":             {100, 99},  // 1 short
+		})
+		got, err := newWith(d, Options{Report: func(_ sources.Board, st Stats) { reports = append(reports, st) }}).
+			List(context.Background(), b)
+		if err != nil || len(got) != 302 {
+			t.Fatalf("got %d postings, err %v; want 302", len(got), err)
+		}
+		if want := (Stats{Listed: 302, Short: 3}); len(reports) != 1 || reports[0] != want {
+			t.Fatalf("reports = %+v, want [%+v]", reports, want)
+		}
+	})
+
+	t.Run("full listing reports zero shortfall", func(t *testing.T) {
+		var reports []Stats
+		d := pager(t, func(string) int { return 45 }, func(_ string, i int) string { return row(strconv.Itoa(i)) })
+		got, err := newWith(d, Options{Report: func(_ sources.Board, st Stats) { reports = append(reports, st) }}).
+			List(context.Background(), board)
+		if err != nil || len(got) != 45 {
+			t.Fatalf("got %d postings, err %v; want 45", len(got), err)
+		}
+		if want := (Stats{Listed: 45, Short: 0}); len(reports) != 1 || reports[0] != want {
+			t.Fatalf("reports = %+v, want [%+v]", reports, want)
+		}
+	})
+
+	t.Run("failed board after short term does not report", func(t *testing.T) {
+		var reports []Stats
+		b := board
+		b.Searches = []string{"broken"}
+		d := serveTerms(map[string][2]int{
+			"machine learning": {205, 203}, // 2 short, then "broken" returns 500
+		})
+		if _, err := newWith(d, Options{Report: func(_ sources.Board, st Stats) { reports = append(reports, st) }}).
+			List(context.Background(), b); err == nil {
+			t.Fatal("expected error from failing second term")
+		}
+		if len(reports) != 0 {
+			t.Fatalf("failed board reported %+v, want no report", reports)
+		}
+	})
 }

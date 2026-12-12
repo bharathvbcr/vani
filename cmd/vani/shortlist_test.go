@@ -13,8 +13,10 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
+	"github.com/bharathvbcr/Vani/internal/sources/apple"
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
+	"github.com/bharathvbcr/Vani/internal/sources/himalayas"
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
@@ -78,17 +80,21 @@ func TestAdapterStatsReachTheBoardFetch(t *testing.T) {
 		"smartrecruiters": {smartRecruitersFetch(smartrecruiters.Stats{Deferred: 2, Gone: 3, Short: 5}), boardFetch{Deferred: 2, Gone: 3, Short: 5}},
 		"eightfold":       {eightfoldFetch(eightfold.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Short: 5, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Short: 5, Unanswered: 1}},
 		"oraclehcm":       {oracleFetch(oraclehcm.Stats{Deferred: 2, Gone: 3, Short: 5}), boardFetch{Deferred: 2, Gone: 3, Short: 5}},
+		"apple":           {appleFetch(apple.Stats{Deferred: 2, Gone: 3, Short: 5, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Short: 5, Unanswered: 1}},
 		"ibm":             {ibmFetch(ibm.Stats{Listed: 9, Short: 5}), boardFetch{Short: 5}},
+		"himalayas":       {himalayasFetch(himalayas.Stats{Listed: 9, Short: 5}), boardFetch{Short: 5}},
 		"dice":            {diceFetch(dice.Stats{Listed: 9, Deferred: 2, Gone: 3, Prefiltered: 4, Tolerated: 5, Unanswered: 1, Windowed: true}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Short: 5, Unanswered: 1, Windowed: true}},
 		// Tolerated reaches Short; the other counted-versus-read diagnostics are for the run log only.
-		"dice diagnostics":  {diceFetch(dice.Stats{Listed: 9, Read: 8, Tolerated: 1, Repeated: 2, ShortSearches: 1, Searches: []dice.SearchNote{{Term: "x", Counted: 9, Read: 8, Tolerated: 1}}}), boardFetch{Short: 1}},
-		"dice repeats only": {diceFetch(dice.Stats{Listed: 9, Read: 9, Repeated: 2, Searches: []dice.SearchNote{{Term: "x", Counted: 9, Read: 9, Repeated: 2}}}), boardFetch{}},
-		"adzuna windowed":   {adzunaFetch(adzuna.Stats{Listed: 40, Windowed: true}), boardFetch{Windowed: true}},
-		"adzuna whole":      {adzunaFetch(adzuna.Stats{Listed: 40}), boardFetch{}},
-		"remoteok":          {remoteOKFetch(remoteok.Stats{Listed: 98, Windowed: true}), boardFetch{Windowed: true}},
-		"rippling":          {ripplingFetch(rippling.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
-		"workable":          {workableFetch(workable.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
-		"detail":            {detailFetch(srcutil.DetailStats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1, Held: 5, Bad: 6}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
+		"dice diagnostics":      {diceFetch(dice.Stats{Listed: 9, Read: 8, Tolerated: 1, Repeated: 2, ShortSearches: 1, Searches: []dice.SearchNote{{Term: "x", Counted: 9, Read: 8, Tolerated: 1}}}), boardFetch{Short: 1}},
+		"dice repeats only":     {diceFetch(dice.Stats{Listed: 9, Read: 9, Repeated: 2, Searches: []dice.SearchNote{{Term: "x", Counted: 9, Read: 9, Repeated: 2}}}), boardFetch{}},
+		"adzuna windowed":       {adzunaFetch(adzuna.Stats{Listed: 40, Windowed: true}), boardFetch{Windowed: true}},
+		"adzuna windowed short": {adzunaFetch(adzuna.Stats{Listed: 40, Short: 3, Windowed: true}), boardFetch{Short: 3, Windowed: true}},
+		"adzuna whole":          {adzunaFetch(adzuna.Stats{Listed: 40}), boardFetch{}},
+		"adzuna short":          {adzunaFetch(adzuna.Stats{Listed: 40, Short: 3}), boardFetch{Short: 3}},
+		"remoteok":              {remoteOKFetch(remoteok.Stats{Listed: 98, Windowed: true}), boardFetch{Windowed: true}},
+		"rippling":              {ripplingFetch(rippling.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
+		"workable":              {workableFetch(workable.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
+		"detail":                {detailFetch(srcutil.DetailStats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1, Held: 5, Bad: 6}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s: %+v, want %+v", name, tc.got, tc.want)
@@ -285,5 +291,170 @@ func TestDiceShortfallReconcilesShortOnNonWindowedBoard(t *testing.T) {
 	}
 	if strings.Contains(warn.String(), "counted 1 job(s)") || strings.Contains(warn.String(), "listed 1 job(s) fewer") {
 		t.Fatalf("windowed Dice board should not warn about shortfall, got %q", warn.String())
+	}
+}
+
+// A non-windowed Himalayas board with Stats.Short > 0 carries the shortfall
+// into boardFetch.Short so reconcileBoard runs ReconcileShort and holds absent
+// postings across consecutive runs instead of aging them out by the ordinary
+// two-miss rule. A failed board does not count Short in boardsReport.
+func TestHimalayasShortfallReconcilesShortOnNonWindowedBoard(t *testing.T) {
+	l := newTestLedger(t)
+	b := sources.Board{ATS: posting.Himalayas, Token: himalayas.Token, Company: "Himalayas"}
+	t0 := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	var all []posting.Posting
+	for i := 1; i <= 5; i++ {
+		p := posting.Posting{
+			Key:         posting.Key(fmt.Sprintf("%sacme:role-%d", b.KeyPrefix(), i)),
+			ATS:         posting.Himalayas,
+			Company:     "Acme",
+			Title:       fmt.Sprintf("Engineer %d", i),
+			Description: fmt.Sprintf("Body %d.", i),
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, p)
+	}
+	warn := &bytes.Buffer{}
+	w := &wired{cfg: config.Default(), stateDir: t.TempDir(), led: l, warn: warn, live: &liveNote{}}
+
+	for day := 1; day <= 2; day++ {
+		at := t0.Add(time.Duration(day) * 24 * time.Hour)
+		w.mu.Lock()
+		w.fetches = nil
+		w.mu.Unlock()
+		w.noteBoardFetch(b, himalayasFetch(himalayas.Stats{Listed: 4, Short: 1}))
+		rec, finish, err := w.runReconciler(nil, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := w.reconcileBoard(context.Background(), rec, b, all[:4], at)
+		finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !s.Mass || s.Dead != 0 {
+			t.Fatalf("day %d: non-windowed short Himalayas reconcile = %+v, want Mass=true Dead=0", day, s)
+		}
+		if st, _ := ledgerStatusOf(t, w, all[4].Key); st != posting.Live {
+			t.Fatalf("day %d: absent posting status = %s, want live (held)", day, st)
+		}
+	}
+	if !strings.Contains(warn.String(), "counted 1 job(s) it did not list") {
+		t.Fatalf("expected short-reconcile warning in log, got %q", warn.String())
+	}
+
+	// Read board keeps Short in boardsReport; failed board drops it.
+	repRead := &boardsReport{Items: []boardReport{{ATS: string(posting.Himalayas), Token: himalayas.Token, Outcome: boardRead}}}
+	w.mu.Lock()
+	w.applyFetchesLocked(repRead)
+	w.mu.Unlock()
+	if repRead.Items[0].Short != 1 || repRead.Short != 1 {
+		t.Fatalf("read Himalayas report = %+v (total %d), want Short=1", repRead.Items[0], repRead.Short)
+	}
+	repFail := &boardsReport{Items: []boardReport{{ATS: string(posting.Himalayas), Token: himalayas.Token, Outcome: boardFailed, Error: "search failed"}}}
+	w.mu.Lock()
+	w.applyFetchesLocked(repFail)
+	w.mu.Unlock()
+	if repFail.Items[0].Short != 0 || repFail.Short != 0 {
+		t.Fatalf("failed Himalayas report = %+v (total %d), want Short=0", repFail.Items[0], repFail.Short)
+	}
+}
+
+// A non-windowed Adzuna board with Stats.Short > 0 carries the shortfall into
+// boardFetch.Short so reconcileBoard runs ReconcileShort and holds absent
+// postings across consecutive runs. A windowed Adzuna board (max_days_old) with
+// Stats.Short > 0 still takes ReconcileWindow with shortfall() == 0 and no
+// shortfall warning. A failed Adzuna board does not count Short in boardsReport.
+func TestAdzunaShortfallReconcilesShortAndWindowedStaysWindow(t *testing.T) {
+	l := newTestLedger(t)
+	b := sources.Board{ATS: posting.Adzuna, Token: "us", Company: "Adzuna"}
+	t0 := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	var all []posting.Posting
+	for i := 1; i <= 5; i++ {
+		p := posting.Posting{
+			Key:         posting.Key(fmt.Sprintf("%s%d", b.KeyPrefix(), 1000+i)),
+			ATS:         posting.Adzuna,
+			Company:     "Example Corp",
+			Title:       fmt.Sprintf("Engineer %d", i),
+			Description: fmt.Sprintf("Body %d.", i),
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, p)
+	}
+	warn := &bytes.Buffer{}
+	w := &wired{cfg: config.Default(), stateDir: t.TempDir(), led: l, warn: warn, live: &liveNote{}}
+
+	for day := 1; day <= 2; day++ {
+		at := t0.Add(time.Duration(day) * 24 * time.Hour)
+		w.mu.Lock()
+		w.fetches = nil
+		w.mu.Unlock()
+		w.noteBoardFetch(b, adzunaFetch(adzuna.Stats{Listed: 4, Matched: 5, Short: 1}))
+		rec, finish, err := w.runReconciler(nil, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := w.reconcileBoard(context.Background(), rec, b, all[:4], at)
+		finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !s.Mass || s.Dead != 0 {
+			t.Fatalf("day %d: non-windowed short Adzuna reconcile = %+v, want Mass=true Dead=0", day, s)
+		}
+		if st, _ := ledgerStatusOf(t, w, all[4].Key); st != posting.Live {
+			t.Fatalf("day %d: absent posting status = %s, want live (held)", day, st)
+		}
+	}
+	if !strings.Contains(warn.String(), "counted 1 job(s) it did not list") {
+		t.Fatalf("expected short-reconcile warning in log, got %q", warn.String())
+	}
+
+	// Read board keeps Short in boardsReport; failed board drops it.
+	repRead := &boardsReport{Items: []boardReport{{ATS: string(posting.Adzuna), Token: "us", Outcome: boardRead}}}
+	w.mu.Lock()
+	w.applyFetchesLocked(repRead)
+	w.mu.Unlock()
+	if repRead.Items[0].Short != 1 || repRead.Short != 1 {
+		t.Fatalf("read Adzuna report = %+v (total %d), want Short=1", repRead.Items[0], repRead.Short)
+	}
+	repFail := &boardsReport{Items: []boardReport{{ATS: string(posting.Adzuna), Token: "us", Outcome: boardFailed, Error: "search failed"}}}
+	w.mu.Lock()
+	w.applyFetchesLocked(repFail)
+	w.mu.Unlock()
+	if repFail.Items[0].Short != 0 || repFail.Short != 0 {
+		t.Fatalf("failed Adzuna report = %+v (total %d), want Short=0", repFail.Items[0], repFail.Short)
+	}
+
+	// Windowed Adzuna board with Short > 0 still takes ReconcileWindow and
+	// reports shortfall() == 0 with no shortfall warning.
+	bf := adzunaFetch(adzuna.Stats{Listed: 4, Matched: 5, Short: 1, Windowed: true})
+	if bf.Short != 1 || !bf.Windowed || bf.shortfall() != 0 {
+		t.Fatalf("windowed adzunaFetch = %+v, shortfall = %d", bf, bf.shortfall())
+	}
+	warn.Reset()
+	w.mu.Lock()
+	w.fetches = nil
+	w.mu.Unlock()
+	w.noteBoardFetch(b, bf)
+	at := t0.Add(72 * time.Hour)
+	rec, finish, err := w.runReconciler(nil, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := w.reconcileBoard(context.Background(), rec, b, all[:4], at)
+	finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Dead != 0 {
+		t.Fatalf("windowed Adzuna reconcile = %+v, want Dead=0", s)
+	}
+	if strings.Contains(warn.String(), "counted 1 job(s)") || strings.Contains(warn.String(), "listed 1 job(s) fewer") {
+		t.Fatalf("windowed Adzuna board should not warn about shortfall, got %q", warn.String())
 	}
 }

@@ -267,7 +267,7 @@ func (e *env) runBoardsFetch(b sources.Board, host, pageURL string, dryRun bool)
 	var adzStats *adzuna.Stats
 	switch b.ATS {
 	case posting.Himalayas:
-		src, err = himalayas.NewWith(doer, himalayas.Options{
+		src = himalayas.NewWith(doer, himalayas.Options{
 			APIKey: func(ctx context.Context) (string, error) {
 				return himalayasAPIKey(ctx, e.stderr)
 			},
