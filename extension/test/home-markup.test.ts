@@ -107,9 +107,73 @@ describe("Home tab states", () => {
     for (const tone of ["ok", "warn", "error"]) expect(html).toContain(`#status[data-tone="${tone}"]`);
   });
 
+  test("toast and basic-status are atomic polite live regions", () => {
+    const toastTag = html.match(/<[^>]*id="toast"[^>]*>/)?.[0] ?? "";
+    const basicStatusTag = html.match(/<[^>]*id="basic-status"[^>]*>/)?.[0] ?? "";
+    for (const tag of [toastTag, basicStatusTag]) {
+      expect(tag).toContain('role="status"');
+      expect(tag).toContain('aria-live="polite"');
+      expect(tag).toContain('aria-atomic="true"');
+    }
+  });
+
+  test("all 10 section cards use h2 headings without nested buttons", () => {
+    expect(html).toContain(".section-card-title h2 {");
+    const h2Titles = [...html.matchAll(/<h2 class="section-card-title"[^>]*>[\s\S]*?<\/h2>/g)];
+    const divTitles = [...html.matchAll(/<div class="section-card-title"[^>]*>([\s\S]*?)<\/div>/g)];
+    expect(h2Titles.length).toBe(5);
+    expect(divTitles.length).toBe(5);
+    expect(h2Titles.length + divTitles.length).toBe(10);
+    for (const m of divTitles) {
+      expect(m[1]).toMatch(/<h2\b[^>]*>[\s\S]*?<\/h2>/);
+    }
+    const allH2s = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/g)];
+    expect(allH2s.length).toBeGreaterThanOrEqual(10);
+    for (const h2 of allH2s) {
+      expect(h2[1]).not.toMatch(/<button\b/i);
+    }
+  });
+
+  test("every static decorative emoji in popup.html is hidden from assistive technology", () => {
+    const body = html.slice(html.indexOf("<body>"));
+    const emojiRe = /\p{Extended_Pictographic}/gu;
+    const allEmojis = body.match(emojiRe) ?? [];
+    expect(allEmojis.length).toBeGreaterThanOrEqual(7);
+    const hiddenEmojiContainers = [...body.matchAll(/<(span|div)\b[^>]*aria-hidden="true"[^>]*>([^<]*)<\/\1>/g)];
+    const hiddenEmojis = hiddenEmojiContainers.flatMap(m => m[2].match(emojiRe) ?? []);
+    expect(hiddenEmojis.length).toBe(allEmojis.length);
+  });
+
   test("focus is visible and colour tokens give readable text on the accent", () => {
     expect(html).toContain("button:focus-visible, summary:focus-visible");
     expect(html).toContain("--accent: #047857;"); // white text on it: 5.5:1
+  });
+
+  test("focus-visible styles cover all interactive controls without suppressing outlines", () => {
+    expect(html).not.toMatch(/outline\s*:\s*none/i);
+    const focusRule = /([^{}]*:focus-visible[^{}]*)\{([^}]*)\}/.exec(
+      html.slice(html.indexOf("button:focus-visible, summary:focus-visible"))
+    );
+    expect(focusRule).not.toBeNull();
+    const selectors = focusRule![1]!;
+    const declarations = focusRule![2]!;
+    for (const sel of ["button:focus-visible", "summary:focus-visible", "input:focus-visible", "textarea:focus-visible", "select:focus-visible", "a:focus-visible"]) {
+      expect(selectors).toContain(sel);
+    }
+    expect(declarations).toContain("outline: 2px solid var(--accent-text)");
+    expect(declarations).toContain("outline-offset: 2px");
+  });
+
+  test("focused input borders use high-contrast --accent-text instead of low-contrast --ok", () => {
+    const gridFocus = /\.grid input:focus,\s*\.grid select:focus\s*\{([^}]*)\}/.exec(html);
+    expect(gridFocus).not.toBeNull();
+    expect(gridFocus![1]).toContain("border-color: var(--accent-text)");
+    expect(gridFocus![1]).not.toContain("border-color: var(--ok)");
+
+    const searchFocus = /input\[type=search\]:focus\s*\{([^}]*)\}/.exec(html);
+    expect(searchFocus).not.toBeNull();
+    expect(searchFocus![1]).toContain("border-color: var(--accent-text)");
+    expect(searchFocus![1]).not.toContain("border-color: var(--ok)");
   });
 
   test("popup markup has no inline onclick (MV3 CSP drops it)", () => {
