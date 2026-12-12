@@ -243,12 +243,16 @@ func buildRelIndex(recs []*dupRec) relIndex {
 // conflict. Any other posting has none. skipped says the guard left some of
 // the lookup out: a wide index key, or a name related to more than
 // NearDupRelatedMaxNames employer names across both lookups, which then
-// returns no match at all. Every loop over keys and names is bounded before
-// its per-entry work: a's keys, at most NearDupRelatedMaxNames names a key,
-// one relatedCompany per name.
-func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
+// returns no match at all. stop, when non-nil, is checked during the scan; if
+// it returns true, relatedMatches halts promptly and reports cut=true. Every
+// loop over keys and names is bounded before its per-entry work: a's keys, at
+// most NearDupRelatedMaxNames names a key, one relatedCompany per name.
+func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex, stop func() bool) (out []dupMatch, capped, skipped, cut bool) {
 	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
-		return nil, false, false
+		return nil, false, false, false
+	}
+	if stop != nil && stop() {
+		return nil, false, false, true
 	}
 	type rankedMatch struct {
 		j    int
@@ -259,11 +263,19 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 	scan := func(keys []relKey) bool {
 		var passNames []string
 		for _, k := range keys {
+			if stop != nil && stop() {
+				cut = true
+				return true
+			}
 			if ix.wide[k] {
 				skipped = true
 				continue
 			}
 			for _, g := range ix.groups[k] {
+				if stop != nil && stop() {
+					cut = true
+					return true
+				}
 				if slices.Contains(passNames, g.name) {
 					continue
 				}
@@ -282,6 +294,10 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 					relNames = append(relNames, g.name)
 				}
 				for _, j := range g.idx {
+					if stop != nil && stop() {
+						cut = true
+						return true
+					}
 					if j >= i {
 						break
 					}
@@ -305,11 +321,17 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 		return false
 	}
 	if scan(relKeys(a.role, a.company, false)) {
-		return nil, false, true
+		if cut {
+			return nil, false, false, true
+		}
+		return nil, false, true, false
 	}
 	if a.cutOK {
 		if key := foldTitleText(a.rec.Posting.Title); key != "" && scan(relKeys(key, a.company, true)) {
-			return nil, false, true
+			if cut {
+				return nil, false, false, true
+			}
+			return nil, false, true, false
 		}
 	}
 	slices.SortFunc(matches, func(x, y rankedMatch) int {
@@ -324,13 +346,13 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 		capped = true
 	}
 	if len(matches) == 0 {
-		return nil, capped, skipped
+		return nil, capped, skipped, false
 	}
 	out = make([]dupMatch, len(matches))
 	for k, m := range matches {
 		out[k] = dupMatch{j: m.j}
 	}
-	return out, capped, skipped
+	return out, capped, skipped, false
 }
 
 // titleCutRunes is where a job board cuts the titles it serves, in runes,

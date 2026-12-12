@@ -151,6 +151,9 @@ func placeFitOf(b, e *placeParse) placeFit {
 	if sb.nothing() || se.nothing() {
 		return placeUnnamed
 	}
+	if bs, es := remoteScopeKey(b.loc.RemoteScope), remoteScopeKey(e.loc.RemoteScope); bs != "" && es != "" && bs != es {
+		return placeConflict
+	}
 	if len(sb.countries) > 0 || len(se.countries) > 0 {
 		if sb.unknownCountry || se.unknownCountry || !sharesCountry(sb.countries, se.countries) {
 			return placeConflict
@@ -167,9 +170,6 @@ func placeFitOf(b, e *placeParse) placeFit {
 		return placeConflict
 	}
 	if slices.Equal(kb, ke) {
-		if bs, es := remoteScopeKey(b.loc.RemoteScope), remoteScopeKey(e.loc.RemoteScope); bs != "" && es != "" && bs != es {
-			return placeConflict
-		}
 		// looseLocation differs only by its remote mark (or one side omits a remote scope).
 		return placeRemoteFlag
 	}
