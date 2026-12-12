@@ -1199,10 +1199,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			addDup(m)
 		}
 	}
-	// Text-first staffing-agency lookup: when a job-board subject has no same-
-	// or related-company duplicate yet, search the bounded (role, country)
-	// rare-shingle index over employer postings under unrelated company names.
-	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
+	// Text-first agency/template lookup: when a job-board subject has no same-
+	// or related-company duplicate or sibling yet, search the bounded
+	// (role, country) rare-shingle index over employer postings under unrelated
+	// company names. Unrelated-company matches are always recorded as
+	// non-terminal candidates (AnnDupCandidateOf), never terminal Duplicates.
+	if !haveDup && !haveSib && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
 		// Index preparation stops on a cancelled caller always, and on the
 		// stage deadline except for the newest posting, which keeps its
 		// deadline exemption (see decide's doc): its index work is bounded by
@@ -1215,6 +1217,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			return false
 		}
 		var tried map[int]bool
+		haveAgencyMatch := false
 		scoreAgency := func(cands []dupMatch, recordTried bool) bool {
 			for _, tm := range cands {
 				if tried[tm.j] {
@@ -1266,7 +1269,10 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					}
 					m.widen |= widenText
 				}
-				addDup(m)
+				haveAgencyMatch = true
+				if better(m, cand, haveCand) {
+					cand, haveCand = m, true
+				}
 			}
 			return true
 		}
@@ -1275,10 +1281,10 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			return false
 		}
 		// If the board posting wraps an employer posting past the 4 KiB window
-		// and the first-window pass yielded no duplicate, retry once over the
+		// and the first-window pass yielded no match, retry once over the
 		// bounded full text. Candidates the first pass already scored are left
 		// out before the candidate cap, so they cannot crowd out new ones.
-		if !haveDup && canRetry {
+		if !haveAgencyMatch && canRetry {
 			if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, tried), false) {
 				return false
 			}

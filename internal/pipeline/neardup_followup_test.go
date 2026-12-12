@@ -61,10 +61,13 @@ func TestNearDupConflictingWorkModesNeverFoldOnAnyPath(t *testing.T) {
 		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer - Onsite", "Austin, TX", jd, t0, posting.Digested)
 		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer - Remote", "Austin, TX", words("agencywrap", 80)+jd, t1, posting.Digested)
 		rep := annotate(t, l, t1, NearDupOptions{})
-		if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
-			t.Fatalf("agency copy with a conflicting work mode folded: %+v", rep)
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Candidates != 0 {
+			t.Fatalf("agency copy with a conflicting work mode matched: %+v", rep)
 		}
-		wantStatus(t, l, copyK, posting.Digested)
+		r := wantStatus(t, l, copyK, posting.Digested)
+		if r.Annotations[AnnDupCandidateOf] != "" {
+			t.Fatalf("unexpected candidate_of=%q", r.Annotations[AnnDupCandidateOf])
+		}
 	})
 }
 
@@ -77,10 +80,13 @@ func TestNearDupNewestAgencyCopyIsDecidedWhenTheDeadlineIsSpent(t *testing.T) {
 	own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
 	copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Austin, TX", words("agencywrap", 80)+jd, t1, posting.Live)
 	rep := annotate(t, l, t1, NearDupOptions{Deadline: time.Nanosecond})
-	if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+	if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Candidates != 1 {
 		t.Fatalf("newest agency copy was not decided past a spent deadline: %+v", rep)
 	}
-	wantDuplicate(t, l, copyK, own)
+	r := wantStatus(t, l, copyK, posting.Live)
+	if r.Annotations[AnnDupCandidateOf] != string(own) || r.Annotations[AnnDupContainment] != "1.00" {
+		t.Fatalf("annotations %v, want candidate_of=%q containment=1.00", r.Annotations, own)
+	}
 }
 
 // A board copy that embeds a short employer posting at the end of a long,
@@ -90,7 +96,7 @@ func TestNearDupAgencyRetryFindsPostingAfterLongWrapper(t *testing.T) {
 	jd := words("duty", 120)
 	// ~150 KiB, under NearDupFullTextMaxBytes. With this wrapper none of a
 	// single global bottom-16 falls in jd (checked against the code before
-	// per-window sampling, which left the copy unfolded).
+	// per-window sampling, which left the copy unmatched).
 	wrapper := words("wa", 18000)
 	if len(wrapper)+len(jd) > NearDupFullTextMaxBytes {
 		t.Fatalf("fixture %d bytes exceeds the full-text bound", len(wrapper)+len(jd))
@@ -99,8 +105,11 @@ func TestNearDupAgencyRetryFindsPostingAfterLongWrapper(t *testing.T) {
 	own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", jd, t0, posting.Digested)
 	copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Austin, TX", wrapper+jd, t1, posting.Digested)
 	rep := annotate(t, l, t1, NearDupOptions{Deadline: time.Minute})
-	if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+	if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Candidates != 1 {
 		t.Fatalf("employer posting after a long wrapper was not found: %+v", rep)
 	}
-	wantDuplicate(t, l, copyK, own)
+	r := wantStatus(t, l, copyK, posting.Digested)
+	if r.Annotations[AnnDupCandidateOf] != string(own) || r.Annotations[AnnDupContainment] != "1.00" {
+		t.Fatalf("annotations %v, want candidate_of=%q containment=1.00", r.Annotations, own)
+	}
 }
