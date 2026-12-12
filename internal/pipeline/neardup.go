@@ -968,7 +968,10 @@ type digestedCand struct {
 	haveCand bool
 	candJ    int
 	haveSib  bool
-	want     map[string]string
+	// keptSemantic: want carries the earlier semantic reading
+	// (keepSemanticReading), already counted in Candidates.
+	keptSemantic bool
+	want         map[string]string
 }
 
 type empVec struct {
@@ -1614,14 +1617,21 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	}
 	if !o.demoted && !digestedEmployer {
 		if digestedBoard {
+			kept := false
 			if !haveSib && !haveCand && d.opt.CachedVector != nil {
-				keepSemanticReading(want, a.rec.Annotations)
+				// A kept reading is the posting's candidate annotation after
+				// the run unless the semantic pass finishes and replaces or
+				// clears it (annotateDigestedSimilarity settles the count).
+				if kept = keepSemanticReading(want, a.rec.Annotations); kept {
+					rep.Candidates++
+				}
 			}
 			d.digested[i] = digestedCand{
-				haveCand: noted && dup.widen&(widenCompany|widenAgency) == 0 || (!haveSib && haveCand),
-				candJ:    cand.j,
-				haveSib:  haveSib,
-				want:     want,
+				haveCand:     noted && dup.widen&(widenCompany|widenAgency) == 0 || (!haveSib && haveCand),
+				candJ:        cand.j,
+				haveSib:      haveSib,
+				keptSemantic: kept,
+				want:         want,
 			}
 		}
 		o.event = annotationEvent(d.now, a, want)
@@ -1779,16 +1789,18 @@ func annotationEvent(now time.Time, a *dupRec, want map[string]string) *ledger.E
 // keepSemanticReading copies into want the digested job-board posting's
 // earlier semantic reading (a candidate with no shingle score, from
 // semanticCandidate: dup.candidate_of, dup.cosine, dup.veto), so a semantic
-// search that does not finish this run does not forget it.
-func keepSemanticReading(want, had map[string]string) {
+// search that does not finish this run does not forget it. It reports
+// whether there was one to keep.
+func keepSemanticReading(want, had map[string]string) bool {
 	if had[AnnDupCandidateOf] == "" || had[AnnDupScore] != "" || had[AnnDupSiblingOf] != "" {
-		return
+		return false
 	}
 	for _, k := range []string{AnnDupCandidateOf, AnnDupCosine, AnnDupVeto} {
 		if v := had[k]; v != "" {
 			want[k] = v
 		}
 	}
+	return true
 }
 
 // annotateDigestedSimilarity runs Phase 2 similarity for a non-demoted digested
@@ -1850,6 +1862,10 @@ func (d *nearDup) annotateDigestedSimilarity(i int) bool {
 		delete(want, AnnDupCandidateOf)
 		delete(want, AnnDupCosine)
 		delete(want, AnnDupVeto)
+		if dc.keptSemantic {
+			// The finished search, not the kept reading, is the annotation now.
+			d.rep.Candidates--
+		}
 		if found {
 			want[AnnDupCandidateOf] = string(d.recs[bestJ].rec.Key)
 			want[AnnDupCosine] = strconv.FormatFloat(bestCos, 'f', 3, 64)

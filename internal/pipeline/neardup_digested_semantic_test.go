@@ -419,7 +419,9 @@ func TestNearDupDigestedSemanticFindsEmployerSeenLater(t *testing.T) {
 
 // A semantic search that does not finish (the digested budget, or the stage
 // deadline, stops it) leaves the posting's earlier semantic reading as it was;
-// a finished search with no match clears it.
+// a finished search with no match clears it. Candidates counts the kept
+// reading (the annotation after the run), DigestedSemanticCandidates only a
+// new match.
 func TestNearDupDigestedSemanticUnfinishedSearchKeepsEarlierReading(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -457,8 +459,12 @@ func TestNearDupDigestedSemanticUnfinishedSearchKeepsEarlierReading(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rep.Partial != tc.wantPartial || rep.DigestedSemanticCandidates != 0 {
-				t.Fatalf("report %+v", rep)
+			wantCands := 0
+			if tc.wantKept {
+				wantCands = 1
+			}
+			if rep.Partial != tc.wantPartial || rep.DigestedSemanticCandidates != 0 || rep.Candidates != wantCands || rep.DigestedSimilarityRead != 0 {
+				t.Fatalf("report %+v, want Candidates %d", rep, wantCands)
 			}
 			got := rec(t, l, b).Annotations
 			for k, v := range earlier {
@@ -492,6 +498,9 @@ func TestNearDupDigestedSemanticNewMatchReplacesEarlierVeto(t *testing.T) {
 	}
 	rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{CachedVector: cached, DigestedSimilarityBudget: time.Minute})
 	got := rec(t, l, b).Annotations
+	if rep.Candidates != 1 || rep.DigestedSemanticCandidates != 1 {
+		t.Fatalf("a replaced reading counts once: report %+v", rep)
+	}
 	if got[AnnDupCandidateOf] != string(emp) || got[AnnDupCosine] != "1.000" || got[AnnDupVeto] != semantic.JobLexicalVeto("Unmatched A", "Role 1") || got[AnnDupScore] != "" {
 		t.Fatalf("annotations %v, report %+v", got, rep)
 	}
