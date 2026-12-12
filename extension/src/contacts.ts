@@ -1,7 +1,7 @@
 // Contact basics live in Jarvis, not in the answer bank. Fill resolves a known
 // autocomplete token or contact label here, in code. A field that still has no
 // match may ask the host to name one stored catalog key. Values are never logged.
-import type { Bank, FieldInfo } from "./types";
+import type { Answer, Bank, FieldInfo } from "./types";
 import { BASICS, basicsValues } from "./basics";
 import { classify } from "./classify";
 import { genericFollowUp, intentOf } from "./intents";
@@ -103,6 +103,23 @@ export function cityPlaces(bank: Bank, city: string): string[] {
     }
   }
   return [...out];
+}
+
+/**
+ * The owner's saved country from the answer bank, for disambiguating shared phone calling codes
+ * ("United States (+1)" vs "Canada (+1)"). Empty when none is saved.
+ */
+export function savedCountry(bank: Bank): string {
+  const idx = bankIndexFor(bank);
+  let best: Answer | null = null;
+  for (const i of idx.byContact.get("country") ?? []) {
+    const a = idx.answers[i]!;
+    if (a.sensitivity !== "standard") continue;
+    const v = a.value.find(x => x.trim() !== "")?.trim() ?? "";
+    if (!v || v.length > 80) continue;
+    if (!best || (a.updatedAt ?? "") > (best.updatedAt ?? "")) best = a;
+  }
+  return best?.value.find(x => x.trim() !== "")?.trim() ?? "";
 }
 
 /**
