@@ -6,6 +6,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -74,5 +75,44 @@ func TestTargetsLeaveEngineeringAndNeighboursOut(t *testing.T) {
 	labels["gh:a:bad"] = wa("yes", eval.EngineeringKept, 0)
 	if _, _, err := Targets(labels, nil, nil); err == nil {
 		t.Error("an engineering label with p_select 0 was accepted")
+	}
+}
+
+// Marks (saved, applied, hidden) on SelectedOnReading and EngineeringStratum
+// judgments must not re-admit them into the fit or inflate Saved/Hidden counts.
+func TestTargetsOverlaysIgnoreMarks(t *testing.T) {
+	t.Parallel()
+	wa := func(v, src string, p float64) eval.Entry {
+		return eval.Entry{Labels: map[string]string{eval.WouldApply: v}, Source: src, PSelect: p}
+	}
+	labels := map[posting.Key]eval.Entry{
+		"gh:a:wantsaved":  wa("yes", eval.CellTeacherWants, 0.4),
+		"gh:a:rejapplied": wa("no", eval.CellTeacherRejects, 0.4),
+		"gh:a:nearhidden": wa("maybe", eval.CellYesNeighbour, 0.3),
+		"gh:a:wskip":      wa(eval.Skip, eval.CellTeacherWants, 0.4),
+		"gh:a:engsaved":   wa("yes", eval.EngineeringKept, 0.1),
+		"gh:a:engapplied": wa("maybe", eval.EngineeringDropped, 0.1),
+		"gh:a:enghidden":  wa("no", eval.EngineeringKept, 0.1),
+		"gh:a:eskip":      wa(eval.Skip, eval.EngineeringDropped, 0.1),
+	}
+	m := map[posting.Key]marks.Mark{
+		"gh:a:wantsaved":  marks.Saved,
+		"gh:a:rejapplied": marks.Applied,
+		"gh:a:nearhidden": marks.Hidden,
+		"gh:a:wskip":      marks.Saved,
+		"gh:a:engsaved":   marks.Saved,
+		"gh:a:engapplied": marks.Applied,
+		"gh:a:enghidden":  marks.Hidden,
+		"gh:a:eskip":      marks.Hidden,
+	}
+	got, c, err := Targets(labels, nil, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Errorf("overlay judgments with marks entered targets: %+v", got)
+	}
+	if c.Selected != 3 || c.Engineering != 3 || c.Skipped != 2 || c.Saved != 0 || c.Hidden != 0 || c.Passed != 0 {
+		t.Errorf("counts %+v; want 3 selected, 3 engineering, 2 skipped, 0 saved/hidden/passed", c)
 	}
 }

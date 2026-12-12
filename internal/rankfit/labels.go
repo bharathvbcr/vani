@@ -150,8 +150,9 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 			passable[im.Key] = true
 		}
 	}
-	// excluded holds the keys whose judgment is kept out of the fit on purpose
-	// (the closed strata). No other signal may bring them back in as a pass.
+	// excluded holds keys kept out of the fit on purpose: overlay strata
+	// (eval.SelectedOnReading, eval.ClosedPrefix, eval.EngineeringStratum) and
+	// eval.Skip answers. Neither a mark nor an impression may bring them back in.
 	excluded := map[posting.Key]bool{}
 	scores := func(k posting.Key) *feedback.Scores {
 		if i, ok := scored[k]; ok {
@@ -205,13 +206,14 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 			t.Grade = GradeNo
 			c.No++
 		default: // eval.Skip
+			excluded[k] = true
 			c.Skipped++
 			continue
 		}
 		out[k] = t
 	}
 	for _, k := range slices.Sorted(maps.Keys(m)) {
-		if _, judged := out[k]; judged {
+		if _, judged := out[k]; judged || excluded[k] {
 			continue
 		}
 		switch m[k] {

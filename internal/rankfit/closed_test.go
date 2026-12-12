@@ -6,6 +6,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -86,5 +87,36 @@ func TestTargetsClosedJudgmentIsNotAPassedNegative(t *testing.T) {
 	}
 	if c.Passed != 1 || c.Closed != 2 || c.Skipped != 2 {
 		t.Errorf("counts %+v; want 1 passed, 2 closed, 2 skipped", c)
+	}
+}
+
+// Marks (saved, applied, hidden) on closed-stratum judgments must not re-admit
+// those postings into the fit or inflate Saved/Hidden counts.
+func TestTargetsClosedJudgmentsIgnoreMarks(t *testing.T) {
+	t.Parallel()
+	wa := func(v, src string, p float64) eval.Entry {
+		return eval.Entry{Labels: map[string]string{eval.WouldApply: v}, Source: src, PSelect: p}
+	}
+	labels := map[posting.Key]eval.Entry{
+		"gh:a:deadsaved":  wa("yes", eval.ClosedPrefix+"dead", 0.0004),
+		"gh:a:dupapplied": wa("maybe", eval.ClosedPrefix+"duplicate", 0.05),
+		"gh:a:deadhidden": wa("no", eval.ClosedPrefix+"dead", 0.0004),
+		"gh:a:deadskip":   wa(eval.Skip, eval.ClosedPrefix+"dead", 0.0004),
+	}
+	m := map[posting.Key]marks.Mark{
+		"gh:a:deadsaved":  marks.Saved,
+		"gh:a:dupapplied": marks.Applied,
+		"gh:a:deadhidden": marks.Hidden,
+		"gh:a:deadskip":   marks.Saved,
+	}
+	got, c, err := Targets(labels, nil, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Errorf("closed judgments with marks entered targets: %+v", got)
+	}
+	if c.Closed != 3 || c.Skipped != 1 || c.Saved != 0 || c.Hidden != 0 || c.Passed != 0 {
+		t.Errorf("counts %+v; want 3 closed, 1 skipped, 0 saved/hidden/passed", c)
 	}
 }
