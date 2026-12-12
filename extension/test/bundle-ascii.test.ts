@@ -16,12 +16,15 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // #149 measured 453.7 KB alone; the lane's merged features (#168 same-origin frames, #172, #195 submit
   // context) bring content.js to 461 KB minified. The a11y/popup lane (#47 modal controller, #58/#61 tooltip
   // focus and hover handling, #59 shared tokens, #191 picker) adds about 24 KB to content.js and 9 KB to
-  // popup.js in the integrated build (484.9 KB and 168.6 KB), so each ceiling keeps ~10 KB headroom.
-  "content.js": 495 * KB,
-  "popup.js": 178 * KB,
-  "background.js": 111 * KB,
+  // popup.js in the integrated build (484.9 KB and 168.6 KB). The fill lane (#152 contacts over AgentXPC and
+  // frame-error classification, #159 async submit confirmation, #102 popup contact concurrency) and the crawler
+  // lane then bring the integrated build to content.js 490.9 KB, popup.js 171.9 KB, background.js 120.2 KB
+  // (782.9 KB total), so each ceiling keeps ~10 KB headroom.
+  "content.js": 501 * KB,
+  "popup.js": 182 * KB,
+  "background.js": 130 * KB,
 };
-const TOTAL_BUDGET_BYTES = 784 * KB;
+const TOTAL_BUDGET_BYTES = 813 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [
