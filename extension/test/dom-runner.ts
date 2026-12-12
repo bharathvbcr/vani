@@ -2,7 +2,7 @@
 // test/dom.html. Writes PASS/FAIL lines into #results and sets document.title.
 import { MAX_LABEL, OWN_TEXT_SKIP, collectFields, ownText, readRefValue, sameValues, scanForm } from "../src/extract";
 import { beginFill, clearMarks, fillAll, fillRef, insertDraft, undoFill } from "../src/fill";
-import { auditForm } from "../src/formaudit";
+import { auditForm, noteFileChange } from "../src/formaudit";
 import { currentText, draftOffer, draftable, suggest } from "../src/suggest";
 import { readJobInfo } from "../src/jobinfo";
 import { scrapePageJobs } from "../src/scraper";
@@ -2043,6 +2043,217 @@ async function fillOwnTrustedEvents(): Promise<void> {
   }
 }
 
+async function platformAgnosticUploadWidgets(): Promise<void> {
+  const pdf = new TextEncoder().encode("%PDF-1.4\n%neutral test file\n%%EOF\n");
+  const resumeSource = async (): Promise<ResumeFetch> => ({ ok: true, name: "Resume_Test.pdf", bytes: pdf, pickedAt: "2026-12-09T12:00:00Z" });
+  const coverSource = async () => ({ ok: true as const, name: "Cover_Test.pdf", bytes: pdf, body: "", pickedAt: "2026-12-09T12:00:00Z", hasPDF: true });
+
+  // 1. Greenhouse fixture with real .visually-hidden CSS (1x1 clipped, display:none, visibility:hidden)
+  {
+    const frame = document.createElement("iframe");
+    frame.style.cssText = "width:900px;height:600px";
+    const loaded = frameLoaded(frame);
+    const html = await (await fetch("fixtures/greenhouse-anthropic-2026-10.html")).text();
+    frame.srcdoc = `<!doctype html><meta charset=utf-8><style>
+      .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    </style><body>${html}</body>`;
+    document.body.append(frame);
+    await loaded;
+    const d = loadedDocument(frame);
+    if (d) {
+      const inp = d.getElementById("resume") as HTMLInputElement;
+      for (const [mode, apply] of [
+        ["visually-hidden CSS", () => { inp.style.cssText = ""; }],
+        ["display:none", () => { inp.style.cssText = "display:none"; }],
+        ["visibility:hidden", () => { inp.style.cssText = "visibility:hidden"; }],
+        ["aria-hidden + tabindex=-1", () => { inp.style.cssText = "display:none"; inp.setAttribute("aria-hidden", "true"); inp.tabIndex = -1; }],
+      ] as const) {
+        apply();
+        const refs = scanForm(d).refs;
+        const found = refs.find(r => r.els[0] === inp);
+        check(`upload widgets (Greenhouse ${mode}): #resume scanned as file labelled Resume/CV`,
+          found?.info.kind === "file" && found.info.label === "Resume/CV", JSON.stringify(found?.info));
+      }
+      inp.style.cssText = "display:none";
+      const out = await fillAll(scanForm(d).refs, emptyBank(), "job-boards.greenhouse.io", { resume: resumeSource });
+      const group = inp.closest<HTMLElement>("[role=group]");
+      check("upload widgets (Greenhouse hidden): attachResume attaches PDF and outlines visible group",
+        inp.files?.length === 1 && out.some(o => o.label === "Resume/CV" && o.filled) && group?.getAttribute("data-vani-fill") === "review",
+        `${inp.files?.length} ${group?.getAttribute("data-vani-fill")}`);
+    } else {
+      check("upload widgets (Greenhouse): iframe loaded", false);
+    }
+    frame.remove();
+  }
+
+  // 2. Ashby, Lever, iCIMS, SuccessFactors + auditForm + autofill parser exclusion + negative guardrails
+  const box = document.createElement("div");
+  box.id = "ats-uploads";
+  box.innerHTML = `
+    <style>
+      #ats-uploads .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+      #ats-uploads .dropzone { border: 1px dashed #666; padding: 12px; margin: 6px 0; }
+    </style>
+    <div id="ashby-section">
+      <div class="field">
+        <div class="label">Autofill from resume</div>
+        <div class="dropzone" id="ashby-autofill-box" role="button" tabindex="0">
+          Drag and drop your resume here to autofill
+          <input id="ashby-autofill" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+      <div class="field">
+        <div class="label">Resume</div>
+        <div class="ashby-upload-widget" id="ashby-resume-box">
+          <button type="button">Upload File</button>
+          <input id="ashby-resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+      <div class="field">
+        <div class="label">Cover Letter</div>
+        <div class="dropzone" id="ashby-cover-box" role="button" tabindex="0">
+          Drag and drop your cover letter here
+          <input id="ashby-cover" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+    </div>
+    <div id="lever-section">
+      <div class="field">
+        <a class="application-file-input" id="lever-resume-box" href="#">
+          <span>Attach Resume/CV</span>
+          <input id="lever-resume" name="resume" type="file" required style="visibility:hidden">
+        </a>
+      </div>
+      <div class="field">
+        <label class="lever-portfolio-btn" id="lever-portfolio-box">
+          Attach Portfolio
+          <input id="lever-portfolio" name="portfolio" type="file" required style="display:none">
+        </label>
+      </div>
+    </div>
+    <div id="icims-section">
+      <div class="field">
+        <label for="icims-resume" id="icims-resume-label">Resume</label>
+        <div class="icims-upload" id="icims-resume-box">
+          <button type="button">Upload from Computer</button>
+          <input id="icims-resume" type="file" required style="visibility:hidden">
+        </div>
+      </div>
+    </div>
+    <div id="sf-section">
+      <div class="field">
+        <div class="label">Resume / CV</div>
+        <div class="sf-upload" id="sf-resume-box">
+          <button type="button" aria-label="Upload Resume">Browse</button>
+          <input id="sf-resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+    </div>
+    <!-- Negative cases: must NEVER be scanned or flagged by auditForm -->
+    <div id="closed-modal" style="display:none">
+      <div class="field"><div class="label">Resume</div><button type="button">Upload</button><input id="neg-modal" type="file" required style="display:none"></div>
+    </div>
+    <div id="inactive-tab" role="tabpanel" hidden>
+      <div class="field"><div class="label">Resume</div><button type="button">Upload</button><input id="neg-tab" type="file" required style="display:none"></div>
+    </div>
+    <div id="vis-hidden-sec" style="visibility:hidden">
+      <div class="field"><div class="label">Resume</div><button type="button">Upload</button><input id="neg-vishid" type="file" required style="visibility:hidden"></div>
+    </div>
+    <div id="aria-hidden-sec" aria-hidden="true">
+      <div class="field"><div class="label">Resume</div><button type="button">Upload</button><input id="neg-aria" type="file" required class="sr-only"></div>
+    </div>
+    <div id="inert-sec" inert>
+      <div class="field"><div class="label">Resume</div><button type="button">Upload</button><input id="neg-inert" type="file" required style="display:none"></div>
+    </div>
+    <fieldset id="disabled-fs" disabled>
+      <div class="field"><div class="label">Resume</div><button type="button">Upload</button><input id="neg-fs" type="file" required style="display:none"></div>
+    </fieldset>
+    <div id="disabled-input-wrap">
+      <div class="field"><div class="label">Resume</div><button type="button">Upload</button><input id="neg-disabled" type="file" required disabled style="display:none"></div>
+    </div>
+    <div id="multi-file-wrap">
+      <div><button type="button">Upload</button><input id="multi-ok" type="file" style="display:none"></div>
+      <input id="neg-sibling" type="file" required style="display:none">
+    </div>
+    <form id="form-boundary-wrap">
+      <button type="button">Upload</button>
+      <input id="neg-form" type="file" required style="display:none">
+    </form>
+  `;
+  document.body.append(box);
+
+  try {
+    const refs = scanForm(box).refs;
+    const ids = refs.map(r => r.els[0]!.id);
+    for (const want of ["ashby-resume", "ashby-cover", "lever-resume", "lever-portfolio", "icims-resume", "sf-resume"]) {
+      check(`upload widgets: ${want} is discovered by scanForm`, ids.includes(want), ids.join(","));
+    }
+    for (const ban of ["neg-modal", "neg-tab", "neg-vishid", "neg-aria", "neg-inert", "neg-fs", "neg-disabled", "neg-sibling", "neg-form"]) {
+      check(`upload widgets: ${ban} is excluded from scanForm`, !ids.includes(ban), ids.join(","));
+    }
+
+    // Strict capture mode must not surface display:none / visibility:hidden file inputs
+    const strictIds = scanForm(box, { strict: true }).refs.map(r => r.els[0]!.id);
+    check("upload widgets: capture mode (strict:true) still excludes hidden file inputs",
+      !strictIds.includes("ashby-resume") && !strictIds.includes("lever-resume") && !strictIds.includes("sf-resume"),
+      strictIds.join(","));
+
+    // Pre-fill auditForm flags all required hidden file inputs as unattached_file, with zero false positives from negative cases
+    const beforeAudit = auditForm(refs);
+    const unattachedIds = beforeAudit.missed.filter(m => m.reason === "unattached_file").map(m => refs[m.refIndex]!.els[0]!.id).sort();
+    check("upload widgets: auditForm flags required hidden file inputs as unattached_file",
+      JSON.stringify(unattachedIds) === JSON.stringify(["ashby-resume", "icims-resume", "lever-portfolio", "lever-resume", "sf-resume"]),
+      JSON.stringify(unattachedIds));
+
+    // Fill attaches resume & cover letter, outlines visible widget containers (not hidden inputs), and never touches autofill or portfolio
+    await fillAll(refs, emptyBank(), "jobs.ashbyhq.com", { resume: resumeSource, cover: coverSource });
+    const autofillInp = q<HTMLInputElement>(box, "#ashby-autofill");
+    const ashbyRes = q<HTMLInputElement>(box, "#ashby-resume");
+    const ashbyCov = q<HTMLInputElement>(box, "#ashby-cover");
+    const leverRes = q<HTMLInputElement>(box, "#lever-resume");
+    const leverPort = q<HTMLInputElement>(box, "#lever-portfolio");
+    const icimsRes = q<HTMLInputElement>(box, "#icims-resume");
+    const sfRes = q<HTMLInputElement>(box, "#sf-resume");
+
+    check("upload widgets: autofill-from-resume and portfolio inputs are never given the resume",
+      autofillInp.files?.length === 0 && leverPort.files?.length === 0,
+      `autofill=${autofillInp.files?.length} portfolio=${leverPort.files?.length}`);
+    check("upload widgets: resume and cover letter attached across Ashby, Lever, iCIMS, SuccessFactors",
+      ashbyRes.files?.length === 1 && ashbyCov.files?.length === 1 && leverRes.files?.length === 1 && icimsRes.files?.length === 1 && sfRes.files?.length === 1,
+      JSON.stringify([ashbyRes.files?.length, ashbyCov.files?.length, leverRes.files?.length, icimsRes.files?.length, sfRes.files?.length]));
+    check("upload widgets: fill highlighter outlines visible upload containers, not invisible inputs",
+      q<HTMLElement>(box, "#ashby-resume-box").getAttribute("data-vani-fill") === "review" &&
+      q<HTMLElement>(box, "#ashby-cover-box").getAttribute("data-vani-fill") === "review" &&
+      q<HTMLElement>(box, "#lever-resume-box").getAttribute("data-vani-fill") === "review" &&
+      q<HTMLElement>(box, "#sf-resume-box").getAttribute("data-vani-fill") === "review" &&
+      !ashbyRes.hasAttribute("data-vani-fill") && !leverRes.hasAttribute("data-vani-fill") && !sfRes.hasAttribute("data-vani-fill"),
+      JSON.stringify([
+        q<HTMLElement>(box, "#ashby-resume-box").getAttribute("data-vani-fill"),
+        q<HTMLElement>(box, "#lever-resume-box").getAttribute("data-vani-fill"),
+        q<HTMLElement>(box, "#sf-resume-box").getAttribute("data-vani-fill"),
+      ]));
+
+    // After attachResume, only lever-portfolio remains unattached; after trusted user file change, it clears too
+    const midAudit = auditForm(refs);
+    const midIds = midAudit.missed.filter(m => m.reason === "unattached_file").map(m => refs[m.refIndex]!.els[0]!.id);
+    check("upload widgets: auditForm clears unattached_file for attached resumes",
+      JSON.stringify(midIds) === JSON.stringify(["lever-portfolio"]), JSON.stringify(midIds));
+
+    const dt = new DataTransfer();
+    dt.items.add(new File([pdf], "Portfolio_Test.pdf", { type: "application/pdf" }));
+    leverPort.files = dt.files;
+    noteFileChange({ target: leverPort, isTrusted: true } as unknown as Event);
+    leverPort.files = new DataTransfer().files; // simulate widget clearing the input after upload
+    const afterAudit = auditForm(refs);
+    check("upload widgets: auditForm clears unattached_file after trusted user file change",
+      !afterAudit.fileMissing && afterAudit.missed.filter(m => m.reason === "unattached_file").length === 0,
+      JSON.stringify(afterAudit.missed));
+  } finally {
+    clearMarks(box);
+    box.remove();
+  }
+}
+
 async function main(): Promise<void> {
   for (const [name, fn] of [
     ["resume attach", resumeAttach],
@@ -2082,6 +2293,7 @@ async function main(): Promise<void> {
     ["fill's own trusted events", fillOwnTrustedEvents],
     ["dependent fields", dependentFields],
     ["dependent fields in a shadow root", dependentFieldsInShadow],
+    ["platform-agnostic upload widgets", platformAgnosticUploadWidgets],
   ] as const) {
     try { await fn(); } catch (e) { check(`${name} crashed`, false, e instanceof Error ? `${e.message}\n${e.stack}` : String(e)); }
   }
