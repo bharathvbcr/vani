@@ -219,7 +219,7 @@ func oracleFetch(st oraclehcm.Stats) boardFetch {
 }
 
 func ripplingFetch(st rippling.Stats) boardFetch {
-	return boardFetch{Deferred: st.Deferred, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered}
+	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered}
 }
 
 func workableFetch(st workable.Stats) boardFetch {
