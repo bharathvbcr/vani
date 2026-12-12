@@ -126,6 +126,45 @@ func TestHiddenLocationFallsThrough(t *testing.T) {
 	}
 }
 
+func TestLocationsPreserveAllVisibleAndCollapsedPlaces(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rows   string
+		detail string
+		want   string
+	}{
+		"multiple non-hidden locations skip hidden and deduplicate": {
+			rows:   job("ABC"),
+			detail: `{"shortcode":"ABC","title":"T","locations":[{"city":"Secret","country":"France","hidden":true},{"city":"Paris","region":"Île-de-France","country":"France","hidden":false},{"city":"New York","region":"NY","country":"United States","hidden":false},{"city":"paris","region":"île-de-france","country":"france","hidden":false}]}`,
+			want:   "Paris, Île-de-France, France; New York, NY, United States",
+		},
+		"empty detail falls back to list and collapsed rows": {
+			rows:   job("ABC") + "," + strings.Replace(job("ABC"), `"country":"France"`, `"country":"United States"`, 1) + "," + strings.Replace(job("ABC"), `"city":"List city"`, `"city":"list city"`, 1),
+			detail: `{"shortcode":"ABC","title":"T","locations":[{"city":"Secret","hidden":true}]}`,
+			want:   "List city, France; List city, United States",
+		},
+		"detail overlapping collapsed widget row deduplicates": {
+			rows:   job("ABC") + "," + strings.Replace(job("ABC"), `"country":"France"`, `"country":"United States"`, 1),
+			detail: `{"shortcode":"ABC","title":"T","locations":[{"city":"List city","country":"United States","hidden":false}]}`,
+			want:   "List city, United States",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := map[string]srctest.Reply{
+				listURL:          {Status: 200, Body: []byte(widget(tc.rows))},
+				detailURL("ABC"): {Status: 200, Body: []byte(tc.detail)},
+			}
+			s, _ := newSource(r)
+			got, err := s.List(context.Background(), board)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("got %+v, err %v", got, err)
+			}
+			if got[0].Location != tc.want {
+				t.Fatalf("location %q, want %q", got[0].Location, tc.want)
+			}
+		})
+	}
+}
+
 func TestEmptyBoardIsValid(t *testing.T) {
 	body := `{"name":"HF","jobs":[]}`
 	s, _ := newSource(map[string]srctest.Reply{listURL: {Status: 200, Body: []byte(body)}})
