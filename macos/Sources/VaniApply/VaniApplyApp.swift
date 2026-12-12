@@ -91,6 +91,7 @@ struct ContentView: View {
                         Spacer()
                         Image(systemName: badge.symbol).foregroundStyle(badge.color)
                             .help(badge.help)
+                            .accessibilityLabel(badge.help)
                     }
                 }
                 .tag(s)

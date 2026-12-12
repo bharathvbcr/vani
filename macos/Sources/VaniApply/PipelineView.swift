@@ -483,6 +483,7 @@ private struct ErrorBanner: View {
             .buttonStyle(.borderless)
             .controlSize(.small)
             .help("Copy error details to clipboard")
+            .accessibilityLabel(copied ? "Copied error details" : "Copy error details")
         }
         .padding(10)
         .background(.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))

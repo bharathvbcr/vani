@@ -115,6 +115,7 @@ struct DuplicatesSheet: View {
                 Toggle("", isOn: Binding(get: { ch.selected }, set: { v in mutate(c) { $0.selected = v } }))
                     .labelsHidden()
                     .disabled(blockedReason != nil)
+                    .accessibilityLabel("Merge \(c.keys.joined(separator: ", "))")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(c.keys.joined(separator: "  ·  ")).font(.body)
                     Text(c.reasons.joined(separator: "; ")).font(.caption).foregroundStyle(.secondary)
