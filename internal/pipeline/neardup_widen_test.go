@@ -573,6 +573,10 @@ func TestBoardPlaceFitWrittenAnotherWay(t *testing.T) {
 		{"Rochester, New York (NY) (HQ)", "New York, NY", false},
 		{"Buffalo, NY", "Buffalo, New York (NY)", true},
 		{"Albany, NY", "Albany, New York, NY", true},
+		// A hyphenated code area that names another city past the state code
+		// does not let the repeated state name stand for New York City.
+		{"New York, NY", "NY-Buffalo-New York; Austin, TX", false},
+		{"NY-Buffalo-New York; Austin, TX", "New York, NY", false},
 		// The state-name exception belongs to its state: a New York in another
 		// state does not take it, even when another place of both sides fits.
 		{"New York, TX; Austin, TX", "United States - NY New York; Austin, TX", false},

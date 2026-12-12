@@ -486,9 +486,9 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 	t.Run("differing title, location, or description fails closed without carryover", func(t *testing.T) {
 		base := neardupTestJD("")
 		for _, tc := range []struct {
-			name                          string
-			copyTitle, copyLoc, copyDesc  string
-			survTitle, survLoc, survDesc  string
+			name                         string
+			copyTitle, copyLoc, copyDesc string
+			survTitle, survLoc, survDesc string
 		}{
 			{"different description", "Senior ML Engineer", "Remote", base + " Apply via Dice today.", "Senior ML Engineer", "Remote", base},
 			{"different title", "URGENT: Senior ML Engineer", "Remote", base, "Senior ML Engineer", "Remote", base},
@@ -1026,9 +1026,9 @@ func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
 	jd := ndWords("duty", 100)
 
 	const (
-		jbKey    posting.Key = "pg:www-linkedin-com-scrape:1"
-		empOld   posting.Key = "gh:acme:1"
-		empRep   posting.Key = "gh:acme:8"
+		jbKey  posting.Key = "pg:www-linkedin-com-scrape:1"
+		empOld posting.Key = "gh:acme:1"
+		empRep posting.Key = "gh:acme:8"
 	)
 	empRepPost := posting.Posting{Key: empRep, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: jd}
 	empOldPost := posting.Posting{Key: empOld, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: jd}

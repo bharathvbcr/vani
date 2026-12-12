@@ -354,6 +354,19 @@ func placeNamesDistinctCity(p location.Place, pState, stateName string) bool {
 		return false
 	}
 	if p.State == "" && isHyphenCodeArea(p.Area, pState) {
+		// "US-NY-New York" names no city past its country, state code and
+		// state name; "NY-Buffalo-New York" names Buffalo.
+		code := strings.ToLower(pState)
+		for _, tok := range strings.Split(p.Area, "-") {
+			norm := location.NormArea(tok)
+			if norm == "" || norm == stateName || norm == code {
+				continue
+			}
+			if _, ok := location.CanonicalCountry(tok); ok {
+				continue
+			}
+			return true
+		}
 		return false
 	}
 	if strings.Contains(p.Area, ",") {
