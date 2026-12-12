@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
@@ -30,11 +31,35 @@ const (
 // closed.
 type Scrubber struct {
 	ownerRE *regexp.Regexp
-	// terms holds the owner strings in ownerRE's alternation order (longest
-	// first), so a match rejected at a word edge can retry the shorter terms
-	// that start at the same position.
-	terms    []string
+	// byRunes indexes the owner strings by rune count and then by foldKey, and
+	// runeLens lists those counts longest first, so a match rejected at a word
+	// edge can retry the shorter owner strings that start at the same position
+	// with one walk of the rejected match and one lookup per shorter length,
+	// whatever the number of owner strings.
+	byRunes  map[int]map[string]struct{}
+	runeLens []int
 	overflow bool
+}
+
+// ownerFoldRune maps r to the smallest rune of its unicode.SimpleFold orbit, so two
+// strings are equal under strings.EqualFold (and (?i)) exactly when their
+// foldKey bytes are equal.
+func ownerFoldRune(r rune) rune {
+	m := r
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		if f < m {
+			m = f
+		}
+	}
+	return m
+}
+
+// foldKey appends the case-folded key of s to b.
+func foldKey(b []byte, s string) []byte {
+	for _, r := range s {
+		b = utf8.AppendRune(b, ownerFoldRune(r))
+	}
+	return b
 }
 
 func isASCIILetter(b byte) bool {
@@ -100,7 +125,18 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 	for i, s := range keep {
 		parts[i] = regexp.QuoteMeta(s)
 	}
-	return &Scrubber{ownerRE: regexp.MustCompile(`(?i)` + strings.Join(parts, "|")), terms: keep}
+	byRunes := map[int]map[string]struct{}{}
+	var runeLens []int
+	for _, s := range keep {
+		n := utf8.RuneCountInString(s)
+		if byRunes[n] == nil {
+			byRunes[n] = map[string]struct{}{}
+			runeLens = append(runeLens, n)
+		}
+		byRunes[n][string(foldKey(nil, s))] = struct{}{}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(runeLens)))
+	return &Scrubber{ownerRE: regexp.MustCompile(`(?i)` + strings.Join(parts, "|")), byRunes: byRunes, runeLens: runeLens}
 }
 
 // NewFailClosedScrubber returns a Scrubber that always operates in fail-closed
@@ -177,25 +213,39 @@ func inOwnerWord(text string, start, end int) bool {
 
 // shorterOwnerAt returns the end of the longest owner string, shorter than the
 // rejected match text[start:rejected], that matches case-insensitively at start
-// and is not inside a longer word; -1 when there is none. Terms are compared
-// rune by rune with strings.EqualFold, the same simple folding (?i) uses.
+// and is not inside a longer word; -1 when there is none. (?i) folds rune for
+// rune, so such a string ends at a rune boundary inside the rejected match: the
+// match (at most maxOwnerScrubRunes runes) is walked once, and each shorter
+// owner-string length costs one map lookup of the folded prefix. The work is
+// bounded by the rejected match, not by the number of owner strings.
 func (s *Scrubber) shorterOwnerAt(text string, start, rejected int) int {
-	best := -1
-	for _, term := range s.terms {
-		n := utf8.RuneCountInString(term)
-		end := start
-		for i := 0; i < n && end < len(text); i++ {
-			_, size := utf8.DecodeRuneInString(text[end:])
-			end += size
-		}
-		if end >= rejected || end <= best || !strings.EqualFold(text[start:end], term) {
+	var endsBuf, keyEndsBuf [maxOwnerScrubRunes + 1]int
+	var keyBuf [4 * maxOwnerScrubRunes]byte
+	ends := append(endsBuf[:0], start)
+	keyEnds := append(keyEndsBuf[:0], 0)
+	key := keyBuf[:0]
+	for end := start; end < rejected && len(ends) <= maxOwnerScrubRunes; {
+		r, size := utf8.DecodeRuneInString(text[end:])
+		end += size
+		key = utf8.AppendRune(key, ownerFoldRune(r))
+		ends = append(ends, end)
+		keyEnds = append(keyEnds, len(key))
+	}
+	// ends[k] and keyEnds[k] are the text and key offsets after k runes; the
+	// last entry is the rejected end itself, so only k < len(ends)-1 is shorter.
+	for _, n := range s.runeLens {
+		if n >= len(ends)-1 {
 			continue
 		}
-		if !inOwnerWord(text, start, end) {
-			best = end
+		end := ends[n]
+		if inOwnerWord(text, start, end) {
+			continue
+		}
+		if _, ok := s.byRunes[n][string(key[:keyEnds[n]])]; ok {
+			return end
 		}
 	}
-	return best
+	return -1
 }
 
 // replaceOwner replaces every ownerMatches match with RedactedMask.
