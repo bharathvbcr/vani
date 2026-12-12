@@ -49,7 +49,7 @@ func TestRunBoardsAgeWithTheConfigsLiveness(t *testing.T) {
 	l := newTestLedger(t)
 	k := posting.Key("gh:snap:1")
 	p := posting.Posting{Key: k, ATS: posting.Greenhouse, Company: "Snap", Title: "T", Description: "Body."}
-	first := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	first := time.Now().UTC().Truncate(time.Second).Add(-24 * time.Hour)
 	stamp := first.Format(time.RFC3339Nano)
 	for _, e := range []ledger.Event{
 		{V: ledger.SchemaVersion, At: first.Add(-24 * time.Hour), Key: k, Status: posting.Live, Posting: &p},

@@ -412,7 +412,7 @@ func TestReadBoardsGoneAdapterStickyAndRecoveryEndToEnd(t *testing.T) {
 	e := &env{stateDir: state}
 	future := time.Now().Add(boardStaleAfter + time.Hour)
 	lines := strings.Join(boardHealthLines(e.boardHealthFacet(cfg, future), future), "\n")
-	if !strings.Contains(lines, "the ATS no longer has this board") || !strings.Contains(lines, "vani watchlist remove --ats gh --token gonecorp") {
+	if !strings.Contains(lines, "the ATS no longer has this board") || !strings.Contains(lines, goneAdvice("gh", "gonecorp")) {
 		t.Fatalf("status missing goneAdvice:\n%s", lines)
 	}
 
@@ -467,21 +467,26 @@ func TestReadBoardsAppleAndPageWithInjectedDoer(t *testing.T) {
 		t.Fatalf("items = %+v", w.boards.Items)
 	}
 
-	// With pageSourceFn: custom page source is wired and stopped.
+	// With pageSourceFn: custom page source receives the injected Doer and is stopped.
 	stopped := false
+	var gotDoer egress.Doer
 	w2 := &wired{
 		cfg:      cfg,
 		stateDir: t.TempDir(),
 		led:      l,
 		warn:     &bytes.Buffer{},
 		live:     &liveNote{},
-		pageSourceFn: func(_ context.Context, _ egress.Doer) (sources.Source, func(), error) {
+		pageSourceFn: func(_ context.Context, doer egress.Doer) (sources.Source, func(), error) {
+			gotDoer = doer
 			return stubSource{ats: posting.Page}, func() { stopped = true }, nil
 		},
 	}
 	w2.watch(cfg.Watchlist, time.Now())
 	if _, err := w2.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
 		t.Fatal(err)
+	}
+	if gotDoer != d {
+		t.Fatalf("pageSourceFn received doer %T, want injected srctest.Doer", gotDoer)
 	}
 	if !stopped {
 		t.Fatal("pageSourceFn stop callback was not called")

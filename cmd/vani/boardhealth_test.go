@@ -368,8 +368,23 @@ func TestBoardHealthStickyGoneSurvivesTransientFailuresAndClearsOnGoodRead(t *te
 		t.Fatalf("stale = %+v, want boardGone() == true", facet.Stale)
 	}
 	lines := strings.Join(boardHealthLines(facet, bhNow), "\n")
-	if !strings.Contains(lines, "the ATS no longer has this board") || !strings.Contains(lines, "vani watchlist remove --ats gh --token moved") {
+	if !strings.Contains(lines, "the ATS no longer has this board") || !strings.Contains(lines, goneAdvice("gh", "moved")) {
 		t.Fatalf("status missing goneAdvice after transient failures:\n%s", lines)
+	}
+
+	// Pre-upgrade health record (ErrBoardNotFound without GoneSince) followed by
+	// a transient failure preserves sticky GoneSince.
+	legacyGone := boardHealthRec{
+		LastOK:    t0,
+		LastTried: goneAt,
+		FailSince: goneAt,
+		Fails:     1,
+		Outcome:   boardFailed,
+		LastError: notFound.Error,
+	}
+	migrated := applyAttempt(legacyGone, transient[0], goneAt.Add(time.Hour), false)
+	if !migrated.GoneSince.Equal(goneAt) {
+		t.Fatalf("pre-upgrade gone record lost gone state on transient failure: %+v", migrated)
 	}
 
 	// Clock skew past pipeline.MaxStampAhead clamps GoneSince to at (stays non-zero).
@@ -507,11 +522,12 @@ func TestBoardHealthStatusDerivesEmptyFromHealthAcrossScopedRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// health.json: boardA has an active zero-listing streak (ZeroReads: 1),
-	// boardB lists postings (ZeroReads: 0), boardFuture has a far-future
-	// ZeroSince past MaxStampAhead (must be sanitized and excluded).
+	// health.json: boardA meets both zero-listing (ZeroReads >= 2, span >= 48h)
+	// and empty-board candidate criteria so both candidate paths are active
+	// simultaneously; boardB lists postings (ZeroReads: 0); boardFuture has a
+	// far-future ZeroSince past MaxStampAhead (must be sanitized and excluded).
 	doc := boardHealthDoc{Version: boardHealthVersion, Updated: bhNow, Boards: map[string]boardHealthRec{
-		boardHealthKey("gh", "alpha"):  {LastOK: bhNow.Add(-12 * time.Hour), Outcome: boardRead, ZeroSince: bhNow.Add(-12 * time.Hour), ZeroReads: 1},
+		boardHealthKey("gh", "alpha"):  {LastOK: bhNow, Outcome: boardRead, ZeroSince: bhNow.Add(-50 * time.Hour), ZeroReads: 2},
 		boardHealthKey("gh", "beta"):   {LastOK: bhNow, Outcome: boardRead},
 		boardHealthKey("gh", "future"): {LastOK: bhNow, Outcome: boardRead, ZeroSince: bhNow.Add(pipeline.MaxStampAhead + 24*time.Hour), ZeroReads: 5},
 	}}
@@ -555,6 +571,37 @@ func TestBoardHealthStatusDerivesEmptyFromHealthAcrossScopedRuns(t *testing.T) {
 	f2 := e.boardHealthFacetFrom(cfg, bhNow, &foldedLedger{recs: snap.Records})
 	if reads != 1 || f2.EmptyCount != 1 || len(f2.Empty) != 1 || f2.Empty[0].Token != "alpha" {
 		t.Fatalf("pre-folded: reads=%d Empty=%+v EmptyCount=%d", reads, f2.Empty, f2.EmptyCount)
+	}
+
+	// Unreadable ledger surfaces EmptyNote even when there are no zero-listing candidates.
+	onlyEmptyDoc := boardHealthDoc{Version: boardHealthVersion, Updated: bhNow, Boards: map[string]boardHealthRec{
+		boardHealthKey("gh", "alpha"): {LastOK: bhNow, Outcome: boardRead, ZeroSince: bhNow.Add(-1 * time.Hour), ZeroReads: 1},
+	}}
+	if err := saveBoardHealth(boardHealthPath(state), onlyEmptyDoc); err != nil {
+		t.Fatal(err)
+	}
+	fErr := e.boardHealthFacetFrom(cfg, bhNow, &foldedLedger{why: "ledger corrupt"})
+	if !strings.Contains(fErr.EmptyNote, "ledger corrupt") {
+		t.Fatalf("expected EmptyNote on unreadable ledger, got: %+v", fErr)
+	}
+	if lines := strings.Join(boardHealthLines(fErr, bhNow), "\n"); !strings.Contains(lines, "ledger corrupt") {
+		t.Fatalf("boardHealthLines omitted EmptyNote:\n%s", lines)
+	}
+
+	// Future-skewed duplicate legacy key does not displace a valid duplicate when loaded at bhNow.
+	skewDup := boardHealthDoc{Version: boardHealthVersion, Updated: bhNow, Boards: map[string]boardHealthRec{
+		"gh:Alpha": {LastOK: bhNow.Add(-2 * time.Hour), LastTried: bhNow.Add(-2 * time.Hour), Outcome: boardRead},
+		"gh:ALPHA": {LastOK: bhNow.Add(pipeline.MaxStampAhead + 24*time.Hour), LastTried: bhNow.Add(pipeline.MaxStampAhead + 24*time.Hour), Outcome: boardFailed, Fails: 1},
+	}}
+	if err := saveBoardHealth(boardHealthPath(state), skewDup); err != nil {
+		t.Fatal(err)
+	}
+	loadedAt, ok, warn := loadBoardHealthAt(boardHealthPath(state), bhNow)
+	if !ok || warn != "" {
+		t.Fatalf("loadBoardHealthAt: ok=%v warn=%q", ok, warn)
+	}
+	if got := loadedAt.Boards["gh:alpha"]; !got.LastOK.Equal(bhNow.Add(-2*time.Hour)) || got.Outcome != boardRead {
+		t.Fatalf("future-skewed duplicate displaced valid record: %+v", got)
 	}
 
 	// Unreadable health.json surfaces an error on the facet and does not fall back to runs/last.json.

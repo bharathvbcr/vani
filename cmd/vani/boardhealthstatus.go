@@ -29,6 +29,7 @@ type boardHealthFacet struct {
 	UntrackedCount int          `json:"untracked_count,omitempty"`
 	Empty          []emptyBoard `json:"empty,omitempty"`
 	EmptyCount     int          `json:"empty_count,omitempty"`
+	EmptyNote      string       `json:"empty_note,omitempty"`
 	// ListsNothing are watched boards whose good reads keep listing 0 with
 	// nothing of theirs in the ledger (boardszero.go); ListsNothingNote says the
 	// check could not run (the ledger could not be read).
@@ -61,8 +62,12 @@ func (e *env) boardHealthFacetFrom(cfg config.Config, at time.Time, folded *fold
 		}
 	}
 	f.ListsNothing, f.ListsNothingCount, f.ListsNothingNote = e.zeroBoardsOf(v.ZeroCandidates, folded)
-	if len(v.EmptyCandidates) > 0 && folded != nil && folded.why == "" {
-		f.Empty, f.EmptyCount = emptyBoardsFromHealth(folded.recs, v.EmptyCandidates)
+	if len(v.EmptyCandidates) > 0 && folded != nil {
+		if folded.why != "" {
+			f.EmptyNote = oneLine("empty-board check skipped ("+folded.why+")", 300)
+		} else {
+			f.Empty, f.EmptyCount = emptyBoardsFromHealth(folded.recs, v.EmptyCandidates)
+		}
 	}
 	if v.Warn != "" {
 		f.OK, f.Reason = false, oneLine(v.Warn, 300)
@@ -96,7 +101,9 @@ func boardHealthLines(f boardHealthFacet, at time.Time) []string {
 	if f.UntrackedCount > 0 {
 		out = append(out, fmt.Sprintf("boards not tracked yet (%d, no board health entry): %s", f.UntrackedCount, strings.Join(f.Untracked, ", ")))
 	}
-	if f.EmptyCount > 0 {
+	if f.EmptyNote != "" {
+		out = append(out, "boards that list nothing now: "+oneLine(f.EmptyNote, 300))
+	} else if f.EmptyCount > 0 {
 		out = append(out, fmt.Sprintf("boards that list nothing now though they listed before (%d):", f.EmptyCount))
 		for _, b := range f.Empty {
 			out = append(out, "  "+oneLine(emptyBoardLine(b), 400))

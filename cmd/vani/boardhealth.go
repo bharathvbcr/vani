@@ -212,7 +212,7 @@ func recFreshest(r boardHealthRec) time.Time {
 }
 
 // newerBoardHealthRec reports whether a should win over b when merging legacy
-// mixed-case keys in loadBoardHealth. Deterministic regardless of map order.
+// mixed-case keys in loadBoardHealthAt. Deterministic regardless of map order.
 func newerBoardHealthRec(a, b boardHealthRec) bool {
 	fa, fb := recFreshest(a), recFreshest(b)
 	if !fa.Equal(fb) {
@@ -227,7 +227,25 @@ func newerBoardHealthRec(a, b boardHealthRec) bool {
 	if a.Fails != b.Fails {
 		return a.Fails > b.Fails
 	}
-	return !a.GoneSince.IsZero() && b.GoneSince.IsZero()
+	if a.GoneSince.IsZero() != b.GoneSince.IsZero() {
+		return !a.GoneSince.IsZero()
+	}
+	if !a.GoneSince.Equal(b.GoneSince) {
+		return a.GoneSince.Before(b.GoneSince)
+	}
+	if a.ZeroReads != b.ZeroReads {
+		return a.ZeroReads > b.ZeroReads
+	}
+	if a.ZeroSince.IsZero() != b.ZeroSince.IsZero() {
+		return !a.ZeroSince.IsZero()
+	}
+	if !a.ZeroSince.Equal(b.ZeroSince) {
+		return a.ZeroSince.Before(b.ZeroSince)
+	}
+	if a.Outcome != b.Outcome {
+		return a.Outcome > b.Outcome
+	}
+	return a.LastError > b.LastError
 }
 
 // goodRead is whether a tried board's entry is a good full read.
@@ -239,6 +257,18 @@ func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) bo
 	if goodRead(e) {
 		return boardHealthRec{LastOK: at, LastTried: at, Outcome: boardRead, DeferredSince: r.DeferredSince, ShortSince: r.ShortSince,
 			UnansweredSince: r.UnansweredSince, ZeroSince: r.ZeroSince, ZeroReads: r.ZeroReads}
+	}
+	// Preserve sticky gone state from a pre-upgrade health record whose prior
+	// attempt failed with ErrBoardNotFound before GoneSince existed.
+	if r.GoneSince.IsZero() && r.Fails > 0 && r.Outcome == boardFailed && strings.Contains(r.LastError, srcutil.ErrBoardNotFound.Error()) {
+		switch {
+		case !r.LastTried.IsZero():
+			r.GoneSince = r.LastTried
+		case !r.FailSince.IsZero():
+			r.GoneSince = r.FailSince
+		default:
+			r.GoneSince = at
+		}
 	}
 	r.LastTried = at
 	r.Outcome = e.Outcome
@@ -287,7 +317,7 @@ func openBoardHealth(stateDir string, warnf func(string, ...any)) *boardHealth {
 		return nil
 	}
 	h := &boardHealth{path: boardHealthPath(stateDir)}
-	doc, ok, warn := loadBoardHealth(h.path)
+	doc, ok, warn := loadBoardHealthAt(h.path, now())
 	if warn != "" {
 		warnf("%s", warn)
 	}
@@ -298,9 +328,18 @@ func openBoardHealth(stateDir string, warnf func(string, ...any)) *boardHealth {
 	return h
 }
 
-// loadBoardHealth reads the file. ok is false when there is none (the caller
-// may seed it); a file that cannot be used is none too, with a warning.
+// loadBoardHealth reads the file without clock-skew clamping. ok is false when
+// there is none (the caller may seed it); a file that cannot be used is none
+// too, with a warning.
 func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
+	return loadBoardHealthAt(path, time.Time{})
+}
+
+// loadBoardHealthAt reads the file, normalizing legacy mixed-case keys in
+// deterministic key order. When at is non-zero, each candidate record is
+// sanitized at at before duplicate keys are ranked so a future-skewed record
+// cannot displace a valid duplicate.
+func loadBoardHealthAt(path string, at time.Time) (doc boardHealthDoc, ok bool, warn string) {
 	doc = boardHealthDoc{Version: boardHealthVersion, Boards: map[string]boardHealthRec{}}
 	f, err := atomicfile.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -322,7 +361,13 @@ func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
 		return doc, false, fmt.Sprintf("board health ignored: %s is not a version %d board health file", path, boardHealthVersion)
 	}
 	doc.Updated = got.Updated
-	for k, r := range got.Boards {
+	rawKeys := make([]string, 0, len(got.Boards))
+	for k := range got.Boards {
+		rawKeys = append(rawKeys, k)
+	}
+	sort.Strings(rawKeys)
+	for _, k := range rawKeys {
+		r := got.Boards[k]
 		if k == "" || len(k) > 4*maxBoardNameRunes || r.Fails < 0 {
 			continue
 		}
@@ -332,6 +377,9 @@ func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
 		}
 		r.Fails = min(r.Fails, maxBoardFailCount)
 		r.LastError = healthErrorText(oneLine(r.LastError, maxBoardErrorRunes))
+		if !at.IsZero() {
+			r = r.sane(at)
+		}
 		if existing, exists := doc.Boards[nk]; exists {
 			if newerBoardHealthRec(r, existing) {
 				doc.Boards[nk] = r
@@ -491,7 +539,7 @@ func readStaleBoardPrefixes(stateDir string, watchlist []sources.Board, at time.
 	if stateDir == "" || len(watchlist) == 0 {
 		return nil
 	}
-	doc, ok, _ := loadBoardHealth(boardHealthPath(stateDir))
+	doc, ok, _ := loadBoardHealthAt(boardHealthPath(stateDir), at)
 	if !ok {
 		return nil
 	}
@@ -595,7 +643,7 @@ func emptyCandidatesOf(doc boardHealthDoc, boards []sources.Board, at time.Time)
 // readBoardHealthView reads the file as it stands, judged at at. It writes
 // nothing and seeds nothing. Tracked is false when there is no file yet.
 func readBoardHealthView(stateDir string, watchlist []sources.Board, at time.Time) boardHealthView {
-	doc, ok, warn := loadBoardHealth(boardHealthPath(stateDir))
+	doc, ok, warn := loadBoardHealthAt(boardHealthPath(stateDir), at)
 	if !ok {
 		return boardHealthView{Warn: warn}
 	}
