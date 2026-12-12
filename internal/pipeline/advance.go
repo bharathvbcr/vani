@@ -21,6 +21,7 @@ const (
 	StopFailStreak          = "fail_streak"           // MaxConsecutiveFailed stage failures in a row
 	StopNoneAdvanced        = "none_advanced"         // every attempted posting failed or went unread
 	StopCancelled           = "cancelled"
+	StopEarly               = "early" // StopEarly predicate signalled to stop dispatching
 )
 
 // MaxConsecutiveUnread stops a run's advance phase once this many postings in
@@ -137,6 +138,12 @@ type AdvancePlan struct {
 	// not called when the plan is refused before the loop. It never receives
 	// a posting key.
 	Progress func(attempted, limit, eligible int)
+	// StopEarly, when set, is checked on the dispatch goroutine before
+	// starting each posting and after each finished posting is counted. When
+	// it returns true, Advance stops dispatching new postings, waits for those
+	// in flight, and returns without error unless cancellation, a streak, or
+	// total failure also occurred.
+	StopEarly func() bool
 }
 
 // AdvanceDeps is what an advance runs against: the records it may advance,
@@ -199,6 +206,37 @@ func (p AdvancePlan) warnf(format string, a ...any) {
 	if p.Warn != nil {
 		p.Warn(format, a...)
 	}
+}
+
+// MergeAdvanceReports folds a pre-advance drain pass's counts into the main
+// advance report so the run record reflects both passes without losing the
+// main pass's cap, remaining deferred count, or stop reason.
+func MergeAdvanceReports(drain, main AdvanceReport) AdvanceReport {
+	if drain.Attempted == 0 && drain.Failed == 0 && drain.Unread == 0 &&
+		drain.Notes == (NotesCounts{}) && drain.FailOpen == (FailOpenCounts{}) {
+		return main
+	}
+	out := main
+	out.Attempted += drain.Attempted
+	out.Failed += drain.Failed
+	out.Unread += drain.Unread
+	out.Eligible += drain.Attempted
+	if out.Limit == 0 {
+		out.Limit = drain.Limit
+	}
+	if out.Workers == 0 {
+		out.Workers = drain.Workers
+	}
+	out.Notes.Below += drain.Notes.Below
+	out.Notes.UnknownRelevance += drain.Notes.UnknownRelevance
+	out.Notes.BudgetSpent += drain.Notes.BudgetSpent
+	out.FailOpen.EmptyDescription += drain.FailOpen.EmptyDescription
+	out.FailOpen.TitleUnread += drain.FailOpen.TitleUnread
+	out.FailOpen.LocationUnreadable += drain.FailOpen.LocationUnreadable
+	out.FailOpen.PrescoreFailed += drain.FailOpen.PrescoreFailed
+	out.FailOpen.CoverageUnknown += drain.FailOpen.CoverageUnknown
+	out.FailOpen.Other += drain.FailOpen.Other
+	return out
 }
 
 // FillFunnelReport copies the run's fail-open and notes-gate counts into the
@@ -319,7 +357,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	classify := func(key posting.Key, free, wasLive bool, err error) byte {
 		if err != nil && ctx.Err() != nil {
 			// Cut short by cancellation: neither unread nor failed.
-			if stopped == "" {
+			if stopped == "" || stopped == StopEarly {
 				stopped, cancelErr = StopCancelled, ctx.Err()
 			}
 			return neutral
@@ -370,7 +408,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		fold(&unreadRun, i)
 		fold(&failRun, i)
 		fold(&partialRun, i)
-		if stopped != "" {
+		if stopped != "" && stopped != StopEarly {
 			return
 		}
 		switch {
@@ -400,6 +438,10 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		for stopped == "" && panicked == nil && next < n && inflight < workers {
 			if err := ctx.Err(); err != nil {
 				stopped, cancelErr = StopCancelled, err
+				break
+			}
+			if plan.StopEarly != nil && plan.StopEarly() {
+				stopped = StopEarly
 				break
 			}
 			idx, key := next, todo[next].Key
@@ -437,6 +479,9 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			continue
 		}
 		count(r.idx, r.key, r.free, r.wasLive, r.err)
+		if stopped == "" && plan.StopEarly != nil && plan.StopEarly() {
+			stopped = StopEarly
+		}
 		if plan.OnCounted != nil {
 			plan.OnCounted(r.key, stopped != "")
 		}
@@ -460,7 +505,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			MaxConsecutivePartialOutage, rep.Attempted)
 		return done(StopPartialOutageStreak), nil
 	}
-	if len(todo) > limit && !plan.QuietCap {
+	if stopped != StopEarly && len(todo) > limit && !plan.QuietCap {
 		warnf("advance cap %d reached; %d posting(s) wait for the next run (advance_per_run)", limit, len(todo)-rep.Attempted)
 	}
 	reportCauses()
@@ -482,6 +527,9 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	if asked := rep.Attempted - byTitle; asked > 0 && rep.Unread+rep.Failed == asked {
 		return done(StopNoneAdvanced), fmt.Errorf("no posting advanced: %d failed a stage and %d were unread, of %d attempted (they wait for the next run; see the errors above): %w",
 			rep.Failed, rep.Unread, rep.Attempted, ErrAdvanceFailing)
+	}
+	if stopped == StopEarly {
+		return done(StopEarly), nil
 	}
 	if rep.Attempted >= limit && rep.Attempted < rep.Eligible {
 		return done(StopCap), nil
