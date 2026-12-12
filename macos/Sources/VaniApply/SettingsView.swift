@@ -20,6 +20,7 @@ struct SettingsView: View {
     @State private var notesProblem: String?
     @State private var notesBusy = false
     @Environment(ExclusionsEditor.self) private var exclusions
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
 
     private var editedDraftSettings: DraftSettings {
         DraftSettings(vaniConfig: draftConfig, vaniStateDir: draftState, anthropicAccount: draftAccount,
@@ -49,7 +50,15 @@ struct SettingsView: View {
                     HStack {
                         Text(host)
                         Spacer()
-                        Button("Remove") { Task { await model.enable(host: host) } }
+                        Button("Remove") {
+                            Task {
+                                if await model.enable(host: host) {
+                                    feedback?.showUndo(message: "Removed \u{201C}\(host)\u{201D} from disabled sites.") {
+                                        await model.disable(host: host)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 HStack {
@@ -132,18 +141,30 @@ struct SettingsView: View {
                 let bytes = exclusions.saved?.maxEntryBytes
                 Group {
                     ExclusionField(label: "Title words", prompt: "intern", entries: $exclusions.lists.titles, cap: cap, maxBytes: bytes,
-                                   help: "Drops a role whose title contains one, as whole words: \u{201C}intern\u{201D} does not match \u{201C}Internal\u{201D} or \u{201C}Internship\u{201D}, so list each form.")
+                                   help: "Drops a role whose title contains one, as whole words: \u{201C}intern\u{201D} does not match \u{201C}Internal\u{201D} or \u{201C}Internship\u{201D}, so list each form.") { entry, index in
+                        undoExclusionRemoval(entry: entry, at: index, label: "Title words", keyPath: \.titles)
+                    }
                     ExclusionField(label: "Keep titles with", prompt: "internal tools", entries: $exclusions.lists.titleUnless, cap: cap, maxBytes: bytes,
-                                   help: "Keeps a title a title word matched when it also contains one of these. Needs at least one title word.")
+                                   help: "Keeps a title a title word matched when it also contains one of these. Needs at least one title word.") { entry, index in
+                        undoExclusionRemoval(entry: entry, at: index, label: "Keep titles with", keyPath: \.titleUnless)
+                    }
                     ExclusionField(label: "Companies", prompt: "Exact company name", entries: $exclusions.lists.companies, cap: cap, maxBytes: bytes,
-                                   help: "Drops a role at a company with exactly this name, ignoring case.")
+                                   help: "Drops a role at a company with exactly this name, ignoring case.") { entry, index in
+                        undoExclusionRemoval(entry: entry, at: index, label: "Companies", keyPath: \.companies)
+                    }
                     ExclusionField(label: "Locations", prompt: "China", entries: $exclusions.lists.locations, cap: cap, maxBytes: bytes,
-                                   help: "Drops a role only when every place it lists is one of these; a role also open somewhere else is kept. \u{201C}remote\u{201D} drops roles that are only remote; a US state matches by code or name.")
+                                   help: "Drops a role only when every place it lists is one of these; a role also open somewhere else is kept. \u{201C}remote\u{201D} drops roles that are only remote; a US state matches by code or name.") { entry, index in
+                        undoExclusionRemoval(entry: entry, at: index, label: "Locations", keyPath: \.locations)
+                    }
                     ExclusionField(label: "Only locations", prompt: "United States", entries: $exclusions.lists.onlyLocations, cap: cap, maxBytes: bytes,
-                                   help: "When set, keeps a role only if some place it lists is one of these. A role that names no place is kept.")
+                                   help: "When set, keeps a role only if some place it lists is one of these. A role that names no place is kept.") { entry, index in
+                        undoExclusionRemoval(entry: entry, at: index, label: "Only locations", keyPath: \.onlyLocations)
+                    }
                     ExclusionField(label: "Description phrases", prompt: "security clearance", entries: $exclusions.lists.descriptions,
                                    cap: exclusions.saved?.maxDescriptions, maxBytes: bytes,
-                                   help: "Drops a role whose description contains one. The ledger records only that a phrase matched, never which.")
+                                   help: "Drops a role whose description contains one. The ledger records only that a phrase matched, never which.") { entry, index in
+                        undoExclusionRemoval(entry: entry, at: index, label: "Description phrases", keyPath: \.descriptions)
+                    }
                 }
                 .disabled(exclusions.saved == nil)
                 HStack {
@@ -282,6 +303,7 @@ struct SettingsView: View {
         let cap: Int?
         let maxBytes: Int?
         let help: String
+        let onRemove: (String, Int) -> Void
         @State private var draft = ""
         @State private var refused: String?
 
@@ -323,7 +345,9 @@ struct SettingsView: View {
             HStack(spacing: 4) {
                 Text(verbatim: entry).lineLimit(1)
                 Button {
+                    let index = entries.firstIndex(of: entry) ?? entries.count
                     entries.removeAll { $0 == entry }
+                    onRemove(entry, index)
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
@@ -382,6 +406,27 @@ struct SettingsView: View {
     private func addHost() {
         let host = newHost
         Task { if await model.disable(host: host) { newHost = "" } }
+    }
+
+    private func undoExclusionRemoval(
+        entry: String,
+        at index: Int,
+        label: String,
+        keyPath: WritableKeyPath<ExclusionLists, [String]>
+    ) {
+        let exclusions = exclusions
+        feedback?.showUndo(message: "Removed \u{201C}\(entry)\u{201D} from \(label).") {
+            var list = exclusions.lists[keyPath: keyPath]
+            let normalized = entry.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let exists = list.contains {
+                $0.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") == normalized
+            }
+            if !exists {
+                let insertAt = min(index, list.count)
+                list.insert(entry, at: insertAt)
+                exclusions.lists[keyPath: keyPath] = list
+            }
+        }
     }
 
     private func importConfirmationMessage(_ pending: AppModel.PendingImport) -> String {
