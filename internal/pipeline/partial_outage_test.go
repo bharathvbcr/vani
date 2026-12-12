@@ -307,10 +307,11 @@ func TestPartialOutageAndRetriagePartial(t *testing.T) {
 	})
 }
 
-// A slot no backend in the chain is configured to read (Lappi's no_route or
-// task_not_trained, the router's no_backend) is settled, not an outage: a
-// Lappi-only setup must not mark every posting partial and trip the
-// partial-outage breaker. A transient NotAsked or Unavailable still counts.
+// A slot no backend in the chain is configured to read (Lappi's no_route,
+// task_not_trained or not_served, slotFilter's slot_filtered, the router's
+// no_backend or not_served) is settled, not an outage: a Lappi-only setup must
+// not mark every posting partial and trip the partial-outage breaker. A
+// transient NotAsked or Unavailable still counts.
 func TestPartialOutageSlotsIgnoresStructuralNotAsked(t *testing.T) {
 	ans := func(cat decide.SlotReading) decide.Answer {
 		return decide.Answer{Slots: map[string]decide.SlotReading{
@@ -318,14 +319,30 @@ func TestPartialOutageSlotsIgnoresStructuralNotAsked(t *testing.T) {
 			"category": cat,
 		}}
 	}
-	for _, detail := range []string{"no_route", "task_not_trained", "no_backend"} {
+	for _, detail := range []string{
+		"no_route",
+		"task_not_trained",
+		"no_backend",
+		"slot_filtered",
+		"not_served",
+		"no_route;backend=lappi",
+		"task_not_trained;backend=lappi",
+		"no_backend;backend=router",
+		"slot_filtered;backend=lappi",
+		"not_served;backend=lappi",
+		"backend=lappi; no_route",
+	} {
 		if got := partialOutageSlots(ans(decide.SlotReading{Reading: decide.NotAsked, Detail: detail})); got != nil {
 			t.Errorf("NotAsked %q: partial slots = %v, want none", detail, got)
 		}
 	}
 	for _, sr := range []decide.SlotReading{
 		{Reading: decide.Unavailable, Detail: "no_route"},
+		{Reading: decide.Unavailable, Detail: "no_route;backend=lappi"},
 		{Reading: decide.NotAsked, Detail: "budget"},
+		{Reading: decide.NotAsked, Detail: "budget;backend=jev"},
+		{Reading: decide.NotAsked, Detail: "auth;backend=d1-ultra"},
+		{Reading: decide.NotAsked, Detail: "backend=only"},
 		{Reading: decide.NotAsked},
 	} {
 		if got := partialOutageSlots(ans(sr)); len(got) != 1 || got[0] != "category" {
@@ -334,8 +351,293 @@ func TestPartialOutageSlotsIgnoresStructuralNotAsked(t *testing.T) {
 	}
 	// Only structural NotAsked slots besides answered ones: nothing partial, and
 	// not every slot an outage either.
-	only := decide.Answer{Slots: map[string]decide.SlotReading{"category": {Reading: decide.NotAsked, Detail: "no_route"}}}
+	only := decide.Answer{Slots: map[string]decide.SlotReading{"category": {Reading: decide.NotAsked, Detail: "no_route;backend=lappi"}}}
 	if got := partialOutageSlots(only); got != nil {
 		t.Errorf("lone structural slot: %v, want none", got)
 	}
+}
+
+type fakeDecideBackend struct {
+	name   string
+	serves bool
+	fn     func(ctx context.Context, q decide.Question) (decide.Answer, error)
+	calls  int
+}
+
+func (b *fakeDecideBackend) Name() string       { return b.name }
+func (b *fakeDecideBackend) Serves(string) bool { return b.serves }
+func (b *fakeDecideBackend) Decide(ctx context.Context, q decide.Question) (decide.Answer, error) {
+	b.calls++
+	return b.fn(ctx, q)
+}
+
+type routerTriager struct {
+	router *decide.Router
+	calls  int
+}
+
+func (rt *routerTriager) Triage(ctx context.Context, p posting.Posting) (decide.Answer, error) {
+	rt.calls++
+	q := decide.Question{
+		Task:   "career.jd_triage",
+		Prompt: p.Description,
+		Slots: []decide.Slot{
+			{Name: "role_fit", Options: []string{"strong_fit", "weak_fit"}},
+			{Name: "remote", Options: []string{"remote", "onsite"}},
+			{Name: "category", Options: []string{"swe", "ml"}},
+			{Name: "level", Options: []string{"senior", "staff"}},
+		},
+	}
+	return rt.router.Decide(ctx, q)
+}
+
+func newLappiOnlyBackend() *fakeDecideBackend {
+	return &fakeDecideBackend{
+		name:   "lappi",
+		serves: true,
+		fn: func(_ context.Context, q decide.Question) (decide.Answer, error) {
+			return decide.Answer{
+				Backend: "lappi",
+				Slots: map[string]decide.SlotReading{
+					"role_fit": {Reading: decide.Answered, Value: "strong_fit", Lappi: &decide.LappiCalib{Score: 0.9}},
+					"remote":   {Reading: decide.Answered, Value: "remote", Lappi: &decide.LappiCalib{Score: 0.9}},
+					"category": {Reading: decide.NotAsked, Detail: "no_route"},
+					"level":    {Reading: decide.NotAsked, Detail: "task_not_trained"},
+				},
+			}, nil
+		},
+	}
+}
+
+func TestRoutedLappiOnlyStructuralSkips(t *testing.T) {
+	t.Run("router tags detail and Advance finishes past MaxConsecutivePartialOutage", func(t *testing.T) {
+		lappi := newLappiOnlyBackend()
+		rt := &routerTriager{router: decide.NewRouter(lappi)}
+
+		ans, err := rt.Triage(ctx, ghPost(t, "probe", "backend engineer"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ans.Slots["category"].Detail; got != "no_route;backend=lappi" {
+			t.Fatalf("category.Detail = %q, want %q", got, "no_route;backend=lappi")
+		}
+		if got := ans.Slots["level"].Detail; got != "task_not_trained;backend=lappi" {
+			t.Fatalf("level.Detail = %q, want %q", got, "task_not_trained;backend=lappi")
+		}
+		if got := partialOutageSlots(ans); got != nil {
+			t.Fatalf("partialOutageSlots = %v, want nil", got)
+		}
+
+		// Verify triageAnnotations persists structural skip reasons and never writes
+		// transient details into triage.<slot>.reason.
+		ann := triageAnnotations(ans)
+		if ann["triage.category.reason"] != "no_route" || ann["triage.level.reason"] != "task_not_trained" {
+			t.Fatalf("missing structural reasons in annotations: %v", ann)
+		}
+		if _, ok := ann["triage.role_fit.reason"]; ok {
+			t.Fatalf("answered slot should not carry .reason: %v", ann)
+		}
+		transientAnn := triageAnnotations(decide.Answer{
+			Backend: "jev",
+			Slots: map[string]decide.SlotReading{
+				"remote":   {Reading: decide.NotAsked, Detail: "budget;backend=jev"},
+				"category": {Reading: decide.NotAsked, Detail: "auth;backend=d1-ultra"},
+				"role_fit": {Reading: decide.Unavailable, Detail: "no_route;backend=lappi"},
+			},
+		})
+		for _, slot := range []string{"remote", "category", "role_fit"} {
+			if v := transientAnn[ledger.AnnTriagePrefix+slot+ledger.AnnTriageSuffixReason]; v != "" {
+				t.Fatalf("non-structural slot %s wrote reason %q", slot, v)
+			}
+		}
+
+		// End-to-end Advance batch > MaxConsecutivePartialOutage (20).
+		l := openLedger(t)
+		total := MaxConsecutivePartialOutage + 5
+		for i := range total {
+			p := ghPost(t, fmt.Sprintf("lappi-%d", i), fmt.Sprintf("unique backend jd %d", i))
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := &Runner{
+			Ledger: l, Policy: policy,
+			SkipScoring: true, SkipExplain: true,
+			Triager: rt,
+			Now:     func() time.Time { return t0.Add(time.Minute) },
+		}
+		rep, err := Advance(ctx, AdvancePlan{Limit: total, Workers: 1}, AdvanceDeps{
+			Records: l.All(),
+			Advance: r.Advance,
+			Runner:  r,
+		})
+		if err != nil {
+			t.Fatalf("Advance err = %v", err)
+		}
+		if rep.Stopped != "" {
+			t.Fatalf("Stopped = %q, want empty", rep.Stopped)
+		}
+		if rep.PartialOutage != 0 {
+			t.Fatalf("PartialOutage = %d, want 0", rep.PartialOutage)
+		}
+		if rep.Attempted != total {
+			t.Fatalf("Attempted = %d, want %d", rep.Attempted, total)
+		}
+		for _, r := range l.All() {
+			if r.Annotations[ledger.AnnTriagePartialOutage] != "" {
+				t.Fatalf("%s unexpectedly marked partial_outage=%q", r.Key, r.Annotations[ledger.AnnTriagePartialOutage])
+			}
+			if r.Annotations["triage.category.reason"] != "no_route" || r.Annotations["triage.level.reason"] != "task_not_trained" {
+				t.Fatalf("%s missing persisted skip reasons: %v", r.Key, r.Annotations)
+			}
+		}
+	})
+
+	t.Run("ReadCache stores in memory and seeds from ledger across runs", func(t *testing.T) {
+		l := openLedger(t)
+		p1 := ghPost(t, "c1", "identical routed lappi jd")
+		p2 := ghPost(t, "c2", "identical routed lappi jd")
+		p3 := ghPost(t, "c3", "identical routed lappi jd")
+		p1.Title, p2.Title, p3.Title = "Backend Engineer", "Backend Engineer", "Backend Engineer"
+		for _, p := range []posting.Posting{p1, p2, p3} {
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lappi := newLappiOnlyBackend()
+		rt := &routerTriager{router: decide.NewRouter(lappi)}
+		r1 := &Runner{
+			Ledger: l, Triager: rt, Policy: policy,
+			SkipScoring: true, SkipExplain: true,
+			Funnel: Funnel{Cache: NewReadCache(), ModelID: "lappi-only-v1"},
+			Now:    func() time.Time { return t0.Add(time.Minute) },
+		}
+		if err := r1.Advance(ctx, p1.Key); err != nil {
+			t.Fatal(err)
+		}
+		if err := r1.Advance(ctx, p2.Key); err != nil {
+			t.Fatal(err)
+		}
+		if rt.calls != 1 || lappi.calls != 1 {
+			t.Fatalf("in-memory cache miss: rt.calls=%d lappi.calls=%d, want 1", rt.calls, lappi.calls)
+		}
+		if got := rec(t, l, p2.Key); got.Annotations[ledger.AnnTriagePartialOutage] != "" ||
+			got.Annotations["triage.category.reason"] != "no_route" ||
+			got.Annotations["triage.level.reason"] != "task_not_trained" {
+			t.Fatalf("p2 annotations = %v", got.Annotations)
+		}
+
+		// Fresh ReadCache simulates a new run seeding from the ledger.
+		r2 := &Runner{
+			Ledger: l, Triager: rt, Policy: policy,
+			SkipScoring: true, SkipExplain: true,
+			Funnel: Funnel{Cache: NewReadCache(), ModelID: "lappi-only-v1"},
+			Now:    func() time.Time { return t0.Add(2 * time.Minute) },
+		}
+		if err := r2.Advance(ctx, p3.Key); err != nil {
+			t.Fatal(err)
+		}
+		if rt.calls != 1 || lappi.calls != 1 {
+			t.Fatalf("seeded cache miss: rt.calls=%d lappi.calls=%d, want 1", rt.calls, lappi.calls)
+		}
+		if got := rec(t, l, p3.Key); got.Annotations[ledger.AnnTriagePartialOutage] != "" ||
+			got.Annotations[AnnTriageInheritedFrom] != string(p1.Key) ||
+			got.Annotations["triage.category.reason"] != "no_route" ||
+			got.Annotations["triage.level.reason"] != "task_not_trained" {
+			t.Fatalf("p3 annotations = %v", got.Annotations)
+		}
+	})
+
+	t.Run("PartialOutage and RetriagePartial skip structural reasons but reopen outages and legacy records", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			ann  map[string]string
+			want bool
+		}{
+			{"structural no_route", map[string]string{"triage.role_fit.reading": "answered", "triage.category.reading": "not_asked", "triage.category.reason": "no_route"}, false},
+			{"structural task_not_trained", map[string]string{"triage.role_fit.reading": "answered", "triage.level.reading": "not_asked", "triage.level.reason": "task_not_trained"}, false},
+			{"structural slot_filtered", map[string]string{"triage.role_fit.reading": "answered", "triage.category.reading": "not_asked", "triage.category.reason": "slot_filtered"}, false},
+			{"structural not_served", map[string]string{"triage.role_fit.reading": "answered", "triage.category.reading": "not_asked", "triage.category.reason": "not_served"}, false},
+			{"structural no_backend", map[string]string{"triage.role_fit.reading": "answered", "triage.category.reading": "not_asked", "triage.category.reason": "no_backend"}, false},
+			{"transient budget reason", map[string]string{"triage.role_fit.reading": "answered", "triage.category.reading": "not_asked", "triage.category.reason": "budget"}, true},
+			{"transient auth reason", map[string]string{"triage.role_fit.reading": "answered", "triage.category.reading": "not_asked", "triage.category.reason": "auth"}, true},
+			{"unavailable ignores reason", map[string]string{"triage.role_fit.reading": "answered", "triage.category.reading": "unavailable", "triage.category.reason": "no_route"}, true},
+			{"explicit partial_outage overrides reason", map[string]string{ledger.AnnTriagePartialOutage: "category", "triage.category.reading": "not_asked", "triage.category.reason": "no_route"}, true},
+			{"legacy not_asked without reason", map[string]string{"triage.role_fit.reading": "answered", "triage.category.reading": "not_asked"}, true},
+		} {
+			if got := PartialOutage(ledger.Record{Annotations: tc.ann}); got != tc.want {
+				t.Errorf("%s: PartialOutage = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+
+		l := openLedger(t)
+		add := func(id string, ann map[string]string) posting.Key {
+			p := ghPost(t, id, "jd "+id)
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Explained, Posting: &p, Annotations: ann}); err != nil {
+				t.Fatal(err)
+			}
+			return p.Key
+		}
+		kStructural := add("struct", map[string]string{
+			"triage.role_fit.reading": "answered",
+			"triage.category.reading": "not_asked",
+			"triage.category.backend": "lappi",
+			"triage.category.reason":  "no_route",
+		})
+		kUnavailable := add("unavail", map[string]string{
+			"triage.role_fit.reading": "answered",
+			"triage.category.reading": "unavailable",
+		})
+		kTransient := add("transient", map[string]string{
+			"triage.role_fit.reading": "answered",
+			"triage.category.reading": "not_asked",
+			"triage.category.reason":  "auth",
+		})
+		kLegacy := add("legacy", map[string]string{
+			"triage.role_fit.reading": "answered",
+			"triage.category.reading": "not_asked",
+		})
+
+		got, err := RetriagePartial(ctx, l, t0.Add(time.Hour), false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []posting.Key{kLegacy, kTransient, kUnavailable}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("RetriagePartial = %v, want %v", got, want)
+		}
+		if rec(t, l, kStructural).Status != posting.Explained {
+			t.Fatalf("structural record reopened: %+v", rec(t, l, kStructural))
+		}
+	})
+
+	t.Run("keepReadingEvent preserves structural skip without stamping partial_outage", func(t *testing.T) {
+		l := openLedger(t)
+		p := ghPost(t, "drop-reopen", "onsite engineering role")
+		r := ledger.Record{
+			Key:     p.Key,
+			Status:  posting.Dropped,
+			Posting: p,
+			Annotations: map[string]string{
+				"triage.backend":             "lappi",
+				"triage.remote":              "onsite",
+				"triage.remote.reading":      "answered",
+				"triage.remote.backend":      "lappi",
+				"triage.remote.lappi_score":  "0.95",
+				"triage.category.reading":    "not_asked",
+				"triage.category.backend":    "lappi",
+				"triage.category.reason":     "no_route",
+				"triage.level.reading":       "not_asked",
+				"triage.level.backend":       "lappi",
+				"triage.level.reason":        "task_not_trained",
+			},
+		}
+		ev := keepReadingEvent(l, r, DropPolicy{}, t0.Add(time.Hour))
+		if ev.Status != posting.Triaged {
+			t.Fatalf("status = %s, want triaged", ev.Status)
+		}
+		if ev.Annotations[ledger.AnnTriagePartialOutage] != "" {
+			t.Fatalf("keepReadingEvent stamped partial_outage = %q", ev.Annotations[ledger.AnnTriagePartialOutage])
+		}
+	})
 }
