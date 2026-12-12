@@ -142,6 +142,10 @@ type Posting struct {
 	// Form summarises the public application form (ApplyForm); nil means the
 	// form was not read. Additive: an older reader ignores the key.
 	Form *ApplyForm `json:"apply_form,omitempty"`
+	// SourceHost is the lower-case hostname a browser-scraped posting came
+	// from (e.g. "www.indeed.co.uk", "my-dice.com"), empty for ATS/API/feed
+	// postings and legacy records. Additive: an older reader ignores the key.
+	SourceHost string `json:"source_host,omitempty"`
 }
 
 // DescriptionHash identifies the content of a posting's description after

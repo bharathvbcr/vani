@@ -156,21 +156,31 @@ func BoardFromURL(u *url.URL) (b Board, known bool, err error) {
 		return Board{ATS: posting.Workday, Token: segs[1] + "/" + segs[2], Host: host,
 			Search: strings.TrimSpace(u.Query().Get("q"))}, true, nil
 	}
-	for ats, suffix := range TenantHostSuffix {
-		// {token}.recruitee.com and the like: the host's first label is the
-		// board, whatever the path.
+	matchTenant := func(ats posting.ATS, region, suffix string) (Board, bool, error, bool) {
 		label, ok := strings.CutSuffix(host, suffix)
 		if !ok {
-			continue
+			return Board{}, false, nil, false
 		}
 		if tenantHostReserved[label] {
 			// The vendor's own site or API (api.recruitee.com, www.bamboohr.com).
-			return Board{}, false, nil
+			return Board{}, false, nil, true
 		}
 		if TenantLabelProblem(label) != "" {
-			return Board{}, true, fmt.Errorf("the host %q names no %s board", host, ats)
+			return Board{}, true, fmt.Errorf("the host %q names no %s board", host, ats), true
 		}
-		return Board{ATS: ats, Token: label}, true, nil
+		return Board{ATS: ats, Token: label, Region: region}, true, nil, true
+	}
+	for ats, suffix := range TenantHostSuffix {
+		// {token}.recruitee.com and the like: the host's first label is the
+		// board, whatever the path.
+		if b, known, err, matched := matchTenant(ats, "", suffix); matched {
+			return b, known, err
+		}
+	}
+	for _, e := range regionalTenantHostSuffixes {
+		if b, known, err, matched := matchTenant(e.ats, e.region, e.suffix); matched {
+			return b, known, err
+		}
 	}
 	if tenant, ok := OracleHCMHostTenant(host); ok {
 		// The candidate-experience pages are /hcmUI/CandidateExperience/{lang}/sites/{site}

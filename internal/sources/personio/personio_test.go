@@ -121,6 +121,35 @@ func TestOneRequestToTheTenantHostInEnglish(t *testing.T) {
 	}
 }
 
+func TestRegionDEUsesPersonioDEHost(t *testing.T) {
+	deEndpoint := "https://deskbird.jobs.personio.de/xml?language=en"
+	d := srctest.New(map[string]srctest.Reply{deEndpoint: {Status: 200, Body: []byte(feed(positionXML("42", "")))}})
+	s := &source{d: d, now: func() time.Time { return fixedNow }}
+	b := sources.Board{ATS: posting.Personio, Token: "deskbird", Company: "deskbird", Region: "de"}
+	got, err := s.List(context.Background(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].URL != "https://deskbird.jobs.personio.de/job/42" {
+		t.Fatalf("got %+v, want posting URL on deskbird.jobs.personio.de", got)
+	}
+	reqs := d.Requests()
+	if len(reqs) != 1 || reqs[0].URL != deEndpoint {
+		t.Fatalf("requests %+v, want GET %s", reqs, deEndpoint)
+	}
+}
+
+func TestUnsupportedRegionRefused(t *testing.T) {
+	s, d := newSource(feed(positionXML("1", "")))
+	b := sources.Board{ATS: posting.Personio, Token: "deskbird", Company: "deskbird", Region: "eu"}
+	if _, err := s.List(context.Background(), b); err == nil {
+		t.Fatal("expected error for unsupported region eu")
+	}
+	if len(d.Requests()) != 0 {
+		t.Fatalf("expected no HTTP requests for unsupported region, got %d", len(d.Requests()))
+	}
+}
+
 func TestSite(t *testing.T) {
 	for name, tc := range map[string]struct {
 		extra, office string

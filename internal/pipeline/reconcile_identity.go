@@ -171,11 +171,15 @@ func urlKeys(p posting.Posting) []string {
 // employer-tier ATS posting beats), and tierEmployer for an employer record or
 // a settled/protected job-board record (which exact-identity never demotes or
 // flips).
-func identityTier(k posting.Key, status posting.Status, protected func(posting.Key) bool) int8 {
-	if tierOf(k) == tierJobBoard && !status.Terminal() && (protected == nil || !protected(k)) {
+func identityTierFor(k posting.Key, status posting.Status, sourceHost string, protected func(posting.Key) bool) int8 {
+	if tierOfPosting(k, sourceHost) == tierJobBoard && !status.Terminal() && (protected == nil || !protected(k)) {
 		return tierJobBoard
 	}
 	return tierEmployer
+}
+
+func identityTier(k posting.Key, status posting.Status, protected func(posting.Key) bool) int8 {
+	return identityTierFor(k, status, "", protected)
 }
 
 // twinOf says which existing record the new posting p repeats, and why. now is
@@ -257,7 +261,7 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, protected func(posting.Key) bo
 	if !ok {
 		return "", false
 	}
-	if !weakKey(p.Key) && tierOf(p.Key) < identityTier(found, idx.info[found].status, protected) {
+	if !weakKey(p.Key) && tierOfPosting(p.Key, p.SourceHost) < identityTierFor(found, idx.info[found].status, idx.info[found].sourceHost, protected) {
 		return "", false
 	}
 	return found, true
@@ -267,11 +271,11 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, protected func(posting.Key) bo
 // written live beats a non-terminal, unprotected job-board record that shares
 // its identity link, demoting that job-board record to p's duplicate.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, protected func(posting.Key) bool) (int, error) {
-	if weakKey(p.Key) || tierOf(p.Key) != tierEmployer {
+	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
 	claim, ok := urlClaim(p, idx)
-	if !ok || tierOf(p.Key) >= identityTier(claim, idx.info[claim].status, protected) {
+	if !ok || tierOfPosting(p.Key, p.SourceHost) >= identityTierFor(claim, idx.info[claim].status, idx.info[claim].sourceHost, protected) {
 		return 0, nil
 	}
 	r, ok := l.Get(claim)
@@ -317,10 +321,10 @@ func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, protected
 	if len(cands) == 0 {
 		return "", false
 	}
-	best, bestTier, bestAt := p.Key, tierOf(p.Key), now
+	best, bestTier, bestAt := p.Key, tierOfPosting(p.Key, p.SourceHost), now
 	for _, k := range cands {
 		in := idx.info[k]
-		tier := identityTier(k, in.status, protected)
+		tier := identityTierFor(k, in.status, in.sourceHost, protected)
 		if cmp.Or(cmp.Compare(tier, bestTier), in.firstSeen.Compare(bestAt), cmp.Compare(k, best)) < 0 {
 			best, bestTier, bestAt = k, tier, in.firstSeen
 		}
