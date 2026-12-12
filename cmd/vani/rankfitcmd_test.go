@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
@@ -304,5 +305,60 @@ func TestRankfitWeightsFromAuditJudgments(t *testing.T) {
 	}
 	if s := f.Shares; !(s.Coverage/s.Fit > 0.2/0.3) {
 		t.Errorf("coverage did not gain on fit: %+v", s)
+	}
+}
+
+// rankfit passes full marks.Entry records (with MarkedAt) from marks.Read into
+// rankfit.Targets: a pre-audit mark on an overlay posting is retained, a
+// post-audit mark on an overlay posting and any mark on a closed posting are
+// excluded, and a skipped posting with a digest impression is not counted as
+// passed.
+func TestRankfitPreservesPreAuditOverlayMarks(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	day := func(d, h int) time.Time { return time.Date(2026, 11, d, h, 0, 0, 0, time.UTC) }
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return day(5, 12) }
+
+	entries := []eval.Entry{
+		{Key: "gh:a:eng_pre", Labels: map[string]string{eval.WouldApply: "no"}, Source: eval.EngineeringKept, PSelect: 0.1},
+		{Key: "gh:a:cell_post", Labels: map[string]string{eval.WouldApply: "no"}, Source: eval.CellTeacherWants, PSelect: 0.4},
+		{Key: "gh:a:closed_pre", Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.ClosedPrefix + "dead", PSelect: 0.01},
+		{Key: "gh:a:rand_skip", Labels: map[string]string{eval.WouldApply: eval.Skip}, Source: "decile:3", PSelect: 0.05},
+	}
+	for _, en := range entries {
+		if err := s.Put(en); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mdir := marks.Dir(stateDir)
+	if _, err := marks.SetMark(mdir, "gh:a:eng_pre", marks.Saved, day(1, 9)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := marks.SetMark(mdir, "gh:a:cell_post", marks.Hidden, day(6, 9)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := marks.SetMark(mdir, "gh:a:closed_pre", marks.Saved, day(1, 9)); err != nil {
+		t.Fatal(err)
+	}
+
+	impressions := []feedback.Impression{
+		{At: day(5, 10), SlateID: "audit-seed", Surface: feedback.SurfaceAudit, Key: "gh:a:eng_pre", Position: 1},
+		{At: day(5, 10), SlateID: "audit-seed", Surface: feedback.SurfaceAudit, Key: "gh:a:cell_post", Position: 2},
+		{At: day(1, 8), SlateID: "2026-11-01", Surface: feedback.SurfaceDigest, Key: "gh:a:rand_skip", Position: 1},
+	}
+	if _, err := feedback.AppendImpressions(context.Background(), stateDir, impressions); err != nil {
+		t.Fatal(err)
+	}
+
+	o, _ := mustCode(t, 0, "rankfit", "--dry-run")
+	want := "audit judgments: 0 yes, 0 maybe, 0 no (1 skipped); marks: 1 saved, 0 hidden; shown and left unmarked: 0"
+	if !strings.Contains(o, want) {
+		t.Errorf("dry-run output lacks %q:\n%s", want, o)
 	}
 }
