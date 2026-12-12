@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/gob"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/jobfacts"
@@ -271,5 +275,109 @@ func BenchmarkLiveReadModel(b *testing.B) {
 			}
 		}
 		b.ReportMetric(float64(len(raw))/(1<<20), "MiB") // after the loop, which clears metrics
+	})
+}
+
+// BenchmarkScopedReadCheckpointVsFull compares uncheckpointed
+// ledger.ReadSnapshotScoped against checkpointed
+// ledger.ReadSnapshotScopedWithOptions on a fixed synthetic ledger fixture
+// (2,000 checkpointed postings with ~8 KiB descriptions plus 10 newly appended
+// tail postings). It reports wall latency, allocations, and folded bytes per op.
+func BenchmarkScopedReadCheckpointVsFull(b *testing.B) {
+	const (
+		baseN = 2000
+		tailN = 10
+	)
+	state := b.TempDir()
+	dir := filepath.Join(state, "ledger")
+	l, err := ledger.Open(dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	desc := strings.Repeat("Distributed systems and Go backend engineering role. ", 160) // ~8 KiB
+	appendRange := func(start, count int) posting.Key {
+		var last posting.Key
+		for i := start; i < start+count; i++ {
+			k := posting.Key(fmt.Sprintf("gh:co%02d:%05d", i%40, i))
+			p := posting.Posting{
+				Key:         k,
+				ATS:         posting.Greenhouse,
+				Company:     fmt.Sprintf("Company %02d", i%40),
+				Title:       fmt.Sprintf("Software Engineer %d", i),
+				URL:         fmt.Sprintf("https://boards.greenhouse.io/co%02d/jobs/%d", i%40, i),
+				Location:    "Remote - US",
+				Description: desc,
+			}
+			if err := l.Append(context.Background(), ledger.Event{
+				V: 1, At: jobsT0.Add(time.Duration(i) * time.Second), Key: k, Status: posting.Live, Posting: &p,
+			}); err != nil {
+				b.Fatal(err)
+			}
+			last = k
+		}
+		return last
+	}
+	appendRange(1, baseN)
+	evPath := filepath.Join(dir, "events.jsonl")
+	baseStat, err := os.Stat(evPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ckpt := filepath.Join(state, "readmodel", "ledger.ckpt")
+	r, err := ledger.OpenReader(dir, ledger.ReaderOptions{Checkpoint: ckpt, SaveAfter: 1})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		b.Fatal(err)
+	}
+	tailKey := appendRange(baseN+1, tailN)
+	if err := l.Close(); err != nil {
+		b.Fatal(err)
+	}
+	endStat, err := os.Stat(evPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	fullBytes := float64(endStat.Size())
+	tailBytes := float64(endStat.Size() - baseStat.Size())
+	ckptOpts := ledger.ReaderOptions{Checkpoint: ckpt, SaveAfter: 0}
+	oneScope := rowScope(func(ledger.Snapshot) (posting.Key, bool) { return tailKey, true })
+
+	b.Run("status_nil_scope/uncheckpointed", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := ledger.ReadSnapshotScoped(dir, nil); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(fullBytes, "folded_B/op")
+	})
+	b.Run("status_nil_scope/checkpointed", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := ledger.ReadSnapshotScopedWithOptions(dir, ckptOpts, nil); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(tailBytes, "folded_B/op")
+	})
+	b.Run("row_scope/uncheckpointed", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := ledger.ReadSnapshotScoped(dir, oneScope); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(fullBytes, "folded_B/op")
+	})
+	b.Run("row_scope/checkpointed", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := ledger.ReadSnapshotScopedWithOptions(dir, ckptOpts, oneScope); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(tailBytes, "folded_B/op")
 	})
 }

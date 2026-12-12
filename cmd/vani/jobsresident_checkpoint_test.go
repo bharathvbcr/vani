@@ -149,11 +149,12 @@ func TestResidentDeferredCheckpointOnIdle(t *testing.T) {
 // is called before the idle window elapses, Close() flushes the checkpoint
 // before closing the Reader.
 func TestResidentDeferredCheckpointOnClose(t *testing.T) {
+	e, l := findFixture(t)
+	// Lower the threshold only after the fixture: its mark goes through the
+	// one-shot reader, which saves a checkpoint at the lowered threshold.
 	old := jobsCheckpointAfter
 	jobsCheckpointAfter = 1
 	t.Cleanup(func() { jobsCheckpointAfter = old })
-
-	e, l := findFixture(t)
 	ck := filepath.Join(e.stateDir, "readmodel", "ledger.ckpt")
 
 	res, err := e.openJobsResident()
@@ -259,11 +260,12 @@ func TestResidentFindDoesNotBlockOnAdvance(t *testing.T) {
 // When env.noCheckpoint is set, jobsResident neither schedules nor writes a
 // deferred checkpoint on idle or Close().
 func TestResidentNoCheckpointSkipsDeferredSave(t *testing.T) {
+	e, l := findFixture(t)
+	// Lower the threshold only after the fixture: its mark goes through the
+	// one-shot reader, which saves a checkpoint at the lowered threshold.
 	old := jobsCheckpointAfter
 	jobsCheckpointAfter = 1
 	t.Cleanup(func() { jobsCheckpointAfter = old })
-
-	e, l := findFixture(t)
 	e.noCheckpoint = true
 	ck := filepath.Join(e.stateDir, "readmodel", "ledger.ckpt")
 
