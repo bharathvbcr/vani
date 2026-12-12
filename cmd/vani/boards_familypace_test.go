@@ -131,3 +131,52 @@ func TestListBoardsReportsAFamilySlowedByA429(t *testing.T) {
 		t.Errorf("warnings lack the family slowdown:\n%s", warn.String())
 	}
 }
+
+// A Workday 429 storm trips the in-run family circuit breaker after 5
+// consecutive 429s: remaining Workday boards fail fast as boardRateLimited
+// without hitting the network, while unrelated boards still succeed.
+func TestListBoardsTripsFamilyBreakerDuringWorkdayStorm(t *testing.T) {
+	var w waitLog
+	defer srcutil.SetWaitForTest(w.wait)()
+	oldPar := boardListParallel
+	boardListParallel = 1 // sequential so the 5th 429 trips before later boards start
+	t.Cleanup(func() { boardListParallel = oldPar })
+
+	var mu sync.Mutex
+	wdCalls := 0
+	srcs := map[posting.ATS]sources.Source{
+		posting.Workday: requestingSource(posting.Workday, 1, func(srctest.Request) int {
+			mu.Lock()
+			wdCalls++
+			mu.Unlock()
+			return http.StatusTooManyRequests
+		}),
+		posting.Greenhouse: requestingSource(posting.Greenhouse, 1, func(srctest.Request) int {
+			return http.StatusOK
+		}),
+	}
+	boards := []sources.Board{
+		workdayBoard("t1"),
+		workdayBoard("t2"),
+		workdayBoard("t3"),
+		workdayBoard("t4"),
+		workdayBoard("t5"),
+		{ATS: posting.Greenhouse, Token: "acme"},
+	}
+	var warn warnLog
+	rep, err := listBoards(context.Background(), boards, srcs, nil, tempReconciler(t).Reconcile, warn.warnf, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Read != 1 || rep.RateLimited != 5 {
+		t.Fatalf("report read=%d rateLimited=%d, want read=1 rateLimited=5 (%+v)", rep.Read, rep.RateLimited, rep.Items)
+	}
+	// Board t1 spends 5 attempts (5 consecutive 429s) tripping the breaker;
+	// boards t2..t5 must send 0 requests.
+	if wdCalls != srcutil.FamilyTripThreshold {
+		t.Fatalf("Workday requests = %d, want %d (later boards must be refused unsent)", wdCalls, srcutil.FamilyTripThreshold)
+	}
+	if !strings.Contains(warn.String(), "Workday family: circuit breaker tripped") {
+		t.Errorf("warnings lack tripped breaker note:\n%s", warn.String())
+	}
+}

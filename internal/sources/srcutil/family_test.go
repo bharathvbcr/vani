@@ -13,6 +13,19 @@ func TestRateFamily(t *testing.T) {
 		"wd1.myworkdaysite.com":            "Workday",
 		"myworkdayjobs.com":                "", // the edge itself names no tenant
 		"evilmyworkdayjobs.com":            "", // a suffix, not a label boundary
+		"jpmc.fa.oraclecloud.com":          "Oracle HCM",
+		"eeho.fa.us2.oraclecloud.com":      "Oracle HCM",
+		"oraclecloud.com":                  "",
+		"eviloraclecloud.com":              "",
+		"nvidia.eightfold.ai":              "Eightfold",
+		"eightfold.ai":                     "",
+		"bloomberg.avature.net":            "Avature",
+		"avature.net":                      "",
+		"syrve.recruitee.com":              "Recruitee",
+		"recruitee.com":                    "",
+		"sortitt.bamboohr.com":             "BambooHR",
+		"bamboohr.com":                     "",
+		"evilbamboohr.com":                 "",
 		"boards-api.greenhouse.io":         "",
 		"":                                 "",
 	} {

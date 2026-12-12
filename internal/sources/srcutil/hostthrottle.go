@@ -66,7 +66,7 @@ const (
 	// cooldown counts.
 	MaxCooldownRuns = 99
 	// maxThrottleHosts bounds the hosts remembered at once, in a run and on disk.
-	maxThrottleHosts = 64
+	maxThrottleHosts = 256
 	// maxProbeGap is the longest backoff window: a host is probed at least this
 	// often, so one that recovers is found again within it, and a daily run
 	// always probes.
@@ -89,11 +89,11 @@ const (
 	maxInRunProbeFailures = 3
 	// maxStatedQuiet bounds how long after a 429 a host's own Retry-After keeps
 	// it unasked (HostCooldown.Until). A longer or absurd value is clamped to
-	// it, never trusted. It is deliberately maxProbeGap, the longest backoff
-	// window, so "a host is probed at least every maxProbeGap, and a daily run
-	// always probes" still holds: a server's say-so never leaves a host unasked
-	// longer than its own repeated 429s would.
-	maxStatedQuiet = maxProbeGap
+	// it, never trusted. Keeping it at 24h lets daily-quota hosts (e.g.
+	// Himalayas' Retry-After: 22874 until 00:00 UTC) honor their stated reset
+	// while hosts without an explicit Retry-After still probe at least every
+	// maxProbeGap (6h).
+	maxStatedQuiet = 24 * time.Hour
 )
 
 // probeGap is how long after its last rate-limited run a host with runs

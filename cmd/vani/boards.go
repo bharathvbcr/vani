@@ -635,6 +635,9 @@ func (g *listGate) noteFamilyPaces(warnf func(string, ...any)) {
 		if n := p.Slowed(); n > 0 {
 			warnf("%s family: %d rate-limited answer(s) slowed its requests to one every %s", name, n, p.Every())
 		}
+		if p.Tripped() {
+			warnf("%s family: circuit breaker tripped for the remainder of the run", name)
+		}
 	}
 }
 
