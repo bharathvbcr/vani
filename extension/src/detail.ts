@@ -4,6 +4,7 @@
 
 import { clean, isRecord } from "./guards";
 import { MAX_SNIPPET } from "./ingest";
+import { isHiddenStatic } from "./visibility";
 
 export const MAX_DETAIL_NODES = 8000;
 export const MAX_DETAIL_DEPTH = 40;
@@ -284,18 +285,11 @@ function attrLower(e: Element, name: string): string {
   return typeof e.getAttribute === "function" ? (e.getAttribute(name) ?? "").toLowerCase() : "";
 }
 
-function isHiddenElement(e: Element): boolean {
-  if (typeof e.getAttribute === "function" && e.getAttribute("hidden") !== null) return true;
-  if (attrLower(e, "aria-hidden") === "true") return true;
-  const style = attrLower(e, "style");
-  return style !== "" && /\bdisplay\s*:\s*none\b|\bvisibility\s*:\s*hidden\b/i.test(style);
-}
-
 function isBoilerplateElement(e: Element, inSection: boolean): boolean {
   const tag = tagOf(e);
   if (ALWAYS_SKIP_TAGS.has(tag) || CHROME_TAGS.has(tag)) return true;
   if (tag === "header" && !inSection) return true;
-  if (isHiddenElement(e)) return true;
+  if (isHiddenStatic(e)) return true;
   if (attrLower(e, "data-testid") === "expandable-text-button") return true;
   const elId = attrLower(e, "id");
   if (elId === "jobright-linkedin-banner-mount" || elId === "jobright-linkedin-popup-mount" || attrLower(e, "class").includes("simplify-jobs-shadow-root")) return true;
@@ -365,7 +359,7 @@ function walkPruned(node: Node, budget: Budget, depth: number, inAnchor: boolean
   const e = node as Element;
   const tag = tagOf(e);
   if (depth > 0 && isBoilerplateElement(e, inSection)) return EMPTY_WALK;
-  if (depth === 0 && (ALWAYS_SKIP_TAGS.has(tag) || isHiddenElement(e))) return EMPTY_WALK;
+  if (depth === 0 && (ALWAYS_SKIP_TAGS.has(tag) || isHiddenStatic(e))) return EMPTY_WALK;
   if (tag === "br") return { text: "\n", totalBytes: 0, anchorBytes: 0, nonAnchorWords: 0 };
 
   const childAnchor = inAnchor || tag === "a";
@@ -429,7 +423,7 @@ function walkRaw(node: Node, budget: Budget, depth: number): string {
   const e = node as Element;
   const tag = tagOf(e);
   if (ALWAYS_SKIP_TAGS.has(tag)) return "";
-  if (isHiddenElement(e)) return "";
+  if (isHiddenStatic(e)) return "";
   if (tag === "br") return "\n";
 
   const { nodes, elementOnly } = childList(e);
