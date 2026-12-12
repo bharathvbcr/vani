@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/resume"
 	"github.com/bharathvbcr/Vani/internal/rkbresume"
@@ -206,19 +207,25 @@ func (e *env) resumeConfig(ctx context.Context, withModel bool) (resumeWiring, e
 	if err != nil {
 		return resumeWiring{}, coded(codeConfig, "resume: %v", err)
 	}
+	jarvisValues, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return resumeWiring{}, coded(jarvisio.CodeUnavailable, "resume: %v", err)
+	}
+	jarvisStrings := jarvisContactStrings(jarvisValues)
 	rc := rkbresume.Config{
 		RKB: cfg.KB.RKB, CodeRoot: cfg.KB.CodeRoot, Bank: cfg.KB.Bank,
 		Selections: cfg.KB.Selections, BaseSelection: cfg.KB.BaseSelection,
-		VMReport: vmReport,
-		Runner:   resumeRunner,
-		MaxPDF:   maxResumePDF,
+		VMReport:          vmReport,
+		Runner:            resumeRunner,
+		MaxPDF:            maxResumePDF,
+		ExtraOwnerStrings: jarvisStrings,
 	}
 	// Builds are exclusive per state dir, and their temp folders swept.
 	rc.WorkDir, rc.LockDir = filepath.Join(e.stateDir, "resumes", ".tmp"), e.stateDir
 	rc.ChoiceDir = filepath.Join(e.stateDir, "resumes", ".choices")
 	if withModel {
 		rc.Model = rkbresume.Model
-		rc.Provider, rc.NoModel = e.resumeModel(ctx, cfg)
+		rc.Provider, rc.NoModel = e.resumeModel(ctx, cfg, jarvisStrings)
 		if rc.Provider == nil {
 			rc.Model = ""
 		}
@@ -238,14 +245,14 @@ func reasonSuffix(reason string) string {
 // rkbresume.Model (the owner's decision), never llm.model; llm.provider must be
 // anthropic, and the provider must serve and price that model, checked before
 // any turn is spent. Nothing about the owner reaches the reason.
-func (e *env) resumeModel(ctx context.Context, cfg config.Config) (llm.Provider, string) {
+func (e *env) resumeModel(ctx context.Context, cfg config.Config, jarvisStrings []string) (llm.Provider, string) {
 	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
 		return nil, "no llm provider is configured"
 	}
 	if cfg.LLM.Provider != "anthropic" {
 		return nil, "resumes use " + rkbresume.Model + ", which needs llm.provider anthropic"
 	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisStrings}
 	p, err := resumeProvider(ctx, w)
 	if err != nil {
 		fmt.Fprintf(e.stderr, "vani: resume: no model: %v\n", err)

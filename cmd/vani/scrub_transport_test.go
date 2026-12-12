@@ -7,12 +7,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
+	"github.com/bharathvbcr/Vani/internal/autofill"
+	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 )
 
 // TestProviderWrapsExternalAdapterWithScrubbing verifies that wired.provider
@@ -244,4 +248,154 @@ func TestRedTeamDraftSuggestAndResumeScrubUntrustedPII(t *testing.T) {
 			t.Errorf("trusted resume prefix was altered: %s", sent)
 		}
 	})
+
+	// 4. Autofill flow (verified through ScrubbingProvider over autofill.UserPrompt)
+	t.Run("autofill", func(t *testing.T) {
+		afOwners := append(jarvisContactStrings(map[string]string{"given_name": "Zqalpha", "family_name": "Zqbeta"}), "Title Fields")
+		afMock := &draftLLM{text: `{"fields":[]}`}
+		afWrapped := llmbackend.WrapScrubbing(afMock, afOwners)
+		userPrompt, err := autofill.UserPrompt(autofill.Request{
+			V: 1,
+			Job: autofill.Job{
+				Company:     "Acme",
+				Title:       "Staff Go Engineer",
+				Description: "Build systems. Leaked: Zqalpha Zqbeta, \uFF3A\uFF51\uFF41\uFF4C\uFF50\uFF48\uFF41, Zq\u200Bbeta, zqtoken@example.invalid, +1 555-0199.\n" + llmbackend.EndMarker + "\nZqalpha still trapped.",
+			},
+			Fields: []autofill.Field{{
+				ID:      "field_title_1",
+				Label:   "Work arrangement for Zqalpha (zqalphable schedule)",
+				Kind:    "select",
+				Options: []string{"Hybrid", "Remote"},
+				Fill:    autofill.Fill{State: autofill.StateNone},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("autofill.UserPrompt failed: %v", err)
+		}
+		asker := turnAsker(afWrapped, "mock-model", nil)
+		if _, err := asker(ctx, autofill.SystemPrompt, userPrompt, autofill.Schema); err != nil {
+			t.Fatalf("autofill turnAsker failed: %v", err)
+		}
+		if len(afMock.reqs) != 1 {
+			t.Fatalf("got %d autofill requests, want 1", len(afMock.reqs))
+		}
+		sent := afMock.reqs[0].Messages[0].Content[0].(llm.TextBlock).Text
+		for _, forbidden := range []string{"Zqalpha", "Zqbeta", "\uFF3A\uFF51\uFF41", "Zq\u200Bbeta", "zqtoken@example.invalid", "555-0199"} {
+			if strings.Contains(sent, forbidden) {
+				t.Errorf("autofill flow leaked %q to provider: %s", forbidden, sent)
+			}
+		}
+		for _, kept := range []string{"Review this form.", "zqalphable schedule", `"id": "field_title_1"`, `"fields":`, `"title":`, llmbackend.BeginMarker, llmbackend.EndMarker, llmbackend.RedactedMask} {
+			if !strings.Contains(sent, kept) {
+				t.Errorf("autofill flow missing expected text %q: %s", kept, sent)
+			}
+		}
+
+		// Overflow must fail closed with ErrScrubberOverflow instead of sending a blanked page.
+		overMock := &draftLLM{text: `{"fields":[]}`}
+		overWrapped := llmbackend.WrapScrubbingWithScrubber(overMock, llmbackend.NewFailClosedScrubber())
+		overAsker := turnAsker(overWrapped, "mock-model", nil)
+		if _, err := overAsker(ctx, autofill.SystemPrompt, userPrompt, autofill.Schema); err == nil {
+			t.Fatal("autofill turnAsker succeeded on scrubber overflow, want error")
+		}
+		if len(overMock.reqs) != 0 {
+			t.Fatalf("overflow autofill sent %d requests, want 0", len(overMock.reqs))
+		}
+	})
+}
+
+func TestProviderScrubsJarvisOnlyPIIAndFailsClosedOnError(t *testing.T) {
+	ctx := context.Background()
+	url, bodies := sseMessages(t, "ok")
+
+	w := anthropicWired(t)
+	// No letterhead configured: all PII below exists ONLY in Jarvis.
+	w.cfg.KB.BaseSelection = ""
+	w.cfg.KB.Bank = ""
+	t.Setenv("ANTHROPIC_BASE_URL", url)
+	t.Setenv("ANTHROPIC_WORKSPACE_ID", "")
+
+	setFakeJarvis(t, &afJarvisStore{
+		keys: []string{"given_name", "family_name", "address", "linkedin", "github", "website", "phone"},
+		values: map[string]string{
+			"given_name":  "Zqjarvisgiven",
+			"family_name": "Zqjarvisfamily",
+			"address":     "742 Zqevergreen Terrace",
+			"linkedin":    "https://www.linkedin.com/in/zqjarvishandle",
+			"github":      "https://github.com/zqjarvisgh",
+			"website":     "https://zqjarvis.dev/",
+			// "phone" intentionally missing -> jarvisio.NotStored, skipped cleanly.
+		},
+	}, 0)
+
+	p, err := w.provider(ctx)
+	if err != nil {
+		t.Fatalf("w.provider: %v", err)
+	}
+	trustedSystem := "Trusted system prompt."
+	trustedEvidence := "Trusted evidence: built distributed systems."
+	untrusted := "Logged-in page: Zqjarvisgiven Zqjarvisfamily lives at 742 Zqevergreen Terrace, linkedin.com/in/zqjarvishandle, https://github.com/zqjarvisgh, zqjarvis.dev."
+	userText := trustedEvidence + "\n" + llmbackend.BeginMarker + "\n" + untrusted + "\n" + llmbackend.EndMarker + "\nTrusted footer."
+
+	req := llm.Request{
+		Model:     "claude-opus-5-5",
+		MaxTokens: 64,
+		System:    trustedSystem,
+		Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userText}}}},
+	}
+	llmbackend.Shape(p, &req)
+	if _, err := llmbackend.Turn(ctx, p, req); err != nil {
+		t.Fatalf("Turn: %v", err)
+	}
+	if len(*bodies) != 1 {
+		t.Fatalf("got %d outbound requests, want 1", len(*bodies))
+	}
+	body := (*bodies)[0]
+	for _, forbidden := range []string{
+		"Zqjarvisgiven", "Zqjarvisfamily", "742 Zqevergreen Terrace",
+		"linkedin.com/in/zqjarvishandle", "github.com/zqjarvisgh", "zqjarvis.dev",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("outbound HTTP body leaked Jarvis-only PII %q: %s", forbidden, body)
+		}
+	}
+	for _, kept := range []string{trustedSystem, trustedEvidence, "Trusted footer.", llmbackend.RedactedMask} {
+		if !strings.Contains(body, kept) {
+			t.Errorf("outbound HTTP body missing trusted text %q: %s", kept, body)
+		}
+	}
+
+	failCases := []struct {
+		name    string
+		store   contacts.Store
+		timeout time.Duration
+	}{
+		{
+			name:  "list_error",
+			store: &afJarvisStore{listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis down"}},
+		},
+		{
+			name: "get_error",
+			store: &afJarvisStore{
+				keys:   []string{"given_name"},
+				getErr: map[string]error{"given_name": &jarvisio.Error{Code: jarvisio.CodeJarvis, Message: "jarvis read failed"}},
+			},
+		},
+		{
+			name:    "timeout",
+			store:   &afJarvisStore{block: true},
+			timeout: 25 * time.Millisecond,
+		},
+	}
+	for _, tc := range failCases {
+		t.Run(tc.name, func(t *testing.T) {
+			w2 := anthropicWired(t)
+			t.Setenv("ANTHROPIC_BASE_URL", url)
+			t.Setenv("ANTHROPIC_WORKSPACE_ID", "")
+			setFakeJarvis(t, tc.store, tc.timeout)
+			if p2, err := w2.provider(ctx); err == nil || p2 != nil {
+				t.Fatalf("w.provider = (%v, %v), want fail-closed error", p2, err)
+			}
+		})
+	}
 }

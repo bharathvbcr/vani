@@ -51,23 +51,23 @@ struct DuplicatesSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        AdaptiveSheetContainer(minWidth: 480, idealWidth: 680, minHeight: 360, idealHeight: 500) {
             Text("Find duplicates").font(.headline)
             Text("Rows that ask the same question are merged into one. The merged row keeps every wording, so forms still match.")
                 .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } content: {
             if clusters.isEmpty {
                 ContentUnavailableView("No duplicates found", systemImage: "checkmark.circle",
                                        description: Text("No two answers share an intent, a concept or an answer."))
                     .frame(maxWidth: .infinity, minHeight: 200)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(clusters) { clusterRow($0) }
-                    }
-                    .padding(.vertical, 2)
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(clusters) { clusterRow($0) }
                 }
-                .frame(minHeight: 280)
+                .padding(.vertical, 2)
             }
+        } footer: {
             Text(footer).font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
@@ -77,8 +77,6 @@ struct DuplicatesSheet: View {
                     .disabled(chosen.isEmpty || model.storeError != nil)
             }
         }
-        .padding(20)
-        .frame(width: 680, height: 560)
         .confirmationDialog("Merge \(chosen.count) group\(chosen.count == 1 ? "" : "s")?", isPresented: $confirming) {
             Button("Merge", role: .destructive) {
                 let plans = chosen.map(plan)
@@ -112,9 +110,11 @@ struct DuplicatesSheet: View {
         let blockedReason: String? = { if case let .failure(e) = result { String(describing: e) } else { nil } }()
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Toggle("", isOn: Binding(get: { ch.selected }, set: { v in mutate(c) { $0.selected = v } }))
+                let clusterLabel = "Select duplicate group: \(c.keys.joined(separator: ", "))"
+                Toggle(clusterLabel, isOn: Binding(get: { ch.selected }, set: { v in mutate(c) { $0.selected = v } }))
                     .labelsHidden()
                     .disabled(blockedReason != nil)
+                    .accessibilityLabel(clusterLabel)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(c.keys.joined(separator: "  ·  ")).font(.body)
                     Text(c.reasons.joined(separator: "; ")).font(.caption).foregroundStyle(.secondary)

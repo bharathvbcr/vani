@@ -985,6 +985,33 @@ func TestMCPLoadPagePlaceholderTitleTriggersHydrationWait(t *testing.T) {
 	}
 }
 
+func TestMCPLoadPageConciseSecurityRoleSkipsHydrationWait(t *testing.T) {
+	secPage := `<html><head><title>Security Engineer — DDoS Protection</title></head><body><main><h1>Security Engineer</h1><p>Own our global DDoS protection infrastructure and edge telemetry pipelines across regions.</p><a href="/apply">Apply</a></main></body></html>`
+	m := inspectShell(secPage)
+	if m.nonChromeBytes >= botWallMaxBytes {
+		t.Fatalf("precondition failed: nonChromeBytes=%d, want <%d", m.nonChromeBytes, botWallMaxBytes)
+	}
+	if m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
+		t.Fatalf("precondition failed: shell=%v botWall=%v placeholder=%v, want all false", m.isShell(), m.isBotWall(), m.isPlaceholderShell())
+	}
+
+	b, log := fakeLP(t, map[string]fakePage{
+		pageA: {HTML: secPage},
+	}, 5*time.Second)
+
+	pd, err := b.LoadPage(context.Background(), pageA, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pd.HTML) != secPage {
+		t.Fatalf("HTML = %q, want %q", pd.HTML, secPage)
+	}
+	wantCalls := []string{"goto " + pageA, "html"}
+	if got := toolCalls(t, log); !slices.Equal(got, wantCalls) {
+		t.Fatalf("calls = %q, want %q", got, wantCalls)
+	}
+}
+
 func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 	const (
 		goodURL = "https://careers.example.com/jobs/good-1"
@@ -1009,6 +1036,23 @@ func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 		}
 		if n := countRichCalls(r, wallURL); n != 1 {
 			t.Fatalf("bot wall posting fetched %d times, want 1 (must not retry)", n)
+		}
+	})
+
+	t.Run("partial b.Extract missing description still rejects bot wall", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: ".job-title", Description: ".job-desc"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/wall-2"))},
+			goodURL: {HTML: []byte(goodPage)},
+			wallURL: {
+				HTML:      []byte(`<html><head><title>Just a moment...</title></head><body><main><h1>Verify you are human</h1><p>Checking your browser before accessing careers.example.com.</p></main></body></html>`),
+				Extracted: map[string]string{"title": "Verify you are human"},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
 		}
 	})
 

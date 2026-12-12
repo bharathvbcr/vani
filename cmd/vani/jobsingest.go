@@ -133,7 +133,8 @@ func (e *env) ingest() (*ingestJSON, error) {
 	// A batch folds under a token no board can have, unless its own page is the
 	// saved pg board: a board's full listing ages every record under its token
 	// that it does not list, so other scrapes must never share it.
-	token := scrapeToken(pageOrJobHost(req.Page, jobs))
+	host := pageOrJobHost(req.Page, jobs)
+	token := scrapeToken(host)
 
 	if req.SaveSearch {
 		res, board, err := e.saveSearch(req.Page, jobs, company)
@@ -161,7 +162,8 @@ func (e *env) ingest() (*ingestJSON, error) {
 		return out, nil
 	}
 
-	b := inbox.Batch{Token: token, Company: company, Page: req.Page, SaveSearch: req.SaveSearch, Jobs: jobs}
+	sourceHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	b := inbox.Batch{Token: token, SourceHost: sourceHost, Company: company, Page: req.Page, SaveSearch: req.SaveSearch, Jobs: jobs}
 	if _, err := inbox.Write(filepath.Join(e.stateDir, inbox.Dir), b); err != nil {
 		return nil, fmt.Errorf("jobs ingest: %w", err)
 	}
@@ -343,13 +345,12 @@ func pageRefusal(b sources.Board) string {
 // reads through their own search servers (Dice, ZipRecruiter), the Indeed
 // skill for Indeed.
 func aggregatorReason(host string) string {
-	under := func(d string) bool { return host == d || strings.HasSuffix(host, "."+d) }
-	switch {
-	case under("dice.com"):
+	switch posting.AggregatorSourceOfHost(host).Name {
+	case "Dice":
 		return host + "'s pages are not read on a schedule; Vani searches Dice through its job-search server instead: vani watchlist add --ats dc --token dice --company Dice --search TERM --allow-host"
-	case under("ziprecruiter.com"):
+	case "ZipRecruiter":
 		return host + "'s pages are not read on a schedule; Vani searches ZipRecruiter through its job-search server instead: vani watchlist add --ats zr --token ziprecruiter --company ZipRecruiter --search TERM --allow-host"
-	case under("indeed.com"):
+	case "Indeed":
 		return host + " needs a signed-in browser; Vani cannot search it on its own. Indeed's Claude connector can, through skills/indeed-to-vani"
 	}
 	return host + " needs a signed-in browser; Vani cannot search it on its own"
@@ -381,18 +382,15 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 	if isAggregator(host) {
 		return fail(searchUnsupported, "%s", aggregatorReason(host))
 	}
-	// Workable, Rippling and per-tenant (Recruitee, Pinpoint, BambooHR,
-	// Personio, Breezy, Teamtailor, HireHive, HiBob) pages are left to the page board below:
-	// they were never saved-search boards, and a saved page keeps the filters
-	// in its URL.
 	b, known, err := sources.BoardFromURL(u)
-	_, perTenant := sources.TenantHostSuffix[b.ATS]
-	if known && b.ATS != posting.Workable && b.ATS != posting.Rippling && !perTenant {
+	if known {
 		if err != nil {
 			return fail(searchInvalid, "%v", err)
 		}
-		b.Company = company
-		return b, ingestSearchJSON{}
+		if sources.SupportsSavedSearch(b.ATS) {
+			b.Company = company
+			return b, ingestSearchJSON{}
+		}
 	}
 
 	// A page of an Avature portal already on the watchlist is that board. An

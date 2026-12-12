@@ -89,9 +89,34 @@ func (x Exclude) IsZero() bool { return x.Empty() && len(x.TitleUnless) == 0 }
 // BodyEvicted) is matched exactly as it would be with it.
 func (x Exclude) ReadsDescriptions() bool { return len(x.Descriptions) > 0 }
 
+// ListedLocationCaps describes what a board's listing row can omit about a
+// posting's location before its detail endpoint is read. MatchListed abstains
+// from location drops whenever an unpopulated detail field named here could
+// flip a location drop to a keep.
+type ListedLocationCaps struct {
+	// MissingCountry means the listing row omits country (for example, city
+	// and state only), so an unrecognised place name could turn out to be
+	// inside exclude.only_locations once the detail supplies its country.
+	MissingCountry bool
+	// MayHaveExtraLocations means the detail endpoint may add locations beyond
+	// what the listing row shows, so another location could keep the posting.
+	MayHaveExtraLocations bool
+	// MayBeRemote means the listing row does not reliably report remote status,
+	// so the detail endpoint may mark the posting remote.
+	MayBeRemote bool
+}
+
 // Match reports why x drops p: which field matched and, but for a description,
 // the entry that did. ok is false when x keeps p.
 func (x Exclude) Match(p posting.Posting) (why string, ok bool) {
+	return x.MatchListed(p, ListedLocationCaps{})
+}
+
+// MatchListed is Match for a listing row whose location fields may be partial
+// according to caps. Title, company and description rules run as in Match;
+// location rules abstain whenever an unpopulated detail field in caps could
+// keep the posting.
+func (x Exclude) MatchListed(p posting.Posting, caps ListedLocationCaps) (why string, ok bool) {
 	if t := fold(p.Title); t != "" {
 		if m := firstWord(t, x.Titles); m != "" && firstWord(t, x.TitleUnless) == "" {
 			return fmt.Sprintf("title matches %q", m), true
@@ -104,14 +129,20 @@ func (x Exclude) Match(p posting.Posting) (why string, ok bool) {
 			}
 		}
 	}
-	if m := x.locationMatch(p); m != "" {
-		return fmt.Sprintf("location matches %q", m), true
-	}
-	if x.outsideOnly(p) {
-		if x.unrecognisedOutside(p) {
-			return "location is outside only_locations (" + UnrecognisedLocationMark + ")", true
+	skipLocation := caps.MayHaveExtraLocations || (caps.MayBeRemote && x.remoteAllowed())
+	if !skipLocation {
+		if m := x.locationMatch(p); m != "" {
+			return fmt.Sprintf("location matches %q", m), true
 		}
-		return "location is outside only_locations", true
+		if x.outsideOnly(p) {
+			if x.unrecognisedOutside(p) {
+				if !caps.MissingCountry {
+					return "location is outside only_locations (" + UnrecognisedLocationMark + ")", true
+				}
+			} else {
+				return "location is outside only_locations", true
+			}
+		}
 	}
 	if len(x.Descriptions) > 0 {
 		if d := fold(p.Description); d != "" && firstWord(d, x.Descriptions) != "" {
@@ -119,6 +150,17 @@ func (x Exclude) Match(p posting.Posting) (why string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// remoteAllowed reports whether x.Locations does not exclude remote work, so a
+// posting whose detail marks it remote could be kept by x's location rules.
+func (x Exclude) remoteAllowed() bool {
+	for _, e := range x.Locations {
+		if location.NormArea(e) == remoteEntry {
+			return false
+		}
+	}
+	return true
 }
 
 // LocationUnreadable reports whether x has a location rule it cannot apply to

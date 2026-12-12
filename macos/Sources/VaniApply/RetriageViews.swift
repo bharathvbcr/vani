@@ -6,6 +6,7 @@ import VaniApplyKit
 /// flight for this posting. Logic is `RetriageModel` and `RetriagePresentation`; this only draws it.
 struct RetriageSection: View {
     @Environment(JobsModel.self) private var jobs
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     let job: Job
     /// False while the note has focus: the shortcut then belongs to the note, as ⌘S and ⌘⌫ do.
     let shortcutEnabled: Bool
@@ -94,7 +95,20 @@ struct RetriageSection: View {
                     .font(.subheadline.weight(.semibold))
                 if stale != nil { Chip(text: "out of date", tint: .orange) }
                 Spacer()
-                Button("Clear", systemImage: "xmark.circle") { retriage.clear(job) }
+                Button("Clear", systemImage: "xmark.circle") {
+                    let request = DestructiveActionRequest(
+                        title: "Clear Sonnet\u{2019}s reading?",
+                        message: "This removes the stored Sonnet reading for this posting and returns ranking to the earlier readings. Running Sonnet again later will spend from your daily budget.",
+                        confirmLabel: "Clear Reading"
+                    ) {
+                        retriage.clear(job)
+                    }
+                    if let feedback {
+                        feedback.confirm(request)
+                    } else {
+                        retriage.clear(job)
+                    }
+                }
                     .buttonStyle(.borderless)
                     .disabled(retriage.isBusy || retriage.otherBusy())
                     .accessibilityIdentifier("retriage.clear")

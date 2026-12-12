@@ -234,21 +234,20 @@ struct ResumeConfirmContent: View {
     @Environment(JobsModel.self) private var jobs
     let key: String
     let dry: ResumeDryRun
-    var width: CGFloat? = 480
 
     var body: some View {
         let redraft = jobs.resume.activeRedraft
         let isRedraft = redraft != nil || dry.from != nil
         let confirmation = ResumeWords.confirmation(for: dry, redraft: redraft)
         let job = jobs.jobs.first { $0.key == key } ?? jobs.resume.candidate(key)
-        return VStack(alignment: .leading, spacing: 12) {
+        return AdaptiveSheetContainer(minWidth: 440, idealWidth: 520, minHeight: 300, idealHeight: 420) {
             Text(isRedraft ? "Redraft this resume" : "Build a tailored resume").font(.headline)
             if let job {
                 Text(verbatim: [job.title, job.company].filter { !$0.isEmpty }.joined(separator: " · "))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            Divider()
+        } content: {
             if let cost = confirmation.costText {
                 Text(verbatim: cost)
                     .font(.body.monospacedDigit())
@@ -279,6 +278,7 @@ struct ResumeConfirmContent: View {
             if let base = confirmation.baseNote {
                 Text(base).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        } footer: {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { jobs.resume.cancel() }
@@ -295,7 +295,5 @@ struct ResumeConfirmContent: View {
                     .accessibilityIdentifier("resume.confirm")
             }
         }
-        .padding(20)
-        .frame(width: width)
     }
 }

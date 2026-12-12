@@ -27,8 +27,9 @@ const (
 )
 
 type cooldownDoc struct {
-	Version int                        `json:"version"`
-	Hosts   map[string]json.RawMessage `json:"hosts"`
+	Version  int                        `json:"version"`
+	Hosts    map[string]json.RawMessage `json:"hosts"`
+	Families map[string]json.RawMessage `json:"families,omitempty"`
 }
 
 // cooldownRec is one host on file. Until (the host's stated reopening time,
@@ -71,10 +72,30 @@ func LoadCooldowns(path string, at time.Time) (map[string]HostCooldown, string) 
 	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version != cooldownVer {
 		return out, fmt.Sprintf("host cooldowns ignored: %s is not a version %d cooldown file", path, cooldownVer)
 	}
+	hosts, droppedH, badUntilH := parseCooldownEntries(doc.Hosts, validHost, at)
+	droppedH += pruneCooldowns(hosts)
+	families, droppedF, badUntilF := parseCooldownEntries(doc.Families, isKnownFamily, at)
+	for fam, c := range families {
+		hosts[fam] = c
+	}
+	dropped := droppedH + droppedF
+	badUntil := badUntilH + badUntilF
+	var warn []string
+	if dropped > 0 {
+		warn = append(warn, fmt.Sprintf("host cooldowns: %d unusable or surplus entries dropped from %s", dropped, path))
+	}
+	if badUntil > 0 {
+		warn = append(warn, fmt.Sprintf("host cooldowns: %d unreadable until times ignored in %s", badUntil, path))
+	}
+	return hosts, strings.Join(warn, "; ")
+}
+
+func parseCooldownEntries(raw map[string]json.RawMessage, validKey func(string) bool, at time.Time) (map[string]HostCooldown, int, int) {
+	out := map[string]HostCooldown{}
 	dropped, badUntil := 0, 0
-	for h, rm := range doc.Hosts {
+	for k, rm := range raw {
 		var r cooldownRec
-		if json.Unmarshal(rm, &r) != nil || r.Runs < 1 || !validHost(h) {
+		if json.Unmarshal(rm, &r) != nil || r.Runs < 1 || !validKey(k) {
 			dropped++
 			continue
 		}
@@ -101,17 +122,9 @@ func LoadCooldowns(path string, at time.Time) (map[string]HostCooldown, string) 
 			dropped++
 			continue
 		}
-		out[h] = HostCooldown{Runs: min(r.Runs, MaxCooldownRuns), Last: last.UTC(), Until: until}
+		out[k] = HostCooldown{Runs: min(r.Runs, MaxCooldownRuns), Last: last.UTC(), Until: until}
 	}
-	dropped += pruneCooldowns(out)
-	var warn []string
-	if dropped > 0 {
-		warn = append(warn, fmt.Sprintf("host cooldowns: %d unusable or surplus entries dropped from %s", dropped, path))
-	}
-	if badUntil > 0 {
-		warn = append(warn, fmt.Sprintf("host cooldowns: %d unreadable until times ignored in %s", badUntil, path))
-	}
-	return out, strings.Join(warn, "; ")
+	return out, dropped, badUntil
 }
 
 // validHost accepts what url.URL.Hostname returns for a request host,
@@ -153,18 +166,28 @@ func pruneCooldowns(m map[string]HostCooldown) int {
 }
 
 // SaveCooldowns writes m to path atomically. It writes at most the
-// maxThrottleHosts most recent entries and none older than maxCooldownAge. An
-// empty m is written as a file with no hosts, so a corrupt file is replaced.
+// maxThrottleHosts most recent host entries (family entries are kept in the
+// optional families map and do not count toward maxThrottleHosts) and none
+// older than maxCooldownAge. An empty m is written as a file with no hosts, so
+// a corrupt file is replaced.
 func SaveCooldowns(path string, m map[string]HostCooldown, at time.Time) error {
-	keep := make(map[string]HostCooldown, len(m))
-	for h, c := range m {
-		if validHost(h) && c.Runs >= 1 && at.Sub(c.Last) <= maxCooldownAge {
-			keep[h] = HostCooldown{Runs: min(c.Runs, MaxCooldownRuns), Last: c.Last, Until: boundStated(c.Until, c.Last, at)}
+	keepHosts := make(map[string]HostCooldown, len(m))
+	keepFamilies := make(map[string]HostCooldown)
+	for k, c := range m {
+		if c.Runs < 1 || at.Sub(c.Last) > maxCooldownAge {
+			continue
+		}
+		clean := HostCooldown{Runs: min(c.Runs, MaxCooldownRuns), Last: c.Last, Until: boundStated(c.Until, c.Last, at)}
+		switch {
+		case isKnownFamily(k):
+			keepFamilies[k] = clean
+		case validHost(k):
+			keepHosts[k] = clean
 		}
 	}
-	pruneCooldowns(keep)
-	doc := cooldownDoc{Version: cooldownVer, Hosts: make(map[string]json.RawMessage, len(keep))}
-	for h, c := range keep {
+	pruneCooldowns(keepHosts)
+	doc := cooldownDoc{Version: cooldownVer, Hosts: make(map[string]json.RawMessage, len(keepHosts))}
+	marshalEntry := func(dst map[string]json.RawMessage, k string, c HostCooldown) error {
 		rec := cooldownRec{Runs: c.Runs, Last: c.Last.UTC().Format(time.RFC3339)}
 		if !c.Until.IsZero() {
 			rec.Until = c.Until.UTC().Format(time.RFC3339)
@@ -173,7 +196,21 @@ func SaveCooldowns(path string, m map[string]HostCooldown, at time.Time) error {
 		if err != nil {
 			return fmt.Errorf("host cooldowns: %w", err)
 		}
-		doc.Hosts[h] = b
+		dst[k] = b
+		return nil
+	}
+	for h, c := range keepHosts {
+		if err := marshalEntry(doc.Hosts, h, c); err != nil {
+			return err
+		}
+	}
+	if len(keepFamilies) > 0 {
+		doc.Families = make(map[string]json.RawMessage, len(keepFamilies))
+		for fam, c := range keepFamilies {
+			if err := marshalEntry(doc.Families, fam, c); err != nil {
+				return err
+			}
+		}
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

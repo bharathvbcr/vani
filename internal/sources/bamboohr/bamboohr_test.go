@@ -881,6 +881,57 @@ func TestBadDetailRowsSkippedWithSinkAndRateLimitKeepsReadPostings(t *testing.T)
 	}
 }
 
+func TestDropListedRemoteKnownPerRow(t *testing.T) {
+	listBody := `{"meta":{"totalCount":5},"result":[` +
+		`{"id":"1","jobOpeningName":"Engineer OnSite","locationType":"0","location":{"city":"London","state":""}},` +
+		`{"id":"2","jobOpeningName":"Engineer Remote","locationType":"1","location":{"city":"London","state":""}},` +
+		`{"id":"3","jobOpeningName":"Engineer Hybrid","locationType":"2","location":{"city":"Berlin","state":""}},` +
+		`{"id":"4","jobOpeningName":"Engineer MissingType","locationType":"","location":{"city":"London","state":""}},` +
+		`{"id":"5","jobOpeningName":"Engineer UnknownType","locationType":"99","location":{"city":"London","state":""}}` +
+		`]}`
+	details := map[string]string{
+		"1": detailJSON("1", ""),
+		"2": detailJSON("2", ""),
+		"3": detailJSON("3", ""),
+		"4": detailJSON("4", ""),
+		"5": detailJSON("5", ""),
+	}
+	d := site(listBody, details, nil)
+	seenKnown := map[string]bool{}
+	var stats srcutil.DetailStats
+	s := NewWith(d, Options{
+		Wait:   (&waits{}).wait,
+		Stored: func(sources.Board) []posting.Posting { return nil },
+		DropListedRemoteKnown: func(p posting.Posting, remoteKnown bool) bool {
+			seenKnown[p.Title] = remoteKnown
+			// Drop only rows whose remote status is known and not remote.
+			return remoteKnown && !p.Remote
+		},
+		Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+	}).(*source)
+	s.now = func() time.Time { return fixedNow }
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	wantKnown := map[string]bool{
+		"Engineer OnSite":      true,
+		"Engineer Remote":      true,
+		"Engineer Hybrid":      true,
+		"Engineer MissingType": false,
+		"Engineer UnknownType": false,
+	}
+	for title, want := range wantKnown {
+		if gotKnown, ok := seenKnown[title]; !ok || gotKnown != want {
+			t.Errorf("%q: remoteKnown = (%v, seen=%v), want %v", title, gotKnown, ok, want)
+		}
+	}
+	// Rows 1 (on-site) and 3 (hybrid) were dropped; rows 2, 4, 5 were fetched.
+	if stats.Prefiltered != 2 || stats.Fetched != 3 || len(got) != 3 {
+		t.Fatalf("stats=%+v len(got)=%d, want prefiltered=2 fetched=3", stats, len(got))
+	}
+}
+
 func TestDropListedOmitsLocationAndRemote(t *testing.T) {
 	// Fixture list has:
 	//   76: "Software Developer (Freelance)" (remote, no city/state)

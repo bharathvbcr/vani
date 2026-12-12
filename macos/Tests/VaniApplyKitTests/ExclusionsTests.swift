@@ -141,6 +141,21 @@ final class ExclusionsTests: XCTestCase {
         XCTAssertEqual(reloads, 2)
     }
 
+    @MainActor
+    func testEditorRemoveDeletesMatchingEntryCaseInsensitivelyAndSaves() async throws {
+        let vani = try configVani(self)
+        let editor = ExclusionsEditor(client: { ExclusionsClient(vaniBinary: vani) })
+        let addProblem = await editor.add("Acme Corp", to: \.companies)
+        XCTAssertNil(addProblem)
+        XCTAssertEqual(try savedLists(vani).companies, ["Acme Corp"])
+
+        let removeProblem = await editor.remove("  acme   corp ", from: \.companies)
+        XCTAssertNil(removeProblem)
+        XCTAssertEqual(editor.lists.companies, [])
+        XCTAssertEqual(try savedLists(vani).companies, [])
+        XCTAssertFalse(editor.unsaved)
+    }
+
     /// Changes made while a save runs go out together in one more save, so a
     /// burst of edits never reaches the config out of order.
     @MainActor

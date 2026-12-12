@@ -216,4 +216,31 @@ describe("broker with persistent storage", () => {
     expect(JSON.stringify(s.peek())).not.toContain("SECRET");
     expect(Object.keys(s.peek()["7"]!).sort()).toEqual(["expires", "offer"]);
   });
+
+  test("a failing save followed by a succeeding load never resurrects a dismissed offer", async () => {
+    let persisted: Record<string, StoredOffer> = {};
+    let failSave = false;
+    const store: OfferStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => {
+        if (failSave) throw new Error("quota");
+        persisted = structuredClone(v);
+      },
+    };
+    const { broker } = setup(() => job, store);
+    await broker.signal(7, "https://x.example/a");
+    expect(persisted["7"]).toBeDefined();
+
+    // Dismiss while save fails: persisted still has tab 7, but memory cache deleted it.
+    failSave = true;
+    await broker.dismiss(7);
+    expect(await broker.pending(7)).toBeNull();
+
+    // When a later save succeeds, persisted catches up and tab 7 stays gone.
+    failSave = false;
+    await broker.signal(8, "https://x.example/a");
+    expect(persisted["7"]).toBeUndefined();
+    expect(await broker.pending(7)).toBeNull();
+    expect((await broker.pending(8))?.key).toBe("gh:acme:1");
+  });
 });

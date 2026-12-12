@@ -196,13 +196,13 @@ func TestWindowThenOtherListings(t *testing.T) {
 		}
 		var total Summary
 		for d := 3; d <= 17; d++ {
-			s := windowRead(t, l, b, day(d), nil) // a later window does not downgrade the cause
+			s := reviewRead(t, l, b, day(d), nil) // a full listing keeps the true mass cause
 			total.Dead += s.Dead
 			total.ShortDead += s.ShortDead
 			total.MassDead += s.MassDead
 		}
 		// 0 and 1 (window-marked day 1) and 2..19 (true-mass-marked day 2): all
-		// carry the true mass cause now.
+		// carry the true mass cause when read as full listings.
 		if total.Dead != 20 || total.MassDead != 20 || total.ShortDead != 0 {
 			t.Fatalf("deaths %+v", total)
 		}
@@ -251,6 +251,85 @@ func TestWindowThenOtherListings(t *testing.T) {
 		}
 		if total.Dead != 1 || total.MassDead != 1 || total.UnreadableDead != 1 || total.ShortDead != 0 {
 			t.Fatalf("deaths %+v", total)
+		}
+	})
+}
+
+// ReconcileWindow downgrades pre-existing legacy mass-absence marks
+// (MassShortKey == "", e.g. Remote OK postings marked before the window fix)
+// to shortOnly so expiration counts as ShortDead rather than MassDead.
+func TestWindowDowngradesLegacyMassMarkToShortDead(t *testing.T) {
+	t.Run("downgraded mid-hold", func(t *testing.T) {
+		l := openLedger(t)
+		b := sources.Board{ATS: posting.RemoteOK, Token: "remoteok", Company: "Remote OK"}
+		var all []posting.Posting
+		for i := range 20 {
+			k, err := posting.RemoteOKKey(b.Token, "100"+string(rune('a'+i)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, posting.Posting{Key: k, ATS: posting.RemoteOK, Company: "Acme", Title: "Role", Description: "d"})
+		}
+		if _, err := NewReconciler(l).Reconcile(ctx, b, all, t0); err != nil {
+			t.Fatal(err)
+		}
+		// Legacy full-listing read leaves 18 of 20 absent -> legacy mass mark (MassShortKey == "").
+		s, err := NewReconciler(l).Reconcile(ctx, b, all[:2], day(1))
+		if err != nil || !s.Mass || s.MassMarked != 18 {
+			t.Fatalf("legacy mass setup: %+v, err=%v", s, err)
+		}
+		if r := rec(t, l, all[19].Key); r.Annotations[MassMissedSinceKey] == "" || r.Annotations[MassShortKey] != "" {
+			t.Fatalf("expected legacy mass mark with empty MassShortKey, got %v", r.Annotations)
+		}
+		// Subsequent reads use ReconcileWindow: immediately downgrades to shortOnly
+		// and expires on day 15 as ShortDead, never MassDead.
+		var total Summary
+		for d := 2; d <= 15; d++ {
+			ws, err := NewReconciler(l).ReconcileWindow(ctx, b, all[:2], day(d))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d == 2 {
+				if r := rec(t, l, all[19].Key); r.Annotations[MassShortKey] != massShortValue {
+					t.Fatalf("day 2: MassShortKey = %q, want %q", r.Annotations[MassShortKey], massShortValue)
+				}
+			}
+			total.Dead += ws.Dead
+			total.ShortDead += ws.ShortDead
+			total.MassDead += ws.MassDead
+		}
+		if total.Dead != 18 || total.ShortDead != 18 || total.MassDead != 0 {
+			t.Fatalf("deaths = %+v, want Dead=18 ShortDead=18 MassDead=0", total)
+		}
+	})
+
+	t.Run("downgraded on expiration day", func(t *testing.T) {
+		l := openLedger(t)
+		b := sources.Board{ATS: posting.RemoteOK, Token: "remoteok", Company: "Remote OK"}
+		var all []posting.Posting
+		for i := range 20 {
+			k, err := posting.RemoteOKKey(b.Token, "200"+string(rune('a'+i)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, posting.Posting{Key: k, ATS: posting.RemoteOK, Company: "Acme", Title: "Role", Description: "d"})
+		}
+		if _, err := NewReconciler(l).Reconcile(ctx, b, all, t0); err != nil {
+			t.Fatal(err)
+		}
+		// Legacy full-listing reads through day 14 keep MassShortKey == "".
+		for d := 1; d <= 14; d++ {
+			if _, err := NewReconciler(l).Reconcile(ctx, b, all[:2], day(d)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Day 15 switches to ReconcileWindow: expiration counts as ShortDead, not MassDead.
+		ws, err := NewReconciler(l).ReconcileWindow(ctx, b, all[:2], day(15))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ws.Dead != 18 || ws.ShortDead != 18 || ws.MassDead != 0 {
+			t.Fatalf("day 15 deaths = %+v, want Dead=18 ShortDead=18 MassDead=0", ws)
 		}
 	})
 }

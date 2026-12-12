@@ -75,6 +75,38 @@ export function findSubmitTarget(
 }
 
 /**
+ * Return only the clicked submit control's document and its enclosing ancestor documents up to `topDoc`.
+ * Unrelated sibling iframes are excluded so their DOMs are never scanned or observed for confirmation.
+ */
+export function scopedSubmitDocuments(topDoc: Document, target: Element | null): Document[] {
+  const docs: Document[] = [];
+  const seen = new Set<Document>();
+  const add = (doc: Document | null | undefined): void => {
+    if (!doc || seen.has(doc)) return;
+    seen.add(doc);
+    docs.push(doc);
+  };
+
+  let cur: Document | null = target?.ownerDocument ?? null;
+  let depth = 0;
+  while (cur && depth < MAX_FRAME_DEPTH) {
+    depth++;
+    add(cur);
+    if (cur === topDoc) break;
+    let frameEl: Element | null = null;
+    try {
+      frameEl = cur.defaultView?.frameElement ?? null;
+    } catch {
+      break;
+    }
+    if (!frameEl) break;
+    cur = frameEl.ownerDocument ?? null;
+  }
+  add(topDoc);
+  return docs;
+}
+
+/**
  * Read visible text from a DOM node without falling back to `textContent` when `innerText` is
  * supported (even if `innerText` is `""`, e.g. when all markup is hidden).
  * Minimal fake DOMs in unit tests that omit `innerText` fall back to `textContent`.
@@ -131,7 +163,10 @@ export function collectSameOriginDocuments(
   return docs;
 }
 
-/** Check whether confirmation text appears in the top document or any same-origin iframe document body. */
+/**
+ * @deprecated Unscoped raw-text scan across all same-origin iframes. Use `scopedSubmitDocuments`
+ * with post-click mutation observation instead.
+ */
 export function confirmedInDocuments(
   topDoc: Document,
   roots: readonly ParentNode[],

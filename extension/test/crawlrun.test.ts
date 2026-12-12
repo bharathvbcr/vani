@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type Http, type PageJob, crawlPages } from "../src/crawler";
-import { crawlStatus, isCrawlRunning, onCrawlState, progressText, runCrawlToVani, runLockedCrawl, stopCrawl } from "../src/crawlrun";
+import { crawlStatus, isCrawlRunning, isCrawlSendOk, onCrawlState, progressText, runCrawlToVani, runLockedCrawl, stopCrawl } from "../src/crawlrun";
 import { MAX_PAGE_JOB_LINKS } from "../src/scraper";
 
 const ORIGIN = "https://acme.wd1.myworkdayjobs.com";
@@ -524,6 +524,8 @@ describe("stopCrawl and onCrawlState", () => {
 
     unsub();
     expect(res.ok).toBe(false);
+    expect(res.sendStatus).toBe("skipped");
+    expect(res.sentCount).toBe(0);
     expect(res.text).toContain("Stopped.");
     expect(res.text).toContain("Nothing was sent.");
     expect(sent).toHaveLength(0);
@@ -532,5 +534,169 @@ describe("stopCrawl and onCrawlState", () => {
     expect(stopCrawl()).toBe(false);
     expect(events[0]).toBe(true);
     expect(events[events.length - 1]).toBe(false);
+  });
+
+  test("returns ok: false and sendStatus: 'failed' on unreachable or refused sends", async () => {
+    const unreachable = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(3),
+        send: async () => ({ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }),
+      },
+      false,
+      () => {},
+    );
+    expect(unreachable.ok).toBe(false);
+    expect(unreachable.sendStatus).toBe("failed");
+    expect(unreachable.sentCount).toBe(0);
+    expect(unreachable.text).toContain("not reachable");
+
+    const refused = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(2),
+        send: async () => ({ error: "database locked" }),
+      },
+      false,
+      () => {},
+    );
+    expect(refused.ok).toBe(false);
+    expect(refused.sendStatus).toBe("failed");
+    expect(refused.sentCount).toBe(0);
+    expect(refused.text).toContain("refused");
+  });
+
+  test("returns ok: false and sendStatus: 'partial' when a later batch stops or fails", async () => {
+    // 250 jobs on a single page -> 2 batches (200 + 50); batch 1 succeeds, batch 2 fails.
+    const anchors = Array.from({ length: 250 }, (_, i) => ({
+      children: [],
+      parentElement: null,
+      textContent: `Software Engineer ${i}`,
+      getAttribute: (n: string) => (n === "href" ? `https://job-boards.greenhouse.io/acme/jobs/${5_000_000_000 + i}` : null),
+      closest: () => null,
+    }));
+    const page = {
+      title: "Jobs",
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel === "a[href]" ? anchors : []),
+    } as unknown as Document;
+    let batchNo = 0;
+    const partial = await runLockedCrawl(
+      {
+        doc: page,
+        pageUrl: "https://www.acme.com/careers/jobs",
+        pageTitle: "Jobs",
+        send: async m => {
+          batchNo++;
+          if (batchNo === 1) return { queued: (m as { jobs: unknown[] }).jobs.length };
+          return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
+        },
+      },
+      false,
+      () => {},
+    );
+    expect(batchNo).toBe(2);
+    expect(partial.ok).toBe(false);
+    expect(partial.sendStatus).toBe("partial");
+    expect(partial.sentCount).toBe(200);
+    expect(partial.text).toContain("200 queued");
+    expect(partial.text).toContain("50 not sent");
+  });
+
+  test("returns ok: true and sendStatus: 'sent' only on full send success", async () => {
+    const okRes = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(4),
+        send: async m => ({ queued: (m as { jobs: unknown[] }).jobs.length, analysis: "daemon" }),
+      },
+      false,
+      () => {},
+    );
+    expect(okRes.ok).toBe(true);
+    expect(okRes.sendStatus).toBe("sent");
+    expect(okRes.sentCount).toBe(4);
+  });
+
+  test("isCrawlSendOk requires sendStatus === 'sent' when present and tolerates legacy { ok } payloads", () => {
+    expect(isCrawlSendOk({ ok: true, sendStatus: "sent" })).toBe(true);
+    expect(isCrawlSendOk({ ok: true, sendStatus: "partial" })).toBe(false);
+    expect(isCrawlSendOk({ ok: true, sendStatus: "failed" })).toBe(false);
+    expect(isCrawlSendOk({ ok: true, sendStatus: "skipped" })).toBe(false);
+    expect(isCrawlSendOk({ ok: false, sendStatus: "sent" })).toBe(false);
+    expect(isCrawlSendOk({ ok: true })).toBe(true);
+    expect(isCrawlSendOk({ ok: false })).toBe(false);
+    expect(isCrawlSendOk(null)).toBe(false);
+    expect(isCrawlSendOk(undefined)).toBe(false);
+  });
+});
+
+describe("runLockedCrawl send status", () => {
+  test("returns ok: false when send returns unreachable, refusal, or throws, and ok: true when queued", async () => {
+    const unreachable = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(2),
+        send: async () => ({ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }),
+      },
+      false,
+      () => {},
+    );
+    expect(unreachable.ok).toBe(false);
+    expect(unreachable.report.jobs.length).toBe(2);
+    expect(unreachable.text).toContain("not reachable");
+
+    const refused = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(2),
+        send: async () => ({ error: "ingest queue full" }),
+      },
+      false,
+      () => {},
+    );
+    expect(refused.ok).toBe(false);
+    expect(refused.report.jobs.length).toBe(2);
+    expect(refused.text).toContain("ingest queue full");
+
+    const thrown = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(2),
+        send: async () => { throw new Error("port closed"); },
+      },
+      false,
+      () => {},
+    );
+    expect(thrown.ok).toBe(false);
+    expect(thrown.report.jobs.length).toBe(2);
+    expect(thrown.text).toContain("port closed");
+
+    const queued = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(2),
+        send: async m => ({ queued: (m as { jobs: unknown[] }).jobs.length }),
+      },
+      false,
+      () => {},
+    );
+    expect(queued.ok).toBe(true);
+    expect(queued.report.jobs.length).toBe(2);
+    expect(queued.text).toContain("2 queued");
   });
 });

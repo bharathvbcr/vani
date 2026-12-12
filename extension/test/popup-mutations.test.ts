@@ -36,7 +36,7 @@ async function boot(initialBank: Bank): Promise<Env> {
   const byId = new Map<string, Any>();
   const el = (sel: string): Any => {
     let e = byId.get(sel);
-    if (!e) { e = fakePage.doc.createElement("div"); e.value = ""; e.checked = false; e.hidden = true; e.open = false; e.showModal = function (this: Any) { this.open = true; }; e.close = function (this: Any) { this.open = false; }; byId.set(sel, e); }
+    if (!e) { e = fakePage.doc.createElement("div"); e.value = ""; e.checked = false; e.hidden = true; e.open = false; e.showModal = function (this: Any) { this.open = true; }; e.close = function (this: Any) { this.open = false; }; e.focus = function (this: Any) { (g.document as Any).activeElement = this; }; byId.set(sel, e); }
     return e;
   };
   g.document = { ...fakePage.doc, querySelector: el, querySelectorAll: () => [], getElementById: el, body: el("body"), documentElement: el("html"), addEventListener() {} };
@@ -103,6 +103,8 @@ describe("popup.html inline error banner markup", () => {
     for (const id of ["answers-error", "settings-error", "modal-edit-error", "modal-add-error"]) {
       expect(html).toContain(`id="${id}" class="inline-error" role="alert" hidden`);
     }
+    expect(html).toMatch(/<dialog\b[^>]*\bid="modal-edit"[^>]*\baria-modal="true"/);
+    expect(html).toMatch(/<dialog\b[^>]*\bid="modal-add"[^>]*\baria-modal="true"/);
     const privacyStart = html.indexOf("Site & Privacy Settings");
     const aiReviewStart = html.indexOf("AI review");
     const settingsErrPos = html.indexOf('id="settings-error"');
@@ -154,6 +156,43 @@ describe("edit modal mutation error handling", () => {
     expect(e.el("#modal-edit-error").hidden).toBe(true);
     expect(e.el("#toast").textContent).toBe("Answer updated.");
     expect(e.sent.filter(m => m.type === "getBank").length).toBeGreaterThan(readsBefore);
+  });
+
+  test("rejects blank or whitespace-only edit values inline, focuses #edit-value, and skips editAnswer", async () => {
+    const e = await boot(makeBank([makeAnswer("city", "San Francisco", false)]));
+    rowButtons(e, 0).edit.onclick();
+    expect(e.el("#modal-edit").open).toBe(true);
+
+    e.el("#edit-value").value = "   ";
+    e.el("#modal-edit-save").focus();
+    await e.el("#modal-edit-save").onclick();
+    await settle();
+
+    expect(e.el("#modal-edit").open).toBe(true);
+    expect(e.el("#modal-edit-error").hidden).toBe(false);
+    expect(e.el("#modal-edit-error").textContent).toBe("Answer value is required.");
+    expect(e.el("#toast").textContent).toBe("");
+    expect(e.sent.filter(m => m.type === "editAnswer").length).toBe(0);
+    expect((g.document as Any).activeElement).toBe(e.el("#edit-value"));
+  });
+
+  test("rejects comma-only multi-value edits inline, focuses #edit-value, and skips editAnswer", async () => {
+    const multi: Answer = { ...makeAnswer("skills", "Go", false), kind: "checkbox", value: ["Go", "TypeScript"] };
+    const e = await boot(makeBank([multi]));
+    rowButtons(e, 0).edit.onclick();
+    expect(e.el("#modal-edit").open).toBe(true);
+
+    e.el("#edit-value").value = ", , ";
+    e.el("#modal-edit-save").focus();
+    await e.el("#modal-edit-save").onclick();
+    await settle();
+
+    expect(e.el("#modal-edit").open).toBe(true);
+    expect(e.el("#modal-edit-error").hidden).toBe(false);
+    expect(e.el("#modal-edit-error").textContent).toBe("Answer value is required.");
+    expect(e.el("#toast").textContent).toBe("");
+    expect(e.sent.filter(m => m.type === "editAnswer").length).toBe(0);
+    expect((g.document as Any).activeElement).toBe(e.el("#edit-value"));
   });
 });
 
@@ -324,5 +363,43 @@ describe("add modal mutation error handling", () => {
     expect(e.el("#modal-add-error").hidden).toBe(false);
     expect(e.el("#modal-add-error").title).toBe("bank full");
     expect(e.el("#toast").textContent).not.toBe("Answer added to bank.");
+  });
+
+  test("shows inline validation error and focuses #add-label when label is missing without sending capture or showing toast", async () => {
+    const e = await boot(makeBank([makeAnswer("city")]));
+    e.el("#add-btn").onclick();
+    expect(e.el("#modal-add").open).toBe(true);
+
+    e.el("#add-label").value = "   ";
+    e.el("#add-value").value = "";
+    e.el("#modal-add-save").focus();
+    await e.el("#modal-add-save").onclick();
+    await settle();
+
+    expect(e.el("#modal-add").open).toBe(true);
+    expect(e.el("#modal-add-error").hidden).toBe(false);
+    expect(e.el("#modal-add-error").textContent).toBe("Question label and answer value are required.");
+    expect(e.el("#toast").textContent).toBe("");
+    expect(e.sent.filter(m => m.type === "capture").length).toBe(0);
+    expect((g.document as Any).activeElement).toBe(e.el("#add-label"));
+  });
+
+  test("shows inline validation error and focuses #add-value when label is present and value is missing", async () => {
+    const e = await boot(makeBank([makeAnswer("city")]));
+    e.el("#add-btn").onclick();
+    expect(e.el("#modal-add").open).toBe(true);
+
+    e.el("#add-label").value = "Portfolio Website";
+    e.el("#add-value").value = "   ";
+    e.el("#modal-add-save").focus();
+    await e.el("#modal-add-save").onclick();
+    await settle();
+
+    expect(e.el("#modal-add").open).toBe(true);
+    expect(e.el("#modal-add-error").hidden).toBe(false);
+    expect(e.el("#modal-add-error").textContent).toBe("Question label and answer value are required.");
+    expect(e.el("#toast").textContent).toBe("");
+    expect(e.sent.filter(m => m.type === "capture").length).toBe(0);
+    expect((g.document as Any).activeElement).toBe(e.el("#add-value"));
   });
 });

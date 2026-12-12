@@ -109,12 +109,16 @@ type AdvancePlan struct {
 	// Select says which records the phase advances, in place of the
 	// pipeline-status rule (Advanceable). Nil keeps it.
 	Select func(ledger.Record) bool
-	// Visibility gates selected/Advanceable records through IsActiveForSurface.
-	// Records that fail visibility are counted in AdvanceReport.Paused (and
-	// PausedLive / PausedScored) instead of Eligible, and stay open in the
-	// ledger. When nil and Select is nil, default liveness checks (MissedRuns
-	// == 0 and no MassMissedSinceKey) still apply.
+	// Visibility gates selected/Advanceable records through IsActiveForSurface
+	// whenever BypassVisibility is false. Records that fail visibility are
+	// counted in AdvanceReport.Paused (and PausedLive / PausedScored) instead
+	// of Eligible, and stay open in the ledger. When nil, default liveness
+	// checks (MissedRuns == 0 and no MassMissedSinceKey) still apply.
 	Visibility *VisibilityOptions
+	// BypassVisibility explicitly opts out of IsActiveForSurface gating (for
+	// example, offline rescore commands over historical records). Default false
+	// enforces visibility checks for both Select != nil and Select == nil.
+	BypassVisibility bool
 	// Order sorts the selected records in the order they advance, given every
 	// ledger record (it says when each board was first crawled). Nil keeps
 	// ledger order. It only orders (Rule 7): no posting is dropped. It lives
@@ -248,6 +252,7 @@ func MergeAdvanceReports(drain, main AdvanceReport) AdvanceReport {
 	out.Notes.Below += drain.Notes.Below
 	out.Notes.UnknownRelevance += drain.Notes.UnknownRelevance
 	out.Notes.BudgetSpent += drain.Notes.BudgetSpent
+	out.Notes.Paused += drain.Notes.Paused
 	out.FailOpen.EmptyDescription += drain.FailOpen.EmptyDescription
 	out.FailOpen.TitleUnread += drain.FailOpen.TitleUnread
 	out.FailOpen.LocationUnreadable += drain.FailOpen.LocationUnreadable
@@ -264,8 +269,12 @@ func FillFunnelReport(rep *AdvanceReport, r *Runner, warnf func(string, ...any))
 	if n := rep.FailOpen.Total(); n > 0 {
 		warnf("%d posting(s) kept because a check could not run: %+v", n, rep.FailOpen)
 	}
-	if n := rep.Notes.UnknownRelevance + rep.Notes.BudgetSpent; n > 0 {
-		warnf("%d note(s) deferred (%d relevance unknown, %d notes budget spent); they stay scored for a later run", n, rep.Notes.UnknownRelevance, rep.Notes.BudgetSpent)
+	if n := rep.Notes.UnknownRelevance + rep.Notes.BudgetSpent + rep.Notes.Paused; n > 0 {
+		if rep.Notes.Paused > 0 {
+			warnf("%d note(s) deferred (%d relevance unknown, %d notes budget spent, %d notes paused); they stay scored for a later run", n, rep.Notes.UnknownRelevance, rep.Notes.BudgetSpent, rep.Notes.Paused)
+		} else {
+			warnf("%d note(s) deferred (%d relevance unknown, %d notes budget spent); they stay scored for a later run", n, rep.Notes.UnknownRelevance, rep.Notes.BudgetSpent)
+		}
 	}
 }
 
@@ -292,28 +301,25 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			pausedScored++
 		}
 	}
+	var vis VisibilityOptions
+	if plan.Visibility != nil {
+		vis = *plan.Visibility
+	}
 	for _, r := range recs {
+		var selected bool
 		if plan.Select != nil {
-			if plan.Select(r) {
-				if plan.Visibility != nil && !IsActiveForSurface(r, *plan.Visibility) {
-					recordPaused(r)
-					continue
-				}
-				todo = append(todo, r)
-			}
+			selected = plan.Select(r)
+		} else {
+			selected = Advanceable(r)
+		}
+		if !selected {
 			continue
 		}
-		if Advanceable(r) {
-			var vis VisibilityOptions
-			if plan.Visibility != nil {
-				vis = *plan.Visibility
-			}
-			if !IsActiveForSurface(r, vis) {
-				recordPaused(r)
-				continue
-			}
-			todo = append(todo, r)
+		if !plan.BypassVisibility && !IsActiveForSurface(r, vis) {
+			recordPaused(r)
+			continue
 		}
+		todo = append(todo, r)
 	}
 	if plan.Order != nil {
 		plan.Order(todo, recs)

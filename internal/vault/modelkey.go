@@ -27,16 +27,20 @@ const (
 // model key, but it is read the same way, so ModelKey's table names it.
 const AdzunaService = "adzuna-api-key"
 
+// HimalayasService holds the owner's Himalayas API bearer token ("hml_...",
+// cmd/vani himalayasCredentials). It is read the same way as AdzunaService.
+const HimalayasService = "himalayas-api-key"
+
 // ModelKeyTimeout bounds one model-key read: long enough to answer the
 // Keychain's access prompt, short enough that an unanswered prompt cannot hold
 // a run.
 const ModelKeyTimeout = 60 * time.Second
 
 // modelServices lists the only services ModelKey reads: the model keys and the
-// Adzuna API credentials. Anthropic's key is not here: the app reaches it
-// through anthropic-account, which picks the Console workspace a direct read
+// keyed job-board API credentials. Anthropic's key is not here: the app reaches
+// it through anthropic-account, which picks the Console workspace a direct read
 // would bypass.
-var modelServices = []string{OpenRouterService, SubQService, GeminiService, AdzunaService}
+var modelServices = []string{OpenRouterService, SubQService, GeminiService, AdzunaService, HimalayasService}
 
 var (
 	// ErrKeychainTimeout means security(1) did not answer in time, usually an

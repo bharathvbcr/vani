@@ -16,6 +16,7 @@ let nativeSent: Array<Record<string, unknown>> = [];
 let tabSent: Array<{ tabId: number; msg: unknown; frameId: number | undefined }> = [];
 let nativeReply: (m: Record<string, unknown>) => unknown = () => ({ ok: true });
 let tabsById: Array<{ id: number; url?: string }> = [];
+let activeTabs: Array<{ id?: number; url?: string }> = [];
 
 beforeAll(async () => {
   const on = { addListener() {} };
@@ -46,7 +47,7 @@ beforeAll(async () => {
     tabs: {
       onUpdated: on,
       onRemoved: on,
-      query: async () => [],
+      query: async () => activeTabs,
       get: async (id: number) => { const t = tabsById.find(x => x.id === id); if (!t) throw new Error("No tab"); return t; },
       sendMessage: async (tabId: number, msg: unknown, opts?: { frameId?: number }) => { tabSent.push({ tabId, msg, frameId: opts?.frameId }); return undefined; },
     },
@@ -57,7 +58,7 @@ beforeAll(async () => {
   forgetLookups = (await import("../src/background.ts?spa-url")).findCache.clear;
 });
 afterAll(() => { g.chrome = saved.chrome; g.browser = saved.browser; });
-beforeEach(() => { nativeSent = []; tabSent = []; ownRoot = EXT; nativeReply = () => ({ ok: true }); tabsById = []; });
+beforeEach(() => { nativeSent = []; tabSent = []; ownRoot = EXT; nativeReply = () => ({ ok: true }); tabsById = []; activeTabs = []; });
 
 // Each ask reaches the host here: what is looked up is under test, not the worker's reuse of an answer (jobfind.test.ts).
 async function ask(msg: unknown, sender: object = {}): Promise<{ async: boolean; replies: unknown[] }> {
@@ -288,5 +289,39 @@ describe("page url on coverGet, resumeGet, resumePut, resumeUseRecent and resume
       { op: "coverGet", key: "https://x.myworkdayjobs.com/embed" },
     ]);
     expect(r.replies[0]).toEqual({ found: false });
+  });
+});
+
+describe("pinned extensionTab resumePreview vs popup tab drift", () => {
+  const JOB_A = "https://boards.greenhouse.io/acme/jobs/1001";
+  const JOB_B = "https://boards.greenhouse.io/acme/jobs/2002";
+  const pickerSender = { tab: { id: 99, url: EXT + "picker.html?mode=resume" }, frameId: 0, url: EXT + "picker.html?mode=resume" };
+
+  test("extensionTab resumePreview with a pinned key and no tabId calls resumeOpen for that key even when another tab is active", async () => {
+    activeTabs = [{ id: 12, url: JOB_B }];
+    nativeReply = m => (m.op === "resumeOpen"
+      ? { ok: true, name: "JobA_Resume.pdf", bytes: 42, pdf: "SECRET_BYTES" }
+      : { found: false });
+    const r = await ask({ type: "resumePreview", key: JOB_A }, pickerSender);
+    expect(refused(r)).toBe(false);
+    expect(nativeSent.filter(m => m.op === "resumeOpen").map(m => m.key)).toEqual([JOB_A]);
+    expect(r.replies[0]).toEqual({ ok: true, name: "JobA_Resume.pdf", bytes: 42 });
+    expect(JSON.stringify(r.replies)).not.toContain("SECRET_BYTES");
+  });
+
+  test("popup resumePreview still returns { found: false, changed: true } on tab drift", async () => {
+    activeTabs = [{ id: 12, url: JOB_B }];
+    tabsById = [{ id: 12, url: JOB_B }];
+    nativeReply = () => ({ ok: true, name: "JobA_Resume.pdf", bytes: 42 });
+
+    // Popup with tabId pointing to a tab that drifted to JOB_B
+    const withTab = await ask({ type: "resumePreview", key: JOB_A, tabId: 12 }, {});
+    expect(withTab.replies[0]).toEqual({ found: false, changed: true });
+
+    // Popup with no tabId checks activeTab(), which drifted to JOB_B
+    const noTab = await ask({ type: "resumePreview", key: JOB_A }, {});
+    expect(noTab.replies[0]).toEqual({ found: false, changed: true });
+
+    expect(nativeSent.filter(m => m.op === "resumeOpen")).toEqual([]);
   });
 });

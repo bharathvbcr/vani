@@ -138,10 +138,18 @@ type TeacherTask struct {
 // target summary: the teacher's original task, with the identity rows written
 // before tasks existed already carry.
 func JDTriageTask(summary string) TeacherTask {
+	return JDTriageTaskWithExtraSlots(summary)
+}
+
+// JDTriageTaskWithExtraSlots is JDTriageTask with additive extra slots (such as
+// jdtriage.DomainFitSlot()) appended to the triage question and folded into
+// PromptHash so stored teacher rows stay isolated by slot set.
+func JDTriageTaskWithExtraSlots(summary string, extra ...decide.Slot) TeacherTask {
+	slots := slices.Clone(extra)
 	return TeacherTask{
-		Fixture: FixtureSHA(), Prompt: PromptHash(summary),
+		Fixture: FixtureSHA(), Prompt: PromptHashWithExtraSlots(summary, slots...),
 		Ask: func(ctx context.Context, d decide.Decider, p posting.Posting) (decide.Answer, error) {
-			return jdtriage.Triager{D: d, TargetSummary: summary}.Triage(ctx, p)
+			return jdtriage.Triager{D: d, TargetSummary: summary, ExtraSlots: slots}.Triage(ctx, p)
 		},
 	}
 }
@@ -175,13 +183,32 @@ func FixtureSHA() string {
 // posting: the system prompt, the question and its slots with the context
 // empty, and the target summary the context will carry.
 func PromptHash(summary string) string {
+	return PromptHashWithExtraSlots(summary)
+}
+
+// PromptHashWithExtraSlots is PromptHash with additive extra slots (such as
+// jdtriage.DomainFitSlot()) appended before rendering. With no extra slots it
+// is byte-for-byte identical to PromptHash.
+func PromptHashWithExtraSlots(summary string, extra ...decide.Slot) string {
 	q := jdtriage.Question(posting.Posting{})
 	q.Context = nil
+	if len(extra) > 0 {
+		q.Slots = append(append([]decide.Slot(nil), q.Slots...), extra...)
+	}
 	sys, user := llmbackend.Messages(q)
 	h := sha256.New()
 	for _, s := range []string{sys, user, summary} {
 		fmt.Fprintf(h, "%d:", len(s))
 		io.WriteString(h, s)
+	}
+	for _, s := range extra {
+		if s.Name == jdtriage.SlotDomainFit {
+			fmt.Fprintf(h, "%d:", len(jdtriage.DomainFitPrompt))
+			io.WriteString(h, jdtriage.DomainFitPrompt)
+			for _, o := range jdtriage.DomainFitOptions {
+				fmt.Fprintf(h, "%d:%s%d:%s", len(o.Value), o.Value, len(o.Description), o.Description)
+			}
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

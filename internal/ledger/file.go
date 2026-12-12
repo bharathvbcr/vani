@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
@@ -32,6 +33,13 @@ const (
 	MaxBatchBytes = 16 << 20
 	// MissedRunsKey is the reserved annotation that carries Record.MissedRuns.
 	MissedRunsKey = "missed_runs"
+	// MaxSeenAhead is how far past the ledger's current time (the folding
+	// process's clock, not the incoming event's time) a stored sighting may
+	// sit and still agree with a clock that was right. A stored LastSeenAt
+	// further ahead than that was written by a clock running fast, and the
+	// next sighting replaces it (newerSighting). pipeline.MaxStampAhead is
+	// this bound.
+	MaxSeenAhead = time.Hour
 
 	eventsName = "events.jsonl"
 	lockName   = "lock"
@@ -75,6 +83,18 @@ type File struct {
 	synced        int64
 	pendingEvents int
 	pendingBytes  int64
+
+	// clock is the current time for the sighting fold (newerSighting): read
+	// once per replay and once per committed batch. Nil means time.Now.
+	clock func() time.Time
+}
+
+// now is the ledger's current time (clock, else time.Now).
+func (f *File) now() time.Time {
+	if f.clock != nil {
+		return f.clock()
+	}
+	return time.Now()
 }
 
 // errBroken is a ledger whose events file can no longer be trusted past the
@@ -87,6 +107,12 @@ var _ Ledger = (*File)(nil)
 
 // Open locks dir, creating it (0700) if needed, and replays dir/events.jsonl.
 func Open(dir string) (*File, error) {
+	return openClock(dir, time.Now)
+}
+
+// openClock is Open with the clock that replay and every later fold read as
+// the current time (newerSighting). Tests set it; Open uses time.Now.
+func openClock(dir string, clock func() time.Time) (*File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("ledger: create dir: %w", err)
 	}
@@ -115,7 +141,7 @@ func Open(dir string) (*File, error) {
 			return nil, fmt.Errorf("ledger: %w", err)
 		}
 	}
-	f := &File{events: ev, lock: lock, recs: map[posting.Key]*slot{}}
+	f := &File{events: ev, lock: lock, recs: map[posting.Key]*slot{}, clock: clock}
 	if err := f.replay(); err != nil {
 		f.Close()
 		return nil, err
@@ -155,7 +181,7 @@ func readLine(r *bufio.Reader) (line []byte, raw int, hadNL bool, err error) {
 }
 
 func (f *File) replay() error {
-	off, torn, err := replay(f.events, f.recs, f.events)
+	off, torn, err := replay(f.events, f.recs, f.events, f.now())
 	f.goodSize, f.Recovered, f.synced = off, torn, off
 	if err == nil {
 		packBodies(f.recs)
@@ -218,23 +244,29 @@ func packBodies(recs map[posting.Key]*slot) {
 //
 // With rd (the file src reads, as an io.ReaderAt) it also evicts and restores
 // descriptions as evict.go describes; without, every body stays.
-func replay(src io.Reader, recs map[posting.Key]*slot, rd io.ReaderAt) (good int64, torn bool, err error) {
-	return replayWith(src, recs, rd, nil)
+//
+// now is the current time the sighting fold measures stored sightings against
+// (newerSighting): the replaying process's clock when it reads the file. Every
+// event already in the file was written at or before that time by a clock
+// that was right, so no sighting it legitimately recorded can look future and
+// be rolled back; only one recorded by a clock running fast past now can.
+func replay(src io.Reader, recs map[posting.Key]*slot, rd io.ReaderAt, now time.Time) (good int64, torn bool, err error) {
+	return replayWith(src, recs, rd, nil, now)
 }
 
 // replayWith is replay that, given lean, cuts each posting's description out of
 // its line before decoding (lean.go): the record folds with an empty
 // Description and BodyEvicted set, and lean remembers the line to read it back
 // from. lean is for the lock-free snapshot reader and is exclusive with rd.
-func replayWith(src io.Reader, recs map[posting.Key]*slot, rd io.ReaderAt, lean *leanState) (good int64, torn bool, err error) {
-	good, _, torn, err = replayFrom(src, recs, rd, lean, 0)
+func replayWith(src io.Reader, recs map[posting.Key]*slot, rd io.ReaderAt, lean *leanState, now time.Time) (good int64, torn bool, err error) {
+	good, _, torn, err = replayFrom(src, recs, rd, lean, 0, now)
 	return good, torn, err
 }
 
 // replayFrom is replayWith over src read from byte base of the events file (a
 // Reader's tail): offsets it records and returns are absolute. last is the
 // start of the last intact line folded (base when none was).
-func replayFrom(src io.Reader, recs map[posting.Key]*slot, rd io.ReaderAt, lean *leanState, base int64) (good, last int64, torn bool, err error) {
+func replayFrom(src io.Reader, recs map[posting.Key]*slot, rd io.ReaderAt, lean *leanState, base int64, now time.Time) (good, last int64, torn bool, err error) {
 	bufSize := 64 * 1024
 	if lean != nil {
 		bufSize = 256 * 1024 // the scan reads every byte and decodes few
@@ -283,7 +315,7 @@ func replayFrom(src io.Reader, recs map[posting.Key]*slot, rd io.ReaderAt, lean 
 			return good, last, false, fmt.Errorf("%w: line %d: %v", ErrCorrupt, n, perr)
 		}
 		s := slotFor(recs, e)
-		fold(&s.Record, e, in)
+		fold(&s.Record, e, in, now)
 		if lean != nil && e.Posting != nil {
 			if !spanned {
 				fp = bodyFingerprintOf(s.Posting.Description)
@@ -327,7 +359,7 @@ func ReadSnapshot(dir string) (Snapshot, error) {
 	}
 	defer ev.Close()
 	recs := map[posting.Key]*slot{}
-	_, torn, err := replay(ev, recs, nil) // no eviction: a one-shot read returns every body
+	_, torn, err := replay(ev, recs, nil, time.Now()) // no eviction: a one-shot read returns every body
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -344,6 +376,8 @@ func validate(e Event) error {
 		return fmt.Errorf("%w: status %q", ErrInvalidEvent, e.Status)
 	case e.At.IsZero():
 		return fmt.Errorf("%w: zero time", ErrInvalidEvent)
+	case !e.SeenAt.IsZero() && (e.SeenAt.Year() < 1 || e.SeenAt.Year() > 9999):
+		return fmt.Errorf("%w: seen_at out of range %v", ErrInvalidEvent, e.SeenAt)
 	case e.Posting != nil && e.Posting.Key != e.Key:
 		// A posting filed under another key would silently merge two postings.
 		return fmt.Errorf("%w: posting key %q under event key %q", ErrInvalidEvent, e.Posting.Key, e.Key)
@@ -391,13 +425,37 @@ func (in interner) of(s string) string {
 	return s
 }
 
-// fold applies a validated event to the in-memory state.
-func fold(r *Record, e Event, in interner) {
+// newerSighting reports whether a sighting at seen replaces the stored one,
+// now being the folding process's current time (File.now on a live append,
+// the reader's clock on replay). Sightings only move forward, so an older one
+// is ignored: a delayed or out-of-order event never rolls LastSeenAt back.
+// The one exception is a stored sighting more than MaxSeenAhead past now. Only
+// a clock running fast can have written it; it would otherwise pin LastSeenAt
+// in the future, where every consumer rejects it, so the next sighting
+// repairs it. The test is against now and not against the event's own time,
+// which a delayed event and a corrected clock share (review on #383).
+func newerSighting(stored, seen, now time.Time) bool {
+	return stored.IsZero() || seen.After(stored) || stored.After(now.Add(MaxSeenAhead))
+}
+
+// fold applies a validated event to the in-memory state. now is the current
+// time for newerSighting.
+func fold(r *Record, e Event, in interner, now time.Time) {
 	r.LastEvent = e.At
 	r.Status = e.Status
+	if !e.SeenAt.IsZero() {
+		if newerSighting(r.LastSeenAt, e.SeenAt, now) {
+			r.LastSeenAt = e.SeenAt
+		}
+	} else if e.Posting != nil && e.Status != posting.Dropped {
+		// Legacy events without SeenAt still carried Posting on non-dropped sightings.
+		if newerSighting(r.LastSeenAt, e.At, now) {
+			r.LastSeenAt = e.At
+		}
+	}
 	if e.Posting != nil {
 		r.Posting = *e.Posting
-		r.Posting.Company, r.Posting.Location, r.Posting.Department = in.of(r.Posting.Company), in.of(r.Posting.Location), in.of(r.Posting.Department)
+		r.Posting.Company, r.Posting.Location, r.Posting.Department, r.Posting.SourceHost = in.of(r.Posting.Company), in.of(r.Posting.Location), in.of(r.Posting.Department), in.of(r.Posting.SourceHost)
 		r.BodyEvicted = false
 		r.MissedRuns = 0
 	}
@@ -409,6 +467,11 @@ func fold(r *Record, e Event, in interner) {
 		if v == "" {
 			delete(r.Annotations, k) // an empty value forgets the key
 			continue
+		}
+		if k == AnnScrapeSeenAt && e.SeenAt.IsZero() {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && newerSighting(r.LastSeenAt, t, now) {
+				r.LastSeenAt = t
+			}
 		}
 		r.Annotations[in.of(k)] = in.of(v)
 	}
@@ -554,7 +617,7 @@ func (f *File) syncTo(end int64) error {
 // rebuildLocked folds memory again from the synced lines alone.
 func (f *File) rebuildLocked() error {
 	recs := map[posting.Key]*slot{}
-	good, torn, err := replay(io.NewSectionReader(f.events, 0, f.synced), recs, f.events)
+	good, torn, err := replay(io.NewSectionReader(f.events, 0, f.synced), recs, f.events, f.now())
 	if err != nil {
 		return err
 	}

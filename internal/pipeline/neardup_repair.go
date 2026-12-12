@@ -23,7 +23,7 @@ const maxWrongWayChainHops = 16
 // This avoids reopening postings whose survivor already died/dropped or chains
 // that ultimately point onto a closed or dead employer posting.
 func wrongWayJobBoardSurvivor(led ledger.Ledger, of posting.Key) (ledger.Record, bool) {
-	if of == "" || tierOf(of) != tierJobBoard {
+	if of == "" {
 		return ledger.Record{}, false
 	}
 	var visited map[posting.Key]bool
@@ -34,16 +34,16 @@ func wrongWayJobBoardSurvivor(led ledger.Ledger, of posting.Key) (ledger.Record,
 			return ledger.Record{}, false
 		}
 		if !closed(surv.Status) {
-			if tierOf(surv.Key) == tierJobBoard {
+			if tierOfPosting(surv.Key, surv.Posting.SourceHost) == tierJobBoard {
 				return surv, true
 			}
 			return ledger.Record{}, false
 		}
-		if surv.Status != posting.Duplicate || tierOf(surv.Key) != tierJobBoard {
+		if surv.Status != posting.Duplicate || tierOfPosting(surv.Key, surv.Posting.SourceHost) != tierJobBoard {
 			return ledger.Record{}, false
 		}
 		next := posting.Key(surv.Annotations[DuplicateOfKey])
-		if next == "" || tierOf(next) != tierJobBoard {
+		if next == "" {
 			return ledger.Record{}, false
 		}
 		if visited == nil {
@@ -91,39 +91,40 @@ func wrongWayRepairEvent(rec ledger.Record, of posting.Key, now time.Time) ledge
 }
 
 // RepairWrongWayFolds finds closed Duplicate employer postings whose
-// duplicate_of points to a non-terminal, unprotected job-board survivor (using
-// the same identityTier rule as exact-identity deduplication), appends reopen
-// events to led, and returns how many postings were reopened.
+// duplicate_of points to an open job-board survivor that does not retain
+// survivor status under survivorPolicy, appends reopen events to led, and
+// returns how many postings were reopened.
 //
 // Callers that load owner-work state from open ledger records (such as Stage 7
 // wiring) should run RepairWrongWayFolds beforehand and pass SkipRepair: true
 // in NearDupOptions so reopened postings are visible as open records.
 //
 // When no wrong-way fold exists, it allocates nothing and writes zero events.
-func RepairWrongWayFolds(ctx context.Context, led ledger.Ledger, now time.Time, protected func(posting.Key) bool) (int, error) {
+func RepairWrongWayFolds(ctx context.Context, led ledger.Ledger, now time.Time, protected func(posting.Key) bool, workedOn func(copy, survivor posting.Key) bool) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	_, n, err := repairWrongWayFolds(ctx, led, led.All(), now, protected)
+	_, n, err := repairWrongWayFolds(ctx, led, led.All(), now, survivorPolicy{Protected: protected, WorkedOn: workedOn})
 	return n, err
 }
 
 // repairWrongWayFolds finds closed Duplicate employer postings whose
-// duplicate_of points to a non-terminal, unprotected job-board survivor,
-// appends reopen events to led, and returns the updated records keyed by
-// posting.Key so the caller can index them in the same NearDupStage run.
+// duplicate_of points to an open job-board survivor that does not retain
+// survivor status under policy, appends reopen events to led, and returns the
+// updated records keyed by posting.Key so the caller can index them in the
+// same NearDupStage run.
 //
 // When no wrong-way fold exists, it allocates nothing and writes zero events.
-func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Record, now time.Time, protected func(posting.Key) bool) (map[posting.Key]ledger.Record, int, error) {
+func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Record, now time.Time, policy survivorPolicy) (map[posting.Key]ledger.Record, int, error) {
 	var evs []ledger.Event
 	var seen map[posting.Key]bool
 	for _, r := range all {
-		if r.Status != posting.Duplicate || tierOf(r.Key) != tierEmployer {
+		if r.Status != posting.Duplicate || tierOfPosting(r.Key, r.Posting.SourceHost) != tierEmployer {
 			continue
 		}
 		of := posting.Key(r.Annotations[DuplicateOfKey])
 		surv, ok := wrongWayJobBoardSurvivor(led, of)
-		if !ok || identityTier(surv.Key, surv.Status, protected) != tierJobBoard {
+		if !ok || policy.identityTier(surv.Key, surv.Status, surv.Posting.SourceHost, r.Key) != tierJobBoard {
 			continue
 		}
 		if seen == nil {

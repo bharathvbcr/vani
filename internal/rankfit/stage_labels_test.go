@@ -33,11 +33,11 @@ func TestEveryStageLabelsAsApplied(t *testing.T) {
 			}
 		}
 	}
-	m, err := marks.ReadMarks(dir)
+	entries, err := marks.Read(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, counts, err := Targets(nil, nil, m)
+	got, counts, err := Targets(nil, nil, entries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,16 +53,17 @@ func TestEveryStageLabelsAsApplied(t *testing.T) {
 	if counts.Saved != len(stages) || counts.Hidden != 0 || counts.Passed != 0 {
 		t.Errorf("counts %+v, want every one of the %d counted as saved or applied", counts, len(stages))
 	}
-	// The entries Read returns, as `vani jobs` builds the mark map from them.
-	entries, err := marks.Read(dir)
+	// ReadMarks agrees with Read on every mark value.
+	m, err := marks.ReadMarks(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromEntries := map[posting.Key]marks.Mark{}
-	for k, e := range entries {
-		fromEntries[k] = e.Mark
+	if len(m) != len(entries) {
+		t.Fatalf("ReadMarks returned %d entries, Read returned %d", len(m), len(entries))
 	}
-	if again, c2, err := Targets(nil, nil, fromEntries); err != nil || len(again) != len(got) || c2 != counts {
-		t.Errorf("Read's marks label differently from ReadMarks': %v %+v %v", len(again), c2, err)
+	for k, e := range entries {
+		if m[k] != e.Mark {
+			t.Errorf("%s: ReadMarks %q != Read %q", k, m[k], e.Mark)
+		}
 	}
 }
