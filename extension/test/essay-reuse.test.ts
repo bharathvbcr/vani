@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { mergeCapture } from "../src/bank";
 import { emptyBank } from "../src/types";
-import { heldReview, matchField } from "../src/match";
+import { heldReview, matchField, reviewHeld } from "../src/match";
+import { postingKey } from "../src/applied";
 import type { FieldInfo } from "../src/types";
 
 const NOW = new Date("2026-11-08T12:00:00Z");
@@ -47,5 +48,51 @@ describe("a review answer stays on its posting", () => {
     expect(saved.review).toBe(false);
     expect(saved.postingKey).toBeUndefined();
     expect(matchField(field("Nickname"), bank, "boards.example", NOW.getTime(), OTHER)?.value).toEqual([text]);
+  });
+});
+
+describe("a review answer saved under main's Workday posting key (before ID segments were kept)", () => {
+  // Main's applied.ts postingKey for these routes was scheme://host/site/job/Title (legacyPostingKey); answers
+  // captured then carry it. Reading it is the same posting; nothing is written under it again.
+  const MAIN_KEY = "https://acme.wd5.myworkdayjobs.com/careers/job/Engineer";
+  const NEW_URL = "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply";
+  const text = "s".repeat(300);
+  const label = "Describe a project you built";
+  const saved = () => mergeCapture(emptyBank(), [field(label, [text])], "acme.wd5.myworkdayjobs.com", NOW, MAIN_KEY).bank;
+
+  test("is the same posting from the new key of a route main folded to it", () => {
+    const page = postingKey(NEW_URL);
+    expect(page).toBe("https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Engineer");
+    const bank = saved();
+    const m = matchField(field(label), bank, "acme.wd5.myworkdayjobs.com", NOW.getTime(), page);
+    expect(m?.value).toEqual([text]);
+    expect(m?.review).toBe(true);
+    expect(heldReview(field(label), bank, "acme.wd5.myworkdayjobs.com", page, NOW.getTime())).toBeNull();
+  });
+
+  test("a different requisition with a different title is still another posting", () => {
+    const page = postingKey("https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Designer");
+    const bank = saved();
+    expect(matchField(field(label), bank, "acme.wd5.myworkdayjobs.com", NOW.getTime(), page)).toBeNull();
+    expect(heldReview(field(label), bank, "acme.wd5.myworkdayjobs.com", page, NOW.getTime())?.value).toEqual([text]);
+  });
+
+  test("an answer saved under the new key does not reach another requisition through main's key", () => {
+    const own = postingKey("https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Engineer")!;
+    const bank = mergeCapture(emptyBank(), [field(label, [text])], "acme.wd5.myworkdayjobs.com", NOW, own).bank;
+    const other = postingKey("https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Engineer");
+    expect(matchField(field(label), bank, "acme.wd5.myworkdayjobs.com", NOW.getTime(), other)).toBeNull();
+  });
+
+  test("a capture on the new route binds the answer to the new key, never main's", () => {
+    const page = postingKey(NEW_URL)!;
+    const again = mergeCapture(saved(), [field(label, [text])], "acme.wd5.myworkdayjobs.com", NOW, page).bank;
+    expect(Object.values(again.answers).map(a => a.postingKey)).toEqual([page]);
+  });
+
+  test("off Workday nothing changes: another key is another posting", () => {
+    const bank = mergeCapture(emptyBank(), [field(label, [text])], "boards.example", NOW, SAME).bank;
+    expect(reviewHeld(Object.values(bank.answers)[0]!, OTHER)).toBe(true);
+    expect(reviewHeld(Object.values(bank.answers)[0]!, SAME)).toBe(false);
   });
 });

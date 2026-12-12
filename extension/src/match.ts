@@ -7,6 +7,7 @@ import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./inten
 import { authorizationWording } from "./legal";
 import { canonPlacePart } from "./places";
 import { familyOption } from "./optionfamilies";
+import { legacyPostingKey } from "./applied";
 import { canonicalYesNo, polarityOf, polarityOfNormalized } from "./polarity";
 
 /** Below this a fuzzy label match is not trusted at all. */
@@ -227,9 +228,23 @@ interface Refusals {
   held?: Match;
 }
 
-/** A review answer fills again only on the posting it was saved for. No page key keeps today's fill. */
+/**
+ * A review answer fills again only on the posting it was saved for. No page key keeps today's fill. An answer
+ * saved under main's Workday posting key (applied.ts legacyPostingKey: no ID segments, no query) is on this
+ * posting when that is this page's legacy key: it is read as the same posting, as resume.ts reads main's
+ * resume bindings, and a new capture rebinds it to the new key (bank.ts mergeCapture). An answer saved under
+ * a new key is compared with the new key only, so it never reaches another requisition through main's key.
+ */
 export function reviewHeld(a: Answer, pageKey: string | null): boolean {
-  return a.review === true && pageKey !== null && pageKey !== "" && typeof a.postingKey === "string" && a.postingKey !== "" && a.postingKey !== pageKey;
+  if (a.review !== true || pageKey === null || pageKey === "" || typeof a.postingKey !== "string" || a.postingKey === "" || a.postingKey === pageKey) return false;
+  return a.postingKey !== legacyKeyOf(pageKey);
+}
+
+/** legacyPostingKey of the last page key asked about: the walk asks once per candidate answer, for one page. */
+let legacyMemo: { page: string; legacy: string | null } | null = null;
+function legacyKeyOf(page: string): string | null {
+  if (legacyMemo?.page !== page) legacyMemo = { page, legacy: legacyPostingKey(page) };
+  return legacyMemo.legacy;
 }
 
 /**
