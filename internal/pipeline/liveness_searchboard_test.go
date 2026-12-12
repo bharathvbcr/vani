@@ -151,3 +151,62 @@ func TestSearchBoardHoldValidationAndCustomDuration(t *testing.T) {
 		t.Fatalf("miss 3 at +48h: %+v %v", s, err)
 	}
 }
+
+// An empty read of a search board (the Snap case: every open posting absent at
+// once) is still a true mass absence: the 7-day search-board hold is for
+// routine drift, and must not let an outage or an API change close a whole
+// board silently. The postings are mass-marked, held for MassHold, and their
+// deaths count as MassDead so the run names them.
+func TestReconcileSearchBoardEmptyReadIsMassAbsence(t *testing.T) {
+	ctx := context.Background()
+	l := openSearchBoardLedger(t)
+	b := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+	var all []posting.Posting
+	for i := 1; i <= 10; i++ {
+		k, err := posting.DiceKey("dice", fmt.Sprintf("00000000-0000-0000-0000-%012d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, posting.Posting{
+			Key: k, ATS: posting.Dice, Company: "Acme",
+			Title: fmt.Sprintf("Role %d", i), Description: fmt.Sprintf("Body %d.", i),
+		})
+	}
+	if _, err := NewReconciler(l).ReconcileSearchBoard(ctx, b, all, t0); err != nil {
+		t.Fatal(err)
+	}
+	t1 := t0.Add(24 * time.Hour)
+	s1, err := NewReconciler(l).ReconcileSearchBoard(ctx, b, nil, t1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s1.Mass || s1.MassMarked != 10 || s1.Dead != 0 {
+		t.Fatalf("empty read: %+v, want a mass absence marking all 10", s1)
+	}
+	// Past the search-board hold, inside the mass hold: still held.
+	t8 := t1.Add(DefaultSearchBoardHold + 24*time.Hour)
+	s8, err := NewReconciler(l).ReconcileSearchBoard(ctx, b, nil, t8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s8.Dead != 0 || s8.Held != 10 {
+		t.Fatalf("after the search-board hold: %+v, want all 10 held for the mass hold", s8)
+	}
+	// Daily reads to the end of the mass hold, so no death waits on an
+	// unwitnessed gap.
+	tEnd := t1.Add(DefaultMassHold)
+	for at := t8.Add(24 * time.Hour); at.Before(tEnd); at = at.Add(24 * time.Hour) {
+		if s, err := NewReconciler(l).ReconcileSearchBoard(ctx, b, nil, at); err != nil || s.Dead != 0 {
+			t.Fatalf("read at %s: %+v %v, want all held", at, s, err)
+		}
+	}
+	sEnd, err := NewReconciler(l).ReconcileSearchBoard(ctx, b, nil, tEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sEnd.Dead != 10 || sEnd.MassDead != 10 {
+		t.Fatalf("after the mass hold: %+v, want 10 mass deaths", sEnd)
+	}
+}

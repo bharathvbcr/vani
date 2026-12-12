@@ -419,11 +419,15 @@ func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting
 	// (MassShortKey). A listing that shows none of the board's open postings is
 	// one whether or not it is short (the Snap case: an empty read), except a
 	// windowed listing (ReconcileWindow): it is partial by design, and an empty
-	// window is legitimate, so it is never a true mass absence.
+	// window is legitimate, so it is never a true mass absence. A search
+	// board's (ReconcileSearchBoard) results drift by design, so a share of
+	// them going missing is routine; only a listing that shows none of its
+	// open postings is a true mass absence there.
 	isSearchBoard := kind == shortSearchBoard
 	short := kind != shortNone && !isSearchBoard
 	unreadable := kind == shortUnreadable
-	trueMass := kind != shortWindow && !isSearchBoard && massAbsence(lv, len(open), len(absent)) && (!short || len(absent) == len(open))
+	all := len(absent) == len(open)
+	trueMass := kind != shortWindow && massAbsence(lv, len(open), len(absent)) && (!short || all) && (!isSearchBoard || all)
 	mass := short || trueMass
 	baseHold := OrdinaryHold
 	if isSearchBoard {

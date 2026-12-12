@@ -23,6 +23,18 @@ func (w *wired) boardFetchOf(b sources.Board) boardFetch {
 	return w.fetches[fetchKey(b.ATS, b.Token)]
 }
 
+// isSearchBoard reports whether ats is a non-windowed multi-employer search
+// board whose listings drift across runs and therefore reconcile with
+// Liveness.SearchBoardHold rather than OrdinaryHold.
+func isSearchBoard(ats posting.ATS) bool {
+	switch ats {
+	case posting.Dice, posting.Himalayas, posting.Adzuna:
+		return true
+	default:
+		return false
+	}
+}
+
 // reconcileBoard folds one board's listing into the ledger through rec.
 //
 // A listing that counted more rows than it listed (Short > 0) is the board's
@@ -46,18 +58,6 @@ func (w *wired) boardFetchOf(b sources.Board) boardFetch {
 // is folded: the window already says nothing about what it leaves out, and
 // folding it as an unreadable listing would make a later clean read a mass
 // death (a failure) of postings that only left the window.
-// isSearchBoard reports whether ats is a non-windowed multi-employer search
-// board whose listings drift across runs and therefore reconcile with
-// Liveness.SearchBoardHold rather than OrdinaryHold.
-func isSearchBoard(ats posting.ATS) bool {
-	switch ats {
-	case posting.Dice, posting.Himalayas, posting.Adzuna:
-		return true
-	default:
-		return false
-	}
-}
-
 func (w *wired) reconcileBoard(ctx context.Context, rec *pipeline.Reconciler, b sources.Board, listed []posting.Posting, now time.Time) (pipeline.Summary, error) {
 	f := w.boardFetchOf(b)
 	if f.Windowed {
