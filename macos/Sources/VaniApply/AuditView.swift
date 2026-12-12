@@ -94,12 +94,12 @@ private struct Message: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.title3).fontWeight(.semibold)
-            Text(detail).foregroundStyle(.secondary).textSelection(.enabled).multilineTextAlignment(.center)
+            Text(detail).foregroundStyle(.secondary).textSelection(.enabled).multilineTextAlignment(.leading)
             Button(button, action: action)
         }
-        .padding(40)
+        .paneColumn()
     }
 }
 
@@ -109,7 +109,7 @@ private struct Done: View {
     let again: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Audit done").font(.title3).fontWeight(.semibold)
             Text("\(session.answered) answered" + (seed.map { " (draw \($0))" } ?? ""))
                 .foregroundStyle(.secondary)
@@ -120,7 +120,8 @@ private struct Done: View {
             }
             Button("Check for More", action: again)
         }
-        .padding(40)
+        .multilineTextAlignment(.leading)
+        .paneColumn()
     }
 }
 
@@ -170,6 +171,7 @@ private struct Cards: View {
         }
         .padding(20)
         .frame(maxWidth: 760, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

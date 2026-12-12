@@ -158,7 +158,7 @@ struct StoreErrorBanner: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 4) {
                 Text(message).textSelection(.enabled)
                 Text("Editing is paused so nothing overwrites your answers.").foregroundStyle(.secondary)
@@ -170,6 +170,6 @@ struct StoreErrorBanner: View {
             }
         }
         .padding(10)
-        .background(.yellow.opacity(0.12))
+        .background(.orange.opacity(0.12))
     }
 }
