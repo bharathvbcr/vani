@@ -316,3 +316,147 @@ func TestExcludeClone(t *testing.T) {
 		t.Errorf("clone shares a slice: %+v", x)
 	}
 }
+
+func TestExcludeMatchListed(t *testing.T) {
+	onlyUS := Exclude{
+		Titles:        []string{"intern"},
+		TitleUnless:   []string{"internal tools"},
+		Companies:     []string{"Blocked Co"},
+		OnlyLocations: []string{"United States"},
+	}
+	onlyUSNoRemote := Exclude{
+		Locations:     []string{"remote"},
+		OnlyLocations: []string{"United States"},
+	}
+	onlyUSAndRemote := Exclude{
+		OnlyLocations: []string{"United States", "remote"},
+	}
+	exclLondon := Exclude{
+		Locations: []string{"London"},
+	}
+	exclLondonAndRemote := Exclude{
+		Locations: []string{"London", " Remote "},
+	}
+
+	knownForeign := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "London"}
+	unrecognised := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Smalltown"}
+	knownUS := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Austin, TX"}
+	internForeign := posting.Posting{Title: "Software Engineer Intern", Company: "Acme", Location: "London"}
+	blockedCo := posting.Posting{Title: "Software Engineer", Company: "Blocked Co", Location: "London"}
+
+	allCaps := ListedLocationCaps{MissingCountry: true, MayHaveExtraLocations: true, MayBeRemote: true}
+
+	for name, tc := range map[string]struct {
+		x    Exclude
+		p    posting.Posting
+		caps ListedLocationCaps
+		want string
+	}{
+		// Zero caps matches full Exclude.Match, including unrecognised mark.
+		"zero caps drops known foreign under only_locations": {
+			onlyUS, knownForeign, ListedLocationCaps{},
+			"location is outside only_locations",
+		},
+		"zero caps drops unrecognised under only_locations": {
+			onlyUS, unrecognised, ListedLocationCaps{},
+			"location is outside only_locations (" + UnrecognisedLocationMark + ")",
+		},
+		"zero caps keeps US under only_locations": {
+			onlyUS, knownUS, ListedLocationCaps{},
+			"",
+		},
+
+		// MissingCountry alone (e.g. BambooHR with known on-site locationType).
+		"MissingCountry abstains on unrecognised city-only": {
+			onlyUS, unrecognised, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry still drops known non-US city under only_locations": {
+			onlyUS, knownForeign, ListedLocationCaps{MissingCountry: true},
+			"location is outside only_locations",
+		},
+		"MissingCountry still drops known excluded city under locations": {
+			exclLondon, knownForeign, ListedLocationCaps{MissingCountry: true},
+			`location matches "London"`,
+		},
+
+		// MayHaveExtraLocations abstains on all location rules.
+		"MayHaveExtraLocations abstains under only_locations": {
+			onlyUS, knownForeign, ListedLocationCaps{MayHaveExtraLocations: true},
+			"",
+		},
+		"MayHaveExtraLocations abstains under locations": {
+			exclLondon, knownForeign, ListedLocationCaps{MayHaveExtraLocations: true},
+			"",
+		},
+		"MayHaveExtraLocations abstains even when remote is excluded": {
+			exclLondonAndRemote, knownForeign, ListedLocationCaps{MayHaveExtraLocations: true},
+			"",
+		},
+		"MayHaveExtraLocations abstains under only_locations + excluded remote": {
+			onlyUSNoRemote, knownForeign, ListedLocationCaps{MayHaveExtraLocations: true},
+			"",
+		},
+
+		// MayBeRemote abstains when remote is allowed, drops when remote is excluded.
+		"MayBeRemote abstains under only_locations when remote allowed": {
+			onlyUS, knownForeign, ListedLocationCaps{MayBeRemote: true},
+			"",
+		},
+		"MayBeRemote abstains under only_locations with remote entry": {
+			onlyUSAndRemote, knownForeign, ListedLocationCaps{MayBeRemote: true},
+			"",
+		},
+		"MayBeRemote abstains under locations when remote not excluded": {
+			exclLondon, knownForeign, ListedLocationCaps{MayBeRemote: true},
+			"",
+		},
+		"MayBeRemote still drops under locations when remote is excluded": {
+			exclLondonAndRemote, knownForeign, ListedLocationCaps{MayBeRemote: true},
+			`location matches "London"`,
+		},
+		"MayBeRemote still drops known foreign under only_locations when remote is excluded": {
+			onlyUSNoRemote, knownForeign, ListedLocationCaps{MayBeRemote: true},
+			"location is outside only_locations",
+		},
+		"MissingCountry+MayBeRemote abstains on unrecognised even when remote excluded": {
+			onlyUSNoRemote, unrecognised, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
+			"",
+		},
+		"MissingCountry+MayBeRemote drops known foreign when remote excluded": {
+			onlyUSNoRemote, knownForeign, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
+			"location is outside only_locations",
+		},
+		"MissingCountry+MayBeRemote abstains on known foreign when remote allowed": {
+			onlyUS, knownForeign, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
+			"",
+		},
+
+		// Title and company rules still drop under all capability combinations.
+		"all caps still drops matching title": {
+			onlyUS, internForeign, allCaps,
+			`title matches "intern"`,
+		},
+		"all caps still drops matching company": {
+			onlyUS, blockedCo, allCaps,
+			`company is "Blocked Co"`,
+		},
+		"all caps respects title_unless": {
+			onlyUS, posting.Posting{Title: "Intern, Internal Tools", Company: "Acme", Location: "London"}, allCaps,
+			"",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			why, ok := tc.x.MatchListed(tc.p, tc.caps)
+			if why != tc.want || ok != (tc.want != "") {
+				t.Errorf("MatchListed(%+v, %+v) = (%q, %v), want (%q, %v)", tc.p, tc.caps, why, ok, tc.want, tc.want != "")
+			}
+			if tc.caps == (ListedLocationCaps{}) {
+				mw, mok := tc.x.Match(tc.p)
+				if mw != why || mok != ok {
+					t.Errorf("Match(%+v) = (%q, %v), want parity with MatchListed zero caps (%q, %v)", tc.p, mw, mok, why, ok)
+				}
+			}
+		})
+	}
+}

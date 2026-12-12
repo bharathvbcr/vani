@@ -102,6 +102,11 @@ type Options struct {
 	// DropListed reports whether the engine drops a posting from what a list
 	// row says before any detail request. Nil drops nothing.
 	DropListed func(p posting.Posting) bool
+	// DropListedRemoteKnown, when set, is called instead of DropListed with
+	// remoteKnown=true when the list row already carries a recognised
+	// locationType ("0", "1" or "2") and false when remote status must wait
+	// for the detail endpoint. Nil falls back to DropListed.
+	DropListedRemoteKnown func(p posting.Posting, remoteKnown bool) bool
 	// Report, when set, receives each listed board's detail counts.
 	Report func(sources.Board, srcutil.DetailStats)
 }
@@ -292,8 +297,12 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			Stored:   ok,
 			Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key),
 		}
-		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
+		if !ok && s.opt != nil {
+			if s.opt.DropListedRemoteKnown != nil {
+				plan[i].Drop = s.opt.DropListedRemoteKnown(listedPosting(b, j), workSite(string(j.LocationType)) != "")
+			} else if s.opt.DropListed != nil {
+				plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
