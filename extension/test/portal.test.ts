@@ -148,6 +148,14 @@ describe("portal detection & adaptation", () => {
     expect(listing.isMultiStep).toBe(true);
     expect(listing.isJobBoard).toBe(true);
 
+    // A single posting with no form that links to itself is still a posting, not a board.
+    const postingWithAnchor = detectPortal(
+      makeDoc('<div><h1>Engineer</h1><a href="/career?company=acme&career_job_req_id=123">Engineer</a></div>'),
+      "https://career4.successfactors.com/career?company=acme&career_job_req_id=123",
+    );
+    expect(postingWithAnchor.id).toBe("successfactors");
+    expect(postingWithAnchor.isJobBoard).toBe(false);
+
     const searchWithForm = detectPortal(
       makeDoc('<form><input type="text" name="q"></form>'),
       "https://career5.sapsf.eu/search?q=engineer",

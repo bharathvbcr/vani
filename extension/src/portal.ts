@@ -296,7 +296,8 @@ export function detectPortal(
       badge: "SuccessFactors",
       icon: "🏢",
       isATS: true,
-      isJobBoard: !hasApplyForm && (hasListingLinks || (isSuccessFactorsHost && !isSinglePosting)),
+      // A single posting is never a board, even when it links to itself or to similar postings.
+      isJobBoard: !hasApplyForm && !isSinglePosting && (hasListingLinks || isSuccessFactorsHost),
       isMultiStep: true,
       tips: [
         "SAP SuccessFactors applications span multiple pages and collapsible sections: click Fill on each step as you advance.",
