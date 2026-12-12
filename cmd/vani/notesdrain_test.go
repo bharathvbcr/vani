@@ -164,7 +164,7 @@ func TestNotesDrainOrderAndFullLiveAdvanceBudget(t *testing.T) {
 		Start:      func(context.Context) (func(), error) { return nil, nil },
 		Boards:     func(context.Context) (pipeline.BoardCounts, error) { return pipeline.BoardCounts{Configured: 1, Read: 1}, nil },
 		NearDups:   func(context.Context) error { return nil },
-		Plan:       func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy) },
+		Plan:       func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy, nil) },
 		DrainNotes: func(ctx context.Context) (pipeline.AdvanceReport, error) { return w.drainDeferredNotes(ctx, runner) },
 		Deps: func() pipeline.AdvanceDeps {
 			return pipeline.AdvanceDeps{Records: w.led.All(), Advance: runner.Advance, Runner: runner}
