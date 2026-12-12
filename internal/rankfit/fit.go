@@ -36,12 +36,21 @@ type Options struct {
 	// judgments the auditor may have learned from (made before its exemplar
 	// freeze, or shown to it), which must not grade it.
 	TrainOnly func(key string) bool
+	// MaxItemWeight caps each sampled item's within-week normalized IPW weight
+	// to [1/MaxItemWeight, MaxItemWeight] before re-normalizing to mean 1.0.
+	// 0 means DefaultMaxItemWeight; non-zero values must be finite and >= 1.
+	MaxItemWeight float64
+	// MarkWeight scales unsampled non-judged items (marks and impressions).
+	// 0 means DefaultMarkWeight (1.0); non-zero values must be finite and > 0.
+	MarkWeight float64
 }
 
 const (
-	DefaultLambda     = 1.0
-	DefaultHoldoutPct = 30
-	DefaultMaxPairs   = 200_000
+	DefaultLambda        = 1.0
+	DefaultHoldoutPct    = 30
+	DefaultMaxPairs      = 200_000
+	DefaultMaxItemWeight = 10.0
+	DefaultMarkWeight    = 1.0
 	// MaxPairsLimit bounds Options.MaxPairs and MaxItems the items one fit
 	// takes, so a fit's memory and time stay bounded.
 	MaxPairsLimit = 5_000_000
@@ -71,6 +80,18 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	if o.MaxPairs < 1 || o.MaxPairs > MaxPairsLimit {
 		return o, fmt.Errorf("rankfit: max pairs %d must be within 1..%d", o.MaxPairs, MaxPairsLimit)
+	}
+	if o.MaxItemWeight == 0 {
+		o.MaxItemWeight = DefaultMaxItemWeight
+	}
+	if !(o.MaxItemWeight >= 1) || math.IsInf(o.MaxItemWeight, 0) {
+		return o, fmt.Errorf("rankfit: max item weight %v must be finite and >= 1", o.MaxItemWeight)
+	}
+	if o.MarkWeight == 0 {
+		o.MarkWeight = DefaultMarkWeight
+	}
+	if !(o.MarkWeight > 0) || math.IsInf(o.MarkWeight, 0) {
+		return o, fmt.Errorf("rankfit: mark weight %v must be finite and > 0", o.MarkWeight)
 	}
 	return o, nil
 }
@@ -124,6 +145,9 @@ type FitResult struct {
 	Iterations int     `json:"iterations"`
 	Lambda     float64 `json:"lambda"`
 	Seed       uint64  `json:"seed"`
+	// Weights records the within-week IPW normalization, clipping, and
+	// effective sample size of the items in this fit.
+	Weights *WeightSummary `json:"weights,omitempty"`
 }
 
 type pair struct{ win, lose int }
@@ -204,24 +228,27 @@ func Fit(items []Item, base jobinsight.Weights, opt Options) (FitResult, error) 
 	}
 	slices.Sort(testItems)
 
+	weights, wsum := normalizeWeights(items, opt.MaxItemWeight, opt.MarkWeight)
+	res.Weights = &wsum
+
 	b := blendOf(base)
 	hand := res.Hand.Array()
 	center, err := priorCenter(hand, opt.Prior)
 	if err != nil {
 		return res, err
 	}
-	m := newModel(items, train, b, center, opt.Lambda, float64(res.TrainItems), false)
+	m := newModelWithWeights(items, weights, train, b, center, opt.Lambda, float64(res.TrainItems), false)
 	x, iters, conv := minimize(m.objective, m.start())
 	res.Iterations, res.Converged = iters, conv
 	fitted := m.shares(x)
 	res.Shares = sharesFrom(fitted)
 	res.Temperature = math.Exp(x[NumParts])
 
-	diag := newModel(items, train, b, center, opt.Lambda, float64(res.TrainItems), true)
+	diag := newModelWithWeights(items, weights, train, b, center, opt.Lambda, float64(res.TrainItems), true)
 	dx, _, dconv := minimize(diag.objective, diag.start())
 	res.GateExp, res.FreshExp, res.DiagConverged = dx[NumParts+1], dx[NumParts+2], dconv
 
-	ev, err := evaluateHeldOut(items, testItems, test, b, fitted, hand, opt.Seed)
+	ev, err := evaluateHeldOutWithWeights(items, weights, testItems, test, b, fitted, hand, opt.Seed)
 	if err != nil {
 		return FitResult{}, err
 	}
@@ -328,13 +355,23 @@ type model struct {
 }
 
 func newModel(items []Item, pairs []pair, b blend, hand [NumParts]float64, lambda, trainItems float64, diag bool) *model {
-	// A pair counts the product of its postings' Horvitz-Thompson weights; the
+	return newModelWithWeights(items, nil, pairs, b, hand, lambda, trainItems, diag)
+}
+
+func newModelWithWeights(items []Item, weights []float64, pairs []pair, b blend, hand [NumParts]float64, lambda, trainItems float64, diag bool) *model {
+	// A pair counts the geometric mean of its postings' item weights; the
 	// loss is scaled so those weights total as many pairs-worth as training
 	// items, as before when every weight is 1.
 	var total float64
 	pw := make([]float64, len(pairs))
 	for k, p := range pairs {
-		pw[k] = items[p.win].weight() * items[p.lose].weight()
+		var wi, wj float64
+		if weights != nil {
+			wi, wj = weights[p.win], weights[p.lose]
+		} else {
+			wi, wj = items[p.win].weight(), items[p.lose].weight()
+		}
+		pw[k] = math.Sqrt(wi * wj)
 		total += pw[k]
 	}
 	m := &model{items: items, pairs: pairs, pw: pw, b: b, lambda: lambda, diag: diag, scale: trainItems / total}

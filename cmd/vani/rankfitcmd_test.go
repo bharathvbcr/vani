@@ -209,7 +209,7 @@ func TestRankfitWeightsScoresUnrecordedLabelsNow(t *testing.T) {
 	if res.Judged != 300 || !res.Beats() || !(res.Shares.Coverage/res.Shares.Fit > res.Hand.Coverage/res.Hand.Fit) {
 		t.Errorf("fit %+v\n%s", res, out.String())
 	}
-	for _, want := range []string{"held-out pairwise accuracy: fitted", "coverage  hand 0.2000"} {
+	for _, want := range []string{"item weights: effective n =", "held-out pairwise accuracy: fitted", "coverage  hand 0.2000"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}

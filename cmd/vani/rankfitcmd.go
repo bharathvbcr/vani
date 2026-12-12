@@ -451,7 +451,11 @@ func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entr
 	}
 	fmt.Fprintf(w, "weight fit: %d training items, %d of %d pairs used; %d held-out items, %d pairs\n",
 		res.TrainItems, res.TrainPairs, res.TrainPairsTotal, res.HeldOutItems, res.HeldOutPairs)
-	fmt.Fprintf(w, "held-out pairwise accuracy: fitted %.4f, hand %.4f (pairs weighted by 1/p_select); n = %d held-out pairs\n",
+	if ws := res.Weights; ws != nil {
+		fmt.Fprintf(w, "item weights: effective n = %.1f (of %d), range [%.3f, %.3f], cap %.1f, clipped %d low / %d high (%d ISO weeks)\n",
+			ws.EffectiveSampleSize, res.TrainItems+res.HeldOutItems, ws.MinWeight, ws.MaxWeight, ws.MaxItemWeight, ws.ClippedLow, ws.ClippedHigh, ws.Weeks)
+	}
+	fmt.Fprintf(w, "held-out pairwise accuracy: fitted %.4f, hand %.4f (pairs weighted by normalized sqrt(w_i*w_j)); n = %d held-out pairs\n",
 		res.FitAccuracy, res.HandAccuracy, res.HeldOutPairs)
 	fmt.Fprintf(w, "gain interval (95%%, %d item resamples): [%+.4f, %+.4f]; a gain needs n >= %d and the lower end above 0\n",
 		res.Resamples, res.GainLo, res.GainHi, rankfit.MinHeldOutPairs)

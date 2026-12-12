@@ -59,8 +59,8 @@ func pairStratum(a, b *Item) string {
 }
 
 // heldPair is one held-out pair with what each share set earns on it: 1 when
-// it orders the winner first, half on a tie. w is the pair's Horvitz-Thompson
-// weight, the product of its postings'.
+// it orders the winner first, half on a tie. w is the pair's weight, the
+// geometric mean of its postings' weights.
 type heldPair struct {
 	a, b      int // positions in the held-out item list
 	w         float64
@@ -100,6 +100,10 @@ type heldOutEval struct {
 // The draws come from a generator seeded with seed, so the interval is a
 // function of its inputs.
 func evaluateHeldOut(items []Item, testItems []int, test []pair, b blend, fitted, hand [NumParts]float64, seed uint64) (heldOutEval, error) {
+	return evaluateHeldOutWithWeights(items, nil, testItems, test, b, fitted, hand, seed)
+}
+
+func evaluateHeldOutWithWeights(items []Item, weights []float64, testItems []int, test []pair, b blend, fitted, hand [NumParts]float64, seed uint64) (heldOutEval, error) {
 	var ev heldOutEval
 	ev.items, ev.pairs = len(testItems), len(test)
 	if len(test) == 0 {
@@ -127,7 +131,13 @@ func evaluateHeldOut(items []Item, testItems []int, test []pair, b blend, fitted
 	var totW, totF, totH float64
 	for k, p := range test {
 		wi, li := &items[p.win], &items[p.lose]
-		h := heldPair{a: pos[p.win], b: pos[p.lose], w: wi.weight() * li.weight(),
+		var wWin, wLose float64
+		if weights != nil {
+			wWin, wLose = weights[p.win], weights[p.lose]
+		} else {
+			wWin, wLose = wi.weight(), li.weight()
+		}
+		h := heldPair{a: pos[p.win], b: pos[p.lose], w: math.Sqrt(wWin * wLose),
 			fit: credit(uf[p.win] - uf[p.lose]), hand: credit(uh[p.win] - uh[p.lose])}
 		name := pairStratum(wi, li)
 		idx, ok := names[name]
