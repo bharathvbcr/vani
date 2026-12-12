@@ -44,7 +44,7 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 func (*source) ATS() posting.ATS { return posting.Pinpoint }
 
 type response struct {
-	Data []item `json:"data"`
+	Data []json.RawMessage `json:"data"`
 }
 
 type item struct {
@@ -125,8 +125,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	out := make([]posting.Posting, 0, len(resp.Data))
 	keys := make(map[posting.Key]int, len(resp.Data))
 	rows := srcutil.NewRows(ctx, b, len(resp.Data))
-	for i, it := range resp.Data {
-		p, err := it.posting(b, seen)
+	for i, raw := range resp.Data {
+		var it item
+		err := srcutil.DecodeRow(raw, &it)
+		var p posting.Posting
+		if err == nil {
+			p, err = it.posting(b, seen)
+		}
 		if err != nil {
 			if ferr := rows.Bad(err); ferr != nil {
 				return nil, fmt.Errorf("pinpoint %q: posting %d: %w", b.Token, i, ferr)

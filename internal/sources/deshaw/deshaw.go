@@ -69,9 +69,9 @@ func (*source) ATS() posting.ATS { return posting.DEShaw }
 type nextData struct {
 	Props struct {
 		PageProps struct {
-			RegularJobs       *[]entry `json:"regularJobs"`
-			Internships       *[]entry `json:"internships"`
-			JobsFetchingError bool     `json:"jobsFetchingError"`
+			RegularJobs       *[]json.RawMessage `json:"regularJobs"`
+			Internships       *[]json.RawMessage `json:"internships"`
+			JobsFetchingError bool               `json:"jobsFetchingError"`
 		} `json:"pageProps"`
 	} `json:"props"`
 }
@@ -128,7 +128,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	out := make([]posting.Posting, 0, len(entries))
 	byKey := map[posting.Key]posting.Posting{}
 	rows := srcutil.NewRows(ctx, b, len(entries))
-	for _, e := range entries {
+	for i, raw := range entries {
+		var e entry
+		if err := srcutil.DecodeRow(raw, &e); err != nil {
+			if ferr := rows.Bad(fmt.Errorf("%w: %w", ErrShape, err)); ferr != nil {
+				return nil, fmt.Errorf("deshaw %q: row %d: %w", b.Token, i, ferr)
+			}
+			continue
+		}
 		if e.Data.ActiveOnJobsListing != nil && !*e.Data.ActiveOnJobsListing {
 			continue
 		}
@@ -166,7 +173,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // data block, with it twice, unterminated, oversized, not JSON, flagged by its
 // own jobsFetchingError, with either list missing or with no regular jobs is
 // an error: none of these is a board with no postings.
-func parsePage(page []byte) ([]entry, error) {
+func parsePage(page []byte) ([]json.RawMessage, error) {
 	if len(page) > maxPage {
 		return nil, fmt.Errorf("%w: page is %d bytes, over %d", srcutil.ErrBodyTooLarge, len(page), maxPage)
 	}
@@ -206,7 +213,7 @@ func parsePage(page []byte) ([]entry, error) {
 	if n := len(*pp.RegularJobs) + len(*pp.Internships); n > MaxPostings {
 		return nil, fmt.Errorf("%w: %d postings, over %d", srcutil.ErrTooManyPostings, n, MaxPostings)
 	}
-	return append(append([]entry{}, *pp.RegularJobs...), *pp.Internships...), nil
+	return append(append([]json.RawMessage{}, *pp.RegularJobs...), *pp.Internships...), nil
 }
 
 func (e entry) posting(b sources.Board, seen time.Time) (posting.Posting, error) {

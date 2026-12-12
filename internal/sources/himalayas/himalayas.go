@@ -25,6 +25,7 @@ package himalayas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -103,8 +104,13 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now, wai
 func (*source) ATS() posting.ATS { return posting.Himalayas }
 
 type response struct {
-	TotalCount *int  `json:"totalCount"`
-	Jobs       []job `json:"jobs"`
+	TotalCount *int              `json:"totalCount"`
+	Jobs       []json.RawMessage `json:"jobs"`
+}
+
+type decodedJob struct {
+	j   job
+	err error
 }
 
 type job struct {
@@ -158,7 +164,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			return nil, fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, err)
 		}
 		rows.Add(len(jobs))
-		for _, j := range jobs {
+		for _, dj := range jobs {
+			if dj.err != nil {
+				if ferr := rows.Bad(dj.err); ferr != nil {
+					return nil, fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, ferr)
+				}
+				continue
+			}
+			j := dj.j
 			p, keep, err := j.posting(b, seen)
 			if err != nil {
 				if ferr := rows.Bad(err); ferr != nil {
@@ -213,8 +226,8 @@ func pageURL(term string, filters map[string][]string, page int) string {
 // totalCount still extends it: rows shifted onto a page already read are
 // dropped as repeats once their GUID validates, and a page that adds nothing
 // while target is still unmet is ErrShape.
-func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]job, error) {
-	var out []job
+func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]decodedJob, error) {
+	var out []decodedJob
 	ids := map[string]bool{}
 	want := 0 // what page 1 promised
 	maxPages := limit/pageSize + 2
@@ -238,7 +251,13 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 				srcutil.ErrTooManyPostings, total, limit)
 		}
 		added := 0
-		for _, j := range resp.Jobs {
+		for _, raw := range resp.Jobs {
+			var j job
+			if err := srcutil.DecodeRow(raw, &j); err != nil {
+				out = append(out, decodedJob{err: fmt.Errorf("%w: %w", ErrShape, err)})
+				added++
+				continue
+			}
 			guid := strings.TrimSpace(j.GUID)
 			if guidRE.MatchString(guid) {
 				if ids[guid] {
@@ -246,7 +265,7 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 				}
 				ids[guid] = true
 			}
-			out = append(out, j)
+			out = append(out, decodedJob{j: j})
 			added++
 		}
 		if page == 1 {

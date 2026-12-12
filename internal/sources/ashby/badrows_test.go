@@ -11,7 +11,7 @@ import (
 )
 
 func TestBadRows(t *testing.T) {
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			s, _ := newSource(one(200, payload))
 			return s.List(ctx, board)
@@ -27,9 +27,11 @@ func TestBadRows(t *testing.T) {
 			return `{"jobs":[` + strings.Join(rows, ",") + `]}`
 		},
 		BadRows: map[string]string{
-			"empty title":    `{"id":"bad","title":"  ","jobUrl":"https://x.test/bad"}`,
-			"javascript url": `{"id":"bad","title":"T","jobUrl":"javascript:alert(1)"}`,
-			"id separator":   `{"id":"a:b","title":"T","jobUrl":"https://x.test/bad"}`,
+			"empty title":           `{"id":"bad","title":"  ","jobUrl":"https://x.test/bad"}`,
+			"javascript url":        `{"id":"bad","title":"T","jobUrl":"javascript:alert(1)"}`,
+			"id separator":          `{"id":"a:b","title":"T","jobUrl":"https://x.test/bad"}`,
+			"title a number":        `{"id":"bad` + rowstest.Index + `","title":123,"jobUrl":"https://x.test/bad"}`,
+			"compensation a string": `{"id":"bad` + rowstest.Index + `","title":"T","jobUrl":"https://x.test/bad","compensation":"lots"}`,
 		},
 	})
 }

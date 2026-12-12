@@ -63,10 +63,10 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 func (*source) ATS() posting.ATS { return posting.Teamtailor }
 
 type feed struct {
-	Version string  `json:"version"`
-	Title   string  `json:"title"`
-	Items   *[]item `json:"items"`
-	NextURL string  `json:"next_url"`
+	Version string             `json:"version"`
+	Title   string             `json:"title"`
+	Items   *[]json.RawMessage `json:"items"`
+	NextURL string             `json:"next_url"`
 }
 
 type item struct {
@@ -236,8 +236,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		rows.Add(len(items))
 		now := s.now()
-		for i, it := range items {
-			p, err := it.posting(b, doc.Title, now)
+		for i, raw := range items {
+			var it item
+			err := srcutil.DecodeRow(raw, &it)
+			var p posting.Posting
+			if err == nil {
+				p, err = it.posting(b, doc.Title, now)
+			}
 			if err != nil {
 				if ferr := rows.Bad(err); ferr != nil {
 					return nil, fmt.Errorf("teamtailor %q: page %d item %d: %w", b.Token, page, i, ferr)

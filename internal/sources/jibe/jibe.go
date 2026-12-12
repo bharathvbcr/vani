@@ -17,6 +17,7 @@ package jibe
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -79,8 +80,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now, wai
 func (*source) ATS() posting.ATS { return posting.Jibe }
 
 type listing struct {
-	TotalCount *int  `json:"totalCount"`
-	Jobs       []row `json:"jobs"`
+	TotalCount *int              `json:"totalCount"`
+	Jobs       []json.RawMessage `json:"jobs"`
 }
 
 type row struct {
@@ -228,6 +229,7 @@ func (l *lister) get(ctx context.Context, q query, page int) (listing, error) {
 // run pages one query to its total; a total over the cap fails first.
 func (l *lister) run(ctx context.Context, q query) error {
 	read := map[string]bool{}
+	readCount := 0
 	total := -1
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
@@ -247,13 +249,35 @@ func (l *lister) run(ctx context.Context, q query) error {
 			}
 		}
 		added := 0
-		for i, r := range ls.Jobs {
+		for i, raw := range ls.Jobs {
+			var r row
+			if err := srcutil.DecodeRow(raw, &r); err != nil {
+				readCount++
+				added++
+				l.bad.Add(1)
+				if ferr := l.bad.Bad(fmt.Errorf("%w: page %d row %d: %w", ErrShape, page, i, err)); ferr != nil {
+					return ferr
+				}
+				continue
+			}
 			if r.Data == nil {
-				return fmt.Errorf("%w: page %d row %d has no data", ErrShape, page, i)
+				readCount++
+				added++
+				l.bad.Add(1)
+				if ferr := l.bad.Bad(fmt.Errorf("%w: page %d row %d has no data", ErrShape, page, i)); ferr != nil {
+					return ferr
+				}
+				continue
 			}
 			id := strings.TrimSpace(r.Data.ReqID)
 			if !idRE.MatchString(id) {
-				return fmt.Errorf("%w: req_id %q", ErrShape, r.Data.ReqID)
+				readCount++
+				added++
+				l.bad.Add(1)
+				if ferr := l.bad.Bad(fmt.Errorf("%w: req_id %q", ErrShape, r.Data.ReqID)); ferr != nil {
+					return ferr
+				}
+				continue
 			}
 			// The key lowercases the id, so ids differing only in case are one
 			// posting.
@@ -262,6 +286,7 @@ func (l *lister) run(ctx context.Context, q query) error {
 				continue
 			}
 			read[lid] = true
+			readCount++
 			added++
 			l.bad.Add(1)
 			if l.have[lid] {
@@ -284,16 +309,16 @@ func (l *lister) run(ctx context.Context, q query) error {
 			// A page cannot list more jobs than the search counts: a total
 			// under the rows served ended the walk after page 1 and aged every
 			// stored posting past it as absent.
-			if err := srcutil.TotalCoversRows(total, len(read)); err != nil {
+			if err := srcutil.TotalCoversRows(total, readCount); err != nil {
 				return fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
-		if len(read) >= total {
+		if readCount >= total {
 			return nil
 		}
 		if added == 0 {
 			// A partial listing would age healthy postings as absent.
-			return fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, len(read), total)
+			return fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, readCount, total)
 		}
 	}
 	return fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

@@ -38,7 +38,7 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 func (*source) ATS() posting.ATS { return posting.Recruitee }
 
 type response struct {
-	Offers []offer `json:"offers"`
+	Offers []json.RawMessage `json:"offers"`
 }
 
 type offer struct {
@@ -96,7 +96,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	out := make([]posting.Posting, 0, len(resp.Offers))
 	keys := make(map[posting.Key]int, len(resp.Offers))
 	rows := srcutil.NewRows(ctx, b, len(resp.Offers))
-	for i, o := range resp.Offers {
+	for i, raw := range resp.Offers {
+		var o offer
+		if err := srcutil.DecodeRow(raw, &o); err != nil {
+			if ferr := rows.Bad(err); ferr != nil {
+				return nil, fmt.Errorf("recruitee %q: offer %d: %w", b.Token, i, ferr)
+			}
+			continue
+		}
 		p, keep, err := o.posting(b, seen)
 		if err != nil {
 			if ferr := rows.Bad(err); ferr != nil {

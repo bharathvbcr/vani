@@ -374,7 +374,7 @@ func TestFiltersAndTermReachTheQuery(t *testing.T) {
 }
 
 func TestBadRows(t *testing.T) {
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			return withDoer(srctest.New(map[string]srctest.Reply{page1: {Status: 200, Body: []byte(payload)}})).List(ctx, board)
 		},
@@ -395,6 +395,8 @@ func TestBadRows(t *testing.T) {
 			"empty company":         `{"title":"T","companyName":" ","guid":"https://himalayas.app/companies/c/jobs/t-` + rowstest.Index + `"}`,
 			"company slug mismatch": `{"title":"T","companyName":"C","companySlug":"other","guid":"https://himalayas.app/companies/c/jobs/t-` + rowstest.Index + `"}`,
 			"javascript apply link": `{"title":"T","companyName":"C","applicationLink":"javascript:alert(1)","guid":"https://himalayas.app/companies/c/jobs/t-` + rowstest.Index + `"}`,
+			"title a number":        `{"title":123,"companyName":"C","guid":"https://himalayas.app/companies/c/jobs/t-` + rowstest.Index + `"}`,
+			"salary a string":       `{"title":"T","companyName":"C","minSalary":"lots","guid":"https://himalayas.app/companies/c/jobs/t-` + rowstest.Index + `"}`,
 		},
 	})
 }

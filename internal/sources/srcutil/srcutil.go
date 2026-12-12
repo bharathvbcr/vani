@@ -96,6 +96,21 @@ func CheckCount(n int) error {
 	return nil
 }
 
+// DecodeRow unmarshals one JSON object row into dst. Non-object values
+// (including JSON null, which encoding/json would otherwise decode into a
+// zero-value struct without error) return an error so the caller routes the
+// row through Rows.Bad.
+func DecodeRow(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("decode row: not a JSON object")
+	}
+	if err := json.Unmarshal(trimmed, dst); err != nil {
+		return fmt.Errorf("decode row: %w", err)
+	}
+	return nil
+}
+
 // CheckURL accepts an empty string or an absolute http(s) URL. Posting URLs
 // come from untrusted payloads and later reach a digest, so other schemes
 // (javascript:, file:, data:) are refused here, and so is userinfo:

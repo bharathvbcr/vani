@@ -80,6 +80,7 @@ package dice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -294,7 +295,7 @@ func (*source) ATS() posting.ATS { return posting.Dice }
 type searchResult struct {
 	// Data is nil when the answer has none (missing or null): never an empty
 	// search, which answers "data":[].
-	Data     []jobRow `json:"data"`
+	Data     []json.RawMessage `json:"data"`
 	Metadata *struct {
 		Page       *int `json:"page"`
 		PageSize   *int `json:"pageSize"`
@@ -473,7 +474,16 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 		}
 		bad.Add(len(res.Data))
 		added := 0
-		for _, j := range res.Data {
+		for _, raw := range res.Data {
+			var j jobRow
+			if err := srcutil.DecodeRow(raw, &j); err != nil {
+				read++
+				added++
+				if ferr := bad.Bad(fmt.Errorf("%w: %w", ErrShape, err)); ferr != nil {
+					return nil, ferr
+				}
+				continue
+			}
 			guid := strings.ToLower(strings.TrimSpace(j.GUID))
 			if guidRE.MatchString(guid) {
 				if have[guid] {

@@ -11,7 +11,7 @@ import (
 )
 
 func TestBadRows(t *testing.T) {
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			s, _ := newSource(reply(200, payload))
 			return s.List(ctx, board)
@@ -27,8 +27,10 @@ func TestBadRows(t *testing.T) {
 			return "[" + strings.Join(rows, ",") + "]"
 		},
 		BadRows: map[string]string{
-			"empty title":    `{"id":"bad","title":" ","absolute_url":"https://jobs.gem.com/groq/bad"}`,
-			"javascript url": `{"id":"bad","title":"T","absolute_url":"javascript:alert(1)"}`,
+			"empty title":       `{"id":"bad","title":" ","absolute_url":"https://jobs.gem.com/groq/bad"}`,
+			"javascript url":    `{"id":"bad","title":"T","absolute_url":"javascript:alert(1)"}`,
+			"title a number":    `{"id":"bad` + rowstest.Index + `","title":123,"absolute_url":"https://jobs.gem.com/groq/bad"}`,
+			"location a string": `{"id":"bad` + rowstest.Index + `","title":"T","absolute_url":"https://jobs.gem.com/groq/bad","location":"Remote"}`,
 		},
 	})
 }

@@ -32,7 +32,7 @@ func TestBadRows(t *testing.T) {
 			j["id_icims"], j["job_path"] = id, "/en/jobs/"+id+"/role"
 		})
 	}
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			s, _ := newSource(func(srctest.Request) (srctest.Reply, bool) {
 				return srctest.Reply{Status: 200, Body: []byte(payload)}, true
@@ -56,6 +56,12 @@ func TestBadRows(t *testing.T) {
 			}),
 			"bad date": row(func(j map[string]any) {
 				j["id_icims"], j["job_path"], j["posted_date"] = "5000"+rowstest.Index, "/en/jobs/5000"+rowstest.Index+"/role", "soon"
+			}),
+			"title a number": row(func(j map[string]any) {
+				j["id_icims"], j["job_path"], j["title"] = "6000"+rowstest.Index, "/en/jobs/6000"+rowstest.Index+"/role", 123
+			}),
+			"locations a string": row(func(j map[string]any) {
+				j["id_icims"], j["job_path"], j["locations"] = "7000"+rowstest.Index, "/en/jobs/7000"+rowstest.Index+"/role", "Seattle"
 			}),
 		},
 	})

@@ -48,6 +48,7 @@ package tiktok
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -167,8 +168,8 @@ type searchAnswer struct {
 	Code    *int   `json:"code"`
 	Message string `json:"message"`
 	Data    *struct {
-		Count       *int  `json:"count"`
-		JobPostList []row `json:"job_post_list"`
+		Count       *int              `json:"count"`
+		JobPostList []json.RawMessage `json:"job_post_list"`
 	} `json:"data"`
 }
 
@@ -298,7 +299,7 @@ func codeText(c *int) string {
 	return fmt.Sprint(*c)
 }
 
-func (l *lister) page(ctx context.Context, term string, offset int) (count int, rows []row, err error) {
+func (l *lister) page(ctx context.Context, term string, offset int) (count int, rows []json.RawMessage, err error) {
 	if err := l.pace.Wait(ctx); err != nil {
 		return 0, nil, err
 	}
@@ -328,6 +329,7 @@ func (l *lister) page(ctx context.Context, term string, offset int) (count int, 
 // and an empty page short of it. A partial listing would age live postings.
 func (l *lister) run(ctx context.Context, term string) error {
 	read := map[string]bool{}
+	readCount := 0
 	total := -1
 	offset := 0
 	for page := 0; page < maxPages; page++ {
@@ -347,12 +349,23 @@ func (l *lister) run(ctx context.Context, term string) error {
 			if total == 0 && offset == 0 {
 				return nil // a term with no match is a valid empty board
 			}
-			return fmt.Errorf("%w: offset %d answered no rows with %d of %d read", ErrShape, offset, len(read), total)
+			return fmt.Errorf("%w: offset %d answered no rows with %d of %d read", ErrShape, offset, readCount, total)
 		}
 		l.bad.Add(len(rows))
-		for i, r := range rows {
+		for i, raw := range rows {
+			readCount++
+			var r row
+			if err := srcutil.DecodeRow(raw, &r); err != nil {
+				if ferr := l.bad.Bad(fmt.Errorf("%w: offset %d row %d: %w", ErrShape, offset, i, err)); ferr != nil {
+					return ferr
+				}
+				continue
+			}
 			if !idRE.MatchString(r.ID) {
-				return fmt.Errorf("%w: offset %d row %d has id %q", ErrShape, offset, i, r.ID)
+				if ferr := l.bad.Bad(fmt.Errorf("%w: offset %d row %d has id %q", ErrShape, offset, i, r.ID)); ferr != nil {
+					return ferr
+				}
+				continue
 			}
 			if read[r.ID] {
 				return fmt.Errorf("%w: id %s read twice (offset %d); the paging repeated or wrapped", ErrShape, r.ID, offset)
@@ -376,12 +389,12 @@ func (l *lister) run(ctx context.Context, term string) error {
 		}
 		offset += len(rows)
 		switch {
-		case len(read) > total:
-			return fmt.Errorf("%w: %d rows read but the count is %d", ErrShape, len(read), total)
-		case len(read) == total:
+		case readCount > total:
+			return fmt.Errorf("%w: %d rows read but the count is %d", ErrShape, readCount, total)
+		case readCount == total:
 			return nil
 		case len(rows) < pageSize:
-			return fmt.Errorf("%w: a page of %d rows with %d of %d read", ErrShape, len(rows), len(read), total)
+			return fmt.Errorf("%w: a page of %d rows with %d of %d read", ErrShape, len(rows), readCount, total)
 		}
 	}
 	return fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

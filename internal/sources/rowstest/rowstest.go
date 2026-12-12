@@ -44,6 +44,24 @@ func (l *log) ctx() context.Context {
 	})
 }
 
+// CheckJSON runs Check with non-object JSON row cases ("not an object" and
+// "null row") added automatically unless already present in c.BadRows.
+func CheckJSON(t *testing.T, c Case) {
+	t.Helper()
+	bad := make(map[string]string, len(c.BadRows)+2)
+	for k, v := range c.BadRows {
+		bad[k] = v
+	}
+	if _, ok := bad["not an object"]; !ok {
+		bad["not an object"] = `"row ` + Index + `"`
+	}
+	if _, ok := bad["null row"]; !ok {
+		bad["null row"] = `null`
+	}
+	c.BadRows = bad
+	Check(t, c)
+}
+
 // Check runs the contract.
 func Check(t *testing.T, c Case) {
 	t.Helper()

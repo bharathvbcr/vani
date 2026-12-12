@@ -766,7 +766,7 @@ func TestPostedAt(t *testing.T) {
 }
 
 func TestBadRows(t *testing.T) {
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			var rows []json.RawMessage
 			if err := json.Unmarshal([]byte(payload), &rows); err != nil {
@@ -797,6 +797,8 @@ func TestBadRows(t *testing.T) {
 			"bad base64 key":      `{"listing_key":"not base64!` + rowstest.Index + `","title":"T","company":"C"}`,
 			"over-long key":       `{"listing_key":"` + strings.Repeat("A", 120) + rowstest.Index + `","title":"T","company":"C"}`,
 			"empty title":         `{"listing_key":"` + key("t") + rowstest.Index + `","title":"  ","company":"C"}`,
+			"title a number":      `{"listing_key":"` + key("n") + rowstest.Index + `","title":123,"company":"C"}`,
+			"salary a string":     `{"listing_key":"` + key("s") + rowstest.Index + `","title":"T","company":"C","salary":"lots"}`,
 		},
 	})
 }
