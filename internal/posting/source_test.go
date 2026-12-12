@@ -1,6 +1,9 @@
 package posting
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -78,9 +81,6 @@ func TestSourceOf(t *testing.T) {
 }
 
 func TestAggregatorRegistryHelpers(t *testing.T) {
-	if len(aggregatorHosts) != 17 {
-		t.Fatalf("aggregatorHosts has %d entries, want 17", len(aggregatorHosts))
-	}
 	for _, a := range aggregatorHosts {
 		for _, host := range []string{a.domain, "www." + a.domain, "jobs." + a.domain, "WWW." + a.domain} {
 			if !IsAggregatorHost(host) {
@@ -93,7 +93,7 @@ func TestAggregatorRegistryHelpers(t *testing.T) {
 			}
 		}
 	}
-	for _, host := range []string{"", "notindeed.com", "naukri.com.evil.io", "naukrigulf.com", "myglassdoor.com", "careers.acme.com"} {
+	for _, host := range []string{"", "notindeed.com", "naukri.com.evil.io", "naukrigulf.com", "myglassdoor.com", "careers.acme.com", "my-dice.com", "indeed.co.uk.evil.test"} {
 		if IsAggregatorHost(host) {
 			t.Errorf("IsAggregatorHost(%q) = true, want false", host)
 		}
@@ -117,32 +117,51 @@ func TestAggregatorRegistryHelpers(t *testing.T) {
 	}
 }
 
-func TestSourceOfAllAggregators(t *testing.T) {
-	want := map[string]string{
-		"linkedin.com":     "LinkedIn",
-		"indeed.com":       "Indeed",
-		"glassdoor.com":    "Glassdoor",
-		"ziprecruiter.com": "ZipRecruiter",
-		"wellfound.com":    "Wellfound",
-		"dice.com":         "Dice",
-		"monster.com":      "Monster",
-		"simplyhired.com":  "SimplyHired",
-		"naukri.com":       "Naukri",
-		"glassdoor.co.in":  "Glassdoor",
-		"glassdoor.co.uk":  "Glassdoor",
-		"glassdoor.ca":     "Glassdoor",
-		"glassdoor.com.au": "Glassdoor",
-		"glassdoor.sg":     "Glassdoor",
-		"glassdoor.de":     "Glassdoor",
-		"glassdoor.fr":     "Glassdoor",
-		"glassdoor.ie":     "Glassdoor",
+type aggregatorVector struct {
+	Sites []struct {
+		ID      string   `json:"id"`
+		Name    string   `json:"name"`
+		Domains []string `json:"domains"`
+	} `json:"sites"`
+	Reject []string `json:"reject"`
+}
+
+func TestSourceOfAllAggregatorsMatchesSharedVector(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "extension", "test", "vectors", "aggregator-hosts.json"))
+	if err != nil {
+		t.Fatalf("read shared vector: %v", err)
 	}
-	if len(want) != 17 || len(aggregatorHosts) != 17 {
-		t.Fatalf("expected 17 aggregators, got table=%d want=%d", len(aggregatorHosts), len(want))
+	var vec aggregatorVector
+	if err := json.Unmarshal(raw, &vec); err != nil {
+		t.Fatalf("parse shared vector: %v", err)
+	}
+	want := map[string]string{}
+	for _, site := range vec.Sites {
+		for _, domain := range site.Domains {
+			if _, dup := want[domain]; dup {
+				t.Fatalf("duplicate domain %q in shared vector", domain)
+			}
+			want[domain] = site.Name
+		}
+	}
+	gotTable := map[string]string{}
+	for _, a := range aggregatorHosts {
+		if _, dup := gotTable[a.domain]; dup {
+			t.Fatalf("duplicate domain %q in aggregatorHosts", a.domain)
+		}
+		gotTable[a.domain] = a.name
+	}
+	if !reflect.DeepEqual(gotTable, want) {
+		t.Fatalf("Go aggregatorHosts drifted from extension/test/vectors/aggregator-hosts.json: got %d domains, want %d", len(gotTable), len(want))
 	}
 	for domain, name := range want {
-		if !IsAggregatorHost(domain) || !IsAggregatorHost("www."+domain) || !IsAggregatorHost("WWW."+domain+".") {
-			t.Errorf("IsAggregatorHost(%q) failed", domain)
+		for _, host := range []string{domain, "www." + domain, "WWW." + domain + "."} {
+			if !IsAggregatorHost(host) {
+				t.Errorf("IsAggregatorHost(%q) = false, want true", host)
+			}
+			if got := AggregatorSourceOfHost(host); got.Name != name || got.Note != "" {
+				t.Errorf("AggregatorSourceOfHost(%q) = %+v, want Name=%q", host, got, name)
+			}
 		}
 		slug := strings.ReplaceAll(domain, ".", "-")
 		for _, token := range []string{slug + "-scrape", "www-" + slug + "-scrape"} {
@@ -152,15 +171,45 @@ func TestSourceOfAllAggregators(t *testing.T) {
 			}
 		}
 	}
-	for _, host := range []string{"", "notlinkedin.com", "linkedin.com.evil.io", "naukrigulf.com", "myglassdoor.com", "boards.greenhouse.io"} {
+	for _, host := range vec.Reject {
 		if IsAggregatorHost(host) {
 			t.Errorf("IsAggregatorHost(%q) = true, want false", host)
+		}
+		if got := AggregatorSourceOfHost(host).Name; got != "" {
+			t.Errorf("AggregatorSourceOfHost(%q).Name = %q, want empty", host, got)
 		}
 	}
 	for _, slug := range []string{"", "notlinkedin-com", "careers-acme-com", "linkedin-com-evil-io"} {
 		if got := aggregatorScrapeSource(slug).Name; got != "" {
 			t.Errorf("aggregatorScrapeSource(%q).Name = %q, want empty", slug, got)
 		}
+	}
+}
+
+func TestSourceOfPostingUsesSourceHost(t *testing.T) {
+	// Real hostname prevents my-dice.com from being misclassified as Dice despite
+	// its flattened scrape token ending in "-dice-com".
+	if got := SourceOfPosting("pg:my-dice-com-scrape:1", "my-dice.com"); got.Name != "" {
+		t.Errorf("SourceOfPosting(my-dice.com) = %+v, want empty", got)
+	}
+	// Regional aggregator host is classified by real hostname.
+	if got := SourceOfPosting("pg:www-indeed-co-uk-scrape:1", "www.indeed.co.uk"); got.Name != "Indeed" {
+		t.Errorf("SourceOfPosting(www.indeed.co.uk) = %+v, want Indeed", got)
+	}
+	// Spoofed aggregator suffix in SourceHost is rejected.
+	if got := SourceOfPosting("pg:indeed-co-uk-evil-test-scrape:1", "indeed.co.uk.evil.test"); got.Name != "" {
+		t.Errorf("SourceOfPosting(indeed.co.uk.evil.test) = %+v, want empty", got)
+	}
+	// Legacy record lacking SourceHost falls back safely to key-based SourceOf.
+	if got := SourceOfPosting("pg:www-indeed-co-uk-scrape:1", ""); got.Name != "Indeed" {
+		t.Errorf("legacy SourceOfPosting(www-indeed-co-uk-scrape, '') = %+v, want Indeed", got)
+	}
+	// Non-Page ATS keys always use ATS classification.
+	if got := SourceOfPosting("dc:dice:123", ""); got.Name != "Dice" || got.Note == "" {
+		t.Errorf("SourceOfPosting(dc:dice:123) = %+v, want Dice with note", got)
+	}
+	if got := SourceOfPosting("gh:acme:123", "www.indeed.com"); got.Name != "" {
+		t.Errorf("SourceOfPosting(gh:acme:123) = %+v, want empty", got)
 	}
 }
 

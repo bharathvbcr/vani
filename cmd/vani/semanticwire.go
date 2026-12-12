@@ -404,7 +404,7 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 		if r.Status == posting.Dead || r.Status == posting.Dropped || r.Status == posting.Duplicate {
 			continue
 		}
-		if posting.SourceOf(r.Key).Name != "" {
+		if posting.SourceOfPosting(r.Key, r.Posting.SourceHost).Name != "" {
 			if r.Status == posting.Digested {
 				digestedBoard = append(digestedBoard, r)
 			}

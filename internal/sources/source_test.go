@@ -94,7 +94,8 @@ func TestOracleHCMHostTenant(t *testing.T) {
 
 // An Oracle Recruiting site is served from {tenant}.fa[.{region}].oraclecloud.com
 // or from the company's own domain in front of the same API (Dell,
-// enterpriseplatform.dell.com, 2026-11-17); every other host is refused.
+// enterpriseplatform.dell.com, 2026-11-17, or two-part country domains like
+// enterpriseplatform.dell.co.uk); every other host is refused.
 func TestOracleHCMHostProblem(t *testing.T) {
 	for _, tc := range []struct{ host, tenant string }{
 		{"jpmc.fa.oraclecloud.com", "jpmc"},
@@ -103,6 +104,11 @@ func TestOracleHCMHostProblem(t *testing.T) {
 		{" Enterpriseplatform.Dell.com ", "dell"},
 		{"dell.com", "dell"},
 		{"jobs.akamai.com", "akamai"},
+		{"enterpriseplatform.dell.co.uk", "dell"},
+		{"dell.co.uk", "dell"},
+		{"careers.acme.com.au", "acme"},
+		{"jobs.tata.co.in", "tata"},
+		{"careers.sony.co.jp", "sony"},
 	} {
 		if why := OracleHCMHostProblem(tc.host, tc.tenant); why != "" {
 			t.Errorf("%q for %q refused: %s", tc.host, tc.tenant, why)
@@ -119,7 +125,11 @@ func TestOracleHCMHostProblem(t *testing.T) {
 		{"jpmc.wd5.myworkdayjobs.com", "jpmc"},
 		{"dell.evil.com", "dell"},
 		{"enterpriseplatform.dell.com.evil.test", "dell"},
-		{"enterpriseplatform.dell.co.uk", "dell"},
+		{"enterpriseplatform.dell.co.uk.evil.test", "dell"},
+		{"evil.co.uk", "dell"},
+		{"co.uk", "co"},
+		{"com.au", "com"},
+		{"dell.unknown.uk", "dell"},
 		{"dell", "dell"},
 		{"10.0.0.1", "10"},
 		{"enterpriseplatform.dell.com:443", "dell"},
@@ -132,6 +142,28 @@ func TestOracleHCMHostProblem(t *testing.T) {
 	} {
 		if why := OracleHCMHostProblem(tc.host, tc.tenant); why == "" {
 			t.Errorf("%q for %q accepted", tc.host, tc.tenant)
+		}
+	}
+}
+
+func TestTenantHostSuffixFor(t *testing.T) {
+	for _, tc := range []struct {
+		ats    posting.ATS
+		region string
+		want   string
+		ok     bool
+	}{
+		{posting.Personio, "", ".jobs.personio.com", true},
+		{posting.Personio, "de", ".jobs.personio.de", true},
+		{posting.Personio, "eu", "", false},
+		{posting.Personio, "fr", "", false},
+		{posting.Recruitee, "", ".recruitee.com", true},
+		{posting.Recruitee, "de", "", false},
+		{posting.Greenhouse, "", "", false},
+	} {
+		got, ok := TenantHostSuffixFor(tc.ats, tc.region)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("TenantHostSuffixFor(%q, %q) = (%q, %v), want (%q, %v)", tc.ats, tc.region, got, ok, tc.want, tc.ok)
 		}
 	}
 }

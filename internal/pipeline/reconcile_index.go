@@ -28,6 +28,8 @@ type recInfo struct {
 	reqs []string
 	// dupOf is the survivor key when status is Duplicate, else "".
 	dupOf posting.Key
+	// sourceHost is Posting.SourceHost for scraped Page postings.
+	sourceHost string
 }
 
 // ledgerIndex is the ledger as reconcile reads it at the start of a board:
@@ -54,7 +56,7 @@ type ledgerIndex struct {
 }
 
 func infoOf(r ledger.Record) recInfo {
-	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: requisitionIDs(r.Key, r.Posting)}
+	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: requisitionIDs(r.Key, r.Posting), sourceHost: r.Posting.SourceHost}
 	if r.Status == posting.Duplicate {
 		in.dupOf = posting.Key(r.Annotations[DuplicateOfKey])
 	}

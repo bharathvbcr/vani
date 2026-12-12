@@ -231,6 +231,7 @@ type Batch struct {
 	V          int       `json:"v"`
 	ReceivedAt time.Time `json:"received_at"`
 	Token      string    `json:"token"`
+	SourceHost string    `json:"source_host,omitempty"`
 	Company    string    `json:"company,omitempty"`
 	Page       Page      `json:"page"`
 	SaveSearch bool      `json:"save_search,omitempty"`
@@ -256,6 +257,8 @@ func (b Batch) Validate() error {
 		return errors.New("batch has no received_at")
 	case len(b.Company) > MaxCompany:
 		return errors.New("batch company is too long")
+	case len(b.SourceHost) > 253:
+		return errors.New("batch source_host is too long")
 	case len(b.Jobs) < MinJobs || len(b.Jobs) > MaxJobs:
 		return fmt.Errorf("batch has %d jobs, want %d..%d", len(b.Jobs), MinJobs, MaxJobs)
 	}
@@ -280,15 +283,27 @@ func (b Batch) Validate() error {
 // posting.PageKey(Token, url) so a repeat of one URL is one record. SeenAt is
 // when the batch was received; PostedAt is set only from an RFC 3339 `posted`.
 func (b Batch) Postings() []posting.Posting {
+	batchHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(b.SourceHost)), ".")
+	if batchHost == "" {
+		if u, err := url.Parse(strings.TrimSpace(b.Page.URL)); err == nil && u.Hostname() != "" {
+			batchHost = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		}
+	}
 	out := make([]posting.Posting, 0, len(b.Jobs))
 	for _, j := range b.Jobs {
 		key, err := posting.PageKey(b.Token, j.URL)
 		if err != nil {
 			continue
 		}
+		srcHost := batchHost
+		if srcHost == "" {
+			if u, err := url.Parse(j.URL); err == nil && u.Hostname() != "" {
+				srcHost = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+			}
+		}
 		p := posting.Posting{
 			Key: key, ATS: posting.Page, Company: j.Company, Title: j.Title, Location: j.Location,
-			URL: j.URL, Description: j.Snippet, SeenAt: b.ReceivedAt,
+			URL: j.URL, Description: j.Snippet, SeenAt: b.ReceivedAt, SourceHost: srcHost,
 		}
 		if p.Company == "" {
 			p.Company = b.Company

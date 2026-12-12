@@ -41,38 +41,76 @@ export const MAX_SEARCH_CHARS = 200;
 export const MAX_LOCATION_CHARS = 100;
 const MAX_SLUG_CHARS = 100;
 
-// A site's own domain and its subdomains, never a lookalike (`notlinkedin.com`, `linkedin.com.evil.io`).
-const HOSTS: Record<JobSite, RegExp> = {
-  linkedin: /(^|\.)linkedin\.com$/,
-  // Glassdoor runs country sites: glassdoor.com, .co.in, .co.uk, .ca, .com.au, .sg, .de, …
-  glassdoor: /(^|\.)glassdoor\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/,
-  naukri: /(^|\.)naukri\.com$/,
+// Canonical aggregator domains held in lockstep with internal/posting/source.go via
+// extension/test/vectors/aggregator-hosts.json. A site's own domain and its subdomains match,
+// never a lookalike (`notlinkedin.com`, `linkedin.com.evil.io`, `indeed.co.uk.evil.test`).
+const SITE_DOMAINS: Record<JobSite, readonly string[]> = {
+  linkedin: ["linkedin.com", "linkedin.cn"],
+  glassdoor: [
+    "glassdoor.com", "glassdoor.co.in", "glassdoor.co.uk", "glassdoor.ca",
+    "glassdoor.com.au", "glassdoor.sg", "glassdoor.de", "glassdoor.fr",
+    "glassdoor.ie", "glassdoor.nl", "glassdoor.ch", "glassdoor.at",
+    "glassdoor.be", "glassdoor.es", "glassdoor.it", "glassdoor.com.br",
+    "glassdoor.com.mx", "glassdoor.com.ar", "glassdoor.com.hk", "glassdoor.co.nz",
+  ],
+  naukri: ["naukri.com"],
 };
 
-// Job aggregators Vani's daemon does not poll daily (matches cmd/vani/jobsingest.go).
-const UNSUPPORTED_SAVE_HOSTS: readonly RegExp[] = [
-  HOSTS.linkedin,
-  HOSTS.glassdoor,
-  HOSTS.naukri,
-  /(^|\.)indeed\.com$/,
-  /(^|\.)ziprecruiter\.com$/,
-  /(^|\.)wellfound\.com$/,
-  /(^|\.)dice\.com$/,
-  /(^|\.)monster\.com$/,
-  /(^|\.)simplyhired\.com$/,
+// Other multi-employer aggregators Vani's daemon does not poll daily (matches internal/posting/source.go).
+const OTHER_AGGREGATOR_DOMAINS: readonly string[] = [
+  // Indeed
+  "indeed.com", "indeed.co.uk", "indeed.ca", "indeed.co.in",
+  "indeed.com.au", "indeed.de", "indeed.fr", "indeed.nl",
+  "indeed.es", "indeed.it", "indeed.ch", "indeed.at",
+  "indeed.be", "indeed.ie", "indeed.co.jp", "indeed.com.sg",
+  "indeed.com.br", "indeed.com.mx", "indeed.com.hk", "indeed.com.my",
+  "indeed.com.ph", "indeed.com.pk", "indeed.co.za", "indeed.co.nz",
+  "indeed.pl", "indeed.pt", "indeed.se", "indeed.dk",
+  "indeed.no", "indeed.fi", "indeed.ae", "indeed.co.kr",
+  // Monster
+  "monster.com", "monster.co.uk", "monster.ca", "monster.de",
+  "monster.fr", "monster.nl", "monster.es", "monster.it",
+  "monster.ch", "monster.at", "monster.be", "monster.ie",
+  "monster.se", "monster.fi", "monster.lu", "monster.com.sg",
+  "monster.com.my", "monster.com.hk", "monster.com.ph", "monster.co.in",
+  "monster.com.au",
+  // ZipRecruiter
+  "ziprecruiter.com", "ziprecruiter.co.uk", "ziprecruiter.ca",
+  "ziprecruiter.com.au", "ziprecruiter.co.nz",
+  // Wellfound
+  "wellfound.com",
+  // Dice
+  "dice.com", "dice.co.uk",
+  // SimplyHired
+  "simplyhired.com", "simplyhired.co.uk", "simplyhired.ca", "simplyhired.co.in",
+  "simplyhired.com.au", "simplyhired.de", "simplyhired.fr", "simplyhired.es",
+  "simplyhired.it", "simplyhired.nl", "simplyhired.be", "simplyhired.ch",
+  "simplyhired.at", "simplyhired.ie", "simplyhired.se", "simplyhired.pt",
+  "simplyhired.com.br", "simplyhired.com.mx", "simplyhired.co.jp", "simplyhired.co.za",
 ];
+
+const UNSUPPORTED_SAVE_DOMAINS: readonly string[] = [
+  ...SITE_DOMAINS.linkedin,
+  ...SITE_DOMAINS.glassdoor,
+  ...SITE_DOMAINS.naukri,
+  ...OTHER_AGGREGATOR_DOMAINS,
+];
+
+function matchesDomain(host: string, domain: string): boolean {
+  return host === domain || host.endsWith("." + domain);
+}
 
 /** True when Vani refuses `save_search` for `host` (third-party aggregators where only saved jobs are ingested). */
 export function isUnsupportedSaveHost(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/\.$/, "");
-  return h !== "" && UNSUPPORTED_SAVE_HOSTS.some(re => re.test(h));
+  return h !== "" && UNSUPPORTED_SAVE_DOMAINS.some(d => matchesDomain(h, d));
 }
 
 /** The job site a page's host belongs to, or null. */
 export function jobSiteOf(host: string): JobSiteInfo | null {
   const h = host.trim().toLowerCase().replace(/\.$/, "");
   if (!h) return null;
-  return JOB_SITES.find(s => HOSTS[s.id].test(h)) ?? null;
+  return JOB_SITES.find(s => SITE_DOMAINS[s.id].some(d => matchesDomain(h, d))) ?? null;
 }
 
 /** The job site on `host` whose pages the extension must not read, or null when it may. */

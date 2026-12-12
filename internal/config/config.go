@@ -955,7 +955,11 @@ func BoardHost(b sources.Board) (host string, ok bool) {
 		if sources.TenantLabelProblem(b.Token) != "" {
 			return "", false
 		}
-		return b.Token + sources.TenantHostSuffix[b.ATS], true
+		suffix, ok := sources.TenantHostSuffixFor(b.ATS, b.Region)
+		if !ok {
+			return "", false
+		}
+		return b.Token + suffix, true
 	case posting.TikTok:
 		return "api.lifeattiktok.com", true
 	case posting.Himalayas:
@@ -1458,6 +1462,10 @@ func ValidBoard(b sources.Board) error {
 	case "eu":
 		if b.ATS != posting.Lever {
 			return fmt.Errorf("region eu applies to lever only, got %s/%s", b.ATS, b.Token)
+		}
+	case "de":
+		if b.ATS != posting.Personio {
+			return fmt.Errorf("region de applies to personio only, got %s/%s", b.ATS, b.Token)
 		}
 	default:
 		return fmt.Errorf("board %s/%s region %q is not supported", b.ATS, b.Token, b.Region)
