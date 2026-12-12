@@ -20,7 +20,7 @@ const RedactedMask = "[redacted]"
 const (
 	minOwnerScrubRunes = 3
 	maxOwnerScrubRunes = 300
-	maxOwnerScrubItems = 64
+	maxOwnerScrubItems = 256
 )
 
 // Scrubber redacts contact-shaped tokens (fieldtriage.ContactShape) and
@@ -35,10 +35,16 @@ type Scrubber struct {
 // or longer than 300 runes are ignored so ordinary short tokens are not mangled.
 // Pipe/bullet-separated header lines are also split into segments so individual
 // header values (e.g. a name or phone segment) are matched independently.
+// At most maxOwnerScrubItems unique entries are retained in input order before
+// sorting longest-first, so callers that list Jarvis contacts ahead of
+// letterhead lines never have Jarvis entries truncated behind letterhead segments.
 func NewScrubber(ownerStrings []string) *Scrubber {
 	seen := map[string]bool{}
 	var keep []string
 	add := func(raw string) {
+		if len(keep) >= maxOwnerScrubItems {
+			return
+		}
 		s := strings.TrimSpace(raw)
 		if n := utf8.RuneCountInString(s); n < minOwnerScrubRunes || n > maxOwnerScrubRunes {
 			return
@@ -69,9 +75,6 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 		}
 		return keep[i] < keep[j]
 	})
-	if len(keep) > maxOwnerScrubItems {
-		keep = keep[:maxOwnerScrubItems]
-	}
 	parts := make([]string, len(keep))
 	for i, s := range keep {
 		parts[i] = regexp.QuoteMeta(s)

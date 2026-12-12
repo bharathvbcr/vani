@@ -81,7 +81,11 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm budget: %w", err)
 	}
-	ownerHeaders := cover.LetterheadLines(w.cfg.KB.BaseSelection, w.cfg.KB.Bank)
+	jarvisStrings, err := w.jarvisOwnerStrings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ownerHeaders := combineOwnerStrings(jarvisStrings, cover.LetterheadLines(w.cfg.KB.BaseSelection, w.cfg.KB.Bank))
 	scrubbed := llmbackend.WrapScrubbing(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ownerHeaders)
 	return &budget.Provider{Inner: scrubbed, Ledger: l}, nil
 }

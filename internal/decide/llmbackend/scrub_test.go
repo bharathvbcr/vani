@@ -202,3 +202,25 @@ func TestScrubRedactsWholeContactWhenOwnerStringOverlapsIt(t *testing.T) {
 		t.Errorf("ScrubFrames leaked the local part: %q", got)
 	}
 }
+
+func TestNewScrubberPrioritizesPrimaryEntriesOverManyLetterheadSegments(t *testing.T) {
+	// Put short Jarvis contact entries ahead of 300 longer letterhead segments so
+	// they would have been truncated if length-sorted before applying the cap.
+	entries := []string{
+		"Ada",
+		"Lovelace",
+		"742 Evergreen Terrace",
+		"linkedin.com/in/adalovelace",
+	}
+	for i := 0; i < 300; i++ {
+		entries = append(entries, "very-long-letterhead-segment-number-"+strings.Repeat("x", 20)+string(rune('a'+i%26))+string(rune('0'+i%10)))
+	}
+	sc := NewScrubber(entries)
+	in := "Applicant Ada Lovelace at 742 Evergreen Terrace (linkedin.com/in/adalovelace) applied."
+	got := sc.Scrub(in)
+	for _, forbidden := range []string{"Ada", "Lovelace", "742 Evergreen Terrace", "linkedin.com/in/adalovelace"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("Scrub truncated primary entry %q: %q", forbidden, got)
+		}
+	}
+}
