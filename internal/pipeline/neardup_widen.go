@@ -1182,14 +1182,17 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // and prefer is set, the ones prefer accepts (positive repost evidence) take
 // the slots first, so candidates that only share a's preamble cannot crowd
 // out an evidenced employer; the rest of the cap still goes to evidence-less
-// candidates, in hit order, for candidate annotations.
-func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec) bool) []dupMatch {
+// candidates, in hit order, for candidate annotations. The evidence pass can
+// read up to NearDupFullTextMaxBytes of a candidate's text per prefer call, so
+// it asks stop (nil: never) before each call; ok is false when stop ended it,
+// and the caller cuts the comparison as at its own deadline.
+func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec) bool, stop func() bool) (out []dupMatch, ok bool) {
 	if a.tier != tierJobBoard || a.role == "" {
-		return nil
+		return nil, true
 	}
 	pl := a.place()
 	if pl.side.unknownCountry {
-		return nil
+		return nil, true
 	}
 	var countries []string
 	if pl.side.nothing() {
@@ -1205,11 +1208,11 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		}
 	}
 	if len(parts) == 0 {
-		return nil
+		return nil, true
 	}
 	fps := agencyQueryFingerprints(a.rec.Posting.Description, maxBytes)
 	if len(fps) == 0 {
-		return nil
+		return nil, true
 	}
 	var hits map[int]int
 	for _, h := range fps {
@@ -1226,7 +1229,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		}
 	}
 	if len(hits) == 0 {
-		return nil
+		return nil, true
 	}
 	type candHit struct {
 		j, n int
@@ -1244,7 +1247,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		list = append(list, candHit{j: j, n: n})
 	}
 	if len(list) == 0 {
-		return nil
+		return nil, true
 	}
 	slices.SortFunc(list, func(x, y candHit) int {
 		return cmp.Or(cmp.Compare(y.n, x.n), cmp.Compare(x.j, y.j))
@@ -1252,10 +1255,14 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	if len(list) > nearDupAgencyMaxCandidates && prefer != nil {
 		// Stable partition: evidenced candidates first, each group in hit
 		// order. list is bounded by the query fingerprints times
-		// nearDupAgencyMaxBucket, so prefer runs a bounded number of times.
+		// nearDupAgencyMaxBucket, so prefer runs a bounded number of times,
+		// and stop is asked before each.
 		evidenced := make([]candHit, 0, len(list))
 		var rest []candHit
 		for _, ch := range list {
+			if stop != nil && stop() {
+				return nil, false
+			}
 			if prefer(recs[ch.j]) {
 				evidenced = append(evidenced, ch)
 			} else {
@@ -1267,11 +1274,11 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	if len(list) > nearDupAgencyMaxCandidates {
 		list = list[:nearDupAgencyMaxCandidates]
 	}
-	out := make([]dupMatch, len(list))
+	out = make([]dupMatch, len(list))
 	for k, ch := range list {
 		out[k] = dupMatch{j: ch.j}
 	}
-	return out
+	return out, true
 }
 
 // staffingBrands are well-known staffing/recruiting agency names (in

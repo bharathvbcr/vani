@@ -140,7 +140,10 @@ func TestAgencyMatchesPrefersEvidenceBeforeTheCap(t *testing.T) {
 		t.Fatal("ensureRole stopped without a stop func")
 	}
 	ev := newAgencyEvidenceCheck(a)
-	got := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, ev.matches)
+	got, ok := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, ev.matches, nil)
+	if !ok {
+		t.Fatal("agencyMatches stopped without a stop func")
+	}
 	if len(got) == 0 || len(got) > nearDupAgencyMaxCandidates {
 		t.Fatalf("returned %d candidates, want 1..%d", len(got), nearDupAgencyMaxCandidates)
 	}
@@ -149,5 +152,52 @@ func TestAgencyMatchesPrefersEvidenceBeforeTheCap(t *testing.T) {
 	}
 	if len(got) != nearDupAgencyMaxCandidates {
 		t.Fatalf("returned %d candidates, want the cap %d filled with evidence-less fallbacks", len(got), nearDupAgencyMaxCandidates)
+	}
+}
+
+// PR #383 review: the evidence pass before the candidate cap runs prefer on
+// every admitted candidate, each reading up to NearDupFullTextMaxBytes of its
+// text, and did not look at the comparing deadline. It now asks stop before
+// each call: once stop says so it ends within one call and reports it.
+func TestAgencyMatchesEvidencePassStopsAtTheDeadline(t *testing.T) {
+	const title = "Senior Software Engineer"
+	var recs []*dupRec
+	var board strings.Builder
+	const decoys = nearDupAgencyMaxCandidates + 4
+	for i := range decoys {
+		d := words(fmt.Sprintf("seg%dw", i), 380)
+		recs = append(recs, agencyEvidenceRec(boardKey(t, "gh", fmt.Sprint(i)), fmt.Sprintf("Decoy%d", i), title, d))
+		board.WriteString(d)
+	}
+	recs = append(recs, agencyEvidenceRec(boardKey(t, "dc", "1"), "Jobs Hub", title, board.String()))
+	bi := len(recs) - 1
+	recs[bi].subj = subjDigestedBoard
+	a := recs[bi]
+	ix := newAgencyIndex(recs)
+	if !ix.ensureRole(a.role, recs, nil) {
+		t.Fatal("ensureRole stopped without a stop func")
+	}
+	calls := 0
+	prefer := func(*dupRec) bool { calls++; return false }
+	const allowed = 3
+	asked := 0
+	stop := func() bool { asked++; return asked > allowed }
+	got, ok := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, prefer, stop)
+	if ok || got != nil {
+		t.Fatalf("agencyMatches past its deadline = %v, ok %v; want nil, false", got, ok)
+	}
+	if calls != allowed {
+		t.Fatalf("prefer ran %d times, want %d: the pass must end at the first stop", calls, allowed)
+	}
+	// Already past the deadline: no evidence check at all.
+	calls = 0
+	if _, ok := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, prefer, func() bool { return true }); ok || calls != 0 {
+		t.Fatalf("expired before the pass: ok %v, prefer ran %d times; want false, 0", ok, calls)
+	}
+	// A stop that never fires keeps the full pass and the cap.
+	calls = 0
+	got, ok = agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, prefer, func() bool { return false })
+	if !ok || len(got) != nearDupAgencyMaxCandidates || calls <= nearDupAgencyMaxCandidates {
+		t.Fatalf("no deadline: %d candidates, ok %v, prefer %d times; want the cap %d, true, more than the cap", len(got), ok, calls, nearDupAgencyMaxCandidates)
 	}
 }
