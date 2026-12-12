@@ -45,6 +45,118 @@ flowchart TD
     N8N -.->|vani.event lines| VANI_RUN
 ```
 
+## Stitch backlog integration (2026-12-11, PR #210): what is left
+
+164 Stitch Loop PRs: 90 merged through PR #210 (11 topic lanes, best of each competing group), 74 closed as superseded or duplicate with a pointer comment. Fixed before merging: the transport scrubber leaked a contact's local part when an owner header string overlapped it (`internal/decide/llmbackend/scrub.go`).
+
+Owner decisions carried in:
+- #60 manifest `host_permissions` for 18 hosts (background fetches without CORS limits).
+- #116 listing-time drops before the description is read (both bots flagged it against Rule 7).
+- #98 automatic scrape expiry closes postings: check the configured window before installing.
+- #195 changed an expectation in `extension/test/spa-url.test.ts` (one extra lookup from a cross-origin frame).
+- Extension bundle ceilings raised (content.js about 491 KB) instead of trimming.
+- Tests edited during the merge for #158, #187, #145, #208 and #177.
+- `TestCDPRealChromeSetDensityVarsAndNavigate` skips on hosts where non-root Chrome cannot start its sandbox (the hosted Ubuntu runner).
+
+CodeRabbit's review of #210 (head 33410025) left 136 findings open (46 Major, 82 Minor, 8 Trivial), not verified one by one. Per-lane open findings are in each lane's report, summarized in the PR. By file, most severe first:
+
+- `cmd/vani/boardhealth.go`: Minor (L418-419) Preserve an authoritative empty stale-board set.
+- `cmd/vani/dropshadow.go`: Minor (L100-100) Do not suppress shadow candidates using truncated descriptions.
+- `cmd/vani/jobscmd.go`: Minor (L440-440) Keep the snapshot and hydrated bodies in the same generation.
+- `cmd/vani/jobsserve.go`: Minor (L141-142) Preserve successful writes when response enrichment fails.
+- `cmd/vani/lazyscorer.go`: Minor (L22-22) Apply the reloaded scorer ceiling when it inherits `advance_concurrency`.
+- `cmd/vani/neardupworked.go`: Major (L433-433) Recheck the survivor reading inside the write transaction.; Minor (L413-413) Restrict carryover to job-board copies.
+- `cmd/vani/runwire.go`: Major (L193-193) Apply visibility checks to the notes drain.
+- `cmd/vani/scrub_transport_test.go`: Trivial (L228-228) Exercise the real resume prompt builder.
+- `cmd/vani/semanticwire.go`: Major (L413-419) Replace the quadratic warm-up sort.; Major (L423-427) Reserve warm-up capacity for digested board postings.; Minor (L451-464) Merge cache updates from the CLI and daemon.
+- `extension/src/background.ts`: Major (L584-584) Prevent a second submit request from replacing the active waiter.; Major (L404-406) Do not reuse job notes across postings on the same origin.; Major (L1082-1082) Let contact operations recover after Jarvis configuration is repaired.; Major (L593-604) Do not unlock an unresolved submit when the redirect takes longer than 15 seconds.; Major (L551-551) Settle only the submit attempt that the confirmation check observed.; Minor (L382-384) Use the memory copy after a failed session write.
+- `extension/src/bank.ts`: Major (L563-564) Keep the literal capture ahead of its canonical sibling.
+- `extension/src/contacts.ts`: Minor (L117-117) Do not use a review-only country as a confident phone-country hint.
+- `extension/src/content-boot.ts`: Minor (L54-54) Restore the on-page listener when the applicant enables the site.
+- `extension/src/content.ts`: Major (L2382-2382) Do not clear the submit lock on Fill’s own input events.; Major (L2724-2724) Return the confirmed result before looking up the Applied offer.; Major (L2697-2697) Revalidate the application after acquiring the submit lock.; Minor (L2353-2353) Announce field status after replacing the tooltip.; Minor (L2612-2612) Expire the frame’s submit lock as well as the background lock.; Minor (L2719-2719) Check the child document during the confirmation wait.
+- `extension/src/crawler.ts`: Minor (L853-854) Keep Workable shortcode URLs eligible for detail fetching.; Minor (L1062-1062) Keep the deadline active while a page load is pending.
+- `extension/src/detail.ts`: Minor (L432-432) Check CSS declarations before dropping job text.
+- `extension/src/entries.ts`: Major (L241-241) Keep section-specific answers distinct when deciding which entries to add.
+- `extension/src/extract.ts`: Major (L1081-1081) Prevent separate repeat groups from reusing answer keys.
+- `extension/src/fill.ts`: Major (L1467-1470) Restore the month when a later date part fails.; Major (L1267-1267) Verify the requested date part, not just a changed value.; Minor (L2647-2647) Map contact values to native select options before filling.; Minor (L1261-1261) Prefer the displayed day over an option’s internal value.; Minor (L1663-1663) Restore the calling code when the number write fails.; Minor (L1890-1890) Check that the value survives dialog dismissal.; Minor (L1858-1858) Keep an empty split-date list eligible for the next round.
+- `extension/src/frames.ts`: Major (L160-164) Chrome 102+ disconnect rejections bypass the failure path and resend the operation.
+- `extension/src/iframes.ts`: Major (L91-94) Tie iframe confirmation to the submit attempt.
+- `extension/src/jobinfo.ts`: Minor (L274-274) Include the description fallback in the cache key.
+- `extension/src/legal.ts`: Minor (L168-168) Avoid quadratic scans of long posting tokens.
+- `extension/src/match.ts`: Major (L106-106) Reject caveated options in the verbose yes/no fallback.
+- `extension/src/pageui.ts`: Minor (L462-462) Reserve a separate budget for the wording pass.
+- `extension/src/picker.ts`: Major (L184-184) Keep resume actions bound to the displayed job.
+- `extension/src/polarity.ts`: Major (L95-95) Do not propagate a canonical answer from a contradictory sentence.
+- `extension/src/relevance.ts`: Minor (L148-148) Preserve sentence boundaries for skill vetoes.
+- `extension/src/searchmemo.ts`: Minor (L83-83) Retry the pending save before returning from `remove`.
+- `extension/src/submit.ts`: Major (L335-335) Do not treat a `#confirmation` route as proof that an application was sent.; Major (L184-184) Do not confirm a submission from hidden template text.; Minor (L98-98) Refuse a new reservation rather than evicting a live submit lock.
+- `extension/src/tracker.ts`: Minor (L793) Clear `wired` membership when pruning a root.
+- `extension/test/content-boot.test.ts`: Minor (L108-108) Return a settled reply from the cross-origin test stub.
+- `extension/test/fill.test.ts`: Minor (L198-198) Do not retain a resolved failure in the final outcomes.
+- `extension/test/fillreentry-deadframe.test.ts`: Trivial (L117-118) Settle the mocked fills before teardown.
+- `extension/test/popup-a11y-labels.test.ts`: Trivial (L17-17) Match complete attribute names in the labeling guard.
+- `extension/test/popup-contacts-concurrency.test.ts`: Minor (L205-205) Remove the machine-speed limits from the concurrency tests.
+- `extension/test/popup-scoped-state.test.ts`: Trivial (L142-142) Connect the fake nodes to the document's focus state.
+- `internal/draft/draft.go`: Minor (L674-678) Keep ordinary work-history prose draftable.
+- `internal/jobview/cand.go`: Minor (L96-97) Preserve effective slots when reconstructing candidates.
+- `internal/pipeline/exclude.go`: Major (L117-117) Check body availability before an immediate reopen.
+- `internal/pipeline/neardup.go`: Major (L1064-1065) Do not fold a broader location list onto a narrower survivor.; Major (L1258-1258) Do not mark a transferred reading current for different input.; Major (L1258-1258) Limit `CarryOver` to digested job-board copies.; Major (L1635-1645) Check the similarity deadline while building the employer vector list.; Major (L1223-1223) Require evidence that an unrelated-company match is the same opening.; Minor (L1549-1551) Preserve a semantic-only candidate when the lookup is skipped.; Minor (L824-825) Do not split a demotion from its promised same-batch reparents.; Trivial (L453-455) Reuse the place parsed during setup.
+- `internal/pipeline/neardup_digested_semantic_test.go`: Minor (L35-35) Make the open-priority test independent of scheduler delays.
+- `internal/pipeline/neardup_digested_test.go`: Minor (L225-232) Test budget exhaustion without expiring the stage.
+- `internal/pipeline/neardup_place.go`: Major (L170-170) Check explicit remote scopes before accepting a place fit.; Major (L276-276) Do not infer a second city from a repeated state name.
+- `internal/pipeline/neardup_rank.go`: Minor (L98-98) Validate semantic candidates against the final employer outcomes.; Minor (L58-58) Preserve open-posting priority through recursive decisions.
+- `internal/pipeline/neardup_repair.go`: Major (L124-126) Refresh owner-work protection before judging a repaired posting.
+- `internal/pipeline/neardup_test.go`: Trivial (L573-573) Set the worker count in the concurrent pre-warm test.
+- `internal/pipeline/neardup_widen.go`: Major (L284-284) Bound related-company lookup work before applying the candidate cap.; Minor (L1033-1033) Do not let ineligible agency hits suppress the full-text probe.
+- `internal/pipeline/notesdrain_test.go`: Minor (L170-170) Base the concurrent bound on actual explainer calls.
+- `internal/pipeline/prescore_overlap_test.go`: Minor (L486-486) Close the ledger after each benchmark iteration.
+- `internal/pipeline/readcache.go`: Minor (L124-127) Include the escalation model in cache compatibility.; Minor (L146-146) Keep stored description hashes synchronized before using this fast path.
+- `internal/pipeline/reconcile.go`: Major (L459-459) Refresh the scrape sighting when a rescrape takes an earlier branch.; Minor (L297-297) Resume unfinished reparenting when reconciliation is retried.; Minor (L696-696) Retry exact twin demotions after the employer record commits.
+- `internal/pipeline/reconcile_identity.go`: Major (L45) Keep job IDs when folding Workday routes.; Minor (L260-260) Make exact-identity selection agree with wrong-way repair.; Minor (L286) Reparent children when a shared URL changes the survivor.
+- `internal/pipeline/reconcile_revive.go`: Minor (L151-151) Recheck exact identity when the original survivor returns.; Minor (L106-106) Include duplicate links written earlier in the same listing.; Minor (L170-170) Make an interrupted retarget resume its child rewrites.
+- `internal/pipeline/retriage.go`: Minor (L78) Exclude structural skips from the stored-reading fallback.; Minor (L588) Preserve structural-skip metadata before classifying stored answers.
+- `internal/pipeline/run.go`: Major (L173) Let healthy triage continue after a notes-service failure.
+- `internal/pipeline/runner.go`: Major (L86-87) Parse structural reasons separately from backend metadata.
+- `internal/pipeline/triagestep.go`: Minor (L118) Let a dropped posting leave the single-client queue when cancelled.
+- `internal/pipeline/visibility.go`: Minor (L121-122) Do not treat an expiry deferral as a new sighting.
+- `internal/posting/source.go`: Minor (L84-85) Do not infer aggregator identity from a lossy hostname slug.
+- `internal/resume/pool.go`: Major (L314-314) Wake all queued callers when crash backoff leaves no workers.; Minor (L190-193) Pass a freed-slot notification to the next waiter if its recipient cancels.; Minor (L312-312) Count an evicted worker until its cleanup completes.
+- `internal/resume/pool_test.go`: Minor (L524-525) Assert concurrency without requiring a fixed wall-time ratio.; Minor (L402-402) Use a barrier to force four worker processes before testing cleanup.
+- `internal/rkbresume/build.go`: Minor (L421-421) Do not accept redaction text as a posting keyword.
+- `internal/rkbresume/render.go`: Minor (L117-117) Keep local owner-edit validation compatible with existing keywords.
+- `internal/sources/apple/attack_test.go`: Minor (L66-67) Synchronize cancellation before enforcing this count bound.
+- `internal/sources/ashby/graphql_test.go`: Minor (L416-416) Synchronize the request counters.
+- `internal/sources/bamboohr/bamboohr.go`: Major (L296-296) Retain an annotation-backed record before dropping the row.; Major (L366-366) Do not apply location exclusions before reading the country.
+- `internal/sources/eightfold/eightfold.go`: Major (L582-582) Preserve a count floor when later pages shrink.
+- `internal/sources/himalayas/himalayas_test.go`: Trivial (L588-588) Make this test depend on search-side GUID normalization.
+- `internal/sources/oraclehcm/oraclehcm.go`: Minor (L419-419) Stop new fetches when a worker reports a terminal rate limit.
+- `internal/sources/oraclehcm/oraclehcm_test.go`: Minor (L823-824) Synchronize cancellation before checking the request count.
+- `internal/sources/page/page.go`: Major (L264-264) Do not reject valid short security postings on keywords alone.
+- `internal/sources/page/robots.go`: Minor (L81-82) Check the live host throttle before returning cached robots policy.
+- `internal/sources/page/robotscache.go`: Minor (L157-158) Detach the flight when its last waiter cancels.
+- `internal/sources/srcutil/detailrun.go`: Trivial (L375-375) Bound dispatched work as well as active fetches.
+- `macos/Sources/VaniApply/AppModel.swift`: Minor (L731-732) Apply the revision guard to backup state and notices.
+- `macos/Sources/VaniApplyKit/BankStore.swift`: Major (L221-221) Preserve the previous backup if the incoming write fails.
+- `macos/Sources/VaniApplyKit/Contacts.swift`: Minor (L204-204) Give catalog imports a batch-sized execution budget.
+- `macos/Sources/VaniApplyKit/JobListPresentation.swift`: Minor (L70-70) Retain singleton groups for off-page role lookup.
+- `macos/Sources/VaniApplyKit/NativeLanes.swift`: Minor (L67) Expire short contacts requests before they start.
+- `macos/Sources/vani-apply-agent/main.swift`: Minor (L123-125) Include keychain preparation in the contacts deadline.
+- `rkb/cdp.go`: Minor (L405-405) Apply the deadline to the pipe write.
+- `rkb/fit.go`: Minor (L212-213) Continue searching when only the midpoint matches an endpoint.
+- `rkb/lint_bench_test.go`: Minor (L15-15) Use valid claim IDs in the benchmark fixture.
+- `rkb/setup.go`: Major (L315-315) Use a checksum source that covers the selected Go archive.
+- `rkb/setup_test.go`: Minor (L443-443) Pass the record path to fake Git as data.
+- `rkb/texconv.go`: Minor (L289-289) Preserve TeX escapes from imported hyperlinks.
+- `rkb/util.go`: Minor (L201-201) Key the cache by the compiled pattern text.
+- `scripts/stitch-upload.sh`: Major (L40-40) Pass the configured workspace explicitly to Stitch.; Minor (L75-75) Keep the upload bound to the previewed workspace.; Minor (L60-60) Interpret the upload limit as decimal MB.; Minor (L56-56) Archive the commit named in the upload description.
+
+CodeRabbit architecture notes on #210:
+- **Major** — Restore Previous Bank unconditionally replaces the live bank with the saved snapshot. The lock serializes the operation but does not check the revision the user chose to replace or preserve the displaced answers. A browser capture or desktop edit committed after import, including one committed just before Restore acquires the lock, is lost if it exists only in the live bank. Settings i
+- **Minor** — BankStore publishes the replacement backup before committing the live import. If the second write fails or the process stops between writes, the live bank stays intact but the previous recovery point has already been overwritten. Conversely, restore reports success after replacing the live bank even if deletion of the consumed backup fails; a later refresh can offer the same stale rest
+- **Minor** — Browser Review now relies on contact lookup to build its local redaction set. An “unsupported, no Jarvis owner” result cached before setup can still authorize Review to proceed with an empty Jarvis contact map after setup, without consulting the live host. The base already cached that result for Fill get and choose, but did not give it this Review role. Existing bank and pattern filter
+- **Minor** — Unlike the base, the background worker caches any unsupported response for list and put as well as get and choose. After Jarvis setup or repair, popup refresh and ordinary contact writes can still be refused without reaching the now-capable backend. Fixing Review’s redaction prerequisite alone would not restore these operations. The background worker must let contact management revalid
+- **Minor** — Chrome now abandons the shared port after four unreplied writes time out by default, even with unrelated live work still on it. Backoff drains unwritten calls into one host process per message without the port’s four-in-flight admission limit. This broadens a stalled host’s local failure scope and allows a burst of independent processes to contend for the same store. Already-written mu
+
 ## Board reliability (2026-12-06, branch `harden/board-reliability`): what is left
 
 The owner's report: run `20261206T163000.062Z-15885` had 16 failed boards of 734. Eight had left
