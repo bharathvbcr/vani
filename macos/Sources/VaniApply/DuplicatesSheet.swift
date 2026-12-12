@@ -112,9 +112,11 @@ struct DuplicatesSheet: View {
         let blockedReason: String? = { if case let .failure(e) = result { String(describing: e) } else { nil } }()
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Toggle("", isOn: Binding(get: { ch.selected }, set: { v in mutate(c) { $0.selected = v } }))
+                let clusterLabel = "Select duplicate group: \(c.keys.joined(separator: ", "))"
+                Toggle(clusterLabel, isOn: Binding(get: { ch.selected }, set: { v in mutate(c) { $0.selected = v } }))
                     .labelsHidden()
                     .disabled(blockedReason != nil)
+                    .accessibilityLabel(clusterLabel)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(c.keys.joined(separator: "  ·  ")).font(.body)
                     Text(c.reasons.joined(separator: "; ")).font(.caption).foregroundStyle(.secondary)

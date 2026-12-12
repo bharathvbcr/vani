@@ -14,6 +14,7 @@ struct JobStageRow: View {
                 Button(s.title) { Task { await jobs.setStage(job.key, s) } }
                     .buttonStyle(.bordered)
                     .tint(job.stage == s ? JobStageViews.tint(s) : nil)
+                    .accessibilitySelectable(job.stage == s)
                     .disabled(JobStageViews.blocked(s, from: job.stage))
                     .help(JobStageViews.blocked(s, from: job.stage)
                           ? "This application is already \(job.stage?.rawValue ?? ""); set it back first."
