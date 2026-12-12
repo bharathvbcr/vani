@@ -95,10 +95,6 @@ func (e *env) cmdRankfit(args []string) error {
 	if err != nil {
 		return fmt.Errorf("rankfit could not run: read marks: %w", err)
 	}
-	mk := make(map[posting.Key]marks.Mark, len(me))
-	for k, en := range me {
-		mk[k] = en.Mark
-	}
 
 	shown, err := feedback.ReadImpressions(e.stateDir)
 	if err != nil {
@@ -108,7 +104,7 @@ func (e *env) cmdRankfit(args []string) error {
 		fmt.Fprintf(e.stderr, "vani: impressions: %d unreadable lines skipped, %d older lines past the read cap left out\n", shown.Skipped, shown.Capped)
 	}
 
-	targets, tc, err := rankfit.Targets(lab, shown.Rows, mk)
+	targets, tc, err := rankfit.Targets(lab, shown.Rows, me)
 	if err != nil {
 		return fmt.Errorf("rankfit could not run: %w", err)
 	}
