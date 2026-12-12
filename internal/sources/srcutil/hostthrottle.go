@@ -88,12 +88,12 @@ const (
 	// answered 429 before the host is blocked for the run.
 	maxInRunProbeFailures = 3
 	// maxStatedQuiet bounds how long after a 429 a host's own Retry-After keeps
-	// it unasked (HostCooldown.Until). Explicit server Retry-After headers are
-	// honored up to maxRetryAfterRead (24h) so daily-quota APIs such as
-	// Himalayas are not probed prematurely before midnight UTC, while unstated
-	// backoff windows remain bounded by maxProbeGap (6h). Clock rollbacks and
-	// malformed/absurd headers still fail safe in boundStated.
-	maxStatedQuiet = maxRetryAfterRead
+	// it unasked (HostCooldown.Until). A longer or absurd value is clamped to
+	// it, never trusted. It is deliberately maxProbeGap, the longest backoff
+	// window, so "a host is probed at least every maxProbeGap, and a daily run
+	// always probes" still holds: a server's say-so never leaves a host unasked
+	// longer than its own repeated 429s would.
+	maxStatedQuiet = maxProbeGap
 )
 
 // probeGap is how long after its last rate-limited run a host with runs
