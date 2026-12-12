@@ -955,3 +955,38 @@ func TestRelatedMatchesCutTitleIndex(t *testing.T) {
 		t.Fatalf("shared cap: len=%d capped=%v skipped=%v", len(got), capped, skipped)
 	}
 }
+
+func TestNearDupRelatedMatchesPrioritizesLocationBeforeCap(t *testing.T) {
+	jd := words("duty", 100)
+	const decoys = NearDupMaxCandidates + 5
+	for _, tc := range []struct {
+		name           string
+		decoyLoc       string
+		twinLoc        string
+		copyLoc        string
+		wantRelCapped  int
+	}{
+		{"exact location twin past conflicting decoys", "Seattle, WA", "Austin, TX", "Austin, TX", 0},
+		{"boardPlaceFit twin past conflicting decoys", "Seattle, WA", "Austin, TX; Denver, CO", "Austin, TX", 0},
+		{"exact location ranks ahead of boardPlaceFit when capped", "Austin, TX; Denver, CO", "Austin, TX", "Austin, TX", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			for i := range decoys {
+				ndPut(t, l, boardKey(t, "gh", fmt.Sprint(i)), "Acme", "Software Engineer", tc.decoyLoc,
+					words(fmt.Sprintf("other%dw", i), 100), t0.Add(time.Duration(i)*time.Second), posting.Digested)
+			}
+			twin := ndPut(t, l, boardKey(t, "gh", "twin"), "Acme", "Software Engineer", tc.twinLoc, jd,
+				t0.Add(time.Duration(decoys+1)*time.Second), posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme Systems", "Software Engineer", tc.copyLoc, jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.RelatedCapped != tc.wantRelCapped || rep.Duplicates != 1 || rep.CompanyWidened != 1 {
+				t.Fatalf("report %+v, want RelatedCapped=%d Duplicates=1 CompanyWidened=1", rep, tc.wantRelCapped)
+			}
+			wantDuplicate(t, l, copyK, twin)
+			if got := rec(t, l, copyK).Annotations[AnnDupMethod]; got != DupMethodBoardFit {
+				t.Fatalf("dup.method = %q, want %q", got, DupMethodBoardFit)
+			}
+		})
+	}
+}

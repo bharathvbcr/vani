@@ -529,3 +529,67 @@ func TestNearDupEmployerOntoEmployerRemoteScopes(t *testing.T) {
 		})
 	}
 }
+
+func TestNearDupTitleMatchesPrioritizesLocationBeforeCap(t *testing.T) {
+	jd := words("duty", 100)
+	const decoys = NearDupMaxCandidates + 5
+	for _, tc := range []struct {
+		name       string
+		twinLoc    string
+		copyLoc    string
+		wantMethod string
+	}{
+		{"exact location twin past cap", "Austin, TX", "Austin, TX", DupMethodShingle},
+		{"boardPlaceFit twin past cap", "Austin, TX; Denver, CO", "Austin, TX", DupMethodShingleBoard},
+		{"unnamed board location prefers exact match over non-equal fits", "Remote", "Remote", DupMethodShingle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			for i := range decoys {
+				ndPut(t, l, boardKey(t, "gh", fmt.Sprint(i)), "Acme", "Software Engineer", "Seattle, WA",
+					words(fmt.Sprintf("other%dw", i), 100), t0.Add(time.Duration(i)*time.Second), posting.Digested)
+			}
+			twin := ndPut(t, l, boardKey(t, "gh", "twin"), "Acme", "Software Engineer", tc.twinLoc, jd,
+				t0.Add(time.Duration(decoys+1)*time.Second), posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Software Engineer", tc.copyLoc, jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.CandidatesCapped != 1 || rep.Duplicates != 1 {
+				t.Fatalf("report %+v, want 1 capped and 1 duplicate", rep)
+			}
+			wantDuplicate(t, l, copyK, twin)
+			if got := rec(t, l, copyK).Annotations[AnnDupMethod]; got != tc.wantMethod {
+				t.Fatalf("dup.method = %q, want %q", got, tc.wantMethod)
+			}
+		})
+	}
+}
+
+func TestNearDupConcurrentPreWarmPlaceSafe(t *testing.T) {
+	jd := words("duty", 100)
+	const decoys = NearDupMaxCandidates + 5
+	const copies = 40 // >= 32 so AnnotateNearDuplicates runs the concurrent pre-warm pool
+	l := openLedger(t)
+	for i := range decoys {
+		ndPut(t, l, boardKey(t, "gh", fmt.Sprint(i)), "Acme", "Software Engineer", "Seattle, WA",
+			words(fmt.Sprintf("other%dw", i), 100), t0.Add(time.Duration(i)*time.Second), posting.Digested)
+	}
+	twin := ndPut(t, l, boardKey(t, "gh", "twin"), "Acme", "Software Engineer", "Austin, TX; Denver, CO", jd,
+		t0.Add(time.Duration(decoys+1)*time.Second), posting.Digested)
+	var copyKeys []posting.Key
+	for i := range copies {
+		co := "Acme"
+		if i%2 == 1 {
+			co = "Acme Systems"
+		}
+		k := ndPut(t, l, boardKey(t, "dc", fmt.Sprint(i)), co, "Software Engineer", "Austin, TX", jd,
+			t1.Add(time.Duration(i)*time.Second), posting.Digested)
+		copyKeys = append(copyKeys, k)
+	}
+	rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
+	if rep.Duplicates != copies {
+		t.Fatalf("report %+v, want %d duplicates", rep, copies)
+	}
+	for _, k := range copyKeys {
+		wantDuplicate(t, l, k, twin)
+	}
+}
