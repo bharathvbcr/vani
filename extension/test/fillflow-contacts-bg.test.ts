@@ -1,14 +1,17 @@
-// The background stops asking a host that answers contacts with code "unsupported" (whether jarvis_owns_contacts
-// is false, true, or omitted), for the rest of its life: those calls cannot succeed, and a choose is a 45 s call.
-// Anything else that did not run (unreachable, unavailable, silent, uncoded) is asked again next time.
+// The background never caches contacts "unsupported" replies: every contacts operation (get, choose, list, put,
+// import) is forwarded live to the native host so late Jarvis setup takes effect immediately for AI Review and popup
+// migration on both Chrome and Safari.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { buildAutofillRequest, type ReviewSource } from "../src/autofilljob";
+import { loadReviewContacts, readGet, readImport } from "../src/contacts";
+import { emptyBank, type FieldInfo } from "../src/types";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 
 const g = globalThis as Record<string, unknown>;
 const savedGlobals = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
-const natives: Array<{ op?: string; request?: { op?: string } }> = [];
+const natives: Array<{ op?: string; request?: { op?: string; key?: string; items?: Array<{ key: string; text: string }> } }> = [];
 let nativeReply: (m: object) => unknown = () => undefined;
 
 function installChrome(): void {
@@ -57,9 +60,8 @@ const choose = { type: "contacts", op: "choose", label: "Hobby", kind: "text" };
 const contactCalls = (op?: string) => natives.filter(n => n.op === "contacts" && (op === undefined || n.request?.op === op)).length;
 const unsupported = (owns: boolean | undefined) => ({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", ...(owns === undefined ? {} : { jarvis_owns_contacts: owns }) });
 
-describe("a host that answers contacts unsupported is asked once", () => {
+describe("background forwards every contacts request live to the native host", () => {
   test("replies without code unsupported stay askable: uncoded, unavailable, unreachable, silent", async () => {
-    // Each is asked twice, so a memo set by any of them would show as a missing second call.
     const replies: unknown[] = [
       { status: "not_run", note: "the check did not run", jarvis_owns_contacts: false },
       { status: "not_run", note: "the check did not run", code: "unavailable", jarvis_owns_contacts: true },
@@ -76,93 +78,106 @@ describe("a host that answers contacts unsupported is asked once", () => {
     }
   });
 
-  test("the first unsupported reply reaches the page as sent; list, get, put and choose are then answered here, in the same shape, with no host call", async () => {
-    nativeReply = () => unsupported(false);
-    const before = contactCalls();
-    expect(await ask(get, page)).toEqual(unsupported(false));
-    expect(contactCalls() - before).toBe(1);
-    nativeReply = () => { throw new Error("the host must not be asked again"); };
-    expect(await ask(get, page)).toEqual(unsupported(false));
-    expect(await ask(choose, page)).toEqual(unsupported(false));
-    expect(await ask({ ...get, key: "phone" }, page)).toEqual(unsupported(false));
-    expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
-    expect(await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup)).toEqual(unsupported(false));
-    expect(contactCalls() - before).toBe(1);
-  });
-
-  test("import still reaches the host even after noJarvis is cached; only a successful import clears the cache", async () => {
-    const importMsg = { type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] };
-    // An import that is itself refused, or stores nothing, leaves the cached reply in place.
-    for (const refused of [unsupported(false), { stored: [], failed: ["email"] }, { error: "x", code: "unreachable" }]) {
-      nativeReply = () => refused;
+  test("an unsupported reply (jarvis_owns_contacts false or true) is never cached: subsequent get, choose, list, put, and import all reach the host", async () => {
+    for (const owns of [false, true, undefined]) {
+      nativeReply = () => unsupported(owns);
       const before = contactCalls();
-      await ask(importMsg, popup);
-      expect(contactCalls() - before).toBe(1);
-      nativeReply = () => { throw new Error("the host must not be asked while the cache holds"); };
-      expect(await ask(get, page)).toEqual(unsupported(false));
+      expect(await ask(get, page)).toEqual(unsupported(owns));
+      expect(await ask(choose, page)).toEqual(unsupported(owns));
+      expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(owns));
+      expect(await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.invalid" }, popup)).toEqual(unsupported(owns));
+      expect(await ask({ type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.invalid" }] }, popup)).toEqual(unsupported(owns));
+      expect(contactCalls() - before, `owns=${String(owns)}`).toBe(5);
     }
-    nativeReply = () => ({ stored: ["email"], failed: [] });
-    const before = contactCalls();
-    await ask(importMsg, popup);
-    expect(natives.slice(-1).map(n => n.request?.op)).toEqual(["import"]);
-    expect(contactCalls() - before).toBe(1);
-    // Jarvis answered the import, so contacts are asked again.
-    nativeReply = () => ({ status: "ok", value: "synthetic@example.test" });
-    expect(await ask(get, page)).toEqual({ status: "ok", value: "synthetic@example.test" });
-    expect(contactCalls() - before).toBe(2);
-    // Re-seed the cache for the tests that follow on this module instance.
+  });
+
+  test("late Jarvis setup recovery: AI Review loads live Jarvis contacts and redacts them after an earlier unsupported reply", async () => {
+    // 1. Before Jarvis is configured, a check sees unsupported(false).
     nativeReply = () => unsupported(false);
-    await ask(get, page);
+    const early = await loadReviewContacts(key => ask({ type: "contacts", op: "get", key }, page).then(readGet));
+    expect(early).toEqual({ ok: true, contacts: {} });
+
+    // 2. User configures Jarvis; the host now returns stored contact values.
+    const stored: Record<string, string> = {
+      given_name: "Zqsetupgiven",
+      family_name: "Zqsetupfamily",
+      email: "zqsetup@example.invalid",
+      phone: "+1 555 019 7777",
+    };
+    nativeReply = (m: object) => {
+      const req = (m as { request?: { op?: string; key?: string } }).request;
+      if (req?.op === "get" && req.key && req.key in stored) return { text: stored[req.key] };
+      return { status: "missing" };
+    };
+
+    const loaded = await loadReviewContacts(key => ask({ type: "contacts", op: "get", key }, page).then(readGet));
+    expect(loaded).toEqual({ ok: true, contacts: stored });
+    if (!loaded.ok) return;
+
+    const info = (label: string, value: string[] = []): FieldInfo => ({
+      kind: "text", label, name: "", autocomplete: "", automationId: "", options: [], required: false, value,
+    });
+    const sources: ReviewSource[] = [
+      { info: info("Notes", ["Contact Zqsetupgiven or zqsetup@example.invalid"]), value: ["Contact Zqsetupgiven or zqsetup@example.invalid"] },
+      { info: info("Years of Go", ["7"]), value: ["7"] },
+    ];
+    const built = buildAutofillRequest(sources, {
+      provider: "claude-code",
+      job: { company: "Acme", title: "Engineer", description: "Prepared for Zqsetupfamily.\nRemote role." },
+      href: "https://boards.example.invalid/acme/1",
+      bank: emptyBank(),
+      contacts: loaded.contacts,
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const wire = JSON.stringify(built.built.request);
+    expect(wire).not.toContain("Zqsetupgiven");
+    expect(wire).not.toContain("Zqsetupfamily");
+    expect(wire).not.toContain("zqsetup@example.invalid");
+    expect(wire).toContain("Years of Go");
   });
 
-  test("list or put receiving unsupported(false) first caches noJarvis for all of list, get, put, and choose", async () => {
-    for (const first of [
-      { tag: "list", msg: { type: "contacts", op: "list" }, sender: popup },
-      { tag: "put", msg: { type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, sender: popup },
-    ]) {
-      let freshListener: Listener | undefined;
-      const freshNatives: Array<{ op?: string; request?: { op?: string } }> = [];
-      let freshReply: (m: object) => unknown = () => unsupported(false);
-      (g.chrome as Record<string, unknown>).runtime = {
-        onMessage: { addListener(cb: Listener) { freshListener = cb; } },
-        sendNativeMessage(_a: string, m: object, cb: (r: unknown) => void) {
-          freshNatives.push(m as never);
-          cb(freshReply(m));
-        },
-        connectNative() { throw new Error("no host"); },
-        lastError: undefined,
-      };
-      await import(`../src/background.ts?fillflowcontacts-${first.tag}`);
-      const askFresh = async (msg: unknown, sender: object): Promise<unknown> => {
-        let out: unknown;
-        let done: () => void = () => undefined;
-        const answered = new Promise<void>(r => { done = r; });
-        freshListener!(msg, sender, r => { out = r; done(); });
-        await Promise.race([answered, new Promise(r => setTimeout(r, 2000))]);
-        return out;
-      };
-      expect(await askFresh(first.msg, first.sender)).toEqual(unsupported(false));
-      freshReply = () => { throw new Error(`host asked again after ${first.tag}`); };
-      expect(await askFresh({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
-      expect(await askFresh(get, page)).toEqual(unsupported(false));
-      expect(await askFresh({ type: "contacts", op: "put", key: "phone", text: "555-0100" }, popup)).toEqual(unsupported(false));
-      expect(await askFresh(choose, page)).toEqual(unsupported(false));
-      expect(freshNatives.filter(n => n.op === "contacts").length).toBe(1);
-    }
-  });
+  test("late Jarvis setup recovery: popup list, import, and put succeed immediately after an earlier unsupported reply", async () => {
+    // 1. Before Jarvis is configured, popup list sees unsupported(false).
+    nativeReply = () => unsupported(false);
+    expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
 
-  test("an unsupported reply with jarvis_owns_contacts: true is also cached and preserves jarvis_owns_contacts", async () => {
-    // Load a fresh background module instance to test caching independently of the previous test.
-    installChrome();
-    await import("../src/background.ts?fillflowcontacts-owned");
-    nativeReply = () => unsupported(true);
-    const before = contactCalls();
-    expect(await ask(get, page)).toEqual(unsupported(true));
-    expect(contactCalls() - before).toBe(1);
-    nativeReply = () => { throw new Error("the host must not be asked again"); };
-    expect(await ask(get, page)).toEqual(unsupported(true));
-    expect(await ask(choose, page)).toEqual(unsupported(true));
-    expect(contactCalls() - before).toBe(1);
+    // 2. User configures Jarvis; popup opens again: list succeeds, import runs, put writes live.
+    const hostStore: Record<string, string> = {};
+    nativeReply = (m: object) => {
+      const req = (m as { request?: { op?: string; key?: string; text?: string; items?: Array<{ key: string; text: string }> } }).request;
+      if (req?.op === "list") return { keys: Object.keys(hostStore) };
+      if (req?.op === "import") {
+        const storedKeys: string[] = [];
+        for (const item of req.items ?? []) {
+          hostStore[item.key] = item.text;
+          storedKeys.push(item.key);
+        }
+        return { stored: storedKeys, failed: [] };
+      }
+      if (req?.op === "put" && req.key && typeof req.text === "string") {
+        hostStore[req.key] = req.text;
+        return { stored: true };
+      }
+      if (req?.op === "get" && req.key) {
+        return req.key in hostStore ? { text: hostStore[req.key] } : { status: "missing" };
+      }
+      return { status: "missing" };
+    };
+
+    const listed = await ask({ type: "contacts", op: "list" }, popup);
+    expect(listed).toEqual({ keys: [] });
+
+    const imported = readImport(await ask({
+      type: "contacts",
+      op: "import",
+      items: [{ key: "email", text: "zqmigrated@example.invalid" }],
+    }, popup));
+    expect(imported).toEqual({ ok: true, stored: ["email"], note: "" });
+
+    expect(await ask({ type: "contacts", op: "put", key: "phone", text: "+1 555 019 6666" }, popup)).toEqual({ stored: true });
+    expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual({ keys: ["email", "phone"] });
+    expect(await ask({ type: "contacts", op: "get", key: "email" }, page)).toEqual({ text: "zqmigrated@example.invalid" });
   });
 });
 

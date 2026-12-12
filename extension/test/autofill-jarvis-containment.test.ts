@@ -200,11 +200,64 @@ describe("loadReviewContacts for reviewAll", () => {
     expect(res).toEqual({ ok: true, contacts: stored });
   });
 
-  test("succeeds with empty contacts when Jarvis is absent (unsupported + jarvis_owns_contacts: false)", async () => {
-    const res = await loadReviewContacts(async () =>
-      readGet({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false }),
-    );
+  test("succeeds with empty contacts after only 1 get call when Jarvis is absent (unsupported + jarvis_owns_contacts: false)", async () => {
+    const seen: string[] = [];
+    const res = await loadReviewContacts(async key => {
+      seen.push(key);
+      return readGet({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false });
+    });
     expect(res).toEqual({ ok: true, contacts: {} });
+    expect(seen).toEqual([Object.values(CONTACT_BY_ID)[0]!]);
+  });
+
+  test("probes the first key before fetching the remaining 8 keys in parallel when Jarvis is present", async () => {
+    const allKeys = Object.values(CONTACT_BY_ID);
+    expect(allKeys.length).toBe(9);
+    const started: string[] = [];
+    let releaseFirst!: () => void;
+    const firstDone = new Promise<void>(r => { releaseFirst = r; });
+    let inFlightAfterFirst = 0;
+    let maxInFlightAfterFirst = 0;
+
+    const pending = loadReviewContacts(async key => {
+      started.push(key);
+      if (key === allKeys[0]) {
+        await firstDone;
+        return { status: "value", text: "Zqjarvisgiven" };
+      }
+      inFlightAfterFirst++;
+      maxInFlightAfterFirst = Math.max(maxInFlightAfterFirst, inFlightAfterFirst);
+      await Promise.resolve();
+      inFlightAfterFirst--;
+      return key === "email" ? { status: "value", text: "zqjarvis@example.invalid" } : { status: "missing" };
+    });
+
+    // While the first probe is still in flight, none of the remaining 8 keys have started.
+    await Promise.resolve();
+    expect(started).toEqual([allKeys[0]!]);
+
+    releaseFirst();
+    const res = await pending;
+    expect(res).toEqual({ ok: true, contacts: { [allKeys[0]!]: "Zqjarvisgiven", email: "zqjarvis@example.invalid" } });
+    expect(started.length).toBe(9);
+    expect(maxInFlightAfterFirst).toBe(8);
+  });
+
+  test("fails closed immediately after 1 call when the first probe returns not_run without absent: true", async () => {
+    const seen: string[] = [];
+    const res = await loadReviewContacts(async key => {
+      seen.push(key);
+      return readGet({ status: "not_run", code: "unreachable", error: "the Vani Apply Mac app isn't reachable" });
+    });
+    expect(res.ok).toBe(false);
+    expect(seen).toEqual([Object.values(CONTACT_BY_ID)[0]!]);
+  });
+
+  test("returns empty contacts with 0 calls when keys is empty", async () => {
+    let calls = 0;
+    const res = await loadReviewContacts(async () => { calls++; return { status: "missing" }; }, []);
+    expect(res).toEqual({ ok: true, contacts: {} });
+    expect(calls).toBe(0);
   });
 
   test("fails closed when any lookup returns not_run without absent: true", async () => {

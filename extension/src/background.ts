@@ -127,38 +127,20 @@ function frameKey(ctx: SenderContext): string | null {
 }
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
-/** The reply of a host that cannot answer contacts (`code === "unsupported"`, preserving `jarvis_owns_contacts`), kept for this worker's life; undefined until one answered so. */
-let contactsUnsupported: unknown;
-
-function isContactsUnsupported(reply: unknown): boolean {
-  const r = replyRecord(reply);
-  return r !== null && r.code === "unsupported";
-}
-
-/** An import reply that stored at least one value and carries no error code: the host has contacts now. */
-function contactsImported(reply: unknown): boolean {
-  const r = replyRecord(reply);
-  if (r === null || typeof r.code === "string" || typeof r.error === "string") return false;
-  return Array.isArray(r.stored) ? r.stored.length > 0 : r.stored === true;
-}
-
 const CONTAINMENT_CONTACTS_BUDGET_MS = 15_000;
 
 /**
  * Load Jarvis catalog contacts at the background trust boundary using only `contacts.get`.
- * Fails closed when Jarvis is configured and unreachable; returns `{ ok: true, contacts: {} }` when Jarvis is absent.
+ * Always asks the host live (no negative cache: Jarvis may have been configured since the last ask); the first key is a
+ * probe, so a host without Jarvis costs one call. Fails closed when Jarvis is configured and unreachable; returns
+ * `{ ok: true, contacts: {} }` when Jarvis is absent.
  */
 async function loadBackgroundContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
   const until = Date.now() + CONTAINMENT_CONTACTS_BUDGET_MS;
-  return loadReviewContacts(async key => {
-    if (contactsUnsupported) return readGet(contactsUnsupported);
-    const reply = await askWithin(until, budgetMs => {
-      const call = budgeted(native, budgetMs);
-      return call({ op: "contacts", request: { op: "get", key } }, 8_000);
-    });
-    if (isContactsUnsupported(reply)) contactsUnsupported = reply;
-    return readGet(reply);
-  });
+  return loadReviewContacts(async key => readGet(await askWithin(until, budgetMs => {
+    const call = budgeted(native, budgetMs);
+    return call({ op: "contacts", request: { op: "get", key } }, CONTACTS_SHORT_MS);
+  })));
 }
 
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -1176,11 +1158,6 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
-      // A host that answers "unsupported" (with or without jarvis_owns_contacts) answers every list, get, put and choose the
-      // same way: once it has, they are answered here with the same reply. An import still reaches the host, and a successful
-      // import clears the cached reply (Jarvis may have been configured since).
-      const cacheUnsupported = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
-      if (contactsUnsupported && cacheUnsupported) return contactsUnsupported;
       const ms = msg.op === "choose" ? CONTACTS_CHOOSE_MS : CONTACTS_SHORT_MS;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
@@ -1189,10 +1166,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         : { op: "import", items: msg.items };
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
-      const reply = await call({ op: "contacts", request }, ms);
-      if (cacheUnsupported && isContactsUnsupported(reply)) contactsUnsupported = reply;
-      else if (msg.op === "import" && contactsImported(reply)) contactsUnsupported = undefined;
-      return reply;
+      return call({ op: "contacts", request }, ms);
     }
     case "contactsCopied": {
       const store = chrome.storage?.local;
