@@ -297,3 +297,35 @@ export function readImport(reply: unknown): { ok: boolean; stored: string[]; not
   }
   return { ok: true, stored, note: "" };
 }
+
+/**
+ * Load all Jarvis catalog contact values for local AI Review PII containment.
+ * Uses only `contacts.get` per key (never `contacts.list`, which is popup-only).
+ * Fails closed if any lookup returns `not_run` without `absent: true` (or rejects).
+ * When Jarvis is absent (`not_run` with `absent: true`), succeeds with an empty map.
+ */
+export async function loadReviewContacts(
+  get: (key: string) => Promise<ContactGet>,
+  keys: readonly string[] = Object.values(CONTACT_BY_ID),
+): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
+  const results = await Promise.all(
+    keys.map(async key => {
+      try {
+        return { key, got: await get(key) };
+      } catch {
+        return { key, got: { status: "not_run" as const, note: NOT_RUN_NOTE } };
+      }
+    }),
+  );
+  const contacts: Record<string, string> = {};
+  for (const { key, got } of results) {
+    if (got.status === "not_run") {
+      if (!got.absent) return { ok: false, note: got.note || NOT_RUN_NOTE };
+      continue;
+    }
+    if (got.status === "value" && typeof got.text === "string" && got.text.trim() !== "") {
+      contacts[key] = got.text;
+    }
+  }
+  return { ok: true, contacts };
+}

@@ -15,7 +15,7 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
+import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, senderContext } from "./messages";
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -24,7 +24,7 @@ import { type OfferStore, type StoredOffer, createBroker, parseFindKey } from ".
 import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
-import { runCover } from "./cover";
+import { coverKey, runCover } from "./cover";
 import { budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 
@@ -84,13 +84,12 @@ const INGEST_CALL_MS = 40_000;
 export const SIMILAR_MS = 10_000;
 
 const SIMILAR_KEY = "vani.similarCache";
-/** Replies of the meaning check, kept for the same labels on the next Fill (simcache.ts), in chrome.storage.session so a stopped worker keeps them. Exported for the tests to clear. */
-export const similarCache = createSimilarCache(Date.now, undefined, undefined, chrome.storage.session
-  ? {
-      load: async () => (await chrome.storage.session!.get(SIMILAR_KEY))[SIMILAR_KEY],
-      save: entries => chrome.storage.session!.set({ [SIMILAR_KEY]: entries }),
-    }
-  : undefined);
+/** Replies of the meaning check, kept in memory only (simcache.ts). Exported for the tests to clear. */
+export const similarCache = createSimilarCache(Date.now);
+// Drop any entries an earlier build persisted in chrome.storage.session so serialized request texts never linger there.
+try {
+  void chrome.storage?.session?.remove?.(SIMILAR_KEY)?.catch?.(() => undefined);
+} catch { /* session storage unavailable */ }
 
 /** The meaning check's calls by frame, with what answered each and the Mac app's own time for it, until that frame's fill
  *  report takes them (ms.similar). The page never supplies or sees these. */
@@ -600,14 +599,14 @@ function refusedByApp(counts: Omit<CaptureResult, "bank">, dropped: number): Omi
   return { ...counts, added: counts.added - fromAdded, updated: counts.updated - (n - fromAdded), skippedSecret: counts.skippedSecret + n, ...(n > 0 ? { stored: [] } : {}) };
 }
 
-/** A field an extension sender's message may carry. A page's `url` is read only through pageSentURL (appliedSignal, jobRow, jobKey); a page's `key` is refused by checkSender. */
+/** A field an extension sender's message may carry. A page's `url` is read only through pageSentURL (PAGE_URL_TYPES); a page's `key` is refused by checkSender. */
 const claimed = (m: object, field: "url" | "key"): string | undefined => {
   const v = (m as Record<string, unknown>)[field];
   return typeof v === "string" ? v : undefined;
 };
 
 /**
- * The page a message is about. A page sender: the URL it sent on appliedSignal, jobRow or jobKey when it is on the
+ * The page a message is about. A page sender: the URL it sent on a PAGE_URL_TYPES message when it is on the
  * sender's own origin (pageSentURL; a single-page board changes the page URL without a new document, and the browser's
  * sender.url keeps the one it loaded at), else the browser's URL for the frame (its tab's when the frame's is unknown).
  * A url that was sent and fails pageSentURL gives undefined, never a guess (checkSender has refused it already). An
@@ -753,9 +752,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "draft": {
       // Messages cross a trust boundary (a compromised page can't send these,
-      // but a buggy content script can): re-check the shape here.
+      // but a buggy content script can): re-check the shape here and scrub
+      // contact-shaped tokens before leaving the browser.
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
-      const r = await draft(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) },
+      const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
+      const r = await draft(safe.question, safe.job,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
         typeof msg.attempt === "number" ? msg.attempt : 0);
       // The user sees our explanation; the host's own text is kept only where it adds detail.
@@ -765,7 +766,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
-      return native({ op: "jobStart", kind: msg.kind, request: msg.request });
+      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) });
     }
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };
@@ -863,7 +864,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
       const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
-      return runCover({ type: msg.type, url }, op => call(op, JOB_CALL_MS));
+      const nativeOp = (op: object): Promise<unknown> => call(op, JOB_CALL_MS);
+      const r = await runCover({ type: msg.type, url }, nativeOp);
+      if (msg.type === "coverGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && coverKey(ctx.tabURL)) {
+        return runCover({ type: "coverGet", url: ctx.tabURL }, nativeOp);
+      }
+      return r;
     }
     case "resumeRecent":
       // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
@@ -899,7 +905,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // A content script is its own frame. A key or tab id it sends is ignored, so it cannot name
       // another page's file. The popup is not in a tab: the background reads the tab.
       if (isPageKind(ctx.kind)) {
-        const frameURL = ctx.url ?? ctx.tabURL ?? "";
+        const frameURL = pageURL(ctx, msg);
+        if (frameURL === undefined) return { error: "no page URL", code: "bad_request" };
         const frame = ctx.kind === "subframe" ? 1 : 0;
         const top = ctx.tabURL ?? "";
         const open = async (url: string) => withoutResumeBytes(await runResume({ type: "resumeOpen", url }, native));

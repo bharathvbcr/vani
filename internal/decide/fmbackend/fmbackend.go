@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/exefile"
 	"github.com/bharathvbcr/decide"
 )
@@ -301,7 +302,7 @@ func (b *Backend) buildRequest(q decide.Question, s decide.Slot) ([]byte, *decid
 	refuse := func(d string) ([]byte, *decide.SlotReading) {
 		return nil, &decide.SlotReading{Reading: decide.Refused, Detail: d}
 	}
-	question := q.Prompt + "\n\n" + string(q.Context)
+	question := q.Prompt + "\n\n" + llmbackend.BeginMarker + "\n" + llmbackend.Unmark(string(q.Context)) + "\n" + llmbackend.EndMarker
 	if len(question) > maxQuestionBytes {
 		return refuse("question_too_large")
 	}

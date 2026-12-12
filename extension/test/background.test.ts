@@ -531,11 +531,12 @@ describe("autofill job", () => {
 describe("resume messages", () => {
   const own = "https://boards.greenhouse.io/acme/jobs/1";
   const claimed = "https://boards.greenhouse.io/other/jobs/2";
+  const crossOrigin = "https://evil.example/other/jobs/2";
   const last = () => nativeSent.at(-1) as { op?: string; key?: string } | undefined;
 
-  test("a content script gets the resume keyed by its own frame's URL; a message that names another URL is refused", async () => {
+  test("a content script gets the resume keyed by its own frame's URL; a cross-origin URL is refused", async () => {
     const before = nativeSent.length;
-    expect((await ask({ type: "resumeGet", url: claimed }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies).toEqual([{ error: "resumeGet from a page carries no url", code: "bad_request" }]);
+    expect((await ask({ type: "resumeGet", url: crossOrigin }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies).toEqual([{ error: "resumeGet carries a url that is not on the sender's origin", code: "bad_request" }]);
     expect(nativeSent.length).toBe(before);
     const r = await ask({ type: "resumeGet" }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toEqual({ op: "resumeGet", key: own });
@@ -545,7 +546,7 @@ describe("resume messages", () => {
 
   test("a content script's resumePut binds to its own page too", async () => {
     const before = nativeSent.length;
-    expect((await ask({ type: "resumePut", url: claimed, name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
+    expect((await ask({ type: "resumePut", url: crossOrigin, name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
     expect(nativeSent.length).toBe(before);
     await ask({ type: "resumePut", name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toMatchObject({ op: "resumePut", key: own, name: "Resume_Test.pdf" });
@@ -567,10 +568,10 @@ describe("resume messages", () => {
     } finally { nativeReply = undefined; }
   });
 
-  test("resumeUseRecent binds under the sender's own frame URL, never a URL the page names, and not from the popup", async () => {
+  test("resumeUseRecent binds under the sender's own frame URL, refuses a cross-origin URL, and is not accepted from the popup", async () => {
     const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
     const before = nativeSent.length;
-    for (const claim of [{ url: claimed }, { tabId: 9 }]) {
+    for (const claim of [{ url: crossOrigin }, { tabId: 9 }]) {
       expect((await ask({ type: "resumeUseRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
     }
     expect((await ask({ type: "resumeUseRecent" }, {})).replies).toEqual([{ error: "resumeUseRecent is not accepted from the popup", code: "bad_request" }]);
@@ -619,7 +620,7 @@ describe("resume messages", () => {
     await ask({ type: "resumePreview" }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toEqual({ op: "resumeOpen", key: own });
     const before = nativeSent.length;
-    for (const claim of [{ url: claimed }, { key: claimed }, { tabId: 9 }]) {
+    for (const claim of [{ url: crossOrigin }, { key: claimed }, { tabId: 9 }]) {
       expect((await ask({ type: "resumePreview", ...claim }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
     }
     expect(nativeSent.length).toBe(before);

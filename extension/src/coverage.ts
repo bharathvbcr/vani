@@ -4,6 +4,7 @@ import type { Bank, FieldInfo, Match } from "./types";
 import { classify, untouchable } from "./classify";
 import { matchField, whyNoMatch } from "./match";
 import { DRAFT_EMPTY_NOTE, UNDRAFTED_NOTE, type DraftOffer, draftEnabled, draftOffer } from "./suggest";
+import { bankIdentifyingWords } from "./privacy";
 
 /** match.whyNoMatch: why a field with no match is not simply new (a saved answer that has gone by, say), or null. */
 type WhyNoMatch = typeof whyNoMatch;
@@ -115,6 +116,7 @@ export function coverageOf<R extends { info: FieldInfo; manual: string }>(
     capped: scan.capped, unread: scan.unread, unknownLabels: [], unknownListed: 0, questions: [], manualLabels: [],
     manualQuestions: [], held: [],
   };
+  const idents = bankIdentifyingWords(bank);
   for (let i = 0; i < refs.length; i++) {
     const r = refs[i]!;
     const { bucket, known } = bucketOf(r.info, r.manual, bank, host, matches && (m => matches.set(r, m)), pageKey);
@@ -123,13 +125,13 @@ export function coverageOf<R extends { info: FieldInfo; manual: string }>(
     const label = r.info.label.trim() || r.info.name || "(unlabelled)";
     if (bucket === "unknown" && c.unknownLabels.length < MAX_LISTED) {
       c.unknownLabels.push(label);
-      const o = draftOffer(r.info, r.manual, postingChars);
+      const o = draftOffer(r.info, r.manual, postingChars, idents);
       const why = unusedReason(r.info, bank, host, reason);
       c.questions.push({ label, offer: o.offer, note: o.note, ...(why ? { why } : {}), ordinal: i });
     }
     if (bucket === "manual" && c.manualLabels.length < MAX_LISTED) {
       c.manualLabels.push(label);
-      const o = draftOffer(r.info, r.manual, postingChars);
+      const o = draftOffer(r.info, r.manual, postingChars, idents);
       c.manualQuestions.push({ label, offer: o.offer, note: o.note, ordinal: i });
     }
     if (bucket === "skipped" && c.held.length < MAX_LISTED) {
