@@ -804,7 +804,7 @@ func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
 	}
 	if v := strings.TrimSpace(r.Annotations[ledger.AnnTriagePartialOutage]); v != "" {
 		slots := strings.ReplaceAll(v, ",", ", ")
-		fmt.Fprintf(b, "- Partial triage: %s unavailable (`vani retriage --partial` to retry)\n", Escape(slots, 120))
+		fmt.Fprintf(b, "- Partial triage: %s unavailable (`vani retriage --partial --include-digested` to retry)\n", Escape(slots, 120))
 	}
 	writeSimilar(b, similar)
 	if ex := strings.TrimSpace(r.Annotations[ledger.AnnExplanation]); ex != "" {

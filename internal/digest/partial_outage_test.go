@@ -48,7 +48,7 @@ func TestRenderShownPartialOutage(t *testing.T) {
 		t.Fatalf("combined role section = %q, want %q", sections["gh:a:3"], SectionUnsure)
 	}
 
-	if !strings.Contains(md, "- Partial triage: remote, role\\_fit unavailable (`vani retriage --partial` to retry)") {
+	if !strings.Contains(md, "- Partial triage: remote, role\\_fit unavailable (`vani retriage --partial --include-digested` to retry)") {
 		t.Fatalf("digest missing explicit partial-triage notice:\n%s", md)
 	}
 	if strings.Index(md, "PartialRole") > strings.Index(md, "## Unsure") {
