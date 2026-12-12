@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { evaluateRelevance } from "../src/relevance";
-import { prepareIngest } from "../src/ingest";
+import { MAX_LOCATION, buildIngestBatch, prepareIngest } from "../src/ingest";
 import { type ScrapedJob, exportJobsAsCSV, exportJobsAsJSON, scrapePageJobs } from "../src/scraper";
 
 interface MEl {
@@ -1079,5 +1079,81 @@ describe("Ashby job board & posting hardening (Perplexity regression suite)", ()
     expect(res.jobs[0]!.company).toBe("Perplexity");
     expect(res.jobs[0]!.location).toBe("San Francisco; New York City");
     expect(res.jobs[0]!.salary).toBe("$220K – $405K • Offers Equity");
+  });
+});
+
+describe("capture location normalization at scrapePageJobs exit", () => {
+  const bytes = (s: string) => new TextEncoder().encode(s).length;
+
+  test("normalizes multi-office JSON-LD, Ashby, and synthetic over-200-byte locations so buildIngestBatch skips zero jobs", () => {
+    const manyCities = Array.from({ length: 18 }, (_, i) => `Metropolitan Office Hub ${i + 1}, CA`);
+    expect(bytes(manyCities.join("; "))).toBeGreaterThan(MAX_LOCATION);
+
+    // 1. JSON-LD multi-office posting
+    const ldPayload = {
+      "@type": "JobPosting",
+      title: "Staff Platform Engineer",
+      url: "https://careers.acme.com/jobs/101",
+      hiringOrganization: { name: "Acme" },
+      description: "Build reliable cloud infrastructure.",
+      jobLocation: manyCities.map(city => ({
+        "@type": "Place",
+        address: { addressLocality: city },
+      })),
+    };
+    const ldDoc = makeDoc([
+      el("script", { type: "application/ld+json" }, JSON.stringify(ldPayload)),
+    ], "Acme Careers");
+    const ldRes = scrapePageJobs(ldDoc, "careers.acme.com", undefined, "https://careers.acme.com/jobs");
+    expect(ldRes.jobs).toHaveLength(1);
+    expect(ldRes.jobs[0]!.location).toBe("Metropolitan Office Hub 1, CA (+17 more)");
+    expect(bytes(ldRes.jobs[0]!.location)).toBeLessThanOrEqual(MAX_LOCATION);
+    expect(buildIngestBatch(ldRes.jobs).skipped).toBe(0);
+
+    // 2. Ashby multi-office posting
+    const ashbyAppData = {
+      organization: { name: "AcmeAI", hostedJobsPageSlug: "acmeai" },
+      jobBoard: {
+        teams: [{ id: "t1", name: "Engineering" }],
+        jobPostings: [{
+          id: "job-ashby-1",
+          title: "Distributed Systems Engineer",
+          locationName: manyCities[0],
+          secondaryLocations: manyCities.slice(1).map(locationName => ({ locationName })),
+          teamId: "t1",
+          employmentType: "FullTime",
+          workplaceType: "Hybrid",
+          isListed: true,
+        }],
+      },
+    };
+    const ashbyDoc = makeDoc([
+      el("script", {}, `window.__appData = ${JSON.stringify(ashbyAppData)};`),
+    ], "AcmeAI Jobs");
+    const ashbyRes = scrapePageJobs(ashbyDoc, "jobs.ashbyhq.com", undefined, "https://jobs.ashbyhq.com/acmeai");
+    expect(ashbyRes.jobs).toHaveLength(1);
+    expect(ashbyRes.jobs[0]!.location).toBe("Metropolitan Office Hub 1, CA (+17 more)");
+    expect(bytes(ashbyRes.jobs[0]!.location)).toBeLessThanOrEqual(MAX_LOCATION);
+    expect(buildIngestBatch(ashbyRes.jobs).skipped).toBe(0);
+
+    // 3. Synthetic single location > 200 UTF-8 bytes (with multi-byte characters, no semicolons)
+    const hugeSingle = `Zürich — ${"Engineering Campus North Tower Wing ".repeat(10)}Building A`;
+    expect(bytes(hugeSingle)).toBeGreaterThan(MAX_LOCATION);
+    const synthLd = {
+      "@type": "JobPosting",
+      title: "Research Engineer",
+      url: "https://careers.acme.com/jobs/202",
+      hiringOrganization: { name: "Acme" },
+      description: "Work on ML systems.",
+      jobLocation: { "@type": "Place", address: hugeSingle },
+    };
+    const synthDoc = makeDoc([
+      el("script", { type: "application/ld+json" }, JSON.stringify(synthLd)),
+    ], "Acme Careers");
+    const synthRes = scrapePageJobs(synthDoc, "careers.acme.com", undefined, "https://careers.acme.com/jobs");
+    expect(synthRes.jobs).toHaveLength(1);
+    expect(bytes(synthRes.jobs[0]!.location)).toBeLessThanOrEqual(MAX_LOCATION);
+    expect(synthRes.jobs[0]!.location.endsWith("…")).toBe(true);
+    expect(buildIngestBatch(synthRes.jobs).skipped).toBe(0);
   });
 });

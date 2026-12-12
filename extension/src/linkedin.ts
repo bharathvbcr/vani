@@ -401,7 +401,12 @@ export function linkedInPostingMarker(doc: Document): string {
 }
 
 /** Read the currently visible job posting from LinkedIn's SDUI split-pane or standalone /jobs/view page. */
-export function readLinkedInDetail(doc: Document, pageUrl: string): LinkedInDetail | null {
+export function readLinkedInDetail(
+  doc: Document,
+  pageUrl: string,
+  opts?: { allowUrlFallback?: boolean },
+): LinkedInDetail | null {
+  const allowUrlFallback = opts?.allowUrlFallback ?? true;
   const root = findDetailRoot(doc, pageUrl);
   if (!root) return null;
 
@@ -415,7 +420,7 @@ export function readLinkedInDetail(doc: Document, pageUrl: string): LinkedInDeta
       if (jobId) break;
     }
   }
-  if (!jobId) jobId = linkedInJobId(pageUrl);
+  if (!jobId && allowUrlFallback) jobId = linkedInJobId(pageUrl);
 
   // Title
   let title = "";

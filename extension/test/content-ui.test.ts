@@ -287,3 +287,18 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
   });
 });
 
+describe("structured crawl outcomes in content script", () => {
+  test("drawer crawl handler checks isCrawlSendOk and distinguishes partial sends from full success", () => {
+    const drawerCrawl = between('crawlGo.addEventListener("click", () => {', "const actions = document.createElement");
+    expect(drawerCrawl).toContain("const ok = isCrawlSendOk(r);");
+    expect(drawerCrawl).toContain('r.sendStatus === "partial"');
+    expect(drawerCrawl).toContain('ok ? "Crawl finished; see the list for what Vani took."');
+  });
+
+  test("crawlToVani message handler forwards sendStatus and sentCount", () => {
+    const handler = between("crawlToVani: async (saveSearch, mode, urls) => {", "getRelevance: async () => {");
+    expect(handler).toContain("sendStatus: r.sendStatus");
+    expect(handler).toContain("sentCount: r.sentCount");
+  });
+});
+
