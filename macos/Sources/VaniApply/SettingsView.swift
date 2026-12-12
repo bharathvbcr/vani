@@ -19,7 +19,16 @@ struct SettingsView: View {
     @State private var savedNotes: MotivationNotes?
     @State private var notesProblem: String?
     @State private var notesBusy = false
+    @State private var removedHost: String?
+    @State private var removedExclusion: RemovedExclusion?
     @Environment(ExclusionsEditor.self) private var exclusions
+
+    private struct RemovedExclusion {
+        let fieldLabel: String
+        let entry: String
+        let keyPath: WritableKeyPath<ExclusionLists, [String]>
+        let index: Int
+    }
 
     private var editedDraftSettings: DraftSettings {
         DraftSettings(vaniConfig: draftConfig, vaniStateDir: draftState, anthropicAccount: draftAccount,
@@ -45,11 +54,36 @@ struct SettingsView: View {
             }
 
             Section("Sites where Vani Apply stays off") {
+                if let host = removedHost {
+                    HStack(spacing: 8) {
+                        Text("Removed \u{201C}\(host)\u{201D}.").font(.callout)
+                        Spacer()
+                        Button("Undo") {
+                            let restore = host
+                            removedHost = nil
+                            Task { await model.disable(host: restore) }
+                        }
+                        Button { removedHost = nil } label: {
+                            Image(systemName: "xmark").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+                }
                 ForEach(model.settings.disabledHosts, id: \.self) { host in
                     HStack {
                         Text(host)
                         Spacer()
-                        Button("Remove") { Task { await model.enable(host: host) } }
+                        Button("Remove") {
+                            Task {
+                                if await model.enable(host: host) {
+                                    removedHost = host
+                                }
+                            }
+                        }
                     }
                 }
                 HStack {
@@ -130,20 +164,51 @@ struct SettingsView: View {
                 @Bindable var exclusions = exclusions
                 let cap = exclusions.saved?.maxEntries
                 let bytes = exclusions.saved?.maxEntryBytes
+                if let removed = removedExclusion {
+                    HStack(spacing: 8) {
+                        Text("Removed \u{201C}\(removed.entry)\u{201D} from \(removed.fieldLabel).").font(.callout)
+                        Spacer()
+                        Button("Undo") {
+                            let restore = removed
+                            removedExclusion = nil
+                            restoreExclusion(restore)
+                        }
+                        Button { removedExclusion = nil } label: {
+                            Image(systemName: "xmark").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+                }
                 Group {
                     ExclusionField(label: "Title words", prompt: "intern", entries: $exclusions.lists.titles, cap: cap, maxBytes: bytes,
-                                   help: "Drops a role whose title contains one, as whole words: \u{201C}intern\u{201D} does not match \u{201C}Internal\u{201D} or \u{201C}Internship\u{201D}, so list each form.")
+                                   help: "Drops a role whose title contains one, as whole words: \u{201C}intern\u{201D} does not match \u{201C}Internal\u{201D} or \u{201C}Internship\u{201D}, so list each form.") { entry, index in
+                        removedExclusion = RemovedExclusion(fieldLabel: "Title words", entry: entry, keyPath: \.titles, index: index)
+                    }
                     ExclusionField(label: "Keep titles with", prompt: "internal tools", entries: $exclusions.lists.titleUnless, cap: cap, maxBytes: bytes,
-                                   help: "Keeps a title a title word matched when it also contains one of these. Needs at least one title word.")
+                                   help: "Keeps a title a title word matched when it also contains one of these. Needs at least one title word.") { entry, index in
+                        removedExclusion = RemovedExclusion(fieldLabel: "Keep titles with", entry: entry, keyPath: \.titleUnless, index: index)
+                    }
                     ExclusionField(label: "Companies", prompt: "Exact company name", entries: $exclusions.lists.companies, cap: cap, maxBytes: bytes,
-                                   help: "Drops a role at a company with exactly this name, ignoring case.")
+                                   help: "Drops a role at a company with exactly this name, ignoring case.") { entry, index in
+                        removedExclusion = RemovedExclusion(fieldLabel: "Companies", entry: entry, keyPath: \.companies, index: index)
+                    }
                     ExclusionField(label: "Locations", prompt: "China", entries: $exclusions.lists.locations, cap: cap, maxBytes: bytes,
-                                   help: "Drops a role only when every place it lists is one of these; a role also open somewhere else is kept. \u{201C}remote\u{201D} drops roles that are only remote; a US state matches by code or name.")
+                                   help: "Drops a role only when every place it lists is one of these; a role also open somewhere else is kept. \u{201C}remote\u{201D} drops roles that are only remote; a US state matches by code or name.") { entry, index in
+                        removedExclusion = RemovedExclusion(fieldLabel: "Locations", entry: entry, keyPath: \.locations, index: index)
+                    }
                     ExclusionField(label: "Only locations", prompt: "United States", entries: $exclusions.lists.onlyLocations, cap: cap, maxBytes: bytes,
-                                   help: "When set, keeps a role only if some place it lists is one of these. A role that names no place is kept.")
+                                   help: "When set, keeps a role only if some place it lists is one of these. A role that names no place is kept.") { entry, index in
+                        removedExclusion = RemovedExclusion(fieldLabel: "Only locations", entry: entry, keyPath: \.onlyLocations, index: index)
+                    }
                     ExclusionField(label: "Description phrases", prompt: "security clearance", entries: $exclusions.lists.descriptions,
                                    cap: exclusions.saved?.maxDescriptions, maxBytes: bytes,
-                                   help: "Drops a role whose description contains one. The ledger records only that a phrase matched, never which.")
+                                   help: "Drops a role whose description contains one. The ledger records only that a phrase matched, never which.") { entry, index in
+                        removedExclusion = RemovedExclusion(fieldLabel: "Description phrases", entry: entry, keyPath: \.descriptions, index: index)
+                    }
                 }
                 .disabled(exclusions.saved == nil)
                 HStack {
@@ -282,6 +347,7 @@ struct SettingsView: View {
         let cap: Int?
         let maxBytes: Int?
         let help: String
+        let onRemove: (String, Int) -> Void
         @State private var draft = ""
         @State private var refused: String?
 
@@ -323,7 +389,9 @@ struct SettingsView: View {
             HStack(spacing: 4) {
                 Text(verbatim: entry).lineLimit(1)
                 Button {
+                    let index = entries.firstIndex(of: entry) ?? entries.count
                     entries.removeAll { $0 == entry }
+                    onRemove(entry, index)
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
@@ -381,7 +449,24 @@ struct SettingsView: View {
 
     private func addHost() {
         let host = newHost
-        Task { if await model.disable(host: host) { newHost = "" } }
+        Task {
+            if await model.disable(host: host) {
+                if let removed = removedHost, Editing.hostname(host) == removed {
+                    removedHost = nil
+                }
+                newHost = ""
+            }
+        }
+    }
+
+    private func restoreExclusion(_ removed: RemovedExclusion) {
+        var list = exclusions.lists[keyPath: removed.keyPath]
+        let folded = removed.entry.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !list.contains(where: { $0.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") == folded }) else {
+            return
+        }
+        list.insert(removed.entry, at: min(removed.index, list.count))
+        exclusions.lists[keyPath: removed.keyPath] = list
     }
 
     private func importConfirmationMessage(_ pending: AppModel.PendingImport) -> String {

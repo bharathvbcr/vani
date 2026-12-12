@@ -434,8 +434,8 @@ final class AppModel {
     }
 
     @discardableResult
-    func saveDraft(question: String, text: String) async -> Bool {
-        await change(.edit, counts: ["drafted": 1]) { bank in
+    func saveDraft(question: String, text: String, reportError: Bool = true) async -> Result<Void, BankError> {
+        await change(.edit, counts: ["drafted": 1], reportError: reportError) { bank in
             let a = try Editing.savingDraft(question: question, text: text, in: bank)
             bank.answers[a.key] = a
         }
@@ -536,11 +536,13 @@ final class AppModel {
     // MARK: - Editing
 
     /// The bank write, its log line and the activity re-read take the bank lock off the main
-    /// actor. The snapshot, activity, generation and action error are applied back here.
-    private func change(_ event: ActivityEntry.Event, counts: [String: Int]? = nil, _ body: @escaping @Sendable (inout Bank) throws -> Void) async -> Bool {
+    /// actor. The snapshot, activity, generation and (when `reportError` is true) action error
+    /// are applied back here.
+    private func change(_ event: ActivityEntry.Event, counts: [String: Int]? = nil, reportError: Bool = true, _ body: @escaping @Sendable (inout Bank) throws -> Void) async -> Result<Void, BankError> {
         guard let store, storeError == nil else {
-            actionError = storeError ?? "The answer bank is unavailable."
-            return false
+            let message = storeError ?? "The answer bank is unavailable."
+            if reportError { actionError = message }
+            return .failure(BankError(message))
         }
         let previous = activityStamp
         let result = await BlockingWork.run { () throws -> (Snapshot, BankStore.ActivityStamp, [ActivityEntry]?) in
@@ -560,25 +562,26 @@ final class AppModel {
                     activity = entries
                 }
             }
-            return true
+            return .success(())
         case let .failure(error):
             bankGeneration += 1
-            actionError = String(describing: error)
-            return false
+            let message = String(describing: error)
+            if reportError { actionError = message }
+            return .failure(BankError(message))
         }
     }
 
     @discardableResult
-    func add(question: String, kind: FieldKind, text: String) async -> Bool {
-        await change(.edit, counts: ["added": 1]) { bank in
+    func add(question: String, kind: FieldKind, text: String, reportError: Bool = true) async -> Result<Void, BankError> {
+        await change(.edit, counts: ["added": 1], reportError: reportError) { bank in
             let a = try Editing.newAnswer(question: question, kind: kind, text: text, in: bank)
             bank.answers[a.key] = a
         }
     }
 
     @discardableResult
-    func edit(key: String, text: String) async -> Bool {
-        await change(.edit, counts: ["edited": 1]) { bank in
+    func edit(key: String, text: String, reportError: Bool = true) async -> Result<Void, BankError> {
+        await change(.edit, counts: ["edited": 1], reportError: reportError) { bank in
             guard let a = bank.answers[key] else { throw BankError("that answer was deleted elsewhere") }
             bank.answers[key] = try Editing.edited(a, text: text)
         }
@@ -586,8 +589,8 @@ final class AppModel {
 
     /// Add `label` as another wording of the answer `key` (the duplicate an add would have hit).
     @discardableResult
-    func addWording(_ label: String, to key: String) async -> Bool {
-        await change(.edit, counts: ["wordings": 1]) { bank in
+    func addWording(_ label: String, to key: String, reportError: Bool = true) async -> Result<Void, BankError> {
+        await change(.edit, counts: ["wordings": 1], reportError: reportError) { bank in
             bank.answers[key] = try Dedup.addingWording(label, to: key, in: bank)
         }
     }
@@ -620,9 +623,12 @@ final class AppModel {
     @discardableResult
     func merge(_ plans: [Dedup.MergePlan]) async -> Bool {
         let removed = plans.reduce(0) { $0 + $1.merged.count }
-        return await change(.edit, counts: ["merged": removed, "clusters": plans.count]) { bank in
+        if case .success = await change(.edit, counts: ["merged": removed, "clusters": plans.count]) { bank in
             try Dedup.merge(bank: &bank, plans: plans)
+        } {
+            return true
         }
+        return false
     }
 
     func delete(keys: Set<String>) async {
@@ -641,15 +647,22 @@ final class AppModel {
             actionError = "“\(input)” is not a hostname (for example jobs.lever.co)."
             return false
         }
-        return await change(.settings) { bank in
+        if case .success = await change(.settings) { bank in
             if !bank.settings.disabledHosts.contains(host) { bank.settings.disabledHosts.append(host) }
+        } {
+            return true
         }
+        return false
     }
 
-    func enable(host: String) async {
-        _ = await change(.settings) { bank in
+    @discardableResult
+    func enable(host: String) async -> Bool {
+        if case .success = await change(.settings) { bank in
             bank.settings.disabledHosts.removeAll { $0 == host }
+        } {
+            return true
         }
+        return false
     }
 
     struct PendingImport: Equatable, Sendable {

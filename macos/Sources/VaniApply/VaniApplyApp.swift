@@ -155,6 +155,7 @@ extension View {
 struct StoreErrorBanner: View {
     @Environment(AppModel.self) private var model
     let message: String
+    @State private var confirmQuarantine = false
 
     var body: some View {
         HStack(alignment: .top) {
@@ -166,10 +167,22 @@ struct StoreErrorBanner: View {
             Spacer()
             if model.store != nil {
                 Button("Retry") { model.reload() }
-                Button("Move Aside and Start Empty") { model.quarantineCorruptBank() }
+                Button("Move Aside and Start Empty") { confirmQuarantine = true }
             }
         }
         .padding(10)
         .background(.yellow.opacity(0.12))
+        .confirmationDialog(
+            "Move unreadable bank aside and start empty?",
+            isPresented: $confirmQuarantine,
+            titleVisibility: .visible
+        ) {
+            Button("Move Aside and Start Empty", role: .destructive) {
+                model.quarantineCorruptBank()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Vani Apply will move the unreadable bank file aside in the store folder and start an empty answer bank.")
+        }
     }
 }
