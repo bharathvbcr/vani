@@ -1190,3 +1190,44 @@ func countRichCalls(r *fakeRichBrowser, u string) int {
 	}
 	return n
 }
+
+// A standalone JavaScript-gate message ("This page requires JavaScript to
+// display job details.") under a generic title is the gate, not a posting:
+// the merge base rejected it, and moving "requires javascript" to the
+// ambiguous list must not let it through. A role that mentions the phrase in
+// prose (see TestLooksLikeBotWallAndPlaceholderShell) still passes.
+func TestListRejectsStandaloneJavaScriptGate(t *testing.T) {
+	const wallURL = "https://careers.example.com/jobs/wall-2"
+	gates := []string{
+		"This page requires JavaScript to display job details.",
+		"This site requires JavaScript.",
+		"Sorry, this application requires JavaScript to run.",
+		"This page cannot be displayed without JavaScript.",
+	}
+	for _, gate := range gates {
+		t.Run(gate, func(t *testing.T) {
+			doc := `<html><head><title>Careers</title></head><body><main><p>` + gate + `</p></main></body></html>`
+			if !looksLikeBotWall(doc) {
+				t.Errorf("looksLikeBotWall = false, want true")
+			}
+			r := &fakeRichBrowser{pages: map[string]PageDoc{
+				listURL: {HTML: []byte(listing("/jobs/wall-2"))},
+				wallURL: {HTML: []byte(doc)},
+			}}
+			got, err := newSrc(r).List(context.Background(), board())
+			if !errors.Is(err, ErrBotChallenge) || got != nil {
+				t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+			}
+		})
+	}
+	for _, prose := range []string{
+		"Migrate legacy flows that currently requires JavaScript to server rendering.",
+		"Build accessible web apps that work without JavaScript.",
+		"Our checkout requires JavaScript today; help us make it progressive.",
+	} {
+		doc := `<html><head><title>Frontend Engineer</title></head><body><main><h1>Frontend Engineer</h1><p>` + prose + `</p></main></body></html>`
+		if looksLikeBotWall(doc) {
+			t.Errorf("looksLikeBotWall(%q) = true, want false", prose)
+		}
+	}
+}

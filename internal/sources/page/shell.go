@@ -85,6 +85,23 @@ var strongBotWallPhrases = []string{
 	"solve the captcha",
 	"you have been blocked",
 	"sorry, you have been blocked",
+	// Standalone JS-gate notices. "requires javascript" and "without
+	// javascript" alone are ambiguous (a web role may say either), but a page
+	// or site that says it needs JavaScript to show itself is the gate.
+	"this page requires javascript",
+	"this site requires javascript",
+	"this website requires javascript",
+	"this app requires javascript",
+	"this application requires javascript",
+	"requires javascript to display",
+	"requires javascript to view",
+	"requires javascript to load",
+	"cannot be displayed without javascript",
+	"can't be displayed without javascript",
+	"this page does not work without javascript",
+	"this page doesn't work without javascript",
+	"this site does not work without javascript",
+	"this site doesn't work without javascript",
 }
 
 // ambiguousBotWallPhrases can legitimately appear in concise security or web
