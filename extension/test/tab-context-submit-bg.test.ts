@@ -18,6 +18,8 @@ let sessionData: Record<string, unknown> = {};
 let nativeSent: Array<Record<string, unknown>> = [];
 let nativeReply: (m: Record<string, unknown>) => unknown = () => ({ found: false });
 let nativeDelayMs = 0;
+/** Delayed native replies still queued; cleared so none fires after this file restores globalThis.chrome. */
+const nativeTimers = new Set<ReturnType<typeof setTimeout>>();
 let tabSent: Array<{ tabId: number; msg: unknown; frameId: number | undefined }> = [];
 let injectCalls = 0;
 let tabReply: (tabId: number, msg: unknown, frameId: number) => unknown = () => undefined;
@@ -52,7 +54,8 @@ beforeAll(async () => {
           cb(JSON.parse(JSON.stringify(nativeReply(m))));
         };
         if (nativeDelayMs > 0) {
-          const t = setTimeout(respond, nativeDelayMs);
+          const t = setTimeout(() => { nativeTimers.delete(t); respond(); }, nativeDelayMs);
+          nativeTimers.add(t);
           (t as { unref?: () => void }).unref?.();
         } else respond();
       },
@@ -100,7 +103,7 @@ beforeAll(async () => {
   clearSubmit = (tabId: number) => bg.submitTracker.clear(tabId);
 });
 
-afterAll(() => { g.chrome = saved.chrome; g.browser = saved.browser; Date.now = saved.now; });
+afterAll(() => { for (const t of nativeTimers) clearTimeout(t); nativeTimers.clear(); g.chrome = saved.chrome; g.browser = saved.browser; Date.now = saved.now; });
 
 beforeEach(async () => {
   sessionData = {};
