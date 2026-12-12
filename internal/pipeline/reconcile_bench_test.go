@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -75,4 +76,33 @@ func BenchmarkReconcileRun(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// memLedger is an in-memory ledger.Ledger for isolated index tests and benchmarks.
+type memLedger struct {
+	recs map[posting.Key]ledger.Record
+}
+
+func (m *memLedger) Append(context.Context, ledger.Event) error        { return nil }
+func (m *memLedger) AppendBatch(context.Context, []ledger.Event) error { return nil }
+func (m *memLedger) Close() error                                      { return nil }
+func (m *memLedger) Get(k posting.Key) (ledger.Record, bool) {
+	r, ok := m.recs[k]
+	return r, ok
+}
+func (m *memLedger) All() []ledger.Record {
+	out := make([]ledger.Record, 0, len(m.recs))
+	for _, r := range m.recs {
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b ledger.Record) int {
+		if a.Key < b.Key {
+			return -1
+		}
+		if a.Key > b.Key {
+			return 1
+		}
+		return 0
+	})
+	return out
 }

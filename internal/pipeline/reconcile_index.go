@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -137,8 +138,16 @@ func dropKey[K comparable](m map[K][]posting.Key, id K, k posting.Key) {
 }
 
 // refresh re-reads every key written since the last refresh, so the index
-// again equals a fresh scan of the ledger.
+// again equals a fresh scan of the ledger. The keys and event times it adds
+// and drops are applied to the sorted slices in one merge each, not one
+// slices.Insert/Delete per key: a board that touches M of N records costs
+// O(N + M log M) here, not O(M·N).
 func (x *ledgerIndex) refresh(l ledger.Ledger) {
+	if len(x.touched) == 0 {
+		return
+	}
+	var newKeys []posting.Key
+	var dropEvents, addEvents []time.Time
 	for k := range x.touched {
 		r, ok := l.Get(k)
 		if !ok {
@@ -146,35 +155,67 @@ func (x *ledgerIndex) refresh(l ledger.Ledger) {
 		}
 		if old, had := x.info[k]; had {
 			x.remove(k)
-			x.events = dropTime(x.events, old.last)
+			if !old.last.IsZero() {
+				dropEvents = append(dropEvents, old.last)
+			}
 		} else {
-			x.keys = insertSorted(x.keys, k)
+			newKeys = append(newKeys, k)
 		}
 		in := infoOf(r)
 		x.add(k, in)
-		x.events = insertTime(x.events, in.last)
+		if !in.last.IsZero() {
+			addEvents = append(addEvents, in.last)
+		}
 	}
 	clear(x.touched)
+	x.events = dropSorted(x.events, dropEvents, time.Time.Compare)
+	x.events = mergeSorted(x.events, addEvents, time.Time.Compare)
+	x.keys = mergeSorted(x.keys, newKeys, cmp.Compare[posting.Key])
 }
 
-// insertTime adds t to the sorted ts (a zero time is not history).
-func insertTime(ts []time.Time, t time.Time) []time.Time {
-	if t.IsZero() {
-		return ts
+// mergeSorted adds the elements of add (any order; sorted in place) to the
+// sorted s, keeping it sorted; equal elements are all kept, each added one
+// before the equal ones already there, as a binary-search insert puts it. It
+// finds each position by binary search and shifts the runs between them with
+// copy, so a few adds cost about one slices.Insert and many cost one pass.
+func mergeSorted[T any](s, add []T, compare func(a, b T) int) []T {
+	if len(add) == 0 {
+		return s
 	}
-	i, _ := slices.BinarySearchFunc(ts, t, time.Time.Compare)
-	return slices.Insert(ts, i, t)
+	slices.SortFunc(add, compare)
+	i := len(s)
+	s = slices.Grow(s, len(add))[:len(s)+len(add)]
+	for j := len(add) - 1; j >= 0; j-- {
+		pos, _ := slices.BinarySearchFunc(s[:i], add[j], compare)
+		copy(s[pos+j+1:i+j+1], s[pos:i])
+		s[pos+j] = add[j]
+		i = pos
+	}
+	return s
 }
 
-// dropTime removes one instant equal to t from the sorted ts.
-func dropTime(ts []time.Time, t time.Time) []time.Time {
-	if t.IsZero() {
-		return ts
+// dropSorted removes from the sorted s one element equal to each element of
+// drop (any order; sorted in place). An element of drop with no equal left in
+// s is ignored, as a missing one is by a binary-search delete. Like
+// mergeSorted it moves the kept runs with copy.
+func dropSorted[T any](s, drop []T, compare func(a, b T) int) []T {
+	if len(drop) == 0 {
+		return s
 	}
-	if i, found := slices.BinarySearchFunc(ts, t, time.Time.Compare); found {
-		return slices.Delete(ts, i, i+1)
+	slices.SortFunc(drop, compare)
+	w, r := 0, 0
+	for _, d := range drop {
+		off, found := slices.BinarySearchFunc(s[r:], d, compare)
+		if !found {
+			continue
+		}
+		pos := r + off
+		w += copy(s[w:], s[r:pos])
+		r = pos + 1
 	}
-	return ts
+	w += copy(s[w:], s[r:])
+	clear(s[w:])
+	return s[:w]
 }
 
 // dupRoot follows duplicate_of hops from k while each target is Duplicate in

@@ -387,3 +387,98 @@ func TestReconcilerJobBoardIdentityParity(t *testing.T) {
 		})
 	}
 }
+
+// TestLedgerIndexRefreshBatchEdgeCases verifies batched key and event updates
+// in ledgerIndex.refresh against buildIndex across edge cases: empty touched
+// set, duplicate timestamps, zero timestamps, unchanged instants with differing
+// timezones or monotonic clocks, failed writes (l.Get false), and out-of-order
+// new keys mixed with updates.
+func TestLedgerIndexRefreshBatchEdgeCases(t *testing.T) {
+	t1 := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)
+	plus2 := time.FixedZone("UTC+2", 2*3600)
+	// Mono carries a monotonic clock reading; wallOnly strips it.
+	monoNow := time.Now().Truncate(time.Millisecond)
+	wallOnly := monoNow.Round(0)
+
+	mkRec := func(id string, last time.Time) ledger.Record {
+		k := posting.Key("gh:acme:" + id)
+		return ledger.Record{
+			Key:       k,
+			Status:    posting.Live,
+			FirstSeen: t1,
+			LastEvent: last,
+			Posting: posting.Posting{
+				Key:      k,
+				ATS:      posting.Greenhouse,
+				Company:  "Acme",
+				Title:    "Engineer " + id,
+				Location: "Remote",
+			},
+		}
+	}
+
+	l := &memLedger{recs: map[posting.Key]ledger.Record{
+		"gh:acme:01": mkRec("01", t1),          // duplicate t1 (#1)
+		"gh:acme:02": mkRec("02", t1),          // duplicate t1 (#2)
+		"gh:acme:03": mkRec("03", t1),          // duplicate t1 (#3)
+		"gh:acme:04": mkRec("04", time.Time{}), // zero -> non-zero
+		"gh:acme:05": mkRec("05", t2),          // non-zero -> zero
+		"gh:acme:06": mkRec("06", t2),          // unchanged instant, different timezone
+		"gh:acme:07": mkRec("07", monoNow),     // unchanged instant, monotonic stripped
+		"gh:acme:08": mkRec("08", time.Time{}), // zero -> zero
+	}}
+
+	idx := buildIndex(l)
+	indexEqual(t, idx, buildIndex(l))
+
+	// 1. Empty touched fast path must be a no-op.
+	idx.refresh(l)
+	indexEqual(t, idx, buildIndex(l))
+
+	// 2. Mixed batch:
+	// - Drop 2 of 3 duplicate t1 records (01 -> t3, 02 -> t2), keeping 03 at t1.
+	// - Zero -> non-zero (04 -> t3) and non-zero -> zero (05 -> zero).
+	// - Same instant in UTC+2 (06 -> t2.In(plus2)) and without monotonic (07 -> wallOnly).
+	// - Zero -> zero (08 -> zero).
+	// - New keys out of sorted order, including one with zero LastEvent.
+	// - Failed write (key touched but absent from ledger).
+	l.recs["gh:acme:01"] = mkRec("01", t3)
+	l.recs["gh:acme:02"] = mkRec("02", t2)
+	l.recs["gh:acme:04"] = mkRec("04", t3)
+	l.recs["gh:acme:05"] = mkRec("05", time.Time{})
+	l.recs["gh:acme:06"] = mkRec("06", t2.In(plus2))
+	l.recs["gh:acme:07"] = mkRec("07", wallOnly)
+	l.recs["gh:acme:08"] = mkRec("08", time.Time{})
+	l.recs["gh:acme:00"] = mkRec("00", t1)            // new key sorting before all existing
+	l.recs["gh:acme:04b"] = mkRec("04b", time.Time{}) // new key with zero timestamp
+	l.recs["gh:acme:99"] = mkRec("99", t3)            // new key sorting after all existing
+
+	for _, k := range []posting.Key{
+		"gh:acme:01", "gh:acme:02", "gh:acme:04", "gh:acme:05",
+		"gh:acme:06", "gh:acme:07", "gh:acme:08",
+		"gh:acme:00", "gh:acme:04b", "gh:acme:99",
+		"gh:acme:failed-write", // not in l.recs -> l.Get returns false
+	} {
+		idx.touched[k] = true
+	}
+
+	idx.refresh(l)
+	if len(idx.touched) != 0 {
+		t.Fatalf("touched not cleared: %v", idx.touched)
+	}
+	indexEqual(t, idx, buildIndex(l))
+
+	// 3. Drop all remaining timestamps to zero (compacts x.events to empty and clears tail).
+	for k, r := range l.recs {
+		r.LastEvent = time.Time{}
+		l.recs[k] = r
+		idx.touched[k] = true
+	}
+	idx.refresh(l)
+	if len(idx.events) != 0 {
+		t.Fatalf("expected empty events, got %v", idx.events)
+	}
+	indexEqual(t, idx, buildIndex(l))
+}
