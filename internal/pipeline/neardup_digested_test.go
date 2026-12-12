@@ -244,13 +244,14 @@ func TestReviveEventRememberedStatus(t *testing.T) {
 		listed     string // the listed text: "" is the same text
 		twin       posting.Key
 		wantStatus posting.Status
-		wantClear  bool   // the event clears duplicate_from
-		wantFrom   string // if non-empty, the event writes this duplicate_from value
+		wantClear  bool   // the event clears duplicate_from to ""
+		wantFrom   string // when non-empty, the event explicitly sets duplicate_from to this value
 	}{
 		{"no memory", "", false, "", "", posting.Live, false, ""},
 		{"no memory, kept edit", "", false, near, "", posting.Live, false, ""},
 		{"digested, same text", "digested", true, "", "", posting.Digested, true, ""},
 		{"scored, same text", "scored", true, "", "", posting.Scored, true, ""},
+		{"live, same text", "live", true, "", "", posting.Live, true, ""},
 		{"digested, changed text", "digested", true, other, "", posting.Live, true, ""},
 		{"digested, kept edit", "digested", true, near, "", posting.Digested, true, ""},
 		{"garbage", "not-a-status", true, "", "", posting.Live, true, ""},
@@ -259,8 +260,12 @@ func TestReviveEventRememberedStatus(t *testing.T) {
 		{"duplicate", "duplicate", true, "", "", posting.Live, true, ""},
 		{"retargeted, same text: still remembered", "digested", true, "", "gh:acme:2", posting.Duplicate, false, ""},
 		{"retargeted, kept edit: still remembered", "digested", true, near, "gh:acme:2", posting.Duplicate, false, ""},
-		{"retargeted, changed text: downgraded to live", "digested", true, other, "gh:acme:2", posting.Duplicate, false, string(posting.Live)},
 		{"retargeted, garbage: cleared", "not-a-status", true, "", "gh:acme:2", posting.Duplicate, true, ""},
+		{"retargeted, live memory, same text: still remembered", "live", true, "", "gh:acme:2", posting.Duplicate, false, ""},
+		{"retargeted, changed text: downgraded to live", "digested", true, other, "gh:acme:2", posting.Duplicate, false, "live"},
+		{"retargeted, live memory, changed text: stays live", "live", true, other, "gh:acme:2", posting.Duplicate, false, "live"},
+		{"retargeted, changed text, garbage memory: cleared", "not-a-status", true, other, "gh:acme:2", posting.Duplicate, true, ""},
+		{"retargeted, changed text, closed memory: cleared", "dead", true, other, "gh:acme:2", posting.Duplicate, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listed := p
@@ -280,6 +285,8 @@ func TestReviveEventRememberedStatus(t *testing.T) {
 					t.Fatalf("duplicate_from in the event: %q (present %v), want %q", v, has, tc.wantFrom)
 				}
 			} else if !tc.wantClear && has && v != tc.from {
+				// Kept means kept as it was: the event omits it or writes the
+				// remembered value again, never another status.
 				t.Fatalf("duplicate_from in the event: %q, want it omitted or %q", v, tc.from)
 			}
 		})
@@ -521,5 +528,94 @@ func TestRevivedDigestedRecordDemotesTheTwinsItOutranks(t *testing.T) {
 	wantDuplicate(t, l, gh.Key, lv.Key)
 	if s := reconcileOne(t, l, lvBoard, reviveDay(3), lv); s.Revived != 0 || s.Duplicate != 0 {
 		t.Fatalf("rerun %+v", s)
+	}
+}
+
+// End-to-end retarget memory: a digested copy whose survivor dies and that
+// retargets to a digested exact-identity twin retains its revival memory.
+// With an unkept text edit, duplicate_from is downgraded to live so dropping
+// the replacement twin revives the copy as Live for triage; with unchanged or
+// kept text, duplicate_from stays digested and restores to Digested.
+func TestRetargetedDigestedCopyMemoryAcrossReplacementDrop(t *testing.T) {
+	jd := words("duty", 100)
+	near := words("duty", 99) + "reworded"
+	other := words("task", 100)
+	for _, tc := range []struct {
+		name           string
+		retargetedDesc string
+		wantFrom       string
+		wantFinal      posting.Status
+		wantKeepTriage bool
+	}{
+		{"unkept text edit downgrades memory to live", other, string(posting.Live), posting.Live, false},
+		{"unchanged text keeps digested memory", jd, string(posting.Digested), posting.Digested, true},
+		{"kept text edit keeps digested memory", near, string(posting.Digested), posting.Digested, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			gh1 := ghJob(t, "1", "Staff Engineer", "Remote", "")
+			gh2 := ghJob(t, "2", "Staff Engineer", "Remote", "")
+			lv := lvJob(t, "a1", "Staff Engineer", "Remote", "")
+			gh1.Description, gh2.Description, lv.Description = jd, jd, jd
+
+			// gh1 and gh2 are listed first (so gh2 outranks lv at t0); lv is
+			// seeded as a previously digested duplicate of gh1.
+			reconcileOne(t, l, board, t0, gh1, gh2)
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: reviveDay(1), Key: lv.Key, Status: posting.Duplicate, Posting: &lv,
+				Annotations: map[string]string{
+					DescHashKey:                 lv.DescriptionHash(),
+					DuplicateOfKey:              string(gh1.Key),
+					DuplicateFromKey:            string(posting.Digested),
+					ledger.AnnTriagePrefix + "role": "match",
+				}, Reason: "folded digested copy"}); err != nil {
+				t.Fatal(err)
+			}
+
+			// gh1 dies while gh2 remains Live (undigested).
+			for i := 2; i <= MissesToDead+1; i++ {
+				reconcileOne(t, l, board, reviveDay(i), gh2)
+			}
+			wantStatus(t, l, gh1.Key, posting.Dead)
+			wantStatus(t, l, gh2.Key, posting.Live)
+			// A shown copy retargets only onto a Digested twin (PR #157's
+			// guard), so gh2 is digested before lv is listed again.
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: reviveDay(MissesToDead + 1), Key: gh2.Key, Status: posting.Digested, Reason: "digested"}); err != nil {
+				t.Fatal(err)
+			}
+
+			// lv is listed with tc.retargetedDesc and retargets to gh2.
+			retargeted := lv
+			retargeted.Description = tc.retargetedDesc
+			s := reconcileOne(t, l, lvBoard, reviveDay(MissesToDead+2), retargeted)
+			if s.Revived != 1 {
+				t.Fatalf("retarget summary %+v", s)
+			}
+			wantDuplicate(t, l, lv.Key, gh2.Key)
+			mid := rec(t, l, lv.Key)
+			if mid.Annotations[DuplicateFromKey] != tc.wantFrom {
+				t.Fatalf("duplicate_from after retarget = %q, want %q (ann=%v)", mid.Annotations[DuplicateFromKey], tc.wantFrom, mid.Annotations)
+			}
+			if hasTriage := mid.Annotations[ledger.AnnTriagePrefix+"role"] == "match"; hasTriage != tc.wantKeepTriage {
+				t.Fatalf("triage kept=%v, want %v (ann=%v)", hasTriage, tc.wantKeepTriage, mid.Annotations)
+			}
+
+			// Replacement twin gh2 is later dropped by triage/exclusions.
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: reviveDay(MissesToDead+3), Key: gh2.Key, Status: posting.Dropped, Reason: "triage drop"}); err != nil {
+				t.Fatal(err)
+			}
+
+			// lv is listed again and revives to wantFinal with duplicate_from cleared.
+			s = reconcileOne(t, l, lvBoard, reviveDay(MissesToDead+4), retargeted)
+			if s.Revived != 1 {
+				t.Fatalf("revive after drop summary %+v", s)
+			}
+			final := wantStatus(t, l, lv.Key, tc.wantFinal)
+			if _, ok := final.Annotations[DuplicateFromKey]; ok {
+				t.Fatalf("%s survived final revive: %v", DuplicateFromKey, final.Annotations)
+			}
+			if _, ok := final.Annotations[DuplicateOfKey]; ok {
+				t.Fatalf("%s survived final revive: %v", DuplicateOfKey, final.Annotations)
+			}
+		})
 	}
 }

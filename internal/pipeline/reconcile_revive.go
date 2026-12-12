@@ -16,16 +16,17 @@ import (
 // an engine rule on an annotation), runs only for a record the board lists
 // this run, and decides on the survivor's state as the ledger holds it now.
 //
-// Gone means missing from the ledger or Dead. A Dropped survivor is not gone:
-// an engine rule rejected that job on its triage annotations, and its duplicate
-// carries the same role and text, so reviving it would only triage and drop it
-// again. The exception is a duplicate that remembers a status it was demoted
-// from (DuplicateFromKey: a digested job-board posting the owner was already
-// shown): its survivor's drop would hide a posting the owner has seen, so a
-// Dropped survivor is gone for it too, and it comes back to what it was; the
-// exclusions then judge it on its own fields. A survivor that is itself a
-// Duplicate is not followed (a chain is revived link by link, as each link is
-// listed).
+// Gone means missing from the ledger, Dead, a Duplicate with no duplicate_of
+// target, or a cycle. A Dropped survivor is not gone: an engine rule rejected
+// that job on its triage annotations, and its duplicate carries the same role
+// and text, so reviving it would only triage and drop it again. The exception
+// is a duplicate that remembers a status it was demoted from
+// (DuplicateFromKey: a digested job-board posting the owner was already shown):
+// its survivor's drop would hide a posting the owner has seen, so a Dropped
+// survivor is gone for it too, and it comes back to what it was; the exclusions
+// then judge it on its own fields. A survivor that is itself a Duplicate is
+// followed across duplicate_of links until a non-Duplicate root, a missing
+// record, a dangling Duplicate, or a cycle is reached.
 
 // dupAnnPrefix prefixes the near-duplicate annotations (dup.method, dup.score,
 // dup.candidate_of, ...), which describe the survivor the duplicate was matched to.
@@ -38,12 +39,39 @@ const dupAnnPrefix = "dup."
 // digested twice. A record without it is revived Live.
 const DuplicateFromKey = "duplicate_from"
 
-// survivorGone reports whether the record a duplicate points at no longer
-// stands in for it. shown says the duplicate remembers a status it was
-// demoted from (rememberedStatus): a Dropped survivor is gone for it.
-func survivorGone(l ledger.Ledger, k posting.Key, shown bool) bool {
-	r, ok := l.Get(k)
-	return !ok || r.Status == posting.Dead || shown && r.Status == posting.Dropped
+// survivorGone reports whether the survivor chain starting at of (from record
+// start) no longer stands in for it, and when gone returns the set of keys in
+// that dead chain (including start). A chain is followed across Duplicate links
+// until it reaches a non-Duplicate record, a missing record, a Duplicate with
+// no duplicate_of target, or a cycle. shown says the duplicate remembers a
+// status it was demoted from (rememberedStatus): a Dropped root is gone for it.
+func survivorGone(l ledger.Ledger, start, of posting.Key, shown bool) (gone bool, chain map[posting.Key]bool) {
+	if of == "" || of == start {
+		return true, map[posting.Key]bool{start: true}
+	}
+	r, ok := l.Get(of)
+	if !ok || r.Status == posting.Dead || shown && r.Status == posting.Dropped {
+		return true, map[posting.Key]bool{start: true, of: true}
+	}
+	if r.Status != posting.Duplicate {
+		return false, nil
+	}
+	chain = map[posting.Key]bool{start: true, of: true}
+	cur := posting.Key(r.Annotations[DuplicateOfKey])
+	for {
+		if cur == "" || chain[cur] {
+			return true, chain
+		}
+		chain[cur] = true
+		r, ok := l.Get(cur)
+		if !ok || r.Status == posting.Dead || shown && r.Status == posting.Dropped {
+			return true, chain
+		}
+		if r.Status != posting.Duplicate {
+			return false, nil
+		}
+		cur = posting.Key(r.Annotations[DuplicateOfKey])
+	}
 }
 
 // rememberedStatus is the status rec was demoted from (DuplicateFromKey) when
@@ -120,13 +148,14 @@ func reparentEvents(l ledger.Ledger, idx *ledgerIndex, demoted, root posting.Key
 func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p posting.Posting, hash string, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, protected func(posting.Key) bool) (revived bool, marked int, err error) {
 	of := posting.Key(rec.Annotations[DuplicateOfKey])
 	_, shown := rememberedStatus(rec)
-	if of == "" || !survivorGone(l, of, shown) {
+	gone, chain := survivorGone(l, rec.Key, of, shown)
+	if !gone {
 		return false, 0, nil
 	}
 	var twin posting.Key
 	var why string
 	if protected == nil || !protected(rec.Key) {
-		if k, w, ok := twinOf(p, rec.FirstSeen, idx, protected); ok && k != of {
+		if k, w, ok := twinOf(p, rec.FirstSeen, idx, protected); ok && k != of && !chain[k] {
 			if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) {
 				twin, why = k, w
 			}
@@ -161,10 +190,12 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 // instead of Live when its text is unchanged, or changed by an edit
 // keepAcrossEdit keeps (as reconcile's keptEvent keeps an ordinary record's
 // status); an edit that is not kept, or no usable memory, is Live. The memory
-// is cleared on a revive (or when invalid), kept on a retarget to twin while
-// the text stands (unchanged or kept), and downgraded to Live on a retarget
-// with an unkept text edit so the copy still revives as Live if twin is later
-// dropped.
+// is cleared on a revive (or when invalid) and kept on a retarget to twin
+// while the text stands (unchanged or kept): it is still a duplicate, of a
+// record that stands for the same text. On a retarget with an unkept text
+// edit, a usable memory is downgraded to Live instead of cleared, so if the
+// replacement twin is later dropped the copy still revives as Live for triage
+// to judge the new text.
 func reviveEvent(rec ledger.Record, p posting.Posting, hash string, now time.Time, twin posting.Key, why string) ledger.Event {
 	ann := map[string]string{DescHashKey: hash, DuplicateOfKey: ""}
 	_, changed, _ := textChange(rec, hash, p)
@@ -201,14 +232,22 @@ func reviveEvent(rec ledger.Record, p posting.Posting, hash string, now time.Tim
 	}
 	e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: rec.Key, Status: st, Posting: &p, Annotations: ann}
 	gone := rec.Annotations[DuplicateOfKey]
-	e.Reason = "survivor " + gone + " gone: revived"
+	if gone != "" {
+		e.Reason = "survivor " + gone + " gone: revived"
+	} else {
+		e.Reason = "survivor gone: revived"
+	}
 	if st != posting.Live {
 		e.Reason += " as " + string(st)
 	}
 	if twin != "" {
 		e.Status = posting.Duplicate
 		ann[DuplicateOfKey] = string(twin)
-		e.Reason = "survivor " + gone + " gone: duplicate of " + string(twin)
+		if gone != "" {
+			e.Reason = "survivor " + gone + " gone: duplicate of " + string(twin)
+		} else {
+			e.Reason = "survivor gone: duplicate of " + string(twin)
+		}
 		if why != "" {
 			e.Reason += " (" + why + ")"
 		}

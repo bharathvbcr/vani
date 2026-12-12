@@ -140,13 +140,14 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			// The revive rule, with the twin found by the brute scan of existing.
 			of := posting.Key(rec.Annotations[DuplicateOfKey])
 			_, shown := rememberedStatus(rec)
-			if of == "" || !survivorGone(l, of, shown) {
+			gone, chain := survivorGone(l, rec.Key, of, shown)
+			if !gone {
 				s.Unchanged++
 				break
 			}
 			var twin posting.Key
 			var why string
-			if k, w, ok := bruteTwinOf(p, rec.FirstSeen, existing); ok && k != of {
+			if k, w, ok := bruteTwinOf(p, rec.FirstSeen, existing); ok && k != of && !chain[k] {
 				if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) {
 					twin, why = k, w
 				}
