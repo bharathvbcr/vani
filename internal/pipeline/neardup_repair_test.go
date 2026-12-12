@@ -2,7 +2,10 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +331,62 @@ func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 			t.Fatalf("report %+v, want WrongWayRepaired=0 Duplicates=1", rep)
 		}
 		wantDuplicate(t, l, liKey, empKey)
+	})
+
+	t.Run("RepairWrongWayFolds followed by AnnotateNearDuplicates appends reopen event only once", func(t *testing.T) {
+		dir := t.TempDir()
+		l, err := ledger.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+
+		liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Live)
+		empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+			Annotations: map[string]string{
+				DuplicateOfKey:   string(liKey),
+				DuplicateFromKey: string(posting.Digested),
+				AnnDupMethod:     DupMethodShingle,
+				AnnDupScore:      "1.00",
+			},
+			Reason: "historical wrong-way fold",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		t2 := t1.Add(time.Hour)
+		n, err := RepairWrongWayFolds(ctx, l, t2, nil, nil)
+		if err != nil || n != 1 {
+			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
+		}
+
+		// Running AnnotateNearDuplicates without SkipRepair must not append a second reopen event.
+		rep := annotate(t, l, t2, NearDupOptions{})
+		if rep.WrongWayRepaired != 0 || rep.Duplicates != 1 || rep.Written != 1 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Duplicates=1 Written=1", rep)
+		}
+		wantStatus(t, l, empKey, posting.Digested)
+		wantDuplicate(t, l, liKey, empKey)
+
+		raw, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reopens := 0
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var ev ledger.Event
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				t.Fatalf("unmarshal ledger event: %v", err)
+			}
+			if ev.Key == empKey && strings.Contains(ev.Reason, "wrong-way fold") && strings.Contains(ev.Reason, "reopened") {
+				reopens++
+			}
+		}
+		if reopens != 1 {
+			t.Fatalf("reopen events for %s = %d, want 1", empKey, reopens)
+		}
 	})
 
 	t.Run("SkipRepair skips un-repaired folds inside AnnotateNearDuplicates", func(t *testing.T) {

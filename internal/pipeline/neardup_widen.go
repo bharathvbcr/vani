@@ -8,8 +8,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bharathvbcr/Vani/internal/joburl"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/textsim"
 )
@@ -1144,6 +1146,14 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 					continue
 				}
 				bs := part.buckets[h]
+				// A shingle shared by more than one distinct employer company in
+				// a (role, country) partition is cross-employer template text and
+				// cannot trigger terminal agency folding, even below the bucket cap.
+				if len(bs) > 0 && (b.company == "" || recs[bs[0]].company != b.company) {
+					part.wide[h] = true
+					delete(part.buckets, h)
+					continue
+				}
 				if len(bs) >= nearDupAgencyMaxBucket {
 					part.wide[h] = true
 					delete(part.buckets, h)
@@ -1166,8 +1176,9 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // first maxBytes of a's description. Past the first textsim.DefaultMaxBytes
 // window, fingerprints are sampled from every window (agencyQueryFingerprints),
 // so a long varied wrapper cannot supply all of them. Candidates in skip (ones
-// a caller already scored) and same- or related-company postings are left
-// out before the nearDupAgencyMaxCandidates cap.
+// a caller already scored), same- or related-company postings, and
+// conflicting-location postings are left out before the
+// nearDupAgencyMaxCandidates cap.
 func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool) []dupMatch {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil
@@ -1216,9 +1227,6 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	type candHit struct {
 		j, n int
 	}
-	boardIsStaffing := isStaffingCompany(a.company)
-	var boardTitleWords, boardDescWords []string
-	var boardWordsReady bool
 	list := make([]candHit, 0, len(hits))
 	for j, n := range hits {
 		// Once per candidate, not per shared shingle.
@@ -1226,15 +1234,8 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
 			continue
 		}
-		if !boardIsStaffing {
-			if !boardWordsReady {
-				boardTitleWords = textsim.Words(a.rec.Posting.Title, maxLooseTitleBytes)
-				boardDescWords = textsim.Words(a.sourceDesc(), NearDupFullTextMaxBytes)
-				boardWordsReady = true
-			}
-			if !mentionsEmployerWords(boardTitleWords, b.company) && !mentionsEmployerWords(boardDescWords, b.company) {
-				continue
-			}
+		if placeFitOf(pl, b.place()) == placeConflict {
+			continue
 		}
 		list = append(list, candHit{j: j, n: n})
 	}
@@ -1397,4 +1398,301 @@ func mentionsEmployerWords(hay []string, empCompany string) bool {
 		}
 	}
 	return false
+}
+
+type atsBoard struct {
+	ats   posting.ATS
+	token string
+}
+
+// agencyEvidenceCheck lazily evaluates deterministic repost evidence for a
+// job-board posting a against candidate employer postings that already passed
+// the text, role, and place gates. Terminal agency folding is allowed only
+// when at least one positive signal holds:
+//
+//  1. a's company name matches a curated staffing/recruiting agency indicator
+//     (and agencyPart already ensured every matched shingle belongs to a
+//     single employer company in the (role, country) partition);
+//  2. a's ApplyURL or URL targets the matched employer's ATS host and board
+//     token;
+//  3. a's title or description explicitly cites the matched employer company
+//     name, or a and b share a non-generic requisition identifier.
+type agencyEvidenceCheck struct {
+	a          *dupRec
+	staffing   bool
+	staffReady bool
+	boards     []atsBoard
+	boardReady bool
+	titleWords []string
+	descWords  []string
+	wordsReady bool
+	reqs       []string
+	reqsReady  bool
+}
+
+func newAgencyEvidenceCheck(a *dupRec) *agencyEvidenceCheck {
+	return &agencyEvidenceCheck{a: a}
+}
+
+func (e *agencyEvidenceCheck) matches(b *dupRec) bool {
+	if !e.staffReady {
+		e.staffing = isStaffingCompany(e.a.company)
+		e.staffReady = true
+	}
+	if e.staffing {
+		return true
+	}
+	if e.matchesEmployerATS(b) {
+		return true
+	}
+	if !e.wordsReady {
+		e.titleWords = textsim.Words(e.a.rec.Posting.Title, maxLooseTitleBytes)
+		e.descWords = textsim.Words(e.a.sourceDesc(), NearDupFullTextMaxBytes)
+		e.wordsReady = true
+	}
+	if mentionsEmployerWords(e.titleWords, b.company) || mentionsEmployerWords(e.descWords, b.company) {
+		return true
+	}
+	if !e.reqsReady {
+		e.reqs = agencyRequisitionIDs(e.a)
+		e.reqsReady = true
+	}
+	if len(e.reqs) > 0 && sharesRequisition(e.reqs, agencyRequisitionIDs(b)) {
+		return true
+	}
+	return false
+}
+
+func (e *agencyEvidenceCheck) matchesEmployerATS(b *dupRec) bool {
+	if !e.boardReady {
+		for _, raw := range []string{e.a.rec.Posting.ApplyURL, e.a.rec.Posting.URL} {
+			if ab, ok := atsBoardFromURL(raw); ok && !slices.Contains(e.boards, ab) {
+				e.boards = append(e.boards, ab)
+			}
+		}
+		e.boardReady = true
+	}
+	if len(e.boards) == 0 {
+		return false
+	}
+	if ab, ok := atsBoardFromKey(b.rec.Key); ok && slices.Contains(e.boards, ab) {
+		return true
+	}
+	for _, raw := range []string{b.rec.Posting.ApplyURL, b.rec.Posting.URL} {
+		if ab, ok := atsBoardFromURL(raw); ok && slices.Contains(e.boards, ab) {
+			return true
+		}
+	}
+	return false
+}
+
+func atsBoardFromKey(k posting.Key) (atsBoard, bool) {
+	ats := k.ATS()
+	if ats == "" || ats == posting.Page || ats == posting.Other || ats == posting.Feed {
+		return atsBoard{}, false
+	}
+	parts := strings.Split(string(k), ":")
+	if len(parts) < 3 || parts[1] == "" {
+		return atsBoard{}, false
+	}
+	return atsBoard{ats: ats, token: strings.ToLower(parts[1])}, true
+}
+
+// atsBoardFromURL extracts the ATS system and board token targeted by raw, if
+// raw is a recognized employer ATS URL.
+func atsBoardFromURL(raw string) (atsBoard, bool) {
+	norm, err := joburl.Normalize(raw)
+	if err != nil {
+		return atsBoard{}, false
+	}
+	rest, _, _ := strings.Cut(norm, "?")
+	_, afterScheme, ok := strings.Cut(rest, "://")
+	if !ok {
+		return atsBoard{}, false
+	}
+	hostPort, p, _ := strings.Cut(afterScheme, "/")
+	host, _, _ := strings.Cut(hostPort, ":")
+	var segs []string
+	for _, s := range strings.Split(p, "/") {
+		if s != "" {
+			segs = append(segs, strings.ToLower(s))
+		}
+	}
+	firstSeg := ""
+	if len(segs) > 0 {
+		firstSeg = segs[0]
+	}
+	switch host {
+	case "boards.greenhouse.io", "boards.eu.greenhouse.io":
+		if firstSeg != "" && firstSeg != "embed" {
+			return atsBoard{ats: posting.Greenhouse, token: firstSeg}, true
+		}
+	case "jobs.lever.co", "jobs.eu.lever.co":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Lever, token: firstSeg}, true
+		}
+	case "jobs.ashbyhq.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Ashby, token: firstSeg}, true
+		}
+	case "jobs.smartrecruiters.com", "careers.smartrecruiters.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.SmartRecruiters, token: firstSeg}, true
+		}
+	case "apply.workable.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Workable, token: firstSeg}, true
+		}
+	case "jobs.gem.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Gem, token: firstSeg}, true
+		}
+	case "ats.rippling.com":
+		if firstSeg != "" {
+			if len(segs) > 1 && len(firstSeg) == 5 && firstSeg[2] == '-' {
+				return atsBoard{ats: posting.Rippling, token: segs[1]}, true
+			}
+			return atsBoard{ats: posting.Rippling, token: firstSeg}, true
+		}
+	case "jobs.jobvite.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Jobvite, token: firstSeg}, true
+		}
+	case "www.careers-page.com", "careers-page.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Manatal, token: firstSeg}, true
+		}
+	}
+	if strings.HasSuffix(host, ".myworkdayjobs.com") {
+		if tenant, _, ok := strings.Cut(host, "."); ok && tenant != "" {
+			return atsBoard{ats: posting.Workday, token: tenant}, true
+		}
+	}
+	if sources.WorkdaySiteHost(host) && len(segs) >= 2 && segs[0] == "recruiting" {
+		return atsBoard{ats: posting.Workday, token: segs[1]}, true
+	}
+	for _, sd := range []struct {
+		suffix string
+		ats    posting.ATS
+	}{
+		{".recruitee.com", posting.Recruitee},
+		{".pinpointhq.com", posting.Pinpoint},
+		{".bamboohr.com", posting.BambooHR},
+		{".jobs.personio.de", posting.Personio},
+		{".jobs.personio.com", posting.Personio},
+		{".breezy.hr", posting.Breezy},
+		{".teamtailor.com", posting.Teamtailor},
+		{".hirehive.com", posting.HireHive},
+		{".careers.hibob.com", posting.HiBob},
+	} {
+		if strings.HasSuffix(host, sd.suffix) {
+			sub := strings.TrimSuffix(host, sd.suffix)
+			if sub != "" && !strings.Contains(sub, ".") {
+				return atsBoard{ats: sd.ats, token: sub}, true
+			}
+		}
+	}
+	return atsBoard{}, false
+}
+
+var (
+	agencyLabeledReqRe  = regexp.MustCompile(`(?i)\b(?:requisition|req\.?\s*(?:id|#|no\.?|number)?|job\s*(?:id|#|code|req(?:uisition)?|number))\s*[:#-]?\s*([a-z0-9][a-z0-9_-]{2,24})\b`)
+	agencyPrefixedReqRe = regexp.MustCompile(`(?i)\b([a-z]{1,4})([-_]?)(\d{4,10})\b`)
+)
+
+// agencyNonReqPrefixes are common standards, currencies, and prose prefixes
+// that precede 4+ digits and must not count as requisition identifiers.
+var agencyNonReqPrefixes = map[string]bool{
+	"iso": true, "iec": true, "rfc": true, "cve": true, "ieee": true, "nist": true,
+	"usc": true, "cfr": true, "erc": true, "eip": true, "bip": true, "win": true,
+	"mac": true, "utf": true, "sha": true, "http": true, "port": true, "ext": true,
+	"tel": true, "fax": true, "zip": true, "box": true, "fy": true, "cy": true,
+	"usd": true, "eur": true, "gbp": true, "cad": true, "aud": true, "chf": true,
+	"jpy": true, "inr": true, "sgd": true, "hkd": true, "nzd": true, "sek": true,
+	"nok": true, "dkk": true, "pln": true, "brl": true, "mxn": true, "krw": true,
+	"cny": true, "rmb": true, "twd": true, "ils": true, "zar": true, "aed": true,
+	"sar": true,
+}
+
+// agencyTightReqPrefixes are short prefixes that denote a requisition id even
+// without a separator (e.g. "R20431", "JR0012345", "REQ12345").
+var agencyTightReqPrefixes = map[string]bool{
+	"r": true, "jr": true, "req": true, "job": true, "id": true, "ref": true,
+	"pos": true, "br": true, "ir": true, "tr": true, "cr": true,
+}
+
+func isGenericReqID(id string) bool {
+	if len(id) == 4 && id[0] >= '1' && id[0] <= '2' && isAllDigits(id) {
+		// Reject 4-digit years like 2025, 2026.
+		if (id[0] == '1' && id[1] == '9') || (id[0] == '2' && id[1] == '0') {
+			return true
+		}
+	}
+	if isAllDigits(id) {
+		if len(id) < 4 {
+			return true
+		}
+		same := true
+		for i := 1; i < len(id); i++ {
+			if id[i] != id[0] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllDigits(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+// agencyRequisitionIDs extracts sorted, folded non-generic requisition
+// identifiers from r's key, URLs, title, and bounded description.
+func agencyRequisitionIDs(r *dupRec) []string {
+	var out []string
+	add := func(raw string) {
+		id := foldReq(raw)
+		if id == "" || isGenericReqID(id) || slices.Contains(out, id) {
+			return
+		}
+		out = append(out, id)
+	}
+	for _, id := range requisitionIDs(r.rec.Key, r.rec.Posting) {
+		if !isGenericReqID(id) && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	scan := func(text string) {
+		if text == "" {
+			return
+		}
+		for _, m := range agencyLabeledReqRe.FindAllStringSubmatch(text, -1) {
+			add(m[1])
+		}
+		for _, m := range agencyPrefixedReqRe.FindAllStringSubmatch(text, -1) {
+			prefix := strings.ToLower(m[1])
+			sep := m[2]
+			digits := m[3]
+			if agencyNonReqPrefixes[prefix] {
+				continue
+			}
+			if sep == "" && !agencyTightReqPrefixes[prefix] {
+				continue
+			}
+			add(prefix + digits)
+		}
+	}
+	scan(truncateBytes(r.rec.Posting.Title, maxLooseTitleBytes))
+	scan(truncateBytes(r.sourceDesc(), NearDupFullTextMaxBytes))
+	slices.Sort(out)
+	return out
 }

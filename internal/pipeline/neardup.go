@@ -1226,6 +1226,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			return false
 		}
 		var tried map[int]bool
+		ev := newAgencyEvidenceCheck(a)
 		scoreAgency := func(cands []dupMatch, recordTried bool) bool {
 			for _, tm := range cands {
 				if tried[tm.j] {
@@ -1277,7 +1278,11 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					}
 					m.widen |= widenText
 				}
-				addDup(m)
+				if ev.matches(b) {
+					addDup(m)
+				} else if better(m, cand, haveCand) {
+					cand, haveCand = m, true
+				}
 			}
 			return true
 		}
