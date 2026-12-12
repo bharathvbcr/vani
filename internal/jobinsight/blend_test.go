@@ -83,7 +83,7 @@ func randWeights(r *rand.Rand) Weights {
 	w.Keyword, w.Title, w.Employer, w.KBMatch = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
 	w.UnknownPrior, w.AnsweredConf, w.DisagreeConf = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
 	w.PenaltyStrength, w.Mismatch, w.ExcludedTitle, w.UnsureGate = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
-	w.FreshFloor, w.HalfLifeDays, w.UnknownAgeDays, w.NeutralFresh = randFloat(r, 0, 1), randFloat(r, 0, 60), randFloat(r, -5, 60), randFloat(r, -0.5, 1.5)
+	w.FreshFloor, w.HalfLifeDays, w.UnknownAgeFresh, w.UnknownAgeDays, w.NeutralFresh = randFloat(r, 0, 1), randFloat(r, 0, 60), randFloat(r, -0.5, 1.5), randFloat(r, -5, 60), randFloat(r, -0.5, 1.5)
 	w.CompanyMinMarks, w.CompanySmoothing, w.CompanySpan = r.IntN(4), randFloat(r, -2, 20), randFloat(r, -0.5, 1.5)
 	w.KnownMatch, w.MatchShrink = r.IntN(2) == 0, randFloat(r, -0.5, 2)
 	if r.IntN(3) == 0 {
@@ -128,6 +128,24 @@ func TestBlendCloseIsScoreWithBitForBit(t *testing.T) {
 		other.AgeDays, other.SeenDays, other.Company.Liked, other.HalfLifeDays = in.AgeDays+r.IntN(30), in.SeenDays+3, r.IntN(9), 7
 		if d := diffResult(b.Close(ClosingOf(other), w), scoreWithOracle(other, w)); d != "" {
 			t.Fatalf("case %d: a kept blend closed under another clock differs: %s", i, d)
+		}
+	}
+}
+
+// Blend.Order allocates nothing on the hot path, including unknown-age and
+// first-seen postings.
+func TestBlendOrderZeroAllocs(t *testing.T) {
+	w := DefaultWeights()
+	for name, in := range map[string]Inputs{
+		"dated":      baseIn(),
+		"seen_known": {RoleFit: sl("strong_fit", 0.85), SeenKnown: true, SeenDays: 3},
+		"unknown":    {RoleFit: sl("strong_fit", 0.85), AgeDays: -1},
+		"neutral":    {RoleFit: sl("strong_fit", 0.85), SeenKnown: true, SeenDays: 10, AgeNeutral: true},
+	} {
+		b := BlendOf(in, w)
+		c := ClosingOf(in)
+		if allocs := testing.AllocsPerRun(100, func() { _ = b.Order(c, w) }); allocs != 0 {
+			t.Errorf("%s: Blend.Order allocated %.1f times/op, want 0", name, allocs)
 		}
 	}
 }

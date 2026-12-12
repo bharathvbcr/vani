@@ -316,7 +316,12 @@ func (b *Blend) Order(c Closing, w Weights) Result {
 // fresh is the freshness factor and its note.
 func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 	floor := clamp01(w.FreshFloor)
-	fresh := floor
+	unknownFresh := w.UnknownAgeFresh
+	if !(unknownFresh > 0 && unknownFresh <= 1) {
+		unknownFresh = DefaultUnknownAgeFresh
+	}
+	unknownFresh = max(unknownFresh, floor)
+	fresh := unknownFresh
 	half := c.HalfLifeDays
 	if !(half > 0 && half <= MaxHalfLifeDays) {
 		half = w.HalfLifeDays
@@ -341,12 +346,15 @@ func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 	case c.SeenKnown:
 		// An undated posting is no older than when Vani first saw it plus what a
 		// listed posting typically already is: a lower bound and a prior, so it
-		// ages from there instead of sitting at the very-old floor.
+		// ages from there instead of sitting at the very-old floor. Having a
+		// first-sighting timestamp is never worse on day zero than having no
+		// date at all, and freshness decays monotonically from that start.
 		assumed := w.UnknownAgeDays
 		if !(assumed > 0 && assumed <= MaxHalfLifeDays) {
 			assumed = unknownAgeHalfLives * half
 		}
-		fresh = floor + (1-floor)*math.Exp2(-(float64(max(c.SeenDays, 0))+assumed)/half)
+		start := max(floor+(1-floor)*math.Exp2(-assumed/half), unknownFresh)
+		fresh = floor + (start-floor)*math.Exp2(-float64(max(c.SeenDays, 0))/half)
 	}
 	return clamp01(fresh), freshNote
 }

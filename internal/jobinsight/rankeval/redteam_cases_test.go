@@ -140,9 +140,10 @@ func TestRTSharpRecencyBuriesExcellent(t *testing.T) {
 	}
 }
 
-// An unknown age must not beat a known-fresh posting of the same quality.
+// An unknown age must not beat a fresh dated posting younger than the
+// assumed-age prior of the same quality.
 func TestRTUnknownAgeBelowFreshSameQuality(t *testing.T) {
-	for _, age := range []int{0, 1, 3, 7, 14, 30} {
+	for _, age := range []int{0, 1, 3, 7} {
 		k, u := solid(age), solid(-1)
 		if !(def(k).Score > def(u).Score) {
 			t.Errorf("age %d (%.1f) not above unknown age (%.1f)", age, def(k).Score, def(u).Score)
@@ -161,8 +162,8 @@ func TestRTNumericAbuse(t *testing.T) {
 	}
 	cases := map[string]jobinsight.Weights{
 		"zero":        {},
-		"all-nan":     {Fit: nan, Coverage: nan, Semantic: nan, Keyword: nan, Title: nan, Employer: nan, UnknownPrior: nan, AnsweredConf: nan, DisagreeConf: nan, PenaltyStrength: nan, ExcludedTitle: nan, UnsureGate: nan, FreshFloor: nan, HalfLifeDays: nan, CompanySpan: nan, CompanySmoothing: nan},
-		"all-inf":     {Fit: inf, Coverage: inf, Semantic: inf, Keyword: inf, Title: inf, Employer: inf, UnknownPrior: inf, AnsweredConf: inf, DisagreeConf: inf, PenaltyStrength: inf, ExcludedTitle: inf, UnsureGate: inf, FreshFloor: inf, HalfLifeDays: inf, CompanySpan: inf, CompanySmoothing: inf},
+		"all-nan":     {Fit: nan, Coverage: nan, Semantic: nan, Keyword: nan, Title: nan, Employer: nan, UnknownPrior: nan, AnsweredConf: nan, DisagreeConf: nan, PenaltyStrength: nan, ExcludedTitle: nan, UnsureGate: nan, FreshFloor: nan, UnknownAgeFresh: nan, HalfLifeDays: nan, CompanySpan: nan, CompanySmoothing: nan},
+		"all-inf":     {Fit: inf, Coverage: inf, Semantic: inf, Keyword: inf, Title: inf, Employer: inf, UnknownPrior: inf, AnsweredConf: inf, DisagreeConf: inf, PenaltyStrength: inf, ExcludedTitle: inf, UnsureGate: inf, FreshFloor: inf, UnknownAgeFresh: inf, HalfLifeDays: inf, CompanySpan: inf, CompanySmoothing: inf},
 		"weights-neg": set(func(w *jobinsight.Weights) { w.Fit, w.Coverage, w.Semantic = -1, -2, -3 }),
 		"weights-sum0": set(func(w *jobinsight.Weights) {
 			w.Fit, w.Coverage, w.Semantic, w.Keyword, w.Title, w.Employer = 0, 0, 0, 0, 0, 0
@@ -172,8 +173,14 @@ func TestRTNumericAbuse(t *testing.T) {
 		"half-max":   set(func(w *jobinsight.Weights) { w.HalfLifeDays = jobinsight.MaxHalfLifeDays }),
 		"smooth-neg": set(func(w *jobinsight.Weights) { w.CompanySmoothing = -1e6; w.CompanyMinMarks = -9 }),
 		"span-huge":  set(func(w *jobinsight.Weights) { w.CompanySpan = 1e9 }),
-		"floor-1":    set(func(w *jobinsight.Weights) { w.FreshFloor = 1 }),
-		"floor-neg":  set(func(w *jobinsight.Weights) { w.FreshFloor = -5 }),
+		"floor-1":             set(func(w *jobinsight.Weights) { w.FreshFloor = 1 }),
+		"floor-neg":           set(func(w *jobinsight.Weights) { w.FreshFloor = -5 }),
+		"unknown-fresh-zero":  set(func(w *jobinsight.Weights) { w.UnknownAgeFresh = 0 }),
+		"unknown-fresh-neg":   set(func(w *jobinsight.Weights) { w.UnknownAgeFresh = -2 }),
+		"unknown-fresh-over1": set(func(w *jobinsight.Weights) { w.UnknownAgeFresh = 3 }),
+		"unknown-fresh-nan":   set(func(w *jobinsight.Weights) { w.UnknownAgeFresh = nan }),
+		"unknown-fresh-inf":   set(func(w *jobinsight.Weights) { w.UnknownAgeFresh = inf }),
+		"unknown-fresh-low":   set(func(w *jobinsight.Weights) { w.UnknownAgeFresh = 0.05 }),
 	}
 	for name, w := range cases {
 		for _, in := range []jobinsight.Inputs{

@@ -179,7 +179,12 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	gate = clamp01(gate)
 
 	floor := clamp01(w.FreshFloor)
-	fresh := floor
+	unknownFresh := w.UnknownAgeFresh
+	if !(unknownFresh > 0 && unknownFresh <= 1) {
+		unknownFresh = DefaultUnknownAgeFresh
+	}
+	unknownFresh = max(unknownFresh, floor)
+	fresh := unknownFresh
 	half := in.HalfLifeDays
 	if !(half > 0 && half <= MaxHalfLifeDays) {
 		half = w.HalfLifeDays
@@ -204,12 +209,15 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	case in.SeenKnown:
 		// An undated posting is no older than when Vani first saw it plus what a
 		// listed posting typically already is: a lower bound and a prior, so it
-		// ages from there instead of sitting at the very-old floor.
+		// ages from there instead of sitting at the very-old floor. Having a
+		// first-sighting timestamp is never worse on day zero than having no
+		// date at all, and freshness decays monotonically from that start.
 		assumed := w.UnknownAgeDays
 		if !(assumed > 0 && assumed <= MaxHalfLifeDays) {
 			assumed = unknownAgeHalfLives * half
 		}
-		fresh = floor + (1-floor)*math.Exp2(-(float64(max(in.SeenDays, 0))+assumed)/half)
+		start := max(floor+(1-floor)*math.Exp2(-assumed/half), unknownFresh)
+		fresh = floor + (start-floor)*math.Exp2(-float64(max(in.SeenDays, 0))/half)
 	}
 	fresh = clamp01(fresh)
 
