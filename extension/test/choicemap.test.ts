@@ -25,7 +25,7 @@ describe("mapChoice: unchanged behaviour", () => {
   test("literal, normalized, dialling code, yes/no and close wording still map, and are not inferred", () => {
     expect(mapChoiceFor(AUTH[0]!, AUTH)).toEqual({ option: AUTH[0]!, inferred: false });
     expect(mapChoiceFor("USA", ["United States +1", "United Kingdom +44"])).toEqual({ option: "United States +1", inferred: false });
-    expect(mapChoiceFor("No", ["Yes, I will", "No, I will not"])).toEqual({ option: "No, I will not", inferred: false });
+    expect(mapChoiceFor("No", ["Yes, I will", "No, I will not"])).toEqual({ option: "No, I will not", inferred: true });
     expect(mapChoiceFor("United States", ["Canada", "United States of America"])).toEqual({ option: "United States of America", inferred: false });
     expect(mapChoice("Decline to answer", YES_NO_DECLINE)).toBe("Decline To Self Identify");
     expect(mapChoice("Yes", ["I am authorized", "I am not authorized"])).toBe(null);
@@ -209,6 +209,38 @@ describe("mapChoiceFor and valueChoice: verbose polarity matching", () => {
       "Do you require visa sponsorship?",
     )).toBe(null);
   });
+
+  test("canonical Yes/No maps to a single verbose option as inferred, and rejects caveated or multi-option lists", () => {
+    expect(mapChoiceFor(
+      "No",
+      ["Yes, I will require sponsorship", "No, I will not require sponsorship"],
+      "Do you require visa sponsorship?",
+    )).toEqual({ option: "No, I will not require sponsorship", inferred: true });
+
+    expect(mapChoiceFor(
+      "Yes",
+      ["Yes, I require sponsorship now", "Yes, I will require sponsorship in the future", "No"],
+      "Do you require visa sponsorship?",
+    )).toBe(null);
+
+    expect(mapChoiceFor(
+      "No",
+      ["Yes", "No, but I will require it after OPT"],
+      "Do you require visa sponsorship?",
+    )).toBe(null);
+
+    expect(mapChoiceFor(
+      "Yes",
+      ["Yes, if you can", "No"],
+      "Are you open to relocation?",
+    )).toBe(null);
+
+    expect(mapChoiceFor(
+      "No",
+      ["Yes", "No, I do require sponsorship"],
+      "Do you require visa sponsorship?",
+    )).toBe(null);
+  });
 });
 
 describe("polarityOf: conditional, modal and negated tails are not a polarity", () => {
@@ -226,9 +258,25 @@ describe("polarityOf: conditional, modal and negated tails are not a polarity", 
     for (const v of ["Yes, I do not agree", "Yes, I don't agree", "Yes, I cannot relocate", "Yes, never"]) expect(polarityOf(v), v).toBeNull();
     expect(mapChoiceFor("Yes, I do not agree", ["Yes", "No"])).toBeNull();
   });
+  test("an affirmative contradiction after a leading no is rejected for polarityOf and single checkboxes", () => {
+    const cb = field({ kind: "checkbox", label: "Do you require visa sponsorship?", options: [] });
+    for (const v of [
+      "No, I do require sponsorship",
+      "No, I will require sponsorship",
+      "No, I require sponsorship",
+      "No, I need sponsorship",
+      "No, I accept",
+      "No, I confirm",
+      "No, affirmative",
+    ]) {
+      expect(polarityOf(v), v).toBeNull();
+      expect(valueChoice(cb, answer("visa sponsorship", [v])), v).toBeNull();
+    }
+  });
   test("plain verbose answers keep their polarity", () => {
     expect(polarityOf("No, I will not require sponsorship")).toEqual({ polarity: "no", verbose: true });
     expect(polarityOf("Yes, I am authorized to work")).toEqual({ polarity: "yes", verbose: true });
     expect(polarityOf("No, I do not need visa sponsorship")).toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("No, I am a US citizen")).toEqual({ polarity: "no", verbose: true });
   });
 });

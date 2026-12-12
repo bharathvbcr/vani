@@ -456,7 +456,8 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
       const sig = signature(host, f);
       // The site id joins this row only when no other answer holds it: a confirmation never moves it off another answer.
       const sigFree = sig !== "" && !Object.values(out.answers).some(o => o.key !== cur.key && o.signatures.includes(sig));
-      const next: Answer = { ...cur, review: false, uses: cur.uses + 1, updatedAt: now.toISOString(), signatures: sigFree ? addUnique(cur.signatures, sig, MAX_SIGNATURES) : cur.signatures };
+      const { propagated: _propagated, ...base } = cur;
+      const next: Answer = { ...base, review: false, uses: cur.uses + 1, updatedAt: now.toISOString(), signatures: sigFree ? addUnique(cur.signatures, sig, MAX_SIGNATURES) : cur.signatures };
       out.answers[cur.key] = next;
       owners.add(next);
       res.updated++;
@@ -551,9 +552,10 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     if (sig) takeSignature(out.answers, target, sig);
 
     // Every other answer that shares this intent (a basic or a captured wording) takes the new value. Not an AI value.
+    // For yes/no intents, propagate only exact Yes/No captures (never verbose portal-specific sentences).
     if (want) {
       const propagated = wantIntent?.answer === "yesno"
-        ? (yesNoPol ? [canonicalYesNo(yesNoPol.polarity)] : null)
+        ? (yesNoPol && !yesNoPol.verbose ? [canonicalYesNo(yesNoPol.polarity)] : null)
         : value;
       if (propagated !== null) {
         for (const [k, a] of Object.entries(out.answers)) {
@@ -563,6 +565,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
               value: propagated,
               updatedAt: now.toISOString(),
               review: host === BASICS_HOST ? false : long,
+              propagated: true,
             };
           }
         }
@@ -656,6 +659,7 @@ export function parseBank(json: string): { bank: Bank; droppedSecret: number } {
       updatedAt: typeof a.updatedAt === "string" ? a.updatedAt.slice(0, 40) : new Date(0).toISOString(),
       review: a.review === true,
       ...(typeof a.postingKey === "string" && a.postingKey.length > 0 && a.postingKey.length <= 2048 && !/[\u0000-\u001f]/.test(a.postingKey) ? { postingKey: a.postingKey } : {}),
+      ...(a.propagated === true ? { propagated: true } : {}),
     };
   }
   const bytes = bankBytes(bank);

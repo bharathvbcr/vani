@@ -50,7 +50,28 @@ const OPPOSITE_FOR_YES: ReadonlySet<string> = new Set([
   // A negated tail contradicts a leading "yes" ("Yes, I do not agree"). A leading "no" may be negated ("No, I will not ...").
   "not", "never", "dont", "cannot", "cant", "wont", "doesnt", "didnt", "isnt", "arent",
 ]);
-const OPPOSITE_FOR_NO: ReadonlySet<string> = new Set(["yes", "true", "agree", "checked"]);
+const OPPOSITE_FOR_NO: ReadonlySet<string> = new Set([
+  "yes", "true", "agree", "checked",
+  "affirmative", "accept", "consent", "confirm", "definitely", "certainly", "absolutely", "always", "indeed",
+]);
+
+/** Negation cues whose presence means a leading "no " tail is reinforcing negation ("No, I will not require ..."). */
+const NEGATION_WORDS: ReadonlySet<string> = new Set([
+  "not", "never", "no", "none", "neither", "nor", "without",
+  "dont", "cannot", "cant", "wont", "doesnt", "didnt", "isnt", "arent", "wasnt",
+]);
+
+/** Affirmative phrases that contradict a leading "no " when the tail contains no negation ("No, I do require sponsorship"). */
+const AFFIRMATIVE_FOR_NO_PHRASES: readonly string[] = [
+  " i do ",
+  " i will ",
+  " i require ",
+  " i need ",
+  " will require ",
+  " will need ",
+  " do require ",
+  " do need ",
+];
 
 /** normalizeLabel caps output at 200 chars; reject verbose strings that hit the cap so a trailing caveat cannot be truncated off. */
 const NORMALIZED_CAP = 200;
@@ -83,13 +104,20 @@ export function polarityOfNormalized(v: string): PolarityMatch | null {
 
   const oppositeWords = polarity === "yes" ? OPPOSITE_FOR_YES : OPPOSITE_FOR_NO;
   const words = rest.split(" ");
+  let hasNegation = false;
   for (const w of words) {
     if (CAVEAT_WORDS.has(w) || oppositeWords.has(w)) return null;
+    if (NEGATION_WORDS.has(w)) hasNegation = true;
   }
 
   const padded = ` ${rest} `;
   for (const phrase of CAVEAT_PHRASES) {
     if (padded.includes(phrase)) return null;
+  }
+  if (polarity === "no" && !hasNegation) {
+    for (const phrase of AFFIRMATIVE_FOR_NO_PHRASES) {
+      if (padded.includes(phrase)) return null;
+    }
   }
 
   return { polarity, verbose: true };

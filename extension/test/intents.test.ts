@@ -235,7 +235,7 @@ describe("education wordings are not intents", () => {
 });
 
 describe("yesno intent polarity propagation", () => {
-  test("capturing a verbose option keeps raw wording on the portal answer and propagates canonical Yes/No to siblings", () => {
+  test("capturing a verbose option stores the literal portal row and does not alter sibling intent rows", () => {
     const initial = mergeCapture(emptyBank(), [
       field({ label: "Visa sponsorship", kind: "select", value: ["Yes"] }),
     ], "vani-basics", now).bank;
@@ -250,19 +250,14 @@ describe("yesno intent polarity propagation", () => {
       }),
     ], "jobs.lever.co", later).bank;
 
-    // Directly captured portal answer keeps raw wording for literal rematching on the same portal.
-    expect(updated.answers["will you now or in the future require sponsorship"]?.value)
-      .toEqual(["No, I will not require sponsorship"]);
-    // Canonical sibling answer receives normalized ["No"] instead of the verbose string.
-    expect(updated.answers["visa sponsorship"]?.value).toEqual(["No"]);
-
-    // Subsequent portal with plain Yes/No options fills "No".
-    const plain = matchField(
-      field({ label: "Do you require visa sponsorship?", kind: "select", options: ["Yes", "No"] }),
-      updated,
-      "job-boards.greenhouse.io",
-    );
-    expect(plain?.value).toEqual(["No"]);
+    // Directly captured portal answer keeps raw wording and has no propagated flag.
+    const portalRow = updated.answers["will you now or in the future require sponsorship"];
+    expect(portalRow?.value).toEqual(["No, I will not require sponsorship"]);
+    expect(portalRow?.propagated).toBeUndefined();
+    // Canonical sibling row is left untouched (no false polarity spread).
+    expect(updated.answers["visa sponsorship"]?.value).toEqual(["Yes"]);
+    expect(updated.answers["visa sponsorship"]?.updatedAt).toBe(now.toISOString());
+    expect(updated.answers["visa sponsorship"]?.propagated).toBeUndefined();
 
     // Same portal matches literally without review flag.
     const samePortal = matchField(
@@ -278,13 +273,98 @@ describe("yesno intent polarity propagation", () => {
     expect(samePortal?.review).toBe(false);
   });
 
+  test("capturing exact No in popup basics updates sibling yesno rows with propagated: true and clears propagated on direct capture", () => {
+    const withBasic = mergeCapture(emptyBank(), [
+      field({ label: "Visa sponsorship", kind: "select", value: ["Yes"] }),
+    ], "vani-basics", now).bank;
+    const withSibling = mergeCapture(withBasic, [
+      field({
+        label: "Will you now or in the future require sponsorship?",
+        kind: "select",
+        options: ["Yes, I will require sponsorship", "No, I will not require sponsorship"],
+        value: ["Yes, I will require sponsorship"],
+      }),
+    ], "jobs.lever.co", now).bank;
+
+    const later = new Date(now.getTime() + 60_000);
+    const afterBasic = mergeCapture(withSibling, [
+      field({ label: "Visa sponsorship", kind: "select", value: ["No"] }),
+    ], "vani-basics", later).bank;
+
+    expect(afterBasic.answers["visa sponsorship"]?.value).toEqual(["No"]);
+    expect(afterBasic.answers["visa sponsorship"]?.propagated).toBeUndefined();
+    expect(afterBasic.answers["will you now or in the future require sponsorship"]?.value).toEqual(["No"]);
+    expect(afterBasic.answers["will you now or in the future require sponsorship"]?.propagated).toBe(true);
+    expect(afterBasic.answers["will you now or in the future require sponsorship"]?.updatedAt).toBe(later.toISOString());
+
+    // Direct capture on the sibling clears its propagated flag.
+    const evenLater = new Date(later.getTime() + 60_000);
+    const afterDirect = mergeCapture(afterBasic, [
+      field({
+        label: "Will you now or in the future require sponsorship?",
+        kind: "select",
+        options: ["Yes, I will require sponsorship", "No, I will not require sponsorship"],
+        value: ["No, I will not require sponsorship"],
+      }),
+    ], "jobs.lever.co", evenLater).bank;
+
+    expect(afterDirect.answers["will you now or in the future require sponsorship"]?.value)
+      .toEqual(["No, I will not require sponsorship"]);
+    expect(afterDirect.answers["will you now or in the future require sponsorship"]?.propagated).toBeUndefined();
+    expect(afterDirect.answers["visa sponsorship"]?.value).toEqual(["No"]);
+    expect(afterDirect.answers["visa sponsorship"]?.updatedAt).toBe(later.toISOString());
+  });
+
+  test("walk ranks a direct capture (uses: 1) ahead of a same-timestamp sibling with propagated: true and uses: 10", () => {
+    const bank = emptyBank();
+    const ts = now.toISOString();
+    bank.answers["visa sponsorship"] = {
+      key: "visa sponsorship",
+      labels: ["visa sponsorship"],
+      kind: "select",
+      value: ["Yes"],
+      sensitivity: "standard",
+      signatures: [],
+      uses: 10,
+      fills: 0,
+      updatedAt: ts,
+      review: false,
+      propagated: true,
+    };
+    bank.answers["will you now or in the future require sponsorship"] = {
+      key: "will you now or in the future require sponsorship",
+      labels: ["will you now or in the future require sponsorship"],
+      kind: "select",
+      value: ["No, I will not require sponsorship"],
+      sensitivity: "standard",
+      signatures: [],
+      uses: 1,
+      fills: 0,
+      updatedAt: ts,
+      review: false,
+    };
+
+    const m = matchField(
+      field({
+        label: "Will you now or in the future require sponsorship?",
+        kind: "select",
+        options: ["Yes, I will require sponsorship", "No, I will not require sponsorship"],
+      }),
+      bank,
+      "jobs.lever.co",
+    );
+    expect(m?.answer.key).toBe("will you now or in the future require sponsorship");
+    expect(m?.value).toEqual(["No, I will not require sponsorship"]);
+    expect(m?.review).toBe(false);
+  });
+
   test("capturing a caveated or non-polarity value does not overwrite clean sibling yesno answers", () => {
     const initial = mergeCapture(emptyBank(), [
       field({ label: "Visa sponsorship", kind: "select", value: ["No"] }),
     ], "vani-basics", now).bank;
 
     const later = new Date(now.getTime() + 60_000);
-    for (const ambiguous of ["No, but I will require it after OPT", "Prefer not to say", "Yes, depends on role"]) {
+    for (const ambiguous of ["No, but I will require it after OPT", "No, I do require sponsorship", "Prefer not to say", "Yes, depends on role"]) {
       const updated = mergeCapture(initial, [
         field({
           label: "Do you require visa sponsorship?",

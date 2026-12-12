@@ -89,6 +89,8 @@ export interface Answer {
   review: boolean;      // long free text: filled only as a draft to review
   /** The posting this review answer was saved for. Absent when the page had no posting key. */
   postingKey?: string;
+  /** True when this row's latest value came from sibling intent propagation rather than a direct user capture. */
+  propagated?: boolean;
 }
 
 export interface Settings {

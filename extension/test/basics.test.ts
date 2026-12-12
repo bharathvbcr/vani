@@ -182,7 +182,8 @@ describe("basics", () => {
     const afterVerbose = mergeCapture(withBasic, [
       field({ label: "Do you require visa sponsorship?", kind: "select", value: ["No, I will not require sponsorship"] }),
     ], "job-boards.greenhouse.io", later).bank;
-    expect(afterVerbose.answers["visa sponsorship"]?.value).toEqual(["No"]);
+    expect(afterVerbose.answers["visa sponsorship"]?.value).toEqual(["Yes"]);
+    expect(afterVerbose.answers["visa sponsorship"]?.updatedAt).toBe(now.toISOString());
     expect(basicsValues(afterVerbose)["visa-sponsorship"]).toBe("No");
   });
 });

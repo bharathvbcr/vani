@@ -7,7 +7,7 @@ import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./inten
 import { authorizationWording } from "./legal";
 import { canonPlacePart } from "./places";
 import { familyOption } from "./optionfamilies";
-import { NO, YES, polarityOf, polarityOfNormalized } from "./polarity";
+import { polarityOf, polarityOfNormalized } from "./polarity";
 
 /** Below this a fuzzy label match is not trusted at all. */
 export const MIN_FUZZY = 0.6;
@@ -88,29 +88,36 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     const declines = norm.flatMap((o, i) => (DECLINE.test(o) ? [i] : []));
     return declines.length === 1 ? sure(options[declines[0]!]!) : null;
   }
-  const yesNoHits = (polarity: "yes" | "no"): number[] => {
-    const set = polarity === "yes" ? YES : NO;
-    return norm.flatMap((o, i) => (set.has(o) || o.startsWith(polarity + " ") ? [i] : []));
+  const yesNoHits = (polarity: "yes" | "no"): Array<{ i: number; verbose: boolean }> =>
+    norm.flatMap((o, i) => {
+      const m = polarityOfNormalized(o);
+      return m && m.polarity === polarity ? [{ i, verbose: m.verbose }] : [];
+    });
+  const onlyYesNo = (polarity: "yes" | "no"): { option: string; verbose: boolean } | null => {
+    const hits = yesNoHits(polarity);
+    const option = onlyOne(options, hits.map(h => h.i));
+    return option === null ? null : { option, verbose: hits.some(h => h.verbose) };
   };
-  const yesNo = (polarity: "yes" | "no"): number => yesNoHits(polarity)[0] ?? -1;
   const pol = polarityOfNormalized(v);
   if (pol && !pol.verbose) {
-    const i = yesNo(pol.polarity);
-    if (i >= 0) return sure(options[i]!);
+    const hit = onlyYesNo(pol.polarity);
+    if (hit) return { option: hit.option, inferred: hit.verbose };
     if (pol.polarity === "yes") {
       // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
       const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
       if (acks.length === 1) return sure(options[acks[0]!]!);
     }
+    return null;
   } else if (pol && pol.verbose) {
-    const hit = onlyOne(options, yesNoHits(pol.polarity));
-    if (hit !== null) return { option: hit, inferred: true };
+    const hit = onlyYesNo(pol.polarity);
+    if (hit) return { option: hit.option, inferred: true };
+    if (yesNoHits(pol.polarity).length > 0) return null;
   }
   const q = normalizeLabel(question);
   if (q && !pol) {
     const concept = SELF_ID_CONCEPTS.find(re => re.test(q) && re.test(v));
-    const yes = yesNo("yes"), no = yesNo("no");
-    if (concept && yes >= 0 && no >= 0) return { option: options[negated(v) ? no : yes]!, inferred: true };
+    const yes = onlyYesNo("yes"), no = onlyYesNo("no");
+    if (concept && yes && no) return { option: negated(v) ? no.option : yes.option, inferred: true };
   }
   // A degree level or field of study in another wording (Workday's "Bachelors" for Greenhouse's "Bachelor's Degree", "ECE" for
   // "Electrical Engineering"): the one option of that family, checked (optionfamilies.ts). Only on a list about that kind of
@@ -419,11 +426,16 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
   // its concept. The user's latest word among them wins, then the more used: how often an old answer was
   // confirmed must not outweigh a correction. Everything below is a looser resemblance, best score first.
   const direct = (c: { a: Answer; score: number }) => c.score >= 0.9 || member(c.a);
+  const propRank = (a: Answer) => (a.propagated === true ? 1 : 0);
   candidates.sort((x, y) => {
     const dx = direct(x), dy = direct(y);
     if (dx !== dy) return dx ? -1 : 1;
     if (!dx && x.score !== y.score) return y.score - x.score;
-    return stamp(y.a) - stamp(x.a) || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0) || y.score - x.score;
+    return stamp(y.a) - stamp(x.a)
+      || (dx ? propRank(x.a) - propRank(y.a) : 0)
+      || y.a.uses - x.a.uses
+      || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0)
+      || y.score - x.score;
   });
   for (const c of candidates) {
     const chosen = valueChoice(field, c.a);

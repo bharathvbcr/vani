@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import { autocompleteKey, jaccard, normalizeLabel, signature, siteKey, tokens } from "../src/normalize";
 import { classify } from "../src/classify";
-import { MAX_ANSWERS, MAX_BANK_BYTES, exportBank, mergeCapture, mergeCaptureDelta, parseBank } from "../src/bank";
+import { MAX_ANSWERS, MAX_BANK_BYTES, exportBank, mergeBanks, mergeCapture, mergeCaptureDelta, parseBank } from "../src/bank";
 import { mapChoice, matchField } from "../src/match";
 import { pendingDiff } from "../src/capture";
 
@@ -281,6 +281,65 @@ describe("import/export", () => {
     expect(() => parseBank(JSON.stringify({ version: 1, answers: { ab: { key: "different" } } }))).toThrow(/malformed/);
     expect(() => parseBank(JSON.stringify({ version: 1, answers: { ab: { key: "ab", kind: "weird", value: [], labels: [], signatures: [] } } }))).toThrow(/kind/);
     expect(() => parseBank("x".repeat(MAX_BANK_BYTES + 1))).toThrow(/larger than/);
+  });
+
+  test("round trip preserves propagated: true and defaults legacy answers without propagated to undefined", () => {
+    const legacy = {
+      version: 1,
+      answers: {
+        "visa sponsorship": {
+          key: "visa sponsorship",
+          labels: ["visa sponsorship"],
+          kind: "select",
+          value: ["No"],
+          sensitivity: "standard",
+          signatures: [],
+          uses: 2,
+          fills: 1,
+          updatedAt: now.toISOString(),
+          review: false,
+        },
+        "do you require visa sponsorship": {
+          key: "do you require visa sponsorship",
+          labels: ["do you require visa sponsorship"],
+          kind: "select",
+          value: ["No"],
+          sensitivity: "standard",
+          signatures: [],
+          uses: 1,
+          fills: 0,
+          updatedAt: now.toISOString(),
+          review: false,
+          propagated: true,
+        },
+        "other question": {
+          key: "other question",
+          labels: ["other question"],
+          kind: "text",
+          value: ["hello"],
+          sensitivity: "standard",
+          signatures: [],
+          uses: 1,
+          fills: 0,
+          updatedAt: now.toISOString(),
+          review: false,
+          propagated: false,
+        },
+      },
+      settings: { captureSelfId: false, disabledHosts: [] },
+    };
+    const parsed = parseBank(JSON.stringify(legacy)).bank;
+    expect(parsed.answers["visa sponsorship"]?.propagated).toBeUndefined();
+    expect(parsed.answers["do you require visa sponsorship"]?.propagated).toBe(true);
+    expect(parsed.answers["other question"]?.propagated).toBeUndefined();
+
+    const roundTripped = parseBank(exportBank(parsed)).bank;
+    expect(roundTripped.answers["visa sponsorship"]?.propagated).toBeUndefined();
+    expect(roundTripped.answers["do you require visa sponsorship"]?.propagated).toBe(true);
+
+    const merged = mergeBanks(emptyBank(), roundTripped);
+    expect(merged.answers["visa sponsorship"]?.propagated).toBeUndefined();
+    expect(merged.answers["do you require visa sponsorship"]?.propagated).toBe(true);
   });
 
   test("a hand-edited secret is dropped on import", () => {

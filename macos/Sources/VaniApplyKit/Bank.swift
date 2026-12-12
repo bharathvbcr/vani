@@ -31,11 +31,14 @@ public struct Answer: Codable, Equatable, Identifiable, Sendable {
     public var review: Bool
     /// The posting a review answer was saved for. Absent when the page had no posting key.
     public var postingKey: String?
+    /// True when this row's latest value came from sibling intent propagation rather than a direct capture.
+    public var propagated: Bool?
 
     public var id: String { key }
 
     public init(key: String, labels: [String], kind: FieldKind, value: [String], sensitivity: Sensitivity,
-                signatures: [String], uses: Int, fills: Int, updatedAt: String, review: Bool, postingKey: String? = nil) {
+                signatures: [String], uses: Int, fills: Int, updatedAt: String, review: Bool,
+                postingKey: String? = nil, propagated: Bool? = nil) {
         self.key = key
         self.labels = labels
         self.kind = kind
@@ -47,6 +50,7 @@ public struct Answer: Codable, Equatable, Identifiable, Sendable {
         self.updatedAt = updatedAt
         self.review = review
         self.postingKey = postingKey
+        self.propagated = propagated
     }
 }
 
