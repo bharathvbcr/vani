@@ -879,6 +879,30 @@ func TestLooksLikeBotWallAndPlaceholderShell(t *testing.T) {
 			wantPlaceholder: false,
 		},
 		{
+			name:            "exact access denied title with an uncorroborated denial body",
+			doc:             `<html><head><title>Access Denied</title></head><body><main><p>You do not have permission to access this page.</p></main></body></html>`,
+			wantBotWall:     true,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "exact 403 forbidden title with a short body",
+			doc:             `<html><head><title>403 Forbidden</title></head><body><main><p>The server refused this request.</p></main></body></html>`,
+			wantBotWall:     true,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "security role title that mentions access denial",
+			doc:             `<html><head><title>Access Denied Investigations Analyst</title></head><body><main><p>Review access requests and audit permission changes.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "identity and access role title",
+			doc:             `<html><head><title>Identity and Access Management Engineer</title></head><body><main><h1>IAM Engineer</h1><p>You do not have to know Okta; we will teach you.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
 			name:            "corroborated ambiguous bot wall with two distinct indicators",
 			doc:             `<html><head><title>Careers</title></head><body><main><p>Unusual traffic detected. Complete human verification to continue.</p></main></body></html>`,
 			wantBotWall:     true,
@@ -1116,6 +1140,18 @@ func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 			},
 		}}
 		got, err := newSrc(r).List(context.Background(), b)
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+	})
+
+	t.Run("exact access denied title without repeated indicators fails with ErrBotChallenge", func(t *testing.T) {
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/wall-2"))},
+			goodURL: {HTML: []byte(goodPage)},
+			wallURL: {HTML: []byte(`<html><head><title>Access Denied</title></head><body><main><p>You do not have permission to access this page.</p></main></body></html>`)},
+		}}
+		got, err := newSrc(r).List(context.Background(), board())
 		if !errors.Is(err, ErrBotChallenge) || got != nil {
 			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
 		}
