@@ -773,7 +773,10 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
           const cur = currentCorner(vw, vh, stackWidth, size.height);
           const v = key === "ArrowUp" ? "t" : key === "ArrowDown" ? "b" : cur.charAt(0);
           const h = key === "ArrowLeft" ? "l" : key === "ArrowRight" ? "r" : cur.charAt(1);
-          moveToCorner((v + h) as Corner);
+          const target = (v + h) as Corner;
+          // An arrow toward the edge the dock already sits on is a no-op: it must not pin an auto-placed dock.
+          if (target === cur) return;
+          moveToCorner(target);
         });
       }
     },

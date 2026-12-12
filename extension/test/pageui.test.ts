@@ -1025,6 +1025,35 @@ describe("the kit, running", () => {
     } finally { pg.end(); }
   });
 
+  test("an arrow toward the corner the dock already holds neither moves, persists nor pins it", () => {
+    const pg = livePage(1280, 800);
+    try {
+      const saved: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      stack.rect = rectAt(884, 584, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      const before = rulesText();
+      let prevented = 0;
+      const key = (k: string): void => {
+        for (const f of asNode(p.move).listeners.get("keydown") ?? []) f({ key: k, preventDefault: () => { prevented++; } });
+      };
+      // The dock starts bottom-right: Down and Right point at the corner it already holds.
+      key("ArrowDown");
+      key("ArrowRight");
+      expect(prevented).toBe(2);
+      expect(saved).toEqual([]);
+      expect(rulesText()).toBe(before);
+      // A real move still works afterwards.
+      key("ArrowLeft");
+      expect(saved).toEqual([{ right: 884, bottom: 16 }]);
+    } finally { pg.end(); }
+  });
+
   test("move button clamps when viewport is smaller than stack, respects bar lifts, and handles defaultView === null", () => {
     // 1. defaultView === null in fakeDoc does not throw
     const { doc } = fakeDoc();
