@@ -46,7 +46,7 @@ import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
-  fillShortcutLabel,
+  computeTipPosition, fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
 import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./formaudit";
@@ -2302,13 +2302,14 @@ function showFieldTooltip(target: HTMLElement): void {
     if (!tipTarget?.contains(tipTarget.ownerDocument.activeElement)) scheduleHideTooltip();
   });
   u.overlay.append(tipEl);
+  u.placeTip(0, 0);
+  const measured = tipEl.getBoundingClientRect();
   const rect = frameRectInWindow(target, window);
-  const tipWidth = 260;
-  let left = rect.left;
-  if (left + tipWidth > window.innerWidth) left = window.innerWidth - tipWidth - 10;
-  if (left < 10) left = 10;
-  let top = rect.top - 34;
-  if (top < 10) top = rect.bottom + 6;
+  const { left, top } = computeTipPosition(
+    rect,
+    { width: measured.width, height: measured.height },
+    { width: window.innerWidth, height: window.innerHeight },
+  );
   u.placeTip(left, top);
 }
 
@@ -2370,6 +2371,11 @@ function wireTooltips(doc: Document): void {
     clearFieldAnnouncement();
     e.stopPropagation();
   }, true);
+  const dismissOnMove = (): void => {
+    if (tipEl) hideFieldTooltip();
+  };
+  doc.addEventListener("scroll", dismissOnMove, { capture: true, passive: true });
+  doc.defaultView?.addEventListener("resize", dismissOnMove, { passive: true });
 }
 
 // Real-time reactivity as user types or selects options in form controls
