@@ -2562,10 +2562,11 @@ function pickPdf(): Promise<PickedFile | null> {
 
 const resumeOffer = createResumeOffer({
   ui: resumeUi,
+  currentUrl: () => location.href,
   job: () => jobInfo(),
-  find: async () => {
+  find: async url => {
     try {
-      const r = await send<{ key: string | null; ambiguous?: boolean } | { error: string } | undefined>({ type: "jobKey", url: location.href });
+      const r = await send<{ key: string | null; ambiguous?: boolean } | { error: string } | undefined>({ type: "jobKey", url });
       if (r && typeof r === "object" && "error" in r && typeof r.error === "string") return { error: r.error };
       if (r && typeof r === "object" && "key" in r && (r.key === null || (typeof r.key === "string" && r.key !== ""))) {
         return r.ambiguous === true ? { key: null, ambiguous: true } : { key: r.key };
@@ -2587,15 +2588,15 @@ const resumeOffer = createResumeOffer({
   recent: async () => {
     try { return parseResumeRecent(await send<unknown>({ type: "resumeRecent" })); } catch { return null; }
   },
-  useRecent: async () => {
+  useRecent: async url => {
     try {
-      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent", url: location.href }));
+      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent", url }));
     } catch {
       return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
     }
   },
-  save: async (name, pdf) => {
-    const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", url: location.href, name, pdf });
+  save: async (url, name, pdf) => {
+    const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", url, name, pdf });
     return r?.error ? { error: r.error } : {};
   },
   open: r => openHeldResume(
@@ -2784,6 +2785,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     onStep: reason => {
       if (reason === "route change") {
         panelDismissed = false; // a new page: a panel the owner closed may come back
+        resumeOffer.resetForRoute(location.href);
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
         resetUploadedFields();

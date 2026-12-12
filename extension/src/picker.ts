@@ -75,7 +75,6 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   const params = parsePickerParams(env.search);
   const jobUrl = params.url;
   const validJobKey = jobUrl ? resumeKey(jobUrl) : null;
-  let shownKey: string | null = validJobKey;
   let mode: PickerMode = params.mode;
 
   const byId = <T extends HTMLElement = HTMLElement>(id: string): T => doc.getElementById(id) as T;
@@ -160,15 +159,10 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     choosePdfBtn.disabled = false;
     let info;
     try {
-      info = parseResumeInfo(await send<unknown>(
-        params.tabId === undefined
-          ? { type: "resumeInfo", url: jobUrl }
-          : { type: "resumeInfo", url: jobUrl, tabId: params.tabId },
-      ));
+      info = parseResumeInfo(await send<unknown>({ type: "resumeInfo", url: jobUrl }));
     } catch (e) {
       info = { error: e instanceof Error ? e.message : String(e) };
     }
-    shownKey = validJobKey;
     if ("error" in info) {
       attachmentRow.hidden = true;
       const msg = /reachable/.test(info.error)
@@ -181,7 +175,6 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
         setBanner(resumeBanner, resumeBannerText, "More than one resume is saved on this page.", "info");
       }
     } else {
-      shownKey = info.key ?? validJobKey;
       const datePart = info.pickedAt ? `, chosen ${info.pickedAt.slice(0, 10)}` : "";
       resumeFileName.textContent = `${info.name} (${kb(info.bytes)}${datePart})`;
       attachmentRow.hidden = false;
@@ -221,7 +214,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       const pdf = toBase64(bytes);
       const r = await send<{ ok?: boolean; error?: string }>({
         type: "resumePut",
-        url: shownKey ?? validJobKey,
+        url: validJobKey,
         name: checkedName,
         pdf,
       });
@@ -293,11 +286,9 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     if (!validJobKey) return;
     viewResumeBtn.disabled = true;
     try {
-      const key = shownKey ?? validJobKey;
       const r = parseResumeOpen(await send<unknown>({
         type: "resumePreview",
-        key,
-        ...(params.tabId !== undefined ? { tabId: params.tabId } : {}),
+        key: validJobKey,
       }));
       if ("ok" in r) {
         setBanner(resumeBanner, resumeBannerText, `Opened ${r.name} in Preview.`, "ok");
@@ -325,7 +316,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     try {
       const r = await send<{ ok?: boolean; error?: string }>({
         type: "resumeDelete",
-        url: shownKey ?? validJobKey,
+        url: validJobKey,
       });
       if (r?.error) {
         setBanner(resumeBanner, resumeBannerText, `Not removed: ${r.error}`, "error");
