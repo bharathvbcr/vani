@@ -169,9 +169,10 @@ func NewTitledSimilarity(e Embedder, c *VectorCache, titles *TitleIndex) func(ct
 	}
 }
 
-// CachedDupVector returns the cached KindSimilarity unit vector for a posting's
-// DupText(title, description) without calling an embedder. It returns nil, false
-// on a cache miss, a blank description, or a nil cache/empty model id.
+// CachedDupVector returns a defensive copy of the cached KindSimilarity unit
+// vector for a posting's DupText(title, description) without calling an
+// embedder. It returns nil, false on a cache miss, a blank description, or a
+// nil cache/empty model id.
 func CachedDupVector(c *VectorCache, model, title, description string) ([]float32, bool) {
 	if c == nil || model == "" || isBlank(description) {
 		return nil, false
@@ -179,8 +180,19 @@ func CachedDupVector(c *VectorCache, model, title, description string) ([]float3
 	return c.Get(model, KindSimilarity, DupText(title, description))
 }
 
-// NewCachedDupVectorLookup returns a cache-only vector lookup keyed to e's
-// model id and c, or nil when e or c is nil or e has no model id.
+// CachedDupVectorReadOnly returns the cached KindSimilarity unit vector for a
+// posting's DupText(title, description) without copying or calling an embedder.
+// Callers must not mutate the returned slice.
+func CachedDupVectorReadOnly(c *VectorCache, model, title, description string) ([]float32, bool) {
+	if c == nil || model == "" || isBlank(description) {
+		return nil, false
+	}
+	return c.GetReadOnly(model, KindSimilarity, DupText(title, description))
+}
+
+// NewCachedDupVectorLookup returns a cache-only read-only vector lookup keyed
+// to e's model id and c, or nil when e or c is nil or e has no model id.
+// Callers must not mutate the returned slice.
 func NewCachedDupVectorLookup(e Embedder, c *VectorCache) func(title, description string) ([]float32, bool) {
 	if e == nil || c == nil {
 		return nil
@@ -190,7 +202,7 @@ func NewCachedDupVectorLookup(e Embedder, c *VectorCache) func(title, descriptio
 		return nil
 	}
 	return func(title, description string) ([]float32, bool) {
-		return CachedDupVector(c, model, title, description)
+		return CachedDupVectorReadOnly(c, model, title, description)
 	}
 }
 

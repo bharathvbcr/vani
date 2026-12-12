@@ -150,7 +150,9 @@ type NearDupOptions struct {
 	// title and description without calling the embedder, or nil, false on a
 	// cache miss. When set, digested job-board postings that matched no lexical
 	// candidate are searched against cached same-country employer vectors inside
-	// the digested similarity budget. Only annotates (Rule 7).
+	// the digested similarity budget. Only annotates (Rule 7). The stage only
+	// reads the slice it returns, so it may be the cache's own (shared, never
+	// copied: semantic.NewCachedDupVectorLookup).
 	CachedVector func(title, desc string) ([]float32, bool)
 	// DigestedSimilarityBudget is an optional dedicated similarity budget for
 	// digested job-board postings (bounded by Deadline). When zero, digested
@@ -949,7 +951,7 @@ type nearDup struct {
 
 	openPhase    bool
 	digested     map[int]digestedCand
-	empVecs      []empVec
+	empVecs      empVecIndex
 	empVecsBuilt bool
 }
 
@@ -961,8 +963,144 @@ type digestedCand struct {
 }
 
 type empVec struct {
-	j   int
-	vec []float32
+	j     int
+	vec   []float32
+	place *placeParse
+	tail1 float64 // L2 norm of vec[empVecCheck1:] when len(vec) >= empVecMinPruneDim
+	tail2 float64 // L2 norm of vec[empVecCheck2:] when len(vec) >= empVecMinPruneDim
+}
+
+type countryEmpBucket struct {
+	all         []int
+	countryWide []int
+	byState     map[string][]int
+}
+
+type empVecIndex struct {
+	all       []empVec
+	unnamed   []int
+	byCountry map[string]*countryEmpBucket
+	other     []int
+	byLoose   map[string][]int
+	seen      []uint32
+	gen       uint32
+}
+
+func (idx *empVecIndex) add(ev empVec, p *placeParse) {
+	pos := len(idx.all)
+	idx.all = append(idx.all, ev)
+	if p.loose != "" {
+		if idx.byLoose == nil {
+			idx.byLoose = map[string][]int{}
+		}
+		idx.byLoose[p.loose] = append(idx.byLoose[p.loose], pos)
+	}
+	se := p.side
+	if se.nothing() {
+		idx.unnamed = append(idx.unnamed, pos)
+		return
+	}
+	if len(se.countries) == 0 || se.unknownCountry {
+		idx.other = append(idx.other, pos)
+		return
+	}
+	states := distinctStates(p.states)
+	if idx.byCountry == nil {
+		idx.byCountry = map[string]*countryEmpBucket{}
+	}
+	for _, c := range se.countries {
+		cb := idx.byCountry[c]
+		if cb == nil {
+			cb = &countryEmpBucket{}
+			idx.byCountry[c] = cb
+		}
+		cb.all = append(cb.all, pos)
+		if !se.specific || len(states) == 0 {
+			cb.countryWide = append(cb.countryWide, pos)
+		} else {
+			if cb.byState == nil {
+				cb.byState = map[string][]int{}
+			}
+			for _, st := range states {
+				cb.byState[st] = append(cb.byState[st], pos)
+			}
+		}
+	}
+}
+
+// forEachCandidate visits every indexed employer vector that could possibly
+// satisfy placeFitOf(p, e) != placeConflict, deduplicating employers that
+// appear in multiple buckets via a generation stamp.
+func (idx *empVecIndex) forEachCandidate(p *placeParse, fn func(ev *empVec) bool) {
+	if len(idx.all) == 0 {
+		return
+	}
+	sb := p.side
+	if sb.nothing() {
+		for k := range idx.all {
+			if !fn(&idx.all[k]) {
+				return
+			}
+		}
+		return
+	}
+	if len(idx.seen) < len(idx.all) {
+		idx.seen = make([]uint32, len(idx.all))
+	}
+	idx.gen++
+	if idx.gen == 0 {
+		clear(idx.seen)
+		idx.gen = 1
+	}
+	gen := idx.gen
+	visit := func(bucket []int) bool {
+		for _, pos := range bucket {
+			if idx.seen[pos] == gen {
+				continue
+			}
+			idx.seen[pos] = gen
+			if !fn(&idx.all[pos]) {
+				return false
+			}
+		}
+		return true
+	}
+	if !visit(idx.unnamed) {
+		return
+	}
+	if p.loose != "" {
+		if !visit(idx.byLoose[p.loose]) {
+			return
+		}
+	}
+	if sb.unknownCountry && len(sb.countries) > 0 {
+		return
+	}
+	if len(sb.countries) == 0 {
+		visit(idx.other)
+		return
+	}
+	states := distinctStates(p.states)
+	for _, c := range sb.countries {
+		cb := idx.byCountry[c]
+		if cb == nil {
+			continue
+		}
+		if !sb.specific || len(states) == 0 {
+			if !visit(cb.all) {
+				return
+			}
+			continue
+		}
+		if !visit(cb.countryWide) {
+			return
+		}
+		for _, st := range states {
+			if !visit(cb.byState[st]) {
+				return
+			}
+		}
+	}
 }
 
 // decide settles posting i, and first every posting ranked before it that it
@@ -1640,7 +1778,10 @@ func (d *nearDup) annotateDigestedSimilarity(i int) bool {
 			d.rep.DigestedSimilaritySkipped++
 			return true
 		}
-		bestJ, bestCos, found := d.semanticCandidate(i)
+		bestJ, bestCos, found, ok := d.semanticCandidate(i)
+		if !ok {
+			return false
+		}
 		if found {
 			want[AnnDupCandidateOf] = string(d.recs[bestJ].rec.Key)
 			want[AnnDupCosine] = strconv.FormatFloat(bestCos, 'f', 3, 64)
@@ -1705,10 +1846,35 @@ func (d *nearDup) digestedCosine(a, b string) (cos float64, read, ok, skipped bo
 	return 0, false, true, false
 }
 
+const (
+	empVecMinPruneDim = 512
+	empVecCheck1      = 128
+	empVecCheck2      = 256
+	empVecPruneEps    = 1e-5
+)
+
+func suffixNorms(v []float32) (tail1, tail2 float64) {
+	if len(v) < empVecMinPruneDim {
+		return 0, 0
+	}
+	var sum2 float64
+	for i := empVecCheck2; i < len(v); i++ {
+		x := float64(v[i])
+		sum2 += x * x
+	}
+	var sumMid float64
+	for i := empVecCheck1; i < empVecCheck2; i++ {
+		x := float64(v[i])
+		sumMid += x * x
+	}
+	return math.Sqrt(sumMid + sum2), math.Sqrt(sum2)
+}
+
 // semanticCandidate searches cached employer vectors for the closest
 // same-country (boardPlaceFit != placeConflict) employer posting to digested
-// job-board posting i. Never invokes the embedder.
-func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found bool) {
+// job-board posting i. Never invokes the embedder. It returns ok == false when
+// the stage deadline expires during index construction or scan.
+func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, ok bool) {
 	a := d.recs[i]
 	start := time.Now()
 	defer func() {
@@ -1716,48 +1882,102 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found bo
 		d.digestedSimSpent += elapsed
 		d.simSpent += elapsed
 	}()
-	vecA, ok := d.opt.CachedVector(a.rec.Posting.Title, a.sourceDesc())
-	if !ok || len(vecA) == 0 {
-		return -1, 0, false
+	vecA, hasVec := d.opt.CachedVector(a.rec.Posting.Title, a.sourceDesc())
+	if !hasVec || len(vecA) == 0 {
+		return -1, 0, false, true
 	}
 	if !d.empVecsBuilt {
-		d.empVecsBuilt = true
+		var idx empVecIndex
 		for j, b := range d.recs {
 			if b.tier != tierEmployer {
-				continue
+				break
+			}
+			if j&63 == 63 {
+				if d.expired() {
+					d.simOverran = true
+					d.cut = true
+					return -1, 0, false, false
+				}
+				if d.digestedSimSpent+time.Since(start) >= d.digestedSimBudget {
+					d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
+					d.rep.DigestedSimilaritySkipped++
+					return -1, 0, false, true
+				}
 			}
 			if d.out[j] != nil && d.out[j].demoted {
 				continue
 			}
 			if v, ok := d.opt.CachedVector(b.rec.Posting.Title, b.sourceDesc()); ok && len(v) > 0 {
-				d.empVecs = append(d.empVecs, empVec{j: j, vec: v})
+				t1, t2 := suffixNorms(v)
+				bp := b.place()
+				idx.add(empVec{j: j, vec: v, place: bp, tail1: t1, tail2: t2}, bp)
 			}
 		}
-	}
-	bestJ = -1
-	for idx, ev := range d.empVecs {
-		if idx&255 == 255 && (d.expired() || d.digestedSimSpent+time.Since(start) >= d.digestedSimBudget) {
-			break
+		if d.expired() {
+			d.simOverran = true
+			d.cut = true
+			return -1, 0, false, false
 		}
+		if d.digestedSimSpent+time.Since(start) >= d.digestedSimBudget {
+			d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
+			d.rep.DigestedSimilaritySkipped++
+			return -1, 0, false, true
+		}
+		d.empVecs = idx
+		d.empVecsBuilt = true
+	}
+	qTail1, qTail2 := suffixNorms(vecA)
+	ap := a.place()
+	bestJ = -1
+	scanned := 0
+	abortedDeadline := false
+	abortedBudget := false
+	d.empVecs.forEachCandidate(ap, func(ev *empVec) bool {
+		if scanned&255 == 255 {
+			if d.expired() {
+				abortedDeadline = true
+				return false
+			}
+			if d.digestedSimSpent+time.Since(start) >= d.digestedSimBudget {
+				abortedBudget = true
+				return false
+			}
+		}
+		scanned++
 		if ev.j >= i || d.recs[ev.j].rec.Key == a.rec.Key {
-			continue
+			return true
 		}
 		// Enforce country isolation (boardPlaceFit != placeConflict) before scoring.
-		if placeFitOf(a.place(), d.recs[ev.j].place()) == placeConflict {
-			continue
+		if placeFitOf(ap, ev.place) == placeConflict {
+			return true
 		}
 		if len(vecA) != len(ev.vec) {
-			continue
+			return true
 		}
-		cos := dot32(vecA, ev.vec)
-		if math.IsNaN(cos) || cos < NearDupSemanticCandidateCos {
-			continue
+		thresh := NearDupSemanticCandidateCos
+		if bestJ >= 0 && bestCos > thresh {
+			thresh = bestCos
+		}
+		cos, pass := dot32Bounded(vecA, ev.vec, qTail1, qTail2, ev.tail1, ev.tail2, thresh)
+		if !pass {
+			return true
 		}
 		if bestJ < 0 || cos > bestCos || (cos == bestCos && ev.j < bestJ) {
 			bestJ, bestCos = ev.j, cos
 		}
+		return true
+	})
+	if abortedDeadline {
+		d.simOverran = true
+		d.cut = true
+		return -1, 0, false, false
 	}
-	return bestJ, bestCos, bestJ >= 0
+	if abortedBudget {
+		d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
+		d.rep.DigestedSimilaritySkipped++
+		return -1, 0, false, true
+	}
+	return bestJ, bestCos, bestJ >= 0, true
 }
 
 func dot32(a, b []float32) float64 {
@@ -1766,6 +1986,45 @@ func dot32(a, b []float32) float64 {
 		s += float64(a[i]) * float64(b[i])
 	}
 	return math.Max(-1, math.Min(1, s))
+}
+
+// dot32Bounded is dot32(a, b) when that reaches thresh, and false when it
+// cannot. Over vectors of empVecMinPruneDim or more it sums the same products
+// in the same order as dot32, so a cosine it returns is bit-for-bit dot32's,
+// and after the first empVecCheck1 and empVecCheck2 terms it stops when the
+// sum so far plus the Cauchy-Schwarz bound on the rest (the product of the
+// two suffix norms, from suffixNorms) cannot reach thresh. empVecPruneEps
+// covers the rounding of the suffix norms and of the sum, so it never stops
+// on a pair dot32 would pass. Shorter vectors take dot32 whole.
+func dot32Bounded(a, b []float32, qTail1, qTail2, eTail1, eTail2, thresh float64) (float64, bool) {
+	if len(a) < empVecMinPruneDim {
+		cos := dot32(a, b)
+		if math.IsNaN(cos) || cos < thresh {
+			return 0, false
+		}
+		return cos, true
+	}
+	var s float64
+	for i := range empVecCheck1 {
+		s += float64(a[i]) * float64(b[i])
+	}
+	if s+qTail1*eTail1+empVecPruneEps < thresh {
+		return 0, false
+	}
+	for i := empVecCheck1; i < empVecCheck2; i++ {
+		s += float64(a[i]) * float64(b[i])
+	}
+	if s+qTail2*eTail2+empVecPruneEps < thresh {
+		return 0, false
+	}
+	for i := empVecCheck2; i < len(a); i++ {
+		s += float64(a[i]) * float64(b[i])
+	}
+	cos := math.Max(-1, math.Min(1, s))
+	if math.IsNaN(cos) || cos < thresh {
+		return 0, false
+	}
+	return cos, true
 }
 
 // maxSimilarityErrorRunes bounds SimilarityFirstError.
