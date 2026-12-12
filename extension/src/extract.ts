@@ -13,7 +13,7 @@ import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
-import { hasHiddenOrDisabledAncestor, readsAsApplicationDoc, uploadRoot, uploadSeen, uploadWidget } from "./wdupload";
+import { hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadSeen, uploadWidget } from "./wdupload";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
 
@@ -502,6 +502,20 @@ function widgetLabel(el: HTMLElement): string {
   return text || labelOf(el);
 }
 
+const PRESSED = "button[aria-pressed], [role=button][aria-pressed]";
+
+/**
+ * The element a pressed button's choice group is keyed by: its fieldset, radiogroup or group when every pressed button in it
+ * shares the button's parent (one question), else the parent itself, so a fieldset holding several question rows is not read as one.
+ */
+function pressedGroupOf(el: Element): Element {
+  const parent = parentOf(el) ?? el;
+  const container = el.closest("fieldset, [role=radiogroup], [role=group]");
+  if (!container) return parent;
+  const all = Array.from(container.querySelectorAll(PRESSED));
+  return all.every(b => parentOf(b) === parent) ? container : parent;
+}
+
 /** Whether an ARIA radio, checkbox, switch, or toggle button is currently selected/pressed. */
 function isAriaOn(el: Element): boolean {
   return el.getAttribute("aria-pressed") !== null
@@ -957,7 +971,9 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
 
       if ((t === "button" || role === "button") && el.getAttribute("aria-pressed") !== null) {
         if (!visible(el)) continue;
-        const group = el.closest("fieldset, [role=radiogroup], [role=group]") ?? parentOf(el) ?? el;
+        // A <button> with no type (or type submit/reset) in a form submits or resets it when Fill clicks it: never a choice.
+        if (t === "button" && submitsForm(el)) continue;
+        const group = pressedGroupOf(el);
         let ref = pressedGroups.get(group);
         if (!ref) {
           if (full()) continue;

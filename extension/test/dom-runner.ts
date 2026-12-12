@@ -2420,6 +2420,46 @@ async function ariaPressedButtons(): Promise<void> {
   }
 }
 
+async function ariaPressedGrouping(): Promise<void> {
+  const box = document.createElement("div");
+  box.id = "aria-pressed-grouping";
+  box.innerHTML = `
+    <fieldset id="apg-fs">
+      <legend>Team preferences</legend>
+      <div class="row"><span>Open to on-call?</span>
+        <button type="button" id="apg-call-yes" aria-pressed="false">Yes</button>
+        <button type="button" id="apg-call-no" aria-pressed="false">No</button>
+      </div>
+      <div class="row"><span>Open to travel?</span>
+        <button type="button" id="apg-travel-yes" aria-pressed="true">Yes</button>
+        <button type="button" id="apg-travel-no" aria-pressed="false">No</button>
+      </div>
+    </fieldset>
+    <form id="apg-form" onsubmit="return false">
+      <div class="row"><span>Newsletter format</span>
+        <button id="apg-sub-a" aria-pressed="false">Weekly</button>
+        <button id="apg-sub-b" aria-pressed="false">Monthly</button>
+      </div>
+    </form>
+  `;
+  document.body.appendChild(box);
+  let submits = 0;
+  q<HTMLFormElement>(box, "#apg-form").addEventListener("submit", e => { submits++; e.preventDefault(); });
+  try {
+    const refs = scanForm(box).refs;
+    const groups = refs.filter(r => r.widget === "aria-radio");
+    check("aria-pressed grouping: a fieldset holding two question rows is two choice fields, not one",
+      groups.length === 2 && groups.every(g => g.els.length === 2) && groups.some(g => g.info.value.join("|") === "Yes") && groups.some(g => g.info.value.length === 0),
+      refs.map(r => `${r.widget}:${r.info.label}:${r.info.options.join("/")}=${r.info.value.join("/")}`).join(" | "));
+    const form = q(box, "#apg-form");
+    check("aria-pressed grouping: a type-less <button aria-pressed> in a form (a submit button) is never a choice field",
+      !refs.some(r => r.els.some(e => form.contains(e))) && submits === 0,
+      refs.map(r => `${r.widget}:${r.info.label}`).join(" | "));
+  } finally {
+    box.remove();
+  }
+}
+
 async function main(): Promise<void> {
   for (const [name, fn] of [
     ["resume attach", resumeAttach],
@@ -2461,6 +2501,7 @@ async function main(): Promise<void> {
     ["dependent fields in a shadow root", dependentFieldsInShadow],
     ["platform-agnostic upload widgets", platformAgnosticUploadWidgets],
     ["aria-pressed buttons", ariaPressedButtons],
+    ["aria-pressed grouping", ariaPressedGrouping],
   ] as const) {
     try { await fn(); } catch (e) { check(`${name} crashed`, false, e instanceof Error ? `${e.message}\n${e.stack}` : String(e)); }
   }
