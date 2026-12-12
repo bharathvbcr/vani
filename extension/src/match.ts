@@ -371,9 +371,25 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     // Entry n>=2 reads through the other wordings of its question: when the page's wording is a key or label of an
     // answer (or is its intent), that answer's own entry n is this field's, whatever wording it was saved under.
     // A borrowed reading, so below CONFIDENT: it fills yellow, and one that cannot map the field's options does not end the search.
-    for (const i of otherWordingEntries(idx, page.base, page.n)) {
+    const borrowed = new Set<number>(otherWordingEntries(idx, page.base, page.n));
+    // Section-prefixed fields (e.g. "Work Experience Location") check their exact prefixed key first above, and fall
+    // back to an unprefixed legacy bank key ("location", "location vani section 2") only at yellow review confidence.
+    const prefixNorm = field.sectionPrefix ? normalizeLabel(field.sectionPrefix) : "";
+    if (prefixNorm && page.base.startsWith(prefixNorm + " ")) {
+      const unprefixedBase = page.base.slice(prefixNorm.length + 1).trim();
+      if (unprefixedBase.length >= 2) {
+        const unprefixedLabel = page.n >= 2 ? normalizeLabel(sectionLabel(unprefixedBase, page.n)) : unprefixedBase;
+        const unprefixedOld = page.n >= 2 ? legacyEntryKey(unprefixedLabel) : "";
+        for (const i of idx.byKeyOrLabel.get(unprefixedLabel) ?? []) borrowed.add(i);
+        if (unprefixedOld) for (const i of idx.byKeyOrLabel.get(unprefixedOld) ?? []) borrowed.add(i);
+        for (const i of otherWordingEntries(idx, unprefixedBase, page.n)) borrowed.add(i);
+      }
+    }
+    for (const i of [...borrowed].sort((x, y) => x - y)) {
       const a = answers[i]!;
-      if (usable(a) && !exact.has(i) && !old.has(i)) candidates.push({ a, via: "label", score: BORROWED_ENTRY });
+      if (!usable(a) || exact.has(i) || old.has(i)) continue;
+      if (direction && opposesDirection(a, direction)) continue;
+      candidates.push({ a, via: "label", score: BORROWED_ENTRY });
     }
   }
 
