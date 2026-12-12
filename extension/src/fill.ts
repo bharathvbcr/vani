@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, isComboPart, isEditableDialogInput, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField, refusalOf } from "./match";
 import { searchWordsFor } from "./optionfamilies";
@@ -1244,23 +1244,50 @@ function setEditable(el: HTMLElement, text: string): boolean {
 
 // --- split fields -------------------------------------------------------------------------
 
-function setPart(el: HTMLElement, role: string, want: string): boolean {
-  if (el.localName === "select") {
-    const s = el as HTMLSelectElement;
-    const n = Number(want);
-    const o = Array.from(s.options).find(x => {
-      const t = x.text.trim();
-      if (role === "month") return monthIndex(t) === n || monthIndex(x.value) === n;
-      if (role === "day") return Number(t) === n && t !== "";
-      return t === want || x.value === want;
-    });
-    if (!o) return false;
-    s.value = o.value;
-    fire(s, "input"); fire(s, "change");
-    return s.value === o.value;
+/** Whether a combobox option or displayed value matches the wanted date part. */
+function matchDatePartOption(text: string, role: string, want: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (role === "month") return monthIndex(t) === Number(want) && Number(want) > 0;
+  if (role === "day") return /^\d{1,2}$/.test(t) && Number(t) === Number(want);
+  return t === want;
+}
+
+/** Whether a native <select> option matches the wanted date part by its text or value. */
+function matchDateSelectOption(o: HTMLOptionElement, role: string, want: string): boolean {
+  const t = o.text.trim();
+  const v = o.value.trim();
+  if (role === "month") { const n = Number(want); return n > 0 && (monthIndex(t) === n || monthIndex(v) === n); }
+  if (role === "day") { const n = Number(want); return (/^\d{1,2}$/.test(t) && Number(t) === n) || (/^\d{1,2}$/.test(v) && Number(v) === n); }
+  return t === want || v === want;
+}
+
+/** Whether a native date-part input kept `wrote`, allowing numeric/month reformatting (e.g. "05" -> "5"). */
+const datePartKept = (role: string) => (now: string, wrote: string, before: string): boolean => {
+  if (textKept(now, wrote, before)) return true;
+  if (role === "month") { const n = monthIndex(wrote); return n > 0 && monthIndex(now) === n; }
+  if (role === "day" || role === "year") return /^\d+$/.test(now.trim()) && Number(now.trim()) === Number(wrote);
+  return false;
+};
+
+/** Visible dialog or grid popups reachable from `el`'s roots. */
+function visibleDialogs(el: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  for (const root of widgetRoots(el)) {
+    if (typeof (root as ParentNode).querySelectorAll !== "function") continue;
+    for (const d of Array.from((root as ParentNode).querySelectorAll<HTMLElement>("[role=dialog], [role=grid]"))) {
+      if (d.getClientRects().length > 0) out.push(d);
+    }
   }
-  setText(el as HTMLInputElement, want);
-  return (el as HTMLInputElement).value !== "";
+  return out;
+}
+
+/** Whether writing/focusing an editable dialog input opened a dialog or grid popup. */
+function dialogOpened(el: HTMLElement, before: ReadonlySet<HTMLElement>): boolean {
+  if (el.getAttribute("aria-expanded") === "true") return true;
+  const owned = ownedListbox(el);
+  if (owned && owned.getClientRects().length > 0) return true;
+  return visibleDialogs(el).some(d => !before.has(d));
 }
 
 /**
@@ -1437,6 +1464,10 @@ async function putBackDate(ref: FieldRef, was: readonly string[], stop?: () => b
       if (s.value !== v) all = false;
       continue;
     }
+    if (isComboPart(e)) {
+      if ((readWidgetValue(e)[0] ?? "") !== v) all = false;
+      continue;
+    }
     if (e.localName !== "input") continue;
     const input = e as HTMLInputElement;
     const display = partDisplay(input);
@@ -1458,10 +1489,11 @@ async function putBackAfterFail(ref: FieldRef, was: readonly string[], edited?: 
   if (!back && !edited?.()) putBackDone(ref, false);
 }
 
-/** Whether one part of a split date reads `v`: a Workday part by its box and its input, any other by its value. */
+/** Whether one part of a split date reads `v`: a Workday part by its box and its input, a combobox by readWidgetValue, any other by its value. */
 function partReads(e: HTMLElement, v: string): boolean {
   if (!e.isConnected) return false;
   if (e.localName === "select") return (e as HTMLSelectElement).value === v;
+  if (isComboPart(e)) return (readWidgetValue(e)[0] ?? "") === v;
   if (e.localName !== "input") return true;
   const input = e as HTMLInputElement;
   const display = partDisplay(input);
@@ -1469,22 +1501,24 @@ function partReads(e: HTMLElement, v: string): boolean {
 }
 
 /**
- * Write one ISO date into its month/day/year controls; a missing day leaves the day control alone (review). `lost`: a Workday part
- * the widget did not take (writeShownPart); the date is then never reported filled, and every part is put back as it was through
- * the channel it takes (putBackDate). `gone`: a part left the page before its write; the parts already written are put back the
- * same way and nothing is claimed. `recheck`: in a hidden tab, the display boxes are read again once the pass is done (confirmLate).
+ * Write one ISO date into its month/day/year controls; a missing day leaves the day control alone (review). Every part write is
+ * verified (Workday display boxes via writeShownPart, combobox parts via driveCombo, native selects after settle, native inputs via
+ * writeKept) and re-verified after the loop. Any failed or reverted part triggers putBackAfterFail and never reports ok. `recheck`:
+ * in a hidden tab, every written part is read again once the pass is done (confirmLate).
  */
-async function fillSplitDate(ref: FieldRef, saved: string, edited?: () => boolean): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; recheck?: () => boolean }> {
+async function fillSplitDate(
+  ref: FieldRef,
+  saved: string,
+  typing?: Pick<Typing, "edited" | "budget" | "excluding">,
+): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; code?: Detail; recheck?: () => boolean }> {
+  const edited = typing?.edited;
   const p = parseDate(saved);
   if (!p) return { ok: false, partial: false };
   if (p.m === "" && ref.parts?.includes("month")) return { ok: false, partial: false }; // a year alone is no month and year: never half a date
   let any = false, partial = false;
   let long: string | undefined;
   const before = shownValues(ref);
-  const shown: Array<{ el: HTMLElement; want: string }> = [];
-  // Each written part is judged by the display on the page now, found again from its input: a page can put a new display node in
-  // place of the one Fill wrote through (the old one, off the page, keeps its digits). No display any more: not kept.
-  const stillShows = (s: { el: HTMLElement; want: string }): boolean => { const d = partDisplay(s.el); return d !== null && d.isConnected && shows(d, s.want); };
+  const checks: Array<() => boolean> = [];
   for (const [k, el] of ref.els.entries()) {
     // The person typed in the date while Fill waited on a part: Fill stops, and writes nothing more there, a put-back included.
     // Chosen behaviour: a part Fill already wrote stays, and the date is the person's from here (has_value, never recorded for Undo,
@@ -1495,29 +1529,99 @@ async function fillSplitDate(ref: FieldRef, saved: string, edited?: () => boolea
     const role = ref.parts?.[k] ?? "";
     const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
     if (!want) { partial = true; continue; }
+    if (isComboPart(el)) {
+      if (isPromptInput(el)) { await putBackAfterFail(ref, before, edited); return { ok: false, partial, lost: true }; }
+      const seen: DriveSeen = {};
+      const r = await driveCombo(
+        el,
+        opts => opts.find(o => matchDatePartOption(o, role, want)) ?? null,
+        "",
+        false,
+        seen,
+        undefined,
+        { ...(typing?.budget ? { budget: typing.budget } : {}), ...(typing?.excluding ? { excluding: typing.excluding } : {}) },
+      );
+      if (edited?.()) return { ok: false, partial, edited: true };
+      if (r === false) {
+        await putBackAfterFail(ref, before, edited);
+        return { ok: false, partial, ...(seen.why === "kept_not" ? { lost: true as const } : {}), ...(seen.why ? { code: seen.why } : {}) };
+      }
+      if (r === "check") partial = true;
+      checks.push(() => el.isConnected && readWidgetValue(el).some(v => matchDatePartOption(v, role, want)));
+      any = true;
+      continue;
+    }
+    if (el.localName === "select") {
+      const s = el as HTMLSelectElement;
+      const o = Array.from(s.options).find(x => matchDateSelectOption(x, role, want));
+      if (!o) {
+        await putBackAfterFail(ref, before, edited);
+        return { ok: false, partial };
+      }
+      const targetVal = o.value;
+      const targetText = o.text.trim();
+      s.value = targetVal;
+      fire(s, "input");
+      fire(s, "change");
+      await settle(s);
+      if (edited?.()) return { ok: false, partial, edited: true };
+      const selectKept = (): boolean => {
+        if (!s.isConnected || s.value !== targetVal) return false;
+        const cur = selectedText(s).trim();
+        return cur === targetText || matchDatePartOption(cur, role, want);
+      };
+      if (!selectKept()) {
+        await putBackAfterFail(ref, before, edited);
+        return { ok: false, partial, lost: true };
+      }
+      checks.push(selectKept);
+      any = true;
+      continue;
+    }
     const tooBig = tooLong(el, want, "answer");
     if (tooBig) { partial = true; long ??= tooBig; continue; } // a part that will not fit its box is left for review, not cut
     const display = el.localName === "input" ? partDisplay(el) : null;
-    if (!display) { if (setPart(el, role, want)) any = true; continue; }
-    const wrote = await writeShownPart(el as HTMLInputElement, display, want, edited);
-    if (edited?.()) return { ok: false, partial, edited: true };
-    if (wrote === "lost") {
-      await putBackAfterFail(ref, before, edited);
-      return { ok: false, partial, lost: true };
+    if (display) {
+      const wrote = await writeShownPart(el as HTMLInputElement, display, want, edited);
+      if (edited?.()) return { ok: false, partial, edited: true };
+      if (wrote === "lost") {
+        await putBackAfterFail(ref, before, edited);
+        return { ok: false, partial, lost: true };
+      }
+      // Each written part is judged by the display on the page now, found again from its input: a page can put a new display node in
+      // place of the one Fill wrote through (the old one, off the page, keeps its digits). No display any more: not kept.
+      checks.push(() => { const d = partDisplay(el); return d !== null && d.isConnected && shows(d, want); });
+      any = true;
+      continue;
     }
-    shown.push({ el, want });
+    const input = el as HTMLInputElement;
+    const dialogInput = isEditableDialogInput(input);
+    const beforeDialogs = dialogInput ? new Set(visibleDialogs(input)) : null;
+    const kept = datePartKept(role);
+    const w = await writeKept(input, want, kept);
+    if (dialogInput && beforeDialogs && dialogOpened(input, beforeDialogs)) key(input, "Escape");
+    if (edited?.()) return { ok: false, partial, edited: true };
+    if (w.verdict !== "kept") {
+      await putBackAfterFail(ref, before, edited);
+      return w.verdict === "lost" ? { ok: false, partial, lost: true } : { ok: false, partial };
+    }
+    const prevVal = before[k] ?? "";
+    const checkInput = w.recheck
+      ? () => input.isConnected && w.recheck!()
+      : () => input.isConnected && kept(input.value, want, prevVal);
+    checks.push(checkInput);
     any = true;
   }
   if (ref.els.some(e => !e.isConnected)) { await putBackAfterFail(ref, before, edited); return { ok: false, partial, gone: true }; } // gone while the last part settled: not filled
   // Each part was checked as it was written; a later part's write can still undo an earlier one (a year that resets its month).
   // Every written part is read again now: a date that no longer shows all of them is put back and never reported filled.
-  if (!shown.every(stillShows)) {
+  if (!checks.every(c => c())) {
     if (edited?.()) return { ok: false, partial, edited: true };
     await putBackAfterFail(ref, before, edited);
     return { ok: false, partial, lost: true };
   }
-  const hidden = ref.els[0]?.ownerDocument.hidden === true && shown.length > 0;
-  const out = { ok: any, partial, ...(hidden ? { recheck: () => shown.every(stillShows) } : {}) };
+  const hidden = ref.els[0]?.ownerDocument.hidden === true && checks.length > 0;
+  const out = { ok: any, partial, ...(hidden ? { recheck: () => checks.every(c => c()) } : {}) };
   return long === undefined ? out : { ...out, long };
 }
 
@@ -1569,7 +1673,9 @@ function hasValue(ref: FieldRef): boolean {
   const first = ref.els[0]!;
   switch (ref.widget) {
     // A Workday part whose display box shows digits holds a value even while its input reads "" (the box is the widget's state).
-    case "split-date": return ref.els.some(e => (e as HTMLInputElement).value !== "" || showsDigits(e));
+    case "split-date": return ref.els.some(e => isComboPart(e)
+      ? readWidgetValue(e).length > 0
+      : ((e as HTMLInputElement).value ?? "") !== "" || showsDigits(e));
     case "split-phone": return (ref.els[1] as HTMLInputElement).value !== "";
     // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
     case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
@@ -1708,6 +1814,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     case "combobox":
     {
       if (isPromptInput(el)) return fillPrompt(el, m.value, ref.info.label, ref.info.multi === true, typing);
+      if (isEditableDialogInput(el)) break;
       if (ref.info.multi) return fillMulti(el, m.value, typeahead, ref.info.label, typing);
       // A search box already found to list nothing until typed into, on this host: no probe wait, and no typing was asked for.
       if (!typeahead && el.localName === "input" && await typing.memo.has(typing.host, ref.info)) return { ok: false, reason: "manual", detail: TYPE_TO_SEARCH };
@@ -1743,11 +1850,12 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
     case "split-date": {
-      const r = await fillSplitDate(ref, m.value[0] ?? "", typing.edited);
+      const r = await fillSplitDate(ref, m.value[0] ?? "", typing);
       if (r.edited) return { ok: false, reason: "has_value" }; // the person is entering the date: it is theirs, as one that held a value
       if (r.ok) return { ok: true, review: r.partial, ...(r.long ? { detail: r.long } : {}), ...(r.recheck ? { recheck: r.recheck } : {}) };
-      if (r.lost) return { ok: false, reason: "manual", detail: KEPT_NOT }; // the widget does not show it: for the person's hand, never "filled"
+      if (r.lost) return { ok: false, reason: "manual", detail: KEPT_NOT, ...(r.code ? { code: r.code } : {}) }; // the widget does not show it: for the person's hand, never "filled"
       if (r.gone) return { ok: false, reason: "detached" }; // a part left the page while Fill waited: nothing is claimed
+      if (r.code) return { ok: false, reason: "manual", code: r.code };
       return r.long ? { ok: false, reason: "too_long", detail: r.long } : { ok: false, reason: "no_option" };
     }
     case "split-phone": return fillSplitPhone(ref, m.value[0] ?? "", typing.country);
@@ -1762,16 +1870,25 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
   }
   const v = m.value[0] ?? "";
   const type = el.localName === "input" ? (el as HTMLInputElement).type : "";
+  const dialogInput = isEditableDialogInput(el);
+  const beforeDialogs = dialogInput ? new Set(visibleDialogs(el)) : null;
+  const dismissDialog = (): void => {
+    if (dialogInput && beforeDialogs && dialogOpened(el, beforeDialogs)) key(el, "Escape");
+  };
   if (type === "date" || type === "month") {
     // The control only accepts its own ISO form and blanks anything else: write that, and read it back.
     const iso = isoFor(type, v);
     if (iso === null) return { ok: false, reason: "no_option" };
-    return keptResult(await writeKept(el as HTMLInputElement, iso, sameKept));
+    const res = keptResult(await writeKept(el as HTMLInputElement, iso, sameKept));
+    dismissDialog();
+    return res;
   }
   const long = tooLong(el, v, "answer");
   if (long) return { ok: false, reason: "too_long", detail: long };
-  if (v === "") { setText(el as HTMLInputElement, v); return { ok: true }; }
-  return keptResult(await writeKept(el as HTMLInputElement, v, textKept));
+  if (v === "") { setText(el as HTMLInputElement, v); dismissDialog(); return { ok: true }; }
+  const res = keptResult(await writeKept(el as HTMLInputElement, v, textKept));
+  dismissDialog();
+  return res;
 }
 
 /** Fill one field with a chosen match (from matchField, or a suggestion the user picked). */
@@ -1867,14 +1984,15 @@ export interface FillCalls { get: number; getMs: number; choose: number; chooseM
  * An undo closure: a Workday date part is put back through the keystrokes its write took, which is awaited and says whether every
  * part shows its old value again. `stop`: the person's own input reached the field meanwhile, so no further part is written.
  */
-type Restore = (stop?: () => boolean) => void | Promise<boolean>;
+type Restore = (stop?: () => boolean) => void | boolean | Promise<boolean>;
 
 /**
- * What each part of a split date holds as the person sees it: its input's value, or, for a Workday part whose input reads "" while
- * its display box shows digits (the box is the widget's state), those digits. What Fill's rollback and Undo put back.
+ * What each part of a split date holds as the person sees it: its combobox value, its input's value, or, for a Workday part
+ * whose input reads "" while its display box shows digits (the box is the widget's state), those digits. What Fill's rollback and Undo put back.
  */
 function shownValues(ref: FieldRef): string[] {
   return ref.els.map(e => {
+    if (isComboPart(e)) return readWidgetValue(e)[0] ?? "";
     const v = (e as HTMLInputElement).value ?? "";
     const d = v === "" && e.localName === "input" ? partDisplay(e) : null;
     return d ? shownDigits(d) : v;
@@ -1885,9 +2003,16 @@ function restoreFor(ref: FieldRef): Restore | null {
   const els = ref.els;
   const el = els[0]!;
   switch (ref.widget) {
-    // A Workday prompt goes back by deleting the chips Fill adds. Any other widget Fill drove by clicking its options
-    // has no safe way back: clicking again chooses, it does not clear.
-    case "combobox": return isPromptInput(el) ? promptRestore(el) : null;
+    // A Workday prompt goes back by deleting the chips Fill adds. An editable dialog input goes back via setText.
+    // Any other widget Fill drove by clicking its options has no safe way back: clicking again chooses, it does not clear.
+    case "combobox": {
+      if (isPromptInput(el)) return promptRestore(el);
+      if (isEditableDialogInput(el)) {
+        const was = (el as HTMLInputElement).value;
+        return () => { setText(el as HTMLInputElement, was); };
+      }
+      return null;
+    }
     case "aria-radio": return null;
     case "aria-checkbox": {
       const was = el.getAttribute("aria-checked") === "true";
@@ -1898,7 +2023,7 @@ function restoreFor(ref: FieldRef): Restore | null {
       return () => { if (was === "") { el.textContent = ""; fire(el, "input"); } else setEditable(el, was); };
     }
     case "split-date": case "split-phone": {
-      if (els.some(p => p.getAttribute("role") === "combobox" || p.getAttribute("aria-haspopup") === "listbox")) return null;
+      if (els.some(p => isComboPart(p))) return null;
       // A Workday date whose parts show in display boxes goes back the way it was written, to what its boxes showed, and is judged
       // by the boxes (undoFill).
       if (ref.widget === "split-date" && els.some(p => p.localName === "input" && partDisplay(p) !== null)) {
@@ -1906,10 +2031,16 @@ function restoreFor(ref: FieldRef): Restore | null {
         return async (stop?: () => boolean) => putBackDate(ref, shown, stop);
       }
       const was = els.map(p => (p as HTMLInputElement).value);
-      return () => els.forEach((p, i) => {
-        if (p.localName === "select") { (p as HTMLSelectElement).value = was[i]!; fire(p, "input"); fire(p, "change"); }
-        else setText(p as HTMLInputElement, was[i]!);
-      });
+      return (stop?: () => boolean) => {
+        for (let i = els.length - 1; i >= 0; i--) {
+          if (stop?.()) return false;
+          const p = els[i]!;
+          if (!p.isConnected) continue;
+          if (p.localName === "select") { (p as HTMLSelectElement).value = was[i]!; fire(p, "input"); fire(p, "change"); }
+          else setText(p as HTMLInputElement, was[i]!);
+        }
+        return els.every((p, i) => partReads(p, was[i]!));
+      };
     }
     default: break;
   }
