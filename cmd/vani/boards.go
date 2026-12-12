@@ -302,18 +302,15 @@ func listOneBoard(ctx context.Context, src sources.Source, b sources.Board) (lis
 }
 
 // failsBoardOnBadRow is the adapters that keep failing their board on a row
-// they pass that cannot be stored. They are the ones docs/FOLLOWUPS.md
-// ("Skip-and-count bad rows: which listings convert") lists as not converted
-// to skip-and-count: workable, bamboohr, apple and eightfold, avature,
-// workday, smartrecruiters, oraclehcm, rippling, talentbrew and page. A row
-// they list is already one they read a detail for or relocated from a stored
-// posting, so it is not a malformed payload row to leave out. Ashby is not
-// here: its main path converts, and its GraphQL fallback cannot be told apart
-// at this seam, so an unstorable Ashby row is skipped and counted (held), which
-// is the safe reading of either path.
+// they pass that cannot be stored. They are the remaining Wave 2 adapters
+// docs/FOLLOWUPS.md ("Skip-and-count bad rows: which listings convert") tracks
+// as not yet opted in to DetailStep.BadRow: workable, apple, avature,
+// rippling, talentbrew, meta, jobvite and page. BambooHR and Wave 1 (workday,
+// eightfold, oraclehcm, smartrecruiters, dice) isolate bad detail rows through
+// DetailStep.BadRow and skip-and-count here. Ashby is not here: its main path
+// converts, and its GraphQL fallback also uses DetailStep.BadRow.
 var failsBoardOnBadRow = map[posting.ATS]bool{
-	posting.Workable: true, posting.BambooHR: true, posting.Apple: true, posting.Eightfold: true,
-	posting.Avature: true, posting.Workday: true, posting.SmartRecruiters: true, posting.OracleHCM: true,
+	posting.Workable: true, posting.Apple: true, posting.Avature: true,
 	posting.Rippling: true, posting.TalentBrew: true, posting.Meta: true, posting.Jobvite: true, posting.Page: true,
 }
 

@@ -3,6 +3,7 @@ package srcutil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -105,5 +106,32 @@ func TestNilSinkIsNoSink(t *testing.T) {
 	ctx := WithBadRowSink(context.Background(), nil)
 	if err := NewRows(ctx, sources.Board{}, 1).Bad(errors.New("x")); err == nil {
 		t.Fatal("a nil sink must not skip rows")
+	}
+}
+
+func TestBadRowWrapper(t *testing.T) {
+	if BadRow(nil) != nil {
+		t.Fatal("BadRow(nil) must return nil")
+	}
+	if IsBadRow(nil) {
+		t.Fatal("IsBadRow(nil) must be false")
+	}
+	sentinel := errors.New("empty title")
+	if IsBadRow(sentinel) {
+		t.Fatal("plain error must not match IsBadRow")
+	}
+	wrapped := BadRow(sentinel)
+	if !IsBadRow(wrapped) {
+		t.Fatal("BadRow(err) must match IsBadRow")
+	}
+	if !errors.Is(wrapped, sentinel) {
+		t.Fatal("BadRow must preserve errors.Is via Unwrap")
+	}
+	if wrapped.Error() != sentinel.Error() {
+		t.Fatalf("Error() = %q, want %q", wrapped.Error(), sentinel.Error())
+	}
+	outer := fmt.Errorf("row 1: %w", wrapped)
+	if !IsBadRow(outer) {
+		t.Fatal("IsBadRow must match wrapped BadRow errors")
 	}
 }

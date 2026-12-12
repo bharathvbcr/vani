@@ -676,6 +676,7 @@ func (s *source) details(ctx context.Context, c *mcphttp.Client, pace *srcutil.P
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf(`%d of %d job details are gone ("Job not found"); the detail tool is not answering`, gone, fetch)
 		},
+		BadRow:   srcutil.IsBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].guid, err) },
 	}.Run(ctx)
 	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
@@ -699,7 +700,7 @@ func (s *source) detail(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 		return posting.Posting{}, toolErr(err)
 	}
 	if d.Description == nil {
-		return posting.Posting{}, fmt.Errorf("%w: get_job_details answered no description", ErrShape)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: get_job_details answered no description", ErrShape))
 	}
 	skills := make([]string, 0, len(d.Skills))
 	for _, sk := range d.Skills {

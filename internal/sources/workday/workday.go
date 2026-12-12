@@ -382,6 +382,7 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d posting details are gone (HTTP 404/403); the detail endpoint is not answering", gone, fetch)
 		},
+		BadRow:   srcutil.IsBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %q: %w", rows[i].ExternalPath, err) },
 		LeftOut: func(i int, err error) error {
 			key, ok := repostOf(i)
@@ -600,21 +601,21 @@ func (s *source) detail(ctx context.Context, base, host, tenant, site string, ro
 	info := d.JobPostingInfo
 	key, err := posting.WorkdayKey(tenant, site, reqID(info.JobReqID, info.JobPostingID, row.ExternalPath, row.BulletFields))
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	title := srcutil.Title(info.Title)
 	if title == "" {
 		title = srcutil.Title(row.Title)
 	}
 	if title == "" {
-		return posting.Posting{}, errors.New("empty title")
+		return posting.Posting{}, srcutil.BadRow(errors.New("empty title"))
 	}
 	pubURL := info.ExternalURL
 	if pubURL == "" {
 		pubURL = "https://" + host + "/" + pagePrefix(host, url.PathEscape(tenant), url.PathEscape(site)) + path
 	}
 	if err := srcutil.CheckURL("externalUrl", pubURL); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	location := detailLocation(info.Location, info.AdditionalLocations)
 	if location == "" {

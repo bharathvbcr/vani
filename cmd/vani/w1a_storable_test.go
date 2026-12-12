@@ -81,7 +81,7 @@ func TestW1aOneUnstorableRowDoesNotStopTheRun(t *testing.T) {
 	}{
 		{"future time is clamped", posting.Lever, func(p *posting.Posting) { p.PostedAt = farFuture }, boardRead, 3, 0},
 		{"oversized row is skipped and counted", posting.Lever, func(p *posting.Posting) { p.Location = huge }, boardRead, 2, 1},
-		{"oversized row fails a fail-the-board adapter", posting.Workday, func(p *posting.Posting) { p.Location = huge }, boardFailed, 0, 0},
+		{"oversized row fails a fail-the-board adapter", posting.Workable, func(p *posting.Posting) { p.Location = huge }, boardFailed, 0, 0},
 	}
 	for _, parallel := range []int{1, 4} {
 		t.Run(fmt.Sprintf("parallel=%d", parallel), func(t *testing.T) {
@@ -91,9 +91,6 @@ func TestW1aOneUnstorableRowDoesNotStopTheRun(t *testing.T) {
 					l, reconcile := w1aLedger(t)
 					var sk w1aSink
 					a := sources.Board{ATS: tc.ats, Token: "aco", Company: "A"}
-					if tc.ats == posting.Workday {
-						a.Token, a.Host = "aco/Ext", "aco.wd1.myworkdayjobs.com"
-					}
 					bd := sources.Board{ATS: posting.Greenhouse, Token: "bco", Company: "B"}
 					cd := sources.Board{ATS: posting.Ashby, Token: "cco", Company: "C"}
 					srcs := map[posting.ATS]sources.Source{
@@ -281,9 +278,10 @@ func TestW1aSeamAndAdapterSkipsAdd(t *testing.T) {
 // board on one unstorable row, naming the row; an adapter that converts (and
 // Ashby, whose two paths cannot be told apart here) skips and counts it.
 func TestW1aFailTheBoardSetKeepsFailing(t *testing.T) {
-	failing := []posting.ATS{posting.Workable, posting.BambooHR, posting.Apple, posting.Eightfold, posting.Avature,
-		posting.Workday, posting.SmartRecruiters, posting.OracleHCM, posting.Rippling, posting.TalentBrew, posting.Page}
-	converting := []posting.ATS{posting.Greenhouse, posting.Lever, posting.Ashby, posting.Gem, posting.Jibe, posting.Google}
+	failing := []posting.ATS{posting.Workable, posting.Apple, posting.Avature,
+		posting.Rippling, posting.TalentBrew, posting.Meta, posting.Jobvite, posting.Page}
+	converting := []posting.ATS{posting.Greenhouse, posting.Lever, posting.Ashby, posting.Gem, posting.Jibe, posting.Google,
+		posting.BambooHR, posting.Workday, posting.Eightfold, posting.OracleHCM, posting.SmartRecruiters, posting.Dice}
 	var sk w1aSink
 	ctx := srcutil.WithBadRowSink(context.Background(), sk.sink)
 	for _, ats := range failing {
@@ -295,7 +293,7 @@ func TestW1aFailTheBoardSetKeepsFailing(t *testing.T) {
 		}
 	}
 	for _, ats := range converting {
-		b := sources.Board{ATS: ats, Token: "t", Company: "X"}
+		b := sources.Board{ATS: ats, Token: "t/s", Company: "X"}
 		rows := boardPostings(b, 20)
 		rows[6].URL = "javascript:alert(1)"
 		if got, err := storableListing(ctx, b, rows, srcutil.ListingCount{}); err != nil || len(got) != 19 {

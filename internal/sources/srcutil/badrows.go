@@ -2,6 +2,7 @@ package srcutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 
@@ -26,6 +27,30 @@ import (
 // changing shape, not a few bad rows, and fails the board as before.
 
 type badRowsKey struct{}
+
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+// BadRow wraps err to mark a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed. A nil err returns nil. Never wrap
+// HTTP status errors, JSON decode errors, or ErrRateLimited.
+func BadRow(err error) error {
+	if err == nil {
+		return nil
+	}
+	return badRowError{err: err}
+}
+
+// IsBadRow reports whether err (or any error it wraps) was marked by BadRow.
+// Pass it directly as DetailStep.BadRow on opt-in adapters.
+func IsBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
+}
 
 // BadRowSink receives, once per successful listing of board b, how many rows
 // the adapter skipped and the first skipped row's error. The error text may
