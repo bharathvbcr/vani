@@ -100,6 +100,11 @@ func loadJarvisIdentityValues(ctx context.Context, cat contacts.Store) ([]string
 		seen[k] = true
 		v, err := cat.Get(jctx, k)
 		if err != nil {
+			// A listed key whose value is not stored has nothing to redact; every
+			// other read failure fails closed.
+			if jarvisio.NotStored(err) {
+				continue
+			}
 			return nil, fmt.Errorf("owner identity: jarvis read failed for key %q", k)
 		}
 		if strings.TrimSpace(v) != "" {

@@ -381,6 +381,29 @@ func TestOwnerIdentityFailsClosedOnJarvisAndLetterheadErrors(t *testing.T) {
 	}
 }
 
+// A key Jarvis lists but no longer stores has no value to redact: it is
+// skipped like loadJarvisContacts does, and the stored keys still feed the
+// scrubber. Any other read failure still fails closed.
+func TestOwnerIdentitySkipsJarvisKeyNotStored(t *testing.T) {
+	cfg := config.Default()
+	stateDir := t.TempDir()
+	store := &afJarvisStore{
+		keys:   []string{"given_name", "phone"},
+		values: map[string]string{"given_name": "Zqnotstoredowner"},
+	}
+	ident, err := loadOwnerIdentity(context.Background(), cfg, stateDir, store)
+	if err != nil {
+		t.Fatalf("listed but not stored key should be skipped, got %v", err)
+	}
+	if !ident.HasIdentifying("signed Zqnotstoredowner") {
+		t.Fatal("stored Jarvis value missing from owner identity")
+	}
+	store.getErr = map[string]error{"phone": &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis serve did not answer"}}
+	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, store); err == nil {
+		t.Fatal("unavailable Jarvis read should fail closed")
+	}
+}
+
 func TestFieldRouterLLMFallbackAndDraftUseUnifiedIdentity(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := t.TempDir()
