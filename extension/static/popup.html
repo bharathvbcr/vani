@@ -307,11 +307,29 @@
   button.primary:hover:not(:disabled) {
     background: var(--accent-hover);
     border-color: var(--accent-hover);
+    color: #fff;
+  }
+  button.primary:active:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+    color: #fff;
   }
   button.accent {
     background: var(--ai);
     color: #fff;
     border-color: var(--ai);
+  }
+  button.accent:hover:not(:disabled) {
+    background: var(--ai);
+    background: color-mix(in srgb, var(--ai) 88%, black);
+    border-color: var(--ai);
+    color: #fff;
+  }
+  button.accent:active:not(:disabled) {
+    background: var(--ai);
+    background: color-mix(in srgb, var(--ai) 80%, black);
+    border-color: var(--ai);
+    color: #fff;
   }
   button.danger {
     background: var(--danger-bg);
@@ -320,6 +338,12 @@
   }
   button.danger:hover:not(:disabled) {
     background: var(--danger-fill);
+    border-color: var(--danger-fill);
+    color: #fff;
+  }
+  button.danger:active:not(:disabled) {
+    background: var(--danger-fill);
+    border-color: var(--danger-fill);
     color: #fff;
   }
   button.sm {
@@ -409,7 +433,8 @@
     background: var(--accent);
     color: #fff;
   }
-  .hero-cta:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .hero-cta:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+  .hero-cta:active:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
   .hero-cta .kbd { background: var(--kbd-bg); border-color: rgba(255, 255, 255, 0.4); color: #fff; }
   .hero-cta:disabled { cursor: progress; }
   .tool-btn { padding: 0 var(--s3); font-weight: 600; }
@@ -492,7 +517,20 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .job-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .job-meta-actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+  }
   #job-company-text {
+    flex: 1;
+    min-width: 0;
     font-size: 11.5px;
     font-weight: 600;
     color: var(--muted);
@@ -568,8 +606,8 @@
     width: 0%;
     transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
   }
-  .rel-bar-fill.fill-ok { background: linear-gradient(90deg, #10b981, #059669); }
-  .rel-bar-fill.fill-rev { background: linear-gradient(90deg, #f59e0b, #d97706); }
+  .rel-bar-fill.fill-ok { background: linear-gradient(90deg, var(--ok), var(--ok-dark)); }
+  .rel-bar-fill.fill-rev { background: linear-gradient(90deg, var(--rev), var(--rev-dark)); }
   .rel-bar-fill.fill-muted { background: var(--muted); }
   #rel-dealbreaker {
     color: var(--danger-text);
@@ -1207,13 +1245,13 @@
     bottom: 12px;
     left: 50%;
     transform: translateX(-50%);
-    background: #0f172a;
-    color: #fff;
+    background: var(--text);
+    color: var(--bg);
     padding: 6px 14px;
     border-radius: 9999px;
     font-size: 11px;
     font-weight: 500;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+    box-shadow: var(--shadow-lg);
     z-index: 200;
     pointer-events: none;
     opacity: 0;
@@ -1312,7 +1350,7 @@
       </div>
       <div class="job-meta-row">
         <span id="job-company-text" class="muted"></span>
-        <div style="display:flex;gap:4px;">
+        <div class="job-meta-actions">
           <button id="copy-job-title" class="sm" title="Copy job title only">Copy Title</button>
           <button id="copy-job-desc" class="sm" title="Copy job description only">Copy Description</button>
         </div>

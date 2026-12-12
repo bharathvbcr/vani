@@ -179,4 +179,52 @@ describe("Home tab states", () => {
   test("popup markup has no inline onclick (MV3 CSP drops it)", () => {
     expect(html).not.toContain("onclick");
   });
+
+  test("variant buttons define explicit hover and active rules that beat generic button states", () => {
+    expect(html).toContain("button.accent:hover:not(:disabled)");
+    expect(html).toContain("button.accent:active:not(:disabled)");
+    expect(html).toContain("button.primary:active:not(:disabled)");
+    expect(html).toContain("button.danger:active:not(:disabled)");
+    expect(html).toContain(".hero-cta:active:not(:disabled)");
+  });
+
+  test("job-meta-row aligns company text and copy buttons on one row with ellipsis truncation", () => {
+    const metaRow = /\.job-meta-row\s*\{([^}]*)\}/.exec(html);
+    expect(metaRow).not.toBeNull();
+    expect(metaRow![1]).toContain("display: flex");
+    expect(metaRow![1]).toContain("align-items: center");
+    expect(metaRow![1]).toContain("justify-content: space-between");
+    expect(metaRow![1]).toContain("gap: 8px");
+
+    const company = /#job-company-text\s*\{([^}]*)\}/.exec(html);
+    expect(company).not.toBeNull();
+    expect(company![1]).toContain("flex: 1");
+    expect(company![1]).toContain("min-width: 0");
+    expect(company![1]).toContain("text-overflow: ellipsis");
+
+    const actions = /\.job-meta-actions\s*\{([^}]*)\}/.exec(html);
+    expect(actions).not.toBeNull();
+    expect(actions![1]).toContain("flex-shrink: 0");
+  });
+
+  test("relevance progress bar gradients use theme tokens without hardcoded hex values", () => {
+    const okFill = /\.rel-bar-fill\.fill-ok\s*\{([^}]*)\}/.exec(html);
+    const revFill = /\.rel-bar-fill\.fill-rev\s*\{([^}]*)\}/.exec(html);
+    expect(okFill).not.toBeNull();
+    expect(revFill).not.toBeNull();
+    expect(okFill![1]).toContain("var(--ok)");
+    expect(okFill![1]).toContain("var(--ok-dark)");
+    expect(okFill![1]).not.toMatch(/#[0-9a-f]{3,8}/i);
+    expect(revFill![1]).toContain("var(--rev)");
+    expect(revFill![1]).toContain("var(--rev-dark)");
+    expect(revFill![1]).not.toMatch(/#[0-9a-f]{3,8}/i);
+  });
+
+  test("toast uses theme tokens instead of hardcoded dark hex colors", () => {
+    const toastRule = /\.toast\s*\{([^}]*)\}/.exec(html);
+    expect(toastRule).not.toBeNull();
+    expect(toastRule![1]).toContain("background: var(--text)");
+    expect(toastRule![1]).toContain("color: var(--bg)");
+    expect(toastRule![1]).not.toMatch(/#[0-9a-f]{3,8}/i);
+  });
 });
