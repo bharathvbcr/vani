@@ -517,18 +517,37 @@ describe("a one-page listing with many job links", () => {
       "https://acme.wd5.myworkdayjobs.com/External/job/Austin/Engineer_JR12345",
       "https://careers.example.test/jobs/57",
       "https://careers.example.test/careers?gh_jid=4000000011",
+      "https://apply.workable.com/acme/j/ABCDEFGH/",
+      "https://apply.workable.com/j/A1B2C3D4/apply",
     ]) expect(namesPosting(u)).toBe(true);
     for (const u of [
       "https://jobs.citi.com/saved-jobs",
       "https://jobs.citi.com/early-career-programs-internships",
       "https://citi.eightfold.ai/careers/join?jtn_form_id=jtn-general",
       "https://www.anthropic.com/careers",
+      "https://apply.workable.com/acme/",
       "not a url",
     ]) expect(namesPosting(u)).toBe(false);
     // A year in a slug is a four-digit run, so it reads as named: the link is kept, the safe direction.
     expect(namesPosting("https://careers.example.test/careers/early-careers-2026")).toBe(true);
     for (const t of ["Next", "Next page", "Previous", "‹ Prev", "« Previous", "Show more jobs", "Load more", "›", "→"]) expect(isPagerText(t)).toBe(true);
     for (const t of ["Next Gen Platform Engineer", "Previous Experience Required Analyst", "Show more about Acme", "Staff Engineer", ""]) expect(isPagerText(t)).toBe(false);
+  });
+
+  test("generic scraper keeps relative Workable shortcode links and drops navigation links", () => {
+    const html = [
+      `<p><a href="/acme/j/ABCDEFGH/">Senior Backend Engineer</a></p>`,
+      `<p><a href="/acme/j/ZXCVBNML/">Staff Frontend Engineer</a></p>`,
+      `<p><a href="/j/QWERTYUI/apply">Platform Reliability Engineer</a></p>`,
+      `<p><a href="/acme/careers">All Careers</a></p>`,
+    ].join("");
+    const r = scrapeAt(html, "apply.workable.com", "https://apply.workable.com/acme/");
+    expect(r.jobs.map(j => j.url).sort()).toEqual([
+      "https://apply.workable.com/acme/j/ABCDEFGH/",
+      "https://apply.workable.com/acme/j/ZXCVBNML/",
+      "https://apply.workable.com/j/QWERTYUI/apply",
+    ]);
+    expect(r.skipped).toBe(1);
   });
 
   test("a TalentBrew search says how many results it has: Citi's search-results section", () => {
