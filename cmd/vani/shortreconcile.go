@@ -16,6 +16,17 @@ func (w *wired) boardShort(b sources.Board) int {
 	return w.boardFetchOf(b).Short
 }
 
+// shortfallSink is the srcutil.ShortfallSink of a run: a paginated adapter
+// that tolerated an empty-page shortfall reports how many counted rows went
+// unlisted, recording boardFetch.Short without setting BadRows so
+// reconcileBoard folds it with ReconcileShort rather than ReconcileUnreadable.
+func (w *wired) shortfallSink(b sources.Board, short int) {
+	if short <= 0 {
+		return
+	}
+	w.noteBoardFetch(b, boardFetch{Short: short})
+}
+
 // boardFetchOf is the fetch counts the adapters reported for b this run.
 func (w *wired) boardFetchOf(b sources.Board) boardFetch {
 	w.mu.Lock()

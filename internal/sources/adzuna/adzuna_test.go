@@ -266,7 +266,7 @@ func TestKeyOnlyOnTheWire(t *testing.T) {
 	st := Stats{}
 	kd := &keyDoer{inner: d, src: s, id: testID, key: testKey, sec: newSecrets(testID, testKey), st: &st}
 	rec := &recorder{next: kd}
-	rows, _, err := search(context.Background(), rec, "gb", "machine learning", url.Values{}, MaxPostings)
+	rows, _, _, err := search(context.Background(), rec, "gb", "machine learning", url.Values{}, MaxPostings)
 	if err != nil || len(rows) != 70 {
 		t.Fatalf("got %d rows, %v", len(rows), err)
 	}
@@ -1178,4 +1178,148 @@ func TestStoredAdvertKeepsItsLink(t *testing.T) {
 	if fresh[0].URL == first[0].URL {
 		t.Fatal("the test's token did not change the link; it proves nothing")
 	}
+}
+
+// A tolerated empty trailing page on a non-windowed board reports
+// target - len(out) to the context shortfall sink (summed across terms), while
+// windowed boards (max_days_old), full listings, and failed listings invoke
+// nothing.
+func TestShortfallSinkReportsToleratedMissingRows(t *testing.T) {
+	t.Run("single term tolerated shortfall", func(t *testing.T) {
+		pages := [][]byte{
+			pageBody(60, rowsOf(0, 50)),
+			pageBody(59, rowsOf(51, 60)),
+			pageBody(59, nil),
+		}
+		i := 0
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			wire(t, r)
+			i++
+			return srctest.Reply{Status: 200, Body: pages[i-1]}, true
+		})
+		var calls, reported int
+		var gotBoard sources.Board
+		ctx := srcutil.WithShortfallSink(context.Background(), func(b sources.Board, short int) {
+			calls++
+			gotBoard = b
+			reported += short
+		})
+		got, err := newSource(t, d, Options{}).List(ctx, board)
+		if err != nil || len(got) != 59 {
+			t.Fatalf("got %d postings, err %v; want 59", len(got), err)
+		}
+		if calls != 1 || gotBoard.Token != board.Token || reported != 1 {
+			t.Fatalf("shortfall sink calls=%d board=%+v reported=%d, want 1, %q, 1", calls, gotBoard, reported, board.Token)
+		}
+	})
+
+	t.Run("multi-term shortfalls sum into one report", func(t *testing.T) {
+		b := board
+		b.Search = "alpha"
+		b.Searches = []string{"beta"}
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			_, p, q := wire(t, r)
+			term := q.Get("what")
+			if term == "alpha" {
+				switch p {
+				case 1:
+					return srctest.Reply{Status: 200, Body: pageBody(60, rowsOf(0, 50))}, true
+				case 2:
+					return srctest.Reply{Status: 200, Body: pageBody(59, rowsOf(51, 60))}, true
+				default:
+					return srctest.Reply{Status: 200, Body: pageBody(59, nil)}, true
+				}
+			}
+			// beta: 205 promised, 203 delivered -> 2 short (within shortfall(205)=2).
+			start := (p - 1) * pageSize
+			if start >= 203 {
+				return srctest.Reply{Status: 200, Body: pageBody(203, nil)}, true
+			}
+			end := min(203, start+pageSize)
+			return srctest.Reply{Status: 200, Body: pageBody(205, rowsOf(1000+start, 1000+end))}, true
+		})
+		var calls, reported int
+		ctx := srcutil.WithShortfallSink(context.Background(), func(_ sources.Board, short int) {
+			calls++
+			reported += short
+		})
+		got, err := newSource(t, d, Options{}).List(ctx, b)
+		if err != nil || len(got) != 262 {
+			t.Fatalf("got %d postings, err %v; want 262", len(got), err)
+		}
+		if calls != 1 || reported != 3 {
+			t.Fatalf("shortfall sink calls=%d reported=%d, want 1 and 3", calls, reported)
+		}
+	})
+
+	t.Run("windowed board invokes nothing", func(t *testing.T) {
+		b := board
+		b.Filters = map[string][]string{"max_days_old": {"7"}}
+		pages := [][]byte{
+			pageBody(60, rowsOf(0, 50)),
+			pageBody(59, rowsOf(51, 60)),
+			pageBody(59, nil),
+		}
+		i := 0
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			wire(t, r)
+			i++
+			return srctest.Reply{Status: 200, Body: pages[i-1]}, true
+		})
+		var calls int
+		ctx := srcutil.WithShortfallSink(context.Background(), func(sources.Board, int) { calls++ })
+		var st Stats
+		got, err := newSource(t, d, Options{Report: func(_ sources.Board, s Stats) { st = s }}).List(ctx, b)
+		if err != nil || len(got) != 59 || !st.Windowed {
+			t.Fatalf("got %d postings, err %v, stats %+v; want 59, nil, Windowed=true", len(got), err, st)
+		}
+		if calls != 0 {
+			t.Fatalf("windowed board invoked shortfall sink %d times, want 0", calls)
+		}
+	})
+
+	t.Run("failed listings invoke nothing", func(t *testing.T) {
+		// Past 1% shortfall (2 missing of 60, shortfall(60)=1) -> ErrShape.
+		pages := [][]byte{
+			pageBody(60, rowsOf(0, 50)),
+			pageBody(58, rowsOf(52, 60)),
+			pageBody(58, nil),
+		}
+		i := 0
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			wire(t, r)
+			i++
+			return srctest.Reply{Status: 200, Body: pages[i-1]}, true
+		})
+		var calls int
+		ctx := srcutil.WithShortfallSink(context.Background(), func(sources.Board, int) { calls++ })
+		if _, err := newSource(t, d, Options{}).List(ctx, board); !errors.Is(err, ErrShape) {
+			t.Fatalf("past shortfall: err = %v, want ErrShape", err)
+		}
+		if calls != 0 {
+			t.Fatalf("failed listing (past shortfall) invoked shortfall sink %d times", calls)
+		}
+
+		// Term 1 has a tolerated shortfall, then term 2 pushes union over limit -> ErrTooManyPostings.
+		b := board
+		b.Search = "first"
+		b.Searches = []string{"second"}
+		b.MaxPostings = 70
+		dOver := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			_, p, q := wire(t, r)
+			if q.Get("what") == "first" {
+				if p == 1 {
+					return srctest.Reply{Status: 200, Body: pageBody(50, rowsOf(0, 49))}, true
+				}
+				return srctest.Reply{Status: 200, Body: pageBody(49, nil)}, true
+			}
+			return srctest.Reply{Status: 200, Body: pageBody(30, rowsOf(100, 130))}, true
+		})
+		if _, err := newSource(t, dOver, Options{}).List(ctx, b); !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("over limit: err = %v, want ErrTooManyPostings", err)
+		}
+		if calls != 0 {
+			t.Fatalf("failed listing (over limit) invoked shortfall sink %d times", calls)
+		}
+	})
 }

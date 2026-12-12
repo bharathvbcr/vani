@@ -589,3 +589,143 @@ func TestValidGUIDTrimmedBeforeDedup(t *testing.T) {
 		t.Fatalf("got %d postings, err %v; want 25 distinct", len(got), err)
 	}
 }
+
+// A tolerated empty trailing page reports target - len(out) to the context
+// shortfall sink (summed across terms), while a full listing or a failed
+// listing invokes nothing.
+func TestShortfallSinkReportsToleratedMissingRows(t *testing.T) {
+	rowsRange := func(prefix string, lo, hi int) []string {
+		out := make([]string, 0, hi-lo)
+		for i := lo; i < hi; i++ {
+			out = append(out, row(fmt.Sprintf("%s-%d", prefix, i)))
+		}
+		return out
+	}
+
+	t.Run("single term tolerated shortfall", func(t *testing.T) {
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			p, _ := strconv.Atoi(u.Query().Get("page"))
+			start := (p - 1) * pageSize
+			if start >= 203 {
+				return srctest.Reply{Status: 200, Body: []byte(page(203, nil))}, true
+			}
+			end := min(203, start+pageSize)
+			total := 205
+			if p > 1 {
+				total = 203
+			}
+			return srctest.Reply{Status: 200, Body: []byte(page(total, rowsRange("s", start, end)))}, true
+		})
+		var calls, reported int
+		var gotBoard sources.Board
+		ctx := srcutil.WithShortfallSink(context.Background(), func(b sources.Board, short int) {
+			calls++
+			gotBoard = b
+			reported += short
+		})
+		got, err := withDoer(d).List(ctx, board)
+		if err != nil || len(got) != 203 {
+			t.Fatalf("got %d postings, err %v; want 203", len(got), err)
+		}
+		if calls != 1 || gotBoard.Token != board.Token || reported != 2 {
+			t.Fatalf("shortfall sink calls=%d board=%+v reported=%d, want 1, %q, 2", calls, gotBoard, reported, board.Token)
+		}
+	})
+
+	t.Run("multi-term shortfalls sum into one report", func(t *testing.T) {
+		b := board
+		b.Search = "alpha"
+		b.Searches = []string{"beta"}
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			term := u.Query().Get("q")
+			p, _ := strconv.Atoi(u.Query().Get("page"))
+			listed := 24 // page 1 promises 25 -> 1 short
+			total := 25
+			if term == "beta" {
+				listed = 203 // page 1 promises 205 -> 2 short
+				total = 205
+			}
+			start := (p - 1) * pageSize
+			if start >= listed {
+				return srctest.Reply{Status: 200, Body: []byte(page(listed, nil))}, true
+			}
+			end := min(listed, start+pageSize)
+			return srctest.Reply{Status: 200, Body: []byte(page(total, rowsRange(term, start, end)))}, true
+		})
+		var calls, reported int
+		ctx := srcutil.WithShortfallSink(context.Background(), func(_ sources.Board, short int) {
+			calls++
+			reported += short
+		})
+		got, err := withDoer(d).List(ctx, b)
+		if err != nil || len(got) != 227 {
+			t.Fatalf("got %d postings, err %v; want 227", len(got), err)
+		}
+		if calls != 1 || reported != 3 {
+			t.Fatalf("shortfall sink calls=%d reported=%d, want 1 and 3", calls, reported)
+		}
+	})
+
+	t.Run("full listing invokes nothing", func(t *testing.T) {
+		d := pager(t, func(string) int { return 45 }, func(_ string, i int) string { return row(strconv.Itoa(i)) })
+		var calls int
+		ctx := srcutil.WithShortfallSink(context.Background(), func(sources.Board, int) { calls++ })
+		if got, err := withDoer(d).List(ctx, board); err != nil || len(got) != 45 {
+			t.Fatalf("got %d postings, err %v; want 45", len(got), err)
+		}
+		if calls != 0 {
+			t.Fatalf("full listing invoked shortfall sink %d times", calls)
+		}
+	})
+
+	t.Run("failed listings invoke nothing", func(t *testing.T) {
+		// Past 1% shortfall -> ErrShape.
+		dShort := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			p, _ := strconv.Atoi(u.Query().Get("page"))
+			start := (p - 1) * pageSize
+			if start >= 202 {
+				return srctest.Reply{Status: 200, Body: []byte(page(202, nil))}, true
+			}
+			end := min(202, start+pageSize)
+			return srctest.Reply{Status: 200, Body: []byte(page(205, rowsRange("f", start, end)))}, true
+		})
+		var calls int
+		ctx := srcutil.WithShortfallSink(context.Background(), func(sources.Board, int) { calls++ })
+		if _, err := withDoer(dShort).List(ctx, board); !errors.Is(err, ErrShape) {
+			t.Fatalf("past shortfall: err = %v, want ErrShape", err)
+		}
+		if calls != 0 {
+			t.Fatalf("failed listing (past shortfall) invoked shortfall sink %d times", calls)
+		}
+
+		// Term 1 has a tolerated shortfall, then term 2 pushes union over limit -> ErrTooManyPostings.
+		b := board
+		b.Search = "first"
+		b.Searches = []string{"second"}
+		b.MaxPostings = 30
+		dOver := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			term := u.Query().Get("q")
+			p, _ := strconv.Atoi(u.Query().Get("page"))
+			if term == "first" {
+				if p == 1 {
+					return srctest.Reply{Status: 200, Body: []byte(page(20, rowsRange("a", 0, 19)))}, true
+				}
+				return srctest.Reply{Status: 200, Body: []byte(page(19, nil))}, true
+			}
+			if p == 1 {
+				return srctest.Reply{Status: 200, Body: []byte(page(15, rowsRange("b", 0, 15)))}, true
+			}
+			return srctest.Reply{}, false
+		})
+		if _, err := withDoer(dOver).List(ctx, b); !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("over limit: err = %v, want ErrTooManyPostings", err)
+		}
+		if calls != 0 {
+			t.Fatalf("failed listing (over limit) invoked shortfall sink %d times", calls)
+		}
+	})
+}

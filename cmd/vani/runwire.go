@@ -705,8 +705,11 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		})
 	})
 	// A row an adapter cannot read is skipped and counted as a shortfall,
-	// which reconcileBoard folds as a short listing (badrows.go).
+	// which reconcileBoard folds as a short listing (badrows.go). Paginated
+	// adapters that tolerate an empty-page shortfall report it via
+	// WithShortfallSink (shortreconcile.go), without setting BadRows.
 	ctx = srcutil.WithBadRowSink(ctx, w.badRowSink)
+	ctx = srcutil.WithShortfallSink(ctx, w.shortfallSink)
 	health := openBoardHealth(w.stateDir, w.warnf) // reporting only: nothing below reads it back into reconcile
 	boards, err := listBoards(ctx, w.cfg.Watchlist, srcs, pageErr, reconcile, w.warnf, filepath.Join(w.stateDir, "hosts", "cooldown.json"))
 	// Every board the listing finished feeds health, whether or not the run

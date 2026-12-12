@@ -293,12 +293,14 @@ func (s *source) list(ctx context.Context, kd *keyDoer, b sources.Board, terms [
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
 	rows := srcutil.NewRows(ctx, b, 0)
+	var short int
 	for _, term := range terms {
-		got, count, err := search(ctx, kd, b.Token, term, params, limit)
+		got, count, missed, err := search(ctx, kd, b.Token, term, params, limit)
 		st.Matched += count
 		if err != nil {
 			return nil, fmt.Errorf("adzuna %q: search %q: %w", b.Token, term, kd.explain(err))
 		}
+		short += missed
 		rows.Add(len(got))
 		for _, r := range got {
 			p, err := r.posting(b, seen, kd.sec)
@@ -325,6 +327,12 @@ func (s *source) list(ctx context.Context, kd *keyDoer, b sources.Board, terms [
 	}
 	if err := rows.Done(); err != nil {
 		return nil, fmt.Errorf("adzuna %q: %w", b.Token, err)
+	}
+	// A windowed listing (max_days_old) is incomplete by design and folded via
+	// ReconcileWindow; only non-windowed boards report pagination shortfalls so
+	// windowed boards stay silent and free of shortfall warnings.
+	if !st.Windowed {
+		srcutil.ReportShortfall(ctx, b, short)
 	}
 	return out, nil
 }
@@ -559,7 +567,7 @@ type row struct {
 // pages end: a hundredth, at least one (an advert withdrawn mid-walk).
 func shortfall(count int) int { return max(1, count/100) }
 
-func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int) ([]row, int, error) {
+func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int) ([]row, int, int, error) {
 	var out []row
 	ids := map[string]bool{}
 	matched := 0
@@ -572,24 +580,24 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 	maxPages := limit/pageSize + 3
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
-			return nil, matched, err
+			return nil, matched, 0, err
 		}
 		var resp response
 		if err := srcutil.GetJSON(ctx, d, pageURL(country, term, params, page), &resp); err != nil {
-			return nil, matched, err
+			return nil, matched, 0, err
 		}
 		if resp.Exception != "" {
-			return nil, matched, exceptionError(resp.Exception)
+			return nil, matched, 0, exceptionError(resp.Exception)
 		}
 		if resp.Count == nil || *resp.Count < 0 || resp.Results == nil {
-			return nil, matched, fmt.Errorf("%w: page %d has no count or results list", ErrShape, page)
+			return nil, matched, 0, fmt.Errorf("%w: page %d has no count or results list", ErrShape, page)
 		}
 		count := *resp.Count
 		if page == 1 {
 			matched = count
 		}
 		if count > limit {
-			return nil, matched, fmt.Errorf("%w: search matches %d postings, over the %d limit; narrow it with where, max_days_old or category",
+			return nil, matched, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; narrow it with where, max_days_old or category",
 				srcutil.ErrTooManyPostings, count, limit)
 		}
 		added := 0
@@ -606,24 +614,24 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 		}
 		if page == 1 {
 			if err := srcutil.TotalCoversRows(count, len(out)); err != nil {
-				return nil, matched, fmt.Errorf("%w: %w", ErrShape, err)
+				return nil, matched, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
 		target := max(matched, count)
 		if len(out) >= target {
-			return out, matched, nil
+			return out, matched, 0, nil
 		}
 		if len(resp.Results) == 0 {
 			if target-len(out) <= shortfall(target) {
-				return out, matched, nil
+				return out, matched, target - len(out), nil
 			}
-			return nil, matched, fmt.Errorf("%w: the search counts %d postings and its pages ended after %d", ErrShape, target, len(out))
+			return nil, matched, 0, fmt.Errorf("%w: the search counts %d postings and its pages ended after %d", ErrShape, target, len(out))
 		}
 		if added == 0 {
 			continue // a page of repeats only: the listing shifted under the walk
 		}
 	}
-	return nil, matched, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
+	return nil, matched, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
 }
 
 var idRE = regexp.MustCompile(`^[0-9]{1,20}$`)
