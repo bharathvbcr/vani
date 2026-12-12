@@ -18,6 +18,7 @@ import { carryMatches, observeRoots, runRounds, waitForQuiet } from "../src/roun
 import { type SimilarRequest, matchAll, settleBySimilarity } from "../src/similar";
 import type { ResumeFetch } from "../src/resume";
 import { panel } from "../src/pageui";
+import { detectPortal } from "../src/portal";
 
 const lines: string[] = [];
 let failed = 0;
@@ -2020,7 +2021,16 @@ async function fillOwnTrustedEvents(): Promise<void> {
       let done = false;
       const pass = fillAll(scanForm(box).refs, saved, host, { overwrite: true }).then(o => { done = true; return o; });
       if (phase === "while the pass runs") {
-        for (let i = 0; i < 400 && !cb.checked && !done; i++) await new Promise(r => setTimeout(r, 5));
+        await new Promise<void>(resolve => {
+          if (cb.checked || done) { resolve(); return; }
+          const onChange = () => resolve();
+          cb.addEventListener("change", onChange, { once: true });
+          const poll = () => {
+            if (cb.checked || done) { cb.removeEventListener("change", onChange); resolve(); return; }
+            setTimeout(poll, 5);
+          };
+          setTimeout(poll, 5);
+        });
         const during = !done;
         await t.flush("route change");
         check(`fill's trusted events (${phase}): the capture ran inside the pass, after its click`, during && cb.checked, JSON.stringify({ during, checked: cb.checked }));
@@ -2080,6 +2090,8 @@ async function platformAgnosticUploadWidgets(): Promise<void> {
       check("upload widgets (Greenhouse hidden): attachResume attaches PDF and outlines visible group",
         inp.files?.length === 1 && out.some(o => o.label === "Resume/CV" && o.filled) && group?.getAttribute("data-vani-fill") === "review",
         `${inp.files?.length} ${group?.getAttribute("data-vani-fill")}`);
+      inp.files = new DataTransfer().files;
+      noteFileChange({ target: inp, isTrusted: true } as unknown as Event);
     } else {
       check("upload widgets (Greenhouse): iframe loaded", false);
     }
@@ -2457,6 +2469,230 @@ async function ariaPressedGrouping(): Promise<void> {
       refs.map(r => `${r.widget}:${r.info.label}`).join(" | "));
   } finally {
     box.remove();
+function makePortalBasicsBank(): Bank {
+  return mergeCapture(emptyBank(), basicsFields({
+    first: "Test",
+    last: "Applicant",
+    email: "applicant@example.invalid",
+    phone: "+1 555 555 0100",
+    city: "Testville",
+    country: "United States",
+    linkedin: "https://www.linkedin.com/in/test-applicant",
+    github: "https://github.com/test-applicant",
+    website: "https://example.invalid",
+    "visa-sponsorship": "No",
+    "open-to-relocation": "Yes",
+  }), BASICS_HOST, NOW()).bank;
+}
+
+function makeFixtureResumeSource(): () => Promise<ResumeFetch> {
+  const pdf = new TextEncoder().encode("%PDF-1.4\n%neutral portal fixture pdf\n%%EOF\n");
+  return async () => ({ ok: true, name: "Resume_Test.pdf", bytes: pdf, pickedAt: "2026-12-11T12:00:00Z" });
+}
+
+async function loadFixtureFrame(relPath: string): Promise<{ frame: HTMLIFrameElement; doc: Document | null }> {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "width:960px;height:700px";
+  const loaded = frameLoaded(frame);
+  frame.src = relPath;
+  document.body.append(frame);
+  await loaded;
+  return { frame, doc: loadedDocument(frame) };
+}
+
+async function leverFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixtures/lever-acme-2026-12.html");
+  if (!doc) {
+    check("lever fixture: iframe document loaded", false, "no document");
+    frame.remove();
+    return;
+  }
+  try {
+    const portal = detectPortal(doc, "https://jobs.lever.co/acme/1234/apply");
+    check("lever fixture: detectPortal identifies Lever apply form",
+      portal.id === "lever" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("lever fixture: scanForm discovers all 13 form fields with labels",
+      refs.length === 13 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    await fillAll(refs, makePortalBasicsBank(), "jobs.lever.co", { resume: makeFixtureResumeSource() });
+    const resume = doc.getElementById("resume-upload-input") as HTMLInputElement;
+    const fn = doc.getElementById("lever-first-name") as HTMLInputElement;
+    const ln = doc.getElementById("lever-last-name") as HTMLInputElement;
+    const em = doc.getElementById("lever-email") as HTMLInputElement;
+    const li = doc.getElementById("lever-linkedin") as HTMLInputElement;
+    const gh = doc.getElementById("lever-github") as HTMLInputElement;
+    const reloc = doc.getElementById("lever-relocate") as HTMLSelectElement;
+    const sponsNo = doc.querySelector<HTMLInputElement>("input[name='cards[spons][field0]'][value='No']");
+    const why = doc.getElementById("lever-why") as HTMLTextAreaElement;
+    const gender = doc.getElementById("lever-gender") as HTMLSelectElement;
+
+    check("lever fixture: fillAll populates contact, links, work-auth, and attaches resume",
+      fn.value === "Test" && ln.value === "Applicant" && em.value === "applicant@example.invalid" &&
+      li.value === "https://www.linkedin.com/in/test-applicant" && gh.value === "https://github.com/test-applicant" &&
+      reloc.value === "Yes" && sponsNo?.checked === true && resume.files?.length === 1,
+      JSON.stringify({ fn: fn.value, ln: ln.value, em: em.value, li: li.value, gh: gh.value, reloc: reloc.value, sponsNo: sponsNo?.checked, files: resume.files?.length }));
+    check("lever fixture: motivation essay and self-ID stay untouched",
+      why.value === "" && gender.value === "", JSON.stringify({ why: why.value, gender: gender.value }));
+    check("lever fixture: auditForm clears unattached_file after resume attach",
+      auditForm(refs).missed.filter(m => m.reason === "unattached_file").length === 0);
+  } finally {
+    clearMarks(doc);
+    frame.remove();
+  }
+}
+
+async function ashbyFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixtures/ashby-acme-2026-12.html");
+  if (!doc) {
+    check("ashby fixture: iframe document loaded", false, "no document");
+    frame.remove();
+    return;
+  }
+  try {
+    // Lightweight widget stubs for Ashby's React combobox and ARIA radiogroup.
+    const combo = doc.getElementById("ashby-country") as HTMLInputElement;
+    const list = doc.getElementById("ashby-country-list") as HTMLElement;
+    const singleVal = doc.getElementById("ashby-country-value") as HTMLElement;
+    const countries = ["United States", "Canada", "United Kingdom"];
+    const renderOptions = (query: string) => {
+      list.innerHTML = "";
+      for (const c of countries.filter(x => x.toLowerCase().includes(query.toLowerCase()))) {
+        const opt = doc.createElement("div");
+        opt.setAttribute("role", "option");
+        opt.textContent = c;
+        opt.addEventListener("click", () => {
+          singleVal.textContent = c;
+          combo.value = "";
+          combo.setAttribute("aria-expanded", "false");
+          list.hidden = true;
+        });
+        list.append(opt);
+      }
+      list.hidden = false;
+      combo.setAttribute("aria-expanded", "true");
+    };
+    combo.addEventListener("focus", () => renderOptions(combo.value));
+    combo.addEventListener("click", () => renderOptions(combo.value));
+    combo.addEventListener("input", () => renderOptions(combo.value));
+    for (const radio of Array.from(doc.querySelectorAll<HTMLElement>("[role=radiogroup] [role=radio]"))) {
+      radio.addEventListener("click", () => {
+        const group = radio.closest("[role=radiogroup]");
+        group?.querySelectorAll("[role=radio]").forEach(r => r.setAttribute("aria-checked", "false"));
+        radio.setAttribute("aria-checked", "true");
+      });
+    }
+
+    const portal = detectPortal(doc, "https://jobs.ashbyhq.com/acme/1234/application");
+    check("ashby fixture: detectPortal identifies Ashby apply form",
+      portal.id === "ashby" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("ashby fixture: scanForm discovers all fields with clean labels",
+      refs.length >= 10 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    await fillAll(refs, makePortalBasicsBank(), "jobs.ashbyhq.com", { resume: makeFixtureResumeSource() });
+    const autofill = doc.getElementById("ashby-autofill") as HTMLInputElement;
+    const resume = doc.getElementById("_systemfield_resume") as HTMLInputElement;
+    const fn = doc.getElementById("_systemfield_first_name") as HTMLInputElement;
+    const ln = doc.getElementById("_systemfield_last_name") as HTMLInputElement;
+    const em = doc.getElementById("_systemfield_email") as HTMLInputElement;
+    const li = doc.getElementById("ashby-linkedin") as HTMLInputElement;
+    const sponsNo = Array.from(doc.querySelectorAll<HTMLElement>("[role=radiogroup] [role=radio]")).find(r => r.textContent?.trim() === "No");
+    const why = doc.getElementById("ashby-why") as HTMLTextAreaElement;
+    const gender = doc.getElementById("ashby-gender") as HTMLSelectElement;
+
+    check("ashby fixture: fillAll populates contact, combobox, ARIA radiogroup, and real resume",
+      fn.value === "Test" && ln.value === "Applicant" && em.value === "applicant@example.invalid" &&
+      li.value === "https://www.linkedin.com/in/test-applicant" && singleVal.textContent === "United States" &&
+      sponsNo?.getAttribute("aria-checked") === "true" && resume.files?.length === 1,
+      JSON.stringify({ fn: fn.value, ln: ln.value, em: em.value, country: singleVal.textContent, sponsNo: sponsNo?.getAttribute("aria-checked"), files: resume.files?.length }));
+    check("ashby fixture: autofill-from-resume dropzone is never given the resume",
+      autofill.files?.length === 0, `autofill files=${autofill.files?.length}`);
+    check("ashby fixture: motivation essay and self-ID stay untouched",
+      why.value === "" && gender.value === "", JSON.stringify({ why: why.value, gender: gender.value }));
+  } finally {
+    clearMarks(doc);
+    frame.remove();
+  }
+}
+
+async function icimsFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixtures/icims-acme-2026-12.html");
+  if (!doc) {
+    check("icims fixture: iframe document loaded", false, "no document");
+    frame.remove();
+    return;
+  }
+  try {
+    const portal = detectPortal(doc, "https://careers-acme.icims.com/jobs/1234/candidate");
+    check("icims fixture: detectPortal identifies iCIMS candidate form",
+      portal.id === "icims" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("icims fixture: scanForm discovers all 10 form fields with labels",
+      refs.length === 10 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    await fillAll(refs, makePortalBasicsBank(), "careers-acme.icims.com", { resume: makeFixtureResumeSource() });
+    const resume = doc.getElementById("icims_resume") as HTMLInputElement;
+    const fn = doc.getElementById("rcf_first_name") as HTMLInputElement;
+    const ln = doc.getElementById("rcf_last_name") as HTMLInputElement;
+    const em = doc.getElementById("rcf_email") as HTMLInputElement;
+    const city = doc.getElementById("rcf_city") as HTMLInputElement;
+    const spons = doc.getElementById("rcf_spons") as HTMLSelectElement;
+    const reloc = doc.getElementById("rcf_reloc") as HTMLSelectElement;
+    const why = doc.getElementById("rcf_why") as HTMLTextAreaElement;
+
+    check("icims fixture: fillAll populates contact, city, work-auth, and attaches resume",
+      fn.value === "Test" && ln.value === "Applicant" && em.value === "applicant@example.invalid" &&
+      city.value === "Testville" && spons.value === "No" && reloc.value === "Yes" && resume.files?.length === 1,
+      JSON.stringify({ fn: fn.value, ln: ln.value, em: em.value, city: city.value, spons: spons.value, reloc: reloc.value, files: resume.files?.length }));
+    check("icims fixture: motivation essay stays untouched", why.value === "", why.value);
+  } finally {
+    clearMarks(doc);
+    frame.remove();
+  }
+}
+
+async function successFactorsFixture(): Promise<void> {
+  const { frame, doc } = await loadFixtureFrame("fixtures/successfactors-acme-2026-12.html");
+  if (!doc) {
+    check("successfactors fixture: iframe document loaded", false, "no document");
+    frame.remove();
+    return;
+  }
+  try {
+    const portal = detectPortal(doc, "https://career4.successfactors.com/career?career_ns=job_application&career_job_req_id=9001");
+    check("successfactors fixture: detectPortal identifies SAP SuccessFactors apply form",
+      portal.id === "successfactors" && portal.isATS && !portal.isJobBoard, JSON.stringify(portal));
+
+    const refs = scanForm(doc).refs;
+    const labels = refs.map(r => r.info.label);
+    check("successfactors fixture: scanForm discovers all 10 form fields with labels",
+      refs.length === 10 && !labels.includes(""), `${refs.length}: ${labels.join(" | ")}`);
+
+    await fillAll(refs, makePortalBasicsBank(), "career4.successfactors.com", { resume: makeFixtureResumeSource() });
+    const resume = doc.getElementById("sf_resume") as HTMLInputElement;
+    const fn = doc.getElementById("sf_first_name") as HTMLInputElement;
+    const ln = doc.getElementById("sf_last_name") as HTMLInputElement;
+    const em = doc.getElementById("sf_email") as HTMLInputElement;
+    const country = doc.getElementById("sf_country") as HTMLSelectElement;
+    const sponsNo = doc.querySelector<HTMLInputElement>("input[name='sponsorship'][value='No']");
+    const reloc = doc.getElementById("sf_reloc") as HTMLSelectElement;
+    const why = doc.getElementById("sf_why") as HTMLTextAreaElement;
+
+    check("successfactors fixture: fillAll populates profile, country, work-auth, and attaches resume",
+      fn.value === "Test" && ln.value === "Applicant" && em.value === "applicant@example.invalid" &&
+      country.value === "United States" && sponsNo?.checked === true && reloc.value === "Yes" && resume.files?.length === 1,
+      JSON.stringify({ fn: fn.value, ln: ln.value, em: em.value, country: country.value, sponsNo: sponsNo?.checked, reloc: reloc.value, files: resume.files?.length }));
+    check("successfactors fixture: motivation essay stays untouched", why.value === "", why.value);
+  } finally {
+    clearMarks(doc);
+    frame.remove();
   }
 }
 
@@ -2502,6 +2738,10 @@ async function main(): Promise<void> {
     ["platform-agnostic upload widgets", platformAgnosticUploadWidgets],
     ["aria-pressed buttons", ariaPressedButtons],
     ["aria-pressed grouping", ariaPressedGrouping],
+    ["lever fixture", leverFixture],
+    ["ashby fixture", ashbyFixture],
+    ["icims fixture", icimsFixture],
+    ["successfactors fixture", successFactorsFixture],
   ] as const) {
     try { await fn(); } catch (e) { check(`${name} crashed`, false, e instanceof Error ? `${e.message}\n${e.stack}` : String(e)); }
   }
