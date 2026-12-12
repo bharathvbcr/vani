@@ -218,6 +218,12 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 				if ferr := rows.Bad(err); ferr != nil {
 					return nil, ferr
 				}
+				// Every posting a bot wall: the board read nothing, so it
+				// fails rather than listing empty (MaxGone(1) is 1), as
+				// DetailStep fails a step whose every row is bad.
+				if rows.Skipped() == len(urls) {
+					return nil, err
+				}
 				continue
 			}
 			return nil, err
