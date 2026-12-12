@@ -60,13 +60,16 @@ var sourceATS = []sourceRow{
 	{"hirehive", posting.HireHive, false},
 	{"hibob", posting.HiBob, false},
 	{"manatal", posting.Manatal, false},
+	{"radancy", posting.TalentBrew, false},
+	{"himalayas", posting.Himalayas, false},
 }
 
 // searchesBoard is true for the ATSs whose board takes the search that found
-// it: a Workday or Oracle HCM company board lists every role the company has
-// unless told to narrow, and the whole company is rarely what a discovery
-// search was after.
-func searchesBoard(a posting.ATS) bool { return a == posting.Workday || a == posting.OracleHCM }
+// it: a Workday, Oracle HCM or Himalayas board needs a search term to stay
+// bounded (and Himalayas requires one in config.ValidBoard).
+func searchesBoard(a posting.ATS) bool {
+	return a == posting.Workday || a == posting.OracleHCM || a == posting.Himalayas
+}
 
 // Why a result's board could not be named. Each is a stable phrase the CLI
 // prints and tests match.
@@ -147,11 +150,15 @@ func Boards(jobs []Job, search string) Candidates {
 	var out Candidates
 	for _, k := range keys {
 		a := boards[k]
-		a.board.Company = a.board.Token
-		best := 0
-		for _, n := range a.order {
-			if a.names[n] > best {
-				best, a.board.Company = a.names[n], n
+		if a.board.ATS == posting.Himalayas {
+			a.board.Company = "Himalayas"
+		} else {
+			a.board.Company = a.board.Token
+			best := 0
+			for _, n := range a.order {
+				if a.names[n] > best {
+					best, a.board.Company = a.names[n], n
+				}
 			}
 		}
 		out.Boards = append(out.Boards, Candidate{Board: a.board, Postings: a.postings})

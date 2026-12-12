@@ -3,11 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
@@ -90,7 +92,7 @@ func (e *env) watchlistAdd(args []string) error {
 		filters[k] = append(filters[k], v)
 		return nil
 	})
-	pageURL := fs.String("url", "", "https URL (pg: the careers listing page; av: the portal's listing page, e.g. https://careers.twosigma.com/careers/OpenRoles; fd: the XML job feed)")
+	pageURL := fs.String("url", "", "https URL (without --ats: derive board fields from a career/posting URL; with --ats pg: careers listing page; av: portal listing page, e.g. https://careers.twosigma.com/careers/OpenRoles; fd: XML job feed)")
 	linkPattern := fs.String("link-pattern", "", "regexp a posting link must match (pg only)")
 	nextPattern := fs.String("next-pattern", "", "regexp a next-page link must match to walk multiple listing pages (pg only)")
 	scrollSteps := fs.Int("scroll-steps", 0, fmt.Sprintf("scroll steps on the listing page to surface dynamic links, 0..%d (pg only)", sources.MaxPageScrollSteps))
@@ -107,25 +109,59 @@ func (e *env) watchlistAdd(args []string) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	if *ats == "" || *token == "" || *company == "" {
-		return usagef("watchlist add: --ats, --token and --company are required")
-	}
-	b := sources.Board{
-		ATS:          posting.ATS(*ats),
-		Token:        *token,
-		Company:      *company,
-		Region:       *region,
-		BoardName:    *boardName,
-		Host:         *host,
-		URL:          *pageURL,
-		LinkPattern:  *linkPattern,
-		NextPattern:  *nextPattern,
-		ScrollSteps:  *scrollSteps,
-		WaitSelector: *waitSelector,
-		Filters:      filters,
-		MaxPostings:  *maxPostings,
-		Domain:       *domain,
-		Icon:         *icon,
+	var b sources.Board
+	if *ats == "" && *pageURL != "" {
+		derived, err := boardFromCLIURL(*pageURL)
+		if err != nil {
+			return usagef("watchlist add: %v", err)
+		}
+		b = derived
+		if *token != "" {
+			b.Token = *token
+		}
+		if *company != "" {
+			b.Company = *company
+		} else {
+			b.Company = defaultBoardCompany(b)
+		}
+		if *region != "" {
+			b.Region = *region
+		}
+		if *boardName != "" {
+			b.BoardName = *boardName
+		}
+		if *host != "" {
+			b.Host = *host
+		}
+		b.LinkPattern = *linkPattern
+		b.NextPattern = *nextPattern
+		b.ScrollSteps = *scrollSteps
+		b.WaitSelector = *waitSelector
+		b.Filters = filters
+		b.MaxPostings = *maxPostings
+		b.Domain = *domain
+		b.Icon = *icon
+	} else {
+		if *ats == "" || *token == "" || *company == "" {
+			return usagef("watchlist add: --ats, --token and --company (or --url) are required")
+		}
+		b = sources.Board{
+			ATS:          posting.ATS(*ats),
+			Token:        *token,
+			Company:      *company,
+			Region:       *region,
+			BoardName:    *boardName,
+			Host:         *host,
+			URL:          *pageURL,
+			LinkPattern:  *linkPattern,
+			NextPattern:  *nextPattern,
+			ScrollSteps:  *scrollSteps,
+			WaitSelector: *waitSelector,
+			Filters:      filters,
+			MaxPostings:  *maxPostings,
+			Domain:       *domain,
+			Icon:         *icon,
+		}
 	}
 	if *extractTitle != "" || *extractDesc != "" || *extractLoc != "" || *extractCompany != "" {
 		b.Extract = &sources.PageExtract{
@@ -139,7 +175,9 @@ func (e *env) watchlistAdd(args []string) error {
 	case 0:
 	case 1:
 		b.Search = searches[0]
+		b.Searches = nil
 	default:
+		b.Search = ""
 		b.Searches = searches
 	}
 	if err := config.ValidBoard(b); err != nil { // before the config is read: a bad flag is a usage error
@@ -156,6 +194,84 @@ func (e *env) watchlistAdd(args []string) error {
 		return fmt.Errorf("%w\n(use --allow-host to add the board's API host to allowed_hosts)", err)
 	}
 	return e.reply(*asJSON, boardReply{boardJSON(b)}, nil, func() { fmt.Fprintf(e.stdout, "added %s/%s (%s)\n", b.ATS, b.Token, b.Company) })
+}
+
+// maxCLIURLLen bounds the --url input accepted by `watchlist add`.
+const maxCLIURLLen = 2048
+
+// boardFromCLIURL validates an untrusted career or posting URL from `--url`
+// and derives a board via sources.BoardFromURL with no network calls.
+func boardFromCLIURL(raw string) (sources.Board, error) {
+	if strings.ContainsFunc(raw, unicode.IsControl) {
+		return sources.Board{}, errors.New("--url must not contain control characters")
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return sources.Board{}, errors.New("--url must be a non-empty https URL")
+	}
+	if len(s) > maxCLIURLLen {
+		return sources.Board{}, fmt.Errorf("--url exceeds %d bytes", maxCLIURLLen)
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return sources.Board{}, fmt.Errorf("invalid --url: %v", err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return sources.Board{}, fmt.Errorf("--url must use https, got %q", u.Scheme)
+	}
+	if u.Opaque != "" || u.Hostname() == "" {
+		return sources.Board{}, errors.New("--url must include a host")
+	}
+	if u.User != nil {
+		return sources.Board{}, errors.New("--url must not contain userinfo")
+	}
+	if u.Port() != "" {
+		return sources.Board{}, errors.New("--url must not contain a port")
+	}
+	b, known, err := sources.BoardFromURL(u)
+	if !known {
+		return sources.Board{}, fmt.Errorf("unsupported career URL %q: could not recognize a supported ATS (use --ats, --token and --company, or --ats pg for a generic careers page)", s)
+	}
+	if err != nil {
+		return sources.Board{}, err
+	}
+	for _, field := range []string{b.Token, b.BoardName, b.Host, b.Search} {
+		if strings.ContainsFunc(field, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			return sources.Board{}, errors.New("--url contains non-printable characters in derived board fields")
+		}
+	}
+	return b, nil
+}
+
+// defaultBoardCompany returns a sensible display name when `watchlist add --url`
+// is invoked without --company.
+func defaultBoardCompany(b sources.Board) string {
+	switch b.ATS {
+	case posting.Amazon:
+		return "Amazon"
+	case posting.Google:
+		return "Google"
+	case posting.Apple:
+		return "Apple"
+	case posting.IBM:
+		return "IBM"
+	case posting.Meta:
+		return "Meta"
+	case posting.Atlassian:
+		return "Atlassian"
+	case posting.DEShaw:
+		return "D. E. Shaw"
+	case posting.TikTok:
+		return "TikTok"
+	case posting.Himalayas:
+		return "Himalayas"
+	case posting.RemoteOK:
+		return "Remote OK"
+	}
+	if b.BoardName != "" {
+		return b.BoardName
+	}
+	return b.Token
 }
 
 // allowHost adds host to allowed unless it is empty or already there.
