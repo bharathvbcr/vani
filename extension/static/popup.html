@@ -1154,6 +1154,46 @@
     margin-top: 16px;
   }
 
+  /* Contextual inline error banners (modals, answers tab, settings card) */
+  .inline-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s2);
+    padding: var(--s2) var(--s3);
+    margin-bottom: var(--s3);
+    border-radius: var(--radius-sm);
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-border);
+    color: var(--danger-text);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .section-card .inline-error {
+    margin-top: var(--s2);
+    margin-bottom: 0;
+  }
+  .inline-error-text {
+    flex: 1;
+    min-width: 0;
+    word-break: break-word;
+  }
+  .inline-error-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    flex: none;
+  }
+  .inline-error-dismiss {
+    border: none;
+    background: transparent;
+    color: var(--danger-text);
+    padding: 2px 6px;
+  }
+  .inline-error-dismiss:hover:not(:disabled) {
+    background: var(--danger-bg);
+  }
+
   /* Toast Notification */
   .toast {
     position: fixed;
@@ -1555,6 +1595,13 @@
 
   <!-- TAB 3: Saved Answers Bank -->
   <section id="tab-answers" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-answers">
+    <div id="answers-error" class="inline-error" role="alert" hidden>
+      <span id="answers-error-text" class="inline-error-text"></span>
+      <div class="inline-error-actions">
+        <button type="button" id="answers-error-retry" class="sm">Retry</button>
+        <button type="button" id="answers-error-dismiss" class="sm inline-error-dismiss" aria-label="Dismiss error">✕</button>
+      </div>
+    </div>
     <div class="filter-bar">
       <div class="filter-input-wrap">
         <span class="search-icon" aria-hidden="true">🔍</span>
@@ -1620,6 +1667,13 @@
         </div>
         <input type="checkbox" id="selfid" aria-describedby="selfid-desc">
       </div>
+      <div id="settings-error" class="inline-error" role="alert" hidden>
+        <span id="settings-error-text" class="inline-error-text"></span>
+        <div class="inline-error-actions">
+          <button type="button" id="settings-error-retry" class="sm">Retry</button>
+          <button type="button" id="settings-error-dismiss" class="sm inline-error-dismiss" aria-label="Dismiss error">✕</button>
+        </div>
+      </div>
     </div>
 
     <div class="section-card">
@@ -1668,6 +1722,7 @@
         <span id="modal-edit-title">Edit Answer</span>
         <button id="modal-edit-close" type="button" class="sm" aria-label="Close Edit Answer dialog" style="border:none; background:transparent;">✕</button>
       </div>
+      <div id="modal-edit-error" class="inline-error" role="alert" hidden></div>
       <div class="modal-field">
         <label for="edit-key">Question Key</label>
         <input type="text" id="edit-key" readonly style="opacity: 0.7; cursor: not-allowed;">
@@ -1684,7 +1739,7 @@
       </div>
       <div class="modal-actions">
         <button id="modal-edit-cancel" type="button">Cancel</button>
-        <button id="modal-edit-save" type="button" class="primary">Save Changes</button>
+        <button id="modal-edit-save" type="button" class="primary"><span class="lbl">Save Changes</span></button>
       </div>
     </div>
   </dialog>
@@ -1696,6 +1751,7 @@
         <span id="modal-add-title">Add Saved Answer</span>
         <button id="modal-add-close" type="button" class="sm" aria-label="Close Add Saved Answer dialog" style="border:none; background:transparent;">✕</button>
       </div>
+      <div id="modal-add-error" class="inline-error" role="alert" hidden></div>
       <div class="modal-field">
         <label for="add-label">Question or Field Label</label>
         <input type="text" id="add-label" placeholder="e.g. Portfolio Website, Preferred name, Years of experience">
@@ -1712,7 +1768,7 @@
       </div>
       <div class="modal-actions">
         <button id="modal-add-cancel" type="button">Cancel</button>
-        <button id="modal-add-save" type="button" class="primary">Add to Bank</button>
+        <button id="modal-add-save" type="button" class="primary"><span class="lbl">Add to Bank</span></button>
       </div>
     </div>
   </dialog>
