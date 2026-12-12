@@ -112,6 +112,33 @@ describe("Home tab states", () => {
     expect(html).toContain("--accent: #047857;"); // white text on it: 5.5:1
   });
 
+  test("focus-visible styles cover all interactive controls without suppressing outlines", () => {
+    expect(html).not.toMatch(/outline\s*:\s*none/i);
+    const focusRule = /([^{}]*:focus-visible[^{}]*)\{([^}]*)\}/.exec(
+      html.slice(html.indexOf("button:focus-visible, summary:focus-visible"))
+    );
+    expect(focusRule).not.toBeNull();
+    const selectors = focusRule![1]!;
+    const declarations = focusRule![2]!;
+    for (const sel of ["button:focus-visible", "summary:focus-visible", "input:focus-visible", "textarea:focus-visible", "select:focus-visible", "a:focus-visible"]) {
+      expect(selectors).toContain(sel);
+    }
+    expect(declarations).toContain("outline: 2px solid var(--accent-text)");
+    expect(declarations).toContain("outline-offset: 2px");
+  });
+
+  test("focused input borders use high-contrast --accent-text instead of low-contrast --ok", () => {
+    const gridFocus = /\.grid input:focus,\s*\.grid select:focus\s*\{([^}]*)\}/.exec(html);
+    expect(gridFocus).not.toBeNull();
+    expect(gridFocus![1]).toContain("border-color: var(--accent-text)");
+    expect(gridFocus![1]).not.toContain("border-color: var(--ok)");
+
+    const searchFocus = /input\[type=search\]:focus\s*\{([^}]*)\}/.exec(html);
+    expect(searchFocus).not.toBeNull();
+    expect(searchFocus![1]).toContain("border-color: var(--accent-text)");
+    expect(searchFocus![1]).not.toContain("border-color: var(--ok)");
+  });
+
   test("popup markup has no inline onclick (MV3 CSP drops it)", () => {
     expect(html).not.toContain("onclick");
   });
