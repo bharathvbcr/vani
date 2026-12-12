@@ -24,6 +24,9 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // lifecycle, #337 button states) brings it to 501.1 KB, so the content.js ceiling moves to 512 KB. background.js
   // was 128.8 KB on that main; #292's deferred boot (re-inject frames when their host is enabled again) brings it to
   // 130.8 KB, so its ceiling moves to 140 KB.
+  // The ext-visibility lane (#340 shared CSS visibility filter with computed-style checks, #328 committed combobox
+  // values, the LinkedIn hidden-text walk) takes content.js from 496.3 KB (main ef1a0d30) to 502.2 KB: 512 KB keeps
+  // the same ~10 KB headroom.
   "content.js": 512 * KB,
   "popup.js": 182 * KB,
   "background.js": 140 * KB,
