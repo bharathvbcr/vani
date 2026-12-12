@@ -295,7 +295,7 @@ function observeDom(roots: readonly Node[]): (onChange: () => void) => () => voi
  */
 async function coverForThisJob(until?: number): Promise<CoverFetch> {
   try {
-    return parseCoverGet(await askWithin(until, budgetMs => send<unknown>({ type: "coverGet", ...budgetField(budgetMs) })));
+    return parseCoverGet(await askWithin(until, budgetMs => send<unknown>({ type: "coverGet", url: location.href, ...budgetField(budgetMs) })));
   } catch {
     return parseCoverGet({ error: "the extension's background did not answer", code: "background" });
   }
@@ -303,7 +303,7 @@ async function coverForThisJob(until?: number): Promise<CoverFetch> {
 
 async function resumeForThisJob(until?: number): Promise<ResumeFetch> {
   try {
-    return parseResumeGet(await askWithin(until, budgetMs => send<unknown>({ type: "resumeGet", ...budgetField(budgetMs) })));
+    return parseResumeGet(await askWithin(until, budgetMs => send<unknown>({ type: "resumeGet", url: location.href, ...budgetField(budgetMs) })));
   } catch {
     return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
   }
@@ -2411,13 +2411,13 @@ const resumeOffer = createResumeOffer({
   },
   useRecent: async () => {
     try {
-      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent" }));
+      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent", url: location.href }));
     } catch {
       return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
     }
   },
   save: async (name, pdf) => {
-    const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", name, pdf });
+    const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", url: location.href, name, pdf });
     return r?.error ? { error: r.error } : {};
   },
   open: r => openHeldResume(
