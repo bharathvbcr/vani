@@ -148,3 +148,29 @@ func TestAdvancePlanTitleDropRespectsProtect(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvancePlanBypassVisibilityByKind(t *testing.T) {
+	w := &wired{cfg: config.Default()}
+	run := w.advancePlan(kindRun, pipeline.DropPolicy{}, nil)
+	inbox := w.advancePlan(kindInbox, pipeline.DropPolicy{}, nil)
+	drain := w.drainNotesPlan(nil)
+	resc := baseAdvancePlan(kindRescore, 5, 1, nil)
+	rescCov := baseAdvancePlan(kindRescoreCoverage, 5, 1, nil)
+
+	if !resc.BypassVisibility {
+		t.Error("kindRescore must set BypassVisibility: true")
+	}
+	if !rescCov.BypassVisibility {
+		t.Error("kindRescoreCoverage must set BypassVisibility: true")
+	}
+	if run.BypassVisibility || run.Visibility == nil {
+		t.Errorf("kindRun: BypassVisibility=%v Visibility=%v, want false and non-nil", run.BypassVisibility, run.Visibility)
+	}
+	if inbox.BypassVisibility || inbox.Visibility == nil {
+		t.Errorf("kindInbox: BypassVisibility=%v Visibility=%v, want false and non-nil", inbox.BypassVisibility, inbox.Visibility)
+	}
+	if drain.BypassVisibility || drain.Visibility == nil {
+		t.Errorf("drainNotesPlan: BypassVisibility=%v Visibility=%v, want false and non-nil", drain.BypassVisibility, drain.Visibility)
+	}
+}
+

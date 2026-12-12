@@ -109,12 +109,16 @@ type AdvancePlan struct {
 	// Select says which records the phase advances, in place of the
 	// pipeline-status rule (Advanceable). Nil keeps it.
 	Select func(ledger.Record) bool
-	// Visibility gates selected/Advanceable records through IsActiveForSurface.
-	// Records that fail visibility are counted in AdvanceReport.Paused (and
-	// PausedLive / PausedScored) instead of Eligible, and stay open in the
-	// ledger. When nil and Select is nil, default liveness checks (MissedRuns
-	// == 0 and no MassMissedSinceKey) still apply.
+	// Visibility gates selected/Advanceable records through IsActiveForSurface
+	// whenever BypassVisibility is false. Records that fail visibility are
+	// counted in AdvanceReport.Paused (and PausedLive / PausedScored) instead
+	// of Eligible, and stay open in the ledger. When nil, default liveness
+	// checks (MissedRuns == 0 and no MassMissedSinceKey) still apply.
 	Visibility *VisibilityOptions
+	// BypassVisibility explicitly opts out of IsActiveForSurface gating (for
+	// example, offline rescore commands over historical records). Default false
+	// enforces visibility checks for both Select != nil and Select == nil.
+	BypassVisibility bool
 	// Order sorts the selected records in the order they advance, given every
 	// ledger record (it says when each board was first crawled). Nil keeps
 	// ledger order. It only orders (Rule 7): no posting is dropped. It lives
@@ -292,28 +296,25 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			pausedScored++
 		}
 	}
+	var vis VisibilityOptions
+	if plan.Visibility != nil {
+		vis = *plan.Visibility
+	}
 	for _, r := range recs {
+		var selected bool
 		if plan.Select != nil {
-			if plan.Select(r) {
-				if plan.Visibility != nil && !IsActiveForSurface(r, *plan.Visibility) {
-					recordPaused(r)
-					continue
-				}
-				todo = append(todo, r)
-			}
+			selected = plan.Select(r)
+		} else {
+			selected = Advanceable(r)
+		}
+		if !selected {
 			continue
 		}
-		if Advanceable(r) {
-			var vis VisibilityOptions
-			if plan.Visibility != nil {
-				vis = *plan.Visibility
-			}
-			if !IsActiveForSurface(r, vis) {
-				recordPaused(r)
-				continue
-			}
-			todo = append(todo, r)
+		if !plan.BypassVisibility && !IsActiveForSurface(r, vis) {
+			recordPaused(r)
+			continue
 		}
+		todo = append(todo, r)
 	}
 	if plan.Order != nil {
 		plan.Order(todo, recs)
