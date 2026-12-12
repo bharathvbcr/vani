@@ -400,6 +400,34 @@ describe("frame registry", () => {
     await r.add(4, 10);
     expect(await r.list(4)).toEqual([1, 2, 9, 10]);
   });
+
+  test("a failing save followed by a succeeding load never resurrects forgotten tabs", async () => {
+    let persisted: Awaited<ReturnType<FrameStore["load"]>> = {};
+    let failSave = false;
+    const store: FrameStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => {
+        if (failSave) throw new Error("quota");
+        persisted = structuredClone(v);
+      },
+    };
+    const r = createFrameRegistry({ store });
+    await r.add(7, 0, "https://careers.acme.com", "https://careers.acme.com/jobs/42");
+    expect(persisted["7"]?.frames).toEqual([0]);
+
+    // Forget while save fails: persisted still has tab 7, but memory cache removed it.
+    failSave = true;
+    await r.forget(7);
+    expect(await r.list(7)).toEqual([]);
+    expect(await r.pages(7)).toEqual([]);
+
+    // Once save recovers, persisted catches up and tab 7 stays gone.
+    failSave = false;
+    await r.add(8, 2, "https://careers.acme.com", "https://careers.acme.com/jobs/99");
+    expect(persisted["7"]).toBeUndefined();
+    expect(await r.list(7)).toEqual([]);
+    expect(await r.list(8)).toEqual([2]);
+  });
 });
 
 describe("content script replies", () => {

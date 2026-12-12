@@ -191,6 +191,57 @@ describe("jobRow fallback and tab job context cache", () => {
     expect(r.code).toBe("bad_request");
     expect(jobFinds().length).toBe(0);
   });
+
+  test("navigating from a tracked posting to an unrelated same-origin posting clears tabJobContext and returns { row: null }", async () => {
+    const GH_ACME = "https://boards.greenhouse.io/acme/jobs/101";
+    const GH_OTHER = "https://boards.greenhouse.io/otherco/jobs/202";
+    const GH_TRACKED = { ...TRACKED, url: GH_ACME };
+    nativeReply = m => (m.op === "jobFind" && m.url === GH_ACME ? GH_TRACKED : { found: false });
+
+    const sender1 = { tab: { id: 7, url: GH_ACME }, frameId: 0, url: GH_ACME, origin: "https://boards.greenhouse.io" };
+    const r1 = await ask({ type: "jobRow", url: GH_ACME }, sender1) as { repeatApply?: { count: number }; formNote?: string };
+    expect(r1.repeatApply?.count).toBe(2);
+    expect(r1.formNote).toBe("Requires US citizenship.");
+
+    // Simulate top-level tab navigation to another company on the same ATS host.
+    for (const cb of updatedCbs) cb(7, { url: GH_OTHER });
+    await new Promise(r => setTimeout(r, 10));
+
+    const sender2 = { tab: { id: 7, url: GH_OTHER }, frameId: 0, url: GH_OTHER, origin: "https://boards.greenhouse.io" };
+    const r2 = await ask({ type: "jobRow", url: GH_OTHER }, sender2) as { row: unknown; repeatApply?: unknown; formNote?: unknown };
+    expect(r2.row).toBeNull();
+    expect(r2.repeatApply).toBeUndefined();
+    expect(r2.formNote).toBeUndefined();
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown> | undefined)?.["7"]).toBeUndefined();
+  });
+
+  test("a failing chrome.storage.session.set during tabJobContext clear never resurrects cleared entries", async () => {
+    const GH_ACME = "https://boards.greenhouse.io/acme/jobs/101";
+    const GH_APPLY = "https://boards.greenhouse.io/acme/apply/questions";
+    const GH_OTHER = "https://boards.greenhouse.io/otherco/jobs/202";
+    const GH_TRACKED = { ...TRACKED, url: GH_ACME };
+    nativeReply = m => (m.op === "jobFind" && m.url === GH_ACME ? GH_TRACKED : { found: false });
+
+    const sender1 = { tab: { id: 7, url: GH_ACME }, frameId: 0, url: GH_ACME, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "jobRow", url: GH_ACME }, sender1);
+    expect((sessionData["vani.tabJobContext"] as Record<string, unknown>)["7"]).toBeDefined();
+
+    // Fail session.set while tabs.onUpdated invalidates tab 7; sessionData still holds the stale entry.
+    const sessionApi = (g.chrome as { storage: { session: { set: (items: Record<string, unknown>) => Promise<void> } } }).storage.session;
+    const origSet = sessionApi.set;
+    sessionApi.set = async () => { throw new Error("quota"); };
+    try {
+      for (const cb of updatedCbs) cb(7, { url: GH_OTHER });
+      await new Promise(r => setTimeout(r, 10));
+      // Even if a same-board /apply page asks now, the stale sessionData entry must NOT be resurrected.
+      const applySender = { tab: { id: 7, url: GH_APPLY }, frameId: 0, url: GH_APPLY, origin: "https://boards.greenhouse.io" };
+      const r = await ask({ type: "jobRow", url: GH_APPLY }, applySender) as { row: unknown; repeatApply?: unknown };
+      expect(r.row).toBeNull();
+      expect(r.repeatApply).toBeUndefined();
+    } finally {
+      sessionApi.set = origSet;
+    }
+  });
 });
 
 describe("redirect-aware submit tracking", () => {
