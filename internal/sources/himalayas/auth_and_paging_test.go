@@ -38,7 +38,7 @@ func TestNewWithBearerKeyAndReport(t *testing.T) {
 	})
 	var gotStats Stats
 	var reported bool
-	s, err := NewWith(d, Options{
+	s := NewWith(d, Options{
 		Credentials: func(context.Context) (string, error) { return "  " + apiKey + "  ", nil },
 		Report: func(_ sources.Board, st Stats) {
 			reported = true
@@ -46,9 +46,6 @@ func TestNewWithBearerKeyAndReport(t *testing.T) {
 		},
 		Wait: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	got, err := s.List(context.Background(), board)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +59,7 @@ func TestNewWithBearerKeyAndReport(t *testing.T) {
 	if gotReferer != "https://himalayas.app/" {
 		t.Fatalf("Referer = %q, want https://himalayas.app/", gotReferer)
 	}
-	if !reported || !gotStats.Windowed || gotStats.Listed != 1 || gotStats.Requests != 1 || gotStats.Matched != 1 || gotStats.Tolerated != 0 {
+	if !reported || !gotStats.Windowed || gotStats.Listed != 1 || gotStats.Requests != 1 || gotStats.Matched != 1 || gotStats.Short != 0 {
 		t.Fatalf("reported=%v stats=%+v", reported, gotStats)
 	}
 }
@@ -83,13 +80,10 @@ func TestNewWithKeylessWhenCredentialsEmptyOrNil(t *testing.T) {
 					Request:    req,
 				}, nil
 			})
-			s, err := NewWith(d, Options{
+			s := NewWith(d, Options{
 				Credentials: creds,
 				Wait:        func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
 			got, err := s.List(context.Background(), board)
 			if err != nil || len(got) != 1 {
 				t.Fatalf("got %d, err %v", len(got), err)
@@ -114,14 +108,11 @@ func TestMalformedKeyRejectedWithoutLeaking(t *testing.T) {
 				called = true
 				return nil, errors.New("should not be called")
 			})
-			s, err := NewWith(d, Options{
+			s := NewWith(d, Options{
 				Credentials: func(context.Context) (string, error) { return bad, nil },
 				Wait:        func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = s.List(context.Background(), board)
+			_, err := s.List(context.Background(), board)
 			if !errors.Is(err, ErrBadCredentials) {
 				t.Fatalf("err = %v, want ErrBadCredentials", err)
 			}
@@ -187,7 +178,7 @@ func TestKeyScrubbedFromErrorsAndPreserves429(t *testing.T) {
 				Err: errors.New("upstream rejected Bearer " + apiKey + " (" + url.QueryEscape(apiKey) + ")"),
 			}
 		})
-		s, _ := NewWith(d, Options{
+		s := NewWith(d, Options{
 			Credentials: func(context.Context) (string, error) { return apiKey, nil },
 			Wait:        func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		})
@@ -212,7 +203,7 @@ func TestKeyScrubbedFromErrorsAndPreserves429(t *testing.T) {
 				Request:    req,
 			}, nil
 		})
-		s, _ := NewWith(d, Options{
+		s := NewWith(d, Options{
 			Credentials: func(context.Context) (string, error) { return apiKey, nil },
 			Wait:        func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		})
@@ -252,13 +243,10 @@ func TestApproximateTotalCountZeroGrowthNearEnd(t *testing.T) {
 			return srctest.Reply{}, false
 		})
 		var st Stats
-		s, err := NewWith(d, Options{
+		s := NewWith(d, Options{
 			Report: func(_ sources.Board, got Stats) { st = got },
 			Wait:   func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		got, err := s.List(context.Background(), board)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -266,7 +254,7 @@ func TestApproximateTotalCountZeroGrowthNearEnd(t *testing.T) {
 		if len(got) != 24 {
 			t.Fatalf("got %d postings, want 24", len(got))
 		}
-		if !st.Windowed || st.Tolerated != 1 || st.Matched != 25 || st.Listed != 24 || st.Requests != 3 {
+		if !st.Windowed || st.Short != 1 || st.Matched != 25 || st.Listed != 24 || st.Requests != 3 {
 			t.Fatalf("stats = %+v", st)
 		}
 	})
@@ -283,7 +271,7 @@ func TestApproximateTotalCountZeroGrowthNearEnd(t *testing.T) {
 			}
 			return srctest.Reply{}, false
 		})
-		s, _ := NewWith(d, Options{
+		s := NewWith(d, Options{
 			Wait: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		})
 		if _, err := s.List(context.Background(), board); !errors.Is(err, ErrShape) {

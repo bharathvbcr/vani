@@ -200,11 +200,11 @@ func diceFetch(st dice.Stats) boardFetch {
 }
 
 func adzunaFetch(st adzuna.Stats) boardFetch {
-	return boardFetch{Windowed: st.Windowed}
+	return boardFetch{Short: st.Short, Windowed: st.Windowed}
 }
 
 func himalayasFetch(st himalayas.Stats) boardFetch {
-	return boardFetch{Short: st.Tolerated, Windowed: st.Windowed}
+	return boardFetch{Short: st.Short, Windowed: st.Windowed}
 }
 
 func remoteOKFetch(st remoteok.Stats) boardFetch {
@@ -248,7 +248,7 @@ func avatureFetch(st avature.Stats) boardFetch {
 }
 
 func appleFetch(st apple.Stats) boardFetch {
-	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Unanswered: st.Unanswered}
+	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Short: st.Short, Unanswered: st.Unanswered}
 }
 
 func ibmFetch(st ibm.Stats) boardFetch { return boardFetch{Short: st.Short} }

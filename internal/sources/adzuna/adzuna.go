@@ -183,6 +183,10 @@ type Stats struct {
 	// skipped, not counted as unreadable (a job board's agency adverts often
 	// name none, and as bad rows they would fail the board past MaxGone).
 	NoCompany int `json:"no_company,omitempty"`
+	// Short is the adverts the board's searches counted and did not list,
+	// within the allowance that keeps a search (shortfall), summed over its
+	// searches.
+	Short int `json:"short,omitempty"`
 }
 
 // Options configure the source (NewWith).
@@ -295,11 +299,12 @@ func (s *source) list(ctx context.Context, kd *keyDoer, b sources.Board, terms [
 	keys := map[posting.Key]bool{}
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
-		got, count, err := search(ctx, kd, b.Token, term, params, limit)
+		got, count, missed, err := search(ctx, kd, b.Token, term, params, limit)
 		st.Matched += count
 		if err != nil {
 			return nil, fmt.Errorf("adzuna %q: search %q: %w", b.Token, term, kd.explain(err))
 		}
+		st.Short += missed
 		rows.Add(len(got))
 		for _, r := range got {
 			p, err := r.posting(b, seen, kd.sec)
@@ -560,7 +565,7 @@ type row struct {
 // pages end: a hundredth, at least one (an advert withdrawn mid-walk).
 func shortfall(count int) int { return max(1, count/100) }
 
-func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int) ([]row, int, error) {
+func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int) ([]row, int, int, error) {
 	var out []row
 	ids := map[string]bool{}
 	matched := 0
@@ -573,24 +578,24 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 	maxPages := limit/pageSize + 3
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
-			return nil, matched, err
+			return nil, matched, 0, err
 		}
 		var resp response
 		if err := srcutil.GetJSON(ctx, d, pageURL(country, term, params, page), &resp); err != nil {
-			return nil, matched, err
+			return nil, matched, 0, err
 		}
 		if resp.Exception != "" {
-			return nil, matched, exceptionError(resp.Exception)
+			return nil, matched, 0, exceptionError(resp.Exception)
 		}
 		if resp.Count == nil || *resp.Count < 0 || resp.Results == nil {
-			return nil, matched, fmt.Errorf("%w: page %d has no count or results list", ErrShape, page)
+			return nil, matched, 0, fmt.Errorf("%w: page %d has no count or results list", ErrShape, page)
 		}
 		count := *resp.Count
 		if page == 1 {
 			matched = count
 		}
 		if count > limit {
-			return nil, matched, fmt.Errorf("%w: search matches %d postings, over the %d limit; narrow it with where, max_days_old or category",
+			return nil, matched, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; narrow it with where, max_days_old or category",
 				srcutil.ErrTooManyPostings, count, limit)
 		}
 		added := 0
@@ -607,24 +612,24 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 		}
 		if page == 1 {
 			if err := srcutil.TotalCoversRows(count, len(out)); err != nil {
-				return nil, matched, fmt.Errorf("%w: %w", ErrShape, err)
+				return nil, matched, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
 		target := max(matched, count)
 		if len(out) >= target {
-			return out, matched, nil
+			return out, matched, 0, nil
 		}
 		if len(resp.Results) == 0 {
 			if target-len(out) <= shortfall(target) {
-				return out, matched, nil
+				return out, matched, target - len(out), nil
 			}
-			return nil, matched, fmt.Errorf("%w: the search counts %d postings and its pages ended after %d", ErrShape, target, len(out))
+			return nil, matched, 0, fmt.Errorf("%w: the search counts %d postings and its pages ended after %d", ErrShape, target, len(out))
 		}
 		if added == 0 {
 			continue // a page of repeats only: the listing shifted under the walk
 		}
 	}
-	return nil, matched, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
+	return nil, matched, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
 }
 
 var idRE = regexp.MustCompile(`^[0-9]{1,20}$`)

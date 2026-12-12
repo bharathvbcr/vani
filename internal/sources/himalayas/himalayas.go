@@ -108,9 +108,9 @@ type Stats struct {
 	Requests int `json:"requests"`
 	// Matched is the sum of each search's totalCount on its first page.
 	Matched int `json:"matched"`
-	// Tolerated is the rows short of a search's approximate totalCount that
-	// were accepted when paging reached the end.
-	Tolerated int `json:"tolerated,omitempty"`
+	// Short is the rows short of a search's approximate totalCount that were
+	// accepted when paging reached the end, summed over its searches.
+	Short int `json:"short,omitempty"`
 	// Windowed is always true for Himalayas: search counts are approximate and
 	// search results shift between runs, so absent postings are held under the
 	// window rule.
@@ -123,8 +123,8 @@ type Options struct {
 	// before any request. Nil, or an empty key with nil error, sends keyless
 	// requests.
 	Credentials func(ctx context.Context) (string, error)
-	// Report, when set, receives a board's counts once per List that sent a
-	// request, whether the board then succeeded or failed.
+	// Report, when set, receives a listed board's counts; a board that fails
+	// is not reported.
 	Report func(sources.Board, Stats)
 	// Wait spaces requests; nil is srcutil.Sleep. For tests.
 	Wait func(ctx context.Context, d time.Duration) error
@@ -151,25 +151,22 @@ type source struct {
 }
 
 // New returns the Himalayas source, sending keyless requests through d.
-func New(d egress.Doer) sources.Source {
-	s, _ := NewWith(d, Options{})
-	return s
-}
+func New(d egress.Doer) sources.Source { return NewWith(d, Options{}) }
 
 // NewWith returns the Himalayas source configured by o, sending requests through d.
-func NewWith(d egress.Doer, o Options) (sources.Source, error) {
+func NewWith(d egress.Doer, o Options) sources.Source {
 	wait := o.Wait
 	if wait == nil {
 		wait = srcutil.Sleep
 	}
-	return &source{d: d, opt: o, now: time.Now, wait: wait}, nil
+	return &source{d: d, opt: o, now: time.Now, wait: wait}
 }
 
 func (*source) ATS() posting.ATS { return posting.Himalayas }
 
 type response struct {
-	TotalCount *int  `json:"totalCount"`
-	Jobs       []job `json:"jobs"`
+	TotalCount *int                      `json:"totalCount"`
+	Jobs       srcutil.DecodedSlice[job] `json:"jobs"`
 }
 
 type job struct {
@@ -225,25 +222,26 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		doer = &keyDoer{inner: s.d, key: key, sec: sec}
 	}
 	st := Stats{Windowed: true}
-	if s.opt.Report != nil {
-		defer func() {
-			if st.Requests > 0 {
-				s.opt.Report(b, st)
-			}
-		}()
-	}
 	seen := s.now()
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
-		jobs, err := s.search(ctx, doer, pace, term, b.Filters, limit, &st)
+		jobs, missed, err := s.search(ctx, doer, pace, term, b.Filters, limit, &st)
 		if err != nil {
 			return nil, sec.scrub(fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, err))
 		}
+		st.Short += missed
 		rows.Add(len(jobs))
-		for _, j := range jobs {
+		for _, r := range jobs {
+			if r.Err != nil {
+				if ferr := rows.Bad(sec.scrub(r.Err)); ferr != nil {
+					return nil, sec.scrub(fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, ferr))
+				}
+				continue
+			}
+			j := r.Value
 			p, keep, err := j.posting(b, seen)
 			if err != nil {
 				if ferr := rows.Bad(sec.scrub(err)); ferr != nil {
@@ -254,7 +252,6 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			if keep && !keys[p.Key] {
 				keys[p.Key] = true
 				out = append(out, p)
-				st.Listed = len(out)
 			}
 		}
 		if len(out) > limit {
@@ -264,6 +261,10 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	if err := rows.Done(); err != nil {
 		return nil, sec.scrub(fmt.Errorf("himalayas %q: %w", b.Token, err))
+	}
+	st.Listed = len(out)
+	if s.opt.Report != nil {
+		s.opt.Report(b, st)
 	}
 	return out, nil
 }
@@ -299,24 +300,24 @@ func pageURL(term string, filters map[string][]string, page int) string {
 // totalCount still extends it: rows shifted onto a page already read are
 // dropped as repeats once their GUID validates. Because totalCount is
 // approximate, a trailing page that returns zero rows or adds zero new postings
-// within shortfall(target) ends the walk cleanly and records the tolerated
-// shortfall in st.Tolerated; adding nothing further from target is ErrShape.
-func (s *source) search(ctx context.Context, d egress.Doer, pace *srcutil.Pacer, term string, filters map[string][]string, limit int, st *Stats) ([]job, error) {
-	var out []job
+// within shortfall(target) ends the walk cleanly and returns the tolerated
+// shortfall; adding nothing further from target is ErrShape.
+func (s *source) search(ctx context.Context, d egress.Doer, pace *srcutil.Pacer, term string, filters map[string][]string, limit int, st *Stats) ([]srcutil.DecodedRow[job], int, error) {
+	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
 	want := 0 // what page 1 promised
 	maxPages := limit/pageSize + 2
 	for page := 1; page <= maxPages; page++ {
 		if err := pace.Wait(ctx); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		st.Requests++
 		var resp response
 		if err := srcutil.GetJSON(ctx, d, pageURL(term, filters, page), &resp); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if resp.TotalCount == nil || *resp.TotalCount < 0 || resp.Jobs == nil {
-			return nil, fmt.Errorf("%w: page %d has no totalCount or jobs list", ErrShape, page)
+			return nil, 0, fmt.Errorf("%w: page %d has no totalCount or jobs list", ErrShape, page)
 		}
 		total := *resp.TotalCount
 		if page == 1 {
@@ -324,17 +325,19 @@ func (s *source) search(ctx context.Context, d egress.Doer, pace *srcutil.Pacer,
 			st.Matched += total
 		}
 		if total > limit {
-			return nil, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the country, seniority and employment_type filters",
+			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the country, seniority and employment_type filters",
 				srcutil.ErrTooManyPostings, total, limit)
 		}
 		added := 0
 		for _, j := range resp.Jobs {
-			guid := strings.TrimSpace(j.GUID)
-			if guidRE.MatchString(guid) {
-				if ids[guid] {
-					continue // paging shifted under a changing listing
+			if j.Err == nil {
+				guid := strings.TrimSpace(j.Value.GUID)
+				if guidRE.MatchString(guid) {
+					if ids[guid] {
+						continue // paging shifted under a changing listing
+					}
+					ids[guid] = true
 				}
-				ids[guid] = true
 			}
 			out = append(out, j)
 			added++
@@ -342,22 +345,21 @@ func (s *source) search(ctx context.Context, d egress.Doer, pace *srcutil.Pacer,
 		if page == 1 {
 			// A page cannot list more jobs than the search matches.
 			if err := srcutil.TotalCoversRows(total, len(out)); err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrShape, err)
+				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
 		target := max(want, total)
 		if len(out) >= target {
-			return out, nil
+			return out, 0, nil
 		}
 		if (len(resp.Jobs) == 0 || added == 0) && target-len(out) <= shortfall(target) {
-			st.Tolerated += target - len(out)
-			return out, nil
+			return out, target - len(out), nil
 		}
 		if added == 0 {
-			return nil, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, len(out), target)
+			return nil, 0, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, len(out), target)
 		}
 	}
-	return nil, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
+	return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
 }
 
 // posting is the row as a posting. keep is false for a row whose expiryDate
