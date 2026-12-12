@@ -36,3 +36,25 @@ func TestAgencyRequisitionIDsReadsTheWholeRequisitionLabel(t *testing.T) {
 		}
 	}
 }
+
+// Unlabeled tokens count as requisition ids only under a known requisition
+// prefix, separator or not; a technical token such as "TCP-8080" is not one.
+func TestAgencyRequisitionIDsNeedsAKnownPrefixWhenUnlabeled(t *testing.T) {
+	for _, tc := range []struct {
+		desc string
+		want []string
+	}{
+		{"Open TCP-8080 and SKU-123456 on the gateway.", nil},
+		{"Work with ABC_20431 pipelines.", nil},
+		{"Ref JR-12345 when applying.", []string{"jr12345"}},
+		{"Ref JR12345 when applying.", []string{"jr12345"}},
+		{"Ref R-20431 when applying.", []string{"r20431"}},
+		{"Ref REQ_77123 when applying.", []string{"req77123"}},
+		{"Job Code: TCP-8080 for this role.", []string{"tcp8080"}},
+	} {
+		r := agencyEvidenceRec(boardKey(t, "dc", "1"), "Apex", "Software Engineer", tc.desc)
+		if got := agencyRequisitionIDs(r); !slices.Equal(got, tc.want) {
+			t.Errorf("agencyRequisitionIDs(%q) = %q, want %q", tc.desc, got, tc.want)
+		}
+	}
+}

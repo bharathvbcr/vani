@@ -1601,25 +1601,14 @@ var (
 	// and "req" must end at a word boundary, so the rest of the word
 	// "requisition" is never read as the identifier.
 	agencyLabeledReqRe  = regexp.MustCompile(`(?i)\b(?:(?:job\s*)?(?:requisition|req\b\.?)(?:\s*(?:id|#|no\.?|number))?|job\s*(?:id|#|code|number))\s*[:#-]?\s*([a-z0-9][a-z0-9_-]{2,24})\b`)
-	agencyPrefixedReqRe = regexp.MustCompile(`(?i)\b([a-z]{1,4})([-_]?)(\d{4,10})\b`)
+	agencyPrefixedReqRe = regexp.MustCompile(`(?i)\b([a-z]{1,4})[-_]?(\d{4,10})\b`)
 )
 
-// agencyNonReqPrefixes are common standards, currencies, and prose prefixes
-// that precede 4+ digits and must not count as requisition identifiers.
-var agencyNonReqPrefixes = map[string]bool{
-	"iso": true, "iec": true, "rfc": true, "cve": true, "ieee": true, "nist": true,
-	"usc": true, "cfr": true, "erc": true, "eip": true, "bip": true, "win": true,
-	"mac": true, "utf": true, "sha": true, "http": true, "port": true, "ext": true,
-	"tel": true, "fax": true, "zip": true, "box": true, "fy": true, "cy": true,
-	"usd": true, "eur": true, "gbp": true, "cad": true, "aud": true, "chf": true,
-	"jpy": true, "inr": true, "sgd": true, "hkd": true, "nzd": true, "sek": true,
-	"nok": true, "dkk": true, "pln": true, "brl": true, "mxn": true, "krw": true,
-	"cny": true, "rmb": true, "twd": true, "ils": true, "zar": true, "aed": true,
-	"sar": true,
-}
-
-// agencyTightReqPrefixes are short prefixes that denote a requisition id even
-// without a separator (e.g. "R20431", "JR0012345", "REQ12345").
+// agencyTightReqPrefixes are the short prefixes that denote a requisition id
+// in unlabeled text, with or without a separator ("R20431", "JR-12345",
+// "REQ_12345"). Any other prefix ("TCP-8080", "ISO-27001", "USD-5000") is
+// template or technical text, not repost evidence; an explicitly labeled id
+// ("Job Code: ABC-1234") is read by agencyLabeledReqRe instead.
 var agencyTightReqPrefixes = map[string]bool{
 	"r": true, "jr": true, "req": true, "job": true, "id": true, "ref": true,
 	"pos": true, "br": true, "ir": true, "tr": true, "cr": true,
@@ -1684,15 +1673,10 @@ func agencyRequisitionIDs(r *dupRec) []string {
 		}
 		for _, m := range agencyPrefixedReqRe.FindAllStringSubmatch(text, -1) {
 			prefix := strings.ToLower(m[1])
-			sep := m[2]
-			digits := m[3]
-			if agencyNonReqPrefixes[prefix] {
+			if !agencyTightReqPrefixes[prefix] {
 				continue
 			}
-			if sep == "" && !agencyTightReqPrefixes[prefix] {
-				continue
-			}
-			add(prefix + digits)
+			add(prefix + m[2])
 		}
 	}
 	scan(truncateBytes(r.rec.Posting.Title, maxLooseTitleBytes))
