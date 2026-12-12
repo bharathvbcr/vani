@@ -1,4 +1,4 @@
-// Shared design tokens for both Vani extension UI surfaces (toolbar popup and in-page shadow DOM kit).
+// Shared design tokens for all Vani extension UI surfaces (toolbar popup, file picker, and in-page shadow DOM kit).
 // Single source of truth for light and dark themes; ASCII-only and zero runtime dependencies.
 
 export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
@@ -93,11 +93,11 @@ export function renderTokenCss(
   return lines.join("\n");
 }
 
-export function injectPopupTokens(html: string): string {
+export function injectHtmlTokens(html: string, label = "HTML"): string {
   const start = html.indexOf(TOKEN_START);
   const end = html.indexOf(TOKEN_END);
   if (start === -1 || end === -1 || end < start) {
-    throw new Error("popup.html is missing @vani-tokens markers");
+    throw new Error(`${label} is missing @vani-tokens markers`);
   }
   const before = html.slice(0, start + TOKEN_START.length);
   const after = html.slice(end);
