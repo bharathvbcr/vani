@@ -134,21 +134,10 @@ extension ContentView {
     /// The sidebar mark for the Pipeline row: nothing while healthy or unread.
     fileprivate var pipelineBadge: (symbol: String, color: Color, help: String)? {
         switch pipeline.health {
-        case .problem?: ("xmark.circle.fill", .red, "The pipeline needs attention")
-        case .warning?: ("exclamationmark.triangle.fill", .orange, "The pipeline needs a look")
+        case .problem?: ("xmark.circle.fill", .problem, "The pipeline needs attention")
+        case .warning?: ("exclamationmark.triangle.fill", .warning, "The pipeline needs a look")
         case .healthy?, nil: nil
         }
-    }
-}
-
-extension View {
-    /// The content column of a scrolling pane (Home, Pipeline). One width and inset
-    /// for all of them, held to the leading edge like the grouped forms, so the
-    /// content does not move or resize when switching between panes.
-    func paneColumn() -> some View {
-        padding(20)
-            .frame(maxWidth: 1000, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -158,7 +147,7 @@ struct StoreErrorBanner: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
             VStack(alignment: .leading, spacing: 4) {
                 Text(message).textSelection(.enabled)
                 Text("Editing is paused so nothing overwrites your answers.").foregroundStyle(.secondary)
@@ -170,6 +159,6 @@ struct StoreErrorBanner: View {
             }
         }
         .padding(10)
-        .background(.yellow.opacity(0.12))
+        .background(Color.warning.opacity(0.12))
     }
 }

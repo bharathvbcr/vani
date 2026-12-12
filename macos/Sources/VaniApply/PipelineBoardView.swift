@@ -18,6 +18,18 @@ struct PipelineBoardView: View {
     }
 
     var body: some View {
+        Group {
+            if compact {
+                boardContent
+            } else {
+                boardContent.cardStyle(padding: 12)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(showsRunControls ? "pipeline.running" : "pipeline.board")
+    }
+
+    private var boardContent: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 12) {
             mark
             if board.showsVisuals {
@@ -46,12 +58,7 @@ struct PipelineBoardView: View {
                 }
             }
         }
-        .padding(compact ? 0 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background { if !compact { RoundedRectangle(cornerRadius: 12).fill(.background.secondary) } }
-        .overlay { if !compact { RoundedRectangle(cornerRadius: 12).strokeBorder(.separator) } }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(showsRunControls ? "pipeline.running" : "pipeline.board")
     }
 
     private var mark: some View {
