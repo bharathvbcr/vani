@@ -2,11 +2,12 @@
 // and Suggest. Bank-backed identifying words and contact-shape checks stay in
 // one place so every extension request builder enforces the same privacy
 // boundary before any text leaves the browser.
+import { ANSWER_KEY_BY_JARVIS } from "./contacts";
 import { clean, clip } from "./guards";
 import { MAX_LINE_READ_RUNES, contactShaped, contactToken, personalShape, personalWording, sensitiveWording } from "./legal";
 import { autocompleteKey } from "./normalize";
 import type { JobInfo } from "./draft";
-import type { Answer, Bank } from "./types";
+import type { Answer, Bank, FieldKind } from "./types";
 
 /** Kinds whose value is a contact detail whatever the wording says (vani: autofill.contactKinds). */
 export const CONTACT_KINDS: ReadonlySet<string> = new Set(["email", "tel", "url"]);
@@ -142,10 +143,38 @@ export function holdsIdentifying(text: string, idents: readonly string[]): boole
   return idents.some(w => t.includes(` ${w} `));
 }
 
-/** Identifying words extracted from a bank, or an empty list when no bank is loaded. */
-export function bankIdentifyingWords(bank?: Pick<Bank, "answers"> | null): string[] {
-  if (!bank || typeof bank.answers !== "object" || bank.answers === null) return [];
-  return identifyingWords(Object.values(bank.answers));
+const JARVIS_CONTACT_KINDS: Readonly<Record<string, FieldKind>> = {
+  email: "email",
+  phone: "tel",
+  linkedin: "url",
+  github: "url",
+  website: "url",
+};
+
+/** Local-only personal answers synthesized from Jarvis contacts for idents and heldValues; never added to request.bank. */
+export function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>): Answer[] {
+  if (!contacts) return [];
+  const out: Answer[] = [];
+  for (const [jarvisKey, raw] of Object.entries(contacts)) {
+    if (typeof raw !== "string" || raw.trim() === "") continue;
+    const key = ANSWER_KEY_BY_JARVIS[jarvisKey] ?? jarvisKey;
+    const kind: FieldKind = JARVIS_CONTACT_KINDS[jarvisKey] ?? "text";
+    out.push({ key, labels: [key], kind, value: [raw], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false });
+  }
+  return out;
+}
+
+/** Identifying words extracted from a bank and optional Jarvis contacts, or an empty list when neither is loaded. */
+export function bankIdentifyingWords(
+  bank?: Pick<Bank, "answers"> | null,
+  contacts?: Readonly<Record<string, string>>,
+): string[] {
+  const bankAnswers = bank && typeof bank.answers === "object" && bank.answers !== null
+    ? Object.values(bank.answers)
+    : [];
+  const jarvisAnswers = jarvisContactAnswers(contacts);
+  if (bankAnswers.length === 0 && jarvisAnswers.length === 0) return [];
+  return identifyingWords([...bankAnswers, ...jarvisAnswers]);
 }
 
 /** Whether a key or wording leaks: it has the shape of a contact value or holds an identifying word (vani's PersonalShape and holds). */

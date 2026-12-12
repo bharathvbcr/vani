@@ -167,14 +167,14 @@ describe("basics", () => {
     expect(basicsValues(null).first).toBe("");
   });
 
-  test("basicsValues surfaces canonical Yes/No for yesno intents after verbose portal captures", () => {
+  test("basicsValues surfaces canonical Yes/No for yesno intents after verbose portal captures without mutating siblings", () => {
     // Capture verbose wording first (no canonical basic row yet).
     const first = mergeCapture(emptyBank(), [
       field({ label: "Will you require visa sponsorship?", kind: "select", value: ["No, I will not require sponsorship"] }),
     ], "jobs.lever.co", now).bank;
     expect(basicsValues(first)["visa-sponsorship"]).toBe("No");
 
-    // Save canonical basic first, then capture a verbose update on a portal (same timestamp tie on propagation).
+    // Save canonical basic first, then capture a verbose update on a portal.
     const withBasic = mergeCapture(emptyBank(), basicsFields({ "visa-sponsorship": "Yes" }), BASICS_HOST, now).bank;
     expect(basicsValues(withBasic)["visa-sponsorship"]).toBe("Yes");
 
@@ -182,8 +182,22 @@ describe("basics", () => {
     const afterVerbose = mergeCapture(withBasic, [
       field({ label: "Do you require visa sponsorship?", kind: "select", value: ["No, I will not require sponsorship"] }),
     ], "job-boards.greenhouse.io", later).bank;
-    expect(afterVerbose.answers["visa sponsorship"]?.value).toEqual(["No"]);
+    // Sibling basic row is untouched; read-time resolution derives "No" from the newest direct capture.
+    expect(afterVerbose.answers["visa sponsorship"]?.value).toEqual(["Yes"]);
+    expect(afterVerbose.answers["visa sponsorship"]?.updatedAt).toBe(now.toISOString());
     expect(basicsValues(afterVerbose)["visa-sponsorship"]).toBe("No");
+    expect(
+      matchField(field({ label: "Will you now or in the future require sponsorship?", kind: "select", options: ["Yes", "No"] }), afterVerbose, "jobs.ashbyhq.com")?.value,
+    ).toEqual(["No"]);
+
+    // Contradictory verbose capture is not collapsed to canonical "No".
+    const contradictory = mergeCapture(afterVerbose, [
+      field({ label: "Do you require visa sponsorship?", kind: "select", value: ["No, I do require sponsorship"] }),
+    ], "job-boards.greenhouse.io", new Date(later.getTime() + 60_000)).bank;
+    expect(basicsValues(contradictory)["visa-sponsorship"]).toBe("No, I do require sponsorship");
+    expect(
+      matchField(field({ label: "Will you now or in the future require sponsorship?", kind: "select", options: ["Yes", "No"] }), contradictory, "jobs.ashbyhq.com"),
+    ).toBeNull();
   });
 });
 

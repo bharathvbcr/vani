@@ -191,6 +191,7 @@ var (
 	// year range such as 2019-2023 is not a phone number.
 	emailShapeRE = regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`)
 	urlShapeRE   = regexp.MustCompile(`(?i)\b(https?://|www\.)`)
+	urlTokenRE   = regexp.MustCompile(`(?i)\b(?:https?://|www\.)\S*`)
 	phoneShapeRE = regexp.MustCompile(`\+\s*\d(?:[\s().-]*\d){5,}|\d(?:[\s().-]*\d){9,}|\b\d{3}[\s.-]\d{4}\b`)
 	personalSeps = strings.NewReplacer("_", " ", "-", " ", ".", " ")
 )
@@ -264,6 +265,17 @@ func ScrubContacts(text, replacement string) string {
 	// redacted as one email token rather than partially matched as a phone.
 	text = emailShapeRE.ReplaceAllLiteralString(text, replacement)
 	return phoneShapeRE.ReplaceAllLiteralString(text, replacement)
+}
+
+// ScrubPersonalShapes replaces every URL-shaped, email-shaped, or phone-shaped
+// token in text with replacement. Used for form-label tasks where URLs may
+// carry personal profile links.
+func ScrubPersonalShapes(text, replacement string) string {
+	if text == "" {
+		return text
+	}
+	text = urlTokenRE.ReplaceAllLiteralString(text, replacement)
+	return ScrubContacts(text, replacement)
 }
 
 // Sensitive returns the category a label is pinned to by Guard, SelfID for a
