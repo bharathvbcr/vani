@@ -301,6 +301,10 @@ type NearDupReport struct {
 	// pre-warm and the decisions), and SimilarityTook the part of that spent in
 	// readings. A Partial report says by these where its time went.
 	SetupTook, CompareTook, SimilarityTook time.Duration
+	// DigestedSimilarityTook is the part of SimilarityTook spent on digested
+	// job-board postings (readings and semantic searches), the time the
+	// digested similarity budget is charged.
+	DigestedSimilarityTook time.Duration
 }
 
 // legalSuffixes are dropped from the end of a company name.
@@ -807,6 +811,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		}
 	}
 	rep.CompareTook, rep.SimilarityTook = opt.now().Sub(compareStart), d.simSpent
+	rep.DigestedSimilarityTook = d.digestedSimSpent
 	if d.cut {
 		if err := ctx.Err(); err != nil {
 			return rep, err
@@ -1888,6 +1893,9 @@ func suffixNorms(v []float32) (tail1, tail2 float64) {
 // the stage deadline expires during index construction or scan.
 func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, ok bool) {
 	a := d.recs[i]
+	// The deferred charge is the only one: every budget skip below is taken
+	// when the time so far reaches the budget, so charging that time leaves
+	// the budget spent for the postings after this one.
 	start := d.opt.now()
 	defer func() {
 		elapsed := d.opt.now().Sub(start)
@@ -1911,7 +1919,6 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 					return -1, 0, false, false
 				}
 				if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
-					d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
 					d.rep.DigestedSimilaritySkipped++
 					return -1, 0, false, true
 				}
@@ -1931,7 +1938,6 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 			return -1, 0, false, false
 		}
 		if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
-			d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
 			d.rep.DigestedSimilaritySkipped++
 			return -1, 0, false, true
 		}
@@ -1989,7 +1995,6 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 	// a similarity reading taken past it is kept, digestedCosine): it is
 	// annotated, and the spent budget skips the postings after it.
 	if abortedBudget {
-		d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
 		d.rep.DigestedSimilaritySkipped++
 		return -1, 0, false, true
 	}

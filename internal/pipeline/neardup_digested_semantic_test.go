@@ -325,6 +325,49 @@ func TestNearDupDigestedSemanticWalkPastBudgetKeepsCompleteAnswer(t *testing.T) 
 	}
 }
 
+// A search the digested budget stops is charged the time it took, once: the
+// budget is not added on top of it. The stage clock jumps 2 h past a 1 h budget
+// inside the build, at a cadence check or at the check after the last read.
+func TestNearDupDigestedSemanticBudgetSkipChargesElapsedOnce(t *testing.T) {
+	const nEmp = 100
+	for _, jumpAt := range []int{10, nEmp} {
+		t.Run(fmt.Sprint("jump at read ", jumpAt), func(t *testing.T) {
+			l := openLedger(t)
+			for i := range nEmp {
+				ndPut(t, l, boardKey(t, "gh", fmt.Sprintf("emp-%03d", i)), fmt.Sprintf("EmpCo%d", i),
+					fmt.Sprintf("Role %d", i), "Austin, TX, USA", words(fmt.Sprintf("empword%d", i), 80),
+					t0.Add(time.Duration(i)*time.Second), posting.Digested)
+			}
+			ndPut(t, l, boardKey(t, "dc", "dice-1"), "StaffingA", "Unmatched A", "Austin, TX, USA", words("dicea", 80), t1, posting.Digested)
+			clk := newStepClock()
+			var empCalls int
+			cached := func(title, _ string) ([]float32, bool) {
+				if strings.HasPrefix(title, "Role ") {
+					if empCalls++; empCalls == jumpAt {
+						clk.jump(2 * time.Hour)
+					}
+				}
+				return []float32{1, 0, 0}, true
+			}
+			rep := annotate(t, l, t1, NearDupOptions{
+				Deadline:                 100 * time.Hour,
+				DigestedSimilarityBudget: time.Hour,
+				CachedVector:             cached,
+				clock:                    clk.now,
+			})
+			if rep.DigestedSimilaritySkipped != 1 || rep.DigestedSemanticCandidates != 0 {
+				t.Fatalf("want the one posting skipped, got %+v", rep)
+			}
+			if got := rep.DigestedSimilarityTook; got < 2*time.Hour || got >= 2*time.Hour+time.Minute {
+				t.Fatalf("DigestedSimilarityTook = %v, want the 2h the search took (not the 1h budget added on top)", got)
+			}
+			if rep.SimilarityTook != rep.DigestedSimilarityTook {
+				t.Fatalf("SimilarityTook %v != DigestedSimilarityTook %v with no open postings", rep.SimilarityTook, rep.DigestedSimilarityTook)
+			}
+		})
+	}
+}
+
 func makeUnitVec(r *rand.Rand, dim int) []float32 {
 	v := make([]float32, dim)
 	var sum float64
