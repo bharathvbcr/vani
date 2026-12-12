@@ -176,6 +176,35 @@ describe("Home tab states", () => {
     expect(searchFocus![1]).not.toContain("border-color: var(--ok)");
   });
 
+  test("job-meta-row aligns company name beside non-shrinking copy buttons with ellipsis truncation", () => {
+    const metaRowRule = /\.job-meta-row\s*\{([^}]*)\}/.exec(html);
+    expect(metaRowRule).not.toBeNull();
+    expect(metaRowRule![1]).toContain("display: flex");
+    expect(metaRowRule![1]).toContain("align-items: center");
+    expect(metaRowRule![1]).toContain("justify-content: space-between");
+    expect(metaRowRule![1]).toMatch(/gap:\s*\d+px/);
+
+    const companyRule = /#job-company-text\s*\{([^}]*)\}/.exec(html);
+    expect(companyRule).not.toBeNull();
+    expect(companyRule![1]).toContain("flex: 1");
+    expect(companyRule![1]).toContain("min-width: 0");
+    expect(companyRule![1]).toContain("overflow: hidden");
+    expect(companyRule![1]).toContain("text-overflow: ellipsis");
+    expect(companyRule![1]).toContain("white-space: nowrap");
+
+    const actionsRule = /\.job-meta-actions\s*\{([^}]*)\}/.exec(html);
+    expect(actionsRule).not.toBeNull();
+    expect(actionsRule![1]).toContain("display: flex");
+    expect(actionsRule![1]).toContain("flex-shrink: 0");
+
+    const metaRowMarkup = /<div class="job-meta-row">([\s\S]*?)<\/div>\s*<div id="job-desc-snippet"/.exec(home);
+    expect(metaRowMarkup).not.toBeNull();
+    expect(metaRowMarkup![1]).toContain('id="job-company-text"');
+    expect(metaRowMarkup![1]).toContain('class="job-meta-actions"');
+    expect(metaRowMarkup![1]).toContain('id="copy-job-title"');
+    expect(metaRowMarkup![1]).toContain('id="copy-job-desc"');
+  });
+
   test("popup markup has no inline onclick (MV3 CSP drops it)", () => {
     expect(html).not.toContain("onclick");
   });

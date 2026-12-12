@@ -204,10 +204,16 @@ describe("design tokens match the popup", () => {
         ["danger-text on danger-bg over surface-card", t["--danger-text"]!, t["--danger-bg"]!, t["--surface-card"]!],
         ["white on accent (primary/hero-cta)", "#ffffff", t["--accent"]!],
         ["white on accent-hover (primary:hover)", "#ffffff", t["--accent-hover"]!],
+        ["white on accent-active (primary:active/hero-cta:active)", "#ffffff", t["--accent-active"]!],
         ["white on ai (button.accent)", "#ffffff", t["--ai"]!],
+        ["white on ai-hover (button.accent:hover)", "#ffffff", t["--ai-hover"]!],
+        ["white on ai-active (button.accent:active)", "#ffffff", t["--ai-active"]!],
         ["white on danger-fill (button.danger:hover)", "#ffffff", t["--danger-fill"]!],
+        ["white on danger-active (button.danger:active)", "#ffffff", t["--danger-active"]!],
         ["white on kbd-bg over accent", "#ffffff", t["--kbd-bg"]!, t["--accent"]!],
         ["white on kbd-bg over accent-hover", "#ffffff", t["--kbd-bg"]!, t["--accent-hover"]!],
+        ["white on kbd-bg over accent-active", "#ffffff", t["--kbd-bg"]!, t["--accent-active"]!],
+        ["toast-text on toast-bg", t["--toast-text"]!, t["--toast-bg"]!],
       ];
 
       for (const [label, fg, bg, under] of textPairings) {
@@ -226,6 +232,12 @@ describe("design tokens match the popup", () => {
         ["accent-text focus on surface-card", t["--accent-text"]!, t["--surface-card"]!],
         ["ai-text focus on bg", t["--ai-text"]!, t["--bg"]!],
         ["ai-text focus on surface", t["--ai-text"]!, t["--surface"]!],
+        ["toast-bg on bg", t["--toast-bg"]!, t["--bg"]!],
+        ["toast-bg on surface", t["--toast-bg"]!, t["--surface"]!],
+        ["toast-bg on surface-card", t["--toast-bg"]!, t["--surface-card"]!],
+        ["toast-border on bg", t["--toast-border"]!, t["--bg"]!],
+        ["toast-border on surface", t["--toast-border"]!, t["--surface"]!],
+        ["toast-border on surface-card", t["--toast-border"]!, t["--surface-card"]!],
       ];
 
       for (const [label, fg, bg] of focusPairings) {
@@ -247,6 +259,44 @@ describe("design tokens match the popup", () => {
     expect(PAGE_CSS).toContain("background: var(--danger-fill);");
     expect(popup).toContain("background: var(--kbd-bg);");
     expect(PAGE_CSS).toContain("background: var(--kbd-bg);");
+  });
+
+  test("base button states use low-specificity :where() and button variants map hover/active to semantic tokens", () => {
+    for (const sheet of [popup, PAGE_CSS]) {
+      expect(sheet).toContain(":where(button)");
+      expect(sheet).toContain(":where(button:hover:not(:disabled))");
+      expect(sheet).toContain(":where(button:active:not(:disabled))");
+      expect(sheet).toContain("button.primary:active:not(:disabled)");
+      expect(sheet).toContain("background: var(--accent-active);");
+      expect(sheet).toContain("button.accent:hover:not(:disabled)");
+      expect(sheet).toContain("background: var(--ai-hover);");
+      expect(sheet).toContain("button.accent:active:not(:disabled)");
+      expect(sheet).toContain("background: var(--ai-active);");
+      expect(sheet).toContain("button.danger:active:not(:disabled)");
+      expect(sheet).toContain("background: var(--danger-active);");
+    }
+    expect(popup).toContain(".hero-cta:active:not(:disabled)");
+  });
+
+  test("toast and relevance bar fills use semantic tokens without hardcoded hex colors", () => {
+    const toastRule = /\.toast\s*\{([^}]*)\}/.exec(popup);
+    expect(toastRule).not.toBeNull();
+    expect(toastRule![1]).toContain("background: var(--toast-bg);");
+    expect(toastRule![1]).toContain("color: var(--toast-text);");
+    expect(toastRule![1]).toContain("border: 1px solid var(--toast-border);");
+    expect(toastRule![1]).not.toMatch(/#[0-9a-f]{3,6}/i);
+
+    const fillOkRule = /\.rel-bar-fill\.fill-ok\s*\{([^}]*)\}/.exec(popup);
+    expect(fillOkRule).not.toBeNull();
+    expect(fillOkRule![1]).toContain("var(--ok)");
+    expect(fillOkRule![1]).toContain("var(--ok-dark)");
+    expect(fillOkRule![1]).not.toMatch(/#[0-9a-f]{3,6}/i);
+
+    const fillRevRule = /\.rel-bar-fill\.fill-rev\s*\{([^}]*)\}/.exec(popup);
+    expect(fillRevRule).not.toBeNull();
+    expect(fillRevRule![1]).toContain("var(--rev)");
+    expect(fillRevRule![1]).toContain("var(--rev-dark)");
+    expect(fillRevRule![1]).not.toMatch(/#[0-9a-f]{3,6}/i);
   });
 });
 
