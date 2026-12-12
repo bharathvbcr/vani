@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -158,4 +159,70 @@ func TestIdleWarmSavesDeferredDupVectorsWhenItYields(t *testing.T) {
 			t.Errorf("vector file replaced %d times before the yield", versions.Load())
 		}
 	})
+}
+
+// A chunk that ends with an error does not prove its error-path save landed:
+// when that save fails too, the vectors earlier chunks deferred are still only
+// in memory, so the interval count must keep them. Here chunk 8 fails while
+// the semantic directory refuses writes; the 7 vectors before it must still
+// reach disk on the interval (by chunk 11), not only at the final flush.
+func TestIdleWarmKeepsUnsavedCountWhenAFailedChunkCouldNotSave(t *testing.T) {
+	f := dupOnlyFixture(t, 20)
+	idleChunkDocs = 1
+	old := idleDupSaveEvery
+	idleDupSaveEvery = 10
+	t.Cleanup(func() { idleDupSaveEvery = old })
+	dir := semanticDir(f.state)
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	var chunks atomic.Int32
+	onDisk := -1
+	f.emb.hook = func(_ context.Context, texts []string) ([][]float32, error, bool) {
+		dup := false
+		for _, tx := range texts {
+			if strings.Contains(tx, "vector save test") {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			return nil, nil, false
+		}
+		switch chunks.Add(1) {
+		case 8:
+			if err := os.Chmod(dir, 0o500); err != nil {
+				return nil, err, true
+			}
+			return nil, errors.New("embed failed"), true
+		case 9:
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return nil, err, true
+			}
+		case 14:
+			vc, err := semantic.OpenVectorCache(dir, 0)
+			if err != nil {
+				return nil, err, true
+			}
+			lookup := semantic.NewCachedDupVectorLookup(f.emb, vc)
+			n := 0
+			for _, r := range f.led.All() {
+				if _, ok := lookup(r.Posting.Title, r.Posting.Description); ok {
+					n++
+				}
+			}
+			onDisk = n
+		}
+		return nil, nil, false
+	}
+	f.w.step(context.Background())
+	if chunks.Load() < 14 {
+		t.Fatalf("the window stopped after %d chunks\n%s", chunks.Load(), f.log.String())
+	}
+	// Chunks 1-7 and 9-11 make 10 unsaved vectors, so the interval saves after
+	// chunk 11 and chunk 14 sees them on disk.
+	if onDisk < 10 {
+		t.Errorf("%d duplicate vectors on disk at chunk 14, want at least 10: the failed chunk's unsaveable vectors were dropped from the interval count", onDisk)
+	}
+	if got := cachedDupVectors(t, f); got != 19 {
+		t.Errorf("%d duplicate vectors on disk after the window, want 19 (one chunk failed)", got)
+	}
 }

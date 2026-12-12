@@ -842,10 +842,11 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 			r, werr := semantic.WarmDupVectorsWith(cctx, emb, vc, chunk, len(chunk), semantic.WarmOptions{DeferSave: true})
 			chunkDeadline := errors.Is(cctx.Err(), context.DeadlineExceeded) && errors.Is(werr, context.DeadlineExceeded)
 			ccancel()
-			// A chunk that ended with an error saved what it embedded itself.
-			if unsaved += r.Scored; werr != nil {
-				unsaved = 0
-			} else if unsaved >= idleDupSaveEvery {
+			// A chunk that ended with an error tried to save what it embedded,
+			// but its result does not say whether that save landed, so the
+			// count is kept until a save here confirms it (SaveContext is a
+			// no-op when nothing is dirty).
+			if unsaved += r.Scored; werr == nil && unsaved >= idleDupSaveEvery {
 				if serr := vc.SaveContext(wctx); serr != nil {
 					werr = serr // busy is retried below; the final flush tries again
 				} else {
