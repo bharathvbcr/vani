@@ -21,10 +21,11 @@ export const PAGE_CSS = [
   "* { box-sizing: border-box; }",
   "[hidden] { display: none !important; }",
   ".stack { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex; flex-direction: column;",
-  "  align-items: flex-end; gap: var(--s2); width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 24px);",
+  "  align-items: flex-end; gap: var(--s2); width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px);",
+  "  overflow-y: auto; overscroll-behavior: contain;",
   "  font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; letter-spacing: -0.005em;",
   "  color: var(--text); pointer-events: none; }",
-  ".stack > * { pointer-events: auto; width: 100%; }",
+  ".stack > * { pointer-events: auto; width: 100%; flex-shrink: 0; }",
   ".stack { transition: right 0.2s cubic-bezier(0.4, 0, 0.2, 1), bottom 0.2s cubic-bezier(0.4, 0, 0.2, 1); }",
   ".stack[data-drag] { transition: none; }",
   // The dock holds the panel and its cards; a folded panel (the pill) is as wide as its header, at the stack's edge.
@@ -573,13 +574,21 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const live = !!view && typeof view.requestAnimationFrame === "function" && typeof MutationObserver === "function" && typeof ResizeObserver === "function";
   const stops: Array<() => void> = [];
 
-  /** The union of what the dock shows: its notices and cards. */
+  /** The union of what the dock shows: its notices and cards, clamped to the visible stack box. */
   const footprint = (): { width: number; height: number } | null => {
     let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
     for (const el of [...Array.from(notices.children), ...Array.from(dock.children)]) {
       const q = el.getBoundingClientRect();
       if (!(q.width > 0 && q.height > 0)) continue;
       l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
+    }
+    if (!(r > l && b > t)) return null;
+    const sr = stack.getBoundingClientRect();
+    if (sr.width > 0 && sr.height > 0) {
+      l = Math.max(l, sr.left);
+      t = Math.max(t, sr.top);
+      r = Math.min(r, sr.right);
+      b = Math.min(b, sr.bottom);
     }
     return r > l && b > t ? { width: r - l, height: b - t } : null;
   };
