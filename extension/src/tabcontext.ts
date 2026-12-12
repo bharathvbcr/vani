@@ -1,7 +1,7 @@
 // Posting-scoped per-tab job context matching and tenant boundary extraction.
 // Free of DOM and chrome.* globals so `bun test` runs it directly.
 import { ID_PARAMS, isWorkdaySharedHost, pageKey, postingKey, workdaySharedPath } from "./applied";
-import { isUnsupportedSaveHost } from "./jobsites";
+import { isUnsupportedSaveHost } from "./jobsitehosts";
 
 export interface TabJobEntry<T = unknown> {
   postingKey: string;
