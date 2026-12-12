@@ -661,6 +661,9 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 				return Exchange{}, err
 			}
 			if code != http.StatusOK || rateLimited == nil || !rateLimited(raw) {
+				if code == http.StatusOK && req.URL.Path != "/robots.txt" && !keepHostProbe(ctx) {
+					familyAnswered(ctx, reqHost)
+				}
 				return Exchange{Status: code, Header: hdr, Body: raw}, nil
 			}
 			code = http.StatusTooManyRequests

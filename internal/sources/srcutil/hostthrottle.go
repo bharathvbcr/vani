@@ -88,12 +88,12 @@ const (
 	// answered 429 before the host is blocked for the run.
 	maxInRunProbeFailures = 3
 	// maxStatedQuiet bounds how long after a 429 a host's own Retry-After keeps
-	// it unasked (HostCooldown.Until). A longer or absurd value is clamped to
-	// it, never trusted. It is deliberately maxProbeGap, the longest backoff
-	// window, so "a host is probed at least every maxProbeGap, and a daily run
-	// always probes" still holds: a server's say-so never leaves a host unasked
-	// longer than its own repeated 429s would.
-	maxStatedQuiet = maxProbeGap
+	// it unasked (HostCooldown.Until). Explicit server Retry-After headers are
+	// honored up to maxRetryAfterRead (24h) so daily-quota APIs such as
+	// Himalayas are not probed prematurely before midnight UTC, while unstated
+	// backoff windows remain bounded by maxProbeGap (6h). Clock rollbacks and
+	// malformed/absurd headers still fail safe in boundStated.
+	maxStatedQuiet = maxRetryAfterRead
 )
 
 // probeGap is how long after its last rate-limited run a host with runs
@@ -199,18 +199,69 @@ const (
 	sawAnswer
 )
 
-// HostThrottle is the memory of throttled hosts for one run. It is safe for
-// concurrent use.
+// HostThrottle is the memory of throttled hosts and rate-limit families for one
+// run. Hosts belonging to a registered RateFamily share one entry in families;
+// all other hosts are tracked by lowercase hostname in hosts up to
+// maxThrottleHosts. It is safe for concurrent use.
 type HostThrottle struct {
-	mu    sync.Mutex
-	clock func() time.Time
-	hosts map[string]*hostEntry
+	mu       sync.Mutex
+	clock    func() time.Time
+	hosts    map[string]*hostEntry
+	families map[string]*hostEntry
 	// silent is the hosts whose request failed transiently again after its
 	// transport retry (Transient, no answer twice): later requests to them are
 	// sent once, with no transport retry, until one is answered. It says nothing
 	// of a rate limit, so it never refuses or delays a request. Bounded by
 	// maxThrottleHosts; past it a host keeps the usual retry.
 	silent map[string]struct{}
+}
+
+// entryLocked returns the throttle entry for host, resolving registered
+// rate-limit families before falling back to per-host state. Caller holds t.mu.
+func (t *HostThrottle) entryLocked(host string) *hostEntry {
+	host = strings.ToLower(host)
+	if fam := RateFamily(host); fam != "" {
+		return t.families[fam]
+	}
+	return t.hosts[host]
+}
+
+// getOrCreateLocked returns the throttle entry for host, creating one if
+// absent. Family entries live in t.families and do not count toward
+// maxThrottleHosts; non-family hosts return nil once t.hosts reaches
+// maxThrottleHosts. Caller holds t.mu.
+func (t *HostThrottle) getOrCreateLocked(host string) *hostEntry {
+	host = strings.ToLower(host)
+	if fam := RateFamily(host); fam != "" {
+		e := t.families[fam]
+		if e == nil {
+			e = &hostEntry{}
+			t.families[fam] = e
+		}
+		return e
+	}
+	e := t.hosts[host]
+	if e == nil {
+		if len(t.hosts) >= maxThrottleHosts {
+			return nil // too many hosts to track: the rest keep the usual retries
+		}
+		e = &hostEntry{}
+		t.hosts[host] = e
+	}
+	return e
+}
+
+// makeHostEntry builds a loaded hostEntry from a persisted cooldown at at.
+func makeHostEntry(c HostCooldown, at time.Time) *hostEntry {
+	e := &hostEntry{phase: hostProbe, prior: min(c.Runs, MaxCooldownRuns), last: c.Last}
+	e.stated = boundStated(c.Until, c.Last, at)
+	if !c.Last.After(at) {
+		e.until = c.Last.Add(probeGap(e.prior))
+		if e.stated.After(e.until) {
+			e.until = e.stated
+		}
+	}
+	return e
 }
 
 // NewHostThrottle returns a throttle seeded with the cooldowns of earlier runs
@@ -220,24 +271,47 @@ type HostThrottle struct {
 // back) is probed at once, stated time or not, since the window it asks for
 // cannot be told.
 func NewHostThrottle(prior map[string]HostCooldown, clock func() time.Time) *HostThrottle {
-	t := &HostThrottle{clock: clock, hosts: map[string]*hostEntry{}}
+	t := &HostThrottle{
+		clock:    clock,
+		hosts:    map[string]*hostEntry{},
+		families: map[string]*hostEntry{},
+	}
 	if t.clock == nil {
 		t.clock = func() time.Time { return now() }
 	}
 	at := t.clock()
-	for h, c := range prior {
-		if c.Runs < 1 || len(t.hosts) >= maxThrottleHosts {
+	// First pass: load explicit family cooldown entries so they always take
+	// precedence over any legacy per-tenant host records for the same family.
+	for k, c := range prior {
+		if c.Runs < 1 || !isKnownFamily(k) {
 			continue
 		}
-		e := &hostEntry{phase: hostProbe, prior: min(c.Runs, MaxCooldownRuns), last: c.Last}
-		e.stated = boundStated(c.Until, c.Last, at)
-		if !c.Last.After(at) {
-			e.until = c.Last.Add(probeGap(e.prior))
-			if e.stated.After(e.until) {
-				e.until = e.stated
-			}
+		t.families[k] = makeHostEntry(c, at)
+	}
+	// Second pass: load non-family hosts (bounded by maxThrottleHosts) and
+	// fold any legacy family-member hostnames into t.families.
+	legacyFam := map[string]HostCooldown{}
+	for k, c := range prior {
+		if c.Runs < 1 || isKnownFamily(k) {
+			continue
 		}
-		t.hosts[h] = e
+		if fam := RateFamily(k); fam != "" {
+			if _, ok := t.families[fam]; ok {
+				continue
+			}
+			prev, seen := legacyFam[fam]
+			if !seen || c.Last.After(prev.Last) || (c.Last.Equal(prev.Last) && c.Runs > prev.Runs) {
+				legacyFam[fam] = c
+			}
+			continue
+		}
+		if len(t.hosts) >= maxThrottleHosts {
+			continue
+		}
+		t.hosts[strings.ToLower(k)] = makeHostEntry(c, at)
+	}
+	for fam, c := range legacyFam {
+		t.families[fam] = makeHostEntry(c, at)
 	}
 	return t
 }
@@ -248,20 +322,27 @@ func WithHostThrottle(ctx context.Context, t *HostThrottle) context.Context {
 	return context.WithValue(ctx, throttleKey{}, t)
 }
 
-// Cooldowns is what to leave for the next run: each host whose latest answer
-// this run was a 429, counted once more than the run before; hosts the run
-// never reached keep the cooldown they had; a host that answered is dropped.
+// Cooldowns is what to leave for the next run: each host or family whose latest
+// answer this run was a 429, counted once more than the run before; hosts and
+// families the run never reached keep the cooldown they had; one that answered
+// is dropped.
 func (t *HostThrottle) Cooldowns() map[string]HostCooldown {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := map[string]HostCooldown{}
-	for h, e := range t.hosts {
+	add := func(k string, e *hostEntry) {
 		switch {
 		case e.seen == sawLimit:
-			out[h] = HostCooldown{Runs: min(e.prior+1, MaxCooldownRuns), Last: e.limitedAt, Until: e.stated}
+			out[k] = HostCooldown{Runs: min(e.prior+1, MaxCooldownRuns), Last: e.limitedAt, Until: e.stated}
 		case e.seen == noEvidence && e.prior > 0:
-			out[h] = HostCooldown{Runs: e.prior, Last: e.last, Until: e.stated}
+			out[k] = HostCooldown{Runs: e.prior, Last: e.last, Until: e.stated}
 		}
+	}
+	for h, e := range t.hosts {
+		add(h, e)
+	}
+	for fam, e := range t.families {
+		add(fam, e)
 	}
 	return out
 }
@@ -321,7 +402,7 @@ func HostBlocked(ctx context.Context, host, method, rawURL string) error {
 	}
 	for {
 		t.mu.Lock()
-		e := t.hosts[host]
+		e := t.entryLocked(host)
 		switch {
 		case e == nil || e.phase == hostOpen:
 			t.mu.Unlock()
@@ -375,7 +456,7 @@ func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, 
 	defer func() {
 		t.mu.Lock()
 		if waited {
-			if cur := t.hosts[host]; cur == e && e.until.Equal(deadline) {
+			if cur := t.entryLocked(host); cur == e && e.until.Equal(deadline) {
 				e.until = time.Time{} // waited: the next request through is the probe
 			}
 		}
@@ -411,7 +492,7 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 	refuse := func(why string) error { return refusal(host, method, path, why) }
 	for {
 		t.mu.Lock()
-		e := t.hosts[host]
+		e := t.entryLocked(host)
 		if e == nil || e.phase == hostOpen {
 			t.mu.Unlock()
 			return "", nil
@@ -476,10 +557,11 @@ func (e *hostEntry) settle() {
 
 // answered records a 200 from host: it is open again and its cooldown is gone.
 func (t *HostThrottle) answered(host string) {
+	host = strings.ToLower(host)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.silent, host)
-	if e := t.hosts[host]; e != nil {
+	if e := t.entryLocked(host); e != nil {
 		e.settle()
 		if e.coolingWait != nil {
 			close(e.coolingWait)
@@ -544,13 +626,9 @@ func (t *HostThrottle) limited(host string, probe bool) { t.limitedBy(host, prob
 func (t *HostThrottle) limitedBy(host string, probe bool, rl *RateLimitedError) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e := t.hosts[host]
+	e := t.getOrCreateLocked(host)
 	if e == nil {
-		if len(t.hosts) >= maxThrottleHosts {
-			return // too many hosts to track: the rest keep the usual retries
-		}
-		e = &hostEntry{}
-		t.hosts[host] = e
+		return // too many hosts to track: the rest keep the usual retries
 	}
 	at := t.clock()
 	e.seen, e.limitedAt = sawLimit, at
@@ -608,7 +686,7 @@ func (t *HostThrottle) inconclusive(host string, probe bool) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if e := t.hosts[host]; e != nil {
+	if e := t.entryLocked(host); e != nil {
 		e.settle()
 	}
 }
@@ -622,7 +700,7 @@ func hostLimitedWhy(ctx context.Context, host string) (string, bool) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e := t.hosts[strings.ToLower(host)]
+	e := t.entryLocked(host)
 	if e == nil || e.phase == hostOpen {
 		return "", false
 	}
