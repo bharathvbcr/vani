@@ -22,6 +22,21 @@ func (p DropPolicy) TitleDrops() func(string) bool {
 	}
 }
 
+// ListedFieldMask identifies which posting fields are complete at listing time
+// and therefore safe for listing-time prefiltering (DropPolicy.ListedDropsFor).
+type ListedFieldMask uint8
+
+const (
+	FieldTitle ListedFieldMask = 1 << iota
+	FieldCompany
+	FieldLocation
+	FieldRemote
+	FieldDescription
+
+	// ListedFieldsAll includes every field a listing row may populate.
+	ListedFieldsAll = FieldTitle | FieldCompany | FieldLocation | FieldRemote | FieldDescription
+)
+
 // ListedDrops reports whether the policy drops a posting from what a board's
 // listing says of it (workday.Options.DropListed: title, company, location),
 // or is nil when the policy has neither exclusions nor title readings.
@@ -31,6 +46,30 @@ func (p DropPolicy) ListedDrops() func(posting.Posting) bool {
 	}
 	return func(post posting.Posting) bool {
 		_, _, dropped := p.EvaluatePosting(post)
+		return dropped
+	}
+}
+
+// ListedDropsFor reports whether the policy drops a posting using only the
+// fields enabled in mask, or is nil when the policy has neither exclusions nor
+// title readings (or mask is empty). When FieldLocation is omitted from mask,
+// Locations and OnlyLocations exclusion checks are skipped. Any non-nil
+// recorder receives the original unmasked posting alongside the matched rule
+// so prefilter audit samples retain all raw listing fields for diagnostics.
+func (p DropPolicy) ListedDropsFor(mask ListedFieldMask, record ...func(post posting.Posting, rule string)) func(posting.Posting) bool {
+	if !p.Prefilters() || mask == 0 {
+		return nil
+	}
+	return func(post posting.Posting) bool {
+		_, reason, dropped := p.EvaluatePostingFor(post, mask)
+		if dropped {
+			rule := PrefilterRule(reason)
+			for _, rec := range record {
+				if rec != nil {
+					rec(post, rule)
+				}
+			}
+		}
 		return dropped
 	}
 }

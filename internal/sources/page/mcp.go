@@ -102,10 +102,13 @@ type LoadOptions struct {
 	ExtractSchema      string
 }
 
-// PageDoc holds the rendered HTML and optional scroll/extraction artifacts from
-// RichBrowser.LoadPage.
+// PageDoc holds the rendered HTML, final HTTP response metadata, and optional
+// scroll/extraction artifacts from RichBrowser.LoadPage.
 type PageDoc struct {
 	HTML           []byte
+	StatusCode     int
+	FinalURL       string
+	ContentType    string
 	ExtraHTML      [][]byte
 	StructuredData []byte
 	Extracted      map[string]string
@@ -309,14 +312,15 @@ func (e pageError) Error() string { return e.err.Error() }
 // load is goto, then html, on a live process. A pageError leaves the process
 // in use; any other error means it can no longer be trusted.
 func load(ctx context.Context, p *mcpProc, rawURL string) ([]byte, error) {
-	if err := gotoPage(ctx, p, rawURL); err != nil {
+	if _, err := gotoPage(ctx, p, rawURL); err != nil {
 		return nil, err
 	}
 	return readHTML(ctx, p)
 }
 
 func loadPage(ctx context.Context, p *mcpProc, rawURL string, opts LoadOptions) (PageDoc, error) {
-	if err := gotoPage(ctx, p, rawURL); err != nil {
+	meta, err := gotoPage(ctx, p, rawURL)
+	if err != nil {
 		return PageDoc{}, err
 	}
 	if sel := strings.TrimSpace(opts.WaitSelector); sel != "" {
@@ -343,7 +347,7 @@ func loadPage(ctx context.Context, p *mcpProc, rawURL string, opts LoadOptions) 
 	}
 	if strings.TrimSpace(opts.WaitSelector) == "" {
 		m := inspectShell(string(htmlBytes))
-		if m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
+		if m.isShell() || m.isListingBotWall() || m.isPlaceholderShell() {
 			if _, _, err := callOptionalTool(ctx, p, "waitForState", map[string]any{
 				"state":   "networkidle",
 				"timeout": waitTimeoutMs,
@@ -357,7 +361,12 @@ func loadPage(ctx context.Context, p *mcpProc, rawURL string, opts LoadOptions) 
 		}
 	}
 
-	out := PageDoc{HTML: htmlBytes}
+	out := PageDoc{
+		HTML:        htmlBytes,
+		StatusCode:  meta.HTTPStatus,
+		FinalURL:    meta.URL,
+		ContentType: meta.ContentType,
+	}
 	if steps := min(opts.ScrollSteps, sources.MaxPageScrollSteps); steps > 0 {
 		seen := map[[32]byte]bool{sha256.Sum256(htmlBytes): true}
 		for step := 1; step <= steps; step++ {
@@ -425,37 +434,41 @@ func loadPage(ctx context.Context, p *mcpProc, rawURL string, opts LoadOptions) 
 	return out, nil
 }
 
-func gotoPage(ctx context.Context, p *mcpProc, rawURL string) error {
+type navMeta struct {
+	URL         string `json:"url"`
+	HTTPStatus  int    `json:"httpStatus"`
+	ContentType string `json:"contentType"`
+}
+
+func gotoPage(ctx context.Context, p *mcpProc, rawURL string) (navMeta, error) {
 	res, rerr, err := p.call(ctx, "tools/call", toolCall{Name: "goto", Arguments: map[string]any{"url": rawURL, "timeout": gotoTimeoutMs}})
 	if err != nil {
-		return err
+		return navMeta{}, err
 	}
 	if rerr != nil {
 		if rerr.Code == navTimeoutCode {
-			return pageError{fmt.Errorf("%w: %s", ErrEmptyDocument, rerr)}
+			return navMeta{}, pageError{fmt.Errorf("%w: %s", ErrEmptyDocument, rerr)}
 		}
-		return pageError{fmt.Errorf("page: lightpanda goto: %s", rerr)}
+		return navMeta{}, pageError{fmt.Errorf("page: lightpanda goto: %s", rerr)}
 	}
 	var nav toolResult
 	if err := json.Unmarshal(res, &nav); err != nil {
-		return fmt.Errorf("%w: goto's reply is not a tool result", ErrBrowserGone)
+		return navMeta{}, fmt.Errorf("%w: goto's reply is not a tool result", ErrBrowserGone)
 	}
 	if nav.IsError {
-		return pageError{fmt.Errorf("page: lightpanda: %s", oneLine(nav.text(), stderrInError))}
+		return navMeta{}, pageError{fmt.Errorf("page: lightpanda: %s", oneLine(nav.text(), stderrInError))}
 	}
-	var navStatus struct {
-		HTTPStatus int `json:"httpStatus"`
-	}
+	var meta navMeta
 	if len(nav.Structured) > 0 && string(bytes.TrimSpace(nav.Structured)) != "null" {
-		_ = json.Unmarshal(nav.Structured, &navStatus)
+		_ = json.Unmarshal(nav.Structured, &meta)
 	}
 	switch {
-	case navStatus.HTTPStatus >= 400:
-		return pageError{fmt.Errorf("%w %d", ErrHTTPStatus, navStatus.HTTPStatus)}
-	case navStatus.HTTPStatus <= 0:
-		return pageError{errors.New("page: lightpanda reported no HTTP status for the page")}
+	case meta.HTTPStatus >= 400:
+		return navMeta{}, pageError{fmt.Errorf("%w %d", ErrHTTPStatus, meta.HTTPStatus)}
+	case meta.HTTPStatus <= 0:
+		return navMeta{}, pageError{errors.New("page: lightpanda reported no HTTP status for the page")}
 	}
-	return nil
+	return meta, nil
 }
 
 func readHTML(ctx context.Context, p *mcpProc) ([]byte, error) {

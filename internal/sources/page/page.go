@@ -186,7 +186,7 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		}
 		if len(urls) == beforePostings && addedNext == 0 {
 			m := inspectShell(string(pd.HTML))
-			if m.isBotWall() || m.isPlaceholderShell() {
+			if m.isListingBotWall() || m.isPlaceholderShell() {
 				return nil, fmt.Errorf("page: listing %s: %w", cur.canon, ErrBotChallenge)
 			}
 		}
@@ -261,7 +261,7 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 		}
 	} else {
 		m := inspectShell(doc)
-		if m.isBotWall() || m.isPlaceholderShell() {
+		if m.isPostingBotWall(pd.StatusCode) || m.isPlaceholderShell() {
 			return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 		}
 		if len(pd.Extracted) > 0 {

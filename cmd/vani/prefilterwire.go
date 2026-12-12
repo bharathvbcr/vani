@@ -56,6 +56,13 @@ func (w *wired) listedDrops(policy pipeline.DropPolicy) func(posting.Posting) bo
 	return policy.ListedDropsRecorded(w.notePrefilter)
 }
 
+// listedDropsFor is listedDrops scoped to the fields in mask, for adapters
+// whose list endpoint omits data (such as country) needed by location rules.
+// Dropped rows still record their full listed posting for audit visibility.
+func (w *wired) listedDropsFor(policy pipeline.DropPolicy, mask pipeline.ListedFieldMask) func(posting.Posting) bool {
+	return policy.ListedDropsFor(mask, w.notePrefilter)
+}
+
 func (w *wired) notePrefilter(p posting.Posting, rule string) {
 	w.mu.Lock()
 	run := w.prefilter

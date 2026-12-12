@@ -77,6 +77,22 @@ type Stats struct {
 	// stored one was returned as stored, a new one was left for a later run
 	// like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad jobs returned a malformed detail payload skipped via BadRowSink.
+	Bad int `json:"bad,omitempty"`
+}
+
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -253,12 +269,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("rippling %q: %d of %d job details are gone (HTTP 404); the detail endpoint is not answering", b.Token, gone, fetch)
 		},
+		BadRow: isBadRow,
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("rippling %q: job %d: %w", b.Token, i, err)
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("rippling %q: %w", b.Token, err) },
 	}.Run(ctx)
-	st.Reused, st.Fetched, st.Refreshed, st.Unlisted, st.Gone, st.Unanswered = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered
+	st.Reused, st.Fetched, st.Refreshed, st.Unlisted, st.Gone, st.Unanswered, st.Bad = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -291,11 +308,11 @@ func (d detail) posting(b sources.Board, list listJob, listPlaces []string, seen
 	}
 	id := strings.TrimSpace(list.UUID)
 	if got := strings.TrimSpace(d.UUID); got != "" && !strings.EqualFold(got, id) {
-		return posting.Posting{}, false, fmt.Errorf("detail uuid %q does not match %q", got, id)
+		return posting.Posting{}, false, badRow(fmt.Errorf("detail uuid %q does not match %q", got, id))
 	}
 	key, err := posting.RipplingKey(b.Token, id)
 	if err != nil {
-		return posting.Posting{}, false, err
+		return posting.Posting{}, false, badRow(err)
 	}
 	if !strings.HasPrefix(string(key), b.KeyPrefix()) {
 		return posting.Posting{}, false, fmt.Errorf("key %q is outside %q", key, b.KeyPrefix())
@@ -305,21 +322,21 @@ func (d detail) posting(b sources.Board, list listJob, listPlaces []string, seen
 		title = strings.TrimSpace(list.Name)
 	}
 	if title == "" {
-		return posting.Posting{}, false, errors.New("empty title")
+		return posting.Posting{}, false, badRow(errors.New("empty title"))
 	}
 	rawURL := strings.TrimSpace(d.URL)
 	if rawURL == "" {
 		rawURL = strings.TrimSpace(list.URL)
 	}
 	if rawURL == "" {
-		return posting.Posting{}, false, errors.New("empty url")
+		return posting.Posting{}, false, badRow(errors.New("empty url"))
 	}
 	if err := srcutil.CheckURL("url", rawURL); err != nil {
-		return posting.Posting{}, false, err
+		return posting.Posting{}, false, badRow(err)
 	}
 	posted, err := srcutil.ParseTime("createdOn", strings.TrimSpace(d.CreatedOn))
 	if err != nil {
-		return posting.Posting{}, false, err
+		return posting.Posting{}, false, badRow(err)
 	}
 	loc := joinParts("; ", d.Locations)
 	if loc == "" {

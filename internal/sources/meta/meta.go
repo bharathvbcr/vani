@@ -113,8 +113,22 @@ var (
 // under a sitemap that listed it.
 var errDetailGone = errors.New("detail is gone (HTTP 404, or a page with no job on it)")
 
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
+}
+
 // Stats counts what one List did. Every listed job is counted once, in Reused,
-// Fetched, Refreshed, Deferred, Gone or Unanswered.
+// Fetched, Refreshed, Deferred, Gone, Unanswered or Bad.
 type Stats struct {
 	Listed     int `json:"listed"`
 	Reused     int `json:"reused"`
@@ -123,6 +137,7 @@ type Stats struct {
 	Deferred   int `json:"deferred,omitempty"`
 	Gone       int `json:"gone,omitempty"`
 	Unanswered int `json:"unanswered,omitempty"`
+	Bad        int `json:"bad,omitempty"`
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -409,9 +424,10 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d job pages are gone (HTTP 404, or no job on the page); the site is not answering", gone, fetch)
 		},
+		BadRow:   isBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -431,14 +447,14 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 		return posting.Posting{}, err
 	}
 	if final := tr.Final(); final != nil && !sameAddress(final, r.id) {
-		return posting.Posting{}, fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
+		return posting.Posting{}, badRow(fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath()))
 	}
 	j, ok := findJobPosting(string(body))
 	if !ok {
 		if len(jsonld.Blocks(string(body))) == 0 {
 			return posting.Posting{}, errDetailGone
 		}
-		return posting.Posting{}, fmt.Errorf("%w: the page's JSON-LD has no JobPosting for job %s", ErrShape, r.id)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: the page's JSON-LD has no JobPosting for job %s", ErrShape, r.id))
 	}
 	return j.posting(b, r, key, seen)
 }
@@ -487,11 +503,11 @@ func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) 
 	}
 	title := line(j.Title)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty title for job %s", ErrShape, r.id)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: empty title for job %s", ErrShape, r.id))
 	}
 	posted, err := jsonld.ParseDate(strings.TrimSpace(j.DatePosted))
 	if err != nil {
-		return posting.Posting{}, fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err)
+		return posting.Posting{}, badRow(fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err))
 	}
 	remote := strings.EqualFold(strings.TrimSpace(j.JobLocationType), "TELECOMMUTE")
 	flags := make([]string, 0, len(j.EmploymentType)+1)
