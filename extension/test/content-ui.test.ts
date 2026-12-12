@@ -292,5 +292,116 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
     expect(popupHtml).toContain("Dashed amber outline means review it before you submit.");
     expect(popupHtml).toContain("Solid green outline = match, dashed amber outline = review.");
   });
+
+  test("focusin between two filled fields with empty dock and notices preserves shadow host and liveRegion, and focusout or Escape tears down idle UI", async () => {
+    // Minimal DOM stub to execute wireTooltips from content.ts without triggering startup side effects.
+    class MiniNode {
+      attrs = new Map<string, string>();
+      children: MiniNode[] = [];
+      listeners = new Map<string, Array<(e: unknown) => void>>();
+      parent: MiniNode | null = null;
+      shadow: MiniNode | null = null;
+      own = "";
+      rect = { left: 100, top: 200, right: 300, bottom: 230, width: 200, height: 30 };
+      constructor(public tagName: string) {}
+      get isConnected(): boolean { let n: MiniNode | null = this; while (n?.parent) n = n.parent; return n?.tagName === "#document-root"; }
+      get textContent(): string { return this.own + this.children.map(c => c.textContent).join(""); }
+      set textContent(v: string) { this.own = v; this.children = []; }
+      setAttribute(k: string, v: string): void { this.attrs.set(k, String(v)); }
+      removeAttribute(k: string): void { this.attrs.delete(k); }
+      hasAttribute(k: string): boolean { return this.attrs.has(k); }
+      getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
+      getBoundingClientRect() { return this.rect; }
+      closest(sel: string): MiniNode | null {
+        if (sel === "[data-vani-fill]") {
+          let n: MiniNode | null = this;
+          while (n) { if (n.attrs.has("data-vani-fill")) return n; n = n.parent; }
+        }
+        return null;
+      }
+      append(...nodes: MiniNode[]): void { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+      remove(): void { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null; }
+      attachShadow(): MiniNode { this.shadow = new MiniNode("#shadow-root"); this.shadow.parent = this; return this.shadow; }
+      addEventListener(t: string, fn: (e: unknown) => void): void { this.listeners.set(t, [...(this.listeners.get(t) ?? []), fn]); }
+      removeEventListener(): void {}
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const saved = { window: g.window, document: g.document, location: g.location };
+    const docRoot = new MiniNode("#document-root");
+    const body = new MiniNode("body");
+    docRoot.append(body);
+    const docListeners = new Map<string, Array<(e: unknown) => void>>();
+    const fakeWin = { __vaniApply: true, innerWidth: 1280, innerHeight: 800, frameElement: null } as Record<string, unknown>;
+    fakeWin.parent = fakeWin;
+    const fakeDoc = {
+      documentElement: docRoot,
+      body,
+      defaultView: null,
+      createElement: (t: string) => new MiniNode(t),
+      createElementNS: (_ns: string, t: string) => new MiniNode(t),
+      addEventListener: (t: string, fn: (e: unknown) => void) => { docListeners.set(t, [...(docListeners.get(t) ?? []), fn]); },
+      removeEventListener: () => {},
+    };
+    const fire = (type: string, ev: Record<string, unknown>) => {
+      for (const fn of docListeners.get(type) ?? []) fn(ev);
+    };
+    const makeField = (fillType: string, why: string) => {
+      const f = new MiniNode("input");
+      f.setAttribute("data-vani-fill", fillType);
+      f.setAttribute("data-vani-why", why);
+      body.append(f);
+      return f;
+    };
+
+    try {
+      g.window = fakeWin;
+      g.document = fakeDoc;
+      g.location = { href: "https://jobs.example/apply", hostname: "jobs.example" };
+      const { __tooltipTest } = await import("../src/content.ts?tooltip-live-region");
+      __tooltipTest.wireTooltips(fakeDoc as unknown as Document);
+
+      const fieldA = makeField("ok", "Matched email");
+      const fieldB = makeField("rev", "Check phone number");
+
+      // Focus field A with empty dock and notices
+      fire("focusin", { target: fieldA });
+      const ui1 = __tooltipTest.getUi();
+      expect(ui1).not.toBeNull();
+      expect(ui1!.dock.children.length).toBe(0);
+      expect(ui1!.notices.children.length).toBe(0);
+      expect(ui1!.host.isConnected).toBe(true);
+      expect(ui1!.live.textContent).toBe("Confident: Matched email");
+
+      // Move focusin directly to field B: host stays mounted (same instance) and liveRegion updates
+      fire("focusin", { target: fieldB });
+      const ui2 = __tooltipTest.getUi();
+      expect(ui2).toBe(ui1);
+      expect(ui2!.host.isConnected).toBe(true);
+      expect(ui2!.live.textContent).toBe("Review: Check phone number");
+
+      // focusout clears announcement and tears down idle UI
+      fire("focusout", { target: fieldB, relatedTarget: null });
+      expect(ui2!.live.textContent).toBe("");
+      expect(ui2!.host.isConnected).toBe(false);
+      expect(__tooltipTest.getUi()).toBeNull();
+
+      // Re-focus field A, then press Escape: clears announcement and tears down idle UI
+      fire("focusin", { target: fieldA });
+      const ui3 = __tooltipTest.getUi();
+      expect(ui3).not.toBeNull();
+      expect(ui3!.live.textContent).toBe("Confident: Matched email");
+      let stopped = 0;
+      fire("keydown", { key: "Escape", stopPropagation: () => { stopped++; } });
+      expect(stopped).toBe(1);
+      expect(ui3!.live.textContent).toBe("");
+      expect(ui3!.host.isConnected).toBe(false);
+      expect(__tooltipTest.getUi()).toBeNull();
+    } finally {
+      g.window = saved.window;
+      g.document = saved.document;
+      g.location = saved.location;
+    }
+  });
 });
 

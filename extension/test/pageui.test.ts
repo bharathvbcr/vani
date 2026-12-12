@@ -1248,6 +1248,18 @@ describe("scanControls", () => {
       expect(overlapped.length).toBe(3);
     } finally { pg.end(); }
   });
+
+  test("returns a visible WORDED_SELECTOR Next button even when more than 400 PRIMARY_SELECTOR nodes precede it", () => {
+    const pg = livePage();
+    try {
+      const submits = Array.from({ length: 450 }, (_, i) => btn("Submit " + i, 10, 5000 + i, 80, 20, "BUTTON", { type: "submit" }));
+      const next = btn("Next", 1100, 700, 120, 40, "BUTTON", { type: "button" });
+      pg.lists.primary.push(...submits);
+      pg.lists.worded.push(next);
+      const found = scan(pg);
+      expect(found).toEqual([{ box: { left: 1100, top: 700, right: 1220, bottom: 740 }, weight: PRIMARY_WEIGHT }]);
+    } finally { pg.end(); }
+  });
 });
 
 describe("primary passes cover every control the skipped secondary pass could rate primary", () => {
@@ -1347,6 +1359,38 @@ describe("scanBars and visibility lifecycle", () => {
     } finally {
       (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
       (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
+      pg.end();
+    }
+  });
+
+  test("visible idle document runs zero scanBars or scanControls across SAFETY_MS ticks while detached host still destroys", () => {
+    const pg = livePage();
+    let barScans = 0;
+    const d = pg.doc as unknown as Record<string, unknown>;
+    d["elementsFromPoint"] = () => { barScans++; return []; };
+    try {
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      // Initial mount check runs once.
+      pg.advance(32);
+      expect(pg.queries.primary).toBe(1);
+      expect(barScans).toBeGreaterThan(0);
+
+      // Idle across multiple SAFETY_MS intervals: zero scanBars or scanControls calls.
+      const queriesBefore = pg.queries.primary;
+      const barsBefore = barScans;
+      pg.advance(6000);
+      expect(pg.queries.primary).toBe(queriesBefore);
+      expect(barScans).toBe(barsBefore);
+
+      // Removing the host still triggers ui.destroy() on the next SAFETY_MS tick.
+      ui.host.remove();
+      pg.advance(1600);
+      expect(pg.intervals.size).toBe(0);
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
+    } finally {
       pg.end();
     }
   });

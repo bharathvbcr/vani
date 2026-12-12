@@ -18,7 +18,7 @@ import {
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
-import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
@@ -709,6 +709,98 @@ const frameRegistry = createFrameRegistry({
     : undefined,
 });
 
+// Frames whose bootContent was declined because a host was disabled; re-enabling the host injects them without a reload.
+const DEFERRED_BOOT_KEY = "vani.deferredBoot";
+interface DeferredTab { frames: Record<string, string[]>; at: number }
+function createDeferredBoot(store?: { load(): Promise<Record<string, DeferredTab>>; save(v: Record<string, DeferredTab>): Promise<void> }) {
+  let memory: Record<string, DeferredTab> = {};
+  const io = store ?? { load: async () => memory, save: async v => { memory = v; } };
+  let cache: Record<string, DeferredTab> = {};
+  let chain: Promise<unknown> = Promise.resolve();
+  const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = chain.then(fn, fn);
+    chain = next.catch(() => undefined);
+    return next;
+  };
+  const validId = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0;
+  async function read(): Promise<Record<string, DeferredTab>> {
+    let raw: unknown;
+    try { raw = await io.load(); } catch { raw = cache; }
+    const out: Record<string, DeferredTab> = {};
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
+    for (const [k, v] of Object.entries(raw)) {
+      const e = v as Partial<DeferredTab> | null;
+      if (!e || typeof e.frames !== "object" || e.frames === null || Array.isArray(e.frames) || typeof e.at !== "number") continue;
+      const frames: Record<string, string[]> = {};
+      for (const [f, hosts] of Object.entries(e.frames)) {
+        const fid = Number(f);
+        if (validId(fid) && Array.isArray(hosts)) {
+          const clean = hosts.filter((h): h is string => typeof h === "string" && h.length > 0);
+          if (clean.length > 0) frames[String(fid)] = clean;
+        }
+      }
+      if (Object.keys(frames).length > 0) out[k] = { frames, at: e.at };
+    }
+    return out;
+  }
+  async function write(m: Record<string, DeferredTab>): Promise<void> {
+    cache = Object.fromEntries(Object.entries(m).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_TABS));
+    try { await io.save(cache); } catch { /* the in-memory copy still serves this worker */ }
+  }
+  return {
+    record: (tabId: number, frameId: number, hosts: readonly string[]): Promise<void> => serialize(async () => {
+      if (!validId(tabId) || !validId(frameId) || hosts.length === 0) return;
+      const m = await read();
+      const k = String(tabId);
+      const prev = m[k]?.frames ?? {};
+      const entries = Object.entries(prev).filter(([f]) => f !== String(frameId));
+      entries.push([String(frameId), [...hosts]]);
+      m[k] = { frames: Object.fromEntries(entries.slice(-MAX_FRAMES_PER_TAB)), at: Date.now() };
+      await write(m);
+    }),
+    forget: (tabId: number): Promise<void> => serialize(async () => {
+      if (!validId(tabId)) return;
+      const k = String(tabId);
+      const m = await read();
+      if (!(k in m)) return;
+      delete m[k];
+      await write(m);
+    }),
+    takeEnabled: (isDisabled: (hosts: readonly string[]) => boolean): Promise<Array<{ tabId: number; frameId: number }>> => serialize(async () => {
+      const m = await read();
+      const ready: Array<{ tabId: number; frameId: number }> = [];
+      let changed = false;
+      for (const [tk, tab] of Object.entries(m)) {
+        const tabId = Number(tk);
+        if (!validId(tabId)) continue;
+        for (const [fk, hosts] of Object.entries(tab.frames)) {
+          const frameId = Number(fk);
+          if (!validId(frameId)) continue;
+          if (!isDisabled(hosts)) {
+            ready.push({ tabId, frameId });
+            delete tab.frames[fk];
+            changed = true;
+          }
+        }
+        if (Object.keys(tab.frames).length === 0) delete m[tk];
+      }
+      if (changed) await write(m);
+      return ready;
+    }),
+  };
+}
+const deferredBoot = createDeferredBoot(
+  chrome.storage.session
+    ? {
+      load: async () => {
+        const r = (await chrome.storage.session!.get(DEFERRED_BOOT_KEY))[DEFERRED_BOOT_KEY];
+        return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, DeferredTab> : {};
+      },
+      save: v => chrome.storage.session!.set({ [DEFERRED_BOOT_KEY]: v }),
+    }
+    : undefined,
+);
+
 /** Send to every frame of the active tab that runs Vani: the keyboard shortcut here, and the live check (test/live-bg.ts). */
 export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanOut<T>> {
   return toFrames<T>(msg, { registered: tabId => frameRegistry.list(tabId), timeoutMs });
@@ -974,7 +1066,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     }, () => undefined);
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
-  if (info.status === "loading") { clearFillGate(tabId); tabLoading.add(tabId); void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
+  if (info.status === "loading") { clearFillGate(tabId); tabLoading.add(tabId); void frameRegistry.forget(tabId); void deferredBoot.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
   if (info.status === "complete") {
     tabLoading.delete(tabId);
     void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
@@ -998,6 +1090,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
   noFieldsTabs.delete(tabId);
   void applied.dismiss(tabId);
   void frameRegistry.forget(tabId);
+  void deferredBoot.forget(tabId);
   void submitTracker.clear(tabId);
   void clearTabJobContext(tabId);
 });
@@ -1153,16 +1246,21 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       void logActivity({ event: "fill", counts: { filled: keys.length } });
       return { ok: true };
     }
-    case "setSettings":
-      await update(b => ({
+    case "setSettings": {
+      const updated = await update(b => ({
         ...b,
         settings: {
           captureSelfId: typeof msg.settings.captureSelfId === "boolean" ? msg.settings.captureSelfId : b.settings.captureSelfId,
           disabledHosts: Array.isArray(msg.settings.disabledHosts) ? msg.settings.disabledHosts.slice(0, 500).map(String) : b.settings.disabledHosts,
         },
       }));
+      const toInject = await deferredBoot.takeEnabled(hosts => hosts.some(h => hostDisabled(updated, h)));
+      await Promise.all(toInject.map(({ tabId, frameId }) =>
+        chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, files: ["content.js"] }).catch(() => undefined)
+      ));
       void logActivity({ event: "settings" });
       return { ok: true };
+    }
     case "deleteAnswer":
       await patchAnswers([], [msg.key]);
       void logActivity({ event: "delete" });
@@ -1328,7 +1426,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (ctx.hosts !== null) {
         try {
           const held = await loadBank();
-          if (ctx.hosts.some(h => hostDisabled(held, h))) return { ok: true, injected: false, disabled: true };
+          if (ctx.hosts.some(h => hostDisabled(held, h))) {
+            await deferredBoot.record(ctx.tabId, ctx.frameId, ctx.hosts);
+            return { ok: true, injected: false, disabled: true };
+          }
         } catch {
           // If the bank cannot be read yet, still inject content.js so the page can surface bank-unreadable UI.
         }

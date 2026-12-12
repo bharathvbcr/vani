@@ -9,8 +9,11 @@ type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => vo
 const g = globalThis as Record<string, unknown>;
 const saved = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
+let onUpdated: ((tabId: number, info: { status?: string; url?: string }) => void) | undefined;
+let onRemoved: ((tabId: number) => void) | undefined;
 let local: Record<string, unknown> = {};
 const executeCalls: Array<{ target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; files?: string[] }> = [];
+let executeError: ((d: { target: { tabId: number; frameIds?: number[] } }) => Error | null) | undefined;
 
 beforeAll(async () => {
   const on = { addListener() {} };
@@ -35,8 +38,8 @@ beforeAll(async () => {
       session: undefined,
     },
     tabs: {
-      onUpdated: on,
-      onRemoved: on,
+      onUpdated: { addListener(cb: (tabId: number, info: { status?: string; url?: string }) => void) { onUpdated = cb; } },
+      onRemoved: { addListener(cb: (tabId: number) => void) { onRemoved = cb; } },
       query: async () => [],
       sendMessage: async () => undefined,
     },
@@ -44,6 +47,8 @@ beforeAll(async () => {
     scripting: {
       executeScript: async (d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; files?: string[] }) => {
         executeCalls.push(d);
+        const err = executeError?.(d);
+        if (err) throw err;
         return [];
       },
     },
@@ -57,9 +62,11 @@ afterAll(() => {
   g.browser = saved.browser;
 });
 
-beforeEach(() => {
-  executeCalls.length = 0;
+beforeEach(async () => {
+  executeError = undefined;
   local = {};
+  await ask({ type: "setSettings", settings: { disabledHosts: [] } }, {});
+  executeCalls.length = 0;
 });
 
 async function ask(msg: unknown, sender: object): Promise<{ async: boolean; replies: unknown[] }> {
@@ -250,6 +257,92 @@ describe("background bootContent handler", () => {
     );
     expect(enabled.replies).toEqual([{ ok: true, injected: true }]);
     expect(executeCalls).toEqual([{ target: { tabId: 22, frameIds: [0] }, files: ["content.js"] }]);
+  });
+
+  test("records disabled top frames and cross-origin ATS iframes and injects content.js when setSettings re-enables their hosts", async () => {
+    await ask(
+      { type: "setSettings", settings: { disabledHosts: ["boards.greenhouse.io", "careers.disabled.example"] } },
+      {},
+    );
+    executeCalls.length = 0;
+
+    // Top frame disabled by its own host
+    const topDeclined = await ask(
+      { type: "bootContent" },
+      { tab: { id: 30, url: "https://boards.greenhouse.io/acme/jobs/1" }, frameId: 0, url: "https://boards.greenhouse.io/acme/jobs/1" },
+    );
+    expect(topDeclined.replies).toEqual([{ ok: true, injected: false, disabled: true }]);
+
+    // Cross-origin ATS iframe disabled by its top tab host
+    const iframeDeclined = await ask(
+      { type: "bootContent" },
+      { tab: { id: 31, url: "https://careers.disabled.example/apply" }, frameId: 7, url: "https://jobs.lever.co/acme/1" },
+    );
+    expect(iframeDeclined.replies).toEqual([{ ok: true, injected: false, disabled: true }]);
+    expect(executeCalls).toEqual([]);
+
+    // Re-enable boards.greenhouse.io only: top frame 30/0 injects, iframe 31/7 stays deferred
+    const partialEnable = await ask(
+      { type: "setSettings", settings: { disabledHosts: ["careers.disabled.example"] } },
+      {},
+    );
+    expect(partialEnable.replies).toEqual([{ ok: true }]);
+    expect(executeCalls).toEqual([{ target: { tabId: 30, frameIds: [0] }, files: ["content.js"] }]);
+
+    // Re-enable careers.disabled.example: iframe 31/7 injects, 30/0 is not injected again
+    executeCalls.length = 0;
+    const fullEnable = await ask(
+      { type: "setSettings", settings: { disabledHosts: [] } },
+      {},
+    );
+    expect(fullEnable.replies).toEqual([{ ok: true }]);
+    expect(executeCalls).toEqual([{ target: { tabId: 31, frameIds: [7] }, files: ["content.js"] }]);
+
+    // Subsequent setSettings does not re-inject already-injected frames
+    executeCalls.length = 0;
+    await ask({ type: "setSettings", settings: { disabledHosts: [] } }, {});
+    expect(executeCalls).toEqual([]);
+  });
+
+  test("clears deferred frames on tab navigation/removal and ignores executeScript errors from gone frames", async () => {
+    await ask(
+      { type: "setSettings", settings: { disabledHosts: ["boards.greenhouse.io"] } },
+      {},
+    );
+    executeCalls.length = 0;
+
+    await ask(
+      { type: "bootContent" },
+      { tab: { id: 40, url: "https://boards.greenhouse.io/acme/jobs/1" }, frameId: 0, url: "https://boards.greenhouse.io/acme/jobs/1" },
+    );
+    await ask(
+      { type: "bootContent" },
+      { tab: { id: 41, url: "https://boards.greenhouse.io/acme/jobs/2" }, frameId: 0, url: "https://boards.greenhouse.io/acme/jobs/2" },
+    );
+    await ask(
+      { type: "bootContent" },
+      { tab: { id: 42, url: "https://boards.greenhouse.io/acme/jobs/3" }, frameId: 0, url: "https://boards.greenhouse.io/acme/jobs/3" },
+    );
+    await ask(
+      { type: "bootContent" },
+      { tab: { id: 43, url: "https://boards.greenhouse.io/acme/jobs/4" }, frameId: 0, url: "https://boards.greenhouse.io/acme/jobs/4" },
+    );
+
+    // Tab 40 navigates, tab 41 closes -> both are forgotten
+    onUpdated?.(40, { status: "loading" });
+    onRemoved?.(41);
+    // Tab 42 fails executeScript (e.g. closed mid-flight) -> error ignored, tab 43 still injects
+    executeError = d => (d.target.tabId === 42 ? new Error("No tab with id: 42") : null);
+
+    const res = await ask(
+      { type: "setSettings", settings: { disabledHosts: [] } },
+      {},
+    );
+    expect(res.replies).toEqual([{ ok: true }]);
+    expect(executeCalls).toEqual([
+      { target: { tabId: 42, frameIds: [0] }, files: ["content.js"] },
+      { target: { tabId: 43, frameIds: [0] }, files: ["content.js"] },
+    ]);
   });
 });
 

@@ -443,17 +443,18 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
   const seen = new Set<Element>();
-  let reads = 0;
-  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number): void => {
+  let secondaryReads = 0;
+  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number, shared: boolean): void => {
     let onScreen = 0;
+    let passReads = 0;
     const n = Math.min(list.length, MAX_LOOKED_AT);
-    for (let i = 0; i < n && onScreen < MAX_EXAMINED && reads < readCap && out.length < MAX_AVOID_CONTROLS; i++) {
+    for (let i = 0; i < n && onScreen < MAX_EXAMINED && (shared ? secondaryReads : passReads) < readCap && out.length < MAX_AVOID_CONTROLS; i++) {
       const el = list[i]!;
       if (seen.has(el) || el === host || host.contains(el)) continue;
       const primary = primaryOf(el);
       if (wordedOnly && !primary) continue;
       const r = el.getBoundingClientRect();
-      reads++;
+      if (shared) secondaryReads++; else passReads++;
       seen.add(el);
       if (!(r.width >= 4 && r.height >= 4) || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue;
       onScreen++;
@@ -463,16 +464,16 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
       out.push({ box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, weight: primary ? PRIMARY_WEIGHT : base });
     }
   };
-  pass(Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)), CONTROL_WEIGHT, false, MAX_PRIMARY_RECT_READS);
-  pass(Array.from(doc.querySelectorAll(WORDED_SELECTOR)), CONTROL_WEIGHT, true, MAX_PRIMARY_RECT_READS);
+  pass(Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)), CONTROL_WEIGHT, false, MAX_PRIMARY_RECT_READS, false);
+  pass(Array.from(doc.querySelectorAll(WORDED_SELECTOR)), CONTROL_WEIGHT, true, MAX_PRIMARY_RECT_READS, false);
   if (opts?.primaryOnly) return out;
   if (opts?.currentBox) {
     const maxArea = vw * vh * MAX_CONTROL_SHARE;
     const primaries = boundControls(out).filter(c => (c.box.right - c.box.left) * (c.box.bottom - c.box.top) <= maxArea);
     if (overlapOf(opts.currentBox, primaries).primary <= 0) return out;
   }
-  pass(Array.from(doc.querySelectorAll(BUTTON_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS);
-  pass(Array.from(doc.querySelectorAll(FIELD_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS);
+  pass(Array.from(doc.querySelectorAll(BUTTON_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS, true);
+  pass(Array.from(doc.querySelectorAll(FIELD_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS, true);
   return out;
 }
 
@@ -546,6 +547,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   let full: { width: number; height: number } | null = null;
   let lastChange = 0;
   let destroyed = false;
+  let dirty = true;
   writeRules();
 
   const setSide = (side: Side): void => {
@@ -557,6 +559,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const setYield = (on: boolean): void => {
     if (yielded === on) return;
     yielded = on;
+    dirty = true;
     if (on) stack.setAttribute("data-yield", "");
     else stack.removeAttribute("data-yield");
     // The header button says what a click does: while folded by the kit, it expands.
@@ -615,6 +618,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     if (destroyed) return;
     if (!host.isConnected) { ui.destroy(); return; } // a host the page removed: its observers and timer go with it
     if (dragging || !view || doc.hidden) return;
+    dirty = false;
     const vw = doc.documentElement.clientWidth || view.innerWidth;
     const vh = doc.documentElement.clientHeight || view.innerHeight;
     const size = footprint();
@@ -673,7 +677,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       }
       if (held || folded || yielded) return;
       // A panel being typed in keeps its focus, so it is asked again later; a button's focus moves to the header button.
-      if (typing()) { later(SAFETY_MS); return; }
+      if (typing()) { dirty = true; later(SAFETY_MS); return; }
       if (change()) { keepFocus(); setYield(true); }
       return;
     }
@@ -695,6 +699,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   };
   /** A scroll or resize fires continuously: look at most once per SCROLL_CHECK_MS, and once more when it stops. */
   const throttled = (): void => {
+    dirty = true;
     if (destroyed || doc.hidden) return;
     const wait = lastRun + SCROLL_CHECK_MS - Date.now();
     if (wait <= 0) schedule(); else later(wait);
@@ -708,7 +713,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const opt = { capture: true, passive: true } as const;
     view.addEventListener("scroll", throttled, opt);
     view.addEventListener("resize", throttled, opt);
-    const onVisibility = (): void => { if (!doc.hidden) schedule(); };
+    const onVisibility = (): void => { if (!doc.hidden) { dirty = true; schedule(); } };
     doc.addEventListener("visibilitychange", onVisibility);
     stops.push(() => {
       view.removeEventListener("scroll", throttled, opt);
@@ -717,6 +722,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     });
     let debounce: number | undefined;
     const pageChanged = new MutationObserver(() => {
+      dirty = true;
       if (destroyed || doc.hidden || debounce !== undefined) return;
       debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
     });
@@ -724,12 +730,13 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     watch();
     stops.push(() => { pageChanged.disconnect(); if (debounce !== undefined) view.clearTimeout(debounce); });
     // The dock's own size: notices and cards come and go, and the panel folds.
-    const ownChanged = new MutationObserver(schedule);
+    const markAndSchedule = (): void => { dirty = true; schedule(); };
+    const ownChanged = new MutationObserver(markAndSchedule);
     ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
-    const resized = new ResizeObserver(schedule);
+    const resized = new ResizeObserver(markAndSchedule);
     resized.observe(stack);
     stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
-    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden && footprint()) schedule(); }, SAFETY_MS);
+    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (dirty && !doc.hidden && footprint()) schedule(); }, SAFETY_MS);
     stops.push(() => view.clearInterval(safety));
     stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
     schedule();
