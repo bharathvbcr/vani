@@ -132,9 +132,12 @@ func (r *Reader) saveCheckpoint() error {
 		}
 		ck.Entries[i] = e
 	}
+	var sampleBuf []byte
 	for s := range min(checkpointSamples, len(withBody)) {
 		e := ck.Entries[withBody[s*len(withBody)/min(checkpointSamples, len(withBody))]]
-		sum, err := lineSum(r.ev, e.BodyOff, e.BodyOff+int64(e.BodyN))
+		var sum [32]byte
+		var err error
+		sum, sampleBuf, err = lineSumBuf(r.ev, e.BodyOff, e.BodyOff+int64(e.BodyN), sampleBuf)
 		if err != nil {
 			return fmt.Errorf("ledger: checkpoint sample: %w", err)
 		}
@@ -170,7 +173,8 @@ func (r *Reader) loadCheckpoint(size int64) string {
 		return "the checkpoint is not a regular file of a plausible size"
 	}
 	var ck checkpointFile
-	if err := gob.NewDecoder(bufio.NewReaderSize(f, 1<<20)).Decode(&ck); err != nil {
+	bufSize := max(4096, int(min(fi.Size(), 1<<20)))
+	if err := gob.NewDecoder(bufio.NewReaderSize(f, bufSize)).Decode(&ck); err != nil {
 		return "unreadable: " + err.Error()
 	}
 	switch {
@@ -181,8 +185,12 @@ func (r *Reader) loadCheckpoint(size int64) string {
 	case ck.Good < 0 || ck.Good > size:
 		return "the events file is shorter than the checkpoint"
 	}
+	var sampleBuf []byte
 	if ck.Good > 0 {
-		if sum, err := lineSum(r.ev, ck.Last, ck.Good); err != nil || sum != ck.LastSum {
+		var sum [32]byte
+		var err error
+		sum, sampleBuf, err = lineSumBuf(r.ev, ck.Last, ck.Good, sampleBuf)
+		if err != nil || sum != ck.LastSum {
 			return "the last line it covers changed"
 		}
 	}
@@ -190,7 +198,10 @@ func (r *Reader) loadCheckpoint(size int64) string {
 		if s.Off < 0 || s.Off+int64(s.N) > ck.Good {
 			return "a sampled line is outside the bytes it covers"
 		}
-		if sum, err := lineSum(r.ev, s.Off, s.Off+int64(s.N)); err != nil || sum != s.Sum {
+		var sum [32]byte
+		var err error
+		sum, sampleBuf, err = lineSumBuf(r.ev, s.Off, s.Off+int64(s.N), sampleBuf)
+		if err != nil || sum != s.Sum {
 			return "a sampled line changed"
 		}
 	}
