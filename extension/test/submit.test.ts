@@ -463,6 +463,8 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     g.HTMLElement = saved.HTMLElement;
   });
 
+  // With the background submit tracker (#195), a confirmed submit sends submitConfirm and the background raises the
+  // Mark Applied offer (notifyAppliedAfterConfirm); the page itself sends no appliedSignal and never marks.
   test("resolves sent: true when confirmation text renders 1500 ms after click and offers Mark Applied without auto-marking", async () => {
     bodyText = "Application form";
     sent.length = 0;
@@ -478,7 +480,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     await settle();
     expect(res).toEqual({ sent: true });
     expect(clickCount).toBe(1);
-    expect(sent.filter(m => m.type === "appliedSignal").length).toBe(1);
+    expect(sent.filter(m => m.type === "submitConfirm").length).toBe(1);
     expect(sent.filter(m => m.type === "appliedMark").length).toBe(0);
   }, 10_000);
 
@@ -495,7 +497,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(first.sent).toBe(false);
     expect(first.code).toBe("unconfirmed");
     expect(clickCount).toBe(1);
-    expect(sent.filter(m => m.type === "appliedSignal").length).toBe(0);
+    expect(sent.filter(m => m.type === "submitConfirm").length).toBe(0);
 
     // Immediate repeat click is blocked while unconfirmed.
     const blocked = await callSubmitPage();
@@ -515,7 +517,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     await settle();
     expect(retried).toEqual({ sent: true });
     expect(clickCount).toBe(2);
-    expect(sent.filter(m => m.type === "appliedSignal").length).toBe(1);
+    expect(sent.filter(m => m.type === "submitConfirm").length).toBe(1);
     expect(sent.filter(m => m.type === "appliedMark").length).toBe(0);
 
     // Trigger another unconfirmed submit, then clear via navigation to a new route.

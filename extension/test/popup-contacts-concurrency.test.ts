@@ -390,7 +390,11 @@ describe("bank-only popup mutations make 0 contacts calls during refresh()", () 
     const actCell = rows[0].kids[3];
     const editBtn = actCell.kids[1];
     const delBtn = actCell.kids[2];
-    await delBtn.onclick();
+    // Del asks through the in-popup confirmation dialog (#207/#47), not window.confirm: answer it.
+    const deleting = delBtn.onclick();
+    await settle(5);
+    e.el("#modal-confirm-ok").onclick();
+    await deleting;
     await settle(15);
 
     // 2. editAnswer
