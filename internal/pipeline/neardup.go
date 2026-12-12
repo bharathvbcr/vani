@@ -1868,8 +1868,17 @@ const (
 	empVecCheck1      = 128
 	empVecCheck2      = 256
 	empVecPruneEps    = 1e-5
+	// empVecUnitTol is how far from 1 a row's squared norm may be for the
+	// bound to prune it. Within it every |a_i b_i| is about 1 at most, so the
+	// rounding of the sums is near 1e-13, far under empVecPruneEps.
+	empVecUnitTol = 1e-3
 )
 
+// suffixNorms is the norms of v from empVecCheck1 and from empVecCheck2 on,
+// for dot32Bounded's early exit. A row whose squared norm is not within
+// empVecUnitTol of 1 gets +Inf for both, which dot32Bounded reads as "take
+// dot32 whole": for such a row the rounding of the sums is not bounded by
+// empVecPruneEps (the vector cache's decoder returns rows as stored).
 func suffixNorms(v []float32) (tail1, tail2 float64) {
 	if len(v) < empVecMinPruneDim {
 		return 0, 0
@@ -1883,6 +1892,14 @@ func suffixNorms(v []float32) (tail1, tail2 float64) {
 	for i := empVecCheck1; i < empVecCheck2; i++ {
 		x := float64(v[i])
 		sumMid += x * x
+	}
+	var sumHead float64
+	for i := range empVecCheck1 {
+		x := float64(v[i])
+		sumHead += x * x
+	}
+	if !(math.Abs(sumHead+sumMid+sum2-1) <= empVecUnitTol) {
+		return math.Inf(1), math.Inf(1)
 	}
 	return math.Sqrt(sumMid + sum2), math.Sqrt(sum2)
 }
@@ -2019,9 +2036,10 @@ func dot32(a, b []float32) float64 {
 // sum so far plus the Cauchy-Schwarz bound on the rest (the product of the
 // two suffix norms, from suffixNorms) cannot reach thresh. empVecPruneEps
 // covers the rounding of the suffix norms and of the sum, so it never stops
-// on a pair dot32 would pass. Shorter vectors take dot32 whole.
+// on a pair dot32 would pass. Shorter vectors, and a pair with a row that is
+// not unit length (an infinite suffix norm), take dot32 whole.
 func dot32Bounded(a, b []float32, qTail1, qTail2, eTail1, eTail2, thresh float64) (float64, bool) {
-	if len(a) < empVecMinPruneDim {
+	if len(a) < empVecMinPruneDim || math.IsInf(qTail1, 1) || math.IsInf(eTail1, 1) {
 		cos := dot32(a, b)
 		if math.IsNaN(cos) || cos < thresh {
 			return 0, false

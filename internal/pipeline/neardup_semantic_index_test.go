@@ -144,6 +144,33 @@ func TestDot32BoundedMatchesDot32(t *testing.T) {
 	}
 }
 
+// The pruning bound's fixed margin is sized for unit rows. A finite row far
+// from unit length (the vector cache's decoder returns rows as stored) can lose
+// a term to rounding in its suffix norm larger than the margin, so such rows
+// take dot32 whole: the pair below has dot32 1 (the +-2^54 terms cancel) but
+// a suffix-norm bound that dropped the final 1.
+func TestDot32BoundedNonUnitRowsTakeTheFullDot(t *testing.T) {
+	const dim = 512
+	a, b := make([]float32, dim), make([]float32, dim)
+	a[0], a[256], a[257] = 1<<27, 1<<27, 1
+	b[0], b[256], b[257] = -(1 << 27), 1<<27, 1
+	want := dot32(a, b)
+	if want < NearDupSemanticCandidateCos {
+		t.Fatalf("setup: dot32 = %v", want)
+	}
+	qa1, qa2 := suffixNorms(a)
+	eb1, eb2 := suffixNorms(b)
+	got, pass := dot32Bounded(a, b, qa1, qa2, eb1, eb2, NearDupSemanticCandidateCos)
+	if !pass || got != want {
+		t.Fatalf("dot32Bounded = (%v, %v), dot32 %v", got, pass, want)
+	}
+	// Unit rows, what VectorCache.Put stores, keep the early exit.
+	u := makeUnitVec(rand.New(rand.NewPCG(5, 391)), 768)
+	if t1, t2 := suffixNorms(u); math.IsInf(t1, 1) || math.IsInf(t2, 1) {
+		t.Fatalf("unit row lost its suffix norms: %v %v", t1, t2)
+	}
+}
+
 // The digested job-board semantic candidate, found through the place index
 // and the bounded dot product, must be the one a brute-force scan of every
 // employer finds (place fit, then the highest cosine, then the earliest rank),
