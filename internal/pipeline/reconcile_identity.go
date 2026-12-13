@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -293,74 +294,131 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 	return "", "", false
 }
 
-// urlClaim finds the unique live ATS-keyed record claiming p's identity links.
-// Two of p's links naming different records name none.
-func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
-	var found posting.Key
-	for _, u := range urlKeys(p) {
-		var claim posting.Key
-		n := 0
-		for _, k := range idx.byURL[u] {
-			if k == p.Key || weakKey(k) || closed(idx.info[k].status) {
-				continue
-			}
-			claim, n = k, n+1
-		}
-		switch {
-		case n != 1:
-			continue // nobody claims it, or several do
-		case found == "":
-			found = claim
-		case found != claim:
-			return "", false
-		}
-	}
-	return found, found != ""
+// urlCandidate is an open record sharing an identity link with an incoming
+// posting, classified by its effective survivor tier under policy.
+type urlCandidate struct {
+	key  posting.Key
+	info recInfo
+	tier int8
+	weak bool
 }
 
-// urlTwin is rule 1. Two of p's links naming different records name none.
-// An employer-tier posting beats a job-board record that does not retain
-// immutable survivor status under policy (markURLTwins demotes non-terminal
-// job-board records when an ATS-keyed p is written live; unworked Digested
-// job-board records wait for handoff in AnnotateNearDuplicates). That holds for
-// a weakly keyed employer careers page too: it stays live beside such a record
-// rather than folding onto it, as wrong-way repair would reopen it (PR #379).
+// urlCandidates collects all open records in idx.byURL sharing any of p's
+// identity links (both ATS-keyed and weakKey), classified by tierOfPosting and
+// policy, in deterministic key order.
+func urlCandidates(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) []urlCandidate {
+	urls := urlKeys(p)
+	if len(urls) == 0 {
+		return nil
+	}
+	var out []urlCandidate
+	var seen map[posting.Key]bool
+	if len(urls) > 1 {
+		seen = map[posting.Key]bool{}
+	}
+	for _, u := range urls {
+		for _, k := range idx.byURL[u] {
+			if k == p.Key {
+				continue
+			}
+			if seen != nil {
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+			}
+			in := idx.info[k]
+			if closed(in.status) {
+				continue
+			}
+			out = append(out, urlCandidate{
+				key:  k,
+				info: in,
+				tier: identityTier(k, in.status, in.sourceHost, p.Key, policy),
+				weak: in.weak,
+			})
+		}
+	}
+	if len(urls) > 1 && len(out) > 1 {
+		slices.SortFunc(out, func(a, b urlCandidate) int {
+			return cmp.Compare(a.key, b.key)
+		})
+	}
+	return out
+}
+
+// urlTwin is rule 1: fold p onto the unambiguous highest-tier ATS survivor
+// sharing any of p's identity links when that survivor ranks at or above p's
+// tier. Refuses to fold onto a weakKey record or an ambiguous multi-record tie
+// at the best tier (such as a multi-employer URL). An employer-tier posting
+// (including a weakly keyed employer careers page, PR #379) stays live beside
+// an unprotected/unworked job-board record rather than folding onto it.
 func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
-	found, ok := urlClaim(p, idx)
-	if !ok {
+	cands := urlCandidates(p, idx, policy)
+	var best posting.Key
+	var bestTier int8
+	n := 0
+	for _, c := range cands {
+		if c.weak {
+			continue
+		}
+		if n == 0 || c.tier < bestTier {
+			best, bestTier, n = c.key, c.tier, 1
+		} else if c.tier == bestTier {
+			n++
+		}
+	}
+	if n != 1 {
 		return "", false
 	}
-	if tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
+	if tierOfPosting(p.Key, p.SourceHost) < bestTier {
 		return "", false
 	}
-	return found, true
+	return best, true
 }
 
 // markURLTwins is rule 1 from the other side: an employer-tier ATS posting p
-// written live beats a non-terminal, unprotected job-board record that shares
-// its identity link, demoting that job-board record to p's duplicate. Digested
-// job-board records are left untouched here so handoff waits until p is
-// Digested.
+// written live beats every eligible non-terminal, unprotected lower-tier record
+// (both ATS-keyed job-board copies and weakKey job-board scrapes) sharing its
+// identity link when no rival employer-tier ATS survivor claims the URL,
+// demoting them to p's duplicates and reparenting their descendants in one
+// batch. Digested job-board records are left untouched here so handoff waits
+// until p is Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
-	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
+	pTier := tierOfPosting(p.Key, p.SourceHost)
+	if weakKey(p.Key) || pTier != tierEmployer {
 		return 0, nil
 	}
-	claim, ok := urlClaim(p, idx)
-	if !ok || tierOfPosting(p.Key, p.SourceHost) >= identityTier(claim, idx.info[claim].status, idx.info[claim].sourceHost, p.Key, policy) {
+	cands := urlCandidates(p, idx, policy)
+	for _, c := range cands {
+		if !c.weak && c.tier <= pTier {
+			return 0, nil // a rival employer-tier ATS survivor claims this URL
+		}
+	}
+	var evs, reparents []ledger.Event
+	seen := map[posting.Key]bool{}
+	for _, c := range cands {
+		if c.tier <= pTier {
+			continue
+		}
+		r, ok := l.Get(c.key)
+		if !ok || r.Status.Terminal() || policy.isProtected(c.key) || policy.jobBoardRetainsSurvivor(c.key, r.Status, r.Posting.SourceHost, p.Key) {
+			continue
+		}
+		evs = append(evs, ledger.Event{
+			V: ledger.SchemaVersion, At: now, Key: c.key, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
+			Reason:      "duplicate of " + string(p.Key) + " (same url)",
+		})
+		reparents = append(reparents, reparentEvents(l, idx, c.key, p.Key, now, seen)...)
+	}
+	if len(evs) == 0 {
 		return 0, nil
 	}
-	r, ok := l.Get(claim)
-	if !ok || r.Status.Terminal() || policy.isProtected(claim) || policy.jobBoardRetainsSurvivor(claim, r.Status, r.Posting.SourceHost, p.Key) {
-		return 0, nil
-	}
-	evs := []ledger.Event{{
-		V: ledger.SchemaVersion, At: now, Key: claim, Status: posting.Duplicate,
-		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
-		Reason:      "duplicate of " + string(p.Key) + " (same url)",
-	}}
-	evs = append(evs, reparentEvents(l, idx, claim, p.Key, now, nil)...)
+	demoted := len(evs)
+	evs = append(evs, reparents...)
 	n, err := appendBatched(ctx, l, evs)
-	return min(n, 1), err
+	return min(n, demoted), err
 }
 
 // crossCandidates are the live records under a different ATS with p's tuple

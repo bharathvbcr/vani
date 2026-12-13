@@ -49,11 +49,20 @@ type ledgerIndex struct {
 	dupChildren map[posting.Key][]posting.Key
 	// touched holds the keys written since the index was last refreshed.
 	touched map[posting.Key]bool
+	// base records each write-through key's pre-write presence in keys and its
+	// LastEvent timestamp currently represented in events, so refresh reconciles
+	// the sorted slices once per board without losing the pre-write timestamp.
+	base map[posting.Key]syncBase
 	// events is every record's last event time (zero ones left out), sorted:
 	// the history a clock is judged against (clockEvidence). Kept current like
 	// the rest, so the index equals a fresh scan; this run's own writes are
 	// stamped now and never read as ahead of it.
 	events []time.Time
+}
+
+type syncBase struct {
+	had  bool
+	last time.Time
 }
 
 func infoOf(r ledger.Record) recInfo {
@@ -75,6 +84,7 @@ func buildIndex(l ledger.Ledger) *ledgerIndex {
 		keys: make([]posting.Key, 0, len(all)), info: make(map[posting.Key]recInfo, len(all)),
 		ats: map[posting.Key][]posting.Key{}, weak: map[posting.Key][]posting.Key{}, byURL: map[string][]posting.Key{},
 		dupChildren: map[posting.Key][]posting.Key{}, touched: map[posting.Key]bool{},
+		base: map[posting.Key]syncBase{},
 	}
 	for _, r := range all { // sorted by key, so each tuple list is built sorted
 		x.keys = append(x.keys, r.Key)
@@ -137,6 +147,25 @@ func dropKey[K comparable](m map[K][]posting.Key, id K, k posting.Key) {
 	}
 }
 
+// apply updates the live identity maps (info, byURL, ats, weak, dupChildren)
+// for a single committed key k, recording its pre-write baseline in x.base so
+// refresh can later merge x.keys and x.events in one O(N + M log M) pass.
+func (x *ledgerIndex) apply(l ledger.Ledger, k posting.Key) {
+	r, ok := l.Get(k)
+	if !ok {
+		return
+	}
+	old, had := x.info[k]
+	if _, recorded := x.base[k]; !recorded {
+		x.base[k] = syncBase{had: had, last: old.last}
+	}
+	x.touched[k] = true
+	if had {
+		x.remove(k)
+	}
+	x.add(k, infoOf(r))
+}
+
 // refresh re-reads every key written since the last refresh, so the index
 // again equals a fresh scan of the ledger. The keys and event times it adds
 // and drops are applied to the sorted slices in one merge each, not one
@@ -153,6 +182,20 @@ func (x *ledgerIndex) refresh(l ledger.Ledger) {
 		if !ok {
 			continue // the write failed and the ledger never had it
 		}
+		if b, synced := x.base[k]; synced {
+			if b.had {
+				if !b.last.IsZero() {
+					dropEvents = append(dropEvents, b.last)
+				}
+			} else {
+				newKeys = append(newKeys, k)
+			}
+			in := x.info[k]
+			if !in.last.IsZero() {
+				addEvents = append(addEvents, in.last)
+			}
+			continue
+		}
 		if old, had := x.info[k]; had {
 			x.remove(k)
 			if !old.last.IsZero() {
@@ -168,6 +211,7 @@ func (x *ledgerIndex) refresh(l ledger.Ledger) {
 		}
 	}
 	clear(x.touched)
+	clear(x.base)
 	x.events = dropSorted(x.events, dropEvents, time.Time.Compare)
 	x.events = mergeSorted(x.events, addEvents, time.Time.Compare)
 	x.keys = mergeSorted(x.keys, newKeys, cmp.Compare[posting.Key])
@@ -269,26 +313,32 @@ func insertSorted(ks []posting.Key, k posting.Key) []posting.Key {
 	return slices.Insert(ks, i, k)
 }
 
-// touching notes every key written through it, so the index can refresh
-// exactly those.
+// touching applies every committed write to the live identity maps in idx and
+// marks its key touched so refresh can update keys and events once per board.
+// Failed writes leave idx unchanged.
 type touching struct {
 	ledger.Ledger
-	touched map[posting.Key]bool
+	idx *ledgerIndex
 }
 
 func (t touching) Append(ctx context.Context, e ledger.Event) error {
-	t.touched[e.Key] = true
-	return t.Ledger.Append(ctx, e)
+	if err := t.Ledger.Append(ctx, e); err != nil {
+		return err
+	}
+	t.idx.apply(t.Ledger, e.Key)
+	return nil
 }
 
-// AppendBatch marks every key touched before delegating, so a batch refreshes
-// the index exactly as the same events appended one by one would. Embedding's
-// promoted AppendBatch would skip the touch and leave the index stale.
+// AppendBatch delegates to the underlying ledger and applies every committed
+// event to idx only on success, so failed batches never partially mutate idx.
 func (t touching) AppendBatch(ctx context.Context, evs []ledger.Event) error {
-	for _, e := range evs {
-		t.touched[e.Key] = true
+	if err := t.Ledger.AppendBatch(ctx, evs); err != nil {
+		return err
 	}
-	return t.Ledger.AppendBatch(ctx, evs)
+	for _, e := range evs {
+		t.idx.apply(t.Ledger, e.Key)
+	}
+	return nil
 }
 
 // Reconciler reconciles the boards of one run against one ledger, indexing

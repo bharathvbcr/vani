@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
 	"hash/fnv"
 	"reflect"
@@ -263,8 +264,18 @@ func TestURLThatIsAmbiguousOrNotAPostingIsNotIdentity(t *testing.T) {
 	t.Run("claimed by two records", func(t *testing.T) {
 		l := openLedger(t)
 		a := ghJob(t, "1", "Staff Engineer", "Remote", shared)
-		b := ghJob(t, "2", "Staff Designer", "Remote", shared) // same listing: neither sees the other
-		reconcileOne(t, l, board, t0, a, b)
+		b := ghJob(t, "2", "Staff Designer", "Remote", shared)
+		// Seed two pre-existing live employer records sharing the URL directly
+		// (write-through reconciliation folds same-board duplicates automatically).
+		for _, p := range []posting.Posting{a, b} {
+			p := p
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p,
+				Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "new",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		c := lvJob(t, "a1", "Platform Lead", "Berlin", shared+"?utm_source=x")
 		s := reconcileOne(t, l, lvBoard, t0.Add(time.Hour), c)
 		if s.Duplicate != 0 {
@@ -937,5 +948,291 @@ func TestWeakKeyEmployerURLTwinRespectsJobBoardPrecedence(t *testing.T) {
 		}
 		wantLive(t, l, jb.Key)
 		wantDuplicate(t, l, li.Key, jb.Key)
+	})
+}
+
+type failWriteLedger struct {
+	ledger.Ledger
+	failAppend      error
+	failAppendBatch error
+}
+
+func (f *failWriteLedger) Append(ctx context.Context, e ledger.Event) error {
+	if f.failAppend != nil {
+		return f.failAppend
+	}
+	return f.Ledger.Append(ctx, e)
+}
+
+func (f *failWriteLedger) AppendBatch(ctx context.Context, evs []ledger.Event) error {
+	if f.failAppendBatch != nil {
+		return f.failAppendBatch
+	}
+	return f.Ledger.AppendBatch(ctx, evs)
+}
+
+func TestWriteThroughLedgerIndexAndUnifiedURLResolver(t *testing.T) {
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/7012345"
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	hmBoard := sources.Board{ATS: posting.Himalayas, Token: "ml", Company: "Himalayas"}
+	liBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"}
+
+	dcJob := func(t *testing.T, id, company, title, loc, url string) posting.Posting {
+		t.Helper()
+		k, err := posting.DiceKey(dcBoard.Token, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{Key: k, ATS: posting.Dice, Company: company, Title: title, Location: loc, URL: url, Description: "d"}
+	}
+	hmJob := func(t *testing.T, id, company, title, loc, url string) posting.Posting {
+		t.Helper()
+		k, err := posting.HimalayasKey(hmBoard.Token, "acme", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{Key: k, ATS: posting.Himalayas, Company: company, Title: title, Location: loc, URL: url, Description: "d"}
+	}
+
+	t.Run("same_board_url_duplicates_fold_in_one_listing", func(t *testing.T) {
+		l := openLedger(t)
+		a := ghJob(t, "101", "Staff Engineer", "Remote", sharedURL)
+		b := ghJob(t, "102", "Staff Engineer II", "Austin", sharedURL+"?utm_source=email")
+		rc := NewReconciler(l)
+		s, err := rc.Reconcile(ctx, board, []posting.Posting{a, b}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 1 || s.ListedDuplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1 ListedDuplicate=1", s)
+		}
+		wantLive(t, l, a.Key)
+		wantDuplicate(t, l, b.Key, a.Key)
+		indexEqual(t, rc.index(), buildIndex(l))
+	})
+
+	t.Run("same_board_weak_key_visibility_both_orders", func(t *testing.T) {
+		for _, weakFirst := range []bool{false, true} {
+			name := "ats_before_weak"
+			if weakFirst {
+				name = "weak_before_ats"
+			}
+			t.Run(name, func(t *testing.T) {
+				l := openLedger(t)
+				emp := ghJob(t, "201", "Staff Engineer", "Remote", sharedURL)
+				fk, err := posting.FallbackKey("Acme", "Staff Engineer", "Remote")
+				if err != nil {
+					t.Fatal(err)
+				}
+				weak := posting.Posting{
+					Key: fk, ATS: posting.Other, Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+					URL: sharedURL, Description: "d",
+				}
+				listed := []posting.Posting{emp, weak}
+				if weakFirst {
+					listed = []posting.Posting{weak, emp}
+				}
+				rc := NewReconciler(l)
+				s, err := rc.Reconcile(ctx, board, listed, t0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s.Duplicate != 1 {
+					t.Fatalf("summary %+v, want Duplicate=1", s)
+				}
+				wantLive(t, l, emp.Key)
+				wantDuplicate(t, l, weak.Key, emp.Key)
+				indexEqual(t, rc.index(), buildIndex(l))
+			})
+		}
+	})
+
+	t.Run("employer_ats_demotes_scraped_weak_key_job_board_copy_with_different_fields", func(t *testing.T) {
+		l := openLedger(t)
+		scrape := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:99901"), ATS: posting.Page,
+			Company: "Acme Corp (Hiring)", Title: "Sr. Software Eng - Platform", Location: "United States",
+			URL: "https://www.linkedin.com/jobs/view/99901", ApplyURL: sharedURL,
+			SourceHost: "www.linkedin.com", Description: "scraped copy",
+		}
+		reconcileOne(t, l, liBoard, t0, scrape)
+		wantLive(t, l, scrape.Key)
+
+		emp := ghJob(t, "7012345", "Staff Engineer", "Austin, TX", sharedURL)
+		rc := NewReconciler(l)
+		s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 1 || s.ListedDuplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1 ListedDuplicate=0", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, scrape.Key, emp.Key)
+		indexEqual(t, rc.index(), buildIndex(l))
+	})
+
+	t.Run("employer_ats_demotes_multiple_job_board_copies_and_reparents_children_in_one_batch", func(t *testing.T) {
+		l := openLedger(t)
+		dc1 := dcJob(t, "d1", "Acme", "Role A", "Remote", sharedURL)
+		hm1 := hmJob(t, "h1", "Acme Inc", "Role B", "NYC", sharedURL)
+		scrape := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:99902"), ATS: posting.Page,
+			Company: "Acme LLC", Title: "Role C", Location: "US",
+			URL: sharedURL, SourceHost: "www.linkedin.com", Description: "scraped",
+		}
+		// Seed dc1, hm1, and scrape as Live, plus pre-existing Duplicate children
+		// pointing to dc1 and hm1 to verify batched reparenting.
+		for _, p := range []posting.Posting{dc1, hm1, scrape} {
+			p := p
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p,
+				Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "new",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		child1 := dcJob(t, "d-child", "Acme", "Role A", "Remote", "https://dice.example/jobs/1001")
+		child2 := hmJob(t, "h-child", "Acme", "Role B", "NYC", "https://himalayas.example/jobs/1002")
+		for _, pair := range []struct {
+			child  posting.Posting
+			parent posting.Key
+		}{
+			{child1, dc1.Key},
+			{child2, hm1.Key},
+		} {
+			p := pair.child
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Duplicate, Posting: &p,
+				Annotations: map[string]string{DescHashKey: p.DescriptionHash(), DuplicateOfKey: string(pair.parent)},
+				Reason:      "duplicate of " + string(pair.parent),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		emp := ghJob(t, "7012345", "Staff Engineer", "Remote", sharedURL)
+		rc := NewReconciler(l)
+		s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 3 || s.ListedDuplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=3 ListedDuplicate=0", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, dc1.Key, emp.Key)
+		wantDuplicate(t, l, hm1.Key, emp.Key)
+		wantDuplicate(t, l, scrape.Key, emp.Key)
+		wantDuplicate(t, l, child1.Key, emp.Key)
+		wantDuplicate(t, l, child2.Key, emp.Key)
+		indexEqual(t, rc.index(), buildIndex(l))
+	})
+
+	t.Run("same_board_chained_duplicates_reparent_flat", func(t *testing.T) {
+		l := openLedger(t)
+		// Board listing with job-board copy dc1 followed by dc2 (same URL -> dc2
+		// becomes Duplicate of dc1 inside the same listing). Then employer ATS arrives
+		// and demotes dc1, reparenting dc2 directly onto emp.
+		dc1 := dcJob(t, "d1", "Acme", "Staff Engineer", "Remote", sharedURL)
+		dc2 := dcJob(t, "d2", "Acme", "Staff Engineer", "Remote", sharedURL+"?utm_source=x")
+		rc := NewReconciler(l)
+		s, err := rc.Reconcile(ctx, dcBoard, []posting.Posting{dc1, dc2}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("dc summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantDuplicate(t, l, dc2.Key, dc1.Key)
+
+		emp := ghJob(t, "7012345", "Staff Engineer", "Remote", sharedURL)
+		s, err = rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("gh summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, dc1.Key, emp.Key)
+		wantDuplicate(t, l, dc2.Key, emp.Key)
+		indexEqual(t, rc.index(), buildIndex(l))
+	})
+
+	t.Run("mark_url_twins_keeps_digested_unworked_and_protected_untouched", func(t *testing.T) {
+		l := openLedger(t)
+		dcLive := dcJob(t, "d-live", "Acme", "Role A", "Remote", sharedURL)
+		dcDigested := dcJob(t, "d-dig", "Acme", "Role B", "Remote", sharedURL)
+		scrapeProt := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:99903"), ATS: posting.Page,
+			Company: "Acme", Title: "Role C", Location: "US",
+			URL: sharedURL, SourceHost: "www.linkedin.com", Description: "scraped",
+		}
+		for _, item := range []struct {
+			p  posting.Posting
+			st posting.Status
+		}{
+			{dcLive, posting.Live},
+			{dcDigested, posting.Digested},
+			{scrapeProt, posting.Live},
+		} {
+			p := item.p
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: item.st, Posting: &p,
+				Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "seed",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		emp := ghJob(t, "7012345", "Staff Engineer", "Remote", sharedURL)
+		rc := NewReconciler(l)
+		rc.Protect(func(k posting.Key) bool { return k == scrapeProt.Key })
+		s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key, scrapeProt.Key)
+		wantDuplicate(t, l, dcLive.Key, emp.Key)
+		if r := rec(t, l, dcDigested.Key); r.Status != posting.Digested {
+			t.Fatalf("unworked Digested job-board record changed to %s, want Digested", r.Status)
+		}
+		indexEqual(t, rc.index(), buildIndex(l))
+	})
+
+	t.Run("simulated_write_failure_leaves_index_unchanged", func(t *testing.T) {
+		base := openLedger(t)
+		existing := ghJob(t, "1", "Staff Engineer", "Remote", sharedURL)
+		reconcileOne(t, base, board, t0, existing)
+
+		wantErr := context.DeadlineExceeded
+		fl := &failWriteLedger{Ledger: base, failAppend: wantErr}
+		rc := NewReconciler(fl)
+		before := buildIndex(base)
+		indexEqual(t, rc.index(), before)
+
+		next := ghJob(t, "2", "Staff Designer", "Austin", "https://boards.greenhouse.io/acme/jobs/8888888")
+		if _, err := rc.Reconcile(ctx, board, []posting.Posting{existing, next}, t0.Add(time.Hour)); err != wantErr {
+			t.Fatalf("Reconcile Append error = %v, want %v", err, wantErr)
+		}
+		indexEqual(t, rc.index(), before)
+
+		// Also verify AppendBatch failure leaves idx unchanged.
+		dc := dcJob(t, "d1", "Acme", "Staff Engineer", "Remote", "https://boards.greenhouse.io/acme/jobs/9999999")
+		reconcileOne(t, base, dcBoard, t0, dc)
+		fl2 := &failWriteLedger{Ledger: base, failAppendBatch: wantErr}
+		rc2 := NewReconciler(fl2)
+		emp := ghJob(t, "999", "Staff Engineer", "Remote", "https://boards.greenhouse.io/acme/jobs/9999999")
+		// Append succeeds for emp, then markURLTwins's AppendBatch fails.
+		if _, err := rc2.Reconcile(ctx, board, []posting.Posting{existing, emp}, t0.Add(2*time.Hour)); err != wantErr {
+			t.Fatalf("Reconcile AppendBatch error = %v, want %v", err, wantErr)
+		}
+		// emp was committed, dc demotion batch failed: idx must match exact ledger state.
+		indexEqual(t, rc2.index(), buildIndex(base))
+		wantLive(t, base, emp.Key, dc.Key)
 	})
 }
