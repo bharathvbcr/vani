@@ -285,4 +285,151 @@ describe("background trust boundary: Jarvis containment for draft and jobStart",
     }) as { job?: string };
     expect(reply.job).toBe("j2");
   });
+
+  test("jobStart (autofill) strips/withholds bank and Jarvis identifying values and fails closed on Jarvis error", async () => {
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "get") {
+        return {
+          bank: {
+            version: 1,
+            answers: {
+              "first name": {
+                key: "first name",
+                labels: ["First name"],
+                kind: "text",
+                value: ["Zqbankgiven"],
+                sensitivity: "standard",
+                signatures: [],
+                uses: 1,
+                fills: 1,
+                updatedAt: "2026-12-01T00:00:00.000Z",
+                review: false,
+              },
+            },
+            settings: { captureSelfId: false, disabledHosts: [] },
+          },
+          rev: 1,
+        };
+      }
+      if (m.op === "contacts") {
+        const req = m.request as { op?: string; key?: string };
+        expect(req.op).toBe("get");
+        if (req.key && req.key in JARVIS_VALUES) return { text: JARVIS_VALUES[req.key] };
+        return { status: "missing" };
+      }
+      if (m.op === "jobStart") return { job: "j-auto" };
+      return { error: "unexpected op" };
+    };
+
+    const reply = await ask({
+      type: "jobStart",
+      kind: "autofill",
+      request: {
+        v: 1,
+        provider: "manvi",
+        job: {
+          company: "Acme for Zqjarvisgiven",
+          title: "Engineer (zqjarvishandle)",
+          description: "Build Go services.\nApplicant: Zqbankgiven.\nDocs: https://acme.example/eng",
+          url: "https://boards.greenhouse.io/acme/jobs/4123456789?token=abc",
+        },
+        fields: [
+          { id: "a0", label: "Years of Go", kind: "text", value: ["8"], fill: { state: "confident", key: "years_go" } },
+          { id: "a1", label: "Notes for Zqjarvisgiven", kind: "text", value: ["x"], fill: { state: "none" } },
+          { id: "a2", label: "Additional notes", kind: "text", value: ["Reach Zqjarvisfamily"], fill: { state: "typed" } },
+        ],
+        bank: [
+          { key: "years_go", labels: ["Years of Go"], value: ["8"], kind: "text" },
+          { key: "Zqjarvisgiven_key", labels: ["Custom"], value: ["leaked"], kind: "text" },
+        ],
+      },
+    }) as { job?: string };
+
+    expect(reply.job).toBe("j-auto");
+    const sent = nativeSent.find(m => (m as { op?: string }).op === "jobStart") as {
+      request: { fields: Array<{ id: string; value?: string[]; value_withheld?: true }>; bank: Array<{ key: string }> };
+    };
+    expect(sent).toBeDefined();
+    const wire = JSON.stringify(sent);
+    expect(wire).not.toContain("Zqjarvisgiven");
+    expect(wire).not.toContain("Zqjarvisfamily");
+    expect(wire).not.toContain("zqjarvishandle");
+    expect(wire).not.toContain("Zqbankgiven");
+    expect(wire).not.toContain("token=abc");
+    expect(wire).toContain("https://acme.example/eng");
+    expect(sent.request.fields.map(f => f.id)).toEqual(["a0", "a2"]);
+    expect(sent.request.fields[1]?.value).toBeUndefined();
+    expect(sent.request.fields[1]?.value_withheld).toBe(true);
+    expect(sent.request.bank.map(a => a.key)).toEqual(["years_go"]);
+
+    // Now fail Jarvis -> autofill must fail closed with code unavailable and never send jobStart.
+    nativeSent.length = 0;
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "get") {
+        return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      }
+      if (m.op === "contacts") {
+        return { status: "not_run", note: "the check did not run", jarvis_owns_contacts: true };
+      }
+      return { job: "must-not-start" };
+    };
+    const failed = await ask({
+      type: "jobStart",
+      kind: "autofill",
+      request: {
+        v: 1,
+        job: { company: "Acme", title: "Engineer", description: "Build systems.", url: "https://boards.greenhouse.io/acme/jobs/1" },
+        fields: [{ id: "a0", label: "Years of Go", kind: "text", fill: { state: "none" } }],
+        bank: [],
+      },
+    }) as { error?: string; code?: string };
+    expect(failed.code).toBe("unavailable");
+    expect(nativeSent.some(m => (m as { op?: string }).op === "jobStart")).toBe(false);
+  });
+
+  test("contacts.choose blocks identifying/contact-shaped labels with skipped and fails closed with not_run on Jarvis error", async () => {
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "get") {
+        return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      }
+      if (m.op === "contacts") {
+        const req = m.request as { op?: string; key?: string };
+        if (req.op === "get") {
+          return req.key && req.key in JARVIS_VALUES ? { text: JARVIS_VALUES[req.key] } : { status: "missing" };
+        }
+        if (req.op === "choose") return { status: "none" };
+      }
+      return { error: "unexpected op" };
+    };
+
+    const skippedEmail = await ask({ type: "contacts", op: "choose", label: "Reach ada@example.com", kind: "text" });
+    expect(skippedEmail).toEqual({ status: "skipped" });
+
+    const skippedJarvis = await ask({ type: "contacts", op: "choose", label: "Portfolio for Zqjarvisgiven", kind: "text" });
+    expect(skippedJarvis).toEqual({ status: "skipped" });
+    expect(nativeSent.some(m => (m as { op?: string; request?: { op?: string } }).op === "contacts" && (m as { request?: { op?: string } }).request?.op === "choose")).toBe(false);
+
+    const benign = await ask({ type: "contacts", op: "choose", label: "Sales region", kind: "text" });
+    expect(benign).toEqual({ status: "none" });
+    expect(nativeSent.some(m => (m as { op?: string; request?: { op?: string } }).op === "contacts" && (m as { request?: { op?: string } }).request?.op === "choose")).toBe(true);
+
+    // Fail Jarvis -> contacts.choose fails closed with not_run and does not forward choose.
+    nativeSent.length = 0;
+    nativeReply = m => {
+      if (m.op === "ping") return { ok: true, protocol: 1 };
+      if (m.op === "get") {
+        return { bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } }, rev: 1 };
+      }
+      if (m.op === "contacts") {
+        return { status: "not_run", note: "the check did not run", jarvis_owns_contacts: true };
+      }
+      return { error: "unexpected op" };
+    };
+    const notRun = await ask({ type: "contacts", op: "choose", label: "Sales region", kind: "text" }) as { status?: string };
+    expect(notRun.status).toBe("not_run");
+    expect(nativeSent.some(m => (m as { op?: string; request?: { op?: string } }).op === "contacts" && (m as { request?: { op?: string } }).request?.op === "choose")).toBe(false);
+  });
 });

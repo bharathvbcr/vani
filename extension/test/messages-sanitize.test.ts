@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { scrubContactTokens } from "../src/legal";
 import { sanitizeDraftPayload, sanitizeJobStartPayload } from "../src/messages";
+import { JOB_START_POLICY } from "../src/outboundGate";
 
 describe("scrubContactTokens", () => {
   test("redacts email addresses and phone numbers while keeping URLs and prose", () => {
@@ -90,5 +91,15 @@ describe("request-boundary sanitizers", () => {
     expect(autofill.job.url).toBe("https://boards.greenhouse.io/acme/jobs/4123456789");
     expect(autofill.job.description).not.toContain("leak@example.com");
     expect(autofill.bank[0]!.updated_at).toBe("2026-12-09T12:00:00.000Z");
+  });
+
+  test("JOB_START_POLICY classifies every jobStart kind explicitly", () => {
+    expect(JOB_START_POLICY).toEqual({
+      draft: "identifying-draft",
+      suggest: "identifying-suggest",
+      autofill: "identifying-autofill",
+      resume: "contact-tokens-only",
+      resumeJob: "passthrough",
+    });
   });
 });

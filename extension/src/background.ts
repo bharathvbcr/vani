@@ -15,9 +15,9 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
+import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
-import { bankIdentifyingWords } from "./privacy";
+import { type OutboundGateDeps, gateContactsChoose, gateDraft, gateJobStart, isJobKind } from "./outboundGate";
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -135,12 +135,20 @@ const CONTAINMENT_CONTACTS_BUDGET_MS = 15_000;
  * probe, so a host without Jarvis costs one call. Fails closed when Jarvis is configured and unreachable; returns
  * `{ ok: true, contacts: {} }` when Jarvis is absent.
  */
-async function loadBackgroundContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
-  const until = Date.now() + CONTAINMENT_CONTACTS_BUDGET_MS;
-  return loadReviewContacts(async key => readGet(await askWithin(until, budgetMs => {
-    const call = budgeted(native, budgetMs);
+async function loadBackgroundContacts(budgetMs?: number): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
+  const limit = budgetMs !== undefined ? Math.min(CONTAINMENT_CONTACTS_BUDGET_MS, budgetMs) : CONTAINMENT_CONTACTS_BUDGET_MS;
+  const until = Date.now() + limit;
+  return loadReviewContacts(async key => readGet(await askWithin(until, leftMs => {
+    const call = budgeted(native, leftMs);
     return call({ op: "contacts", request: { op: "get", key } }, CONTACTS_SHORT_MS);
   })));
+}
+
+function gateDeps(budgetMs?: number): OutboundGateDeps {
+  return {
+    loadBank: () => (budgetMs !== undefined ? loadBank() : loadBank({ fresh: true })),
+    loadContacts: () => loadBackgroundContacts(budgetMs),
+  };
 }
 
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -1326,15 +1334,23 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
-      const ms = msg.op === "choose" ? CONTACTS_CHOOSE_MS : CONTACTS_SHORT_MS;
+      if (msg.op === "choose") {
+        const until = msg.budgetMs !== undefined ? Date.now() + msg.budgetMs : undefined;
+        return askWithin(until, async leftMs => {
+          const gated = await gateContactsChoose(msg.label, msg.kind, gateDeps(leftMs));
+          if (!gated.ok) return gated.reply;
+          const remaining = until !== undefined ? Math.max(0, until - Date.now()) : undefined;
+          const call = budgeted(native, remaining);
+          return call({ op: "contacts", request: gated.request }, CONTACTS_CHOOSE_MS);
+        });
+      }
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
         : msg.op === "list" ? { op: "list" }
-        : msg.op === "choose" ? { op: "choose", label: msg.label, kind: msg.kind }
         : { op: "import", items: msg.items };
-      // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
-      const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
-      return call({ op: "contacts", request }, ms);
+      // A Fill's get carries the time the Fill has left (nativewait.ts): the wait ends with it.
+      const call = budgeted(native, msg.op === "get" ? msg.budgetMs : undefined);
+      return call({ op: "contacts", request }, CONTACTS_SHORT_MS);
     }
     case "contactsCopied": {
       const store = chrome.storage?.local;
@@ -1350,48 +1366,25 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "draft": {
       // Messages cross a trust boundary (a compromised page can't send these,
       // but a buggy content script can): re-check the shape here and enforce
-      // bank + Jarvis identifying-word scrubbing before leaving the browser.
-      let held: Bank;
-      try {
-        held = await loadBank();
-      } catch {
-        return { ok: false, code: "unavailable", error: "Draft cancelled: could not read your saved answers." };
-      }
-      const loadedContacts = await loadBackgroundContacts();
-      if (!loadedContacts.ok) {
-        return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
-      }
+      // bank + Jarvis identifying-word scrubbing through outboundGate before leaving the browser.
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
-      const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
-      const r = await draft(safe.question, safe.job,
+      const gated = await gateDraft(str(msg.question), job, gateDeps());
+      if (!gated.ok) return gated.reply;
+      const r = await draft(gated.question, gated.job,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
         typeof msg.attempt === "number" ? msg.attempt : 0,
-        held,
-        loadedContacts.contacts);
+        gated.containment.bank,
+        gated.containment.contacts);
       // The user sees our explanation; the host's own text is kept only where it adds detail.
       if (!r.ok && r.code !== "provider" && r.code !== "bad_request" && r.code !== "unavailable") return { ...r, error: draftHelp(r) };
       return r;
     }
     case "jobStart": {
-      if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
+      if (!isJobKind(msg.kind)) return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
-      if (msg.kind === "draft" || msg.kind === "suggest") {
-        let held: Bank;
-        try {
-          held = await loadBank();
-        } catch {
-          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your saved answers.`, code: "unavailable" };
-        }
-        const loadedContacts = await loadBackgroundContacts();
-        if (!loadedContacts.ok) {
-          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
-        }
-        const idents = bankIdentifyingWords(held, loadedContacts.contacts);
-        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
-        if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
-        return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request });
-      }
-      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) });
+      const gated = await gateJobStart(msg.kind, msg.request, gateDeps());
+      if (!gated.ok) return gated.reply;
+      return native({ op: "jobStart", kind: msg.kind, request: gated.request });
     }
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };

@@ -61,6 +61,13 @@ const contactCalls = (op?: string) => natives.filter(n => n.op === "contacts" &&
 const unsupported = (owns: boolean | undefined) => ({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", ...(owns === undefined ? {} : { jarvis_owns_contacts: owns }) });
 
 describe("background forwards every contacts request live to the native host", () => {
+  const bankMsg = (m: object): unknown => {
+    const op = (m as { op?: string }).op;
+    if (op === "ping") return { ok: true, protocol: 1 };
+    if (op === "get") return { bank: emptyBank(), rev: 1 };
+    return undefined;
+  };
+
   test("replies without code unsupported stay askable: uncoded, unavailable, unreachable, silent", async () => {
     const replies: unknown[] = [
       { status: "not_run", note: "the check did not run", jarvis_owns_contacts: false },
@@ -69,25 +76,47 @@ describe("background forwards every contacts request live to the native host", (
       undefined,
     ];
     for (const reply of replies) {
-      nativeReply = () => reply;
+      nativeReply = m => {
+        const b = bankMsg(m);
+        if (b !== undefined) return b;
+        return reply;
+      };
       const before = contactCalls();
       await ask(get, page);
-      await ask(choose, page);
+      // choose probes contacts.get live via outboundGate and fails closed (not_run) without caching.
+      const chooseReply = await ask(choose, page) as { status?: string };
+      expect(chooseReply.status, JSON.stringify(reply)).toBe("not_run");
       await ask(get, page);
       expect(contactCalls() - before, JSON.stringify(reply)).toBe(3);
+      expect(contactCalls("choose"), JSON.stringify(reply)).toBe(0);
     }
   });
 
   test("an unsupported reply (jarvis_owns_contacts false or true) is never cached: subsequent get, choose, list, put, and import all reach the host", async () => {
     for (const owns of [false, true, undefined]) {
-      nativeReply = () => unsupported(owns);
+      nativeReply = m => {
+        const b = bankMsg(m);
+        if (b !== undefined) return b;
+        return unsupported(owns);
+      };
       const before = contactCalls();
+      const beforeChoose = contactCalls("choose");
       expect(await ask(get, page)).toEqual(unsupported(owns));
-      expect(await ask(choose, page)).toEqual(unsupported(owns));
+      const chooseReply = await ask(choose, page);
+      if (owns === false) {
+        // Jarvis absent: outboundGate probes contacts.get (1 call, absent: true) then forwards choose live.
+        expect(chooseReply).toEqual(unsupported(false));
+        expect(contactCalls("choose") - beforeChoose).toBe(1);
+      } else {
+        // Jarvis not proven absent: outboundGate probes contacts.get live and fails closed without forwarding choose.
+        expect(chooseReply).toEqual({ status: "not_run", note: "the check did not run" });
+        expect(contactCalls("choose") - beforeChoose).toBe(0);
+      }
       expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(owns));
       expect(await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.invalid" }, popup)).toEqual(unsupported(owns));
       expect(await ask({ type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.invalid" }] }, popup)).toEqual(unsupported(owns));
-      expect(contactCalls() - before, `owns=${String(owns)}`).toBe(5);
+      // owns === false makes 1 extra contacts.get probe before forwarding choose (6 total); otherwise 5 live contacts calls.
+      expect(contactCalls() - before, `owns=${String(owns)}`).toBe(owns === false ? 6 : 5);
     }
   });
 
@@ -193,8 +222,14 @@ describe("contacts timeout budgets", () => {
       runtime: {
         onMessage: { addListener(cb: Listener) { freshListener = cb; } },
         sendNativeMessage(_a: string, m: object, cb: (r: unknown) => void) {
-          const req = (m as { request?: { op?: string } }).request;
-          activeOp = req?.op ?? "";
+          const msg = m as { op?: string; request?: { op?: string } };
+          if (msg.op === "ping") { cb({ ok: true, protocol: 1 }); return; }
+          if (msg.op === "get") { cb({ bank: emptyBank(), rev: 1 }); return; }
+          activeOp = msg.request?.op ?? "";
+          if (msg.op === "contacts" && msg.request?.op === "get") {
+            cb({ status: "missing" });
+            return;
+          }
           cb({ status: "ok" });
         },
         connectNative() { throw new Error("no host"); },
@@ -234,8 +269,9 @@ describe("contacts timeout budgets", () => {
       ]) {
         recordedDelays.length = 0;
         await askFresh(tc.msg, tc.sender);
-        seenMs.push({ op: activeOp, ms: recordedDelays[0] });
-        expect(recordedDelays[0], tc.msg.op).toBe(tc.expectedMs);
+        const lastDelay = recordedDelays[recordedDelays.length - 1];
+        seenMs.push({ op: activeOp, ms: lastDelay });
+        expect(lastDelay, tc.msg.op).toBe(tc.expectedMs);
       }
 
       // Fill budgetMs clamps both get and choose below their default IPC budgets.

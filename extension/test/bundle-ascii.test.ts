@@ -29,11 +29,15 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // pinned resume preview). Measured together (dist-chrome and dist-safari identical): content.js 529,004 B
   // (516.6 KB), popup.js 180,013 B (175.8 KB), background.js 146,583 B (143.1 KB), total 855,600 B (835.6 KB).
   // Each ceiling below is the measurement plus ~10 KB, rounded up to a whole KB.
+  // Centralizing outbound PII gating in outboundGate.ts + personal.ts adds background autofill/contacts.choose
+  // trust-boundary scrubbing (~7.3 KB in background.js, +0.3 KB in content.js): measured content.js 534,445 B
+  // (521.9 KB), popup.js 181,992 B (177.7 KB), background.js 155,536 B (151.9 KB), total 871,973 B (851.5 KB).
+  // Per-bundle ceilings stay unchanged (527/186/154 KB); total ceiling moves to 862 KB (~10 KB headroom).
   "content.js": 527 * KB,
   "popup.js": 186 * KB,
   "background.js": 154 * KB,
 };
-const TOTAL_BUDGET_BYTES = 846 * KB;
+const TOTAL_BUDGET_BYTES = 862 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [

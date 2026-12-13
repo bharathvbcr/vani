@@ -2039,6 +2039,14 @@ export interface FillOptions {
     get(key: string): Promise<ContactGet>;
     choose(label: string, kind: string): Promise<ContactChoice>;
   };
+  /** Jarvis contact values for local PII containment before calling `contacts.choose`. */
+  containmentContacts?: Readonly<Record<string, string>>;
+  /**
+   * Precomputed identifying words (or a shared promise for them) across multi-round Fill passes.
+   * Overrides `bankIdentifyingWords(bank, containmentContacts)`. A promise resolving to `null`
+   * signals a fail-closed containment load error so `contacts.choose` is not called.
+   */
+  idents?: readonly string[] | Promise<readonly string[] | null>;
   /**
    * A combobox whose saved value maps onto none of the options it shows: the option that value means, or null
    * (similar.ts optionPicker: an on-device embedding, gated and bounded there). The fill is then yellow, saying so.
@@ -2772,7 +2780,24 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
   const ms = new Array<number>(refs.length).fill(0);
   // A host with no Jarvis behind it (contacts.ts absent) skipped nothing: what the bank cannot answer is a new question.
   let jarvisAbsent = opts.chooseBudget?.absent === true;
-  const idents = bankIdentifyingWords(bank);
+  let cachedIdents: readonly string[] | null | undefined;
+  const resolveIdents = async (): Promise<readonly string[] | null> => {
+    if (cachedIdents !== undefined) return cachedIdents;
+    if (opts.idents !== undefined) {
+      if (Array.isArray(opts.idents)) {
+        cachedIdents = opts.idents;
+        return cachedIdents;
+      }
+      try {
+        cachedIdents = await opts.idents;
+      } catch {
+        cachedIdents = null;
+      }
+      return cachedIdents;
+    }
+    cachedIdents = bankIdentifyingWords(bank, opts.containmentContacts);
+    return cachedIdents;
+  };
   const noMatch = (ref: FieldRef): FillOutcome => {
     const retryable = ref.els[0]?.localName === "select" && refusalOf(ref.info, bank, host)?.kind === "options";
     return { label: ref.info.label, filled: false, reason: "no_match", ...(retryable ? { retryable: true } : {}) };
@@ -2822,28 +2847,32 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
     // Jarvis owns a contact once it holds one, and the popup's edits go there, so the bank's copy may be the older
     // one: filled for a look, never as confident as Jarvis's own value.
     const m = found && jarvisMayBeNewer ? { ...found, review: true, note: CONTACT_FROM_BANK } : found;
-    if (!m && opts.contacts && mayAskContactKey(ref.info, idents)) {
-      if (chooseDown || budget?.down === true) return notRun(ref);
-      if (budget ? budget.chooseLeft <= 0 || budget.chooseMsLeft <= 0 : asks >= MAX_CONTACT_ASKS) return notRun(ref);
-      asks++;
-      if (budget) budget.chooseLeft--;
-      const t0 = now();
-      const choice = await opts.contacts.choose(ref.info.label, ref.info.kind);
-      const took = Math.max(0, now() - t0);
-      if (calls) { calls.choose++; calls.chooseMs += took; }
-      if (budget) budget.chooseMsLeft -= took;
-      if (choice.status === "not_run") {
-        chooseDown = true;
-        if (budget) budget.down = true;
-        if (choice.absent) { jarvisAbsent = true; if (budget) budget.absent = true; }
+    if (!m && opts.contacts) {
+      const idents = await resolveIdents();
+      if (idents === null) return notRun(ref);
+      if (mayAskContactKey(ref.info, idents)) {
+        if (chooseDown || budget?.down === true) return notRun(ref);
+        if (budget ? budget.chooseLeft <= 0 || budget.chooseMsLeft <= 0 : asks >= MAX_CONTACT_ASKS) return notRun(ref);
+        asks++;
+        if (budget) budget.chooseLeft--;
+        const t0 = now();
+        const choice = await opts.contacts.choose(ref.info.label, ref.info.kind);
+        const took = Math.max(0, now() - t0);
+        if (calls) { calls.choose++; calls.chooseMs += took; }
+        if (budget) budget.chooseMsLeft -= took;
+        if (choice.status === "not_run") {
+          chooseDown = true;
+          if (budget) budget.down = true;
+          if (choice.absent) { jarvisAbsent = true; if (budget) budget.absent = true; }
+        }
+        if (choice.status === "filled" && choice.text && choice.key) {
+          const t = await writeSupplied(ref, choice.text, true, choice.key, opts.overwrite === true);
+          if (t.written) written.push(t.written);
+          return t.outcome;
+        }
+        if (choice.status === "not_run") return notRun(ref, choice.note);
+        return noMatch(ref);
       }
-      if (choice.status === "filled" && choice.text && choice.key) {
-        const t = await writeSupplied(ref, choice.text, true, choice.key, opts.overwrite === true);
-        if (t.written) written.push(t.written);
-        return t.outcome;
-      }
-      if (choice.status === "not_run") return notRun(ref, choice.note);
-      return noMatch(ref);
     }
     if (!m) return noMatch(ref);
     const t = await fillTracked(ref, m, await fillOptsFor(ref));

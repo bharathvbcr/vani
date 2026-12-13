@@ -597,6 +597,12 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     );
     const keys = [...new Set(first.refs.map(r => jarvisKeyOf(r.info)).filter(k => k !== ""))].slice(0, MAX_CONTACT_PREFETCH);
     const prefetch = fillContacts.prefetch(keys);
+    // Load Jarvis containment contacts once per Fill (reusing fillContacts.get's per-Fill cache and deadline.hard budget)
+    // so every Fill round shares one precomputed idents list before asking contacts.choose without stalling early fills.
+    const containmentIdents: Promise<readonly string[] | null> = prefetch
+      .then(() => loadReviewContacts(fillContacts.get))
+      .then(loaded => (loaded.ok ? bankIdentifyingWords(bk, loaded.contacts) : null))
+      .catch(() => null);
     // Started now and not waited for: on-device embeddings (similar.ts) settle fields whose id and exact wording belong to different
     // saved answers, match fields with no saved answer, and pick options for saved choices a field does not list. Labels and
     // wordings only, values only in private requests. What it matches fills yellow; a check that did not run changes nothing and
@@ -652,6 +658,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
             get: fillContacts.get,
             choose: fillContacts.choose,
           },
+          idents: containmentIdents,
           chooseBudget,
           promptBudget,
           // A prompt's drive is off the rounds' clock, as the meaning wait is: it is bounded by its own budget, and rounds 2 and 3 live on this one.
