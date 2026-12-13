@@ -389,4 +389,40 @@ final class ResumeJobTests: XCTestCase {
         XCTAssertFalse(raw.contains("acme"), "the posting key must not reach the log")
         XCTAssertFalse(raw.contains("\"started\""), "it is counted as a resume build, not as a draft")
     }
+
+    func testRunResumeJobForwardsJarvisEnvironmentWhenConfigured() throws {
+        let pdf = Self.pdf()
+        let f = try fixture(pdf: pdf)
+        let envLog = f.dir.appendingPathComponent("jarvis-env.log")
+        try install(f, build: built(f), use: used(f, pdf: pdf))
+        let script = """
+        #!/bin/sh
+        printf '%s|%s|%s|%s\n' "$3" "$VANI_JARVIS_BINARY" "$VANI_JARVIS_ROOT" "$VANI_JARVIS_BANK" >> '\(envLog.path)'
+        echo "$@" >> '\(f.log.path)'
+        case "$3" in
+          build) cat '\(f.dir.appendingPathComponent("build.json").path)' ;;
+          use) cat '\(f.dir.appendingPathComponent("use.json").path)' ;;
+          *) echo '{"error":"wrong step","code":"bad_request"}'; exit 1 ;;
+        esac
+        """
+        try Data(script.utf8).write(to: f.vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f.vani.path)
+
+        let jarvis = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis", bank: "/opt/jarvis/build/jarvis-bank")
+        let withJarvis = DraftRunner(vaniBinary: f.vani, stateDir: f.state.path, keys: .noKey, jarvis: jarvis)
+        let reply = try run(withJarvis)
+        XCTAssertNil(reply["error"], "\(reply)")
+        let recorded = try String(contentsOf: envLog, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(recorded, [
+            "build|\(jarvis.binary)|\(jarvis.root)|\(jarvis.bank)",
+            "use|\(jarvis.binary)|\(jarvis.root)|\(jarvis.bank)",
+        ])
+
+        try Data().write(to: envLog)
+        let withoutJarvis = DraftRunner(vaniBinary: f.vani, stateDir: f.state.path, keys: .noKey, jarvis: nil)
+        let reply2 = try run(withoutJarvis)
+        XCTAssertNil(reply2["error"], "\(reply2)")
+        let recorded2 = try String(contentsOf: envLog, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(recorded2, ["build|||", "use|||"])
+    }
 }

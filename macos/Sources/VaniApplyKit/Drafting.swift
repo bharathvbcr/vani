@@ -373,7 +373,7 @@ public struct DraftRunner: Sendable {
     /// The account to pass as --account; nil or empty lets the launcher pick.
     public let account: String?
     public let workspace: String?
-    /// Jarvis contact store location, forwarded to `vani autofill` for PII containment when configured.
+    /// Jarvis contact store location, forwarded to `vani` commands (`autofill`, `draft`, `suggest`, `resume`, `jobs resume`) for PII containment when configured.
     public let jarvis: JarvisLocation?
     let key: KeyLookup
     let decisionKey: KeyLookup
@@ -444,7 +444,7 @@ public struct DraftRunner: Sendable {
     }
 
     /// Environment variables describing the configured Jarvis installation, or empty when Jarvis is absent.
-    private var jarvisEnvironment: [String: String] {
+    var jarvisEnvironment: [String: String] {
         guard let jarvis else { return [:] }
         var env: [String: String] = [
             "VANI_JARVIS_BINARY": jarvis.binary,
@@ -490,9 +490,9 @@ public struct DraftRunner: Sendable {
         if kind == .resumeJob { return runResumeJob(input: input) }
         let extra: [String: String]
         switch kind {
-        case .autofill, .draft, .suggest:
+        case .autofill, .draft, .suggest, .resume:
             extra = jarvisEnvironment
-        case .resume, .resumeJob:
+        case .resumeJob:
             extra = [:]
         }
         let failure: DraftReply

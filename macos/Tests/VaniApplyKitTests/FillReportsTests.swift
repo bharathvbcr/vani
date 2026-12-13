@@ -298,6 +298,145 @@ final class FillReportsTests: XCTestCase {
         XCTAssertGreaterThan(kept, 0)
         XCTAssertLessThan(kept, 7)
     }
+
+    private struct FakeContacts: ContactsRunning {
+        let handler: @Sendable ([String: Any]) -> [String: Any]
+        func run(_ request: [String: Any]) -> [String: Any] { handler(request) }
+    }
+
+    func testFillReportScrubsAllJarvisContactsBeforePersistence() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let v = try vectors()
+        let cases = try XCTUnwrap(v["cases"] as? [[String: Any]])
+        var report = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        let meta = try XCTUnwrap((v["meta"] as? [[String: Any]])?[0]["in"])
+
+        var row = try XCTUnwrap((report["rows"] as? [[String: Any]])?.first)
+        row["label"] = "Signed in as Zqjarvisgiven Zqjarvisfamily from Zqportland, Zqcanada (linkedin.com/in/zqjarvishandle)"
+        row["name"] = "zqjarvisgiven_field"
+        row["automationId"] = "field_zqportland"
+        report["rows"] = [row]
+        report["error"] = [
+            "name": "Error",
+            "message": "fill failed for Zqjarvisfamily in Zqportland (zqjarvishandle, Zqcanada)",
+            "at": ["content.js:12:4"],
+        ]
+
+        let values: [String: String] = [
+            "given_name": "Zqjarvisgiven",
+            "family_name": "Zqjarvisfamily",
+            "city": "Zqportland",
+            "country": "Zqcanada",
+            "linkedin": "https://www.linkedin.com/in/zqjarvishandle",
+            "github": "zqjarvishandle",
+        ]
+        let fake = FakeContacts { req in
+            switch req["op"] as? String {
+            case "list":
+                return ["keys": ["given_name", "family_name", "city", "country", "linkedin", "github", "phone"]]
+            case "get":
+                let key = req["key"] as? String ?? ""
+                if let text = values[key] {
+                    return ["key": key, "text": text]
+                }
+                return ["code": "E_JARVIS", "error": "inputs value is not stored"]
+            default:
+                return ["code": "E_BAD_REQUEST", "error": "unexpected op"]
+            }
+        }
+
+        let reply = NativeProtocol.handle(["op": "fillReport", "report": report, "meta": meta],
+                                          store: store, source: .chrome, contacts: fake)
+        XCTAssertEqual(reply["ok"] as? Bool, true, "\(reply)")
+
+        let file = store.directory.appendingPathComponent("fill-reports.jsonl")
+        let persisted = try String(contentsOf: file, encoding: .utf8)
+        for secret in ["Zqjarvisgiven", "Zqjarvisfamily", "Zqportland", "Zqcanada", "zqjarvishandle"] {
+            XCTAssertFalse(persisted.contains(secret), "persisted fill report leaked Jarvis value \(secret): \(persisted)")
+        }
+
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: try lines(file)[0]) as? [String: Any])
+        let savedReport = try XCTUnwrap(written["report"] as? [String: Any])
+        let savedRow = try XCTUnwrap((savedReport["rows"] as? [[String: Any]])?.first)
+        XCTAssertEqual(savedRow["label"] as? String, "Signed in as [redacted] from [redacted], [redacted] ([redacted])")
+        XCTAssertEqual(savedRow["name"] as? String, "", "identifier attribute holding Jarvis value is cleared")
+        XCTAssertEqual(savedRow["automationId"] as? String, "", "automationId holding Jarvis value is cleared")
+        let savedErr = try XCTUnwrap(savedReport["error"] as? [String: Any])
+        XCTAssertEqual(savedErr["message"] as? String, "fill failed for [redacted] in [redacted] ([redacted], [redacted])")
+    }
+
+    func testFillReportDropsReportWhenJarvisIsUnreadable() throws {
+        let v = try vectors()
+        let cases = try XCTUnwrap(v["cases"] as? [[String: Any]])
+        var report = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        let meta = try XCTUnwrap((v["meta"] as? [[String: Any]])?[0]["in"])
+        var row = try XCTUnwrap((report["rows"] as? [[String: Any]])?.first)
+        row["label"] = "Zqjarvisgiven in Zqportland"
+        report["rows"] = [row]
+
+        // 1. list fails -> report is dropped, nothing written.
+        let store1 = BankStore(directory: try tempDir(self))
+        let listFail = FakeContacts { _ in ["status": "not_run", "code": "unavailable", "error": "jarvis serve did not answer"] }
+        let r1 = NativeProtocol.handle(["op": "fillReport", "report": report, "meta": meta],
+                                       store: store1, source: .chrome, contacts: listFail)
+        XCTAssertEqual(r1["code"] as? String, "unavailable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store1.directory.appendingPathComponent("fill-reports.jsonl").path))
+
+        // 2. get fails (not NotStored) -> report is dropped, nothing written.
+        let store2 = BankStore(directory: try tempDir(self))
+        let getFail = FakeContacts { req in
+            if req["op"] as? String == "list" { return ["keys": ["given_name"]] }
+            return ["status": "not_run", "code": "unavailable", "error": "jarvis serve did not answer"]
+        }
+        let r2 = NativeProtocol.handle(["op": "fillReport", "report": report, "meta": meta],
+                                       store: store2, source: .chrome, contacts: getFail)
+        XCTAssertEqual(r2["code"] as? String, "unavailable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store2.directory.appendingPathComponent("fill-reports.jsonl").path))
+
+        // 3. jarvis.json present (broken/moved binary) with nil contacts -> fails closed, nothing written.
+        let store3 = BankStore(directory: try tempDir(self))
+        try Data(#"{"binary":"/nonexistent/jarvis","root":"/nonexistent"}"#.utf8)
+            .write(to: store3.directory.appendingPathComponent(JarvisLocation.fileName))
+        let r3 = NativeProtocol.handle(["op": "fillReport", "report": report, "meta": meta],
+                                       store: store3, source: .chrome, contacts: nil)
+        XCTAssertEqual(r3["code"] as? String, "unavailable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store3.directory.appendingPathComponent("fill-reports.jsonl").path))
+
+        // 4. VANI_JARVIS_* env set with nil contacts -> fails closed.
+        let envFail = FillReports.loadJarvisScrubStrings(
+            storeDirectory: try tempDir(self),
+            contacts: nil,
+            environment: ["VANI_JARVIS_BINARY": "/opt/jarvis/bin/jarvis"]
+        )
+        if case .success = envFail { XCTFail("expected fail-closed error when VANI_JARVIS_* is set and contacts is nil") }
+
+        // 5. Timeout exceeded during Jarvis reads -> fails closed.
+        let start = Date()
+        var tick = 0
+        let slowContacts = FakeContacts { req in
+            if req["op"] as? String == "list" { return ["keys": ["given_name"]] }
+            return ["key": "given_name", "text": "Zqjarvisgiven"]
+        }
+        let timedOut = FillReports.loadJarvisScrubStrings(
+            storeDirectory: try tempDir(self),
+            contacts: slowContacts,
+            environment: [:],
+            timeout: 15,
+            now: {
+                tick += 1
+                return tick <= 1 ? start : start.addingTimeInterval(20)
+            }
+        )
+        if case .success = timedOut { XCTFail("expected fail-closed error on Jarvis timeout") }
+
+        // 6. Safari agent returns code "unsupported" when Jarvis is not configured locally -> succeeds without dropping.
+        let store4 = BankStore(directory: try tempDir(self))
+        let unsupported = FakeContacts { _ in ContactsOp.unsupportedReply }
+        let r4 = NativeProtocol.handle(["op": "fillReport", "report": report, "meta": meta],
+                                       store: store4, source: .safari, contacts: unsupported)
+        XCTAssertEqual(r4["ok"] as? Bool, true, "\(r4)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store4.directory.appendingPathComponent("fill-reports.jsonl").path))
+    }
 }
 
 private extension ISO8601DateFormatter {

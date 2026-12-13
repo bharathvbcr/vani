@@ -187,7 +187,16 @@ public enum NativeProtocol {
             guard let report = FillReports.validate(req["report"]), let meta = FillReports.validateMeta(req["meta"]) else {
                 return ["error": "fillReport needs a report and meta the fill report contract accepts", "code": "bad_request"]
             }
-            try store.logFillReport(report: report, meta: meta, source: source, now: Date())
+            let scrubStrings: [String]
+            switch FillReports.loadJarvisScrubStrings(storeDirectory: store.directory, contacts: contacts ?? (agent as? ContactsRunning)) {
+            case let .success(strings):
+                scrubStrings = strings
+            case .failure:
+                // Fail closed: drop the report without persisting or logging raw payload text.
+                return ["error": "fillReport dropped: jarvis contacts unavailable", "code": "unavailable"]
+            }
+            let scrubbed = FillReports.scrubbing(report, with: scrubStrings)
+            try store.logFillReport(report: scrubbed, meta: meta, source: source, now: Date())
             return ["ok": true]
         case "jobStart":
             guard let agent else { return ["error": "jobs are not available here", "code": "unsupported"] }

@@ -288,4 +288,216 @@ public enum FillReports {
         data.append(0x0A)
         return data
     }
+
+    // MARK: Jarvis PII scrubbing
+
+    /// Bounds all Jarvis contact reads (`list` + `get`s) for one fill report, matching Go's `autofillJarvisTimeout`.
+    public static let jarvisScrubTimeout: TimeInterval = 15
+
+    private static let minJarvisScrubScalars = 3
+    private static let maxJarvisScrubScalars = 300
+    private static let redactedMask = "[redacted]"
+
+    /// Deterministic, deduplicated owner scrubbing strings extracted from a Jarvis key->value map, sorted longest-first:
+    /// combined `given_name` + `family_name`, every non-empty stored value (including `city` and `country`),
+    /// scheme/`www.`-stripped URL forms, and alphanumeric name tokens of at least 3 Unicode scalars.
+    static func jarvisScrubStrings(from values: [String: String]) -> [String] {
+        guard !values.isEmpty else { return [] }
+        var seen: Set<String> = []
+        var out: [String] = []
+        func add(_ raw: String) {
+            let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let count = s.unicodeScalars.count
+            guard count >= minJarvisScrubScalars, count <= maxJarvisScrubScalars else { return }
+            let key = s.lowercased()
+            guard seen.insert(key).inserted else { return }
+            out.append(s)
+        }
+
+        let given = (values["given_name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let family = (values["family_name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !given.isEmpty && !family.isEmpty {
+            add("\(given) \(family)")
+        }
+
+        for k in values.keys.sorted() {
+            let v = (values[k] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if v.isEmpty { continue }
+            add(v)
+            let stripped = stripURLPrefix(v)
+            if !stripped.isEmpty && stripped != v {
+                add(stripped)
+            }
+            if k.lowercased().contains("name") {
+                var token = String.UnicodeScalarView()
+                for u in v.unicodeScalars {
+                    if CharacterSet.letters.contains(u) || CharacterSet.decimalDigits.contains(u) {
+                        token.append(u)
+                    } else if !token.isEmpty {
+                        add(String(token))
+                        token.removeAll(keepingCapacity: true)
+                    }
+                }
+                if !token.isEmpty { add(String(token)) }
+            }
+        }
+
+        return out.sorted { lhs, rhs in
+            let lc = lhs.unicodeScalars.count, rc = rhs.unicodeScalars.count
+            if lc != rc { return lc > rc }
+            return lhs < rhs
+        }
+    }
+
+    private static func stripURLPrefix(_ s: String) -> String {
+        let lower = s.lowercased()
+        var scalars: String.UnicodeScalarView.SubSequence
+        if lower.hasPrefix("https://") {
+            scalars = s.unicodeScalars.dropFirst(8)
+        } else if lower.hasPrefix("http://") {
+            scalars = s.unicodeScalars.dropFirst(7)
+        } else {
+            return ""
+        }
+        if String(scalars).lowercased().hasPrefix("www.") {
+            scalars = scalars.dropFirst(4)
+        }
+        while scalars.last == "/" {
+            scalars = scalars.dropLast()
+        }
+        return String(scalars)
+    }
+
+    private static func isASCIILetter(_ u: unichar) -> Bool {
+        (u >= 0x41 && u <= 0x5A) || (u >= 0x61 && u <= 0x7A)
+    }
+
+    /// Replaces case-insensitive occurrences of any string in `ownerStrings` with `[redacted]`, skipping a match only when
+    /// an ASCII letter touches an ASCII letter at its edge (matching Go's `llmbackend.Scrubber`), then clips to `max` scalars.
+    static func scrub(_ text: String, ownerStrings: [String], max: Int) -> String {
+        guard !text.isEmpty, !ownerStrings.isEmpty else { return text }
+        var current = text
+        for needle in ownerStrings {
+            guard !needle.isEmpty,
+                  let re = try? NSRegularExpression(pattern: NSRegularExpression.escapedPattern(for: needle), options: [.caseInsensitive]) else {
+                continue
+            }
+            let ns = current as NSString
+            let matches = re.matches(in: current, range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { continue }
+            var rebuilt = ""
+            var last = 0
+            var changed = false
+            for m in matches {
+                let start = m.range.location
+                let length = m.range.length
+                let end = start + length
+                guard length > 0, start >= last else { continue }
+                let firstChar = ns.character(at: start)
+                let lastChar = ns.character(at: end - 1)
+                if isASCIILetter(firstChar), start > 0, isASCIILetter(ns.character(at: start - 1)) { continue }
+                if isASCIILetter(lastChar), end < ns.length, isASCIILetter(ns.character(at: end)) { continue }
+                rebuilt += ns.substring(with: NSRange(location: last, length: start - last))
+                rebuilt += redactedMask
+                last = end
+                changed = true
+            }
+            if changed {
+                rebuilt += ns.substring(from: last)
+                current = rebuilt
+            }
+        }
+        var clipped = String.UnicodeScalarView()
+        clipped.append(contentsOf: current.unicodeScalars.prefix(max))
+        var result = String(clipped)
+        while result.hasSuffix(" ") { result.removeLast() }
+        return result
+    }
+
+    /// Redacts every string in `ownerStrings` from a validated fill report's row labels (and matching identifier attributes)
+    /// and error message before disk persistence.
+    public static func scrubbing(_ report: [String: Any], with ownerStrings: [String]) -> [String: Any] {
+        guard !ownerStrings.isEmpty else { return report }
+        var out = report
+        if var rows = out["rows"] as? [[String: Any]] {
+            for i in rows.indices {
+                if let label = rows[i]["label"] as? String, !label.isEmpty {
+                    rows[i]["label"] = scrub(label, ownerStrings: ownerStrings, max: maxLabel)
+                }
+                if let name = rows[i]["name"] as? String, !name.isEmpty,
+                   scrub(name, ownerStrings: ownerStrings, max: maxIdent) != name {
+                    rows[i]["name"] = ""
+                }
+                if let automationId = rows[i]["automationId"] as? String, !automationId.isEmpty,
+                   scrub(automationId, ownerStrings: ownerStrings, max: maxIdent) != automationId {
+                    rows[i]["automationId"] = ""
+                }
+            }
+            out["rows"] = rows
+        }
+        if var err = out["error"] as? [String: Any], let message = err["message"] as? String, !message.isEmpty {
+            err["message"] = scrub(message, ownerStrings: ownerStrings, max: maxMessage)
+            out["error"] = err
+        }
+        return out
+    }
+
+    /// Loads stored Jarvis contact values for host-side fill-report scrubbing.
+    /// Returns `.success([])` when Jarvis is not configured. Fails closed (`.failure`) when Jarvis is configured
+    /// (via `VANI_JARVIS_*`, `jarvis.json`, `contacts-copied`, or an active `contacts` backend) and cannot be read
+    /// or exceeds `timeout`. Contact values are never logged or included in errors.
+    static func loadJarvisScrubStrings(storeDirectory: URL, contacts: ContactsRunning?,
+                                       environment: [String: String] = ProcessInfo.processInfo.environment,
+                                       timeout: TimeInterval = jarvisScrubTimeout,
+                                       now: () -> Date = Date.init) -> Result<[String], BankError> {
+        let envConfigured = !(environment["VANI_JARVIS_BINARY"] ?? "").isEmpty
+            || !(environment["VANI_JARVIS_ROOT"] ?? "").isEmpty
+            || !(environment["VANI_JARVIS_BANK"] ?? "").isEmpty
+        let filePresent = FileManager.default.fileExists(atPath: storeDirectory.appendingPathComponent(JarvisLocation.fileName).path)
+        let markerPresent = ContactsMarker.exists(in: storeDirectory)
+        let configured = envConfigured || filePresent || markerPresent
+
+        guard let contacts else {
+            return configured ? .failure(BankError("jarvis contacts unavailable")) : .success([])
+        }
+
+        let deadline = now().addingTimeInterval(timeout)
+        let listReply = contacts.run(["op": "list"])
+        if now() >= deadline {
+            return .failure(BankError("jarvis contacts timed out"))
+        }
+        if listReply["code"] as? String == "unsupported" {
+            return configured ? .failure(BankError("jarvis contacts unavailable")) : .success([])
+        }
+        guard listReply["error"] == nil,
+              listReply["status"] as? String != "not_run",
+              let keys = listReply["keys"] as? [String] else {
+            return .failure(BankError("jarvis contacts unavailable"))
+        }
+
+        var values: [String: String] = [:]
+        var seen: Set<String> = []
+        for key in keys {
+            guard seen.insert(key).inserted else { continue }
+            if now() >= deadline {
+                return .failure(BankError("jarvis contacts timed out"))
+            }
+            let getReply = contacts.run(["op": "get", "key": key])
+            if now() >= deadline {
+                return .failure(BankError("jarvis contacts timed out"))
+            }
+            if let text = getReply["text"] as? String,
+               getReply["error"] == nil,
+               getReply["status"] as? String != "not_run" {
+                values[key] = text
+                continue
+            }
+            if getReply["code"] as? String == "E_JARVIS",
+               (getReply["error"] as? String)?.contains("not stored") == true {
+                continue
+            }
+            return .failure(BankError("jarvis contacts unavailable"))
+        }
+        return .success(jarvisScrubStrings(from: values))
+    }
 }

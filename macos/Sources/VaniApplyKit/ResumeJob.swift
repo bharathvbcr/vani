@@ -94,7 +94,7 @@ extension DraftRunner {
     }
 
     private func step(_ arguments: [String], name: String, timeout: TimeInterval, usesModel: Bool) -> Step {
-        switch invoke(arguments: arguments, timeout: timeout, usesModel: usesModel) {
+        switch invoke(arguments: arguments, timeout: timeout, usesModel: usesModel, extraEnvironment: jarvisEnvironment) {
         case let .failure(f):
             return .refused(f.asJSONObject)
         case let .output(out):

@@ -84,12 +84,14 @@ func TestResumeConfigPopulatesExtraOwnerStringsFromJarvisAndFailsClosed(t *testi
 
 	jarvis := &countingJarvisStore{
 		inner: &afJarvisStore{
-			keys: []string{"given_name", "family_name", "address", "linkedin"},
+			keys: []string{"given_name", "family_name", "address", "linkedin", "city", "country"},
 			values: map[string]string{
 				"given_name":  "Zqjarvisgiven",
 				"family_name": "Zqjarvisfamily",
 				"address":     "742 Zqevergreen Terrace",
 				"linkedin":    "https://www.linkedin.com/in/zqjarvishandle",
+				"city":        "Zqportland",
+				"country":     "Zqcanada",
 			},
 		},
 	}
@@ -105,6 +107,8 @@ func TestResumeConfigPopulatesExtraOwnerStringsFromJarvisAndFailsClosed(t *testi
 		"Zqjarvisfamily",
 		"742 Zqevergreen Terrace",
 		"linkedin.com/in/zqjarvishandle",
+		"Zqportland",
+		"Zqcanada",
 	} {
 		if !slices.Contains(w.RC.ExtraOwnerStrings, want) {
 			t.Errorf("ExtraOwnerStrings missing %q: %v", want, w.RC.ExtraOwnerStrings)
@@ -134,5 +138,57 @@ func TestResumeConfigPopulatesExtraOwnerStringsFromJarvisAndFailsClosed(t *testi
 				t.Errorf("error leaked contact value: %v", err)
 			}
 		})
+	}
+}
+
+func TestResumeCommandScrubsJarvisContactsBeforeModelAndFailsClosed(t *testing.T) {
+	f := &fakeResumeRKB{pages: 2, pdf: testPDF}
+	p := &draftLLM{text: resumeReply1}
+	req := `{"job":{"company":"Acme for Zqjarvisgiven","title":"Engineer (zqjarvishandle)","description":"Build research tools in Python and TypeScript for evaluation, tracing, latency, and agents.\nApplicant: Zqjarvisgiven Zqjarvisfamily.\nLocation: Zqportland, Zqcanada.\nProfile: linkedin.com/in/zqjarvishandle."}}`
+	resumeSetup(t, req, f, resumePriced{p})
+
+	jarvis := &afJarvisStore{
+		keys: []string{"given_name", "family_name", "github", "linkedin", "city", "country"},
+		values: map[string]string{
+			"given_name":  "Zqjarvisgiven",
+			"family_name": "Zqjarvisfamily",
+			"github":      "zqjarvishandle",
+			"linkedin":    "https://www.linkedin.com/in/zqjarvishandle",
+			"city":        "Zqportland",
+			"country":     "Zqcanada",
+		},
+	}
+	setFakeJarvis(t, jarvis, 0)
+
+	stdout, stderr := mustCode(t, 0, "resume")
+	if !strings.Contains(stdout, `"selection":"tailored"`) {
+		t.Fatalf("resume stdout = %q stderr = %q", stdout, stderr)
+	}
+	if len(p.reqs) != 1 {
+		t.Fatalf("model calls = %d, want 1", len(p.reqs))
+	}
+	sent := p.reqs[0].Messages[0].Text()
+	for _, secret := range []string{"Zqjarvisgiven", "Zqjarvisfamily", "zqjarvishandle", "Zqportland", "Zqcanada"} {
+		if strings.Contains(sent, secret) {
+			t.Errorf("vani resume model prompt leaked Jarvis value %q:\n%s", secret, sent)
+		}
+		if strings.Contains(stderr, secret) {
+			t.Errorf("vani resume stderr leaked Jarvis value %q:\n%s", secret, stderr)
+		}
+	}
+
+	// Fail closed when Jarvis is unreachable: 0 model calls and code unavailable.
+	p2 := &draftLLM{text: resumeReply1}
+	resumeSetup(t, req, &fakeResumeRKB{pages: 2, pdf: testPDF}, resumePriced{p2})
+	setFakeJarvis(t, &afJarvisStore{
+		listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis serve did not answer"},
+	}, 0)
+
+	stdout, _ = mustCode(t, 1, "resume")
+	if !strings.Contains(stdout, `"`+jarvisio.CodeUnavailable+`"`) {
+		t.Fatalf("unreachable jarvis resume stdout = %q, want code %q", stdout, jarvisio.CodeUnavailable)
+	}
+	if len(p2.reqs) != 0 {
+		t.Fatalf("vani resume called model %d times despite unreachable Jarvis", len(p2.reqs))
 	}
 }
