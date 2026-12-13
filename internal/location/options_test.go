@@ -80,3 +80,60 @@ func TestPlaceOptionsUnicode(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaceOptionsCollidingISOCodes(t *testing.T) {
+	for _, tc := range []struct {
+		raw         string
+		wantState   string
+		wantInUS    bool
+		wantCountry string
+		wantOpts    int
+	}{
+		{"Halifax, Nova Scotia, CA", "", false, "Canada", 1},
+		{"Halifax, NS, CA", "", false, "Canada", 1},
+		{"Halifax, Nova Scotia, CA (HQ)", "", false, "Canada", 1},
+		{"Jaipur, Rajasthan, IN", "", false, "India", 1},
+		{"Dresden, Saxony, DE", "", false, "Germany", 1},
+		{"CA-NS-Halifax", "", false, "Canada", 1},
+		{"CA-Nova Scotia-Halifax", "", false, "Canada", 1},
+		{"DE-Saxony-Dresden", "", false, "Germany", 1},
+		{"IN-Rajasthan-Jaipur", "", false, "India", 1},
+		{"Ontario, CA", "CA", true, "United States", 1},
+		{"Ontario, CA (HQ)", "", true, "United States", 1},
+		{"Smallville, DE", "DE", true, "United States", 1},
+		{"Berlin, DE, USA", "DE", true, "United States", 1},
+		{"Halifax, Nova Scotia, CA, USA", "CA", true, "United States", 1},
+		{"Lebanon, NH", "NH", true, "United States", 1},
+		{"Peru, IN", "IN", true, "United States", 1},
+		{"Victoria, TX", "TX", true, "United States", 1},
+		{"San Francisco, CA, Canada", "", true, "United States", 2},
+		{"San Francisco, CA (Remote - Canada OK)", "", true, "United States", 2},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			loc := Parse(tc.raw, false)
+			if len(loc.Places) != 1 {
+				t.Fatalf("Parse(%q) = %+v, want 1 place", tc.raw, loc.Places)
+			}
+			p := loc.Places[0]
+			if p.State != tc.wantState {
+				t.Errorf("Parse(%q).Places[0].State = %q, want %q", tc.raw, p.State, tc.wantState)
+			}
+			if got := PlaceInUS(p); got != tc.wantInUS {
+				t.Errorf("PlaceInUS(%+v) = %v, want %v", p, got, tc.wantInUS)
+			}
+			opts := PlaceOptions(p)
+			if len(opts) != tc.wantOpts {
+				t.Errorf("PlaceOptions(%+v) = %+v, want %d options", p, opts, tc.wantOpts)
+			}
+			if len(opts) > 0 && opts[0].Country != tc.wantCountry {
+				t.Errorf("PlaceOptions(%+v)[0].Country = %q, want %q", p, opts[0].Country, tc.wantCountry)
+			}
+		})
+	}
+	// Stored Place rebuilt from ledger with Region carrying region + colliding code.
+	stored := Place{Area: "Halifax", Region: "Nova Scotia, CA"}
+	opts := PlaceOptions(stored)
+	if len(opts) != 1 || opts[0].Verdict != VerdictNotUS || opts[0].Country != "Canada" {
+		t.Errorf("PlaceOptions(%+v) = %+v, want single Canada option", stored, opts)
+	}
+}

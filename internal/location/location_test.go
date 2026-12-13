@@ -130,6 +130,20 @@ func TestParse(t *testing.T) {
 		{raw: "Libreville, GA", places: []Place{{Area: "Libreville", State: "GA"}}, show: "Libreville, GA"},
 		{raw: "Berlin, DE; Austin, TX", places: []Place{{Area: "Berlin", Region: "DE"}, {Area: "Austin", State: "TX"}},
 			show: "Berlin, DE; Austin, TX"},
+		// Colliding ISO-2 codes disambiguated by an intermediate foreign region
+		// or Canadian province code, while preserving US precedence and two-part
+		// US town names that share a foreign region name.
+		{raw: "Halifax, Nova Scotia, CA", places: []Place{{Area: "Halifax", Region: "Nova Scotia, CA"}}, show: "Halifax, Nova Scotia, CA"},
+		{raw: "Halifax, NS, CA", places: []Place{{Area: "Halifax", Region: "NS, CA"}}, show: "Halifax, NS, CA"},
+		{raw: "Halifax, Nova Scotia, CA (HQ)", places: []Place{{Area: "Halifax", Region: "Nova Scotia, CA, HQ"}}, show: "Halifax, Nova Scotia, CA, HQ"},
+		{raw: "Jaipur, Rajasthan, IN", places: []Place{{Area: "Jaipur", Region: "Rajasthan, IN"}}, show: "Jaipur, Rajasthan, IN"},
+		{raw: "Dresden, Saxony, DE", places: []Place{{Area: "Dresden", Region: "Saxony, DE"}}, show: "Dresden, Saxony, DE"},
+		{raw: "Halifax, Nova Scotia, CA, USA", places: []Place{{Area: "Halifax, Nova Scotia", State: "CA"}}, show: "Halifax, Nova Scotia, CA"},
+		{raw: "Halifax, Nova Scotia, California", places: []Place{{Area: "Halifax, Nova Scotia", State: "CA"}}, show: "Halifax, Nova Scotia, CA"},
+		{raw: "Ontario, CA", places: []Place{{Area: "Ontario", State: "CA"}}, show: "Ontario, CA"},
+		{raw: "Lebanon, NH", places: []Place{{Area: "Lebanon", State: "NH"}}, show: "Lebanon, NH"},
+		{raw: "Peru, IN", places: []Place{{Area: "Peru", State: "IN"}}, show: "Peru, IN"},
+		{raw: "Victoria, TX", places: []Place{{Area: "Victoria", State: "TX"}}, show: "Victoria, TX"},
 		// No other state name is a country's: Jersey is not New Jersey.
 		{raw: "St Helier, Jersey", places: []Place{{Area: "St Helier", Region: "Jersey"}}, show: "St Helier, Jersey"},
 		{raw: "Jersey City, New Jersey", places: []Place{{Area: "Jersey City", State: "NJ"}}, show: "Jersey City, NJ"},

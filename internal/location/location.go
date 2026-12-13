@@ -437,9 +437,10 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 		if code, ok := stateOf(parts[len(parts)-1]); ok {
 			area := strings.Join(parts[:len(parts)-1], ", ")
 			// A country written like the state ("Tbilisi, Georgia", "Berlin, DE",
-			// "Munich, Bavaria, DE"), unless the location also says US
-			// ("Berlin, DE, USA"). The city is the first part.
-			if scope != "US" && len(parts) > 1 && isCountryCity(code, parts[len(parts)-1], parts[0]) {
+			// "Munich, Bavaria, DE", "Halifax, Nova Scotia, CA"), unless the
+			// location also says US ("Berlin, DE, USA", "Halifax, Nova Scotia,
+			// CA, USA"). The city is the first part.
+			if scope != "US" && len(parts) > 1 && isCollidingCountry(code, parts[len(parts)-1], parts[:len(parts)-1]) {
 				rest := append(slices.Clone(parts[1:]), region...)
 				return Place{Area: bounded(parts[0]), Region: bounded(strings.Join(rest, ", "))}, true, scope
 			}
@@ -731,13 +732,57 @@ func set(names ...string) map[string]bool {
 	return m
 }
 
+// isTwoLetterCode reports whether written is a two-letter code (with an
+// optional trailing period), as opposed to a full state name.
+func isTwoLetterCode(written string) bool {
+	return len(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(written), "."))) == 2
+}
+
 // isCountryCity reports whether city, with the state written as written (a
 // name or a two-letter code), is a listed city of the country written that way.
 func isCountryCity(code, written, city string) bool {
-	if len(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(written), "."))) == 2 {
+	if isTwoLetterCode(written) {
 		return countryByCode[code][NormArea(city)]
 	}
 	return countryByName[code][NormArea(city)]
+}
+
+// isCountryRegion reports whether part names a foreign subdivision or Canadian
+// province belonging to canonical country c.
+func isCountryRegion(part, c string) bool {
+	if c == "" {
+		return false
+	}
+	t := strings.TrimSpace(part)
+	if c == "Canada" && canadaProvinces[strings.TrimSuffix(t, ".")] {
+		return true
+	}
+	return foreignRegions[NormArea(t)] == c
+}
+
+// isCollidingCountry reports whether a state code (written as written) is
+// disambiguated as its colliding country by the accompanying parts before it:
+// parts[0] is a listed city of that country, or written is a two-letter
+// colliding code and an intermediate part (parts[1:]) names a foreign region
+// or Canadian province of that country. A region name in parts[0] alone
+// ("Ontario, CA", "Victoria, TX") is never treated as foreign evidence.
+func isCollidingCountry(code, written string, parts []string) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	if isCountryCity(code, written, parts[0]) {
+		return true
+	}
+	c := collidingCountry[code]
+	if c == "" || !isTwoLetterCode(written) {
+		return false
+	}
+	for _, p := range parts[1:] {
+		if isCountryRegion(p, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // scopeOf reads a part as a remote scope or country from the short vocabulary.
