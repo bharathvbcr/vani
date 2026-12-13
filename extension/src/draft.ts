@@ -202,7 +202,7 @@ export function buildDraftRequest(
   bank?: Pick<Bank, "answers"> | null,
   contacts?: Readonly<Record<string, string>>,
 ): { op: "draft"; request: object } {
-  const idents = bankIdentifyingWords(bank, contacts);
+  const idents = bankIdentifyingWords(bank, contacts, { includeCity: true });
   const q = clip(clean(question), MAX_QUESTION_CHARS);
   if (q.length < 3) throw new Error("this field has no readable question to draft an answer for");
   if (isPersonalQuestion(q, idents)) throw new Error("Vani does not draft personal or contact questions.");

@@ -4,7 +4,16 @@
 import { classify } from "./classify";
 import { camelWords, holdsIdentifying, residenceWording } from "./autofilljob";
 import { personalShape, personalWording } from "./legal";
-import { basicsValues, BASICS } from "./basics";
+import {
+  MAX_ANSWER_VALUES,
+  MAX_PERSONAL,
+  MAX_PERSONAL_CHARS,
+  MIN_PERSONAL_CHARS,
+  personalValues,
+  scrubFillReport,
+  scrubPersonal,
+  scrubValues,
+} from "./fillreportscrub";
 import { NOT_RUN_NOTE } from "./contacts";
 import type { FieldRef } from "./extract";
 import { KEPT_NOT, NO_COVER_CHOSEN, NO_PDF, NO_TEXT, PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, type FillCalls, type FillOutcome } from "./fill";
@@ -17,10 +26,8 @@ import {
 import type { RoundStats } from "./rounds";
 import type { Bank, FieldInfo, MatchVia } from "./types";
 
-/** Values scrubbed from one label, and the longest value taken as one. */
-const MAX_PERSONAL = 200;
-const MAX_PERSONAL_CHARS = 200;
-const MIN_PERSONAL_CHARS = 3;
+export { personalValues, scrubFillReport, scrubPersonal };
+
 /** A label is clipped to this before scrubbing, so a huge one costs a bounded scan. */
 const SCRUB_INPUT = 2000;
 
@@ -37,40 +44,6 @@ export function detailOf(text: string | undefined): Detail | undefined {
   return undefined;
 }
 
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/**
- * Each of `values` (trimmed, 3 to 200 characters, at most 200 of them, longest first) found in `text` as a whole word,
- * in any case, becomes "[you]". "Ada" is not found in "Adapt".
- */
-export function scrubPersonal(text: string, values: readonly string[]): string {
-  return scrubValues(text, values, "[you]", MAX_PERSONAL);
-}
-
-/** Saved answer values scrubbed from one error message, at most this many of them, longest first. */
-const MAX_ANSWER_VALUES = 1000;
-
-/** scrubPersonal with its own token and bound: each value (3 to 200 characters, trimmed, at most `max` of them) found as a whole word becomes `token`. */
-function scrubValues(text: string, values: readonly string[], token: string, max: number): string {
-  const seen = new Set<string>();
-  const kept: string[] = [];
-  for (const v of values.slice(0, max)) {
-    if (typeof v !== "string") continue;
-    const t = v.trim();
-    if (t.length < MIN_PERSONAL_CHARS || t.length > MAX_PERSONAL_CHARS) continue;
-    const k = t.toLowerCase();
-    if (seen.has(k)) continue;
-    seen.add(k);
-    kept.push(t);
-  }
-  kept.sort((a, b) => b.length - a.length);
-  let out = text;
-  for (const v of kept) {
-    out = out.replace(new RegExp("(?<![\\p{L}\\p{N}])" + escapeRe(v) + "(?![\\p{L}\\p{N}])", "giu"), () => token);
-  }
-  return out;
-}
-
 /** Every value of every saved answer, as strings, for scrubbing what a thrown error says: at most MAX_ANSWER_VALUES, no bank gives none. */
 export function bankAnswerValues(bank: Bank | null): string[] {
   const out: string[] = [];
@@ -80,42 +53,6 @@ export function bankAnswerValues(bank: Bank | null): string[] {
     for (const v of a.value) {
       if (typeof v === "string" && out.length < MAX_ANSWER_VALUES) out.push(v);
     }
-  }
-  return out;
-}
-
-const NAME_PARTS = new Set(["first", "last"]);
-
-/**
- * Values that must never stay in a kept label: the bank's contact answers (name, email, phone, city, links), each
- * contact text the page fetched during this fill, and the words of the names among them. At most 200.
- */
-export function personalValues(input: { bank: Bank | null; contacts: readonly string[] }): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const add = (v: unknown): void => {
-    if (typeof v !== "string" || out.length >= MAX_PERSONAL) return;
-    const t = v.trim();
-    if (t.length < MIN_PERSONAL_CHARS || t.length > MAX_PERSONAL_CHARS || seen.has(t.toLowerCase())) return;
-    seen.add(t.toLowerCase());
-    out.push(t);
-  };
-  const parts = (v: string): void => {
-    if (v.length > 60) return;
-    for (const p of v.split(/\s+/)) if (/^\p{L}{3,}$/u.test(p)) add(p);
-  };
-  const basics = input.bank ? basicsValues(input.bank) : {};
-  for (const b of BASICS) {
-    if (b.group !== "contact") continue;
-    const v = basics[b.id];
-    if (typeof v !== "string" || v === "") continue;
-    add(v);
-    if (NAME_PARTS.has(b.id)) parts(v);
-  }
-  for (const c of input.contacts.slice(0, MAX_PERSONAL)) {
-    if (typeof c !== "string") continue;
-    add(c);
-    parts(c);
   }
   return out;
 }

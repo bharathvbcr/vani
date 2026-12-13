@@ -389,4 +389,45 @@ final class ResumeJobTests: XCTestCase {
         XCTAssertFalse(raw.contains("acme"), "the posting key must not reach the log")
         XCTAssertFalse(raw.contains("\"started\""), "it is counted as a resume build, not as a draft")
     }
+
+    func testKeyedResumeBuildForwardsJarvisEnvironmentWhenConfigured() throws {
+        let pdf = Self.pdf()
+        let f = try fixture(pdf: pdf)
+        let envLog = f.dir.appendingPathComponent("env.log")
+        let buildJSON = try String(data: try JSONSerialization.data(withJSONObject: built(f)), encoding: .utf8)!
+        let useJSON = try String(data: try JSONSerialization.data(withJSONObject: used(f, pdf: pdf)), encoding: .utf8)!
+        try Data(buildJSON.utf8).write(to: f.dir.appendingPathComponent("build.json"))
+        try Data(useJSON.utf8).write(to: f.dir.appendingPathComponent("use.json"))
+        let script = """
+        #!/bin/sh
+        printf '%s|%s|%s|%s\n' "$3" "$VANI_JARVIS_BINARY" "$VANI_JARVIS_ROOT" "$VANI_JARVIS_BANK" >> '\(envLog.path)'
+        case "$3" in
+          build) cat '\(f.dir.appendingPathComponent("build.json").path)' ;;
+          use) cat '\(f.dir.appendingPathComponent("use.json").path)' ;;
+          *) echo '{"error":"wrong step","code":"bad_request"}'; exit 1 ;;
+        esac
+        """
+        try Data(script.utf8).write(to: f.vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f.vani.path)
+
+        let jarvis = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis", bank: "/opt/jarvis/build/jarvis-bank")
+        let configured = DraftRunner(vaniBinary: f.vani, stateDir: f.state.path, keys: .noKey, jarvis: jarvis)
+        let reply = try run(configured)
+        XCTAssertNil(reply["error"], "\(reply)")
+        let lines = try String(contentsOf: envLog, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines, [
+            "build|\(jarvis.binary)|\(jarvis.root)|\(jarvis.bank)",
+            "use|||",
+        ])
+
+        try Data().write(to: envLog)
+        let unconfigured = DraftRunner(vaniBinary: f.vani, stateDir: f.state.path, keys: .noKey, jarvis: nil)
+        let reply2 = try run(unconfigured)
+        XCTAssertNil(reply2["error"], "\(reply2)")
+        let lines2 = try String(contentsOf: envLog, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines2, [
+            "build|||",
+            "use|||",
+        ])
+    }
 }

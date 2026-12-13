@@ -1451,7 +1451,13 @@ describe("sender context: no page message steers a native call", () => {
   });
 
   test("[103] contacts: a page may only get and choose; every other operation is bad_request and reaches no host", async () => {
-    nativeReply = () => ({ ok: true });
+    nativeReply = (m: object) => {
+      const rec = m as { op?: string; request?: { op?: string } };
+      if (rec.op === "contacts" && rec.request?.op === "get") {
+        return { code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false };
+      }
+      return { ok: true };
+    };
     try {
       for (const op of ["put", "list", "import"]) {
         for (const kind of ["topFrame", "subframe"] as const) {
@@ -1464,7 +1470,7 @@ describe("sender context: no page message steers a native call", () => {
       for (const op of ["get", "choose"]) {
         const natives = nativeSent.length;
         await ask({ type: "contacts", ...body[`contacts.${op}` as PolicyKey] }, senders.topFrame);
-        expect(nativeSent.slice(natives)).toMatchObject([{ op: "contacts", request: { op } }]);
+        expect(nativeSent.slice(natives)).toContainEqual(expect.objectContaining({ op: "contacts", request: expect.objectContaining({ op }) }));
       }
       // What the popup does today still works: put, get, list, import.
       for (const op of ["put", "get", "list", "import"]) {

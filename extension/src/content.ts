@@ -1215,7 +1215,7 @@ async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: 
     return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
   }
   const contacts = loadedContacts.contacts;
-  const idents = bankIdentifyingWords(lastBank, contacts);
+  const idents = bankIdentifyingWords(lastBank, contacts, { includeCity: true });
   if (isPersonalQuestion(question, idents)) return { ok: false, code: "not_drafted", error: DRAFT_HELP.not_drafted };
   const scrubbedJob = scrubJobInfo(job, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
   let r: DraftResponse;
@@ -1424,7 +1424,7 @@ async function suggestAll(): Promise<void> {
     }
     const contacts = loadedContacts.contacts;
     const job = jobInfo();
-    const idents = bankIdentifyingWords(lastBank, contacts);
+    const idents = bankIdentifyingWords(lastBank, contacts, { includeCity: true });
     // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
     // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
     const split = splitUnknown(lastUnknown, idents);

@@ -490,9 +490,9 @@ public struct DraftRunner: Sendable {
         if kind == .resumeJob { return runResumeJob(input: input) }
         let extra: [String: String]
         switch kind {
-        case .autofill, .draft, .suggest:
+        case .autofill, .draft, .suggest, .resume:
             extra = jarvisEnvironment
-        case .resume, .resumeJob:
+        case .resumeJob:
             extra = [:]
         }
         let failure: DraftReply

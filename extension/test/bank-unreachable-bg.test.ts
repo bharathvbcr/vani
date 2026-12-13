@@ -24,6 +24,7 @@ function host(m: Record<string, unknown>): unknown {
   switch (m.op) {
     case "ping": return { ok: true, protocol: 1, rev: 1 };
     case "get": return { rev: 1, bank: { version: 1, answers: macAnswers, settings: { captureSelfId: false, disabledHosts } } };
+    case "contacts": return { code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false };
     case "fillReport": return { ok: true };
     case "log": return { ok: true };
     default: return { error: "unknown op" };

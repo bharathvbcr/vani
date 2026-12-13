@@ -117,7 +117,7 @@ export function buildSuggestRequest(
   bank?: Pick<Bank, "answers"> | null,
   contacts?: Readonly<Record<string, string>>,
 ): SuggestRequest {
-  const idents = bankIdentifyingWords(bank, contacts);
+  const idents = bankIdentifyingWords(bank, contacts, { includeCity: true });
   const seen = new Set<string>();
   const out: WireField[] = [];
   let optionChars = 0;

@@ -151,15 +151,30 @@ const JARVIS_CONTACT_KINDS: Readonly<Record<string, FieldKind>> = {
   website: "url",
 };
 
+export interface JarvisLocationOptions {
+  /** Include Jarvis `city` as an identifying value (for prompt/request scrubbing, not global Fill/Autofill option filtering). */
+  includeCity?: boolean;
+  /** Include Jarvis `country` as an identifying value (for fill report scrubbing). */
+  includeCountry?: boolean;
+}
+
 /** Local-only personal answers synthesized from Jarvis contacts for idents and heldValues; never added to request.bank. */
-export function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>): Answer[] {
+export function jarvisContactAnswers(
+  contacts?: Readonly<Record<string, string>>,
+  opts?: JarvisLocationOptions,
+): Answer[] {
   if (!contacts) return [];
   const out: Answer[] = [];
   for (const [jarvisKey, raw] of Object.entries(contacts)) {
     if (typeof raw !== "string" || raw.trim() === "") continue;
     const key = ANSWER_KEY_BY_JARVIS[jarvisKey] ?? jarvisKey;
     const kind: FieldKind = JARVIS_CONTACT_KINDS[jarvisKey] ?? "text";
-    out.push({ key, labels: [key], kind, value: [raw], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false });
+    const includeLocation = (opts?.includeCity === true && jarvisKey === "city")
+      || (opts?.includeCountry === true && jarvisKey === "country");
+    // Adding "address" as an identifying label lets identifyingWords pick up the whole city/country phrase
+    // without modifying global CONTACT_DETAIL or triggering ownNameWording word splitting.
+    const labels = includeLocation ? [key, "address"] : [key];
+    out.push({ key, labels, kind, value: [raw], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false });
   }
   return out;
 }
@@ -168,11 +183,12 @@ export function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>
 export function bankIdentifyingWords(
   bank?: Pick<Bank, "answers"> | null,
   contacts?: Readonly<Record<string, string>>,
+  opts?: JarvisLocationOptions,
 ): string[] {
   const bankAnswers = bank && typeof bank.answers === "object" && bank.answers !== null
     ? Object.values(bank.answers)
     : [];
-  const jarvisAnswers = jarvisContactAnswers(contacts);
+  const jarvisAnswers = jarvisContactAnswers(contacts, opts);
   if (bankAnswers.length === 0 && jarvisAnswers.length === 0) return [];
   return identifyingWords([...bankAnswers, ...jarvisAnswers]);
 }

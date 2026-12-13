@@ -585,13 +585,18 @@ export function sanitizeJobStartPayload(kind: JobKind, request: object): object 
   return sanitizeValue(request, SANITIZE_SKIP_KEYS) as object;
 }
 
+/** Max job field lengths for stateless `resume` jobStart payloads (matches resume.ts). */
+const MAX_RESUME_COMPANY_CHARS = 300;
+const MAX_RESUME_TITLE_CHARS = 300;
+const MAX_RESUME_DESCRIPTION_CHARS = 100_000;
+
 /**
- * Trust-boundary identifying-word scrubber for `jobStart` (`draft` and `suggest`) payloads.
- * Runs after `sanitizeJobStartPayload` so bank and Jarvis contact names/handles never leave
+ * Trust-boundary identifying-word scrubber for `jobStart` (`draft`, `suggest`, and `resume`) payloads.
+ * Runs after `sanitizeJobStartPayload` so bank and Jarvis contact names/handles/cities never leave
  * the browser even if a buggy content script omits local scrubbing.
  */
 export function scrubJobStartIdentifying(
-  kind: "draft" | "suggest",
+  kind: "draft" | "suggest" | "resume",
   request: object,
   idents: readonly string[],
 ): { ok: true; request: object } | { ok: false; error: string; code: "bad_request" } {
@@ -606,10 +611,13 @@ export function scrubJobStartIdentifying(
         description: typeof out.job.description === "string" ? out.job.description : "",
       },
       idents,
-      MAX_COMPANY_CHARS,
-      MAX_TITLE_CHARS,
-      MAX_DESCRIPTION_CHARS,
+      kind === "resume" ? MAX_RESUME_COMPANY_CHARS : MAX_COMPANY_CHARS,
+      kind === "resume" ? MAX_RESUME_TITLE_CHARS : MAX_TITLE_CHARS,
+      kind === "resume" ? MAX_RESUME_DESCRIPTION_CHARS : MAX_DESCRIPTION_CHARS,
     );
+  }
+  if (kind === "resume") {
+    return { ok: true, request: out };
   }
   if (kind === "draft") {
     if (typeof out.question === "string" && isPersonalQuestion(out.question, idents)) {

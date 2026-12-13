@@ -231,7 +231,7 @@ describe("content.ts wires fail-closed Jarvis contact loading for askDraft, draf
     const fn = slice("async function askDraft(", "async function startDraft(");
     expect(fn).toContain("loadContainmentContacts()");
     expect(fn).toContain("if (!loadedContacts.ok)");
-    expect(fn).toContain("bankIdentifyingWords(lastBank, contacts)");
+    expect(fn).toContain("bankIdentifyingWords(lastBank, contacts, { includeCity: true })");
     expect(fn).toContain("draftJob(question, scrubbedJob, attempt, maxWords, contacts)");
   });
 
@@ -246,7 +246,28 @@ describe("content.ts wires fail-closed Jarvis contact loading for askDraft, draf
     const fn = slice("async function suggestAll(", "async function fillChoice(");
     expect(fn).toContain("loadContainmentContacts()");
     expect(fn).toContain("if (!loadedContacts.ok)");
-    expect(fn).toContain("bankIdentifyingWords(lastBank, contacts)");
+    expect(fn).toContain("bankIdentifyingWords(lastBank, contacts, { includeCity: true })");
     expect(fn).toContain("buildSuggestRequest(fields, job, lastBank, contacts)");
+  });
+});
+
+describe("targeted Jarvis location options in bankIdentifyingWords", () => {
+  test("excludes city and country by default so Fill/Autofill options are not over-filtered, and includes them only when opted in", () => {
+    const contacts = { city: "San Francisco", country: "United States" };
+    const defaultIdents = bankIdentifyingWords(null, contacts);
+    expect(defaultIdents).not.toContain("san francisco");
+    expect(defaultIdents).not.toContain("united states");
+
+    const cityIdents = bankIdentifyingWords(null, contacts, { includeCity: true });
+    expect(cityIdents).toContain("san francisco");
+    expect(cityIdents).not.toContain("san");
+    expect(cityIdents).not.toContain("francisco");
+    expect(cityIdents).not.toContain("united states");
+
+    const reportIdents = bankIdentifyingWords(null, contacts, { includeCity: true, includeCountry: true });
+    expect(reportIdents).toContain("san francisco");
+    expect(reportIdents).toContain("united states");
+    expect(reportIdents).not.toContain("united");
+    expect(reportIdents).not.toContain("states");
   });
 });

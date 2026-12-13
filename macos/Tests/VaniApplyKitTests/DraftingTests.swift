@@ -466,6 +466,7 @@ final class DraftingTests: XCTestCase {
             (JobKind.autofill, #"{"provider":"claude-code"}"#),
             (JobKind.draft, #"{"question":"Why?"}"#),
             (JobKind.suggest, #"{"fields":[]}"#),
+            (JobKind.resume, #"{"job":{"description":"Build"}}"#),
         ] {
             let data = runner.runJob(kind, input: Data(payload.utf8))
             let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], "kind=\(kind.rawValue)")
@@ -474,8 +475,9 @@ final class DraftingTests: XCTestCase {
             XCTAssertEqual(obj["bank"] as? String, jarvis.bank, "kind=\(kind.rawValue)")
         }
 
-        // Resume jobs do not receive Jarvis env vars.
-        let resumeData = runner.runJob(.resume, input: Data(#"{"job":{"description":"Build"}}"#.utf8))
+        // Without Jarvis configured, resume jobs receive empty VANI_JARVIS_* variables.
+        let unconfigured = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: nil)
+        let resumeData = unconfigured.runJob(.resume, input: Data(#"{"job":{"description":"Build"}}"#.utf8))
         let resumeObj = try XCTUnwrap(JSONSerialization.jsonObject(with: resumeData) as? [String: Any])
         XCTAssertEqual(resumeObj["bin"] as? String, "")
         XCTAssertEqual(resumeObj["root"] as? String, "")

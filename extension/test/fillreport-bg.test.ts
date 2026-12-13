@@ -16,6 +16,7 @@ let nativeSent: Array<Record<string, unknown>> = [];
 let tabsById: Array<{ id: number; url?: string }> = [];
 let disabledHosts: string[] = [];
 let reportReply: () => unknown = () => ({ ok: true });
+let contactsReply: (req: { op?: string; key?: string }) => unknown = () => ({ code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false });
 let tabReply: (tabId: number, frameId: number) => unknown = () => undefined;
 const SIM_OK = { available: true, split: 1, private: false, pairs: [] };
 let similarReply: () => unknown = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
@@ -26,6 +27,7 @@ function host(m: Record<string, unknown>): unknown {
   switch (m.op) {
     case "ping": return { ok: true, protocol: 1, rev: 1 };
     case "get": return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts } } };
+    case "contacts": return contactsReply((m.request ?? {}) as { op?: string; key?: string });
     case "fillReport": return reportReply();
     case "similar": return similarReply();
     default: return { error: "unknown op" };
@@ -91,6 +93,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   nativeSent = []; tabsById = []; disabledHosts = []; reportReply = () => ({ ok: true }); tabReply = () => undefined;
+  contactsReply = () => ({ code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false });
   similarReply = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
   await (await import("../src/background.ts?fillreport-bg")).similarCache.clear();
 });
@@ -162,6 +165,54 @@ describe("fillReport message", () => {
     expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
     disabledHosts = ["top.example"]; // the tab's host governs a subframe too
     expect(await ask({ type: "fillReport", report }, sub)).toEqual({ ok: true });
+    await settle();
+    expect(reports()).toHaveLength(0);
+  });
+
+  test("redacts Jarvis contact values (including city and country) from row labels and error messages even when the page fetched no contacts", async () => {
+    const jarvisValues: Record<string, string> = {
+      given_name: "Zqjarvisgiven",
+      family_name: "Zqjarvisfamily",
+      github: "zqjarvishandle",
+      city: "Zqjarviscity",
+      country: "Zqjarviscountry",
+    };
+    contactsReply = req => {
+      if (req.op === "get" && req.key && req.key in jarvisValues) return { text: jarvisValues[req.key] };
+      return { status: "missing" };
+    };
+    const leakyReport: FillReport = {
+      ...report,
+      rows: [{
+        reason: "no_match", kind: "text", widget: "native", cls: "standard",
+        label: "Bio for Zqjarvisgiven Zqjarvisfamily (zqjarvishandle) in Zqjarviscity, Zqjarviscountry",
+        name: "field_zqjarvishandle", automationId: "id_Zqjarviscity", autocomplete: "", required: false, options: 0,
+      }],
+      error: {
+        name: "TypeError",
+        message: "Failed writing Zqjarvisgiven at Zqjarviscity, Zqjarviscountry",
+        at: ["content.js:12:4"],
+      },
+    };
+    expect(await ask({ type: "fillReport", report: leakyReport }, top)).toEqual({ ok: true });
+    await until(() => reports().length === 1);
+    expect(reports()).toHaveLength(1);
+    const sent = reports()[0]!.report as FillReport;
+    const wire = JSON.stringify(sent);
+    expect(wire).not.toContain("Zqjarvisgiven");
+    expect(wire).not.toContain("Zqjarvisfamily");
+    expect(wire).not.toContain("zqjarvishandle");
+    expect(wire).not.toContain("Zqjarviscity");
+    expect(wire).not.toContain("Zqjarviscountry");
+    expect(sent.rows[0]!.label).toContain("[you]");
+    expect(sent.rows[0]!.name).toBe("");
+    expect(sent.rows[0]!.automationId).toBe("");
+    expect(sent.error?.message).toContain("[you]");
+  });
+
+  test("drops the fill report silently (still returning ok) when Jarvis is configured and unreadable", async () => {
+    contactsReply = () => ({ status: "not_run", note: "the check did not run", jarvis_owns_contacts: true });
+    expect(await ask({ type: "fillReport", report }, top)).toEqual({ ok: true });
     await settle();
     expect(reports()).toHaveLength(0);
   });

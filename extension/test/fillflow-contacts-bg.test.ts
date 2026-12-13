@@ -22,6 +22,9 @@ function installChrome(): void {
       sendNativeMessage(_a: string, m: object, cb: (r: unknown) => void) {
         natives.push(m as never);
         const runtime = (g.chrome as { runtime: { lastError?: { message: string } | undefined } }).runtime;
+        const op = (m as { op?: string }).op;
+        if (op === "ping") { runtime.lastError = undefined; cb({ ok: true, protocol: 1, rev: 1 }); return; }
+        if (op === "get") { runtime.lastError = undefined; cb({ rev: 1, bank: emptyBank() }); return; }
         const r = nativeReply(m);
         if (r === undefined) { runtime.lastError = { message: "host not found" }; cb(undefined); runtime.lastError = undefined; return; }
         runtime.lastError = undefined;
@@ -83,11 +86,17 @@ describe("background forwards every contacts request live to the native host", (
       nativeReply = () => unsupported(owns);
       const before = contactCalls();
       expect(await ask(get, page)).toEqual(unsupported(owns));
-      expect(await ask(choose, page)).toEqual(unsupported(owns));
+      if (owns === false) {
+        // Absent Jarvis: choose probes contacts.get once, confirms Jarvis is absent, and forwards choose live.
+        expect(await ask(choose, page)).toEqual(unsupported(false));
+      } else {
+        // Jarvis owns contacts (or unknown): choose fails closed without forwarding choose to the host.
+        expect(await ask(choose, page)).toMatchObject({ status: "not_run" });
+      }
       expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(owns));
       expect(await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.invalid" }, popup)).toEqual(unsupported(owns));
       expect(await ask({ type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.invalid" }] }, popup)).toEqual(unsupported(owns));
-      expect(contactCalls() - before, `owns=${String(owns)}`).toBe(5);
+      expect(contactCalls() - before, `owns=${String(owns)}`).toBe(owns === false ? 6 : 5);
     }
   });
 
@@ -193,8 +202,15 @@ describe("contacts timeout budgets", () => {
       runtime: {
         onMessage: { addListener(cb: Listener) { freshListener = cb; } },
         sendNativeMessage(_a: string, m: object, cb: (r: unknown) => void) {
+          const op = (m as { op?: string }).op;
+          if (op === "ping") { cb({ ok: true, protocol: 1, rev: 1 }); return; }
+          if (op === "get") { cb({ rev: 1, bank: emptyBank() }); return; }
           const req = (m as { request?: { op?: string } }).request;
           activeOp = req?.op ?? "";
+          if (req?.op === "get") {
+            cb({ code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false });
+            return;
+          }
           cb({ status: "ok" });
         },
         connectNative() { throw new Error("no host"); },
@@ -234,8 +250,9 @@ describe("contacts timeout budgets", () => {
       ]) {
         recordedDelays.length = 0;
         await askFresh(tc.msg, tc.sender);
-        seenMs.push({ op: activeOp, ms: recordedDelays[0] });
-        expect(recordedDelays[0], tc.msg.op).toBe(tc.expectedMs);
+        const lastDelay = recordedDelays[recordedDelays.length - 1];
+        seenMs.push({ op: activeOp, ms: lastDelay });
+        expect(lastDelay, tc.msg.op).toBe(tc.expectedMs);
       }
 
       // Fill budgetMs clamps both get and choose below their default IPC budgets.

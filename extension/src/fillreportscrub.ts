@@ -1,0 +1,124 @@
+// Pure personal-value scrubbing helpers for fill reports, kept separate from fillreport.ts
+// so the background worker can re-scrub validated reports without pulling fill.ts or autofilljob.ts
+// into background.js.
+import { BASICS, basicsValues } from "./basics";
+import { MAX_LABEL, MAX_MESSAGE, cleanText, type FillReport } from "./fillreportwire";
+import { bankIdentifyingWords, camelWords, holdsIdentifying } from "./privacy";
+import type { Bank } from "./types";
+
+/** Values scrubbed from one label, and the longest value taken as one. */
+export const MAX_PERSONAL = 200;
+export const MAX_PERSONAL_CHARS = 200;
+export const MIN_PERSONAL_CHARS = 3;
+/** Saved answer values scrubbed from one error message, at most this many of them, longest first. */
+export const MAX_ANSWER_VALUES = 1000;
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** scrubPersonal with its own token and bound: each value (3 to 200 characters, trimmed, at most `max` of them) found as a whole word becomes `token`. */
+export function scrubValues(text: string, values: readonly string[], token: string, max: number): string {
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const v of values.slice(0, max)) {
+    if (typeof v !== "string") continue;
+    const t = v.trim();
+    if (t.length < MIN_PERSONAL_CHARS || t.length > MAX_PERSONAL_CHARS) continue;
+    const k = t.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    kept.push(t);
+  }
+  kept.sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const v of kept) {
+    out = out.replace(new RegExp("(?<![\\p{L}\\p{N}])" + escapeRe(v) + "(?![\\p{L}\\p{N}])", "giu"), () => token);
+  }
+  return out;
+}
+
+/**
+ * Each of `values` (trimmed, 3 to 200 characters, at most 200 of them, longest first) found in `text` as a whole word,
+ * in any case, becomes "[you]". "Ada" is not found in "Adapt".
+ */
+export function scrubPersonal(text: string, values: readonly string[]): string {
+  return scrubValues(text, values, "[you]", MAX_PERSONAL);
+}
+
+const NAME_PARTS = new Set(["first", "last"]);
+
+/**
+ * Values that must never stay in a kept label: the bank's contact answers (name, email, phone, city, links), each
+ * contact text the page fetched during this fill, and the words of the names among them. At most 200.
+ */
+export function personalValues(input: { bank: Bank | null; contacts: readonly string[] }): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (v: unknown): void => {
+    if (typeof v !== "string" || out.length >= MAX_PERSONAL) return;
+    const t = v.trim();
+    if (t.length < MIN_PERSONAL_CHARS || t.length > MAX_PERSONAL_CHARS || seen.has(t.toLowerCase())) return;
+    seen.add(t.toLowerCase());
+    out.push(t);
+  };
+  const parts = (v: string): void => {
+    if (v.length > 60) return;
+    for (const p of v.split(/\s+/)) if (/^\p{L}{3,}$/u.test(p)) add(p);
+  };
+  const basics = input.bank ? basicsValues(input.bank) : {};
+  for (const b of BASICS) {
+    if (b.group !== "contact") continue;
+    const v = basics[b.id];
+    if (typeof v !== "string" || v === "") continue;
+    add(v);
+    if (NAME_PARTS.has(b.id)) parts(v);
+  }
+  for (const c of input.contacts.slice(0, MAX_PERSONAL)) {
+    if (typeof c !== "string") continue;
+    add(c);
+    parts(c);
+  }
+  return out;
+}
+
+/**
+ * Trust-boundary scrubber for a validated FillReport before it is logged by the background worker.
+ * Redacts bank contact basics and all Jarvis contact values (including city and country) from row
+ * labels, attributes, and error messages, even when the page fetched no contacts during Fill.
+ */
+export function scrubFillReport(
+  report: FillReport,
+  bank: Bank | null,
+  contacts: Readonly<Record<string, string>>,
+): FillReport {
+  const personal = personalValues({ bank, contacts: Object.values(contacts) });
+  const idents = bankIdentifyingWords(bank, contacts, { includeCity: true, includeCountry: true });
+  if (personal.length === 0 && idents.length === 0) return report;
+
+  const rows = report.rows.map(row => {
+    const scrubbedLabel = row.label === ""
+      ? ""
+      : cleanText(scrubPersonal(row.label, personal), MAX_LABEL);
+    const label = scrubbedLabel !== "" && holdsIdentifying(scrubbedLabel, idents) ? "" : scrubbedLabel;
+    const name = row.name !== "" && (holdsIdentifying(row.name, idents) || holdsIdentifying(camelWords(row.name), idents))
+      ? ""
+      : row.name;
+    const automationId = row.automationId !== "" && (holdsIdentifying(row.automationId, idents) || holdsIdentifying(camelWords(row.automationId), idents))
+      ? ""
+      : row.automationId;
+    if (label === row.label && name === row.name && automationId === row.automationId) return row;
+    return { ...row, label, name, automationId };
+  });
+
+  let error = report.error;
+  if (error) {
+    const scrubbedMsg = cleanText(scrubPersonal(error.message, personal), MAX_MESSAGE);
+    const message = scrubbedMsg !== "" && holdsIdentifying(scrubbedMsg, idents) ? "[you]" : scrubbedMsg;
+    if (message !== error.message) error = { ...error, message };
+  }
+
+  return {
+    ...report,
+    rows,
+    ...(error ? { error } : {}),
+  };
+}

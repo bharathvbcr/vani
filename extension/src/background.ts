@@ -16,8 +16,10 @@ import {
   updateBank,
 } from "./store";
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
-import { loadReviewContacts, readGet } from "./contacts";
-import { bankIdentifyingWords } from "./privacy";
+import { NOT_RUN_NOTE, loadReviewContacts, readGet } from "./contacts";
+import { personalShape } from "./legal";
+import { bankIdentifyingWords, holdsIdentifying } from "./privacy";
+import { scrubFillReport } from "./fillreportscrub";
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -27,7 +29,7 @@ import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
-import { askWithin, budgeted } from "./nativewait";
+import { DEADLINE_REPLY, askWithin, budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import {
   CONFIRM_WAIT_MS,
@@ -61,7 +63,9 @@ function hostOfURL(u: string | undefined): string | null {
 
 /**
  * Report a validated fill report for hosts the browser named (never the page). Dropped silently, nothing sent, when the
- * owner turned Vani off for any of those hosts or the bank that says so cannot be read. The Mac app call is not awaited.
+ * owner turned Vani off for any of those hosts, the bank that says so cannot be read, or Jarvis is configured and
+ * unreadable. Re-scrubs row labels and error messages with bank basics and Jarvis contacts before logging. The Mac app
+ * call is not awaited.
  */
 async function sendFillReport(report: FillReport, host: string, topHost: string): Promise<void> {
   let held: Bank;
@@ -71,10 +75,13 @@ async function sendFillReport(report: FillReport, host: string, topHost: string)
     return;
   }
   if ([host, topHost].some(h => hostDisabled(held, h))) return;
+  const loadedContacts = await loadBackgroundContacts();
+  if (!loadedContacts.ok) return;
+  const scrubbed = scrubFillReport(report, held, loadedContacts.contacts);
   const meta = validateFillReportMeta({ host, topHost, version: chrome.runtime.getManifest().version, build: BUILD, dropped: 0 });
   if (meta === null) return;
   const { dropped: _dropped, ...rest } = meta;
-  void logFillReport(report, rest);
+  void logFillReport(scrubbed, rest);
 }
 
 function str(x: unknown): string {
@@ -135,10 +142,13 @@ const CONTAINMENT_CONTACTS_BUDGET_MS = 15_000;
  * probe, so a host without Jarvis costs one call. Fails closed when Jarvis is configured and unreachable; returns
  * `{ ok: true, contacts: {} }` when Jarvis is absent.
  */
-async function loadBackgroundContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
-  const until = Date.now() + CONTAINMENT_CONTACTS_BUDGET_MS;
-  return loadReviewContacts(async key => readGet(await askWithin(until, budgetMs => {
-    const call = budgeted(native, budgetMs);
+async function loadBackgroundContacts(budgetMs?: number): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
+  const cap = budgetMs !== undefined && Number.isFinite(budgetMs)
+    ? Math.min(CONTAINMENT_CONTACTS_BUDGET_MS, Math.max(0, budgetMs))
+    : CONTAINMENT_CONTACTS_BUDGET_MS;
+  const until = Date.now() + cap;
+  return loadReviewContacts(async key => readGet(await askWithin(until, remainingMs => {
+    const call = budgeted(native, remainingMs);
     return call({ op: "contacts", request: { op: "get", key } }, CONTACTS_SHORT_MS);
   })));
 }
@@ -1326,14 +1336,37 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
-      const ms = msg.op === "choose" ? CONTACTS_CHOOSE_MS : CONTACTS_SHORT_MS;
+      if (msg.op === "choose") {
+        if (personalShape(msg.label)) return { status: "skipped" };
+        const until = msg.budgetMs === undefined ? undefined : Date.now() + msg.budgetMs;
+        let held: Bank;
+        try {
+          const bankOrCut = await askWithin(until, () => loadBank());
+          if (bankOrCut === DEADLINE_REPLY) return DEADLINE_REPLY;
+          held = bankOrCut as Bank;
+        } catch {
+          return { status: "not_run", note: NOT_RUN_NOTE };
+        }
+        const contactsOrCut = await askWithin(until, remainingMs => loadBackgroundContacts(remainingMs));
+        if (contactsOrCut === DEADLINE_REPLY) return DEADLINE_REPLY;
+        const loadedContacts = contactsOrCut as Awaited<ReturnType<typeof loadBackgroundContacts>>;
+        if (!loadedContacts.ok) {
+          return { status: "not_run", note: loadedContacts.note || NOT_RUN_NOTE };
+        }
+        const idents = bankIdentifyingWords(held, loadedContacts.contacts, { includeCity: true });
+        if (holdsIdentifying(msg.label, idents)) return { status: "skipped" };
+        const remainingBudget = until === undefined ? undefined : Math.max(0, until - Date.now());
+        if (remainingBudget !== undefined && remainingBudget <= 0) return DEADLINE_REPLY;
+        const call = budgeted(native, remainingBudget);
+        return call({ op: "contacts", request: { op: "choose", label: msg.label, kind: msg.kind } }, CONTACTS_CHOOSE_MS);
+      }
+      const ms = CONTACTS_SHORT_MS;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
         : msg.op === "list" ? { op: "list" }
-        : msg.op === "choose" ? { op: "choose", label: msg.label, kind: msg.kind }
         : { op: "import", items: msg.items };
-      // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
-      const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
+      // A Fill's get carries the time the Fill has left (nativewait.ts): the wait ends with it.
+      const call = budgeted(native, msg.op === "get" ? msg.budgetMs : undefined);
       return call({ op: "contacts", request }, ms);
     }
     case "contactsCopied": {
@@ -1375,18 +1408,19 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
-      if (msg.kind === "draft" || msg.kind === "suggest") {
+      if (msg.kind === "draft" || msg.kind === "suggest" || msg.kind === "resume") {
+        const label = msg.kind === "draft" ? "Draft" : msg.kind === "suggest" ? "Suggest" : "Resume";
         let held: Bank;
         try {
           held = await loadBank();
         } catch {
-          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your saved answers.`, code: "unavailable" };
+          return { error: `${label} cancelled: could not read your saved answers.`, code: "unavailable" };
         }
         const loadedContacts = await loadBackgroundContacts();
         if (!loadedContacts.ok) {
-          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
+          return { error: `${label} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
         }
-        const idents = bankIdentifyingWords(held, loadedContacts.contacts);
+        const idents = bankIdentifyingWords(held, loadedContacts.contacts, { includeCity: true });
         const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
         if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
         return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request });
