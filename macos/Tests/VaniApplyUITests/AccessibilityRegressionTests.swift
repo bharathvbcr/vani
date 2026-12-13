@@ -1,4 +1,5 @@
 import ApplicationServices
+import Foundation
 import XCTest
 import VaniApplyKit
 
@@ -82,8 +83,41 @@ final class AccessibilityRegressionTests: XCTestCase {
         let removeChip = try s.element("Remove filter chip button") {
             $0.role == kAXButtonRole && $0.accessibleName == "Remove filter: \(label)"
         }
+        let chipFrame = try XCTUnwrap(removeChip.frame, "Remove filter chip button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            chipFrame.width,
+            24,
+            "Remove filter chip hit target width must be at least 24pt, got \(chipFrame.width)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            chipFrame.height,
+            24,
+            "Remove filter chip hit target height must be at least 24pt, got \(chipFrame.height)"
+        )
         try s.press(removeChip, "Remove filter: \(label)")
         try s.waitForState("fits cleared") { $0.fits.isEmpty }
+    }
+
+    func testViewSwitcherClearsSelectedTraitWhenSwitchingTabs() throws {
+        let s = try start()
+        let isNewTab: (AX) -> Bool = {
+            $0.role == kAXButtonRole && ($0.accessibleName == "New" || $0.accessibleName.hasPrefix("New ("))
+        }
+        let isAllTab: (AX) -> Bool = {
+            $0.role == kAXButtonRole && ($0.accessibleName == "All" || $0.accessibleName.hasPrefix("All ("))
+        }
+
+        let newTab = try s.element("New view tab", isNewTab)
+        let allTab = try s.element("All view tab", isAllTab)
+        XCTAssertTrue(newTab.isSelected, "initial New view tab must report .isSelected")
+        XCTAssertFalse(allTab.isSelected, "inactive All view tab must not report .isSelected")
+
+        try s.press(allTab, "All view tab")
+        let selectedAllTab = try s.element("selected All view tab") { isAllTab($0) && $0.isSelected }
+        XCTAssertTrue(selectedAllTab.isSelected, "active All view tab must report .isSelected")
+
+        let deselectedNewTab = try s.element("deselected New view tab") { isNewTab($0) && !$0.isSelected }
+        XCTAssertFalse(deselectedNewTab.isSelected, "deselected New view tab must clear .isSelected")
     }
 
     func testMarkButtonExposesSelectedTraitWhenActive() throws {
@@ -148,5 +182,184 @@ final class AccessibilityRegressionTests: XCTestCase {
         }
         try s.press(scatterPoint, "Platform Engineer scatter point")
         try s.waitForState("selection fx:alpha:1") { $0.selection == "fx:alpha:1" }
+    }
+
+    func testInsightsLabeledBarsExposeSelectionTraitsAndFilterHints() throws {
+        let s = try start()
+        try showInsights(s)
+
+        let isStrongFitBar: (AX) -> Bool = {
+            $0.role == kAXButtonRole && $0.accessibleName.hasPrefix(JobsFixture.strongFitLabel + ":")
+        }
+
+        let strongFitBar = try s.element("strong fit bar button", isStrongFitBar)
+        XCTAssertFalse(strongFitBar.isSelected, "unfiltered bar must not report .isSelected")
+        XCTAssertFalse(
+            strongFitBar.help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            "interactive LabeledBars button must expose a filter accessibility hint"
+        )
+
+        try s.press(strongFitBar, "strong fit bar")
+        try s.waitForState("fits [strong_fit]") { $0.fits == ["strong_fit"] }
+
+        let selectedBar = try s.element("selected strong fit bar button") { isStrongFitBar($0) && $0.isSelected }
+        XCTAssertTrue(selectedBar.isSelected, "active fit bar must report .isSelected")
+
+        try s.press(selectedBar, "strong fit bar to clear filter")
+        try s.waitForState("fits cleared") { $0.fits.isEmpty }
+
+        let clearedBar = try s.element("cleared strong fit bar button") { isStrongFitBar($0) && !$0.isSelected }
+        XCTAssertFalse(clearedBar.isSelected, "deselected fit bar must clear .isSelected")
+    }
+
+    func testPrivateNoteEditorExposesAccessibleLabel() throws {
+        let s = try start()
+        try selectRole(s, key: "fx:alpha:1", title: "Platform Engineer")
+
+        let addNoteButton = try s.element("Add a private note button") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Add a private note"
+        }
+        try s.press(addNoteButton, "Add a private note")
+
+        let noteEditor = try s.element("Private note text editor") {
+            $0.role == kAXTextAreaRole && $0.accessibleName == "Private note"
+        }
+        XCTAssertEqual(noteEditor.accessibleName, "Private note")
+
+        let unlabeledInputs = s.unlabeledTextInputs()
+        XCTAssertTrue(
+            unlabeledInputs.isEmpty,
+            "found unlabeled text inputs after opening note editor: \(unlabeledInputs.map { "\($0.role) id=\($0.identifier)" })"
+        )
+    }
+
+    func testSourceAccessibilityGuardrails() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VaniApply")
+
+        let swiftFiles = try FileManager.default
+            .contentsOfDirectory(at: sourcesDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+
+        XCTAssertFalse(swiftFiles.isEmpty, "expected Swift sources in \(sourcesDir.path)")
+
+        let rules: [(pattern: String, message: String)] = [
+            (
+                #"\.accessibilityAddTraits\s*\([^)]*\.isSelected[^)]*\)"#,
+                "use .accessibilitySelectable(_:) instead of raw .accessibilityAddTraits with .isSelected"
+            ),
+            (
+                #"\bTextEditor\s*\("#,
+                "use AccessibleTextEditor instead of bare TextEditor("
+            ),
+            (
+                #"\bwithAnimation\s*[\(\{]"#,
+                "use withMotionSafeAnimation instead of raw withAnimation"
+            ),
+            (
+                #"\.animation\s*\("#,
+                "use .motionSafeAnimation(_:value:) instead of raw .animation("
+            ),
+        ]
+
+        let compiledRules = try rules.map { rule in
+            (regex: try NSRegularExpression(pattern: rule.pattern), message: rule.message)
+        }
+
+        var violations: [String] = []
+        for file in swiftFiles where file.lastPathComponent != "AccessibilityControls.swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let stripped = Self.stripSwiftComments(from: source)
+            let nsStripped = stripped as NSString
+            let fullRange = NSRange(location: 0, length: nsStripped.length)
+
+            for rule in compiledRules {
+                for match in rule.regex.matches(in: stripped, range: fullRange) {
+                    let prefix = nsStripped.substring(to: match.range.location)
+                    let lineNumber = prefix.components(separatedBy: "\n").count
+                    violations.append("\(file.lastPathComponent):\(lineNumber): \(rule.message)")
+                }
+            }
+        }
+
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Accessibility guardrail violations in Sources/VaniApply:\n" + violations.joined(separator: "\n")
+        )
+    }
+
+    /// Strips `//` and `/* ... */` comments while preserving newlines and string literals
+    /// so line numbers remain accurate and doc comments do not trigger false positives.
+    private static func stripSwiftComments(from source: String) -> String {
+        let chars = Array(source)
+        var out = ""
+        out.reserveCapacity(source.count)
+        var i = 0
+        var inString = false
+        var inLineComment = false
+        var blockCommentDepth = 0
+
+        while i < chars.count {
+            let c = chars[i]
+            let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+
+            if inLineComment {
+                if c == "\n" {
+                    inLineComment = false
+                    out.append(c)
+                }
+                i += 1
+                continue
+            }
+
+            if blockCommentDepth > 0 {
+                if c == "/" && next == "*" {
+                    blockCommentDepth += 1
+                    i += 2
+                } else if c == "*" && next == "/" {
+                    blockCommentDepth -= 1
+                    i += 2
+                } else {
+                    if c == "\n" { out.append(c) }
+                    i += 1
+                }
+                continue
+            }
+
+            if inString {
+                out.append(c)
+                if c == "\\" && next != nil {
+                    out.append(next!)
+                    i += 2
+                    continue
+                }
+                if c == "\"" {
+                    inString = false
+                }
+                i += 1
+                continue
+            }
+
+            if c == "/" && next == "/" {
+                inLineComment = true
+                i += 2
+                continue
+            }
+            if c == "/" && next == "*" {
+                blockCommentDepth = 1
+                i += 2
+                continue
+            }
+            if c == "\"" {
+                inString = true
+            }
+            out.append(c)
+            i += 1
+        }
+        return out
     }
 }

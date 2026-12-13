@@ -271,7 +271,7 @@ private struct ViewSwitcher: View {
               ? (n.map { "\(v.title): \($0) \($0 == 1 ? "role" : "roles")" } ?? v.title)
               : "\(v.label(count: n)): read from the boards, not yet triaged, so unranked and not mixed into the other views")
         .accessibilityLabel(v.label(count: n))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilitySelectable(selected)
     }
 }
 
@@ -868,9 +868,13 @@ private struct ActiveFiltersBar: View {
                 HStack(spacing: 6) {
                     Text("Filters:").font(.caption).foregroundStyle(.secondary)
                     ForEach(filterChips) { chip in
-                        HStack(spacing: 4) {
+                        HStack(spacing: 2) {
                             Text(chip.label)
-                            AccessibleIconButton("Remove filter: \(chip.label)", systemImage: "xmark") {
+                            AccessibleIconButton(
+                                "Remove filter: \(chip.label)",
+                                systemImage: "xmark",
+                                minHitTarget: CGSize(width: 24, height: 24)
+                            ) {
                                 chip.remove()
                             }
                             .font(.system(size: 8, weight: .bold))
@@ -878,8 +882,8 @@ private struct ActiveFiltersBar: View {
                             .foregroundStyle(.secondary)
                         }
                         .font(.caption)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.leading, 8)
+                        .padding(.trailing, 2)
                         .background(.quaternary.opacity(0.6), in: Capsule())
                     }
                     Button("Clear All") {
@@ -994,7 +998,7 @@ private struct BackToTopButton: View {
 
     var body: some View {
         Button {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { scroll() }
+            withMotionSafeAnimation(.easeInOut(duration: 0.3), reduceMotion: reduceMotion) { scroll() }
         } label: {
             Image(systemName: "arrow.up")
                 .font(.body.weight(.semibold))
@@ -1040,9 +1044,9 @@ private struct BackToTopFade: View {
 
     var body: some View {
         ZStack {
-            if shown { BackToTopButton(scroll: scroll).transition(.opacity) }
+            if shown { BackToTopButton(scroll: scroll).motionSafeTransition(.opacity) }
         }
-        .animation(.easeInOut(duration: 0.15), value: shown)
+        .motionSafeAnimation(.easeInOut(duration: 0.15), value: shown)
     }
 }
 
@@ -2306,7 +2310,7 @@ private struct JobDetailNoteSection: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Private note").font(.headline)
             VStack(alignment: .leading, spacing: 6) {
-                TextEditor(text: $noteDraft)
+                AccessibleTextEditor("Private note", text: $noteDraft)
                     .focused($noteFocused)
                     .font(.body)
                     .frame(minHeight: 56, maxHeight: 160)

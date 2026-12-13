@@ -351,10 +351,10 @@ struct FeedbackHostModifier: ViewModifier {
                     )
                     .padding(.bottom, 16)
                     .padding(.horizontal, 20)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .motionSafeTransition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: coordinator.currentToast?.id)
+            .motionSafeAnimation(.easeInOut(duration: 0.2), value: coordinator.currentToast?.id)
     }
 }
 

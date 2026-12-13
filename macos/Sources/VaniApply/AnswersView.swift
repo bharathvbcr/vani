@@ -130,11 +130,10 @@ struct AnswerEditor: View {
                 }
             } else {
                 Text(answer.kind.isChoice ? "One choice per line" : "Answer").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $text)
+                AccessibleTextEditor(answer.kind.isChoice ? "Choices, one per line" : "Answer", text: $text)
                     .font(.body)
                     .frame(minHeight: 120)
                     .border(.separator)
-                    .accessibilityLabel(answer.kind.isChoice ? "Choices, one per line" : "Answer")
             }
             Text(caption)
                 .font(.caption).foregroundStyle(.secondary)
@@ -198,10 +197,9 @@ struct AddAnswerSheet: View {
             }
             Text(kind.isChoice ? "Choices to pick, one per line (matched to the form's options)" : "Answer")
                 .font(.caption).foregroundStyle(.secondary)
-            TextEditor(text: $text)
+            AccessibleTextEditor(kind.isChoice ? "Choices, one per line" : "Answer", text: $text)
                 .frame(minHeight: 100)
                 .border(.separator)
-                .accessibilityLabel(kind.isChoice ? "Choices, one per line" : "Answer")
             switch sensitivity {
             case .secret:
                 Label(EditError.secret.description, systemImage: "lock.fill").foregroundStyle(.red).font(.callout)
