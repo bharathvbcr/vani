@@ -182,7 +182,7 @@ func TestNearDupExcerptContainmentAndBoilerplateDefense(t *testing.T) {
 		for _, tc := range []struct{ name, co, title, loc string }{
 			{"related company", "Acme Systems", "Engineer", "Austin, TX"},
 			{"widened place", "Acme", "Engineer", "United States"},
-			{"normalized role", "Acme", "Eng", "Austin, TX"},
+			{"normalized role", "Acme", "URGENT: Engineer", "Austin, TX"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				l := openLedger(t)

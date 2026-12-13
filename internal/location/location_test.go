@@ -272,3 +272,33 @@ func TestSegmentsStayIndependent(t *testing.T) {
 		}
 	}
 }
+
+func TestParseReversedUSCountryStateCity(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		places []Place
+	}{
+		{"United States - NY New York", []Place{{Area: "New York", State: "NY"}}},
+		{"United States, NY, New York", []Place{{Area: "New York", State: "NY"}}},
+		{"United States - New York, NY", []Place{{Area: "New York", State: "NY"}}},
+		{"United States, Washington, Redmond", []Place{{Area: "Redmond", State: "WA"}}},
+		{"US, CA, Santa Clara", []Place{{Area: "Santa Clara", State: "CA"}}},
+		{"US-NY-New York", []Place{{Area: "New York", State: "NY"}}},
+		{"US-NC-Winston-Salem", []Place{{Area: "Winston-Salem", State: "NC"}}},
+		{"United States - Washington, DC", []Place{{Area: "Washington", State: "DC"}}},
+		// Country-only, state-only, and multi-city locations stay unmerged.
+		{"United States", []Place{{Region: "United States"}}},
+		{"United States - CO", []Place{{State: "CO"}}},
+		{"United States - Colorado", []Place{{State: "CO"}}},
+		{"United States - NY New York; San Francisco, CA", []Place{{Area: "New York", State: "NY"}, {Area: "San Francisco", State: "CA"}}},
+		{"United States - UnknownPlace", []Place{{Area: "UnknownPlace", Region: "United States"}}},
+	} {
+		got := Parse(tc.raw, false)
+		if !reflect.DeepEqual(got.Places, tc.places) {
+			t.Errorf("Parse(%q).Places = %+v, want %+v", tc.raw, got.Places, tc.places)
+		}
+	}
+	if got := Parse("United States, CA, San Francisco, Los Angeles", false); len(got.Places) == 1 && got.Places[0].State == "CA" && got.Places[0].Area == "San Francisco" {
+		t.Errorf("multi-city merged into single city: %+v", got.Places)
+	}
+}

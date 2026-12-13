@@ -67,21 +67,22 @@ func TestNearDupDigestedEmployerDuplicatesFoldStrictly(t *testing.T) {
 	}
 }
 
-// Digested employer pairs are evaluated only under strict DupMethodShingle
-// rules: job-board widenings (related company, place widening, full-text
-// containment, different role) never fold employer-to-employer pairs.
+// Digested employer pairs keep related-company, country-only, state-only, and
+// different-seniority pairs open, while folding same-company/role/place
+// full-text wrapper containment with AnnDupContainment and widenText.
 func TestNearDupDigestedEmployerUsesStrictRulesOnly(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct {
 		name              string
 		co2, title2, loc2 string
 		desc2             string
+		wantFold          bool
 	}{
-		{"related company", "Acme Systems", "Engineer", "Denver, CO", jd},
-		{"country-only place", "Acme", "Engineer", "United States", jd},
-		{"state-only place", "Acme", "Engineer", "Colorado, USA", jd},
-		{"contained text with wrapper", "Acme", "Engineer", "Denver, CO", words("wrapper", 60) + jd},
-		{"different seniority role", "Acme", "Senior Engineer", "Denver, CO", jd},
+		{"related company", "Acme Systems", "Engineer", "Denver, CO", jd, false},
+		{"country-only place", "Acme", "Engineer", "United States", jd, false},
+		{"state-only place", "Acme", "Engineer", "Colorado, USA", jd, false},
+		{"contained text with wrapper", "Acme", "Engineer", "Denver, CO", words("wrapper", 60) + jd, true},
+		{"different seniority role", "Acme", "Senior Engineer", "Denver, CO", jd, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -89,12 +90,85 @@ func TestNearDupDigestedEmployerUsesStrictRulesOnly(t *testing.T) {
 			k2 := ndPut(t, l, boardKey(t, "gh", "2"), tc.co2, tc.title2, tc.loc2, tc.desc2, t1, posting.Digested)
 			before := l.All()
 			rep := annotate(t, l, t1, NearDupOptions{})
-			if rep.Duplicates != 0 || rep.DigestedEmployerDuplicates != 0 || rep.Written != 0 || !reflect.DeepEqual(l.All(), before) {
+			if !tc.wantFold {
+				if rep.Duplicates != 0 || rep.DigestedEmployerDuplicates != 0 || rep.Written != 0 || !reflect.DeepEqual(l.All(), before) {
+					t.Fatalf("report %+v", rep)
+				}
+				wantStatus(t, l, k1, posting.Digested)
+				wantStatus(t, l, k2, posting.Digested)
+				return
+			}
+			if rep.Duplicates != 1 || rep.DigestedEmployerDuplicates != 1 || rep.TextWidened != 1 || rep.Written != 1 {
 				t.Fatalf("report %+v", rep)
 			}
+			wantDuplicate(t, l, k2, k1)
+			r := rec(t, l, k2)
+			if r.Annotations[AnnDupWidened] != "text" || r.Annotations[AnnDupContainment] == "" || r.Annotations[DuplicateFromKey] != string(posting.Digested) {
+				t.Fatalf("annotations %v", r.Annotations)
+			}
 			wantStatus(t, l, k1, posting.Digested)
-			wantStatus(t, l, k2, posting.Digested)
+			after := l.All()
+			if again := annotate(t, l, t1.Add(time.Hour), NearDupOptions{}); again.Written != 0 || !reflect.DeepEqual(l.All(), after) {
+				t.Fatalf("rerun %+v", again)
+			}
 		})
+	}
+}
+
+// Same-employer reposts (gh:acme:200 onto gh:acme:100) fold across all six
+// live and digested title-abbreviation, hiring-banner containment, and
+// reversed-location scenarios, and a rerun writes zero events.
+func TestNearDupEmployerRepostsFoldAcrossLiveAndDigested(t *testing.T) {
+	jd := words("duty", 120)
+	banner := words("hiringbanner", 100)
+	k100, err := posting.GreenhouseKey("acme", "100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k200, err := posting.GreenhouseKey("acme", "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name               string
+		title1, loc1, jd1  string
+		title2, loc2, jd2  string
+		wantContainment    bool
+	}{
+		{"abbreviated title", "Senior Software Engineer", "New York, NY", jd, "Sr. Software Engineer", "New York, NY", jd, false},
+		{"prepended 100-word hiring banner", "Senior Software Engineer", "New York, NY", jd, "Senior Software Engineer", "New York, NY", banner + jd, true},
+		{"reformatted US location", "Senior Software Engineer", "New York, NY", jd, "Senior Software Engineer", "United States - NY New York", jd, false},
+	} {
+		for _, status := range []posting.Status{posting.Live, posting.Digested} {
+			t.Run(tc.name+"/"+string(status), func(t *testing.T) {
+				l := openLedger(t)
+				ndPut(t, l, k100, "Acme", tc.title1, tc.loc1, tc.jd1, t0, status)
+				ndPut(t, l, k200, "Acme", tc.title2, tc.loc2, tc.jd2, t1, status)
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 1 || rep.Written != 1 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantDuplicate(t, l, k200, k100)
+				r := rec(t, l, k200)
+				if tc.wantContainment {
+					if r.Annotations[AnnDupWidened] != "text" || r.Annotations[AnnDupContainment] == "" {
+						t.Fatalf("want text containment annotations, got %v", r.Annotations)
+					}
+				} else {
+					if r.Annotations[AnnDupMethod] != DupMethodShingle || r.Annotations[AnnDupWidened] != "" {
+						t.Fatalf("want strict shingle annotations, got %v", r.Annotations)
+					}
+				}
+				if status == posting.Digested && r.Annotations[DuplicateFromKey] != string(posting.Digested) {
+					t.Fatalf("missing duplicate_from=digested: %v", r.Annotations)
+				}
+				wantStatus(t, l, k100, status)
+				after := l.All()
+				if again := annotate(t, l, t1.Add(time.Hour), NearDupOptions{}); again.Written != 0 || !reflect.DeepEqual(l.All(), after) {
+					t.Fatalf("rerun wrote %d events: %+v", again.Written, again)
+				}
+			})
+		}
 	}
 }
 

@@ -342,15 +342,35 @@ func looseTitleWords(s string) []string {
 }
 
 // roleTitle is a title reduced only by what never changes the job: case,
-// punctuation, a work-mode tag ("(Remote)", " - Hybrid") and requisition
-// numbers. Seniority words and other bracketed qualifiers stay, so two titles
-// are equal here only when they name the same role.
+// punctuation, a work-mode tag ("(Remote)", " - Hybrid"), requisition
+// numbers, and exact-synonym abbreviations ("sr" -> "senior", "jr" -> "junior",
+// "mgr" -> "manager", "eng" -> "engineer", "swe" -> "software engineer").
+// Seniority words and other bracketed qualifiers stay, so two titles are equal
+// here only when they name the same role.
 func roleTitle(s string) string {
 	s = strings.ToLower(truncateBytes(s, maxLooseTitleBytes))
 	s = modeBracket.ReplaceAllString(s, " ")
 	s = modeTail.ReplaceAllString(s+" ", " ")
 	s = reqID.ReplaceAllString(s, " ")
-	return strings.Join(textsim.Words(s, maxLooseTitleBytes), " ")
+	ws := textsim.Words(s, maxLooseTitleBytes)
+	out := make([]string, 0, len(ws))
+	for _, w := range ws {
+		switch w {
+		case "sr":
+			out = append(out, "senior")
+		case "jr":
+			out = append(out, "junior")
+		case "mgr":
+			out = append(out, "manager")
+		case "eng":
+			out = append(out, "engineer")
+		case "swe":
+			out = append(out, "software", "engineer")
+		default:
+			out = append(out, w)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // remoteScopeKey normalizes a Location.RemoteScope string into a canonical
@@ -1274,6 +1294,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// needed). Same-board pairs stay strict.
 			onto := a.tier == tierJobBoard && b.tier == tierEmployer
 			crossBoard := a.tier == tierJobBoard && b.tier == tierJobBoard && a.rec.Key.ATS() != b.rec.Key.ATS()
+			sameEmp := a.tier == tierEmployer && b.tier == tierEmployer
 			widenPair := onto || crossBoard
 			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole && !modesConflict
 			samePlace := a.loc == b.loc
@@ -1341,9 +1362,11 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				// (crossBoard): its window contained in the other's whole text, a
 				// non-opening excerpt for exact company/role/place (onto only), a
 				// normalized role title (onto only), or a cut title prefix of the
-				// full title. Either way its annotation below is judged on the
-				// window, as before.
-				if (onto && (sameRole || normRole || cutTitleOf(a, b)) || crossBoard && (sameRole || cutTitleOf(a, b))) && placeFits() {
+				// full title. A same-employer repost (sameEmp) with matching
+				// canonical role and place also falls back to symmetric full-text
+				// containment so prepended hiring banners still fold. Either way
+				// its annotation below is judged on the window, as before.
+				if (onto && (sameRole || normRole || cutTitleOf(a, b)) || crossBoard && (sameRole || cutTitleOf(a, b)) || sameEmp && sameRole && samePlace) && placeFits() {
 					w := m
 					markPlace(&w)
 					pass := w.score >= NearDupDuplicate
@@ -1366,7 +1389,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					switch {
 					case pass && sameRole:
 						addDup(w)
-						rolePass = true
+						rolePass = rolePass || widenPair
 					case pass && normRole:
 						w.widen |= widenTitle
 						addDup(w)
