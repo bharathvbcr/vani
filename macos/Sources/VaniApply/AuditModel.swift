@@ -167,13 +167,17 @@ final class AuditModel {
     private(set) var impressionsError: String?
     private(set) var impressionsUserError: UserFacingError?
     private var lastImpressionPick: (pick: AuditPick, generation: Int)?
+    private var retryingImpressions = false
 
     /// Retries logging the impression for the current card if it is still the active generation.
     func retryImpressions() async {
+        guard !retryingImpressions else { return }
         guard let last = lastImpressionPick, last.generation == cardGeneration else {
             dismissImpressionsError()
             return
         }
+        retryingImpressions = true
+        defer { retryingImpressions = false }
         await reportImpression(of: last.pick, generation: last.generation)
     }
 
@@ -230,6 +234,10 @@ final class AuditModel {
     /// Answers the card on screen. Ignored while another answer is being
     /// written and while there is no card to judge.
     func answer(_ verdict: AuditVerdict, reason: AuditReason? = nil) async {
+        await performAnswer(verdict, reason: reason, isRetry: false)
+    }
+
+    private func performAnswer(_ verdict: AuditVerdict, reason: AuditReason?, isRetry: Bool) async {
         guard !saving, card != nil, let pick = session?.current, card?.key == pick.key else { return }
         let gen = cardGeneration
         saving = true
@@ -245,6 +253,15 @@ final class AuditModel {
             session?.record(verdict)
             await loadCard()
         case let .failure(err):
+            if isRetry && AuditClient.isAlreadyAnswered(err) {
+                pendingVerdict = nil
+                answerError = nil
+                answerUserError = nil
+                answerRetry = nil
+                session?.record(verdict)
+                await loadCard()
+                return
+            }
             let mapped = UserFacingErrorMapper.map(err)
             let retryClosure: (@MainActor () async -> Void)? = mapped.canRetry ? { [weak self] in
                 await self?.retryAnswer(pickKey: pick.key, verdict: verdict, reason: reason, generation: gen)
@@ -269,6 +286,6 @@ final class AuditModel {
 
     private func retryAnswer(pickKey: String, verdict: AuditVerdict, reason: AuditReason?, generation gen: Int) async {
         guard gen == cardGeneration, session?.current?.key == pickKey else { return }
-        await answer(verdict, reason: reason)
+        await performAnswer(verdict, reason: reason, isRetry: true)
     }
 }

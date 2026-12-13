@@ -46,7 +46,29 @@ final class AppModel {
         }
     }
     /// Main-window feedback coordinator for routing save errors, alerts, and notices.
-    @ObservationIgnored var feedback: FeedbackCoordinator?
+    @ObservationIgnored var feedback: FeedbackCoordinator? {
+        didSet {
+            guard let feedback, oldValue !== feedback else { return }
+            if let msg = actionError {
+                let captured = msg
+                feedback.presentError(
+                    UserFacingError(message: captured),
+                    onDismiss: { [weak self] in
+                        if self?.actionError == captured { self?.actionError = nil }
+                    }
+                )
+            }
+            if let msg = notice {
+                let captured = msg
+                feedback.presentNotice(
+                    captured,
+                    onDismiss: { [weak self] in
+                        if self?.notice == captured { self?.notice = nil }
+                    }
+                )
+            }
+        }
+    }
     @ObservationIgnored private var suppressingActionErrorForward = false
     /// True when `bank.pre-import.json` is available in the store folder for one-click restore.
     private(set) var hasPreImportBackup = false
@@ -580,11 +602,14 @@ final class AppModel {
         )
     }
 
-    private func reportActionError(_ error: UserFacingError) {
-        if feedback?.reportError(error.message) == true {
+    private func reportActionError(
+        _ error: UserFacingError,
+        onRetry: (@MainActor () async -> Void)? = nil
+    ) {
+        if onRetry == nil, feedback?.reportError(error.message) == true {
             return
         }
-        presentActionError(error)
+        presentActionError(error, onRetry: onRetry)
     }
 
     private func reportActionError(_ message: String) {

@@ -3,6 +3,7 @@ import Foundation
 /// A plain-language error ready for user-facing banners and alerts, with an optional
 /// bounded technical detail string for expandable diagnostics.
 public struct UserFacingError: Equatable, Sendable {
+    public static let maxMessageLength = 240
     public static let maxTechnicalDetailLength = 300
 
     public let message: String
@@ -148,8 +149,14 @@ public enum UserFacingErrorMapper {
 
     private static func mapBankError(_ error: BankError, fallback: String) -> UserFacingError {
         let raw = error.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let message = raw.isEmpty ? fallback : raw
-        let lower = message.lowercased()
+        let bounded = UserFacingError.sanitizeDetail(raw, maxLength: UserFacingError.maxMessageLength)
+        let message: String
+        if let bounded, !bounded.isEmpty {
+            message = raw.count > UserFacingError.maxMessageLength ? "\(bounded)…" : bounded
+        } else {
+            message = fallback
+        }
+        let lower = raw.lowercased()
         let code = error.code?.lowercased()
 
         let nonRetryableCodes: Set<String> = [
@@ -192,7 +199,7 @@ public enum UserFacingErrorMapper {
         let detail: String?
         if let code = error.code, !code.isEmpty {
             detail = "\(code): \(raw)"
-        } else if raw.count > UserFacingError.maxTechnicalDetailLength {
+        } else if raw.count > UserFacingError.maxMessageLength {
             detail = raw
         } else {
             detail = nil

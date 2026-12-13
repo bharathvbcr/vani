@@ -153,4 +153,15 @@ final class UserFacingErrorTests: XCTestCase {
         XCTAssertFalse(mappedNS.technicalDetail?.contains("\n") ?? true)
         XCTAssertFalse(mappedNS.technicalDetail?.contains("\u{0007}") ?? true)
     }
+
+    func testMapLongBankErrorBoundsDisplayedMessage() {
+        let longRaw = String(repeating: "stderr line\n\u{0007}", count: 40)
+        let mapped = UserFacingErrorMapper.map(BankError(longRaw))
+        XCTAssertLessThanOrEqual(mapped.message.count, UserFacingError.maxMessageLength + 1)
+        XCTAssertTrue(mapped.message.hasSuffix("…"))
+        XCTAssertFalse(mapped.message.contains("\n"))
+        XCTAssertFalse(mapped.message.contains("\u{0007}"))
+        XCTAssertNotNil(mapped.technicalDetail)
+        XCTAssertLessThanOrEqual(mapped.technicalDetail?.count ?? 0, UserFacingError.maxTechnicalDetailLength)
+    }
 }

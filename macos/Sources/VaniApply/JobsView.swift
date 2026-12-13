@@ -541,7 +541,9 @@ func exportJobs(_ jobs: JobsModel, _ scope: JobsExportScope, panels: ExportPanel
     Task { @MainActor in
         guard jobs.beginExport() else { return }
         defer { jobs.endExport() }
-        guard let check = await jobs.checkExport(scope) else { return }
+        guard let check = await jobs.checkExport(scope, onRetry: {
+            exportJobs(jobs, scope, panels: panels)
+        }) else { return }
         var already: JobsAlreadyExported?
         if let prompt = check.repeatPrompt(scope) {
             guard let answer = panels.ask(prompt) else { return }

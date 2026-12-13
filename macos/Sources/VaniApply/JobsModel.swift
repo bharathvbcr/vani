@@ -433,13 +433,17 @@ final class JobsModel {
     private(set) var impressionsError: String?
     private(set) var impressionsUserError: UserFacingError?
     private var lastImpressions: (keys: [String], view: JobView, generation: Int)?
+    private var retryingImpressions = false
 
     /// Retries logging impressions for the current list if it has not been superseded.
     func retryImpressions() async {
+        guard !retryingImpressions else { return }
         guard let last = lastImpressions, last.generation == listGeneration else {
             dismissImpressionsError()
             return
         }
+        retryingImpressions = true
+        defer { retryingImpressions = false }
         await reportImpressions(last.keys, view: last.view, generation: last.generation)
     }
 
@@ -532,11 +536,19 @@ final class JobsModel {
                 canRetry: base.canRetry,
                 recoveryHint: base.recoveryHint
             )
+        presentActionError(mapped, onRetry: onRetry)
+    }
+
+    private func presentActionError(
+        _ mapped: UserFacingError,
+        via coordinator: FeedbackCoordinator? = nil,
+        onRetry: (@MainActor () async -> Void)? = nil
+    ) {
         let retryClosure = mapped.canRetry ? onRetry : nil
         actionError = mapped.message
         actionUserError = mapped
         actionRetry = retryClosure
-        feedback?.presentError(
+        (coordinator ?? feedback)?.presentError(
             mapped,
             title: "Jobs",
             onRetry: retryClosure,
@@ -554,6 +566,8 @@ final class JobsModel {
     /// view, selection moves to the job that took its place, so a list can be
     /// worked through from the keyboard.
     func setMark(_ key: String, _ mark: JobMark?) async {
+        let gen = listGeneration
+        let previousMark = pageIndex.byKey[key]?.mark ?? (detail?.key == key ? detail?.mark : nil)
         let index = jobs.firstIndex { $0.key == key }
         let c = client()
         let result = await BlockingWork.run { try c.mark(key, mark) }
@@ -563,7 +577,10 @@ final class JobsModel {
             await applyWrite(j)
         case let .failure(err):
             reportActionError(err, onRetry: { [weak self] in
-                await self?.setMark(key, mark)
+                guard let self, self.listGeneration == gen else { return }
+                let currentMark = self.pageIndex.byKey[key]?.mark ?? (self.detail?.key == key ? self.detail?.mark : nil)
+                guard currentMark == previousMark else { return }
+                await self.setMark(key, mark)
             })
             return
         }
@@ -633,6 +650,8 @@ final class JobsModel {
     /// Set the stage of an applied job, or with nil set it back to plain applied. The job stays Applied, so
     /// it stays in its view and selection does not move.
     func setStage(_ key: String, _ stage: JobStage?) async {
+        let gen = listGeneration
+        let previousStage = pageIndex.byKey[key]?.stage ?? (detail?.key == key ? detail?.stage : nil)
         let c = client()
         let result = await BlockingWork.run { try c.stage(key, stage) }
         switch result {
@@ -641,7 +660,10 @@ final class JobsModel {
             await applyWrite(j)
         case let .failure(err):
             reportActionError(err, onRetry: { [weak self] in
-                await self?.setStage(key, stage)
+                guard let self, self.listGeneration == gen else { return }
+                let currentStage = self.pageIndex.byKey[key]?.stage ?? (self.detail?.key == key ? self.detail?.stage : nil)
+                guard currentStage == previousStage else { return }
+                await self.setStage(key, stage)
             })
         }
     }
@@ -698,7 +720,13 @@ final class JobsModel {
     func excludeCompany(of job: Job, using exclusions: ExclusionsEditor, feedback: FeedbackCoordinator? = nil) async {
         let index = jobs.firstIndex { $0.key == job.key }
         if let problem = await exclusions.add(job.company, to: \.companies) {
-            actionError = problem
+            presentActionError(
+                UserFacingError(message: problem, canRetry: true),
+                via: feedback,
+                onRetry: { [weak self] in
+                    await self?.excludeCompany(of: job, using: exclusions, feedback: feedback)
+                }
+            )
             return
         }
         await refresh()
@@ -706,7 +734,7 @@ final class JobsModel {
             selection = index.flatMap { jobs.isEmpty ? nil : jobs[min($0, jobs.count - 1)].key }
         }
         let company = job.company
-        feedback?.showUndo(message: "Excluded \u{201C}\(company)\u{201D}.") { [weak self] in
+        (feedback ?? self.feedback)?.showUndo(message: "Excluded \u{201C}\(company)\u{201D}.") { [weak self] in
             guard let self else { return }
             await self.unexcludeCompany(company, using: exclusions)
         }
@@ -714,7 +742,12 @@ final class JobsModel {
 
     func unexcludeCompany(_ company: String, using exclusions: ExclusionsEditor) async {
         if let problem = await exclusions.remove(company, from: \.companies) {
-            actionError = problem
+            presentActionError(
+                UserFacingError(message: problem, canRetry: true),
+                onRetry: { [weak self] in
+                    await self?.unexcludeCompany(company, using: exclusions)
+                }
+            )
             return
         }
         await refresh()
@@ -740,7 +773,10 @@ final class JobsModel {
     /// A flight that already holds `exporting` keeps it. This method clears the flag only when it
     /// took the flag itself, so the alert and the save panel that follow a check are not left open
     /// to a second export.
-    func checkExport(_ scope: JobsExportScope) async -> JobsExport? {
+    func checkExport(
+        _ scope: JobsExportScope,
+        onRetry: (@MainActor () async -> Void)? = nil
+    ) async -> JobsExport? {
         let owns = !exporting
         if owns { exporting = true }
         defer { if owns { exporting = false } }
@@ -748,7 +784,7 @@ final class JobsModel {
         switch await BlockingWork.run({ try c.exportCheck(v, query: q, sort: s, filter: f, scope) }) {
         case let .success(reply): return reply
         case let .failure(err):
-            reportActionError(err, prefix: "Export failed: ")
+            reportActionError(err, prefix: "Export failed: ", onRetry: onRetry)
             return nil
         }
     }
@@ -927,7 +963,9 @@ final class JobsModel {
             // The text that failed to save is not lost: it is the draft again unless a newer one was typed.
             if noteDrafts[key] == nil { noteDrafts[key] = trimmed }
             reportActionError(err, onRetry: { [weak self] in
-                _ = await self?.saveNote(key, trimmed)
+                guard let self else { return }
+                if self.noteDrafts[key] == nil { self.noteDrafts[key] = trimmed }
+                _ = await self.commitNote(key)
             })
             return false
         }

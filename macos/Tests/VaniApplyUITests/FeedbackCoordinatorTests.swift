@@ -266,5 +266,10 @@ final class FeedbackCoordinatorTests: XCTestCase {
         await firstTask?.value
         XCTAssertEqual(retryCount, 1)
         XCTAssertEqual(coordinator.currentAlert?.message, "Queued notice.")
+
+        // Simulating SwiftUI's isPresented = false write for the already-dismissed first alert
+        // must not dismiss the newly promoted queued notice.
+        coordinator.dismissAlert(id: item.id)
+        XCTAssertEqual(coordinator.currentAlert?.message, "Queued notice.")
     }
 }

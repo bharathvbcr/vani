@@ -339,7 +339,9 @@ final class FeedbackCoordinator {
     }
 
     /// Dismisses the currently presented alert or notice and advances to the next queued item.
-    func dismissAlert() {
+    /// When `id` is provided, ignores the dismissal if `currentAlert` has already advanced to a different item.
+    func dismissAlert(id: UUID? = nil) {
+        if let id, currentAlert?.id != id { return }
         let dismissed = currentAlert
         currentAlert = nil
         dismissed?.onDismiss?()
@@ -517,12 +519,13 @@ struct FeedbackHostModifier: ViewModifier {
     let coordinator: FeedbackCoordinator
 
     func body(content: Content) -> some View {
+        let activeAlertID = coordinator.currentAlert?.id
         content
             .alert(
                 coordinator.currentAlert?.title ?? "Vani Apply",
                 isPresented: Binding(
                     get: { coordinator.currentAlert != nil },
-                    set: { if !$0 { coordinator.dismissAlert() } }
+                    set: { if !$0, let activeAlertID { coordinator.dismissAlert(id: activeAlertID) } }
                 ),
                 presenting: coordinator.currentAlert
             ) { item in
@@ -531,11 +534,11 @@ struct FeedbackHostModifier: ViewModifier {
                         coordinator.retryAlert(item)
                     }
                     Button("Dismiss", role: .cancel) {
-                        coordinator.dismissAlert()
+                        coordinator.dismissAlert(id: item.id)
                     }
                 } else {
                     Button("OK", role: .cancel) {
-                        coordinator.dismissAlert()
+                        coordinator.dismissAlert(id: item.id)
                     }
                 }
             } message: { item in

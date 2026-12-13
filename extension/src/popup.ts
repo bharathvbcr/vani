@@ -1683,10 +1683,13 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
           );
           return;
         }
-        if (m.frameId !== undefined) {
-          await chrome.tabs.sendMessage(tab.id, { type: "jumpToMissed", index: m.refIndex }, { frameId: m.frameId });
-        } else {
-          await chrome.tabs.sendMessage(tab.id, { type: "jumpToMissed", index: m.refIndex });
+        const res = (
+          m.frameId !== undefined
+            ? await chrome.tabs.sendMessage(tab.id, { type: "jumpToMissed", index: m.refIndex }, { frameId: m.frameId })
+            : await chrome.tabs.sendMessage(tab.id, { type: "jumpToMissed", index: m.refIndex })
+        ) as { ok?: boolean; error?: string } | undefined;
+        if (res && (res.error || res.ok === false)) {
+          throw new Error(res.error || "Could not jump to that field on this page.");
         }
         flashCopied(jump, "✓ Focused");
         toast(`Jumped to "${m.label}"`);

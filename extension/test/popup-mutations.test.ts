@@ -479,4 +479,37 @@ describe("missed required fields Jump error handling", () => {
     e.el("#missed-error-dismiss").onclick();
     expect(e.el("#missed-error").hidden).toBe(true);
   });
+
+  test("treats resolved { error } response from jumpToMissed as failure instead of success", async () => {
+    let attempts = 0;
+    const e = await boot(makeBank([makeAnswer("city")]), {
+      audit: sampleAudit,
+      tabSend: async (_id, m) => {
+        if (m.type === "jumpToMissed") {
+          attempts++;
+          if (attempts === 1) {
+            return { error: "Field is no longer in the DOM." };
+          }
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    const jumpBtn = e.el("#missed-list").kids[0].kids[1];
+    await jumpBtn.onclick();
+    await settle();
+
+    expect(attempts).toBe(1);
+    expect(e.el("#missed-error").hidden).toBe(false);
+    expect(e.el("#missed-error-text").textContent).toBe("Could not jump to that field on this page.");
+    expect(e.el("#toast").textContent).not.toBe('Jumped to "Phone"');
+
+    e.el("#missed-error-retry").onclick();
+    await settle();
+
+    expect(attempts).toBe(2);
+    expect(e.el("#missed-error").hidden).toBe(true);
+    expect(e.el("#toast").textContent).toBe('Jumped to "Phone"');
+  });
 });
