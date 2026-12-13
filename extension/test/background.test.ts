@@ -347,7 +347,7 @@ describe("sender policy", () => {
     contacts: { op: "list" }, contactsCopied: {},
     jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" },
     similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
-    appliedSignal: { url: own }, appliedPending: {}, jobRow: { url: own }, jobKey: { url: own }, appliedMark: {}, appliedDismiss: {},
+    appliedSignal: { url: own }, appliedPending: {}, jobRow: { url: own }, jobKey: { url: own }, appliedMark: { token: "1:gh:acme:1", key: "gh:acme:1" }, appliedDismiss: { token: "1:gh:acme:1", key: "gh:acme:1" },
     bootContent: {}, frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
     resumeGet: { url: own }, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
@@ -919,9 +919,13 @@ describe("ingestJobs", () => {
 
 describe("message checks", () => {
   test("every content message type is accepted with its own fields, and bad options are refused", () => {
-    for (const m of [{ type: "scan" }, { type: "fill" }, { type: "fill", overwrite: true, typeahead: false }, { type: "capture" }, { type: "clearMarks" }, { type: "appliedShow" }, { type: "stillFilling" }, { type: "resumeNoted", name: "Resume_Acme.pdf" }]) {
+    const sampleOffer = { key: "gh:acme:1", company: "Acme", title: "Engineer" };
+    for (const m of [{ type: "scan" }, { type: "fill" }, { type: "fill", overwrite: true, typeahead: false }, { type: "capture" }, { type: "clearMarks" }, { type: "appliedShow", offer: sampleOffer, token: "1:gh:acme:1" }, { type: "appliedClear", token: "1:gh:acme:1" }, { type: "stillFilling" }, { type: "resumeNoted", name: "Resume_Acme.pdf" }]) {
       expect(checkToContent(m)).toEqual({ msg: m as never });
     }
+    expect(checkToContent({ type: "appliedShow" })).toEqual({ error: "malformed appliedShow message" });
+    expect(checkToContent({ type: "appliedShow", offer: sampleOffer, token: "1:other:key" })).toEqual({ error: "malformed appliedShow message" });
+    expect(checkToContent({ type: "appliedClear", token: "" })).toEqual({ error: "malformed appliedClear message" });
     expect(checkToContent({ type: "resumeNoted", name: "" })).toEqual({ error: "malformed resumeNoted message" });
     expect(checkToContent({ type: "fill", overwrite: "yes" })).toEqual({ error: "malformed fill message" });
   });
@@ -1336,7 +1340,7 @@ describe("sender context: no page message steers a native call", () => {
     "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
     contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },
-    appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, bootContent: {}, frameReady: {}, frames: {},
+    appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: { token: "1:gh:acme:1", key: "gh:acme:1" }, appliedDismiss: { token: "1:gh:acme:1", key: "gh:acme:1" }, bootContent: {}, frameReady: {}, frames: {},
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
     coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
@@ -1413,7 +1417,8 @@ describe("sender context: no page message steers a native call", () => {
       expect(nativeSent.at(-1)).toMatchObject({ op: "jobFind", url: A });
       expect(JSON.stringify(nativeSent.slice(natives0))).not.toContain("evil.example");
       for (const k of ["appliedMark", "appliedDismiss", "appliedPending"]) {
-        expect((await ask({ type: k, tabId: 9 }, senders.topFrame)).replies[0]).toMatchObject({ code: "bad_request" });
+        const extra = k === "appliedPending" ? {} : { token: "1:gh:acme:1", key: "gh:acme:1" };
+        expect((await ask({ type: k, tabId: 9, ...extra }, senders.topFrame)).replies[0]).toMatchObject({ code: "bad_request" });
       }
     } finally {
       nativeReply = undefined;
@@ -1497,6 +1502,59 @@ describe("sender context: no page message steers a native call", () => {
       activeTabs = [];
       tabReply = () => undefined;
       tabsById = [];
+    }
+  });
+
+  test("subframe appliedSignal pushes { offer, token } to frame 0 and popup mark/dismiss pushes appliedClear", async () => {
+    const offer = { key: "gh:acme:42", company: "Acme", title: "Staff Engineer" };
+    nativeReply = m => {
+      const op = (m as { op?: string }).op;
+      if (op === "jobFind") return { found: true, url: A, matches: 1, job: { ...offer, status: "digested" } };
+      if (op === "jobMark") return { ok: true, key: offer.key, mark: "applied" };
+      return undefined;
+    };
+    tabReply = (_tabId, frameId) => (frameId === 0 ? { shown: true } : undefined);
+    try {
+      tabSent.length = 0;
+      const sigRes = (await ask({ type: "appliedSignal" }, senders.subframe)).replies[0] as { offer?: typeof offer; token?: string; shownInTop?: boolean };
+      expect(sigRes.offer).toEqual(offer);
+      expect(typeof sigRes.token).toBe("string");
+      expect(sigRes.shownInTop).toBe(true);
+      expect(tabSent).toContainEqual({
+        tabId: 5,
+        frameId: 0,
+        msg: { type: "appliedShow", offer, token: sigRes.token },
+      });
+
+      // Popup marks the offer -> background pushes appliedClear with the exact token to frame 0.
+      tabSent.length = 0;
+      const markRes = (await ask({ type: "appliedMark", tabId: 5, token: sigRes.token, key: offer.key }, senders.popup)).replies[0];
+      expect(markRes).toEqual({ ok: true, offer });
+      await new Promise(r => setTimeout(r, 10));
+      expect(tabSent).toContainEqual({
+        tabId: 5,
+        frameId: 0,
+        msg: { type: "appliedClear", token: sigRes.token },
+      });
+
+      // Subframe signals again, frame 0 replies { shown: false } -> shownInTop is false so subframe falls back.
+      tabReply = () => ({ shown: false });
+      const sig2 = (await ask({ type: "appliedSignal" }, senders.subframe)).replies[0] as { offer?: typeof offer; token?: string; shownInTop?: boolean };
+      expect(sig2.shownInTop).toBe(false);
+
+      // Popup dismisses -> background pushes appliedClear with sig2.token to frame 0.
+      tabSent.length = 0;
+      const disRes = (await ask({ type: "appliedDismiss", tabId: 5, token: sig2.token, key: offer.key }, senders.popup)).replies[0];
+      expect(disRes).toEqual({ ok: true });
+      await new Promise(r => setTimeout(r, 10));
+      expect(tabSent).toContainEqual({
+        tabId: 5,
+        frameId: 0,
+        msg: { type: "appliedClear", token: sig2.token },
+      });
+    } finally {
+      nativeReply = undefined;
+      tabReply = () => undefined;
     }
   });
 });

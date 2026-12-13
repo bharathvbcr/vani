@@ -268,6 +268,7 @@ describe("parseFindKey (the resume build's reading of jobFind)", () => {
 
 describe("flow", () => {
   const offer: Offer = { key: "gh:acme:1", company: "Acme", title: "Inference Engineer" };
+  const token = "1:gh:acme:1";
 
   function setup(opts: { href?: string; reply?: (m: ToBackground) => unknown } = {}) {
     const sent: ToBackground[] = [];
@@ -280,7 +281,7 @@ describe("flow", () => {
       failed: (_o, m) => ui.push(`failed:${m}`),
       hide: () => ui.push("hide"),
     };
-    const reply = opts.reply ?? ((m: ToBackground) => (m.type === "appliedSignal" || m.type === "appliedPending" ? { offer } : { ok: true }));
+    const reply = opts.reply ?? ((m: ToBackground) => (m.type === "appliedSignal" || m.type === "appliedPending" ? { offer, token } : { ok: true }));
     const flow = createAppliedFlow({
       send: async m => { sent.push(m); return reply(m); },
       ui: u,
@@ -317,7 +318,7 @@ describe("flow", () => {
 
   test("a failed mark shows why and can be retried", async () => {
     let ok = false;
-    const { flow, sent, ui } = setup({ reply: m => (m.type === "appliedMark" ? (ok ? { ok: true } : { error: "jobs: no posting", code: "jobs" }) : { offer }) });
+    const { flow, sent, ui } = setup({ reply: m => (m.type === "appliedMark" ? (ok ? { ok: true } : { error: "jobs: no posting", code: "jobs" }) : { offer, token }) });
     await flow.submitted();
     await flow.accept();
     expect(ui.at(-1)).toBe("failed:jobs: no posting");
@@ -329,7 +330,7 @@ describe("flow", () => {
 
   test("a throwing background reads as a failed mark", async () => {
     const f = createAppliedFlow({
-      send: async m => { if (m.type === "appliedMark") throw new Error("gone"); return { offer }; },
+      send: async m => { if (m.type === "appliedMark") throw new Error("gone"); return { offer, token }; },
       ui: { offer() {}, working() {}, done() { throw new Error("must not be done"); }, failed: (_o, m) => { expect(m).toContain("isn't reachable"); }, hide() {} },
       href: () => "https://x.example/a",
     });
@@ -342,7 +343,7 @@ describe("flow", () => {
     await flow.submitted();
     await flow.dismiss();
     expect(ui).toEqual(["offer:gh:acme:1", "hide"]);
-    expect(sent.at(-1)).toEqual({ type: "appliedDismiss" });
+    expect(sent.at(-1)).toEqual({ type: "appliedDismiss", token, key: offer.key });
     await flow.submitted();
     expect(ui.length).toBe(2); // asked again too soon
     advance(DISMISS_QUIET_MS + 1);
@@ -373,7 +374,7 @@ describe("flow", () => {
   test("a submit while marking is ignored", async () => {
     let release: (v: unknown) => void = () => {};
     const gate = new Promise(r => { release = r; });
-    const { flow, sent } = setup({ reply: m => (m.type === "appliedMark" ? gate : { offer }) });
+    const { flow, sent } = setup({ reply: m => (m.type === "appliedMark" ? gate : { offer, token }) });
     await flow.submitted();
     const marking = flow.accept();
     await flow.submitted();
@@ -393,11 +394,11 @@ describe("flow", () => {
   });
 
   test("a form in a frame stays quiet when the top frame shows the question", async () => {
-    const { flow, ui } = setup({ reply: m => (m.type === "appliedSignal" ? { offer, shownInTop: true } : { ok: true }) });
+    const { flow, ui } = setup({ reply: m => (m.type === "appliedSignal" ? { offer, token, shownInTop: true } : { ok: true }) });
     await flow.submitted();
     expect(ui).toEqual([]);
     // And shows it itself when the top frame could not.
-    const alone = setup({ reply: m => (m.type === "appliedSignal" ? { offer, shownInTop: false } : { ok: true }) });
+    const alone = setup({ reply: m => (m.type === "appliedSignal" ? { offer, token, shownInTop: false } : { ok: true }) });
     await alone.flow.submitted();
     expect(alone.ui).toEqual(["offer:gh:acme:1"]);
   });
@@ -408,12 +409,57 @@ describe("flow", () => {
     const { flow, sent, ui } = setup({ reply: m => (m.type === "appliedSignal" ? gate : { ok: true }) });
     const first = flow.submitted();
     await flow.submitted();
-    release({ offer });
+    release({ offer, token });
     await first;
     expect(sent.filter(m => m.type === "appliedSignal").length).toBe(1);
     expect(ui).toEqual(["offer:gh:acme:1"]);
     await flow.submitted(); // a later press asks again
     expect(sent.filter(m => m.type === "appliedSignal").length).toBe(2);
     expect(ui.length).toBe(1); // the same job is already on screen
+  });
+
+  test("show renders a pushed offer directly, replaces older offers, and returns false while marking", async () => {
+    let release: (v: unknown) => void = () => {};
+    const gate = new Promise(r => { release = r; });
+    const secondOffer: Offer = { key: "lv:acme:2", company: "Acme", title: "Platform" };
+    const { flow, sent, ui } = setup({ reply: m => (m.type === "appliedMark" ? gate : { ok: true }) });
+    expect(flow.show(offer, token)).toBe(true);
+    expect(flow.show(secondOffer, "2:lv:acme:2")).toBe(true);
+    // Out-of-order older rev push is ignored
+    expect(flow.show(offer, token)).toBe(false);
+    expect(sent).toEqual([]); // zero appliedPending round trips
+    expect(ui).toEqual(["offer:gh:acme:1", "offer:lv:acme:2"]);
+    // While marking, pushed offer returns false so subframe can fall back
+    const marking = flow.accept();
+    expect(flow.show({ key: "gh:acme:3", company: "Acme", title: "Staff" }, "3:gh:acme:3")).toBe(false);
+    release({ ok: true });
+    await marking;
+  });
+
+  test("clear hides only a matching token card", () => {
+    const { flow, ui } = setup();
+    expect(flow.show(offer, token)).toBe(true);
+    expect(flow.clear("2:lv:acme:2")).toBe(false);
+    expect(ui).toEqual(["offer:gh:acme:1"]);
+    expect(flow.clear(token)).toBe(true);
+    expect(ui).toEqual(["offer:gh:acme:1", "hide"]);
+  });
+
+  test("accept on stale_offer hides the stale card and refreshes to the newer pending offer", async () => {
+    const newer: Offer = { key: "lv:acme:2", company: "Acme", title: "Platform" };
+    const { flow, sent, ui } = setup({
+      reply: m => {
+        if (m.type === "appliedMark") return { error: "this offer is no longer active", code: "stale_offer" };
+        if (m.type === "appliedPending") return { offer: newer, token: "2:lv:acme:2" };
+        return { ok: true };
+      },
+    });
+    flow.show(offer, token);
+    await flow.accept();
+    expect(sent).toEqual([
+      { type: "appliedMark", token, key: offer.key },
+      { type: "appliedPending" },
+    ]);
+    expect(ui).toEqual(["offer:gh:acme:1", "working", "hide", "offer:lv:acme:2"]);
   });
 });

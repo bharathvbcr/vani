@@ -115,7 +115,7 @@ describe("attack: message shape", () => {
 
 const pageBodies: Record<string, Record<string, unknown>> = {
   capture: { type: "capture", fields: [] },
-  appliedSignal: { type: "appliedSignal" }, appliedPending: { type: "appliedPending" }, appliedMark: { type: "appliedMark" }, appliedDismiss: { type: "appliedDismiss" },
+  appliedSignal: { type: "appliedSignal" }, appliedPending: { type: "appliedPending" }, appliedMark: { type: "appliedMark", token: "1:gh:acme:1" }, appliedDismiss: { type: "appliedDismiss", token: "1:gh:acme:1" },
   frames: { type: "frames" }, resumePut: { type: "resumePut", name: "R.pdf", pdf: "JVBERi0=" }, resumePreview: { type: "resumePreview" },
   resumeGet: { type: "resumeGet" }, coverGet: { type: "coverGet" }, jobRow: { type: "jobRow" }, jobKey: { type: "jobKey" },
   ingestJobs: ingest("https://a.example/jobs"),
@@ -461,16 +461,17 @@ describe("attack round 2: an empty page URL is no URL", () => {
 describe("attack round 2: every tabId a popup names is checked as strictly as chrome.tabs.get needs", () => {
   const bad = [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2, 1e300, "3", null, {}];
   for (const type of ["appliedSignal", "appliedPending", "appliedMark", "appliedDismiss", "frames"]) {
+    const extra = type === "appliedMark" || type === "appliedDismiss" ? { token: "1:gh:acme:1", key: "gh:acme:1" } : {};
     test(type + " refuses a malformed tabId at the shape check", async () => {
       for (const tabId of bad) {
-        expect([type, String(tabId), "error" in checkToBackground({ type, tabId })]).toEqual([type, String(tabId), true]);
+        expect([type, String(tabId), "error" in checkToBackground({ type, tabId, ...extra })]).toEqual([type, String(tabId), true]);
         nativeSent = [];
-        const r = await ask({ type, tabId }, popup);
+        const r = await ask({ type, tabId, ...extra }, popup);
         expect([type, String(tabId), typeof (r.replies[0] as { error?: unknown } | undefined)?.error]).toEqual([type, String(tabId), "string"]);
         expect(nativeSent).toEqual([]);
         expect(tabSent).toEqual([]);
       }
-      for (const tabId of [undefined, 0, 7]) expect([type, tabId, "error" in checkToBackground({ type, tabId })]).toEqual([type, tabId, false]);
+      for (const tabId of [undefined, 0, 7]) expect([type, tabId, "error" in checkToBackground({ type, tabId, ...extra })]).toEqual([type, tabId, false]);
     });
   }
 });

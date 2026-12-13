@@ -22,6 +22,7 @@ import {
   checkToContent, isCaptureReply, isFillReply, isScanReply,
 } from "./messages";
 import type { FillOutcome } from "./fill";
+import type { Offer } from "./applied";
 import { checkResumeFile, checkResumeName } from "./resume";
 import { createSessionMapStore } from "./sessionstore";
 
@@ -190,6 +191,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   capture: isCaptureReply,
   clearMarks: () => true,
   appliedShow: r => typeof r === "object" && r !== null && "shown" in r,
+  appliedClear: r => typeof r === "object" && r !== null && "cleared" in r,
   scrapeJobs: r => typeof r === "object" && r !== null && "jobs" in r,
   crawlToVani: r => typeof r === "object" && r !== null && ("ok" in r || "started" in r || "running" in r || "stopped" in r || "error" in r),
   getRelevance: r => typeof r === "object" && r !== null,
@@ -433,8 +435,10 @@ export interface ContentHandlers {
   checkConfirm?(): Promise<{ confirmed: boolean }> | { confirmed: boolean };
   capture(): Promise<CaptureReply>;
   clearMarks?(): void | Promise<void>;
-  /** Show a pending Applied question; only the top frame has one (null in a sub-frame). */
-  appliedShow: (() => Promise<void>) | null;
+  /** Show a pushed Applied question; only the top frame has one (null in a sub-frame). Returns true when shown. */
+  appliedShow: ((offer: Offer, token: string) => boolean | Promise<boolean>) | null;
+  /** Hide a matching Applied question when the popup acts on it; only the top frame has one (null in a sub-frame). */
+  appliedClear?: ((token: string) => boolean | Promise<boolean>) | null;
   scrapeJobs?(): Promise<unknown> | unknown;
   crawlToVani?(saveSearch: boolean, mode: "page" | "all" | "stop" | "status", urls?: string[]): Promise<unknown> | unknown;
   getRelevance?(): Promise<unknown> | unknown;
@@ -472,7 +476,19 @@ export function contentListener(h: ContentHandlers): Listener {
       const show = h.appliedShow;
       // Only the top frame is asked; answering "shown" is what lets the frame stay quiet.
       if (!show) { sendResponse({ shown: false }); return false; }
-      void Promise.resolve().then(show).then(() => sendResponse({ shown: true }), () => sendResponse({ shown: false }));
+      void Promise.resolve().then(() => show(msg.offer, msg.token)).then(
+        shown => sendResponse({ shown: shown === true }),
+        () => sendResponse({ shown: false }),
+      );
+      return true;
+    }
+    if (msg.type === "appliedClear") {
+      const clear = h.appliedClear;
+      if (!clear) { sendResponse({ cleared: false }); return false; }
+      void Promise.resolve().then(() => clear(msg.token)).then(
+        cleared => sendResponse({ cleared: cleared === true }),
+        () => sendResponse({ cleared: false }),
+      );
       return true;
     }
     if (msg.type === "noFields") {

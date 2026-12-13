@@ -33,7 +33,9 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   "popup.js": 186 * KB,
   "background.js": 154 * KB,
 };
-const TOTAL_BUDGET_BYTES = 846 * KB;
+// Persisted offer tokens + push sync on top of main measures content.js 535,644 B (523.1 KB), popup.js 182,324 B
+// (178.1 KB), background.js 151,108 B (147.6 KB), total 869,076 B (848.7 KB); keep ~10 KB total headroom.
+const TOTAL_BUDGET_BYTES = 859 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [

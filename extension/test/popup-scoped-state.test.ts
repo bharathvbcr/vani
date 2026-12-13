@@ -79,6 +79,8 @@ function makeChip(attrs: Record<string, string>, active = false) {
 
 async function bootPopup(opts?: {
   onAppliedPending?: (tabId: number) => Promise<unknown>;
+  onAppliedMark?: (msg: Any) => Promise<unknown>;
+  onAppliedDismiss?: (msg: Any) => Promise<unknown>;
   onResumeInfo?: (url: string) => Promise<unknown>;
   onScan?: () => Promise<unknown>;
   tabs?: Array<{ id: number; url: string }>;
@@ -189,6 +191,8 @@ async function bootPopup(opts?: {
         if (m.type === "frames") return Promise.resolve({ frames: [0] });
         if (m.type === "appliedPending") return opts?.onAppliedPending ? opts.onAppliedPending(m.tabId) : Promise.resolve({ offer: null });
         if (m.type === "appliedSignal") return Promise.resolve({ offer: null });
+        if (m.type === "appliedMark" && opts?.onAppliedMark) return opts.onAppliedMark(m);
+        if (m.type === "appliedDismiss" && opts?.onAppliedDismiss) return opts.onAppliedDismiss(m);
         if (m.type === "resumeInfo") return opts?.onResumeInfo ? opts.onResumeInfo(m.url) : Promise.resolve({ found: false });
         if (m.type === "fillRun" && holdingFill) return new Promise(r => { holdFill = r; });
         return Promise.resolve({ ok: true, answered: [], failed: [] });
@@ -277,9 +281,40 @@ describe("rescan sequence guards for appliedRow and resumeRow", () => {
     expect(env.el("#applied").hidden).toBe(true);
 
     // Now tab 1's older appliedPending resolves late with an offer -> must be dropped!
-    pendingResolvers.get(1)?.({ offer: { key: "k1", company: "Acme", title: "Old Job" } });
+    pendingResolvers.get(1)?.({ offer: { key: "k1", company: "Acme", title: "Old Job" }, token: "1:k1" });
     await settle();
     expect(env.el("#applied").hidden).toBe(true);
+  });
+
+  test("appliedRow sends token and key on Mark Applied and refreshes the row on stale_offer", async () => {
+    const first = { offer: { key: "gh:acme:1", company: "Acme", title: "Old Role" }, token: "1:gh:acme:1" };
+    const second = { offer: { key: "lv:beta:2", company: "Beta", title: "New Role" }, token: "2:lv:beta:2" };
+    let current = first;
+    const marks: Any[] = [];
+    const env = await bootPopup({
+      onAppliedPending: async () => current,
+      onAppliedMark: async m => {
+        marks.push(m);
+        if (m.token !== current.token) return { error: "this offer is no longer active", code: "stale_offer" };
+        return { ok: true, offer: current.offer };
+      },
+    });
+    expect(env.el("#applied").hidden).toBe(false);
+    expect(env.el("#applied-text").textContent).toContain("Old Role");
+
+    // Background moves to a newer offer before the user clicks Mark Applied on the stale popup row.
+    current = second;
+    await env.el("#applied-yes").onclick();
+    await settle();
+    expect(marks[0]).toEqual({ type: "appliedMark", tabId: 1, token: first.token, key: first.offer.key });
+    expect(env.el("#applied").hidden).toBe(false);
+    expect(env.el("#applied-text").textContent).toContain("New Role");
+
+    // Clicking Mark Applied now sends the fresh token and succeeds.
+    await env.el("#applied-yes").onclick();
+    await settle();
+    expect(marks[1]).toEqual({ type: "appliedMark", tabId: 1, token: second.token, key: second.offer.key });
+    expect(env.el("#applied-text").textContent).toContain("Marked");
   });
 });
 

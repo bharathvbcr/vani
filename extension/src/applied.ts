@@ -23,8 +23,12 @@ import type { PageToBackground } from "./messages";
 /** internal/joburl.MaxBytes: a longer page URL is not sent, never cut. */
 export const MAX_URL_BYTES = 2048;
 const MAX_TEXT = 200;
+export const MAX_OFFER_KEY = 512;
+export const MAX_OFFER_TOKEN = 600;
 /** An offer is forgotten after this long: a stale question about an old tab is worse than none. */
 export const OFFER_TTL_MS = 10 * 60_000;
+/** Short TTL for recent dismissals, closures, and in-flight lookup reservations so late writes cannot resurrect them. */
+export const TOMBSTONE_TTL_MS = 60_000;
 export const MAX_OFFERS = 32;
 /** After "Not now", the same job is not asked about again for this long. */
 export const DISMISS_QUIET_MS = 10_000;
@@ -225,6 +229,37 @@ export interface Offer {
   title: string;
 }
 
+const TOKEN_REV = /^[1-9][0-9]{0,15}$/;
+
+export function offerToken(rev: number, key: string): string {
+  return `${rev}:${key}`;
+}
+
+export function parseOfferToken(token: unknown): { rev: number; key: string } | null {
+  if (typeof token !== "string" || token.length === 0 || token.length > MAX_OFFER_TOKEN) return null;
+  const sep = token.indexOf(":");
+  if (sep <= 0 || sep >= token.length - 1) return null;
+  const revStr = token.slice(0, sep);
+  if (!TOKEN_REV.test(revStr)) return null;
+  const rev = Number(revStr);
+  if (!Number.isSafeInteger(rev) || rev < 1) return null;
+  const key = token.slice(sep + 1);
+  if (key.length === 0 || key.length > MAX_OFFER_KEY) return null;
+  return { rev, key };
+}
+
+export function isValidOfferToken(token: unknown): token is string {
+  return parseOfferToken(token) !== null;
+}
+
+export function isValidOffer(x: unknown): x is Offer {
+  if (typeof x !== "object" || x === null) return false;
+  const o = x as Record<string, unknown>;
+  return typeof o.key === "string" && o.key.length > 0 && o.key.length <= MAX_OFFER_KEY
+    && typeof o.company === "string" && o.company.length <= MAX_TEXT
+    && typeof o.title === "string" && o.title.length <= MAX_TEXT;
+}
+
 /** “Title” at Company, for a bar or a popup row. Posting text, so it is only ever set as text. */
 export function offerSubject(o: Offer): string {
   const title = o.title ? `“${o.title.length > 80 ? o.title.slice(0, 79) + "…" : o.title}”` : "this job";
@@ -291,8 +326,16 @@ export function parseFindKey(r: unknown): FoundKey {
 // --- background side -------------------------------------------------------------
 
 export interface StoredOffer {
-  offer: Offer;
+  rev: number;
+  offer: Offer | null;
   expires: number;
+  /** True only while a jobFind lookup is in flight so a 33rd tab's reservation is not immediately evicted by MAX_OFFERS. */
+  pending?: true;
+}
+
+export interface PendingOffer {
+  offer: Offer;
+  token: string;
 }
 
 /**
@@ -311,17 +354,22 @@ export interface BrokerDeps {
   store?: OfferStore;
 }
 
-export type SignalReply = { offer: Offer | null; shownInTop?: boolean } | { error: string; code: string };
+export type SignalReply =
+  | { offer: Offer; token: string; shownInTop?: boolean }
+  | { offer: null }
+  | { error: string; code: string };
 export type MarkReply = { ok: true; offer: Offer } | { error: string; code: string };
+export type DismissReply = { ok: true } | { error: string; code: string };
 
 export interface Broker {
   /** A page pressed Submit (`fresh`, the default: a current answer) or the popup was opened on it (`fresh: false`: an answer kept a minute will do): find its job and keep the offer for this tab. */
   signal(tabId: number | undefined, url: unknown, opts?: { fresh?: boolean }): Promise<SignalReply>;
   /** The offer waiting for this tab, if it has not expired. */
-  pending(tabId: number | undefined): Promise<Offer | null>;
-  /** The user said yes: mark the job this tab was offered, and no other. */
-  mark(tabId: number | undefined): Promise<MarkReply>;
-  dismiss(tabId: number | undefined): Promise<void>;
+  pending(tabId: number | undefined): Promise<PendingOffer | null>;
+  /** The user said yes: mark the exact offer this tab was offered, and no other. */
+  mark(tabId: number | undefined, token: string, key?: string): Promise<MarkReply>;
+  /** Dismiss a specific offer (`token` provided) or unconditionally invalidate a tab's slot on tab closure (`token` omitted). */
+  dismiss(tabId: number | undefined, token?: string, key?: string): Promise<DismissReply>;
 }
 
 export function createBroker(d: BrokerDeps): Broker {
@@ -331,12 +379,23 @@ export function createBroker(d: BrokerDeps): Broker {
     store: d.store,
     maxEntries: MAX_OFFERS,
     sanitize: raw => {
-      const e = raw as Partial<StoredOffer> | null;
-      if (e && typeof e.expires === "number" && e.expires > now() && e.offer && typeof e.offer.key === "string") {
-        return e as StoredOffer;
+      if (typeof raw !== "object" || raw === null) return null;
+      const e = raw as Record<string, unknown>;
+      if (typeof e.rev !== "number" || !Number.isSafeInteger(e.rev) || e.rev < 1) return null;
+      if (typeof e.expires !== "number" || !Number.isFinite(e.expires) || e.expires <= now()) return null;
+      if (e.offer === null) {
+        return e.pending === true
+          ? { rev: e.rev, offer: null, expires: e.expires, pending: true }
+          : { rev: e.rev, offer: null, expires: e.expires };
       }
-      return null;
+      if (!isValidOffer(e.offer)) return null;
+      return {
+        rev: e.rev,
+        offer: { key: e.offer.key, company: e.offer.company, title: e.offer.title },
+        expires: e.expires,
+      };
     },
+    rank: e => (e.pending === true ? 2 : e.offer !== null ? 1 : 0),
     sortKey: e => e.expires,
   });
 
@@ -348,28 +407,60 @@ export function createBroker(d: BrokerDeps): Broker {
       if (k === null) return { error: "not from a tab", code: "bad_request" };
       const page = pageKey(url);
       if (page === null) return { offer: null };
-      let outcome: FindOutcome;
-      try { outcome = parseFind(await d.native({ op: "jobFind", url: page }, { fresh: opts?.fresh !== false })); } catch {
-        return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
-      }
-      if (!outcome.ok) return { error: outcome.error, code: outcome.code };
+      let reservedRev = 0;
       await table.withLock(async ({ read, write }) => {
         const m = await read();
-        delete m[k];
-        if (outcome.ok && outcome.offer) m[k] = { offer: outcome.offer, expires: now() + OFFER_TTL_MS };
+        reservedRev = (m[k]?.rev ?? 0) + 1;
+        m[k] = { rev: reservedRev, offer: null, expires: now() + TOMBSTONE_TTL_MS, pending: true };
         await write(m);
       });
-      return { offer: outcome.offer };
+      let outcome: FindOutcome;
+      try { outcome = parseFind(await d.native({ op: "jobFind", url: page }, { fresh: opts?.fresh !== false })); } catch {
+        outcome = { ok: false, error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
+      }
+      if (!outcome.ok) {
+        await table.withLock(async ({ read, write }) => {
+          const m = await read();
+          if (m[k]?.rev === reservedRev && m[k]?.pending === true) {
+            m[k] = { rev: reservedRev, offer: null, expires: now() + TOMBSTONE_TTL_MS };
+            await write(m);
+          }
+        });
+        return { error: outcome.error, code: outcome.code };
+      }
+      let committed = false;
+      await table.withLock(async ({ read, write }) => {
+        const m = await read();
+        if (m[k]?.rev !== reservedRev) return;
+        m[k] = outcome.offer
+          ? { rev: reservedRev, offer: outcome.offer, expires: now() + OFFER_TTL_MS }
+          : { rev: reservedRev, offer: null, expires: now() + TOMBSTONE_TTL_MS };
+        await write(m);
+        committed = true;
+      });
+      if (!committed || !outcome.offer) return { offer: null };
+      return { offer: outcome.offer, token: offerToken(reservedRev, outcome.offer.key) };
     },
     async pending(tabId) {
       const k = slot(tabId);
       if (k === null) return null;
-      return (await table.get(k))?.offer ?? null;
+      const entry = await table.get(k);
+      if (!entry || !entry.offer) return null;
+      return { offer: entry.offer, token: offerToken(entry.rev, entry.offer.key) };
     },
-    async mark(tabId) {
+    async mark(tabId, token, key) {
       const k = slot(tabId);
-      const offer = k === null ? null : (await table.get(k))?.offer ?? null;
-      if (k === null || !offer) return { error: "there is nothing to mark", code: "no_offer" };
+      if (k === null) return { error: "there is nothing to mark", code: "no_offer" };
+      const parsed = parseOfferToken(token);
+      if (!parsed || (key !== undefined && key !== parsed.key)) {
+        return { error: "this offer is no longer active", code: "stale_offer" };
+      }
+      const entry = await table.get(k);
+      if (!entry) return { error: "there is nothing to mark", code: "no_offer" };
+      if (!entry.offer || entry.rev !== parsed.rev || entry.offer.key !== parsed.key) {
+        return { error: "this offer is no longer active", code: "stale_offer" };
+      }
+      const offer = entry.offer;
       let r: unknown;
       try { r = await d.native({ op: "jobMark", key: offer.key }); } catch {
         return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
@@ -378,21 +469,43 @@ export function createBroker(d: BrokerDeps): Broker {
       if (o.ok === true && o.mark === "applied" && o.key === offer.key) {
         await table.withLock(async ({ read, write }) => {
           const m = await read();
-          if (m[k]?.offer.key === offer.key) delete m[k]; // a newer offer for this tab stays
-          await write(m);
+          const cur = m[k];
+          if (cur && cur.rev === parsed.rev && cur.offer?.key === parsed.key) {
+            m[k] = { rev: cur.rev + 1, offer: null, expires: now() + TOMBSTONE_TTL_MS };
+            await write(m);
+          }
         });
         return { ok: true, offer };
       }
       // A refusal keeps the offer, so the user can try again.
       return { error: typeof o.error === "string" ? o.error.slice(0, 300) : "the Mac app did not confirm the mark", code: typeof o.code === "string" ? o.code : "error" };
     },
-    async dismiss(tabId) {
+    async dismiss(tabId, token, key) {
       const k = slot(tabId);
-      if (k === null) return;
-      await table.withLock(async ({ read, write }) => {
+      if (k === null) return { ok: true };
+      if (token === undefined) {
+        await table.withLock(async ({ read, write }) => {
+          const m = await read();
+          const cur = m[k];
+          if (!cur) return;
+          m[k] = { rev: cur.rev + 1, offer: null, expires: now() + TOMBSTONE_TTL_MS };
+          await write(m);
+        });
+        return { ok: true };
+      }
+      const parsed = parseOfferToken(token);
+      if (!parsed || (key !== undefined && key !== parsed.key)) {
+        return { error: "this offer is no longer active", code: "stale_offer" };
+      }
+      return table.withLock(async ({ read, write }) => {
         const m = await read();
-        delete m[k];
+        const cur = m[k];
+        if (!cur || !cur.offer || cur.rev !== parsed.rev || cur.offer.key !== parsed.key) {
+          return { error: "this offer is no longer active", code: "stale_offer" };
+        }
+        m[k] = { rev: cur.rev + 1, offer: null, expires: now() + TOMBSTONE_TTL_MS };
         await write(m);
+        return { ok: true };
       });
     },
   };
@@ -419,28 +532,38 @@ export interface FlowDeps {
 export interface AppliedFlow {
   /** The user pressed a final Submit on this page. */
   submitted(): Promise<void>;
-  /** A page just loaded (or the top frame was asked to): show an offer waiting for this tab. */
+  /** A page just loaded: show an offer waiting for this tab. */
   resume(): Promise<void>;
+  /** The background pushed an offer directly to the top frame; returns true when shown. */
+  show(offer: Offer, token: string): boolean;
+  /** The popup marked or dismissed an offer; hides the card when its token matches. */
+  clear(token: string): boolean;
   /** "Mark Applied" was clicked. */
   accept(): Promise<void>;
   /** "Not now" was clicked. */
   dismiss(): Promise<void>;
 }
 
-function isOffer(x: unknown): x is Offer {
-  return typeof x === "object" && x !== null && typeof (x as Offer).key === "string" && typeof (x as Offer).company === "string" && typeof (x as Offer).title === "string";
-}
-
 export function createAppliedFlow(d: FlowDeps): AppliedFlow {
   const now = d.now ?? Date.now;
-  let shown: Offer | null = null;
+  let shown: { offer: Offer; token: string } | null = null;
   let marking = false;
   let asking = false;
   const dismissedAt = new Map<string, number>();
 
-  function present(o: Offer): void {
-    shown = o;
-    d.ui.offer(o);
+  function present(offer: Offer, token: string): void {
+    shown = { offer, token };
+    d.ui.offer(offer);
+  }
+
+  async function resume(): Promise<void> {
+    let r: unknown;
+    try { r = await d.send({ type: "appliedPending" }); } catch { return; }
+    const reply = typeof r === "object" && r !== null ? r as { offer?: unknown; token?: unknown } : {};
+    if (!isValidOffer(reply.offer) || !isValidOfferToken(reply.token)) return;
+    const parsed = parseOfferToken(reply.token);
+    if (!parsed || parsed.key !== reply.offer.key) return;
+    if (!shown && !marking) present(reply.offer, reply.token);
   }
 
   return {
@@ -452,46 +575,72 @@ export function createAppliedFlow(d: FlowDeps): AppliedFlow {
       let r: unknown;
       try { r = await d.send({ type: "appliedSignal", url }); } catch { return; } finally { asking = false; }
       // An unreachable app, an untracked page and an ambiguous one are all silent: this is a convenience, not a gate.
-      const reply = typeof r === "object" && r !== null ? r as { offer?: unknown; shownInTop?: unknown } : {};
-      if (!isOffer(reply.offer)) return;
+      const reply = typeof r === "object" && r !== null ? r as { offer?: unknown; token?: unknown; shownInTop?: unknown } : {};
+      if (!isValidOffer(reply.offer) || !isValidOfferToken(reply.token)) return;
+      const parsed = parseOfferToken(reply.token);
+      if (!parsed || parsed.key !== reply.offer.key) return;
       // A form in a frame: the top frame already shows the question, so it is not asked twice.
       if (reply.shownInTop === true) return;
       const t = dismissedAt.get(reply.offer.key);
       if (t !== undefined && now() - t < DISMISS_QUIET_MS) return;
-      if (shown?.key !== reply.offer.key) present(reply.offer);
+      if (shown?.offer.key === reply.offer.key) {
+        shown = { offer: reply.offer, token: reply.token };
+      } else {
+        present(reply.offer, reply.token);
+      }
     },
-    async resume() {
-      let r: unknown;
-      try { r = await d.send({ type: "appliedPending" }); } catch { return; }
-      const offer = typeof r === "object" && r !== null ? (r as { offer?: unknown }).offer : null;
-      if (isOffer(offer) && !shown) present(offer);
+    resume,
+    show(offer, token) {
+      if (marking) return false;
+      if (!isValidOffer(offer) || !isValidOfferToken(token)) return false;
+      const next = parseOfferToken(token);
+      if (!next || next.key !== offer.key) return false;
+      if (shown?.token === token) return true;
+      const cur = shown ? parseOfferToken(shown.token) : null;
+      if (cur && next.rev < cur.rev) return false;
+      present(offer, token);
+      return true;
+    },
+    clear(token) {
+      if (marking || !shown || shown.token !== token) return false;
+      shown = null;
+      d.ui.hide();
+      return true;
     },
     async accept() {
-      const offer = shown;
-      if (!offer || marking) return;
+      const current = shown;
+      if (!current || marking) return;
       marking = true;
-      d.ui.working(offer);
+      d.ui.working(current.offer);
+      let refresh = false;
       try {
         let r: unknown;
-        try { r = await d.send({ type: "appliedMark" }); } catch { r = { error: "the Vani Apply Mac app isn't reachable" }; }
+        try { r = await d.send({ type: "appliedMark", token: current.token, key: current.offer.key }); } catch {
+          r = { error: "the Vani Apply Mac app isn't reachable" };
+        }
         const o = typeof r === "object" && r !== null ? r as Record<string, unknown> : {};
         if (o.ok === true) {
           shown = null;
-          d.ui.done(offer);
+          d.ui.done(current.offer);
+        } else if (o.code === "stale_offer" || o.code === "no_offer") {
+          shown = null;
+          d.ui.hide();
+          refresh = true;
         } else {
-          d.ui.failed(offer, typeof o.error === "string" ? o.error : "could not mark the job");
+          d.ui.failed(current.offer, typeof o.error === "string" ? o.error : "could not mark the job");
         }
       } finally {
         marking = false;
       }
+      if (refresh) await resume();
     },
     async dismiss() {
-      const offer = shown;
-      if (!offer || marking) return;
+      const current = shown;
+      if (!current || marking) return;
       shown = null;
-      dismissedAt.set(offer.key, now());
+      dismissedAt.set(current.offer.key, now());
       d.ui.hide();
-      try { await d.send({ type: "appliedDismiss" }); } catch { /* the offer expires by itself */ }
+      try { await d.send({ type: "appliedDismiss", token: current.token, key: current.offer.key }); } catch { /* the offer expires by itself */ }
     },
   };
 }

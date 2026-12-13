@@ -18,6 +18,7 @@ import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 import { validBudget } from "./nativewait";
+import { MAX_OFFER_KEY, type Offer, isValidOffer, isValidOfferToken, parseOfferToken } from "./applied";
 
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
 type ContactsMessage =
@@ -61,8 +62,8 @@ export type PageToBackground =
   // is on the sender's own origin (pageSentURL: a single-page board pushes new URLs the browser's sender.url never shows), else the sender URL; keeps the offer for the sender's tab, and marks only on appliedMark.
   | { type: "appliedSignal"; url?: string }
   | { type: "appliedPending" }
-  | { type: "appliedMark" }
-  | { type: "appliedDismiss" }
+  | { type: "appliedMark"; token: string; key?: string }
+  | { type: "appliedDismiss"; token: string; key?: string }
   /** Vani's own jobs row for the sender's page (jobrow.ts), asked of the Mac app; `{ row: null }` when there is none. */
   | { type: "jobRow"; url?: string }
   /** The posting key Vani tracks the sender's page under (jobFind), to build a resume for that job; `{ key: null }` when none. */
@@ -121,8 +122,8 @@ export type ExtensionToBackground =
   // tracked page offers the same question, on any host).
   | { type: "appliedSignal"; url: string; tabId?: number }
   | { type: "appliedPending"; tabId?: number }
-  | { type: "appliedMark"; tabId?: number }
-  | { type: "appliedDismiss"; tabId?: number }
+  | { type: "appliedMark"; token: string; key?: string; tabId?: number }
+  | { type: "appliedDismiss"; token: string; key?: string; tabId?: number }
   /** The registered frames of a tab; the popup names the active tab. */
   | { type: "frames"; tabId?: number }
   | { type: "ingestJobs"; page: IngestPage; saveSearch: boolean; jobs: IngestJob[] }
@@ -161,8 +162,10 @@ export type ToContent =
   | { type: "checkConfirm" }
   | { type: "capture" }
   | { type: "clearMarks" }
-  /** To the top frame only: a form in a frame found a job to ask about, so show the question here. */
-  | { type: "appliedShow" }
+  /** To the top frame only: a form in a frame found a job to ask about, so show that exact offer here. */
+  | { type: "appliedShow"; offer: Offer; token: string }
+  /** To the top frame only: the popup marked or dismissed this offer, so hide any matching card. */
+  | { type: "appliedClear"; token: string }
   /** Live scrape jobs on the current page */
   | { type: "scrapeJobs" }
   /** Capture full JDs, crawl, stop, or inspect active crawl status from the top frame */
@@ -212,6 +215,12 @@ export function similarMessage(m: Record<string, unknown>): boolean {
 }
 const optBudget = (x: unknown) => x === undefined || validBudget(x);
 const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= MAX_ATTEMPT);
+const appliedAction = (m: Record<string, unknown>) => {
+  if (!optTabId(m)) return false;
+  const parsed = parseOfferToken(m.token);
+  if (!parsed) return false;
+  return m.key === undefined || (typeof m.key === "string" && m.key.length > 0 && m.key.length <= MAX_OFFER_KEY && m.key === parsed.key);
+};
 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
 export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, unknown>) => boolean } = {
@@ -237,8 +246,8 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   appliedPending: optTabId,
   jobRow: () => true,
   jobKey: () => true,
-  appliedMark: optTabId,
-  appliedDismiss: optTabId,
+  appliedMark: appliedAction,
+  appliedDismiss: appliedAction,
   bootContent: () => true,
   frameReady: () => true,
   frames: optTabId,
@@ -463,7 +472,8 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   checkConfirm: () => true,
   capture: () => true,
   clearMarks: () => true,
-  appliedShow: () => true,
+  appliedShow: m => isValidOffer(m.offer) && isValidOfferToken(m.token) && parseOfferToken(m.token)?.key === m.offer.key,
+  appliedClear: m => isValidOfferToken(m.token),
   scrapeJobs: () => true,
   crawlToVani: m => typeof m.saveSearch === "boolean" &&
     (m.mode === "page" || m.mode === "all" || m.mode === "stop" || m.mode === "status") &&

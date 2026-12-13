@@ -82,7 +82,8 @@ describe("one jobFind per page", () => {
     expect(row1).toEqual(row2);
     expect(key).toEqual({ key: "gh:acme:1" });
     expect(key2).toEqual(key);
-    expect(signal).toMatchObject({ offer: { key: "gh:acme:1" } });
+    // Two concurrent appliedSignal calls for the same tab share one jobFind; the later rev supersedes the earlier one.
+    expect(signal).toEqual({ offer: null });
     expect(popupSignal).toMatchObject({ offer: { key: "gh:acme:1" } });
   });
 
@@ -163,10 +164,10 @@ describe("a person's own action", () => {
 
   test("marking applied is sent as asked, and the row read after it is a new lookup", async () => {
     nativeReply = m => (m.op === "jobMark" ? { ok: true, key: m.key, mark: "applied" } : TRACKED);
-    await ask({ type: "appliedSignal", url: PAGE });
+    const sig = await ask({ type: "appliedSignal", url: PAGE }) as { token: string };
     await ask({ type: "jobRow", url: PAGE }); // kept
     expect(lookups().length).toBe(1);
-    expect(await ask({ type: "appliedMark" })).toMatchObject({ ok: true });
+    expect(await ask({ type: "appliedMark", token: sig.token, key: "gh:acme:1" })).toMatchObject({ ok: true });
     expect(nativeSent.filter(m => m.op === "jobMark")).toEqual([{ op: "jobMark", key: "gh:acme:1" }]);
     await ask({ type: "jobRow", url: PAGE });
     expect(lookups().length).toBe(2);
@@ -174,8 +175,8 @@ describe("a person's own action", () => {
 
   test("a refused mark also drops what was kept: the host's state is not known", async () => {
     nativeReply = m => (m.op === "jobMark" ? { error: "jobs: no posting", code: "jobs" } : TRACKED);
-    await ask({ type: "appliedSignal", url: PAGE });
-    await ask({ type: "appliedMark" });
+    const sig = await ask({ type: "appliedSignal", url: PAGE }) as { token: string };
+    await ask({ type: "appliedMark", token: sig.token, key: "gh:acme:1" });
     await ask({ type: "jobRow", url: PAGE });
     expect(lookups().length).toBe(2);
   });

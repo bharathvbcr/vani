@@ -1249,18 +1249,23 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
   const yes = $("#applied-yes") as HTMLButtonElement;
   const no = $("#applied-no") as HTMLButtonElement;
   row.hidden = true;
-  let offer = (await bg<{ offer?: Offer | null }>({ type: "appliedPending", tabId }).catch(() => undefined))?.offer ?? null;
+  let pending = await bg<{ offer?: Offer | null; token?: string }>({ type: "appliedPending", tabId }).catch(() => undefined);
   if (closed || seq !== rescanSeq) return;
-  if (!offer && url) {
-    const r = await bg<{ offer?: Offer | null }>({ type: "appliedSignal", url, tabId }).catch(() => undefined);
+  let offer = pending?.offer ?? null;
+  let token = typeof pending?.token === "string" ? pending.token : "";
+  if ((!offer || !token) && url) {
+    const r = await bg<{ offer?: Offer | null; token?: string }>({ type: "appliedSignal", url, tabId }).catch(() => undefined);
     if (closed || seq !== rescanSeq) return;
     offer = r?.offer ?? null;
+    token = typeof r?.token === "string" ? r.token : "";
   }
-  if (!offer) {
+  if (!offer || !token) {
     row.hidden = true;
     return;
   }
-  const subject = offerSubject(offer);
+  const activeOffer = offer;
+  const activeToken = token;
+  const subject = offerSubject(activeOffer);
   text.textContent = `Tracked job on this page: ${subject}.`;
   yes.hidden = no.hidden = false;
   yes.disabled = no.disabled = false;
@@ -1268,13 +1273,19 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
   yes.onclick = async () => {
     if (closed || seq !== rescanSeq) return;
     yes.disabled = no.disabled = true;
-    const r: { ok?: boolean; error?: string } | undefined = await bg<{ ok?: boolean; error?: string }>({ type: "appliedMark", tabId })
-      .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+    const r: { ok?: boolean; error?: string; code?: string } | undefined = await bg<{ ok?: boolean; error?: string; code?: string }>({
+      type: "appliedMark",
+      tabId,
+      token: activeToken,
+      key: activeOffer.key,
+    }).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
     if (closed || seq !== rescanSeq) return;
     if (r?.ok) {
       text.textContent = `Marked ${subject} as Applied.`;
       yes.hidden = no.hidden = true;
       toast(`Marked ${subject} as Applied!`);
+    } else if (r?.code === "stale_offer" || r?.code === "no_offer") {
+      await appliedRow(tabId, url, seq);
     } else {
       text.textContent = `Could not mark it Applied: ${r?.error ?? "no reply"}`;
       yes.disabled = no.disabled = false;
@@ -1282,8 +1293,17 @@ async function appliedRow(tabId: number, url: string | undefined, seq: number): 
   };
   no.onclick = async () => {
     if (closed || seq !== rescanSeq) return;
-    await bg({ type: "appliedDismiss", tabId }).catch(() => undefined);
+    const r = await bg<{ ok?: boolean; code?: string }>({
+      type: "appliedDismiss",
+      tabId,
+      token: activeToken,
+      key: activeOffer.key,
+    }).catch(() => undefined);
     if (closed || seq !== rescanSeq) return;
+    if (r?.code === "stale_offer") {
+      await appliedRow(tabId, url, seq);
+      return;
+    }
     row.hidden = true;
   };
 }

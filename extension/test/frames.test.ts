@@ -586,14 +586,26 @@ describe("content script replies", () => {
     expect(await ask(subframe(), { type: "resumeNoted", name: "Resume_Acme.pdf" })).toEqual({ async: false, replies: [{ shown: false }] });
   });
 
-  test("appliedShow: a sub-frame says it cannot show the question, the top frame answers after showing it", async () => {
-    expect(await ask(subframe(), { type: "appliedShow" })).toEqual({ async: false, replies: [{ shown: false }] });
-    let shown = 0;
-    const top = subframe({ appliedShow: async () => { shown++; } });
-    expect(await ask(top, { type: "appliedShow" })).toEqual({ async: true, replies: [{ shown: true }] });
-    expect(shown).toBe(1);
+  test("appliedShow: a sub-frame says it cannot show the question, the top frame returns true or false from its handler", async () => {
+    const offer = { key: "gh:acme:1", company: "Acme", title: "Inference Engineer" };
+    const msg = { type: "appliedShow", offer, token: "1:gh:acme:1" };
+    expect(await ask(subframe(), msg)).toEqual({ async: false, replies: [{ shown: false }] });
+    let seen: unknown[] = [];
+    const top = subframe({ appliedShow: (o, t) => { seen = [o, t]; return true; } });
+    expect(await ask(top, msg)).toEqual({ async: true, replies: [{ shown: true }] });
+    expect(seen).toEqual([offer, "1:gh:acme:1"]);
+    const busy = subframe({ appliedShow: () => false });
+    expect(await ask(busy, msg)).toEqual({ async: true, replies: [{ shown: false }] });
     const broken = subframe({ appliedShow: async () => { throw new Error("x"); } });
-    expect(await ask(broken, { type: "appliedShow" })).toEqual({ async: true, replies: [{ shown: false }] });
+    expect(await ask(broken, msg)).toEqual({ async: true, replies: [{ shown: false }] });
+  });
+
+  test("appliedClear: a sub-frame returns false, the top frame clears matching tokens", async () => {
+    const msg = { type: "appliedClear", token: "1:gh:acme:1" };
+    expect(await ask(subframe(), msg)).toEqual({ async: false, replies: [{ cleared: false }] });
+    const top = subframe({ appliedClear: t => t === "1:gh:acme:1" });
+    expect(await ask(top, msg)).toEqual({ async: true, replies: [{ cleared: true }] });
+    expect(await ask(top, { type: "appliedClear", token: "2:gh:acme:2" })).toEqual({ async: true, replies: [{ cleared: false }] });
   });
 
   test("attachResume passes resume details through to the sub-frame handler", async () => {

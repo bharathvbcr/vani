@@ -22,7 +22,7 @@ import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MA
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
-import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
+import { type Offer, type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
 import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
@@ -533,7 +533,7 @@ async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<
     const r = await applied.signal(tabId, raw, { fresh: true });
     if ("offer" in r && r.offer) {
       void badge(tabId, true);
-      const shownInTop = await askTopToShow(tabId);
+      const shownInTop = await askTopToShow(tabId, r.offer, r.token);
       return { shownInTop };
     }
     if ("error" in r) break;
@@ -1083,14 +1083,26 @@ async function badge(tabId: number | undefined, show: boolean, text = "✓?", co
   } catch { /* the tab is gone */ }
 }
 
-/** Ask the top frame to show the question for a form that is in a frame. False when it cannot (no script there). */
-async function askTopToShow(tabId: number): Promise<boolean> {
+/** Ask the top frame to show the exact offer for a form that is in a frame. False when it cannot (no script there or busy). */
+async function askTopToShow(tabId: number, offer: Offer, token: string): Promise<boolean> {
   try {
-    const r = await chrome.tabs.sendMessage<{ shown?: boolean } | undefined>(tabId, { type: "appliedShow" } satisfies ToContent, { frameId: 0 });
+    const r = await chrome.tabs.sendMessage<{ shown?: boolean } | undefined>(
+      tabId,
+      { type: "appliedShow", offer, token } satisfies ToContent,
+      { frameId: 0 },
+    );
     return r?.shown === true;
   } catch {
     return false;
   }
+}
+
+/** Tell the top frame to hide its Applied card when the popup marked or dismissed that offer. */
+async function clearTopApplied(tabId: number | undefined, token: string): Promise<void> {
+  if (tabId === undefined) return;
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: "appliedClear", token } satisfies ToContent, { frameId: 0 });
+  } catch { /* no top-frame script or tab is gone */ }
 }
 
 // Navigation clears a tab's badge; put it back while the question waits, and forget a closed tab's.
@@ -1424,12 +1436,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if ("offer" in r && r.offer === null && subframe && ctx.tabURL) r = await applied.signal(tabId, ctx.tabURL, { fresh });
       if ("offer" in r && r.offer && tabId !== undefined) {
         if (isPageKind(ctx.kind)) void badge(tabId, true); // the popup is open: no need to flag the button
-        if (subframe) r = { ...r, shownInTop: await askTopToShow(tabId) };
+        if (subframe) r = { ...r, shownInTop: await askTopToShow(tabId, r.offer, r.token) };
       }
       return r;
     }
-    case "appliedPending":
-      return { offer: await applied.pending(ctx.tabId) };
+    case "appliedPending": {
+      const p = await applied.pending(ctx.tabId);
+      return p ? { offer: p.offer, token: p.token } : { offer: null };
+    }
     case "jobRow": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
@@ -1444,15 +1458,21 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "appliedMark": {
       const tabId = ctx.tabId;
-      const r = await applied.mark(tabId);
-      if ("ok" in r) void badge(tabId, false);
+      const r = await applied.mark(tabId, msg.token, msg.key);
+      if ("ok" in r) {
+        void badge(tabId, false);
+        if (!isPageKind(ctx.kind)) void clearTopApplied(tabId, msg.token);
+      }
       return r;
     }
     case "appliedDismiss": {
       const tabId = ctx.tabId;
-      await applied.dismiss(tabId);
-      void badge(tabId, false);
-      return { ok: true };
+      const r = await applied.dismiss(tabId, msg.token, msg.key);
+      if ("ok" in r) {
+        void badge(tabId, false);
+        if (!isPageKind(ctx.kind)) void clearTopApplied(tabId, msg.token);
+      }
+      return r;
     }
     case "replaceBank": {
       const { bank, droppedSecret } = parseBank(msg.json); // throws on a malformed file

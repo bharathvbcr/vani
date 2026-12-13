@@ -2883,7 +2883,8 @@ if (!window.__vaniApply && !coveredByParent()) {
     },
     capture: () => capture("saved"),
     clearMarks: () => clearMarks(document),
-    appliedShow: window.top === window ? () => flow.resume() : null,
+    appliedShow: window.top === window ? (offer, token) => flow.show(offer, token) : null,
+    appliedClear: window.top === window ? token => flow.clear(token) : null,
     scrapeJobs: () => scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref()),
     crawlToVani: async (saveSearch, mode, urls) => {
       if (window.top !== window) return { ok: false, error: "not top frame" };
