@@ -104,37 +104,110 @@ public final class ResumeStore: @unchecked Sendable {
 
     // MARK: - Operations
 
-    /// Bind data (a checked PDF) to the job page key. Replaces an earlier binding for the same job.
+    /// Canonical storage key for a job page URL (or `raw` unchanged if not a normalizable http(s) URL).
+    private static func canonicalKey(_ raw: String) -> String {
+        ResumePageKey.postingKey(raw) ?? raw
+    }
+
+    /// Legacy route-specific keys in `index` that fold to `canonical` (for example an earlier Workday
+    /// `/site/job/Location/Slug` or `/apply` entry). Shared `legacyPostingKey` entries without Workday
+    /// ID segments fold to themselves rather than `canonical`, so they are never returned here.
+    private static func routeLegacyKeys(for canonical: String, in index: Index) -> [String] {
+        index.entries.keys.filter { $0 != canonical && ResumePageKey.postingKey($0) == canonical }
+    }
+
+    /// Pick the newest matching entry from `keys` (matching `catalog()`'s deterministic ordering).
+    private static func newestEntry(among keys: [String], in index: Index) -> Entry? {
+        let pairs = keys.compactMap { k -> (key: String, entry: Entry)? in
+            guard let e = index.entries[k] else { return nil }
+            return (k, e)
+        }
+        return pairs.min { a, b in
+            a.entry.pickedAt == b.entry.pickedAt ? a.key < b.key : a.entry.pickedAt > b.entry.pickedAt
+        }?.entry
+    }
+
+    /// Resolve a binding for `raw` (a raw URL or a folded posting key), preferring the canonical
+    /// posting key, then shared `legacyPostingKey` fallbacks, then legacy route-specific keys that
+    /// fold to the same posting, and finally the read-only `oldSwiftPostingKey`.
+    private static func resolveEntry(for raw: String, in index: Index) -> Entry? {
+        let canonical = canonicalKey(raw)
+        if let exact = index.entries[canonical] { return exact }
+
+        // Shared main-era key (before Workday ID segments / job-naming query params were kept).
+        let legacyFromRaw = ResumePageKey.legacyPostingKey(raw)
+        let legacyFromCanon = ResumePageKey.legacyPostingKey(canonical)
+        for legacy in [legacyFromRaw, legacyFromCanon] {
+            if let legacy, legacy != canonical, let hit = index.entries[legacy] { return hit }
+        }
+        if let legacyFromCanon, legacyFromCanon != canonical {
+            let escapedLegacy = index.entries.keys.filter {
+                $0 != canonical && ResumePageKey.postingKey($0) == legacyFromCanon
+            }
+            if let hit = newestEntry(among: escapedLegacy, in: index) { return hit }
+        }
+
+        // Legacy route-specific keys for this exact posting (exact route first, then any route folding to canonical).
+        if raw != canonical, let hit = index.entries[raw] { return hit }
+        if let page = ResumePageKey.pageKey(raw), page != canonical, page != raw, let hit = index.entries[page] {
+            return hit
+        }
+        let routeKeys = routeLegacyKeys(for: canonical, in: index)
+        if let hit = newestEntry(among: routeKeys, in: index) { return hit }
+
+        // Read-only fallback for keys written by the pre-44a2e9fb Swift normalizer.
+        for oldSwift in [ResumePageKey.oldSwiftPostingKey(raw), ResumePageKey.oldSwiftPostingKey(canonical)] {
+            if let oldSwift, oldSwift != canonical, let hit = index.entries[oldSwift] { return hit }
+        }
+        return nil
+    }
+
+    /// Bind data (a checked PDF) to the job page's canonical posting key. Replaces an earlier binding
+    /// for the same job and retires any matching legacy route-specific keys without consuming an extra
+    /// slot toward `maxEntries`. Shared `legacyPostingKey` entries are left untouched.
     @discardableResult
     public func put(key: String, name: String, data: Data) throws -> Entry {
         guard data.count <= Self.maxBytes else { throw Failure("too_large", "the resume is over \(Self.maxBytes / 1024) KB") }
         guard !data.isEmpty, Self.isPDF(data) else { throw Failure("bad_request", "the resume is not a PDF") }
+        let targetKey = Self.canonicalKey(key)
         return try withLock(exclusive: true) {
             var index = try readIndex()
-            if index.entries[key] == nil && index.entries.count >= Self.maxEntries {
+            let retiredKeys = Self.routeLegacyKeys(for: targetKey, in: index)
+            let projectedCount = index.entries.count - retiredKeys.count + (index.entries[targetKey] == nil ? 1 : 0)
+            if projectedCount > Self.maxEntries {
                 throw Failure("full", "\(Self.maxEntries) jobs already have a resume; remove one first")
             }
             let sha = Self.hex(data)
             let file = "\(sha).pdf"
             try write(data, to: directory.appendingPathComponent(file), what: "the resume")
-            let old = index.entries[key]
+            var oldFiles: [String] = []
+            if let old = index.entries[targetKey], old.file != file { oldFiles.append(old.file) }
+            for legacyKey in retiredKeys {
+                if let old = index.entries.removeValue(forKey: legacyKey), old.file != file {
+                    oldFiles.append(old.file)
+                }
+            }
             let entry = Entry(file: file, name: name, bytes: data.count, sha256: sha, pickedAt: isoNow())
-            index.entries[key] = entry
+            index.entries[targetKey] = entry
             try writeIndex(index)
-            if let old, old.file != file { removeIfUnused(old.file, index) }
+            for oldFile in Set(oldFiles) { removeIfUnused(oldFile, index) }
             return entry
         }
     }
 
     /// The binding for key, without the bytes; nil when nothing is bound.
     public func info(key: String) throws -> Entry? {
-        try withLock(exclusive: false) { try readIndex().entries[key] }
+        try withLock(exclusive: false) {
+            let index = try readIndex()
+            return Self.resolveEntry(for: key, in: index)
+        }
     }
 
     /// The binding and the PDF, read and checked; nil when nothing is bound.
     public func get(key: String) throws -> (entry: Entry, data: Data)? {
         try withLock(exclusive: false) {
-            guard let entry = try readIndex().entries[key] else { return nil }
+            let index = try readIndex()
+            guard let entry = Self.resolveEntry(for: key, in: index) else { return nil }
             guard Self.isStoredFileName(entry.file) else { throw Failure("unreadable", "the resume index is damaged") }
             let url = directory.appendingPathComponent(entry.file)
             guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber else {
@@ -172,11 +245,18 @@ public final class ResumeStore: @unchecked Sendable {
         for raw in urls {
             guard let post = ResumePageKey.postingKey(raw) else { continue }
             var keys = [post]
-            for old in [ResumePageKey.legacyPostingKey(raw), ResumePageKey.pageKey(raw), ResumePageKey.oldSwiftPostingKey(raw)] {
+            for old in [ResumePageKey.legacyPostingKey(raw), ResumePageKey.pageKey(raw)] {
                 if let old, !keys.contains(old) { keys.append(old) }
             }
             for key in keys {
                 if let hit = listed.first(where: { $0.key == key }) { return hit }
+            }
+            if let hit = listed.first(where: { ResumePageKey.postingKey($0.key) == post }) {
+                return hit
+            }
+            if let oldSwift = ResumePageKey.oldSwiftPostingKey(raw),
+               let hit = listed.first(where: { $0.key == oldSwift }) {
+                return hit
             }
         }
         return nil
@@ -241,14 +321,26 @@ public final class ResumeStore: @unchecked Sendable {
         }
     }
 
-    /// Unbind key. True when something was bound.
+    /// Unbind key and retire any matching legacy route-specific keys for the same posting.
+    /// Shared `legacyPostingKey` entries are left untouched unless `key` names that shared key directly.
+    /// True when at least one binding was removed.
     @discardableResult
     public func delete(key: String) throws -> Bool {
-        try withLock(exclusive: true) {
+        let targetKey = Self.canonicalKey(key)
+        return try withLock(exclusive: true) {
             var index = try readIndex()
-            guard let old = index.entries.removeValue(forKey: key) else { return false }
+            var toRemove = Self.routeLegacyKeys(for: targetKey, in: index)
+            if index.entries[targetKey] != nil { toRemove.append(targetKey) }
+            if key != targetKey, index.entries[key] != nil, !toRemove.contains(key) { toRemove.append(key) }
+            guard !toRemove.isEmpty else { return false }
+            var removedFiles: [String] = []
+            for k in toRemove {
+                if let old = index.entries.removeValue(forKey: k) {
+                    removedFiles.append(old.file)
+                }
+            }
             try writeIndex(index)
-            removeIfUnused(old.file, index)
+            for file in Set(removedFiles) { removeIfUnused(file, index) }
             return true
         }
     }

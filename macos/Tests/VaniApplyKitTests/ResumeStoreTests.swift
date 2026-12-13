@@ -472,4 +472,157 @@ final class ResumeStoreTests: XCTestCase {
         let decoded = try JSONSerialization.jsonObject(with: framed.dropFirst(4)) as? [String: Any]
         XCTAssertEqual(decoded?["found"] as? Bool, true)
     }
+
+    // MARK: - Workday key normalization and legacy route retirement
+
+    /// Seed an index.json v1 entry under an arbitrary legacy key directly on disk (simulating an
+    /// older app build before Workday routes folded to one canonical postingKey).
+    private func seedLegacyEntry(key: String, name: String, data: Data, pickedAt: String = "2026-06-01T12:00:00Z", in store: BankStore) throws {
+        let resumesDir = store.directory.appendingPathComponent("resumes", isDirectory: true)
+        try FileManager.default.createDirectory(at: resumesDir, withIntermediateDirectories: true)
+        let sha = ResumeStore.hex(data)
+        let file = "\(sha).pdf"
+        try data.write(to: resumesDir.appendingPathComponent(file), options: .atomic)
+        let indexURL = resumesDir.appendingPathComponent("index.json")
+        var entries: [String: [String: Any]] = [:]
+        if let existing = try? Data(contentsOf: indexURL),
+           let obj = try? JSONSerialization.jsonObject(with: existing) as? [String: Any],
+           let prev = obj["entries"] as? [String: [String: Any]] {
+            entries = prev
+        }
+        entries[key] = [
+            "file": file,
+            "name": name,
+            "bytes": data.count,
+            "sha256": sha,
+            "pickedAt": pickedAt,
+        ]
+        let payload: [String: Any] = ["version": 1, "entries": entries]
+        let encoded = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        try encoded.write(to: indexURL, options: .atomic)
+    }
+
+    private func rawIndexKeys(in store: BankStore) throws -> Set<String> {
+        let indexURL = store.directory.appendingPathComponent("resumes/index.json")
+        let data = try Data(contentsOf: indexURL)
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let entries = obj?["entries"] as? [String: Any] ?? [:]
+        return Set(entries.keys)
+    }
+
+    func testLegacyWorkdayRouteEntryResolvesAndRetiresWithFoldedOrRawKey() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+        let w = "https://utaustin.wd1.myworkdayjobs.com"
+        let legacyDirect = "\(w)/UTstaff/job/AUSTIN-TX/FDE_R_1"
+        let rawApply = "\(w)/en-US/UTstaff/job/AUSTIN%2C-TX/FDE_R_1/apply/applyManually"
+        let folded = "\(w)/UTstaff/job/FDE_R_1"
+        let oldBytes = pdf(fill: 0x41)
+        let newBytes = pdf(fill: 0x42)
+
+        try seedLegacyEntry(key: legacyDirect, name: "Resume_Legacy.pdf", data: oldBytes, in: store)
+
+        // Folded key and another raw Workday route both resolve via info, get, and resumeOpen (Chrome & Safari).
+        XCTAssertEqual(try resumes.info(key: folded)?.name, "Resume_Legacy.pdf")
+        XCTAssertEqual(try resumes.info(key: rawApply)?.name, "Resume_Legacy.pdf")
+        XCTAssertEqual(try resumes.get(key: folded)?.data, oldBytes)
+        XCTAssertEqual(try resumes.get(key: rawApply)?.data, oldBytes)
+
+        for source: Source in [.chrome, .safari] {
+            let opened = URLLog()
+            let openReply = NativeProtocol.handle(["op": "resumeOpen", "key": folded], store: store, source: source, openResume: {
+                opened.urls.append($0)
+                return true
+            })
+            XCTAssertEqual(openReply["ok"] as? Bool, true, "\(source): \(openReply)")
+            XCTAssertEqual(openReply["name"] as? String, "Resume_Legacy.pdf")
+            XCTAssertEqual(opened.urls.count, 1)
+        }
+
+        // ResumeStore.match also recovers the legacy route entry from a folded key or different route.
+        let listed = try resumes.catalog()
+        XCTAssertEqual(ResumeStore.match(urls: [folded], listed: listed)?.name, "Resume_Legacy.pdf")
+        XCTAssertEqual(ResumeStore.match(urls: [rawApply], listed: listed)?.name, "Resume_Legacy.pdf")
+
+        // Replacing with a folded key stores under canonical key and retires the legacy route key + unused PDF.
+        _ = try resumes.put(key: folded, name: "Resume_New.pdf", data: newBytes)
+        XCTAssertEqual(try rawIndexKeys(in: store), [folded])
+        XCTAssertEqual(try resumes.get(key: rawApply)?.data, newBytes)
+        let pdfFilesAfterPut = try FileManager.default.contentsOfDirectory(atPath: resumes.directory.path).filter { $0.hasSuffix(".pdf") }
+        XCTAssertEqual(pdfFilesAfterPut, ["\(ResumeStore.hex(newBytes)).pdf"])
+
+        // Deleting a legacy route entry using a folded key removes it completely.
+        let store2 = BankStore(directory: try tempDir(self))
+        let resumes2 = ResumeStore(directory: store2.directory.appendingPathComponent("resumes", isDirectory: true))
+        try seedLegacyEntry(key: legacyDirect, name: "Resume_Legacy.pdf", data: oldBytes, in: store2)
+        XCTAssertEqual(try resumes2.delete(key: folded), true)
+        XCTAssertEqual(try rawIndexKeys(in: store2), [])
+        XCTAssertNil(try resumes2.info(key: folded))
+        XCTAssertNil(try resumes2.info(key: legacyDirect))
+
+        // Deleting a legacy route entry using a different raw Workday route also removes it completely.
+        let store3 = BankStore(directory: try tempDir(self))
+        let resumes3 = ResumeStore(directory: store3.directory.appendingPathComponent("resumes", isDirectory: true))
+        try seedLegacyEntry(key: legacyDirect, name: "Resume_Legacy.pdf", data: oldBytes, in: store3)
+        XCTAssertEqual(try resumes3.delete(key: rawApply), true)
+        XCTAssertEqual(try rawIndexKeys(in: store3), [])
+    }
+
+    func testPutReplacingLegacyWorkdayEntryDoesNotConsumeExtraSlotAtMaxEntries() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+        let w = "https://utaustin.wd1.myworkdayjobs.com"
+        let legacyDirect = "\(w)/UTstaff/job/AUSTIN-TX/FDE_R_1"
+        let folded = "\(w)/UTstaff/job/FDE_R_1"
+        let filler = pdf(fill: 0x41)
+
+        try seedLegacyEntry(key: legacyDirect, name: "Resume_Legacy.pdf", data: filler, in: store)
+        for i in 0..<(ResumeStore.maxEntries - 1) {
+            _ = try resumes.put(key: "https://boards.greenhouse.io/acme/jobs/\(i)", name: "Resume_\(i).pdf", data: filler)
+        }
+        XCTAssertEqual(try rawIndexKeys(in: store).count, ResumeStore.maxEntries)
+
+        // Replacing the legacy Workday entry via its folded key succeeds at maxEntries without consuming an extra slot.
+        let replacement = pdf(fill: 0x42)
+        let entry = try resumes.put(key: folded, name: "Resume_Replaced.pdf", data: replacement)
+        XCTAssertEqual(entry.name, "Resume_Replaced.pdf")
+        let keys = try rawIndexKeys(in: store)
+        XCTAssertEqual(keys.count, ResumeStore.maxEntries)
+        XCTAssertTrue(keys.contains(folded))
+        XCTAssertFalse(keys.contains(legacyDirect))
+    }
+
+    func testPutAndDeleteKeepSharedLegacyPostingKeySafeForOtherRequisitions() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+        let w = "https://acme.wd5.myworkdayjobs.com"
+        let sharedLegacy = "\(w)/careers/job/Engineer"
+        let req1Raw = "\(w)/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply/applyManually"
+        let req1Folded = "\(w)/careers/job/JR-1001/Engineer"
+        let req2Folded = "\(w)/careers/job/JR-2002/Engineer"
+        let sharedBytes = pdf(fill: 0x41)
+        let req1Bytes = pdf(fill: 0x42)
+
+        try seedLegacyEntry(key: sharedLegacy, name: "Resume_Shared.pdf", data: sharedBytes, in: store)
+
+        // Both requisitions initially read the shared legacyPostingKey fallback.
+        XCTAssertEqual(try resumes.info(key: req1Folded)?.name, "Resume_Shared.pdf")
+        XCTAssertEqual(try resumes.get(key: req1Raw)?.data, sharedBytes)
+        XCTAssertEqual(try resumes.info(key: req2Folded)?.name, "Resume_Shared.pdf")
+
+        // Put for JR-1001 stores under JR-1001's canonical key and leaves the shared legacyPostingKey intact.
+        _ = try resumes.put(key: req1Raw, name: "Resume_Req1.pdf", data: req1Bytes)
+        XCTAssertEqual(try rawIndexKeys(in: store), [sharedLegacy, req1Folded])
+        XCTAssertEqual(try resumes.get(key: req1Folded)?.data, req1Bytes)
+        XCTAssertEqual(try resumes.get(key: req2Folded)?.data, sharedBytes)
+
+        // Delete for JR-1001 removes JR-1001's binding while keeping the shared legacyPostingKey intact for JR-2002.
+        XCTAssertEqual(try resumes.delete(key: req1Folded), true)
+        XCTAssertEqual(try rawIndexKeys(in: store), [sharedLegacy])
+        XCTAssertEqual(try resumes.get(key: req2Folded)?.data, sharedBytes)
+
+        // Deleting the shared key directly removes it.
+        XCTAssertEqual(try resumes.delete(key: sharedLegacy), true)
+        XCTAssertEqual(try rawIndexKeys(in: store), [])
+    }
 }

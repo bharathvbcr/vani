@@ -436,7 +436,8 @@ public enum NativeProtocol {
                 guard let newest = try resumes.catalog().first else { return ["found": false] }
                 guard let (e, data) = try resumes.get(key: newest.key) else { return ["found": false] }
                 var entry = e
-                if newest.key != key {
+                let targetKey = ResumePageKey.postingKey(key) ?? key
+                if newest.key != targetKey {
                     entry = try ResumeBinding.bind(data: data, name: e.name, keys: [key], resumes: resumes, store: store, source: source).bound[0].entry
                 }
                 var out = described(entry)
