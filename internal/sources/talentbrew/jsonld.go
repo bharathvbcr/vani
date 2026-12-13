@@ -43,7 +43,7 @@ type ldJob struct {
 	DatePosted     string     `json:"datePosted"`
 	EmploymentType stringList `json:"employmentType"`
 	URL            string     `json:"url"`
-	JobLocation    []ldPlace  `json:"jobLocation"`
+	JobLocation    jsonld.PlaceList `json:"jobLocation"`
 	// JobLocationType is "TELECOMMUTE" on a remote job (Intuit).
 	JobLocationType string `json:"jobLocationType"`
 	Hiring          struct {
@@ -60,18 +60,31 @@ type ldJob struct {
 // for another job (the url a hostile page text could copy is still checked
 // here) is passed over; ok is false when none is left. Raw control characters
 // are read as spaces first (controlToSpace).
-func findJobPosting(page, host, company, id string) (ldJob, bool) {
-	for _, raw := range ldBlocks(page) {
-		var j ldJob
-		if err := jsonld.Decode(raw, &j); err != nil {
+func findJobPosting(page, host, company, id string) (ldJob, bool, error) {
+	var firstErr error
+	for _, block := range ldBlocks(page) {
+		cands, err := jsonld.JobPostingCandidates(block)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		if !isJobPosting(j.Type) || !sameJob(j.URL, host, company, id) {
-			continue
+		for _, raw := range cands {
+			var j ldJob
+			if err := json.Unmarshal(raw, &j); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if !sameJob(j.URL, host, company, id) {
+				continue
+			}
+			return j, true, nil
 		}
-		return j, true
 	}
-	return ldJob{}, false
+	return ldJob{}, false, firstErr
 }
 
 // sameJob reports whether raw is the address of job id of company on host.
@@ -132,14 +145,14 @@ func places(in []ldPlace) (loc string, remote bool) {
 	var parts []string
 	for _, p := range in {
 		a := p.Address
-		if line(a.Locality) == "" && line(a.Region) == "" && strings.EqualFold(line(a.Country), "remote") {
+		if line(a.Locality) == "" && line(a.Region) == "" && strings.EqualFold(line(string(a.Country)), "remote") {
 			remote = true
 			continue
 		}
 		if len(parts) == maxPlaces {
 			break
 		}
-		parts = append(parts, srcutil.JoinDistinct(", ", line(a.Locality), region(a.Region), line(a.Country)))
+		parts = append(parts, srcutil.JoinDistinct(", ", line(a.Locality), region(a.Region), line(string(a.Country))))
 	}
 	return srcutil.JoinDistinct("; ", parts...), remote
 }

@@ -481,3 +481,62 @@ func TestATSAndConstructor(t *testing.T) {
 		t.Fatal("NewWith without Stored")
 	}
 }
+
+func TestSchemaOrgVariations(t *testing.T) {
+	page := `<!DOCTYPE html><html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "Organization", "name": "Meta"},
+			{
+				"@type": "https://schema.org/JobPosting",
+				"title": "Research Scientist",
+				"description": "Advance AI systems.",
+				"responsibilities": "Publish papers&nbsp;Build prototypes",
+				"qualifications": "PhD in CS",
+				"datePosted": "2026-11-10T08:45:00",
+				"employmentType": "FULL_TIME",
+				"jobLocation": {"@type": "Place", "address": {"addressLocality": "Menlo Park", "addressRegion": "California", "addressCountry": {"@type": "Country", "name": "US"}}}
+			}
+		]
+	}</script></head><body></body></html>`
+	d := site(t, []string{fixtureID}, map[string]srctest.Reply{fixtureID: ok(page)})
+	s, _ := newBounded(t, d, nil)
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	wantDate := time.Date(2026, 11, 10, 8, 45, 0, 0, time.UTC)
+	if got[0].Location != "Menlo Park, California, US" || !got[0].PostedAt.Equal(wantDate) || !strings.Contains(got[0].Description, "Publish papers") {
+		t.Fatalf("posting = %+v", got[0])
+	}
+}
+
+func TestBadRowIsolationOnDecodeAndDateErrors(t *testing.T) {
+	ids := idsN(10)
+	badDate := ok(strings.Replace(fixture(t, "job.html"), `"datePosted":"2026-10-01T17:10:09-07:00"`, `"datePosted":"bad-date"`, 1))
+	badDecode := ok(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Broken","jobLocation":123}</script></head></html>`)
+
+	for name, reply := range map[string]srctest.Reply{
+		"bad date":       badDate,
+		"decode failure": badDecode,
+	} {
+		t.Run("isolates single "+name, func(t *testing.T) {
+			s, reps := newBounded(t, site(t, ids, map[string]srctest.Reply{ids[0]: reply}), nil)
+			var reported int
+			ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
+			got, err := s.List(ctx, board)
+			if err != nil || len(got) != 9 || reported != 1 || (*reps)[0].Bad != 1 {
+				t.Fatalf("got=%d reported=%d reps=%+v err=%v", len(got), reported, *reps, err)
+			}
+		})
+	}
+
+	t.Run("all fetched rows failing aborts board", func(t *testing.T) {
+		one := idsN(1)
+		s, _ := newBounded(t, site(t, one, map[string]srctest.Reply{one[0]: badDecode}), nil)
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {})
+		if _, err := s.List(ctx, board); err == nil {
+			t.Fatal("expected error when all fetched rows fail")
+		}
+	})
+}

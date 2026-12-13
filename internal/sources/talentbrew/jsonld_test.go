@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/sources/jsonld"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
 
@@ -20,9 +21,9 @@ func TestRawControlCharactersInTheBlockAreSpaces(t *testing.T) {
 		t.Fatal("fixture changed: no description to put a tab in")
 	}
 	page = strings.Replace(page, at, `"description": "<p>●`+"\t"+`Design`+"\n"+`The Applications`, 1)
-	j, ok := findJobPosting(page, "jobs.citi.com", "287", "102161084880")
-	if !ok {
-		t.Fatal("a JobPosting with a raw tab in its description was passed over")
+	j, ok, err := findJobPosting(page, "jobs.citi.com", "287", "102161084880")
+	if err != nil || !ok {
+		t.Fatalf("a JobPosting with a raw tab in its description was passed over: err=%v", err)
 	}
 	if !strings.Contains(j.Description, "● Design The Applications") {
 		t.Fatalf("description %.80q: the tab and newline should read as spaces", j.Description)
@@ -130,7 +131,7 @@ func TestPayLine(t *testing.T) {
 func TestPlaces(t *testing.T) {
 	p := func(loc, region, country string) ldPlace {
 		var x ldPlace
-		x.Address.Locality, x.Address.Region, x.Address.Country = loc, region, country
+		x.Address.Locality, x.Address.Region, x.Address.Country = loc, region, jsonld.Country(country)
 		return x
 	}
 	for name, tc := range map[string]struct {
@@ -243,5 +244,33 @@ func TestSlugText(t *testing.T) {
 	}
 	if got := slugText(strings.Repeat("word-", 400)); len(got) > 300 {
 		t.Errorf("slug text is %d bytes, over the title bound", len(got))
+	}
+}
+
+func TestSchemaOrgVariations(t *testing.T) {
+	loc := jobAt(board.Host, "27595", 9)
+	page := fmt.Sprintf(`<!doctype html><html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "Organization", "name": "Intuit"},
+			{
+				"@type": "https://www.schema.org/JobPosting",
+				"title": "Staff Engineer",
+				"description": "<p>Build products.</p>",
+				"datePosted": "2026-10-28T13:05:00",
+				"url": %q,
+				"hiringOrganization": {"@type": "Organization", "name": "Intuit"},
+				"jobLocation": {"@type": "Place", "address": {"addressLocality": "Mountain View", "addressRegion": "California", "addressCountry": {"@type": "Country", "name": "United States"}}}
+			}
+		]
+	}</script></head><body></body></html>`, loc)
+	d := siteDoer([]string{loc}, map[string]srctest.Reply{loc: ok(page)})
+	got, err := newSource(d).List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	wantDate := time.Date(2026, 10, 28, 13, 5, 0, 0, time.UTC)
+	if got[0].Location != "Mountain View, California, United States" || !got[0].PostedAt.Equal(wantDate) {
+		t.Fatalf("posting = %+v", got[0])
 	}
 }

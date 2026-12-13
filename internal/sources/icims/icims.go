@@ -426,8 +426,11 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if sentToSearchOrHome(tr.Final(), host) {
 		return posting.Posting{}, errDetailGone
 	}
-	jp, ok := findJobPosting(string(body))
+	jp, ok, err := findJobPosting(string(body))
 	if !ok {
+		if err != nil {
+			return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s: invalid JobPosting JSON-LD: %v", ErrShape, r.id, err))
+		}
 		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
 	}
 	return jp.toPosting(b, r, key, seen)
@@ -464,17 +467,28 @@ type jobPosting struct {
 	BaseSalary  json.RawMessage  `json:"baseSalary"`
 }
 
-func findJobPosting(doc string) (jobPosting, bool) {
+func findJobPosting(doc string) (jobPosting, bool, error) {
+	var firstErr error
 	for _, block := range jsonld.Blocks(doc) {
-		var jp jobPosting
-		if err := jsonld.Decode(block, &jp); err != nil {
+		cands, err := jsonld.JobPostingCandidates(block)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		if jsonld.IsJobPosting(jp.Type) {
-			return jp, true
+		for _, raw := range cands {
+			var jp jobPosting
+			if err := json.Unmarshal(raw, &jp); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			return jp, true, nil
 		}
 	}
-	return jobPosting{}, false
+	return jobPosting{}, false, firstErr
 }
 
 func (jp jobPosting) toPosting(b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
@@ -487,7 +501,7 @@ func (jp jobPosting) toPosting(b sources.Board, r row, key posting.Key, seen tim
 	}
 	postedAt, err := jsonld.ParseDate(strings.TrimSpace(jp.DatePosted))
 	if err != nil {
-		return posting.Posting{}, fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err))
 	}
 	loc := jsonld.Locations(jp.JobLocation, maxPlaces)
 	remote := strings.EqualFold(strings.TrimSpace(jp.JobLocationType), "TELECOMMUTE")

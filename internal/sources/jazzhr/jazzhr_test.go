@@ -228,3 +228,78 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 		t.Errorf("missing jsonld: err = %v, want ErrShape", err)
 	}
 }
+
+func TestSchemaOrgVariations(t *testing.T) {
+	page := `<!doctype html><html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "WebPage", "name": "Apply"},
+			{
+				"@type": "schema:JobPosting",
+				"title": "Platform Engineer",
+				"description": "<p>Build platforms.</p>",
+				"datePosted": "2026-12-09T11:30:00",
+				"hiringOrganization": {"@type": "Organization", "name": "Bright Vision Technologies"},
+				"jobLocation": {"@type": "Place", "address": {"addressLocality": "Denver", "addressRegion": "CO", "addressCountry": {"@type": "Country", "name": "US"}}}
+			}
+		]
+	}</script></head><body></body></html>`
+	d := srctest.New(map[string]srctest.Reply{
+		"https://brightvisiontechnologies.applytojob.com/robots.txt":          okText(robotsOK),
+		"https://brightvisiontechnologies.applytojob.com/apply":               okText(`<html class="job-board-list"><a href="/apply/id9999/Platform-Engineer">Platform Engineer</a></html>`),
+		"https://brightvisiontechnologies.applytojob.com/apply/id9999/Platform-Engineer": okText(page),
+	})
+	s := &source{d: d, now: func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }, wait: noWait}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	wantDate := time.Date(2026, 12, 9, 11, 30, 0, 0, time.UTC)
+	if got[0].Location != "Denver, CO, US" || !got[0].PostedAt.Equal(wantDate) {
+		t.Fatalf("posting = %+v", got[0])
+	}
+}
+
+func TestBadRowIsolationAndAllFailAbort(t *testing.T) {
+	listTwo := `<html class="job-board-list">
+		<a href="/apply/id1111/Role-A">Role A</a>
+		<a href="/apply/id2222/Role-B">Role B</a>
+	</html>`
+	goodPage := detailHTML("Good Role", "<p>Body</p>", "2026-12-01", "", "Austin", "TX")
+	badDatePage := detailHTML("Bad Date", "<p>Body</p>", "bad-date", "", "Austin", "TX")
+	badDecodePage := `<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Bad Loc","jobLocation":42}</script></head></html>`
+
+	for name, badPage := range map[string]string{
+		"bad date":       badDatePage,
+		"decode failure": badDecodePage,
+	} {
+		t.Run("isolates single "+name, func(t *testing.T) {
+			d := srctest.New(map[string]srctest.Reply{
+				"https://brightvisiontechnologies.applytojob.com/robots.txt":          okText(robotsOK),
+				"https://brightvisiontechnologies.applytojob.com/apply":               okText(listTwo),
+				"https://brightvisiontechnologies.applytojob.com/apply/id1111/Role-A": okText(badPage),
+				"https://brightvisiontechnologies.applytojob.com/apply/id2222/Role-B": okText(goodPage),
+			})
+			s := &source{d: d, now: time.Now, wait: noWait}
+			var reported int
+			ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
+			got, err := s.List(ctx, board)
+			if err != nil || len(got) != 1 || reported != 1 {
+				t.Fatalf("got=%d reported=%d err=%v; want 1 posting, 1 bad row", len(got), reported, err)
+			}
+		})
+	}
+
+	t.Run("all fetched rows failing aborts board", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://brightvisiontechnologies.applytojob.com/robots.txt":          okText(robotsOK),
+			"https://brightvisiontechnologies.applytojob.com/apply":               okText(`<html class="job-board-list"><a href="/apply/id1111/Role-A">Role A</a></html>`),
+			"https://brightvisiontechnologies.applytojob.com/apply/id1111/Role-A": okText(badDatePage),
+		})
+		s := &source{d: d, now: time.Now, wait: noWait}
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {})
+		if _, err := s.List(ctx, board); err == nil {
+			t.Fatal("expected error when all fetched rows fail")
+		}
+	})
+}

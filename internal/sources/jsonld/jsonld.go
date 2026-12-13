@@ -10,6 +10,7 @@
 package jsonld
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,9 +25,11 @@ import (
 
 const (
 	// MaxBlocks bounds the JSON-LD blocks read from one page, MaxTagLen the
-	// opening tag of a script.
+	// opening tag of a script, and MaxDepth the nesting depth walked inside a
+	// block's arrays and @graph nodes.
 	MaxBlocks = 8
 	MaxTagLen = 1024
+	MaxDepth  = 8
 )
 
 // Blocks returns the bodies of the <script type="application/ld+json"> blocks
@@ -88,12 +91,37 @@ func (l *StringList) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// Country is a schema.org addressCountry: either a plain string ("US") or a
+// Country object ({"@type":"Country","name":"US"}).
+type Country string
+
+func (c *Country) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*c = ""
+		return nil
+	}
+	var plain string
+	if err := json.Unmarshal(b, &plain); err == nil {
+		*c = Country(plain)
+		return nil
+	}
+	var obj struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(b, &obj); err != nil {
+		return errors.New("not a country string or Country object")
+	}
+	*c = Country(obj.Name)
+	return nil
+}
+
 // Place is a schema.org Place of a JobPosting's jobLocation.
 type Place struct {
 	Address struct {
-		Locality string `json:"addressLocality"`
-		Region   string `json:"addressRegion"`
-		Country  string `json:"addressCountry"`
+		Locality string  `json:"addressLocality"`
+		Region   string  `json:"addressRegion"`
+		Country  Country `json:"addressCountry"`
 	} `json:"address"`
 }
 
@@ -122,7 +150,7 @@ func Locations(places []Place, maxPlaces int) string {
 	seen := map[string]bool{}
 	for _, pl := range places {
 		var parts []string
-		for _, p := range []string{pl.Address.Locality, pl.Address.Region, pl.Address.Country} {
+		for _, p := range []string{pl.Address.Locality, pl.Address.Region, string(pl.Address.Country)} {
 			if p = htmltext.Plain(srcutil.Title(p), srcutil.MaxTitle); p != "" {
 				parts = append(parts, p)
 			}
@@ -163,24 +191,102 @@ func Decode(block string, v any) error {
 	return json.Unmarshal([]byte(ControlToSpace(strings.TrimSpace(block))), v)
 }
 
-// IsJobPosting reports whether an @type names JobPosting.
+// JobPostingCandidates runs ControlToSpace on block, walks top-level objects,
+// top-level arrays, and @graph nodes up to MaxDepth while skipping @context,
+// and returns each raw JSON object whose @type satisfies IsJobPosting.
+func JobPostingCandidates(block string) ([]json.RawMessage, error) {
+	raw := bytes.TrimSpace([]byte(ControlToSpace(block)))
+	if len(raw) == 0 {
+		return nil, errors.New("empty JSON-LD block")
+	}
+	var out []json.RawMessage
+	if err := collectJobPostings(raw, 0, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func collectJobPostings(node json.RawMessage, depth int, out *[]json.RawMessage) error {
+	if depth > MaxDepth {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(node)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	switch trimmed[0] {
+	case '[':
+		var arr []json.RawMessage
+		if err := json.Unmarshal(trimmed, &arr); err != nil {
+			return err
+		}
+		for _, elem := range arr {
+			if err := collectJobPostings(elem, depth+1, out); err != nil {
+				return err
+			}
+		}
+	case '{':
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return err
+		}
+		if typeRaw, ok := obj["@type"]; ok {
+			var t StringList
+			if err := json.Unmarshal(typeRaw, &t); err == nil && IsJobPosting(t) {
+				*out = append(*out, trimmed)
+			}
+		}
+		if graphRaw, ok := obj["@graph"]; ok {
+			if err := collectJobPostings(graphRaw, depth+1, out); err != nil {
+				return err
+			}
+		}
+	default:
+		if !json.Valid(trimmed) {
+			return errors.New("invalid JSON-LD value")
+		}
+	}
+	return nil
+}
+
+var schemaPrefixes = []string{
+	"https://schema.org/",
+	"http://schema.org/",
+	"https://www.schema.org/",
+	"http://www.schema.org/",
+	"schema:",
+}
+
+// IsJobPosting reports whether an @type names JobPosting, stripping standard
+// schema.org prefixes and matching case-insensitively.
 func IsJobPosting(t StringList) bool {
 	for _, s := range t {
-		if s == "JobPosting" {
+		lower := strings.ToLower(strings.TrimSpace(s))
+		for _, p := range schemaPrefixes {
+			if strings.HasPrefix(lower, p) {
+				lower = lower[len(p):]
+				break
+			}
+		}
+		if lower == "jobposting" {
 			return true
 		}
 	}
 	return false
 }
 
-// ParseDate reads datePosted: a date ("2026-10-27", taken as midnight UTC) or
-// an RFC 3339 time ("2026-10-01T17:10:09-07:00", Meta); empty is the zero time.
+// ParseDate reads datePosted: a date ("2026-10-27", taken as midnight UTC), a
+// zoneless ISO-8601 date-time ("2026-10-27T10:00:00", taken as UTC), or an
+// RFC 3339 time ("2026-10-01T17:10:09-07:00", Meta); empty is the zero time.
 func ParseDate(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
 	if t, err := time.Parse(time.DateOnly, s); err == nil {
 		return t, nil
+	}
+	if t, err := time.Parse("2006-01-02T15:04:05", s); err == nil {
+		return t.UTC(), nil
 	}
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {

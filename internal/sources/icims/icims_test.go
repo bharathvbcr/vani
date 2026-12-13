@@ -231,3 +231,85 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 		t.Errorf("missing jsonld: err = %v, want ErrShape", err)
 	}
 }
+
+func TestSchemaOrgVariations(t *testing.T) {
+	sm := `<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+		<url><loc>https://careers-simventions.icims.com/jobs/200/graph-role/job</loc></url>
+	</urlset>`
+	page := `<!doctype html><html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "Organization", "name": "SimVentions, Inc"},
+			{
+				"@type": "https://schema.org/JobPosting",
+				"title": "Systems Engineer",
+				"description": "<p>Design systems.</p>",
+				"datePosted": "2026-12-08T09:15:00",
+				"occupationalCategory": "Engineering",
+				"hiringOrganization": {"@type": "Organization", "name": "SimVentions, Inc"},
+				"jobLocation": {"@type": "Place", "address": {"addressLocality": "Reston", "addressRegion": "VA", "addressCountry": {"@type": "Country", "name": "US"}}}
+			}
+		]
+	}</script></head><body></body></html>`
+	d := srctest.New(map[string]srctest.Reply{
+		"https://careers-simventions.icims.com/robots.txt":                         okText(robotsOK),
+		"https://careers-simventions.icims.com/sitemap.xml":                        okText(sm),
+		"https://careers-simventions.icims.com/jobs/200/graph-role/job?in_iframe=1": okText(page),
+	})
+	s := &source{d: d, now: func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }, wait: noWait}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	wantDate := time.Date(2026, 12, 8, 9, 15, 0, 0, time.UTC)
+	if got[0].Location != "Reston, VA, US" || !got[0].PostedAt.Equal(wantDate) || got[0].Department != "Engineering" {
+		t.Fatalf("posting = %+v", got[0])
+	}
+}
+
+func TestBadRowIsolationAndAllFailAbort(t *testing.T) {
+	sm := `<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+		<url><loc>https://careers-simventions.icims.com/jobs/1/role-a/job</loc></url>
+		<url><loc>https://careers-simventions.icims.com/jobs/2/role-b/job</loc></url>
+	</urlset>`
+	goodPage := detailHTML("Good Role", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX")
+	badDatePage := detailHTML("Bad Date", "<p>Desc</p>", "not-a-date", "", "Austin", "TX")
+	badDecodePage := `<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Bad Loc","jobLocation":123}</script></head></html>`
+
+	for name, badPage := range map[string]string{
+		"bad date":       badDatePage,
+		"decode failure": badDecodePage,
+	} {
+		t.Run("isolates single "+name, func(t *testing.T) {
+			d := srctest.New(map[string]srctest.Reply{
+				"https://careers-simventions.icims.com/robots.txt":                     okText(robotsOK),
+				"https://careers-simventions.icims.com/sitemap.xml":                    okText(sm),
+				"https://careers-simventions.icims.com/jobs/1/role-a/job?in_iframe=1": okText(badPage),
+				"https://careers-simventions.icims.com/jobs/2/role-b/job?in_iframe=1": okText(goodPage),
+			})
+			s := &source{d: d, now: time.Now, wait: noWait}
+			var reported int
+			ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
+			got, err := s.List(ctx, board)
+			if err != nil || len(got) != 1 || reported != 1 {
+				t.Fatalf("got=%d reported=%d err=%v; want 1 posting, 1 bad row", len(got), reported, err)
+			}
+		})
+	}
+
+	t.Run("all fetched rows failing aborts board", func(t *testing.T) {
+		singleSM := `<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+			<url><loc>https://careers-simventions.icims.com/jobs/1/role-a/job</loc></url>
+		</urlset>`
+		d := srctest.New(map[string]srctest.Reply{
+			"https://careers-simventions.icims.com/robots.txt":                     okText(robotsOK),
+			"https://careers-simventions.icims.com/sitemap.xml":                    okText(singleSM),
+			"https://careers-simventions.icims.com/jobs/1/role-a/job?in_iframe=1": okText(badDatePage),
+		})
+		s := &source{d: d, now: time.Now, wait: noWait}
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {})
+		if _, err := s.List(ctx, board); err == nil {
+			t.Fatal("expected error when all fetched rows fail")
+		}
+	})
+}

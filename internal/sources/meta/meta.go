@@ -434,10 +434,13 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if final := tr.Final(); final != nil && !sameAddress(final, r.id) {
 		return posting.Posting{}, fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
 	}
-	j, ok := findJobPosting(string(body))
+	j, ok, err := findJobPosting(string(body))
 	if !ok {
 		if len(jsonld.Blocks(string(body))) == 0 {
 			return posting.Posting{}, errDetailGone
+		}
+		if err != nil {
+			return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s: invalid JobPosting JSON-LD: %v", ErrShape, r.id, err))
 		}
 		return posting.Posting{}, fmt.Errorf("%w: the page's JSON-LD has no JobPosting for job %s", ErrShape, r.id)
 	}
@@ -462,24 +465,35 @@ type ldJob struct {
 	Qualifications   string            `json:"qualifications"`
 	DatePosted       string            `json:"datePosted"`
 	EmploymentType   jsonld.StringList `json:"employmentType"`
-	JobLocation      []jsonld.Place    `json:"jobLocation"`
+	JobLocation      jsonld.PlaceList  `json:"jobLocation"`
 	JobLocationType  string            `json:"jobLocationType"`
 	BaseSalary       json.RawMessage   `json:"baseSalary"`
 }
 
 // findJobPosting returns the page's first JobPosting block. The block names
 // no url; the page's address was checked before (sameAddress).
-func findJobPosting(doc string) (ldJob, bool) {
-	for _, raw := range jsonld.Blocks(doc) {
-		var j ldJob
-		if err := jsonld.Decode(raw, &j); err != nil {
+func findJobPosting(doc string) (ldJob, bool, error) {
+	var firstErr error
+	for _, block := range jsonld.Blocks(doc) {
+		cands, err := jsonld.JobPostingCandidates(block)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		if jsonld.IsJobPosting(j.Type) {
-			return j, true
+		for _, raw := range cands {
+			var j ldJob
+			if err := json.Unmarshal(raw, &j); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			return j, true, nil
 		}
 	}
-	return ldJob{}, false
+	return ldJob{}, false, firstErr
 }
 
 func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
@@ -574,7 +588,7 @@ func places(in []jsonld.Place) string {
 			break
 		}
 		a := p.Address
-		if part := srcutil.JoinDistinct(", ", line(a.Locality), line(a.Region), line(a.Country)); part != "" {
+		if part := srcutil.JoinDistinct(", ", line(a.Locality), line(a.Region), line(string(a.Country))); part != "" {
 			parts = append(parts, part)
 		}
 	}

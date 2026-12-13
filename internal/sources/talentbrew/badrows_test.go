@@ -80,4 +80,28 @@ func TestDetailBadRowIsolation(t *testing.T) {
 			t.Fatalf("sink should not fire on transport error, got %d", reported)
 		}
 	})
+
+	t.Run("isolated JSON-LD decode failure skipped with sink", func(t *testing.T) {
+		badDecode := ok(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Broken","jobLocation":123}</script></head></html>`)
+		src, reps := makeBounded(map[string]srctest.Reply{locs[0]: badDecode})
+		var reported int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
+		got, err := src.List(ctx, board)
+		if err != nil || len(got) != 9 || reported != 1 || (*reps)[0].Bad != 1 {
+			t.Fatalf("got=%d reported=%d reps=%+v err=%v", len(got), reported, *reps, err)
+		}
+	})
+
+	t.Run("all fetched rows failing decode aborts board", func(t *testing.T) {
+		oneLoc := []string{locs[0]}
+		badDecode := ok(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Broken","jobLocation":123}</script></head></html>`)
+		d := siteDoer(oneLoc, map[string]srctest.Reply{locs[0]: badDecode})
+		src, _, _ := newBounded(t, d, Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+		})
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {})
+		if _, err := src.List(ctx, board); err == nil {
+			t.Fatal("expected error when all fetched rows fail")
+		}
+	})
 }

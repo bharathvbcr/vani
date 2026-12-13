@@ -560,8 +560,11 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if sentHome(tr.Final(), host) {
 		return posting.Posting{}, errDetailGone
 	}
-	jp, ok := findJobPosting(string(page), host, company, r.id)
+	jp, ok, err := findJobPosting(string(page), host, company, r.id)
 	if !ok {
+		if err != nil {
+			return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s: invalid JobPosting JSON-LD: %v", ErrShape, r.id, err))
+		}
 		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
 	}
 	return jp.posting(b, r, key, seen)
