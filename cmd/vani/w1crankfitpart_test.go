@@ -50,13 +50,18 @@ func TestW1cRankfitPlattKeepsSharesAndSpared(t *testing.T) {
 }
 
 // --part weights replaces the shares only: the calibration and the spared
-// seniority survive.
+// seniority, fit neutralization, and domain-fit flags survive.
 func TestW1cRankfitWeightsKeepsCalibrationAndSpared(t *testing.T) {
 	_, stateDir := setup(t)
 	fixedNow(t)
 	mustCode(t, 0, "init")
 	seedJudgments(t, stateDir, 400)
 	old := w1cHandSet(t, stateDir)
+	old.NeutralizeSparedFit = true
+	old.UseDomainFit = true
+	if err := rankfit.Write(weightsPath(stateDir), old); err != nil {
+		t.Fatal(err)
+	}
 
 	mustCode(t, 0, "rankfit", "--part", "weights")
 	f, err := rankfit.Load(weightsPath(stateDir))
@@ -68,6 +73,9 @@ func TestW1cRankfitWeightsKeepsCalibrationAndSpared(t *testing.T) {
 	}
 	if !slices.Equal(f.SpareSeniorityMismatch, []string{"mid"}) {
 		t.Errorf("spared seniority %v lost", f.SpareSeniorityMismatch)
+	}
+	if !f.NeutralizeSparedFit || !f.UseDomainFit {
+		t.Errorf("fit modes lost: NeutralizeSparedFit=%v UseDomainFit=%v", f.NeutralizeSparedFit, f.UseDomainFit)
 	}
 	if f.Shares == nil || *f.Shares == *old.Shares {
 		t.Errorf("shares %+v, want the fitted ones", f.Shares)
