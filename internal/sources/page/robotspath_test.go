@@ -202,3 +202,121 @@ func TestRobotsAllows429RetryAndCooldown(t *testing.T) {
 		}
 	})
 }
+
+func TestRobotsAllowsCrawlDelay(t *testing.T) {
+	ctx := context.Background()
+
+	// Crawl-delay above MaxInterval fails closed with ErrCrawlDelayTooLong.
+	got, err := RobotsAllows(ctx, robotsReply(200, "User-agent: *\nCrawl-delay: 11\n"), "x.example.com", "/jobs")
+	if got || !errors.Is(err, ErrCrawlDelayTooLong) {
+		t.Fatalf("Crawl-delay 11: got %v, %v; want false, ErrCrawlDelayTooLong", got, err)
+	}
+
+	// Malformed Crawl-delay fails closed.
+	got, err = RobotsAllows(ctx, robotsReply(200, "User-agent: *\nCrawl-delay: abc\n"), "x.example.com", "/jobs")
+	if got || err == nil {
+		t.Fatalf("malformed Crawl-delay: got %v, %v; want false, error", got, err)
+	}
+
+	// Crawl-delay at or below MaxInterval succeeds and honors Allow/Disallow.
+	got, err = RobotsAllows(ctx, robotsReply(200, "User-agent: *\nCrawl-delay: 10\nAllow: /jobs\nDisallow: /\n"), "x.example.com", "/jobs")
+	if err != nil || !got {
+		t.Fatalf("Crawl-delay 10 allowed path: got %v, %v; want true, nil", got, err)
+	}
+	got, err = RobotsAllows(ctx, robotsReply(200, "User-agent: *\nCrawl-delay: 5\nDisallow: /secret\n"), "x.example.com", "/secret")
+	if err != nil || got {
+		t.Fatalf("Crawl-delay 5 disallowed path: got %v, %v; want false, nil", got, err)
+	}
+}
+
+func TestRobotsCheck(t *testing.T) {
+	t.Run("nil pacer fails closed without fetching", func(t *testing.T) {
+		d := robotsReply(200, "")
+		got, err := RobotsCheck(context.Background(), d, nil, "x.example.com", "/jobs")
+		if err == nil || got != nil {
+			t.Fatalf("got %v, %v; want nil, error", got, err)
+		}
+		if len(d.requests()) != 0 {
+			t.Fatalf("requests = %v, want none", d.requests())
+		}
+	})
+
+	t.Run("cancelled context paces before reading robots.txt", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		d := robotsReply(200, "")
+		p := &srcutil.Pacer{Every: 2 * time.Second, Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
+		if _, err := RobotsCheck(ctx, d, p, "x.example.com", "/jobs"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if len(d.requests()) != 0 {
+			t.Fatalf("requests = %v, want none", d.requests())
+		}
+	})
+
+	t.Run("raises pace.Every to max(floor, Crawl-delay) and counts robots.txt read", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			reply     *robotsDoer
+			floor     time.Duration
+			wantEvery time.Duration
+		}{
+			{"raises above floor", robotsReply(200, "User-agent: *\nCrawl-delay: 5\n"), 2 * time.Second, 5 * time.Second},
+			{"fractional delay rounds up", robotsReply(200, "User-agent: *\nCrawl-delay: 2.5\n"), 2 * time.Second, 2500 * time.Millisecond},
+			{"at MaxInterval", robotsReply(200, "User-agent: *\nCrawl-delay: 10\n"), 2 * time.Second, 10 * time.Second},
+			{"below floor keeps floor", robotsReply(200, "User-agent: *\nCrawl-delay: 1\n"), 2 * time.Second, 2 * time.Second},
+			{"404 keeps floor", robotsReply(404, ""), 2 * time.Second, 2 * time.Second},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var waits []time.Duration
+				p := &srcutil.Pacer{
+					Every: tc.floor,
+					Sleep: func(ctx context.Context, d time.Duration) error {
+						waits = append(waits, d)
+						return ctx.Err()
+					},
+				}
+				got, err := RobotsCheck(context.Background(), tc.reply, p, "x.example.com", "/a", "/b")
+				if err != nil || len(got) != 2 || !got[0] || !got[1] {
+					t.Fatalf("RobotsCheck = %v, %v; want [true true], nil", got, err)
+				}
+				if p.Every != tc.wantEvery {
+					t.Fatalf("p.Every = %s, want %s", p.Every, tc.wantEvery)
+				}
+				// Next request waits the updated interval because robots.txt counted as the first request.
+				if err := p.Wait(context.Background()); err != nil {
+					t.Fatalf("subsequent Wait: %v", err)
+				}
+				if len(waits) != 1 || waits[0] != tc.wantEvery {
+					t.Fatalf("waits = %v, want [%s]", waits, tc.wantEvery)
+				}
+			})
+		}
+	})
+
+	t.Run("fails closed on Crawl-delay > MaxInterval or malformed without mutating pace.Every", func(t *testing.T) {
+		for _, body := range []string{
+			"User-agent: *\nCrawl-delay: 10.1\n",
+			"User-agent: *\nCrawl-delay: 20\n",
+		} {
+			p := &srcutil.Pacer{Every: 2 * time.Second, Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
+			got, err := RobotsCheck(context.Background(), robotsReply(200, body), p, "x.example.com", "/jobs")
+			if got != nil || !errors.Is(err, ErrCrawlDelayTooLong) {
+				t.Fatalf("%q: got %v, %v; want nil, ErrCrawlDelayTooLong", body, got, err)
+			}
+			if p.Every != 2*time.Second {
+				t.Fatalf("p.Every mutated to %s", p.Every)
+			}
+		}
+
+		p := &srcutil.Pacer{Every: 2 * time.Second, Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
+		got, err := RobotsCheck(context.Background(), robotsReply(200, "User-agent: *\nCrawl-delay: invalid\n"), p, "x.example.com", "/jobs")
+		if got != nil || err == nil {
+			t.Fatalf("malformed: got %v, %v; want nil, error", got, err)
+		}
+		if p.Every != 2*time.Second {
+			t.Fatalf("p.Every mutated to %s", p.Every)
+		}
+	})
+}

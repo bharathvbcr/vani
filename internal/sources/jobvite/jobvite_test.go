@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -388,4 +389,48 @@ func TestATSAndConstructor(t *testing.T) {
 	if _, err := NewWith(nil, Options{}); err == nil {
 		t.Fatal("NewWith without Stored")
 	}
+}
+
+func TestRobotsCrawlDelay(t *testing.T) {
+	makeSite := func(robotsBody string) *srctest.Doer {
+		return srctest.New(map[string]srctest.Reply{
+			robotsURL:                                 ok(robotsBody),
+			listURL:                                   ok(listOf("oUQKAfwO")),
+			"https://jobs.jobvite.com/nutanix/job/oUQKAfwO": ok(jobPage(t, "oUQKAfwO")),
+		})
+	}
+
+	t.Run("fails closed above 10s without listing", func(t *testing.T) {
+		d := makeSite("User-agent: *\nCrawl-delay: 15\n")
+		s, _ := newBounded(t, d, nil, nil)
+		_, err := s.List(context.Background(), board)
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) {
+			t.Fatalf("err = %v, want ErrCrawlDelayTooLong", err)
+		}
+		if urls := d.URLs(); len(urls) != 1 || urls[0] != robotsURL {
+			t.Fatalf("requests = %v, want only robots.txt", urls)
+		}
+	})
+
+	t.Run("raises wait interval for Crawl-delay in (2s, 10s]", func(t *testing.T) {
+		d := makeSite("User-agent: *\nCrawl-delay: 4\n")
+		var waits []time.Duration
+		s, _ := newBounded(t, d, nil, nil)
+		s.wait = func(ctx context.Context, dur time.Duration) error {
+			waits = append(waits, dur)
+			return ctx.Err()
+		}
+		got, err := s.List(context.Background(), board)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("List = %d, %v; want 1, nil", len(got), err)
+		}
+		if len(waits) != 2 {
+			t.Fatalf("waits = %v, want 2 waits (before list and detail)", waits)
+		}
+		for i, w := range waits {
+			if w != 4*time.Second {
+				t.Errorf("waits[%d] = %s, want 4s", i, w)
+			}
+		}
+	})
 }

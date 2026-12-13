@@ -14,6 +14,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -635,4 +636,43 @@ func TestCancelledContextSendsNothing(t *testing.T) {
 	if got, err := newSource(d).List(ctx, board); !errors.Is(err, context.Canceled) || got != nil || len(d.URLs()) != 0 {
 		t.Fatalf("%d, %v, %v", len(got), err, d.URLs())
 	}
+}
+
+func TestRobotsCrawlDelay(t *testing.T) {
+	makeSite := func(robotsBody string) *srctest.Doer {
+		loc := jobAt("jobs.intuit.com", "27595", 0)
+		return srctest.New(map[string]srctest.Reply{
+			robotsURL:  ok(robotsBody),
+			sitemapURL: ok(sitemapOf(loc)),
+			loc:        ok(ldPage(loc, "Role 0")),
+		})
+	}
+
+	t.Run("fails closed above 10s without sitemap", func(t *testing.T) {
+		d := makeSite("User-agent: *\nCrawl-delay: 15\n")
+		_, err := newSource(d).List(context.Background(), board)
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) {
+			t.Fatalf("err = %v, want ErrCrawlDelayTooLong", err)
+		}
+		if urls := d.URLs(); len(urls) != 1 || urls[0] != robotsURL {
+			t.Fatalf("requests = %v, want only robots.txt", urls)
+		}
+	})
+
+	t.Run("raises wait interval for Crawl-delay in (2s, 10s]", func(t *testing.T) {
+		d := makeSite("User-agent: *\nCrawl-delay: 5\n")
+		s, _, waits := newBounded(t, d, Options{Stored: func(sources.Board) []posting.Posting { return nil }})
+		got, err := s.List(context.Background(), board)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("List = %d, %v; want 1, nil", len(got), err)
+		}
+		if len(*waits) != 2 {
+			t.Fatalf("waits = %v, want 2 waits (before sitemap and detail)", *waits)
+		}
+		for i, w := range *waits {
+			if w != 5*time.Second {
+				t.Errorf("waits[%d] = %s, want 5s", i, w)
+			}
+		}
+	})
 }

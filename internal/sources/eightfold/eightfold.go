@@ -518,14 +518,12 @@ func (s *source) searchPage(ctx context.Context, a api, u string, sd *searchData
 type access struct{ pcsx, v2 bool }
 
 // robots reads host's robots.txt once, paced as a request of the board, and
-// answers for both APIs from that one read. An unreadable robots.txt is an
-// error (page.RobotsAllowsPaths), not permission.
+// answers for both APIs from that one read. An unreadable robots.txt or a
+// Crawl-delay above page.MaxInterval is an error (page.RobotsCheck), not
+// permission.
 func (s *source) robots(ctx context.Context, pace *srcutil.Pacer, host string) (access, error) {
-	if err := pace.Wait(ctx); err != nil {
-		return access{}, err
-	}
 	paths := []string{pcsxRoot + "search", pcsxRoot + "position_details", v2Path, v2Path + "/"}
-	ok, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	ok, err := page.RobotsCheck(ctx, s.d, pace, host, paths...)
 	if err != nil {
 		return access{}, err
 	}

@@ -9,7 +9,7 @@
 // "careers-lmi"), validated by srcutil.CheckTenant so requests never leave
 // {token}.icims.com.
 //
-// robots.txt is checked via page.RobotsAllowsPaths for /sitemap.xml and /jobs/
+// robots.txt is checked via page.RobotsCheck for /sitemap.xml and /jobs/
 // before any listing or detail request; unreadable robots.txt, Crawl-delay > 10s,
 // or disallowed paths fail the board closed.
 //
@@ -146,11 +146,8 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	host := b.Token + hostSuffix
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
-	if err := pace.Wait(ctx); err != nil {
-		return nil, err
-	}
 	paths := []string{"/sitemap.xml", "/jobs/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	allowed, err := page.RobotsCheck(ctx, s.d, pace, host, paths...)
 	if err != nil {
 		return nil, fmt.Errorf("icims %q: %w", b.Token, err)
 	}

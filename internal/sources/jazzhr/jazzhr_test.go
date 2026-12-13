@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -159,20 +160,63 @@ func TestTooManyGoneFailsBoard(t *testing.T) {
 }
 
 func TestRobotsEnforcement(t *testing.T) {
-	for name, reply := range map[string]srctest.Reply{
-		"disallows apply":   okText("User-agent: *\nDisallow: /apply\n"),
-		"crawl delay > 10s": okText("User-agent: *\nCrawl-delay: 15\n"),
-		"unreadable 503":    {Status: 503},
+	detail := detailHTML("Analytics Engineer", "<p>Build data pipelines.</p>", "2026-12-11", "TELECOMMUTE", "Dallas", "TX")
+	for name, tc := range map[string]struct {
+		reply   srctest.Reply
+		wantErr error
+	}{
+		"disallows apply":   {reply: okText("User-agent: *\nDisallow: /apply\n")},
+		"crawl delay > 10s": {reply: okText("User-agent: *\nCrawl-delay: 15\n"), wantErr: page.ErrCrawlDelayTooLong},
+		"unreadable 503":    {reply: srctest.Reply{Status: 503}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := srctest.New(map[string]srctest.Reply{
-				"https://brightvisiontechnologies.applytojob.com/robots.txt": reply,
+				"https://brightvisiontechnologies.applytojob.com/robots.txt":                            tc.reply,
+				"https://brightvisiontechnologies.applytojob.com/apply":                                 okText(listHTML),
+				"https://brightvisiontechnologies.applytojob.com/apply/OeXTxBNGsn/Analytics-Engineer":   okText(detail),
+				"https://brightvisiontechnologies.applytojob.com/apply/aGh6pP1Lol/ML-Systems-Engineer":  okText(detail),
 			})
 			s := &source{d: d, now: time.Now, wait: noWait}
-			if _, err := s.List(context.Background(), board); err == nil {
+			_, err := s.List(context.Background(), board)
+			if err == nil {
 				t.Fatalf("%s: expected error, got nil", name)
 			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("%s: err = %v, want %v", name, err, tc.wantErr)
+			}
+			for _, u := range d.URLs() {
+				if !strings.HasSuffix(u, "/robots.txt") {
+					t.Fatalf("%s: fetched %s after robots.txt rejection", name, u)
+				}
+			}
 		})
+	}
+}
+
+func TestCrawlDelayRaisesWaitInterval(t *testing.T) {
+	oneJobHTML := `<html class="job-board-list"><a href="/apply/OeXTxBNGsn/Analytics-Engineer">Analytics Engineer</a></html>`
+	d := srctest.New(map[string]srctest.Reply{
+		"https://brightvisiontechnologies.applytojob.com/robots.txt": okText("User-agent: *\nCrawl-delay: 6\n"),
+		"https://brightvisiontechnologies.applytojob.com/apply":      okText(oneJobHTML),
+		"https://brightvisiontechnologies.applytojob.com/apply/OeXTxBNGsn/Analytics-Engineer": okText(
+			detailHTML("Analytics Engineer", "<p>Build data pipelines.</p>", "2026-12-11", "TELECOMMUTE", "Dallas", "TX")),
+	})
+	var waits []time.Duration
+	s := &source{d: d, now: time.Now, wait: func(ctx context.Context, dur time.Duration) error {
+		waits = append(waits, dur)
+		return ctx.Err()
+	}}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("List = %d, %v; want 1, nil", len(got), err)
+	}
+	if len(waits) != 2 {
+		t.Fatalf("waits = %v, want 2 waits (before list and detail)", waits)
+	}
+	for i, w := range waits {
+		if w != 6*time.Second {
+			t.Errorf("waits[%d] = %s, want 6s", i, w)
+		}
 	}
 }
 

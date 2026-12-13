@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -901,11 +902,49 @@ func TestRequestsArePaced(t *testing.T) {
 	if err != nil || len(ps) != 12 {
 		t.Fatalf("%d, %v", len(ps), err)
 	}
-	// 12 jobs: list pages at offsets 0, 10 and 12 (the marker), plus 12 details.
-	want := len(f.listOffsets()) + f.detailCount() - 1
+	// 12 jobs: robots.txt, list pages at offsets 0, 10 and 12 (the marker), plus 12 details.
+	want := 1 + len(f.listOffsets()) + f.detailCount() - 1
 	if waits != want {
 		t.Errorf("%d waits for %d paced requests", waits, want+1)
 	}
+}
+
+func TestRobotsCrawlDelay(t *testing.T) {
+	t.Run("fails closed above 10s without listing", func(t *testing.T) {
+		f := newFake(t, 2)
+		f.robots = robotsTxt + "Crawl-delay: 15\n"
+		s := &source{d: srctest.NewFunc(f.handle), now: func() time.Time { return fixedNow }, wait: noWait}
+		_, err := s.List(context.Background(), board())
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) {
+			t.Fatalf("err = %v, want ErrCrawlDelayTooLong", err)
+		}
+		if len(f.listOffsets()) != 0 || f.detailCount() != 0 {
+			t.Fatalf("fetched after Crawl-delay rejection: offsets=%v details=%d", f.listOffsets(), f.detailCount())
+		}
+	})
+
+	t.Run("raises wait interval for Crawl-delay in (2s, 10s]", func(t *testing.T) {
+		f := newFake(t, 2)
+		f.robots = robotsTxt + "Crawl-delay: 7\n"
+		var waits []time.Duration
+		s := NewWith(srctest.NewFunc(f.handle), Options{Wait: func(ctx context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			return ctx.Err()
+		}})
+		ps, err := s.List(context.Background(), board())
+		if err != nil || len(ps) != 2 {
+			t.Fatalf("List = %d, %v; want 2, nil", len(ps), err)
+		}
+		// robots.txt (no wait), list offset 0, list offset 2 (marker), 2 details => 4 waits.
+		if len(waits) != 4 {
+			t.Fatalf("waits = %v, want 4", waits)
+		}
+		for i, w := range waits {
+			if w != 7*time.Second {
+				t.Errorf("waits[%d] = %s, want 7s", i, w)
+			}
+		}
+	})
 }
 
 // The pace budget must hold a board at its posting cap, or the largest board

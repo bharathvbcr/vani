@@ -13,6 +13,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -320,4 +321,43 @@ func TestRemoteRule(t *testing.T) {
 			t.Errorf("%q %q: %v", c.option, c.site, got)
 		}
 	}
+}
+
+func TestRobotsCrawlDelay(t *testing.T) {
+	t.Run("fails closed above 10s without searching", func(t *testing.T) {
+		f := fixtureSite(t)
+		f.robots = &srctest.Reply{Status: 200, Body: []byte(msRobots + "Crawl-delay: 15\n")}
+		s, d := newSource(f)
+		_, err := s.List(context.Background(), board("LLM inference"))
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) {
+			t.Fatalf("err = %v, want ErrCrawlDelayTooLong", err)
+		}
+		if urls := d.URLs(); len(urls) != 1 || !strings.HasSuffix(urls[0], "/robots.txt") {
+			t.Fatalf("requests = %v, want only robots.txt", urls)
+		}
+	})
+
+	t.Run("raises wait interval for Crawl-delay in (2s, 10s]", func(t *testing.T) {
+		f := fixtureSite(t)
+		f.positions = map[string][]string{"LLM inference": {f.positions["LLM inference"][0]}}
+		f.robots = &srctest.Reply{Status: 200, Body: []byte(msRobots + "Crawl-delay: 5\n")}
+		var waits []time.Duration
+		s, _ := newSource(f)
+		s.wait = func(ctx context.Context, dur time.Duration) error {
+			waits = append(waits, dur)
+			return ctx.Err()
+		}
+		got, err := s.List(context.Background(), board("LLM inference"))
+		if err != nil || len(got) != 1 {
+			t.Fatalf("List = %d, %v; want 1, nil", len(got), err)
+		}
+		if len(waits) < 2 {
+			t.Fatalf("waits = %v, want at least 2", waits)
+		}
+		for i, w := range waits {
+			if w != 5*time.Second {
+				t.Errorf("waits[%d] = %s, want 5s", i, w)
+			}
+		}
+	})
 }

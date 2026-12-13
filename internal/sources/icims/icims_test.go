@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -157,21 +158,66 @@ func TestTooManyGoneFailsBoard(t *testing.T) {
 }
 
 func TestRobotsEnforcement(t *testing.T) {
-	for name, reply := range map[string]srctest.Reply{
-		"disallows jobs":    okText("User-agent: *\nDisallow: /jobs/\n"),
-		"disallows sitemap": okText("User-agent: *\nDisallow: /sitemap.xml\n"),
-		"crawl delay > 10s": okText("User-agent: *\nCrawl-delay: 20\n"),
-		"unreadable 500":    {Status: 500, Body: []byte("err")},
+	detail := detailHTML("Mid-Level DevSecOps Engineer", "<p>Build CI/CD pipelines.</p>", "2026-11-16T05:00:00.000Z", "TELECOMMUTE", "Dahlgren", "VA")
+	for name, tc := range map[string]struct {
+		reply   srctest.Reply
+		wantErr error
+	}{
+		"disallows jobs":    {reply: okText("User-agent: *\nDisallow: /jobs/\n")},
+		"disallows sitemap": {reply: okText("User-agent: *\nDisallow: /sitemap.xml\n")},
+		"crawl delay > 10s": {reply: okText("User-agent: *\nCrawl-delay: 20\n"), wantErr: page.ErrCrawlDelayTooLong},
+		"unreadable 500":    {reply: srctest.Reply{Status: 500, Body: []byte("err")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := srctest.New(map[string]srctest.Reply{
-				"https://careers-simventions.icims.com/robots.txt": reply,
+				"https://careers-simventions.icims.com/robots.txt":                                           tc.reply,
+				"https://careers-simventions.icims.com/sitemap.xml":                                          okText(sitemap),
+				"https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job?in_iframe=1": okText(detail),
+				"https://careers-simventions.icims.com/jobs/1767/.net-developer/job?in_iframe=1":               okText(detail),
 			})
 			s := &source{d: d, now: time.Now, wait: noWait}
-			if _, err := s.List(context.Background(), board); err == nil {
+			_, err := s.List(context.Background(), board)
+			if err == nil {
 				t.Fatalf("%s: expected error, got nil", name)
 			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("%s: err = %v, want %v", name, err, tc.wantErr)
+			}
+			for _, u := range d.URLs() {
+				if !strings.HasSuffix(u, "/robots.txt") {
+					t.Fatalf("%s: fetched %s after robots.txt rejection", name, u)
+				}
+			}
 		})
+	}
+}
+
+func TestCrawlDelayRaisesWaitInterval(t *testing.T) {
+	sm := `<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+		<url><loc>https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job</loc></url>
+	</urlset>`
+	d := srctest.New(map[string]srctest.Reply{
+		"https://careers-simventions.icims.com/robots.txt":  okText("User-agent: *\nCrawl-delay: 5\n"),
+		"https://careers-simventions.icims.com/sitemap.xml": okText(sm),
+		"https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job?in_iframe=1": okText(
+			detailHTML("Mid-Level DevSecOps Engineer", "<p>Build CI/CD pipelines.</p>", "2026-11-16T05:00:00.000Z", "TELECOMMUTE", "Dahlgren", "VA")),
+	})
+	var waits []time.Duration
+	s := &source{d: d, now: time.Now, wait: func(ctx context.Context, dur time.Duration) error {
+		waits = append(waits, dur)
+		return ctx.Err()
+	}}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("List = %d, %v; want 1, nil", len(got), err)
+	}
+	if len(waits) != 2 {
+		t.Fatalf("waits = %v, want 2 waits (before sitemap and detail)", waits)
+	}
+	for i, w := range waits {
+		if w != 5*time.Second {
+			t.Errorf("waits[%d] = %s, want 5s", i, w)
+		}
 	}
 }
 

@@ -283,14 +283,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 
 // checkRobots reads the host's robots.txt once, paced as a request of the
 // board, and refuses a board whose sitemap or job pages it disallows. A
-// robots.txt that cannot be read fails the board (page.RobotsAllowsPaths); a
-// non-429 4xx is no robots.txt and allows.
+// robots.txt that cannot be read or sets Crawl-delay > 10s fails the board
+// (page.RobotsCheck); a non-429 4xx is no robots.txt and allows.
 func (s *source) checkRobots(ctx context.Context, pace *srcutil.Pacer, host string) error {
-	if err := pace.Wait(ctx); err != nil {
-		return err
-	}
 	paths := []string{"/sitemap.xml", "/job/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	allowed, err := page.RobotsCheck(ctx, s.d, pace, host, paths...)
 	if err != nil {
 		return err
 	}

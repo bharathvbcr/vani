@@ -24,7 +24,7 @@ const (
 type robotsCacheKey struct{}
 
 // WithRobotsCache returns ctx carrying c so RobotsAllows, RobotsAllowsPaths,
-// and Paced share cached robots.txt reads per host for the run.
+// RobotsCheck, and Paced share cached robots.txt reads per host for the run.
 func WithRobotsCache(ctx context.Context, c *RobotsCache) context.Context {
 	return context.WithValue(ctx, robotsCacheKey{}, c)
 }

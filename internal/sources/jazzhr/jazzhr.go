@@ -8,7 +8,7 @@
 // The board token is the site's subdomain label (e.g. "brightvisiontechnologies"),
 // validated by srcutil.CheckTenant so requests never leave {token}.applytojob.com.
 //
-// robots.txt is checked via page.RobotsAllowsPaths for /apply and /apply/ before
+// robots.txt is checked via page.RobotsCheck for /apply and /apply/ before
 // any listing or detail request; unreadable robots.txt, Crawl-delay > 10s, or
 // disallowed paths fail the board closed.
 //
@@ -142,11 +142,8 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	host := b.Token + hostSuffix
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
-	if err := pace.Wait(ctx); err != nil {
-		return nil, err
-	}
 	paths := []string{"/apply", "/apply/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	allowed, err := page.RobotsCheck(ctx, s.d, pace, host, paths...)
 	if err != nil {
 		return nil, fmt.Errorf("jazzhr %q: %w", b.Token, err)
 	}

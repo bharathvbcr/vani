@@ -371,14 +371,15 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return srcutil.Postings(res.Slots), nil
 }
 
-// checkRobots reads the host's robots.txt once and refuses a board whose
-// listing or detail path it disallows. A robots.txt that cannot be read fails
-// the board (page.RobotsAllowsPaths). The path is checked without its query:
-// the one rule seen live, "Disallow: /careers/*qtvc=", is a query parameter
-// this source never sends.
+// checkRobots reads the host's robots.txt once, paced as a request of the
+// board, and refuses a board whose listing or detail path it disallows. A
+// robots.txt that cannot be read or sets Crawl-delay > 10s fails the board
+// (page.RobotsCheck). The path is checked without its query: the one rule seen
+// live, "Disallow: /careers/*qtvc=", is a query parameter this source never
+// sends.
 func (s *source) checkRobots(ctx context.Context, st *site) error {
 	paths := []string{st.list.Path + "/", "/" + st.list.Portal + "/JobDetail/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, st.host, paths...)
+	allowed, err := page.RobotsCheck(ctx, s.d, st.pace, st.host, paths...)
 	if err != nil {
 		return err
 	}
