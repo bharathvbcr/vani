@@ -27,6 +27,11 @@ type Event struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 	// Reason says why the status changed, for the digest and for audit.
 	Reason string `json:"reason,omitempty"`
+	// ClockCorrected is stamped by the ledger on live append when the key's
+	// stored FirstSeen or LastSeenAt sat more than MaxSeenAhead past the
+	// ledger's clock. Replays honor it so repaired timestamps stay repaired
+	// even after real time passes the fast stamp.
+	ClockCorrected bool `json:"clock_corrected,omitempty"`
 }
 
 // Record is the folded current state of one posting.

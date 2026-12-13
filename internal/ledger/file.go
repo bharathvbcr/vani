@@ -429,27 +429,85 @@ func (in interner) of(s string) string {
 // now being the folding process's current time (File.now on a live append,
 // the reader's clock on replay). Sightings only move forward, so an older one
 // is ignored: a delayed or out-of-order event never rolls LastSeenAt back.
-// The one exception is a stored sighting more than MaxSeenAhead past now. Only
-// a clock running fast can have written it; it would otherwise pin LastSeenAt
-// in the future, where every consumer rejects it, so the next sighting
-// repairs it. The test is against now and not against the event's own time,
-// which a delayed event and a corrected clock share (review on #383).
-func newerSighting(stored, seen, now time.Time) bool {
-	return stored.IsZero() || seen.After(stored) || stored.After(now.Add(MaxSeenAhead))
+// The exceptions are a persisted clock correction (corrected, stamped on live
+// append when the stored timestamp sat past now+MaxSeenAhead) and a stored
+// sighting still more than MaxSeenAhead past now (for legacy events written
+// before ClockCorrected existed). The live test is against now and not against
+// the event's own time, which a delayed event and a corrected clock share
+// (review on #383).
+func newerSighting(stored, seen, now time.Time, corrected bool) bool {
+	if seen.IsZero() {
+		return false
+	}
+	return stored.IsZero() || seen.After(stored) || corrected || stored.After(now.Add(MaxSeenAhead))
+}
+
+// clockState tracks the two timestamps appendMany inspects per key so a fast
+// event and its repair in one batch behave identically to separate appends.
+type clockState struct {
+	firstSeen  time.Time
+	lastSeenAt time.Time
+}
+
+func (st *clockState) aheadOf(cut time.Time) bool {
+	return st.firstSeen.After(cut) || st.lastSeenAt.After(cut)
+}
+
+// eventHasSighting reports whether e carries an external sighting timestamp
+// (SeenAt, a non-dropped legacy Posting, or a valid legacy AnnScrapeSeenAt).
+// Only sightings stamp ClockCorrected so non-sighting miss events under a
+// set-back clock cannot lower FirstSeen and bypass liveness.go's lower bound.
+func eventHasSighting(e Event) bool {
+	if !e.SeenAt.IsZero() || (e.Posting != nil && e.Status != posting.Dropped) {
+		return true
+	}
+	if v := e.Annotations[AnnScrapeSeenAt]; v != "" {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *clockState) advance(e Event, now time.Time) {
+	if st.firstSeen.IsZero() {
+		st.firstSeen = e.At
+	} else if e.ClockCorrected && st.firstSeen.After(e.At) {
+		st.firstSeen = e.At
+	}
+	if !e.SeenAt.IsZero() {
+		if newerSighting(st.lastSeenAt, e.SeenAt, now, e.ClockCorrected) {
+			st.lastSeenAt = e.SeenAt
+		}
+	} else {
+		if e.Posting != nil && e.Status != posting.Dropped {
+			if newerSighting(st.lastSeenAt, e.At, now, e.ClockCorrected) {
+				st.lastSeenAt = e.At
+			}
+		}
+		if v := e.Annotations[AnnScrapeSeenAt]; v != "" {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && newerSighting(st.lastSeenAt, t, now, e.ClockCorrected) {
+				st.lastSeenAt = t
+			}
+		}
+	}
 }
 
 // fold applies a validated event to the in-memory state. now is the current
 // time for newerSighting.
 func fold(r *Record, e Event, in interner, now time.Time) {
+	if e.ClockCorrected && r.FirstSeen.After(e.At) {
+		r.FirstSeen = e.At
+	}
 	r.LastEvent = e.At
 	r.Status = e.Status
 	if !e.SeenAt.IsZero() {
-		if newerSighting(r.LastSeenAt, e.SeenAt, now) {
+		if newerSighting(r.LastSeenAt, e.SeenAt, now, e.ClockCorrected) {
 			r.LastSeenAt = e.SeenAt
 		}
 	} else if e.Posting != nil && e.Status != posting.Dropped {
 		// Legacy events without SeenAt still carried Posting on non-dropped sightings.
-		if newerSighting(r.LastSeenAt, e.At, now) {
+		if newerSighting(r.LastSeenAt, e.At, now, e.ClockCorrected) {
 			r.LastSeenAt = e.At
 		}
 	}
@@ -469,7 +527,7 @@ func fold(r *Record, e Event, in interner, now time.Time) {
 			continue
 		}
 		if k == AnnScrapeSeenAt && e.SeenAt.IsZero() {
-			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && newerSighting(r.LastSeenAt, t, now) {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && newerSighting(r.LastSeenAt, t, now, e.ClockCorrected) {
 				r.LastSeenAt = t
 			}
 		}
@@ -535,11 +593,28 @@ func (f *File) appendOne(ctx context.Context, e Event, deferSync bool) error {
 	if f.broken != nil {
 		return f.broken
 	}
+	now := f.now()
+	if !e.ClockCorrected && eventHasSighting(e) {
+		if s := f.recs[e.Key]; s != nil {
+			cut := now.Add(MaxSeenAhead)
+			if s.FirstSeen.After(cut) || s.LastSeenAt.After(cut) {
+				e.ClockCorrected = true
+				line, err = json.Marshal(e)
+				if err != nil {
+					return fmt.Errorf("ledger: marshal: %w", err)
+				}
+				line = append(line, '\n')
+				if len(line) > MaxLineBytes {
+					return ErrLineTooLong
+				}
+			}
+		}
+	}
 	pre, err := f.prepare([]Event{e})
 	if err != nil {
 		return err
 	}
-	return f.writeLocked(line, []Event{e}, []int{len(line)}, pre, deferSync)
+	return f.writeLocked(line, []Event{e}, []int{len(line)}, pre, deferSync, now)
 }
 
 // writeLocked writes buf (the lines of evs, lens long each) after goodSize and
@@ -547,7 +622,7 @@ func (f *File) appendOne(ctx context.Context, e Event, deferSync bool) error {
 // durable events. With it (a group) it folds at once and leaves the fsync to the
 // group's end, or to the next sync once MaxBatchEvents events or MaxBatchBytes
 // bytes are pending. Caller holds f.mu and has checked closed and broken.
-func (f *File) writeLocked(buf []byte, evs []Event, lens []int, pre map[posting.Key]string, deferSync bool) error {
+func (f *File) writeLocked(buf []byte, evs []Event, lens []int, pre map[posting.Key]string, deferSync bool, now time.Time) error {
 	if f.Recovered {
 		// Cut the torn tail so the new line starts on a clean boundary.
 		if err := f.events.Truncate(f.goodSize); err != nil {
@@ -578,7 +653,7 @@ func (f *File) writeLocked(buf []byte, evs []Event, lens []int, pre map[posting.
 		offs[i], at = at, at+int64(n)
 	}
 	f.goodSize = end
-	f.commit(evs, offs, lens, pre)
+	f.commit(evs, offs, lens, pre, now)
 	if deferSync {
 		f.pendingEvents += len(evs)
 		f.pendingBytes += int64(len(buf))
@@ -683,11 +758,72 @@ func (f *File) appendMany(ctx context.Context, evs []Event, deferSync bool) erro
 	if f.broken != nil {
 		return f.broken
 	}
+	now := f.now()
+	cut := now.Add(MaxSeenAhead)
+	var seen map[posting.Key]clockState
+	var changed []bool
+	changedCount := 0
+	for i, e := range evs {
+		st, ok := seen[e.Key]
+		if !ok {
+			if s := f.recs[e.Key]; s != nil {
+				st = clockState{firstSeen: s.FirstSeen, lastSeenAt: s.LastSeenAt}
+			}
+		}
+		wasAhead := st.aheadOf(cut)
+		if !e.ClockCorrected && wasAhead && eventHasSighting(e) {
+			e.ClockCorrected = true
+			evs[i] = e
+			if changed == nil {
+				changed = make([]bool, len(evs))
+			}
+			changed[i] = true
+			changedCount++
+		}
+		st.advance(e, now)
+		if ok || wasAhead || st.aheadOf(cut) {
+			if seen == nil {
+				seen = map[posting.Key]clockState{}
+			}
+			seen[e.Key] = st
+		}
+	}
+	if changedCount > 0 {
+		var rebuilt bytes.Buffer
+		rebuilt.Grow(buf.Len() + changedCount*len(`,"clock_corrected":true`))
+		oldBytes := buf.Bytes()
+		off := 0
+		for i, n := range lens {
+			if !changed[i] {
+				if rebuilt.Len()+n > MaxBatchBytes {
+					return ErrBatchTooLarge
+				}
+				rebuilt.Write(oldBytes[off : off+n])
+				off += n
+				continue
+			}
+			line, err := json.Marshal(evs[i])
+			if err != nil {
+				return fmt.Errorf("ledger: marshal: %w", err)
+			}
+			if len(line)+1 > MaxLineBytes {
+				return ErrLineTooLong
+			}
+			if rebuilt.Len()+len(line)+1 > MaxBatchBytes {
+				return ErrBatchTooLarge
+			}
+			rebuilt.Write(line)
+			rebuilt.WriteByte('\n')
+			lens[i] = len(line) + 1
+			off += n
+		}
+		buf = rebuilt
+	}
 	pre, err := f.prepare(evs)
 	if err != nil {
 		return err
 	}
-	return f.writeLocked(buf.Bytes(), evs, lens, pre, deferSync)
+	return f.writeLocked(buf.Bytes(), evs, lens, pre, deferSync, now)
 }
 
 // Broken returns the error that poisoned this ledger, or nil. A broken ledger

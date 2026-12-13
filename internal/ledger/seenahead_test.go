@@ -2,6 +2,10 @@ package ledger
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -108,15 +112,44 @@ func TestFutureSightingIsRepairedByACorrectedSighting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Documented limit (newerSighting, replay): replay measures against the
-	// clock at Open, so once real time has passed the fast stamp it is no
-	// longer future and replay keeps it, a later sighting than the live fold
-	// held. Consumers accept it then, since it is not ahead of now.
+	// Persisted ClockCorrected keeps the repaired LastSeenAt even after real
+	// time passes the fast stamp, so full replays, ReadSnapshot, and
+	// checkpoints always agree.
 	later := &testClock{t: ahead.Add(2 * MaxSeenAhead)}
 	h := openAt(t, dir, later)
 	defer h.Close()
-	if got := lastSeen(t, h, key); !got.Equal(ahead) {
-		t.Fatalf("replay after the fast stamp passed: LastSeenAt = %v, want %v", got, ahead)
+	check("replay after the fast stamp passed", h)
+
+	ckPath := filepath.Join(t.TempDir(), "ledger.ckpt")
+	rd, err := OpenReader(dir, ReaderOptions{Checkpoint: ckPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rd.SaveCheckpoint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rd.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rd2, err := OpenReader(dir, ReaderOptions{Checkpoint: ckPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd2.Close()
+	if rd2.Info().Checkpoint != "loaded" {
+		t.Fatalf("checkpoint = %q, want loaded", rd2.Info().Checkpoint)
+	}
+	snap, err := ReadSnapshot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, recs := range map[string][]Record{
+		"checkpoint":   rd2.Snapshot().Records,
+		"ReadSnapshot": snap.Records,
+	} {
+		if len(recs) != 1 || !recs[0].LastSeenAt.Equal(fixed) {
+			t.Fatalf("%s: got %+v, want LastSeenAt=%v", name, recs, fixed)
+		}
 	}
 }
 
@@ -229,20 +262,282 @@ func TestNewerSighting(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		stored, seen, now time.Time
+		corrected         bool
 		want              bool
 	}{
-		{"first sighting", time.Time{}, t0, t0, true},
-		{"later sighting", t0, t0.Add(time.Minute), t0.Add(time.Minute), true},
-		{"older sighting, stored agrees with the clock", t0, t0.Add(-time.Hour), t0, false},
-		{"delayed event: older sighting long after the stored one", t0, t0.Add(-2 * time.Hour), t0.Add(30 * 24 * time.Hour), false},
-		{"equal sighting", t0, t0, t0, false},
-		{"stored exactly at the bound", t0.Add(MaxSeenAhead), t0, t0, false},
-		{"stored past the bound", t0.Add(MaxSeenAhead + time.Second), t0, t0, true},
-		{"stored 3 days past now", t0.Add(72 * time.Hour), t0.Add(-time.Hour), t0, true},
-		{"zero seen never replaces a past stamp", t0, time.Time{}, t0, false},
+		{"first sighting", time.Time{}, t0, t0, false, true},
+		{"later sighting", t0, t0.Add(time.Minute), t0.Add(time.Minute), false, true},
+		{"older sighting, stored agrees with the clock", t0, t0.Add(-time.Hour), t0, false, false},
+		{"delayed event: older sighting long after the stored one", t0, t0.Add(-2 * time.Hour), t0.Add(30 * 24 * time.Hour), false, false},
+		{"equal sighting", t0, t0, t0, false, false},
+		{"stored exactly at the bound", t0.Add(MaxSeenAhead), t0, t0, false, false},
+		{"stored past the bound", t0.Add(MaxSeenAhead + time.Second), t0, t0, false, true},
+		{"stored 3 days past now", t0.Add(72 * time.Hour), t0.Add(-time.Hour), t0, false, true},
+		{"zero seen never replaces a past stamp", t0, time.Time{}, t0, false, false},
+		{"persisted clock correction repairs stored even after real time passes it", t0.Add(72 * time.Hour), t0.Add(24 * time.Hour), t0.Add(100 * time.Hour), true, true},
+		{"zero seen never replaces even when corrected", t0.Add(72 * time.Hour), time.Time{}, t0, true, false},
 	} {
-		if got := newerSighting(tc.stored, tc.seen, tc.now); got != tc.want {
+		if got := newerSighting(tc.stored, tc.seen, tc.now, tc.corrected); got != tc.want {
 			t.Errorf("%s: newerSighting = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A fast first event sets both FirstSeen and LastSeenAt in the future. Once
+// the clock is corrected, subsequent appends repair both timestamps live, on
+// immediate and late replays, and across checkpoints.
+func TestFastFirstEventRepairsFirstSeenAndLastSeenAt(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	ahead := t0.Add(72 * time.Hour)
+	fixed := t0.Add(24 * time.Hour)
+	sightingAfter := fixed.Add(10 * time.Minute)
+	clock := &testClock{t: t0}
+	f := openAt(t, dir, clock)
+
+	const kDirect = posting.Key("pg:ext-scrape:fast-first")
+	const kSplit = posting.Key("pg:ext-scrape:fast-first-split")
+
+	// Key 1: fast first event repaired by a sighting.
+	p1 := posting.Posting{Key: kDirect, Title: "Staff Engineer"}
+	e1 := ev(string(kDirect), posting.Live, ahead)
+	e1.SeenAt, e1.Posting = ahead, &p1
+	if err := f.Append(ctx, e1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Key 2: fast first event followed by a non-sighting event (repairs
+	// FirstSeen), then a sighting event (repairs LastSeenAt).
+	p2 := posting.Posting{Key: kSplit, Title: "Principal Engineer"}
+	e2 := ev(string(kSplit), posting.Live, ahead)
+	e2.SeenAt, e2.Posting = ahead, &p2
+	if err := f.Append(ctx, e2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clock is corrected to real time.
+	clock.set(fixed)
+	rep1 := ev(string(kDirect), posting.Live, fixed)
+	rep1.SeenAt = fixed
+	if err := f.Append(ctx, rep1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-sighting event for kSplit does not lower FirstSeen (protecting
+	// liveness.go's lower bound against set-back miss events).
+	nonSight := ev(string(kSplit), posting.Triaged, fixed)
+	if err := f.Append(ctx, nonSight); err != nil {
+		t.Fatal(err)
+	}
+	rSplitMid, ok := f.Get(kSplit)
+	if !ok {
+		t.Fatalf("missing %s", kSplit)
+	}
+	if !rSplitMid.FirstSeen.Equal(ahead) || !rSplitMid.LastSeenAt.Equal(ahead) {
+		t.Fatalf("kSplit after non-sighting: FirstSeen=%v LastSeenAt=%v, want %v / %v",
+			rSplitMid.FirstSeen, rSplitMid.LastSeenAt, ahead, ahead)
+	}
+
+	// Subsequent sighting for kSplit repairs both FirstSeen and LastSeenAt.
+	clock.set(sightingAfter)
+	rep2 := ev(string(kSplit), posting.Live, sightingAfter)
+	rep2.SeenAt = sightingAfter
+	if err := f.Append(ctx, rep2); err != nil {
+		t.Fatal(err)
+	}
+
+	checkFile := func(when string, lf *File) {
+		t.Helper()
+		r1, ok := lf.Get(kDirect)
+		if !ok || !r1.FirstSeen.Equal(fixed) || !r1.LastSeenAt.Equal(fixed) {
+			t.Fatalf("%s %s: FirstSeen=%v LastSeenAt=%v, want %v / %v", when, kDirect, r1.FirstSeen, r1.LastSeenAt, fixed, fixed)
+		}
+		r2, ok := lf.Get(kSplit)
+		if !ok || !r2.FirstSeen.Equal(sightingAfter) || !r2.LastSeenAt.Equal(sightingAfter) {
+			t.Fatalf("%s %s: FirstSeen=%v LastSeenAt=%v, want %v / %v", when, kSplit, r2.FirstSeen, r2.LastSeenAt, sightingAfter, sightingAfter)
+		}
+	}
+	checkFile("live", f)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Immediate replay and late replay (well after ahead has passed) both match.
+	for name, c := range map[string]*testClock{
+		"immediate replay": {t: sightingAfter},
+		"late replay":      {t: ahead.Add(10 * 24 * time.Hour)},
+	} {
+		g := openAt(t, dir, c)
+		checkFile(name, g)
+		if err := g.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Checkpoint matches full replay.
+	ckPath := filepath.Join(t.TempDir(), "ledger.ckpt")
+	rd, err := OpenReader(dir, ReaderOptions{Checkpoint: ckPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rd.SaveCheckpoint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rd.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rd2, err := OpenReader(dir, ReaderOptions{Checkpoint: ckPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd2.Close()
+	if rd2.Info().Checkpoint != "loaded" {
+		t.Fatalf("checkpoint = %q, want loaded", rd2.Info().Checkpoint)
+	}
+	byKey := map[posting.Key]Record{}
+	for _, r := range rd2.Snapshot().Records {
+		byKey[r.Key] = r
+	}
+	if r := byKey[kDirect]; !r.FirstSeen.Equal(fixed) || !r.LastSeenAt.Equal(fixed) {
+		t.Fatalf("checkpoint %s: FirstSeen=%v LastSeenAt=%v, want %v / %v", kDirect, r.FirstSeen, r.LastSeenAt, fixed, fixed)
+	}
+	if r := byKey[kSplit]; !r.FirstSeen.Equal(sightingAfter) || !r.LastSeenAt.Equal(sightingAfter) {
+		t.Fatalf("checkpoint %s: FirstSeen=%v LastSeenAt=%v, want %v / %v", kSplit, r.FirstSeen, r.LastSeenAt, sightingAfter, sightingAfter)
+	}
+}
+
+// A batch holding a fast event, its repair, and a subsequent delayed sighting
+// for the same key behaves identically to separate Appends.
+func TestAppendBatchClockCorrectionMatchesSeparateAppends(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	ahead := t0.Add(72 * time.Hour)
+	fixed := t0.Add(24 * time.Hour)
+	clock := &testClock{t: fixed}
+	f := openAt(t, dir, clock)
+
+	const key = posting.Key("pg:ext-scrape:batch-repair")
+	p := posting.Posting{Key: key, Title: "Backend Engineer"}
+	fast := ev(string(key), posting.Live, ahead)
+	fast.SeenAt, fast.Posting = ahead, &p
+	repair := ev(string(key), posting.Live, fixed)
+	repair.SeenAt = fixed
+	delayed := ev(string(key), posting.Live, fixed.Add(5*time.Minute))
+	delayed.SeenAt = t0
+
+	if err := f.AppendBatch(ctx, []Event{fast, repair, delayed}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string, lf *File) {
+		t.Helper()
+		r, ok := lf.Get(key)
+		if !ok {
+			t.Fatalf("%s: missing %s", when, key)
+		}
+		if !r.FirstSeen.Equal(fixed) || !r.LastSeenAt.Equal(fixed) {
+			t.Fatalf("%s: FirstSeen=%v LastSeenAt=%v, want %v / %v", when, r.FirstSeen, r.LastSeenAt, fixed, fixed)
+		}
+	}
+	check("live", f)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g := openAt(t, dir, &testClock{t: ahead.Add(5 * 24 * time.Hour)})
+	defer g.Close()
+	check("late replay", g)
+}
+
+// Re-marshaling with ClockCorrected=true must still enforce MaxLineBytes and
+// MaxBatchBytes before writing anything to disk.
+func TestClockCorrectedRemarshalEnforcesSizeLimits(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	ahead := t0.Add(72 * time.Hour)
+	fixed := t0.Add(24 * time.Hour)
+	clock := &testClock{t: fixed}
+	f := openAt(t, dir, clock)
+	defer f.Close()
+
+	const key = posting.Key("pg:ext-scrape:oversize-repair")
+	fast := ev(string(key), posting.Live, ahead)
+	fast.SeenAt = ahead
+	if err := f.Append(ctx, fast); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build an event whose serialized line + '\n' is within MaxLineBytes
+	// without ClockCorrected, but exceeds MaxLineBytes once
+	// ,"clock_corrected":true (23 bytes) is added.
+	probe := ev(string(key), posting.Live, fixed)
+	probe.SeenAt = fixed
+	base, err := json.Marshal(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reserve space for `,"reason":"..."` plus '\n', leaving < 23 bytes of headroom.
+	padLen := MaxLineBytes - (len(base) + len(`,"reason":""`) + 1) - 5
+	oversized := ev(string(key), posting.Live, fixed)
+	oversized.SeenAt = fixed
+	oversized.Reason = strings.Repeat("a", padLen)
+	raw, err := json.Marshal(oversized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw)+1 > MaxLineBytes {
+		t.Fatalf("setup: expected pre-correction line <= MaxLineBytes, got %d", len(raw)+1)
+	}
+
+	if err := f.Append(ctx, oversized); !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("Append: got %v, want ErrLineTooLong", err)
+	}
+	if err := f.AppendBatch(ctx, []Event{oversized}); !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("AppendBatch: got %v, want ErrLineTooLong", err)
+	}
+
+	// Build a batch whose total size is within MaxBatchBytes before
+	// ClockCorrected is stamped, but exceeds MaxBatchBytes after re-marshaling
+	// (while each individual line stays well under MaxLineBytes).
+	filler := ev("pg:ext-scrape:filler", posting.Live, fixed)
+	filler.SeenAt = fixed
+	fillerBase, err := json.Marshal(filler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const targetFillerLen = MaxLineBytes - 1024
+	fillerPad := targetFillerLen - (len(fillerBase) + len(`,"reason":""`) + 1)
+	filler.Reason = strings.Repeat("b", fillerPad)
+	fillerRaw, err := json.Marshal(filler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillerLen := len(fillerRaw) + 1
+	nFillers := MaxBatchBytes / fillerLen
+	rem := MaxBatchBytes - nFillers*fillerLen
+	batchRepair := ev(string(key), posting.Live, fixed)
+	batchRepair.SeenAt = fixed
+	batchRepair.Reason = strings.Repeat("c", rem-(len(base)+len(`,"reason":""`)+1)-5)
+	batchRepairRaw, err := json.Marshal(batchRepair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batchRepairRaw)+1+len(`,"clock_corrected":true`) > MaxLineBytes {
+		t.Fatalf("setup: expected batchRepair line to stay under MaxLineBytes")
+	}
+	if nFillers*fillerLen+len(batchRepairRaw)+1 > MaxBatchBytes {
+		t.Fatalf("setup: expected pre-correction batch <= MaxBatchBytes")
+	}
+	batch := make([]Event, 0, nFillers+1)
+	for range nFillers {
+		batch = append(batch, filler)
+	}
+	batch = append(batch, batchRepair)
+	if err := f.AppendBatch(ctx, batch); !errors.Is(err, ErrBatchTooLarge) {
+		t.Fatalf("AppendBatch oversized batch: got %v, want ErrBatchTooLarge", err)
+	}
+
+	// Stored record must remain untouched because nothing was written.
+	r, ok := f.Get(key)
+	if !ok || !r.FirstSeen.Equal(ahead) || !r.LastSeenAt.Equal(ahead) {
+		t.Fatalf("record mutated on failed oversized append: %+v", r)
 	}
 }
