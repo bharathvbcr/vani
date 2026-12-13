@@ -2,9 +2,11 @@ package feedback
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -288,6 +290,72 @@ func TestScoresOf(t *testing.T) {
 	}
 	if err := s.check(); err != nil {
 		t.Fatalf("ScoresOf produced an invalid row: %v", err)
+	}
+}
+
+// ScoresOf records non-multiplier additive factors with Weight == 0 in Excluded
+// (e.g. neutralized fit under NeutralizeSparedFit), never multipliers, and
+// round-trips cleanly through the impression log while omitting Excluded when empty.
+func TestScoresOfExcludedAndCheck(t *testing.T) {
+	w := jobinsight.DefaultWeights()
+	w.SpareSeniorityMismatch = []string{"senior"}
+	w.NeutralizeSparedFit = true
+	in := jobinsight.Inputs{
+		RoleFit:     jobinsight.Slot{Value: "mismatch_seniority", Answered: true, P: 0.9, HasP: true},
+		Seniority:   jobinsight.Slot{Value: "senior", Answered: true, P: 0.9, HasP: true},
+		HasSemantic: true,
+		Semantic:    0.75,
+	}
+	s := ScoresOf(jobinsight.ScoreWith(in, w))
+	if !slices.Equal(s.Excluded, []string{"fit"}) {
+		t.Fatalf("Excluded = %v, want [fit]", s.Excluded)
+	}
+	if _, ok := s.Factors["fit"]; ok {
+		t.Fatal("neutralized fit should not appear in Factors")
+	}
+	if err := s.check(); err != nil {
+		t.Fatalf("Scores.check: %v", err)
+	}
+
+	// Round-trip through impression log.
+	dir := t.TempDir()
+	row := imp("gh:a:neutral", 1)
+	row.Scores = s
+	appendN(t, dir, row)
+	got, err := ReadImpressions(dir)
+	if err != nil || len(got.Rows) != 1 {
+		t.Fatalf("ReadImpressions: rows=%d err=%v", len(got.Rows), err)
+	}
+	if !slices.Equal(got.Rows[0].Excluded, []string{"fit"}) {
+		t.Fatalf("round-tripped Excluded = %v, want [fit]", got.Rows[0].Excluded)
+	}
+
+	// Non-neutralized result omits "excluded" from JSON.
+	normal := ScoresOf(jobinsight.ScoreWith(in, jobinsight.DefaultWeights()))
+	if len(normal.Excluded) != 0 {
+		t.Fatalf("default weights Excluded = %v, want empty", normal.Excluded)
+	}
+	b, err := json.Marshal(normal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "excluded") {
+		t.Fatalf("expected excluded to be omitted when empty, got %s", b)
+	}
+
+	// Scores.check rejects bad names and oversized Excluded slices.
+	if err := (Scores{Excluded: []string{"Bad Name"}}).check(); err == nil {
+		t.Error("invalid excluded factor name accepted")
+	}
+	if err := (Scores{Excluded: []string{""}}).check(); err == nil {
+		t.Error("empty excluded factor name accepted")
+	}
+	tooMany := make([]string, MaxFactors+1)
+	for i := range tooMany {
+		tooMany[i] = "fit"
+	}
+	if err := (Scores{Excluded: tooMany}).check(); err == nil {
+		t.Error("oversized excluded slice accepted")
 	}
 }
 

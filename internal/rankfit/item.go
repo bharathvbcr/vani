@@ -3,6 +3,7 @@ package rankfit
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -90,7 +91,7 @@ func ItemFrom(key string, r jobinsight.Result, t Target) (Item, error) {
 			if !ok {
 				continue // company, and any factor the fit does not weigh
 			}
-			it.Value[i], it.Present[i], seen[i] = f.Value, true, true
+			it.Value[i], it.Present[i], seen[i] = f.Value, f.Weight > 0, true
 			// ScoreWith's employer part is always known, but only a preferred
 			// employer (value 1) counts as evidence.
 			it.Known[i] = f.Known && (i != PartEmployer || f.Value == 1)
@@ -122,6 +123,7 @@ func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Ta
 	for i, n := range PartNames {
 		v, ok := s.Factors[n]
 		c, hasConf := s.Factors[n+feedback.ConfSuffix]
+		excluded := slices.Contains(s.Excluded, n)
 		switch {
 		case ok && !(v >= 0 && v <= 1):
 			return Item{}, fmt.Errorf("rankfit: %s factor %s is %v, want 0..1", key, n, v)
@@ -131,8 +133,9 @@ func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Ta
 			if !hasConf {
 				c = 1
 			}
-			it.Value[i], it.Present[i], it.Conf[i] = v, true, c
+			it.Value[i], it.Present[i], it.Conf[i] = v, !excluded, c
 			it.Known[i] = i != PartEmployer || v == 1
+		case excluded:
 		case i == PartKBMatch:
 		case i == PartEmployer: // always known to ScoreWith; recorded as 0 when absent
 			it.Present[i], it.Conf[i] = true, 1

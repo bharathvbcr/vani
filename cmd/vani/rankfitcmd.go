@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
@@ -191,7 +192,8 @@ func (e *env) cmdRankfit(args []string) error {
 		return e.reply(*asJSON, jr, fmt.Errorf("rankfit %s; nothing written", strings.Join(notRun, "; ")), nil)
 	}
 
-	base, calBefore, err := rankfitFitBase(path, doPlatt)
+	cfg, _ := e.loadConfig()
+	base, calBefore, err := rankfitFitBase(path, doPlatt, cfg)
 	if err != nil {
 		return err
 	}
@@ -353,11 +355,15 @@ func printPlattFit(w io.Writer, label string, fit rankfit.PlattFit) {
 	}
 }
 
-// calSnapshot records both backend fallback and slot-specific calibrations from
-// a weights file so a weights-only fit can verify neither changed before write.
+// calSnapshot records the calibrations and seniority/domain-fit flags from a
+// weights file so a fit can verify none of the inputs it was evaluated under
+// changed on disk before write.
 type calSnapshot struct {
-	fallback map[string]jobinsight.Calibration
-	slots    map[string]map[string]jobinsight.Calibration
+	fallback            map[string]jobinsight.Calibration
+	slots               map[string]map[string]jobinsight.Calibration
+	spareSeniority      []string
+	useDomainFit        bool
+	neutralizeSparedFit bool
 }
 
 func equalSlotCalibration(a, b map[string]map[string]jobinsight.Calibration) bool {
@@ -373,31 +379,62 @@ func equalSlotCalibration(a, b map[string]map[string]jobinsight.Calibration) boo
 	return true
 }
 
-func (s calSnapshot) matches(f rankfit.File) bool {
+func (s calSnapshot) matchesCalibration(f rankfit.File) bool {
 	return maps.Equal(f.Calibration, s.fallback) && equalSlotCalibration(f.SlotCalibration, s.slots)
 }
 
+func (s calSnapshot) matchesFlags(f rankfit.File) bool {
+	return s.useDomainFit == f.UseDomainFit &&
+		s.neutralizeSparedFit == f.NeutralizeSparedFit &&
+		slices.Equal(s.spareSeniority, f.SpareSeniorityMismatch)
+}
+
+func (s calSnapshot) matches(f rankfit.File) bool {
+	return s.matchesCalibration(f) && s.matchesFlags(f)
+}
+
 // rankfitFitBase is the weights a fit is evaluated under, and the calibration
-// the file held when it was read. A fit that refits the calibration starts from
-// the hand weights and applies its own calibration once fitted. A weights-only
-// fit keeps the file's calibration, so it is evaluated under the calibration it
-// will be written beside: the file at path is read here (one that cannot be
-// read is refused) and the calibration seen goes to mergeRankfitPart, which
-// checks it against what is on disk under the lock.
-func rankfitFitBase(path string, doPlatt bool) (jobinsight.Weights, calSnapshot, error) {
+// and seniority/domain-fit flags the file held when it was read. Both full and
+// weights-only runs read the file at path when it exists (one that cannot be
+// read is refused) so UseDomainFit, SpareSeniorityMismatch, and
+// NeutralizeSparedFit match live scoring, with cfg.Decide.UseDomainFit
+// overlaid as readRankWeights does. A fit that refits the calibration starts
+// from no calibration and applies its own once fitted; a weights-only fit keeps
+// the file's calibration. The snapshot goes to mergeRankfitPart, which checks
+// it against what is on disk under the lock.
+func rankfitFitBase(path string, doPlatt bool, cfg config.Config) (jobinsight.Weights, calSnapshot, error) {
 	base := jobinsight.DefaultWeights()
-	if doPlatt {
-		return base, calSnapshot{}, nil
-	}
 	cur, err := rankfit.Load(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		if cfg.Decide.UseDomainFit {
+			base.UseDomainFit = true
+		}
 		return base, calSnapshot{}, nil
 	case err != nil:
 		return base, calSnapshot{}, fmt.Errorf("rankfit: %s exists and cannot be read, so it is left as it is: %w", path, err)
 	}
-	snap := calSnapshot{fallback: cur.Calibration, slots: cur.SlotCalibration}
-	return rankfit.File{Calibration: cur.Calibration, SlotCalibration: cur.SlotCalibration}.Apply(base), snap, nil
+	overlay := rankfit.File{
+		SpareSeniorityMismatch: cur.SpareSeniorityMismatch,
+		UseDomainFit:           cur.UseDomainFit,
+		NeutralizeSparedFit:    cur.NeutralizeSparedFit,
+	}
+	snap := calSnapshot{
+		spareSeniority:      slices.Clone(cur.SpareSeniorityMismatch),
+		useDomainFit:        cur.UseDomainFit,
+		neutralizeSparedFit: cur.NeutralizeSparedFit,
+	}
+	if !doPlatt {
+		overlay.Calibration = cur.Calibration
+		overlay.SlotCalibration = cur.SlotCalibration
+		snap.fallback = cur.Calibration
+		snap.slots = cur.SlotCalibration
+	}
+	base = overlay.Apply(base)
+	if cfg.Decide.UseDomainFit {
+		base.UseDomainFit = true
+	}
+	return base, snap, nil
 }
 
 // mergeRankfitPart lays the part a fit just ran (fitted) over the weights file
@@ -412,10 +449,15 @@ func rankfitFitBase(path string, doPlatt bool) (jobinsight.Weights, calSnapshot,
 // fitted no backend is refused rather than refreshing the file's date over
 // unchanged numbers. A weights-only run was evaluated under calBefore, the
 // calibration read before it ran (rankfitFitBase); if the file's calibration is
-// no longer that, the run is refused and nothing is written.
+// no longer that, the run is refused and nothing is written. Likewise, any run
+// that fits weights is refused if UseDomainFit, SpareSeniorityMismatch, or
+// NeutralizeSparedFit changed on disk while it ran.
 func mergeRankfitPart(cur rankfit.File, exists bool, fitted rankfit.File, doPlatt, doWeights bool, calBefore calSnapshot) (rankfit.File, error) {
-	if !doPlatt && !calBefore.matches(cur) {
+	if !doPlatt && !calBefore.matchesCalibration(cur) {
 		return cur, errors.New("rankfit: the weights file's calibration changed while the fit ran, so the fit was evaluated under another one; nothing written")
+	}
+	if doWeights && !calBefore.matchesFlags(cur) {
+		return cur, errors.New("rankfit: the weights file's seniority or domain-fit flags changed while the fit ran, so the fit was evaluated under other ones; nothing written")
 	}
 	if !exists {
 		return fitted, nil

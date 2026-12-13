@@ -24,6 +24,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -84,11 +85,13 @@ var ErrBusy = errors.New("feedback: the log is locked by another process")
 
 // Scores is a posting's ranking as a surface computed it. Priority and
 // Relevance are Score's 0-100 numbers; Factors are its parts by name (see
-// ScoresOf), only the known ones.
+// ScoresOf), only the known ones; Excluded names additive parts that took zero
+// weight (such as neutralized fit under NeutralizeSparedFit).
 type Scores struct {
 	Priority  float64            `json:"priority"`
 	Relevance float64            `json:"relevance"`
 	Factors   map[string]float64 `json:"factors,omitempty"`
+	Excluded  []string           `json:"excluded,omitempty"`
 }
 
 // Impression is one posting shown on a surface.
@@ -153,6 +156,14 @@ func (s Scores) check() error {
 			return fmt.Errorf("feedback: factor %q = %v must be named and within 0..%d", k, v, maxFactor)
 		}
 	}
+	if len(s.Excluded) > MaxFactors {
+		return fmt.Errorf("feedback: %d excluded factors, at most %d", len(s.Excluded), MaxFactors)
+	}
+	for _, k := range s.Excluded {
+		if !name(k) {
+			return fmt.Errorf("feedback: excluded factor %q must be named", k)
+		}
+	}
 	return nil
 }
 
@@ -169,11 +180,17 @@ const maxFactor = 2
 // parts are left out: a fitter must not learn from a prior as if it were data.
 func ScoresOf(r jobinsight.Result) Scores {
 	f := map[string]float64{"match": r.Match, "gate": r.Gate, "fresh": r.Fresh, "company": r.Company}
+	var excluded []string
 	for _, x := range r.Factors {
-		if _, multiplier := f[x.Name]; x.Known && !multiplier {
-			// The blend weighs a known part by Weight x Conf, so the
-			// confidence is kept beside the value (rankfit.ItemFromScores).
-			f[x.Name], f[x.Name+ConfSuffix] = x.Value, x.Conf
+		if _, multiplier := f[x.Name]; !multiplier {
+			if x.Known {
+				// The blend weighs a known part by Weight x Conf, so the
+				// confidence is kept beside the value (rankfit.ItemFromScores).
+				f[x.Name], f[x.Name+ConfSuffix] = x.Value, x.Conf
+			}
+			if x.Weight == 0 && !slices.Contains(excluded, x.Name) {
+				excluded = append(excluded, x.Name)
+			}
 		}
 	}
 	for k, v := range f {
@@ -183,7 +200,7 @@ func ScoresOf(r jobinsight.Result) Scores {
 			f[k] = maxFactor
 		}
 	}
-	return Scores{Priority: clamp100(r.Score), Relevance: clamp100(r.Relevance), Factors: f}
+	return Scores{Priority: clamp100(r.Score), Relevance: clamp100(r.Relevance), Factors: f, Excluded: excluded}
 }
 
 func clamp100(v float64) float64 {

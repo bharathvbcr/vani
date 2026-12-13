@@ -308,4 +308,101 @@ func TestItemFromScoresMatchesItemFrom(t *testing.T) {
 	if old.Conf[PartSemantic] != 1 || old.Conf[PartCoverage] != 0 || old.Conf[PartEmployer] != 1 {
 		t.Errorf("legacy line confidences %v", old.Conf)
 	}
+	// Historical lines without Excluded still treat omitted fit as unknown-but-present.
+	if !old.Present[PartFit] {
+		t.Error("legacy line without excluded marked fit as not present")
+	}
+}
+
+// Under NeutralizeSparedFit, a spared mismatch_seniority posting zeroes fit's
+// weight in BlendOf. Both ItemFrom and ScoresOf -> ItemFromScores must mark
+// PartFit as not present so logMatch matches ScoreWith for every share vector.
+func TestNeutralizeSparedFitLogMatchParityAndRoundTrip(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(9, 10))
+	base := jobinsight.DefaultWeights()
+	base.SpareSeniorityMismatch = []string{"mid", "senior"}
+	base.NeutralizeSparedFit = true
+
+	neutralized := 0
+	for n := range 1000 {
+		in := randomInputs(rng)
+		if n%2 == 0 {
+			in.RoleFit = jobinsight.Slot{Value: "mismatch_seniority", Answered: true, P: 0.9, HasP: true}
+			in.Seniority = jobinsight.Slot{Value: "senior", Answered: true, P: 0.9, HasP: true}
+		} else {
+			in.Seniority = jobinsight.Slot{Value: "staff", Answered: true, P: 0.9, HasP: true}
+		}
+		res := jobinsight.ScoreWith(in, base)
+		itFrom, err := ItemFrom("k", res, Target{Grade: GradeYes, Judged: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := feedback.ScoresOf(res)
+		itScores, err := ItemFromScores("k", sc, base, Target{Grade: GradeYes, Judged: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n%2 == 0 {
+			neutralized++
+			if itFrom.Present[PartFit] {
+				t.Fatalf("case %d: ItemFrom kept Present[PartFit]=true for neutralized fit", n)
+			}
+			if itScores.Present[PartFit] {
+				t.Fatalf("case %d: ItemFromScores kept Present[PartFit]=true for neutralized fit (excluded=%v)", n, sc.Excluded)
+			}
+		}
+
+		// Re-score under random positive shares and verify logMatch matches ScoreWith.
+		w := base
+		for _, p := range []*float64{&w.Fit, &w.Coverage, &w.Semantic, &w.Keyword, &w.Title, &w.Employer, &w.KBMatch} {
+			*p = 0.05 + rng.Float64()
+		}
+		want := max(jobinsight.ScoreWith(in, w).Match, logFloor)
+		s := SharesOf(w).Array()
+		b := blendOf(w)
+		for label, it := range map[string]Item{"ItemFrom": itFrom, "ItemFromScores": itScores} {
+			got := math.Exp(b.logMatch(&it, &s, nil))
+			if math.Abs(got-want) > 1e-12 {
+				t.Fatalf("case %d (%s): logMatch %.17g, ScoreWith %.17g (present=%v)", n, label, got, want, it.Present)
+			}
+		}
+	}
+	if neutralized == 0 {
+		t.Fatal("expected neutralized cases")
+	}
+
+	// Edge case: fit is the only active share and NeutralizeSparedFit zeroes it,
+	// so every Present[i] is false and logMatch falls back to log(prior), matching ScoreWith.
+	onlyFit := jobinsight.DefaultWeights()
+	onlyFit.Coverage, onlyFit.Semantic, onlyFit.Keyword, onlyFit.Title, onlyFit.Employer, onlyFit.KBMatch = 0, 0, 0, 0, 0, 0
+	onlyFit.SpareSeniorityMismatch = []string{"senior"}
+	onlyFit.NeutralizeSparedFit = true
+	in := jobinsight.Inputs{
+		RoleFit:   jobinsight.Slot{Value: "mismatch_seniority", Answered: true, P: 0.95, HasP: true},
+		Seniority: jobinsight.Slot{Value: "senior", Answered: true, P: 0.95, HasP: true},
+	}
+	res := jobinsight.ScoreWith(in, onlyFit)
+	itFrom, err := ItemFrom("k", res, Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	itScores, err := ItemFromScores("k", feedback.ScoresOf(res), onlyFit, Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := SharesOf(onlyFit).Array()
+	b := blendOf(onlyFit)
+	want := max(res.Match, logFloor)
+	for label, it := range map[string]Item{"ItemFrom": itFrom, "ItemFromScores": itScores} {
+		for i := range NumParts {
+			if it.Present[i] {
+				t.Fatalf("%s: expected Present[%d]=false when all weights zeroed", label, i)
+			}
+		}
+		got := math.Exp(b.logMatch(&it, &s, nil))
+		if math.Abs(got-want) > 1e-12 {
+			t.Fatalf("%s: all-zeroed logMatch %.17g, ScoreWith %.17g", label, got, want)
+		}
+	}
 }
