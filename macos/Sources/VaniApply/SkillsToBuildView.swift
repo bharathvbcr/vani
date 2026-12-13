@@ -10,13 +10,20 @@ struct SkillsToBuildCard: View {
     @Environment(JobsModel.self) private var jobs
 
     static let width: CGFloat = 340
+    var expanded: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Skills to build").font(.subheadline.bold())
-            content
-                .frame(width: Self.width, height: 150, alignment: .topLeading)
+            if expanded {
+                content
+                    .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 240, alignment: .topLeading)
+            } else {
+                content
+                    .frame(width: Self.width, height: 150, alignment: .topLeading)
+            }
         }
+        .frame(maxWidth: expanded ? .infinity : nil, maxHeight: expanded ? .infinity : nil, alignment: .topLeading)
         .cardStyle(padding: 8, cornerRadius: 8)
         .help("Skills the roles in this list ask for that you lack. DevPrism-found gaps come first, then skills your target summary does not name. Click a skill to see example roles; click a role to open it. This does not change the list.")
         .accessibilityElement(children: .contain)

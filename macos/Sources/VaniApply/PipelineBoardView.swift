@@ -5,6 +5,10 @@ import VaniApplyKit
 /// outcome bar and the four numbers, without the board list.
 struct PipelineBoardView: View {
     @Environment(PipelineModel.self) private var pipeline
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var compactTileMinHeight: CGFloat = 52
+    @ScaledMetric(relativeTo: .body) private var regularTileMinHeight: CGFloat = 72
+    @ScaledMetric(relativeTo: .caption) private var labeledCountMinWidth: CGFloat = 44
     let board: PipelineBoard
     var compact: Bool = false
     /// Stop and Show Log, while this board is standing in for the running banner.
@@ -187,25 +191,47 @@ struct PipelineBoardView: View {
     }
 
     private var tiles: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: compact ? 6 : 8), count: 4), spacing: compact ? 6 : 8) {
+        AdaptiveMetricGrid(minItemWidth: compact ? 105 : 135, maxColumns: 4, spacing: compact ? 6 : 8) {
             ForEach(board.counts) { count in
                 VStack(alignment: .leading, spacing: compact ? 2 : 4) {
-                    HStack(spacing: 4) {
-                        Image(systemName: count.symbol)
-                            .foregroundStyle(countColor(count.id))
-                            .font(compact ? .caption2 : .caption)
-                        Text(count.title)
-                            .font(compact ? .caption2 : .caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    tileHeader(for: count)
                     countValue(count.value, large: true)
                 }
                 .padding(compact ? 6 : 10)
-                .frame(maxWidth: .infinity, minHeight: compact ? 52 : 72, alignment: .topLeading)
+                .frame(
+                    maxWidth: .infinity,
+                    minHeight: compact ? compactTileMinHeight : regularTileMinHeight,
+                    maxHeight: .infinity,
+                    alignment: .topLeading
+                )
                 .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
                 .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    @ViewBuilder private func tileHeader(for count: PipelineBoard.Count) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                Image(systemName: count.symbol)
+                    .foregroundStyle(countColor(count.id))
+                    .font(compact ? .caption2 : .caption)
+                Text(count.title)
+                    .font(compact ? .caption2 : .caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            HStack(spacing: 4) {
+                Image(systemName: count.symbol)
+                    .foregroundStyle(countColor(count.id))
+                    .font(compact ? .caption2 : .caption)
+                Text(count.title)
+                    .font(compact ? .caption2 : .caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
     }
@@ -268,24 +294,22 @@ struct PipelineBoardView: View {
             Text(label).font(.caption2).foregroundStyle(.tertiary)
             countValue(value, large: false)
         }
-        .frame(minWidth: 44, alignment: .trailing)
+        .frame(minWidth: labeledCountMinWidth, alignment: .trailing)
     }
 
     @ViewBuilder private func countValue(_ value: PipelineBoard.CountValue, large: Bool) -> some View {
         switch value {
         case let .number(n):
             Text(HomeOverview.count(n))
-                .font(.system(size: large ? (compact ? 18 : 28) : 13, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
+                .metricValueStyle(large ? (compact ? .compact : .prominent) : .inline)
         case .unavailable:
             Label("Not reported", systemImage: "questionmark.circle")
                 .font(large ? (compact ? .caption2 : .caption) : .caption2)
                 .foregroundStyle(.orange)
                 .labelStyle(.titleAndIcon)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.75)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
