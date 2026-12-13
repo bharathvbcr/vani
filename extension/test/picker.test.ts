@@ -19,12 +19,17 @@ type FakeEl = {
   value: string;
   files: Array<{ name: string; size: number; arrayBuffer(): Promise<ArrayBuffer>; text(): Promise<string> }> | null;
   dataset: Record<string, string>;
+  attrs: Map<string, string>;
+  classes: Set<string>;
   onclick: (() => Promise<void> | void) | null;
   onchange: (() => Promise<void> | void) | null;
   clicked: number;
   click(): void;
-  classList: { add(c: string): void; remove(c: string): void };
+  setAttribute(name: string, value: string): void;
+  removeAttribute(name: string): void;
+  classList: { add(c: string): void; remove(c: string): void; contains(c: string): boolean };
   addEventListener(type: string, fn: (e: unknown) => void): void;
+  dispatch(type: string, e: unknown): void;
 };
 
 function makeFakeDoc() {
@@ -32,6 +37,9 @@ function makeFakeDoc() {
   const get = (id: string): FakeEl => {
     let el = map.get(id);
     if (!el) {
+      const listeners = new Map<string, Array<(e: unknown) => void>>();
+      const attrs = new Map<string, string>();
+      const classes = new Set<string>();
       el = {
         id,
         hidden: false,
@@ -40,12 +48,27 @@ function makeFakeDoc() {
         value: "",
         files: null,
         dataset: {},
+        attrs,
+        classes,
         onclick: null,
         onchange: null,
         clicked: 0,
         click() { this.clicked++; },
-        classList: { add() {}, remove() {} },
-        addEventListener() {},
+        setAttribute(name: string, value: string) { attrs.set(name, value); },
+        removeAttribute(name: string) { attrs.delete(name); },
+        classList: {
+          add(c: string) { classes.add(c); },
+          remove(c: string) { classes.delete(c); },
+          contains(c: string) { return classes.has(c); },
+        },
+        addEventListener(type: string, fn: (e: unknown) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, e: unknown) {
+          for (const fn of [...(listeners.get(type) ?? [])]) fn(e);
+        },
       };
       map.set(id, el);
     }
@@ -328,6 +351,133 @@ describe("picker.ts import mode", () => {
     expect(get("mode-import").hidden).toBe(false);
     expect(get("mode-switcher").hidden).toBe(false);
     expect(replaced[0]).toContain("mode=import");
+  });
+
+  test("resume AsyncActionGate disables related controls and blocks overlapping drop, remove, and view actions", async () => {
+    const { doc, get } = makeFakeDoc();
+    const sent: ExtensionToBackground[] = [];
+    let releasePut: ((v: unknown) => void) | null = null;
+
+    const ctrl = await initPicker({
+      doc,
+      search: `?mode=resume&url=${encodeURIComponent(JOB_URL)}`,
+      send: async msg => {
+        sent.push(msg);
+        if (msg.type === "resumeInfo") return { found: true, name: "Old.pdf", bytes: 1024 } as never;
+        if (msg.type === "resumePut") return new Promise(r => { releasePut = r; }) as never;
+        return { ok: true } as never;
+      },
+      confirmFn: () => true,
+      closeTab: () => {},
+    });
+
+    const file1 = { name: "First.pdf", size: PDF_BYTES.length, arrayBuffer: async () => PDF_BYTES.buffer };
+    const file2 = { name: "Second.pdf", size: PDF_BYTES.length, arrayBuffer: async () => PDF_BYTES.buffer };
+
+    const uploadPromise = ctrl.handleResumeFile(file1);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // All resume controls are disabled/busy while upload is in flight
+    expect(get("choose-pdf-btn").disabled).toBe(true);
+    expect(get("view-resume-btn").disabled).toBe(true);
+    expect(get("remove-resume-btn").disabled).toBe(true);
+    expect(get("resume-dropzone").attrs.get("aria-busy")).toBe("true");
+
+    // Overlapping drop, remove, view, and choose clicks are all blocked
+    get("choose-pdf-btn").onclick!();
+    expect(get("resume-file").clicked).toBe(0);
+    get("resume-dropzone").dispatch("dragover", { preventDefault() {} });
+    expect(get("resume-dropzone").classList.contains("drag-over")).toBe(false);
+    get("resume-dropzone").dispatch("drop", { preventDefault() {}, dataTransfer: { files: [file2] } });
+    await get("remove-resume-btn").onclick!();
+    await get("view-resume-btn").onclick!();
+
+    expect(sent.filter(m => m.type === "resumePut").length).toBe(1);
+    expect(sent.filter(m => m.type === "resumeDelete").length).toBe(0);
+    expect(sent.filter(m => m.type === "resumePreview").length).toBe(0);
+
+    releasePut!({ ok: true });
+    await uploadPromise;
+
+    // Controls are re-enabled after completion
+    expect(get("choose-pdf-btn").disabled).toBe(false);
+    expect(get("view-resume-btn").disabled).toBe(false);
+    expect(get("remove-resume-btn").disabled).toBe(false);
+    expect(get("resume-dropzone").attrs.has("aria-busy")).toBe(false);
+  });
+
+  test("import AsyncActionGate blocks overlapping imports during file read and send", async () => {
+    const { doc, get } = makeFakeDoc();
+    const sent: ExtensionToBackground[] = [];
+    let releaseRead: ((s: string) => void) | null = null;
+    const validJson = exportBank(bankWith([answer("city", "Austin")]));
+
+    const ctrl = await initPicker({
+      doc,
+      search: "?mode=import",
+      send: async msg => {
+        sent.push(msg);
+        return { ok: true, answers: 1 } as never;
+      },
+      confirmFn: () => true,
+      closeTab: () => {},
+    });
+
+    const p1 = ctrl.handleImportFile({
+      name: "first.json",
+      size: validJson.length,
+      text: () => new Promise<string>(r => { releaseRead = r; }),
+    });
+
+    // Gate is active immediately before file.text() resolves
+    expect(get("choose-json-btn").disabled).toBe(true);
+    expect(get("import-dropzone").attrs.get("aria-busy")).toBe("true");
+
+    // Overlapping drop and direct call are ignored
+    get("import-dropzone").dispatch("drop", {
+      preventDefault() {},
+      dataTransfer: { files: [{ name: "second.json", size: validJson.length, text: async () => validJson }] },
+    });
+    await ctrl.handleImportFile({ name: "third.json", size: validJson.length, text: async () => validJson });
+    expect(sent.length).toBe(0);
+
+    releaseRead!(validJson);
+    await p1;
+
+    expect(sent.filter(m => m.type === "replaceBank").length).toBe(1);
+    expect(get("choose-json-btn").disabled).toBe(false);
+    expect(get("import-dropzone").attrs.has("aria-busy")).toBe(false);
+  });
+
+  test("refreshResume clears stale error banner on successful recovery", async () => {
+    const { doc, get } = makeFakeDoc();
+    let fail = true;
+
+    const ctrl = await initPicker({
+      doc,
+      search: `?mode=resume&url=${encodeURIComponent(JOB_URL)}`,
+      send: async msg => {
+        if (msg.type === "resumeInfo") {
+          if (fail) return { error: "native host not reachable" } as never;
+          return { found: false } as never;
+        }
+        return { ok: true } as never;
+      },
+      confirmFn: () => true,
+      closeTab: () => {},
+    });
+
+    // Initial load failed -> error banner is visible
+    expect(get("resume-banner").hidden).toBe(false);
+    expect(get("resume-banner").dataset.tone).toBe("error");
+    expect(get("resume-banner-text").textContent).toContain("Mac app");
+
+    // Subsequent successful refresh clears stale error banner
+    fail = false;
+    await ctrl.refreshResume();
+    expect(get("resume-banner").hidden).toBe(true);
+    expect(get("resume-banner-text").textContent).toBe("");
   });
 });
 

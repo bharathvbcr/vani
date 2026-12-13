@@ -293,6 +293,73 @@ describe("createModalController", () => {
     expect(escAfter.defaultPrevented).toBe(false);
     expect(closed).toBe(1);
   });
+
+  test("defers focus restoration with close({ restoreFocus: false }) until restoreFocus() runs after DOM redraw", () => {
+    const doc = new MockDoc();
+    const oldRowBtn = new MockEl(doc, "BUTTON");
+    oldRowBtn.focus();
+
+    const dialog = new MockDialog(doc);
+    const input = new MockEl(doc, "TEXTAREA");
+    const modal = createModalController(dialog as unknown as HTMLDialogElement);
+
+    modal.open({ initialFocus: input as unknown as HTMLElement });
+    expect(doc.activeElement).toBe(input);
+
+    // Close modal without restoring focus yet (table redraw is about to run)
+    modal.close({ restoreFocus: false });
+    expect(dialog.open).toBe(false);
+    expect(oldRowBtn.focusCalls).toBe(1); // not re-focused before redraw
+
+    // Simulate refresh() detaching oldRowBtn and rendering a fresh replacement button
+    oldRowBtn.isConnected = false;
+    const newRowBtn = new MockEl(doc, "BUTTON");
+
+    modal.restoreFocus(() => newRowBtn as unknown as HTMLElement);
+    expect(doc.activeElement).toBe(newRowBtn);
+    expect(newRowBtn.focusCalls).toBe(1);
+
+    // Second restoreFocus() is a no-op once pending state is cleared
+    modal.restoreFocus(() => newRowBtn as unknown as HTMLElement);
+    expect(newRowBtn.focusCalls).toBe(1);
+  });
+
+  test("closeAfter() closes dialog, awaits async DOM replacement, and restores fallback focus even on error", async () => {
+    const doc = new MockDoc();
+    const oldBtn = new MockEl(doc, "BUTTON");
+    oldBtn.focus();
+
+    const dialog = new MockDialog(doc);
+    const input = new MockEl(doc, "TEXTAREA");
+    const modal = createModalController(dialog as unknown as HTMLDialogElement);
+
+    modal.open({ initialFocus: input as unknown as HTMLElement });
+
+    let replacement: MockEl | null = null;
+    await modal.closeAfter(async () => {
+      expect(dialog.open).toBe(false);
+      await Promise.resolve();
+      oldBtn.isConnected = false;
+      replacement = new MockEl(doc, "BUTTON");
+    }, () => replacement as unknown as HTMLElement);
+
+    expect(doc.activeElement).toBe(replacement);
+    expect(replacement!.focusCalls).toBe(1);
+
+    // When async work rejects, focus still restores in finally
+    const opener2 = new MockEl(doc, "BUTTON");
+    opener2.focus();
+    const fallback2 = new MockEl(doc, "BUTTON");
+    modal.open({ initialFocus: input as unknown as HTMLElement });
+
+    await expect(modal.closeAfter(async () => {
+      opener2.isConnected = false;
+      throw new Error("refresh failed");
+    }, () => fallback2 as unknown as HTMLElement)).rejects.toThrow("refresh failed");
+
+    expect(doc.activeElement).toBe(fallback2);
+    expect(fallback2.focusCalls).toBe(1);
+  });
 });
 
 describe("modal source and resume overlay dialog contract", () => {

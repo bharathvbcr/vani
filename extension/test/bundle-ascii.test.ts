@@ -33,7 +33,9 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   "popup.js": 186 * KB,
   "background.js": 154 * KB,
 };
-const TOTAL_BUDGET_BYTES = 846 * KB;
+// Shared UI state, deferred modal focus, and geometry/drag primitives add ~2.5 KB across content.js and popup.js
+// (measured total 868,140 B / 847.8 KB); ceiling keeps ~10 KB headroom.
+const TOTAL_BUDGET_BYTES = 858 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [

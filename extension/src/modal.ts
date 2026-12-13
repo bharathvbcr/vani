@@ -35,9 +35,16 @@ export interface ModalOpenOptions {
   fallbackFocus?: () => HTMLElement | null;
 }
 
+export interface ModalCloseOptions {
+  /** When false, defers focus restoration until restoreFocus() is called. Defaults to true. */
+  restoreFocus?: boolean;
+}
+
 export interface ModalController {
   open(opts?: ModalOpenOptions): void;
-  close(): void;
+  close(opts?: ModalCloseOptions): void;
+  restoreFocus(fallback?: () => HTMLElement | null): void;
+  closeAfter(work: () => Promise<void> | void, fallback?: () => HTMLElement | null): Promise<void>;
   isOpen(): boolean;
   destroy(): void;
 }
@@ -77,6 +84,9 @@ export function createModalController(dialog: HTMLDialogElement, opts: ModalOpti
   let openState = false;
   let opener: Element | null = null;
   let openFallback: (() => HTMLElement | null) | undefined;
+  let pendingRestore = false;
+  let pendingOpener: Element | null = null;
+  let pendingFallback: (() => HTMLElement | null) | undefined;
 
   const onCancel = (e: Event): void => {
     e.preventDefault();
@@ -138,7 +148,7 @@ export function createModalController(dialog: HTMLDialogElement, opts: ModalOpti
     }
   }
 
-  function restoreFocus(savedOpener: Element | null, fallback?: () => HTMLElement | null): void {
+  function focusTarget(savedOpener: Element | null, fallback?: () => HTMLElement | null): void {
     if (canFocus(savedOpener)) {
       savedOpener.focus();
       return;
@@ -149,7 +159,20 @@ export function createModalController(dialog: HTMLDialogElement, opts: ModalOpti
     }
   }
 
+  function restoreFocus(fallback?: () => HTMLElement | null): void {
+    if (!pendingRestore) return;
+    const savedOpener = pendingOpener;
+    const savedFallback = fallback ?? pendingFallback;
+    pendingRestore = false;
+    pendingOpener = null;
+    pendingFallback = undefined;
+    focusTarget(savedOpener, savedFallback);
+  }
+
   function open(openOpts: ModalOpenOptions = {}): void {
+    pendingRestore = false;
+    pendingOpener = null;
+    pendingFallback = undefined;
     if (!openState) {
       opener = activeInRoot(dialog);
       openState = true;
@@ -164,7 +187,7 @@ export function createModalController(dialog: HTMLDialogElement, opts: ModalOpti
     }
   }
 
-  function close(): void {
+  function close(closeOpts: ModalCloseOptions = {}): void {
     if (!openState && !dialog.open) return;
     const savedOpener = opener;
     const savedFallback = openFallback;
@@ -176,7 +199,25 @@ export function createModalController(dialog: HTMLDialogElement, opts: ModalOpti
       dialog.close();
     }
     opts.onClose?.();
-    restoreFocus(savedOpener, savedFallback);
+    if (closeOpts.restoreFocus === false) {
+      pendingRestore = true;
+      pendingOpener = savedOpener;
+      pendingFallback = savedFallback;
+      return;
+    }
+    pendingRestore = false;
+    pendingOpener = null;
+    pendingFallback = undefined;
+    focusTarget(savedOpener, savedFallback);
+  }
+
+  async function closeAfter(work: () => Promise<void> | void, fallback?: () => HTMLElement | null): Promise<void> {
+    close({ restoreFocus: false });
+    try {
+      await work();
+    } finally {
+      restoreFocus(fallback);
+    }
   }
 
   function isOpen(): boolean {
@@ -184,6 +225,9 @@ export function createModalController(dialog: HTMLDialogElement, opts: ModalOpti
   }
 
   function destroy(): void {
+    pendingRestore = false;
+    pendingOpener = null;
+    pendingFallback = undefined;
     if (isOpen()) {
       close();
     } else {
@@ -191,5 +235,5 @@ export function createModalController(dialog: HTMLDialogElement, opts: ModalOpti
     }
   }
 
-  return { open, close, isOpen, destroy };
+  return { open, close, restoreFocus, closeAfter, isOpen, destroy };
 }

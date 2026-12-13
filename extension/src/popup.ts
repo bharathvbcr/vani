@@ -30,6 +30,7 @@ import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./auto
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
+import { createDirtyRevisionTracker } from "./uistate";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -313,9 +314,20 @@ let controlsOpened = false;
 const working = new Set<HTMLButtonElement>();
 /** Whether the page has a form to fill (the last meter); Fill needs that as well as the bank. */
 let formFound = false;
+/** True while saveDisabledSetting is in flight. */
+let savingDisabled = false;
+
+function syncDisabledControl(): void {
+  const box = $("#disabled") as HTMLInputElement | null;
+  if (!box) return;
+  box.disabled = !bankReady || !host || savingDisabled;
+}
 
 function syncBankControls(): void {
-  if (controlsOpened) return;
+  if (controlsOpened) {
+    syncDisabledControl();
+    return;
+  }
   for (const sel of BANK_CONTROLS) {
     const control = $(sel) as HTMLButtonElement | HTMLInputElement | null;
     if (!control) continue;
@@ -324,7 +336,7 @@ function syncBankControls(): void {
         control.title = control.dataset.readyTitle;
         delete control.dataset.readyTitle;
       }
-      control.disabled = sel === "#fill" ? !formFound : false;
+      control.disabled = sel === "#fill" ? !formFound : sel === "#disabled" ? !host || savingDisabled : false;
     } else {
       if (control.dataset.readyTitle === undefined) control.dataset.readyTitle = control.title;
       control.disabled = true;
@@ -456,9 +468,14 @@ function render(): void {
         confirmLabel: "Forget Answer",
         destructive: true,
         trigger: del,
+        deferFocusOnConfirm: true,
       });
       if (!ok) return;
-      await runDeleteAnswer(a.key, del);
+      try {
+        await runDeleteAnswer(a.key, del);
+      } finally {
+        confirmModal.restoreFocus(() => editFallbackFocus(null));
+      }
     };
 
     act.append(copy, edit, del);
@@ -519,16 +536,19 @@ interface ConfirmModalOptions {
   confirmLabel: string;
   destructive?: boolean;
   trigger?: HTMLElement | null;
+  deferFocusOnConfirm?: boolean;
 }
 
 /** Resolves the pending openConfirmModal() promise; set only while the dialog is open. */
 let confirmResolve: ((confirmed: boolean) => void) | null = null;
 let confirmAnswer = false;
+let confirmDeferFocus = false;
 
 const confirmModal = createModalController($("#modal-confirm") as HTMLDialogElement, {
   onClose: () => {
     const resolve = confirmResolve;
     confirmResolve = null;
+    confirmDeferFocus = false;
     resolve?.(confirmAnswer);
   },
 });
@@ -536,7 +556,7 @@ const confirmModal = createModalController($("#modal-confirm") as HTMLDialogElem
 function finishConfirm(confirmed: boolean): void {
   if (!confirmResolve) return;
   confirmAnswer = confirmed;
-  confirmModal.close();
+  confirmModal.close({ restoreFocus: !(confirmed && confirmDeferFocus) });
 }
 
 $("#modal-confirm-ok").onclick = () => finishConfirm(true);
@@ -552,6 +572,7 @@ function openConfirmModal(opts: ConfirmModalOptions): Promise<boolean> {
   okBtn.textContent = opts.confirmLabel;
   okBtn.className = opts.destructive === false ? "primary" : "danger";
   confirmAnswer = false;
+  confirmDeferFocus = opts.deferFocusOnConfirm === true;
   return new Promise<boolean>(resolve => {
     confirmResolve = resolve;
     confirmModal.open({
@@ -625,9 +646,17 @@ $("#modal-edit-save").onclick = async () => {
       if (editingKey === key) showModalError("#modal-edit-error", res.error);
       return;
     }
-    if (editingKey === key) closeEditModal();
-    toast("Answer updated.");
-    await refresh({ reloadContacts: false });
+    if (editingKey === key) {
+      clearModalError("#modal-edit-error");
+      toast("Answer updated.");
+      await editModal.closeAfter(
+        () => refresh({ reloadContacts: false }),
+        () => editFallbackFocus(key),
+      );
+    } else {
+      toast("Answer updated.");
+      await refresh({ reloadContacts: false });
+    }
   } finally {
     done();
   }
@@ -722,7 +751,7 @@ $("#modal-add-save").onclick = async () => {
 
 // --- your basics ---------------------------------------------------------------------
 
-let basicsTyped = false;
+const basicsDraft = createDirtyRevisionTracker();
 /** Contact values read from Jarvis. Null means that read did not run, so the boxes are not shown as empty. */
 let contactOverlay: Record<string, string> | null = null;
 let copyTask: Promise<void> | null = null;
@@ -748,7 +777,7 @@ function buildBasics(): void {
     if (b.options) {
       box = document.createElement("select");
       box.append(option("", "—"), ...b.options.map(o => option(o)));
-      box.onchange = () => { basicsTyped = true; };
+      box.onchange = () => { basicsDraft.markDirty(); };
       box.onkeydown = (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -760,7 +789,7 @@ function buildBasics(): void {
       box.type = b.kind === "email" || b.kind === "tel" || b.kind === "url" ? b.kind : "text";
       box.setAttribute("autocomplete", b.autocomplete || "off");
       if (b.list) box.placeholder = "Comma-separated, such as Go, Rust, SQL";
-      box.oninput = () => { basicsTyped = true; };
+      box.oninput = () => { basicsDraft.markDirty(); };
       box.onkeydown = (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -775,7 +804,7 @@ function buildBasics(): void {
 
 function renderBasics(): void {
   const v = basicsValues(current, contactOverlay);
-  if (!basicsTyped) {
+  if (!basicsDraft.isDirty()) {
     for (const b of BASICS) {
       const box = basicInput(b.id);
       if (!box) continue;
@@ -796,6 +825,7 @@ async function saveBasics(): Promise<void> {
   if (savingBasics || !bankReady) return; // Enter and the button both save: one capture at a time; nothing saves before the bank is read
   const out = $("#basic-status");
   const button = $<HTMLButtonElement>("#basic-save");
+  const saveRev = basicsDraft.snapshot();
   const values: Record<string, string> = {};
   for (const b of BASICS) {
     const el = basicInput(b.id);
@@ -875,7 +905,7 @@ async function saveBasics(): Promise<void> {
   if (out) out.textContent = `${o.status}${extra}`;
   if (!basicsVisible()) toast(o.toast + extra);
   if (!o.saved) return; // what was typed stays in the boxes for another try
-  basicsTyped = false;
+  basicsDraft.markSaved(saveRev);
   // The save landed; a failure to redraw from the bank is reported as that, not as a failed save.
   try {
     await refresh({ reloadContacts: unstored.size > 0 && !noJarvis });
@@ -1293,7 +1323,7 @@ function initTabs(): void {
   const activateTab = (btn: HTMLButtonElement): void => {
     const target = btn.dataset.tab;
     if (!target) return;
-    if (basicsTyped && target !== "basics") {
+    if (basicsDraft.isDirty() && target !== "basics") {
       void saveBasics();
     }
     tabs.forEach(t => {
@@ -1671,8 +1701,12 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
     jump.textContent = "Jump";
     jump.title = `Scroll to "${m.label}" and highlight on page`;
     jump.onclick = async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab?.id !== undefined) {
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.id === undefined) {
+          toast(`Could not jump to "${m.label}": no active tab.`);
+          return;
+        }
         if (m.frameId !== undefined) {
           await chrome.tabs.sendMessage(tab.id, { type: "jumpToMissed", index: m.refIndex }, { frameId: m.frameId });
         } else {
@@ -1680,6 +1714,8 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
         }
         flashCopied(jump, "✓ Focused");
         toast(`Jumped to "${m.label}"`);
+      } catch (e) {
+        toast(friendlyError(e, `Could not jump to "${m.label}".`).line);
       }
     };
 
@@ -2188,7 +2224,7 @@ async function followRow(t: TabScanExtended, input: Parameters<typeof homeState>
   if (next !== view) setHomeView(next);
 }
 
-async function rescanTab(notify = false): Promise<void> {
+async function rescanTab(notify = false, reloadContacts = true): Promise<void> {
   const seq = ++rescanSeq;
   const rescanBtn = $("#btn-rescan");
   if (rescanBtn) rescanBtn.classList.add("spinning");
@@ -2201,6 +2237,7 @@ async function rescanTab(notify = false): Promise<void> {
     host = tab?.url ? new URL(tab.url).hostname : "";
     const hostEl = $("#host");
     if (hostEl) hostEl.textContent = host || "(no page)";
+    syncDisabledControl();
     if (scrapedJobs.length === 0) {
       const saveSearchBox = $("#scraper-save-search") as HTMLInputElement | null;
       if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(host);
@@ -2236,7 +2273,7 @@ async function rescanTab(notify = false): Promise<void> {
     // beside the page scan, and what needs the bank says so until it lands. A rejected read is held and thrown below,
     // after the scan, so it reaches the same error state as before.
     if (!bankReady) showBankLoading();
-    const bankRead = refresh().then(() => null, (e: unknown) => ({ e }));
+    const bankRead = refresh({ reloadContacts }).then(() => null, (e: unknown) => ({ e }));
     let scan: TabScanExtended | { e: unknown };
     try { scan = await scanTabExtended(); } catch (e) { scan = { e }; }
     const failed = await bankRead;
@@ -2497,11 +2534,12 @@ if (providerSelect) {
 async function saveDisabledSetting(targetChecked: boolean): Promise<void> {
   if (!bankReady || !current || !host) return;
   const box = $("#disabled") as HTMLInputElement;
-  if (box.disabled) return;
+  if (box.disabled || savingDisabled) return;
   const prev = !targetChecked;
   const retryBtn = $("#settings-error-retry") as HTMLButtonElement | null;
+  savingDisabled = true;
   box.checked = targetChecked;
-  box.disabled = true;
+  syncDisabledControl();
   if (retryBtn) retryBtn.disabled = true;
   clearBannerError("#settings-error");
   const hosts = withHostDisabled(current.settings.disabledHosts, host, targetChecked);
@@ -2518,9 +2556,10 @@ async function saveDisabledSetting(targetChecked: boolean): Promise<void> {
       return;
     }
     toast(targetChecked ? `Disabled on ${host}.` : `Enabled on ${host}.`);
-    await refresh({ reloadContacts: false });
+    await rescanTab(false, false);
   } finally {
-    box.disabled = !bankReady;
+    savingDisabled = false;
+    syncDisabledControl();
     if (retryBtn) retryBtn.disabled = false;
   }
 }

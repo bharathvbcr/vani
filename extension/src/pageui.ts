@@ -305,6 +305,49 @@ function barLifts(vw: number, vh: number, bars: readonly Box[]): { bottom: numbe
 
 function clampInset(n: number, room: number): number { return Math.min(Math.max(0, room), Math.max(0, n)); }
 
+export interface ViewportSize { width: number; height: number }
+
+/**
+ * Clamp a dock right/bottom inset pair to a viewport and dock dimensions.
+ * Non-finite coordinates fall back to `fallback`; when `viewport` is null or non-finite,
+ * coordinates are only sanitised into [0, MAX_COORD].
+ */
+export function clampDockPos(
+  pos: Partial<Pos> | null | undefined,
+  viewport: ViewportSize | null | undefined,
+  dims: ViewportSize | null | undefined,
+  fallback: Pos = { right: DOCK_MARGIN, bottom: DOCK_MARGIN },
+): Pos {
+  const dw = positive(dims?.width) ? dims.width : 0;
+  const dh = positive(dims?.height) ? dims.height : 0;
+  const rawRight = coord(pos?.right, fallback.right);
+  const rawBottom = coord(pos?.bottom, fallback.bottom);
+  if (!viewport || !Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) {
+    return { right: rawRight, bottom: rawBottom };
+  }
+  return {
+    right: Math.round(clampInset(rawRight, viewport.width - dw)),
+    bottom: Math.round(clampInset(rawBottom, viewport.height - dh)),
+  };
+}
+
+/**
+ * Reconcile a dragged dock position against the current viewport and dock dimensions,
+ * clamping it on-screen and computing which side ("left" | "right") the dock sits on.
+ */
+export function reconcileDraggedPos(
+  pos: Pos,
+  viewport: ViewportSize | null | undefined,
+  dims: ViewportSize | null | undefined,
+): { pos: Pos; side: Side; changed: boolean } {
+  const next = clampDockPos(pos, viewport, dims);
+  const vw = viewport?.width ?? 0;
+  const dw = positive(dims?.width) ? dims.width : 0;
+  const side: Side = positive(vw) && next.right + dw / 2 > vw / 2 ? "left" : "right";
+  const changed = next.right !== pos.right || next.bottom !== pos.bottom;
+  return { pos: next, side, changed };
+}
+
 /** The rectangle the dock's content covers for a stack with these insets. */
 function contentBox(vw: number, vh: number, right: number, bottom: number, side: Side, size: { width: number; height: number }, stackWidth: number): Box {
   const left = side === "right" ? vw - right - size.width : vw - right - stackWidth;
@@ -325,7 +368,8 @@ export function decideDock(input: AvoidInput): AvoidDecision {
   if (input.dragged) {
     const d = input.dragged;
     if (!Number.isFinite(d.right) || !Number.isFinite(d.bottom)) return { action: "keep" };
-    const covered = overlapOf(contentBox(vw, vh, d.right, d.bottom, d.side === "left" ? "left" : "right", size, stackWidth), controls);
+    const clamped = clampDockPos(d, { width: vw, height: vh }, { width: stackWidth, height: size.height });
+    const covered = overlapOf(contentBox(vw, vh, clamped.right, clamped.bottom, d.side === "left" ? "left" : "right", size, stackWidth), controls);
     return covered.primary > 0 ? { action: "yield" } : { action: "clear" };
   }
 
@@ -390,6 +434,69 @@ const mounted = new WeakMap<Document, Ui>();
 
 function coord(n: unknown, fallback: number): number {
   return typeof n === "number" && Number.isFinite(n) ? Math.min(MAX_COORD, Math.max(0, Math.round(n))) : fallback;
+}
+
+interface PointerDragHooks {
+  onStart(down: PointerEvent): void;
+  onMove(e: PointerEvent): void;
+  onEnd(): void;
+}
+
+/**
+ * Encapsulate a pointer drag lifecycle on `handle`: captures the pointer when supported,
+ * tracks movement on `doc`, and guarantees cleanup on pointerup, pointercancel,
+ * lostpointercapture, window blur, or the returned teardown callback.
+ */
+function bindPointerDrag(doc: Document, handle: HTMLElement, hooks: PointerDragHooks): () => void {
+  let activeCleanup: (() => void) | null = null;
+
+  const onDown = (down: PointerEvent): void => {
+    if (down.button !== 0) return;
+    activeCleanup?.();
+    const win = doc.defaultView;
+    const pointerId = typeof down.pointerId === "number" ? down.pointerId : null;
+    if (pointerId !== null && typeof handle.setPointerCapture === "function") {
+      try { handle.setPointerCapture(pointerId); } catch { /* synthetic or unsupported pointerId */ }
+    }
+    hooks.onStart(down);
+
+    let finished = false;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      activeCleanup = null;
+      doc.removeEventListener("pointermove", onMove);
+      doc.removeEventListener("pointerup", finish);
+      doc.removeEventListener("pointercancel", finish);
+      handle.removeEventListener("lostpointercapture", finish);
+      win?.removeEventListener("blur", finish);
+      if (pointerId !== null && typeof handle.releasePointerCapture === "function") {
+        try {
+          if (typeof handle.hasPointerCapture !== "function" || handle.hasPointerCapture(pointerId)) {
+            handle.releasePointerCapture(pointerId);
+          }
+        } catch { /* already released */ }
+      }
+      hooks.onEnd();
+    };
+    const onMove = (e: PointerEvent): void => {
+      if (finished) return;
+      if (pointerId !== null && typeof e.pointerId === "number" && e.pointerId !== pointerId) return;
+      hooks.onMove(e);
+    };
+    activeCleanup = finish;
+    doc.addEventListener("pointermove", onMove);
+    doc.addEventListener("pointerup", finish);
+    doc.addEventListener("pointercancel", finish);
+    handle.addEventListener("lostpointercapture", finish);
+    win?.addEventListener("blur", finish);
+  };
+
+  handle.addEventListener("pointerdown", onDown);
+  return () => {
+    activeCleanup?.();
+    handle.removeEventListener("pointerdown", onDown);
+  };
 }
 
 /** Workday's own markers of its bottom navigation, and submit buttons: their own selector, so they are found whatever the page holds before them. */
@@ -540,8 +647,14 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const tipRule = tip ? " .tip { left: " + tip.x + "px; top: " + tip.y + "px; }" : "";
     rules.textContent = ".stack { right: " + pos.right + "px; bottom: " + pos.bottom + "px; }" + tipRule;
   };
+  const view = doc.defaultView;
   const saved = opts.getPos?.();
-  if (saved) pos = { right: coord(saved.right, 16), bottom: coord(saved.bottom, 16) };
+  if (saved) {
+    const initVw = doc.documentElement?.clientWidth || view?.innerWidth || 0;
+    const initVh = doc.documentElement?.clientHeight || view?.innerHeight || 0;
+    const initVp = positive(initVw) && positive(initVh) ? { width: initVw, height: initVh } : null;
+    pos = clampDockPos(saved, initVp, initVp ? { width: Math.min(initVw, 48), height: Math.min(initVh, 48) } : null);
+  }
   /** A position the person chose (dragged, or remembered from a drag): the kit never moves it, it only folds the panel. */
   let dragged = !!saved;
   let dragging = false;
@@ -578,7 +691,6 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   };
   stack.addEventListener(PERSON_EVENT, () => { if (yielded) { setYield(false); held = true; } });
 
-  const view = doc.defaultView;
   const live = !!view && typeof view.requestAnimationFrame === "function" && typeof MutationObserver === "function" && typeof ResizeObserver === "function";
   const stops: Array<() => void> = [];
 
@@ -631,22 +743,32 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const folded = panelMin();
     if (!yielded && !folded) full = size;
     const stackWidth = stack.getBoundingClientRect().width;
-    if (dragged) setSide(pos.right + stackWidth / 2 > vw / 2 ? "left" : "right");
+    const effStackWidth = positive(stackWidth) ? stackWidth : size.width;
+    let draggedSide: Side = "right";
+    if (dragged) {
+      const rec = reconcileDraggedPos(pos, { width: vw, height: vh }, { width: effStackWidth, height: size.height });
+      draggedSide = rec.side;
+      if (rec.changed) {
+        pos = rec.pos;
+        writeRules();
+      }
+      setSide(rec.side);
+    }
     const effectiveSize = yielded && full ? full : size;
     const bars = scanBars(doc, view, host);
     let scanOpts: ScanControlsOptions;
     if (dragged) {
       scanOpts = { primaryOnly: true };
     } else if (positive(vw) && positive(vh)) {
-      const effStackWidth = positive(stackWidth) ? stackWidth : effectiveSize.width;
+      const effStackW = positive(stackWidth) ? stackWidth : effectiveSize.width;
       const lifts = barLifts(vw, vh, bars);
-      const roomX = vw - effStackWidth;
+      const roomX = vw - effStackW;
       const roomY = vh - effectiveSize.height;
       const curCorner: Corner = corner ?? CORNERS[0]!;
       const curSide: Side = curCorner === "br" || curCorner === "tr" ? "right" : "left";
       const curBottom = curCorner === "br" || curCorner === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
       const curRight = curSide === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
-      scanOpts = { currentBox: contentBox(vw, vh, clampInset(curRight, roomX), clampInset(curBottom, roomY), curSide, effectiveSize, effStackWidth) };
+      scanOpts = { currentBox: contentBox(vw, vh, clampInset(curRight, roomX), clampInset(curBottom, roomY), curSide, effectiveSize, effStackW) };
     } else {
       scanOpts = {};
     }
@@ -657,7 +779,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       controls: scanControls(doc, view, host, scanOpts),
       bars,
       current: corner,
-      dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
+      dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: draggedSide } : null
     };
     const decision = decideDock(input);
     const now = Date.now();
@@ -780,11 +902,17 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const side: Side = target === "br" || target === "tr" ? "right" : "left";
     const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
     const bottom = target === "br" || target === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
+    const clamped = clampDockPos(
+      { right, bottom },
+      { width: vw, height: vh },
+      { width: stackWidth, height: size.height },
+      { right: 0, bottom: 0 },
+    );
     applyPlacement({
       corner: target,
       side,
-      right: Math.round(clampInset(right, roomX)),
-      bottom: Math.round(clampInset(bottom, roomY))
+      right: clamped.right,
+      bottom: clamped.bottom
     });
     dragged = true;
     opts.setPos?.({ ...pos });
@@ -795,43 +923,55 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     host, root, dock, notices, overlay, live: liveRegion,
     announce(text) { liveRegion.textContent = clip(text); },
     drag(handle, moveBtn) {
-      handle.addEventListener("pointerdown", (down: PointerEvent) => {
-        if (down.button !== 0) return;
-        const win = doc.defaultView;
-        const maxX = Math.max(0, (win?.innerWidth ?? MAX_COORD) - 48);
-        const maxY = Math.max(0, (win?.innerHeight ?? MAX_COORD) - 48);
-        const start = { x: down.clientX, y: down.clientY, right: pos.right, bottom: pos.bottom };
-        let moved = false;
-        dragging = true;
-        stack.setAttribute("data-drag", "");
-        const move = (e: PointerEvent): void => {
+      let start = { x: 0, y: 0, right: pos.right, bottom: pos.bottom };
+      let moved = false;
+      const dragDims = (): { vp: ViewportSize | null; dims: ViewportSize } => {
+        const { vw, vh, stackWidth, size } = metrics();
+        const vp = positive(vw) && positive(vh) ? { width: vw, height: vh } : null;
+        const w = positive(stackWidth) ? stackWidth : (positive(size.width) ? size.width : 48);
+        const h = positive(size.height) ? size.height : 48;
+        return { vp, dims: { width: w, height: h } };
+      };
+      const stopDrag = bindPointerDrag(doc, handle, {
+        onStart(down) {
+          start = { x: down.clientX, y: down.clientY, right: pos.right, bottom: pos.bottom };
+          moved = false;
+          dragging = true;
+          stack.setAttribute("data-drag", "");
+        },
+        onMove(e) {
           moved = true;
-          pos = {
-            right: Math.min(maxX, coord(start.right - (e.clientX - start.x), start.right)),
-            bottom: Math.min(maxY, coord(start.bottom - (e.clientY - start.y), start.bottom))
-          };
+          const { vp, dims } = dragDims();
+          pos = clampDockPos(
+            {
+              right: start.right - (e.clientX - start.x),
+              bottom: start.bottom - (e.clientY - start.y),
+            },
+            vp,
+            dims,
+            { right: start.right, bottom: start.bottom },
+          );
           writeRules();
-        };
-        const up = (): void => {
-          doc.removeEventListener("pointermove", move);
-          doc.removeEventListener("pointerup", up);
-          doc.removeEventListener("pointercancel", up);
+        },
+        onEnd() {
           dragging = false;
           stack.removeAttribute("data-drag");
           // A click on the handle is not a drag: only a move makes the spot the person's own.
           if (!moved) return;
           corner = null;
           dragged = true;
-          const w = stack.getBoundingClientRect().width;
-          const vw = doc.documentElement?.clientWidth || win?.innerWidth || 0;
-          setSide(vw > 0 && pos.right + w / 2 > vw / 2 ? "left" : "right");
+          const { vp, dims } = dragDims();
+          const rec = reconcileDraggedPos(pos, vp, dims);
+          if (rec.changed) {
+            pos = rec.pos;
+            writeRules();
+          }
+          setSide(rec.side);
           opts.setPos?.({ ...pos });
           if (view && live) schedule();
-        };
-        doc.addEventListener("pointermove", move);
-        doc.addEventListener("pointerup", up);
-        doc.addEventListener("pointercancel", up);
+        },
       });
+      stops.push(stopDrag);
       if (moveBtn) {
         moveBtn.addEventListener("click", () => {
           const { vw, vh, stackWidth, size } = metrics();

@@ -5,6 +5,7 @@
 import type { ExtensionToBackground } from "./messages";
 import { MAX_RESUME_BYTES, checkResumeName, isPdf, parseResumeInfo, parseResumeOpen, resumeKey, toBase64 } from "./resume";
 import { MAX_BANK_BYTES, parseBank } from "./bank";
+import { type AsyncActionGate, createAsyncActionGate } from "./uistate";
 
 export type PickerMode = "resume" | "import";
 
@@ -108,6 +109,14 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   const importBannerText = byId("import-banner-text");
   const closeImportTabBtn = byId<HTMLButtonElement>("close-import-tab-btn");
 
+  const resumeGate = createAsyncActionGate({
+    controls: () => [choosePdfBtn, viewResumeBtn, removeResumeBtn, resumeDropzone],
+    canEnable: el => (el === choosePdfBtn ? !!validJobKey : true),
+  });
+  const importGate = createAsyncActionGate({
+    controls: () => [chooseJsonBtn, importDropzone],
+  });
+
   function setBanner(el: HTMLElement, textEl: HTMLElement, msg: string, tone: "ok" | "error" | "info"): void {
     textEl.textContent = msg;
     el.dataset.tone = tone;
@@ -156,7 +165,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       setBanner(resumeBanner, resumeBannerText, "This picker tab is not bound to a valid job posting URL.", "error");
       return;
     }
-    choosePdfBtn.disabled = false;
+    choosePdfBtn.disabled = resumeGate.busy();
     let info;
     try {
       info = parseResumeInfo(await send<unknown>({ type: "resumeInfo", url: jobUrl }));
@@ -173,108 +182,114 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       attachmentRow.hidden = true;
       if (info.several) {
         setBanner(resumeBanner, resumeBannerText, "More than one resume is saved on this page.", "info");
+      } else if (resumeBanner.dataset.tone === "error") {
+        setBanner(resumeBanner, resumeBannerText, "", "info");
       }
     } else {
       const datePart = info.pickedAt ? `, chosen ${info.pickedAt.slice(0, 10)}` : "";
       resumeFileName.textContent = `${info.name} (${kb(info.bytes)}${datePart})`;
       attachmentRow.hidden = false;
+      if (resumeBanner.dataset.tone === "error") {
+        setBanner(resumeBanner, resumeBannerText, "", "info");
+      }
     }
   }
 
   async function handleResumeFile(file: { name: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }): Promise<void> {
-    if (!jobUrl || !validJobKey) {
-      setBanner(resumeBanner, resumeBannerText, "Cannot attach resume: no valid job posting key.", "error");
-      return;
-    }
-    const checkedName = checkResumeName(file.name);
-    if (!checkedName) {
-      setBanner(resumeBanner, resumeBannerText, "Choose a .pdf file with a valid file name.", "error");
-      return;
-    }
-    if (file.size <= 0) {
-      setBanner(resumeBanner, resumeBannerText, `${checkedName} is empty; not attached.`, "error");
-      return;
-    }
-    if (file.size > MAX_RESUME_BYTES) {
-      setBanner(resumeBanner, resumeBannerText, `${checkedName} is over ${MAX_RESUME_BYTES / 1024} KB; not attached.`, "error");
-      return;
-    }
-
-    choosePdfBtn.disabled = true;
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      if (bytes.length > MAX_RESUME_BYTES) {
+    await resumeGate.run(async () => {
+      if (!jobUrl || !validJobKey) {
+        setBanner(resumeBanner, resumeBannerText, "Cannot attach resume: no valid job posting key.", "error");
+        return;
+      }
+      const checkedName = checkResumeName(file.name);
+      if (!checkedName) {
+        setBanner(resumeBanner, resumeBannerText, "Choose a .pdf file with a valid file name.", "error");
+        return;
+      }
+      if (file.size <= 0) {
+        setBanner(resumeBanner, resumeBannerText, `${checkedName} is empty; not attached.`, "error");
+        return;
+      }
+      if (file.size > MAX_RESUME_BYTES) {
         setBanner(resumeBanner, resumeBannerText, `${checkedName} is over ${MAX_RESUME_BYTES / 1024} KB; not attached.`, "error");
         return;
       }
-      if (!isPdf(bytes)) {
-        setBanner(resumeBanner, resumeBannerText, `${checkedName} is not a valid PDF file.`, "error");
-        return;
+
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (bytes.length > MAX_RESUME_BYTES) {
+          setBanner(resumeBanner, resumeBannerText, `${checkedName} is over ${MAX_RESUME_BYTES / 1024} KB; not attached.`, "error");
+          return;
+        }
+        if (!isPdf(bytes)) {
+          setBanner(resumeBanner, resumeBannerText, `${checkedName} is not a valid PDF file.`, "error");
+          return;
+        }
+        const pdf = toBase64(bytes);
+        const r = await send<{ ok?: boolean; error?: string }>({
+          type: "resumePut",
+          url: validJobKey,
+          name: checkedName,
+          pdf,
+        });
+        if (r?.error) {
+          setBanner(resumeBanner, resumeBannerText, `Not attached: ${r.error}`, "error");
+          return;
+        }
+        resumeFileName.textContent = `${checkedName} (${kb(bytes.length)})`;
+        attachmentRow.hidden = false;
+        setBanner(resumeBanner, resumeBannerText, "Resume attached for this job posting.", "ok");
+        await refreshResume();
+      } catch (e) {
+        setBanner(resumeBanner, resumeBannerText, `Not attached: ${e instanceof Error ? e.message : String(e)}`, "error");
       }
-      const pdf = toBase64(bytes);
-      const r = await send<{ ok?: boolean; error?: string }>({
-        type: "resumePut",
-        url: validJobKey,
-        name: checkedName,
-        pdf,
-      });
-      if (r?.error) {
-        setBanner(resumeBanner, resumeBannerText, `Not attached: ${r.error}`, "error");
-        return;
-      }
-      resumeFileName.textContent = `${checkedName} (${kb(bytes.length)})`;
-      attachmentRow.hidden = false;
-      setBanner(resumeBanner, resumeBannerText, "Resume attached for this job posting.", "ok");
-      await refreshResume();
-    } catch (e) {
-      setBanner(resumeBanner, resumeBannerText, `Not attached: ${e instanceof Error ? e.message : String(e)}`, "error");
-    } finally {
-      choosePdfBtn.disabled = false;
-    }
+    });
   }
 
   /** The file is size-checked and parsed before anything is asked or sent, so a bad file never reaches the confirmation. */
   async function handleImportFile(file: { name: string; size?: number; text(): Promise<string> }): Promise<void> {
-    let json: string;
-    let parsed: ReturnType<typeof parseBank>;
-    try {
-      if (typeof file.size === "number" && file.size > MAX_BANK_BYTES) {
-        throw new Error(`bank file is larger than ${MAX_BANK_BYTES} bytes`);
-      }
-      json = await file.text();
-      parsed = parseBank(json);
-    } catch (e) {
-      setBanner(importBanner, importBannerText, `Import refused: ${e instanceof Error ? e.message : String(e)}`, "error");
-      return;
-    }
-    const incoming = Object.keys(parsed.bank.answers).length;
-    const dropped = parsed.droppedSecret > 0
-      ? ` ${parsed.droppedSecret} secret-looking ${parsed.droppedSecret === 1 ? "entry" : "entries"} will be dropped.`
-      : "";
-    const ask = `Replace all saved answers with "${file.name}" (${incoming} ${incoming === 1 ? "answer" : "answers"})?${dropped}`;
-    if (!confirmFn(ask)) return;
-    chooseJsonBtn.disabled = true;
-    try {
-      const r = await send<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({
-        type: "replaceBank",
-        json,
-      });
-      if (r?.error) {
-        setBanner(importBanner, importBannerText, `Import refused: ${r.error}`, "error");
+    await importGate.run(async () => {
+      let json: string;
+      let parsed: ReturnType<typeof parseBank>;
+      try {
+        if (typeof file.size === "number" && file.size > MAX_BANK_BYTES) {
+          throw new Error(`bank file is larger than ${MAX_BANK_BYTES} bytes`);
+        }
+        json = await file.text();
+        parsed = parseBank(json);
+      } catch (e) {
+        setBanner(importBanner, importBannerText, `Import refused: ${e instanceof Error ? e.message : String(e)}`, "error");
         return;
       }
-      const count = typeof r?.answers === "number" ? r.answers : 0;
-      const dropped = r?.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : ".";
-      setBanner(importBanner, importBannerText, `Imported ${count} answers${dropped}`, "ok");
-    } catch (e) {
-      setBanner(importBanner, importBannerText, `Import failed: ${e instanceof Error ? e.message : String(e)}`, "error");
-    } finally {
-      chooseJsonBtn.disabled = false;
-    }
+      const incoming = Object.keys(parsed.bank.answers).length;
+      const dropped = parsed.droppedSecret > 0
+        ? ` ${parsed.droppedSecret} secret-looking ${parsed.droppedSecret === 1 ? "entry" : "entries"} will be dropped.`
+        : "";
+      const ask = `Replace all saved answers with "${file.name}" (${incoming} ${incoming === 1 ? "answer" : "answers"})?${dropped}`;
+      if (!confirmFn(ask)) return;
+      try {
+        const r = await send<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({
+          type: "replaceBank",
+          json,
+        });
+        if (r?.error) {
+          setBanner(importBanner, importBannerText, `Import refused: ${r.error}`, "error");
+          return;
+        }
+        const count = typeof r?.answers === "number" ? r.answers : 0;
+        const droppedMsg = r?.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : ".";
+        setBanner(importBanner, importBannerText, `Imported ${count} answers${droppedMsg}`, "ok");
+      } catch (e) {
+        setBanner(importBanner, importBannerText, `Import failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+      }
+    });
   }
 
   // Wire buttons and file inputs
-  choosePdfBtn.onclick = () => { resumeInput.click(); };
+  choosePdfBtn.onclick = () => {
+    if (resumeGate.busy()) return;
+    resumeInput.click();
+  };
   resumeInput.onchange = async () => {
     const file = resumeInput.files?.[0];
     resumeInput.value = "";
@@ -284,55 +299,56 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
 
   viewResumeBtn.onclick = async () => {
     if (!validJobKey) return;
-    viewResumeBtn.disabled = true;
-    try {
-      const r = parseResumeOpen(await send<unknown>({
-        type: "resumePreview",
-        key: validJobKey,
-      }));
-      if ("ok" in r) {
-        setBanner(resumeBanner, resumeBannerText, `Opened ${r.name} in Preview.`, "ok");
-      } else if ("found" in r && r.changed) {
-        setBanner(resumeBanner, resumeBannerText, "This page changed, so that resume was not opened.", "error");
-      } else if ("found" in r && r.several) {
-        attachmentRow.hidden = true;
-        setBanner(resumeBanner, resumeBannerText, "More than one resume is saved on this page, so none was opened.", "info");
-      } else if ("found" in r) {
-        attachmentRow.hidden = true;
-        setBanner(resumeBanner, resumeBannerText, "No resume is saved for this job posting.", "info");
-      } else {
-        setBanner(resumeBanner, resumeBannerText, `Could not open it: ${r.error}`, "error");
+    await resumeGate.run(async () => {
+      try {
+        const r = parseResumeOpen(await send<unknown>({
+          type: "resumePreview",
+          key: validJobKey,
+        }));
+        if ("ok" in r) {
+          setBanner(resumeBanner, resumeBannerText, `Opened ${r.name} in Preview.`, "ok");
+        } else if ("found" in r && r.changed) {
+          setBanner(resumeBanner, resumeBannerText, "This page changed, so that resume was not opened.", "error");
+        } else if ("found" in r && r.several) {
+          attachmentRow.hidden = true;
+          setBanner(resumeBanner, resumeBannerText, "More than one resume is saved on this page, so none was opened.", "info");
+        } else if ("found" in r) {
+          attachmentRow.hidden = true;
+          setBanner(resumeBanner, resumeBannerText, "No resume is saved for this job posting.", "info");
+        } else {
+          setBanner(resumeBanner, resumeBannerText, `Could not open it: ${r.error}`, "error");
+        }
+      } catch (e) {
+        setBanner(resumeBanner, resumeBannerText, `Could not open it: ${e instanceof Error ? e.message : String(e)}`, "error");
       }
-    } catch (e) {
-      setBanner(resumeBanner, resumeBannerText, `Could not open it: ${e instanceof Error ? e.message : String(e)}`, "error");
-    } finally {
-      viewResumeBtn.disabled = false;
-    }
+    });
   };
 
   removeResumeBtn.onclick = async () => {
     if (!validJobKey) return;
-    removeResumeBtn.disabled = true;
-    try {
-      const r = await send<{ ok?: boolean; error?: string }>({
-        type: "resumeDelete",
-        url: validJobKey,
-      });
-      if (r?.error) {
-        setBanner(resumeBanner, resumeBannerText, `Not removed: ${r.error}`, "error");
-        return;
+    await resumeGate.run(async () => {
+      try {
+        const r = await send<{ ok?: boolean; error?: string }>({
+          type: "resumeDelete",
+          url: validJobKey,
+        });
+        if (r?.error) {
+          setBanner(resumeBanner, resumeBannerText, `Not removed: ${r.error}`, "error");
+          return;
+        }
+        attachmentRow.hidden = true;
+        setBanner(resumeBanner, resumeBannerText, "Resume removed from this job posting.", "info");
+        await refreshResume();
+      } catch (e) {
+        setBanner(resumeBanner, resumeBannerText, `Not removed: ${e instanceof Error ? e.message : String(e)}`, "error");
       }
-      attachmentRow.hidden = true;
-      setBanner(resumeBanner, resumeBannerText, "Resume removed from this job posting.", "info");
-      await refreshResume();
-    } catch (e) {
-      setBanner(resumeBanner, resumeBannerText, `Not removed: ${e instanceof Error ? e.message : String(e)}`, "error");
-    } finally {
-      removeResumeBtn.disabled = false;
-    }
+    });
   };
 
-  chooseJsonBtn.onclick = () => { importInput.click(); };
+  chooseJsonBtn.onclick = () => {
+    if (importGate.busy()) return;
+    importInput.click();
+  };
   importInput.onchange = async () => {
     const file = importInput.files?.[0];
     importInput.value = "";
@@ -341,9 +357,10 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   };
 
   // Drag-and-drop support on dropzones
-  const bindDrop = (zone: HTMLElement, onFile: (file: File) => Promise<void>) => {
+  const bindDrop = (zone: HTMLElement, gate: AsyncActionGate, onFile: (file: File) => Promise<void>) => {
     zone.addEventListener("dragover", e => {
       e.preventDefault();
+      if (gate.busy()) return;
       zone.classList.add("drag-over");
     });
     zone.addEventListener("dragleave", () => {
@@ -352,12 +369,13 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     zone.addEventListener("drop", e => {
       e.preventDefault();
       zone.classList.remove("drag-over");
+      if (gate.busy()) return;
       const file = (e as DragEvent).dataTransfer?.files?.[0];
       if (file) void onFile(file);
     });
   };
-  bindDrop(resumeDropzone, handleResumeFile);
-  bindDrop(importDropzone, handleImportFile);
+  bindDrop(resumeDropzone, resumeGate, handleResumeFile);
+  bindDrop(importDropzone, importGate, handleImportFile);
 
   modeSwitchBtn.onclick = () => {
     setMode(mode === "resume" ? "import" : "resume");
