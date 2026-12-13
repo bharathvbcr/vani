@@ -148,13 +148,25 @@ func TestWarmBeforeAdvanceIsBoundedAndRecorded(t *testing.T) {
 
 func TestWarmBeforeAdvanceOffRecordsNothing(t *testing.T) {
 	_, state := setup(t)
-	w := newWired(config.Default(), state, io.Discard)
+	var warn bytes.Buffer
+	w := newWired(config.Default(), state, &warn)
 	w.warmBeforeAdvance(context.Background(), []ledger.Record{semRec("gh:a:1", "Engineer", infraDesc)}, nil)
 	if w.runReport().SemanticPre != nil {
 		t.Error("a report with semantic matching off")
 	}
-	if w.advanceOrder() != nil {
-		t.Error("an order option with semantic matching off")
+	opt := w.advanceOrder()
+	if opt == nil {
+		t.Fatal("expected non-nil order option with semantic matching off")
+	}
+	set := settingsOf([]orderOption{opt})
+	if !set.scoreOrder {
+		t.Error("expected scoreOrder enabled with semantic matching off")
+	}
+	if set.semantic != nil {
+		t.Error("expected semantic unset with semantic matching off")
+	}
+	if warn.Len() != 0 {
+		t.Errorf("unexpected warning with semantic matching off: %q", warn.String())
 	}
 }
 

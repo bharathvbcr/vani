@@ -18,9 +18,10 @@ type orderOption func(*orderSettings)
 
 type orderSettings struct {
 	semantic func(ledger.Record) (float64, bool)
-	// scoreOrder sorts postings of the same title rank by RankContext.OrderOf. A
-	// semantic reading turns it on (withSemantic); withWarmPriority turns it on
-	// with none, so a posting's Score uses the semantic prior.
+	// scoreOrder sorts postings of the same title rank by RankContext.OrderOf.
+	// withRankContext turns it on unconditionally (using the semantic prior when
+	// rc.Semantic is nil); withSemantic turns it on with a semantic reading;
+	// withWarmPriority turns it on with none for semantic warm.
 	scoreOrder bool
 	// warm is the order a semantic warm embeds in. It is the Score order
 	// without the advance phase's demotion of postings whose note is deferred:
@@ -104,11 +105,13 @@ func withEscalation(belowP float64) orderOption {
 }
 
 // withRankContext copies a shared RankContext built by newRankContext into
-// orderSettings so advance and warm ordering share the same fitted weights,
-// calibration, marks, kbmatch, manual, drop rules, title signals, escalation,
-// and age-neutral employers as `vani jobs` and the digest.
+// orderSettings and enables scoreOrder unconditionally so advance and warm
+// ordering share the same fitted weights, calibration, marks, kbmatch, manual,
+// drop rules, title signals, escalation, and age-neutral employers as
+// `vani jobs` and the digest even when rc.Semantic is nil.
 func withRankContext(rc jobinsight.RankContext) orderOption {
 	return func(s *orderSettings) {
+		s.scoreOrder = true
 		s.marks = rc.Marks
 		s.ageNeutral = rc.AgeNeutral
 		s.rules = rc.DropRules
@@ -122,7 +125,7 @@ func withRankContext(rc jobinsight.RankContext) orderOption {
 		s.belowStaff = rc.BelowStaff
 		s.halfLifeDays = rc.HalfLifeDays
 		if rc.Semantic != nil {
-			s.semantic, s.scoreOrder = rc.Semantic, true
+			s.semantic = rc.Semantic
 		}
 	}
 }
@@ -148,15 +151,16 @@ func withUSFirst(on bool) orderOption {
 // sorts after every posting whose freshness is known, in ledger order.
 // UpdatedAt is not used: Greenhouse moves it on every edit.
 //
-// With withSemantic, postings of the same title rank go in the order of
-// jobinsight.Score (the one ranking owner) over their Inputs, so a posting that
-// matches the owner's knowledge base is advanced before an equally fresh one
-// that does not, and freshness still counts through Score's own age term. A
-// live posting has no triage readings: fit and coverage are Score's unknown
-// priors. Ties fall back to the freshness and ledger-order rules above. Without
-// it the order is exactly the one above. withWarmPriority is the same Score
-// order with no semantic reading, for a warm (semanticwire.go warmOrder). Either way this only orders (Rule 7):
-// no posting is dropped or skipped.
+// With withRankContext or withSemantic, postings of the same title rank go in
+// the order of jobinsight.RankContext.OrderOf (the one ranking owner), so
+// fitted weights, calibration, marks, employer/title rules, and (when cached)
+// knowledge-base similarity order the queue, and freshness still counts through
+// Score's own age term. A live posting has no triage readings: fit and coverage
+// are Score's unknown priors (and semantic uses its prior when unset). Ties
+// fall back to the freshness and ledger-order rules above. Without scoreOrder
+// the order is exactly the freshness rule above. withWarmPriority is the same
+// Score order with no semantic reading, for a warm (semanticwire.go warmOrder).
+// Either way this only orders (Rule 7): no posting is dropped or skipped.
 //
 // It returns the Score each posting of todo was ordered by (nil when the order
 // reads no Score), so a caller that needs the Score too (the chunk-vector log's
@@ -231,7 +235,7 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 		if c := cmp.Compare(y.rank, x.rank); c != 0 {
 			return c
 		}
-		if c := cmp.Compare(y.score, x.score); c != 0 { // all 0 without a semantic cache
+		if c := cmp.Compare(y.score, x.score); c != 0 { // all 0 without scoreOrder
 			return c
 		}
 		if x.known != y.known {

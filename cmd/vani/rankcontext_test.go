@@ -518,6 +518,220 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 	})
 }
 
+// TestAdvanceOrderWithoutSemanticScores verifies that w.advanceOrder() enables
+// RankContext score ordering even when semantic matching is off, or when
+// semantic matching is on but the score cache is empty or unreadable.
+func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
+	fixedNow(t)
+
+	t.Run("semantic_off_applies_fitted_weights_calibration_marks_and_employer_rules", func(t *testing.T) {
+		cfg := config.Default()
+		if cfg.SemanticOn() {
+			t.Fatal("config.Default() unexpectedly has SemanticOn() == true")
+		}
+		state := t.TempDir()
+
+		// 1. Fitted weights flip order without semantic scores.
+		covHeavy := semRec("gh:a:cov", "Engineer", infraDesc)
+		covHeavy.Status = posting.Scored
+		covHeavy.Posting.Company = "AlphaCo"
+		covHeavy.Annotations = map[string]string{
+			ledger.AnnCoverage:        "85",
+			ledger.AnnRank:            "85",
+			"triage.role_fit":         "adjacent",
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+		fitHeavy := semRec("gh:a:fit", "Engineer", infraDesc+" Fit.")
+		fitHeavy.Status = posting.Scored
+		fitHeavy.Posting.Company = "BetaCo"
+		fitHeavy.Annotations = map[string]string{
+			ledger.AnnCoverage:        "20",
+			ledger.AnnRank:            "20",
+			"triage.role_fit":         "strong_fit",
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+		recs := []ledger.Record{fitHeavy, covHeavy}
+
+		shares := &rankfit.Shares{
+			Fit: 0.05, Coverage: 0.70, Semantic: 0.05, Keyword: 0.05, Title: 0.05, Employer: 0.05, KBMatch: 0.05,
+		}
+		cfg.RankWeightsFile = writeValidRankWeightsFile(t, t.TempDir(), "weights.json", shares, nil)
+		cfg.AgeNeutralCompanies = []string{"NeutralCo"}
+
+		var warn bytes.Buffer
+		w := newWired(cfg, state, &warn)
+		opt := w.advanceOrder()
+		if opt == nil {
+			t.Fatal("w.advanceOrder() returned nil with semantic off")
+		}
+		set := settingsOf([]orderOption{opt})
+		if !set.scoreOrder {
+			t.Error("expected scoreOrder == true with semantic off")
+		}
+		if set.semantic != nil {
+			t.Error("expected semantic == nil with semantic off")
+		}
+		if !set.ageNeutral["neutralco"] {
+			t.Errorf("expected ageNeutral to include neutralco, got %v", set.ageNeutral)
+		}
+		if warn.Len() != 0 {
+			t.Errorf("expected no warning with semantic off, got %q", warn.String())
+		}
+
+		todo := slices.Clone(recs)
+		scores := orderAdvance(todo, recs, nil, opt)
+		if got := keysOf(todo); !slices.Equal(got, []string{"gh:a:cov", "gh:a:fit"}) {
+			t.Errorf("semantic off fitted weights orderAdvance = %v, want cov first", got)
+		}
+		if len(scores) != 2 || !(scores["gh:a:cov"] > scores["gh:a:fit"]) {
+			t.Errorf("expected cov score > fit score, got %v", scores)
+		}
+
+		// 2. Company marks lift live postings at a liked company without semantic scores.
+		unmarked := semRec("gh:u:1", "Engineer", infraDesc)
+		unmarked.Posting.Company = "UnmarkedCo"
+		liked := semRec("gh:l:1", "Engineer", infraDesc+" Liked.")
+		liked.Posting.Company = "LikedCo"
+
+		all := []ledger.Record{unmarked, liked}
+		var savedKeys []posting.Key
+		for i := 2; i <= 6; i++ {
+			h := semRec("gh:l:hist"+string(rune('0'+i)), "Prior Role", "Prior description.")
+			h.Status = posting.Dead
+			h.Posting.Company = "LikedCo"
+			all = append(all, h)
+			savedKeys = append(savedKeys, h.Key)
+		}
+		seedSavedCompanyMarks(t, state, savedKeys...)
+
+		warn.Reset()
+		todoMarks := []ledger.Record{unmarked, liked}
+		orderAdvance(todoMarks, all, nil, w.advanceOrder())
+		if got := keysOf(todoMarks); !slices.Equal(got, []string{"gh:l:1", "gh:u:1"}) {
+			t.Errorf("semantic off company marks orderAdvance = %v, want liked first", got)
+		}
+		if warn.Len() != 0 {
+			t.Errorf("expected no warning with semantic off and marks, got %q", warn.String())
+		}
+	})
+
+	t.Run("semantic_on_empty_cache_warns_once_and_still_orders_with_rank_context", func(t *testing.T) {
+		cfgPath, state := semanticSetup(t)
+		cfg := loadCfg(t, cfgPath)
+		shares := &rankfit.Shares{
+			Fit: 0.05, Coverage: 0.70, Semantic: 0.05, Keyword: 0.05, Title: 0.05, Employer: 0.05, KBMatch: 0.05,
+		}
+		cfg.RankWeightsFile = writeValidRankWeightsFile(t, t.TempDir(), "weights.json", shares, nil)
+
+		covHeavy := semRec("gh:a:cov", "Engineer", infraDesc)
+		covHeavy.Status = posting.Scored
+		covHeavy.Annotations = map[string]string{
+			ledger.AnnCoverage:        "85",
+			"triage.role_fit":         "adjacent",
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+		fitHeavy := semRec("gh:a:fit", "Engineer", infraDesc+" Fit.")
+		fitHeavy.Status = posting.Scored
+		fitHeavy.Annotations = map[string]string{
+			ledger.AnnCoverage:        "20",
+			"triage.role_fit":         "strong_fit",
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+		recs := []ledger.Record{fitHeavy, covHeavy}
+
+		var warn bytes.Buffer
+		w := newWired(cfg, state, &warn)
+		opt := w.advanceOrder()
+		set := settingsOf([]orderOption{opt})
+		if !set.scoreOrder || set.semantic != nil {
+			t.Fatalf("empty cache settings: scoreOrder=%v semantic!=nil=%v", set.scoreOrder, set.semantic != nil)
+		}
+		warnMsg := warn.String()
+		if !strings.Contains(warnMsg, "advance order:") || !strings.Contains(warnMsg, "no scores yet") {
+			t.Errorf("expected bounded empty-cache warning, got %q", warnMsg)
+		}
+		if lines := strings.Count(strings.TrimSpace(warnMsg), "\n"); lines != 0 {
+			t.Errorf("expected one warning line, got %q", warnMsg)
+		}
+
+		todo := slices.Clone(recs)
+		orderAdvance(todo, recs, nil, opt)
+		if got := keysOf(todo); !slices.Equal(got, []string{"gh:a:cov", "gh:a:fit"}) {
+			t.Errorf("empty cache orderAdvance = %v, want cov first", got)
+		}
+	})
+
+	t.Run("semantic_on_corrupt_cache_warns_once_and_still_orders_with_rank_context", func(t *testing.T) {
+		cfgPath, state := semanticSetup(t)
+		cfg := loadCfg(t, cfgPath)
+		if err := os.MkdirAll(semanticDir(state), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(semanticDir(state), "semantic-scores.json"), []byte("{not valid json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		unmarked := semRec("gh:u:1", "Engineer", infraDesc)
+		unmarked.Posting.Company = "UnmarkedCo"
+		liked := semRec("gh:l:1", "Engineer", infraDesc+" Liked.")
+		liked.Posting.Company = "LikedCo"
+		all := []ledger.Record{unmarked, liked}
+		var savedKeys []posting.Key
+		for i := 2; i <= 6; i++ {
+			h := semRec("gh:l:hist"+string(rune('0'+i)), "Prior Role", "Prior description.")
+			h.Status = posting.Dead
+			h.Posting.Company = "LikedCo"
+			all = append(all, h)
+			savedKeys = append(savedKeys, h.Key)
+		}
+		seedSavedCompanyMarks(t, state, savedKeys...)
+
+		var warn bytes.Buffer
+		w := newWired(cfg, state, &warn)
+		opt := w.advanceOrder()
+		set := settingsOf([]orderOption{opt})
+		if !set.scoreOrder || set.semantic != nil {
+			t.Fatalf("corrupt cache settings: scoreOrder=%v semantic!=nil=%v", set.scoreOrder, set.semantic != nil)
+		}
+		warnMsg := warn.String()
+		if !strings.Contains(warnMsg, "advance order:") || !strings.Contains(warnMsg, "score cache could not be read") {
+			t.Errorf("expected bounded corrupt-cache warning, got %q", warnMsg)
+		}
+		if lines := strings.Count(strings.TrimSpace(warnMsg), "\n"); lines != 0 {
+			t.Errorf("expected one warning line, got %q", warnMsg)
+		}
+
+		todo := []ledger.Record{unmarked, liked}
+		orderAdvance(todo, all, nil, opt)
+		if got := keysOf(todo); !slices.Equal(got, []string{"gh:l:1", "gh:u:1"}) {
+			t.Errorf("corrupt cache orderAdvance = %v, want liked first", got)
+		}
+	})
+
+	t.Run("withRankContext_without_semantic_preserves_explicit_withSemantic", func(t *testing.T) {
+		explicit := func(ledger.Record) (float64, bool) { return 0.75, true }
+		rc := jobinsight.NewRankContext(nil, nil, now())
+		set := settingsOf([]orderOption{withSemantic(explicit), withRankContext(rc)})
+		if !set.scoreOrder {
+			t.Error("expected scoreOrder == true")
+		}
+		if set.semantic == nil {
+			t.Fatal("withRankContext with nil Semantic cleared explicit withSemantic")
+		}
+		if v, ok := set.semantic(ledger.Record{}); !ok || v != 0.75 {
+			t.Errorf("explicit semantic returned (%v, %v), want (0.75, true)", v, ok)
+		}
+	})
+}
+
 // TestNoProductionCallersInvokeBareJobinsightScore enforces Requirement 6:
 // no non-test .go file in cmd/ or internal/ may call bare jobinsight.Score.
 func TestNoProductionCallersInvokeBareJobinsightScore(t *testing.T) {
