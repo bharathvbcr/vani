@@ -107,6 +107,10 @@ export const PAGE_CSS = [
   // Rules for the rows the panel's lists hold (questions, drafts, review, scraped jobs) and the overlay.
   ".extra { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }",
   ".extra > :empty { display: none; }",
+  ".panel .extra { gap: 0; margin: var(--s3) calc(var(--s3) * -1) calc(var(--s3) * -1); }",
+  ".panel .extra:empty { display: none; }",
+  ".panel .extra details.card { border: 0; border-top: 1px solid var(--border); border-radius: 0; box-shadow: none; background: transparent; padding: var(--s2) var(--s3); }",
+  ".panel .extra details.card > summary:focus-visible { outline-offset: -2px; }",
   ".u li { margin: 0 0 var(--s2); padding: var(--s2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }",
   ".u li.more { border: 0; background: none; padding: 2px 0; color: var(--muted); }",
   ".u li.bad { color: var(--danger-text); }",
@@ -569,12 +573,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     else stack.removeAttribute("data-yield");
     // The header button says what a click does: while folded by the kit, it expands.
     const b = dock.querySelector<HTMLElement>(".panel button[aria-expanded]");
-    if (b) {
-      const word = on || panelMin() ? "Expand" : "Minimise";
-      b.setAttribute("aria-label", word);
-      b.setAttribute("title", word);
-      b.setAttribute("aria-expanded", on || panelMin() ? "false" : "true");
-    }
+    if (b) setToggleState(b, on || panelMin());
   };
   stack.addEventListener(PERSON_EVENT, () => { if (yielded) { setYield(false); held = true; } });
 
@@ -944,6 +943,8 @@ export interface BoardHandle {
 }
 export interface PanelHandle {
   el: HTMLElement;
+  /** The collapsible panel body that hosts actions, board card, and unified accordion sub-views. */
+  body: HTMLElement;
   /** Drag this to move the dock (give it to Ui.drag). */
   dragHandle: HTMLElement;
   /** Move the dock between viewport corners with a click or arrow keys (give it to Ui.drag). */
@@ -968,8 +969,18 @@ export interface PanelHandle {
 }
 
 const MOVE_PATH = "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3";
-const MIN_PATH = "M5 12h14";
+export const MIN_PATH = "M5 12h14";
+export const EXPAND_PATH = "M12 5v14M5 12h14";
 const CLOSE_PATH = "M6 6l12 12M18 6L6 18";
+
+function setToggleState(btn: HTMLElement, collapsed: boolean): void {
+  const word = collapsed ? "Expand" : "Minimise";
+  btn.setAttribute("aria-label", word);
+  btn.setAttribute("title", word);
+  btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  const path = btn.querySelector("path[d]");
+  if (path) path.setAttribute("d", collapsed ? EXPAND_PATH : MIN_PATH);
+}
 
 export function boardCard(doc: Document, o: BoardOptions): BoardHandle {
   const el = make(doc, "div", "card");
@@ -1054,9 +1065,8 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
     minimized = m;
     if (m) el.setAttribute("data-min", "");
     else el.removeAttribute("data-min");
-    min.setAttribute("aria-label", m ? "Expand" : "Minimise");
-    min.setAttribute("title", m ? "Expand" : "Minimise");
-    min.setAttribute("aria-expanded", m ? "false" : "true");
+    const collapsed = m || !!el.closest?.(".stack")?.hasAttribute("data-yield");
+    setToggleState(min, collapsed);
   };
   setMinimized(false);
   // A fold the kit made to keep clear of a control is not the person's choice: a click on its button expands it and leaves
@@ -1083,7 +1093,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   });
 
   const handle: PanelHandle = {
-    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
+    el, body, dragHandle, move, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
     setStatus(m, s) {
       main.textContent = clip(m);
       subText.textContent = clip(s ?? "");

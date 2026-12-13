@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
-  PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
+  EXPAND_PATH, MIN_PATH, PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
   boundControls, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
@@ -1719,5 +1719,62 @@ describe("stack vertical scrolling and symmetric margins", () => {
     } finally { pg.end(); }
   });
 });
+
+describe("unified panel body and expand plus icon", () => {
+  test("panel exposes body inside its role=region element and unified accordion CSS rules are present", () => {
+    const { doc } = fakeDoc();
+    const p = panel(doc, opts());
+    expect(asNode(p.el).getAttribute("role")).toBe("region");
+    expect(asNode(p.el).contains(asNode(p.body))).toBe(true);
+    expect(asNode(p.body).getAttribute("class")).toBe("body");
+    expect(PAGE_CSS).toContain(".panel .extra {");
+    expect(PAGE_CSS).toContain(".panel .extra details.card {");
+    expect(PAGE_CSS).toContain(".panel .extra details.card > summary:focus-visible { outline-offset: -2px; }");
+  });
+
+  test("setMinimized switches toggle button SVG path between MIN_PATH and EXPAND_PATH", () => {
+    const { doc } = fakeDoc();
+    const p = panel(doc, opts());
+    const path = asNode(p.minimize).querySelector("path[d]")!;
+    expect(path.getAttribute("d")).toBe(MIN_PATH);
+    expect(asNode(p.minimize).getAttribute("aria-label")).toBe("Minimise");
+    expect(asNode(p.minimize).getAttribute("aria-expanded")).toBe("true");
+
+    p.setMinimized(true);
+    expect(path.getAttribute("d")).toBe(EXPAND_PATH);
+    expect(asNode(p.minimize).getAttribute("aria-label")).toBe("Expand");
+    expect(asNode(p.minimize).getAttribute("aria-expanded")).toBe("false");
+
+    p.setMinimized(false);
+    expect(path.getAttribute("d")).toBe(MIN_PATH);
+    expect(asNode(p.minimize).getAttribute("aria-label")).toBe("Minimise");
+    expect(asNode(p.minimize).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  test("setYield switches toggle button SVG path to EXPAND_PATH when folded and restores MIN_PATH when expanded", () => {
+    const pg = livePage(1280, 800);
+    try {
+      const { ui, p } = crowded(pg);
+      const path = asNode(p.minimize).querySelector("path[d]")!;
+      expect(path.getAttribute("d")).toBe(MIN_PATH);
+
+      // Crowded corners cause the dock to yield (fold)
+      pg.advance(100);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      expect(stack.hasAttribute("data-yield")).toBe(true);
+      expect(asNode(p.minimize).getAttribute("aria-label")).toBe("Expand");
+      expect(asNode(p.minimize).getAttribute("aria-expanded")).toBe("false");
+      expect(path.getAttribute("d")).toBe(EXPAND_PATH);
+
+      // Person expands via PERSON_EVENT -> clears yield and restores MIN_PATH
+      for (const f of stack.listeners.get(PERSON_EVENT) ?? []) f({});
+      expect(stack.hasAttribute("data-yield")).toBe(false);
+      expect(asNode(p.minimize).getAttribute("aria-label")).toBe("Minimise");
+      expect(asNode(p.minimize).getAttribute("aria-expanded")).toBe("true");
+      expect(path.getAttribute("d")).toBe(MIN_PATH);
+    } finally { pg.end(); }
+  });
+});
+
 
 

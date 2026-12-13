@@ -462,3 +462,53 @@ describe("structured crawl outcomes in content script", () => {
   });
 });
 
+describe("unified panel sub-cards, keyed reconciliation, focus restoration, and shadow input guard", () => {
+  test("all four sub-views mount inside panel.body as a single dock card", () => {
+    const ensure = between("function ensurePanel(", "/** The cards that hold an offer");
+    expect(ensure).toContain("extraEl.append(relEl, missedEl, scrapeBox, listWrap)");
+    expect(ensure).toContain("h.body.append(extraEl)");
+    expect(ensure).toContain("u.dock.append(h.el)");
+    expect(ensure).not.toContain("u.dock.append(h.el, extraEl)");
+  });
+
+  test("renderMissed, showRelevance, and renderUnknown reconcile DOM nodes in place by stable keys", () => {
+    const missed = between("function renderMissed(", "function renderScrapedDrawer(");
+    expect(missed).toContain("reconcileKeyedChildren(");
+    expect(missed).toContain("stableElementKey(");
+    expect(missed).toContain("restorePanelFocus(");
+
+    const unknown = between("function renderUnknown(", "/** The relevance card:");
+    expect(unknown).toContain("reconcileKeyedChildren(");
+    expect(unknown).toContain("stableElementKey(");
+    expect(unknown).toContain("restorePanelFocus(");
+    expect(unknown).not.toContain('listEl.textContent = ""');
+
+    const rel = between("function showRelevance(", "/** Retries of a scan");
+    expect(rel).toContain("reconcileKeyedChildren(");
+    expect(rel).not.toContain("relEl.replaceChildren(");
+    expect(rel).toContain("restorePanelFocus(");
+  });
+
+  test("renderScrapedDrawer, startDraft, and closeReview restore focus to panel controls on close", () => {
+    const drawer = between("function renderScrapedDrawer(", "/** The save row's crawl button");
+    expect(drawer).toContain("restorePanelFocus(panelH?.board?.scrape, panelH?.board?.stop, panelH?.minimize)");
+
+    const draft = between("async function startDraft(", "const showActions =");
+    expect(draft).toContain("hasFocusWithin(box)");
+    expect(draft).toContain("restorePanelFocus(");
+
+    const review = between("function closeReview(", "/** The preview:");
+    expect(review).toContain("restorePanelFocus(panelH?.review, panelH?.minimize)");
+  });
+
+  test("onLiveInput ignores input and change events retargeted to ui.host without clearing submitUnconfirmed or scheduling rescans", () => {
+    const live = between("function onLiveInput(", "const wiredDocs =");
+    expect(live).toContain("target === ui?.host");
+    expect(live).toContain('hasAttribute("data-vani-ui")');
+    expect(live).toContain("if (fromPanel) return;");
+    expect(live.indexOf("if (fromPanel) return;")).toBeLessThan(live.indexOf("clearSubmitUnconfirmed()"));
+    expect(live.indexOf("if (fromPanel) return;")).toBeLessThan(live.indexOf("scheduleScan()"));
+  });
+});
+
+
