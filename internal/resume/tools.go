@@ -4,14 +4,69 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
+type roleTitleKey struct{}
+
+// WithRoleTitle attaches an explicit posting title to ctx so DevPrism's
+// scoring tools receive it in role_title (and prepended to jd_text when the
+// description does not already start with it) without altering the Scorer
+// interface.
+func WithRoleTitle(ctx context.Context, title string) context.Context {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, roleTitleKey{}, title)
+}
+
+// RoleTitleFromContext returns the explicit posting title attached by
+// WithRoleTitle, or "" when none was set.
+func RoleTitleFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(roleTitleKey{}).(string)
+	return v
+}
+
+// prependRoleTitle prepends title to jd when title is non-empty and jd does
+// not already start with title (case-insensitive), so older DevPrism servers
+// that ignore role_title still detect seniority from the top of jd_text.
+func prependRoleTitle(title, jd string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return jd
+	}
+	trimmed := strings.TrimSpace(jd)
+	if trimmed == "" {
+		return title
+	}
+	if len(trimmed) >= len(title) && strings.EqualFold(trimmed[:len(title)], title) {
+		return jd
+	}
+	return title + "\n\n" + jd
+}
+
 // modelArgs are the arguments shared by the scoring tools. PageBudget is
-// pinned; PersonaID is omitted when empty so DevPrism applies its default.
+// pinned; RoleTitle is omitted when empty; PersonaID is omitted when empty so
+// DevPrism uses persona-neutral scoring.
 type modelArgs struct {
 	JD         string `json:"jd_text"`
+	RoleTitle  string `json:"role_title,omitempty"`
 	PersonaID  string `json:"persona_id,omitempty"`
 	PageBudget int    `json:"page_budget"`
+}
+
+func newModelArgs(ctx context.Context, jd, personaID string) modelArgs {
+	title := strings.TrimSpace(RoleTitleFromContext(ctx))
+	return modelArgs{
+		JD:         prependRoleTitle(title, jd),
+		RoleTitle:  title,
+		PersonaID:  personaID,
+		PageBudget: PageBudget,
+	}
 }
 
 // Gap calls resume_gap_analysis. Mapping (output shape: mcp/tools_resume.rs
@@ -23,7 +78,7 @@ type modelArgs struct {
 //
 // Status is "covered", "weak" or "missing" (gap.rs:21-27).
 func (c *Client) Gap(ctx context.Context, jd, personaID string) (Gap, error) {
-	raw, err := c.CallTool(ctx, "resume_gap_analysis", modelArgs{JD: jd, PersonaID: personaID, PageBudget: PageBudget})
+	raw, err := c.CallTool(ctx, "resume_gap_analysis", newModelArgs(ctx, jd, personaID))
 	if err != nil {
 		return Gap{}, err
 	}
@@ -73,7 +128,7 @@ func (c *Client) Gap(ctx context.Context, jd, personaID string) (Gap, error) {
 // "scoreComponents"), so Total and Components stay zero rather than being
 // invented; rank on Gap.CoveragePct and the uncovered must-haves instead.
 func (c *Client) Score(ctx context.Context, jd, personaID string) (Score, error) {
-	raw, err := c.CallTool(ctx, "resume_score_and_select", modelArgs{JD: jd, PersonaID: personaID, PageBudget: PageBudget})
+	raw, err := c.CallTool(ctx, "resume_score_and_select", newModelArgs(ctx, jd, personaID))
 	if err != nil {
 		return Score{}, err
 	}
@@ -95,9 +150,14 @@ func (c *Client) Score(ctx context.Context, jd, personaID string) (Score, error)
 // AnalyzeJD calls resume_analyze_jd and returns its {profile, metadata}
 // payload untouched.
 func (c *Client) AnalyzeJD(ctx context.Context, jd string) (json.RawMessage, error) {
+	title := strings.TrimSpace(RoleTitleFromContext(ctx))
 	return c.CallTool(ctx, "resume_analyze_jd", struct {
-		JD string `json:"jd_text"`
-	}{JD: jd})
+		JD        string `json:"jd_text"`
+		RoleTitle string `json:"role_title,omitempty"`
+	}{
+		JD:        prependRoleTitle(title, jd),
+		RoleTitle: title,
+	})
 }
 
 // Header is the personal data rendered at the top of a resume. It exists only
