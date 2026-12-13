@@ -1,9 +1,13 @@
 package jobinsight
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 var now = time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
@@ -250,5 +254,118 @@ func TestBoardOf(t *testing.T) {
 		if got := BoardOf(in); got != want {
 			t.Errorf("BoardOf(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestTargetMatcher(t *testing.T) {
+	const summary = "Staff Go and Kubernetes engineer building LLM inference systems."
+
+	var recs []ledger.Record
+	// Boilerplate-heavy company: BoilerplateMin postings all repeating "Kubernetes"
+	// in their standard blurb; only posting 0 uniquely asks for "Go" (title) and "inference" (body).
+	for i := range BoilerplateMin {
+		k := posting.Key(fmt.Sprintf("gh:blurbco:%d", i))
+		title := "Software Engineer"
+		desc := "About BlurbCo: we run Kubernetes everywhere."
+		if i == 0 {
+			title = "Staff Go Engineer"
+			desc += " Build Go and LLM inference pipelines."
+		}
+		recs = append(recs, ledger.Record{
+			Key:    k,
+			Status: posting.Explained,
+			Posting: posting.Posting{
+				Key: k, Company: "BlurbCo", Title: title, Description: desc,
+			},
+		})
+	}
+
+	// Normal small company: below BoilerplateMin, so nothing is stripped.
+	smallRec := ledger.Record{
+		Key:    "gh:smallco:1",
+		Status: posting.Explained,
+		Posting: posting.Posting{
+			Key: "gh:smallco:1", Company: "SmallCo",
+			Title:       "Senior Go Platform Engineer",
+			Description: "Write Go services on Kubernetes for inference.",
+		},
+	}
+	recs = append(recs, smallRec)
+
+	// Dropped posting excluded by include filter (simulating an Explore pick).
+	droppedRec := ledger.Record{
+		Key:         "gh:blurbco:dropped",
+		Status:      posting.Dropped,
+		BodyEvicted: true,
+		Posting: posting.Posting{
+			Key: "gh:blurbco:dropped", Company: "BlurbCo", Title: "LLM Engineer",
+		},
+	}
+	recs = append(recs, droppedRec)
+
+	tm, err := NewTargetMatcher(nil, summary, recs, func(r ledger.Record) bool {
+		return r.Status != posting.Dropped
+	})
+	if err != nil {
+		t.Fatalf("NewTargetMatcher: %v", err)
+	}
+	if !tm.HasTarget() {
+		t.Fatal("HasTarget() = false, want true")
+	}
+
+	// BlurbCo posting 0: "Go" in title (and body -> counted once as title),
+	// "LLM" and "inference" in body, "Kubernetes" stripped as boilerplate.
+	if th, bh := tm.Hits(recs[0]); th != 1 || bh != 2 {
+		t.Errorf("blurbco[0] Hits = (%d, %d), want (1, 2)", th, bh)
+	}
+	// BlurbCo posting 1: only boilerplate "Kubernetes" -> (0, 0).
+	if th, bh := tm.Hits(recs[1]); th != 0 || bh != 0 {
+		t.Errorf("blurbco[1] Hits = (%d, %d), want (0, 0)", th, bh)
+	}
+	// SmallCo posting: "Go" in title (counted once), "Kubernetes" + "inference" in body.
+	if th, bh := tm.Hits(smallRec); th != 1 || bh != 2 {
+		t.Errorf("smallco Hits = (%d, %d), want (1, 2)", th, bh)
+	}
+
+	// Hydrated dropped Explore pick absent from learned map: falls back to Extract
+	// while still stripping BlurbCo's learned boilerplate ("Kubernetes").
+	hydrated := droppedRec
+	hydrated.BodyEvicted = false
+	hydrated.Posting.Description = "About BlurbCo: we run Kubernetes everywhere. Own inference systems."
+	if th, bh := tm.Hits(hydrated); th != 1 || bh != 1 {
+		t.Errorf("hydrated dropped pick Hits = (%d, %d), want (1, 1) (LLM in title, inference in body, Kubernetes stripped)", th, bh)
+	}
+
+	// Blank target summary leaves HasTarget false and returns (0, 0).
+	blank, err := NewTargetMatcher(nil, "  \n\t ", recs, nil)
+	if err != nil {
+		t.Fatalf("blank NewTargetMatcher: %v", err)
+	}
+	if blank.HasTarget() {
+		t.Error("blank summary: HasTarget() = true, want false")
+	}
+	if th, bh := blank.Hits(smallRec); th != 0 || bh != 0 {
+		t.Errorf("blank Hits = (%d, %d), want (0, 0)", th, bh)
+	}
+
+	// Non-blank summary with no vocab terms: HasTarget is true, Hits is (0, 0).
+	noTerms, err := NewTargetMatcher(nil, "Chief Happiness Officer", recs, nil)
+	if err != nil {
+		t.Fatalf("noTerms NewTargetMatcher: %v", err)
+	}
+	if !noTerms.HasTarget() {
+		t.Error("non-blank summary without vocab terms: HasTarget() = false, want true")
+	}
+	if th, bh := noTerms.Hits(smallRec); th != 0 || bh != 0 {
+		t.Errorf("noTerms Hits = (%d, %d), want (0, 0)", th, bh)
+	}
+
+	// Nil receiver is safe.
+	var nilTM *TargetMatcher
+	if nilTM.HasTarget() {
+		t.Error("nil TargetMatcher HasTarget() = true, want false")
+	}
+	if th, bh := nilTM.Hits(smallRec); th != 0 || bh != 0 {
+		t.Errorf("nil TargetMatcher Hits = (%d, %d), want (0, 0)", th, bh)
 	}
 }

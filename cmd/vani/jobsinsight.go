@@ -614,23 +614,11 @@ func (in *insight) targetHits(r ledger.Record) (title, body int) {
 // hitsAgainst is targetHits against target in place of the config's terms
 // (the summary what-if's draft).
 func (in *insight) hitsAgainst(target map[string]bool, r ledger.Record) (title, body int) {
-	boiler := in.boiler[companyKey(r.Posting.Company)]
-	inTitle := map[string]bool{}
-	for _, h := range jobinsight.Without(in.titleHits(r.Posting.Title), boiler) {
-		if target[h.Term] {
-			inTitle[h.Term] = true
-		}
-	}
 	whole, ok := in.hits[r.Key]
 	if !ok {
 		whole = in.hitsOf(r)
 	}
-	for _, h := range jobinsight.Without(whole, boiler) {
-		if target[h.Term] && !inTitle[h.Term] {
-			body++
-		}
-	}
-	return len(inTitle), body
+	return jobinsight.CountTargetHits(in.titleHits(r.Posting.Title), whole, target, in.boiler[companyKey(r.Posting.Company)])
 }
 
 // companyKey is the key Boilerplate files a company under (and the rank
