@@ -22,6 +22,7 @@ struct ResumeStudioWindow: View {
         }
         .frame(minWidth: 960, minHeight: 620)
         .navigationTitle(editor?.title ?? "Resume Studio")
+        .feedbackHost(for: FeedbackCoordinator.studioWindowID(for: key))
         .task {
             guard editor == nil else { return }
             let made = ResumeStudioEditor(key: key, resume: jobs.resume, job: nil)

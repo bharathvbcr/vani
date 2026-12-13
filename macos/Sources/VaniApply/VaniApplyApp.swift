@@ -32,6 +32,7 @@ struct VaniApplyApp: App {
                 ResumeStudioWindow(key: key)
                     .environment(delegate.model)
                     .environment(delegate.jobs)
+                    .environment(delegate.feedback)
             } else {
                 Text("Open a job's Resume Studio from the Tailored resume card in Jobs.")
                     .foregroundStyle(.secondary)
@@ -81,7 +82,6 @@ enum Pane: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(PipelineModel.self) private var pipeline
-    @Environment(FeedbackCoordinator.self) private var feedback
 
     var body: some View {
         @Bindable var model = model
@@ -120,7 +120,7 @@ struct ContentView: View {
             // content and centred, so the layout jumps when switching panes or tabs.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .feedbackHost(feedback)
+        .feedbackHost(for: VaniApplyApp.mainWindowID)
         .alert("Vani Apply", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {

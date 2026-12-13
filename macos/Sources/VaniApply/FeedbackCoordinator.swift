@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import SwiftUI
@@ -23,7 +24,7 @@ struct DestructiveActionRequest: Identifiable {
     }
 }
 
-/// A reversible action toast shown in the main window's bottom overlay.
+/// A reversible action toast shown in a window's bottom overlay.
 struct UndoToastItem: Identifiable {
     let id = UUID()
     let message: String
@@ -41,18 +42,18 @@ struct UndoToastItem: Identifiable {
     }
 }
 
-/// Shared main-window coordinator for destructive confirmation dialogs, timed undo toasts,
-/// and modal sheet inline error routing.
+/// Isolated per-window feedback host owning one window's confirmation dialog, timed undo toast queue,
+/// and modal sheet error scope stack.
 @MainActor
 @Observable
-final class FeedbackCoordinator {
-    static let defaultUndoTimeout: Duration = .seconds(8)
+final class WindowFeedbackHost {
+    let windowID: String
 
-    /// Currently presented destructive confirmation request, if any.
+    /// Currently presented destructive confirmation request for this window, if any.
     private(set) var pendingConfirmation: DestructiveActionRequest?
-    /// Currently visible undo toast, if any.
+    /// Currently visible undo toast for this window, if any.
     private(set) var currentToast: UndoToastItem?
-    /// Additional undo toasts queued behind `currentToast`.
+    /// Additional undo toasts queued behind `currentToast` for this window.
     private(set) var pendingToasts: [UndoToastItem] = []
 
     @ObservationIgnored private let undoTimeout: Duration
@@ -65,7 +66,8 @@ final class FeedbackCoordinator {
         let sink: @MainActor (String) -> Void
     }
 
-    init(undoTimeout: Duration = FeedbackCoordinator.defaultUndoTimeout) {
+    init(windowID: String, undoTimeout: Duration = FeedbackCoordinator.defaultUndoTimeout) {
+        self.windowID = windowID
         self.undoTimeout = undoTimeout
     }
 
@@ -196,7 +198,7 @@ final class FeedbackCoordinator {
 
     // MARK: - Sheet error scopes
 
-    /// Whether at least one modal sheet error scope is currently mounted.
+    /// Whether at least one modal sheet error scope is currently mounted in this window.
     var hasActiveErrorScope: Bool { !errorScopes.isEmpty }
 
     /// Pushes an error sink for a mounted modal sheet and returns a token for `popErrorScope(_:)`.
@@ -212,14 +214,236 @@ final class FeedbackCoordinator {
         errorScopes.removeAll { $0.id == id }
     }
 
-    /// Routes `message` to the topmost mounted sheet error scope, if one exists.
-    /// Returns `true` if a sheet scope handled the error, or `false` to let the caller fall back
-    /// to main-window alert presentation.
+    /// Routes `message` to this window's topmost mounted sheet error scope, if one exists.
     @discardableResult
     func reportError(_ message: String) -> Bool {
         guard let top = errorScopes.last else { return false }
         top.sink(message)
         return true
+    }
+
+    /// Cancels any running timer and clears state when the window unregisters.
+    func cleanup() {
+        toastTimer?.cancel()
+        toastTimer = nil
+        pendingConfirmation = nil
+        currentToast = nil
+        pendingToasts.removeAll()
+        errorScopes.removeAll()
+    }
+}
+
+/// Multi-window feedback registry tracking isolated per-window hosts for destructive confirmations,
+/// timed undo toasts, and modal sheet inline error routing.
+@MainActor
+@Observable
+final class FeedbackCoordinator {
+    static let defaultUndoTimeout: Duration = .seconds(8)
+    static let mainWindowID = "main"
+
+    static func studioWindowID(for key: String) -> String {
+        "resume-studio:\(key)"
+    }
+
+    /// The currently active (focused) window ID for global model error routing.
+    private(set) var activeWindowID: String
+
+    @ObservationIgnored private let undoTimeout: Duration
+    @ObservationIgnored private var hosts: [String: WindowFeedbackHost] = [:]
+    @ObservationIgnored private var registrationOrder: [String] = []
+
+    init(undoTimeout: Duration = FeedbackCoordinator.defaultUndoTimeout) {
+        self.undoTimeout = undoTimeout
+        self.activeWindowID = Self.mainWindowID
+        let mainHost = WindowFeedbackHost(windowID: Self.mainWindowID, undoTimeout: undoTimeout)
+        hosts[Self.mainWindowID] = mainHost
+        registrationOrder = [Self.mainWindowID]
+    }
+
+    // MARK: - Window registry
+
+    /// Returns the isolated host for `windowID`, creating one lazily if needed.
+    func host(for windowID: String) -> WindowFeedbackHost {
+        if let existing = hosts[windowID] {
+            return existing
+        }
+        let created = WindowFeedbackHost(windowID: windowID, undoTimeout: undoTimeout)
+        hosts[windowID] = created
+        return created
+    }
+
+    /// Registers a window host and optionally marks it active.
+    @discardableResult
+    func registerWindow(_ windowID: String, makeActive: Bool = true) -> WindowFeedbackHost {
+        let windowHost = host(for: windowID)
+        if !registrationOrder.contains(windowID) {
+            registrationOrder.append(windowID)
+        }
+        if makeActive {
+            activeWindowID = windowID
+        }
+        return windowHost
+    }
+
+    /// Unregisters a window host, cleaning up its timers and falling back `activeWindowID`.
+    func unregisterWindow(_ windowID: String) {
+        if let removed = hosts.removeValue(forKey: windowID) {
+            removed.cleanup()
+        }
+        registrationOrder.removeAll { $0 == windowID }
+        if activeWindowID == windowID {
+            activeWindowID = registrationOrder.last ?? Self.mainWindowID
+        }
+    }
+
+    /// Marks `windowID` as the active window for error routing.
+    func setActiveWindow(_ windowID: String) {
+        _ = registerWindow(windowID, makeActive: true)
+    }
+
+    var registeredWindowIDs: [String] {
+        registrationOrder
+    }
+
+    // MARK: - Main-window backward-compatible state accessors
+
+    /// Currently presented destructive confirmation request in the main window, if any.
+    var pendingConfirmation: DestructiveActionRequest? {
+        host(for: Self.mainWindowID).pendingConfirmation
+    }
+
+    /// Currently visible undo toast in the main window, if any.
+    var currentToast: UndoToastItem? {
+        host(for: Self.mainWindowID).currentToast
+    }
+
+    /// Additional undo toasts queued behind `currentToast` in the main window.
+    var pendingToasts: [UndoToastItem] {
+        host(for: Self.mainWindowID).pendingToasts
+    }
+
+    // MARK: - Destructive confirmations
+
+    func confirm(_ request: DestructiveActionRequest, in windowID: String = FeedbackCoordinator.mainWindowID) {
+        host(for: windowID).confirm(request)
+    }
+
+    func confirm(
+        title: String,
+        message: String,
+        confirmLabel: String,
+        in windowID: String = FeedbackCoordinator.mainWindowID,
+        action: @escaping @MainActor () async -> Void
+    ) {
+        host(for: windowID).confirm(
+            title: title,
+            message: message,
+            confirmLabel: confirmLabel,
+            action: action
+        )
+    }
+
+    @discardableResult
+    func performConfirmed(
+        _ request: DestructiveActionRequest,
+        in windowID: String = FeedbackCoordinator.mainWindowID
+    ) -> Task<Void, Never>? {
+        host(for: windowID).performConfirmed(request)
+    }
+
+    func confirmPending(in windowID: String = FeedbackCoordinator.mainWindowID) async {
+        await host(for: windowID).confirmPending()
+    }
+
+    func cancelPending(in windowID: String = FeedbackCoordinator.mainWindowID) {
+        host(for: windowID).cancelPending()
+    }
+
+    // MARK: - Undo toast queue
+
+    func enqueueUndo(_ item: UndoToastItem, in windowID: String = FeedbackCoordinator.mainWindowID) {
+        host(for: windowID).enqueueUndo(item)
+    }
+
+    func showUndo(
+        message: String,
+        undoLabel: String = "Undo",
+        in windowID: String = FeedbackCoordinator.mainWindowID,
+        undo: @escaping @MainActor () async -> Void
+    ) {
+        host(for: windowID).showUndo(message: message, undoLabel: undoLabel, undo: undo)
+    }
+
+    @discardableResult
+    func triggerUndo(in windowID: String = FeedbackCoordinator.mainWindowID) -> Task<Void, Never>? {
+        host(for: windowID).triggerUndo()
+    }
+
+    func performUndo(in windowID: String = FeedbackCoordinator.mainWindowID) async {
+        await host(for: windowID).performUndo()
+    }
+
+    func dismissToast(in windowID: String = FeedbackCoordinator.mainWindowID) {
+        host(for: windowID).dismissToast()
+    }
+
+    // MARK: - Sheet error scopes
+
+    /// Whether the active window currently has at least one mounted modal sheet error scope.
+    var hasActiveErrorScope: Bool {
+        hosts[activeWindowID]?.hasActiveErrorScope ?? false
+    }
+
+    /// Whether `windowID` currently has at least one mounted modal sheet error scope.
+    func hasActiveErrorScope(in windowID: String) -> Bool {
+        hosts[windowID]?.hasActiveErrorScope ?? false
+    }
+
+    /// Pushes an error sink for a mounted modal sheet in `windowID` and returns a token for `popErrorScope`.
+    @discardableResult
+    func pushErrorScope(
+        in windowID: String = FeedbackCoordinator.mainWindowID,
+        _ sink: @escaping @MainActor (String) -> Void
+    ) -> UUID {
+        host(for: windowID).pushErrorScope(sink)
+    }
+
+    /// Removes the error scope identified by `id` from `windowID` (or across all hosts if omitted).
+    func popErrorScope(_ id: UUID, in windowID: String? = nil) {
+        if let windowID {
+            hosts[windowID]?.popErrorScope(id)
+        } else {
+            for windowHost in hosts.values {
+                windowHost.popErrorScope(id)
+            }
+        }
+    }
+
+    /// Routes `message` to the active window's topmost mounted sheet error scope, if one exists.
+    /// Returns `true` if a sheet scope handled the error, or `false` to let the caller fall back
+    /// to main-window alert presentation (`AppModel.actionError`).
+    @discardableResult
+    func reportError(_ message: String) -> Bool {
+        hosts[activeWindowID]?.reportError(message) ?? false
+    }
+
+    /// Routes `message` to a specific window's topmost mounted sheet error scope, if one exists.
+    @discardableResult
+    func reportError(_ message: String, in windowID: String) -> Bool {
+        hosts[windowID]?.reportError(message) ?? false
+    }
+}
+
+// MARK: - Window ID Environment
+
+private struct FeedbackWindowIDKey: EnvironmentKey {
+    static let defaultValue: String = FeedbackCoordinator.mainWindowID
+}
+
+extension EnvironmentValues {
+    var feedbackWindowID: String {
+        get { self[FeedbackWindowIDKey.self] }
+        set { self[FeedbackWindowIDKey.self] = newValue }
     }
 }
 
@@ -260,10 +484,11 @@ struct InlineErrorBanner: View {
     }
 }
 
-/// Registers a modal sheet's error binding with `FeedbackCoordinator` while the sheet is mounted,
-/// and pops it cleanly on disappear so subsequent main-window errors fall back to `ContentView.alert`.
+/// Registers a modal sheet's error binding with the window's `FeedbackCoordinator` host while
+/// the sheet is mounted, and pops it cleanly on disappear so subsequent errors fall back cleanly.
 struct SheetErrorScope: ViewModifier {
     @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
+    @Environment(\.feedbackWindowID) private var windowID
     @Binding var error: String?
     @State private var scopeID: UUID?
 
@@ -271,13 +496,13 @@ struct SheetErrorScope: ViewModifier {
         content
             .onAppear {
                 guard scopeID == nil, let feedback else { return }
-                scopeID = feedback.pushErrorScope { message in
+                scopeID = feedback.pushErrorScope(in: windowID) { message in
                     error = message
                 }
             }
             .onDisappear {
                 if let id = scopeID {
-                    feedback?.popErrorScope(id)
+                    feedback?.popErrorScope(id, in: windowID)
                     scopeID = nil
                 }
             }
@@ -318,43 +543,158 @@ struct UndoToastBanner: View {
     }
 }
 
-/// Hosts `FeedbackCoordinator`'s single `.confirmationDialog` and bottom-aligned undo toast overlay.
-struct FeedbackHostModifier: ViewModifier {
-    let coordinator: FeedbackCoordinator
+/// Tracks when the enclosing `NSWindow` becomes key/main so `FeedbackCoordinator` knows which
+/// window is active for error routing.
+private struct WindowFocusObserver: NSViewRepresentable {
+    let onActive: @MainActor () -> Void
+
+    func makeCoordinator() -> Proxy { Proxy(onActive: onActive) }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = HookView()
+        view.onWindow = { window in
+            context.coordinator.attach(to: window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onActive = onActive
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Proxy) {
+        coordinator.detach()
+    }
+
+    final class HookView: NSView {
+        var onWindow: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindow?(window)
+        }
+    }
+
+    @MainActor
+    final class Proxy {
+        var onActive: @MainActor () -> Void
+        private weak var window: NSWindow?
+        nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+
+        init(onActive: @escaping @MainActor () -> Void) {
+            self.onActive = onActive
+        }
+
+        func attach(to window: NSWindow?) {
+            guard self.window !== window else { return }
+            detach()
+            self.window = window
+            guard let window else { return }
+            if window.isKeyWindow || window.isMainWindow {
+                onActive()
+            }
+            let center = NotificationCenter.default
+            let names: [NSNotification.Name] = [
+                NSWindow.didBecomeKeyNotification,
+                NSWindow.didBecomeMainNotification,
+            ]
+            observers = names.map { name in
+                center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    Task { @MainActor in
+                        self?.onActive()
+                    }
+                }
+            }
+        }
+
+        func detach() {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observers.removeAll()
+            window = nil
+        }
+
+        deinit {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+    }
+}
+
+/// Hosts one window's isolated `WindowFeedbackHost` confirmation dialog and bottom-aligned undo toast overlay.
+struct WindowFeedbackHostModifier: ViewModifier {
+    let host: WindowFeedbackHost
 
     func body(content: Content) -> some View {
         content
             .confirmationDialog(
-                coordinator.pendingConfirmation?.title ?? "",
+                host.pendingConfirmation?.title ?? "",
                 isPresented: Binding(
-                    get: { coordinator.pendingConfirmation != nil },
-                    set: { if !$0 { coordinator.cancelPending() } }
+                    get: { host.pendingConfirmation != nil },
+                    set: { if !$0 { host.cancelPending() } }
                 ),
                 titleVisibility: .visible,
-                presenting: coordinator.pendingConfirmation
+                presenting: host.pendingConfirmation
             ) { request in
                 Button(request.confirmLabel, role: .destructive) {
-                    coordinator.performConfirmed(request)
+                    host.performConfirmed(request)
                 }
                 Button("Cancel", role: .cancel) {
-                    coordinator.cancelPending()
+                    host.cancelPending()
                 }
             } message: { request in
                 Text(request.message)
             }
             .overlay(alignment: .bottom) {
-                if let toast = coordinator.currentToast {
+                if let toast = host.currentToast {
                     UndoToastBanner(
                         item: toast,
-                        onUndo: { coordinator.triggerUndo() },
-                        onDismiss: { coordinator.dismissToast() }
+                        onUndo: { host.triggerUndo() },
+                        onDismiss: { host.dismissToast() }
                     )
                     .padding(.bottom, 16)
                     .padding(.horizontal, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: coordinator.currentToast?.id)
+            .animation(.easeInOut(duration: 0.2), value: host.currentToast?.id)
+    }
+}
+
+/// Registers a scene window with `FeedbackCoordinator`, tracks window focus, propagates
+/// `\.feedbackWindowID`, and hosts that window's isolated confirmation dialog and undo toast overlay.
+struct FeedbackHostModifier: ViewModifier {
+    @Environment(FeedbackCoordinator.self) private var environmentCoordinator: FeedbackCoordinator?
+    let explicitCoordinator: FeedbackCoordinator?
+    let windowID: String
+
+    private var coordinator: FeedbackCoordinator? {
+        explicitCoordinator ?? environmentCoordinator
+    }
+
+    func body(content: Content) -> some View {
+        if let coordinator {
+            let host = coordinator.host(for: windowID)
+            content
+                .environment(\.feedbackWindowID, windowID)
+                .modifier(WindowFeedbackHostModifier(host: host))
+                .background {
+                    WindowFocusObserver {
+                        coordinator.setActiveWindow(windowID)
+                    }
+                    .frame(width: 0, height: 0)
+                }
+                .onAppear {
+                    coordinator.registerWindow(windowID, makeActive: true)
+                }
+                .onDisappear {
+                    coordinator.unregisterWindow(windowID)
+                }
+        } else {
+            content
+                .environment(\.feedbackWindowID, windowID)
+        }
     }
 }
 
@@ -363,7 +703,11 @@ extension View {
         modifier(SheetErrorScope(error: error))
     }
 
-    func feedbackHost(_ coordinator: FeedbackCoordinator) -> some View {
-        modifier(FeedbackHostModifier(coordinator: coordinator))
+    func feedbackHost(for windowID: String) -> some View {
+        modifier(FeedbackHostModifier(explicitCoordinator: nil, windowID: windowID))
+    }
+
+    func feedbackHost(_ coordinator: FeedbackCoordinator, for windowID: String = FeedbackCoordinator.mainWindowID) -> some View {
+        modifier(FeedbackHostModifier(explicitCoordinator: coordinator, windowID: windowID))
     }
 }

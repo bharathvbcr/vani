@@ -139,3 +139,232 @@ struct AdaptiveSheetContainer<Header: View, Content: View, Footer: View>: View {
         .frame(minWidth: minWidth, idealWidth: idealWidth, minHeight: minHeight, idealHeight: idealHeight)
     }
 }
+
+/// Enforced modal sheet wrapper that composes `AdaptiveSheetContainer`, a built-in inline error
+/// slot wired to `.sheetErrorScope`, and a pinned footer with an Escape-bound dismiss button.
+struct AdaptiveModalSheet<Header: View, Content: View, FooterLeading: View, PrimaryAction: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    let minWidth: CGFloat
+    let idealWidth: CGFloat
+    let minHeight: CGFloat
+    let idealHeight: CGFloat
+    let contentPadding: EdgeInsets
+    let scrollsBody: Bool
+    let dismissLabel: String
+    let dismissRole: ButtonRole?
+    let dismissAccessibilityIdentifier: String?
+    let onDismiss: (() -> Void)?
+    let externalError: Binding<String?>?
+    let header: Header
+    let content: Content
+    let footerLeading: FooterLeading
+    let primaryAction: PrimaryAction
+    @State private var scopedError: String?
+
+    init(
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Cancel",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder footerLeading: () -> FooterLeading,
+        @ViewBuilder primaryAction: () -> PrimaryAction
+    ) {
+        self.minWidth = minWidth
+        self.idealWidth = idealWidth
+        self.minHeight = minHeight
+        self.idealHeight = idealHeight
+        self.contentPadding = contentPadding
+        self.scrollsBody = scrollsBody
+        self.dismissLabel = dismissLabel
+        self.dismissRole = dismissRole
+        self.dismissAccessibilityIdentifier = dismissAccessibilityIdentifier
+        self.onDismiss = onDismiss
+        self.externalError = error
+        self.header = header()
+        self.content = content()
+        self.footerLeading = footerLeading()
+        self.primaryAction = primaryAction()
+    }
+
+    private var effectiveError: Binding<String?> {
+        externalError ?? $scopedError
+    }
+
+    var body: some View {
+        AdaptiveSheetContainer(
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody
+        ) {
+            header
+        } content: {
+            if scrollsBody {
+                content
+                if let message = effectiveError.wrappedValue {
+                    InlineErrorBanner(message: message) {
+                        effectiveError.wrappedValue = nil
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    content
+                    if let message = effectiveError.wrappedValue {
+                        InlineErrorBanner(message: message) {
+                            effectiveError.wrappedValue = nil
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                    }
+                }
+            }
+        } footer: {
+            HStack(alignment: .center, spacing: 8) {
+                footerLeading
+                Spacer(minLength: 8)
+                dismissButton
+                primaryAction
+            }
+        }
+        .sheetErrorScope(effectiveError)
+    }
+
+    @ViewBuilder
+    private var dismissButton: some View {
+        let button = Button(dismissLabel, role: dismissRole) {
+            if let onDismiss {
+                onDismiss()
+            } else {
+                dismiss()
+            }
+        }
+        .keyboardShortcut(.cancelAction)
+
+        if let dismissAccessibilityIdentifier {
+            button.accessibilityIdentifier(dismissAccessibilityIdentifier)
+        } else {
+            button
+        }
+    }
+}
+
+extension AdaptiveModalSheet where FooterLeading == EmptyView {
+    init(
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Cancel",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder primaryAction: () -> PrimaryAction
+    ) {
+        self.init(
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            header: header,
+            content: content,
+            footerLeading: { EmptyView() },
+            primaryAction: primaryAction
+        )
+    }
+}
+
+extension AdaptiveModalSheet where PrimaryAction == EmptyView {
+    init(
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Done",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder footerLeading: () -> FooterLeading
+    ) {
+        self.init(
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            header: header,
+            content: content,
+            footerLeading: footerLeading,
+            primaryAction: { EmptyView() }
+        )
+    }
+}
+
+extension AdaptiveModalSheet where FooterLeading == EmptyView, PrimaryAction == EmptyView {
+    init(
+        minWidth: CGFloat = 420,
+        idealWidth: CGFloat = 560,
+        minHeight: CGFloat = 300,
+        idealHeight: CGFloat = 460,
+        contentPadding: EdgeInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20),
+        scrollsBody: Bool = true,
+        dismissLabel: String = "Done",
+        dismissRole: ButtonRole? = .cancel,
+        dismissAccessibilityIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
+        error: Binding<String?>? = nil,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            minHeight: minHeight,
+            idealHeight: idealHeight,
+            contentPadding: contentPadding,
+            scrollsBody: scrollsBody,
+            dismissLabel: dismissLabel,
+            dismissRole: dismissRole,
+            dismissAccessibilityIdentifier: dismissAccessibilityIdentifier,
+            onDismiss: onDismiss,
+            error: error,
+            header: header,
+            content: content,
+            footerLeading: { EmptyView() },
+            primaryAction: { EmptyView() }
+        )
+    }
+}

@@ -60,7 +60,7 @@ struct ApplyKitView: View {
             DraftSheet(company: p.company, title: p.title, posting: p.posting)
         }
         .sheet(isPresented: $showingSaved) {
-            SavedResumesSheet(items: listed, opening: opening, error: openError, open: openListed)
+            SavedResumesSheet(items: listed, opening: opening, error: $openError, open: openListed)
         }
         .task(id: resumeTaskID) { await reloadResumes() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -276,42 +276,39 @@ private struct OpenFailure: Error, CustomStringConvertible {
 private struct SavedResumesSheet: View {
     let items: [ResumeStore.Listed]
     let opening: Bool
-    let error: String?
+    @Binding var error: String?
     let open: (ResumeStore.Listed) -> Void
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        AdaptiveModalSheet(
+            minWidth: 420,
+            idealWidth: 520,
+            minHeight: 280,
+            idealHeight: 400,
+            dismissLabel: "Done",
+            error: $error
+        ) {
             Text("Saved resumes").font(.headline)
             Text("Each file is the resume chosen for one job. Open it in Preview and check it before you submit.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let error {
-                Text(error).font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(items, id: \.key) { item in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(verbatim: ApplyKit.resumeDetail(name: item.name, bytes: item.bytes, pickedAt: item.pickedAt))
-                                .font(.callout)
-                                .lineLimit(2)
-                            Spacer(minLength: 8)
-                            Button("View") { open(item) }
-                                .controlSize(.small)
-                                .disabled(opening)
-                        }
-                    }
+        } content: {
+            ForEach(items, id: \.key) { item in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(verbatim: ApplyKit.resumeDetail(name: item.name, bytes: item.bytes, pickedAt: item.pickedAt))
+                        .font(.callout)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    Button("View") { open(item) }
+                        .controlSize(.small)
+                        .disabled(opening)
                 }
             }
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
-            }
+        } footerLeading: {
+            Text("Esc to close")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        .padding(16)
-        .frame(minWidth: 420, minHeight: 280)
     }
 }

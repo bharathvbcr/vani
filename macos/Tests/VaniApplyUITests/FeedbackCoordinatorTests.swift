@@ -208,4 +208,136 @@ final class FeedbackCoordinatorTests: XCTestCase {
         XCTAssertNil(sheetError)
         XCTAssertNotNil(model.actionError, "Main-window errors must fall back to model.actionError after sheet closes")
     }
+
+    // MARK: - Multi-window isolation & active-window routing
+
+    func testMultiWindowConfirmationIsolation() async {
+        let coordinator = FeedbackCoordinator()
+        let mainID = FeedbackCoordinator.mainWindowID
+        let studioA = FeedbackCoordinator.studioWindowID(for: "job:alpha")
+        let studioB = FeedbackCoordinator.studioWindowID(for: "job:beta")
+
+        coordinator.registerWindow(mainID)
+        coordinator.registerWindow(studioA)
+        coordinator.registerWindow(studioB)
+
+        var studioAConfirmed = false
+        coordinator.confirm(
+            title: "Discard draft?",
+            message: "Removes unsaved edits in Studio A.",
+            confirmLabel: "Discard",
+            in: studioA
+        ) {
+            studioAConfirmed = true
+        }
+
+        XCTAssertNotNil(coordinator.host(for: studioA).pendingConfirmation)
+        XCTAssertNil(coordinator.host(for: mainID).pendingConfirmation, "Studio A confirmation must not appear in main window")
+        XCTAssertNil(coordinator.host(for: studioB).pendingConfirmation, "Studio A confirmation must not appear in Studio B")
+
+        await coordinator.confirmPending(in: studioA)
+        XCTAssertTrue(studioAConfirmed)
+        XCTAssertNil(coordinator.host(for: studioA).pendingConfirmation)
+    }
+
+    func testMultiWindowUndoToastIsolation() async {
+        let coordinator = FeedbackCoordinator(undoTimeout: .seconds(10))
+        let mainID = FeedbackCoordinator.mainWindowID
+        let studioA = FeedbackCoordinator.studioWindowID(for: "job:alpha")
+        let studioB = FeedbackCoordinator.studioWindowID(for: "job:beta")
+
+        coordinator.registerWindow(mainID)
+        coordinator.registerWindow(studioA)
+        coordinator.registerWindow(studioB)
+
+        var undone = false
+        coordinator.showUndo(message: "Reverted bullet edit.", in: studioA) {
+            undone = true
+        }
+
+        XCTAssertEqual(coordinator.host(for: studioA).currentToast?.message, "Reverted bullet edit.")
+        XCTAssertNil(coordinator.host(for: mainID).currentToast, "Studio A toast must not appear in main window")
+        XCTAssertNil(coordinator.host(for: studioB).currentToast, "Studio A toast must not appear in Studio B")
+
+        await coordinator.performUndo(in: studioA)
+        XCTAssertTrue(undone)
+        XCTAssertNil(coordinator.host(for: studioA).currentToast)
+    }
+
+    func testActiveWindowErrorRoutingAndFallback() {
+        let coordinator = FeedbackCoordinator()
+        let mainID = FeedbackCoordinator.mainWindowID
+        let studioA = FeedbackCoordinator.studioWindowID(for: "job:alpha")
+        let studioB = FeedbackCoordinator.studioWindowID(for: "job:beta")
+
+        coordinator.registerWindow(mainID)
+        coordinator.registerWindow(studioA)
+        coordinator.registerWindow(studioB)
+
+        var mainError: String?
+        var studioAError: String?
+        _ = coordinator.pushErrorScope(in: mainID) { mainError = $0 }
+        let studioAScope = coordinator.pushErrorScope(in: studioA) { studioAError = $0 }
+
+        // Active window is studioB (most recently registered), which has no sheet scope.
+        XCTAssertEqual(coordinator.activeWindowID, studioB)
+        XCTAssertFalse(coordinator.hasActiveErrorScope)
+        XCTAssertFalse(coordinator.reportError("No scope in Studio B"), "Errors must not leak into background window sheets")
+        XCTAssertNil(mainError)
+        XCTAssertNil(studioAError)
+
+        // Focusing studioA routes errors to studioA's sheet scope only.
+        coordinator.setActiveWindow(studioA)
+        XCTAssertTrue(coordinator.hasActiveErrorScope)
+        XCTAssertTrue(coordinator.reportError("Failed in Studio A"))
+        XCTAssertEqual(studioAError, "Failed in Studio A")
+        XCTAssertNil(mainError)
+
+        // Popping studioA's sheet scope causes fallback to false even while main still has a scope.
+        coordinator.popErrorScope(studioAScope, in: studioA)
+        XCTAssertFalse(coordinator.hasActiveErrorScope)
+        XCTAssertFalse(coordinator.reportError("After Studio A sheet closed"))
+        XCTAssertNil(mainError)
+
+        // Unregistering studioA falls back activeWindowID to the previous registered window (studioB),
+        // then focusing main routes to main's sheet scope.
+        coordinator.unregisterWindow(studioA)
+        XCTAssertEqual(coordinator.activeWindowID, studioB)
+        coordinator.setActiveWindow(mainID)
+        XCTAssertTrue(coordinator.reportError("Failed in Main"))
+        XCTAssertEqual(mainError, "Failed in Main")
+    }
+
+    func testAppModelRoutesErrorsToFocusedStudioWindowBeforeMainActionError() async throws {
+        let dir = try tempFolder()
+        let store = BankStore(directory: dir)
+        let model = AppModel(store: store, autoRegisterAgent: false, autoStartTimer: false)
+        let coordinator = FeedbackCoordinator()
+        model.feedback = coordinator
+
+        let studioID = FeedbackCoordinator.studioWindowID(for: "job:studio")
+        coordinator.registerWindow(FeedbackCoordinator.mainWindowID)
+        coordinator.registerWindow(studioID)
+        coordinator.setActiveWindow(studioID)
+
+        var mainError: String?
+        var studioError: String?
+        _ = coordinator.pushErrorScope(in: FeedbackCoordinator.mainWindowID) { mainError = $0 }
+        let studioScope = coordinator.pushErrorScope(in: studioID) { studioError = $0 }
+
+        let okInStudio = await model.edit(key: "missing-in-studio", text: "value")
+        XCTAssertFalse(okInStudio)
+        XCTAssertNotNil(studioError)
+        XCTAssertNil(mainError)
+        XCTAssertNil(model.actionError)
+
+        // Once the studio sheet closes, errors fall back to model.actionError while studio remains active.
+        coordinator.popErrorScope(studioScope, in: studioID)
+        studioError = nil
+        let okAfterStudioSheetClosed = await model.edit(key: "missing-in-studio", text: "value")
+        XCTAssertFalse(okAfterStudioSheetClosed)
+        XCTAssertNil(studioError)
+        XCTAssertNil(mainError)
+        XCTAssertNotNil(model.actionError)
+    }
 }
