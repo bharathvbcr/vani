@@ -214,6 +214,27 @@ var rtVariants = []rtVariant{
 		}
 		return rw
 	}},
+	{"e3-undated-initial-crawl", defaultHs, func(w *world, r *rand.Rand) rtWorld {
+		rw := baseRT(w)
+		cut := append([]float64(nil), rw.adj...)
+		sort.Float64s(cut)
+		top := cut[len(cut)*8/10]
+		for i := range rw.in {
+			pu := 0.55
+			if rw.adj[i] >= top {
+				pu = 0.8 // the best matches are the undated ones
+			}
+			if r.Float64() < pu {
+				seen := min(r.IntN(3), rw.age[i])
+				setAge(&rw.in[i], -1, seen)
+				rw.in[i].UndatedBoard = true
+			} else {
+				setAge(&rw.in[i], rw.age[i])
+				rw.in[i].UndatedBoard = false
+			}
+		}
+		return rw
+	}},
 	{"f1-recency-3d", []float64{3}, func(w *world, r *rand.Rand) rtWorld { return baseRT(w) }},
 	{"f2-recency-90d", []float64{90}, func(w *world, r *rand.Rand) rtWorld { return baseRT(w) }},
 	{"g1-heavy-marks", defaultHs, func(w *world, r *rand.Rand) rtWorld {

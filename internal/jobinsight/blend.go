@@ -373,10 +373,17 @@ func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 		}
 		fresh = max(fresh, floor)
 	case c.SeenKnown && c.UndatedBoard:
-		// The board omits posted dates, so an initial-crawl posting is not
-		// suspicious: give it a gentler assumed age than an isolated undated
-		// posting on a dated board, and still age it from when Vani first saw it.
-		assumed := undatedBoardHalfLives * half
+		// An initial-crawl posting on a board that omits posted dates may be
+		// part of an arbitrarily old backlog: use UndatedBoardAgeDays when
+		// valid, falling back to UnknownAgeDays, then to the conservative
+		// backlog prior, and keep ageing from when Vani first saw it.
+		assumed := w.UndatedBoardAgeDays
+		if !(assumed > 0 && assumed <= MaxHalfLifeDays) {
+			assumed = w.UnknownAgeDays
+			if !(assumed > 0 && assumed <= MaxHalfLifeDays) {
+				assumed = undatedBoardHalfLives * half
+			}
+		}
 		fresh = floor + (1-floor)*math.Exp2(-(float64(max(c.SeenDays, 0))+assumed)/half)
 	case c.SeenKnown:
 		// An undated posting is no older than when Vani first saw it plus what a

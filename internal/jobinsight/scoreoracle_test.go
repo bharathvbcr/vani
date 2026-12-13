@@ -202,7 +202,13 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 		}
 		fresh = max(fresh, floor)
 	case in.SeenKnown && in.UndatedBoard:
-		assumed := undatedBoardHalfLives * half
+		assumed := w.UndatedBoardAgeDays
+		if !(assumed > 0 && assumed <= MaxHalfLifeDays) {
+			assumed = w.UnknownAgeDays
+			if !(assumed > 0 && assumed <= MaxHalfLifeDays) {
+				assumed = undatedBoardHalfLives * half
+			}
+		}
 		fresh = floor + (1-floor)*math.Exp2(-(float64(max(in.SeenDays, 0))+assumed)/half)
 	case in.SeenKnown:
 		// An undated posting is no older than when Vani first saw it plus what a

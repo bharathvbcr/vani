@@ -106,11 +106,19 @@ func TestUndatedBoardInitialCrawlFreshnessAndMonotonicDecay(t *testing.T) {
 			u0.Fresh, u0.Score, st.Fresh, st.Score)
 	}
 
-	// Strictly above an isolated undated posting on a dated board seen the same day.
+	// Strictly below a 14-day-old dated posting of equal quality on day 0.
+	dated14 := undatedBoardInputs(0)
+	dated14.AgeKnown, dated14.AgeDays, dated14.SeenKnown = true, 14, false
+	if s14 := ScoreWith(dated14, w); !(u0.Score < s14.Score && u0.Fresh < s14.Fresh) {
+		t.Errorf("initial-crawl undated board (fresh %.4f, score %.1f) must rank strictly below 14d dated (fresh %.4f, score %.1f)",
+			u0.Fresh, u0.Score, s14.Fresh, s14.Score)
+	}
+
+	// Strictly below an isolated undated posting on a dated board seen the same day.
 	isolated := undatedBoardInputs(0)
 	isolated.UndatedBoard = false
-	if si := ScoreWith(isolated, w); !(u0.Fresh > si.Fresh && u0.Score > si.Score) {
-		t.Errorf("undated board (fresh %.4f, score %.1f) must score above isolated dateless posting on dated board (fresh %.4f, score %.1f)",
+	if si := ScoreWith(isolated, w); !(u0.Fresh < si.Fresh && u0.Score < si.Score) {
+		t.Errorf("undated board (fresh %.4f, score %.1f) must score below isolated dateless posting on dated board (fresh %.4f, score %.1f)",
 			u0.Fresh, u0.Score, si.Fresh, si.Score)
 	}
 
@@ -167,7 +175,7 @@ func TestUndatedBoardEndToEndWithRankContext(t *testing.T) {
 	c := NewRankContext(recs, nil, now)
 	c.AgeNeutral = AgeNeutralSet([]string{"CapCo"})
 
-	// 1. Initial-crawl posting on undated board uses UndatedBoard prior (gentler than isolated on dated board).
+	// 1. Initial-crawl posting on undated board uses conservative backlog prior (below isolated on dated board).
 	clUndatedInit := c.ClosingFor(recs[0])
 	if clUndatedInit.AgeKnown || !clUndatedInit.SeenKnown || clUndatedInit.SeenDays != 10 || !clUndatedInit.UndatedBoard {
 		t.Fatalf("undated initial-crawl closing = %+v", clUndatedInit)
@@ -176,8 +184,8 @@ func TestUndatedBoardEndToEndWithRankContext(t *testing.T) {
 	if clDatedIsolated.AgeKnown || !clDatedIsolated.SeenKnown || clDatedIsolated.SeenDays != 10 || clDatedIsolated.UndatedBoard {
 		t.Fatalf("dated board isolated closing = %+v", clDatedIsolated)
 	}
-	if sU, sD := c.ScoreOf(recs[0]), c.ScoreOf(isolatedOnDated); !(sU.Fresh > sD.Fresh && sU.Score > sD.Score) {
-		t.Errorf("undated board initial-crawl (%.4f / %.1f) must beat isolated dateless on dated board (%.4f / %.1f)",
+	if sU, sD := c.ScoreOf(recs[0]), c.ScoreOf(isolatedOnDated); !(sU.Fresh < sD.Fresh && sU.Score < sD.Score) {
+		t.Errorf("undated board initial-crawl (%.4f / %.1f) must score below isolated dateless on dated board (%.4f / %.1f)",
 			sU.Fresh, sU.Score, sD.Fresh, sD.Score)
 	}
 
@@ -217,6 +225,67 @@ func TestUndatedBoardWithoutSeenKnownKeepsFloor(t *testing.T) {
 		inRange(t, "hostile SeenDays on undated board", r)
 		if r.Fresh < w.FreshFloor || r.Fresh > 1 {
 			t.Errorf("SeenDays %d on undated board: fresh %.4f outside [%.2f, 1]", seen, r.Fresh, w.FreshFloor)
+		}
+	}
+}
+
+func TestUndatedBoardAgeDaysWeight(t *testing.T) {
+	in := undatedBoardInputs(0)
+	in.HalfLifeDays = 30
+	w := DefaultWeights()
+
+	// Unset UndatedBoardAgeDays and UnknownAgeDays: follows undatedBoardHalfLives * half.
+	wantDefault := w.FreshFloor + (1-w.FreshFloor)*math.Exp2(-undatedBoardHalfLives)
+	if got := ScoreWith(in, w).Fresh; math.Abs(got-wantDefault) > 1e-9 {
+		t.Errorf("unset: fresh %.4f, want %.4f (%.2f half-lives of 30 days)", got, wantDefault, undatedBoardHalfLives)
+	}
+
+	// UnknownAgeDays overrides default for undated boards when UndatedBoardAgeDays is unset.
+	w.UnknownAgeDays = 15
+	wantUnknown := w.FreshFloor + (1-w.FreshFloor)*math.Exp2(-15.0/30.0)
+	if got := ScoreWith(in, w).Fresh; math.Abs(got-wantUnknown) > 1e-9 {
+		t.Errorf("UnknownAgeDays=15 fallback: fresh %.4f, want %.4f", got, wantUnknown)
+	}
+
+	// Explicit UndatedBoardAgeDays overrides UnknownAgeDays on undated boards,
+	// without affecting isolated dateless postings on dated boards.
+	w.UndatedBoardAgeDays = 60
+	wantExplicit := w.FreshFloor + (1-w.FreshFloor)*math.Exp2(-60.0/30.0)
+	if got := ScoreWith(in, w).Fresh; math.Abs(got-wantExplicit) > 1e-9 {
+		t.Errorf("UndatedBoardAgeDays=60: fresh %.4f, want %.4f", got, wantExplicit)
+	}
+	isolated := in
+	isolated.UndatedBoard = false
+	if got := ScoreWith(isolated, w).Fresh; math.Abs(got-wantUnknown) > 1e-9 {
+		t.Errorf("isolated dateless with UnknownAgeDays=15: fresh %.4f, want %.4f", got, wantUnknown)
+	}
+
+	// Boundary value MaxHalfLifeDays is accepted.
+	w.UndatedBoardAgeDays = MaxHalfLifeDays
+	wantMax := w.FreshFloor + (1-w.FreshFloor)*math.Exp2(-MaxHalfLifeDays/30.0)
+	if got := ScoreWith(in, w).Fresh; math.Abs(got-wantMax) > 1e-9 {
+		t.Errorf("UndatedBoardAgeDays=MaxHalfLifeDays: fresh %.4f, want %.4f", got, wantMax)
+	}
+
+	// Hostile/out-of-range UndatedBoardAgeDays falls back to valid UnknownAgeDays,
+	// or to undatedBoardHalfLives * half when UnknownAgeDays is also unset.
+	hostile := []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0, -5, MaxHalfLifeDays + 1, 1e12}
+	for _, bad := range hostile {
+		wFall := DefaultWeights()
+		wFall.UnknownAgeDays = 15
+		wFall.UndatedBoardAgeDays = bad
+		r := ScoreWith(in, wFall)
+		inRange(t, "hostile UndatedBoardAgeDays with UnknownAgeDays", r)
+		if math.Abs(r.Fresh-wantUnknown) > 1e-9 {
+			t.Errorf("UndatedBoardAgeDays=%v (UnknownAgeDays=15): fresh %.4f, want %.4f", bad, r.Fresh, wantUnknown)
+		}
+
+		wDef := DefaultWeights()
+		wDef.UndatedBoardAgeDays = bad
+		rDef := ScoreWith(in, wDef)
+		inRange(t, "hostile UndatedBoardAgeDays without UnknownAgeDays", rDef)
+		if math.Abs(rDef.Fresh-wantDefault) > 1e-9 {
+			t.Errorf("UndatedBoardAgeDays=%v (no UnknownAgeDays): fresh %.4f, want %.4f", bad, rDef.Fresh, wantDefault)
 		}
 	}
 }

@@ -187,9 +187,10 @@ type Inputs struct {
 	AgeNeutral bool
 	// UndatedBoard is true when NewRankContext detected that this posting's board
 	// omits posted dates. When AgeKnown is false, SeenKnown is true, and
-	// AgeNeutral is false, Score uses a gentler assumed initial age
-	// (undatedBoardHalfLives) instead of unknownAgeHalfLives while still ageing
-	// from SeenDays. AgeNeutral takes precedence over UndatedBoard.
+	// AgeNeutral is false, Score uses Weights.UndatedBoardAgeDays when valid,
+	// falling back to Weights.UnknownAgeDays, and otherwise a conservative
+	// backlog prior (undatedBoardHalfLives) while still ageing from SeenDays.
+	// AgeNeutral takes precedence over UndatedBoard.
 	UndatedBoard bool
 
 	// KBMatch is a language model's read of whether the posting's work is the
@@ -338,11 +339,15 @@ type Weights struct {
 	// UnknownAgeDays is the age an undated posting is assumed to have had when
 	// Vani first saw it; the days since then are added (Inputs.SeenDays). Zero or
 	// unusable means unknownAgeHalfLives half-lives, so it follows the half-life
-	// setting. A posting of unknown age first seen today thereby scores a
-	// freshness of about 0.5, what the pre-Score priority gave an undated
-	// posting, not the floor reserved for very old ones; the live ledger's dated
-	// postings average 0.34, so this is a deliberate lean toward surfacing.
+	// setting. Also used as the fallback for detected undated boards when
+	// UndatedBoardAgeDays is unset or unusable.
 	UnknownAgeDays float64
+	// UndatedBoardAgeDays is the assumed age on first crawl for an undated
+	// posting on a board detected as omitting posted dates (Inputs.UndatedBoard);
+	// the days since first sighting (Inputs.SeenDays) are added. Zero or
+	// unusable falls back to UnknownAgeDays when valid, and otherwise to
+	// undatedBoardHalfLives half-lives.
+	UndatedBoardAgeDays float64
 	// NeutralFresh is the freshness of an undated posting whose employer is
 	// age-neutral (Inputs.AgeNeutral) and was seen at all: flat, not aged. Outside
 	// (0, 1] means DefaultNeutralFresh.
@@ -448,7 +453,7 @@ func DefaultWeights() Weights {
 		KBMatch:      0.15,
 		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
 		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
-		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
+		FreshFloor: 0.25, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
 		// Thin evidence shrinks toward the prior hard: a posting known only by its
 		// semantic score reads well below one with every part known at that value.
@@ -457,17 +462,17 @@ func DefaultWeights() Weights {
 }
 
 // unknownAgeHalfLives is the age, in half-lives, an undated posting is assumed
-// to have when first seen (Weights.UnknownAgeDays unset): 2^-1 puts its
-// freshness at 0.35 + 0.65*0.50 = 0.675 at the default floor.
-const unknownAgeHalfLives = 1.0
+// to have when first seen (Weights.UnknownAgeDays unset): 2^-1.5 puts its
+// freshness at 0.25 + 0.75*0.354 = 0.515 at the default floor.
+const unknownAgeHalfLives = 1.5
 
-// undatedBoardHalfLives is the gentler assumed age, in half-lives, for an
-// initial-crawl posting on a board detected as omitting posted dates: 2^-0.75
-// puts its day-0 freshness at 0.35 + 0.65*0.595 = 0.736 at the default floor,
-// strictly below same-day dated (1.0) and DefaultNeutralFresh (0.78), above
-// unknownAgeHalfLives (0.675), while still decaying monotonically as SeenDays
-// grows.
-const undatedBoardHalfLives = 0.75
+// undatedBoardHalfLives is the conservative backlog assumed age, in half-lives,
+// for an initial-crawl posting on a board detected as omitting posted dates
+// (when both Weights.UndatedBoardAgeDays and Weights.UnknownAgeDays are unset):
+// 2^-2 puts its day-0 freshness at 0.25 + 0.75*0.25 = 0.4375 at the default
+// floor, strictly below isolated dateless postings (0.515) and 14-day-old dated
+// postings (0.534), while still decaying monotonically as SeenDays grows.
+const undatedBoardHalfLives = 2.0
 
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
