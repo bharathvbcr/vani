@@ -5,6 +5,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/sources/robots"
 )
 
 // parityBodies is robots.txt content that exercises the group state machine:
@@ -100,17 +102,17 @@ func parityOutcome(body []byte, agent string, parse func([]byte, string) (float6
 // Both consumers read the same groups: a body's applicable rules are the
 // named group's when any group names the agent, else the "*" groups'.
 func TestParseRobotsGroups(t *testing.T) {
-	g := parseRobotsGroups([]byte("User-agent: vani\nUser-agent: *\nAllow: /a\nSitemap: s\nCrawl-delay: 2\nUser-agent: *\nDisallow: /b\n"), "vani")
-	if !g.sawNamed || len(g.named) != 2 || len(g.star) != 3 {
-		t.Fatalf("named %v star %v sawNamed %v", g.named, g.star, g.sawNamed)
+	g := robots.ParseGroups([]byte("User-agent: vani\nUser-agent: *\nAllow: /a\nSitemap: s\nCrawl-delay: 2\nUser-agent: *\nDisallow: /b\n"), "vani")
+	if !g.SawNamed || len(g.Named) != 2 || len(g.Star) != 3 {
+		t.Fatalf("named %v star %v sawNamed %v", g.Named, g.Star, g.SawNamed)
 	}
-	if got := g.applicable(); len(got) != 2 || got[0].key != "allow" || got[1].key != "crawl-delay" {
+	if got := g.Applicable(); len(got) != 2 || got[0].Key != "allow" || got[1].Key != "crawl-delay" {
 		t.Errorf("applicable = %v, want the named group's allow and crawl-delay", got)
 	}
-	if got := parseRobotsGroups([]byte("User-agent: *\nDisallow: /b\n"), "vani").applicable(); len(got) != 1 || got[0].val != "/b" {
+	if got := robots.ParseGroups([]byte("User-agent: *\nDisallow: /b\n"), "vani").Applicable(); len(got) != 1 || got[0].Val != "/b" {
 		t.Errorf("star fallback = %v", got)
 	}
-	if got := parseRobotsGroups(nil, "vani").applicable(); len(got) != 0 {
+	if got := robots.ParseGroups(nil, "vani").Applicable(); len(got) != 0 {
 		t.Errorf("empty body has rules: %v", got)
 	}
 }

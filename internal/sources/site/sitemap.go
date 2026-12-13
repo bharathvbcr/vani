@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/robots"
 )
 
 const maxSitemapIndexChildren = 1000
@@ -223,7 +224,7 @@ func decodeSitemapIndex(dec *xml.Decoder, domain string) (parsedSitemap, error) 
 			if loc == "" {
 				continue
 			}
-			if clean, ok := cleanSameDomainSitemapURL(loc, domain); ok {
+			if clean, ok := robots.CleanSameDomainSitemapURL(loc, domain); ok {
 				if !seen[clean] {
 					seen[clean] = true
 					out.childSitemaps = append(out.childSitemaps, clean)

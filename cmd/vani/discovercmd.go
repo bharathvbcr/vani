@@ -24,6 +24,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/resolve"
+	"github.com/bharathvbcr/Vani/internal/sources/robots"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -55,14 +56,30 @@ var newProviderDoer = func(host string, maxBody int64) (egress.Doer, error) {
 // holds, so a redirect off it is refused. Tests replace it so none reaches the
 // network.
 var newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
-	return egress.New(egress.Config{AllowedHosts: []string{domain}, MaxBodyBytes: site.MaxSitemapBytes + 1})
+	c, err := egress.New(egress.Config{AllowedHosts: []string{domain}, MaxBodyBytes: site.MaxSitemapBytes + 1, NoRedirects: true})
+	if err != nil {
+		return nil, err
+	}
+	return robots.NewCheckingDoer(c, robots.CheckOptions{
+		Timeout:              site.RequestTimeout,
+		MaxCrawlDelaySeconds: site.MaxCrawlDelaySeconds,
+		SameHost:             domain,
+	}), nil
 }
 
-// newResolveDoer is the egress client `watchlist discover --url --resolve` uses.
-// It is restricted to the owner's explicit allowed_hosts. Tests replace it so
-// none reaches the network.
+// newResolveDoer is the egress client `watchlist discover --url --resolve` and
+// background URL upgrades use. It is restricted to the owner's explicit
+// allowed_hosts and enforces AdmitHost and robots.txt on every redirect hop.
+// Tests replace it so none reaches the network.
 var newResolveDoer = func(allowed []string) (egress.Doer, error) {
-	return egress.New(egress.Config{AllowedHosts: allowed, MaxBodyBytes: resolve.MaxBodyBytes + 1})
+	c, err := egress.New(egress.Config{AllowedHosts: allowed, MaxBodyBytes: resolve.MaxBodyBytes + 1, NoRedirects: true})
+	if err != nil {
+		return nil, err
+	}
+	return robots.NewCheckingDoer(c, robots.CheckOptions{
+		Timeout:              resolve.RequestTimeout,
+		MaxCrawlDelaySeconds: resolve.MaxCrawlDelaySeconds,
+	}), nil
 }
 
 // discoverSleep waits between pages; nil is the real wait. Tests replace it.
@@ -613,7 +630,9 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 		if err != nil {
 			return err
 		}
-		res, err = resolve.Resolve(ctx, doer, rawURL, resolve.Options{Active: true})
+		rctx := robots.WithCache(ctx, robots.NewRobotsCache(robots.DefaultMaxCacheHosts, robots.DefaultMaxCacheBytes))
+		rctx = srcutil.WithHostThrottle(rctx, srcutil.NewHostThrottle(nil, nil))
+		res, err = resolve.Resolve(rctx, doer, rawURL, resolve.Options{Active: true})
 		if errors.Is(err, resolve.ErrRobotsDisallowed) {
 			robotsBlocked = true
 			res.URL = rawURL

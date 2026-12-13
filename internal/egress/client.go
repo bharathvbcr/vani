@@ -61,6 +61,10 @@ type Config struct {
 	MaxBodyBytes int64
 	// MaxRedirects bounds the redirect chain; every hop is fully re-vetted.
 	MaxRedirects int
+	// NoRedirects disables automatic redirect following in the underlying HTTP
+	// client so callers (such as robots.CheckingDoer) can inspect and enforce
+	// additional per-hop policies on every redirect target.
+	NoRedirects bool
 	// UserAgent is sent when the caller did not set one.
 	UserAgent string
 	// PerHostInterval is the minimum spacing between requests to one host.
@@ -157,11 +161,15 @@ func New(cfg Config) (*Client, error) {
 		// somewhere this never vetted.
 		Proxy: nil,
 	}
+	checkRedirect := c.checkRedirect
+	if cfg.NoRedirects {
+		checkRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	c.http = &http.Client{
 		Transport:     c.transp,
 		Timeout:       cfg.Timeout,
 		Jar:           nil, // no cookies, ever
-		CheckRedirect: c.checkRedirect,
+		CheckRedirect: checkRedirect,
 	}
 	return c, nil
 }

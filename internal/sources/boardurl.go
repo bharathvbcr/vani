@@ -1,9 +1,19 @@
 package sources
 
 import (
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	maxBoardURLHostLen   = 253
+	maxBoardURLPathLen   = 2048
+	maxBoardURLQueryLen  = 4096
+	maxBoardURLSearchLen = 200
 )
 
 // smartRecruitersAppPaths are first path segments on SmartRecruiters' hosts that
@@ -32,6 +42,48 @@ func pathSegments(p string) []string {
 	return out
 }
 
+func validateBoardURLInput(u *url.URL) error {
+	if !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" {
+		return fmt.Errorf("URL must use https")
+	}
+	if u.User != nil {
+		return fmt.Errorf("URL must not contain userinfo")
+	}
+	if u.Port() != "" {
+		return fmt.Errorf("URL must not specify a port")
+	}
+	host := u.Hostname()
+	if host == "" || len(host) > maxBoardURLHostLen || !utf8.ValidString(host) || strings.ContainsFunc(host, unicode.IsControl) {
+		return fmt.Errorf("URL has an invalid host")
+	}
+	if len(u.Path) > maxBoardURLPathLen || len(u.RawPath) > maxBoardURLPathLen {
+		return fmt.Errorf("URL path exceeds %d bytes", maxBoardURLPathLen)
+	}
+	if !utf8.ValidString(u.Path) || !utf8.ValidString(u.RawPath) {
+		return fmt.Errorf("URL path contains invalid UTF-8")
+	}
+	if len(u.RawQuery) > maxBoardURLQueryLen {
+		return fmt.Errorf("URL query exceeds %d bytes", maxBoardURLQueryLen)
+	}
+	if !utf8.ValidString(u.RawQuery) || strings.ContainsFunc(u.RawQuery, unicode.IsControl) {
+		return fmt.Errorf("URL query contains invalid UTF-8 or control characters")
+	}
+	return nil
+}
+
+func validateBoardSearch(search string) error {
+	if search == "" {
+		return nil
+	}
+	if len(search) > maxBoardURLSearchLen {
+		return fmt.Errorf("search query exceeds %d bytes", maxBoardURLSearchLen)
+	}
+	if !utf8.ValidString(search) || strings.ContainsFunc(search, unicode.IsControl) {
+		return fmt.Errorf("search query contains invalid UTF-8 or control characters")
+	}
+	return nil
+}
+
 // BoardFromURL is the one rule for which board a posting or listing page of a
 // supported ATS belongs to, read from its host and path alone (nothing is
 // fetched). It delegates to the unified adapter registry (registry.go) and
@@ -43,13 +95,15 @@ func pathSegments(p string) []string {
 // an error, the caller decides what such a page is. known with a non-nil err is
 // an ATS host whose URL names no board (greenhouse.io with an empty path, a
 // SmartRecruiters app page, a Workable "/j/{id}" shortlink); the error is the
-// reason. Otherwise b is the board, without a Company.
-//
-// u must be an https URL with a host; a caller that takes the URL from
-// untrusted text checks that first.
+// reason. Malformed URLs (non-https, userinfo, explicit port, oversized path or
+// query, or control characters) are refused with known=false and a non-nil err.
+// Otherwise b is the board, without a Company.
 func BoardFromURL(u *url.URL) (b Board, known bool, err error) {
 	if u == nil {
 		return Board{}, false, nil
+	}
+	if err := validateBoardURLInput(u); err != nil {
+		return Board{}, false, err
 	}
 	for _, spec := range adapterSpecs {
 		if spec.MatchURL == nil {
@@ -57,6 +111,11 @@ func BoardFromURL(u *url.URL) (b Board, known bool, err error) {
 		}
 		b, known, err = spec.MatchURL(u)
 		if known {
+			if err == nil {
+				if serr := validateBoardSearch(b.Search); serr != nil {
+					return Board{ATS: b.ATS}, true, serr
+				}
+			}
 			return b, true, err
 		}
 	}

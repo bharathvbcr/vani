@@ -92,6 +92,9 @@ func TestBoardFromURL(t *testing.T) {
 		"tiktok job page":        {raw: "https://lifeattiktok.com/search/7700932418329725237", known: true, ats: posting.TikTok, token: "tiktok"},
 		"tiktok www job page":    {raw: "https://www.lifeattiktok.com/search/7700932418329725237?x=1", known: true, ats: posting.TikTok, token: "tiktok"},
 		"tiktok search page":     {raw: "https://lifeattiktok.com/search", known: true, ats: posting.TikTok, token: "tiktok"},
+		"tiktok keywords query":  {raw: "https://lifeattiktok.com/search?keywords=software+engineer", known: true, ats: posting.TikTok, token: "tiktok", search: "software engineer"},
+		"tiktok keyword query":   {raw: "https://lifeattiktok.com/search?keyword=ml", known: true, ats: posting.TikTok, token: "tiktok", search: "ml"},
+		"tiktok q query":         {raw: "https://lifeattiktok.com/search?q=systems", known: true, ats: posting.TikTok, token: "tiktok", search: "systems"},
 		"tiktok blog":            {raw: "https://lifeattiktok.com/blog/x", known: true, err: "names no TikTok job page"},
 		"tiktok root":            {raw: "https://lifeattiktok.com/", known: true, err: "names no TikTok job page"},
 		"tiktok lookalike host":  {raw: "https://lifeattiktok.com.evil.test/search/1", known: false},
@@ -171,6 +174,34 @@ func TestBoardFromURL(t *testing.T) {
 			}
 			if b.ATS != tc.ats || b.Token != tc.token || b.Host != tc.host || b.Region != tc.region || b.Search != tc.search || b.BoardName != tc.board || b.Company != "" {
 				t.Errorf("board %+v, want %s/%s host %q region %q search %q board name %q", b, tc.ats, tc.token, tc.host, tc.region, tc.search, tc.board)
+			}
+		})
+	}
+}
+
+func TestBoardFromURLValidation(t *testing.T) {
+	if b, known, err := BoardFromURL(nil); err != nil || known || b.ATS != "" {
+		t.Fatalf("BoardFromURL(nil) = (%+v, %v, %v), want empty/false/nil", b, known, err)
+	}
+	cases := map[string]*url.URL{
+		"http scheme":    {Scheme: "http", Host: "boards.greenhouse.io", Path: "/acme/jobs/1"},
+		"opaque url":     {Scheme: "https", Opaque: "boards.greenhouse.io/acme/jobs/1"},
+		"userinfo":       {Scheme: "https", User: url.UserPassword("u", "p"), Host: "boards.greenhouse.io", Path: "/acme/jobs/1"},
+		"explicit port":  {Scheme: "https", Host: "boards.greenhouse.io:8443", Path: "/acme/jobs/1"},
+		"oversized host": {Scheme: "https", Host: strings.Repeat("a", 254) + ".greenhouse.io", Path: "/acme"},
+		"oversized path": {Scheme: "https", Host: "boards.greenhouse.io", Path: "/acme/" + strings.Repeat("x", 2050)},
+		"oversized qry":  {Scheme: "https", Host: "boards.greenhouse.io", Path: "/acme", RawQuery: "q=" + strings.Repeat("x", 4100)},
+		"ctrl in host":   {Scheme: "https", Host: "boards.greenhouse.io\x07", Path: "/acme/jobs/1"},
+		"ctrl in query":  {Scheme: "https", Host: "boards.greenhouse.io", Path: "/acme/jobs/1", RawQuery: "q=ml\x07"},
+		"ctrl in search": {Scheme: "https", Host: "www.amazon.jobs", Path: "/en/jobs/123", RawQuery: "base_query=ml%00ops"},
+		"long search":    {Scheme: "https", Host: "www.amazon.jobs", Path: "/en/jobs/123", RawQuery: "base_query=" + strings.Repeat("a", 201)},
+		"bad utf8 path":  {Scheme: "https", Host: "boards.greenhouse.io", Path: "/acme/\xff"},
+	}
+	for name, u := range cases {
+		t.Run(name, func(t *testing.T) {
+			b, known, err := BoardFromURL(u)
+			if err == nil {
+				t.Fatalf("BoardFromURL(%v) = (%+v, %v, nil), want validation error", u, b, known)
 			}
 		})
 	}

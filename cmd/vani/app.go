@@ -102,6 +102,7 @@ var buildApp = wireApp
 // "running" until the next run replaces it.
 func (e *env) dailyJob(app *App, cfg config.Config, trigger string, opts runOptions) daemon.Job {
 	return func(ctx context.Context) error {
+		e.processURLUpgrades(ctx)
 		// A process-lifetime change is not a run. Decide it before any record,
 		// so a schedule edit is not stored as failed or cancelled and is not
 		// announced. reloadConfig cancels ctx when this process is the daemon;

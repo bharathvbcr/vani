@@ -1154,6 +1154,7 @@ func (e *env) pollInboxLoop(ctx context.Context, poll func(context.Context) erro
 // poll does not run, and the error is returned so the daemon exits.
 func (e *env) inboxPoll(app *App, cfg config.Config) func(context.Context) error {
 	return func(ctx context.Context) error {
+		e.processURLUpgrades(ctx)
 		if _, err := e.reloadConfig(app, cfg, nil); err != nil {
 			if errors.Is(err, errConfigRestart) {
 				return err

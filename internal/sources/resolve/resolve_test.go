@@ -12,6 +12,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func TestResolveDeterministicNoNetwork(t *testing.T) {
@@ -284,3 +285,70 @@ func ioNopCloser(s string) *stringCloser { return &stringCloser{Reader: strings.
 type stringCloser struct{ *strings.Reader }
 
 func (*stringCloser) Close() error { return nil }
+
+func TestResolveRedirectRobotsAndThrottle(t *testing.T) {
+	t.Run("disallowed redirect hop is blocked before fetching target", func(t *testing.T) {
+		var fetchedTarget bool
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://acme.example/robots.txt":
+				return srctest.Reply{Status: 404}, true
+			case "https://acme.example/careers":
+				return srctest.Reply{
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {"https://target.example/private/jobs"}},
+				}, true
+			case "https://target.example/robots.txt":
+				return srctest.Reply{
+					Status: http.StatusOK,
+					Body:   []byte("User-agent: *\nDisallow: /private/\n"),
+				}, true
+			case "https://target.example/private/jobs":
+				fetchedTarget = true
+				return srctest.Reply{Status: http.StatusOK, Body: []byte("<html></html>")}, true
+			default:
+				return srctest.Reply{Status: 404}, true
+			}
+		})
+		_, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if !errors.Is(err, ErrRobotsDisallowed) {
+			t.Fatalf("err = %v, want ErrRobotsDisallowed", err)
+		}
+		if fetchedTarget {
+			t.Fatal("disallowed redirect target was fetched")
+		}
+	})
+
+	t.Run("host throttle blocks redirect hop", func(t *testing.T) {
+		now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+		throttle := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"target.example": {Last: now.Add(-time.Minute), Runs: 2, Until: now.Add(time.Hour)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), throttle)
+
+		var fetchedTarget bool
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://acme.example/robots.txt":
+				return srctest.Reply{Status: 404}, true
+			case "https://acme.example/careers":
+				return srctest.Reply{
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {"https://target.example/jobs"}},
+				}, true
+			case "https://target.example/jobs":
+				fetchedTarget = true
+				return srctest.Reply{Status: http.StatusOK, Body: []byte("<html></html>")}, true
+			default:
+				return srctest.Reply{Status: 404}, true
+			}
+		})
+		_, err := Resolve(ctx, d, "https://acme.example/careers", Options{Active: true})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if fetchedTarget {
+			t.Fatal("rate-limited redirect target was fetched")
+		}
+	})
+}

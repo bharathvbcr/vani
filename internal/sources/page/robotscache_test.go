@@ -88,7 +88,7 @@ func TestRobots429PersistentUpdatesThrottleAndFailsClosed(t *testing.T) {
 	if c := th.Cooldowns()["rl.example.com"]; c.Runs != 1 {
 		t.Errorf("HostThrottle cooldowns = %+v, want Runs=1 for rl.example.com", th.Cooldowns())
 	}
-	if hosts, bytes := cache.stats(); hosts != 0 || bytes != 0 {
+	if hosts, bytes := cache.Stats(); hosts != 0 || bytes != 0 {
 		t.Errorf("429 was cached: hosts=%d bytes=%d, want 0, 0", hosts, bytes)
 	}
 }
@@ -143,7 +143,7 @@ func TestRobotsCacheCachesNon429FourXX(t *testing.T) {
 	if reqs := d.requests(); len(reqs) != 1 {
 		t.Fatalf("got %d requests (%v), want 1", len(reqs), reqs)
 	}
-	if hosts, bytes := cache.stats(); hosts != 1 || bytes != 0 {
+	if hosts, bytes := cache.Stats(); hosts != 1 || bytes != 0 {
 		t.Errorf("stats: hosts=%d bytes=%d, want 1, 0", hosts, bytes)
 	}
 }
@@ -213,7 +213,7 @@ func TestRobotsCacheDoesNotCacheErrors(t *testing.T) {
 			if ok, err := robotsAllows(ctx, d, "err.example.com", "/jobs", timeout); err == nil || ok {
 				t.Fatalf("expected error on first call, got %v, %v", ok, err)
 			}
-			if hosts, _ := cache.stats(); hosts != 0 {
+			if hosts, _ := cache.Stats(); hosts != 0 {
 				t.Fatalf("error was cached: hosts=%d", hosts)
 			}
 
@@ -324,14 +324,7 @@ func TestRobotsCacheSingleFlightCallerCancelDoesNotAbortOther(t *testing.T) {
 	// Wait until B has joined the in-flight entry.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		cache.mu.Lock()
-		f := cache.inflight["cancel.example.com"]
-		w := 0
-		if f != nil {
-			w = f.waiters
-		}
-		cache.mu.Unlock()
-		if w == 2 {
+		if cache.InFlightWaiters("cancel.example.com") == 2 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -439,10 +432,7 @@ func TestRobotsCacheDetachesCancelledFlightForImmediateReplacement(t *testing.T)
 	}
 	<-firstCtxCanceled
 
-	cache.mu.Lock()
-	detached := cache.inflight["detach.example.com"] == nil
-	cache.mu.Unlock()
-	if !detached {
+	if cache.InFlightWaiters("detach.example.com") != 0 {
 		t.Fatal("cancelled flight still attached to cache.inflight")
 	}
 
@@ -477,14 +467,7 @@ func TestRobotsCacheDetachesCancelledFlightForImmediateReplacement(t *testing.T)
 	}()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		cache.mu.Lock()
-		f := cache.inflight["detach.example.com"]
-		w := 0
-		if f != nil {
-			w = f.waiters
-		}
-		cache.mu.Unlock()
-		if w == 2 {
+		if cache.InFlightWaiters("detach.example.com") == 2 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -526,7 +509,7 @@ func TestRobotsCacheBoundsMaxHostsAndMaxBytes(t *testing.T) {
 		if _, err := RobotsAllows(ctx, d, "c.example.com", "/"); err != nil {
 			t.Fatal(err)
 		}
-		if hosts, _ := cache.stats(); hosts != 2 {
+		if hosts, _ := cache.Stats(); hosts != 2 {
 			t.Fatalf("hosts = %d, want 2", hosts)
 		}
 		// a.example.com is still cached (3 requests total).
@@ -568,21 +551,21 @@ func TestRobotsCacheBoundsMaxHostsAndMaxBytes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if hosts, total := cache.stats(); hosts != 2 || total != 80 {
+		if hosts, total := cache.Stats(); hosts != 2 || total != 80 {
 			t.Fatalf("after a+b: hosts=%d bytes=%d, want 2, 80", hosts, total)
 		}
 		// Adding c (50 bytes) exceeds 100 bytes -> evicts a (40 bytes), leaving b+c = 90 bytes.
 		if _, err := RobotsAllows(ctx, d, "c.example.com", "/"); err != nil {
 			t.Fatal(err)
 		}
-		if hosts, total := cache.stats(); hosts != 2 || total != 90 {
+		if hosts, total := cache.Stats(); hosts != 2 || total != 90 {
 			t.Fatalf("after c: hosts=%d bytes=%d, want 2, 90", hosts, total)
 		}
 		// Adding big (120 bytes > maxBytes=100) succeeds for caller but is refused by cache without evicting b+c.
 		if _, err := RobotsAllows(ctx, d, "big.example.com", "/"); err != nil {
 			t.Fatal(err)
 		}
-		if hosts, total := cache.stats(); hosts != 2 || total != 90 {
+		if hosts, total := cache.Stats(); hosts != 2 || total != 90 {
 			t.Fatalf("after big: hosts=%d bytes=%d, want 2, 90", hosts, total)
 		}
 		// Reading big again hits the network again.
@@ -793,22 +776,26 @@ func TestRobotsCacheDetachedFlightDoesNotOverwriteReplacement(t *testing.T) {
 	const host = "detached.example.com"
 	release := make(chan struct{})
 	started := make(chan struct{})
-
-	ctxA, cancelA := context.WithCancel(context.Background())
-	errA := make(chan error, 1)
-	go func() {
-		_, _, err := c.do(ctxA, host, func(context.Context) ([]byte, bool, error) {
+	finishedA := make(chan struct{})
+	var call atomic.Int32
+	d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+		if call.Add(1) == 1 {
 			close(started)
 			<-release // finishes its fetch despite the cancel
-			return []byte("old"), true, nil
-		})
+			defer close(finishedA)
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("User-agent: *\nDisallow: /old\n")), Request: req}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("User-agent: *\nDisallow: /new\n")), Request: req}, nil
+	}}
+
+	ctxA, cancelA := context.WithCancel(WithRobotsCache(context.Background(), c))
+	errA := make(chan error, 1)
+	go func() {
+		_, err := RobotsAllows(ctxA, d, host, "/old")
 		errA <- err
 	}()
 	<-started
-	c.mu.Lock()
-	flightA := c.inflight[host]
-	c.mu.Unlock()
-	if flightA == nil {
+	if c.InFlightWaiters(host) == 0 {
 		t.Fatal("no flight for A")
 	}
 	cancelA()
@@ -816,21 +803,25 @@ func TestRobotsCacheDetachedFlightDoesNotOverwriteReplacement(t *testing.T) {
 		t.Fatalf("A returned %v, want context.Canceled", err)
 	}
 
-	body, _, err := c.do(context.Background(), host, func(context.Context) ([]byte, bool, error) {
-		return []byte("new"), true, nil
-	})
-	if err != nil || string(body) != "new" {
-		t.Fatalf("replacement = %q, %v; want new", body, err)
+	ctxB := WithRobotsCache(context.Background(), c)
+	ok, err := RobotsAllows(ctxB, d, host, "/new")
+	if err != nil || ok {
+		t.Fatalf("replacement RobotsAllows(/new) = %v, %v; want false, nil", ok, err)
 	}
 
 	close(release)
-	<-flightA.done
+	<-finishedA
+	time.Sleep(10 * time.Millisecond)
 
-	body, _, err = c.do(context.Background(), host, func(context.Context) ([]byte, bool, error) {
-		t.Error("a cached host was fetched again")
-		return nil, false, errors.New("unexpected fetch")
-	})
-	if err != nil || string(body) != "new" {
-		t.Fatalf("after the detached flight finished: %q, %v; want the replacement's new policy", body, err)
+	ok, err = RobotsAllows(ctxB, d, host, "/new")
+	if err != nil || ok {
+		t.Fatalf("after detached flight finished: RobotsAllows(/new) = %v, %v; want false, nil", ok, err)
+	}
+	ok, err = RobotsAllows(ctxB, d, host, "/old")
+	if err != nil || !ok {
+		t.Fatalf("after detached flight finished: RobotsAllows(/old) = %v, %v; want true, nil", ok, err)
+	}
+	if len(d.requests()) != 2 {
+		t.Fatalf("requests = %d, want 2 (cached host must not be fetched again)", len(d.requests()))
 	}
 }

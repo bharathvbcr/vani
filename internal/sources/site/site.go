@@ -25,6 +25,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/avature"
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/sources/robots"
 )
 
 // Exported bounds on site discovery requests, sizes, and outputs.
@@ -153,6 +154,12 @@ func Discover(
 		res.RobotsDisallowed = append(res.RobotsDisallowed, rawPath)
 	}
 
+	// Share a run-scoped RobotsCache across robots.txt, sitemaps, and page
+	// fetches (reusing the caller's cache when ctx already carries one).
+	if robots.CacheFrom(ctx) == nil {
+		ctx = robots.WithCache(ctx, robots.NewRobotsCache(16, robots.MaxRobotsBytes*2))
+	}
+
 	// Step 1: robots.txt (fail-closed on 5xx, network error, timeout, or oversize).
 	policy, notes, err := fetchRobots(ctx, d, domain, ro.requestTimeout)
 	if err != nil {
@@ -160,6 +167,18 @@ func Discover(
 	}
 	res.RobotsFetched = policy.fetched
 	res.Notes = append(res.Notes, notes...)
+
+	// Wrap d with CheckingDoer restricted to domain so every sitemap and page
+	// request (including any redirect hop) enforces AdmitHost and robots.txt.
+	rawDoer := d
+	if cd, ok := d.(*robots.CheckingDoer); ok {
+		rawDoer = cd.Underlying()
+	}
+	checkedDoer := robots.NewCheckingDoer(rawDoer, robots.CheckOptions{
+		Timeout:              ro.requestTimeout,
+		MaxCrawlDelaySeconds: MaxCrawlDelaySeconds,
+		SameHost:             domain,
+	})
 
 	var allURLs []discoveredURL
 	seenURLs := map[string]int{}
@@ -180,7 +199,7 @@ func Discover(
 	// Step 2: Sitemaps.
 	smRes, err := readSitemaps(
 		ctx,
-		d,
+		checkedDoer,
 		domain,
 		ro.requestTimeout,
 		ro.maxSitemaps,
@@ -202,7 +221,7 @@ func Discover(
 	// Step 3: Homepage + up to MaxCareerPages career landing pages.
 	scanRes, err := scanSitePages(
 		ctx,
-		d,
+		checkedDoer,
 		domain,
 		ro.requestTimeout,
 		ro.maxCareerPages,

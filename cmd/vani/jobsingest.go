@@ -44,6 +44,7 @@ var ingestInput io.Reader = os.Stdin
 const (
 	searchAdded        = "added"
 	searchExists       = "exists"
+	searchPending      = "pending"
 	searchNotRequested = "not_requested"
 	searchUnsupported  = "unsupported"
 	searchInvalid      = "invalid"
@@ -151,7 +152,7 @@ func (e *env) ingest() (*ingestJSON, error) {
 		}
 	}
 	if len(jobs) == 0 {
-		if out.Search.Status != searchAdded {
+		if out.Search.Status != searchAdded && out.Search.Status != searchPending {
 			reason := "and no search was saved"
 			if len(out.Rejected) > 0 {
 				reason = fmt.Sprintf("job %d: %s", out.Rejected[0].Index, out.Rejected[0].Reason)
@@ -197,6 +198,30 @@ func (e *env) saveSearch(page inbox.Page, jobs []inbox.Job, company string) (ing
 	cfg, err := e.loadConfig()
 	if err != nil {
 		return ingestSearchJSON{}, sources.Board{}, fmt.Errorf("jobs ingest: save search: %w", err)
+	}
+	if u, perr := url.Parse(strings.TrimSpace(page.URL)); perr == nil && isWorkableShortlink(u) {
+		scrubbed := scrubPageURL(page.URL)
+		if err := e.updateConfig(func(c *config.Config) error {
+			c.AllowedHosts = allowHost(c.AllowedHosts, "apply.workable.com")
+			return nil
+		}); err != nil {
+			return ingestSearchJSON{}, sources.Board{}, fmt.Errorf("jobs ingest: save search: %w", err)
+		}
+		if err := enqueueURLUpgrade(e.stateDir, urlUpgradeEntry{
+			URL:         scrubbed,
+			Company:     company,
+			ConsentHost: "apply.workable.com",
+			ExpectedATS: posting.Workable,
+		}, now()); err != nil {
+			return ingestSearchJSON{}, sources.Board{}, fmt.Errorf("jobs ingest: queue url upgrade: %w", err)
+		}
+		return ingestSearchJSON{
+			Status:  searchPending,
+			ATS:     posting.Workable,
+			Company: company,
+			URL:     scrubbed,
+			Reason:  "queued for background resolution to find the Workable account",
+		}, sources.Board{}, nil
 	}
 	board, res := deriveBoard(page.URL, jobs, company, cfg.Watchlist)
 	if res.Status != "" {
@@ -248,6 +273,18 @@ func (e *env) saveSearch(page inbox.Page, jobs []inbox.Job, company string) (ing
 		return ingestSearchJSON{}, sources.Board{}, fmt.Errorf("jobs ingest: save search: %w", err)
 	}
 	res.Status = searchAdded
+	if board.ATS == posting.Page && board.URL != "" {
+		if pu, perr := url.Parse(board.URL); perr == nil && pu.Hostname() != "" {
+			if qerr := enqueueURLUpgrade(e.stateDir, urlUpgradeEntry{
+				URL:              board.URL,
+				Company:          board.Company,
+				ProvisionalToken: board.Token,
+				ConsentHost:      strings.ToLower(pu.Hostname()),
+			}, now()); qerr != nil {
+				fmt.Fprintf(e.stderr, "vani: url upgrade queue: %v\n", qerr)
+			}
+		}
+	}
 	return res, board, nil
 }
 
@@ -383,6 +420,9 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 		return fail(searchUnsupported, "%s", aggregatorReason(host))
 	}
 	b, known, err := sources.BoardFromURL(u)
+	if err != nil && !known {
+		return fail(searchInvalid, "%v", err)
+	}
 	if known {
 		if err != nil {
 			return fail(searchInvalid, "%v", err)
@@ -393,14 +433,20 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 		}
 	}
 
-	// A page of an Avature portal already on the watchlist is that board. An
-	// Avature portal has no host of its own to recognise, so a host the owner
-	// has not added is a careers page like any other.
+	// A page on a custom-host board already on the watchlist (Avature,
+	// TalentBrew, Eightfold, or Jibe) is that board. These adapters have no
+	// vendor host of their own to recognize from the URL alone, so a host the
+	// owner has not added falls through to a provisional careers page.
 	for _, x := range wl {
-		if x.ATS != posting.Avature || !strings.EqualFold(strings.TrimSpace(x.Host), host) {
+		if !strings.EqualFold(strings.TrimSpace(x.Host), host) {
 			continue
 		}
-		if lp, err := avature.ParseListURL(x.URL, x.Host); err == nil && lp.Portal == first {
+		switch x.ATS {
+		case posting.Avature:
+			if lp, err := avature.ParseListURL(x.URL, x.Host); err == nil && lp.Portal == first {
+				return x, ingestSearchJSON{}
+			}
+		case posting.TalentBrew, posting.Eightfold, posting.Jibe:
 			return x, ingestSearchJSON{}
 		}
 	}

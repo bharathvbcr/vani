@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+
+	"github.com/bharathvbcr/Vani/internal/sources/robots"
 )
 
 // The two functions below are the robots.txt group state machines exactly as
@@ -53,7 +55,7 @@ func legacyParseCrawlDelay(body []byte, agent string) (float64, error) {
 		if key != "crawl-delay" || (!curNamed && !curStar) {
 			continue
 		}
-		secs, err := parseDelayValue(val)
+		secs, err := robots.ParseDelayValue(val)
 		add := func(b *bucket) {
 			switch {
 			case err == nil:
@@ -126,7 +128,7 @@ func legacyParseAllowed(body []byte, agent, path string) bool {
 		if val == "" {
 			continue // "Disallow:" with no path allows everything; an empty Allow adds nothing
 		}
-		re, err := ruleRegexp(val)
+		re, err := robots.CompilePattern(val)
 		if err != nil {
 			continue
 		}

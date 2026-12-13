@@ -19,6 +19,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func htmlReply(body string) srctest.Reply {
@@ -1048,4 +1049,65 @@ func (f *funcDoer) Do(ctx context.Context, req *http.Request) (*http.Response, e
 	f.urls = append(f.urls, req.URL.String())
 	f.mu.Unlock()
 	return f.fn(ctx, req)
+}
+
+func TestDiscoverRedirectRobotsAndThrottle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("disallowed same-host redirect hop is never fetched", func(t *testing.T) {
+		t.Parallel()
+		var fetchedDisallowed bool
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://acme.com/robots.txt":
+				return srctest.Reply{Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\nDisallow: /private/\n")}, true
+			case "https://acme.com/sitemap.xml":
+				return srctest.Reply{Status: http.StatusNotFound}, true
+			case "https://acme.com/":
+				return htmlReply(`<a href="/careers">Careers</a>`), true
+			case "https://acme.com/careers":
+				return srctest.Reply{
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {"https://acme.com/private/jobs"}},
+				}, true
+			case "https://acme.com/private/jobs":
+				fetchedDisallowed = true
+				return htmlReply(`<a href="https://boards.greenhouse.io/secret">Secret</a>`), true
+			default:
+				return srctest.Reply{Status: http.StatusNotFound}, true
+			}
+		})
+		res, err := Discover(context.Background(), d, "acme.com", Options{})
+		if err != nil {
+			t.Fatalf("Discover failed: %v", err)
+		}
+		if fetchedDisallowed {
+			t.Fatal("disallowed redirect target /private/jobs was fetched")
+		}
+		if len(res.Candidates) != 0 {
+			t.Fatalf("candidates = %+v, want 0", res.Candidates)
+		}
+	})
+
+	t.Run("host throttle blocks discover before hitting throttled host", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+		throttle := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"acme.com": {Last: now.Add(-time.Minute), Runs: 2, Until: now.Add(time.Hour)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), throttle)
+
+		var requests int
+		d := srctest.NewFunc(func(_ srctest.Request) (srctest.Reply, bool) {
+			requests++
+			return srctest.Reply{Status: http.StatusOK}, true
+		})
+		_, err := Discover(ctx, d, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if requests != 0 {
+			t.Fatalf("requests = %d, want 0 when host is throttled", requests)
+		}
+	})
 }
