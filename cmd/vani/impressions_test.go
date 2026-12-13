@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/digest"
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -148,9 +150,59 @@ func TestImpressionsLogCommand(t *testing.T) {
 		t.Fatalf("%d rows, want 5", len(got.Rows))
 	}
 	for _, r := range got.Rows {
-		if r.Surface != feedback.SurfaceJobs || r.SlateID == "" || r.Priority != 0 {
+		if r.Surface != feedback.SurfaceJobs || r.SlateID == "" || r.Priority != 0 || r.Source != "" || r.PSelect != 0 {
 			t.Errorf("row %+v", r)
 		}
+	}
+}
+
+// Sampled audit impressions from the Mac app carry source and p_select; source
+// is normalized with slateToken, persisted on the impression, and picked up by
+// `audit answer --shown` if the card is later answered from Jobs.
+func TestImpressionsLogSamplingMetadata(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	seedAudit(t, state, 10, 2, 2)
+
+	req := fmt.Sprintf(
+		`{"rows":[{"key":"gh:k:001","position":1,"source":"DECILE:1","p_select":0.5},{"key":"gh:k:002","position":2,"source":"Disagree:Teacher_Wants","p_select":%g},{"key":"gh:k:003","position":3,"source":"closed:dead","p_select":1}]}`,
+		eval.MinInclusionProbability,
+	)
+	withStdin(t, req)
+	o, _ := mustCode(t, 0, "impressions", "log", "--surface", "audit", "--slate", "2026-w43", "--section", "decile:1", "--json")
+	if !strings.Contains(o, `"logged":3`) {
+		t.Fatalf("sampled report: %s", o)
+	}
+
+	got := readImpressions(t, state)
+	if len(got.Rows) != 3 {
+		t.Fatalf("%d rows, want 3", len(got.Rows))
+	}
+	want := []struct {
+		key     posting.Key
+		source  string
+		pSelect float64
+	}{
+		{"gh:k:001", "decile:1", 0.5},
+		{"gh:k:002", "disagree:teacher_wants", eval.MinInclusionProbability},
+		{"gh:k:003", "closed:dead", 1},
+	}
+	for i, w := range want {
+		r := got.Rows[i]
+		if r.Surface != feedback.SurfaceAudit || r.Key != w.key || r.Source != w.source || r.PSelect != w.pSelect {
+			t.Errorf("row %d: got %+v, want key=%s source=%s p_select=%g", i, r, w.key, w.source, w.pSelect)
+		}
+	}
+
+	// Answering the unanswered Mac audit card later via --shown must inherit its
+	// stratum and p_select instead of falling back to manual.
+	o, _ = mustCode(t, 0, "audit", "answer", "--json", "--shown", "--key=gh:k:001", "--verdict=yes")
+	var ans auditAnswerJSON
+	if err := json.Unmarshal([]byte(o), &ans); err != nil {
+		t.Fatal(err)
+	}
+	if ans.Stratum != "decile:1" || ans.PSelect != 0.5 || ans.Verdict != "yes" {
+		t.Errorf("audit answer --shown on Mac audit impression: got %+v, want stratum=decile:1 p_select=0.5 verdict=yes", ans)
 	}
 }
 
@@ -161,14 +213,20 @@ func TestImpressionsLogRefusesBadRequests(t *testing.T) {
 	mustCode(t, 0, "init")
 	rows := strings.Repeat(`{"key":"gh:a:1","position":1},`, maxImpressionRows+1)
 	for name, req := range map[string]string{
-		"not json":      "nope",
-		"empty":         "",
-		"unknown field": `{"rows":[{"key":"gh:a:1","position":1,"title":"Staff Engineer at Acme"}]}`,
-		"extra field":   `{"rows":[],"name":"x"}`,
-		"bad position":  `{"rows":[{"key":"gh:a:1","position":0}]}`,
-		"empty key":     `{"rows":[{"key":"","position":1}]}`,
-		"too many rows": `{"rows":[` + strings.TrimSuffix(rows, ",") + `]}`,
-		"oversized":     `{"rows":[],"pad":"` + strings.Repeat("x", maxImpressionsStdin) + `"}`,
+		"not json":                "nope",
+		"empty":                   "",
+		"unknown field":           `{"rows":[{"key":"gh:a:1","position":1,"title":"Staff Engineer at Acme"}]}`,
+		"extra field":             `{"rows":[],"name":"x"}`,
+		"bad position":            `{"rows":[{"key":"gh:a:1","position":0}]}`,
+		"empty key":               `{"rows":[{"key":"","position":1}]}`,
+		"source without p_select": `{"rows":[{"key":"gh:a:1","position":1,"source":"decile:1"}]}`,
+		"source with zero p":      `{"rows":[{"key":"gh:a:1","position":1,"source":"decile:1","p_select":0}]}`,
+		"p_select without source": `{"rows":[{"key":"gh:a:1","position":1,"p_select":0.5}]}`,
+		"p_select below min":      `{"rows":[{"key":"gh:a:1","position":1,"source":"decile:1","p_select":1e-10}]}`,
+		"p_select negative":       `{"rows":[{"key":"gh:a:1","position":1,"source":"decile:1","p_select":-0.1}]}`,
+		"p_select over 1":         `{"rows":[{"key":"gh:a:1","position":1,"source":"decile:1","p_select":1.01}]}`,
+		"too many rows":           `{"rows":[` + strings.TrimSuffix(rows, ",") + `]}`,
+		"oversized":               `{"rows":[],"pad":"` + strings.Repeat("x", maxImpressionsStdin) + `"}`,
 	} {
 		withStdin(t, req)
 		code, _, e := do(t, "impressions", "log", "--surface", "jobs", "--slate", "s1")

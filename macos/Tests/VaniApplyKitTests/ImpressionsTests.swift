@@ -15,6 +15,22 @@ final class ImpressionsTests: XCTestCase {
         XCTAssertEqual(rows.map { $0["position"] as? Int }, [1, 2])
     }
 
+    func testRequestIncludesNormalizedSourceAndPSelectWhenProvided() throws {
+        let data = try JobsClient.impressionsRequest(keys: ["gh:a:1"], firstPosition: 3, source: "Disagree:Teacher_Wants", pSelect: 0.25)
+        let rows = try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Any])?["rows"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 1)
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(Set(row.keys), ["key", "position", "source", "p_select"])
+        XCTAssertEqual(row["key"] as? String, "gh:a:1")
+        XCTAssertEqual(row["position"] as? Int, 3)
+        XCTAssertEqual(row["source"] as? String, "disagree:teacher_wants")
+        XCTAssertEqual(try XCTUnwrap(row["p_select"] as? Double), 0.25, accuracy: 1e-12)
+
+        let emptySource = try JobsClient.impressionsRequest(keys: ["gh:a:1"], source: "")
+        let emptyRows = try XCTUnwrap((JSONSerialization.jsonObject(with: emptySource) as? [String: Any])?["rows"] as? [[String: Any]])
+        XCTAssertEqual(Set(try XCTUnwrap(emptyRows.first).keys), ["key", "position"], "empty source is omitted")
+    }
+
     func testRequestPositionsStartWhereTheCallerSays() throws {
         let data = try JobsClient.impressionsRequest(keys: ["gh:a:1"], firstPosition: 7)
         let rows = try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Any])?["rows"] as? [[String: Any]])
