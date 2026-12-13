@@ -268,9 +268,9 @@ func TestConcurrentSameSlateLogsOnce(t *testing.T) {
 func TestScoresOf(t *testing.T) {
 	r := jobinsight.Result{Score: 120, Relevance: math.NaN(), Match: 0.6, Gate: 0.8, Fresh: 0.5, Company: 1.1,
 		Factors: []jobinsight.Factor{
-			{Name: "fit", Value: 0.9, Known: true},
-			{Name: "coverage", Value: 0.4, Known: false},
-			{Name: "semantic", Value: 7, Known: true},
+			{Name: "fit", Value: 0.9, Weight: 0.3, Known: true},
+			{Name: "coverage", Value: 0.4, Weight: 0.2, Known: false},
+			{Name: "semantic", Value: 7, Weight: 0.35, Known: true},
 			{Name: "fresh", Value: 0.1, Known: true},
 		}}
 	s := ScoresOf(r)
@@ -280,6 +280,9 @@ func TestScoresOf(t *testing.T) {
 	if _, ok := s.Factors["coverage"]; ok {
 		t.Fatal("an unknown part was kept")
 	}
+	if _, ok := s.Factors["coverage"+NeutralSuffix]; ok {
+		t.Fatal("a non-zero-weight unknown part was marked neutral")
+	}
 	want := map[string]float64{"fit": 0.9, "semantic": maxFactor, "match": 0.6, "gate": 0.8, "fresh": 0.5, "company": 1.1}
 	for k, v := range want {
 		if s.Factors[k] != v {
@@ -288,6 +291,31 @@ func TestScoresOf(t *testing.T) {
 	}
 	if err := s.check(); err != nil {
 		t.Fatalf("ScoresOf produced an invalid row: %v", err)
+	}
+
+	// A neutralized (zero-weight, unknown) fit factor records fit_neutral = 1,
+	// while an unasked/unknown kb_match with Weight 0 never records _neutral.
+	rn := jobinsight.Result{Score: 50, Relevance: 50, Match: 0.5, Gate: 1, Fresh: 1, Company: 1,
+		Factors: []jobinsight.Factor{
+			{Name: "fit", Value: 0, Weight: 0, Known: false},
+			{Name: "coverage", Value: 0.4, Weight: 0.25, Known: false},
+			{Name: "kb_match", Value: 0.4, Weight: 0, Known: false},
+		}}
+	sn := ScoresOf(rn)
+	if sn.Factors["fit"+NeutralSuffix] != 1 {
+		t.Errorf("fit%s = %v, want 1", NeutralSuffix, sn.Factors["fit"+NeutralSuffix])
+	}
+	if _, ok := sn.Factors["fit"]; ok {
+		t.Error("neutralized fit value was recorded")
+	}
+	if _, ok := sn.Factors["coverage"+NeutralSuffix]; ok {
+		t.Error("non-zero-weight coverage was marked neutral")
+	}
+	if _, ok := sn.Factors["kb_match"+NeutralSuffix]; ok {
+		t.Error("kb_match was marked neutral")
+	}
+	if err := sn.check(); err != nil {
+		t.Fatalf("ScoresOf with neutral fit produced an invalid row: %v", err)
 	}
 }
 
