@@ -502,27 +502,139 @@ describe("an upload the page took and then cleared", () => {
   });
 
   test("hasUploadedPreview detects single-input container previews and ignores multi-input containers", () => {
+    const makePreview = (text: string, attrs: Record<string, string> = {}, parent: any = null) => ({
+      nodeType: 1,
+      localName: "span",
+      isConnected: true,
+      parentElement: parent,
+      ownerDocument: document,
+      textContent: text,
+      getAttribute: (k: string) => attrs[k] ?? null,
+      hasAttribute: (k: string) => k in attrs,
+      contains: () => false,
+    });
+
     const singleContainer = document.createElement("div");
     const singleInput = emptied("single-resume");
-    singleContainer.querySelectorAll = ((sel: string) => sel.includes("file") ? [singleInput] : []) as any;
-    singleContainer.querySelector = ((sel: string) => sel.includes("file-name") ? document.createElement("span") : null) as any;
+    const previewSpan = makePreview("resume.pdf", {}, singleContainer);
+    singleContainer.querySelectorAll = ((sel: string) =>
+      sel === "input[type='file']" ? [singleInput] : sel.includes("file-name") ? [previewSpan] : []
+    ) as any;
     singleInput.closest = () => singleContainer;
     expect(hasUploadedPreview(singleInput)).toBe(true);
 
     const emptyContainer = document.createElement("div");
     const emptyInput = emptied("empty-resume");
-    emptyContainer.querySelectorAll = ((sel: string) => sel.includes("file") ? [emptyInput] : []) as any;
-    emptyContainer.querySelector = () => null;
+    emptyContainer.querySelectorAll = ((sel: string) => (sel === "input[type='file']" ? [emptyInput] : [])) as any;
     emptyInput.closest = () => emptyContainer;
     expect(hasUploadedPreview(emptyInput)).toBe(false);
 
     const sharedContainer = document.createElement("div");
     const a = emptied("shared-a");
     const b = emptied("shared-b");
-    sharedContainer.querySelectorAll = ((sel: string) => sel.includes("file") ? [a, b] : []) as any;
-    sharedContainer.querySelector = ((sel: string) => sel.includes("file-name") ? document.createElement("span") : null) as any;
+    const sharedSpan = makePreview("resume.pdf", {}, sharedContainer);
+    sharedContainer.querySelectorAll = ((sel: string) =>
+      sel === "input[type='file']" ? [a, b] : sel.includes("file-name") ? [sharedSpan] : []
+    ) as any;
     a.closest = () => sharedContainer;
     expect(hasUploadedPreview(a)).toBe(false);
+  });
+
+  test("hasUploadedPreview and hasValue reject hidden, ancestor-hidden, empty, and placeholder previews", () => {
+    resetUploadedFields();
+    const makeCase = (previewAttrs: Record<string, string>, text: string, ancestorAttrs: Record<string, string> = {}) => {
+      const ancestor: any = {
+        nodeType: 1,
+        localName: "div",
+        isConnected: true,
+        parentElement: null,
+        ownerDocument: document,
+        getAttribute: (k: string) => ancestorAttrs[k] ?? null,
+        hasAttribute: (k: string) => k in ancestorAttrs,
+      };
+      const container: any = {
+        nodeType: 1,
+        localName: "div",
+        isConnected: true,
+        parentElement: ancestor,
+        ownerDocument: document,
+        getAttribute: () => null,
+        hasAttribute: () => false,
+      };
+      const preview: any = {
+        nodeType: 1,
+        localName: "span",
+        isConnected: true,
+        parentElement: container,
+        ownerDocument: document,
+        textContent: text,
+        getAttribute: (k: string) => previewAttrs[k] ?? null,
+        hasAttribute: (k: string) => k in previewAttrs,
+        contains: () => false,
+      };
+      const inp = emptied("hidden-preview-resume");
+      container.querySelectorAll = (sel: string) =>
+        sel === "input[type='file']" ? [inp] : sel.includes("file-name") ? [preview] : [];
+      inp.closest = () => container;
+      return inp;
+    };
+
+    expect(hasUploadedPreview(makeCase({ hidden: "" }, "Resume.pdf"))).toBe(false);
+    expect(hasUploadedPreview(makeCase({ "aria-hidden": "true" }, "Resume.pdf"))).toBe(false);
+    expect(hasUploadedPreview(makeCase({ style: "display: none" }, "Resume.pdf"))).toBe(false);
+    expect(hasUploadedPreview(makeCase({ style: "visibility: hidden" }, "Resume.pdf"))).toBe(false);
+    expect(hasUploadedPreview(makeCase({ style: "opacity: 0" }, "Resume.pdf"))).toBe(false);
+    expect(hasUploadedPreview(makeCase({ class: "file-name sr-only" }, "Resume.pdf"))).toBe(false);
+    expect(hasUploadedPreview(makeCase({}, "Resume.pdf", { style: "display: none" }))).toBe(false);
+    expect(hasUploadedPreview(makeCase({}, "Resume.pdf", { hidden: "" }))).toBe(false);
+    expect(hasUploadedPreview(makeCase({}, ""))).toBe(false);
+    expect(hasUploadedPreview(makeCase({}, "   "))).toBe(false);
+    expect(hasUploadedPreview(makeCase({}, "No file chosen"))).toBe(false);
+    expect(hasUploadedPreview(makeCase({}, "No file selected"))).toBe(false);
+    expect(hasValue(required(makeCase({ hidden: "" }, "Resume.pdf")))).toBe(false);
+    expect(hasValue(required(makeCase({}, "No file chosen")))).toBe(false);
+  });
+
+  test("removing a visible preview item after upload clears tracked state so hasValue returns false", () => {
+    resetUploadedFields();
+    let visible = true;
+    const container: any = {
+      nodeType: 1,
+      localName: "div",
+      isConnected: true,
+      parentElement: null,
+      ownerDocument: document,
+      getAttribute: () => null,
+      hasAttribute: () => false,
+    };
+    const preview: any = {
+      nodeType: 1,
+      localName: "span",
+      isConnected: true,
+      parentElement: container,
+      ownerDocument: document,
+      textContent: "Cover_Letter.pdf",
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      contains: () => false,
+    };
+    const inp = emptied("removable-cover");
+    container.querySelectorAll = (sel: string) => {
+      if (sel === "input[type='file']") return [inp];
+      if (sel.includes("file-name")) return visible ? [preview] : [];
+      return [];
+    };
+    inp.closest = () => container;
+
+    noteVaniAttach(inp);
+    expect(hasValue(required(inp))).toBe(true);
+
+    // User clicks Remove in portal UI -> preview disappears
+    visible = false;
+    expect(hasValue(required(inp))).toBe(false);
+    expect(auditForm([required(inp)]).missed.map(m => m.reason)).toEqual(["unattached_file"]);
+    // Subsequent audits continue to report missing
+    expect(hasValue(required(inp))).toBe(false);
   });
 });
 

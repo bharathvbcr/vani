@@ -1149,11 +1149,25 @@ describe("shared readback verifier (readback.ts)", () => {
     files?: Array<{ name: string; size: number }>;
     mark?: string;
     itemCount: number;
+    itemText?: string;
+    itemAttrs?: Record<string, string>;
   }): FieldRef {
     let items = opts.itemCount;
+    const itemAttrs = opts.itemAttrs ?? {};
     const group = {
       querySelector: (sel: string) => (sel.includes("attachments-FileUpload") || sel.includes("select-files") ? {} : null),
-      querySelectorAll: (sel: string) => (sel.includes("file-upload-item") ? Array.from({ length: items }, () => ({})) : []),
+      querySelectorAll: (sel: string) =>
+        sel.includes("file-upload-item")
+          ? Array.from({ length: items }, () => ({
+              nodeType: 1,
+              localName: "div",
+              isConnected: true,
+              textContent: opts.itemText ?? "Cover_Letter.pdf",
+              getAttribute: (k: string) => itemAttrs[k] ?? null,
+              hasAttribute: (k: string) => k in itemAttrs,
+              contains: () => false,
+            }))
+          : [],
     };
     const el = makeEl("input", {
       type: "file",
@@ -1189,6 +1203,16 @@ describe("shared readback verifier (readback.ts)", () => {
     expect(fileAttached(asyncRef.els[0]!, expected)).toBe(false);
     expect(evaluateWrites([asyncRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: false }]);
     expect(evaluateCoverGate([asyncRef], expected)).toBe("missing");
+
+    // Hidden or empty Workday upload item fails fileAttached, evaluateWrites, and evaluateCoverGate
+    const hiddenRef = makeWorkdayFileInput({ files: [], mark: "Cover_Letter.pdf\t2048", itemCount: 1, itemAttrs: { hidden: "" } });
+    expect(fileAttached(hiddenRef.els[0]!, expected)).toBe(false);
+    expect(evaluateWrites([hiddenRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: false }]);
+    expect(evaluateCoverGate([hiddenRef], expected)).toBe("missing");
+
+    const emptyRef = makeWorkdayFileInput({ files: [], mark: "Cover_Letter.pdf\t2048", itemCount: 1, itemText: "" });
+    expect(fileAttached(emptyRef.els[0]!, expected)).toBe(false);
+    expect(evaluateCoverGate([emptyRef], expected)).toBe("missing");
 
     // Mismatched file name or byte size fails evaluateCoverGate
     const wrongRef = makeWorkdayFileInput({ files: [], mark: "Resume.pdf\t2048", itemCount: 1 });

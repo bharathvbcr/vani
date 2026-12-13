@@ -36,8 +36,14 @@ function makeNonWorkdayFileInput(opts: {
   name?: string;
   onChange?: (el: any, container: any) => void;
   previewInitially?: boolean;
+  previewText?: string;
+  previewAttrs?: Record<string, string>;
+  ancestorAttrs?: Record<string, string>;
 }) {
   let hasPreview = opts.previewInitially ?? false;
+  let previewText = opts.previewText ?? "Resume_Test.pdf";
+  const previewAttrs: Record<string, string> = { ...(opts.previewAttrs ?? {}) };
+  const ancestorAttrs: Record<string, string> = { ...(opts.ancestorAttrs ?? {}) };
   const attrs: Record<string, string> = {};
   const style: Record<string, string> = {};
   const view: any = {
@@ -54,22 +60,56 @@ function makeNonWorkdayFileInput(opts: {
     addEventListener: () => {},
     removeEventListener: () => {},
   };
-  const container: any = {
+  const ancestor: any = {
     nodeType: 1,
     localName: "div",
     isConnected: true,
     ownerDocument: doc,
     parentElement: null,
     style: {},
-    setPreview(v: boolean) { hasPreview = v; },
+    getAttribute: (k: string) => ancestorAttrs[k] ?? null,
+    hasAttribute: (k: string) => k in ancestorAttrs,
+    querySelectorAll: () => [],
+  };
+  const container: any = {
+    nodeType: 1,
+    localName: "div",
+    isConnected: true,
+    ownerDocument: doc,
+    parentElement: ancestor,
+    style: {},
+    setPreview(v: boolean, text?: string) {
+      hasPreview = v;
+      if (text !== undefined) previewText = text;
+    },
+    setPreviewAttr(k: string, v: string | null) {
+      if (v === null) delete previewAttrs[k];
+      else previewAttrs[k] = v;
+    },
     getAttribute: () => null,
     hasAttribute: () => false,
     setAttribute: () => {},
-    querySelectorAll(sel: string) { return sel === "input[type='file']" ? [el] : []; },
-    querySelector(sel: string) { return hasPreview && sel.includes(".file-name") ? { className: "file-name" } : null; },
     getClientRects: () => [{}],
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
   };
+  const previewNode: any = {
+    nodeType: 1,
+    localName: "span",
+    className: "file-name",
+    isConnected: true,
+    ownerDocument: doc,
+    parentElement: container,
+    get textContent() { return previewText; },
+    getAttribute: (k: string) => previewAttrs[k] ?? null,
+    hasAttribute: (k: string) => k in previewAttrs,
+    contains: () => false,
+  };
+  container.querySelectorAll = (sel: string) => {
+    if (sel === "input[type='file']") return [el];
+    if (hasPreview && sel.includes(".file-name")) return [previewNode];
+    return [];
+  };
+  container.querySelector = (sel: string) => (hasPreview && sel.includes(".file-name") ? previewNode : null);
   const el: any = {
     nodeType: 1,
     tagName: "INPUT",
@@ -129,7 +169,7 @@ describe("putFile non-Workday post-dispatch settle check", () => {
     const { el } = makeNonWorkdayFileInput({
       onChange: target => { target.files = []; },
     });
-    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk });
+    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 120 });
     expect(out?.filled).toBe(false);
     expect(out?.reason).toBe("refused");
     expect(out?.detail).toBe(PAGE_REFUSED_FILE);
@@ -141,7 +181,7 @@ describe("putFile non-Workday post-dispatch settle check", () => {
     const { el } = makeNonWorkdayFileInput({
       onChange: target => { queueMicrotask(() => { target.files = []; }); },
     });
-    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk });
+    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 120 });
     expect(out?.filled).toBe(false);
     expect(out?.reason).toBe("refused");
     expect(out?.detail).toBe(PAGE_REFUSED_FILE);
@@ -159,15 +199,107 @@ describe("putFile non-Workday post-dispatch settle check", () => {
     const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk });
     expect(out?.filled).toBe(true);
     expect(out?.review).toBe(true);
+    expect(out?.check).toBeUndefined();
     expect(el.getAttribute("data-vani-file")).toBe(`Resume_Test.pdf\t${PDF.length}`);
   });
 
-  test("returns taken when a non-Workday input keeps the file after dispatch", async () => {
+  test("confirms as taken when a slow non-Workday widget clears input.files and reveals a hidden preview asynchronously", async () => {
     resetUploadedFields();
-    const { el } = makeNonWorkdayFileInput({});
-    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk });
+    const { el } = makeNonWorkdayFileInput({
+      previewInitially: true,
+      previewAttrs: { hidden: "" },
+      onChange: (target, container) => {
+        target.files = [];
+        setTimeout(() => { container.setPreviewAttr("hidden", null); }, 120);
+      },
+    });
+    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 600 });
     expect(out?.filled).toBe(true);
+    expect(out?.review).toBe(true);
+    expect(out?.check).toBeUndefined();
     expect(el.getAttribute("data-vani-file")).toBe(`Resume_Test.pdf\t${PDF.length}`);
+  });
+
+  test("returns refused when only a hidden, empty, placeholder, or static pre-existing preview exists", async () => {
+    resetUploadedFields();
+    const hiddenCase = makeNonWorkdayFileInput({
+      previewInitially: true,
+      previewAttrs: { style: "display: none" },
+      onChange: target => { target.files = []; },
+    });
+    const [outHidden] = await fillAll([fileRef(hiddenCase.el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 120 });
+    expect(outHidden?.filled).toBe(false);
+    expect(outHidden?.reason).toBe("refused");
+    expect(hiddenCase.el.getAttribute("data-vani-file")).toBeNull();
+
+    resetUploadedFields();
+    const ancestorHiddenCase = makeNonWorkdayFileInput({
+      previewInitially: true,
+      ancestorAttrs: { hidden: "" },
+      onChange: target => { target.files = []; },
+    });
+    const [outAnc] = await fillAll([fileRef(ancestorHiddenCase.el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 120 });
+    expect(outAnc?.filled).toBe(false);
+    expect(outAnc?.reason).toBe("refused");
+    expect(ancestorHiddenCase.el.getAttribute("data-vani-file")).toBeNull();
+
+    resetUploadedFields();
+    const placeholderCase = makeNonWorkdayFileInput({
+      previewInitially: true,
+      previewText: "No file chosen",
+      onChange: target => { target.files = []; },
+    });
+    const [outPlaceholder] = await fillAll([fileRef(placeholderCase.el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 120 });
+    expect(outPlaceholder?.filled).toBe(false);
+    expect(outPlaceholder?.reason).toBe("refused");
+    expect(placeholderCase.el.getAttribute("data-vani-file")).toBeNull();
+
+    resetUploadedFields();
+    const staticCase = makeNonWorkdayFileInput({
+      previewInitially: true,
+      previewText: "Old_Resume.pdf",
+      onChange: target => { target.files = []; },
+    });
+    const [outStatic] = await fillAll([fileRef(staticCase.el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, overwrite: true, uploadMs: 120 });
+    expect(outStatic?.filled).toBe(false);
+    expect(outStatic?.reason).toBe("refused");
+    expect(staticCase.el.getAttribute("data-vani-file")).toBeNull();
+  });
+
+  test("returns unconfirmed when a non-Workday input keeps the file with no preview and prevents duplicate upload on second fill", async () => {
+    resetUploadedFields();
+    let changes = 0;
+    const { el } = makeNonWorkdayFileInput({
+      onChange: () => { changes++; },
+    });
+    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 120 });
+    expect(out?.filled).toBe(true);
+    expect(out?.review).toBe(true);
+    expect(out?.check).toBe(true);
+    expect(el.getAttribute("data-vani-file")).toBe(`Resume_Test.pdf\t${PDF.length}`);
+    expect(changes).toBe(1);
+
+    const [again] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", { resume: resumeOk, uploadMs: 120 });
+    expect(again?.filled).toBe(false);
+    expect(again?.reason).toBe("has_value");
+    expect(changes).toBe(1);
+  });
+
+  test("respects opts.until deadline so refused non-Workday uploads do not overshoot fill budget", async () => {
+    resetUploadedFields();
+    const { el } = makeNonWorkdayFileInput({
+      onChange: target => { target.files = []; },
+    });
+    const t0 = Date.now();
+    const [out] = await fillAll([fileRef(el, "Resume")], emptyBank(), "boards.greenhouse.io", {
+      resume: resumeOk,
+      uploadMs: 5_000,
+      until: t0 + 120,
+    });
+    const elapsed = Date.now() - t0;
+    expect(out?.filled).toBe(false);
+    expect(out?.reason).toBe("refused");
+    expect(elapsed).toBeLessThan(1_000);
   });
 
   test("returns refused with PAGE_REFUSED_COVER when a non-Workday cover letter input is cleared without a preview", async () => {
@@ -176,7 +308,7 @@ describe("putFile non-Workday post-dispatch settle check", () => {
       name: "cover_letter",
       onChange: target => { target.files = []; },
     });
-    const [out] = await fillAll([fileRef(el, "Cover Letter", "cover_letter")], emptyBank(), "boards.greenhouse.io", { cover: coverOk });
+    const [out] = await fillAll([fileRef(el, "Cover Letter", "cover_letter")], emptyBank(), "boards.greenhouse.io", { cover: coverOk, uploadMs: 120 });
     expect(out?.filled).toBe(false);
     expect(out?.reason).toBe("refused");
     expect(out?.detail).toBe(PAGE_REFUSED_COVER);

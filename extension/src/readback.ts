@@ -1,7 +1,6 @@
 import { type FieldRef, readRefValue, sameValues, writeStatus } from "./extract";
-import { hasUploadedPreview } from "./formaudit";
 import { isCoverField } from "./cover";
-import { uploadItems, uploadRoot } from "./wdupload";
+import { hasVisibleUploadItem } from "./uploadverifier";
 
 /** Attribute storing the serialized readRefValue(ref) a draft is expected to hold: Suggest's fillChoice, and a text draft the page normalized (pinDraftValue). */
 export const DRAFT_VALUE_ATTR = "data-vani-draft-value";
@@ -75,9 +74,8 @@ export function parseDraftValue(raw: string): string[] | null {
  * Shared file-attachment check used by both write readback and the required cover-letter gate.
  * Accepts when:
  *  - input.files[0] is present and matches expected name and byte size, OR
- *  - input.files is empty, data-vani-file matches expected name and byte size, and either:
- *    - it is a Workday upload widget (uploadRoot) with uploadItems(el) > 0, or
- *    - it is a non-Workday upload widget showing an uploaded preview (hasUploadedPreview).
+ *  - input.files is empty, data-vani-file matches expected name and byte size, and
+ *    the shared upload verifier sees a visible, non-empty upload item (Workday or non-Workday).
  */
 export function fileAttached(el: Element, expected: ExpectedFile): boolean {
   const files = (el as HTMLInputElement).files;
@@ -85,8 +83,7 @@ export function fileAttached(el: Element, expected: ExpectedFile): boolean {
   if (f) return f.name === expected.name && f.size === expected.size;
   const expectedMark = `${expected.name}\t${expected.size}`;
   if (el.getAttribute("data-vani-file") !== expectedMark) return false;
-  if (uploadRoot(el)) return uploadItems(el) > 0;
-  return hasUploadedPreview(el);
+  return hasVisibleUploadItem(el);
 }
 
 /**

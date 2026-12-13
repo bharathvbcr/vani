@@ -4,6 +4,7 @@ import type { FieldRef } from "./extract";
 import type { FieldInfo } from "./types";
 import { LIGHT_TOKENS } from "./tokens";
 import { overLimit } from "./guards";
+import { hasVisibleUploadItem, noteUploadSent, resetUploadsSent, uploadItemDisappeared } from "./uploadverifier";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -34,9 +35,6 @@ const MAX_UPLOAD_FIELDS = 128;
 let uploadedEls = new WeakSet<Element>();
 const uploadedFields = new Set<string>();
 const watchedDocs = new WeakSet<Document>();
-
-const UPLOAD_CONTAINER_SEL = ".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']";
-const UPLOAD_PREVIEW_SEL = ".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']";
 
 /** Current page origin and pathname for scoping remembered file uploads. */
 function currentPage(el?: Element): string {
@@ -73,10 +71,19 @@ function remember(el: Element): void {
   if (uploadedFields.size > MAX_UPLOAD_FIELDS) uploadedFields.delete(uploadedFields.values().next().value as string);
 }
 
+function forgetTrackedUpload(el: Element, info?: Pick<FieldInfo, "name" | "automationId">): void {
+  uploadedEls.delete(el);
+  const id = info ? fieldIdentity(info.name, info.automationId) : inputIdentity(el);
+  if (id !== null) uploadedFields.delete(pageFieldKey(el, id));
+  const inputId = inputIdentity(el);
+  if (inputId !== null && inputId !== id) uploadedFields.delete(pageFieldKey(el, inputId));
+}
+
 /** Clear remembered file uploads (e.g. on SPA route change or between tests). */
 export function resetUploadedFields(): void {
   uploadedFields.clear();
   uploadedEls = new WeakSet<Element>();
+  resetUploadsSent();
 }
 
 /** Whether `el` (or its field identity on the current page) has a tracked upload that has not been cleared or reset. */
@@ -86,15 +93,9 @@ export function isTrackedUpload(el: Element, info?: Pick<FieldInfo, "name" | "au
   return id !== null && uploadedFields.has(pageFieldKey(el, id));
 }
 
-/** Whether the file input's immediate upload container renders an uploaded-file indicator or preview. */
+/** Whether the file input's upload widget renders a visible, non-empty uploaded-file indicator or preview. */
 export function hasUploadedPreview(el: Element): boolean {
-  const container = typeof el.closest === "function"
-    ? (el.closest(UPLOAD_CONTAINER_SEL) ?? el.parentElement)
-    : el.parentElement;
-  if (!container) return false;
-  if (typeof container.querySelectorAll !== "function" || typeof container.querySelector !== "function") return false;
-  const otherInputs = container.querySelectorAll("input[type='file']");
-  return otherInputs.length <= 1 && Boolean(container.querySelector(UPLOAD_PREVIEW_SEL));
+  return hasVisibleUploadItem(el);
 }
 
 /** A 'change' on a file input: counts only when the owner made it (isTrusted) and the input holds a file at that moment. */
@@ -102,14 +103,13 @@ export function noteFileChange(e: Event): void {
   const el = fileInput(e?.target);
   if (!el || e.isTrusted !== true) return;
   if ((el.files?.length ?? 0) > 0) { remember(el); return; }
-  uploadedEls.delete(el);
-  const id = inputIdentity(el);
-  if (id !== null) uploadedFields.delete(pageFieldKey(el, id));
+  forgetTrackedUpload(el);
 }
 
 /** Vani put a file in this input and read it back (fill.ts attachResume / attachCover). */
 export function noteVaniAttach(el: Element): void {
   remember(el);
+  if (hasVisibleUploadItem(el)) noteUploadSent(el);
 }
 
 /** Listen for the owner's uploads on this document, once. Capture phase: the page's own handlers cannot stop it. */
@@ -156,9 +156,12 @@ export function hasValue(ref: FieldRef): boolean {
     const input = el as HTMLInputElement;
     if (input.files && input.files.length > 0) return true;
     if (el.getAttribute("data-file-attached")) return true;
+    if (hasVisibleUploadItem(el)) return true;
+    if (uploadItemDisappeared(el)) {
+      forgetTrackedUpload(el, ref.info);
+      return false;
+    }
     if (isTrackedUpload(el, ref.info)) return true;
-    // Check if immediate container shows an uploaded file pill / preview
-    if (hasUploadedPreview(el)) return true;
     return false;
   }
 

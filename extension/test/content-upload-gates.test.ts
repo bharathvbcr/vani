@@ -68,7 +68,13 @@ class FakeSubmitButton {
   click(): void { this.onClick(); }
 }
 
-function attachNonWorkdayContainer(input: FakeFileInput, hasPreview: boolean) {
+function attachNonWorkdayContainer(
+  input: FakeFileInput,
+  hasPreview: boolean,
+  opts: { previewText?: string; previewAttrs?: Record<string, string> } = {},
+) {
+  let visible = hasPreview;
+  const previewAttrs = opts.previewAttrs ?? {};
   const container: any = {
     nodeType: 1,
     localName: "div",
@@ -81,15 +87,38 @@ function attachNonWorkdayContainer(input: FakeFileInput, hasPreview: boolean) {
     matches: () => false,
     getClientRects: () => [{}],
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
-    querySelectorAll(sel: string) { return sel === "input[type='file']" ? [input] : []; },
-    querySelector(sel: string) { return hasPreview && sel.includes(".file-name") ? { className: "file-name" } : null; },
+    setPreview(v: boolean) { visible = v; },
   };
+  const previewNode: any = {
+    nodeType: 1,
+    localName: "span",
+    className: "file-name",
+    isConnected: true,
+    ownerDocument: input.ownerDocument,
+    parentElement: container,
+    textContent: opts.previewText ?? "Resume_Test.pdf",
+    getAttribute: (k: string) => previewAttrs[k] ?? null,
+    hasAttribute: (k: string) => k in previewAttrs,
+    contains: () => false,
+  };
+  container.querySelectorAll = (sel: string) => {
+    if (sel === "input[type='file']") return [input];
+    if (visible && sel.includes(".file-name")) return [previewNode];
+    return [];
+  };
+  container.querySelector = (sel: string) => (visible && sel.includes(".file-name") ? previewNode : null);
   input.parentElement = container;
   input.closestFn = (sel: string) => (sel.includes(".file-upload") ? container : null);
   return container;
 }
 
-function attachWorkdayWidget(input: FakeFileInput, hasItem: boolean) {
+function attachWorkdayWidget(
+  input: FakeFileInput,
+  hasItem: boolean,
+  opts: { itemText?: string; itemAttrs?: Record<string, string> } = {},
+) {
+  let visible = hasItem;
+  const itemAttrs = opts.itemAttrs ?? {};
   const group: any = {
     nodeType: 1,
     localName: "div",
@@ -101,18 +130,46 @@ function attachWorkdayWidget(input: FakeFileInput, hasItem: boolean) {
     matches: () => false,
     getClientRects: () => [{}],
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
+    setItem(v: boolean) { visible = v; },
     querySelector(sel: string) {
       if (sel.includes("attachments-FileUpload") || sel.includes("select-files")) return { localName: "div" };
+      if (sel.includes("legend") || sel.includes("h4")) return { textContent: input.getAttribute("aria-label") };
       return null;
-    },
-    querySelectorAll(sel: string) {
-      if (sel.includes("file-upload-item")) return hasItem ? [{ localName: "div" }] : [];
-      return [];
     },
     getAttribute: () => null,
   };
+  const itemNode: any = {
+    nodeType: 1,
+    localName: "div",
+    isConnected: true,
+    ownerDocument: input.ownerDocument,
+    parentElement: group,
+    textContent: opts.itemText ?? "Cover_Letter.pdf",
+    getAttribute: (k: string) => itemAttrs[k] ?? null,
+    hasAttribute: (k: string) => k in itemAttrs,
+    contains: () => false,
+  };
+  const selectBtn: any = {
+    nodeType: 1,
+    localName: "button",
+    isConnected: true,
+    ownerDocument: input.ownerDocument,
+    parentElement: group,
+    style: {},
+    textContent: "Select files",
+    getAttribute: (k: string) => (k === "data-automation-id" ? "select-files" : null),
+    hasAttribute: (k: string) => k === "data-automation-id",
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
+  };
+  group.querySelectorAll = (sel: string) => {
+    if (sel.includes("file-upload-item")) return visible ? [itemNode] : [];
+    if (sel.includes("select-files") || sel.includes("attachments-FileUpload")) return [selectBtn];
+    return [];
+  };
+  group.getAttribute = (k: string) => (k === "aria-label" ? input.getAttribute("aria-label") : null);
   input.parentElement = group;
-  input.closestFn = (sel: string) => (sel === "[role=group]" ? group : null);
+  input.closestFn = (sel: string) => (sel.includes("[role=group]") ? group : null);
   return group;
 }
 
@@ -374,5 +431,44 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
     const second = await submitPage();
     expect(second.sent).toBe(false);
     expect(second.code).toBe("audit");
+  });
+
+  test("hidden or empty preview fails audit and blocks submitThisPage on non-Workday and Workday widgets", async () => {
+    resetUploadedFields();
+    bodyText = "Application form";
+    const hiddenResume = new FakeFileInput(doc, "Resume", "resume", true);
+    hiddenResume.setAttribute("data-vani-file", `${RESUME_NAME}\t${PDF.length}`);
+    attachNonWorkdayContainer(hiddenResume, true, { previewAttrs: { hidden: "" } });
+    currentElements = [hiddenResume];
+    const resHidden = await submitPage();
+    expect(resHidden.sent).toBe(false);
+    expect(resHidden.code).toBe("audit");
+
+    resetUploadedFields();
+    bodyText = "Application form";
+    const emptyWdCover = new FakeFileInput(doc, "Cover Letter", "cover_letter", true);
+    emptyWdCover.setAttribute("data-vani-file", `${COVER_NAME}\t${PDF.length}`);
+    attachWorkdayWidget(emptyWdCover, true, { itemText: "   " });
+    currentElements = [emptyWdCover];
+    const resWd = await submitPage();
+    expect(resWd.sent).toBe(false);
+    expect(resWd.code).toBe("audit");
+  });
+
+  test("removing a visible cover-letter preview after upload clears tracked state and blocks submitThisPage", async () => {
+    resetUploadedFields();
+    bodyText = "Application form";
+    const cover = new FakeFileInput(doc, "Cover Letter", "cover_letter", true);
+    cover.setAttribute("data-vani-file", `${COVER_NAME}\t${PDF.length}`);
+    const container = attachNonWorkdayContainer(cover, true, { previewText: COVER_NAME });
+    noteVaniAttach(cover);
+    currentElements = [cover];
+
+    // User removes the attached cover letter in the portal UI before clicking submit
+    container.setPreview(false);
+
+    const res = await submitPage();
+    expect(res.sent).toBe(false);
+    expect(res.code).toBe("audit");
   });
 });
