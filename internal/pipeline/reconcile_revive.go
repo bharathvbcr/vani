@@ -99,11 +99,36 @@ func reparentEvent(now time.Time, child, root, via posting.Key) ledger.Event {
 	}
 }
 
+// recordDupChildren adds every Duplicate event's (duplicate_of -> key) edge to
+// localDupChildren so reparentEvents sees duplicate links written earlier in
+// the same listing without mutating ledgerIndex mid-board.
+func recordDupChildren(localDupChildren map[posting.Key][]posting.Key, evs []ledger.Event) {
+	if localDupChildren == nil {
+		return
+	}
+	for _, ev := range evs {
+		if ev.Status != posting.Duplicate {
+			continue
+		}
+		if of := posting.Key(ev.Annotations[DuplicateOfKey]); of != "" {
+			localDupChildren[of] = append(localDupChildren[of], ev.Key)
+		}
+	}
+}
+
 // reparentEvents returns reparenting events for every existing Duplicate
-// descendant of demoted (transitively via idx.dupChildren) so each points
-// directly at root. seen prevents duplicate events and guards against cycles.
-func reparentEvents(l ledger.Ledger, idx *ledgerIndex, demoted, root posting.Key, now time.Time, seen map[posting.Key]bool) []ledger.Event {
-	if idx == nil || len(idx.dupChildren[demoted]) == 0 {
+// descendant of demoted (transitively via idx.dupChildren and board-local
+// duplicate links written earlier in the same listing) so each points directly
+// at root. seen prevents duplicate events and guards against cycles.
+func reparentEvents(l ledger.Ledger, idx *ledgerIndex, localDupChildren map[posting.Key][]posting.Key, demoted, root posting.Key, now time.Time, seen map[posting.Key]bool) []ledger.Event {
+	var hasIdx, hasLocal bool
+	if idx != nil {
+		hasIdx = len(idx.dupChildren[demoted]) > 0
+	}
+	if localDupChildren != nil {
+		hasLocal = len(localDupChildren[demoted]) > 0
+	}
+	if !hasIdx && !hasLocal {
 		return nil
 	}
 	if seen == nil {
@@ -116,17 +141,25 @@ func reparentEvents(l ledger.Ledger, idx *ledgerIndex, demoted, root posting.Key
 	for len(queue) > 0 {
 		parent := queue[0]
 		queue = queue[1:]
-		for _, child := range idx.dupChildren[parent] {
-			if seen[child] {
-				continue
+		visit := func(children []posting.Key) {
+			for _, child := range children {
+				if seen[child] {
+					continue
+				}
+				r, ok := l.Get(child)
+				if !ok || r.Status != posting.Duplicate || posting.Key(r.Annotations[DuplicateOfKey]) != parent {
+					continue
+				}
+				seen[child] = true
+				evs = append(evs, reparentEvent(now, child, root, parent))
+				queue = append(queue, child)
 			}
-			seen[child] = true
-			r, ok := l.Get(child)
-			if !ok || r.Status != posting.Duplicate || posting.Key(r.Annotations[DuplicateOfKey]) != parent {
-				continue
-			}
-			evs = append(evs, reparentEvent(now, child, root, parent))
-			queue = append(queue, child)
+		}
+		if idx != nil {
+			visit(idx.dupChildren[parent])
+		}
+		if localDupChildren != nil {
+			visit(localDupChildren[parent])
 		}
 	}
 	return evs
@@ -137,15 +170,16 @@ func reparentEvents(l ledger.Ledger, idx *ledgerIndex, demoted, root posting.Key
 // record goes Live with its duplicate annotations cleared, so the pipeline
 // triages it, or back to the status DuplicateFromKey remembers when its text
 // is unchanged or the edit is kept (reviveEvent); if another live record is
-// provably the same job (twinOf, ranked at the record's own first sighting) it
-// instead becomes that record's duplicate in the same event, unless the user
-// marked it (protected) or rec carries a remembered status and the twin is not
-// yet Digested (so triage cannot later drop the twin and hide a shown copy).
+// provably the same job (twinOf, ranked at the record's own first sighting, or
+// an earlier live-bound same-board posting sharing its identityURL) it instead
+// becomes that record's duplicate in the same event, unless the user marked it
+// (protected) or rec carries a remembered status and the twin is not yet
+// Digested (so triage cannot later drop the twin and hide a shown copy).
 // A record that comes back open, Live or restored to the status it remembers,
 // then does what a newly written one does (markTwins): it stands for the role
 // again, so the open records it outranks become its duplicates in this run.
 // marked counts those.
-func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p posting.Posting, hash string, now time.Time, full bool, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (revived bool, marked int, err error) {
+func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p posting.Posting, hash string, now time.Time, full bool, idx *ledgerIndex, twinned map[posting.Key]bool, batchURL map[string]batchURLClaim, localDupChildren map[posting.Key][]posting.Key, policy survivorPolicy) (revived bool, marked int, err error) {
 	of := posting.Key(rec.Annotations[DuplicateOfKey])
 	_, shown := rememberedStatus(rec)
 	gone, chain := survivorGone(l, rec.Key, of, shown)
@@ -155,7 +189,13 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	var twin posting.Key
 	var why string
 	if !policy.isProtected(rec.Key) {
-		if k, w, ok := twinOf(p, rec.FirstSeen, idx, policy); ok && k != of && !chain[k] {
+		k, w, ok := twinOf(p, rec.FirstSeen, idx, policy)
+		if !ok {
+			if bk, found := batchURLTwin(p, batchURL); found {
+				k, w, ok = bk, "same url", true
+			}
+		}
+		if ok && k != of && !chain[k] {
 			if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) {
 				twin, why = k, w
 			}
@@ -164,11 +204,13 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	ev := reviveEvent(rec, p, hash, now, twin, why)
 	clearLegacyScrapeSeenAt(&ev, rec)
 	if twin != "" {
-		if reparents := reparentEvents(l, idx, rec.Key, twin, now, nil); len(reparents) > 0 {
+		if reparents := reparentEvents(l, idx, localDupChildren, rec.Key, twin, now, nil); len(reparents) > 0 {
 			evs := make([]ledger.Event, 0, 1+len(reparents))
 			evs = append(evs, ev)
 			evs = append(evs, reparents...)
-			if _, err := appendBatched(ctx, l, evs); err != nil {
+			n, err := appendBatched(ctx, l, evs)
+			recordDupChildren(localDupChildren, evs[:n])
+			if err != nil {
 				return false, 0, err
 			}
 			return true, 0, nil
@@ -178,9 +220,11 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 		return false, 0, err
 	}
 	if twin != "" {
+		recordDupChildren(localDupChildren, []ledger.Event{ev})
 		return true, 0, nil
 	}
-	marked, err = markTwins(ctx, l, p, rec.FirstSeen, now, idx, twinned, policy)
+	recordBatchURL(batchURL, p)
+	marked, err = markTwins(ctx, l, p, rec.FirstSeen, now, idx, twinned, localDupChildren, policy)
 	return true, marked, err
 }
 

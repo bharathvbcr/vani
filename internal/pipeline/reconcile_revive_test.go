@@ -581,3 +581,31 @@ func TestDuplicateChainExcludesDeadChainWhenRetargeting(t *testing.T) {
 	}
 	wantDuplicate(t, l, lv.Key, gh3.Key)
 }
+
+// A same-listing duplicate chain (B folded onto A, followed later in the same
+// listing by A demoted onto C) flattens B directly onto C via the board-local
+// dupChildren map without mutating ledgerIndex mid-board.
+func TestSameListingDuplicateChainFlattens(t *testing.T) {
+	l := openLedger(t)
+	// A is an open Lever posting carrying both a req_id (for cross-ATS matching
+	// with C) and a posting URL (for urlTwin matching with B).
+	a := lvJob(t, "a1", "Staff Engineer", "Remote", "")
+	reconcileOne(t, l, lvBoard, t0, a)
+	wantLive(t, l, a.Key)
+
+	// B shares A's URL (different title/location so only urlTwin matches A).
+	b := ghJob(t, "b1", "Other Title", "Berlin", a.URL)
+	// C shares A's company|title|location tuple and req_id (different URL) and
+	// outranks A at t0 by key order ("gh:..." < "lv:...").
+	c := ghJob(t, "c1", "Staff Engineer", "Remote", "")
+
+	// In one Greenhouse listing: B folds onto A first, then C arrives Live and
+	// demotes A onto C. B must be reparented directly onto C in the same batch.
+	s := reconcileOne(t, l, board, t0, b, c)
+	if s.New != 1 || s.Duplicate != 2 || s.ListedDuplicate != 1 {
+		t.Fatalf("summary %+v, want New=1 Duplicate=2 ListedDuplicate=1", s)
+	}
+	wantLive(t, l, c.Key)
+	wantDuplicate(t, l, a.Key, c.Key)
+	wantDuplicate(t, l, b.Key, c.Key)
+}

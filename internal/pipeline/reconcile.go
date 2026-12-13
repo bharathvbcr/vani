@@ -255,6 +255,13 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	// repeats an ATS-keyed one is the duplicate, never the other way round.
 	// twinned holds the tuples whose weak records this board already marked.
 	twinned := map[posting.Key]bool{}
+	// batchURL maps each identityURL to the first live-bound ATS posting seen
+	// in this listing so later same-board copies fold directly as Duplicate
+	// without mutating ledgerIndex mid-board.
+	batchURL := map[string]batchURLClaim{}
+	// localDupChildren tracks (duplicate_of -> children) written during this
+	// listing so reparentEvents flattens intra-listing duplicate chains.
+	localDupChildren := map[posting.Key][]posting.Key{}
 
 	seen := map[posting.Key]bool{}
 	for _, p := range listed {
@@ -293,7 +300,13 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
 			var orig posting.Key
 			policy := rc.survivorPolicy()
-			if o, why, ok := twinOf(p, now, idx, policy); ok {
+			o, why, ok := twinOf(p, now, idx, policy)
+			if !ok {
+				if bk, found := batchURLTwin(p, batchURL); found {
+					o, why, ok = bk, "same url", true
+				}
+			}
+			if ok {
 				orig = o
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
@@ -305,11 +318,13 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				s.ListedDuplicate++
 			}
 			if orig != "" {
-				if reparents := reparentEvents(l, idx, p.Key, orig, now, nil); len(reparents) > 0 {
+				if reparents := reparentEvents(l, idx, localDupChildren, p.Key, orig, now, nil); len(reparents) > 0 {
 					evs := make([]ledger.Event, 0, 1+len(reparents))
 					evs = append(evs, e)
 					evs = append(evs, reparents...)
-					if _, err := appendBatched(ctx, l, evs); err != nil {
+					n, err := appendBatched(ctx, l, evs)
+					recordDupChildren(localDupChildren, evs[:n])
+					if err != nil {
 						return s, err
 					}
 					break
@@ -318,18 +333,22 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			if e.Status == posting.Duplicate {
+				recordDupChildren(localDupChildren, []ledger.Event{e})
+			}
 			if e.Status == posting.Live {
 				s.New++
+				recordBatchURL(batchURL, p)
 				// An ATS posting may repeat a fallback record, or the same role
 				// under another ATS, seen earlier.
-				n, err := markTwins(ctx, l, p, now, now, idx, twinned, policy)
+				n, err := markTwins(ctx, l, p, now, now, idx, twinned, localDupChildren, policy)
 				if err != nil {
 					return s, err
 				}
 				s.Duplicate += n
 			}
 		case rec.Status == posting.Duplicate:
-			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, idx, twinned, rc.survivorPolicy())
+			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, idx, twinned, batchURL, localDupChildren, rc.survivorPolicy())
 			if err != nil {
 				return s, err
 			}
@@ -348,6 +367,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				if err := l.Append(ctx, e); err != nil {
 					return s, err
 				}
+				if !closed(e.Status) {
+					recordBatchURL(batchURL, p)
+				}
 				s.Kept++
 				break
 			}
@@ -360,6 +382,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			recordBatchURL(batchURL, p)
 			s.Changed++
 		case full && rec.Status == posting.Dropped && (rc.hasPendingReopen(p.Key) || wasGone || rc.reopen.movedExclusion(rec, relist)):
 			// The board lists a drop that waits to be let back, or an exclusion
@@ -397,6 +420,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				s.Refreshed++ // an exclusion drop that stays, taking the listed fields
 				break
 			}
+			recordBatchURL(batchURL, relist)
 			s.Reopened++
 		case rec.Status == posting.Dead:
 			// Same content, listed again: its annotations still hold, so it goes
@@ -413,12 +437,16 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			recordBatchURL(batchURL, relist)
 			s.Reappeared++
 		case rec.MissedRuns > 0:
 			e := reappearedEvent(rec, relist, hash, rendered, now)
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
+			}
+			if !closed(rec.Status) {
+				recordBatchURL(batchURL, relist)
 			}
 			s.Reappeared++
 		case restore:
@@ -440,6 +468,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			if !closed(rec.Status) {
+				recordBatchURL(batchURL, relist)
+			}
 			s.Refreshed++
 		case rendered && rec.Status != posting.Dropped:
 			// Same board text in a new rendering: the stored posting takes it
@@ -452,6 +483,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			if !closed(rec.Status) {
+				recordBatchURL(batchURL, relist)
+			}
 			s.Rerendered++
 		case rec.Status != posting.Dropped && rec.Posting.PostedAt.IsZero() && !p.PostedAt.IsZero():
 			// Same content, stored undated, now listed with a posted date: the
@@ -463,6 +497,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
+			}
+			if !closed(rec.Status) {
+				recordBatchURL(batchURL, relist)
 			}
 			s.Redated++
 		case rec.Status != posting.Dropped && refreshFields(rec.Posting, relist):
@@ -477,6 +514,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
+			}
+			if !closed(rec.Status) {
+				recordBatchURL(batchURL, relist)
 			}
 			s.Refreshed++
 		case !full && !closed(rec.Status) && (p.Key.ATS() == posting.Page || p.Key.ATS() == posting.Other):
@@ -498,6 +538,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				s.Unchanged++
 			}
 		default:
+			if !closed(rec.Status) {
+				recordBatchURL(batchURL, relist)
+			}
 			s.Unchanged++
 		}
 	}
@@ -723,31 +766,80 @@ func weakKey(k posting.Key) bool {
 	return a == posting.Other || a == posting.Page
 }
 
+// batchURLClaim names the first live-bound ATS posting seen in the current
+// listing for a given identityURL.
+type batchURLClaim struct {
+	key        posting.Key
+	sourceHost string
+}
+
+// recordBatchURL records p's identityURLs when p is ATS-keyed and the URL has
+// not yet been claimed by an earlier live-bound posting in the same listing.
+func recordBatchURL(batchURL map[string]batchURLClaim, p posting.Posting) {
+	if batchURL == nil || weakKey(p.Key) {
+		return
+	}
+	for _, u := range urlKeys(p) {
+		if _, exists := batchURL[u]; !exists {
+			batchURL[u] = batchURLClaim{key: p.Key, sourceHost: p.SourceHost}
+		}
+	}
+}
+
+// batchURLTwin finds a unique earlier live-bound ATS posting in the same
+// listing sharing one of p's identityURLs. Two of p's links naming different
+// records name none, and a higher-tier posting never folds onto a lower-tier
+// one.
+func batchURLTwin(p posting.Posting, batchURL map[string]batchURLClaim) (posting.Key, bool) {
+	if len(batchURL) == 0 {
+		return "", false
+	}
+	var found batchURLClaim
+	for _, u := range urlKeys(p) {
+		claim, ok := batchURL[u]
+		if !ok || claim.key == p.Key {
+			continue
+		}
+		if found.key == "" {
+			found = claim
+		} else if found.key != claim.key {
+			return "", false
+		}
+	}
+	if found.key == "" {
+		return "", false
+	}
+	if tierOfPosting(p.Key, p.SourceHost) < tierOfPosting(found.key, found.sourceHost) {
+		return "", false
+	}
+	return found.key, true
+}
+
 // markTwins is what a record that is live and ATS-keyed does to the records
 // that repeat it: its weak twins, any non-terminal unprotected job-board record
 // sharing its identity link (markURLTwins), and, when it ranks first, its
 // cross-ATS twins become its duplicates. rank is when p was first seen (see
 // markCrossTwins).
-func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
+func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, localDupChildren map[posting.Key][]posting.Key, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
 		return 0, nil
 	}
-	n, err := markWeakTwins(ctx, l, p, idx, twinned, now)
+	n, err := markWeakTwins(ctx, l, p, idx, twinned, localDupChildren, now)
 	if err != nil {
 		return n, err
 	}
-	u, err := markURLTwins(ctx, l, p, now, idx, policy)
+	u, err := markURLTwins(ctx, l, p, now, idx, localDupChildren, policy)
 	if err != nil {
 		return n + u, err
 	}
-	m, err := markCrossTwins(ctx, l, p, rank, now, idx, policy)
+	m, err := markCrossTwins(ctx, l, p, rank, now, idx, localDupChildren, policy)
 	return n + u + m, err
 }
 
 // markWeakTwins marks live weakly keyed records that repeat the ATS posting p
 // as duplicates of it, so arrival order does not matter. A tuple is marked
 // once per board (twinned).
-func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx *ledgerIndex, twinned map[posting.Key]bool, now time.Time) (int, error) {
+func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx *ledgerIndex, twinned map[posting.Key]bool, localDupChildren map[posting.Key][]posting.Key, now time.Time) (int, error) {
 	fk, err := posting.FallbackKey(p.Company, p.Title, p.Location)
 	if err != nil || twinned[fk] {
 		return 0, nil
@@ -769,11 +861,12 @@ func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx 
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
 			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key)})
-		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
+		reparents = append(reparents, reparentEvents(l, idx, localDupChildren, k, p.Key, now, seen)...)
 	}
 	demoted := len(evs)
 	evs = append(evs, reparents...)
 	n, err := appendBatched(ctx, l, evs)
+	recordDupChildren(localDupChildren, evs[:n])
 	n = min(n, demoted)
 	if err != nil {
 		return n, err
