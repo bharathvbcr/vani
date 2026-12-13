@@ -68,6 +68,13 @@ func TestBoardPlaceFit(t *testing.T) {
 		// two were conflicts before).
 		{"parser gap: reversed order", "United States, Washington, Redmond", "Redmond, Washington, USA", false, false, placeArea},
 		{"parser gap: HQ tag", "Mountain View, California (HQ)", "Mountain View, CA", false, false, placeArea},
+		{"cross-country namesake: Dublin CA vs Dublin Ireland + SF", "Dublin, CA", "Dublin, Ireland; San Francisco, CA", false, false, placeConflict},
+		{"cross-country region: Ontario CA vs Toronto Ontario Canada + SF", "Ontario, CA", "Toronto, Ontario, Canada; San Francisco, CA", false, false, placeConflict},
+		{"cross-country namesake: Paris TX vs Paris France + Austin", "Paris, TX", "Paris, France; Austin, TX", false, false, placeConflict},
+		{"cross-country namesake: Cambridge MA vs Cambridge UK + Boston", "Cambridge, MA", "Cambridge, United Kingdom; Boston, MA", false, false, placeConflict},
+		{"cross-country namesake: Vancouver WA vs Vancouver Canada + Seattle", "Vancouver, WA", "Vancouver, BC, Canada; Seattle, WA", false, false, placeConflict},
+		{"cross-country namesake: London Ontario vs London UK + Toronto", "London, Ontario, Canada", "London, United Kingdom; Toronto, Ontario, Canada", false, false, placeConflict},
+		{"multi-location with foreign namesake and local HQ match", "Dublin, CA", "Dublin, Ireland; Dublin, CA (HQ)", false, false, placeArea},
 		{"a region that is not a country", "Ontario", "Toronto, ON, Canada", false, false, placeConflict},
 		{"only punctuation", "!!! ;;; ---", "Austin, TX", false, false, placeUnnamed},
 		{"non-UTF-8", "Aus\xfftin, \xc3TX", "Austin, TX", false, false, placeConflict},
@@ -122,6 +129,12 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"one city of several", "Austin, Texas, USA", "Austin, TX; Milpitas, CA", true, DupMethodShingleBoard},
 		{"different city", "Seattle, WA", "Austin, TX", false, ""},
 		{"parser gap (an area-text fit since stage 7)", "United States, Washington, Redmond", "Redmond, Washington, USA", true, DupMethodShingleBoard},
+		{"cross-country namesake: Dublin CA vs Dublin Ireland + SF", "Dublin, CA", "Dublin, Ireland; San Francisco, CA", false, ""},
+		{"cross-country region: Ontario CA vs Toronto Ontario Canada + SF", "Ontario, CA", "Toronto, Ontario, Canada; San Francisco, CA", false, ""},
+		{"cross-country namesake: Paris TX vs Paris France + Austin", "Paris, TX", "Paris, France; Austin, TX", false, ""},
+		{"cross-country namesake: Cambridge MA vs Cambridge UK + Boston", "Cambridge, MA", "Cambridge, United Kingdom; Boston, MA", false, ""},
+		{"cross-country namesake: Vancouver WA vs Vancouver Canada + Seattle", "Vancouver, WA", "Vancouver, BC, Canada; Seattle, WA", false, ""},
+		{"multi-location with foreign namesake and local HQ match", "Dublin, CA", "Dublin, Ireland; Dublin, CA (HQ)", true, DupMethodShingleBoard},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)

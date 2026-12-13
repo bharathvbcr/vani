@@ -603,7 +603,20 @@ func TestBoardPlaceFitWrittenAnotherWay(t *testing.T) {
 		{"New York, New York, USA", "Yorktown Heights, New York, United States", false},
 		{"London, United Kingdom", "London, Ontario, Canada", false},
 		{"Toronto, Canada", "Toronto, Ohio, USA", false},
-		{"Austin, TX; Seattle, WA", "Austin, TX", false},               // a board city the employer does not name
+		// Cross-country multi-location postings that share a country via another
+		// city must not fold distinct foreign cities through areaWrittenIn.
+		{"Dublin, CA", "Dublin, Ireland; San Francisco, CA", false},
+		{"Dublin, CA; San Francisco, CA", "Dublin, Ireland; San Francisco, CA", false},
+		{"Ontario, CA", "Toronto, Ontario, Canada; San Francisco, CA", false},
+		{"Paris, TX", "Paris, France; Austin, TX", false},
+		{"Cambridge, MA", "Cambridge, United Kingdom; Boston, MA", false},
+		{"Vancouver, WA", "Vancouver, BC, Canada; Seattle, WA", false},
+		{"London, Ontario, Canada", "London, United Kingdom; Toronto, Ontario, Canada", false},
+		// Foreign namesake skipped rather than early-conflicting so local match still fits.
+		{"Dublin, CA", "Dublin, Ireland; Dublin, CA (HQ)", true},
+		// Cross-state region text on another state's place does not match.
+		{"Austin, MN", "Dallas, TX (Austin); Minneapolis, MN", false},
+		{"Austin, TX; Seattle, WA", "Austin, TX", false}, // a board city the employer does not name
 		{"Washington, USA; Oregon, USA", "Seattle, Washington", false}, // one state of two accounted for
 		{"Washington, USA; Austin, TX", "Seattle, Washington; Austin, TX", true},
 		{"", "", true},
