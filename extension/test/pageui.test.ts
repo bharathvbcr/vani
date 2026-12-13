@@ -3,8 +3,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
-  type AvoidControl, type AvoidInput, type Box, type PanelOptions
+  boundControls, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, normalizePos, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
+  type AvoidControl, type AvoidInput, type Box, type PanelOptions, type Pos
 } from "../src/pageui";
 import { DARK_TOKENS, LIGHT_TOKENS, TOKEN_END, TOKEN_START, injectHtmlTokens } from "../src/tokens";
 
@@ -577,7 +577,7 @@ describe("keeping clear of the page's controls (decideDock)", () => {
   const nextButton = box(1100, 600, 120, 40);
 
   test("with nothing on the page the dock stays in the default corner", () => {
-    expect(placed(decideDock(base()))).toEqual({ corner: "br", side: "right", right: 16, bottom: 16 });
+    expect(placed(decideDock(base()))).toEqual({ corner: "br", side: "right", vAnchor: "bottom", right: 16, offset: 16, bottom: 16, top: 584 });
   });
 
   test("a sticky footer with Next at the bottom right: the dock sits just above the footer, on the right", () => {
@@ -974,7 +974,7 @@ describe("the kit, running", () => {
     try {
       const { ui, p, stack } = crowded(pg);
       const notice = new FakeNode("BUTTON");
-      asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!.children[0]!.append(notice); // the notices layer
+      asNode(ui.notices).append(notice); // the notices layer
       asNode(ui.root).activeElement = notice;
       pg.advance(2200);
       expect(stack.attrs.has("data-yield")).toBe(true);
@@ -1044,7 +1044,7 @@ describe("the kit, running", () => {
   test("move button cycles corners on click, maps arrow keys to corners, persists pos, and resists auto-relocation", () => {
     const pg = livePage(1280, 800);
     try {
-      const saved: Array<{ right: number; bottom: number }> = [];
+      const saved: Pos[] = [];
       const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
       const p = panel(pg.doc, opts());
       ui.dock.append(p.el);
@@ -1054,24 +1054,28 @@ describe("the kit, running", () => {
       ui.drag(p.dragHandle, p.move);
       const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
 
-      // Single-pointer clicks cycle br -> bl -> tr -> tl -> br
+      // Single-pointer clicks cycle br -> bl -> tr -> tl -> br; top corners anchor from top edge
       asNode(p.move).click();
-      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      expect(rulesText()).toContain("right: 884px; bottom: 16px; top: auto;");
       expect(stack.getAttribute("data-side")).toBe("left");
       asNode(p.move).click();
-      expect(rulesText()).toContain("right: 16px; bottom: 584px;");
+      expect(rulesText()).toContain("right: 16px; top: 16px; bottom: auto;");
       expect(stack.getAttribute("data-side")).toBeNull();
+      // Switching from bottom to top anchor suppresses transition for one frame to prevent teleporting
+      expect(stack.hasAttribute("data-no-anim")).toBe(true);
+      pg.advance(32);
+      expect(stack.hasAttribute("data-no-anim")).toBe(false);
       asNode(p.move).click();
-      expect(rulesText()).toContain("right: 884px; bottom: 584px;");
+      expect(rulesText()).toContain("right: 884px; top: 16px; bottom: auto;");
       expect(stack.getAttribute("data-side")).toBe("left");
       asNode(p.move).click();
-      expect(rulesText()).toContain("right: 16px; bottom: 16px;");
+      expect(rulesText()).toContain("right: 16px; bottom: 16px; top: auto;");
       expect(stack.getAttribute("data-side")).toBeNull();
       expect(saved).toEqual([
-        { right: 884, bottom: 16 },
-        { right: 16, bottom: 584 },
-        { right: 884, bottom: 584 },
-        { right: 16, bottom: 16 }
+        { mode: "corner", corner: "bl", side: "left", vAnchor: "bottom", right: 884, offset: 16 },
+        { mode: "corner", corner: "tr", side: "right", vAnchor: "top", right: 16, offset: 16 },
+        { mode: "corner", corner: "tl", side: "left", vAnchor: "top", right: 884, offset: 16 },
+        { mode: "corner", corner: "br", side: "right", vAnchor: "bottom", right: 16, offset: 16 }
       ]);
 
       // Arrow keys move to matching corners and prevent default page scrolling
@@ -1082,32 +1086,32 @@ describe("the kit, running", () => {
       key("Tab");
       expect(prevented).toBe(0);
       key("ArrowUp");
-      expect(rulesText()).toContain("right: 16px; bottom: 584px;");
+      expect(rulesText()).toContain("right: 16px; top: 16px; bottom: auto;");
       expect(stack.getAttribute("data-side")).toBeNull();
       key("ArrowLeft");
-      expect(rulesText()).toContain("right: 884px; bottom: 584px;");
+      expect(rulesText()).toContain("right: 884px; top: 16px; bottom: auto;");
       expect(stack.getAttribute("data-side")).toBe("left");
       key("ArrowDown");
-      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      expect(rulesText()).toContain("right: 884px; bottom: 16px; top: auto;");
       expect(stack.getAttribute("data-side")).toBe("left");
       key("ArrowRight");
-      expect(rulesText()).toContain("right: 16px; bottom: 16px;");
+      expect(rulesText()).toContain("right: 16px; bottom: 16px; top: auto;");
       expect(stack.getAttribute("data-side")).toBeNull();
       expect(prevented).toBe(4);
       expect(saved.length).toBe(8);
 
-      // Once moved by the user (dragged = true), decideDock does not move it back to another corner
+      // Once pinned by the user (mode = "corner"), decideDock does not move it back to another corner
       key("ArrowLeft");
-      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      expect(rulesText()).toContain("right: 884px; bottom: 16px; top: auto;");
       pg.advance(1000);
-      expect(rulesText()).toContain("right: 884px; bottom: 16px;");
+      expect(rulesText()).toContain("right: 884px; bottom: 16px; top: auto;");
     } finally { pg.end(); }
   });
 
   test("an arrow toward the corner the dock already holds neither moves, persists nor pins it", () => {
     const pg = livePage(1280, 800);
     try {
-      const saved: Array<{ right: number; bottom: number }> = [];
+      const saved: Pos[] = [];
       const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
       const p = panel(pg.doc, opts());
       ui.dock.append(p.el);
@@ -1129,25 +1133,25 @@ describe("the kit, running", () => {
       expect(rulesText()).toBe(before);
       // A real move still works afterwards.
       key("ArrowLeft");
-      expect(saved).toEqual([{ right: 884, bottom: 16 }]);
+      expect(saved).toEqual([{ mode: "corner", corner: "bl", side: "left", vAnchor: "bottom", right: 884, offset: 16 }]);
     } finally { pg.end(); }
   });
 
   test("move button clamps when viewport is smaller than stack, respects bar lifts, and handles defaultView === null", () => {
     // 1. defaultView === null in fakeDoc does not throw
     const { doc } = fakeDoc();
-    const savedNull: Array<{ right: number; bottom: number }> = [];
+    const savedNull: Pos[] = [];
     const uiNull = mountUi(doc, { setPos: p => { savedNull.push(p); } });
     const pNull = panel(doc, opts());
     uiNull.dock.append(pNull.el);
     uiNull.drag(pNull.dragHandle, pNull.move);
     expect(() => asNode(pNull.move).click()).not.toThrow();
-    expect(savedNull).toEqual([{ right: 0, bottom: 0 }]);
+    expect(savedNull).toEqual([{ mode: "corner", corner: "bl", side: "left", vAnchor: "bottom", right: 0, offset: 0 }]);
 
     // 2. viewport smaller than stack clamps to >= 0
     const small = livePage(300, 120);
     try {
-      const savedSmall: Array<{ right: number; bottom: number }> = [];
+      const savedSmall: Pos[] = [];
       const ui = mountUi(small.doc, { setPos: p => { savedSmall.push(p); } });
       const p = panel(small.doc, opts());
       ui.dock.append(p.el);
@@ -1156,7 +1160,7 @@ describe("the kit, running", () => {
       stack.rect = rectAt(0, 0, 380, 200);
       ui.drag(p.dragHandle, p.move);
       asNode(p.move).click();
-      expect(savedSmall).toEqual([{ right: 0, bottom: 0 }]);
+      expect(savedSmall).toEqual([{ mode: "corner", corner: "br", side: "right", vAnchor: "bottom", right: 0, offset: 0 }]);
     } finally { small.end(); }
 
     // 3. sticky footer bar lifts bottom corners
@@ -1165,7 +1169,7 @@ describe("the kit, running", () => {
       const bar = new PageEl("DIV", "", rectAt(0, 740, 1280, 60));
       (withBar.doc as unknown as Record<string, unknown>)["elementsFromPoint"] = (_x: number, y: number) => y > 700 ? [bar] : [];
       (withBar.view as unknown as Record<string, unknown>)["getComputedStyle"] = (el: unknown) => ({ position: el === bar ? "fixed" : "static" });
-      const savedBar: Array<{ right: number; bottom: number }> = [];
+      const savedBar: Pos[] = [];
       const ui = mountUi(withBar.doc, { setPos: p => { savedBar.push(p); } });
       const p = panel(withBar.doc, opts());
       ui.dock.append(p.el);
@@ -1174,7 +1178,7 @@ describe("the kit, running", () => {
       stack.rect = rectAt(884, 584, 380, 200);
       ui.drag(p.dragHandle, p.move);
       asNode(p.move).click();
-      expect(savedBar).toEqual([{ right: 884, bottom: 76 }]);
+      expect(savedBar).toEqual([{ mode: "corner", corner: "bl", side: "left", vAnchor: "bottom", right: 884, offset: 76 }]);
     } finally { withBar.end(); }
   });
 });
@@ -1636,14 +1640,23 @@ describe("computeTipPosition", () => {
 });
 
 describe("stack vertical scrolling and symmetric margins", () => {
-  test(".stack uses symmetric 16px viewport margins, vertical scrolling, and non-shrinking children", () => {
+  test(".stack uses overflow: visible and delegates vertical scrolling to .stack-scroll with shadow clearance", () => {
     const stackBlock = blockAfter(PAGE_CSS, 0, ".stack {");
     expect(stackBlock).toContain("width: min(380px, calc(100vw - 32px));");
     expect(stackBlock).toContain("max-height: calc(100vh - 32px);");
-    expect(stackBlock).toContain("overflow-y: auto;");
-    expect(stackBlock).toContain("overscroll-behavior: contain;");
+    expect(stackBlock).toContain("overflow: visible;");
+    expect(stackBlock).not.toContain("overflow-y: auto;");
     expect(stackBlock).toContain("pointer-events: none;");
-    expect(PAGE_CSS).toContain(".stack > * { pointer-events: auto; width: 100%; flex-shrink: 0; }");
+
+    const scrollBlock = blockAfter(PAGE_CSS, 0, ".stack-scroll {");
+    expect(scrollBlock).toContain("overflow-y: auto;");
+    expect(scrollBlock).toContain("overscroll-behavior: contain;");
+    expect(scrollBlock).toContain("margin: -24px -20px -24px -20px;");
+    expect(scrollBlock).toContain("padding: 24px 20px 24px 20px;");
+
+    const dockBlock = blockAfter(PAGE_CSS, 0, ".dock {");
+    expect(dockBlock).toContain("flex-shrink: 0;");
+    expect(PAGE_CSS).toContain(".stack[data-no-anim] { transition: none; }");
   });
 
   test("narrow viewports keep symmetric 16px left and right margins in decideDock", () => {
@@ -1671,7 +1684,7 @@ describe("stack vertical scrolling and symmetric margins", () => {
   test("footprint clamps overflowing cards to the visible stack rect for decideDock and moveToCorner", () => {
     const pg = livePage(1280, 500);
     try {
-      const saved: Array<{ right: number; bottom: number }> = [];
+      const saved: Pos[] = [];
       const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
       const n = notice(pg.doc, "Applied to Acme?", { label: "Yes", onClick: noop }, { label: "No", onClick: noop });
       const p = panel(pg.doc, opts());
@@ -1687,21 +1700,21 @@ describe("stack vertical scrolling and symmetric margins", () => {
 
       // Auto-placement (decideDock) keeps the 16px bottom margin instead of clamping to 0 from unclipped overflow.
       pg.advance(100);
-      expect(rulesText()).toContain("right: 16px; bottom: 16px;");
+      expect(rulesText()).toContain("right: 16px; bottom: 16px; top: auto;");
 
-      // Moving to top-right (br -> bl -> tr) keeps 16px top/bottom inset (500 - 468 - 16 = 16).
+      // Moving to top-right (br -> bl -> tr) anchors from top edge with 16px offset.
       asNode(p.move).click(); // bl
       asNode(p.move).click(); // tr
       expect(saved).toEqual([
-        { right: 884, bottom: 16 },
-        { right: 16, bottom: 16 }
+        { mode: "corner", corner: "bl", side: "left", vAnchor: "bottom", right: 884, offset: 16 },
+        { mode: "corner", corner: "tr", side: "right", vAnchor: "top", right: 16, offset: 16 }
       ]);
 
       // Even when scrolled so children extend both above and below the stack box, footprint stays clamped to 468px.
       asNode(n).rect = rectAt(884, -184, 380, 84);
       asNode(p.el).rect = rectAt(884, -92, 380, 808);
       asNode(p.move).click(); // tl
-      expect(saved[2]).toEqual({ right: 884, bottom: 16 });
+      expect(saved[2]).toEqual({ mode: "corner", corner: "tl", side: "left", vAnchor: "top", right: 884, offset: 16 });
     } finally { pg.end(); }
   });
 
@@ -1715,7 +1728,194 @@ describe("stack vertical scrolling and symmetric margins", () => {
       pg.lists.primary.push(btn("Next", 1150, 750, 100, 30));
       pg.advance(100);
       const rules = asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
-      expect(rules).toContain("right: 884px; bottom: 16px;");
+      expect(rules).toContain("right: 884px; bottom: 16px; top: auto;");
+    } finally { pg.end(); }
+  });
+});
+
+describe("anchor state machine, legacy migration, and drag clamping", () => {
+  test("normalizePos migrates legacy right/bottom positions and sanitizes malformed inputs", () => {
+    expect(normalizePos(null)).toBeNull();
+    expect(normalizePos(undefined)).toBeNull();
+    expect(normalizePos("bad")).toBeNull();
+    expect(normalizePos({})).toBeNull();
+    expect(normalizePos({ right: 42, bottom: 88 })).toEqual({
+      mode: "free", side: "right", vAnchor: "bottom", right: 42, offset: 88
+    });
+    expect(normalizePos({ right: -5, bottom: Number.NaN })).toEqual({
+      mode: "free", side: "right", vAnchor: "bottom", right: 0, offset: 16
+    });
+    expect(normalizePos({ mode: "corner", corner: "tl", side: "left", vAnchor: "top", right: 884, offset: 16 })).toEqual({
+      mode: "corner", corner: "tl", side: "left", vAnchor: "top", right: 884, offset: 16
+    });
+    expect(normalizePos({ mode: "corner", corner: "bogus", side: "left", vAnchor: "top", right: 100, offset: 20 })).toEqual({
+      mode: "corner", corner: "tl", side: "left", vAnchor: "top", right: 100, offset: 20
+    });
+    expect(normalizePos({ mode: "free", side: "left", vAnchor: "top", right: 320, offset: 24 })).toEqual({
+      mode: "free", side: "left", vAnchor: "top", right: 320, offset: 24
+    });
+  });
+
+  test("decideDock handles auto, corner, and free modes with live viewport clamping and edge anchoring", () => {
+    // 1. corner mode: pinned to tl, stays at top-left and recomputes right/offset on resize without switching corners
+    const cornerWide = decideDock({
+      viewport: { width: 1280, height: 800 },
+      size: { width: 380, height: 200 },
+      stackWidth: 380,
+      controls: [],
+      bars: [{ left: 0, top: 0, right: 1280, bottom: 56 }],
+      mode: "corner",
+      current: "tl",
+      dragged: null,
+    });
+    expect(cornerWide).toEqual({
+      action: "clear",
+      placement: { corner: "tl", side: "left", vAnchor: "top", right: 884, offset: 72, top: 72, bottom: 528 }
+    });
+
+    // Narrower viewport: corner mode keeps tl pinned at left=16px (right = 700 - 380 - 16 = 304) and top=16px
+    const cornerNarrow = decideDock({
+      viewport: { width: 700, height: 500 },
+      size: { width: 380, height: 320 },
+      stackWidth: 380,
+      controls: [],
+      bars: [],
+      mode: "corner",
+      current: "tl",
+      dragged: null,
+    });
+    expect(cornerNarrow).toEqual({
+      action: "clear",
+      placement: { corner: "tl", side: "left", vAnchor: "top", right: 304, offset: 16, top: 16, bottom: 164 }
+    });
+
+    // Primary overlap in corner mode yields without changing corners
+    const cornerYield = decideDock({
+      viewport: { width: 1280, height: 800 },
+      size: { width: 380, height: 200 },
+      stackWidth: 380,
+      controls: [{ box: { left: 40, top: 40, right: 160, bottom: 80 }, weight: PRIMARY_WEIGHT }],
+      bars: [],
+      mode: "corner",
+      current: "tl",
+      dragged: null,
+    });
+    expect(cornerYield.action).toBe("yield");
+    if (cornerYield.action === "yield") expect(cornerYield.placement?.corner).toBe("tl");
+
+    // 2. free mode: clamps off-screen offsets to live viewport bounds while preserving vAnchor
+    const freeClamped = decideDock({
+      viewport: { width: 800, height: 600 },
+      size: { width: 380, height: 240 },
+      stackWidth: 380,
+      controls: [],
+      bars: [],
+      mode: "free",
+      current: null,
+      dragged: { right: 1500, offset: 900, vAnchor: "top", side: "left" },
+    });
+    expect(freeClamped).toEqual({
+      action: "clear",
+      placement: { corner: null, side: "left", vAnchor: "top", right: 420, offset: 360, top: 360, bottom: 0 }
+    });
+  });
+
+  test("pointer drag clamps at all four viewport edges and selects the nearest vertical anchor on release", () => {
+    const pg = livePage(1280, 800);
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const d = pg.doc as unknown as Record<string, unknown>;
+    d["addEventListener"] = (t: string, fn: (ev: unknown) => void) => {
+      (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn);
+    };
+    d["removeEventListener"] = (t: string, fn: (ev: unknown) => void) => {
+      docListeners.get(t)?.delete(fn);
+    };
+    const emitDoc = (t: string, ev: unknown): void => {
+      for (const fn of [...(docListeners.get(t) ?? [])]) fn(ev);
+    };
+    try {
+      const saved: Pos[] = [];
+      const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      stack.rect = rectAt(884, 584, 380, 200);
+      ui.drag(p.dragHandle, p.move);
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      const fireHandle = (ev: unknown): void => {
+        for (const fn of asNode(p.dragHandle).listeners.get("pointerdown") ?? []) fn(ev);
+      };
+
+      // Drag far past top-left corner: clamps to maxRight = 1280 - 380 = 900, maxOffset = 800 - 200 = 600
+      fireHandle({ button: 0, clientX: 900, clientY: 600 });
+      emitDoc("pointermove", { clientX: -500, clientY: -500 });
+      expect(rulesText()).toContain("right: 900px; bottom: 600px; top: auto;");
+      // Drag far past bottom-right corner: clamps to right = 0, bottom = 0
+      emitDoc("pointermove", { clientX: 2500, clientY: 2500 });
+      expect(rulesText()).toContain("right: 0px; bottom: 0px; top: auto;");
+      // Drag into top half (top = 40px -> bottom = 560px) and release -> selects vAnchor = "top", offset = 40
+      emitDoc("pointermove", { clientX: 100, clientY: 56 });
+      emitDoc("pointerup", {});
+      expect(rulesText()).toContain("right: 816px; top: 40px; bottom: auto;");
+      expect(stack.getAttribute("data-side")).toBe("left");
+      expect(saved.at(-1)).toEqual({ mode: "free", side: "left", vAnchor: "top", right: 816, offset: 40 });
+
+      // Drag from top-anchored position into bottom half (top = 500 -> bottom = 100) and release -> selects vAnchor = "bottom", offset = 100
+      fireHandle({ button: 0, clientX: 100, clientY: 50 });
+      emitDoc("pointermove", { clientX: 700, clientY: 510 });
+      emitDoc("pointerup", {});
+      expect(rulesText()).toContain("right: 216px; bottom: 100px; top: auto;");
+      expect(stack.getAttribute("data-side")).toBeNull();
+      expect(saved.at(-1)).toEqual({ mode: "free", side: "right", vAnchor: "bottom", right: 216, offset: 100 });
+    } finally { pg.end(); }
+  });
+
+  test("mount restoration and window resize clamp legacy off-screen positions and keep top-anchored panels growing downward", () => {
+    const pg = livePage(1280, 800);
+    try {
+      // Restore an off-screen legacy { right, bottom } position
+      const ui = mountUi(pg.doc, { getPos: () => ({ right: 5000, bottom: 5000 }) });
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      asNode(p.el).rect = rectAt(0, 0, 380, 200);
+      stack.rect = rectAt(0, 0, 380, 200);
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+
+      pg.advance(100);
+      expect(rulesText()).toContain("right: 900px; bottom: 600px; top: auto;");
+
+      // Shrink viewport to 700x500 -> clamps again immediately on resize
+      (pg.root as unknown as Record<string, unknown>)["clientWidth"] = 700;
+      (pg.root as unknown as Record<string, unknown>)["clientHeight"] = 500;
+      pg.view.innerWidth = 700;
+      pg.view.innerHeight = 500;
+      for (const fn of [...(pg.listeners.get("resize") ?? [])]) fn();
+      pg.advance(SCROLL_CHECK_MS + 50);
+      expect(rulesText()).toContain("right: 320px; bottom: 300px; top: auto;");
+      ui.destroy();
+
+      // Top-anchored corner-pinned panel keeps top: 16px fixed when panel expands from 200px to 360px
+      const ui2 = mountUi(pg.doc, {
+        getPos: () => ({ mode: "corner", corner: "tl", side: "left", vAnchor: "top", right: 304, offset: 16 })
+      });
+      const p2 = panel(pg.doc, opts());
+      ui2.dock.append(p2.el);
+      const stack2 = asNode(ui2.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      asNode(p2.el).rect = rectAt(16, 16, 380, 200);
+      stack2.rect = rectAt(16, 16, 380, 200);
+      const rules2 = (): string => asNode(ui2.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      pg.advance(100);
+      expect(rules2()).toContain("right: 304px; top: 16px; bottom: auto;");
+
+      // Simulate expanding a Missed card (height grows to 360px)
+      asNode(p2.el).rect = rectAt(16, 16, 380, 360);
+      stack2.rect = rectAt(16, 16, 380, 360);
+      for (const fn of [...(pg.listeners.get("resize") ?? [])]) fn();
+      pg.advance(SCROLL_CHECK_MS + 50);
+      expect(rules2()).toContain("right: 304px; top: 16px; bottom: auto;");
+      ui2.destroy();
     } finally { pg.end(); }
   });
 });

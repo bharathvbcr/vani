@@ -787,7 +787,7 @@ async function undoLastFill(): Promise<void> {
 
 let ui: Ui | null = null;
 let panelH: PanelHandle | null = null;
-/** The dock position and the minimised state outlive the panel: closing and reopening it, or a rebuilt host, keeps both. */
+/** The edge-anchored dock position (with legacy right/bottom fallback in mountUi) and minimised state outlive the panel. */
 let savedPos: Pos | null = null;
 let savedMin = false;
 /** The owner closed the panel: scans do not bring it back until the page's route changes or Vani is asked for (popup, shortcut, Fill). */
@@ -910,7 +910,8 @@ function ensurePanel(reopen = false): void {
   extraEl = document.createElement("div");
   extraEl.className = "extra";
   extraEl.append(relEl, missedBox, scrapeBox, listWrap);
-  u.dock.append(h.el, extraEl);
+  u.dock.append(h.el);
+  u.cards.append(extraEl);
   u.drag(h.dragHandle, h.move);
   syncExtras();
   syncUndo();

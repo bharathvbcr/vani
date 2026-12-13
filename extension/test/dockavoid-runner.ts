@@ -1,7 +1,7 @@
 // In-browser checks for the dock's avoidance of the page's controls, run by opening test/dockavoid.html (a synthetic page with a
 // sticky footer holding Next at the bottom right; invented values only). The real kit, the real layout: the fake-DOM twin of the
 // placement math is pageui.test.ts. Writes PASS/FAIL lines into #results and sets document.title.
-import { mountUi, notice, panel, type PanelHandle, type Ui } from "../src/pageui";
+import { mountUi, notice, panel, section, type PanelHandle, type Pos, type Ui } from "../src/pageui";
 
 const lines: string[] = [];
 let failed = 0;
@@ -23,11 +23,22 @@ const J = (v: unknown): string => JSON.stringify(v);
 interface Rect { left: number; top: number; right: number; bottom: number }
 const rectOf = (e: Element): Rect => { const r = e.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
 const meets = (a: Rect, b: Rect): boolean => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0;
-/** What the dock covers: its notices and cards. */
+/** What the dock covers: its panel, notices and secondary cards. */
 function footprint(ui: Ui): Rect | null {
-  const rs = [...Array.from(ui.notices.children), ...Array.from(ui.dock.children)].map(rectOf).filter(r => r.right > r.left && r.bottom > r.top);
+  const rs = [...Array.from(ui.dock.children), ...Array.from(ui.notices.children), ...Array.from(ui.cards.children)].map(rectOf).filter(r => r.right > r.left && r.bottom > r.top);
   if (rs.length === 0) return null;
-  return { left: Math.min(...rs.map(r => r.left)), top: Math.min(...rs.map(r => r.top)), right: Math.max(...rs.map(r => r.right)), bottom: Math.max(...rs.map(r => r.bottom)) };
+  const sr = rectOf(stackOf(ui));
+  let left = Math.min(...rs.map(r => r.left));
+  let top = Math.min(...rs.map(r => r.top));
+  let right = Math.max(...rs.map(r => r.right));
+  let bottom = Math.max(...rs.map(r => r.bottom));
+  if (sr.right > sr.left && sr.bottom > sr.top) {
+    left = Math.max(left, sr.left);
+    top = Math.max(top, sr.top);
+    right = Math.min(right, sr.right);
+    bottom = Math.min(bottom, sr.bottom);
+  }
+  return right > left && bottom > top ? { left, top, right, bottom } : null;
 }
 /** Wait until the dock has stopped moving (its corner moves are a 0.2 s CSS transition): a rectangle read mid-flight is no placement. */
 async function stable(ui: Ui, ms = 400): Promise<void> {
@@ -193,6 +204,89 @@ async function main(): Promise<void> {
   const wide = footprint(ui2);
   check("expanded again: the full width is back", !!wide && wide.right - wide.left > 300, J(wide));
   ui2.destroy();
+
+  // --- corner-pinned top-left expansion grows downward without shifting the header, and split-scroll preserves shadows ---
+  footer()?.remove();
+  let lastSaved: Pos | null = null;
+  const ui3 = mountUi(document, { setPos: pos => { lastSaved = pos; } });
+  const p3 = panel(document, {
+    name: "Vani", portal: { text: "Greenhouse", tone: "ok" }, shortcut: "Alt+F",
+    onFill: () => {}, onSave: () => {}, onClear: () => {}, onSuggest: () => {}, onReview: () => {}, onUndo: () => {}, onClose: () => {}
+  });
+  p3.setStatus("Filled 7 of 9", "2 need you");
+  ui3.dock.append(p3.el);
+  ui3.drag(p3.dragHandle, p3.move);
+  const rules3 = (): string => ui3.root.querySelectorAll("style")[1]!.textContent ?? "";
+  // Move br -> bl -> tr -> tl (3 clicks)
+  p3.move.click();
+  p3.move.click();
+  p3.move.click();
+  await sleep(100);
+  check("corner-pinned tl: anchors from top edge", rules3().includes("top: 16px; bottom: auto;") && stackOf(ui3).getAttribute("data-side") === "left", rules3());
+  const headTopBefore = rectOf(p3.dragHandle).top;
+  const footBottomBefore = footprint(ui3)!.bottom;
+  ui3.notices.append(notice(document, "Applied to Acme?", { label: "Yes", onClick: () => {} }, { label: "No", onClick: () => {} }));
+  const missed = section(document, "Missed", 12, Array.from({ length: 12 }, (_, i) => "Required field " + (i + 1)), 12);
+  missed.setAttribute("open", "");
+  const extraWrap = document.createElement("div");
+  extraWrap.className = "extra";
+  extraWrap.append(missed);
+  ui3.cards.append(extraWrap);
+  await sleep(150);
+  const headTopAfter = rectOf(p3.dragHandle).top;
+  const footBottomAfter = footprint(ui3)!.bottom;
+  check("top-anchored expand: header top stays stationary while panel grows downward", Math.abs(headTopAfter - headTopBefore) < 1 && footBottomAfter > footBottomBefore + 50, J({ headTopBefore, headTopAfter, footBottomBefore, footBottomAfter }));
+
+  // Overflow the scroll wrapper with several extra notices and verify unclipped shadows + pinned header during scroll
+  for (let i = 0; i < 6; i++) {
+    ui3.notices.append(notice(document, "Extra notice " + (i + 1) + " with enough copy to take height.", { label: "Dismiss", onClick: () => {} }));
+  }
+  await sleep(100);
+  const stackStyle = getComputedStyle(stackOf(ui3));
+  const scrollEl = ui3.root.querySelector<HTMLElement>(".stack-scroll")!;
+  const scrollStyle = getComputedStyle(scrollEl);
+  check("split-scroll: outer .stack uses overflow: visible so card shadows are never clipped", stackStyle.overflowX === "visible" && stackStyle.overflowY === "visible", J({ x: stackStyle.overflowX, y: stackStyle.overflowY }));
+  check("split-scroll: inner .stack-scroll scrolls with >= 20px horizontal and >= 24px vertical shadow clearance",
+    scrollStyle.overflowY === "auto" && scrollEl.scrollHeight > scrollEl.clientHeight &&
+    parseFloat(scrollStyle.paddingLeft) >= 20 && parseFloat(scrollStyle.paddingRight) >= 20 &&
+    parseFloat(scrollStyle.paddingTop) >= 24 && parseFloat(scrollStyle.paddingBottom) >= 24,
+    J({ oy: scrollStyle.overflowY, sh: scrollEl.scrollHeight, ch: scrollEl.clientHeight, pl: scrollStyle.paddingLeft, pr: scrollStyle.paddingRight, pt: scrollStyle.paddingTop, pb: scrollStyle.paddingBottom }));
+  scrollEl.scrollTop = 200;
+  await sleep(50);
+  const headTopScrolled = rectOf(p3.dragHandle).top;
+  check("split-scroll: main panel header stays pinned while secondary cards scroll", scrollEl.scrollTop > 0 && Math.abs(headTopScrolled - headTopBefore) < 1, J({ scrollTop: scrollEl.scrollTop, headTopBefore, headTopScrolled }));
+
+  // --- pointer drag clamps at all four viewport edges and picks nearest vertical anchor on release ---
+  ui3.notices.replaceChildren();
+  ui3.cards.replaceChildren();
+  await sleep(50);
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
+  const startRect = rectOf(p3.dragHandle);
+  p3.dragHandle.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: startRect.left + 10, clientY: startRect.top + 10, bubbles: true }));
+  // Drag far beyond top-left
+  document.dispatchEvent(new PointerEvent("pointermove", { clientX: -2000, clientY: -2000, bubbles: true }));
+  const tlDrag = rectOf(stackOf(ui3));
+  check("pointer drag clamps at top-left viewport edges", tlDrag.left >= -0.5 && tlDrag.top >= -0.5, J(tlDrag));
+  // Drag far beyond bottom-right
+  document.dispatchEvent(new PointerEvent("pointermove", { clientX: vw + 2000, clientY: vh + 2000, bubbles: true }));
+  const brDrag = rectOf(stackOf(ui3));
+  check("pointer drag clamps at bottom-right viewport edges", brDrag.right <= vw + 0.5 && brDrag.bottom <= vh + 0.5, J({ brDrag, vw, vh }));
+  // Release in bottom half -> selects vAnchor = "bottom"
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  await sleep(50);
+  check("pointer drag release in bottom half selects bottom anchor", rules3().includes("bottom:") && rules3().includes("top: auto;") && !!lastSaved && "vAnchor" in lastSaved && lastSaved.vAnchor === "bottom", J({ rules: rules3(), lastSaved }));
+  ui3.destroy();
+
+  // --- legacy off-screen saved Pos is clamped completely on-screen on mount ---
+  const ui4 = mountUi(document, { getPos: () => ({ right: 5000, bottom: 5000 }), setPos: () => {} });
+  build(ui4, () => {});
+  const clamped = await until(() => {
+    const f = footprint(ui4);
+    return !!f && f.left >= 0 && f.top >= 0 && f.right <= document.documentElement.clientWidth && f.bottom <= document.documentElement.clientHeight;
+  });
+  check("legacy off-screen Pos restoration clamps completely on-screen", clamped, J({ f: footprint(ui4), vw: document.documentElement.clientWidth, vh: document.documentElement.clientHeight }));
+  ui4.destroy();
 }
 
 main().catch(e => { check("dock avoidance page ran to the end", false, String(e && (e as Error).stack || e)); }).finally(() => {

@@ -21,22 +21,35 @@ export const PAGE_CSS = [
   "* { box-sizing: border-box; }",
   "[hidden] { display: none !important; }",
   ".stack { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex; flex-direction: column;",
-  "  align-items: flex-end; gap: var(--s2); width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px);",
-  "  overflow-y: auto; overscroll-behavior: contain;",
+  "  align-items: stretch; gap: 0; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px);",
+  "  overflow: visible;",
   "  font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; letter-spacing: -0.005em;",
   "  color: var(--text); pointer-events: none; }",
-  ".stack > * { pointer-events: auto; width: 100%; flex-shrink: 0; }",
-  ".stack { transition: right 0.2s cubic-bezier(0.4, 0, 0.2, 1), bottom 0.2s cubic-bezier(0.4, 0, 0.2, 1); }",
+  ".stack > * { width: 100%; }",
+  ".stack { transition: right 0.2s cubic-bezier(0.4, 0, 0.2, 1), top 0.2s cubic-bezier(0.4, 0, 0.2, 1), bottom 0.2s cubic-bezier(0.4, 0, 0.2, 1); }",
   ".stack[data-drag] { transition: none; }",
-  // The dock holds the panel and its cards; a folded panel (the pill) is as wide as its header, at the stack's edge.
-  ".dock { display: flex; flex-direction: column; align-items: flex-end; }",
+  ".stack[data-no-anim] { transition: none; }",
+  // The dock holds the pinned panel; a folded panel (the pill) is as wide as its header, at the stack's edge.
+  ".dock { position: relative; z-index: 1; flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; pointer-events: none; }",
+  ".dock:empty { display: none; }",
   ".stack[data-side=\"left\"] .dock { align-items: flex-start; }",
-  ".dock > * { width: 100%; }",
+  ".dock > * { pointer-events: auto; width: 100%; }",
   ".dock > .panel[data-min], .stack[data-yield] .dock > .panel { width: auto; max-width: 100%; }",
   ".stack[data-yield] .extra, .stack[data-yield] .panel .body { display: none; }",
   ".stack[data-yield] .panel .card-head { margin-bottom: 0; }",
-  ".notices { display: flex; flex-direction: column; gap: var(--s2); }",
+  // Inner scrollable card region: negative margins + matching padding give >= 20px horizontal and 24px vertical shadow clearance.
+  ".stack-scroll { flex: 0 1 auto; min-height: 0; width: calc(100% + 40px); overflow-y: auto; overscroll-behavior: contain;",
+  "  display: flex; flex-direction: column; margin: -24px -20px -24px -20px; padding: 24px 20px 24px 20px; pointer-events: none; }",
+  ".stack-scroll::-webkit-scrollbar { width: 5px; }",
+  ".stack-scroll::-webkit-scrollbar-track { background: transparent; }",
+  ".stack-scroll::-webkit-scrollbar-thumb { background: var(--border-hover); border-radius: 9999px; }",
+  ".notices { display: flex; flex-direction: column; gap: var(--s2); pointer-events: none; }",
   ".notices:empty { display: none; }",
+  ".notices > * { pointer-events: auto; }",
+  ".dock:not(:empty) + .stack-scroll > .notices:not(:empty) { margin-top: var(--s2); }",
+  ".cards { display: flex; flex-direction: column; gap: var(--s2); pointer-events: none; }",
+  ".cards:empty { display: none; }",
+  ".cards > * { pointer-events: auto; }",
   ".overlay { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; color: var(--text); }",
   ".overlay > * { pointer-events: auto; }",
   ".card { background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3); margin-bottom: 0; box-shadow: var(--shadow); }",
@@ -214,8 +227,21 @@ export interface Box { left: number; top: number; right: number; bottom: number 
 export interface AvoidControl { box: Box; weight: number }
 export type Corner = "br" | "bl" | "tr" | "tl";
 export type Side = "left" | "right";
-/** Where the stack goes: right/bottom insets, the one coordinate system every position uses (so one transition animates them all). */
-export interface Placement { corner: Corner; side: Side; right: number; bottom: number }
+export type VAnchor = "top" | "bottom";
+export type DockMode = "auto" | "corner" | "free";
+/** Where the stack goes: right inset and vertical inset anchored from either the top or bottom viewport edge. */
+export interface Placement {
+  corner: Corner | null;
+  side: Side;
+  vAnchor: VAnchor;
+  right: number;
+  /** Distance from top edge when vAnchor === "top", or from bottom edge when vAnchor === "bottom". */
+  offset: number;
+  /** Bottom-edge inset in viewport coordinates (matches offset when vAnchor === "bottom"). */
+  bottom: number;
+  /** Top-edge inset in viewport coordinates (matches offset when vAnchor === "top"). */
+  top: number;
+}
 export interface AvoidInput {
   viewport: { width: number; height: number };
   /** What the dock covers: the union of its notices and cards (the pill when folded), not the 380 px stack around it. */
@@ -225,16 +251,18 @@ export interface AvoidInput {
   controls: readonly AvoidControl[];
   /** Rectangles of fixed or sticky elements; the wide ones that sit on the top or bottom edge are bars the dock stays clear of. */
   bars: readonly Box[];
-  /** The corner the dock is in (null before the first decision). */
+  /** Explicit placement mode; defaults to "free" when `dragged` is supplied, otherwise "auto". */
+  mode?: DockMode;
+  /** The corner the dock is in (auto mode) or pinned to (corner mode), or null before the first decision. */
   current: Corner | null;
-  /** Set when the person dragged the dock: that spot is theirs, so the answer is only to keep it or to fold the panel. */
-  dragged: { right: number; bottom: number; side: Side } | null;
+  /** Free-dragged position: supports both new vAnchor/offset and legacy bottom-only shape. */
+  dragged: { right: number; bottom?: number; offset?: number; vAnchor?: VAnchor; side: Side } | null;
 }
 export type AvoidDecision =
   | { action: "place"; placement: Placement }
-  | { action: "yield" }
-  /** Dragged, and the spot covers no primary action. */
-  | { action: "clear" }
+  | { action: "yield"; placement?: Placement }
+  /** User-placed (corner or free), and the clamped spot covers no primary action. */
+  | { action: "clear"; placement?: Placement }
   /** The input could not be used (no viewport, no size): nothing is decided, nothing changes. */
   | { action: "keep" };
 
@@ -304,11 +332,39 @@ function barLifts(vw: number, vh: number, bars: readonly Box[]): { bottom: numbe
 }
 
 function clampInset(n: number, room: number): number { return Math.min(Math.max(0, room), Math.max(0, n)); }
+function cornerSide(corner: Corner): Side { return corner === "br" || corner === "tr" ? "right" : "left"; }
+function cornerVAnchor(corner: Corner): VAnchor { return corner === "tr" || corner === "tl" ? "top" : "bottom"; }
 
-/** The rectangle the dock's content covers for a stack with these insets. */
-function contentBox(vw: number, vh: number, right: number, bottom: number, side: Side, size: { width: number; height: number }, stackWidth: number): Box {
+function buildPlacement(
+  corner: Corner | null,
+  side: Side,
+  vAnchor: VAnchor,
+  right: number,
+  offset: number,
+  roomX: number,
+  roomY: number,
+): Placement {
+  const clampedRight = Math.floor(clampInset(right, roomX));
+  const clampedOffset = Math.floor(clampInset(offset, roomY));
+  const clampedRoomY = Math.max(0, roomY);
+  const top = vAnchor === "top" ? clampedOffset : Math.floor(Math.max(0, clampedRoomY - clampedOffset));
+  const bottom = vAnchor === "bottom" ? clampedOffset : Math.floor(Math.max(0, clampedRoomY - clampedOffset));
+  return { corner, side, vAnchor, right: clampedRight, offset: clampedOffset, bottom, top };
+}
+
+/** The rectangle the dock's content covers for a stack with these edge-anchored insets. */
+function contentBox(
+  vw: number,
+  vh: number,
+  right: number,
+  vAnchor: VAnchor,
+  offset: number,
+  side: Side,
+  size: { width: number; height: number },
+  stackWidth: number,
+): Box {
   const left = side === "right" ? vw - right - size.width : vw - right - stackWidth;
-  const top = vh - bottom - size.height;
+  const top = vAnchor === "top" ? offset : vh - offset - size.height;
   return { left, top, right: left + size.width, bottom: top + size.height };
 }
 
@@ -321,23 +377,42 @@ export function decideDock(input: AvoidInput): AvoidDecision {
   const stackWidth = positive(input.stackWidth) ? input.stackWidth : size.width;
   const maxArea = vw * vh * MAX_CONTROL_SHARE;
   const controls = boundControls(Array.isArray(input.controls) ? input.controls : []).filter(c => (c.box.right - c.box.left) * (c.box.bottom - c.box.top) <= maxArea);
+  const roomX = vw - stackWidth;
+  const roomY = vh - size.height;
+  const mode: DockMode = input.mode ?? (input.dragged ? "free" : "auto");
 
-  if (input.dragged) {
+  if (mode === "free") {
     const d = input.dragged;
-    if (!Number.isFinite(d.right) || !Number.isFinite(d.bottom)) return { action: "keep" };
-    const covered = overlapOf(contentBox(vw, vh, d.right, d.bottom, d.side === "left" ? "left" : "right", size, stackWidth), controls);
-    return covered.primary > 0 ? { action: "yield" } : { action: "clear" };
+    if (!d) return { action: "keep" };
+    const vAnchor: VAnchor = d.vAnchor === "top" ? "top" : "bottom";
+    const rawOffset = d.offset !== undefined ? d.offset : d.bottom;
+    if (!Number.isFinite(d.right) || typeof rawOffset !== "number" || !Number.isFinite(rawOffset)) return { action: "keep" };
+    const clampedRight = Math.round(clampInset(d.right, roomX));
+    const side: Side = clampedRight + stackWidth / 2 > vw / 2 ? "left" : "right";
+    const placement = buildPlacement(null, side, vAnchor, d.right, rawOffset, roomX, roomY);
+    const covered = overlapOf(contentBox(vw, vh, placement.right, placement.vAnchor, placement.offset, placement.side, size, stackWidth), controls);
+    return covered.primary > 0 ? { action: "yield", placement } : { action: "clear", placement };
   }
 
   const lifts = barLifts(vw, vh, Array.isArray(input.bars) ? input.bars : []);
-  const roomX = vw - stackWidth;
-  const roomY = vh - size.height;
-  const options = CORNERS.map(corner => {
-    const side: Side = corner === "br" || corner === "tr" ? "right" : "left";
-    const bottom = corner === "br" || corner === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
+  if (mode === "corner") {
+    const corner: Corner = input.current && CORNERS.includes(input.current) ? input.current : CORNERS[0]!;
+    const side = cornerSide(corner);
+    const vAnchor = cornerVAnchor(corner);
     const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
-    const placement: Placement = { corner, side, right: clampInset(right, roomX), bottom: clampInset(bottom, roomY) };
-    return { placement, ...overlapOf(contentBox(vw, vh, placement.right, placement.bottom, side, size, stackWidth), controls) };
+    const offset = vAnchor === "bottom" ? DOCK_MARGIN + lifts.bottom : DOCK_MARGIN + lifts.top;
+    const placement = buildPlacement(corner, side, vAnchor, right, offset, roomX, roomY);
+    const covered = overlapOf(contentBox(vw, vh, placement.right, placement.vAnchor, placement.offset, placement.side, size, stackWidth), controls);
+    return covered.primary > 0 ? { action: "yield", placement } : { action: "clear", placement };
+  }
+
+  const options = CORNERS.map(corner => {
+    const side = cornerSide(corner);
+    const vAnchor = cornerVAnchor(corner);
+    const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
+    const offset = vAnchor === "bottom" ? DOCK_MARGIN + lifts.bottom : DOCK_MARGIN + lifts.top;
+    const placement = buildPlacement(corner, side, vAnchor, right, offset, roomX, roomY);
+    return { placement, ...overlapOf(contentBox(vw, vh, placement.right, placement.vAnchor, placement.offset, side, size, stackWidth), controls) };
   });
   // The dock stays where it is (the default corner at first) unless it covers a primary action: buttons and fields alone never
   // move it, so it cannot hop about while the person scrolls past them.
@@ -346,7 +421,7 @@ export function decideDock(input: AvoidInput): AvoidDecision {
   // It does: the corner that covers the least of the primary actions, then the least of everything else; the fold is for when none is clear.
   let best = options[0]!;
   for (const o of options) if (o.primary < best.primary - 1e-9 || (Math.abs(o.primary - best.primary) <= 1e-9 && o.score < best.score - 1e-9)) best = o;
-  return best.primary > 0 ? { action: "yield" } : { action: "place", placement: best.placement };
+  return best.primary > 0 ? { action: "yield", placement: here.placement } : { action: "place", placement: best.placement };
 }
 
 /** Whether a control's label reads as the one that moves the application on. */
@@ -359,20 +434,73 @@ export function isPrimaryLabel(label: string, type = "", automationId = ""): boo
 
 // ---- mount ----
 
-export interface Pos { right: number; bottom: number }
+export interface AnchoredPos {
+  mode: "corner" | "free";
+  corner?: Corner;
+  side: Side;
+  vAnchor: VAnchor;
+  right: number;
+  /** Distance from top edge when vAnchor === "top", or from bottom edge when vAnchor === "bottom". */
+  offset: number;
+}
+export interface LegacyPos { right: number; bottom: number }
+export type Pos = AnchoredPos | LegacyPos;
+
+/** Safely normalize either an anchor-structured Pos or a legacy { right, bottom } object. */
+export function normalizePos(raw: unknown): AnchoredPos | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (r.mode === "corner") {
+    const corner: Corner = typeof r.corner === "string" && (CORNERS as readonly string[]).includes(r.corner)
+      ? (r.corner as Corner)
+      : (r.vAnchor === "top" ? (r.side === "left" ? "tl" : "tr") : (r.side === "left" ? "bl" : "br"));
+    return {
+      mode: "corner",
+      corner,
+      side: cornerSide(corner),
+      vAnchor: cornerVAnchor(corner),
+      right: coord(r.right, DOCK_MARGIN),
+      offset: coord(r.offset ?? (cornerVAnchor(corner) === "top" ? r.top : r.bottom), DOCK_MARGIN),
+    };
+  }
+  if (r.mode === "free" || r.vAnchor === "top" || r.vAnchor === "bottom") {
+    const vAnchor: VAnchor = r.vAnchor === "top" ? "top" : "bottom";
+    const side: Side = r.side === "left" ? "left" : "right";
+    return {
+      mode: "free",
+      side,
+      vAnchor,
+      right: coord(r.right, DOCK_MARGIN),
+      offset: coord(r.offset ?? (vAnchor === "top" ? r.top : r.bottom), DOCK_MARGIN),
+    };
+  }
+  if ("right" in r || "bottom" in r) {
+    return {
+      mode: "free",
+      side: r.side === "left" ? "left" : "right",
+      vAnchor: "bottom",
+      right: coord(r.right, DOCK_MARGIN),
+      offset: coord(r.bottom, DOCK_MARGIN),
+    };
+  }
+  return null;
+}
+
 export interface MountOptions {
   /** The remembered dock position, or null for the default corner. */
   getPos?: () => Pos | null;
-  /** Called once when a drag ends. */
+  /** Called once when a drag or corner move ends. */
   setPos?: (p: Pos) => void;
 }
 export interface Ui {
   host: HTMLElement;
   root: ShadowRoot;
-  /** The panel goes here. */
+  /** The pinned panel goes here. */
   dock: HTMLElement;
-  /** The applied offer, the resume offer and notes stack here, above the dock; they work with no panel. */
+  /** The applied offer, the resume offer and notes stack here inside the scrollable card region; they work with no panel. */
   notices: HTMLElement;
+  /** Secondary cards (extra drawers, missed lists, questions) stack here inside the scrollable card region below notices. */
+  cards: HTMLElement;
   /** The tooltip and the resume preview. */
   overlay: HTMLElement;
   /** Visually hidden polite live region inside the closed shadow root for screen reader announcements. */
@@ -523,29 +651,53 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   css.textContent = PAGE_CSS;
   const rules = doc.createElement("style");
   const stack = make(doc, "div", "stack");
-  const notices = make(doc, "div", "notices");
   const dock = make(doc, "div", "dock");
+  const scroll = make(doc, "div", "stack-scroll");
+  const notices = make(doc, "div", "notices");
+  const cards = make(doc, "div", "cards");
   const overlay = make(doc, "div", "overlay");
   const liveRegion = make(doc, "div", "sr-only");
   liveRegion.setAttribute("role", "status");
   liveRegion.setAttribute("aria-live", "polite");
   liveRegion.setAttribute("aria-atomic", "true");
-  stack.append(notices, dock);
+  scroll.append(notices, cards);
+  stack.append(dock, scroll);
   root.append(css, rules, stack, overlay, liveRegion);
 
-  /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
-  let pos: Pos = { right: 16, bottom: 16 };
-  let tip: { x: number; y: number } | undefined;
-  const writeRules = (): void => {
-    const tipRule = tip ? " .tip { left: " + tip.x + "px; top: " + tip.y + "px; }" : "";
-    rules.textContent = ".stack { right: " + pos.right + "px; bottom: " + pos.bottom + "px; }" + tipRule;
+  /** Current placement state: auto-avoiding, corner-pinned, or free-dragged, anchored from top or bottom edge. */
+  let state: { mode: DockMode; corner: Corner | null; side: Side; vAnchor: VAnchor; right: number; offset: number } = {
+    mode: "auto",
+    corner: null,
+    side: "right",
+    vAnchor: "bottom",
+    right: DOCK_MARGIN,
+    offset: DOCK_MARGIN,
   };
-  const saved = opts.getPos?.();
-  if (saved) pos = { right: coord(saved.right, 16), bottom: coord(saved.bottom, 16) };
-  /** A position the person chose (dragged, or remembered from a drag): the kit never moves it, it only folds the panel. */
-  let dragged = !!saved;
+  let tip: { x: number; y: number } | undefined;
+  const setSide = (side: Side): void => {
+    if (side === "left") stack.setAttribute("data-side", "left");
+    else stack.removeAttribute("data-side");
+  };
+  const writeRules = (): void => {
+    const vRule = state.vAnchor === "top"
+      ? "top: " + state.offset + "px; bottom: auto;"
+      : "bottom: " + state.offset + "px; top: auto;";
+    const tipRule = tip ? " .tip { left: " + tip.x + "px; top: " + tip.y + "px; }" : "";
+    rules.textContent = ".stack { right: " + state.right + "px; " + vRule + " }" + tipRule;
+  };
+  const saved = normalizePos(opts.getPos?.());
+  if (saved) {
+    state = {
+      mode: saved.mode,
+      corner: saved.mode === "corner" ? (saved.corner ?? "br") : null,
+      side: saved.side,
+      vAnchor: saved.vAnchor,
+      right: saved.right,
+      offset: saved.offset,
+    };
+    setSide(state.side);
+  }
   let dragging = false;
-  let corner: Corner | null = null;
   let yielded = false;
   /** The person expanded a folded panel on purpose: it stays open until it covers nothing important again. */
   let held = false;
@@ -553,12 +705,9 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   let lastChange = 0;
   let destroyed = false;
   let dirty = true;
+  let noAnimFrame = 0;
   writeRules();
 
-  const setSide = (side: Side): void => {
-    if (side === "left") stack.setAttribute("data-side", "left");
-    else stack.removeAttribute("data-side");
-  };
   const panelEl = (): HTMLElement | null => dock.querySelector<HTMLElement>(".panel");
   const panelMin = (): boolean => !!panelEl()?.hasAttribute("data-min");
   const setYield = (on: boolean): void => {
@@ -582,10 +731,10 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const live = !!view && typeof view.requestAnimationFrame === "function" && typeof MutationObserver === "function" && typeof ResizeObserver === "function";
   const stops: Array<() => void> = [];
 
-  /** The union of what the dock shows: its notices and cards, clamped to the visible stack box. */
+  /** The union of what the dock shows: its panel, notices and secondary cards, clamped to the visible stack box. */
   const footprint = (): { width: number; height: number } | null => {
     let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
-    for (const el of [...Array.from(notices.children), ...Array.from(dock.children)]) {
+    for (const el of [...Array.from(dock.children), ...Array.from(notices.children), ...Array.from(cards.children)]) {
       const q = el.getBoundingClientRect();
       if (!(q.width > 0 && q.height > 0)) continue;
       l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
@@ -612,11 +761,39 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const b = dock.querySelector<HTMLElement>(".panel button[aria-expanded]");
     if (a && b && a !== b && dock.contains(a) && !a.closest(".card-head")) b.focus({ preventScroll: true });
   };
-  const applyPlacement = (p: Placement): void => {
-    corner = p.corner;
-    pos = { right: p.right, bottom: p.bottom };
+  const applyPlacement = (p: Placement, nextMode: DockMode = state.mode): void => {
+    const anchorChanged = p.vAnchor !== state.vAnchor;
+    state = {
+      mode: nextMode,
+      corner: p.corner,
+      side: p.side,
+      vAnchor: p.vAnchor,
+      right: p.right,
+      offset: p.offset,
+    };
     setSide(p.side);
-    writeRules();
+    if (anchorChanged) {
+      stack.setAttribute("data-no-anim", "");
+      writeRules();
+      void stack.getBoundingClientRect();
+      if (view && typeof view.requestAnimationFrame === "function") {
+        if (noAnimFrame) view.cancelAnimationFrame(noAnimFrame);
+        noAnimFrame = view.requestAnimationFrame(() => {
+          noAnimFrame = 0;
+          if (!destroyed) stack.removeAttribute("data-no-anim");
+        });
+      } else {
+        stack.removeAttribute("data-no-anim");
+      }
+    } else {
+      writeRules();
+    }
+  };
+  const syncClamped = (p: Placement | undefined): void => {
+    if (!p) return;
+    if (p.right !== state.right || p.offset !== state.offset || p.vAnchor !== state.vAnchor || p.side !== state.side || p.corner !== state.corner) {
+      applyPlacement(p, state.mode);
+    }
   };
 
   const check = (): void => {
@@ -631,33 +808,38 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const folded = panelMin();
     if (!yielded && !folded) full = size;
     const stackWidth = stack.getBoundingClientRect().width;
-    if (dragged) setSide(pos.right + stackWidth / 2 > vw / 2 ? "left" : "right");
     const effectiveSize = yielded && full ? full : size;
     const bars = scanBars(doc, view, host);
     let scanOpts: ScanControlsOptions;
-    if (dragged) {
+    if (state.mode !== "auto") {
       scanOpts = { primaryOnly: true };
     } else if (positive(vw) && positive(vh)) {
       const effStackWidth = positive(stackWidth) ? stackWidth : effectiveSize.width;
       const lifts = barLifts(vw, vh, bars);
       const roomX = vw - effStackWidth;
       const roomY = vh - effectiveSize.height;
-      const curCorner: Corner = corner ?? CORNERS[0]!;
-      const curSide: Side = curCorner === "br" || curCorner === "tr" ? "right" : "left";
-      const curBottom = curCorner === "br" || curCorner === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
+      const curCorner: Corner = state.corner ?? CORNERS[0]!;
+      const curSide = cornerSide(curCorner);
+      const curVAnchor = cornerVAnchor(curCorner);
       const curRight = curSide === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
-      scanOpts = { currentBox: contentBox(vw, vh, clampInset(curRight, roomX), clampInset(curBottom, roomY), curSide, effectiveSize, effStackWidth) };
+      const curOffset = curVAnchor === "bottom" ? DOCK_MARGIN + lifts.bottom : DOCK_MARGIN + lifts.top;
+      const curP = buildPlacement(curCorner, curSide, curVAnchor, curRight, curOffset, roomX, roomY);
+      scanOpts = { currentBox: contentBox(vw, vh, curP.right, curP.vAnchor, curP.offset, curP.side, effectiveSize, effStackWidth) };
     } else {
       scanOpts = {};
     }
+    const effStackWidth = positive(stackWidth) ? stackWidth : effectiveSize.width;
     const input: AvoidInput = {
       viewport: { width: vw, height: vh },
       size: effectiveSize,
       stackWidth,
       controls: scanControls(doc, view, host, scanOpts),
       bars,
-      current: corner,
-      dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
+      mode: state.mode,
+      current: state.corner,
+      dragged: state.mode === "free"
+        ? { right: state.right, offset: state.offset, vAnchor: state.vAnchor, side: state.right + effStackWidth / 2 > vw / 2 ? "left" : "right" }
+        : null
     };
     const decision = decideDock(input);
     const now = Date.now();
@@ -669,16 +851,20 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     };
     if (decision.action === "keep") return;
     if (decision.action === "clear") {
+      syncClamped(decision.placement);
       held = false;
       if (yielded && change()) setYield(false);
       return;
     }
     if (decision.action === "yield") {
+      syncClamped(decision.placement);
       // The pill is as small as the panel gets, but where it sits still matters: a pill over Next moves to a corner it clears
-      // (a dragged one stays: its spot is the person's, and the pill is the smallest footprint there is).
-      if (yielded && !dragged) {
+      // (a user-placed one stays: its spot is the person's, and the pill is the smallest footprint there is).
+      if (yielded && state.mode === "auto") {
         const pill = decideDock({ ...input, size });
-        if (pill.action === "place" && (pill.placement.corner !== corner || pill.placement.right !== pos.right || pill.placement.bottom !== pos.bottom) && change()) applyPlacement(pill.placement);
+        if (pill.action === "place" && (pill.placement.corner !== state.corner || pill.placement.right !== state.right || pill.placement.offset !== state.offset || pill.placement.vAnchor !== state.vAnchor) && change()) {
+          applyPlacement(pill.placement, "auto");
+        }
       }
       if (held || folded || yielded) return;
       // A panel being typed in keeps its focus, so it is asked again later; a button's focus moves to the header button.
@@ -689,9 +875,9 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     held = false;
     const p = decision.placement;
     if (yielded && change()) setYield(false);
-    if (p.right !== pos.right || p.bottom !== pos.bottom || p.corner !== corner) {
+    if (p.right !== state.right || p.offset !== state.offset || p.vAnchor !== state.vAnchor || p.corner !== state.corner || p.side !== state.side) {
       if (!change()) return;
-      applyPlacement(p);
+      applyPlacement(p, "auto");
     }
   };
 
@@ -749,7 +935,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
     const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (dirty && !doc.hidden && footprint()) schedule(); }, SAFETY_MS);
     stops.push(() => view.clearInterval(safety));
-    stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
+    stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (noAnimFrame) view.cancelAnimationFrame(noAnimFrame); if (trailing !== undefined) view.clearTimeout(trailing); });
     schedule();
   }
 
@@ -763,10 +949,12 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     return { win, vw, vh, stackWidth, size };
   };
   const currentCorner = (vw: number, vh: number, stackWidth: number, height: number): Corner => {
-    if (corner) return corner;
+    if (state.corner) return state.corner;
     if (vw > 0 && vh > 0) {
-      const left = pos.right + stackWidth / 2 > vw / 2;
-      const top = pos.bottom + height / 2 > vh / 2;
+      const left = state.right + stackWidth / 2 > vw / 2;
+      const top = state.vAnchor === "top"
+        ? state.offset + height / 2 < vh / 2
+        : state.offset + height / 2 > vh / 2;
       return top ? (left ? "tl" : "tr") : (left ? "bl" : "br");
     }
     return CORNERS[0]!;
@@ -775,41 +963,49 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const { win, vw, vh, stackWidth, size } = metrics();
     const bars = win && typeof doc.elementsFromPoint === "function" && typeof win.getComputedStyle === "function" ? scanBars(doc, win, host) : [];
     const lifts = barLifts(vw, vh, bars);
-    const roomX = vw - stackWidth;
+    const effW = stackWidth > 0 ? stackWidth : size.width;
+    const roomX = vw - effW;
     const roomY = vh - size.height;
-    const side: Side = target === "br" || target === "tr" ? "right" : "left";
+    const side = cornerSide(target);
+    const vAnchor = cornerVAnchor(target);
     const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
-    const bottom = target === "br" || target === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
-    applyPlacement({
-      corner: target,
-      side,
-      right: Math.round(clampInset(right, roomX)),
-      bottom: Math.round(clampInset(bottom, roomY))
-    });
-    dragged = true;
-    opts.setPos?.({ ...pos });
+    const offset = vAnchor === "bottom" ? DOCK_MARGIN + lifts.bottom : DOCK_MARGIN + lifts.top;
+    const p = buildPlacement(target, side, vAnchor, right, offset, roomX, roomY);
+    applyPlacement(p, "corner");
+    opts.setPos?.({ mode: "corner", corner: target, side: p.side, vAnchor: p.vAnchor, right: p.right, offset: p.offset });
     if (view && live) schedule();
   };
 
   const ui: Ui = {
-    host, root, dock, notices, overlay, live: liveRegion,
+    host, root, dock, notices, cards, overlay, live: liveRegion,
     announce(text) { liveRegion.textContent = clip(text); },
     drag(handle, moveBtn) {
       handle.addEventListener("pointerdown", (down: PointerEvent) => {
         if (down.button !== 0) return;
-        const win = doc.defaultView;
-        const maxX = Math.max(0, (win?.innerWidth ?? MAX_COORD) - 48);
-        const maxY = Math.max(0, (win?.innerHeight ?? MAX_COORD) - 48);
-        const start = { x: down.clientX, y: down.clientY, right: pos.right, bottom: pos.bottom };
+        const { vw, vh, stackWidth, size } = metrics();
+        const sr = stack.getBoundingClientRect();
+        const boxW = stackWidth > 0 ? stackWidth : size.width;
+        const boxH = sr.height > 0 ? sr.height : size.height;
+        const maxRight = vw > 0 ? Math.max(0, vw - boxW) : MAX_COORD;
+        const maxOffset = vh > 0 ? Math.max(0, vh - boxH) : MAX_COORD;
+        const start = {
+          x: down.clientX,
+          y: down.clientY,
+          right: state.right,
+          offset: state.offset,
+          vAnchor: state.vAnchor,
+        };
         let moved = false;
         dragging = true;
         stack.setAttribute("data-drag", "");
         const move = (e: PointerEvent): void => {
           moved = true;
-          pos = {
-            right: Math.min(maxX, coord(start.right - (e.clientX - start.x), start.right)),
-            bottom: Math.min(maxY, coord(start.bottom - (e.clientY - start.y), start.bottom))
-          };
+          const dx = e.clientX - start.x;
+          const dy = e.clientY - start.y;
+          const nextRight = Math.floor(clampInset(start.right - dx, maxRight));
+          const rawOffset = start.vAnchor === "top" ? start.offset + dy : start.offset - dy;
+          const nextOffset = Math.floor(clampInset(rawOffset, maxOffset));
+          state = { ...state, right: nextRight, offset: nextOffset };
           writeRules();
         };
         const up = (): void => {
@@ -820,12 +1016,31 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
           stack.removeAttribute("data-drag");
           // A click on the handle is not a drag: only a move makes the spot the person's own.
           if (!moved) return;
-          corner = null;
-          dragged = true;
-          const w = stack.getBoundingClientRect().width;
-          const vw = doc.documentElement?.clientWidth || win?.innerWidth || 0;
-          setSide(vw > 0 && pos.right + w / 2 > vw / 2 ? "left" : "right");
-          opts.setPos?.({ ...pos });
+          const cur = metrics();
+          const curSr = stack.getBoundingClientRect();
+          const w = cur.stackWidth > 0 ? cur.stackWidth : cur.size.width;
+          const h = curSr.height > 0 ? curSr.height : cur.size.height;
+          const roomX = cur.vw > 0 ? Math.max(0, cur.vw - w) : MAX_COORD;
+          const roomY = cur.vh > 0 ? Math.max(0, cur.vh - h) : MAX_COORD;
+          const right = Math.floor(clampInset(state.right, roomX));
+          const side: Side = cur.vw > 0 && right + w / 2 > cur.vw / 2 ? "left" : "right";
+          // Select nearest vertical anchor edge on release so future height changes grow away from that edge.
+          let vAnchor: VAnchor = state.vAnchor;
+          let offset = Math.floor(clampInset(state.offset, roomY));
+          if (cur.vh > 0) {
+            const distTop = state.vAnchor === "top" ? offset : Math.max(0, roomY - offset);
+            const distBottom = state.vAnchor === "bottom" ? offset : Math.max(0, roomY - offset);
+            if (distTop < distBottom) {
+              vAnchor = "top";
+              offset = Math.floor(clampInset(distTop, roomY));
+            } else {
+              vAnchor = "bottom";
+              offset = Math.floor(clampInset(distBottom, roomY));
+            }
+          }
+          const p = buildPlacement(null, side, vAnchor, right, offset, roomX, roomY);
+          applyPlacement(p, "free");
+          opts.setPos?.({ mode: "free", side: p.side, vAnchor: p.vAnchor, right: p.right, offset: p.offset });
           if (view && live) schedule();
         };
         doc.addEventListener("pointermove", move);
