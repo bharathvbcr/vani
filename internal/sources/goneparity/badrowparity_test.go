@@ -40,6 +40,8 @@ func badRowCases() []badRowCase {
 	av := avatureFake()
 	rp := ripplingFake()
 	tb := talentbrewFake()
+	ic := icimsFake()
+	jh := jazzhrFake()
 
 	fromFake := func(f fake, badReply func(i int) srctest.Reply) func(t *testing.T, n int, badRows map[int]bool) (sources.Source, sources.Board) {
 		return func(t *testing.T, n int, badRows map[int]bool) (sources.Source, sources.Board) {
@@ -292,6 +294,18 @@ func badRowCases() []badRowCase {
 			build: fromFake(tb, func(i int) srctest.Reply {
 				loc := fmt.Sprintf("https://jobs.intuit.com/job/mountain-view/role-%d/27595/%d", i, 102000000000+i)
 				return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"","datePosted":"not-a-date","description":"<p>d</p>","url":%q}</script></head></html>`, loc))
+			}),
+		},
+		{
+			name: "icims", ats: posting.ICIMS,
+			build: fromFake(ic, func(i int) srctest.Reply {
+				return ok(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"","description":"<p>d</p>","datePosted":"2026-12-01","hiringOrganization":{"name":"Acme"}}</script></head></html>`)
+			}),
+		},
+		{
+			name: "jazzhr", ats: posting.JazzHR,
+			build: fromFake(jh, func(i int) srctest.Reply {
+				return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"R%d","description":"<p>d</p>","datePosted":"not-a-date","hiringOrganization":{"name":"Acme"}}</script></head></html>`, i))
 			}),
 		},
 	}

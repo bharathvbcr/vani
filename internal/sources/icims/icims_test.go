@@ -231,3 +231,72 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 		t.Errorf("missing jsonld: err = %v, want ErrShape", err)
 	}
 }
+
+func TestBadRowStatsAndMissingJobPostingWithSink(t *testing.T) {
+	sm := `<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+		<url><loc>https://careers-simventions.icims.com/jobs/1/good-role/job</loc></url>
+		<url><loc>https://careers-simventions.icims.com/jobs/2/bad-role/job</loc></url>
+	</urlset>`
+
+	t.Run("bad row skipped and counted in Stats.Bad", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://careers-simventions.icims.com/robots.txt":                       okText(robotsOK),
+			"https://careers-simventions.icims.com/sitemap.xml":                      okText(sm),
+			"https://careers-simventions.icims.com/jobs/1/good-role/job?in_iframe=1": okText(detailHTML("Good Role", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX")),
+			"https://careers-simventions.icims.com/jobs/2/bad-role/job?in_iframe=1":  okText(detailHTML("", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX")),
+		})
+		var reported Stats
+		s, err := NewWith(d, Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st Stats) { reported = st },
+			Wait:   noWait,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sinkCalls, sinkCount int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, c int, _ string) {
+			sinkCalls++
+			sinkCount += c
+		})
+		got, err := s.List(ctx, board)
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(got) != 1 || got[0].Key != "ic:careers-simventions:1" {
+			t.Fatalf("got = %+v, want 1 posting for job 1", got)
+		}
+		if reported.Listed != 2 || reported.Fetched != 1 || reported.Bad != 1 {
+			t.Errorf("stats = %+v, want Listed=2 Fetched=1 Bad=1", reported)
+		}
+		if sinkCalls != 1 || sinkCount != 1 {
+			t.Errorf("sink calls=%d count=%d, want 1 and 1", sinkCalls, sinkCount)
+		}
+	})
+
+	t.Run("missing JobPosting fails board even with BadRowSink", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://careers-simventions.icims.com/robots.txt":                       okText(robotsOK),
+			"https://careers-simventions.icims.com/sitemap.xml":                      okText(sm),
+			"https://careers-simventions.icims.com/jobs/1/good-role/job?in_iframe=1": okText(detailHTML("Good Role", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX")),
+			"https://careers-simventions.icims.com/jobs/2/bad-role/job?in_iframe=1":  okText("<html><body>no jsonld</body></html>"),
+		})
+		s, err := NewWith(d, Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Wait:   noWait,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sinkCalls int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) { sinkCalls++ })
+		if _, err := s.List(ctx, board); !errors.Is(err, ErrShape) {
+			t.Fatalf("err = %v, want ErrShape", err)
+		} else if srcutil.IsBadRow(err) {
+			t.Errorf("missing JobPosting error should not be marked as bad row: %v", err)
+		}
+		if sinkCalls != 0 {
+			t.Errorf("sinkCalls = %d, want 0", sinkCalls)
+		}
+	})
+}
