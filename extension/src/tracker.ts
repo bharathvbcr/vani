@@ -16,7 +16,7 @@ import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched,
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
-import { PROMPT_POPUP, popupInput } from "./workdayprompt";
+import { PROMPT_POPUP, isPromptInput, popupInput } from "./workdayprompt";
 
 /**
  * Fewer questions than this and a page is not treated as an application form:
@@ -276,14 +276,19 @@ export function createTracker(d: TrackerDeps): Tracker {
   }
 
   const PLAIN_CONTROL = new Set(["input", "textarea", "select"]);
-  function canDeferPointerRescan(o: Element): boolean {
+  function canDeferPointerRescan(o: Element, ancestors: readonly Element[]): boolean {
     const tag = o.localName ?? "";
     if (!PLAIN_CONTROL.has(tag)) return false;
     if (typeof o.getAttribute === "function") {
       const role = o.getAttribute("role");
       if (role === "combobox" || o.getAttribute("aria-haspopup") === "listbox") return false;
+      if (o.getAttribute("data-uxi-widget-type") === "selectinput") return false;
     }
-    if (inWorkdayDate(o)) return false;
+    if (typeof o.closest === "function" && o.closest("[role=combobox], [aria-haspopup=listbox]")) return false;
+    for (const n of ancestors) {
+      if (typeof n.matches === "function" && n.matches("[role=combobox], [aria-haspopup=listbox]")) return false;
+    }
+    if (inWorkdayDate(o) || (typeof o.closest === "function" && isPromptInput(o))) return false;
     return true;
   }
 
@@ -295,7 +300,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     if (hit) return hit;
     if (!matchesFieldish(o, ancestors)) return undefined;
     if (!indexStale && missed.has(o)) return undefined;
-    if ((evType === "pointerdown" || evType === "mousedown") && canDeferPointerRescan(o)) {
+    if ((evType === "pointerdown" || evType === "mousedown") && canDeferPointerRescan(o, ancestors)) {
       scheduleIndexRefresh();
       return undefined;
     }
