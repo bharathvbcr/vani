@@ -460,10 +460,12 @@ export function scheduleJobInfoRead(
       host.cancelIdleCallback?.(id);
     };
   }
-  const id = host.setTimeout(run, 0);
+  const setT = typeof host.setTimeout === "function" ? host.setTimeout.bind(host) : globalThis.setTimeout;
+  const clearT = typeof host.clearTimeout === "function" ? host.clearTimeout.bind(host) : globalThis.clearTimeout;
+  const id = setT(run, 0);
   return () => {
     cancelled = true;
-    host.clearTimeout(id);
+    clearT(id);
   };
 }
 

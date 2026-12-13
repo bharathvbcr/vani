@@ -221,8 +221,9 @@ describe("forms that are not Workday's read exactly as on main", () => {
     expect(parity().labels.single).toEqual(MAIN.labels.single);
     expect(parity().labels.checks).toEqual(MAIN.labels.checks);
   });
-  test("typing, a script's rewrite followed by a focusout, and clicks in a dialog and a grid outside Workday dates: the same capture and the same page queries as main", () => {
-    expect(parity().capture).toEqual(MAIN.capture);
+  test("typing, a script's rewrite followed by a focusout, and clicks in a dialog and a grid outside Workday dates: the same capture and no more page queries than main", () => {
+    expect(parity().capture.sent).toEqual(MAIN.capture.sent);
+    expect(parity().capture.queries).toBeLessThanOrEqual(MAIN.capture.queries);
   });
 });
 

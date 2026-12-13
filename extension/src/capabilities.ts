@@ -89,7 +89,7 @@ export interface VaniCoreBridge {
   readTypeCity(): Promise<boolean>;
   sendReport(build: () => FillReport | null): void;
   rowsReport(trigger: Trigger, rows: FillReportRow[]): FillReport | null;
-  personalNow(): ReadonlySet<string>;
+  personalNow(): string[];
   getTracker(): Tracker;
   getReviewCommitted(): WeakSet<FieldRef>;
   // Shared busy flags between core and drafting pack

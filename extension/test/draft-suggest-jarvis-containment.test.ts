@@ -218,32 +218,32 @@ describe("scrubJobStartIdentifying trust-boundary helper", () => {
   });
 });
 
-describe("content.ts wires fail-closed Jarvis contact loading for askDraft, draftJob, and suggestAll", () => {
-  const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+describe("drafting pack wires fail-closed Jarvis contact loading for askDraft, draftJob, and suggestAll", () => {
+  const drafting = readFileSync(join(import.meta.dir, "../src/packs/drafting.ts"), "utf8");
   const slice = (start: string, end: string): string => {
-    const a = content.indexOf(start);
-    const b = content.indexOf(end, a + start.length);
+    const a = drafting.indexOf(start);
+    const b = drafting.indexOf(end, a + start.length);
     if (a < 0 || b < 0) throw new Error(`missing slice ${start} .. ${end}`);
-    return content.slice(a, b);
+    return drafting.slice(a, b);
   };
 
   test("askDraft loads Jarvis contacts, fails closed on !ok, and passes contacts to bankIdentifyingWords and draftJob", () => {
-    const fn = slice("async function askDraft(", "async function startDraft(");
+    const fn = slice("async function askDraft(", "async function draftJob(");
     expect(fn).toContain("loadContainmentContacts()");
     expect(fn).toContain("if (!loadedContacts.ok)");
-    expect(fn).toContain("bankIdentifyingWords(lastBank, contacts)");
+    expect(fn).toContain("bankIdentifyingWords(c.getLastBank(), contacts)");
     expect(fn).toContain("draftJob(question, scrubbedJob, attempt, maxWords, contacts)");
   });
 
   test("draftJob loads Jarvis contacts when not preloaded, fails closed on !ok, and passes contacts to buildDraftRequest", () => {
-    const fn = slice("async function draftJob(", "// --- suggest");
+    const fn = slice("async function draftJob(", "async function startDraft(");
     expect(fn).toContain("loadContainmentContacts()");
     expect(fn).toContain("if (!loadedContacts.ok)");
-    expect(fn).toContain("buildDraftRequest(question, job, maxWords, attempt, lastBank, contacts)");
+    expect(fn).toContain("buildDraftRequest(question, job, maxWords, attempt, c.getLastBank(), contacts)");
   });
 
   test("suggestAll loads Jarvis contacts, fails closed on !ok, and passes contacts to bankIdentifyingWords and buildSuggestRequest", () => {
-    const fn = slice("async function suggestAll(", "async function fillChoice(");
+    const fn = slice("async function suggestAll(", "async function reviewAll(");
     expect(fn).toContain("loadContainmentContacts()");
     expect(fn).toContain("if (!loadedContacts.ok)");
     expect(fn).toContain("bankIdentifyingWords(lastBank, contacts)");
