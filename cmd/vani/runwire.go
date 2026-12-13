@@ -354,6 +354,9 @@ func (w *wired) runOnce(ctx context.Context) error {
 			}
 			return w.readBoards(ctx, deps, runner.Policy, protect)
 		},
+		IdentitySweep: func(ctx context.Context) error {
+			return w.convergeExactIdentities(ctx, protect, now())
+		},
 		NearDups: func(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressNearDup})
 			_, err := w.annotateNearDups(ctx, protect, time.Now())
@@ -570,6 +573,31 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 	}
 	if rep.Expired > 0 || rep.Deferred > 0 {
 		w.warnf("scrape expiry: %d expired, %d deferred, %d protected (%d open)", rep.Expired, rep.Deferred, rep.Protected, rep.Open)
+	}
+	return nil
+}
+
+// convergeExactIdentities runs the post-reconcile exact-identity convergence
+// sweep over the ledger so open twins reopened by any lifecycle path converge
+// onto one canonical survivor before near-duplicate detection and exclusions.
+func (w *wired) convergeExactIdentities(ctx context.Context, protect func(posting.Key) bool, at time.Time) error {
+	var workedFn func(copy, survivor posting.Key) bool
+	if w.stateDir != "" {
+		w.mu.Lock()
+		labelDirs := w.cfg.EvalLabelsDirs
+		w.mu.Unlock()
+		worked := readWorkedOn(w.stateDir, w.led.All(), labelDirs)
+		if note := worked.note(); note != "" {
+			w.warnf("exact-identity sweep: %s", note)
+		}
+		workedFn = worked.protects
+	}
+	rep, err := pipeline.ConvergeExactIdentities(ctx, w.led, at, protect, workedFn)
+	if err != nil {
+		return fmt.Errorf("exact-identity sweep: %w", err)
+	}
+	if rep.Demoted > 0 || rep.Reparented > 0 {
+		w.warnf("exact-identity sweep: demoted %d, reparented %d (%d written)", rep.Demoted, rep.Reparented, rep.Written)
 	}
 	return nil
 }

@@ -83,6 +83,10 @@ type RunStages struct {
 	// and its postings are left untouched (an unread board must never count as
 	// "every posting disappeared"). Required.
 	Boards func(ctx context.Context) (BoardCounts, error)
+	// IdentitySweep converges open exact-identity twins across the ledger after
+	// board reconciliation and before near-duplicate detection and exclusions.
+	// Optional.
+	IdentitySweep func(ctx context.Context) error
 	// NearDups runs the near-duplicate stage over the ledger. Required.
 	NearDups func(ctx context.Context) error
 	// Exclusions drops the kept postings the configured exclusions now match
@@ -140,6 +144,11 @@ func Run(ctx context.Context, st RunStages) error {
 	}
 	if counts.Configured > 0 && counts.Read == 0 {
 		return ErrNoBoardRead
+	}
+	if st.IdentitySweep != nil {
+		if err := st.IdentitySweep(ctx); err != nil {
+			return err
+		}
 	}
 	if err := st.NearDups(ctx); err != nil {
 		return err

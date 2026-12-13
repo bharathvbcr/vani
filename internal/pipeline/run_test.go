@@ -64,6 +64,28 @@ func TestRunStageOrder(t *testing.T) {
 	}
 }
 
+func TestRunIdentitySweepStageOrderAndError(t *testing.T) {
+	r := &recorder{counts: BoardCounts{Configured: 1, Read: 1}, plan: AdvancePlan{Limit: 5, Workers: 1}}
+	st := r.stages()
+	st.IdentitySweep = func(context.Context) error { r.log = append(r.log, "identity_sweep"); return nil }
+	st.Exclusions = func(context.Context) error { r.log = append(r.log, "exclusions"); return nil }
+	if err := Run(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"start", "drain", "boards", "identity_sweep", "neardups", "exclusions", "logos", "plan", "warm", "deps", "advance gh:a:1", "advance gh:a:2", "advanced", "stop"}
+	if !slices.Equal(r.log, want) {
+		t.Fatalf("order\n got %v\nwant %v", r.log, want)
+	}
+
+	boom := errors.New("sweep failed")
+	r2 := &recorder{counts: BoardCounts{Configured: 1, Read: 1}, plan: AdvancePlan{Limit: 5, Workers: 1}}
+	st2 := r2.stages()
+	st2.IdentitySweep = func(context.Context) error { r2.log = append(r2.log, "identity_sweep"); return boom }
+	if err := Run(context.Background(), st2); !errors.Is(err, boom) || slices.Contains(r2.log, "neardups") || r2.log[len(r2.log)-1] != "stop" {
+		t.Fatalf("identity_sweep error: %v %v", err, r2.log)
+	}
+}
+
 // --list-only ends the run after the listing: nothing is warmed, advanced or
 // reported, and the stop still runs.
 func TestRunSkipEndsAfterTheListing(t *testing.T) {
