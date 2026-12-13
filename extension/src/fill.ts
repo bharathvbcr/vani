@@ -17,7 +17,7 @@ import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./norm
 import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
-import { hasUploadedPreview, noteVaniAttach } from "./formaudit";
+import { hasNewUploadedPreview, noteVaniAttach, snapshotUploadPreviews } from "./formaudit";
 import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
@@ -2562,12 +2562,13 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   if (el.files?.length !== 1 || !got || got.name !== name || got.size !== bytes.length) return "refused";
   const widget = uploadRoot(el);
   const before = widget ? uploadSnapshot(widget) : null;
+  const beforePreviews = !widget ? snapshotUploadPreviews(el) : null;
   fire(el, "input");
   fire(el, "change");
   const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
   if (!widget || !before) {
     await settle(el);
-    if (kept() === 0 && !hasUploadedPreview(el)) return "refused";
+    if (kept() === 0 && !hasNewUploadedPreview(el, beforePreviews ?? new Map())) return "refused";
     return "taken";
   }
   noteUploadSent(el);

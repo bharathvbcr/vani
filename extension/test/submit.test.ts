@@ -1195,6 +1195,64 @@ describe("shared readback verifier (readback.ts)", () => {
     expect(evaluateCoverGate([wrongRef], expected)).toBe("missing");
   });
 
+  test("non-Workday fileAttached, evaluateWrites, and evaluateCoverGate reject hidden or empty previews and accept visible non-empty previews", () => {
+    const expected = { name: "Cover_Letter.pdf", size: 2048 };
+    const makeNonWorkdayRef = (previews: Array<{ text: string; attrs?: Record<string, string> }>): FieldRef => {
+      const container: Record<string, unknown> = {
+        nodeType: 1,
+        localName: "div",
+        parentElement: null,
+        getAttribute: () => null,
+        querySelectorAll(sel: string) {
+          if (sel === "input[type='file']") return [el];
+          if (sel.includes(".file-name")) return nodes;
+          return [];
+        },
+      };
+      const nodes = previews.map(spec => {
+        const attrs: Record<string, string> = { class: "file-name", ...(spec.attrs ?? {}) };
+        return {
+          nodeType: 1,
+          localName: "span",
+          parentElement: container,
+          textContent: spec.text,
+          getAttribute: (k: string) => attrs[k] ?? null,
+        };
+      });
+      const el = makeEl("input", {
+        type: "file",
+        files: [],
+        parentElement: container,
+        closest: (sel: string) => (sel.includes(".file-upload") ? container : null),
+      });
+      el.setAttribute("data-vani-file", "Cover_Letter.pdf\t2048");
+      return {
+        info: baseInfo({ kind: "file", label: "Cover Letter", required: true }),
+        els: [el],
+        widget: "native",
+        manual: "",
+      };
+    };
+
+    const hiddenRef = makeNonWorkdayRef([{ text: "Cover_Letter.pdf", attrs: { hidden: "" } }]);
+    expect(fileAttached(hiddenRef.els[0]!, expected)).toBe(false);
+    expect(evaluateWrites([hiddenRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: false }]);
+    expect(evaluateCoverGate([hiddenRef], expected)).toBe("missing");
+
+    const placeholderRef = makeNonWorkdayRef([{ text: "No file chosen" }]);
+    expect(fileAttached(placeholderRef.els[0]!, expected)).toBe(false);
+    expect(evaluateWrites([placeholderRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: false }]);
+    expect(evaluateCoverGate([placeholderRef], expected)).toBe("missing");
+
+    const visibleAfterHiddenRef = makeNonWorkdayRef([
+      { text: "Stale.pdf", attrs: { style: "display: none" } },
+      { text: "Cover_Letter.pdf" },
+    ]);
+    expect(fileAttached(visibleAfterHiddenRef.els[0]!, expected)).toBe(true);
+    expect(evaluateWrites([visibleAfterHiddenRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: true }]);
+    expect(evaluateCoverGate([visibleAfterHiddenRef], expected)).toBe("attached");
+  });
+
   test("drafted select, radio group, and ARIA choice fields use readRefValue and detect silent page resets", () => {
     // 1. Native <select>
     let selectedIndex = 1;
