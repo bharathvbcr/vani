@@ -101,8 +101,16 @@ func (p Place) String() string {
 func (l Location) States() []string {
 	var out []string
 	for _, p := range l.Places {
-		if p.State != "" && !slices.Contains(out, p.State) {
-			out = append(out, p.State)
+		if p.State != "" {
+			if !slices.Contains(out, p.State) {
+				out = append(out, p.State)
+			}
+			continue
+		}
+		for _, o := range PlaceOptions(p) {
+			if o.State != "" && !slices.Contains(out, o.State) {
+				out = append(out, o.State)
+			}
 		}
 	}
 	return out
@@ -437,9 +445,13 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 		if code, ok := stateOf(parts[len(parts)-1]); ok {
 			area := strings.Join(parts[:len(parts)-1], ", ")
 			// A country written like the state ("Tbilisi, Georgia", "Berlin, DE",
-			// "Munich, Bavaria, DE"), unless the location also says US
-			// ("Berlin, DE, USA"). The city is the first part.
-			if scope != "US" && len(parts) > 1 && isCountryCity(code, parts[len(parts)-1], parts[0]) {
+			// "Munich, Bavaria, DE"), or a multi-part place ending in a colliding
+			// ISO-2 code ("Halifax, Nova Scotia, CA", "Downtown, San Jose, CA"),
+			// unless the location also says US ("Berlin, DE, USA"). Multi-part
+			// colliding codes are deferred to PlaceOptions so foreign regions and
+			// provinces are inspected before committing to a US state.
+			if scope != "US" && len(parts) > 1 && (isCountryCity(code, parts[len(parts)-1], parts[0]) ||
+				len(parts) > 2 && isCollidingCode(code, parts[len(parts)-1])) {
 				rest := append(slices.Clone(parts[1:]), region...)
 				return Place{Area: bounded(parts[0]), Region: bounded(strings.Join(rest, ", "))}, true, scope
 			}
@@ -729,6 +741,20 @@ func set(names ...string) map[string]bool {
 		m[NormArea(n)] = true
 	}
 	return m
+}
+
+// isCollidingCode reports whether a state token written as written is a
+// colliding ISO-2 country code (or "Georgia", the one colliding state name)
+// in collidingCountry. Full non-colliding state names like "California" return
+// false.
+func isCollidingCode(code, written string) bool {
+	if collidingCountry[code] == "" {
+		return false
+	}
+	if len(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(written), "."))) == 2 {
+		return true
+	}
+	return code == "GA"
 }
 
 // isCountryCity reports whether city, with the state written as written (a

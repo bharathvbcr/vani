@@ -101,11 +101,11 @@ type placeParse struct {
 
 func parsePlace(p posting.Posting) *placeParse {
 	l := location.Parse(p.Location, p.Remote)
-	keys := placeKeys(l)
 	states := make([]string, len(l.Places))
 	for i, pl := range l.Places {
 		states[i] = placeStateOf(pl)
 	}
+	keys := placeKeysWithStates(l, states)
 	return &placeParse{
 		loose:       looseLocationOf(l, keys, p.Location),
 		loc:         l,
@@ -304,7 +304,7 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 		}
 		fit := placeState
 		for i, bp := range lb.Places {
-			if inState(i) || slices.Contains(e.keys, placeKeys(location.Location{Places: []location.Place{bp}})[0]) {
+			if inState(i) || slices.Contains(e.keys, placeKey(bp, b.states[i])) {
 				continue
 			}
 			switch found, conflict := areaWrittenIn([]location.Place{bp}, b.states[i:i+1], e); {
@@ -612,8 +612,56 @@ func sharesCountry(a, b []string) bool {
 func placeKeys(l location.Location) []string {
 	ks := make([]string, 0, len(l.Places))
 	for _, pl := range l.Places {
-		ks = append(ks, location.NormArea(pl.Area)+"|"+pl.State+"|"+location.NormArea(pl.Region))
+		st := pl.State
+		if st == "" && pl.Region != "" {
+			if _, tail, ok := splitTrailingState(pl.Region); ok {
+				if resolved := placeStateOf(pl); resolved == tail {
+					st = resolved
+				}
+			}
+		}
+		ks = append(ks, placeKey(pl, st))
 	}
 	slices.Sort(ks)
 	return slices.Compact(ks)
+}
+
+func placeKeysWithStates(l location.Location, states []string) []string {
+	ks := make([]string, 0, len(l.Places))
+	for i, pl := range l.Places {
+		ks = append(ks, placeKey(pl, states[i]))
+	}
+	slices.Sort(ks)
+	return slices.Compact(ks)
+}
+
+// placeKey folds one place for looseLocation. When Parse deferred a trailing
+// colliding state code to PlaceOptions (pl.State == "" with a resolved state
+// matching the trailing part of pl.Region), fold it identically to a place
+// with Place.State set so multi-part US places keep stable deduplication keys.
+func placeKey(pl location.Place, state string) string {
+	if pl.State == "" && state != "" && pl.Region != "" {
+		if prefix, tail, ok := splitTrailingState(pl.Region); ok && tail == state {
+			area := pl.Area
+			if prefix != "" {
+				if area != "" {
+					area += ", " + prefix
+				} else {
+					area = prefix
+				}
+			}
+			return location.NormArea(area) + "|" + state + "|"
+		}
+	}
+	return location.NormArea(pl.Area) + "|" + pl.State + "|" + location.NormArea(pl.Region)
+}
+
+func splitTrailingState(region string) (prefix, code string, ok bool) {
+	tail := region
+	if i := strings.LastIndexByte(region, ','); i >= 0 {
+		prefix = strings.TrimSpace(region[:i])
+		tail = strings.TrimSpace(region[i+1:])
+	}
+	code, ok = location.StateCode(tail)
+	return prefix, code, ok
 }

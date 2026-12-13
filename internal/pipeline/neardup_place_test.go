@@ -73,6 +73,12 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"non-UTF-8", "Aus\xfftin, \xc3TX", "Austin, TX", false, false, placeConflict},
 		{"very long", long, "Austin, TX", false, false, placeEqual},
 		{"very long against another city", long, "Seattle, WA", false, false, placeConflict},
+		{"multi-part US colliding code matches explicit USA", "Downtown, San Jose, CA", "Downtown, San Jose, CA, USA", false, false, placeEqual},
+		{"multi-part US colliding code DE matches explicit USA", "Building 5, Newark, DE", "Building 5, Newark, DE, USA", false, false, placeEqual},
+		{"US state widens onto multi-part US colliding code", "California, USA", "Downtown, San Jose, CA", false, false, placeState},
+		{"foreign region colliding code fits canonical country city", "Halifax, Nova Scotia, CA", "Halifax, Canada", false, false, placeArea},
+		{"foreign region colliding code conflicts with Remote US", "Halifax, Nova Scotia, CA", "Remote - US", false, false, placeConflict},
+		{"foreign region colliding code conflicts with California", "Halifax, Nova Scotia, CA", "California, USA", false, false, placeConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := posting.Posting{Location: tc.board, Remote: tc.boardRemote}
@@ -122,6 +128,10 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"one city of several", "Austin, Texas, USA", "Austin, TX; Milpitas, CA", true, DupMethodShingleBoard},
 		{"different city", "Seattle, WA", "Austin, TX", false, ""},
 		{"parser gap (an area-text fit since stage 7)", "United States, Washington, Redmond", "Redmond, Washington, USA", true, DupMethodShingleBoard},
+		{"foreign region colliding code folds with canonical country", "Halifax, Nova Scotia, CA", "Halifax, Canada", true, DupMethodShingleBoard},
+		{"foreign region colliding code separate from Remote US", "Halifax, Nova Scotia, CA", "Remote - US", false, ""},
+		{"foreign region colliding code separate from California USA", "Halifax, Nova Scotia, CA", "California, USA", false, ""},
+		{"multi-part US colliding code equals explicit USA", "Downtown, San Jose, CA", "Downtown, San Jose, CA, USA", true, DupMethodShingle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)

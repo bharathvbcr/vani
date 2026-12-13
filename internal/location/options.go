@@ -730,9 +730,12 @@ func classifyScope(q *part, s string) {
 	}
 }
 
-// resolveCollisions turns a state written like a country ("IN", "DE",
-// "Georgia") into that country when another part is one of its cities:
-// "Pune, MH, IN", "Berlin, DE", "Tbilisi, Georgia".
+// resolveCollisions turns a state written like a country ("IN", "DE", "CA",
+// "Georgia") into that country when another part is one of its cities
+// ("Pune, MH, IN", "Berlin, DE", "Tbilisi, Georgia"), or when a non-first part
+// is one of its foreign regions, Canadian province codes, or already-classified
+// country parts ("Halifax, Nova Scotia, CA", "Halifax, NS, CA",
+// "Jaipur, Rajasthan, IN", "Dresden, Saxony, DE").
 func resolveCollisions(ps []part) {
 	for i := range ps {
 		if ps[i].kind != kindState {
@@ -742,9 +745,23 @@ func resolveCollisions(ps []part) {
 		if c == "" {
 			continue
 		}
+		usPreceded := i > 0 && (ps[i-1].kind == kindUS || (ps[i-1].kind == kindHead && ps[i-1].head == headUS))
 		for j := range ps {
+			if j == i {
+				continue
+			}
 			// "Georgia (Country)": the board says which.
-			if j != i && (isCountryCity(ps[i].state, ps[i].text, ps[j].text) || ps[i].strong && NormArea(ps[j].text) == "country") {
+			if isCountryCity(ps[i].state, ps[i].text, ps[j].text) || ps[i].strong && NormArea(ps[j].text) == "country" {
+				ps[i].kind, ps[i].country, ps[i].state = kindCountry, c, ""
+				break
+			}
+			if j == 0 || ps[i].strong || usPreceded {
+				continue
+			}
+			dotless := strings.TrimSuffix(ps[j].text, ".")
+			if foreignRegions[NormArea(ps[j].text)] == c ||
+				(c == "Canada" && canadaProvinces[dotless]) ||
+				(ps[j].kind == kindCountry && ps[j].country == c && !ps[j].note) {
 				ps[i].kind, ps[i].country, ps[i].state = kindCountry, c, ""
 				break
 			}
