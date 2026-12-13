@@ -2,12 +2,60 @@ package page
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 )
+
+// RobotsCheck is the result of checking a host's robots.txt for a path.
+type RobotsCheck struct {
+	// Allowed reports whether robots.txt permits Vani to fetch the path.
+	Allowed bool
+	// CrawlDelay is the applicable Crawl-delay duration (0 when none is set).
+	CrawlDelay time.Duration
+	// Found is true when robots.txt returned 2xx and false on a non-429 4xx.
+	Found bool
+	// Fetched is true when this call issued a network request for robots.txt
+	// rather than reading from ctx's RobotsCache.
+	Fetched bool
+}
+
+// CheckRobots reads https://host/robots.txt through d (sharing ctx's
+// RobotsCache and honoring ctx's HostThrottle), checks whether path is allowed
+// for Vani, and parses any applicable Crawl-delay. A Crawl-delay above
+// MaxInterval fails with ErrCrawlDelayTooLong.
+func CheckRobots(ctx context.Context, d egress.Doer, host, path string) (RobotsCheck, error) {
+	return checkRobots(ctx, d, host, path, robotsTimeout)
+}
+
+func checkRobots(ctx context.Context, d egress.Doer, host, path string, timeout time.Duration) (RobotsCheck, error) {
+	if path == "" {
+		path = "/"
+	}
+	body, found, fetched, err := readRobotsStatus(ctx, d, host, timeout, "whether it permits this path is unknown")
+	if err != nil {
+		return RobotsCheck{}, err
+	}
+	if !found {
+		return RobotsCheck{Allowed: true, Found: false, Fetched: fetched}, nil
+	}
+	secs, err := parseCrawlDelay(body, robotsAgent)
+	if err != nil {
+		return RobotsCheck{}, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+	}
+	if secs > MaxInterval.Seconds() {
+		return RobotsCheck{}, fmt.Errorf("page: robots.txt for %s: %w (%gs > %s)", host, ErrCrawlDelayTooLong, secs, MaxInterval)
+	}
+	return RobotsCheck{
+		Allowed:    parseAllowed(body, robotsAgent, path),
+		CrawlDelay: delayDuration(secs),
+		Found:      true,
+		Fetched:    fetched,
+	}, nil
+}
 
 // RobotsAllows reports whether the robots.txt of host permits Vani to fetch
 // path (an absolute path without a query string). It reads

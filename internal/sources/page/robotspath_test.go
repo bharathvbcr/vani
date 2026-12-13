@@ -202,3 +202,50 @@ func TestRobotsAllows429RetryAndCooldown(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckRobots(t *testing.T) {
+	t.Run("allowed with crawl-delay and cache reuse", func(t *testing.T) {
+		d := robotsReply(200, "User-agent: *\nCrawl-delay: 2.5\nDisallow: /private\nAllow: /\n")
+		cache := NewRobotsCache(16, 1<<20)
+		ctx := WithRobotsCache(context.Background(), cache)
+
+		got, err := CheckRobots(ctx, d, "x.example.com", "/public")
+		if err != nil {
+			t.Fatalf("CheckRobots: %v", err)
+		}
+		if !got.Allowed || !got.Found || !got.Fetched || got.CrawlDelay != 2500*time.Millisecond {
+			t.Fatalf("first check = %+v, want Allowed=true Found=true Fetched=true CrawlDelay=2.5s", got)
+		}
+
+		// Second call hits the cache and evaluates the disallowed path.
+		got2, err := CheckRobots(ctx, d, "x.example.com", "/private/job")
+		if err != nil {
+			t.Fatalf("second CheckRobots: %v", err)
+		}
+		if got2.Allowed || !got2.Found || got2.Fetched || got2.CrawlDelay != 2500*time.Millisecond {
+			t.Fatalf("second check = %+v, want Allowed=false Found=true Fetched=false CrawlDelay=2.5s", got2)
+		}
+		if len(d.requests()) != 1 {
+			t.Errorf("requests = %d, want 1 (cached)", len(d.requests()))
+		}
+	})
+
+	t.Run("crawl-delay over MaxInterval fails closed", func(t *testing.T) {
+		d := robotsReply(200, "User-agent: *\nCrawl-delay: 12\nAllow: /\n")
+		_, err := CheckRobots(context.Background(), d, "x.example.com", "/public")
+		if !errors.Is(err, ErrCrawlDelayTooLong) {
+			t.Fatalf("err = %v, want ErrCrawlDelayTooLong", err)
+		}
+	})
+
+	t.Run("404 is allowed with Found=false", func(t *testing.T) {
+		d := robotsReply(404, "not found")
+		got, err := CheckRobots(context.Background(), d, "x.example.com", "/public")
+		if err != nil {
+			t.Fatalf("404 CheckRobots: %v", err)
+		}
+		if !got.Allowed || got.Found || !got.Fetched || got.CrawlDelay != 0 {
+			t.Fatalf("404 check = %+v, want Allowed=true Found=false Fetched=true CrawlDelay=0", got)
+		}
+	})
+}

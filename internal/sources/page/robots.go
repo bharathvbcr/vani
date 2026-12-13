@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
@@ -79,21 +80,30 @@ func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Du
 // unknown names what the caller could not learn, for the non-2xx/4xx status
 // message.
 func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
+	body, found, _, err = readRobotsStatus(ctx, d, host, timeout, unknown)
+	return body, found, err
+}
+
+func readRobotsStatus(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, fetched bool, err error) {
 	host = strings.ToLower(host)
 	robotsURL := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
 	if err := srcutil.AdmitHost(ctx, host, http.MethodGet, robotsURL); err != nil {
-		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+		return nil, false, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 	}
 	if cache := robotsCacheFrom(ctx); cache != nil {
+		var didFetch atomic.Bool
 		body, found, err = cache.do(ctx, host, func(fetchCtx context.Context) ([]byte, bool, error) {
+			didFetch.Store(true)
 			return readRobotsUncached(fetchCtx, d, host, timeout, unknown)
 		})
+		fetched = didFetch.Load()
 		if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) && !strings.Contains(err.Error(), "page: robots.txt for ") {
-			return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+			return nil, false, fetched, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 		}
-		return body, found, err
+		return body, found, fetched, err
 	}
-	return readRobotsUncached(ctx, d, host, timeout, unknown)
+	body, found, err = readRobotsUncached(ctx, d, host, timeout, unknown)
+	return body, found, true, err
 }
 
 func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {

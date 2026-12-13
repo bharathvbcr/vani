@@ -11,7 +11,9 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func TestResolveDeterministicNoNetwork(t *testing.T) {
@@ -284,3 +286,296 @@ func ioNopCloser(s string) *stringCloser { return &stringCloser{Reader: strings.
 type stringCloser struct{ *strings.Reader }
 
 func (*stringCloser) Close() error { return nil }
+
+func TestResolveRedirectRobotsAndHopLimits(t *testing.T) {
+	t.Run("allowed same-host 302 redirect resolves board", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://apply.workable.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://apply.workable.com/j/ABC123": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"/acme-hop/j/ABC123/"}},
+			},
+			"https://apply.workable.com/acme-hop/j/ABC123/": {
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte("<html><head><title>Acme Hop</title></head></html>"),
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://apply.workable.com/j/ABC123", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.ATS != posting.Workable || res.Boards[0].Board.Token != "acme-hop" {
+			t.Fatalf("got %+v", res)
+		}
+		if res.FinalURL != "https://apply.workable.com/acme-hop/j/ABC123/" {
+			t.Errorf("FinalURL = %q", res.FinalURL)
+		}
+		// robots.txt should only be fetched once for same-host hops.
+		robotsHits := 0
+		for _, u := range d.URLs() {
+			if strings.HasSuffix(u, "/robots.txt") {
+				robotsHits++
+			}
+		}
+		if robotsHits != 1 {
+			t.Errorf("robots.txt hits = %d, want 1 (urls=%v)", robotsHits, d.URLs())
+		}
+	})
+
+	t.Run("disallowed same-host redirect fails before fetching target", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://apply.workable.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nDisallow: /private/\nAllow: /\n")},
+			"https://apply.workable.com/j/ABC123": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"/private/j/ABC123/"}},
+			},
+			"https://apply.workable.com/private/j/ABC123/": {
+				Status: 200,
+				Body:   []byte("secret"),
+			},
+		})
+		_, err := Resolve(context.Background(), d, "https://apply.workable.com/j/ABC123", Options{Active: true})
+		if !errors.Is(err, ErrRobotsDisallowed) {
+			t.Fatalf("err = %v, want ErrRobotsDisallowed", err)
+		}
+		for _, u := range d.URLs() {
+			if strings.Contains(u, "/private/") {
+				t.Errorf("fetched disallowed redirect target: %v", d.URLs())
+			}
+		}
+	})
+
+	t.Run("disallowed cross-host redirect fails before fetching target", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.example/careers": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://other.example/secret-jobs"}},
+			},
+			"https://other.example/robots.txt":  {Status: 200, Body: []byte("User-agent: *\nDisallow: /secret-jobs\n")},
+			"https://other.example/secret-jobs": {Status: 200, Body: []byte("secret")},
+		})
+		_, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if !errors.Is(err, ErrRobotsDisallowed) {
+			t.Fatalf("err = %v, want ErrRobotsDisallowed", err)
+		}
+		for _, u := range d.URLs() {
+			if u == "https://other.example/secret-jobs" {
+				t.Errorf("fetched disallowed cross-host redirect target: %v", d.URLs())
+			}
+		}
+	})
+
+	t.Run("custom doer internal redirect checked against robots.txt", func(t *testing.T) {
+		d := &customRedirectRobotsDoer{
+			robotsByHost: map[string]string{
+				"acme.example":  "User-agent: *\nAllow: /\n",
+				"other.example": "User-agent: *\nDisallow: /blocked\n",
+			},
+			finalURL: "https://other.example/blocked",
+		}
+		_, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if !errors.Is(err, ErrRobotsDisallowed) {
+			t.Fatalf("err = %v, want ErrRobotsDisallowed", err)
+		}
+	})
+
+	t.Run("redirect hop limit enforced", func(t *testing.T) {
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if strings.HasSuffix(r.URL, "/robots.txt") {
+				return srctest.Reply{Status: 404}, true
+			}
+			return srctest.Reply{
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://acme.example/loop"}},
+			}, true
+		})
+		_, err := Resolve(context.Background(), d, "https://acme.example/loop", Options{Active: true})
+		if !errors.Is(err, egress.ErrTooManyRedirects) {
+			t.Fatalf("err = %v, want egress.ErrTooManyRedirects", err)
+		}
+	})
+
+	t.Run("redirect to non-https scheme rejected", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {Status: 404},
+			"https://acme.example/careers": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"http://acme.example/careers"}},
+			},
+		})
+		_, err := Resolve(context.Background(), d, "https://acme.example/careers", Options{Active: true})
+		if !errors.Is(err, ErrInvalidURL) {
+			t.Fatalf("err = %v, want ErrInvalidURL", err)
+		}
+	})
+}
+
+type customRedirectRobotsDoer struct {
+	robotsByHost map[string]string
+	finalURL     string
+}
+
+func (c *customRedirectRobotsDoer) Do(_ context.Context, req *http.Request) (*http.Response, error) {
+	if req.URL.Path == "/robots.txt" {
+		body, ok := c.robotsByHost[req.URL.Hostname()]
+		if !ok {
+			return &http.Response{StatusCode: 404, Header: http.Header{}, Body: http.NoBody, Request: req}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: ioNopCloser(body), Request: req}, nil
+	}
+	fu, _ := url.Parse(c.finalURL)
+	reqCopy := req.Clone(req.Context())
+	reqCopy.URL = fu
+	return &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": {"text/html"}},
+		Body:       ioNopCloser("<html></html>"),
+		Request:    reqCopy,
+	}, nil
+}
+
+func TestResolveCrawlDelayWaits(t *testing.T) {
+	t.Run("waits Crawl-delay after robots.txt and between same-host hops", func(t *testing.T) {
+		var sleeps []time.Duration
+		oldSleep := resolveSleep
+		resolveSleep = func(_ context.Context, d time.Duration) error {
+			sleeps = append(sleeps, d)
+			return nil
+		}
+		t.Cleanup(func() { resolveSleep = oldSleep })
+
+		d := srctest.New(map[string]srctest.Reply{
+			"https://apply.workable.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nCrawl-delay: 2\nAllow: /\n")},
+			"https://apply.workable.com/j/ABC123": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"/acme-delay/j/ABC123/"}},
+			},
+			"https://apply.workable.com/acme-delay/j/ABC123/": {
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte("<html><head><title>Acme Delay</title></head></html>"),
+			},
+		})
+
+		res, err := Resolve(context.Background(), d, "https://apply.workable.com/j/ABC123", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(res.Boards) != 1 || res.Boards[0].Board.Token != "acme-delay" {
+			t.Fatalf("got %+v", res)
+		}
+		// Expect two 2s waits: one between /robots.txt and /j/ABC123, and one before /acme-delay/j/ABC123/.
+		if len(sleeps) != 2 || sleeps[0] != 2*time.Second || sleeps[1] != 2*time.Second {
+			t.Fatalf("sleeps = %v, want [2s 2s]", sleeps)
+		}
+	})
+
+	t.Run("context cancel interrupts real Crawl-delay sleep", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.example/robots.txt": {Status: 200, Body: []byte("User-agent: *\nCrawl-delay: 5\nAllow: /\n")},
+			"https://acme.example/careers":    {Status: 200, Body: []byte("<html></html>")},
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+		_, err := Resolve(ctx, d, "https://acme.example/careers", Options{Active: true})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		}
+		// Must not have fetched /careers after sleep was cancelled.
+		if len(d.URLs()) != 1 {
+			t.Errorf("urls = %v, want only robots.txt", d.URLs())
+		}
+	})
+}
+
+func TestResolveHostThrottleAndRobotsCache(t *testing.T) {
+	t.Run("blocked host in HostThrottle makes zero requests", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"apply.workable.com": {Runs: 3, Last: now.Add(-time.Minute)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		d := srctest.New(map[string]srctest.Reply{
+			"https://apply.workable.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://apply.workable.com/j/ABC123":   {Status: 200, Body: []byte("<html></html>")},
+		})
+		_, err := Resolve(ctx, d, "https://apply.workable.com/j/ABC123", Options{Active: true})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if len(d.URLs()) != 0 {
+			t.Errorf("blocked host received requests: %v", d.URLs())
+		}
+	})
+
+	t.Run("HTTP 429 records cooldown in HostThrottle", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), 0), th)
+
+		d := srctest.New(map[string]srctest.Reply{
+			"https://apply.workable.com/robots.txt": {Status: 404},
+			"https://apply.workable.com/j/ABC123": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"3600"}},
+			},
+		})
+		_, err := Resolve(ctx, d, "https://apply.workable.com/j/ABC123", Options{Active: true})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if _, ok := th.Cooldowns()["apply.workable.com"]; !ok {
+			t.Fatalf("HostThrottle missing apply.workable.com cooldown: %+v", th.Cooldowns())
+		}
+	})
+
+	t.Run("shared RobotsCache reused across Resolve calls", func(t *testing.T) {
+		var sleeps []time.Duration
+		oldSleep := resolveSleep
+		resolveSleep = func(_ context.Context, d time.Duration) error {
+			sleeps = append(sleeps, d)
+			return nil
+		}
+		t.Cleanup(func() { resolveSleep = oldSleep })
+
+		d := srctest.New(map[string]srctest.Reply{
+			"https://apply.workable.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nCrawl-delay: 1\nAllow: /\n")},
+			"https://apply.workable.com/j/ONE": {
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><head><link rel="canonical" href="https://apply.workable.com/acme-one/j/ONE/"></head></html>`),
+			},
+			"https://apply.workable.com/j/TWO": {
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><head><link rel="canonical" href="https://apply.workable.com/acme-two/j/TWO/"></head></html>`),
+			},
+		})
+
+		cache := page.NewRobotsCache(16, 1<<20)
+		ctx := page.WithRobotsCache(context.Background(), cache)
+
+		if _, err := Resolve(ctx, d, "https://apply.workable.com/j/ONE", Options{Active: true}); err != nil {
+			t.Fatalf("first Resolve: %v", err)
+		}
+		if _, err := Resolve(ctx, d, "https://apply.workable.com/j/TWO", Options{Active: true}); err != nil {
+			t.Fatalf("second Resolve: %v", err)
+		}
+		robotsHits := 0
+		for _, u := range d.URLs() {
+			if strings.HasSuffix(u, "/robots.txt") {
+				robotsHits++
+			}
+		}
+		if robotsHits != 1 {
+			t.Errorf("robots.txt hits = %d, want 1 across two calls (urls=%v)", robotsHits, d.URLs())
+		}
+		// Only the first call fetched robots.txt and waited before /j/ONE.
+		if len(sleeps) != 1 || sleeps[0] != time.Second {
+			t.Errorf("sleeps = %v, want [1s]", sleeps)
+		}
+	})
+}
