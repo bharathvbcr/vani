@@ -2752,9 +2752,9 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
     const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
     if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
-    let began: { ok?: boolean; code?: string; detail?: string; expires?: number } | undefined;
+    let began: { ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number } | undefined;
     try {
-      began = await send<{ ok?: boolean; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
+      began = await send<{ ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
     } catch { /* background unavailable; fall back to local guard */ }
     if (began && began.ok === false) {
       if (began.code === "unconfirmed") {
@@ -2762,10 +2762,11 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       }
       return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
     }
+    const attemptId = typeof began?.attemptId === "string" && began.attemptId.length > 0 ? began.attemptId : undefined;
 
     const releasePending = async (): Promise<void> => {
       if (began?.ok === true) {
-        try { await send({ type: "submitClear", abort: true }); } catch { /* ignore */ }
+        try { await send({ type: "submitClear", abort: true, ...(attemptId ? { attemptId } : {}) }); } catch { /* ignore */ }
       }
     };
 
@@ -2814,15 +2815,27 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     // Observe only post-click mutation deltas on the clicked submit control's document and its ancestors
     // (plus SPA route transitions), bounded by CONFIRM_WAIT_MS so the background's submitPage wait outlasts it.
     const confirmed = await observer.wait();
+    const key = applicationKey(location.href);
     if (confirmed) {
       clearSubmitUnconfirmed();
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
-      try { await send({ type: "submitConfirm", url: location.href }); } catch { /* ignore */ }
+      try {
+        await send({
+          type: "submitConfirm",
+          url: location.href,
+          ...(attemptId ? { attemptId } : {}),
+          ...(key ? { appKey: key } : {}),
+        });
+      } catch { /* ignore */ }
       if (window.top === window) void applied?.resume();
       return { sent: true };
     }
     setSubmitUnconfirmed(location.href);
-    void send({ type: "submitUnconfirmed" }).catch(() => undefined);
+    void send({
+      type: "submitUnconfirmed",
+      ...(attemptId ? { attemptId } : {}),
+      ...(key ? { appKey: key } : {}),
+    }).catch(() => undefined);
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } finally {
     observer?.stop();
@@ -2870,9 +2883,20 @@ if (!window.__vaniApply && !coveredByParent()) {
     scan,
     fill,
     submitPage: () => submitThisPage(),
-    checkConfirm: async () => ({
-      confirmed: await waitForSubmitConfirmation({ doc: document, win: window, href: () => location.href, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS }),
-    }),
+    checkConfirm: async meta => {
+      if (meta?.expectedOrigin && location.origin !== meta.expectedOrigin) {
+        return { confirmed: false, ...(meta.attemptId ? { attemptId: meta.attemptId } : {}), origin: location.origin };
+      }
+      const confirmed = await waitForSubmitConfirmation({ doc: document, win: window, href: () => location.href, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS });
+      const key = applicationKey(location.href);
+      return {
+        confirmed,
+        ...(meta?.attemptId ? { attemptId: meta.attemptId } : {}),
+        url: location.href,
+        origin: location.origin,
+        ...(key ? { appKey: key } : {}),
+      };
+    },
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
     noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); },

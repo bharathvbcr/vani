@@ -1,7 +1,7 @@
 // Submit this page is a separate action from Fill. It is off until the owner
 // turns it on, and it clicks at most one final-submit control. It does not
 // type a password, a captcha, or an agreement.
-import { isFinalSubmit } from "./applied";
+import { isFinalSubmit, postingKey } from "./applied";
 import { createSessionMapStore } from "./sessionstore";
 import { collectSameOriginDocuments, visibleText } from "./iframes";
 
@@ -20,6 +20,8 @@ export type SubmitStatus = "pending" | "unconfirmed";
 
 export interface SubmitRecord {
   status: SubmitStatus;
+  /** Unique token identifying this submit attempt (undefined only on legacy session records). */
+  attemptId?: string;
   /** The frame or page URL where the submit click was initiated. */
   url: string;
   /** The tab's top-level URL when the submit click was initiated, if known. */
@@ -28,6 +30,8 @@ export interface SubmitRecord {
   frameId?: number;
   /** The submitting frame's origin, if known. */
   origin?: string;
+  /** Normalized application identity (postingKey or pageKey) for scoping confirmation checks. */
+  appKey?: string;
   /** Epoch ms when the redirect wait window ends (strictly before `expires` so slow redirects still transition to `unconfirmed`). */
   waitUntil?: number;
   /** Epoch ms when this record expires so a restarted MV3 worker never leaves a tab locked. */
@@ -47,13 +51,29 @@ export interface SubmitTrackerDeps {
 }
 
 export type SubmitBeginReply =
-  | { ok: true }
+  | { ok: true; attemptId: string }
   | { ok: false; code: "pending" | "unconfirmed"; detail: string; expires: number }
   | { ok: false; code: "bad_request"; detail: string };
 
 export interface SubmitBeginMeta {
   frameId?: number;
   origin?: string;
+  appKey?: string;
+}
+
+export interface SubmitCasOpts {
+  attemptId?: string;
+  frameId?: number;
+}
+
+export interface SubmitUnconfirmedOpts extends SubmitCasOpts {
+  url?: string;
+  tabURL?: string;
+}
+
+export interface SubmitClearOpts extends SubmitCasOpts {
+  onlyUnconfirmed?: boolean;
+  abort?: boolean;
 }
 
 export interface SubmitTracker {
@@ -61,13 +81,25 @@ export interface SubmitTracker {
   begin(tabId: number | undefined, url: string, tabURL?: string, meta?: SubmitBeginMeta | number): Promise<SubmitBeginReply>;
   /** Current live record for `tabId`, or null when absent or expired. */
   get(tabId: number | undefined): Promise<SubmitRecord | null>;
-  /** Transition the tab's record to unconfirmed with a bounded TTL so duplicate clicks remain blocked until cleared or expired. */
-  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string, frameId?: number): Promise<void>;
-  /** Atomically clear and return the tab's live record once confirmation is detected. */
-  confirm(tabId: number | undefined): Promise<SubmitRecord | null>;
-  /** Clear any record for `tabId` (navigated to another posting, or closed the tab). With `onlyUnconfirmed`
-   *  (a field edit), a pending record is kept: an edit in one frame must not lift another frame's in-flight lock. */
-  clear(tabId: number | undefined, opts?: { onlyUnconfirmed?: boolean }): Promise<void>;
+  /** Transition a matching pending record to unconfirmed with a bounded TTL; never creates a record when absent or mismatched. */
+  markUnconfirmed(tabId: number | undefined, opts?: SubmitUnconfirmedOpts): Promise<boolean>;
+  /** Atomically clear and return the tab's live record once confirmation is detected and CAS checks pass. */
+  confirm(tabId: number | undefined, opts?: SubmitCasOpts): Promise<SubmitRecord | null>;
+  /** Clear a record for `tabId`. With `onlyUnconfirmed`, pending records are kept; with `abort`, requires matching pending attemptId and frameId. */
+  clear(tabId: number | undefined, opts?: SubmitClearOpts): Promise<boolean>;
+}
+
+let attemptSeq = 0;
+
+function generateAttemptId(t: number): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `a${t.toString(36)}-${(++attemptSeq >>> 0).toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizedAppKey(url?: string, tabURL?: string, explicit?: string): string | undefined {
+  if (typeof explicit === "string" && explicit.length > 0 && explicit.length <= 2048) return explicit;
+  return (url && postingKey(url)) || (tabURL && postingKey(tabURL)) || undefined;
 }
 
 /**
@@ -91,7 +123,9 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
         (e.status === "pending" || e.status === "unconfirmed") &&
         typeof e.url === "string" &&
         typeof e.expires === "number" &&
-        e.expires > now()
+        e.expires > now() &&
+        (e.attemptId === undefined || (typeof e.attemptId === "string" && e.attemptId.length > 0 && e.attemptId.length <= 64)) &&
+        (e.appKey === undefined || (typeof e.appKey === "string" && e.appKey.length > 0 && e.appKey.length <= 2048))
       ) {
         return e as SubmitRecord;
       }
@@ -106,6 +140,15 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
     tabId === undefined || !Number.isInteger(tabId) || tabId < 0 ? null : String(tabId);
   const validFrameId = (frameId: number | undefined): number | undefined =>
     frameId !== undefined && Number.isInteger(frameId) && frameId >= 0 ? frameId : undefined;
+  const attemptMatches = (prev: SubmitRecord, attemptId: string | undefined): boolean =>
+    prev.attemptId !== undefined ? attemptId === prev.attemptId : attemptId === undefined;
+  const frameMatches = (prev: SubmitRecord, frameId: number | undefined, strictFrame = false): boolean => {
+    const prevFid = validFrameId(prev.frameId);
+    if (prevFid === undefined) return true;
+    const reqFid = validFrameId(frameId);
+    if (reqFid === undefined) return !strictFrame;
+    return reqFid === prevFid;
+  };
 
   return {
     async begin(tabId, url, tabURL, meta) {
@@ -116,6 +159,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       const origin = typeof meta === "object" && meta !== null && typeof meta.origin === "string" && meta.origin.length > 0
         ? meta.origin
         : undefined;
+      const appKey = normalizedAppKey(url, tabURL, typeof meta === "object" && meta !== null ? meta.appKey : undefined);
       return table.withLock(async ({ read, write }) => {
         const m = await read();
         const existing = m[k];
@@ -130,17 +174,20 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
           };
         }
         const t = now();
+        const attemptId = generateAttemptId(t);
         m[k] = {
           status: "pending",
+          attemptId,
           url,
           ...(tabURL ? { tabURL } : {}),
           ...(fid !== undefined ? { frameId: fid } : {}),
           ...(origin ? { origin } : {}),
+          ...(appKey ? { appKey } : {}),
           waitUntil: t + waitMs,
           expires: t + ttlMs,
         };
         await write(m);
-        return { ok: true as const };
+        return { ok: true as const, attemptId };
       });
     },
     async get(tabId) {
@@ -148,46 +195,67 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       if (k === null) return null;
       return table.get(k);
     },
-    async markUnconfirmed(tabId, url, tabURL, frameId) {
+    async markUnconfirmed(tabId, opts) {
       const k = slot(tabId);
-      if (k === null) return;
-      await table.withLock(async ({ read, write }) => {
+      if (k === null) return false;
+      return table.withLock(async ({ read, write }) => {
         const m = await read();
         const prev = m[k];
-        const fid = validFrameId(frameId) ?? validFrameId(prev?.frameId);
+        if (!prev || prev.status !== "pending") return false;
+        if (!attemptMatches(prev, opts?.attemptId)) return false;
+        if (!frameMatches(prev, opts?.frameId)) return false;
+        const fid = validFrameId(opts?.frameId) ?? validFrameId(prev.frameId);
+        const nextUrl = opts?.url ?? prev.url;
+        const nextTabUrl = opts?.tabURL ?? prev.tabURL;
+        const appKey = prev.appKey ?? normalizedAppKey(nextUrl, nextTabUrl);
         m[k] = {
           status: "unconfirmed",
-          url: url ?? prev?.url ?? "",
-          ...(tabURL ?? prev?.tabURL ? { tabURL: tabURL ?? prev?.tabURL } : {}),
+          ...(prev.attemptId ? { attemptId: prev.attemptId } : {}),
+          url: nextUrl,
+          ...(nextTabUrl ? { tabURL: nextTabUrl } : {}),
           ...(fid !== undefined ? { frameId: fid } : {}),
-          ...(prev?.origin ? { origin: prev.origin } : {}),
+          ...(prev.origin ? { origin: prev.origin } : {}),
+          ...(appKey ? { appKey } : {}),
           expires: now() + ttlMs,
         };
         await write(m);
+        return true;
       });
     },
-    async confirm(tabId) {
+    async confirm(tabId, opts) {
       const k = slot(tabId);
       if (k === null) return null;
       return table.withLock(async ({ read, write }) => {
         const m = await read();
         const prev = m[k] ?? null;
-        if (prev) {
-          delete m[k];
-          await write(m);
-        }
+        if (!prev) return null;
+        if (!attemptMatches(prev, opts?.attemptId)) return null;
+        if (!frameMatches(prev, opts?.frameId)) return null;
+        delete m[k];
+        await write(m);
         return prev;
       });
     },
     async clear(tabId, opts) {
       const k = slot(tabId);
-      if (k === null) return;
-      await table.withLock(async ({ read, write }) => {
+      if (k === null) return false;
+      return table.withLock(async ({ read, write }) => {
         const m = await read();
-        if (k in m && !(opts?.onlyUnconfirmed && m[k]!.status === "pending")) {
+        const prev = m[k];
+        if (!prev) return false;
+        if (opts?.abort === true) {
+          if (prev.status !== "pending") return false;
+          if (!opts.attemptId || !attemptMatches(prev, opts.attemptId)) return false;
+          if (!frameMatches(prev, opts.frameId, true)) return false;
           delete m[k];
           await write(m);
+          return true;
         }
+        if (opts?.onlyUnconfirmed && prev.status === "pending") return false;
+        if (opts?.attemptId !== undefined && prev.attemptId !== opts.attemptId) return false;
+        delete m[k];
+        await write(m);
+        return true;
       });
     },
   };
@@ -657,7 +725,7 @@ export interface WaitConfirmationOptions {
 export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promise<boolean> {
   if (opts.startHref !== undefined) {
     return observeSubmitConfirmation({
-      docs: opts.roots ? collectSameOriginDocuments(opts.doc, opts.roots) : [opts.doc],
+      docs: opts.roots ? collectSameOriginDocuments(opts.doc, opts.roots, opts.win) : [opts.doc],
       win: opts.win,
       startHref: opts.startHref,
       href: opts.href,
@@ -672,7 +740,7 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
   const getHref = opts.href ?? (() => opts.win?.location?.href ?? (typeof location !== "undefined" ? location.href : ""));
 
   const check = (): boolean => {
-    const docs = collectSameOriginDocuments(opts.doc, opts.roots);
+    const docs = collectSameOriginDocuments(opts.doc, opts.roots, opts.win);
     for (const d of docs) {
       if (hasConfirmationInDom(d)) return true;
       if (d !== opts.doc) {
@@ -717,7 +785,7 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
       ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
       ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
     if (MO) {
-      for (const d of collectSameOriginDocuments(opts.doc, opts.roots)) {
+      for (const d of collectSameOriginDocuments(opts.doc, opts.roots, win)) {
         const root = d.body ?? d.documentElement ?? d;
         if (!root) continue;
         try {

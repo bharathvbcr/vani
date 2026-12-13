@@ -186,7 +186,9 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   stillFilling: r => typeof r === "object" && r !== null && "shown" in r,
   noFields: r => typeof r === "object" && r !== null && "shown" in r,
   submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "code" in r || "error" in r),
-  checkConfirm: r => typeof r === "object" && r !== null && typeof (r as { confirmed?: unknown }).confirmed === "boolean",
+  checkConfirm: r => typeof r === "object" && r !== null
+    && typeof (r as { confirmed?: unknown }).confirmed === "boolean"
+    && ((r as { attemptId?: unknown }).attemptId === undefined || typeof (r as { attemptId?: unknown }).attemptId === "string"),
   capture: isCaptureReply,
   clearMarks: () => true,
   appliedShow: r => typeof r === "object" && r !== null && "shown" in r,
@@ -311,11 +313,19 @@ export interface FrameStore {
   save(v: Record<string, TabFrames>): Promise<void>;
 }
 
+export interface FrameEntry {
+  frameId: number;
+  origin?: string;
+  url?: string;
+}
+
 export interface FrameRegistry {
   /** A content script started in this frame (at `origin`, when known). `pageURL` is the browser's frame URL. The newest MAX_FRAMES_PER_TAB frames of a tab are kept. */
   add(tabId: number, frameId: number, origin?: string, pageURL?: string): Promise<void>;
   /** The tab's frames; with `origin`, only those registered at exactly that origin. */
   list(tabId: number, origin?: string): Promise<number[]>;
+  /** Registered frames with their recorded origin and page URL, in frame order. */
+  entries(tabId: number): Promise<FrameEntry[]>;
   /** Page URLs recorded for this tab's frames, in frame order. Empty when none were recorded. */
   pages(tabId: number): Promise<string[]>;
   forget(tabId: number): Promise<void>;
@@ -381,6 +391,21 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
       if (!e) return [];
       return origin === undefined ? [...e.frames] : e.frames.filter(f => e.origins?.[String(f)] === origin);
     },
+    entries: async tabId => {
+      const k = slot(tabId);
+      if (k === null) return [];
+      const e = await table.get(k);
+      if (!e) return [];
+      return e.frames.map(frameId => {
+        const origin = e.origins?.[String(frameId)];
+        const url = e.urls?.[String(frameId)];
+        return {
+          frameId,
+          ...(typeof origin === "string" ? { origin } : {}),
+          ...(typeof url === "string" ? { url } : {}),
+        };
+      });
+    },
     pages: async tabId => {
       const k = slot(tabId);
       if (k === null) return [];
@@ -424,13 +449,28 @@ export function notAnswered(r: FanOut<unknown>): string {
   return ` ${r.failed.length} of ${r.asked} frames did not answer (${r.failed[0]!.error}${r.failed.length > 1 ? ", …" : ""}); their fields are not counted.`;
 }
 
+export interface CheckConfirmMeta {
+  attemptId?: string;
+  expectedOrigin?: string;
+  appKey?: string;
+  startUrl?: string;
+}
+
+export interface CheckConfirmReply {
+  confirmed: boolean;
+  attemptId?: string;
+  url?: string;
+  origin?: string;
+  appKey?: string;
+}
+
 export interface ContentHandlers {
   scan(): Promise<ScanReply>;
   fill(overwrite?: boolean, typeahead?: boolean, reopen?: boolean): Promise<FillReply>;
   /** Say in this frame's panel that the tab-wide fill found no form field anywhere, and report it once. Only the top frame is asked. */
   noFields?(): void;
   submitPage?(): Promise<unknown> | unknown;
-  checkConfirm?(): Promise<{ confirmed: boolean }> | { confirmed: boolean };
+  checkConfirm?(meta?: CheckConfirmMeta): Promise<CheckConfirmReply> | CheckConfirmReply;
   capture(): Promise<CaptureReply>;
   clearMarks?(): void | Promise<void>;
   /** Show a pending Applied question; only the top frame has one (null in a sub-frame). */
@@ -544,8 +584,9 @@ export function contentListener(h: ContentHandlers): Listener {
       return true;
     }
     if (msg.type === "checkConfirm") {
-      void Promise.resolve().then(() => h.checkConfirm?.() ?? { confirmed: false })
-        .then(sendResponse, () => sendResponse({ confirmed: false }));
+      const fallback: CheckConfirmReply = { confirmed: false, ...(msg.attemptId ? { attemptId: msg.attemptId } : {}) };
+      void Promise.resolve().then(() => h.checkConfirm?.(msg) ?? fallback)
+        .then(sendResponse, () => sendResponse(fallback));
       return true;
     }
     if (msg.type === "fill") {

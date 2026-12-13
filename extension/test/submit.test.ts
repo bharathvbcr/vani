@@ -33,6 +33,7 @@ import {
   fileAttached,
   noteDraftUserEdit,
 } from "../src/readback";
+import { checkToBackground, checkToContent } from "../src/messages";
 import { draftOffer } from "../src/suggest";
 import { emptyBank, type FieldInfo } from "../src/types";
 import { createFakePage } from "./fakepage";
@@ -110,7 +111,10 @@ describe("createSubmitTracker", () => {
     };
     const t1 = createSubmitTracker({ now: () => clock, store });
 
-    expect(await t1.begin(5, "https://a.example/apply", "https://a.example/job/1")).toEqual({ ok: true });
+    const b1 = await t1.begin(5, "https://a.example/apply", "https://a.example/job/1");
+    expect(b1.ok).toBe(true);
+    const id1 = b1.ok ? b1.attemptId : "";
+    expect(id1.length).toBeGreaterThan(0);
     // Duplicate click while pending is blocked with code "pending" and its expiry timestamp.
     const dup = await t1.begin(5, "https://a.example/apply");
     expect(dup.ok).toBe(false);
@@ -123,16 +127,21 @@ describe("createSubmitTracker", () => {
     const t2 = createSubmitTracker({ now: () => clock, store });
     const rec = await t2.get(5);
     expect(rec?.status).toBe("pending");
+    expect(rec?.attemptId).toBe(id1);
     expect(rec?.url).toBe("https://a.example/apply");
+    expect(rec?.appKey).toBe("https://a.example/apply");
 
-    // Confirmation atomically clears and returns the record.
-    const confirmed = await t2.confirm(5);
+    // Confirmation atomically clears and returns the record when attemptId matches.
+    const confirmed = await t2.confirm(5, { attemptId: id1 });
     expect(confirmed?.url).toBe("https://a.example/apply");
     expect(await t2.get(5)).toBeNull();
 
     // Unconfirmed blocks duplicate clicks with code "unconfirmed" and expires until cleared or TTL expires.
-    expect(await t2.begin(5, "https://a.example/apply")).toEqual({ ok: true });
-    await t2.markUnconfirmed(5);
+    const b2 = await t2.begin(5, "https://a.example/apply");
+    expect(b2.ok).toBe(true);
+    const id2 = b2.ok ? b2.attemptId : "";
+    expect(id2).not.toBe(id1);
+    expect(await t2.markUnconfirmed(5, { attemptId: id2 })).toBe(true);
     const unconf = await t2.begin(5, "https://a.example/apply");
     expect(unconf.ok).toBe(false);
     if (!unconf.ok && unconf.code !== "bad_request") {
@@ -144,7 +153,7 @@ describe("createSubmitTracker", () => {
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const t3 = createSubmitTracker({ now: () => clock, store });
     expect(await t3.get(5)).toBeNull();
-    expect(await t3.begin(5, "https://a.example/apply")).toEqual({ ok: true });
+    expect((await t3.begin(5, "https://a.example/apply")).ok).toBe(true);
     await t3.clear(5);
     expect(await t3.get(5)).toBeNull();
   });
@@ -166,9 +175,11 @@ describe("createSubmitTracker", () => {
   test("writing 32 newer unconfirmed records does not evict an active pending record", async () => {
     let clock = 10_000;
     const t = createSubmitTracker({ now: () => ++clock });
-    expect(await t.begin(1, "https://a.example/pending")).toEqual({ ok: true });
+    expect((await t.begin(1, "https://a.example/pending")).ok).toBe(true);
     for (let i = 2; i <= MAX_SUBMIT_RECORDS + 1; i++) {
-      await t.markUnconfirmed(i, `https://a.example/u/${i}`);
+      const b = await t.begin(i, `https://a.example/u/${i}`);
+      expect(b.ok).toBe(true);
+      expect(await t.markUnconfirmed(i, { attemptId: b.ok ? b.attemptId : undefined })).toBe(true);
     }
     const pendingRec = await t.get(1);
     expect(pendingRec?.status).toBe("pending");
@@ -183,16 +194,17 @@ describe("createSubmitTracker review fixes (#195)", () => {
   test("a field-edit clear keeps a pending record but lifts an unconfirmed one", async () => {
     let clock = 1000;
     const t = createSubmitTracker({ now: () => clock });
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    const b1 = await t.begin(7, "https://a.example/apply");
+    expect(b1.ok).toBe(true);
     await t.clear(7, { onlyUnconfirmed: true });
     expect((await t.get(7))?.status).toBe("pending");
     expect((await t.begin(7, "https://a.example/apply")).ok).toBe(false);
-    await t.markUnconfirmed(7);
+    expect(await t.markUnconfirmed(7, { attemptId: b1.ok ? b1.attemptId : undefined })).toBe(true);
     await t.clear(7, { onlyUnconfirmed: true });
     expect(await t.get(7)).toBeNull();
     clock += 1;
     // A navigation or tab close still clears a pending record.
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    expect((await t.begin(7, "https://a.example/apply")).ok).toBe(true);
     await t.clear(7);
     expect(await t.get(7)).toBeNull();
   });
@@ -205,18 +217,19 @@ describe("createSubmitTracker review fixes (#195)", () => {
       save: async v => { if (failSave) throw new Error("quota"); persisted = structuredClone(v); },
     };
     const t = createSubmitTracker({ now: () => 1000, store });
-    expect(await t.begin(3, "https://a.example/apply")).toEqual({ ok: true });
+    const b = await t.begin(3, "https://a.example/apply");
+    expect(b.ok).toBe(true);
     // The store never saw the record, but the worker must not admit a second submit.
     expect((await t.begin(3, "https://a.example/apply")).ok).toBe(false);
     failSave = false;
-    await t.markUnconfirmed(3);
+    expect(await t.markUnconfirmed(3, { attemptId: b.ok ? b.attemptId : undefined })).toBe(true);
     expect(persisted["3"]?.status).toBe("unconfirmed");
   });
 
   test("stores optional frameId and origin and reads legacy SubmitRecords without them", async () => {
     const clock = 10_000;
     let persisted: Record<string, SubmitRecord> = {
-      // Legacy session record written before frameId/origin existed.
+      // Legacy session record written before frameId/origin/attemptId existed.
       "11": {
         status: "pending",
         url: "https://legacy.example/apply",
@@ -237,29 +250,38 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(legacy?.frameId).toBeUndefined();
     expect(legacy?.origin).toBeUndefined();
 
-    // New record stores frameId and origin and preserves them across markUnconfirmed.
-    expect(await t.begin(12, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", {
+    // New record stores attemptId, frameId, origin, and appKey and preserves them across markUnconfirmed.
+    const b12 = await t.begin(12, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", {
       frameId: 4,
       origin: "https://embed.ats.example",
-    })).toEqual({ ok: true });
+    });
+    expect(b12.ok).toBe(true);
+    const id12 = b12.ok ? b12.attemptId : "";
     const live = await t.get(12);
+    expect(live?.attemptId).toBe(id12);
     expect(live?.frameId).toBe(4);
     expect(live?.origin).toBe("https://embed.ats.example");
+    expect(live?.appKey).toBe("https://embed.ats.example/apply");
 
-    await t.markUnconfirmed(12);
+    expect(await t.markUnconfirmed(12, { attemptId: id12, frameId: 4 })).toBe(true);
     const unconfirmed = await t.get(12);
     expect(unconfirmed?.status).toBe("unconfirmed");
+    expect(unconfirmed?.attemptId).toBe(id12);
     expect(unconfirmed?.frameId).toBe(4);
     expect(unconfirmed?.origin).toBe("https://embed.ats.example");
+    expect(unconfirmed?.appKey).toBe("https://embed.ats.example/apply");
   });
 
   test("separates redirect waitUntil from lock expires and records submitting frameId", async () => {
     let clock = 50_000;
     const t = createSubmitTracker({ now: () => clock });
     expect(SUBMIT_REDIRECT_WAIT_MS).toBeLessThan(SUBMIT_PENDING_TTL_MS);
-    expect(await t.begin(9, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", 4)).toEqual({ ok: true });
+    const b9 = await t.begin(9, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", 4);
+    expect(b9.ok).toBe(true);
+    const id9 = b9.ok ? b9.attemptId : "";
     const rec = await t.get(9);
     expect(rec?.status).toBe("pending");
+    expect(rec?.attemptId).toBe(id9);
     expect(rec?.frameId).toBe(4);
     expect(rec?.waitUntil).toBe(clock + SUBMIT_REDIRECT_WAIT_MS);
     expect(rec?.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
@@ -271,12 +293,74 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(stillLive?.frameId).toBe(4);
 
     // Transitioning to unconfirmed grants a fresh lock TTL and preserves frameId.
-    await t.markUnconfirmed(9);
+    expect(await t.markUnconfirmed(9, { attemptId: id9, frameId: 4 })).toBe(true);
     const unconfirmed = await t.get(9);
     expect(unconfirmed?.status).toBe("unconfirmed");
     expect(unconfirmed?.frameId).toBe(4);
     expect(unconfirmed?.waitUntil).toBeUndefined();
     expect(unconfirmed?.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
+  });
+
+  test("CAS enforces attemptId and frameId on confirm, markUnconfirmed, and abort clear; markUnconfirmed never recreates cleared locks", async () => {
+    let clock = 20_000;
+    const t = createSubmitTracker({ now: () => clock });
+
+    // markUnconfirmed on an empty slot is a no-op and never creates a 15 s lock.
+    expect(await t.markUnconfirmed(15, { attemptId: "stale-id" })).toBe(false);
+    expect(await t.get(15)).toBeNull();
+
+    const b1 = await t.begin(15, "https://acme.wd1.myworkdayjobs.com/en-US/careers/job/NY/Eng_R1/apply", "https://acme.wd1.myworkdayjobs.com/en-US/careers/job/NY/Eng_R1", {
+      frameId: 4,
+      origin: "https://acme.wd1.myworkdayjobs.com",
+    });
+    expect(b1.ok).toBe(true);
+    const id1 = b1.ok ? b1.attemptId : "";
+    expect((await t.get(15))?.appKey).toBe("https://acme.wd1.myworkdayjobs.com/careers/job/Eng_R1");
+
+    // Wrong attemptId or wrong frameId cannot abort, confirm, or markUnconfirmed.
+    expect(await t.clear(15, { abort: true })).toBe(false);
+    expect(await t.clear(15, { abort: true, attemptId: "wrong", frameId: 4 })).toBe(false);
+    expect(await t.clear(15, { abort: true, attemptId: id1, frameId: 9 })).toBe(false);
+    expect(await t.confirm(15, { attemptId: "wrong", frameId: 4 })).toBeNull();
+    expect(await t.confirm(15, { attemptId: id1, frameId: 9 })).toBeNull();
+    expect(await t.markUnconfirmed(15, { attemptId: "wrong", frameId: 4 })).toBe(false);
+    expect(await t.markUnconfirmed(15, { attemptId: id1, frameId: 9 })).toBe(false);
+    expect((await t.get(15))?.status).toBe("pending");
+
+    // Confirm with matching attemptId clears the lock, and a late markUnconfirmed is a no-op.
+    expect((await t.confirm(15, { attemptId: id1, frameId: 4 }))?.attemptId).toBe(id1);
+    expect(await t.get(15)).toBeNull();
+    expect(await t.markUnconfirmed(15, { attemptId: id1, frameId: 4 })).toBe(false);
+    expect(await t.get(15)).toBeNull();
+
+    // Matching abort clear releases the pending lock.
+    const b2 = await t.begin(15, "https://a.example/apply", undefined, { frameId: 4 });
+    expect(b2.ok).toBe(true);
+    const id2 = b2.ok ? b2.attemptId : "";
+    expect(await t.clear(15, { abort: true, attemptId: id2, frameId: 4 })).toBe(true);
+    expect(await t.get(15)).toBeNull();
+  });
+
+  test("submit and checkConfirm message schemas reject malformed attemptId, expectedOrigin, appKey, and startUrl", () => {
+    expect("msg" in checkToBackground({ type: "submitConfirm", attemptId: "abc-123_XYZ", appKey: "https://a.example/jobs/1" })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitConfirm", attemptId: "" })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitConfirm", attemptId: "a".repeat(65) })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitConfirm", attemptId: "bad id!" })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitUnconfirmed", attemptId: 42 })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitClear", abort: true, attemptId: "bad/id" })).toBe(true);
+
+    expect("msg" in checkToContent({
+      type: "checkConfirm",
+      attemptId: "tok-1",
+      expectedOrigin: "https://boards.greenhouse.io",
+      appKey: "https://boards.greenhouse.io/acme/jobs/1",
+      startUrl: "https://boards.greenhouse.io/acme/jobs/1",
+    })).toBe(true);
+    expect("error" in checkToContent({ type: "checkConfirm", attemptId: "bad space" })).toBe(true);
+    expect("error" in checkToContent({ type: "checkConfirm", expectedOrigin: "javascript:alert(1)" })).toBe(true);
+    expect("error" in checkToContent({ type: "checkConfirm", expectedOrigin: "https://a.example/with-path" })).toBe(true);
+    expect("error" in checkToContent({ type: "checkConfirm", appKey: "x".repeat(2049) })).toBe(true);
+    expect("error" in checkToContent({ type: "checkConfirm", startUrl: "" })).toBe(true);
   });
 });
 
@@ -464,6 +548,63 @@ describe("async submit confirmation observer", () => {
     expect(await waitForSubmitConfirmation({
       doc: blankDoc,
       href: () => "https://boards.greenhouse.io/acme/jobs/123/confirmation",
+      timeoutMs: 0,
+    })).toBe(true);
+  });
+
+  test("waitForSubmitConfirmation ignores hidden same-origin child iframes with confirmation URLs or text", async () => {
+    const confirmedChildDoc = {
+      nodeType: 9,
+      location: { href: "https://company.example/application/confirmation" },
+      body: { innerText: "Thank you for your application!" },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const makeEl = (attrs: Record<string, string | null>, computed: Record<string, string> = {}, parentElement: unknown = null) => {
+      const view = { getComputedStyle: () => computed };
+      return {
+        nodeType: 1,
+        tagName: "IFRAME",
+        parentElement,
+        contentDocument: confirmedChildDoc,
+        ownerDocument: { defaultView: view },
+        hasAttribute: (k: string) => Object.hasOwn(attrs, k) && attrs[k] !== null,
+        getAttribute: (k: string) => attrs[k] ?? null,
+      };
+    };
+
+    const hiddenCases = [
+      makeEl({ hidden: "" }),
+      makeEl({ style: "display: none" }),
+      makeEl({}, { display: "none" }),
+      makeEl({}, { visibility: "hidden" }),
+      makeEl({}, { opacity: "0" }),
+      makeEl({}, {}, makeEl({ style: "display: none" })),
+    ];
+
+    for (const frame of hiddenCases) {
+      const topDoc = {
+        nodeType: 9,
+        body: { innerText: "Application form" },
+        querySelectorAll: (sel: string) => (sel.includes("iframe") ? [frame] : []),
+      } as unknown as Document;
+      expect(await waitForSubmitConfirmation({
+        doc: topDoc,
+        href: () => "https://company.example/careers/apply",
+        timeoutMs: 0,
+      })).toBe(false);
+    }
+
+    // A visible same-origin child iframe with confirmation URL/text still confirms.
+    const visibleFrame = makeEl({}, { display: "block", visibility: "visible", opacity: "1" });
+    const visibleTopDoc = {
+      nodeType: 9,
+      body: { innerText: "Application form" },
+      querySelectorAll: (sel: string) => (sel.includes("iframe") ? [visibleFrame] : []),
+    } as unknown as Document;
+    expect(await waitForSubmitConfirmation({
+      doc: visibleTopDoc,
+      href: () => "https://company.example/careers/apply",
       timeoutMs: 0,
     })).toBe(true);
   });
