@@ -325,7 +325,15 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		st.Matched += total
 		for _, r := range got {
-			if r.Err == nil {
+			if r.Err != nil {
+				if r.Fingerprint != "" {
+					bk := "bad:" + r.Fingerprint
+					if have[bk] {
+						continue // another term served it
+					}
+					have[bk] = true
+				}
+			} else {
 				if k := strings.TrimSpace(r.Value.ListingKey); k != "" {
 					if have[k] {
 						continue // another term served it
@@ -410,7 +418,15 @@ func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query
 		}
 		added := 0
 		for _, r := range rep.Results {
-			if r.Err == nil {
+			if r.Err != nil {
+				if r.Fingerprint != "" {
+					bk := "bad:" + r.Fingerprint
+					if seen[bk] {
+						continue // paging shifted, or an offset past the window
+					}
+					seen[bk] = true
+				}
+			} else {
 				k := strings.TrimSpace(r.Value.ListingKey)
 				if k != "" && seen[k] {
 					continue // paging shifted, or an offset past the window

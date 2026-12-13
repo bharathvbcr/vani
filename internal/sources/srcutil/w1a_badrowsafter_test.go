@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
@@ -134,4 +135,88 @@ func TestW1aDoneChecksPriorSkipsWithNoneOfItsOwn(t *testing.T) {
 	if sk.calls != 0 {
 		t.Errorf("Done reported %d times for a stage that skipped nothing", sk.calls)
 	}
+}
+
+func TestDetailStepPriorRowsCombinedBoundAndNoDoubleCount(t *testing.T) {
+	b := sources.Board{Token: "dice"}
+	// 20 total search rows: 1 skipped in search, 19 valid passed to DetailStep.
+	// MaxGone(20) = 2, so DetailStep may skip at most 1 more (combined 2), and
+	// a 2nd detail skip (combined 3) must fail the board.
+	t.Run("combined skips within bound succeed without double counting", func(t *testing.T) {
+		var sk w1aSkips
+		ctx := WithBadRowSink(context.Background(), sk.sink)
+		cctx, counted := CountBadRows(ctx)
+
+		prior := NewRows(cctx, b, 0)
+		prior.Add(20)
+		if err := prior.Bad(errors.New("search bad row")); err != nil {
+			t.Fatalf("search bad row: %v", err)
+		}
+
+		fetch := make([]int, 19)
+		for i := range fetch {
+			fetch[i] = i
+		}
+		res, err := DetailStep{
+			Board: b, Rows: 19, PriorRows: prior,
+			Plan: DetailPlan{Fetch: fetch, New: 19},
+			Fetch: func(_ context.Context, i int) (*posting.Posting, error) {
+				if i == 0 {
+					return nil, MarkBadRow(errors.New("detail bad row"))
+				}
+				return &posting.Posting{Key: posting.Key("dc:dice:" + string(rune('a'+i)))}, nil
+			},
+		}.Run(cctx)
+		if err != nil {
+			t.Fatalf("DetailStep.Run: %v", err)
+		}
+		if res.Bad != 1 {
+			t.Fatalf("res.Bad = %d, want 1", res.Bad)
+		}
+		if err := prior.Done(); err != nil {
+			t.Fatalf("prior.Done: %v", err)
+		}
+		if got := counted(); got != (ListingCount{Total: 20, Skipped: 2, Used: true}) {
+			t.Errorf("CountBadRows = %+v, want {Total:20 Skipped:2 Used:true}", got)
+		}
+		if sk.skipped != 2 || sk.calls != 2 {
+			t.Errorf("sink saw %d skipped in %d calls, want 2 in 2", sk.skipped, sk.calls)
+		}
+	})
+
+	t.Run("combined skips over MaxGone fail board and report nothing", func(t *testing.T) {
+		var sk w1aSkips
+		ctx := WithBadRowSink(context.Background(), sk.sink)
+		cctx, counted := CountBadRows(ctx)
+
+		prior := NewRows(cctx, b, 0)
+		prior.Add(20)
+		if err := prior.Bad(errors.New("search bad row")); err != nil {
+			t.Fatalf("search bad row: %v", err)
+		}
+
+		fetch := make([]int, 19)
+		for i := range fetch {
+			fetch[i] = i
+		}
+		_, err := DetailStep{
+			Board: b, Rows: 19, PriorRows: prior,
+			Plan: DetailPlan{Fetch: fetch, New: 19},
+			Fetch: func(_ context.Context, i int) (*posting.Posting, error) {
+				if i < 2 {
+					return nil, MarkBadRow(errors.New("detail bad row"))
+				}
+				return &posting.Posting{Key: posting.Key("dc:dice:" + string(rune('a'+i)))}, nil
+			},
+		}.Run(cctx)
+		if err == nil {
+			t.Fatal("expected DetailStep.Run to fail when combined skips (1+2=3) exceed MaxGone(20)=2")
+		}
+		if got := counted(); got.Total != 20 {
+			t.Errorf("CountBadRows.Total = %d, want 20 (no double counting)", got.Total)
+		}
+		if sk.calls != 0 {
+			t.Errorf("failed DetailStep reported %d times to sink, want 0", sk.calls)
+		}
+	})
 }

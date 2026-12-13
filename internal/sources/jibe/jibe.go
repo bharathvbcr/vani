@@ -247,14 +247,28 @@ func (l *lister) run(ctx context.Context, q query) error {
 				return fmt.Errorf("%w; use a narrower search or the location filter", err)
 			}
 		}
+		l.bad.Add(len(ls.Jobs))
 		added := 0
 		for i, dr := range ls.Jobs {
 			if dr.Err != nil {
+				bk := ""
+				if dr.Fingerprint != "" {
+					bk = "bad:" + dr.Fingerprint
+					if read[bk] {
+						continue
+					}
+					read[bk] = true
+				}
 				readCount++
 				added++
-				l.bad.Add(1)
+				if bk != "" && l.have[bk] {
+					continue // already seen by an earlier query
+				}
 				if ferr := l.bad.Bad(dr.Err); ferr != nil {
 					return fmt.Errorf("page %d row %d: %w", page, i, ferr)
+				}
+				if bk != "" {
+					l.have[bk] = true
 				}
 				continue
 			}
@@ -275,7 +289,6 @@ func (l *lister) run(ctx context.Context, q query) error {
 			read[lid] = true
 			readCount++
 			added++
-			l.bad.Add(1)
 			if l.have[lid] {
 				continue // already listed by an earlier query
 			}

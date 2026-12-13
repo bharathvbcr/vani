@@ -353,9 +353,23 @@ func (l *lister) run(ctx context.Context, term string) error {
 		l.bad.Add(len(rows))
 		for i, dr := range rows {
 			if dr.Err != nil {
+				bk := ""
+				if dr.Fingerprint != "" {
+					bk = "bad:" + dr.Fingerprint
+					if read[bk] {
+						continue
+					}
+					read[bk] = true
+				}
 				readCount++
+				if bk != "" && l.have[bk] {
+					continue // already seen by an earlier term
+				}
 				if ferr := l.bad.Bad(fmt.Errorf("decode: %w", dr.Err)); ferr != nil {
 					return fmt.Errorf("offset %d row %d: %w", offset, i, ferr)
+				}
+				if bk != "" {
+					l.have[bk] = true
 				}
 				continue
 			}

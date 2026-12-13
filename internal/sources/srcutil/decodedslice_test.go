@@ -168,3 +168,58 @@ func TestDecodedSliceCapsDecodingAtMaxPostings(t *testing.T) {
 		t.Fatalf("sentinel row err = %v, want ErrTooManyPostings", s[MaxPostings].Err)
 	}
 }
+
+func TestDecodedSliceFingerprints(t *testing.T) {
+	raw := `[
+		{"id":"ok","count":1},
+		{"id":"bad","count":"lots"},
+		{  "id" : "bad" ,
+		   "count" : "lots"  },
+		{"id":"other","count":"lots"},
+		null,
+		null,
+		[ 1 , 2 ],
+		[1,2],
+		"secret-token-value"
+	]`
+	var s DecodedSlice[sampleRow]
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if s[0].Err != nil || s[0].Fingerprint != "" {
+		t.Fatalf("valid row should have nil Err and empty Fingerprint, got %+v", s[0])
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i].Err == nil {
+			t.Fatalf("row %d: expected Err != nil", i)
+		}
+		if s[i].Fingerprint == "" {
+			t.Fatalf("row %d: expected non-empty Fingerprint", i)
+		}
+		if strings.Contains(s[i].Fingerprint, "secret-token") {
+			t.Fatalf("row %d: fingerprint leaked raw payload: %q", i, s[i].Fingerprint)
+		}
+	}
+	if s[1].Fingerprint != s[2].Fingerprint {
+		t.Errorf("identical malformed objects with different whitespace produced different fingerprints: %q vs %q", s[1].Fingerprint, s[2].Fingerprint)
+	}
+	if s[1].Fingerprint == s[3].Fingerprint {
+		t.Errorf("distinct malformed objects produced identical fingerprint %q", s[1].Fingerprint)
+	}
+	if s[4].Fingerprint != s[5].Fingerprint {
+		t.Errorf("identical null elements produced different fingerprints: %q vs %q", s[4].Fingerprint, s[5].Fingerprint)
+	}
+	if s[6].Fingerprint != s[7].Fingerprint {
+		t.Errorf("identical array elements with different whitespace produced different fingerprints: %q vs %q", s[6].Fingerprint, s[7].Fingerprint)
+	}
+	if s[4].Fingerprint == s[6].Fingerprint || s[6].Fingerprint == s[8].Fingerprint {
+		t.Errorf("distinct non-object elements collided: null=%q array=%q string=%q", s[4].Fingerprint, s[6].Fingerprint, s[8].Fingerprint)
+	}
+	// Invalid JSON fallback still hashes raw trimmed bytes deterministically.
+	if got1, got2 := rowFingerprint([]byte("{broken")), rowFingerprint([]byte("{broken")); got1 == "" || got1 != got2 {
+		t.Errorf("invalid JSON fallback not deterministic: %q vs %q", got1, got2)
+	}
+	if rowFingerprint([]byte("{broken1")) == rowFingerprint([]byte("{broken2")) {
+		t.Error("distinct invalid JSON bytes produced identical fingerprint")
+	}
+}

@@ -94,11 +94,16 @@ func NewRows(ctx context.Context, b sources.Board, total int) *Rows {
 // earlier stage already skipped already. The bound is on both together, so two
 // stages that each stay inside it cannot together leave out more than it
 // allows; Done reports only the rows this Rows skipped, so the sum a sink
-// receives across the stages stays exact.
+// receives across the stages stays exact. When ctx carries a CountBadRows
+// counter that an earlier stage already populated, NewRowsAfter attaches the
+// counter for skip/hold tracking without re-adding total.
 func NewRowsAfter(ctx context.Context, b sources.Board, total, already int) *Rows {
-	r := NewRows(ctx, b, total)
-	r.prior = max(already, 0)
-	return r
+	sink, _ := ctx.Value(badRowsKey{}).(BadRowSink)
+	count, _ := ctx.Value(countKey{}).(*listingCounter)
+	if count != nil && count.used.Swap(1) == 0 {
+		count.total.Add(int64(max(total, 0)))
+	}
+	return &Rows{sink: sink, count: count, b: b, total: total, prior: max(already, 0)}
 }
 
 // ListingCount is what every Rows an adapter started during one List call saw:
@@ -136,6 +141,9 @@ func (r *Rows) Add(n int) {
 		r.count.total.Add(int64(n))
 	}
 }
+
+// Total is how many rows this Rows has counted so far (initial total plus Add).
+func (r *Rows) Total() int { return r.total }
 
 // Skipped is how many rows Bad has skipped so far. An adapter whose board
 // counts its own rows adds it to the postings it kept, so a skipped row still

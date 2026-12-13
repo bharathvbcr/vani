@@ -193,6 +193,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	seen := s.now()
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
+	seenBad := map[string]bool{}
 	short := 0
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
@@ -204,6 +205,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		rows.Add(len(jobs))
 		for _, r := range jobs {
 			if r.Err != nil {
+				if r.Fingerprint != "" {
+					bk := "bad:" + r.Fingerprint
+					if seenBad[bk] {
+						continue
+					}
+					seenBad[bk] = true
+				}
 				if ferr := rows.Bad(r.Err); ferr != nil {
 					return nil, fmt.Errorf("ibm %q: search %q: %w", b.Token, term, ferr)
 				}
@@ -290,7 +298,14 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 		added := 0
 		for _, h := range rows {
 			if h.Err != nil {
-				out = append(out, srcutil.DecodedRow[job]{Err: h.Err})
+				if h.Fingerprint != "" {
+					bk := "bad:" + h.Fingerprint
+					if ids[bk] {
+						continue // paging shifted under a changing listing
+					}
+					ids[bk] = true
+				}
+				out = append(out, srcutil.DecodedRow[job]{Err: h.Err, Fingerprint: h.Fingerprint})
 				added++
 				continue
 			}

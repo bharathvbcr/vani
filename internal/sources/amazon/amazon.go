@@ -102,6 +102,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	seen := s.now()
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
+	seenBad := map[string]bool{}
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
 		jobs, err := s.search(ctx, term, b.Filters)
@@ -111,6 +112,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		rows.Add(len(jobs))
 		for _, r := range jobs {
 			if r.Err != nil {
+				if r.Fingerprint != "" {
+					bk := "bad:" + r.Fingerprint
+					if seenBad[bk] {
+						continue
+					}
+					seenBad[bk] = true
+				}
 				if ferr := rows.Bad(r.Err); ferr != nil {
 					return nil, fmt.Errorf("amazon %q: search %q: %w", b.Token, term, ferr)
 				}
@@ -182,7 +190,15 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 		}
 		added := 0
 		for _, j := range resp.Jobs {
-			if j.Err == nil {
+			if j.Err != nil {
+				if j.Fingerprint != "" {
+					bk := "bad:" + j.Fingerprint
+					if ids[bk] {
+						continue // paging shifted under a changing listing
+					}
+					ids[bk] = true
+				}
+			} else {
 				if ids[j.Value.IDIcims] {
 					continue // paging shifted under a changing listing
 				}
