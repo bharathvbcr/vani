@@ -826,24 +826,10 @@ function destroyIdleUi(): void {
   ui = null;
 }
 
-function isFocusableInPanel(el: HTMLElement | null | undefined): el is HTMLElement {
-  if (!el || !el.isConnected) return false;
-  if ((el as HTMLButtonElement).disabled) return false;
-  if (typeof el.closest === "function" && el.closest("[hidden]")) return false;
-  if (panelH?.el?.hasAttribute("data-min") && panelH.body.contains(el)) return false;
-  return true;
-}
-
 /** Move focus explicitly to a remaining visible control in panel.el instead of letting focus fall to document.body. */
 function restorePanelFocus(...candidates: Array<HTMLElement | null | undefined>): void {
-  const fallbacks: Array<HTMLElement | null | undefined> = [
-    ...candidates,
-    panelH?.fill,
-    panelH?.minimize,
-    panelH?.close,
-  ];
-  for (const el of fallbacks) {
-    if (isFocusableInPanel(el)) {
+  for (const el of [...candidates, panelH?.fill, panelH?.minimize, panelH?.close]) {
+    if (el && el.isConnected && !(el as HTMLButtonElement).disabled && !el.closest?.("[hidden]") && !(panelH?.el?.hasAttribute("data-min") && panelH.body.contains(el))) {
       el.focus({ preventScroll: true });
       return;
     }
@@ -963,14 +949,58 @@ function noticeCard(text: string, buttons: readonly NoticeButton[] = []): HTMLEl
   return pageNoticeCard(document, text, buttons);
 }
 
+const SEL_BTN = "button:not([disabled])";
+const SEL_SUM = "summary";
+
+function qs(el: ParentNode | null | undefined, sel: string): HTMLElement | null {
+  return el ? el.querySelector<HTMLElement>(sel) : null;
+}
+
+function liOpts<T>(keyOf: (item: T) => string, patch: (li: HTMLElement, item: T) => void) {
+  return {
+    keyOf,
+    create: (x: T) => { const li = document.createElement("li"); patch(li, x); return li; },
+    update: patch,
+  };
+}
+
+function patchCardSummary(card: HTMLElement, title: string, badgeText: string, tone: BadgeTone): HTMLElement {
+  let sum = qs(card, SEL_SUM);
+  if (!sum) {
+    sum = titleRow(title);
+    sum.append(badge(document, badgeText, tone));
+    card.append(sum);
+    return sum;
+  }
+  const titleEl = qs(sum, ".card-title");
+  if (titleEl) patchText(titleEl, title);
+  const badgeEl = qs(sum, ".badge");
+  if (!badgeEl) sum.append(badge(document, badgeText, tone));
+  else {
+    patchAttr(badgeEl, "class", "badge badge-" + tone);
+    patchText(badgeEl, badgeText);
+  }
+  return sum;
+}
+
+function ensureChild(parent: HTMLElement, sel: string, tag: string, cls?: string): HTMLElement {
+  let el = qs(parent, sel);
+  if (!el) {
+    el = document.createElement(tag);
+    if (cls) el.className = cls;
+    parent.append(el);
+  }
+  return el;
+}
+
 /** Hide and clear the missed-fields accordion section, restoring focus if it was inside. */
 function clearMissed(): void {
   if (!missedEl) return;
   const hadFocus = hasFocusWithin(missedEl);
-  const ul = missedEl.querySelector<HTMLElement>("ul");
-  if (ul) reconcileKeyedChildren(ul, [], { keyOf: () => "", create: () => document.createElement("li"), update: () => {} });
+  const ul = qs(missedEl, "ul");
+  if (ul) reconcileKeyedChildren(ul, [], liOpts(() => "", () => {}));
   setHidden(missedEl, true);
-  if (hadFocus) restorePanelFocus(listWrap?.querySelector<HTMLElement>("summary"), panelH?.minimize);
+  if (hadFocus) restorePanelFocus(qs(listWrap, SEL_SUM), panelH?.minimize);
 }
 
 /** The missed required fields: a collapsible list whose rows jump to the field, patched in place by stable field key. */
@@ -978,76 +1008,40 @@ function renderMissed(audit: FormAuditReport): void {
   if (!missedEl) return;
   if (audit.missedCount <= 0) { clearMissed(); return; }
   const total = Math.max(audit.missed.length, Math.max(0, Math.floor(audit.missedCount)));
-  let sum = missedEl.querySelector<HTMLElement>("summary");
-  if (!sum) {
-    sum = titleRow("Missed required fields", total, "rev");
-    missedEl.append(sum);
-  } else {
-    const titleEl = sum.querySelector<HTMLElement>(".card-title");
-    if (titleEl) patchText(titleEl, "Missed required fields");
-    const badgeEl = sum.querySelector<HTMLElement>(".badge");
-    if (badgeEl) patchText(badgeEl, String(total));
-  }
-  let ul = missedEl.querySelector<HTMLElement>("ul");
-  if (!ul) {
-    ul = document.createElement("ul");
-    missedEl.append(ul);
-  }
-  type MissedRow =
-    | { kind: "item"; key: string; text: string; onSelect: () => void }
-    | { kind: "more"; key: string; text: string };
+  const sum = patchCardSummary(missedEl, "Missed required fields", String(total), "rev");
+  const ul = ensureChild(missedEl, "ul", "ul");
+  type MissedRow = readonly [key: string, text: string, onSelect?: () => void];
   const shown = audit.missed.slice(0, 10);
-  const rows: MissedRow[] = shown.map(m => ({
-    kind: "item",
-    key: stableElementKey(lastRefs[m.refIndex]?.els[0], m.label || m.description),
-    text: clip(m.description),
-    onSelect: () => {
+  const rows: MissedRow[] = shown.map(m => [
+    stableElementKey(lastRefs[m.refIndex]?.els[0], m.label || m.description),
+    clip(m.description),
+    () => {
       const ref = lastRefs[m.refIndex];
-      if (ref) { jumpToField(ref); toast("Jumped to \"" + preview(m.label) + "\""); }
+      if (ref) { jumpToField(ref); toast('Jumped to "' + preview(m.label) + '"'); }
     },
-  }));
+  ]);
   const rest = total - shown.length;
-  if (rest > 0) rows.push({ kind: "more", key: "__more__", text: "+" + rest + " more" });
+  if (rest > 0) rows.push(["+", "+" + rest + " more"]);
 
-  const { lostFocus } = reconcileKeyedChildren(ul, rows, {
-    keyOf: r => r.key,
-    create: r => {
-      const li = document.createElement("li");
-      if (r.kind === "more") {
-        li.className = "more";
-        li.textContent = r.text;
-        return li;
-      }
-      const b = document.createElement("button");
+  const { lostFocus } = reconcileKeyedChildren(ul, rows, liOpts(r => r[0], (li, r) => {
+    if (!r[2]) {
+      patchAttr(li, "class", "more");
+      patchText(li, r[1]);
+      return;
+    }
+    patchAttr(li, "class", null);
+    let b = li.querySelector<HTMLButtonElement>("button.link-btn");
+    if (!b) {
+      b = document.createElement("button");
       b.type = "button";
       b.className = "link-btn";
-      b.textContent = r.text;
-      setButtonHandler(b, r.onSelect);
-      li.append(b);
-      return li;
-    },
-    update: (li, r) => {
-      if (r.kind === "more") {
-        patchAttr(li, "class", "more");
-        patchText(li, r.text);
-        return;
-      }
-      patchAttr(li, "class", null);
-      let b = li.querySelector<HTMLButtonElement>("button.link-btn");
-      if (!b) {
-        b = document.createElement("button");
-        b.type = "button";
-        b.className = "link-btn";
-        li.replaceChildren(b);
-      }
-      patchText(b, r.text);
-      setButtonHandler(b, r.onSelect);
-    },
-  });
+      li.replaceChildren(b);
+    }
+    patchText(b, r[1]);
+    setButtonHandler(b, r[2]);
+  }));
   setHidden(missedEl, false);
-  if (lostFocus) {
-    restorePanelFocus(ul.querySelector<HTMLElement>("button:not([disabled])"), sum, panelH?.minimize);
-  }
+  if (lostFocus) restorePanelFocus(qs(ul, SEL_BTN), sum, panelH?.minimize);
 }
 
 function renderScrapedDrawer(res: ScrapeResult): void {
@@ -1377,14 +1371,7 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
     const hadFocus = hasFocusWithin(box);
     box.remove();
     helpBusy = false;
-    if (hadFocus) {
-      restorePanelFocus(
-        trigger,
-        li.querySelector<HTMLElement>("button:not([disabled])"),
-        listWrap?.querySelector<HTMLElement>("summary"),
-        panelH?.minimize,
-      );
-    }
+    if (hadFocus) restorePanelFocus(trigger, qs(li, SEL_BTN), qs(listWrap, SEL_SUM), panelH?.minimize);
     void scheduleScan();
   };
   const showActions = (mode: "busy" | "text" | "failed"): void => {
@@ -2017,104 +2004,57 @@ const confirmingReplace = new WeakSet<HTMLButtonElement>();
 function renderBankUnreadable(): void {
   if (!listEl || helpBusy || reviewOpen) return;
   const hadFocus = hasFocusWithin(listEl);
-  const msg = BANK_UNREADABLE + " Press Fill to try again.";
-  reconcileKeyedChildren(listEl, [{ key: "__bank_unreadable__", text: msg }], {
-    keyOf: r => r.key,
-    create: r => {
-      const li = document.createElement("li");
-      li.className = "more";
-      li.textContent = r.text;
-      return li;
-    },
-    update: (li, r) => {
-      patchAttr(li, "class", "more");
-      patchText(li, r.text);
-    },
-  });
-  if (hadFocus) restorePanelFocus(listWrap?.querySelector<HTMLElement>("summary"), panelH?.minimize);
+  reconcileKeyedChildren(listEl, [BANK_UNREADABLE + " Press Fill to try again."], liOpts(() => "b", (li, text) => {
+    patchAttr(li, "class", "more");
+    patchText(li, text);
+  }));
+  if (hadFocus) restorePanelFocus(qs(listWrap, SEL_SUM), panelH?.minimize);
 }
 
-interface RowPartSpec {
-  key: string;
-  tag: "div" | "span";
-  cls: string;
-  text: string;
-}
-
-interface RowActionSpec {
-  key: string;
-  cls: string;
-  text: string;
-  title: string;
-  disabled?: boolean;
-  keepConfirmText?: boolean;
-  onClick?: (btnEl: HTMLButtonElement) => void;
-}
+type RowPartSpec = readonly [key: string, cls: string, text: string, tag?: "div" | "span"];
+type RowActionSpec = readonly [
+  key: string,
+  cls: string,
+  text: string,
+  title: string,
+  onClick?: (btnEl: HTMLButtonElement) => void,
+  disabled?: boolean,
+  keepConfirmText?: boolean,
+];
 
 function reconcileRowContent(
   li: HTMLElement,
-  parts: readonly RowPartSpec[],
+  parts: Array<RowPartSpec | null>,
   actions: readonly RowActionSpec[],
 ): { lostFocus: boolean } {
-  type Block = { kind: "part"; spec: RowPartSpec } | { kind: "actions"; key: "actions" };
-  const blocks: Block[] = parts.map(spec => ({ kind: "part", spec }));
-  if (actions.length > 0) blocks.push({ kind: "actions", key: "actions" });
-
+  if (actions.length > 0) parts.push(null);
   let lostActionFocus = false;
-  const patchActions = (row: HTMLElement): void => {
-    const res = reconcileKeyedChildren(row, actions, {
-      keyOf: a => a.key,
-      create: a => {
-        const b = btn(a.cls, a.text);
-        b.title = a.title;
-        b.disabled = !!a.disabled;
-        setButtonHandler(b, () => { a.onClick?.(b); });
-        return b;
-      },
-      update: (b, a) => {
-        const el = b as HTMLButtonElement;
-        patchAttr(el, "class", BTN_CLASS[a.cls] ?? "sm");
-        if (!a.keepConfirmText || !confirmingReplace.has(el)) patchText(el, a.text);
-        if (el.title !== a.title) el.title = a.title;
-        el.disabled = !!a.disabled;
-        setButtonHandler(el, () => { a.onClick?.(el); });
-      },
-    });
-    if (res.lostFocus) lostActionFocus = true;
+  const patchBtn = (el: HTMLButtonElement, a: RowActionSpec): void => {
+    patchAttr(el, "class", BTN_CLASS[a[1]] ?? "sm");
+    if (!a[6] || !confirmingReplace.has(el)) patchText(el, a[2]);
+    if (el.title !== a[3]) el.title = a[3];
+    el.disabled = !!a[5];
+    setButtonHandler(el, () => { a[4]?.(el); });
   };
-
-  const blockRes = reconcileKeyedChildren(li, blocks, {
-    keyOf: b => b.kind === "actions" ? b.key : b.spec.key,
-    create: b => {
-      if (b.kind === "actions") {
-        const row = document.createElement("div");
-        row.className = "h";
-        patchActions(row);
-        return row;
-      }
-      const el = document.createElement(b.spec.tag);
-      el.className = b.spec.cls;
-      el.textContent = b.spec.text;
-      return el;
-    },
-    update: (el, b) => {
-      if (b.kind === "actions") {
-        patchAttr(el, "class", "h");
-        patchActions(el);
-        return;
-      }
-      patchAttr(el, "class", b.spec.cls);
-      patchText(el, b.spec.text);
-    },
+  const patchBlock = (el: HTMLElement, b: RowPartSpec | null): void => {
+    if (!b) {
+      patchAttr(el, "class", "h");
+      if (reconcileKeyedChildren(el, actions, {
+        keyOf: a => a[0],
+        create: a => { const bt = btn(a[1], a[2]); patchBtn(bt, a); return bt; },
+        update: (bt, a) => { patchBtn(bt as HTMLButtonElement, a); },
+      }).lostFocus) lostActionFocus = true;
+      return;
+    }
+    patchAttr(el, "class", b[1]);
+    patchText(el, b[2]);
+  };
+  const blockRes = reconcileKeyedChildren(li, parts, {
+    keyOf: b => b ? b[0] : "a",
+    create: b => { const el = document.createElement(b?.[3] ?? "div"); patchBlock(el, b); return el; },
+    update: patchBlock,
   });
-
-  if (lostActionFocus && !blockRes.lostFocus) {
-    restorePanelFocus(
-      li.querySelector<HTMLElement>("button:not([disabled])"),
-      listWrap?.querySelector<HTMLElement>("summary"),
-      panelH?.minimize,
-    );
-  }
+  if (lostActionFocus && !blockRes.lostFocus) restorePanelFocus(qs(li, SEL_BTN), qs(listWrap, SEL_SUM), panelH?.minimize);
   return { lostFocus: blockRes.lostFocus };
 }
 
@@ -2126,112 +2066,103 @@ function renderUnknown(c: Coverage): void {
   const heldRows = Array.isArray(c.held) ? c.held : [];
 
   type ListRowSpec =
-    | { kind: "more"; key: string; text: string }
-    | { kind: "unknown"; key: string; ref: FieldRef }
-    | { kind: "manual"; key: string; q: PageQuestion }
-    | { kind: "held"; key: string; q: { label: string } };
+    | readonly ["m", string, string]
+    | readonly ["u", string, FieldRef]
+    | readonly ["n", string, PageQuestion]
+    | readonly ["h", string, { label: string }];
 
   const specs: ListRowSpec[] = [];
   if (lastUnknown.length === 0 && c.manual === 0 && heldRows.length === 0) {
-    specs.push({
-      kind: "more",
-      key: "__empty__",
-      text: c.found > 0 ? "Every detected field has a saved answer." : "No fields detected on this page yet.",
-    });
+    specs.push(["m", "e", c.found > 0 ? "Every detected field has a saved answer." : "No fields detected on this page yet."]);
   } else {
     for (const ref of lastUnknown.slice(0, PANEL_LIST)) {
-      specs.push({ kind: "unknown", key: "u:" + stableElementKey(ref.els[0], labelOf(ref)), ref });
+      specs.push(["u", "u:" + stableElementKey(ref.els[0], labelOf(ref)), ref]);
     }
     if (c.unknown > PANEL_LIST) {
-      specs.push({ kind: "more", key: "__more__", text: `+${c.unknown - PANEL_LIST} more in the Vani Apply popup.` });
+      specs.push(["m", "+", `+${c.unknown - PANEL_LIST} more in the Vani Apply popup.`]);
     }
-    const manuals = Array.isArray(c.manualQuestions) ? c.manualQuestions : [];
-    for (const q of manuals) {
+    for (const q of Array.isArray(c.manualQuestions) ? c.manualQuestions : []) {
       const ref = refForQuestion(q);
-      specs.push({ kind: "manual", key: "m:" + (ref ? stableElementKey(ref.els[0], q.label) : q.label), q });
+      specs.push(["n", "m:" + (ref ? stableElementKey(ref.els[0], q.label) : q.label), q]);
     }
-    for (const q of heldRows) {
-      specs.push({ kind: "held", key: "h:" + q.label, q });
-    }
+    for (const q of heldRows) specs.push(["h", "h:" + q.label, q]);
   }
 
   const idents = bankIdentifyingWords(lastBank);
+  const saveAct = (label: string, ref: FieldRef): RowActionSpec => [
+    "s", "s", "Save",
+    `Save the answer in "${preview(label)}". This does not save the rest of the page.`,
+    () => { void saveOne(ref); },
+  ];
+
+  const setRowData = (li: HTMLElement, q: string, i?: number): void => {
+    patchAttr(li, "class", null);
+    if (li.dataset.q !== q) li.dataset.q = q;
+    if (typeof i === "number") {
+      const s = String(i);
+      if (li.dataset.i !== s) li.dataset.i = s;
+    } else delete li.dataset.i;
+  };
 
   const buildUnknown = (li: HTMLElement, ref: FieldRef): void => {
     const label = labelOf(ref);
     const o = draftOffer(ref.info, ref.manual, posting, idents);
-    patchAttr(li, "class", null);
-    if (li.dataset.q !== label) li.dataset.q = label;
-    const idxStr = String(lastRefs.indexOf(ref));
-    if (li.dataset.i !== idxStr) li.dataset.i = idxStr;
+    const idx = lastRefs.indexOf(ref);
+    setRowData(li, label, idx);
 
-    const parts: RowPartSpec[] = [
-      { key: "q", tag: "div", cls: "q", text: label },
-      { key: "chip", tag: "span", cls: chipClass(o.offer), text: o.chip },
+    const parts: Array<RowPartSpec | null> = [
+      ["q", "q", label],
+      ["c", chipClass(o.offer), o.chip, "span"],
     ];
     const held = currentText(ref);
-    if (o.offer === "regenerate" && held) {
-      parts.push({ key: "held-snip", tag: "div", cls: "snip", text: held });
-    }
+    if (o.offer === "regenerate" && held) parts.push(["hs", "snip", held]);
     // Why a saved answer was not used, when there is one (match.whyNoMatch), leads in place of a bare "new question".
-    const why = c.questions?.find(q => q.ordinal === lastRefs.indexOf(ref))?.why;
+    const why = c.questions?.find(q => q.ordinal === idx)?.why;
     const lines = noteLines({ offer: o.offer, note: o.note, why });
-    if (why) parts.push({ key: "why", tag: "div", cls: "why", text: lines[0]! });
+    if (why) parts.push(["w", "why", lines[0]!]);
     const rest = lines[why ? 1 : 0];
     const note = suggestNotes.get(label);
     if (note && note.status !== "drafted") {
-      parts.push({ key: "note-why", tag: "div", cls: "why", text: note.reason || "Left for you to answer." });
+      parts.push(["nw", "why", note.reason || "Left for you to answer."]);
     } else if (note?.status === "drafted" && note.answerKind === "choice") {
-      parts.push({ key: "note-snip", tag: "div", cls: "snip", text: note.choice ?? "" });
-      parts.push({
-        key: "note-why",
-        tag: "div",
-        cls: "why",
-        text: ref.info.value.some(v => v.trim() === note.choice)
+      parts.push(["ns", "snip", note.choice ?? ""], [
+        "nw", "why",
+        ref.info.value.some(v => v.trim() === note.choice)
           ? "Suggest picked this option (yellow). Check it before you submit."
           : "Suggest picked this option from the question alone; it is not in the field yet.",
-      });
+      ]);
     } else if (note?.status === "drafted" && o.offer !== "regenerate") {
-      parts.push({ key: "note-snip", tag: "div", cls: "snip", text: note.draft });
-      parts.push({ key: "note-why", tag: "div", cls: "why", text: "Suggest wrote a draft that is not in the field yet." });
+      parts.push(["ns", "snip", note.draft], ["nw", "why", "Suggest wrote a draft that is not in the field yet."]);
     } else if (rest) {
-      parts.push({ key: "note-why", tag: "div", cls: "why", text: rest });
+      parts.push(["nw", "why", rest]);
     }
 
     const actions: RowActionSpec[] = [];
     if (o.button) {
-      actions.push({
-        key: "draft",
-        cls: o.offer === "regenerate" ? "regen" : "d",
-        text: o.button,
-        title: o.note,
-        disabled: !draftEnabled(o.offer),
-        onClick: draftEnabled(o.offer) ? (btnEl => { void startDraft(ref, job, li, o.offer, btnEl); }) : undefined,
-      });
+      actions.push([
+        "d", o.offer === "regenerate" ? "regen" : "d", o.button, o.note,
+        draftEnabled(o.offer) ? (btnEl => { void startDraft(ref, job, li, o.offer, btnEl); }) : undefined,
+        !draftEnabled(o.offer),
+      ]);
     }
     if (note?.status === "drafted" && note.answerKind === "choice" && note.choice !== undefined && !ref.info.value.some(v => v.trim() === note.choice)) {
       const choiceVal = note.choice;
-      actions.push({
-        key: "suggest-choice",
-        cls: "f",
-        text: `Use: ${preview(choiceVal)}`,
-        title: "Fill the option Suggest picked, yellow. An answer already in the field stays.",
-        onClick: () => {
+      actions.push([
+        "sc", "f", `Use: ${preview(choiceVal)}`,
+        "Fill the option Suggest picked, yellow. An answer already in the field stays.",
+        () => {
           void fillChoice(ref, choiceVal).then(out => {
             toast(out.filled ? `Filled "${preview(label)}" with the option Suggest picked (yellow). Check it.` : `Couldn't fill: ${whyNot(out)}`);
             if (out.filled) void scheduleScan();
           });
         },
-      });
+      ]);
     } else if (note?.status === "drafted" && note.answerKind !== "choice" && o.offer !== "regenerate" && note.draft.trim()) {
       const draftVal = note.draft;
-      actions.push({
-        key: "suggest-draft",
-        cls: "f",
-        text: "Insert draft",
-        title: "Insert the draft Suggest wrote. Your text stays until you confirm a replace.",
-        keepConfirmText: true,
-        onClick: useBtn => {
+      actions.push([
+        "sd", "f", "Insert draft",
+        "Insert the draft Suggest wrote. Your text stays until you confirm a replace.",
+        useBtn => {
           const replace = confirmingReplace.has(useBtn);
           const res = insertDraft(ref, draftVal, { overwrite: replace });
           if (!res.filled && res.reason === "has_value" && !replace) {
@@ -2244,35 +2175,32 @@ function renderUnknown(c: Coverage): void {
           toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
           if (res.filled) void scheduleScan();
         },
-      });
+        false, true,
+      ]);
     }
     if (lastBank && !ref.manual) {
       for (const s of suggest(ref.info, lastBank, location.hostname)) {
-        actions.push({
-          key: "similar:" + s.question,
-          cls: "c",
-          text: `Use: ${preview(s.match.value.join(", "))}`,
-          title: `Your answer to: ${s.question}`,
-          onClick: () => {
+        actions.push([
+          "i:" + s.question, "c", `Use: ${preview(s.match.value.join(", "))}`,
+          `Your answer to: ${s.question}`,
+          () => {
             void fillRef(ref, s.match).then(out => {
               toast(out.filled ? `Filled "${preview(label)}" from a similar saved answer (yellow: check it).` : `Couldn't fill: ${whyNot(out)}`);
             });
           },
-        });
+        ]);
       }
       const heldAns = heldReview(ref.info, lastBank, location.hostname, applicationKey(location.href));
       if (heldAns) {
-        actions.push({
-          key: "held",
-          cls: "c",
-          text: `Use: ${preview(heldAns.value.join(", "))}`,
-          title: "Saved for a different posting. It is not filled on its own.",
-          onClick: () => {
+        actions.push([
+          "h", "c", `Use: ${preview(heldAns.value.join(", "))}`,
+          "Saved for a different posting. It is not filled on its own.",
+          () => {
             void fillRef(ref, { ...heldAns, review: true }).then(out => {
               toast(out.filled ? `Filled "${preview(label)}" from a saved answer for another posting (yellow: check it).` : `Couldn't fill: ${whyNot(out)}`);
             });
           },
-        });
+        ]);
       }
     }
     const tailorable = templateTailoring(label, job.company);
@@ -2284,13 +2212,11 @@ function renderUnknown(c: Coverage): void {
         groundedDraft: note?.status === "drafted" && note.answerKind !== "choice" ? note.draft.trim() : "",
       });
       const initial = openAnswer();
-      actions.push({
-        key: "tailor",
-        cls: "d",
-        text: initial.filled ? (initial.source === "stored" ? "Use saved answer" : "Use grounded draft") : "Why blank",
-        title: initial.reason ?? (initial.source === "stored" ? "Fill with the saved answer" : "Fill with the grounded draft"),
-        keepConfirmText: true,
-        onClick: tb => {
+      actions.push([
+        "t", "d",
+        initial.filled ? (initial.source === "stored" ? "Use saved answer" : "Use grounded draft") : "Why blank",
+        initial.reason ?? (initial.source === "stored" ? "Fill with the saved answer" : "Fill with the grounded draft"),
+        tb => {
           void (async () => {
             const offer = openAnswer();
             if (!offer.filled || (offer.source !== "stored" && offer.source !== "grounded_draft")) {
@@ -2321,87 +2247,36 @@ function renderUnknown(c: Coverage): void {
             void scheduleScan();
           })();
         },
-      });
+        false, true,
+      ]);
     }
-    if (classify(ref.info) !== "secret") {
-      actions.push({
-        key: "save",
-        cls: "s",
-        text: "Save",
-        title: `Save the answer in "${preview(label)}". This does not save the rest of the page.`,
-        onClick: () => { void saveOne(ref); },
-      });
-    }
+    if (classify(ref.info) !== "secret") actions.push(saveAct(label, ref));
     reconcileRowContent(li, parts, actions);
   };
 
   const buildManual = (li: HTMLElement, q: PageQuestion): void => {
-    patchAttr(li, "class", null);
-    if (li.dataset.q !== q.label) li.dataset.q = q.label;
-    if (typeof q.ordinal === "number") {
-      const ord = String(q.ordinal);
-      if (li.dataset.i !== ord) li.dataset.i = ord;
-    } else if ("i" in li.dataset) {
-      delete li.dataset.i;
-    }
-    const parts: RowPartSpec[] = [
-      { key: "q", tag: "div", cls: "q", text: q.label },
-      { key: "chip", tag: "span", cls: "chip", text: "By hand" },
-      { key: "why", tag: "div", cls: "why", text: q.note },
-    ];
+    setRowData(li, q.label, q.ordinal);
     const ref = refForQuestion(q);
-    const actions: RowActionSpec[] = ref && classify(ref.info) !== "secret"
-      ? [{
-        key: "save",
-        cls: "s",
-        text: "Save",
-        title: `Save the answer in "${preview(q.label)}". This does not save the rest of the page.`,
-        onClick: () => { void saveOne(ref); },
-      }]
-      : [];
-    reconcileRowContent(li, parts, actions);
+    reconcileRowContent(
+      li,
+      [["q", "q", q.label], ["c", "chip", "By hand", "span"], ["w", "why", q.note]],
+      ref && classify(ref.info) !== "secret" ? [saveAct(q.label, ref)] : [],
+    );
   };
 
-  const buildHeld = (li: HTMLElement, q: { label: string }): void => {
-    patchAttr(li, "class", null);
-    const parts: RowPartSpec[] = [
-      { key: "q", tag: "div", cls: "q", text: q.label },
-      { key: "chip", tag: "span", cls: "chip", text: "On the page" },
-      { key: "why", tag: "div", cls: "why", text: UNDRAFTED_NOTE },
-    ];
-    reconcileRowContent(li, parts, []);
-  };
-
-  const patchSpec = (li: HTMLElement, spec: ListRowSpec): void => {
-    if (spec.kind === "more") {
-      patchAttr(li, "class", "more");
-      patchText(li, spec.text);
-    } else if (spec.kind === "unknown") {
-      buildUnknown(li, spec.ref);
-    } else if (spec.kind === "manual") {
-      buildManual(li, spec.q);
-    } else {
-      buildHeld(li, spec.q);
+  const patchSpec = (li: HTMLElement, s: ListRowSpec): void => {
+    if (s[0] === "m") { patchAttr(li, "class", "more"); patchText(li, s[2]); }
+    else if (s[0] === "u") buildUnknown(li, s[2]);
+    else if (s[0] === "n") buildManual(li, s[2]);
+    else {
+      patchAttr(li, "class", null);
+      reconcileRowContent(li, [["q", "q", s[2].label], ["c", "chip", "On the page", "span"], ["w", "why", UNDRAFTED_NOTE]], []);
     }
   };
 
-  const { lostFocus } = reconcileKeyedChildren(listEl, specs, {
-    keyOf: s => s.key,
-    create: s => {
-      const li = document.createElement("li");
-      patchSpec(li, s);
-      return li;
-    },
-    update: (li, s) => { patchSpec(li, s); },
-  });
+  const { lostFocus } = reconcileKeyedChildren(listEl, specs, liOpts(s => s[1], patchSpec));
 
-  if (lostFocus) {
-    restorePanelFocus(
-      listEl.querySelector<HTMLElement>("button:not([disabled])"),
-      listWrap?.querySelector<HTMLElement>("summary"),
-      panelH?.minimize,
-    );
-  }
+  if (lostFocus) restorePanelFocus(qs(listEl, SEL_BTN), qs(listWrap, SEL_SUM), panelH?.minimize);
 }
 
 /** The relevance card: its summary shows the score, and opens to the skills the posting asks for and the ones it names that are not saved. */
@@ -2410,53 +2285,20 @@ function showRelevance(rel: RelevanceResult | undefined): void {
   if (!rel) {
     const hadFocus = hasFocusWithin(relEl);
     setHidden(relEl, true);
-    if (hadFocus) restorePanelFocus(missedEl?.querySelector<HTMLElement>("summary"), listWrap?.querySelector<HTMLElement>("summary"), panelH?.minimize);
+    if (hadFocus) restorePanelFocus(qs(missedEl, SEL_SUM), qs(listWrap, SEL_SUM), panelH?.minimize);
     return;
   }
-  const titleText = "Fit: " + rel.fitLabel;
-  const scoreText = scorePillText(rel);
-  const scoreCls = "badge badge-" + scoreTone(rel.score);
-  let sum = relEl.querySelector<HTMLElement>("summary");
-  if (!sum) {
-    sum = titleRow(titleText);
-    sum.append(badge(document, scoreText, scoreTone(rel.score)));
-    relEl.append(sum);
-  } else {
-    const titleEl = sum.querySelector<HTMLElement>(".card-title");
-    if (titleEl) patchText(titleEl, titleText);
-    let badgeEl = sum.querySelector<HTMLElement>(".badge");
-    if (!badgeEl) {
-      badgeEl = badge(document, scoreText, scoreTone(rel.score));
-      sum.append(badgeEl);
-    } else {
-      patchAttr(badgeEl, "class", scoreCls);
-      patchText(badgeEl, scoreText);
-    }
-  }
-  let list = relEl.querySelector<HTMLElement>("ul.u");
-  if (!list) {
-    list = document.createElement("ul");
-    list.className = "u";
-    relEl.append(list);
-  }
-  const rows: Array<{ key: string; text: string; cls: string }> = [];
-  if (rel.matchedSkills.length > 0) rows.push({ key: "matched", text: "Skills: " + rel.matchedSkills.slice(0, 5).join(", "), cls: "" });
-  if (rel.missingSkills.length > 0) rows.push({ key: "missing", text: "JD mentions: " + rel.missingSkills.slice(0, 4).join(", "), cls: "" });
-  if (rel.dealbreakers.length > 0) rows.push({ key: "dealbreakers", text: "Dealbreakers: " + rel.dealbreakers.join("; "), cls: "bad" });
+  const sum = patchCardSummary(relEl, "Fit: " + rel.fitLabel, scorePillText(rel), scoreTone(rel.score));
+  const list = ensureChild(relEl, "ul.u", "ul", "u");
+  const rows: Array<readonly [string, string, string]> = [];
+  if (rel.matchedSkills.length > 0) rows.push(["m", "Skills: " + rel.matchedSkills.slice(0, 5).join(", "), ""]);
+  if (rel.missingSkills.length > 0) rows.push(["x", "JD mentions: " + rel.missingSkills.slice(0, 4).join(", "), ""]);
+  if (rel.dealbreakers.length > 0) rows.push(["d", "Dealbreakers: " + rel.dealbreakers.join("; "), "bad"]);
 
-  const { lostFocus } = reconcileKeyedChildren(list, rows, {
-    keyOf: r => r.key,
-    create: r => {
-      const li = document.createElement("li");
-      if (r.cls) li.className = r.cls;
-      li.textContent = r.text;
-      return li;
-    },
-    update: (li, r) => {
-      patchAttr(li, "class", r.cls || null);
-      patchText(li, r.text);
-    },
-  });
+  const { lostFocus } = reconcileKeyedChildren(list, rows, liOpts(r => r[0], (li, r) => {
+    patchAttr(li, "class", r[2] || null);
+    patchText(li, r[1]);
+  }));
   setHidden(relEl, false);
   if (lostFocus) restorePanelFocus(sum, panelH?.minimize);
 }
@@ -2715,13 +2557,11 @@ function onLiveInput(ev?: Event): void {
   // Only a trusted user edit outside an active fill lifts this frame's unconfirmed lock and asks the background to clear its record (#195).
   // Typing in Vani's own panel (retargeted to ui.host across the closed shadow boundary) is not an edit of the application (#159).
   const target = ev?.target;
-  const isNode = typeof Node !== "undefined" ? target instanceof Node : !!(target && typeof target === "object" && "nodeType" in target);
-  const fromHost = isNode && (
+  const fromPanel = !!target && (
     target === ui?.host ||
-    !!ui?.host?.contains?.(target as Node) ||
-    (typeof (target as Element).hasAttribute === "function" && (target as Element).hasAttribute("data-vani-ui"))
+    (target instanceof Node && (!!ui?.host?.contains(target) || !!panelH?.el?.contains(target))) ||
+    (target instanceof Element && target.hasAttribute("data-vani-ui"))
   );
-  const fromPanel = fromHost || (isNode && !!panelH?.el?.contains?.(target as Node));
   if (fromPanel) return;
   const userEdit = ev?.isTrusted === true && !fillClaimHeld() && !fillWriting() && !fillActing();
   if (userEdit) {

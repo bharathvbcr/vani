@@ -7,7 +7,6 @@ const KEY_ATTR = "data-vani-key";
 let nextElementId = 1;
 const elementIds = new WeakMap<Element, number>();
 const buttonHandlers = new WeakMap<HTMLButtonElement, () => void>();
-const boundButtons = new WeakSet<HTMLButtonElement>();
 
 /** Stable monotonic key for a live page Element across rescans, falling back when no element is present. */
 export function stableElementKey(el: Element | null | undefined, fallback: string): string {
@@ -36,9 +35,9 @@ export function patchAttr(el: Element, name: string, value: string | null): void
 
 /** Attach one permanent click listener per button and swap its callback in place on rescan. */
 export function setButtonHandler(btn: HTMLButtonElement, onClick: () => void): void {
+  const bound = buttonHandlers.has(btn);
   buttonHandlers.set(btn, onClick);
-  if (boundButtons.has(btn)) return;
-  boundButtons.add(btn);
+  if (bound) return;
   btn.addEventListener("click", () => {
     buttonHandlers.get(btn)?.();
   });
@@ -47,9 +46,13 @@ export function setButtonHandler(btn: HTMLButtonElement, onClick: () => void): v
 /** True when activeElement in the element's shadow root or document is inside el. */
 export function hasFocusWithin(el: Element | null | undefined): boolean {
   if (!el) return false;
-  const root = typeof el.getRootNode === "function" ? el.getRootNode() : null;
-  const active = (root as { activeElement?: Element | null } | null)?.activeElement ?? null;
+  const active = activeIn(el);
   return !!active && el.contains(active);
+}
+
+function activeIn(el: Element): Element | null {
+  const root = typeof el.getRootNode === "function" ? el.getRootNode() : null;
+  return (root as { activeElement?: Element | null } | null)?.activeElement ?? null;
 }
 
 export interface ReconcileOptions<T, E extends HTMLElement = HTMLElement> {
@@ -73,25 +76,23 @@ export function reconcileKeyedChildren<T, E extends HTMLElement = HTMLElement>(
   items: readonly T[],
   opts: ReconcileOptions<T, E>,
 ): ReconcileResult {
-  const root = typeof parent.getRootNode === "function" ? parent.getRootNode() : null;
-  const active = (root as { activeElement?: Element | null } | null)?.activeElement ?? null;
-
+  const active = activeIn(parent);
   const existing = new Map<string, E>();
-  for (const child of Array.from(parent.children)) {
+  for (const child of parent.children) {
     const k = child.getAttribute(KEY_ATTR);
     if (k && !existing.has(k)) existing.set(k, child as E);
   }
 
-  const seenKeys = new Map<string, number>();
+  const seen = new Map<string, number>();
   const desired: E[] = [];
   const keep = new Set<Element>();
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
     const base = opts.keyOf(item, i);
-    const count = (seenKeys.get(base) ?? 0) + 1;
-    seenKeys.set(base, count);
-    const key = count === 1 ? base : `${base}#${count}`;
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    const key = n === 1 ? base : `${base}#${n}`;
 
     let node = existing.get(key);
     if (node) {
@@ -105,7 +106,7 @@ export function reconcileKeyedChildren<T, E extends HTMLElement = HTMLElement>(
   }
 
   let lostFocus = false;
-  for (const child of Array.from(parent.children)) {
+  for (const child of [...parent.children]) {
     if (!keep.has(child)) {
       if (active && child.contains(active)) lostFocus = true;
       child.remove();
