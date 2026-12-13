@@ -1406,6 +1406,13 @@
         <h2><span aria-hidden="true">⚠️</span> Missed Required Fields</h2>
         <span id="missed-count-badge" class="badge badge-rev">0 Missed</span>
       </div>
+      <div id="missed-error" class="inline-error" role="alert" hidden>
+        <span id="missed-error-text" class="inline-error-text"></span>
+        <div class="inline-error-actions">
+          <button type="button" id="missed-error-retry" class="sm">Retry</button>
+          <button type="button" id="missed-error-dismiss" class="sm inline-error-dismiss" aria-label="Dismiss error">✕</button>
+        </div>
+      </div>
       <div class="muted" style="margin-bottom:6px;font-size:11px;">
         Required or invalid fields to complete before submitting:
       </div>

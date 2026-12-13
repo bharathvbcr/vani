@@ -20,11 +20,34 @@ final class AppModel {
     private(set) var activity: [ActivityEntry] = []
     /// A problem reading the store (corrupt file, container unavailable). Edits are blocked while set.
     private(set) var storeError: String?
-    /// The last failed action, shown as an alert.
-    var actionError: String?
-    var notice: String?
-    /// Main-window feedback coordinator for routing save errors to active modal sheets.
+    /// The last failed action, shown through `FeedbackCoordinator`'s alert queue.
+    var actionError: String? {
+        didSet {
+            guard !suppressingActionErrorForward, let msg = actionError else { return }
+            let captured = msg
+            feedback?.presentError(
+                UserFacingError(message: captured),
+                onDismiss: { [weak self] in
+                    if self?.actionError == captured { self?.actionError = nil }
+                }
+            )
+        }
+    }
+    var notice: String? {
+        didSet {
+            guard let msg = notice else { return }
+            let captured = msg
+            feedback?.presentNotice(
+                captured,
+                onDismiss: { [weak self] in
+                    if self?.notice == captured { self?.notice = nil }
+                }
+            )
+        }
+    }
+    /// Main-window feedback coordinator for routing save errors, alerts, and notices.
     @ObservationIgnored var feedback: FeedbackCoordinator?
+    @ObservationIgnored private var suppressingActionErrorForward = false
     /// True when `bank.pre-import.json` is available in the store folder for one-click restore.
     private(set) var hasPreImportBackup = false
     /// The sidebar's selection: Home at launch; a notification click sets it to
@@ -59,7 +82,7 @@ final class AppModel {
         if let store {
             self.store = store
         } else {
-            do { self.store = try BankStore.shared() } catch { storeError = String(describing: error) }
+            do { self.store = try BankStore.shared() } catch { storeError = UserFacingErrorMapper.map(error).message }
         }
         reload()
         refreshChrome()
@@ -390,7 +413,7 @@ final class AppModel {
             draftSettingsProblem = nil
         } catch {
             draftSettings = DraftSettings()
-            draftSettingsProblem = String(describing: error)
+            draftSettingsProblem = UserFacingErrorMapper.map(error).message
         }
     }
 
@@ -405,7 +428,10 @@ final class AppModel {
             actionError = "Settings were not saved: " + (storeError ?? "Vani Apply's App Group folder is unavailable.")
             return
         }
-        do { try s.save(to: dir) } catch { actionError = String(describing: error) }
+        do { try s.save(to: dir) } catch {
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(mapped, onRetry: mapped.canRetry ? { [weak self] in self?.saveDraftSettings(s) } : nil)
+        }
         refreshDraftSettings()
     }
 
@@ -418,7 +444,7 @@ final class AppModel {
                 return ([], "anthropic-account is not installed in ~/.local/bin or /opt/homebrew/bin.")
             }
             do { return (try AnthropicAccount.list(launcher: launcher), nil) } catch {
-                return ([], String(describing: error))
+                return ([], UserFacingErrorMapper.map(error).message)
             }
         }
     }
@@ -473,7 +499,7 @@ final class AppModel {
             if let problem = draftSettingsProblem { actionError = problem }
             Task { await self.refreshActivity(store) }
         } catch {
-            storeError = String(describing: error)
+            storeError = UserFacingErrorMapper.map(error).message
         }
     }
 
@@ -499,7 +525,7 @@ final class AppModel {
                     storeError = nil
                 }
             case let .failure(error):
-                storeError = String(describing: error)
+                storeError = UserFacingErrorMapper.map(error).message
             }
         }
         await refreshActivity(store)
@@ -537,11 +563,32 @@ final class AppModel {
 
     // MARK: - Editing
 
-    private func reportActionError(_ message: String) {
-        if feedback?.reportError(message) == true {
+    func presentActionError(
+        _ error: UserFacingError,
+        onRetry: (@MainActor () async -> Void)? = nil
+    ) {
+        let message = error.message
+        suppressingActionErrorForward = true
+        actionError = message
+        suppressingActionErrorForward = false
+        feedback?.presentError(
+            error,
+            onRetry: onRetry,
+            onDismiss: { [weak self] in
+                if self?.actionError == message { self?.actionError = nil }
+            }
+        )
+    }
+
+    private func reportActionError(_ error: UserFacingError) {
+        if feedback?.reportError(error.message) == true {
             return
         }
-        actionError = message
+        presentActionError(error)
+    }
+
+    private func reportActionError(_ message: String) {
+        reportActionError(UserFacingError(message: message))
     }
 
     /// The bank write, its log line and the activity re-read take the bank lock off the main
@@ -572,7 +619,7 @@ final class AppModel {
             return true
         case let .failure(error):
             bankGeneration += 1
-            reportActionError(String(describing: error))
+            reportActionError(UserFacingErrorMapper.map(error))
             return false
         }
     }
@@ -702,7 +749,13 @@ final class AppModel {
                 bank: checked.bank
             )
         case let .failure(error):
-            actionError = "Import refused: \(error)"
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(UserFacingError(
+                message: "Import refused: \(mapped.message)",
+                technicalDetail: mapped.technicalDetail,
+                canRetry: false,
+                recoveryHint: mapped.recoveryHint
+            ))
             return nil
         }
     }
@@ -750,7 +803,8 @@ final class AppModel {
             return false
         case let .failure(error):
             bankGeneration += 1
-            actionError = String(describing: error)
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(mapped, onRetry: mapped.canRetry ? { [weak self] in _ = await self?.commitImport(pending) } : nil)
             return false
         }
     }
@@ -789,7 +843,16 @@ final class AppModel {
             return true
         case let .failure(error):
             bankGeneration += 1
-            actionError = "Restore failed: \(error)"
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(
+                UserFacingError(
+                    message: "Restore failed: \(mapped.message)",
+                    technicalDetail: mapped.technicalDetail,
+                    canRetry: mapped.canRetry,
+                    recoveryHint: mapped.recoveryHint
+                ),
+                onRetry: mapped.canRetry ? { [weak self] in _ = await self?.restorePreImportBackup() } : nil
+            )
             return false
         }
     }
@@ -809,7 +872,13 @@ final class AppModel {
             }
             return data
         } catch {
-            actionError = "Export failed: \(error)"
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(UserFacingError(
+                message: "Export failed: \(mapped.message)",
+                technicalDetail: mapped.technicalDetail,
+                canRetry: mapped.canRetry,
+                recoveryHint: mapped.recoveryHint
+            ))
             return nil
         }
     }
@@ -822,7 +891,7 @@ final class AppModel {
             }
             reload()
         } catch {
-            actionError = String(describing: error)
+            presentActionError(UserFacingErrorMapper.map(error))
         }
     }
 
@@ -839,13 +908,33 @@ final class AppModel {
             try connector.connect(browser, extensionID: extensionID)
             notice = "\(browser.rawValue) can now reach Vani Apply. Reload the extension in chrome://extensions."
         } catch {
-            actionError = "Could not connect \(browser.rawValue): \(error)"
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(
+                UserFacingError(
+                    message: "Could not connect \(browser.rawValue): \(mapped.message)",
+                    technicalDetail: mapped.technicalDetail,
+                    canRetry: true,
+                    recoveryHint: mapped.recoveryHint
+                ),
+                onRetry: { [weak self] in self?.connect(browser) }
+            )
         }
         refreshChrome()
     }
 
     func disconnect(_ browser: ChromeConnector.Browser) {
-        do { try connector.disconnect(browser) } catch { actionError = "Could not disconnect \(browser.rawValue): \(error)" }
+        do { try connector.disconnect(browser) } catch {
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(
+                UserFacingError(
+                    message: "Could not disconnect \(browser.rawValue): \(mapped.message)",
+                    technicalDetail: mapped.technicalDetail,
+                    canRetry: true,
+                    recoveryHint: mapped.recoveryHint
+                ),
+                onRetry: { [weak self] in self?.disconnect(browser) }
+            )
+        }
         refreshChrome()
     }
 

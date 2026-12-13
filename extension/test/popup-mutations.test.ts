@@ -31,7 +31,13 @@ interface Env {
   setBank: (b: Bank) => void;
 }
 
-async function boot(initialBank: Bank): Promise<Env> {
+async function boot(
+  initialBank: Bank,
+  opts?: {
+    audit?: Record<string, unknown>;
+    tabSend?: (id: number, m: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>;
+  },
+): Promise<Env> {
   const fakePage = createFakePage(PAGE, [], null);
   const byId = new Map<string, Any>();
   const el = (sel: string): Any => {
@@ -50,6 +56,7 @@ async function boot(initialBank: Bank): Promise<Env> {
     fields: 0, matched: 0, host: "jobs.example", disabled: false,
     coverage: { found: 0, known: 0, fillable: 0, unknown: 0, manual: 0, skipped: 0, capped: false, unread: 0, unknownLabels: [], unknownListed: 0, questions: [], manualLabels: [], manualQuestions: [], held: [] },
     portal: { id: "general", name: "General", badge: "", isJobBoard: false },
+    ...(opts?.audit ? { audit: opts.audit } : {}),
   };
   g.chrome = {
     runtime: {
@@ -71,7 +78,11 @@ async function boot(initialBank: Bank): Promise<Env> {
     },
     tabs: {
       query: async () => [{ id: 5, url: PAGE }],
-      sendMessage: async (_id: number, m: { type: string }) => m.type === "scan" ? scanReply : { ok: true },
+      sendMessage: async (id: number, m: Record<string, unknown>, options?: Record<string, unknown>) => {
+        if (m.type === "scan") return scanReply;
+        if (opts?.tabSend) return opts.tabSend(id, m, options);
+        return { ok: true };
+      },
     },
     storage: { local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined }, session: undefined },
     scripting: { executeScript: async () => [] },
@@ -99,8 +110,8 @@ afterEach(() => { for (const k of KEYS) g[k] = saved[k]; });
 describe("popup.html inline error banner markup", () => {
   const html = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf-8");
 
-  test("declares role='alert' hidden inline error banners for answers, settings, edit modal, and add modal", () => {
-    for (const id of ["answers-error", "settings-error", "modal-edit-error", "modal-add-error"]) {
+  test("declares role='alert' hidden inline error banners for answers, settings, missed, edit modal, and add modal", () => {
+    for (const id of ["answers-error", "settings-error", "missed-error", "modal-edit-error", "modal-add-error"]) {
       expect(html).toContain(`id="${id}" class="inline-error" role="alert" hidden`);
     }
     expect(html).toMatch(/<dialog\b[^>]*\bid="modal-edit"[^>]*\baria-modal="true"/);
@@ -401,5 +412,71 @@ describe("add modal mutation error handling", () => {
     expect(e.el("#toast").textContent).toBe("");
     expect(e.sent.filter(m => m.type === "capture").length).toBe(0);
     expect((g.document as Any).activeElement).toBe(e.el("#add-value"));
+  });
+});
+
+describe("missed required fields Jump error handling", () => {
+  const sampleAudit = {
+    missedCount: 1,
+    missed: [
+      { label: "Phone", description: "Phone is required", reason: "missing", refIndex: 2 },
+    ],
+  };
+
+  test("catches tab messaging error without unhandled rejection, shows #missed-error with Retry, and succeeds on retry", async () => {
+    let attempts = 0;
+    const e = await boot(makeBank([makeAnswer("city")]), {
+      audit: sampleAudit,
+      tabSend: async (_id, m) => {
+        if (m.type === "jumpToMissed") {
+          attempts++;
+          if (attempts === 1) {
+            throw new Error("Could not establish connection. Receiving end does not exist.");
+          }
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    const list = e.el("#missed-list");
+    expect(list.kids.length).toBe(1);
+    const jumpBtn = list.kids[0].kids[1];
+
+    await jumpBtn.onclick();
+    await settle();
+
+    expect(attempts).toBe(1);
+    expect(e.el("#missed-error").hidden).toBe(false);
+    expect(e.el("#missed-error-text").textContent).toContain("Reload the tab");
+    expect(e.el("#missed-error-retry").hidden).toBe(false);
+
+    // Retry re-invokes jumpToMissed and clears the banner on success.
+    e.el("#missed-error-retry").onclick();
+    await settle();
+
+    expect(attempts).toBe(2);
+    expect(e.el("#missed-error").hidden).toBe(true);
+    expect(e.el("#toast").textContent).toBe('Jumped to "Phone"');
+  });
+
+  test("dismiss button hides #missed-error", async () => {
+    const e = await boot(makeBank([makeAnswer("city")]), {
+      audit: sampleAudit,
+      tabSend: async (_id, m) => {
+        if (m.type === "jumpToMissed") {
+          throw new Error("Receiving end does not exist.");
+        }
+        return { ok: true };
+      },
+    });
+
+    const jumpBtn = e.el("#missed-list").kids[0].kids[1];
+    await jumpBtn.onclick();
+    await settle();
+
+    expect(e.el("#missed-error").hidden).toBe(false);
+    e.el("#missed-error-dismiss").onclick();
+    expect(e.el("#missed-error").hidden).toBe(true);
   });
 });

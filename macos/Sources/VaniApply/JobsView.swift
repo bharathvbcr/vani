@@ -24,13 +24,13 @@ struct JobsView: View {
             .padding(.vertical, 8)
             Divider()
             if let err = jobs.impressionsError {
-                Text(verbatim: String(err.prefix(500)))
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
+                InlineErrorBanner(
+                    error: jobs.impressionsUserError ?? UserFacingError(message: err, canRetry: true),
+                    onRetry: { Task { await jobs.retryImpressions() } },
+                    onDismiss: { jobs.dismissImpressionsError() }
+                )
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
             }
             if jobs.showInsights {
                 InsightsPanel()
@@ -86,8 +86,22 @@ struct JobsView: View {
             }
         }
         .navigationTitle("Jobs")
-        .alert("Jobs", isPresented: Binding(get: { jobs.actionError != nil }, set: { if !$0 { jobs.actionError = nil } })) {
-            Button("OK", role: .cancel) {}
+        .alert(
+            "Jobs",
+            isPresented: Binding(
+                get: { jobs.feedback == nil && jobs.actionError != nil },
+                set: { if !$0 { jobs.actionError = nil } }
+            )
+        ) {
+            if let retry = jobs.actionRetry {
+                Button("Retry") {
+                    jobs.actionError = nil
+                    Task { await retry() }
+                }
+                Button("Dismiss", role: .cancel) { jobs.actionError = nil }
+            } else {
+                Button("OK", role: .cancel) { jobs.actionError = nil }
+            }
         } message: {
             Text(verbatim: jobs.actionError ?? "")
         }

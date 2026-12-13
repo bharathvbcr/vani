@@ -120,8 +120,11 @@ final class JobsModel {
         }
     }
     private(set) var detailError: String?
-    /// The last failed mark or note, shown as an alert.
+    /// The last failed mark, stage, export, or note, shown through `FeedbackCoordinator` (or fallback alert).
     var actionError: String?
+    private(set) var actionUserError: UserFacingError?
+    @ObservationIgnored var actionRetry: (@MainActor () async -> Void)?
+    @ObservationIgnored var feedback: FeedbackCoordinator?
     /// An export is being written.
     private(set) var exporting = false
     /// The workbook the last export wrote and what it holds, shown as an alert.
@@ -348,7 +351,7 @@ final class JobsModel {
             labelsNote = nil
         case let .failure(err):
             Labels.useFallback()
-            labelsNote = "Showing built-in labels: vani labels could not be read (\(err))"
+            labelsNote = "Showing built-in labels: vani labels could not be read (\(UserFacingErrorMapper.map(err).message))"
         }
     }
 
@@ -396,7 +399,7 @@ final class JobsModel {
             // unranked posting awaiting triage is not "seen and passed".
             if v.isRanked { impressionKeys = p.jobs.prefix(JobsClient.impressionRows).map(\.key) }
         case let .failure(err):
-            error = String(describing: err)
+            error = UserFacingErrorMapper.map(err).message
         }
         switch statsResult {
         case let .success(st)?:
@@ -405,7 +408,7 @@ final class JobsModel {
         case let .failure(err)?:
             // Charts over an older selection never sit under the error that says this one failed.
             stats = nil
-            statsError = String(describing: err)
+            statsError = UserFacingErrorMapper.map(err).message
         case nil:
             break
         }
@@ -415,31 +418,55 @@ final class JobsModel {
             gapsError = nil
         case let .failure(err)?:
             gaps = nil
-            gapsError = String(describing: err)
+            gapsError = UserFacingErrorMapper.map(err).message
         case nil:
             break
         }
         // Last, so no await sits between the generation check above and the state it guards: a newer
         // list that landed during the report could otherwise be overwritten by this older one.
-        if let impressionKeys { await reportImpressions(impressionKeys, view: v) }
+        if let impressionKeys { await reportImpressions(impressionKeys, view: v, generation: gen) }
     }
 
     /// Why the rows on screen could not be reported to `vani impressions log`;
     /// nil when they were. Reporting is measurement only: a failure never blocks
     /// the list, and it is kept here rather than dropped.
     private(set) var impressionsError: String?
+    private(set) var impressionsUserError: UserFacingError?
+    private var lastImpressions: (keys: [String], view: JobView, generation: Int)?
+
+    /// Retries logging impressions for the current list if it has not been superseded.
+    func retryImpressions() async {
+        guard let last = lastImpressions, last.generation == listGeneration else {
+            dismissImpressionsError()
+            return
+        }
+        await reportImpressions(last.keys, view: last.view, generation: last.generation)
+    }
+
+    /// Clears the impressions error banner.
+    func dismissImpressionsError() {
+        impressionsError = nil
+        impressionsUserError = nil
+    }
 
     /// Tells vani which rows the list put on screen (keys and positions only), so
     /// an unmarked job counts as seen-and-passed. One slate per view per day:
     /// refreshing again the same day logs only what is new.
-    private func reportImpressions(_ keys: [String], view: JobView) async {
+    private func reportImpressions(_ keys: [String], view: JobView, generation gen: Int) async {
+        lastImpressions = (keys, view, gen)
         let c = client(), slate = JobsClient.jobsSlate(view: view, day: Date())
         let result = await BlockingWork.run {
             try c.logImpressions(surface: .jobs, slate: slate, section: view.rawValue, keys: keys)
         }
+        guard gen == listGeneration else { return }
         switch result {
-        case .success: impressionsError = nil
-        case let .failure(err): impressionsError = String(describing: err)
+        case .success:
+            impressionsError = nil
+            impressionsUserError = nil
+        case let .failure(err):
+            let mapped = UserFacingErrorMapper.map(err)
+            impressionsError = mapped.message
+            impressionsUserError = mapped
         }
     }
 
@@ -463,7 +490,7 @@ final class JobsModel {
             searchesError = nil
         case let .failure(err):
             searches = []
-            searchesError = String(describing: err)
+            searchesError = UserFacingErrorMapper.map(err).message
         }
     }
 
@@ -486,9 +513,41 @@ final class JobsModel {
                 learnReadStart = readStart
                 detail = j
                 learnReadStart = nil
-            case let .failure(err): detailError = String(describing: err)
+            case let .failure(err): detailError = UserFacingErrorMapper.map(err).message
             }
         }
+    }
+
+    private func reportActionError(
+        _ error: Error,
+        prefix: String = "",
+        onRetry: (@MainActor () async -> Void)? = nil
+    ) {
+        let base = UserFacingErrorMapper.map(error)
+        let mapped = prefix.isEmpty
+            ? base
+            : UserFacingError(
+                message: "\(prefix)\(base.message)",
+                technicalDetail: base.technicalDetail,
+                canRetry: base.canRetry,
+                recoveryHint: base.recoveryHint
+            )
+        let retryClosure = mapped.canRetry ? onRetry : nil
+        actionError = mapped.message
+        actionUserError = mapped
+        actionRetry = retryClosure
+        feedback?.presentError(
+            mapped,
+            title: "Jobs",
+            onRetry: retryClosure,
+            onDismiss: { [weak self] in
+                if self?.actionError == mapped.message {
+                    self?.actionError = nil
+                    self?.actionUserError = nil
+                    self?.actionRetry = nil
+                }
+            }
+        )
     }
 
     /// Set (or, with nil, clear) a job's mark. When the job leaves the current
@@ -503,7 +562,9 @@ final class JobsModel {
             if detail?.key == key { detail = merged(j) }
             await applyWrite(j)
         case let .failure(err):
-            actionError = String(describing: err)
+            reportActionError(err, onRetry: { [weak self] in
+                await self?.setMark(key, mark)
+            })
             return
         }
         if selection == key, pageIndex.byKey[key] == nil {
@@ -562,7 +623,9 @@ final class JobsModel {
             if AuditClient.isAlreadyAnswered(err) {
                 wouldApply[key] = .alreadyAnswered
             } else {
-                actionError = String(describing: err)
+                reportActionError(err, onRetry: { [weak self] in
+                    await self?.answerWouldApply(key, verdict, reason: reason)
+                })
             }
         }
     }
@@ -577,7 +640,9 @@ final class JobsModel {
             if detail?.key == key { detail = merged(j) }
             await applyWrite(j)
         case let .failure(err):
-            actionError = String(describing: err)
+            reportActionError(err, onRetry: { [weak self] in
+                await self?.setStage(key, stage)
+            })
         }
     }
 
@@ -683,7 +748,7 @@ final class JobsModel {
         switch await BlockingWork.run({ try c.exportCheck(v, query: q, sort: s, filter: f, scope) }) {
         case let .success(reply): return reply
         case let .failure(err):
-            actionError = "Export failed: \(err)"
+            reportActionError(err, prefix: "Export failed: ")
             return nil
         }
     }
@@ -702,7 +767,10 @@ final class JobsModel {
         let result = await BlockingWork.run { try c.export(v, query: q, sort: s, filter: f, scope, to: url, already: already) }
         switch result {
         case let .success(reply): exported = (URL(fileURLWithPath: reply.path), reply.summary(scope))
-        case let .failure(err): actionError = "Export failed: \(err)"
+        case let .failure(err):
+            reportActionError(err, prefix: "Export failed: ", onRetry: { [weak self] in
+                await self?.export(scope, to: url, already: already)
+            })
         }
     }
 
@@ -858,7 +926,9 @@ final class JobsModel {
         case let .failure(err):
             // The text that failed to save is not lost: it is the draft again unless a newer one was typed.
             if noteDrafts[key] == nil { noteDrafts[key] = trimmed }
-            actionError = String(describing: err)
+            reportActionError(err, onRetry: { [weak self] in
+                _ = await self?.saveNote(key, trimmed)
+            })
             return false
         }
     }

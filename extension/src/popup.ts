@@ -1639,6 +1639,7 @@ function syncSubmit(): void {
 function renderMissedChecklist(audit?: FormAuditReport): void {
   submitReady = !!audit && audit.missedCount === 0;
   syncSubmit();
+  clearBannerError("#missed-error");
   const card = $("#missed-card");
   if (!card) return;
   if (!audit || audit.missedCount === 0) {
@@ -1670,9 +1671,18 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
     jump.className = "sm";
     jump.textContent = "Jump";
     jump.title = `Scroll to "${m.label}" and highlight on page`;
-    jump.onclick = async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab?.id !== undefined) {
+    const runJump = async (): Promise<void> => {
+      clearBannerError("#missed-error");
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.id === undefined) {
+          showBannerError(
+            "#missed-error",
+            friendlyError(new Error("chrome.tabs: no active tab")),
+            () => { void runJump(); },
+          );
+          return;
+        }
         if (m.frameId !== undefined) {
           await chrome.tabs.sendMessage(tab.id, { type: "jumpToMissed", index: m.refIndex }, { frameId: m.frameId });
         } else {
@@ -1680,8 +1690,15 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
         }
         flashCopied(jump, "✓ Focused");
         toast(`Jumped to "${m.label}"`);
+      } catch (err) {
+        showBannerError(
+          "#missed-error",
+          friendlyError(err, "Could not jump to that field on this page."),
+          () => { void runJump(); },
+        );
       }
     };
+    jump.onclick = () => runJump();
 
     li.append(descWrap, jump);
     list.append(li);

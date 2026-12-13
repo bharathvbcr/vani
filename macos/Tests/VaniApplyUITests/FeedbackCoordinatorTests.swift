@@ -208,4 +208,63 @@ final class FeedbackCoordinatorTests: XCTestCase {
         XCTAssertNil(sheetError)
         XCTAssertNotNil(model.actionError, "Main-window errors must fall back to model.actionError after sheet closes")
     }
+
+    // MARK: - Alert & notice queue
+
+    func testSimultaneousErrorAndNoticeQueueWithoutDroppingEither() {
+        let coordinator = FeedbackCoordinator()
+        var dismissedError = false
+        var dismissedNotice = false
+
+        coordinator.presentError(
+            UserFacingError(message: "Could not save changes.", canRetry: true),
+            onDismiss: { dismissedError = true }
+        )
+        coordinator.presentNotice(
+            "Chrome can now reach Vani Apply.",
+            onDismiss: { dismissedNotice = true }
+        )
+
+        XCTAssertEqual(coordinator.currentAlert?.message, "Could not save changes.")
+        XCTAssertEqual(coordinator.pendingAlerts.count, 1)
+        XCTAssertEqual(coordinator.pendingAlerts.first?.message, "Chrome can now reach Vani Apply.")
+
+        // Dismissing the error advances cleanly to the queued notice.
+        coordinator.dismissAlert()
+        XCTAssertTrue(dismissedError)
+        XCTAssertFalse(dismissedNotice)
+        XCTAssertEqual(coordinator.currentAlert?.message, "Chrome can now reach Vani Apply.")
+        XCTAssertTrue(coordinator.pendingAlerts.isEmpty)
+
+        // Dismissing the notice empties the queue.
+        coordinator.dismissAlert()
+        XCTAssertTrue(dismissedNotice)
+        XCTAssertNil(coordinator.currentAlert)
+    }
+
+    func testAlertRetryRunsOncePerClickAndAdvancesQueue() async {
+        let coordinator = FeedbackCoordinator()
+        var retryCount = 0
+
+        coordinator.presentError(
+            UserFacingError(message: "Failed to save mark.", canRetry: true),
+            title: "Jobs",
+            onRetry: { retryCount += 1 }
+        )
+        coordinator.presentNotice("Queued notice.")
+
+        guard let item = coordinator.currentAlert else {
+            return XCTFail("Expected currentAlert to be set")
+        }
+
+        let firstTask = coordinator.retryAlert(item)
+        XCTAssertNotNil(firstTask)
+        // A duplicate click on the same alert item must not invoke onRetry a second time.
+        let duplicateTask = coordinator.retryAlert(item)
+        XCTAssertNil(duplicateTask)
+
+        await firstTask?.value
+        XCTAssertEqual(retryCount, 1)
+        XCTAssertEqual(coordinator.currentAlert?.message, "Queued notice.")
+    }
 }
