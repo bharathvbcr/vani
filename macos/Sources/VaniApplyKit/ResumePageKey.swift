@@ -66,10 +66,15 @@ public enum ResumePageKey {
         "PK", "UA", "TR", "GR", "HR", "EE", "LT", "SK", "CZ", "TW",
     ]
 
+    private static let workdayGeoPostal6Prefixes: Set<String> = [
+        "IN", "CN", "SG", "RU", "RO", "BY", "KZ", "VN", "NG", "CO", "EC", "UZ",
+        "KG", "TJ", "TM", "TT",
+    ]
+
     /// Whether an intermediate Workday path segment (between /job or /details and
     /// the final slug) carries a requisition or posting identifier, excluding
     /// location tokens (city names, state/country codes, postal codes). Mirrors
-    /// internal/joburl.workdaySegmentIsID and applied.ts workdaySegmentIsID.
+    /// internal/joburl.WorkdaySegmentIsID and applied.ts workdaySegmentIsID.
     private static func workdaySegmentIsID(_ seg: String) -> Bool {
         let bytes = Array(seg.utf8)
         let n = bytes.count
@@ -107,19 +112,29 @@ public enum ResumePageKey {
         while i < n, bytes[i] >= 48, bytes[i] <= 57 { i += 1 }
         let d1 = i - d1Start
         if (sep != 0 && d1 < 2) || (sep == 0 && d1 < 3) { return false }
-        var d2 = 0
+        var s2Len = 0
+        var s2AllDigits = true
         var sep2: UInt8 = 0
         if i < n {
             guard bytes[i] == 45 || bytes[i] == 95 else { return false }
             sep2 = bytes[i]
             i += 1
-            let d2Start = i
-            while i < n, bytes[i] >= 48, bytes[i] <= 57 { i += 1 }
-            d2 = i - d2Start
-            guard d2 >= 1, d2 <= 6, i == n else { return false }
+            let s2Start = i
+            while i < n, (bytes[i] >= 48 && bytes[i] <= 57) || (bytes[i] >= 65 && bytes[i] <= 90) {
+                if bytes[i] < 48 || bytes[i] > 57 {
+                    s2AllDigits = false
+                }
+                i += 1
+            }
+            s2Len = i - s2Start
+            guard s2Len >= 1, s2Len <= 6, i == n else { return false }
         }
-        if prefix.count == 2, sep == 45, d1 == 5, (d2 == 0 || (sep2 == 45 && d2 == 4)),
+        if prefix.count == 2, sep == 45, d1 == 5, (s2Len == 0 || (sep2 == 45 && s2AllDigits && s2Len == 4)),
            workdayGeoPostalPrefixes.contains(prefix) {
+            return false
+        }
+        if prefix.count == 2, sep == 45, d1 == 6, s2Len == 0,
+           workdayGeoPostal6Prefixes.contains(prefix) {
             return false
         }
         return true

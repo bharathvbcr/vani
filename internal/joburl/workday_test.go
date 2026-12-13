@@ -47,6 +47,16 @@ func TestWorkdayPostingPreservesQueryAndIntermediateIDs(t *testing.T) {
 		host + "/careers/job/London-EC2A-2BA/R0047006-1/Senior-Software-Engineer":           host + "/careers/job/R0047006-1/Senior-Software-Engineer",
 		host + "/careers/job/123456/Senior-Software-Engineer":                               host + "/careers/job/123456/Senior-Software-Engineer",
 		host + "/careers/job/942e0930-5641-4c9a-9f8e-0123456789ab/Senior-Software-Engineer": host + "/careers/job/942e0930-5641-4c9a-9f8e-0123456789ab/Senior-Software-Engineer",
+		host + "/careers/job/JR-1001-US/Senior-Engineer-2026":                               host + "/careers/job/JR-1001-US/Senior-Engineer-2026",
+		host + "/careers/job/JR-1001-UK/Senior-Engineer-2026":                               host + "/careers/job/JR-1001-UK/Senior-Engineer-2026",
+		host + "/en-US/careers/job/Austin-TX/REQ-42-EMEA/Senior-Software-Engineer/apply":    host + "/careers/job/REQ-42-EMEA/Senior-Software-Engineer",
+		host + "/careers/job/JR_1001_EU1/Senior-Software-Engineer":                          host + "/careers/job/JR_1001_EU1/Senior-Software-Engineer",
+		host + "/careers/job/JR-100100/Senior-Software-Engineer":                            host + "/careers/job/JR-100100/Senior-Software-Engineer",
+		host + "/careers/job/IT-123456/Senior-Software-Engineer":                            host + "/careers/job/IT-123456/Senior-Software-Engineer",
+		host + "/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001":                       host + "/careers/job/Senior-Engineer_JR-1001",
+		host + "/zh-CN/careers/job/CN-100000/Senior-Engineer_JR-1001":                       host + "/careers/job/Senior-Engineer_JR-1001",
+		host + "/en-SG/careers/job/SG-018956/Senior-Engineer_JR-1001":                       host + "/careers/job/Senior-Engineer_JR-1001",
+		host + "/ru-RU/careers/job/RU-101000/Senior-Engineer_JR-1001":                       host + "/careers/job/Senior-Engineer_JR-1001",
 	} {
 		if got, ok := WorkdayPosting(in); !ok || got != want {
 			t.Errorf("WorkdayPosting(%q) = %q, %v; want %q", in, got, ok, want)
