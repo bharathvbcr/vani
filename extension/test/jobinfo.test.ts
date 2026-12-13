@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { formatJobDetails, htmlToText, postingKey, readJobInfo } from "../src/jobinfo";
+import { scrubJobInfo } from "../src/privacy";
 
 interface MEl {
   tag: string;
@@ -536,5 +537,47 @@ describe("readJobInfo #content fallback account chrome (selector parity)", () =>
       ]),
     ], "Data Engineer at Acme");
     expect(readJobInfo(doc).description).toContain("accountable delivery of streaming systems");
+  });
+});
+
+describe("readJobInfo location extraction and privacy scrubbing", () => {
+  test("extracts location from JSON-LD jobLocation and omits it from scrubJobInfo", () => {
+    const jsonLd = JSON.stringify({
+      "@type": "JobPosting",
+      title: "Staff Go Engineer",
+      hiringOrganization: { name: "CloudTech" },
+      description: "<p>Building resilient distributed systems in Go.</p>",
+      jobLocation: {
+        "@type": "Place",
+        address: { "@type": "PostalAddress", addressLocality: "Austin", addressRegion: "TX", addressCountry: "US" },
+      },
+    });
+    const doc = makeDoc([el("script", { type: "application/ld+json" }, jsonLd)], "CloudTech Openings");
+    const info = readJobInfo(doc);
+    expect(info.location).toBe("Austin, TX, US");
+    const scrubbed = scrubJobInfo(info, []);
+    expect("location" in scrubbed).toBe(false);
+    expect(scrubbed).toEqual({
+      company: "CloudTech",
+      title: "Staff Go Engineer",
+      description: "Building resilient distributed systems in Go.",
+    });
+  });
+
+  test("extracts Remote for TELECOMMUTE JSON-LD postings and falls back to DOM location", () => {
+    const remoteLd = JSON.stringify({
+      "@type": "JobPosting",
+      title: "Backend Engineer",
+      hiringOrganization: { name: "Acme" },
+      description: "<p>Work from anywhere.</p>",
+      jobLocationType: "TELECOMMUTE",
+    });
+    expect(readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, remoteLd)])).location).toBe("Remote");
+
+    const domDoc = makeDoc([
+      el("div", { class: "job__location" }, "San Francisco, CA"),
+      el("div", { class: "job__description" }, "Build products with TypeScript and React."),
+    ], "Frontend Engineer at Acme");
+    expect(readJobInfo(domDoc).location).toBe("San Francisco, CA");
   });
 });

@@ -176,27 +176,36 @@ function isJobPostingType(type: unknown): boolean {
   return type === "JobPosting" || (Array.isArray(type) && type.includes("JobPosting"));
 }
 
-function collectJsonLdPostings(node: unknown, out: Record<string, unknown>[], depth = 0): void {
-  if (depth > 6 || out.length >= MAX_LD_POSTINGS || typeof node !== "object" || node === null) return;
+export function collectJsonLdPostings(
+  node: unknown,
+  out: Record<string, unknown>[],
+  depth = 0,
+  budget?: { left: number; over: number },
+): void {
+  if (depth > 6 || (!budget && out.length >= MAX_LD_POSTINGS) || typeof node !== "object" || node === null) return;
   if (Array.isArray(node)) {
     for (const n of node) {
-      if (out.length >= MAX_LD_POSTINGS) return;
-      collectJsonLdPostings(n, out, depth + 1);
+      if (!budget && out.length >= MAX_LD_POSTINGS) return;
+      collectJsonLdPostings(n, out, depth + 1, budget);
     }
     return;
   }
   const o = node as Record<string, unknown>;
   if (isJobPostingType(o["@type"])) {
-    out.push(o);
-    if (out.length >= MAX_LD_POSTINGS) return;
+    if (budget) {
+      if (budget.left > 0) { budget.left--; out.push(o); } else budget.over++;
+    } else {
+      out.push(o);
+      if (out.length >= MAX_LD_POSTINGS) return;
+    }
   }
   if (o["@type"] === "ItemList" && Array.isArray(o.itemListElement)) {
     for (const it of o.itemListElement) {
-      if (out.length >= MAX_LD_POSTINGS) return;
-      if (isRecord(it)) collectJsonLdPostings(it.item ?? it, out, depth + 1);
+      if (!budget && out.length >= MAX_LD_POSTINGS) return;
+      if (isRecord(it)) collectJsonLdPostings(it.item ?? it, out, depth + 1, budget);
     }
   }
-  if (o["@graph"]) collectJsonLdPostings(o["@graph"], out, depth + 1);
+  if (o["@graph"]) collectJsonLdPostings(o["@graph"], out, depth + 1, budget);
 }
 
 function formatSinglePlace(loc: unknown): string {
@@ -216,7 +225,7 @@ function formatSinglePlace(loc: unknown): string {
   return "";
 }
 
-function formatJsonLdLocation(jobLocation: unknown, jobLocationType?: unknown): string {
+export function formatJsonLdLocation(jobLocation: unknown, jobLocationType?: unknown): string {
   const rawList = Array.isArray(jobLocation) ? jobLocation : [jobLocation];
   const places: string[] = [];
   for (const item of rawList.slice(0, 200)) {

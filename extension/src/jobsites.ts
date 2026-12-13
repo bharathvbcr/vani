@@ -134,8 +134,12 @@ function tidy(s: string, max: number): string {
  * defaults every profile carries) and their preferred location. Both stay editable, and nothing is
  * opened until the user clicks a site.
  */
-export function searchDefaults(p: UserTargetProfile): { terms: string; location: string } {
-  const own = p.targetTitles.find(t => !DEFAULT_PROFILE.targetTitles.includes(t)) ?? "";
+export function searchDefaults(p: Pick<UserTargetProfile, "targetTitles" | "titlesFromBank" | "preferredLocation">): { terms: string; location: string } {
+  const own = p.titlesFromBank === true
+    ? (p.targetTitles[0] ?? "")
+    : p.titlesFromBank === false
+      ? ""
+      : (p.targetTitles.find(t => !DEFAULT_PROFILE.targetTitles.includes(t)) ?? "");
   return { terms: tidy(own, MAX_SEARCH_CHARS), location: tidy(p.preferredLocation ?? "", MAX_LOCATION_CHARS) };
 }
 

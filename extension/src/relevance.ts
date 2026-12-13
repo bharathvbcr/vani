@@ -6,7 +6,37 @@
 // Vani's fit vocabulary (jobrow.ts FIT_LABELS). Deterministic and local: it compares the posting
 // against target roles, skills, work authorization and location/remote preferences.
 
+import { MAX_LIST_ITEMS } from "./basics";
 import { FIT_LABELS, type JobRow } from "./jobrow";
+import {
+  type ResolvedProfile,
+  type SalaryBounds,
+  type SalaryPeriod,
+  type StructuredLocation,
+  type StructuredSalary,
+  type WorkModePreference,
+  hasLocationInfo,
+  locationsMatch,
+  normalizeLocation,
+  parseSalaryFloor,
+  parseSalaryRange,
+  resolveProfileFromBank,
+} from "./profile";
+import type { Bank } from "./types";
+
+export {
+  type ResolvedProfile,
+  type SalaryBounds,
+  type SalaryPeriod,
+  type StructuredLocation,
+  type StructuredSalary,
+  type WorkModePreference,
+  hasLocationInfo,
+  locationsMatch,
+  normalizeLocation,
+  parseSalaryFloor,
+  parseSalaryRange,
+};
 
 export type RoleFit =
   | "strong_fit"
@@ -22,6 +52,11 @@ export interface UserTargetProfile {
   openToRemote?: boolean;
   requiresSponsorship?: boolean;
   minSalary?: number;
+  titlesFromBank?: boolean;
+  skillsFromBank?: boolean;
+  workModePreference?: WorkModePreference;
+  location?: StructuredLocation;
+  salaryFloor?: StructuredSalary;
 }
 
 export interface RelevanceResult {
@@ -127,15 +162,18 @@ interface CompiledSkill {
 // not just the first. Using a leading literal space instead of a lookbehind keeps literal-prefix
 // scanning fast, while keeping the trailing space as a lookahead lets consecutive identical tokens
 // match sequentially during matchAll.
-const COMPILED_SKILLS: readonly CompiledSkill[] = SKILL_DICTIONARY.map(skill => {
-  const escaped = skill.toLowerCase().replace(/[/.]/g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const veto = SKILL_VETOES.get(skill);
-  return {
-    canonical: canonicalSkill(skill),
-    veto,
-    pattern: new RegExp(` ${escaped}(?= )`, veto ? "g" : ""),
-  };
-});
+let dictCache: { compiled: readonly CompiledSkill[]; canonical: ReadonlySet<string> } | null = null;
+function getDict() {
+  if (!dictCache) {
+    const compiled = SKILL_DICTIONARY.map(skill => {
+      const escaped = skill.toLowerCase().replace(/[/.]/g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const veto = SKILL_VETOES.get(skill);
+      return { canonical: canonicalSkill(skill), veto, pattern: new RegExp(` ${escaped}(?= )`, veto ? "g" : "") };
+    });
+    dictCache = { compiled, canonical: new Set(compiled.map(s => s.canonical)) };
+  }
+  return dictCache;
+}
 
 /** Lower-case the text and reduce it to the characters a skill is written with. Slash, hyphen,
  *  and dot forms of CI/CD, "go-to", Next.js, and Node.js are settled first, because the general
@@ -159,8 +197,27 @@ function hasUnvetoedMatch(t: string, { pattern, veto }: CompiledSkill): boolean 
   return false;
 }
 
-import type { Bank } from "./types";
-import { basicsValues } from "./basics";
+const customSkillCache = new Map<string, readonly CompiledSkill[]>();
+
+function compileCustomSkills(skills: readonly string[]): readonly CompiledSkill[] {
+  const dict = getDict().canonical, custom: string[] = [];
+  for (const raw of skills) {
+    if (custom.length >= MAX_LIST_ITEMS) break;
+    const c = canonicalSkill(raw.slice(0, 80));
+    if (c && !dict.has(c) && !custom.includes(c)) custom.push(c);
+  }
+  if (!custom.length) return [];
+  const key = custom.join("\u0000"), hit = customSkillCache.get(key);
+  if (hit) return hit;
+  const out: CompiledSkill[] = [];
+  for (const canonical of custom) {
+    const norm = normalizeSkillText(canonical).trim(), veto = SKILL_VETOES.get(canonical);
+    if (norm) out.push({ canonical, veto, pattern: new RegExp(` ${norm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?= )`, veto ? "g" : "") });
+  }
+  if (customSkillCache.size >= 32) customSkillCache.delete(customSkillCache.keys().next().value!);
+  customSkillCache.set(key, out);
+  return out;
+}
 
 // Checked top to bottom, so a title is read at its highest level ("Senior Director" is a director,
 // "Associate Director" is not a junior). Words that are a level only in some collocations carry a
@@ -221,62 +278,9 @@ export function parseSponsorship(raw: string): boolean | undefined {
   return undefined;
 }
 
-/** Construct a tailored UserTargetProfile dynamically from user's Bank and Basics. */
-export function targetProfileFromBank(bank: Bank | null): UserTargetProfile {
-  if (!bank) return { ...DEFAULT_PROFILE };
-  const v = basicsValues(bank);
-  const profile: UserTargetProfile = { ...DEFAULT_PROFILE };
-
-  // Visa sponsorship
-  const sponsors = parseSponsorship(v["visa-sponsorship"] ?? "");
-  if (sponsors !== undefined) profile.requiresSponsorship = sponsors;
-
-  // Remote & location preferences
-  const inPersonVal = (v["open-to-working-in-person"] ?? "").toLowerCase();
-  if (inPersonVal.includes("no")) {
-    profile.openToRemote = true;
-  }
-  const locVal = v["where-youll-work-from"] || v["city"] || v["country"];
-  if (locVal) {
-    profile.preferredLocation = locVal;
-  }
-
-  // Salary expectations
-  const salVal = v["salary-expectations"];
-  if (salVal) {
-    const num = parseInt(salVal.replace(/[^0-9]/g, ""), 10);
-    if (!isNaN(num) && num > 1000) {
-      profile.minSalary = num;
-    }
-  }
-
-  // Check saved answers for customized titles and skills
-  const bankAnswers = Object.values(bank.answers);
-  const titles = new Set<string>(profile.targetTitles);
-  const skills = new Set<string>(profile.skills);
-
-  for (const a of bankAnswers) {
-    const k = a.key.toLowerCase();
-    if (k.includes("target role") || k.includes("target title") || k.includes("job title") || k.includes("current title") || k.includes("desired position")) {
-      for (const val of a.value) {
-        if (val.trim().length > 3 && val.trim().length < 50) {
-          titles.add(val.trim().toLowerCase());
-        }
-      }
-    }
-    if (k.includes("skill") || k.includes("technolog") || k.includes("languages") || k.includes("framework")) {
-      for (const val of a.value) {
-        for (const s of extractSkills(val)) {
-          skills.add(s);
-        }
-      }
-    }
-  }
-
-  profile.targetTitles = Array.from(titles);
-  profile.skills = Array.from(skills);
-
-  return profile;
+/** Construct a tailored ResolvedProfile dynamically from user's Bank and Basics. */
+export function targetProfileFromBank(bank: Bank | null): ResolvedProfile {
+  return resolveProfileFromBank(bank, DEFAULT_PROFILE, canonicalSkill, parseSponsorship);
 }
 
 const WORKPLACE_MODE = String.raw`(?:hybrid|remote(?:ly)?|on-?site|in-?office|in-?person|work from home|wfh)`;
@@ -346,16 +350,19 @@ export function extractSalaryRange(text: string): string | undefined {
   return singleMatch ? singleMatch[0].trim() : undefined;
 }
 
-/** Extract recognized skills mentioned in the job description text. */
-export function extractSkills(text: string): string[] {
-  const t = normalizeSkillText(text);
-  const found = new Set<string>();
-  for (const skill of COMPILED_SKILLS) {
+function matchCompiledSkills(normText: string, skills: readonly CompiledSkill[], found: Set<string>): void {
+  for (const skill of skills) {
     if (found.has(skill.canonical)) continue;
-    if (skill.veto ? hasUnvetoedMatch(t, skill) : skill.pattern.test(t)) {
+    if (skill.veto ? hasUnvetoedMatch(normText, skill) : skill.pattern.test(normText)) {
       found.add(skill.canonical);
     }
   }
+}
+
+/** Extract recognized skills mentioned in the job description text. */
+export function extractSkills(text: string): string[] {
+  const found = new Set<string>();
+  matchCompiledSkills(normalizeSkillText(text), getDict().compiled, found);
   return Array.from(found);
 }
 
@@ -387,9 +394,12 @@ const CITIZENSHIP_REQUIRED: readonly RegExp[] = [
   new RegExp(String.raw`\brequires?\s+${US_COUNTRY}\s+citizenship\b`),
 ];
 
+const profileLoc = (p: UserTargetProfile): StructuredLocation | undefined =>
+  p.location ?? (p.preferredLocation ? normalizeLocation(p.preferredLocation) : undefined);
+
 /** Check for explicit dealbreakers in the job text. */
-export function detectDealbreakers(text: string, profile: UserTargetProfile): string[] {
-  const t = text.toLowerCase().replace(/[’‘]/g, "'");
+export function detectDealbreakers(text: string, profile: UserTargetProfile, jobLocation?: string): string[] {
+  const t = text.toLowerCase().replace(/[\u2018\u2019]/g, "'");
   const dealbreakers: string[] = [];
 
   // Visa sponsorship restrictions
@@ -407,16 +417,14 @@ export function detectDealbreakers(text: string, profile: UserTargetProfile): st
   }
 
   // Location / Remote restrictions
-  if (profile.openToRemote && !profile.preferredLocation) {
-    const { cleaned, remoteRuledOut } = stripNegatedWorkplaceModes(t);
-    if (
-      (remoteRuledOut || STRICT_ONSITE_SIGNAL.test(cleaned) || RELOCATE_REQUIRED.test(cleaned)) &&
-      !HYBRID_SIGNAL.test(cleaned) &&
-      !REMOTE_SIGNAL.test(cleaned)
-    ) {
-      dealbreakers.push("Strictly On-site requirement");
-    }
-  }
+  const { cleaned, remoteRuledOut } = stripNegatedWorkplaceModes(t);
+  const noHybridOrRemote = !HYBRID_SIGNAL.test(cleaned) && !REMOTE_SIGNAL.test(cleaned);
+  const strictOnsite = noHybridOrRemote && (remoteRuledOut || STRICT_ONSITE_SIGNAL.test(cleaned) || RELOCATE_REQUIRED.test(cleaned));
+  const wm = profile.workModePreference, prefLoc = profileLoc(profile);
+  const onsiteBlocked = wm === "remote_only"
+    ? (strictOnsite || (noHybridOrRemote && ONSITE_SIGNAL.test(cleaned)))
+    : (wm !== "in_person" && profile.openToRemote !== false && strictOnsite && (!hasLocationInfo(prefLoc) || (hasLocationInfo(jobLocation) && !locationsMatch(prefLoc, jobLocation))));
+  if (onsiteBlocked) dealbreakers.push("Strictly On-site requirement");
 
   return dealbreakers;
 }
@@ -424,6 +432,8 @@ export function detectDealbreakers(text: string, profile: UserTargetProfile): st
 // Titles whose role noun is not engineering work, whatever engineering words surround it.
 // ("product" alone is weaker: "Software Engineer, Product" is an engineer, so it is judged last.)
 const NON_ENGINEERING_ROLE = /\b(manager|recruiter|recruiting|director|sales|marketing|account|designer)\b/;
+const ENGINEERING_TARGET = /\b(engineer|developer|architect|programmer|devops|sre)\b/i;
+const TITLE_STOP_WORD = /^(?:a|an|the|of|in|at|to|for|and|or|on|by|as|with|from)$/;
 
 /** Evaluate real-time relevance of a job posting or scraped card. */
 export function evaluateRelevance(
@@ -435,7 +445,8 @@ export function evaluateRelevance(
   for (const [key, value] of Object.entries(customProfile ?? {})) {
     if (value !== undefined) Object.assign(profile, { [key]: value });
   }
-  const fullText = `${job.title} ${job.company ?? ""} ${job.location ?? ""} ${job.description}`;
+  const skillText = `${job.title} ${job.company ?? ""} ${job.description}`;
+  const fullText = `${skillText} ${job.location ?? ""}`;
   const titleLower = job.title.toLowerCase();
 
   // 1. Title & Seniority match
@@ -447,14 +458,16 @@ export function evaluateRelevance(
 
   const jobWords = titleWords(titleLower);
   const matchesTarget = (target: string): boolean => {
-    const targetWords = [...titleWords(target)].filter(w => w.length > 2);
+    const targetWords = [...titleWords(target)].filter(w => w.length >= 2 && !TITLE_STOP_WORD.test(w));
     return targetWords.length > 0 && targetWords.every(w => jobWords.has(w));
   };
 
   const matchedTargets = profile.targetTitles.filter(matchesTarget);
+  const targetsEngineering = profile.targetTitles.some(t => ENGINEERING_TARGET.test(t));
   // A manager, recruiter, director or the like is not the engineer the title's other words name,
-  // unless the candidate's own target titles say they want that role.
-  const nonEngineeringRole = NON_ENGINEERING_ROLE.test(titleLower)
+  // unless the candidate's own target titles are non-engineering or explicitly ask for that role.
+  const nonEngineeringRole = targetsEngineering
+    && NON_ENGINEERING_ROLE.test(titleLower)
     && !matchedTargets.some(target => NON_ENGINEERING_ROLE.test(target.toLowerCase()));
   const matchesTargetTitle = matchedTargets.length > 0 && !nonEngineeringRole;
 
@@ -491,25 +504,26 @@ export function evaluateRelevance(
     titleScore = 0.15;
   } else if (matchesTargetTitle) {
     titleScore = seniorityMismatch ? 0.65 : 0.95;
-  } else if (/\b(engineer|developer|architect|programmer|scientist)\b/.test(titleLower)) {
+  } else if (targetsEngineering && /\b(engineer|developer|architect|programmer|scientist)\b/.test(titleLower)) {
     titleScore = seniorityMismatch ? 0.45 : 0.70;
-  } else if (/\bproduct\b/.test(titleLower)) {
+  } else if (targetsEngineering && /\bproduct\b/.test(titleLower)) {
     titleScore = 0.15;
   }
 
-  // 2. Skill match
-  const extracted = extractSkills(fullText);
+  // 2. Skill match (built-in dictionary + dynamically compiled custom bank skills)
+  const normalizedSkillText = normalizeSkillText(skillText);
+  const extractedDict = new Set<string>();
+  matchCompiledSkills(normalizedSkillText, getDict().compiled, extractedDict);
   const userSkills = new Set(profile.skills.map(canonicalSkill));
-  const matchedSkills: string[] = [];
+  const matchedSet = new Set<string>();
   const missingSkills: string[] = [];
 
-  for (const s of extracted) {
-    if (userSkills.has(s.toLowerCase())) {
-      matchedSkills.push(s);
-    } else {
-      missingSkills.push(s);
-    }
+  for (const s of extractedDict) {
+    if (userSkills.has(s)) matchedSet.add(s);
+    else missingSkills.push(s);
   }
+  matchCompiledSkills(normalizedSkillText, compileCustomSkills(profile.skills), matchedSet);
+  const matchedSkills = Array.from(matchedSet);
 
   // Skill overlap curve matching Vani's jobinsight (exponential saturation)
   const targetHits = matchedSkills.length;
@@ -518,17 +532,28 @@ export function evaluateRelevance(
 
   // 3. Workplace & Location
   const workplace = extractWorkplaceType(fullText);
-  let workplaceScore = 0.5;
-  if (workplace === "Remote" && profile.openToRemote) workplaceScore = 1.0;
-  else if (workplace === "Hybrid") workplaceScore = 0.7;
-  else if (workplace === "On-site") workplaceScore = profile.openToRemote && !profile.preferredLocation ? 0.3 : 0.8;
+  const prefLoc = profileLoc(profile);
+  const locKnown = hasLocationInfo(prefLoc) && hasLocationInfo(job.location);
+  const locMatches = locKnown && locationsMatch(prefLoc, job.location);
+  const wm = profile.workModePreference;
 
-  // 4. Dealbreakers
-  const dealbreakers = detectDealbreakers(fullText, profile);
+  let workplaceScore = 0.5;
+  if (workplace === "Remote") workplaceScore = wm === "in_person" || !profile.openToRemote ? 0.5 : 1.0;
+  else if (workplace === "Hybrid") workplaceScore = wm === "remote_only" ? 0.4 : locKnown ? (locMatches ? 0.9 : 0.4) : 0.7;
+  else if (workplace === "On-site") workplaceScore = wm === "remote_only" ? 0.1 : locKnown ? (locMatches ? 1.0 : 0.2) : (profile.openToRemote && !profile.preferredLocation ? 0.3 : 0.8);
+
+  // 4. Dealbreakers & Salary floor check
+  const dealbreakers = detectDealbreakers(fullText, profile, job.location);
   const dealbreakerPenalty = dealbreakers.length * 0.35;
 
+  const salary = extractSalaryRange(fullText);
+  const ps = salary ? parseSalaryRange(salary) : undefined;
+  const floor = profile.salaryFloor ?? (profile.minSalary && profile.minSalary > 0 ? { amount: profile.minSalary, period: "year" as const, currency: "USD" } : undefined);
+  const salaryBelowTarget = Boolean(ps && floor && ps.period === floor.period && ps.currency === floor.currency && ps.max < floor.amount);
+  const salaryPenalty = salaryBelowTarget ? Math.min(0.20, Math.max(0.10, ((floor!.amount - ps!.max) / floor!.amount) * 0.5)) : 0;
+
   // 5. Total Relevance calculation: 50% title + 40% skills + 10% workplace - penalties
-  const rawScore = (titleScore * 0.50 + keywordScore * 0.40 + workplaceScore * 0.10) - dealbreakerPenalty;
+  const rawScore = (titleScore * 0.50 + keywordScore * 0.40 + workplaceScore * 0.10) - dealbreakerPenalty - salaryPenalty;
   const clamped = Math.max(0, Math.min(1, rawScore));
   const score = Math.round(clamped * 100);
 
@@ -558,8 +583,7 @@ export function evaluateRelevance(
   if (seniorityMismatch && jobSeniority) highlights.push(`Seniority: ${jobSeniority.name}`);
   if (matchedSkills.length > 0) highlights.push(`Mentions ${matchedSkills.slice(0, 4).join(", ")}`);
   if (workplace !== "Unknown") highlights.push(`${workplace} position`);
-  const salary = extractSalaryRange(fullText);
-  if (salary) highlights.push(`Salary: ${salary}`);
+  if (salary) highlights.push(salaryBelowTarget ? `Salary below target (${salary})` : `Salary: ${salary}`);
 
   return {
     source: "estimate",

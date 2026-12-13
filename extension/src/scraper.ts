@@ -13,7 +13,7 @@ import {
 } from "./relevance";
 import { ID_PARAMS, isWorkdaySharedHost, postingKey } from "./applied";
 import { excerpt, isPagerText, isWorkableShortcodePath, sameListing } from "./crawler";
-import { normalizeCapturedLocation } from "./detail";
+import { collectJsonLdPostings, formatJsonLdLocation, normalizeCapturedLocation } from "./detail";
 import { type JobReadContext, htmlToText, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
 import { scorePillText } from "./joblist";
 import { unreadSite, unreadSiteText } from "./jobsites";
@@ -409,66 +409,8 @@ function descriptionText(raw: string, doc: Document): string {
   }
 }
 
-function isJobPostingType(type: unknown): boolean {
-  return type === "JobPosting" || (Array.isArray(type) && type.includes("JobPosting"));
-}
-
 /** Postings collected across a page's JSON-LD blocks: at most MAX_PAGE_JOB_LINKS, the rest counted. */
 interface LdBudget { left: number; over: number }
-
-function collectJsonLdPostings(node: unknown, out: Record<string, unknown>[], budget: LdBudget, depth = 0): void {
-  if (depth > 6 || typeof node !== "object" || node === null) return;
-  if (Array.isArray(node)) {
-    for (const n of node) collectJsonLdPostings(n, out, budget, depth + 1);
-    return;
-  }
-  const o = node as Record<string, unknown>;
-  if (isJobPostingType(o["@type"])) {
-    if (budget.left > 0) { budget.left--; out.push(o); } else budget.over++;
-  }
-  if (o["@type"] === "ItemList" && Array.isArray(o.itemListElement)) {
-    for (const it of o.itemListElement) {
-      if (it && typeof it === "object") {
-        const item = (it as Record<string, unknown>).item ?? it;
-        collectJsonLdPostings(item, out, budget, depth + 1);
-      }
-    }
-  }
-  if (o["@graph"]) collectJsonLdPostings(o["@graph"], out, budget, depth + 1);
-}
-
-function formatSinglePlace(loc: unknown): string {
-  if (typeof loc === "string") return clean(loc);
-  if (typeof loc !== "object" || loc === null) return "";
-  const obj = loc as Record<string, unknown>;
-  if (typeof obj.name === "string" && clean(obj.name)) return clean(obj.name);
-  const addr = obj.address;
-  if (typeof addr === "string") return clean(addr);
-  if (typeof addr === "object" && addr !== null) {
-    const a = addr as Record<string, unknown>;
-    const parts: string[] = [];
-    for (const k of ["addressLocality", "addressRegion", "addressCountry"]) {
-      const v = typeof a[k] === "string" ? clean(a[k] as string) : "";
-      if (v && !parts.includes(v)) parts.push(v);
-    }
-    return parts.join(", ");
-  }
-  return "";
-}
-
-function formatJsonLdLocation(jobLocation: unknown, jobLocationType?: unknown): string {
-  const rawList = Array.isArray(jobLocation) ? jobLocation : [jobLocation];
-  const places: string[] = [];
-  for (const item of rawList) {
-    const formatted = formatSinglePlace(item);
-    if (formatted && !places.includes(formatted)) places.push(formatted);
-  }
-  if (places.length > 0) return places.join("; ");
-  if (typeof jobLocationType === "string" && jobLocationType.trim().toUpperCase() === "TELECOMMUTE") {
-    return "Remote";
-  }
-  return "";
-}
 
 function formatJsonLdSalary(baseSalary: unknown): string | undefined {
   if (typeof baseSalary === "string") return clean(baseSalary) || undefined;
@@ -518,10 +460,10 @@ function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undef
     try {
       const parsed = JSON.parse(s.textContent ?? "");
       const items: Record<string, unknown>[] = [];
-      collectJsonLdPostings(parsed, items, budget);
+      collectJsonLdPostings(parsed, items, 0, budget);
 
       for (const it of items) {
-        if (!it || !isJobPostingType(it["@type"])) continue;
+        if (!it) continue;
         const title = clean(String(it.title ?? ""));
         const org = it.hiringOrganization;
         const company = clean(typeof org === "object" && org !== null ? String((org as Record<string, unknown>).name ?? "") : String(org ?? ""));

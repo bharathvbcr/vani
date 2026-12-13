@@ -2,6 +2,7 @@
 // JobPosting first (Greenhouse, Lever, Ashby, Workday and most careers pages
 // publish it), then Open Graph and the document title. Page content is
 // untrusted: it is only ever sent as data to the drafting model, clipped.
+import { collectJsonLdPostings, formatJsonLdLocation } from "./detail";
 import { clean } from "./guards";
 import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
@@ -52,15 +53,6 @@ export function htmlToText(html: string, doc: Document): string {
   }
   const raw = root ? (root.textContent ?? "") : (t.textContent ?? "");
   return raw.replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
-}
-
-function postings(node: unknown, out: Record<string, unknown>[], depth = 0): void {
-  if (depth > 6 || out.length >= 10 || typeof node !== "object" || node === null) return;
-  if (Array.isArray(node)) { for (const n of node) postings(n, out, depth + 1); return; }
-  const o = node as Record<string, unknown>;
-  const type = o["@type"];
-  if (type === "JobPosting" || (Array.isArray(type) && type.includes("JobPosting"))) out.push(o);
-  if (o["@graph"]) postings(o["@graph"], out, depth + 1);
 }
 
 // The posting as the page renders it. On a single-page board (Workday) this is the only
@@ -413,7 +405,7 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
   if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
     const li = readLinkedInDetail(doc, ctx.href ?? "");
-    if (li) return { company: li.company, title: li.title, description: li.description };
+    if (li) return { company: li.company, title: li.title, description: li.description, ...(li.location ? { location: li.location } : {}) };
     if (onLinkedIn) return { company: "", title: "", description: "" };
   }
 
@@ -422,7 +414,7 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   for (const s of blocks) {
     const raw = s.textContent ?? "";
     if (raw.length > MAX_LD_CHARS) continue;
-    try { postings(JSON.parse(raw), found); } catch { /* malformed JSON-LD is common; skip it */ }
+    try { collectJsonLdPostings(JSON.parse(raw), found, 0, { left: 10 - found.length, over: 0 }); } catch { /* malformed JSON-LD is common; skip it */ }
   }
   const href = ctx.href ?? "", loadedHref = ctx.loadedHref ?? "";
   const navigated = routeChanged(href, ctx.loadedHref);
@@ -533,7 +525,11 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
     }
   }
 
-  return { company: company.trim(), title: title.trim(), description: description.trim() };
+  const location = (jp && (formatJsonLdLocation(jp.jobLocation, jp.jobLocationType) || (jp.applicantLocationRequirements ? formatJsonLdLocation(jp.applicantLocationRequirements, jp.jobLocationType) : "")))
+    || clean(doc.querySelector('[data-automation-id="locations"] dd, .job__location, .posting-categories .location, [data-qa="job-location"]')?.textContent)
+    || (metaOk ? clean(meta("job:location") || meta("location")) : "");
+
+  return { company: company.trim(), title: title.trim(), description: description.trim(), ...(location ? { location } : {}) };
 }
 
 /** Format a job's details (title, company, URL, and full job description) as clean text for clipboard copy. */

@@ -41,6 +41,7 @@ export interface JobInfo {
   company: string;
   title: string;
   description: string;
+  location?: string;
 }
 
 export type DraftCode =

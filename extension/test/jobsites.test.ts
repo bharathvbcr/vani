@@ -93,6 +93,13 @@ describe("searchDefaults", () => {
     expect(searchDefaults({ ...DEFAULT_PROFILE, targetTitles: [...DEFAULT_PROFILE.targetTitles, "ml engineer"], preferredLocation: " Bengaluru " }))
       .toEqual({ terms: "ml engineer", location: "Bengaluru" });
   });
+
+  test("honors titlesFromBank provenance even when the user saved a default title", () => {
+    expect(searchDefaults({ targetTitles: ["software engineer"], titlesFromBank: true, preferredLocation: "Austin, TX" }))
+      .toEqual({ terms: "software engineer", location: "Austin, TX" });
+    expect(searchDefaults({ targetTitles: ["software engineer"], titlesFromBank: false, preferredLocation: "Austin, TX" }))
+      .toEqual({ terms: "", location: "Austin, TX" });
+  });
 });
 
 describe("unread sites are not read", () => {

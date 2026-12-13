@@ -12,7 +12,8 @@ import { boardTotalText, exportJobsAsCSV, exportJobsAsJSON, scrubPageUrl, type S
 import { type IngestSource, sendable } from "./ingest";
 import { sendScrape } from "./crawler";
 import { type CrawlSendStatus, isCrawlSendOk } from "./crawlrun";
-import { type RelevanceResult, targetProfileFromBank } from "./relevance";
+import type { RelevanceResult } from "./relevance";
+import { bankSearchProfile } from "./profile";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
 import { scoreWord } from "./jobrow";
@@ -1899,7 +1900,7 @@ function prefillJobSites(bank: Bank | null): void {
   const q = $("#jobsite-q") as HTMLInputElement | null;
   const loc = $("#jobsite-loc") as HTMLInputElement | null;
   if (!q || !loc || !bank) return;
-  const d = searchDefaults(targetProfileFromBank(bank));
+  const d = searchDefaults(bankSearchProfile(bank));
   if (!q.value) q.value = d.terms;
   if (!loc.value) loc.value = d.location;
 }
