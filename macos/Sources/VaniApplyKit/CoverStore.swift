@@ -65,7 +65,9 @@ public final class CoverStore: @unchecked Sendable {
     /// Bind the used letter. `pdf` may be nil when drawing failed and the text was kept.
     @discardableResult
     public func put(key: String, name: String, pdf: Data?, body: String) throws -> Entry {
-        guard !key.isEmpty, key.utf8.count <= 2048 else { throw Failure("bad_request", "the posting key was refused") }
+        guard let key = JobLinks.checkedURL(key) else {
+            throw Failure("bad_request", "the posting key must be an http(s) URL")
+        }
         let text = Data(body.utf8)
         guard !text.isEmpty, text.count <= Self.maxTextBytes else {
             throw Failure(text.isEmpty ? "bad_request" : "too_large", text.isEmpty ? "the letter has no text" : "the letter is over \(Self.maxTextBytes / 1024) KB")

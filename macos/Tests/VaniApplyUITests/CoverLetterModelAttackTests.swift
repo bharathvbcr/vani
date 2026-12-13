@@ -85,7 +85,12 @@ final class CoverLetterModelAttackTests: XCTestCase {
         ((try? String(contentsOf: r.calls, encoding: .utf8)) ?? "").split(separator: "\n").count
     }
 
-    private let job = Job(key: "fx:alpha:1", company: "Acme", title: "Engineer")
+    private static let posting = "https://boards.greenhouse.io/acme/jobs/1"
+    private var job: Job {
+        var j = Job(key: "fx:alpha:1", company: "Acme", title: "Engineer")
+        j.url = Self.posting
+        return j
+    }
 
     private func store0(_ r: Rig) -> BankStore { BankStore(directory: r.bank) }
 
@@ -119,7 +124,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         m.use(job)
         try await eventually("use") { !m.busy }
         XCTAssertEqual(m.status, "The letter was marked used, but this app cannot hand it to the browser.")
-        XCTAssertNil(try lettersStore(r2).info(key: job.key))
+        XCTAssertNil(try lettersStore(r2).info(key: Self.posting))
     }
 
     /// The reverse: a store present at the start is used even if the closure would now say nil.
@@ -131,7 +136,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         m.use(job)
         try await eventually("use") { !m.busy }
         XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
-        XCTAssertNotNil(try lettersStore(r).info(key: job.key))
+        XCTAssertNotNil(try lettersStore(r).info(key: Self.posting))
     }
 
     // MARK: busy guard
@@ -169,7 +174,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
             m.use(job)
         }
         // The only strong reference is gone. The task keeps the model alive until the work ends.
-        try await eventually("bound") { (try? self.lettersStore(r).info(key: self.job.key)) != nil }
+        try await eventually("bound") { (try? self.lettersStore(r).info(key: Self.posting)) != nil }
         try await eventually("model released after the call") { weakModel == nil }
         XCTAssertFalse(try store.recentActivity().isEmpty)
     }
@@ -187,7 +192,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         try await eventually("timeout", seconds: 12) { !m.busy }
         XCTAssertLessThan(Date().timeIntervalSince(started), 10)
         XCTAssertTrue(m.status.contains("did not finish"), "status was: \(m.status)")
-        XCTAssertNil(try lettersStore(r).info(key: job.key))
+        XCTAssertNil(try lettersStore(r).info(key: Self.posting))
         // and the model is usable again
         m.build(job)
         XCTAssertEqual(m.status, "Building the letter…")
@@ -206,7 +211,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
     func testOversizedTextIsRefusedAsUnreadable() async throws {
         let r = try rig(text: Data(repeating: 0x61, count: CoverStore.maxTextBytes + 1))
         try await assertUse(r, status: "The used letter could not be read.")
-        XCTAssertNil(try lettersStore(r).info(key: job.key))
+        XCTAssertNil(try lettersStore(r).info(key: Self.posting))
     }
 
     func testTextExactlyAtTheCapIsAccepted() async throws {
@@ -227,7 +232,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         let body = "Dear team \u{1F600} \u{202E}fdp.exe\u{0301} \u{0000} end"
         let r = try rig(text: Data(body.utf8))
         try await assertUse(r, status: "v1 is the letter the browser may attach.")
-        let got = try lettersStore(r).get(key: job.key)
+        let got = try lettersStore(r).get(key: Self.posting)
         XCTAssertEqual(got?.body, body)
     }
 
@@ -257,7 +262,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
             .replacingOccurrences(of: "\"pdf\":false", with: "\"pdf\":true,\"pdf_path\":\"\(big.path)\"")
         try Data(script.utf8).write(to: r.vani)
         try await assertUse(r, status: "v1 is the letter the browser may attach.")
-        let got = try lettersStore(r).get(key: job.key)
+        let got = try lettersStore(r).get(key: Self.posting)
         XCTAssertNil(got?.pdf)
     }
 
@@ -277,7 +282,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         XCTAssertFalse(m.status.isEmpty)
         XCTAssertNotEqual(m.status, "v1 is the letter the browser may attach.")
         XCTAssertNotEqual(m.status, "Using the letter…")
-        XCTAssertNil(try lettersStore(r).info(key: job.key))
+        XCTAssertNil(try lettersStore(r).info(key: Self.posting))
     }
 
     // MARK: store failures
@@ -340,7 +345,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         try await eventually("both") { !a.busy && !b.busy }
         XCTAssertEqual(a.status, "v1 is the letter the browser may attach.")
         XCTAssertEqual(b.status, "v1 is the letter the browser may attach.")
-        let got = try lettersStore(r).get(key: job.key)
+        let got = try lettersStore(r).get(key: Self.posting)
         XCTAssertEqual(got?.body, "Dear team, a short synthetic letter.")
         XCTAssertEqual(try store.recentActivity().count, 2)
     }
@@ -349,11 +354,15 @@ final class CoverLetterModelAttackTests: XCTestCase {
         let r = try rig()
         let store = BankStore(directory: r.bank)
         let models = (0..<12).map { _ in model(r) { store } }
-        for (i, m) in models.enumerated() { m.use(Job(key: "fx:k:\(i)", company: "A", title: "B")) }
+        for (i, m) in models.enumerated() {
+            var j = Job(key: "fx:k:\(i)", company: "A", title: "B")
+            j.url = "https://boards.greenhouse.io/acme/jobs/\(i)"
+            m.use(j)
+        }
         try await eventually("all", seconds: 20) { models.allSatisfy { !$0.busy } }
         for (i, m) in models.enumerated() {
             XCTAssertEqual(m.status, "v1 is the letter the browser may attach.", "model \(i)")
-            XCTAssertNotNil(try lettersStore(r).info(key: "fx:k:\(i)"))
+            XCTAssertNotNil(try lettersStore(r).info(key: "https://boards.greenhouse.io/acme/jobs/\(i)"))
         }
     }
 

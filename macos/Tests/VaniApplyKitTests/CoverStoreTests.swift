@@ -113,4 +113,57 @@ final class CoverStoreTests: XCTestCase {
         let entry = try letters.put(key: job, name: "Cover_\u{202E}fdp.pdf", pdf: pdf(), body: "I want this role at Acme.")
         XCTAssertEqual(entry.name, "Cover_Letter.pdf")
     }
+
+    func testPutRejectsNonURLKeysWithBadRequest() throws {
+        let letters = CoverStore(directory: try tempDir(self))
+        let invalid = [
+            "gh:acme:1",
+            "fx:alpha:1",
+            "mailto:jobs@example.invalid",
+            "javascript:alert(1)",
+            "https://boards.greenhouse.io/acme/jobs/1 with space",
+        ]
+        for bad in invalid {
+            XCTAssertThrowsError(try letters.put(key: bad, name: "Cover_Letter.pdf", pdf: nil, body: "I want this role at Acme."), "expected bad_request for \(bad)") { err in
+                XCTAssertEqual((err as? CoverStore.Failure)?.code, "bad_request", "unexpected error for \(bad): \(err)")
+            }
+            XCTAssertNil(try letters.info(key: bad))
+        }
+    }
+
+    func testLegacyNonURLEntriesInIndexDoNotBreakReadsOrNewWrites() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let dir = store.directory.appendingPathComponent("letters", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacyJSON = """
+        {"version":1,"entries":{"gh:acme:1":{"bytes":0,"file":"","name":"Cover_Letter.pdf","pickedAt":"2026-01-01T00:00:00Z","sha256":"","textBytes":5,"textFile":"0000000000000000000000000000000000000000000000000000000000000000.txt","textSHA256":"0000000000000000000000000000000000000000000000000000000000000000"}}}
+        """
+        try Data(legacyJSON.utf8).write(to: dir.appendingPathComponent("index.json"))
+
+        let letters = CoverStore(directory: dir)
+        XCTAssertNil(try letters.info(key: job))
+        XCTAssertNil(try letters.get(key: job))
+
+        let entry = try letters.put(key: job, name: "Cover_Letter.pdf", pdf: pdf(), body: "I want this role at Acme.")
+        XCTAssertEqual(entry.bytes, pdf().count)
+        XCTAssertEqual(try letters.get(key: job)?.body, "I want this role at Acme.")
+
+        let full = NativeProtocol.handle(["op": "coverGet", "key": job], store: store, source: .chrome)
+        XCTAssertEqual(full["found"] as? Bool, true)
+        XCTAssertEqual(full["body"] as? String, "I want this role at Acme.")
+    }
+
+    func testBindingTwoURLsSharesContentAddressedFiles() throws {
+        let letters = CoverStore(directory: try tempDir(self))
+        let e1 = try letters.put(key: job, name: "Cover_Letter.pdf", pdf: pdf(), body: "Shared cover letter.")
+        let e2 = try letters.put(key: other, name: "Cover_Letter.pdf", pdf: pdf(), body: "Shared cover letter.")
+        XCTAssertEqual(e1.textFile, e2.textFile)
+        XCTAssertEqual(e1.file, e2.file)
+        XCTAssertEqual(e1.textSHA256, e2.textSHA256)
+        XCTAssertEqual(e1.sha256, e2.sha256)
+
+        let files = try FileManager.default.contentsOfDirectory(atPath: letters.directory.path)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".txt") }.count, 1)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".pdf") }.count, 1)
+    }
 }
