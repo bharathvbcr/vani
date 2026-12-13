@@ -293,12 +293,13 @@ func (e *env) cmdRankfit(args []string) error {
 		base = f.Apply(base)
 	}
 	if doWeights {
+		rules := e.dropRules()
 		opt := rankfit.Options{
 			Lambda:       *lambda,
 			Seed:         *seed,
 			HoldoutPct:   *holdout,
 			MaxPairs:     *maxPairs,
-			PoolCounts:   rankfitPoolCounts(snap.Records, e.dropRules()),
+			PoolCounts:   rankfitPoolCounts(snap.Records, rules),
 			MarkWeight:   *markWeight,
 			PassedWeight: *passedWeight,
 		}
@@ -312,7 +313,7 @@ func (e *env) cmdRankfit(args []string) error {
 			}
 			opt.TrainOnly = sp.TrainOnly
 			fmt.Fprintln(w, "gold-only fit on the same split, for comparison:")
-			gold, err := e.rankfitWeights(snap, me, targets, base, opt, w)
+			gold, _, err := e.rankfitWeights(snap, me, targets, base, rules, opt, w)
 			if err != nil {
 				return err
 			}
@@ -320,10 +321,11 @@ func (e *env) cmdRankfit(args []string) error {
 			opt.Prior = &sp.Prior.Shares
 			fmt.Fprintln(w, "fit pulled toward the silver prior (this one is gated and written):")
 		}
-		res, err := e.rankfitWeights(snap, me, targets, base, opt, w)
+		res, renamed, err := e.rankfitWeights(snap, me, targets, base, rules, opt, w)
 		if err != nil {
 			return err
 		}
+		jr.Renamed = renamed
 		rep.Weights = &res
 		if !res.Beats() {
 			fmt.Fprintf(w, "no gain: %s\n", res.NoGainReason())
@@ -570,7 +572,10 @@ type rankfitReply struct {
 	// PlattUsable is each backend's judged postings, when platt is fitted.
 	PlattUsable  map[string]int  `json:"platt_usable"`
 	WeightJudged int             `json:"weight_judged"`
-	NotRun       []string        `json:"not_run"`
+	// Renamed counts audit labels whose legacy drop-class source was
+	// canonicalized to their posting's current audit cell.
+	Renamed int             `json:"renamed,omitempty"`
+	NotRun  []string        `json:"not_run"`
 	Report       *rankfit.Report `json:"report"`
 	Written      bool            `json:"written"`
 	// SilverPrior is the prior and the gold-only comparison, with --silver-prior.
@@ -581,9 +586,12 @@ type rankfitReply struct {
 // rankfitItems builds each target's Score parts, the one way the fit and the
 // relevance report's part AUC both read them: as feedback recorded them when
 // the posting was judged or shown, else scored now under base. recorded counts
-// the first kind; absent counts targets with no ledger record (left out).
+// the first kind; absent counts targets with no ledger record (left out);
+// renamed counts sampled audit labels whose legacy drop-class source matched
+// eval.LegacyDropCell for a currently dropped ledger record and was resolved
+// to its current eval.AuditCell.
 func (e *env) rankfitItems(snap ledger.Snapshot, me map[posting.Key]marks.Entry, targets map[posting.Key]rankfit.Target,
-	base jobinsight.Weights) (items []rankfit.Item, recorded, absent int, err error) {
+	base jobinsight.Weights, rules []eval.DropRule) (items []rankfit.Item, recorded, absent, renamed int, err error) {
 	var in *insight
 	byKey := make(map[posting.Key]ledger.Record, len(snap.Records))
 	for _, r := range snap.Records {
@@ -591,31 +599,38 @@ func (e *env) rankfitItems(snap ledger.Snapshot, me map[posting.Key]marks.Entry,
 	}
 	for _, k := range slices.Sorted(maps.Keys(targets)) {
 		t := targets[k]
+		r, ok := byKey[k]
+		if ok && r.Status == posting.Dropped && rankfit.Sampled(t.Source) {
+			c, _ := closedOrDropped(r, rules)
+			if cell, matched := eval.ResolveAuditCell(t.Source, eval.AuditCell(c), eval.LegacyDropCell(r, rules)); matched {
+				t.Cell = cell
+				renamed++
+			}
+		}
 		if t.Scores != nil {
 			it, err := rankfit.ItemFromScores(string(k), *t.Scores, base, t)
 			if err != nil {
-				return nil, 0, 0, err
+				return nil, 0, 0, 0, err
 			}
 			items, recorded = append(items, it), recorded+1
 			continue
 		}
-		r, ok := byKey[k]
 		if !ok {
 			absent++
 			continue
 		}
 		if in == nil {
 			if in, err = e.newInsight(jobinsight.DefaultScoreHalfLifeDays, snap, me); err != nil {
-				return nil, 0, 0, err
+				return nil, 0, 0, 0, err
 			}
 		}
 		it, err := rankfit.ItemFrom(string(k), jobinsight.ScoreWith(jobinsight.InputsFor(r, in.rc), base), t)
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, 0, 0, 0, err
 		}
 		items = append(items, it)
 	}
-	return items, recorded, absent, nil
+	return items, recorded, absent, renamed, nil
 }
 
 // rankfitWeights builds each labelled posting's Score parts: as feedback
@@ -623,16 +638,19 @@ func (e *env) rankfitItems(snap ledger.Snapshot, me map[posting.Key]marks.Entry,
 // else scored now under base, as `vani jobs` would rank it (the same insight).
 // It fits the shares and prints the comparison with the hand weights.
 func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entry, targets map[posting.Key]rankfit.Target,
-	base jobinsight.Weights, opt rankfit.Options, w io.Writer) (rankfit.FitResult, error) {
-	items, recorded, absent, err := e.rankfitItems(snap, me, targets, base)
+	base jobinsight.Weights, rules []eval.DropRule, opt rankfit.Options, w io.Writer) (rankfit.FitResult, int, error) {
+	items, recorded, absent, renamed, err := e.rankfitItems(snap, me, targets, base, rules)
 	if err != nil {
-		return rankfit.FitResult{}, err
+		return rankfit.FitResult{}, 0, err
 	}
 	fmt.Fprintf(w, "weight fit: %d labelled postings with the scores recorded when judged or shown, %d scored now, %d not in the ledger and left out\n",
 		recorded, len(items)-recorded, absent)
+	if renamed > 0 {
+		fmt.Fprintf(w, "weight fit: %d audit labels canonicalized from renamed drop classes\n", renamed)
+	}
 	res, err := rankfit.Fit(items, base, opt)
 	if err != nil {
-		return res, fmt.Errorf("rankfit %w; nothing written", err)
+		return res, renamed, fmt.Errorf("rankfit %w; nothing written", err)
 	}
 	fmt.Fprintf(w, "weight fit: %d training items (n_eff %.1f), %d of %d pairs used; %d held-out items (n_eff %.1f), %d pairs\n",
 		res.TrainItems, res.TrainNEff, res.TrainPairs, res.TrainPairsTotal, res.HeldOutItems, res.HeldOutNEff, res.HeldOutPairs)
@@ -665,7 +683,7 @@ func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entr
 	if !res.DiagConverged {
 		fmt.Fprintln(w, "warning: the diagnostic fit did not converge; ignore its exponents")
 	}
-	return res, nil
+	return res, renamed, nil
 }
 
 // rankfitPoolCounts counts the current ledger pool per audit cell using

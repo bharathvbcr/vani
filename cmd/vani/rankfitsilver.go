@@ -73,7 +73,7 @@ func (e *env) rankfitSilverPrior(snap ledger.Snapshot, me map[posting.Key]marks.
 			}
 		}
 	}
-	items, _, _, err := e.rankfitItems(snap, me, targets, base)
+	items, _, _, _, err := e.rankfitItems(snap, me, targets, base, nil)
 	if err != nil {
 		return nil, fmt.Errorf("rankfit --silver-prior: score the auditor's postings: %w", err)
 	}

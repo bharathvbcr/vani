@@ -283,11 +283,13 @@ func BuildDropRecall(labels map[posting.Key]Entry, members []RecallMember) DropR
 			out.MarkedOut++
 			continue
 		case drawnFrom(e.Source, m.Cell):
-		case m.LegacyCell != "" && e.Source == m.LegacyCell:
-			out.Renamed++ // its cell under an old class name: the same cause
 		default:
-			out.Moved++
-			continue
+			cell, renamed := ResolveAuditCell(e.Source, m.Cell, m.LegacyCell)
+			if !renamed || !drawnFrom(cell, m.Cell) {
+				out.Moved++
+				continue
+			}
+			out.Renamed++ // its cell under an old class name: the same cause
 		}
 		c := cells[m.Cell]
 		c.Judged++
