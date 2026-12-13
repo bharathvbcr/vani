@@ -24,9 +24,11 @@ struct ApplyKitView: View {
     @State private var marking = false
     @State private var listed: [ResumeStore.Listed] = []
     @State private var matched: ResumeStore.Listed?
+    @State private var legacyCandidates: [ResumeStore.Listed] = []
     @State private var loaded = false
     @State private var resumeError: String?
     @State private var opening = false
+    @State private var reusingLegacy = false
     @State private var openError: String?
     @State private var showingSaved = false
 
@@ -145,6 +147,29 @@ struct ApplyKitView: View {
             case .none:
                 Text(listed.isEmpty ? "No resume is saved yet." : "No resume is saved for this posting.")
                     .font(.caption).foregroundStyle(.secondary)
+                if !legacyCandidates.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Earlier shared Workday resume (not auto-matched — may belong to another same-title opening):")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(legacyCandidates, id: \.key) { item in
+                            Text(verbatim: ApplyKit.resumeDetail(name: item.name, bytes: item.bytes, pickedAt: item.pickedAt))
+                                .font(.caption)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 8) {
+                                Button(reusingLegacy ? "Copying…" : "Use for this job") { reuseLegacy(item) }
+                                    .controlSize(.small)
+                                    .disabled(reusingLegacy || opening)
+                                    .help("Copy this legacy resume onto this job's posting key without altering the older shared binding")
+                                Button(opening ? "Opening…" : "View") { openListed(item) }
+                                    .controlSize(.small)
+                                    .disabled(opening || reusingLegacy)
+                                    .help("Open this legacy resume in Preview")
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("applykit.legacyResumes")
+                }
             case .saved:
                 if let matched {
                     Text(verbatim: ApplyKit.resumeDetail(name: matched.name, bytes: matched.bytes, pickedAt: matched.pickedAt))
@@ -215,27 +240,60 @@ struct ApplyKitView: View {
         guard let model, model.storeError == nil, let dir = model.store?.directory else {
             listed = []
             matched = nil
+            legacyCandidates = []
             loaded = true
             resumeError = model?.storeError ?? "the answer bank is not open in this window"
             return
         }
         let urls = [job.url, job.applyURL].compactMap { $0 }
-        let result = await BlockingWork.run { () throws -> (ResumeStore.Listed?, [ResumeStore.Listed]) in
+        let result = await BlockingWork.run { () throws -> (ResumeStore.Listed?, [ResumeStore.Listed], [ResumeStore.Listed]) in
             let resumes = ResumeStore(directory: dir.appendingPathComponent("resumes", isDirectory: true))
             let all = try resumes.catalog()
-            return (ResumeStore.match(urls: urls, listed: all), all)
+            let hit = ResumeStore.match(urls: urls, listed: all)
+            let legacy = hit == nil ? ResumeStore.ambiguousLegacyMatches(urls: urls, listed: all) : []
+            return (hit, legacy, all)
         }
         switch result {
-        case let .success((hit, all)):
+        case let .success((hit, legacy, all)):
             matched = hit
+            legacyCandidates = legacy
             listed = all
             resumeError = nil
             loaded = true
         case let .failure(error):
             matched = nil
+            legacyCandidates = []
             listed = []
             resumeError = String(describing: error)
             loaded = true
+        }
+    }
+
+    private func reuseLegacy(_ item: ResumeStore.Listed) {
+        guard !reusingLegacy, let store = model?.store else { return }
+        let targets = ResumeBinding.targets(url: job.url, applyURL: job.applyURL)
+        guard !targets.keys.isEmpty else {
+            openError = targets.skipped.first ?? "this job has no address a browser resume can be saved under"
+            return
+        }
+        reusingLegacy = true
+        openError = nil
+        let key = item.key
+        Task {
+            let result = await BlockingWork.run { () throws -> Void in
+                let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+                guard let got = try resumes.get(key: key) else {
+                    throw OpenFailure(message: "that resume is no longer saved")
+                }
+                _ = try ResumeBinding.bind(data: got.data, name: got.entry.name, keys: targets.keys, resumes: resumes, store: store, source: .app)
+            }
+            reusingLegacy = false
+            switch result {
+            case .success:
+                await reloadResumes()
+            case let .failure(error):
+                openError = String(describing: error)
+            }
         }
     }
 

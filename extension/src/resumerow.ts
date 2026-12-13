@@ -13,6 +13,7 @@ export interface ResumeRowEls {
   pick: HTMLButtonElement;
   view: HTMLButtonElement;
   remove: HTMLButtonElement;
+  useLegacy?: HTMLButtonElement;
 }
 
 export interface ResumeRowOptions {
@@ -50,6 +51,9 @@ export async function resumeRow(
   /** The posting key the row is showing. View, Choose and Remove send this, and only while the tab is still this page. */
   let shownKey: string | null = resumeKey(tabUrl);
 
+  const note = (s: string): void => { els.status.hidden = false; els.status.textContent = s; };
+  const leg = els.useLegacy;
+
   /** The live tab must still be the posting this row was drawn for. A move or a failed read does not open, choose, or remove. */
   async function stillThisPage(action: "opened" | "chosen" | "removed"): Promise<boolean> {
     if (!liveURL) return !stale();
@@ -57,8 +61,7 @@ export async function resumeRow(
     try { now = asLive(await liveURL()); } catch { now = {}; }
     if (stale()) return false;
     if (now.url === undefined) {
-      els.status.hidden = false;
-      els.status.textContent = `Could not check which page is open, so the resume was not ${action}.`;
+      note(`Could not check which page is open, so the resume was not ${action}.`);
       return false;
     }
     if (now.tabId !== undefined) boundTab = now.tabId;
@@ -69,10 +72,10 @@ export async function resumeRow(
         els.name.textContent = "this page is not a job page";
         els.view.hidden = true;
         els.remove.hidden = true;
+        if (leg) leg.hidden = true;
       }
       if (stale()) return false;
-      els.status.hidden = false;
-      els.status.textContent = `This page changed, so that resume was not ${action}.`;
+      note(`This page changed, so that resume was not ${action}.`);
       return false;
     }
     return true;
@@ -90,6 +93,7 @@ export async function resumeRow(
     els.view.disabled = false;
     els.remove.hidden = true;
     els.view.hidden = true;
+    if (leg) { leg.hidden = true; leg.disabled = false; }
     els.status.hidden = true;
     els.status.textContent = "";
     shownKey = resumeKey(pageURL);
@@ -101,6 +105,16 @@ export async function resumeRow(
       els.name.textContent = info.several
         ? "More than one resume is saved on this page."
         : "none chosen; Fill leaves the resume box empty";
+      if (!info.several && leg) {
+        try {
+          const legacy = parseResumeInfo(await send<unknown>({ type: "resumeLegacyInfo", url: pageURL }));
+          if (stale()) return;
+          if (!("error" in legacy) && legacy.found) {
+            note(`Legacy Workday resume: ${legacy.name} (${kb(legacy.bytes)}). Not attached automatically.`);
+            leg.hidden = false;
+          }
+        } catch { /* ignore */ }
+      }
     } else {
       shownKey = info.key ?? shownKey;
       els.name.textContent = `${info.name} (${kb(info.bytes)}${info.pickedAt ? `, chosen ${info.pickedAt.slice(0, 10)}` : ""})`;
@@ -140,8 +154,7 @@ export async function resumeRow(
           } catch { /* the sentence below still says we did not open */ }
         }
         if (stale()) return;
-        els.status.hidden = false;
-        els.status.textContent = "This page changed, so that resume was not opened.";
+        note("This page changed, so that resume was not opened.");
       } else if ("found" in r && r.several) {
         els.view.hidden = true;
         els.remove.hidden = true;
@@ -165,8 +178,7 @@ export async function resumeRow(
     if (!await stillThisPage("chosen")) return;
     const targetUrl = shownKey ?? pageURL;
     if (!resumeKey(targetUrl)) {
-      els.status.hidden = false;
-      els.status.textContent = "This page is not a job posting, so no resume picker was opened.";
+      note("This page is not a job posting, so no resume picker was opened.");
       return;
     }
     const target = boundTab === undefined ? { url: targetUrl } : { url: targetUrl, tabId: boundTab };
@@ -178,11 +190,29 @@ export async function resumeRow(
         await chrome.tabs.create({ url: pickerUrl });
       }
     } catch (e) {
-      if (!stale()) {
-        els.status.hidden = false;
-        els.status.textContent = `Could not open resume picker: ${e instanceof Error ? e.message : String(e)}`;
-      }
+      if (!stale()) note(`Could not open resume picker: ${e instanceof Error ? e.message : String(e)}`);
     }
+  };
+
+  if (leg) leg.onclick = async () => {
+    if (stale()) return;
+    leg.disabled = true;
+    try {
+      if (!await stillThisPage("chosen")) return;
+      const r = await send<{ found?: boolean; error?: string }>({ type: "resumeUseLegacy", url: pageURL });
+      if (stale()) return;
+      if (r?.error || r?.found === false) {
+        note(r?.error ? `Could not reuse: ${r.error}` : "That legacy resume is no longer saved.");
+        if (r?.found === false) leg.hidden = true;
+        return;
+      }
+    } catch (e) {
+      if (!stale()) note(`Could not reuse: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    } finally {
+      if (!stale()) leg.disabled = false;
+    }
+    await show();
   };
 
   els.remove.onclick = async () => {

@@ -2461,6 +2461,7 @@ let resumeHide: ReturnType<typeof setTimeout> | undefined;
 let resumeActions: readonly OfferAction[] = [];
 
 const RESUME_BUTTONS: Record<OfferAction, { label: string; primary: boolean; run: () => void }> = {
+  legacy: { label: "Reuse legacy resume", primary: true, run: () => { void resumeOffer.useLegacy(); } },
   recent: { label: "Attach my recent resume", primary: true, run: () => { void resumeOffer.useRecent(); } },
   build: { label: "Build and attach", primary: false, run: () => { void resumeOffer.build(); } },
   choose: { label: "Choose PDF...", primary: false, run: () => { void resumeOffer.choose(); } },
@@ -2468,11 +2469,17 @@ const RESUME_BUTTONS: Record<OfferAction, { label: string; primary: boolean; run
   dismiss: { label: "Not now", primary: false, run: () => resumeOffer.dismiss() },
 };
 
-/** The label of the "recent" button: it names the file and when it was chosen (resumeoffer.ts recentLabel). */
+/** The label of the "recent" / "legacy" button: names the file and when it was chosen. */
 let resumeRecentLabel = RESUME_BUTTONS.recent.label;
 
 function resumeCard(text: string, actions: readonly OfferAction[], disabled: boolean): HTMLElement {
-  return noticeCard(text, actions.map(a => ({ label: a === "recent" ? resumeRecentLabel : RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled, trusted: true })));
+  return noticeCard(text, actions.map(a => ({
+    label: a === "recent" || a === "legacy" ? resumeRecentLabel : RESUME_BUTTONS[a].label,
+    primary: RESUME_BUTTONS[a].primary,
+    onClick: RESUME_BUTTONS[a].run,
+    disabled,
+    trusted: true,
+  })));
 }
 
 let lastResumeBusy = "";
@@ -2612,6 +2619,9 @@ function pickPdf(): Promise<PickedFile | null> {
   });
 }
 
+const sendResumeReuse = (type: "resumeUseRecent" | "resumeUseLegacy") => async (url: string) =>
+  send<unknown>({ type, url }).then(parseResumeGet, () => parseResumeGet({ error: "the extension's background did not answer", code: "background" }));
+
 const resumeOffer = createResumeOffer({
   ui: resumeUi,
   currentUrl: () => location.href,
@@ -2637,16 +2647,10 @@ const resumeOffer = createResumeOffer({
     return r.ok ? r.reply : { error: r.error, code: r.code };
   },
   pick: pickPdf,
-  recent: async () => {
-    try { return parseResumeRecent(await send<unknown>({ type: "resumeRecent" })); } catch { return null; }
-  },
-  useRecent: async url => {
-    try {
-      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent", url }));
-    } catch {
-      return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
-    }
-  },
+  recent: async () => send<unknown>({ type: "resumeRecent" }).then(parseResumeRecent, () => null),
+  useRecent: sendResumeReuse("resumeUseRecent"),
+  legacy: async url => send<unknown>({ type: "resumeLegacyInfo", url }).then(parseResumeRecent, () => null),
+  useLegacy: sendResumeReuse("resumeUseLegacy"),
   save: async (url, name, pdf) => {
     const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", url, name, pdf });
     return r?.error ? { error: r.error } : {};

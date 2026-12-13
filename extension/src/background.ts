@@ -25,7 +25,7 @@ import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
 import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
-import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
+import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
 import { askWithin, budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
@@ -1527,6 +1527,19 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "resumeRecent":
       // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
       return runResume({ type: "resumeRecent" }, native);
+    case "resumeLegacyInfo": {
+      const url = pageURL(ctx, msg);
+      if (url === undefined) return { error: "no page URL", code: "bad_request" };
+      return withoutResumeBytes(await legacyResumeInfo(url, native));
+    }
+    case "resumeUseLegacy": {
+      const url = pageURL(ctx, msg);
+      if (url === undefined) return { error: "no page URL", code: "bad_request" };
+      const nativeOp = (op: object): Promise<unknown> => native(op, JOB_CALL_MS);
+      const r = await reuseLegacyResume(url, nativeOp);
+      // PDF bytes go only to a page content script so it can attach immediately; the popup never receives the file.
+      return isPageKind(ctx.kind) ? r : withoutResumeBytes(r);
+    }
     case "resumeGet":
     case "resumeUseRecent":
     case "resumePut":
