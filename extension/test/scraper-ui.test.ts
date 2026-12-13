@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PAGE_CSS } from "../src/pageui";
+import { emptyBank } from "../src/types";
+import { createFakePage } from "./fakepage";
 
 // The Jobs tab: markup the script binds, and the empty states kept outside the list
 // so a render cannot throw them away (they used to live inside #scraper-list).
@@ -83,5 +85,258 @@ describe("Jobs tab", () => {
     expect(drawer).not.toContain("Math.max(res.totalFound");
     expect(drawer).toContain("companyLine(j.company)");
     expect(drawer).toContain('result.textContent = "Sending..."');
+  });
+
+  test("splits Scraped and Find jobs into a two-segment tablist with only filters sticky", () => {
+    expect(pane).toContain('<div class="scraper-subtabs" role="tablist" aria-label="Jobs view">');
+    expect(pane).toContain('id="scraper-subtab-scraped" class="scraper-subtab active" role="tab" data-scraper-view="scraped" aria-selected="true" aria-controls="scraper-view-scraped" tabindex="0"');
+    expect(pane).toContain('id="scraper-subtab-find" class="scraper-subtab" role="tab" data-scraper-view="find" aria-selected="false" aria-controls="scraper-view-find" tabindex="-1"');
+    expect(pane).toContain('<div id="scraper-view-scraped" role="tabpanel" aria-labelledby="scraper-subtab-scraped">');
+    expect(pane).toContain('<div id="scraper-view-find" role="tabpanel" aria-labelledby="scraper-subtab-find" hidden>');
+
+    const scrapedStart = pane.indexOf('<div id="scraper-view-scraped"');
+    const findStart = pane.indexOf('<div id="scraper-view-find"');
+    const scrapedView = pane.slice(scrapedStart, findStart);
+    const findView = pane.slice(findStart);
+
+    // Sticky .scraper-head holds only filter input, match chips, and count; scrape actions scroll above it.
+    const headStart = scrapedView.indexOf('<div class="scraper-head">');
+    const listStart = scrapedView.indexOf('<div id="scraper-list"');
+    const stickyHead = scrapedView.slice(headStart, listStart);
+    expect(stickyHead).toContain('id="scraper-filter"');
+    expect(stickyHead).toContain('id="scraper-remote-only"');
+    expect(stickyHead).toContain('id="scraper-count"');
+    expect(stickyHead).not.toContain('id="scrape-page-btn"');
+    expect(stickyHead).not.toContain('id="scraper-scope"');
+    expect(stickyHead).not.toContain('id="jobsite-q"');
+
+    // External job-site search lives inside a styled .section-card in the Find jobs sub-view.
+    expect(findView).toContain('<div class="section-card jobsite-search" role="group" aria-labelledby="jobsite-head">');
+    expect(findView).toContain('id="jobsite-head"');
+    expect(findView).toContain('id="jobsite-q"');
+    expect(findView).toContain('id="jobsite-loc"');
+    for (const site of ["linkedin", "glassdoor", "naukri"]) {
+      expect(findView).toContain(`data-jobsite="${site}"`);
+    }
+  });
+
+  test("scopes 28px search-icon padding to .filter-input-wrap and unifies jobsite input styles", () => {
+    const baseSearch = /input\[type=search\]\s*\{([^}]*)\}/.exec(html);
+    expect(baseSearch).not.toBeNull();
+    expect(baseSearch![1]).not.toContain("28px");
+
+    const wrappedSearch = /\.filter-input-wrap input\[type=search\]\s*\{([^}]*)\}/.exec(html);
+    expect(wrappedSearch).not.toBeNull();
+    expect(wrappedSearch![1]).toContain("padding-left: 28px");
+
+    const jobsiteInput = /\.jobsite-row input\s*\{([^}]*)\}/.exec(html);
+    expect(jobsiteInput).not.toBeNull();
+    expect(jobsiteInput![1]).toContain("padding: 6px 8px");
+    expect(jobsiteInput![1]).toContain("border-radius: var(--radius-sm)");
+    expect(jobsiteInput![1]).toContain("border: 1px solid var(--border)");
+    expect(jobsiteInput![1]).toContain("font-size: 12px");
+  });
+
+  test("sub-tab switching toggles panels via click and keyboard, and prefill/launch work while Find jobs starts hidden", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const KEYS = ["chrome", "document", "window", "browser", "navigator", "HTMLSelectElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLButtonElement", "HTMLElement"];
+    const saved: Record<string, unknown> = Object.fromEntries(KEYS.map(k => [k, g[k]]));
+
+    try {
+      const makeSubtab = (view: string, active: boolean) => {
+        const classes = new Set<string>(active ? ["scraper-subtab", "active"] : ["scraper-subtab"]);
+        const attrs = new Map<string, string>([
+          ["aria-selected", String(active)],
+          ["tabindex", active ? "0" : "-1"],
+        ]);
+        let focused = false;
+        return {
+          dataset: { scraperView: view },
+          onclick: null as (() => void) | null,
+          onkeydown: null as ((e: KeyboardEvent) => void) | null,
+          focus() { focused = true; },
+          get focused() { return focused; },
+          resetFocus() { focused = false; },
+          classList: {
+            toggle(c: string, force?: boolean) {
+              const on = force === undefined ? !classes.has(c) : force;
+              if (on) classes.add(c); else classes.delete(c);
+              return on;
+            },
+            contains: (c: string) => classes.has(c),
+          },
+          setAttribute(k: string, v: string) { attrs.set(k, v); },
+          getAttribute(k: string) { return attrs.get(k) ?? null; },
+        };
+      };
+
+      const fakePage = createFakePage("https://example.com/jobs", [], null);
+      const stubCache = new Map<string, Record<string, unknown>>();
+      const stub = (sel: string) => {
+        let e = stubCache.get(sel);
+        if (!e) {
+          e = fakePage.doc.createElement("div") as unknown as Record<string, unknown>;
+          e.value = "";
+          e.checked = false;
+          e.disabled = false;
+          e.hidden = false;
+          e.isConnected = true;
+          e.focus = () => {};
+          e.showModal = () => {};
+          e.close = () => {};
+          e.querySelectorAll = () => [];
+          stubCache.set(sel, e);
+        }
+        return e;
+      };
+
+      const scrapedTab = makeSubtab("scraped", true);
+      const findTab = makeSubtab("find", false);
+      const scrapedPanel = { hidden: false };
+      const findPanel = { hidden: true };
+      const jobsiteQ = { value: "" };
+      const jobsiteLoc = { value: "" };
+      const siteBtns = ["linkedin", "glassdoor", "naukri"].map(id => ({
+        dataset: { jobsite: id },
+        onclick: null as (() => Promise<void>) | null,
+      }));
+      const openedUrls: string[] = [];
+
+      const byId: Record<string, unknown> = {
+        "scraper-view-scraped": scrapedPanel,
+        "scraper-view-find": findPanel,
+        "jobsite-q": jobsiteQ,
+        "jobsite-loc": jobsiteLoc,
+      };
+
+      const winListeners: Record<string, Array<() => void>> = {};
+      const bank = emptyBank();
+      bank.answers["target title"] = { key: "target title", labels: ["Target title"], kind: "text", value: ["Platform Architect"], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "2026-05-01T00:00:00Z", review: false };
+      bank.answers.city = { key: "city", labels: ["City"], kind: "text", value: ["Austin"], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "2026-05-01T00:00:00Z", review: false };
+
+      g.chrome = {
+        runtime: {
+          sendMessage: async (msg: { type: string }) => {
+            if (msg.type === "getBank") return { mode: "browser", note: null, bank };
+            if (msg.type === "contacts") return { keys: [] };
+            if (msg.type === "frames") return { frames: [] };
+            if (msg.type === "appliedPending" || msg.type === "appliedSignal") return { offer: null };
+            if (msg.type === "resumeInfo") return { found: false };
+            return { ok: true, answered: [], failed: [] };
+          },
+          getURL: (p: string) => `chrome-extension://x/${p}`,
+          getManifest: () => ({ version: "1.0.0" }),
+          onMessage: { addListener: () => {} },
+        },
+        tabs: {
+          query: async () => [{ id: 1, url: "https://example.com" }],
+          create: async ({ url }: { url: string }) => { openedUrls.push(url); return { id: 2 }; },
+          sendMessage: async () => ({ ok: true }),
+        },
+        storage: { local: { get: async () => ({}), set: async () => {} } },
+        scripting: { executeScript: async () => [] },
+      };
+      for (const name of ["HTMLSelectElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLButtonElement", "HTMLElement"]) g[name] = class {};
+      g.navigator = { clipboard: { writeText: async () => undefined } };
+
+      g.window = {
+        addEventListener: (t: string, fn: () => void) => { (winListeners[t] ??= []).push(fn); },
+        open: () => null,
+        location: { href: "chrome-extension://x/popup.html" },
+        requestAnimationFrame: (cb: () => void) => cb(),
+      };
+      g.document = {
+        ...fakePage.doc,
+        querySelector: (sel: string) => {
+          if (sel.startsWith("#") && sel.slice(1) in byId) return byId[sel.slice(1)];
+          return stub(sel);
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === "#tab-scraper .scraper-subtab") return [scrapedTab, findTab];
+          if (sel === "[data-jobsite]") return siteBtns;
+          return [];
+        },
+        getElementById: (id: string) => (id in byId ? byId[id] : stub(`#${id}`)),
+        addEventListener: () => {},
+      };
+
+      await import(`../src/popup.ts?subtab_test=${Date.now()}`);
+      for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 1));
+
+      // Default view is Scraped, Find jobs is hidden, and prefillJobSites still populated inputs.
+      expect(scrapedPanel.hidden).toBe(false);
+      expect(findPanel.hidden).toBe(true);
+      expect(scrapedTab.classList.contains("active")).toBe(true);
+      expect(scrapedTab.getAttribute("aria-selected")).toBe("true");
+      expect(scrapedTab.getAttribute("tabindex")).toBe("0");
+      expect(findTab.classList.contains("active")).toBe(false);
+      expect(findTab.getAttribute("aria-selected")).toBe("false");
+      expect(findTab.getAttribute("tabindex")).toBe("-1");
+      expect(jobsiteQ.value).toBe("platform architect");
+      expect(jobsiteLoc.value).toBe("Austin");
+
+      // Mouse click switches to Find jobs.
+      findTab.onclick!();
+      expect(scrapedPanel.hidden).toBe(true);
+      expect(findPanel.hidden).toBe(false);
+      expect(findTab.classList.contains("active")).toBe(true);
+      expect(findTab.getAttribute("aria-selected")).toBe("true");
+      expect(findTab.getAttribute("tabindex")).toBe("0");
+      expect(scrapedTab.classList.contains("active")).toBe(false);
+      expect(scrapedTab.getAttribute("aria-selected")).toBe("false");
+      expect(scrapedTab.getAttribute("tabindex")).toBe("-1");
+
+      // Launching LinkedIn, Glassdoor, and Naukri opens the expected search URLs.
+      for (const btn of siteBtns) await btn.onclick!();
+      expect(openedUrls.length).toBe(3);
+      expect(openedUrls[0]).toContain("linkedin.com/jobs/search");
+      expect(openedUrls[0]).toContain("platform+architect");
+      expect(openedUrls[0]).toContain("Austin");
+      expect(openedUrls[1]).toContain("glassdoor.com");
+      expect(openedUrls[2]).toContain("naukri.com");
+
+      // Keyboard ArrowLeft from Find jobs returns to Scraped and moves focus.
+      scrapedTab.resetFocus();
+      let prevented = false;
+      findTab.onkeydown!({
+        key: "ArrowLeft",
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        preventDefault: () => { prevented = true; },
+      } as unknown as KeyboardEvent);
+      expect(prevented).toBe(true);
+      expect(scrapedPanel.hidden).toBe(false);
+      expect(findPanel.hidden).toBe(true);
+      expect(scrapedTab.focused).toBe(true);
+      expect(scrapedTab.getAttribute("aria-selected")).toBe("true");
+
+      // Keyboard End jumps to Find jobs; Home jumps back to Scraped.
+      findTab.resetFocus();
+      scrapedTab.onkeydown!({
+        key: "End",
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        preventDefault: () => {},
+      } as unknown as KeyboardEvent);
+      expect(findPanel.hidden).toBe(false);
+      expect(findTab.focused).toBe(true);
+
+      scrapedTab.resetFocus();
+      findTab.onkeydown!({
+        key: "Home",
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        preventDefault: () => {},
+      } as unknown as KeyboardEvent);
+      expect(scrapedPanel.hidden).toBe(false);
+      expect(scrapedTab.focused).toBe(true);
+
+      for (const fn of winListeners.pagehide ?? []) fn();
+    } finally {
+      for (const k of KEYS) g[k] = saved[k];
+    }
   });
 });

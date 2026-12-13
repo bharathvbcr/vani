@@ -1926,7 +1926,48 @@ function initJobSites(): void {
   }
 }
 
+function initScraperSubtabs(): void {
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>("#tab-scraper .scraper-subtab"));
+  const panels: Record<string, HTMLElement | null> = {
+    scraped: $("#scraper-view-scraped"),
+    find: $("#scraper-view-find"),
+  };
+  const activate = (btn: HTMLButtonElement): void => {
+    const view = btn.dataset.scraperView;
+    if (!view || !(view in panels)) return;
+    tabs.forEach(t => {
+      const selected = t === btn;
+      t.classList.toggle("active", selected);
+      t.setAttribute("aria-selected", String(selected));
+      t.setAttribute("tabindex", selected ? "0" : "-1");
+    });
+    for (const [key, panel] of Object.entries(panels)) {
+      if (panel) panel.hidden = key !== view;
+    }
+  };
+  const defaultTab = tabs.find(t => t.dataset.scraperView === "scraped") ?? tabs[0];
+  if (defaultTab) activate(defaultTab);
+  tabs.forEach((btn, idx) => {
+    btn.onclick = () => activate(btn);
+    btn.onkeydown = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      let nextIdx: number | null = null;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = tabs.length - 1;
+      if (nextIdx === null) return;
+      e.preventDefault();
+      const nextTab = tabs[nextIdx];
+      if (!nextTab) return;
+      activate(nextTab);
+      nextTab.focus();
+    };
+  });
+}
+
 function initScraper(): void {
+  initScraperSubtabs();
   initJobSites();
   const scrapeBtn = $("#scrape-page-btn");
   if (scrapeBtn) {

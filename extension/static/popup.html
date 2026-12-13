@@ -895,13 +895,16 @@
   }
   input[type=search] {
     width: 100%;
-    padding: 6px 8px 6px 28px;
+    padding: 6px 8px;
     border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
     font: inherit;
     font-size: 12px;
+  }
+  .filter-input-wrap input[type=search] {
+    padding-left: 28px;
   }
   input[type=search]:focus {
     border-color: var(--accent-text);
@@ -999,14 +1002,48 @@
   .empty-state .empty-hero-icon { margin: 0 auto 8px; }
   .empty-state .sm { margin-top: 10px; }
 
-  /* Jobs tab. The head sticks while the list scrolls inside the pane. */
+  /* Jobs tab: segmented sub-tabs, scrolling scrape actions, and compact sticky filter bar. */
+  .scraper-subtabs {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    margin-bottom: 10px;
+    border-radius: 8px;
+    background: var(--surface-hover);
+    border: 1px solid var(--border);
+  }
+  .scraper-subtab {
+    flex: 1;
+    padding: 5px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+    box-shadow: none;
+  }
+  .scraper-subtab:hover:not(:disabled) {
+    color: var(--text);
+    background: transparent;
+    border-color: transparent;
+  }
+  .scraper-subtab.active {
+    background: var(--surface-card);
+    color: var(--accent-text);
+    border-color: var(--border);
+    font-weight: 600;
+    box-shadow: var(--shadow-sm);
+  }
+  .scraper-subtab:focus-visible { outline-offset: -2px; }
+  .scraper-actions { margin-bottom: 6px; }
   .scraper-head {
     position: sticky;
-    top: 0;
+    top: -14px;
     z-index: 2;
     background: var(--bg);
-    margin: -14px -16px 10px;
-    padding: 14px 16px 8px;
+    margin: 0 -16px 8px;
+    padding: 8px 16px 8px;
     border-bottom: 1px solid var(--border);
   }
   .scraper-toolbar { display: flex; gap: 6px; align-items: center; }
@@ -1016,15 +1053,31 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-top: 8px;
+    margin-top: 6px;
   }
   .scraper-tools { display: flex; gap: 4px; flex: none; }
   .scraper-note:empty { display: none; }
-  .scraper-note:not(:empty) { margin: 8px 0 0; }
-  .scraper-search { margin-top: 8px; }
-  .jobsite-search { margin-top: 8px; }
-  .jobsite-row { display: flex; gap: 6px; margin-top: 6px; }
-  .jobsite-row input { flex: 1; min-width: 0; }
+  .scraper-note:not(:empty) { margin: 6px 0 0; }
+  .scraper-search { margin-top: 0; }
+  .jobsite-search { margin-top: 0; }
+  .jobsite-search .scraper-note:not(:empty) { margin: 0 0 8px; }
+  .jobsite-row { display: flex; gap: 6px; margin-top: 8px; }
+  .jobsite-row input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    transition: border-color 0.15s ease;
+  }
+  .jobsite-row input:focus {
+    border-color: var(--accent-text);
+    box-shadow: 0 0 0 2px var(--ok-bg);
+  }
   .jobsite-row button { flex: 1; }
   .search-icon .ico { display: block; }
   .scraper-meta {
@@ -1032,7 +1085,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-top: 8px;
+    margin-top: 6px;
   }
   .scraper-meta .chips-row { flex: 1; margin: 0; min-width: 0; }
   #tab-scraper .chip-btn.active {
@@ -1551,30 +1604,71 @@
 
   <!-- TAB: Job Scraper. Empty states sit outside the list so a render cannot throw them away. -->
   <section id="tab-scraper" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-scraper">
-    <div class="scraper-head">
-      <div class="scraper-toolbar">
-        <button type="button" id="scrape-page-btn" class="primary" title="Read the job listings on this page">
-          <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
-          <span class="lbl">Scrape this page</span>
-        </button>
-        <button type="button" id="scraper-save" disabled title="Send every scraped job to Vani">
-          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-save"/></svg>
-          <span class="lbl">Save to Vani</span>
-        </button>
+    <div class="scraper-subtabs" role="tablist" aria-label="Jobs view">
+      <button type="button" id="scraper-subtab-scraped" class="scraper-subtab active" role="tab" data-scraper-view="scraped" aria-selected="true" aria-controls="scraper-view-scraped" tabindex="0">Scraped</button>
+      <button type="button" id="scraper-subtab-find" class="scraper-subtab" role="tab" data-scraper-view="find" aria-selected="false" aria-controls="scraper-view-find" tabindex="-1">Find jobs</button>
+    </div>
+
+    <div id="scraper-view-scraped" role="tabpanel" aria-labelledby="scraper-subtab-scraped">
+      <div class="scraper-actions">
+        <div class="scraper-toolbar">
+          <button type="button" id="scrape-page-btn" class="primary" title="Read the job listings on this page">
+            <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+            <span class="lbl">Scrape this page</span>
+          </button>
+          <button type="button" id="scraper-save" disabled title="Send every scraped job to Vani">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#i-save"/></svg>
+            <span class="lbl">Save to Vani</span>
+          </button>
+        </div>
+        <div class="scraper-sub">
+          <label class="toggle-label" title="Vani searches this page again every day">
+            <input type="checkbox" id="scraper-save-search" checked>
+            <span>Search this page again daily</span>
+          </label>
+          <div class="scraper-tools">
+            <button type="button" id="scraper-crawl" class="sm" title="Walk every page of this listing with full descriptions and send to Vani">Crawl all</button>
+            <button type="button" id="scraper-stop" class="sm" hidden title="Stop the active crawl on this page">Stop</button>
+            <button type="button" id="export-csv" class="sm" disabled title="Export listings to CSV">CSV</button>
+            <button type="button" id="export-json" class="sm" disabled title="Export listings to JSON">JSON</button>
+          </div>
+        </div>
+        <div id="scraper-scope" class="muted scraper-note"></div>
+        <div id="scraper-save-result" class="muted scraper-note" role="status"></div>
       </div>
-      <div class="scraper-sub">
-        <label class="toggle-label" title="Vani searches this page again every day">
-          <input type="checkbox" id="scraper-save-search" checked>
-          <span>Search this page again daily</span>
-        </label>
-        <div class="scraper-tools">
-          <button type="button" id="scraper-crawl" class="sm" title="Walk every page of this listing with full descriptions and send to Vani">Crawl all</button>
-          <button type="button" id="scraper-stop" class="sm" hidden title="Stop the active crawl on this page">Stop</button>
-          <button type="button" id="export-csv" class="sm" disabled title="Export listings to CSV">CSV</button>
-          <button type="button" id="export-json" class="sm" disabled title="Export listings to JSON">JSON</button>
+
+      <div class="scraper-head">
+        <div class="filter-input-wrap scraper-search">
+          <span class="search-icon" aria-hidden="true"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg></span>
+          <input type="search" id="scraper-filter" placeholder="Filter title, company, skills" aria-label="Filter scraped jobs">
+        </div>
+        <div class="scraper-meta">
+          <div class="chips-row" role="group" aria-label="Match and workplace">
+            <button type="button" class="chip-btn active" data-min="0" aria-pressed="true">All</button>
+            <button type="button" class="chip-btn" data-min="50" aria-pressed="false">50%+</button>
+            <button type="button" class="chip-btn" data-min="70" aria-pressed="false">70%+</button>
+            <button type="button" class="chip-btn" data-min="85" aria-pressed="false">85%+</button>
+            <button type="button" class="chip-btn" id="scraper-remote-only" aria-pressed="false">Remote</button>
+          </div>
+          <span id="scraper-count" class="muted" aria-live="polite">Nothing scraped yet</span>
         </div>
       </div>
-      <div class="jobsite-search" role="group" aria-labelledby="jobsite-head">
+
+      <div id="scraper-list" class="scraper-list"></div>
+      <div id="scraper-empty" class="empty-state">
+        <div class="empty-hero-icon"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></div>
+        <div class="empty-title">No listings yet</div>
+        <div class="empty-desc">Open a careers page or job board, then scrape this page. Each role is scored here and the pill says whether the number is an estimate or Vani's relevance.</div>
+      </div>
+      <div id="scraper-nomatch" class="empty-state" hidden>
+        <div class="empty-title">Nothing matches these filters</div>
+        <div class="empty-desc">Clear the search or lower the match filter to see the jobs from this page.</div>
+        <button type="button" id="scraper-clear-filters" class="sm">Clear filters</button>
+      </div>
+    </div>
+
+    <div id="scraper-view-find" role="tabpanel" aria-labelledby="scraper-subtab-find" hidden>
+      <div class="section-card jobsite-search" role="group" aria-labelledby="jobsite-head">
         <div id="jobsite-head" class="muted scraper-note">Search a job site yourself. Vani opens its search in a new tab and reads nothing from it.</div>
         <div class="jobsite-row">
           <input type="search" id="jobsite-q" maxlength="200" placeholder="Job title or keywords" aria-label="Job title or keywords">
@@ -1586,34 +1680,6 @@
           <button type="button" class="sm" data-jobsite="naukri" title="Open Naukri's job search in a new tab">Naukri</button>
         </div>
       </div>
-      <div id="scraper-scope" class="muted scraper-note"></div>
-      <div id="scraper-save-result" class="muted scraper-note" role="status"></div>
-      <div class="filter-input-wrap scraper-search">
-        <span class="search-icon" aria-hidden="true"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg></span>
-        <input type="search" id="scraper-filter" placeholder="Filter title, company, skills" aria-label="Filter scraped jobs">
-      </div>
-      <div class="scraper-meta">
-        <div class="chips-row" role="group" aria-label="Match and workplace">
-          <button type="button" class="chip-btn active" data-min="0" aria-pressed="true">All</button>
-          <button type="button" class="chip-btn" data-min="50" aria-pressed="false">50%+</button>
-          <button type="button" class="chip-btn" data-min="70" aria-pressed="false">70%+</button>
-          <button type="button" class="chip-btn" data-min="85" aria-pressed="false">85%+</button>
-          <button type="button" class="chip-btn" id="scraper-remote-only" aria-pressed="false">Remote</button>
-        </div>
-        <span id="scraper-count" class="muted" aria-live="polite">Nothing scraped yet</span>
-      </div>
-    </div>
-
-    <div id="scraper-list" class="scraper-list"></div>
-    <div id="scraper-empty" class="empty-state">
-      <div class="empty-hero-icon"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></div>
-      <div class="empty-title">No listings yet</div>
-      <div class="empty-desc">Open a careers page or job board, then scrape this page. Each role is scored here and the pill says whether the number is an estimate or Vani's relevance.</div>
-    </div>
-    <div id="scraper-nomatch" class="empty-state" hidden>
-      <div class="empty-title">Nothing matches these filters</div>
-      <div class="empty-desc">Clear the search or lower the match filter to see the jobs from this page.</div>
-      <button type="button" id="scraper-clear-filters" class="sm">Clear filters</button>
     </div>
   </section>
 
