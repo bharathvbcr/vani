@@ -1426,7 +1426,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					continue
 				}
 				fit := placeFitOf(a.place(), b.place())
-				if fit == placeConflict {
+				if fit == placeConflict || fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
 					continue
 				}
 				a.text()
@@ -1444,13 +1444,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					}
 				}
 				if m.score < NearDupDuplicate {
-					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
-						continue
-					}
 					if m.contain = agencyContainment(a, b); m.contain < NearDupDuplicate {
 						continue
 					}
 					m.widen |= widenText
+				} else if len(a.desc) > textsim.DefaultMaxBytes || len(b.desc) > textsim.DefaultMaxBytes {
+					if agencyContainment(a, b) < NearDupDuplicate {
+						continue
+					}
 				}
 				if ev.matches(b) {
 					addDup(m)

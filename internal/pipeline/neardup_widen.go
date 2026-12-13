@@ -509,10 +509,15 @@ func (d *dupRec) fullText() []uint64 {
 	return d.full
 }
 
+// openingCutoffMaxWords caps openingCutoffWords so countWordsBounded can stop
+// scanning once totalWords reaches openingCutoffMaxWords*4.
+const openingCutoffMaxWords = 200
+
 // openingCutoffWords is the number of opening words of an employer description
-// treated as potentially reusable company intro for excerpt containment.
+// treated as potentially reusable company intro for excerpt containment and
+// agency body-anchored indexing.
 func openingCutoffWords(totalWords int) int {
-	return min(200, max(NearDupContainMinWords, totalWords/4))
+	return min(openingCutoffMaxWords, max(NearDupContainMinWords, totalWords/4))
 }
 
 // bodyShingles is the sorted distinct 5-word shingles from the non-opening body
@@ -886,35 +891,112 @@ const (
 	agencyFNVPrime  = 1099511628211
 )
 
-// streamBottomKShingles extracts up to k deterministic smallest distinct
-// 5-word FNV-1a shingle hashes from desc (up to maxBytes after SourceText)
-// without allocating a word slice or shingle map. It returns nil if the text
-// has fewer than NearDupMinWords words or fewer than k distinct shingles
-// (blocking repetitive single-token stubs).
-// agencyQueryFingerprints returns the agency query's fingerprints over the
-// first maxBytes of desc: the bottom nearDupAgencyQueryFingerprints shingles
-// of the first textsim.DefaultMaxBytes window, and, when maxBytes reaches past
-// it, the bottom-K of each further window too (at most
-// maxBytes/textsim.DefaultMaxBytes+1 windows, so at most that many times K
-// fingerprints). A global bottom-K over a long text would let a large varied
-// wrapper supply every fingerprint and hide a short embedded posting.
-func agencyQueryFingerprints(desc string, maxBytes int) []uint64 {
-	if maxBytes <= textsim.DefaultMaxBytes {
-		var fpBuf [nearDupAgencyQueryFingerprints]uint64
-		return slices.Clone(streamBottomKShingles(desc, maxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0]))
+// capSourceText strips structured header lines via SourceText and caps the
+// result at min(maxBytes, textsim.HardMaxBytes) on a UTF-8 rune boundary.
+func capSourceText(desc string, maxBytes int) string {
+	s := srcutil.SourceText(desc)
+	if maxBytes <= 0 || s == "" {
+		return ""
 	}
 	if maxBytes > textsim.HardMaxBytes {
 		maxBytes = textsim.HardMaxBytes
 	}
-	s := srcutil.SourceText(desc)
 	if len(s) > maxBytes {
 		for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
 			maxBytes--
 		}
 		s = s[:maxBytes]
 	}
+	return s
+}
+
+// countWordsBounded counts word tokens in s (using the same letter/digit
+// boundaries as bottomKShinglesAfter) without allocating, stopping once limit
+// words have been seen.
+func countWordsBounded(s string, limit int) int {
+	if limit <= 0 || s == "" {
+		return 0
+	}
+	words := 0
+	i := 0
+	n := len(s)
+	for i < n && words < limit {
+		for i < n {
+			c := s[i]
+			if c < utf8.RuneSelf {
+				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+					break
+				}
+				i++
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				break
+			}
+			i += sz
+		}
+		if i >= n {
+			break
+		}
+		for i < n {
+			c := s[i]
+			if c < utf8.RuneSelf {
+				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+					i++
+					continue
+				}
+				break
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				i += sz
+				continue
+			}
+			break
+		}
+		words++
+	}
+	return words
+}
+
+// agencyQueryFingerprints returns the agency query's fingerprints over the
+// first maxBytes of desc: the bottom nearDupAgencyQueryFingerprints shingles
+// of each textsim.DefaultMaxBytes window plus the bottom-K shingles from the
+// board posting's non-opening body (past openingCutoffWords) so wrapped,
+// prefixed, or long-intro copies match body-anchored employer fingerprints.
+func agencyQueryFingerprints(desc string, maxBytes int) []uint64 {
+	s := capSourceText(desc, maxBytes)
+	if s == "" {
+		return nil
+	}
+	total := countWordsBounded(s, openingCutoffMaxWords*4)
+	if total < NearDupMinWords {
+		return nil
+	}
+	cut := openingCutoffWords(total)
+	if maxBytes <= textsim.DefaultMaxBytes {
+		var fpBuf [nearDupAgencyQueryFingerprints]uint64
+		out := slices.Clone(bottomKShinglesAfter(s, 0, NearDupMinWords, nearDupAgencyQueryFingerprints, fpBuf[:0]))
+		if total >= cut+NearDupShingleWords {
+			for _, h := range bottomKShinglesAfter(s, cut, NearDupMinWords, nearDupAgencyQueryFingerprints, fpBuf[:0]) {
+				if !slices.Contains(out, h) {
+					out = append(out, h)
+				}
+			}
+		}
+		return out
+	}
 	var out []uint64
 	seen := map[uint64]bool{}
+	addUnique := func(hs []uint64) {
+		for _, h := range hs {
+			if !seen[h] {
+				seen[h] = true
+				out = append(out, h)
+			}
+		}
+	}
 	var fpBuf [nearDupAgencyQueryFingerprints]uint64
 	for start := 0; start < len(s); {
 		end := min(start+textsim.DefaultMaxBytes, len(s))
@@ -924,37 +1006,59 @@ func agencyQueryFingerprints(desc string, maxBytes int) []uint64 {
 				end = start + sp
 			}
 		}
-		for _, h := range bottomKShingles(s[start:end], nearDupAgencyQueryFingerprints, fpBuf[:0]) {
-			if !seen[h] {
-				seen[h] = true
-				out = append(out, h)
-			}
-		}
+		addUnique(bottomKShinglesAfter(s[start:end], 0, NearDupShingleWords, nearDupAgencyQueryFingerprints, fpBuf[:0]))
 		start = end
+	}
+	if total >= cut+NearDupShingleWords {
+		addUnique(bottomKShinglesAfter(s, cut, NearDupMinWords, nearDupAgencyQueryFingerprints, fpBuf[:0]))
 	}
 	return out
 }
 
+// streamBottomKShingles extracts up to k deterministic smallest distinct
+// 5-word FNV-1a shingle hashes from desc (up to maxBytes after SourceText)
+// without allocating a word slice or shingle map. It returns nil if the text
+// has fewer than NearDupMinWords words or fewer than k distinct shingles
+// (blocking repetitive single-token stubs).
 func streamBottomKShingles(desc string, maxBytes, k int, buf []uint64) []uint64 {
-	s := srcutil.SourceText(desc)
-	if maxBytes <= 0 || s == "" || k <= 0 {
+	s := capSourceText(desc, maxBytes)
+	if s == "" || k <= 0 {
 		return nil
 	}
-	if maxBytes > textsim.HardMaxBytes {
-		maxBytes = textsim.HardMaxBytes
+	return bottomKShinglesAfter(s, 0, NearDupMinWords, k, buf)
+}
+
+// streamBodyBottomKShingles extracts up to k deterministic smallest distinct
+// 5-word FNV-1a shingle hashes from the non-opening body of desc (past
+// openingCutoffWords, up to maxBytes after SourceText) without allocating.
+// Short postings with fewer than openingCutoffWords+NearDupShingleWords words
+// fall back to full-text fingerprinting so legitimate short reposts keep recall.
+func streamBodyBottomKShingles(desc string, maxBytes, k int, buf []uint64) []uint64 {
+	s := capSourceText(desc, maxBytes)
+	if s == "" || k <= 0 {
+		return nil
 	}
-	if len(s) > maxBytes {
-		for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
-			maxBytes--
-		}
-		s = s[:maxBytes]
+	total := countWordsBounded(s, openingCutoffMaxWords*4)
+	if total < NearDupMinWords {
+		return nil
 	}
-	return bottomKShingles(s, k, buf)
+	cut := openingCutoffWords(total)
+	if total < cut+NearDupShingleWords {
+		cut = 0
+	}
+	return bottomKShinglesAfter(s, cut, NearDupMinWords, k, buf)
 }
 
 // bottomKShingles returns the k smallest distinct 5-word shingle hashes of s,
 // which is source text already (no SourceText, no byte cap).
 func bottomKShingles(s string, k int, buf []uint64) []uint64 {
+	return bottomKShinglesAfter(s, 0, NearDupMinWords, k, buf)
+}
+
+// bottomKShinglesAfter returns the k smallest distinct 5-word shingle hashes of
+// s starting after skipWords leading words, requiring at least minTotalWords
+// total words and at least NearDupShingleWords words after skipWords.
+func bottomKShinglesAfter(s string, skipWords, minTotalWords, k int, buf []uint64) []uint64 {
 	if s == "" || k <= 0 {
 		return nil
 	}
@@ -1016,6 +1120,26 @@ func bottomKShingles(s string, k int, buf []uint64) []uint64 {
 		if i >= n {
 			break
 		}
+		if words < skipWords {
+			for i < n {
+				c := s[i]
+				if c < utf8.RuneSelf {
+					if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+						i++
+						continue
+					}
+					break
+				}
+				r, sz := utf8.DecodeRuneInString(s[i:])
+				if unicode.IsLetter(r) || unicode.IsDigit(r) {
+					i += sz
+					continue
+				}
+				break
+			}
+			words++
+			continue
+		}
 		wh := uint64(agencyFNVOffset)
 		for i < n {
 			c := s[i]
@@ -1044,18 +1168,21 @@ func bottomKShingles(s string, k int, buf []uint64) []uint64 {
 			}
 			break
 		}
-		ring[words%NearDupShingleWords] = wh
+		bodyWords := words - skipWords
+		ring[bodyWords%NearDupShingleWords] = wh
 		words++
-		if words >= NearDupShingleWords {
+		bodyWords++
+		if bodyWords >= NearDupShingleWords {
 			h := uint64(agencyFNVOffset)
-			base := words - NearDupShingleWords
+			base := bodyWords - NearDupShingleWords
 			for w := range NearDupShingleWords {
 				h = (h ^ ring[(base+w)%NearDupShingleWords]) * agencyFNVPrime
 			}
 			addHash(h)
 		}
 	}
-	if words < NearDupMinWords || len(out) < min(k, NearDupMinWords-NearDupShingleWords+1) {
+	bodyWords := words - skipWords
+	if words < minTotalWords || bodyWords < NearDupShingleWords || len(out) < min(k, bodyWords-NearDupShingleWords+1) {
 		return nil
 	}
 	return out
@@ -1123,18 +1250,14 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 		}
 		b := recs[j]
 		pl := b.place()
-		if pl.side.unknownCountry {
+		if pl.side.unknownCountry || pl.side.nothing() {
 			continue
 		}
-		fps := streamBottomKShingles(b.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, fpBuf[:0])
+		fps := streamBodyBottomKShingles(b.rec.Posting.Description, NearDupFullTextMaxBytes, nearDupAgencyFingerprints, fpBuf[:0])
 		if len(fps) == 0 {
 			continue
 		}
-		cs := pl.side.countries
-		if pl.side.nothing() {
-			cs = []string{""}
-		}
-		for _, c := range cs {
+		for _, c := range pl.side.countries {
 			pk := agencyPartKey{role: role, country: c}
 			part := localParts[pk]
 			if part == nil {
@@ -1191,18 +1314,11 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		return nil, true
 	}
 	pl := a.place()
-	if pl.side.unknownCountry {
+	if pl.side.unknownCountry || pl.side.nothing() {
 		return nil, true
 	}
-	var countries []string
-	if pl.side.nothing() {
-		countries = []string{""}
-	} else {
-		countries = append(countries, pl.side.countries...)
-		countries = append(countries, "")
-	}
 	var parts []*agencyPart
-	for _, c := range countries {
+	for _, c := range pl.side.countries {
 		if part := ix.parts[agencyPartKey{role: a.role, country: c}]; part != nil {
 			parts = append(parts, part)
 		}
@@ -1241,7 +1357,8 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
 			continue
 		}
-		if placeFitOf(pl, b.place()) == placeConflict {
+		fit := placeFitOf(pl, b.place())
+		if fit == placeConflict || fit == placeUnnamed {
 			continue
 		}
 		list = append(list, candHit{j: j, n: n})
