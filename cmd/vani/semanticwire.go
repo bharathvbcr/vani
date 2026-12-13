@@ -920,12 +920,11 @@ func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, dro
 	}
 }
 
-// advanceOrder is the order option that ranks the advance phase by knowledge-base
-// match, or nil (title rank, freshness, ledger order) when there is no cache.
+// advanceOrder is the order option that ranks the advance phase with the shared
+// RankContext (fitted weights, calibration, marks, kbmatch, manual readings,
+// and employer/title rules), including knowledge-base similarity when semantic
+// matching is on and cached (otherwise using the semantic prior).
 func (w *wired) advanceOrder() orderOption {
-	if !w.cfg.SemanticOn() {
-		return nil
-	}
 	mk := readMarksForRanking(w.stateDir, w.warnf)
 	built := newRankContext(w.cfg, w.stateDir, nil, mk, rankContextOpts{IncludeSemantic: true})
 	if warn := built.warningString(); warn != "" {
