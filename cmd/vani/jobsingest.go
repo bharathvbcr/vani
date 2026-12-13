@@ -383,10 +383,10 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 		return fail(searchUnsupported, "%s", aggregatorReason(host))
 	}
 	b, known, err := sources.BoardFromURL(u)
+	if err != nil {
+		return fail(searchInvalid, "%v", err)
+	}
 	if known {
-		if err != nil {
-			return fail(searchInvalid, "%v", err)
-		}
 		if sources.SupportsSavedSearch(b.ATS) {
 			b.Company = company
 			return b, ingestSearchJSON{}

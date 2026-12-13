@@ -609,3 +609,35 @@ func TestAlreadyCancelledContext(t *testing.T) {
 		t.Errorf("dialed with a cancelled context: %v", *dialed)
 	}
 }
+
+func TestWithNoRedirects(t *testing.T) {
+	hits := 0
+	srv := okServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "https://example.com/dest", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	dns := &fakeDNS{answers: map[string][]string{"example.com": {publicIP}}}
+	c, _ := newTestClient(t, Config{AllowedHosts: []string{"example.com"}}, dns, srv)
+
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/start", nil)
+	resp, err := c.Do(WithNoRedirects(context.Background()), req)
+	if err != nil {
+		t.Fatalf("Do(WithNoRedirects): %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusFound)
+	}
+	if got := resp.Header.Get("Location"); got != "https://example.com/dest" {
+		t.Errorf("Location = %q, want %q", got, "https://example.com/dest")
+	}
+	if hits != 1 {
+		t.Errorf("server hits = %d, want 1 (must not follow redirect)", hits)
+	}
+}
+

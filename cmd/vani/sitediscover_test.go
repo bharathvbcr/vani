@@ -9,15 +9,18 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func fakeSiteDoer(t *testing.T, fn func(srctest.Request) (srctest.Reply, bool)) *srctest.Doer {
@@ -645,4 +648,98 @@ type siteFuncDoer func(context.Context, *http.Request) (*http.Response, error)
 
 func (f siteFuncDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
 	return f(ctx, req)
+}
+
+func TestDiscoverSiteAndURLPersistHostCooldownsAndShareRobotsCache(t *testing.T) {
+	t.Run("discoverSite persists 429 cooldown and honors it on next run", func(t *testing.T) {
+		_, stateDir := setup(t)
+		mustCode(t, 0, "init")
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		oldClock := boardsClock
+		boardsClock = func() time.Time { return now }
+		t.Cleanup(func() { boardsClock = oldClock })
+
+		d := fakeSiteDoer(t, func(r srctest.Request) (srctest.Reply, bool) {
+			return srctest.Reply{
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"300"}},
+			}, true
+		})
+
+		mustCode(t, 1, "watchlist", "discover", "--site", "throttled.example", "--allow-host")
+		if len(d.URLs()) == 0 {
+			t.Fatal("expected initial request to throttled.example")
+		}
+		cooldownPath := filepath.Join(stateDir, "hosts", "cooldown.json")
+		cds, warn := srcutil.LoadCooldowns(cooldownPath, now)
+		if warn != "" {
+			t.Fatalf("LoadCooldowns warn = %q", warn)
+		}
+		if _, ok := cds["throttled.example"]; !ok {
+			t.Fatalf("expected persisted cooldown for throttled.example, got %+v", cds)
+		}
+
+		// Second run within the stated Retry-After window fails without hitting the network.
+		before := len(d.URLs())
+		mustCode(t, 1, "watchlist", "discover", "--site", "throttled.example")
+		if len(d.URLs()) != before {
+			t.Fatalf("contacted throttled.example while in cooldown: %v", d.URLs()[before:])
+		}
+	})
+
+	t.Run("discoverURL persists 429 cooldown and shares RobotsCache with site fallback", func(t *testing.T) {
+		_, stateDir := setup(t)
+		mustCode(t, 0, "init")
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		oldClock := boardsClock
+		boardsClock = func() time.Time { return now }
+		t.Cleanup(func() { boardsClock = oldClock })
+
+		d := srctest.New(map[string]srctest.Reply{
+			"https://beta.example/robots.txt": {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://beta.example/careers":    siteHTML(`<html><head><title>Beta</title></head><body>Jobs</body></html>`),
+			"https://beta.example/sitemap.xml": {
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": {"application/xml"}},
+				Body:   []byte(`<?xml version="1.0"?><urlset><url><loc>https://jobs.ashbyhq.com/beta-ai/123</loc></url></urlset>`),
+			},
+			"https://beta.example/": siteHTML(`<html><head><title>Beta</title></head><body></body></html>`),
+			"https://limited.example/robots.txt": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"300"}},
+			},
+		})
+		oldResolve := newResolveDoer
+		newResolveDoer = func([]string) (egress.Doer, error) { return d, nil }
+		t.Cleanup(func() { newResolveDoer = oldResolve })
+
+		// Fallback to site.Discover shares RobotsCache (1 robots.txt read).
+		mustCode(t, 0, "watchlist", "discover", "--url", "https://beta.example/careers", "--resolve", "--allow-host")
+		robotsReads := 0
+		for _, u := range d.URLs() {
+			if u == "https://beta.example/robots.txt" {
+				robotsReads++
+			}
+		}
+		if robotsReads != 1 {
+			t.Fatalf("beta.example/robots.txt fetched %d times, want 1 (%v)", robotsReads, d.URLs())
+		}
+
+		// 429 during --url --resolve persists cooldown and blocks immediate retry.
+		mustCode(t, 1, "watchlist", "discover", "--url", "https://limited.example/careers", "--resolve", "--allow-host")
+		cooldownPath := filepath.Join(stateDir, "hosts", "cooldown.json")
+		cds, warn := srcutil.LoadCooldowns(cooldownPath, now)
+		if warn != "" {
+			t.Fatalf("LoadCooldowns warn = %q", warn)
+		}
+		if _, ok := cds["limited.example"]; !ok {
+			t.Fatalf("expected persisted cooldown for limited.example, got %+v", cds)
+		}
+
+		before := len(d.URLs())
+		mustCode(t, 1, "watchlist", "discover", "--url", "https://limited.example/careers", "--resolve")
+		if len(d.URLs()) != before {
+			t.Fatalf("contacted limited.example while in cooldown: %v", d.URLs()[before:])
+		}
+	})
 }

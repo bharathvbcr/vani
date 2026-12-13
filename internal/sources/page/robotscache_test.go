@@ -797,10 +797,10 @@ func TestRobotsCacheDetachedFlightDoesNotOverwriteReplacement(t *testing.T) {
 	ctxA, cancelA := context.WithCancel(context.Background())
 	errA := make(chan error, 1)
 	go func() {
-		_, _, err := c.do(ctxA, host, func(context.Context) ([]byte, bool, error) {
+		_, err := c.do(ctxA, host, func(context.Context) (robotsReadResult, error) {
 			close(started)
 			<-release // finishes its fetch despite the cancel
-			return []byte("old"), true, nil
+			return robotsReadResult{body: []byte("old"), found: true}, nil
 		})
 		errA <- err
 	}()
@@ -816,21 +816,21 @@ func TestRobotsCacheDetachedFlightDoesNotOverwriteReplacement(t *testing.T) {
 		t.Fatalf("A returned %v, want context.Canceled", err)
 	}
 
-	body, _, err := c.do(context.Background(), host, func(context.Context) ([]byte, bool, error) {
-		return []byte("new"), true, nil
+	res, err := c.do(context.Background(), host, func(context.Context) (robotsReadResult, error) {
+		return robotsReadResult{body: []byte("new"), found: true}, nil
 	})
-	if err != nil || string(body) != "new" {
-		t.Fatalf("replacement = %q, %v; want new", body, err)
+	if err != nil || string(res.body) != "new" {
+		t.Fatalf("replacement = %q, %v; want new", res.body, err)
 	}
 
 	close(release)
 	<-flightA.done
 
-	body, _, err = c.do(context.Background(), host, func(context.Context) ([]byte, bool, error) {
+	res, err = c.do(context.Background(), host, func(context.Context) (robotsReadResult, error) {
 		t.Error("a cached host was fetched again")
-		return nil, false, errors.New("unexpected fetch")
+		return robotsReadResult{}, errors.New("unexpected fetch")
 	})
-	if err != nil || string(body) != "new" {
-		t.Fatalf("after the detached flight finished: %q, %v; want the replacement's new policy", body, err)
+	if err != nil || string(res.body) != "new" {
+		t.Fatalf("after the detached flight finished: %q, %v; want the replacement's new policy", res.body, err)
 	}
 }

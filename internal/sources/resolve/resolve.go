@@ -13,19 +13,15 @@
 package resolve
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"mime"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -37,6 +33,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // Exported bounds on active URL resolution.
@@ -50,9 +47,8 @@ const (
 )
 
 const (
-	robotsProductAgent = "vani"
-	maxCompanyRunes    = 120
-	defaultEightfoldQ  = "engineer"
+	maxCompanyRunes   = 120
+	defaultEightfoldQ = "engineer"
 )
 
 // Sentinel errors returned by Resolve.
@@ -65,12 +61,10 @@ var (
 )
 
 var (
-	hostRE        = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
-	robotsDelayRE = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
-	tagRE         = regexp.MustCompile(`(?is)<(link|meta|iframe|title|base)\b([^>]{0,1000})>`)
-	titleRE       = regexp.MustCompile(`(?is)<title\b[^>]{0,256}>([^<]{0,512})</title>`)
-	attrRE        = regexp.MustCompile(`(?is)([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
-	linkHeaderRE  = regexp.MustCompile(`<([^>\s]{1,1000})>([^,]*)`)
+	tagRE        = regexp.MustCompile(`(?is)<(link|meta|iframe|title|base)\b([^>]{0,1000})>`)
+	titleRE      = regexp.MustCompile(`(?is)<title\b[^>]{0,256}>([^<]{0,512})</title>`)
+	attrRE       = regexp.MustCompile(`(?is)([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	linkHeaderRE = regexp.MustCompile(`<([^>\s]{1,1000})>([^,]*)`)
 )
 
 // Options tunes Resolve. Zero fields use the package's exported bounds;
@@ -167,16 +161,16 @@ func Resolve(ctx context.Context, d egress.Doer, rawURL string, opts Options) (R
 		return Result{}, errors.New("resolve: no egress doer configured")
 	}
 
-	policy, robotsNotes, err := fetchRobots(ctx, d, host, timeout)
+	policy, robotsNotes, err := loadRobotsPolicy(ctx, d, host, timeout)
 	if err != nil {
 		return Result{}, err
 	}
-	reqPath := requestPath(u)
-	if !policy.allowed(reqPath) {
+	reqPath := page.RequestPath(u)
+	if !policy.Allowed(reqPath) {
 		return Result{}, fmt.Errorf("%w: %s disallows %s", ErrRobotsDisallowed, host, reqPath)
 	}
 
-	resp, err := fetchURL(ctx, d, cleanURL, timeout, maxBody)
+	resp, err := fetchURL(ctx, d, cleanURL, host, policy, timeout, maxBody)
 	if err != nil {
 		return Result{}, err
 	}
@@ -314,44 +308,11 @@ func Resolve(ctx context.Context, d egress.Doer, rawURL string, opts Options) (R
 }
 
 func validateURL(raw string) (*url.URL, string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, "", fmt.Errorf("%w: empty URL", ErrInvalidURL)
-	}
-	if len(raw) > MaxURLLen {
-		return nil, "", fmt.Errorf("%w: exceeds %d bytes", ErrInvalidURL, MaxURLLen)
-	}
-	if !utf8.ValidString(raw) || strings.ContainsFunc(raw, unicode.IsControl) {
-		return nil, "", fmt.Errorf("%w: contains invalid UTF-8 or control characters", ErrInvalidURL)
-	}
-	u, err := url.Parse(raw)
+	u, clean, err := page.ValidateHTTPSURL(raw)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrInvalidURL, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrInvalidURL, err)
 	}
-	if !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" {
-		return nil, "", fmt.Errorf("%w: only https URLs are allowed", ErrInvalidURL)
-	}
-	if u.User != nil {
-		return nil, "", fmt.Errorf("%w: userinfo is not allowed", ErrInvalidURL)
-	}
-	if u.Port() != "" {
-		return nil, "", fmt.Errorf("%w: explicit port is not allowed", ErrInvalidURL)
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" || len(host) > 253 {
-		return nil, "", fmt.Errorf("%w: missing or oversized host", ErrInvalidURL)
-	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return nil, "", fmt.Errorf("%w: IP literals are not allowed", ErrInvalidURL)
-	}
-	if !hostRE.MatchString(host) {
-		return nil, "", fmt.Errorf("%w: host %q must be a bare hostname with at least two labels", ErrInvalidURL, host)
-	}
-	u.Scheme = "https"
-	u.Host = host
-	u.Fragment = ""
-	u.RawFragment = ""
-	return u, u.String(), nil
+	return u, clean, nil
 }
 
 type fetchedResponse struct {
@@ -361,254 +322,69 @@ type fetchedResponse struct {
 	finalURL *url.URL
 }
 
-func fetchURL(ctx context.Context, d egress.Doer, rawURL string, timeout time.Duration, maxBytes int64) (fetchedResponse, error) {
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(rctx, http.MethodGet, rawURL, nil)
+func loadRobotsPolicy(ctx context.Context, d egress.Doer, host string, timeout time.Duration) (*page.RobotsPolicy, []string, error) {
+	pol, err := page.FetchRobotsPolicy(ctx, d, host, timeout)
 	if err != nil {
-		return fetchedResponse{}, fmt.Errorf("resolve: build request: %w", err)
+		return nil, nil, mapRobotsError(ctx, err)
 	}
-	req.Header.Set("User-Agent", page.UserAgent)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
+	if !pol.Fetched {
+		status := pol.Status
+		if status == 0 {
+			status = http.StatusNotFound
+		}
+		return pol, []string{fmt.Sprintf("robots.txt for %s returned HTTP %d (treating as absent)", host, status)}, nil
+	}
+	return pol, nil, nil
+}
 
-	resp, err := d.Do(rctx, req)
+func mapRobotsError(ctx context.Context, err error) error {
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return ctx.Err()
+	}
+	if errors.Is(err, page.ErrCrawlDelayTooLong) {
+		return fmt.Errorf("%w: %w", ErrCrawlDelayTooLong, err)
+	}
+	if errors.Is(err, page.ErrRobotsDisallowed) {
+		return fmt.Errorf("%w: %w", ErrRobotsDisallowed, err)
+	}
+	return fmt.Errorf("%w: %w", ErrRobotsUnavailable, err)
+}
+
+func fetchURL(ctx context.Context, d egress.Doer, rawURL, initialHost string, initialPolicy *page.RobotsPolicy, timeout time.Duration, maxBytes int64) (fetchedResponse, error) {
+	res, err := page.FetchWithRedirects(ctx, d, rawURL, page.FetchOptions{
+		Accept:            "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+		Timeout:           timeout,
+		MaxBodyBytes:      maxBytes,
+		MaxRedirects:      egress.DefaultMaxRedirects,
+		SkipInitialRobots: true,
+		InitialPolicyHost: initialHost,
+		InitialPolicy:     initialPolicy,
+	})
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return fetchedResponse{}, ctx.Err()
 		}
-		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
-			return fetchedResponse{}, fmt.Errorf("resolve: %s timed out after %s: %w", rawURL, timeout, context.DeadlineExceeded)
+		switch {
+		case errors.Is(err, page.ErrInvalidURL):
+			return fetchedResponse{}, fmt.Errorf("%w: %w", ErrInvalidURL, err)
+		case errors.Is(err, page.ErrRobotsDisallowed):
+			return fetchedResponse{}, fmt.Errorf("%w: %w", ErrRobotsDisallowed, err)
+		case errors.Is(err, page.ErrCrawlDelayTooLong):
+			return fetchedResponse{}, fmt.Errorf("%w: %w", ErrCrawlDelayTooLong, err)
+		case errors.Is(err, srcutil.ErrBodyTooLarge):
+			return fetchedResponse{}, fmt.Errorf("%w (%d bytes limit): %w", ErrBodyTooLarge, maxBytes, err)
+		case errors.Is(err, page.ErrRobotsTooLarge):
+			return fetchedResponse{}, fmt.Errorf("%w: %w", ErrRobotsUnavailable, err)
 		}
 		return fetchedResponse{}, fmt.Errorf("resolve: get %s: %w", rawURL, err)
 	}
-	if resp == nil || resp.Body == nil {
-		return fetchedResponse{}, fmt.Errorf("resolve: get %s: empty response", rawURL)
-	}
-	defer resp.Body.Close()
-
-	var finalURL *url.URL
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = resp.Request.URL
-		if !strings.EqualFold(finalURL.Scheme, "https") {
-			return fetchedResponse{}, fmt.Errorf("%w: redirected to non-https scheme %q", ErrInvalidURL, finalURL.Scheme)
-		}
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		if ctx.Err() != nil {
-			return fetchedResponse{}, ctx.Err()
-		}
-		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
-			return fetchedResponse{}, fmt.Errorf("resolve: reading %s timed out after %s: %w", rawURL, timeout, context.DeadlineExceeded)
-		}
-		return fetchedResponse{}, fmt.Errorf("resolve: read %s: %w", rawURL, err)
-	}
-	if int64(len(body)) > maxBytes {
-		return fetchedResponse{}, fmt.Errorf("%w (%d bytes limit)", ErrBodyTooLarge, maxBytes)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fetchedResponse{}, fmt.Errorf("resolve: %s returned HTTP %d", rawURL, resp.StatusCode)
-	}
 
 	return fetchedResponse{
-		status:   resp.StatusCode,
-		header:   resp.Header,
-		body:     body,
-		finalURL: finalURL,
+		status:   res.Status,
+		header:   res.Header,
+		body:     res.Body,
+		finalURL: res.FinalURL,
 	}, nil
-}
-
-// --- robots.txt (fail-closed, Crawl-delay <= 10s) ---
-
-type robotsRule struct {
-	allow bool
-	raw   string
-	re    *regexp.Regexp
-}
-
-type robotsPolicy struct {
-	fetched bool
-	rules   []robotsRule
-}
-
-func fetchRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration) (robotsPolicy, []string, error) {
-	robotsURL := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(rctx, http.MethodGet, robotsURL, nil)
-	if err != nil {
-		return robotsPolicy{}, nil, fmt.Errorf("%w: %v", ErrRobotsUnavailable, err)
-	}
-	req.Header.Set("User-Agent", page.UserAgent)
-	req.Header.Set("Accept", "text/plain; charset=utf-8, */*;q=0.1")
-
-	resp, err := d.Do(rctx, req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return robotsPolicy{}, nil, ctx.Err()
-		}
-		return robotsPolicy{}, nil, fmt.Errorf("%w: %v", ErrRobotsUnavailable, err)
-	}
-	if resp == nil || resp.Body == nil {
-		return robotsPolicy{}, nil, fmt.Errorf("%w: empty response", ErrRobotsUnavailable)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxRobotsBytes+1))
-	if err != nil {
-		if ctx.Err() != nil {
-			return robotsPolicy{}, nil, ctx.Err()
-		}
-		return robotsPolicy{}, nil, fmt.Errorf("%w: %v", ErrRobotsUnavailable, err)
-	}
-	if int64(len(body)) > MaxRobotsBytes {
-		return robotsPolicy{}, nil, fmt.Errorf("%w: exceeds %d bytes", ErrRobotsUnavailable, MaxRobotsBytes)
-	}
-
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		pol, err := parseRobots(body)
-		if err != nil {
-			return robotsPolicy{}, nil, err
-		}
-		pol.fetched = true
-		return pol, nil, nil
-	case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests:
-		return robotsPolicy{fetched: false}, []string{fmt.Sprintf("robots.txt for %s returned HTTP %d (treating as absent)", host, resp.StatusCode)}, nil
-	default:
-		return robotsPolicy{}, nil, fmt.Errorf("%w: HTTP %d", ErrRobotsUnavailable, resp.StatusCode)
-	}
-}
-
-func parseRobots(body []byte) (robotsPolicy, error) {
-	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
-	type rawRule struct{ key, val string }
-	var named, star []rawRule
-	var sawNamed, inAgents, curNamed, curStar bool
-
-	for line := range bytes.SplitSeq(body, []byte("\n")) {
-		if i := bytes.IndexByte(line, '#'); i >= 0 {
-			line = line[:i]
-		}
-		k, v, ok := strings.Cut(string(line), ":")
-		if !ok {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(k))
-		val := strings.TrimSpace(v)
-		switch key {
-		case "user-agent":
-			if !inAgents {
-				curNamed, curStar = false, false
-			}
-			inAgents = true
-			switch {
-			case productToken(val) == robotsProductAgent:
-				curNamed, sawNamed = true, true
-			case val == "*":
-				curStar = true
-			}
-		case "allow", "disallow", "crawl-delay":
-			inAgents = false
-			r := rawRule{key: key, val: val}
-			if curNamed {
-				named = append(named, r)
-			}
-			if curStar {
-				star = append(star, r)
-			}
-		}
-	}
-
-	applicable := star
-	if sawNamed {
-		applicable = named
-	}
-	rules := make([]robotsRule, 0, len(applicable))
-	for _, r := range applicable {
-		if r.key == "crawl-delay" {
-			if !robotsDelayRE.MatchString(r.val) {
-				return robotsPolicy{}, fmt.Errorf("%w: malformed Crawl-delay", ErrRobotsUnavailable)
-			}
-			secs, err := strconv.ParseFloat(r.val, 64)
-			if err != nil {
-				return robotsPolicy{}, fmt.Errorf("%w: malformed Crawl-delay", ErrRobotsUnavailable)
-			}
-			if secs > MaxCrawlDelaySeconds {
-				return robotsPolicy{}, fmt.Errorf("%w (%gs > %gs)", ErrCrawlDelayTooLong, secs, MaxCrawlDelaySeconds)
-			}
-			continue
-		}
-		if r.val == "" {
-			continue
-		}
-		re, err := compileRobotsPattern(r.val)
-		if err != nil {
-			continue
-		}
-		rules = append(rules, robotsRule{allow: r.key == "allow", raw: r.val, re: re})
-	}
-	return robotsPolicy{rules: rules}, nil
-}
-
-func (p robotsPolicy) allowed(rawPath string) bool {
-	if !p.fetched || len(p.rules) == 0 {
-		return true
-	}
-	if rawPath == "" {
-		rawPath = "/"
-	}
-	best := -1
-	allowed := true
-	for _, r := range p.rules {
-		if !r.re.MatchString(rawPath) {
-			continue
-		}
-		n := len(r.raw)
-		if n > best || (n == best && r.allow) {
-			best = n
-			allowed = r.allow
-		}
-	}
-	return allowed
-}
-
-func productToken(val string) string {
-	end := strings.IndexFunc(val, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_' || r == '-')
-	})
-	if end >= 0 {
-		val = val[:end]
-	}
-	return strings.ToLower(val)
-}
-
-func compileRobotsPattern(pat string) (*regexp.Regexp, error) {
-	anchored := strings.HasSuffix(pat, "$")
-	pat = strings.TrimSuffix(pat, "$")
-	parts := strings.Split(pat, "*")
-	for i, part := range parts {
-		parts[i] = regexp.QuoteMeta(part)
-	}
-	expr := "^" + strings.Join(parts, ".*")
-	if anchored {
-		expr += "$"
-	}
-	return regexp.Compile(expr)
-}
-
-func requestPath(u *url.URL) string {
-	p := u.EscapedPath()
-	if p == "" {
-		p = "/"
-	}
-	if u.RawQuery != "" {
-		p += "?" + u.RawQuery
-	}
-	return p
 }
 
 // --- Metadata and iframe extraction (never job description text) ---

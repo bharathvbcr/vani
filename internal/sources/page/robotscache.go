@@ -34,19 +34,27 @@ func robotsCacheFrom(ctx context.Context) *RobotsCache {
 	return c
 }
 
+type robotsReadResult struct {
+	body      []byte
+	found     bool
+	status    int
+	finalHost string
+}
+
 type robotsCacheItem struct {
-	host  string
-	body  []byte
-	found bool
+	host      string
+	body      []byte
+	found     bool
+	status    int
+	finalHost string
 }
 
 type robotsFlight struct {
 	done   chan struct{}
 	cancel context.CancelFunc
 
-	body  []byte
-	found bool
-	err   error
+	res robotsReadResult
+	err error
 
 	waiters int // guarded by RobotsCache.mu
 }
@@ -106,14 +114,14 @@ func (c *RobotsCache) initLocked() {
 // in-flight fetch via fn. Waiting callers honor their own ctx cancellation
 // without aborting an in-flight fetch still awaited by another caller; if all
 // waiters cancel, the in-flight fetch is cancelled.
-func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Context) ([]byte, bool, error)) ([]byte, bool, error) {
+func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Context) (robotsReadResult, error)) (robotsReadResult, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, false, err
+		return robotsReadResult{}, err
 	}
 	host = strings.ToLower(host)
 	robotsURL := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
 	if err := srcutil.AdmitHost(ctx, host, http.MethodGet, robotsURL); err != nil {
-		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+		return robotsReadResult{}, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 	}
 
 	c.mu.Lock()
@@ -122,7 +130,12 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 		c.order.MoveToFront(elem)
 		item := elem.Value.(*robotsCacheItem)
 		c.mu.Unlock()
-		return item.body, item.found, nil
+		return robotsReadResult{
+			body:      item.body,
+			found:     item.found,
+			status:    item.status,
+			finalHost: item.finalHost,
+		}, nil
 	}
 	f, inFlight := c.inflight[host]
 	if !inFlight {
@@ -137,15 +150,15 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 
 		go func() {
 			defer fetchCancel()
-			body, found, err := fn(fetchCtx)
+			res, err := fn(fetchCtx)
 			c.mu.Lock()
-			f.body, f.found, f.err = body, found, err
+			f.res, f.err = res, err
 			// Only the host's current flight publishes: a flight detached when
 			// its callers all cancelled may finish after a replacement cached a
 			// newer policy, which its older read must not overwrite.
 			if c.inflight[host] == f {
 				if err == nil {
-					c.putLocked(host, body, found)
+					c.putLocked(host, res)
 				}
 				delete(c.inflight, host)
 			}
@@ -162,7 +175,7 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 		c.mu.Lock()
 		f.waiters--
 		c.mu.Unlock()
-		return f.body, f.found, f.err
+		return f.res, f.err
 	case <-ctx.Done():
 		c.mu.Lock()
 		f.waiters--
@@ -173,24 +186,32 @@ func (c *RobotsCache) do(ctx context.Context, host string, fn func(context.Conte
 			f.cancel()
 		}
 		c.mu.Unlock()
-		return nil, false, ctx.Err()
+		return robotsReadResult{}, ctx.Err()
 	}
 }
 
-func (c *RobotsCache) putLocked(host string, body []byte, found bool) {
-	size := int64(len(body))
+func (c *RobotsCache) putLocked(host string, res robotsReadResult) {
+	size := int64(len(res.body))
 	if size > c.maxBytes {
 		return
 	}
 	if elem, ok := c.entries[host]; ok {
 		item := elem.Value.(*robotsCacheItem)
 		c.totalBytes -= int64(len(item.body))
-		item.body = body
-		item.found = found
+		item.body = res.body
+		item.found = res.found
+		item.status = res.status
+		item.finalHost = res.finalHost
 		c.totalBytes += size
 		c.order.MoveToFront(elem)
 	} else {
-		item := &robotsCacheItem{host: host, body: body, found: found}
+		item := &robotsCacheItem{
+			host:      host,
+			body:      res.body,
+			found:     res.found,
+			status:    res.status,
+			finalHost: res.finalHost,
+		}
 		elem := c.order.PushFront(item)
 		c.entries[host] = elem
 		c.totalBytes += size

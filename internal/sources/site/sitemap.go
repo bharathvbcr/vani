@@ -99,6 +99,7 @@ func readSitemaps(
 			"application/xml, text/xml;q=0.9, */*;q=0.1",
 			timeout,
 			MaxSitemapBytes,
+			policy,
 		)
 		if err != nil {
 			if ctx.Err() != nil {

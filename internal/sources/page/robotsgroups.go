@@ -11,12 +11,14 @@ import (
 type robotsRule struct{ key, val string }
 
 // robotsGroups is the rule lines of the robots.txt groups that name one agent
-// and of those that name "*".
+// and of those that name "*", plus any Sitemap directives (which sit outside
+// groups per RFC 9309 §2.2.3).
 type robotsGroups struct {
 	named, star []robotsRule
 	// sawNamed is true when some group names the agent, even one with no rules:
 	// RFC 9309 §2.2.1 then ignores the "*" groups altogether.
 	sawNamed bool
+	sitemaps []string
 }
 
 // applicable is the rules that govern the agent: those of the groups naming it
@@ -65,6 +67,12 @@ func parseRobotsGroups(body []byte, agent string) robotsGroups {
 			continue
 		}
 		switch key {
+		case "sitemap":
+			// RFC 9309 §2.2.3: Sitemap is outside groups and leaves inAgents/curNamed/curStar unchanged.
+			if val != "" {
+				g.sitemaps = append(g.sitemaps, val)
+			}
+			continue
 		case "allow", "disallow", "crawl-delay":
 			inAgents = false // a rule: the next user-agent line starts a new group
 		default:

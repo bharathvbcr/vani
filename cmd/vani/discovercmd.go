@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/discover/searchplan"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/resolve"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -582,6 +584,24 @@ func (e *env) printDiscover(doc discoverJSON) {
 	tw.Flush()
 }
 
+// withDiscoverRuntime attaches a persisted HostThrottle, a shared
+// RunRetryBudget, and a run-scoped RobotsCache to ctx so active URL resolution
+// (including its site.Discover fallback) and direct site discovery share one
+// robots policy cache, throttle state, and retry budget.
+func (e *env) withDiscoverRuntime(ctx context.Context) (context.Context, func()) {
+	var cooldownFile string
+	if e.stateDir != "" {
+		cooldownFile = filepath.Join(e.stateDir, "hosts", "cooldown.json")
+	}
+	warnf := func(format string, args ...any) {
+		fmt.Fprintf(e.stderr, "warning: "+format+"\n", args...)
+	}
+	throttle, saveThrottle := openHostThrottle(cooldownFile, warnf)
+	ctx = srcutil.WithHostThrottle(srcutil.WithRunRetryBudget(ctx, srcutil.RunRetryBudget), throttle)
+	ctx = page.WithRobotsCache(ctx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
+	return ctx, saveThrottle
+}
+
 // discoverURL is `watchlist discover --url URL [--resolve]`: it resolves a
 // career page or posting URL to one or more Vani boards, deterministically by
 // default or with bounded active HTTP resolution when --resolve is passed.
@@ -613,7 +633,9 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 		if err != nil {
 			return err
 		}
-		res, err = resolve.Resolve(ctx, doer, rawURL, resolve.Options{Active: true})
+		activeCtx, saveThrottle := e.withDiscoverRuntime(ctx)
+		defer saveThrottle()
+		res, err = resolve.Resolve(activeCtx, doer, rawURL, resolve.Options{Active: true})
 		if errors.Is(err, resolve.ErrRobotsDisallowed) {
 			robotsBlocked = true
 			res.URL = rawURL
@@ -737,6 +759,8 @@ func (e *env) discoverSite(domain string, allow, asJSON bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), discoverTimeout)
 	defer cancel()
+	ctx, saveThrottle := e.withDiscoverRuntime(ctx)
+	defer saveThrottle()
 	res, err := site.Discover(ctx, doer, domain, site.Options{})
 	if err != nil {
 		return err

@@ -131,7 +131,7 @@ func scanSitePages(
 		recordDisallowed("/")
 		out.notes = append(out.notes, "homepage / disallowed by robots.txt")
 	} else {
-		body, status, err := fetchHTML(ctx, d, homeURL, domain, timeout)
+		body, status, err := fetchHTML(ctx, d, homeURL, domain, timeout, policy)
 		if err != nil {
 			if ctx.Err() != nil {
 				return scanResult{}, err
@@ -212,7 +212,7 @@ func scanSitePages(
 		}
 
 		careerPagesRead++
-		body, status, err := fetchHTML(ctx, d, next.url, domain, timeout)
+		body, status, err := fetchHTML(ctx, d, next.url, domain, timeout, policy)
 		if err != nil {
 			if ctx.Err() != nil {
 				return scanResult{}, err
@@ -264,6 +264,7 @@ func fetchHTML(
 	rawURL string,
 	domain string,
 	timeout time.Duration,
+	policy robotsPolicy,
 ) ([]byte, int, error) {
 	resp, err := fetchSameHost(
 		ctx,
@@ -273,6 +274,7 @@ func fetchHTML(
 		"text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
 		timeout,
 		MaxHTMLBytes,
+		policy,
 	)
 	if err != nil {
 		return nil, 0, err

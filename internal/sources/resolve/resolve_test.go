@@ -11,7 +11,9 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func TestResolveDeterministicNoNetwork(t *testing.T) {
@@ -284,3 +286,88 @@ func ioNopCloser(s string) *stringCloser { return &stringCloser{Reader: strings.
 type stringCloser struct{ *strings.Reader }
 
 func (*stringCloser) Close() error { return nil }
+
+func TestResolveFallbackSharesRobotsCacheWithSiteDiscover(t *testing.T) {
+	d := srctest.New(map[string]srctest.Reply{
+		"https://beta.example/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+		"https://beta.example/careers":    {Status: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte(`<html><head><title>Beta</title></head><body>See our roles</body></html>`)},
+		"https://beta.example/sitemap.xml": {
+			Status: 200,
+			Header: http.Header{"Content-Type": {"application/xml"}},
+			Body:   []byte(`<?xml version="1.0"?><urlset><url><loc>https://jobs.ashbyhq.com/beta-ai/123</loc></url></urlset>`),
+		},
+		"https://beta.example/": {Status: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte(`<html><head><title>Beta</title></head><body></body></html>`)},
+	})
+	ctx := page.WithRobotsCache(context.Background(), page.NewRobotsCache(0, 0))
+	res, err := Resolve(ctx, d, "https://beta.example/careers", Options{Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Method != "site" || len(res.Boards) != 1 {
+		t.Fatalf("got %+v", res)
+	}
+	robotsFetches := 0
+	for _, u := range d.URLs() {
+		if u == "https://beta.example/robots.txt" {
+			robotsFetches++
+		}
+	}
+	if robotsFetches != 1 {
+		t.Fatalf("beta.example/robots.txt fetched %d times, want 1 (%v)", robotsFetches, d.URLs())
+	}
+}
+
+func TestResolveRedirectChecksRobotsAndAttributes429ToHopHost(t *testing.T) {
+	t.Run("disallowed redirect hop fails closed", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://vanity.example/robots.txt": {Status: 404},
+			"https://vanity.example/careers": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://careers.example/private/jobs"}},
+			},
+			"https://careers.example/robots.txt":   {Status: 200, Body: []byte("User-agent: *\nDisallow: /private/\n")},
+			"https://careers.example/private/jobs": {Status: 200, Body: []byte(`<iframe src="https://jobs.lever.co/acme"></iframe>`)},
+		})
+		_, err := Resolve(context.Background(), d, "https://vanity.example/careers", Options{Active: true})
+		if !errors.Is(err, ErrRobotsDisallowed) {
+			t.Fatalf("err = %v, want ErrRobotsDisallowed", err)
+		}
+		for _, u := range d.URLs() {
+			if u == "https://careers.example/private/jobs" {
+				t.Fatalf("fetched robots-disallowed redirect target: %v", d.URLs())
+			}
+		}
+	})
+
+	t.Run("hop 429 cools down hop host in HostThrottle", func(t *testing.T) {
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		ctx := page.WithRobotsCache(
+			srcutil.WithHostThrottle(srcutil.WithRunRetryBudget(context.Background(), srcutil.RunRetryBudget), th),
+			page.NewRobotsCache(0, 0),
+		)
+		d := srctest.New(map[string]srctest.Reply{
+			"https://vanity.example/robots.txt": {Status: 404},
+			"https://vanity.example/careers": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://hop.example/jobs"}},
+			},
+			"https://hop.example/robots.txt": {Status: 404},
+			"https://hop.example/jobs": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"300"}},
+			},
+		})
+		_, err := Resolve(ctx, d, "https://vanity.example/careers", Options{Active: true})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		cds := th.Cooldowns()
+		if _, ok := cds["hop.example"]; !ok {
+			t.Errorf("expected hop.example cooldown, got %+v", cds)
+		}
+		if _, ok := cds["vanity.example"]; ok {
+			t.Errorf("vanity.example should not be cooled down: %+v", cds)
+		}
+	})
+}

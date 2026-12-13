@@ -175,3 +175,125 @@ func TestBoardFromURL(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardFromURLValidation(t *testing.T) {
+	longPath := "/" + strings.Repeat("a", MaxBoardURLPathLen)
+	longSearch := strings.Repeat("x", MaxSearchLen+1)
+
+	cases := []struct {
+		name      string
+		u         *url.URL
+		wantKnown bool
+		wantErr   string
+	}{
+		{
+			name:    "non-https scheme",
+			u:       mustParseURL(t, "http://boards.greenhouse.io/acme/jobs/1"),
+			wantErr: "https",
+		},
+		{
+			name:    "explicit port on greenhouse",
+			u:       mustParseURL(t, "https://boards.greenhouse.io:8443/acme/jobs/1"),
+			wantErr: "port",
+		},
+		{
+			name:    "explicit 443 port on workday",
+			u:       mustParseURL(t, "https://acme.wd5.myworkdayjobs.com:443/Careers"),
+			wantErr: "port",
+		},
+		{
+			name:    "userinfo",
+			u:       mustParseURL(t, "https://user:pass@boards.greenhouse.io/acme/jobs/1"),
+			wantErr: "userinfo",
+		},
+		{
+			name:    "oversized path",
+			u:       &url.URL{Scheme: "https", Host: "boards.greenhouse.io", Path: "/acme" + longPath},
+			wantErr: "path exceeds",
+		},
+		{
+			name:    "control char in workday query",
+			u:       mustParseURL(t, "https://acme.wd5.myworkdayjobs.com/Careers?q=ml%0aengineer"),
+			wantErr: "control characters",
+		},
+		{
+			name:    "control char in oracle query",
+			u:       mustParseURL(t, "https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs?keyword=ml%00"),
+			wantErr: "control characters",
+		},
+		{
+			name:    "control char in amazon query",
+			u:       mustParseURL(t, "https://www.amazon.jobs/en/jobs/1?base_query=ml%1b"),
+			wantErr: "control characters",
+		},
+		{
+			name:    "control char in google query",
+			u:       mustParseURL(t, "https://careers.google.com/jobs/results/?q=sys%0d"),
+			wantErr: "control characters",
+		},
+		{
+			name:    "control char in apple query",
+			u:       mustParseURL(t, "https://jobs.apple.com/en-us/search?search=gpu%7f"),
+			wantErr: "control characters",
+		},
+		{
+			name:    "control char in unrelated query param",
+			u:       mustParseURL(t, "https://boards.greenhouse.io/acme/jobs/1?utm=%00"),
+			wantErr: "control characters",
+		},
+		{
+			name:      "oversized workday search",
+			u:         mustParseURL(t, "https://acme.wd5.myworkdayjobs.com/Careers?q="+longSearch),
+			wantKnown: true,
+			wantErr:   "search parameter",
+		},
+		{
+			name:      "oversized oracle search",
+			u:         mustParseURL(t, "https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs?keyword="+longSearch),
+			wantKnown: true,
+			wantErr:   "search parameter",
+		},
+		{
+			name:      "oversized amazon search",
+			u:         mustParseURL(t, "https://www.amazon.jobs/en/jobs/1?base_query="+longSearch),
+			wantKnown: true,
+			wantErr:   "search parameter",
+		},
+		{
+			name:      "oversized google search",
+			u:         mustParseURL(t, "https://careers.google.com/jobs/results/?q="+longSearch),
+			wantKnown: true,
+			wantErr:   "search parameter",
+		},
+		{
+			name:      "oversized apple search",
+			u:         mustParseURL(t, "https://jobs.apple.com/en-us/search?search="+longSearch),
+			wantKnown: true,
+			wantErr:   "search parameter",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, known, err := BoardFromURL(tc.u)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("BoardFromURL(%q) err = %v, want substring %q (board=%+v known=%v)", tc.u, err, tc.wantErr, b, known)
+			}
+			if known != tc.wantKnown {
+				t.Errorf("known = %v, want %v", known, tc.wantKnown)
+			}
+			if b.Token != "" {
+				t.Errorf("expected empty token on validation error, got %+v", b)
+			}
+		})
+	}
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", raw, err)
+	}
+	return u
+}

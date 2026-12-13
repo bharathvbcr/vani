@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -25,6 +24,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/avature"
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // Exported bounds on site discovery requests, sizes, and outputs.
@@ -154,7 +154,7 @@ func Discover(
 	}
 
 	// Step 1: robots.txt (fail-closed on 5xx, network error, timeout, or oversize).
-	policy, notes, err := fetchRobots(ctx, d, domain, ro.requestTimeout)
+	policy, notes, err := loadRobotsPolicy(ctx, d, domain, ro.requestTimeout)
 	if err != nil {
 		return Result{}, err
 	}
@@ -280,8 +280,10 @@ func resolveOptions(opts Options) (resolvedOptions, error) {
 	return ro, nil
 }
 
-// fetchSameHost fetches rawURL through d under per-request timeout and maxBytes
-// limit, refusing any request or redirect off domain and any body exceeding maxBytes.
+// fetchSameHost fetches rawURL through d via page.FetchWithRedirects under
+// per-request timeout and maxBytes limits, refusing any request or redirect off
+// domain, enforcing per-hop robots.txt and HostThrottle checks, and refusing
+// any body exceeding maxBytes.
 func fetchSameHost(
 	ctx context.Context,
 	d egress.Doer,
@@ -290,6 +292,7 @@ func fetchSameHost(
 	accept string,
 	timeout time.Duration,
 	maxBytes int64,
+	policy robotsPolicy,
 ) (fetchResponse, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" ||
@@ -297,55 +300,42 @@ func fetchSameHost(
 		return fetchResponse{}, fmt.Errorf("site: refused non-same-host https URL %q", rawURL)
 	}
 
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(rctx, http.MethodGet, rawURL, nil)
+	res, err := page.FetchWithRedirects(ctx, d, rawURL, page.FetchOptions{
+		Accept:            accept,
+		Timeout:           timeout,
+		MaxBodyBytes:      maxBytes,
+		MaxRedirects:      egress.DefaultMaxRedirects,
+		SkipInitialRobots: true,
+		InitialPolicyHost: domain,
+		InitialPolicy:     policy.policy,
+		ValidateHop: func(target *url.URL) error {
+			if !strings.EqualFold(target.Hostname(), domain) {
+				return fmt.Errorf("site: %s redirected off %s to %s", rawURL, domain, target.Hostname())
+			}
+			return nil
+		},
+	})
 	if err != nil {
-		return fetchResponse{}, fmt.Errorf("site: build request for %s: %w", rawURL, err)
-	}
-	req.Header.Set("User-Agent", page.UserAgent)
-	if accept != "" {
-		req.Header.Set("Accept", accept)
-	}
-
-	resp, err := d.Do(rctx, req)
-	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return fetchResponse{}, ctx.Err()
 		}
-		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
-			return fetchResponse{}, fmt.Errorf("site: %s timed out after %s: %w", rawURL, timeout, context.DeadlineExceeded)
+		if errors.Is(err, srcutil.ErrBodyTooLarge) {
+			return fetchResponse{}, fmt.Errorf("%w (%d bytes limit) for %s: %w", errBodyTooLarge, maxBytes, rawURL, err)
+		}
+		if errors.Is(err, srcutil.ErrBoardNotFound) {
+			return fetchResponse{status: http.StatusNotFound}, nil
+		}
+		var se *egress.StatusError
+		if errors.As(err, &se) && !errors.Is(err, srcutil.ErrRateLimited) {
+			return fetchResponse{status: se.Code}, nil
 		}
 		return fetchResponse{}, fmt.Errorf("site: get %s: %w", rawURL, err)
 	}
-	if resp == nil || resp.Body == nil {
-		return fetchResponse{}, fmt.Errorf("site: get %s: empty response", rawURL)
-	}
-	defer resp.Body.Close()
-
-	if resp.Request != nil && resp.Request.URL != nil && !strings.EqualFold(resp.Request.URL.Hostname(), domain) {
-		return fetchResponse{}, fmt.Errorf("site: %s redirected off %s to %s", rawURL, domain, resp.Request.URL.Hostname())
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		if ctx.Err() != nil {
-			return fetchResponse{}, ctx.Err()
-		}
-		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
-			return fetchResponse{}, fmt.Errorf("site: reading %s timed out after %s: %w", rawURL, timeout, context.DeadlineExceeded)
-		}
-		return fetchResponse{}, fmt.Errorf("site: read %s: %w", rawURL, err)
-	}
-	if int64(len(body)) > maxBytes {
-		return fetchResponse{}, fmt.Errorf("%w (%d bytes limit) for %s", errBodyTooLarge, maxBytes, rawURL)
-	}
 
 	return fetchResponse{
-		status: resp.StatusCode,
-		header: resp.Header,
-		body:   body,
+		status: res.Status,
+		header: res.Header,
+		body:   res.Body,
 	}, nil
 }
 

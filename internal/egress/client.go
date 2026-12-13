@@ -40,6 +40,10 @@ const (
 	defaultMaxRedirects    = 5
 	defaultPerHostInterval = time.Second
 
+	// DefaultMaxRedirects is the default maximum number of HTTP redirects a
+	// Client follows when Config.MaxRedirects is zero.
+	DefaultMaxRedirects = defaultMaxRedirects
+
 	maxTimeout         = 5 * time.Minute
 	maxMaxBodyBytes    = 64 << 20
 	maxMaxRedirects    = 10
@@ -345,7 +349,25 @@ func (c *Client) checkAddrs(host string, addrs []netip.Addr) error {
 	return nil
 }
 
+type noRedirectsKey struct{}
+
+// WithNoRedirects returns ctx marked so Client.Do returns 3xx responses to the
+// caller instead of following redirects automatically. This allows callers
+// (such as redirect-aware fetchers) to inspect each hop's Location header
+// before issuing the next vetted request through Client.Do.
+func WithNoRedirects(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRedirectsKey{}, true)
+}
+
+func noRedirects(ctx context.Context) bool {
+	v, _ := ctx.Value(noRedirectsKey{}).(bool)
+	return v
+}
+
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if noRedirects(req.Context()) {
+		return http.ErrUseLastResponse
+	}
 	if len(via) > c.cfg.MaxRedirects {
 		return fmt.Errorf("%w: more than %d", ErrTooManyRedirects, c.cfg.MaxRedirects)
 	}

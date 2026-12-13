@@ -35,13 +35,13 @@ func RobotsAllowsPaths(ctx context.Context, d egress.Doer, host string, paths ..
 }
 
 func robotsAllowsPaths(ctx context.Context, d egress.Doer, host string, paths []string, timeout time.Duration) ([]bool, error) {
-	body, found, err := readRobots(ctx, d, host, timeout, "whether it permits this path is unknown")
+	res, err := readRobots(ctx, d, host, timeout, "whether it permits this path is unknown")
 	if err != nil {
 		return nil, err
 	}
 	out := make([]bool, len(paths))
 	for i, p := range paths {
-		out[i] = !found || parseAllowed(body, robotsAgent, p)
+		out[i] = !res.found || parseAllowed(res.body, robotsAgent, p)
 	}
 	return out, nil
 }

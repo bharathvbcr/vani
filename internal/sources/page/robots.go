@@ -49,6 +49,135 @@ var (
 // delayRE is the only Crawl-delay spelling accepted: decimal seconds.
 var delayRE = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
 
+// compiledRobotsRule is one compiled Allow or Disallow rule from robots.txt.
+type compiledRobotsRule struct {
+	allow bool
+	raw   string
+	re    *regexp.Regexp
+}
+
+// RobotsPolicy is the unified parsed robots.txt policy for a host, supporting
+// RFC 9309 Allow/Disallow evaluation, Crawl-delay enforcement (<= MaxInterval),
+// and raw Sitemap directive extraction.
+type RobotsPolicy struct {
+	// Fetched is true when a 2xx robots.txt was read, and false for a non-429
+	// 4xx absence response (RFC 9309 §2.3.1).
+	Fetched bool
+	// Status is the HTTP status code observed for /robots.txt.
+	Status int
+	// FinalHost is the lower-cased hostname of the final response URL, if known.
+	FinalHost string
+	// CrawlDelay is the longest applicable Crawl-delay for Vani (<= MaxInterval).
+	CrawlDelay time.Duration
+	// Sitemaps holds the raw non-empty Sitemap directive values in file order.
+	Sitemaps []string
+
+	rules []compiledRobotsRule
+}
+
+// Allowed reports whether rawPath is permitted by p under RFC 9309 §2.2:
+// longest matching Allow or Disallow wins, Allow wins ties, and no matching
+// rule (or an absent robots.txt) allows.
+func (p *RobotsPolicy) Allowed(rawPath string) bool {
+	if p == nil || !p.Fetched || len(p.rules) == 0 {
+		return true
+	}
+	if rawPath == "" {
+		rawPath = "/"
+	}
+	best := -1
+	allowed := true
+	for _, r := range p.rules {
+		if !r.re.MatchString(rawPath) {
+			continue
+		}
+		n := len(r.raw)
+		if n > best || (n == best && r.allow) {
+			best = n
+			allowed = r.allow
+		}
+	}
+	return allowed
+}
+
+// ParseRobotsPolicy parses body for Vani's product token ("vani" falling back
+// to "*"), enforces Crawl-delay <= MaxInterval, compiles Allow/Disallow rules,
+// and extracts raw Sitemap directives.
+func ParseRobotsPolicy(body []byte) (*RobotsPolicy, error) {
+	g := parseRobotsGroups(body, robotsAgent)
+	applicable := g.applicable()
+
+	var maxDelay float64
+	var firstDelayErr error
+	rules := make([]compiledRobotsRule, 0, len(applicable))
+	for _, r := range applicable {
+		if r.key == "crawl-delay" {
+			secs, err := parseDelayValue(r.val)
+			switch {
+			case err == nil:
+				maxDelay = max(maxDelay, secs)
+			case firstDelayErr == nil:
+				firstDelayErr = err
+			}
+			continue
+		}
+		if r.val == "" {
+			continue
+		}
+		re, err := ruleRegexp(r.val)
+		if err != nil {
+			continue
+		}
+		rules = append(rules, compiledRobotsRule{
+			allow: r.key == "allow",
+			raw:   r.val,
+			re:    re,
+		})
+	}
+	if firstDelayErr != nil {
+		return nil, firstDelayErr
+	}
+	if maxDelay > MaxInterval.Seconds() {
+		return nil, fmt.Errorf("%w (%gs > %gs)", ErrCrawlDelayTooLong, maxDelay, MaxInterval.Seconds())
+	}
+	return &RobotsPolicy{
+		Fetched:    true,
+		CrawlDelay: delayDuration(maxDelay),
+		Sitemaps:   g.sitemaps,
+		rules:      rules,
+	}, nil
+}
+
+// FetchRobotsPolicy fetches https://host/robots.txt through d (honoring ctx's
+// HostThrottle and sharing ctx's RobotsCache when present) and returns the
+// parsed RobotsPolicy. A non-429 4xx returns a policy with Fetched=false
+// (allowing all paths). HTTP 429, 5xx, transport errors, timeouts, oversized
+// bodies, malformed Crawl-delay values, or Crawl-delay > MaxInterval fail
+// closed with an error.
+func FetchRobotsPolicy(ctx context.Context, d egress.Doer, host string, timeout time.Duration) (*RobotsPolicy, error) {
+	if timeout <= 0 {
+		timeout = robotsTimeout
+	}
+	res, err := readRobots(ctx, d, host, timeout, "its robots policy is unknown")
+	if err != nil {
+		return nil, err
+	}
+	if !res.found {
+		return &RobotsPolicy{
+			Fetched:   false,
+			Status:    res.status,
+			FinalHost: res.finalHost,
+		}, nil
+	}
+	pol, err := ParseRobotsPolicy(res.body)
+	if err != nil {
+		return nil, fmt.Errorf("page: robots.txt for %s: %w", strings.ToLower(host), err)
+	}
+	pol.Status = res.status
+	pol.FinalHost = res.finalHost
+	return pol, nil
+}
+
 // crawlDelay fetches https://host/robots.txt through d and returns the
 // Crawl-delay it sets for Vani, in seconds (0 when it sets none).
 //
@@ -58,11 +187,11 @@ var delayRE = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
 // and fetching as if it were zero would be a check that could not run passing
 // as one that did.
 func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Duration) (float64, error) {
-	body, found, err := readRobots(ctx, d, host, timeout, "its Crawl-delay is unknown")
-	if err != nil || !found {
+	res, err := readRobots(ctx, d, host, timeout, "its Crawl-delay is unknown")
+	if err != nil || !res.found {
 		return 0, err
 	}
-	secs, err := parseCrawlDelay(body, robotsAgent)
+	secs, err := parseCrawlDelay(res.body, robotsAgent)
 	if err != nil {
 		return 0, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 	}
@@ -78,28 +207,28 @@ func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Du
 // or failed request, a timeout or a body over maxRobotsBytes is an error;
 // unknown names what the caller could not learn, for the non-2xx/4xx status
 // message.
-func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
+func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (res robotsReadResult, err error) {
 	host = strings.ToLower(host)
 	robotsURL := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
 	if err := srcutil.AdmitHost(ctx, host, http.MethodGet, robotsURL); err != nil {
-		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+		return robotsReadResult{}, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 	}
 	if cache := robotsCacheFrom(ctx); cache != nil {
-		body, found, err = cache.do(ctx, host, func(fetchCtx context.Context) ([]byte, bool, error) {
+		res, err = cache.do(ctx, host, func(fetchCtx context.Context) (robotsReadResult, error) {
 			return readRobotsUncached(fetchCtx, d, host, timeout, unknown)
 		})
 		if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) && !strings.Contains(err.Error(), "page: robots.txt for ") {
-			return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+			return robotsReadResult{}, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 		}
-		return body, found, err
+		return res, err
 	}
 	return readRobotsUncached(ctx, d, host, timeout, unknown)
 }
 
-func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
+func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (robotsReadResult, error) {
 	u := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
-	fail := func(err error) ([]byte, bool, error) {
-		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+	fail := func(err error) (robotsReadResult, error) {
+		return robotsReadResult{}, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 	}
 	if d == nil {
 		return fail(errors.New("sources: no http doer configured"))
@@ -113,7 +242,7 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 	})
 	if err != nil {
 		if errors.Is(err, srcutil.ErrBoardNotFound) {
-			return nil, false, nil
+			return robotsReadResult{found: false, status: http.StatusNotFound}, nil
 		}
 		if errors.Is(err, srcutil.ErrBodyTooLarge) {
 			return fail(ErrRobotsTooLarge)
@@ -121,7 +250,7 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 		var se *egress.StatusError
 		if errors.As(err, &se) {
 			if se.Code >= 400 && se.Code < 500 && se.Code != http.StatusTooManyRequests {
-				return nil, false, nil
+				return robotsReadResult{found: false, status: se.Code}, nil
 			}
 			if !errors.Is(err, srcutil.ErrRateLimited) {
 				return fail(fmt.Errorf("status %d, so %s: %w", se.Code, unknown, err))
@@ -129,7 +258,16 @@ func readRobotsUncached(ctx context.Context, d egress.Doer, host string, timeout
 		}
 		return fail(err)
 	}
-	return x.Body, true, nil
+	var finalHost string
+	if x.FinalURL != nil {
+		finalHost = strings.ToLower(x.FinalURL.Hostname())
+	}
+	return robotsReadResult{
+		body:      x.Body,
+		found:     true,
+		status:    x.Status,
+		finalHost: finalHost,
+	}, nil
 }
 
 // attemptTimeoutDoer bounds each HTTP attempt (connection through body read)

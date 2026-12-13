@@ -1049,3 +1049,68 @@ func (f *funcDoer) Do(ctx context.Context, req *http.Request) (*http.Response, e
 	f.mu.Unlock()
 	return f.fn(ctx, req)
 }
+
+func TestDiscoverSameHostRedirectChecksRobotsAndUsesCache(t *testing.T) {
+	t.Parallel()
+
+	t.Run("same-host redirect to disallowed path is refused", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt":  {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\nDisallow: /secret/\n")},
+			"https://acme.com/sitemap.xml": {Status: http.StatusNotFound},
+			"https://acme.com/":            htmlReply(`<title>Acme</title><a href="/careers">Careers</a>`),
+			"https://acme.com/careers": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"/secret/jobs"}},
+			},
+			"https://acme.com/secret/jobs": htmlReply(`<a href="https://boards.greenhouse.io/acme">Apply</a>`),
+		})
+		res, err := Discover(context.Background(), d, "acme.com", Options{})
+		if err != nil {
+			t.Fatalf("Discover failed: %v", err)
+		}
+		if len(res.Candidates) != 0 {
+			t.Fatalf("expected 0 candidates when redirect target is disallowed, got %+v", res.Candidates)
+		}
+		for _, u := range d.URLs() {
+			if u == "https://acme.com/secret/jobs" {
+				t.Fatalf("fetched robots-disallowed redirect target: %v", d.URLs())
+			}
+		}
+	})
+
+	t.Run("same-host redirect to allowed path succeeds and reuses RobotsCache", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt":  {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://acme.com/sitemap.xml": {Status: http.StatusNotFound},
+			"https://acme.com/":            htmlReply(`<title>Acme</title><a href="/careers">Careers</a>`),
+			"https://acme.com/careers": {
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"/en/careers"}},
+			},
+			"https://acme.com/en/careers": htmlReply(`<a href="https://boards.greenhouse.io/acme">Apply</a>`),
+		})
+		ctx := page.WithRobotsCache(context.Background(), page.NewRobotsCache(0, 0))
+		res, err := Discover(ctx, d, "acme.com", Options{})
+		if err != nil {
+			t.Fatalf("Discover failed: %v", err)
+		}
+		if len(res.Candidates) != 1 || res.Candidates[0].Board.Token != "acme" {
+			t.Fatalf("candidates = %+v, want gh/acme", res.Candidates)
+		}
+		// Second Discover with same RobotsCache should reuse cached robots.txt.
+		if _, err := Discover(ctx, d, "acme.com", Options{}); err != nil {
+			t.Fatalf("second Discover failed: %v", err)
+		}
+		robotsCount := 0
+		for _, u := range d.URLs() {
+			if u == "https://acme.com/robots.txt" {
+				robotsCount++
+			}
+		}
+		if robotsCount != 1 {
+			t.Fatalf("acme.com/robots.txt fetched %d times, want 1 (%v)", robotsCount, d.URLs())
+		}
+	})
+}

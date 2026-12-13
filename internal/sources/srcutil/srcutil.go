@@ -493,11 +493,13 @@ func fetch(ctx context.Context, d egress.Doer, method, rawURL string, body []byt
 // onlyOK is fetch's success rule: a 200 and nothing else.
 func onlyOK(code int) bool { return code == http.StatusOK }
 
-// Exchange is one answered request: its success status, headers and body.
+// Exchange is one answered request: its success status, headers, body, and
+// final request URL (when the Doer populated resp.Request.URL).
 type Exchange struct {
-	Status int
-	Header http.Header
-	Body   []byte
+	Status   int
+	Header   http.Header
+	Body     []byte
+	FinalURL *url.URL
 }
 
 type keepHostProbeKey struct{}
@@ -692,7 +694,11 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 						familyAnswered(ctx, reqHost)
 					}
 				}
-				return Exchange{Status: code, Header: hdr, Body: raw}, nil
+				var finalURL *url.URL
+				if resp.Request != nil && resp.Request.URL != nil {
+					finalURL = resp.Request.URL
+				}
+				return Exchange{Status: code, Header: hdr, Body: raw, FinalURL: finalURL}, nil
 			}
 			code = http.StatusTooManyRequests
 		} else {
