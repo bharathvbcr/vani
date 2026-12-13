@@ -21,6 +21,8 @@ import Foundation
 //            Its own async lane with a 15 s wait limit so short lookups never sit behind 45 s choose calls.
 //   contactsChoose `vani contacts` choose ops (up to 45 s host / 50 s XPC).
 //            Its own async lane so slow `choose` calls never block `.store` or short `.contacts` ops.
+//   fillReport final-mile fill-report scrubbing (reads bank + Jarvis contacts) and log append.
+//            Its own async lane so Jarvis subprocess/XPC calls never stall `.store` bank reads/writes.
 //
 // Every lane except store runs on its own serial queue; its reply is handed to `replyQueue` when one
 // is given (the appex's main queue, where Safari's requests have always been completed), else sent
@@ -31,7 +33,7 @@ import Foundation
 // Every request gets exactly one reply.
 public final class NativeLanes: @unchecked Sendable {
     public enum Lane: String, CaseIterable, Sendable {
-        case store, lookup, jobs, similar, ingest, contacts, contactsChoose
+        case store, lookup, jobs, similar, ingest, contacts, contactsChoose, fillReport
     }
 
     /// The lane of a request. Anything that is not an object with a known op (malformed, unknown, an op
@@ -43,6 +45,7 @@ public final class NativeLanes: @unchecked Sendable {
         case "jobStart", "jobResult": return .jobs
         case "similar": return .similar
         case "jobsIngest": return .ingest
+        case "fillReport": return .fillReport
         case "contacts":
             let sub = (obj["request"] as? [String: Any])?["op"] as? String
             return sub == "choose" ? .contactsChoose : .contacts
@@ -62,14 +65,14 @@ public final class NativeLanes: @unchecked Sendable {
     ///   contactsChoose 16: a Fill asks up to 8 choose calls; refuses only a runaway.
     ///   store          64: the extension's own bound on calls pending on one port (nativeport.ts maxQueued).
     public static let defaultLimits: [Lane: Int] = [
-        .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16, .contactsChoose: 16,
+        .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16, .contactsChoose: 16, .fillReport: 16,
     ]
 
     /// How long a request may wait in its lane before it starts: the extension's deadline for the op
     /// (background.ts: JOB_CALL_MS 10 s for the Jobs and job ops, SIMILAR_MS 10 s, INGEST_CALL_MS 40 s,
     /// contacts short ops 15 s, contacts choose 45 s). The store lane runs inline and never waits in a queue of its own.
     public static let defaultMaxWaits: [Lane: TimeInterval] = [
-        .lookup: 10, .jobs: 10, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 45,
+        .lookup: 10, .jobs: 10, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 45, .fillReport: 15,
     ]
 
     private final class Queue: @unchecked Sendable {

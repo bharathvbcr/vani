@@ -46,11 +46,23 @@ type Row struct {
 	Label        string `json:"label"`
 	Name         string `json:"name"`
 	AutomationID string `json:"automationId"`
+	Autocomplete string `json:"autocomplete"`
 	// Via, Band, Detail and MS are not part of what makes two rows the same issue; they are counted per issue.
 	Via    string `json:"via"`
 	Band   string `json:"band"`
 	Detail string `json:"detail"`
 	MS     *int   `json:"ms"`
+}
+
+// sanitizeRow defensively blanks identifying text and attributes on any non-standard row so
+// historical or malformed logs cannot surface self-ID or secret field metadata.
+func sanitizeRow(r *Row) {
+	if r.Cls != "standard" {
+		r.Label = ""
+		r.Name = ""
+		r.AutomationID = ""
+		r.Autocomplete = ""
+	}
 }
 
 // Meaning is whether the embedding that reads wordings by meaning ran.
@@ -315,6 +327,9 @@ func (l *Log) parse(data []byte) {
 			continue
 		}
 		ln.when = when
+		for i := range ln.Report.Rows {
+			sanitizeRow(&ln.Report.Rows[i])
+		}
 		l.Lines = append(l.Lines, ln)
 	}
 }
@@ -691,6 +706,7 @@ func (a *hostAcc) add(ln *Line) {
 	}
 	rep := repInfo{trigger: r.Trigger, build: ln.Build, version: ln.Version, keys: map[issueKey]struct{}{}}
 	for _, row := range r.Rows {
+		sanitizeRow(&row)
 		if row.Reason == "learned" {
 			// A saved answer is not an issue: it settles earlier rows of the same field (see finish).
 			if row.Label != "" || row.Name != "" {

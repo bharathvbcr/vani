@@ -298,6 +298,114 @@ final class FillReportsTests: XCTestCase {
         XCTAssertGreaterThan(kept, 0)
         XCTAssertLessThan(kept, 7)
     }
+
+    func testSensitiveRowsRejectNonEmptyAttributes() throws {
+        let cases = try XCTUnwrap(try vectors()["cases"] as? [[String: Any]])
+        let base = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        let cleanRow: [String: Any] = [
+            "reason": "manual", "kind": "text", "widget": "native", "cls": "self_id",
+            "label": "", "name": "", "automationId": "", "autocomplete": "", "required": false, "options": 0,
+        ]
+        for cls in ["self_id", "secret"] {
+            var okRow = cleanRow
+            okRow["cls"] = cls
+            var okReport = base
+            okReport["rows"] = [okRow]
+            XCTAssertNotNil(FillReports.validate(okReport))
+            for (attr, val) in [("label", "Gender"), ("name", "gender"), ("automationId", "genderDD"), ("autocomplete", "bday")] {
+                var badRow = okRow
+                badRow[attr] = val
+                var badReport = base
+                badReport["rows"] = [badRow]
+                XCTAssertNil(FillReports.validate(badReport), "\(cls) with non-empty \(attr) must be rejected")
+            }
+        }
+    }
+
+    func testFinalMileScrubsNonBasicBankAnswersAndUnfetchedJarvisContacts() throws {
+        struct StubContacts: ContactsRunning {
+            let map: [String: String]
+            func run(_ request: [String: Any]) -> [String: Any] {
+                switch request["op"] as? String {
+                case "list":
+                    return ["keys": Array(map.keys).sorted()]
+                case "get":
+                    let key = request["key"] as? String ?? ""
+                    return ["key": key, "text": map[key] ?? ""]
+                default:
+                    return ["error": "unexpected op", "code": "E_BAD_REQUEST"]
+                }
+            }
+        }
+
+        let store = BankStore(directory: try tempDir(self))
+        let legalName = Answer(key: "legal name", labels: ["Legal name"], kind: .text, value: ["Zqaugusta Zqking"],
+                               sensitivity: .standard, signatures: [], uses: 1, fills: 0, updatedAt: isoNow(), review: false)
+        let street = Answer(key: "street address", labels: ["Street address"], kind: .text, value: ["742 Zqevergreen Way"],
+                            sensitivity: .standard, signatures: [], uses: 1, fills: 0, updatedAt: isoNow(), review: false)
+        let salary = Answer(key: "salary", labels: ["Expected salary"], kind: .text, value: ["195000 USD"],
+                            sensitivity: .standard, signatures: [], uses: 1, fills: 0, updatedAt: isoNow(), review: false)
+        _ = try store.patch(upsert: [legalName, street, salary], deleteKeys: [])
+
+        let stub = StubContacts(map: [
+            "given_name": "Zqjarvisfirst",
+            "family_name": "Zqjarvislast",
+            "email": "zqjarvis@example.invalid",
+        ])
+
+        let report: [String: Any] = [
+            "v": 1, "trigger": "fill", "exit": "threw", "portal": "workday",
+            "scan": ["fields": 4, "capped": false, "nodesCapped": false, "unread": 0],
+            "filled": 1, "rowsDropped": 0,
+            "rows": [
+                ["reason": "no_match", "kind": "text", "widget": "native", "cls": "standard",
+                 "label": "Confirm Zqaugusta", "name": "q_augusta", "automationId": "id_augusta", "autocomplete": "off", "required": false, "options": 0],
+                ["reason": "no_match", "kind": "text", "widget": "native", "cls": "standard",
+                 "label": "Hello Zqjarvisfirst", "name": "q_jarvis", "automationId": "id_jarvis", "autocomplete": "off", "required": false, "options": 0],
+                ["reason": "manual", "kind": "text", "widget": "native", "cls": "standard",
+                 "label": "Line 1", "name": "q_line", "automationId": "id_line", "autocomplete": "street-address", "required": false, "options": 0],
+                ["reason": "no_option", "kind": "select", "widget": "combobox", "cls": "standard",
+                 "label": "How did you hear about us?", "name": "source", "automationId": "sourceDD", "autocomplete": "off", "required": true, "options": 5],
+            ],
+            "error": ["name": "Error", "message": "Rejected 195000 USD for Zqjarvisfirst at 742 Zqevergreen Way", "at": ["content.js:1:2"]],
+        ]
+        let meta: [String: Any] = ["host": "jobs.example.invalid", "topHost": "jobs.example.invalid", "version": "1.0.0", "build": "b1", "dropped": 0]
+        let reply = NativeProtocol.handle(["op": "fillReport", "report": report, "meta": meta], store: store, source: .chrome, contacts: stub)
+        XCTAssertEqual(reply["ok"] as? Bool, true)
+        let replyJSON = String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
+        XCTAssertFalse(replyJSON.contains("Zqjarvisfirst"), "reply must never echo Jarvis contact values")
+
+        let file = store.directory.appendingPathComponent("fill-reports.jsonl")
+        let raw = try String(contentsOf: file, encoding: .utf8)
+        for leaked in ["Zqaugusta", "Zqking", "Zqevergreen", "Zqjarvisfirst", "Zqjarvislast", "zqjarvis@example.invalid", "195000 USD", "street-address", "q_augusta", "id_jarvis"] {
+            XCTAssertFalse(raw.contains(leaked), "fill-reports.jsonl must not contain \(leaked)")
+        }
+        XCTAssertTrue(raw.contains("How did you hear about us?"), "ordinary non-personal row survives")
+    }
+
+    func testFinalMileFailsClosedWhenJarvisUnavailable() throws {
+        struct DownContacts: ContactsRunning {
+            func run(_ request: [String: Any]) -> [String: Any] {
+                ["status": "not_run", "note": "the check did not run", "code": "unavailable", "error": "jarvis down"]
+            }
+        }
+
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let (report, meta) = try fullCase()
+
+        let r1 = NativeProtocol.handle(["op": "fillReport", "report": report, "meta": meta], store: store, source: .chrome, contacts: DownContacts())
+        XCTAssertEqual(r1["code"] as? String, "unavailable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("fill-reports.jsonl").path),
+                       "unreachable Jarvis must fail closed without writing fill-reports.jsonl")
+
+        // Configured via contacts-copied marker with no contacts runner also fails closed.
+        ContactsMarker.write(in: dir)
+        let r2 = NativeProtocol.handle(["op": "fillReport", "report": report, "meta": meta], store: store, source: .chrome)
+        XCTAssertEqual(r2["code"] as? String, "unavailable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("fill-reports.jsonl").path),
+                       "configured Jarvis without runner must fail closed")
+    }
 }
 
 private extension ISO8601DateFormatter {

@@ -151,8 +151,9 @@ public enum FillReports {
             "label": clean(label, max: maxLabel), "name": cleanIdent(name), "automationId": cleanIdent(automationId),
             "autocomplete": cleanIdent(autocomplete), "required": BankValidator.isTrue(r["required"]), "options": options,
         ]
-        // A withheld label stays withheld: a self-ID or secret field's question is never kept.
-        if cls != "standard" && out["label"] as? String != "" { return nil }
+        // A withheld row stays withheld: a self-ID or secret field's text and attributes are never kept.
+        if cls != "standard" && (out["label"] as? String != "" || out["name"] as? String != ""
+            || out["automationId"] as? String != "" || out["autocomplete"] as? String != "") { return nil }
         if r["via"] != nil { guard let v = oneOf(vias, r["via"]) else { return nil }; out["via"] = v }
         if r["band"] != nil { guard let v = oneOf(bands, r["band"]) else { return nil }; out["band"] = v }
         // A detail this reader does not know (a newer build's) costs the row its detail, not the row or the report.
@@ -277,6 +278,99 @@ public enum FillReports {
               let version = shaped(versionRE, m["version"]), let build = shaped(buildRE, m["build"]),
               let dropped = int(m["dropped"], 1_000_000) else { return nil }
         return ["host": host, "topHost": topHost, "version": version, "build": build, "dropped": dropped]
+    }
+
+    private static let maxAnswerValues = 1000
+    private static let minScrubChars = 3
+    private static let maxScrubChars = 200
+
+    /// Whole-word, case-insensitive replacement of saved values (3..200 chars, longest first) with `token`.
+    private static func scrubValues(_ text: String, values: [String], token: String, max: Int) -> String {
+        if values.contains(PersonalContainment.identOverflow) { return "" }
+        var seen = Set<String>()
+        var kept: [String] = []
+        for raw in values.prefix(max) {
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.utf16.count < minScrubChars || t.utf16.count > maxScrubChars { continue }
+            let k = t.lowercased()
+            if seen.contains(k) { continue }
+            seen.insert(k)
+            kept.append(t)
+        }
+        kept.sort {
+            if $0.utf16.count != $1.utf16.count { return $0.utf16.count > $1.utf16.count }
+            return $0 < $1
+        }
+        var out = text
+        let escapedToken = NSRegularExpression.escapedTemplate(for: token)
+        for v in kept {
+            let pat = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: v) + "(?![\\p{L}\\p{N}])"
+            guard let re = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else { continue }
+            out = re.stringByReplacingMatches(in: out, range: NSRange(location: 0, length: (out as NSString).length),
+                                              withTemplate: escapedToken)
+        }
+        return out
+    }
+
+    private static func bankAnswerValues(_ bank: Bank) -> [String] {
+        var out: [String] = []
+        for key in bank.answers.keys.sorted() {
+            guard let answer = bank.answers[key] else { continue }
+            for v in answer.value {
+                if out.count >= maxAnswerValues { return out }
+                out.append(v)
+            }
+        }
+        return out
+    }
+
+    /// Final-mile scrubbing before persisting to fill-reports.jsonl: withholds any row whose label,
+    /// name, automationId, or autocomplete triggers a personal signal against the local bank or Jarvis
+    /// contacts, and scrubs error.message against all bank and Jarvis values.
+    public static func scrub(_ report: [String: Any], bank: Bank, jarvisContacts: [String: String]) -> [String: Any] {
+        let idents = PersonalContainment.bankIdentifyingWords(bank: bank, contacts: jarvisContacts)
+        var out = report
+        if let rawRows = report["rows"] as? [[String: Any]] {
+            var scrubbedRows: [[String: Any]] = []
+            scrubbedRows.reserveCapacity(rawRows.count)
+            for var row in rawRows {
+                let cls = row["cls"] as? String ?? ""
+                let label = row["label"] as? String ?? ""
+                let name = row["name"] as? String ?? ""
+                let automationId = row["automationId"] as? String ?? ""
+                let autocomplete = row["autocomplete"] as? String ?? ""
+                let acMeaning = autocomplete.isEmpty ? "" : PersonalContainment.autocompleteKey(autocomplete)
+                let withheld = cls != "standard"
+                    || PersonalContainment.personalSignal(label, idents: idents)
+                    || PersonalContainment.personalSignal(name, idents: idents)
+                    || PersonalContainment.personalSignal(PersonalContainment.camelWords(name), idents: idents)
+                    || PersonalContainment.personalSignal(automationId, idents: idents)
+                    || PersonalContainment.personalSignal(PersonalContainment.camelWords(automationId), idents: idents)
+                    || PersonalContainment.personalSignal(autocomplete, idents: idents)
+                    || PersonalContainment.personalSignal(PersonalContainment.camelWords(autocomplete), idents: idents)
+                    || (!acMeaning.isEmpty && PersonalContainment.personalSignal(acMeaning, idents: idents))
+                if withheld {
+                    row["label"] = ""
+                    row["name"] = ""
+                    row["automationId"] = ""
+                    row["autocomplete"] = ""
+                }
+                scrubbedRows.append(row)
+            }
+            out["rows"] = scrubbedRows
+        }
+        if var err = report["error"] as? [String: Any], let msg = err["message"] as? String {
+            var values = bankAnswerValues(bank)
+            for key in jarvisContacts.keys.sorted() {
+                if let v = jarvisContacts[key] { values.append(v) }
+            }
+            values.append(contentsOf: idents)
+            let replaced = scrubValues(msg, values: values, token: "[value]", max: maxAnswerValues + 256)
+            let cleaned = clean(replaced, max: maxMessage)
+            err["message"] = PersonalContainment.holdsIdentifying(cleaned, idents: idents) ? "" : cleaned
+            out["error"] = err
+        }
+        return out
     }
 
     /// One fill-reports.jsonl line (newline-ended, keys sorted) for a validated report and meta.

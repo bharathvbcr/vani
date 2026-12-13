@@ -56,8 +56,12 @@ private final class GatedAgent: AgentClient, JobsBackend, SimilarBackend, Contac
     func start(kind: String, request: Data) -> [String: Any] { run(.start) { ["job": "j1"] } }
     func result(job: String) -> [String: Any] { run(.result) { ["pending": true] } }
     func run(_ request: [String: Any]) -> [String: Any] {
-        let call: Call = (request["op"] as? String) == "choose" ? .contactsChoose : .contacts
-        return run(call) { ["key": "email", "text": "synthetic@example.test"] }
+        let op = request["op"] as? String ?? ""
+        let call: Call = op == "choose" ? .contactsChoose : .contacts
+        return run(call) {
+            if op == "list" { return ["keys": ["email"]] }
+            return ["key": "email", "text": "synthetic@example.test"]
+        }
     }
 }
 
@@ -529,11 +533,36 @@ final class NativeLanesTests: XCTestCase {
         XCTAssertEqual(replies.first(0)?["code"] as? String, "jobs")
     }
 
+    func testAHeldFillReportDelaysNoStoreOp() throws {
+        let dir = try tempDir(self)
+        ContactsMarker.write(in: dir)
+        let store = BankStore(directory: dir)
+        let agent = GatedAgent(holding: [.contacts])
+        let l = lanes(store, agent)
+        let replies = Replies()
+        let report: [String: Any] = [
+            "v": 1, "trigger": "fill", "exit": "done", "portal": "workday",
+            "scan": ["fields": 1, "capped": false, "nodesCapped": false, "unread": 0],
+            "filled": 1, "rowsDropped": 0, "rows": [Any](),
+        ]
+        let meta: [String: Any] = ["host": "jobs.example.invalid", "topHost": "jobs.example.invalid", "version": "1.0.0", "build": "b1", "dropped": 0]
+        l.submit(["op": "fillReport", "report": report, "meta": meta]) { replies.add(0, $0) }
+        l.submit(["op": "get"]) { replies.add(1, $0) }
+        l.submit(["op": "ping"]) { replies.add(2, $0) }
+        XCTAssertEqual(replies.count(1), 1, "get is answered inline while fillReport waits on Jarvis contacts")
+        XCTAssertEqual(replies.first(1)?["rev"] as? Int, 0)
+        XCTAssertEqual(replies.first(2)?["ok"] as? Bool, true)
+        XCTAssertEqual(replies.count(0), 0)
+        agent.release(.contacts, times: 2)
+        XCTAssertTrue(eventually { replies.count(0) == 1 })
+        XCTAssertEqual(replies.first(0)?["ok"] as? Bool, true)
+    }
+
     // MARK: the lane table
 
     func testEachOpHasTheLaneItWaitsIn() {
         let table: [NativeLanes.Lane: [String]] = [
-            .store: ["ping", "get", "getChunk", "put", "patch", "log", "fillReport", "resumePut", "resumeGet", "resumeInfo",
+            .store: ["ping", "get", "getChunk", "put", "patch", "log", "resumePut", "resumeGet", "resumeInfo",
                      "resumeDelete", "resumeRecent", "resumeUseRecent", "coverGet", "coverInfo", "resumeOpen", "resumeOpenData",
                      "coverOpen", "draft", "unknownOp", ""],
             .lookup: ["jobFind", "jobMark"],
@@ -541,6 +570,7 @@ final class NativeLanesTests: XCTestCase {
             .similar: ["similar"],
             .ingest: ["jobsIngest"],
             .contacts: ["contacts"],
+            .fillReport: ["fillReport"],
         ]
         for (lane, ops) in table {
             for op in ops { XCTAssertEqual(NativeLanes.lane(for: ["op": op]), lane, op) }

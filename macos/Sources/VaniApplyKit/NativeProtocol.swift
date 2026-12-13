@@ -187,7 +187,18 @@ public enum NativeProtocol {
             guard let report = FillReports.validate(req["report"]), let meta = FillReports.validateMeta(req["meta"]) else {
                 return ["error": "fillReport needs a report and meta the fill report contract accepts", "code": "bad_request"]
             }
-            try store.logFillReport(report: report, meta: meta, source: source, now: Date())
+            let snap = try store.read()
+            let bank: Bank
+            if snap.rev == 0, let sqliteSnap = try? store.sqlite?.read(), sqliteSnap.rev > 0 {
+                bank = sqliteSnap.bank
+            } else {
+                bank = snap.bank
+            }
+            guard let jarvisContacts = fetchJarvisContacts(storeDir: store.directory, contacts: contacts, agent: agent) else {
+                return ["error": "fillReport refused: Jarvis contacts are unavailable for scrubbing", "code": "unavailable"]
+            }
+            let scrubbed = FillReports.scrub(report, bank: bank, jarvisContacts: jarvisContacts)
+            try store.logFillReport(report: scrubbed, meta: meta, source: source, now: Date())
             return ["ok": true]
         case "jobStart":
             guard let agent else { return ["error": "jobs are not available here", "code": "unsupported"] }
@@ -277,9 +288,7 @@ public enum NativeProtocol {
             // only then may the answer bank's copy be older, and the extension fills it for a look.
             if reply["status"] as? String == "not_run" {
                 // A jarvis.json whose binary moved is a Jarvis that is set up and broken, not one that is absent.
-                reply[jarvisOwnsContactsKey] = ContactsMarker.exists(in: store.directory)
-                    || FileManager.default.fileExists(atPath: store.directory.appendingPathComponent(JarvisLocation.fileName).path)
-                    || JarvisLocation.load(from: store.directory) != nil
+                reply[jarvisOwnsContactsKey] = jarvisConfigured(in: store.directory)
             }
             return reply
         case "draft":
@@ -297,6 +306,48 @@ public enum NativeProtocol {
         default:
             throw BankError("unknown op \(String(op.prefix(40)))")
         }
+    }
+
+    private static func jarvisConfigured(in directory: URL) -> Bool {
+        ContactsMarker.exists(in: directory)
+            || FileManager.default.fileExists(atPath: directory.appendingPathComponent(JarvisLocation.fileName).path)
+            || JarvisLocation.load(from: directory) != nil
+    }
+
+    /// Reads all Jarvis contact values for final-mile fill-report scrubbing.
+    /// Returns nil when Jarvis is configured (or an explicit contacts runner was supplied) and
+    /// cannot be reached, so callers fail closed rather than persisting unscrubbed text.
+    private static func fetchJarvisContacts(storeDir: URL, contacts: ContactsRunning?, agent: AgentClient?) -> [String: String]? {
+        let configured = jarvisConfigured(in: storeDir)
+        let runner: ContactsRunning?
+        if let contacts {
+            runner = contacts
+        } else if configured {
+            runner = agent as? ContactsRunning
+        } else {
+            return [:]
+        }
+        guard let runner else { return nil }
+        let listed = runner.run(["op": "list"])
+        if !configured, listed["code"] as? String == "unsupported" {
+            return [:]
+        }
+        guard listed["error"] == nil, listed["status"] as? String != "not_run",
+              let keys = listed["keys"] as? [String] else {
+            return nil
+        }
+        var values: [String: String] = [:]
+        for key in keys {
+            let got = runner.run(["op": "get", "key": key])
+            guard got["error"] == nil, got["status"] as? String != "not_run",
+                  let text = got["text"] as? String else {
+                return nil
+            }
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                values[key] = text
+            }
+        }
+        return values
     }
 
     /// An absent field is fine; a present one of the wrong type is not.
