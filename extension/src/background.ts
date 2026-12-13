@@ -1645,19 +1645,35 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "submitConfirm": {
       const url = pageURL(ctx, msg);
-      const rec = await submitTracker.confirm(ctx.tabId);
+      const rec = await submitTracker.confirm(ctx.tabId, {
+        token: msg.token,
+        frameId: ctx.frameId,
+        origin: ctx.origin ?? undefined,
+      });
+      if (!rec) return { ok: false };
       if (ctx.tabId !== undefined) pendingSubmitConfirmed.get(ctx.tabId)?.();
-      void notifyAppliedAfterConfirm(ctx.tabId, [url, ctx.tabURL, rec?.url, rec?.tabURL]).catch(() => undefined);
+      void notifyAppliedAfterConfirm(ctx.tabId, [url, ctx.tabURL, rec.url, rec.tabURL]).catch(() => undefined);
       return { ok: true };
     }
     case "submitUnconfirmed": {
-      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL, ctx.frameId);
-      return { ok: true };
+      const ok = await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL, ctx.frameId, {
+        token: msg.token,
+        frameId: ctx.frameId,
+        origin: ctx.origin ?? undefined,
+      });
+      return { ok };
     }
     case "submitClear": {
       // A field edit lifts an unconfirmed lock only; a pre-click abort from the submitting frame lifts its pending lock.
-      await submitTracker.clear(ctx.tabId, msg.abort === true ? undefined : { onlyUnconfirmed: true });
-      return { ok: true };
+      const ok = await submitTracker.clear(ctx.tabId, {
+        onlyUnconfirmed: msg.abort !== true,
+        owner: {
+          token: msg.token,
+          frameId: ctx.frameId,
+          origin: ctx.origin ?? undefined,
+        },
+      });
+      return { ok };
     }
     case "attachResume": {
       // Only a content script sends this (sender policy), and it acts for its own tab: never the active one,

@@ -110,7 +110,8 @@ describe("createSubmitTracker", () => {
     };
     const t1 = createSubmitTracker({ now: () => clock, store });
 
-    expect(await t1.begin(5, "https://a.example/apply", "https://a.example/job/1")).toEqual({ ok: true });
+    const b1 = await t1.begin(5, "https://a.example/apply", "https://a.example/job/1");
+    expect(b1).toEqual({ ok: true, token: expect.any(String) });
     // Duplicate click while pending is blocked with code "pending" and its expiry timestamp.
     const dup = await t1.begin(5, "https://a.example/apply");
     expect(dup.ok).toBe(false);
@@ -124,6 +125,7 @@ describe("createSubmitTracker", () => {
     const rec = await t2.get(5);
     expect(rec?.status).toBe("pending");
     expect(rec?.url).toBe("https://a.example/apply");
+    if (b1.ok) expect(rec?.token).toBe(b1.token);
 
     // Confirmation atomically clears and returns the record.
     const confirmed = await t2.confirm(5);
@@ -131,7 +133,7 @@ describe("createSubmitTracker", () => {
     expect(await t2.get(5)).toBeNull();
 
     // Unconfirmed blocks duplicate clicks with code "unconfirmed" and expires until cleared or TTL expires.
-    expect(await t2.begin(5, "https://a.example/apply")).toEqual({ ok: true });
+    expect(await t2.begin(5, "https://a.example/apply")).toEqual({ ok: true, token: expect.any(String) });
     await t2.markUnconfirmed(5);
     const unconf = await t2.begin(5, "https://a.example/apply");
     expect(unconf.ok).toBe(false);
@@ -144,7 +146,7 @@ describe("createSubmitTracker", () => {
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const t3 = createSubmitTracker({ now: () => clock, store });
     expect(await t3.get(5)).toBeNull();
-    expect(await t3.begin(5, "https://a.example/apply")).toEqual({ ok: true });
+    expect(await t3.begin(5, "https://a.example/apply")).toEqual({ ok: true, token: expect.any(String) });
     await t3.clear(5);
     expect(await t3.get(5)).toBeNull();
   });
@@ -166,7 +168,7 @@ describe("createSubmitTracker", () => {
   test("writing 32 newer unconfirmed records does not evict an active pending record", async () => {
     let clock = 10_000;
     const t = createSubmitTracker({ now: () => ++clock });
-    expect(await t.begin(1, "https://a.example/pending")).toEqual({ ok: true });
+    expect(await t.begin(1, "https://a.example/pending")).toEqual({ ok: true, token: expect.any(String) });
     for (let i = 2; i <= MAX_SUBMIT_RECORDS + 1; i++) {
       await t.markUnconfirmed(i, `https://a.example/u/${i}`);
     }
@@ -183,7 +185,7 @@ describe("createSubmitTracker review fixes (#195)", () => {
   test("a field-edit clear keeps a pending record but lifts an unconfirmed one", async () => {
     let clock = 1000;
     const t = createSubmitTracker({ now: () => clock });
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true, token: expect.any(String) });
     await t.clear(7, { onlyUnconfirmed: true });
     expect((await t.get(7))?.status).toBe("pending");
     expect((await t.begin(7, "https://a.example/apply")).ok).toBe(false);
@@ -192,7 +194,7 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(await t.get(7)).toBeNull();
     clock += 1;
     // A navigation or tab close still clears a pending record.
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true, token: expect.any(String) });
     await t.clear(7);
     expect(await t.get(7)).toBeNull();
   });
@@ -205,7 +207,7 @@ describe("createSubmitTracker review fixes (#195)", () => {
       save: async v => { if (failSave) throw new Error("quota"); persisted = structuredClone(v); },
     };
     const t = createSubmitTracker({ now: () => 1000, store });
-    expect(await t.begin(3, "https://a.example/apply")).toEqual({ ok: true });
+    expect(await t.begin(3, "https://a.example/apply")).toEqual({ ok: true, token: expect.any(String) });
     // The store never saw the record, but the worker must not admit a second submit.
     expect((await t.begin(3, "https://a.example/apply")).ok).toBe(false);
     failSave = false;
@@ -241,7 +243,7 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(await t.begin(12, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", {
       frameId: 4,
       origin: "https://embed.ats.example",
-    })).toEqual({ ok: true });
+    })).toEqual({ ok: true, token: expect.any(String) });
     const live = await t.get(12);
     expect(live?.frameId).toBe(4);
     expect(live?.origin).toBe("https://embed.ats.example");
@@ -257,7 +259,7 @@ describe("createSubmitTracker review fixes (#195)", () => {
     let clock = 50_000;
     const t = createSubmitTracker({ now: () => clock });
     expect(SUBMIT_REDIRECT_WAIT_MS).toBeLessThan(SUBMIT_PENDING_TTL_MS);
-    expect(await t.begin(9, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", 4)).toEqual({ ok: true });
+    expect(await t.begin(9, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", 4)).toEqual({ ok: true, token: expect.any(String) });
     const rec = await t.get(9);
     expect(rec?.status).toBe("pending");
     expect(rec?.frameId).toBe(4);
@@ -277,6 +279,93 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(unconfirmed?.frameId).toBe(4);
     expect(unconfirmed?.waitUntil).toBeUndefined();
     expect(unconfirmed?.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
+  });
+
+  test("begin returns unique nonce tokens and owner-checked confirm, markUnconfirmed, and clear reject missing or mismatched tokens on pending records", async () => {
+    const clock = 100_000;
+    const t = createSubmitTracker({ now: () => clock });
+    const owner = { frameId: 4, origin: "https://embed.ats.example" };
+    const b1 = await t.begin(15, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", owner);
+    expect(b1.ok).toBe(true);
+    if (!b1.ok) throw new Error("expected ok");
+    expect(b1.token.length).toBeGreaterThan(0);
+
+    // Missing or mismatched token, or wrong frame/origin, must be rejected for confirm, markUnconfirmed, and abort clear.
+    expect(await t.confirm(15, { ...owner })).toBeNull();
+    expect(await t.confirm(15, { ...owner, token: "wrong-token" })).toBeNull();
+    expect(await t.confirm(15, { frameId: 0, origin: owner.origin, token: b1.token })).toBeNull();
+    expect(await t.confirm(15, { frameId: owner.frameId, origin: "https://evil.example", token: b1.token })).toBeNull();
+    expect((await t.get(15))?.status).toBe("pending");
+
+    expect(await t.markUnconfirmed(15, undefined, undefined, owner.frameId, { ...owner })).toBe(false);
+    expect(await t.markUnconfirmed(15, undefined, undefined, owner.frameId, { ...owner, token: "wrong-token" })).toBe(false);
+    expect(await t.markUnconfirmed(15, undefined, undefined, 0, { frameId: 0, origin: owner.origin, token: b1.token })).toBe(false);
+    expect((await t.get(15))?.status).toBe("pending");
+
+    expect(await t.clear(15, { owner: { ...owner } })).toBe(false);
+    expect(await t.clear(15, { owner: { ...owner, token: "wrong-token" } })).toBe(false);
+    expect(await t.clear(15, { owner: { frameId: 0, origin: owner.origin, token: b1.token } })).toBe(false);
+    expect((await t.get(15))?.status).toBe("pending");
+
+    // Matching token + frameId + origin confirms and clears the record.
+    const confirmed = await t.confirm(15, { ...owner, token: b1.token });
+    expect(confirmed?.token).toBe(b1.token);
+    expect(await t.get(15)).toBeNull();
+
+    // A subsequent begin issues a distinct nonce token.
+    const b2 = await t.begin(15, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", owner);
+    expect(b2.ok).toBe(true);
+    if (!b2.ok) throw new Error("expected ok");
+    expect(b2.token).not.toBe(b1.token);
+
+    // Matching token + frameId + origin aborts a pending record cleanly.
+    expect(await t.clear(15, { owner: { ...owner, token: b2.token } })).toBe(true);
+    expect(await t.get(15)).toBeNull();
+  });
+
+  test("reloaded owning frame can clear an unconfirmed record when frameId and origin match, but never another frame or pending record", async () => {
+    const clock = 200_000;
+    const t = createSubmitTracker({ now: () => clock });
+    const owner = { frameId: 4, origin: "https://embed.ats.example" };
+    const b1 = await t.begin(16, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", owner);
+    if (!b1.ok) throw new Error("expected ok");
+
+    // While pending, reloaded owner (no token) cannot clear even with abort.
+    expect(await t.clear(16, { owner })).toBe(false);
+    expect((await t.get(16))?.status).toBe("pending");
+
+    // Transition to unconfirmed with valid token.
+    expect(await t.markUnconfirmed(16, undefined, undefined, owner.frameId, { ...owner, token: b1.token })).toBe(true);
+    expect((await t.get(16))?.status).toBe("unconfirmed");
+
+    // Different frame or origin or mismatched token cannot clear the unconfirmed record.
+    expect(await t.clear(16, { onlyUnconfirmed: true, owner: { frameId: 0, origin: owner.origin } })).toBe(false);
+    expect(await t.clear(16, { onlyUnconfirmed: true, owner: { frameId: owner.frameId, origin: "https://evil.example" } })).toBe(false);
+    expect(await t.clear(16, { onlyUnconfirmed: true, owner: { ...owner, token: "wrong-token" } })).toBe(false);
+    expect((await t.get(16))?.status).toBe("unconfirmed");
+
+    // Reloaded owning frame (no token, matching frameId + origin) clears the unconfirmed record.
+    expect(await t.clear(16, { onlyUnconfirmed: true, owner })).toBe(true);
+    expect(await t.get(16)).toBeNull();
+  });
+
+  test("sanitize rejects malformed token values from persisted session records", async () => {
+    const clock = 300_000;
+    const persisted: Record<string, unknown> = {
+      "20": { status: "pending", url: "https://a.example/1", token: "", expires: clock + SUBMIT_PENDING_TTL_MS },
+      "21": { status: "pending", url: "https://a.example/2", token: 12345, expires: clock + SUBMIT_PENDING_TTL_MS },
+      "22": { status: "pending", url: "https://a.example/3", token: "x".repeat(129), expires: clock + SUBMIT_PENDING_TTL_MS },
+      "23": { status: "pending", url: "https://a.example/4", token: "valid-token-123", expires: clock + SUBMIT_PENDING_TTL_MS },
+    };
+    const store: SubmitStore = {
+      load: async () => structuredClone(persisted) as Record<string, SubmitRecord>,
+      save: async () => undefined,
+    };
+    const t = createSubmitTracker({ now: () => clock, store });
+    expect(await t.get(20)).toBeNull();
+    expect(await t.get(21)).toBeNull();
+    expect(await t.get(22)).toBeNull();
+    expect((await t.get(23))?.token).toBe("valid-token-123");
   });
 });
 

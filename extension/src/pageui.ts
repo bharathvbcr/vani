@@ -519,6 +519,11 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const host = doc.createElement("div");
   host.setAttribute(HOST_ATTR, "");
   const root = host.attachShadow({ mode: "closed" });
+  const stopBubble = (ev: Event): void => { ev.stopPropagation(); };
+  if (typeof root.addEventListener === "function") {
+    root.addEventListener("input", stopBubble);
+    root.addEventListener("change", stopBubble);
+  }
   const css = doc.createElement("style");
   css.textContent = PAGE_CSS;
   const rules = doc.createElement("style");

@@ -18,6 +18,9 @@ export const POST_REDIRECT_CONFIRM_WAIT_MS = 2_500;
 
 export type SubmitStatus = "pending" | "unconfirmed";
 
+/** Bounded maximum length of a per-attempt submit nonce token. */
+export const MAX_SUBMIT_TOKEN_LEN = 128;
+
 export interface SubmitRecord {
   status: SubmitStatus;
   /** The frame or page URL where the submit click was initiated. */
@@ -28,6 +31,8 @@ export interface SubmitRecord {
   frameId?: number;
   /** The submitting frame's origin, if known. */
   origin?: string;
+  /** Per-attempt random capability token bound to the submitting frame. */
+  token?: string;
   /** Epoch ms when the redirect wait window ends (strictly before `expires` so slow redirects still transition to `unconfirmed`). */
   waitUntil?: number;
   /** Epoch ms when this record expires so a restarted MV3 worker never leaves a tab locked. */
@@ -47,11 +52,17 @@ export interface SubmitTrackerDeps {
 }
 
 export type SubmitBeginReply =
-  | { ok: true }
+  | { ok: true; token: string }
   | { ok: false; code: "pending" | "unconfirmed"; detail: string; expires: number }
   | { ok: false; code: "bad_request"; detail: string };
 
 export interface SubmitBeginMeta {
+  frameId?: number;
+  origin?: string;
+}
+
+export interface SubmitOwner {
+  token?: string;
   frameId?: number;
   origin?: string;
 }
@@ -62,12 +73,28 @@ export interface SubmitTracker {
   /** Current live record for `tabId`, or null when absent or expired. */
   get(tabId: number | undefined): Promise<SubmitRecord | null>;
   /** Transition the tab's record to unconfirmed with a bounded TTL so duplicate clicks remain blocked until cleared or expired. */
-  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string, frameId?: number): Promise<void>;
+  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string, frameId?: number, owner?: SubmitOwner): Promise<boolean>;
   /** Atomically clear and return the tab's live record once confirmation is detected. */
-  confirm(tabId: number | undefined): Promise<SubmitRecord | null>;
+  confirm(tabId: number | undefined, owner?: SubmitOwner): Promise<SubmitRecord | null>;
   /** Clear any record for `tabId` (navigated to another posting, or closed the tab). With `onlyUnconfirmed`
    *  (a field edit), a pending record is kept: an edit in one frame must not lift another frame's in-flight lock. */
-  clear(tabId: number | undefined, opts?: { onlyUnconfirmed?: boolean }): Promise<void>;
+  clear(tabId: number | undefined, opts?: { onlyUnconfirmed?: boolean; owner?: SubmitOwner }): Promise<boolean>;
+}
+
+function validSubmitToken(token: unknown): token is string {
+  return typeof token === "string" && token.length > 0 && token.length <= MAX_SUBMIT_TOKEN_LEN;
+}
+
+function generateSubmitToken(): string {
+  if (typeof crypto !== "undefined") {
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    if (typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+    }
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
 /**
@@ -91,7 +118,8 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
         (e.status === "pending" || e.status === "unconfirmed") &&
         typeof e.url === "string" &&
         typeof e.expires === "number" &&
-        e.expires > now()
+        e.expires > now() &&
+        (e.token === undefined || validSubmitToken(e.token))
       ) {
         return e as SubmitRecord;
       }
@@ -106,6 +134,19 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
     tabId === undefined || !Number.isInteger(tabId) || tabId < 0 ? null : String(tabId);
   const validFrameId = (frameId: number | undefined): number | undefined =>
     frameId !== undefined && Number.isInteger(frameId) && frameId >= 0 ? frameId : undefined;
+  const matchesFrame = (rec: SubmitRecord, owner: SubmitOwner): boolean => {
+    if (rec.frameId !== undefined && validFrameId(owner.frameId) !== rec.frameId) return false;
+    if (rec.origin !== undefined && (typeof owner.origin !== "string" || owner.origin !== rec.origin)) return false;
+    return true;
+  };
+  const matchesTokenAndFrame = (rec: SubmitRecord, owner: SubmitOwner): boolean =>
+    validSubmitToken(rec.token) && validSubmitToken(owner.token) && rec.token === owner.token && matchesFrame(rec, owner);
+  const matchesReloadedOwner = (rec: SubmitRecord, owner: SubmitOwner): boolean =>
+    rec.frameId !== undefined
+    && validFrameId(owner.frameId) === rec.frameId
+    && rec.origin !== undefined
+    && typeof owner.origin === "string"
+    && owner.origin === rec.origin;
 
   return {
     async begin(tabId, url, tabURL, meta) {
@@ -130,17 +171,19 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
           };
         }
         const t = now();
+        const token = generateSubmitToken();
         m[k] = {
           status: "pending",
           url,
           ...(tabURL ? { tabURL } : {}),
           ...(fid !== undefined ? { frameId: fid } : {}),
           ...(origin ? { origin } : {}),
+          token,
           waitUntil: t + waitMs,
           expires: t + ttlMs,
         };
         await write(m);
-        return { ok: true as const };
+        return { ok: true as const, token };
       });
     },
     async get(tabId) {
@@ -148,12 +191,15 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       if (k === null) return null;
       return table.get(k);
     },
-    async markUnconfirmed(tabId, url, tabURL, frameId) {
+    async markUnconfirmed(tabId, url, tabURL, frameId, owner) {
       const k = slot(tabId);
-      if (k === null) return;
-      await table.withLock(async ({ read, write }) => {
+      if (k === null) return false;
+      return table.withLock(async ({ read, write }) => {
         const m = await read();
         const prev = m[k];
+        if (owner !== undefined) {
+          if (!prev || !matchesTokenAndFrame(prev, owner)) return false;
+        }
         const fid = validFrameId(frameId) ?? validFrameId(prev?.frameId);
         m[k] = {
           status: "unconfirmed",
@@ -161,33 +207,47 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
           ...(tabURL ?? prev?.tabURL ? { tabURL: tabURL ?? prev?.tabURL } : {}),
           ...(fid !== undefined ? { frameId: fid } : {}),
           ...(prev?.origin ? { origin: prev.origin } : {}),
+          ...(prev?.token ? { token: prev.token } : {}),
           expires: now() + ttlMs,
         };
         await write(m);
+        return true;
       });
     },
-    async confirm(tabId) {
+    async confirm(tabId, owner) {
       const k = slot(tabId);
       if (k === null) return null;
       return table.withLock(async ({ read, write }) => {
         const m = await read();
         const prev = m[k] ?? null;
-        if (prev) {
-          delete m[k];
-          await write(m);
-        }
+        if (!prev) return null;
+        if (owner !== undefined && !matchesTokenAndFrame(prev, owner)) return null;
+        delete m[k];
+        await write(m);
         return prev;
       });
     },
     async clear(tabId, opts) {
       const k = slot(tabId);
-      if (k === null) return;
-      await table.withLock(async ({ read, write }) => {
+      if (k === null) return false;
+      return table.withLock(async ({ read, write }) => {
         const m = await read();
-        if (k in m && !(opts?.onlyUnconfirmed && m[k]!.status === "pending")) {
-          delete m[k];
-          await write(m);
+        const prev = m[k];
+        if (!prev) return false;
+        if (opts?.onlyUnconfirmed && prev.status === "pending") return false;
+        const owner = opts?.owner;
+        if (owner !== undefined) {
+          if (prev.status === "pending") {
+            if (!matchesTokenAndFrame(prev, owner)) return false;
+          } else if (owner.token !== undefined) {
+            if (!matchesTokenAndFrame(prev, owner)) return false;
+          } else if (!matchesReloadedOwner(prev, owner)) {
+            return false;
+          }
         }
+        delete m[k];
+        await write(m);
+        return true;
       });
     },
   };

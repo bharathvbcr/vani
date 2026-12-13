@@ -2423,14 +2423,21 @@ function onLiveInput(ev?: Event): void {
   // Only a trusted user edit outside an active fill lifts this frame's unconfirmed lock and asks the background to clear its record (#195).
   // Typing in Vani's own panel is not an edit of the application (#159).
   const target = ev?.target;
+  if (ui && target === ui.host) return;
   const isNode = typeof Node !== "undefined" ? target instanceof Node : !!(target && typeof target === "object" && "nodeType" in target);
-  const fromPanel = isNode && !!panelH?.el?.contains?.(target as Node);
-  const userEdit = !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillWriting() && !fillActing();
+  const fromPanel = isNode && (
+    !!panelH?.el?.contains?.(target as Node)
+    || !!extraEl?.contains?.(target as Node)
+    || !!ui?.host?.contains?.(target as Node)
+  );
+  if (fromPanel) return;
+  const userEdit = ev?.isTrusted === true && !fillClaimHeld() && !fillWriting() && !fillActing();
   if (userEdit) {
     noteDraftUserEdit(target);
     if (submitUnconfirmed) {
+      const token = submitToken ?? undefined;
       clearSubmitUnconfirmed();
-      void send({ type: "submitClear" }).catch(() => undefined);
+      void send({ type: "submitClear", ...(token ? { token } : {}) }).catch(() => undefined);
     }
   }
   clearTimeout(liveInputTimer);
@@ -2680,6 +2687,7 @@ const resumeOffer = createResumeOffer({
 let submitUnconfirmed = false;
 let submitUnconfirmedUrl: string | null = null;
 let submitUnconfirmedExpires = 0;
+let submitToken: string | null = null;
 let submitInFlight = false;
 
 function setSubmitUnconfirmed(url: string, expires?: number): void {
@@ -2695,6 +2703,7 @@ function clearSubmitUnconfirmed(): void {
   submitUnconfirmed = false;
   submitUnconfirmedUrl = null;
   submitUnconfirmedExpires = 0;
+  submitToken = null;
 }
 
 function controlText(el: Element): string {
@@ -2752,9 +2761,9 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
     const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
     if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
-    let began: { ok?: boolean; code?: string; detail?: string; expires?: number } | undefined;
+    let began: { ok?: boolean; token?: string; code?: string; detail?: string; expires?: number } | undefined;
     try {
-      began = await send<{ ok?: boolean; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
+      began = await send<{ ok?: boolean; token?: string; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
     } catch { /* background unavailable; fall back to local guard */ }
     if (began && began.ok === false) {
       if (began.code === "unconfirmed") {
@@ -2762,10 +2771,14 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       }
       return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
     }
+    const activeToken = began?.ok === true && typeof began.token === "string" && began.token.length > 0 ? began.token : null;
+    submitToken = activeToken;
 
     const releasePending = async (): Promise<void> => {
       if (began?.ok === true) {
-        try { await send({ type: "submitClear", abort: true }); } catch { /* ignore */ }
+        const token = activeToken ?? undefined;
+        submitToken = null;
+        try { await send({ type: "submitClear", abort: true, ...(token ? { token } : {}) }); } catch { /* ignore */ }
       }
     };
 
@@ -2815,17 +2828,20 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     // (plus SPA route transitions), bounded by CONFIRM_WAIT_MS so the background's submitPage wait outlasts it.
     const confirmed = await observer.wait();
     if (confirmed) {
+      const token = activeToken ?? undefined;
       clearSubmitUnconfirmed();
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
-      try { await send({ type: "submitConfirm", url: location.href }); } catch { /* ignore */ }
+      try { await send({ type: "submitConfirm", url: location.href, ...(token ? { token } : {}) }); } catch { /* ignore */ }
       if (window.top === window) void applied?.resume();
       return { sent: true };
     }
     setSubmitUnconfirmed(location.href);
-    void send({ type: "submitUnconfirmed" }).catch(() => undefined);
+    submitToken = activeToken;
+    void send({ type: "submitUnconfirmed", ...(activeToken ? { token: activeToken } : {}) }).catch(() => undefined);
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } finally {
     observer?.stop();
+    if (!submitUnconfirmed) submitToken = null;
     submitInFlight = false;
   }
 }
@@ -2852,7 +2868,10 @@ if (!window.__vaniApply && !coveredByParent()) {
       if (reason === "route change") {
         panelDismissed = false; // a new page: a panel the owner closed may come back
         resumeOffer.resetForRoute(location.href);
-        if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
+        if (submitUnconfirmed) {
+          const token = submitToken ?? undefined;
+          void send({ type: "submitClear", ...(token ? { token } : {}) }).catch(() => undefined);
+        }
         clearSubmitUnconfirmed();
         resetUploadedFields();
       }

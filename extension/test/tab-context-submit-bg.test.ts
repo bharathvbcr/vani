@@ -312,8 +312,9 @@ describe("redirect-aware submit tracking", () => {
   test("unconfirmed submit blocks duplicate clicks until cleared by edit, navigation, or TTL expiry", async () => {
     const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
     await ask({ type: "frameReady" }, frameSender);
-    await ask({ type: "submitBegin", url: APPLY_URL }, frameSender);
-    await ask({ type: "submitUnconfirmed" }, frameSender);
+    const b1 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; token?: string };
+    expect(b1.ok).toBe(true);
+    expect(await ask({ type: "submitUnconfirmed", token: b1.token }, frameSender)).toEqual({ ok: true });
 
     // Duplicate click from popup is blocked without asking any frame.
     tabSent = [];
@@ -323,12 +324,12 @@ describe("redirect-aware submit tracking", () => {
     expect(tabSent.length).toBe(0);
 
     // Clearing via submitClear (applicant edited a field) unlocks.
-    await ask({ type: "submitClear" }, frameSender);
-    const beganAgain = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
+    expect(await ask({ type: "submitClear", token: b1.token }, frameSender)).toEqual({ ok: true });
+    const beganAgain = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; token?: string };
     expect(beganAgain.ok).toBe(true);
 
     // Mark unconfirmed again, then navigate to a different posting -> clears lock.
-    await ask({ type: "submitUnconfirmed" }, frameSender);
+    expect(await ask({ type: "submitUnconfirmed", token: beganAgain.token }, frameSender)).toEqual({ ok: true });
     for (const cb of updatedCbs) cb(7, { url: "https://careers.acme.com/jobs/99/apply" });
     await new Promise(r => setTimeout(r, 10));
     const afterNav = await ask({ type: "submitBegin", url: "https://careers.acme.com/jobs/99/apply" }, { ...frameSender, url: "https://careers.acme.com/jobs/99/apply" }) as { ok: boolean };
@@ -444,7 +445,7 @@ describe("redirect-aware submit tracking", () => {
       const m = msg as { type?: string };
       if (m.type === "submitPage") {
         return ask({ type: "submitBegin", url: APPLY_URL }, frameSender)
-          .then(() => ask({ type: "submitConfirm", url: APPLY_URL }, frameSender))
+          .then(b => ask({ type: "submitConfirm", url: APPLY_URL, token: (b as { token?: string }).token }, frameSender))
           .then(confirmReply => {
             expect(confirmReply).toEqual({ ok: true });
             return { sent: true };
@@ -472,7 +473,7 @@ describe("redirect-aware submit tracking", () => {
       const m = msg as { type?: string };
       if (m.type === "submitPage") {
         return ask({ type: "submitBegin", url: APPLY_URL }, frameSender)
-          .then(() => ask({ type: "submitConfirm", url: APPLY_URL }, frameSender))
+          .then(b => ask({ type: "submitConfirm", url: APPLY_URL, token: (b as { token?: string }).token }, frameSender))
           .then(() => {
             throw new Error("The message port closed before a response was received.");
           });
@@ -527,15 +528,82 @@ describe("redirect-aware submit tracking", () => {
 
   test("submitClear with abort: true releases a pending lock while plain submitClear keeps it", async () => {
     const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
-    expect(await ask({ type: "submitBegin", url: APPLY_URL }, frameSender)).toEqual({ ok: true });
+    const b1 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; token?: string };
+    expect(b1).toEqual({ ok: true, token: expect.any(String) });
 
-    await ask({ type: "submitClear" }, frameSender);
+    await ask({ type: "submitClear", token: b1.token }, frameSender);
     const stillPending = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; code?: string };
     expect(stillPending.ok).toBe(false);
     expect(stillPending.code).toBe("pending");
 
-    await ask({ type: "submitClear", abort: true }, frameSender);
-    expect(await ask({ type: "submitBegin", url: APPLY_URL }, frameSender)).toEqual({ ok: true });
+    expect(await ask({ type: "submitClear", abort: true, token: b1.token }, frameSender)).toEqual({ ok: true });
+    expect(await ask({ type: "submitBegin", url: APPLY_URL }, frameSender)).toEqual({ ok: true, token: expect.any(String) });
+  });
+
+  test("submitConfirm with wrong/missing token or wrong frame never resolves pendingSubmitConfirmed or calls notifyAppliedAfterConfirm", async () => {
+    tabsById = [{ id: 7, url: APPLY_URL }];
+    nativeReply = m => (m.op === "jobFind" && m.url === APPLY_URL ? TRACKED : { found: false });
+    const ownerSender = { tab: { id: 7, url: APPLY_URL }, frameId: 4, url: APPLY_URL, origin: "https://careers.acme.com" };
+    const otherFrame = { tab: { id: 7, url: APPLY_URL }, frameId: 9, url: APPLY_URL, origin: "https://careers.acme.com" };
+    const otherOrigin = { tab: { id: 7, url: APPLY_URL }, frameId: 4, url: "https://evil.example/frame", origin: "https://evil.example" };
+    await ask({ type: "frameReady" }, ownerSender);
+
+    let activeToken: string | undefined;
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage" && frameId === 4) {
+        return ask({ type: "submitBegin", url: APPLY_URL }, ownerSender).then(async b => {
+          activeToken = (b as { token?: string }).token;
+          // Spoofed confirmations from wrong token, missing token, wrong frameId, or wrong origin must all be rejected.
+          expect(await ask({ type: "submitConfirm", url: APPLY_URL }, ownerSender)).toEqual({ ok: false });
+          expect(await ask({ type: "submitConfirm", url: APPLY_URL, token: "wrong-token" }, ownerSender)).toEqual({ ok: false });
+          expect(await ask({ type: "submitConfirm", url: APPLY_URL, token: activeToken }, otherFrame)).toEqual({ ok: false });
+          expect(await ask({ type: "submitConfirm", url: "https://evil.example/frame", token: activeToken }, otherOrigin)).toEqual({ ok: false });
+          // Spoofed submitUnconfirmed and submitClear(abort) must also be rejected.
+          expect(await ask({ type: "submitUnconfirmed", token: "wrong-token" }, ownerSender)).toEqual({ ok: false });
+          expect(await ask({ type: "submitUnconfirmed", token: activeToken }, otherFrame)).toEqual({ ok: false });
+          expect(await ask({ type: "submitClear", abort: true, token: "wrong-token" }, ownerSender)).toEqual({ ok: false });
+          expect(await ask({ type: "submitClear", abort: true, token: activeToken }, otherFrame)).toEqual({ ok: false });
+          expect(await ask({ type: "submitClear", abort: true }, ownerSender)).toEqual({ ok: false });
+          // None of the spoofed calls may have triggered notifyAppliedAfterConfirm.
+          expect(jobFinds().length).toBe(0);
+          expect(tabSent.some(s => (s.msg as { type?: string }).type === "appliedShow")).toBe(false);
+          // Now simulate message channel closing so runTabSubmit checks pendingSubmitConfirmed (which must NOT have been resolved!).
+          clock += SUBMIT_REDIRECT_WAIT_MS - 25;
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") return { confirmed: false };
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {}) as { sent: boolean; code?: string };
+    expect(res.sent).toBe(false);
+    expect(res.code).toBe("unconfirmed");
+    expect(jobFinds().length).toBe(0);
+    expect(tabSent.some(s => (s.msg as { type?: string }).type === "appliedShow")).toBe(false);
+    expect(activeToken).toBeDefined();
+  });
+
+  test("reloaded owning frame can clear an unconfirmed lock without token, while other frames or origins cannot", async () => {
+    const ownerSender = { tab: { id: 7, url: APPLY_URL }, frameId: 4, url: APPLY_URL, origin: "https://careers.acme.com" };
+    const otherFrame = { tab: { id: 7, url: APPLY_URL }, frameId: 9, url: APPLY_URL, origin: "https://careers.acme.com" };
+    const otherOrigin = { tab: { id: 7, url: APPLY_URL }, frameId: 4, url: "https://evil.example/frame", origin: "https://evil.example" };
+    const b = await ask({ type: "submitBegin", url: APPLY_URL }, ownerSender) as { ok: boolean; token?: string };
+    expect(b.ok).toBe(true);
+    expect(await ask({ type: "submitUnconfirmed", token: b.token }, ownerSender)).toEqual({ ok: true });
+
+    // Other frame or origin cannot lift the unconfirmed lock.
+    expect(await ask({ type: "submitClear" }, otherFrame)).toEqual({ ok: false });
+    expect(await ask({ type: "submitClear" }, otherOrigin)).toEqual({ ok: false });
+    // Mismatched token from owning frame is also rejected.
+    expect(await ask({ type: "submitClear", token: "wrong-token" }, ownerSender)).toEqual({ ok: false });
+
+    // Reloaded owning frame (no token, matching frameId and origin) clears the unconfirmed lock.
+    expect(await ask({ type: "submitClear" }, ownerSender)).toEqual({ ok: true });
+    const next = await ask({ type: "submitBegin", url: APPLY_URL }, ownerSender) as { ok: boolean };
+    expect(next.ok).toBe(true);
   });
 
   test("cross-origin ATS iframe reload wakes pendingSubmitWaiters via frameReady, prioritizes submitting frame, and confirms", async () => {
