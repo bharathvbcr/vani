@@ -123,7 +123,7 @@ public enum ResumeWords {
             return ResumeCheckWord(short: "Fits", long: "The page was fitted in Chrome and fits.", level: .ok)
         case "soft":
             return ResumeCheckWord(short: "Fits, with a note",
-                                   long: "The page fits, with a layout flaw rkb flagged (see the notes). It can be used; check it in Preview.", level: .caution)
+                                   long: "The page fits, with a layout flaw the resume builder flagged (see the notes). It can be used; check it in Preview.", level: .caution)
         case "failed":
             return ResumeCheckWord(short: "Does not fit", long: "The page did not fit. This version cannot be used.", level: .bad)
         case "not_run":
@@ -141,9 +141,9 @@ public enum ResumeWords {
 
     public static func lint(_ state: String?) -> ResumeCheckWord {
         switch state {
-        case "passed": return ResumeCheckWord(short: "Lint passed", long: "rkb's lint passed.", level: .ok)
-        case "failed": return ResumeCheckWord(short: "Lint failed", long: "rkb's lint failed on this page.", level: .bad)
-        case "not_run": return ResumeCheckWord(short: "Lint not run", long: "rkb's lint did not run.", level: .notRun)
+        case "passed": return ResumeCheckWord(short: "Lint passed", long: "The resume builder's lint passed.", level: .ok)
+        case "failed": return ResumeCheckWord(short: "Lint failed", long: "The resume builder's lint failed on this page.", level: .bad)
+        case "not_run": return ResumeCheckWord(short: "Lint not run", long: "The resume builder's lint did not run.", level: .notRun)
         default: return ResumeCheckWord(short: "Lint unknown", long: "Vani did not report a lint result this app knows, so the page is not treated as linted.", level: .notRun)
         }
     }
@@ -210,7 +210,7 @@ public enum ResumeWords {
                      "\(e.inputTokens.formatted(.number.locale(locale))) input tokens at most", capText(dry.budget, capReached: e.capReached)]
         parts.removeAll { $0.isEmpty }
         let blocked = e.capReached
-            ? "What is left of today's cap (decide.daily_usd.llm in Vani's config) is less than the first turn can cost, so \(model) cannot be asked until it resets."
+            ? UserCopy.dailySpendingCapFirstTurn(model: model)
             : nil
         return ResumeConfirmation(costText: parts.joined(separator: " · "), sentText: sentLine(model: dry.model), priceSource: e.priceSource,
                                   canConfirm: blocked == nil, blockedReason: blocked, offersBase: false, baseNote: nil, madeFromText: madeFrom,
@@ -242,11 +242,11 @@ public enum ResumeWords {
             list.prefix(6).joined(separator: ", ") + (list.count > 6 ? " and \(list.count - 6) more" : "")
         }
         var parts: [String] = []
-        if !e.unverified.isEmpty { parts.append("rkb no longer double-verifies a figure in \(ids(e.unverified))") }
+        if !e.unverified.isEmpty { parts.append("the resume builder no longer double-verifies a figure in \(ids(e.unverified))") }
         if !e.reworded.isEmpty { parts.append("reworded in the bank: \(ids(e.reworded))") }
         if !e.gone.isEmpty { parts.append("gone from the bank: \(ids(e.gone))") }
         if !e.ineligible.isEmpty { parts.append("no longer eligible: \(ids(e.ineligible))") }
-        if let why = e.why, !why.isEmpty { parts.append(clipped(why, 300)) }
+        if let why = e.why, !why.isEmpty { parts.append(UserCopy.translateErrorDetail(clipped(why, 300))) }
         return parts.isEmpty ? nil : parts.joined(separator: "; ") + "."
     }
 
@@ -350,8 +350,8 @@ public enum ResumeWords {
         case "config": message = "Vani's configuration cannot build a resume: \(detail)"
         case "kb": message = "The knowledge base could not be read: \(detail)"
         case "fit": message = "The page could not be made to fit its page budget: \(detail)"
-        case "lint": message = "rkb's lint refused the page: \(detail)"
-        case "render": message = "rkb could not render the page: \(detail)"
+        case "lint": message = "The resume builder's lint refused the page: \(detail)"
+        case "render": message = "The resume builder could not render the page: \(detail)"
         case "pages": message = "The page is not one to two pages long: \(detail)"
         case "figures": message = "A figure on the page is not one the validator backs: \(detail)"
         case "too_large": message = detail
@@ -367,12 +367,12 @@ public enum ResumeWords {
         case "full": message = "Vani's resume store is full (20 versions for a job, 200 jobs): \(detail)"
         case "failed": message = "Vani could not finish this resume step: \(detail)"
         case "budget", "budget_exhausted", "cap_reached":
-            message = "Today's Claude spending cap is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow."
+            message = UserCopy.dailySpendingCapSpent
         case "provider":
             message = "\(modelName) could not be reached, or did not answer in time. Nothing was saved."
             retry = true
         case "account":
-            message = "anthropic-account could not start Vani with an Anthropic key: \(detail). Check the Anthropic account in Settings, or run `anthropic-account doctor`."
+            message = UserCopy.anthropicAccountError(detail: detail)
         case "keychain":
             message = detail
             retry = true
@@ -414,6 +414,6 @@ public enum ResumeWords {
                 break
             }
         }
-        return clipped(t, max)
+        return clipped(UserCopy.translateErrorDetail(t), max)
     }
 }

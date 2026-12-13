@@ -415,10 +415,10 @@ final class AppModel {
     func anthropicAccounts() async -> (names: [String], problem: String?) {
         await BlockingWork.value { () -> (names: [String], problem: String?) in
             guard let launcher = AnthropicAccount.locate() else {
-                return ([], "anthropic-account is not installed in ~/.local/bin or /opt/homebrew/bin.")
+                return ([], UserCopy.anthropicAccountUnavailable)
             }
             do { return (try AnthropicAccount.list(launcher: launcher), nil) } catch {
-                return ([], String(describing: error))
+                return ([], UserCopy.translateErrorDetail(String(describing: error)))
             }
         }
     }

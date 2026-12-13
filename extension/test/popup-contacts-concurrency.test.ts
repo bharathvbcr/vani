@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type Answer, type Bank, emptyBank } from "../src/types";
 import { CONTACT_BY_ID, NOT_RUN_NOTE } from "../src/contacts";
+import { CONTACT_STORAGE_UNAVAILABLE_NOTE } from "../src/usercopy";
 import { createFakePage } from "./fakepage";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -238,7 +239,7 @@ describe("popup startup overlaps getBank and loadContacts and fetches contacts w
 
     expect(getsAfterFail).toBeLessThan(ALL_CONTACT_KEYS.length);
     expect(e.el("#basic-email").value).toBe("initial-email");
-    expect(e.el("#basic-status").textContent).toBe(`${NOT_RUN_NOTE}: bank executable is missing`);
+    expect(e.el("#basic-status").textContent).toBe(CONTACT_STORAGE_UNAVAILABLE_NOTE);
   });
 
   test("a superseded refresh does not paint stale contacts over a newer refresh", async () => {

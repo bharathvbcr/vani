@@ -724,12 +724,12 @@ public struct ScoreFactor: Equatable, Sendable {
     public var explanation: String {
         switch name {
         case "fit": "the decision model's role-fit reading, weighted by how sure it is"
-        case "coverage": "how much of the posting's must-haves your résumé covers (DevPrism)"
+        case "coverage": UserCopy.scoreFactorCoverageExplanation
         case "semantic": "how close the posting reads to your résumé roles (EmbeddingGemma)"
         case "keyword": "overlap with your target summary's terms"
         case "title": "signals in the job title"
         case "employer": "your employer preference"
-        case "kb_match": "a language model's read of whether the posting's work is the work in your knowledge base (asked only for the top postings: vani kbmatch run)"
+        case "kb_match": UserCopy.scoreFactorKBMatchExplanation
         case "gate": "1 unless a confident mismatch, an excluded title or a drop rule lowers it"
         case "fresh": "newer postings score higher: the bonus halves every half-life of age (Settings), with a floor"
         case "company": "a small nudge learned from the roles you saved and hid at this company"

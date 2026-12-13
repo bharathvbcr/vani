@@ -51,7 +51,7 @@ struct ModelSettingsSection: View {
                 if let problem {
                     Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
-                Text("The decision model answers each posting's triage questions; the language model writes drafts and re-reads the postings the decision model was unsure about. Saved in the Vani config above, with each model's prices and the provider's host, in one write Vani checks first. Spend stays within decide.daily_usd (openrouter caps whichever decision model is chosen; llm caps the language model). Readings are filed under each model's own name, and the drop floor was tuned on Liquid: check `vani eval` after switching the decision model.")
+                Text(UserCopy.modelSettingsSummary)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -59,7 +59,7 @@ struct ModelSettingsSection: View {
                 if let keyProblem {
                     Text(keyProblem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
-                Text("A pasted key is saved in your login Keychain for this Mac user and is handed only to the vani this app starts, in its environment. Claude's key stays with anthropic-account (the account picker above).")
+                Text(UserCopy.modelSettingsKeySummary)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if let problem {

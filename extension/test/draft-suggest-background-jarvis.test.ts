@@ -196,7 +196,7 @@ describe("background trust boundary: Jarvis containment for draft and jobStart",
 
     expect(reply.ok).toBe(false);
     expect(reply.code).toBe("unavailable");
-    expect(reply.error).toContain("Jarvis contacts");
+    expect(reply.error).toContain("saved contacts");
     expect(draftSent.length).toBe(0);
   });
 

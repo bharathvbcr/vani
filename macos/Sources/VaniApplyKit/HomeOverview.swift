@@ -255,7 +255,7 @@ public enum HomeOverview {
                 add(id, title, "Not checked yet", .unknown, .pipeline)
             }
         case let .failed(why):
-            let detail = "vani did not answer: " + PipelineStatus.bounded(why, max: 120)
+            let detail = UserCopy.vaniUnavailableDetail(why)
             for (id, title) in [("config", "Vani config"), ("ledger", "Job ledger"), ("run", "Daily run")] {
                 add(id, title, detail, .unknown, .pipeline)
             }

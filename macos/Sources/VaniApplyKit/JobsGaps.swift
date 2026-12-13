@@ -53,14 +53,9 @@ public struct JobsGaps: Codable, Equatable, Sendable {
             self.examples = examples
         }
 
-        /// Why it is a gap: DevPrism's finding, else the target summary not naming it.
+        /// Why it is a gap: skills analysis finding, else the target summary not naming it.
         public var basisLabel: String {
-            if missing > 0 {
-                return missing >= roles
-                    ? "Found missing by DevPrism in \(JobsGaps.count(roles, "role"))"
-                    : "Found missing by DevPrism in \(missing) of \(JobsGaps.count(roles, "role"))"
-            }
-            return "Not named by your target summary"
+            UserCopy.gapsBasisLabel(missing: missing, roles: roles, roleCountText: JobsGaps.count(roles, "role"))
         }
 
         /// "3 roles · 2 companies".
@@ -71,7 +66,7 @@ public struct JobsGaps: Codable, Equatable, Sendable {
         /// The tooltip: what the weights add up.
         public var weightHelp: String {
             var s = "Weight \(Self.one(weight)): the summed priority of the roles that ask for it."
-            if missing > 0 { s += " \(Self.one(missingWeight)) of it from roles where DevPrism found it missing." }
+            if missing > 0 { s += UserCopy.gapsWeightMissingNote(Self.one(missingWeight)) }
             return s
         }
 
@@ -206,18 +201,18 @@ public struct JobsGaps: Codable, Equatable, Sendable {
         case .noRoles:
             return "No roles in this list, so there is nothing to judge."
         case .unjudged:
-            return "No gaps could be judged: no role has a DevPrism gap analysis and your target summary was not read."
+            return UserCopy.gapsUnjudgedStatus
         case .none(keywordsJudged: true):
             return "No gaps found."
         case .none(keywordsJudged: false):
-            return "No DevPrism gaps found. Keyword gaps were not judged."
+            return UserCopy.gapsNoneWithoutKeywordsStatus
         }
     }
 
     /// Shown whenever the target summary was not read and roles were counted.
     public var targetNote: String? {
         guard !targetKnown, roles > 0 else { return nil }
-        return "Only DevPrism gaps were counted: your target summary was not read."
+        return UserCopy.gapsTargetNote
     }
 
     /// "Showing 25 of 61", when Vani cut the list.
@@ -225,9 +220,9 @@ public struct JobsGaps: Codable, Equatable, Sendable {
         totalGaps > gaps.count ? "Showing \(gaps.count) of \(totalGaps)" : nil
     }
 
-    /// "12 roles, 4 with a DevPrism gap analysis".
+    /// "12 roles, 4 with a skills analysis".
     public var summaryLine: String {
-        "\(Self.count(roles, "role")), \(withMissing) with a DevPrism gap analysis"
+        UserCopy.gapsSummaryLine(roleCountText: Self.count(roles, "role"), withMissing: withMissing)
     }
 
     static func count(_ n: Int, _ noun: String) -> String {

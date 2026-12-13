@@ -59,14 +59,14 @@ final class JobsGapsTests: XCTestCase {
 
     func testLabelsSayWhyEachSkillIsAGap() throws {
         let g = try JobsGaps.decode(Data(gapsReply.utf8))
-        XCTAssertEqual(g.gaps[0].basisLabel, "Found missing by DevPrism in 2 of 3 roles")
-        XCTAssertEqual(g.gaps[1].basisLabel, "Found missing by DevPrism in 1 role")
+        XCTAssertEqual(g.gaps[0].basisLabel, "Found missing by skills analysis in 2 of 3 roles")
+        XCTAssertEqual(g.gaps[1].basisLabel, "Found missing by skills analysis in 1 role")
         XCTAssertEqual(g.gaps[2].basisLabel, "Not named by your target summary")
         XCTAssertEqual(g.gaps[0].reachLabel, "3 roles · 2 companies")
         XCTAssertEqual(g.gaps[1].reachLabel, "1 role · 1 company")
         XCTAssertTrue(g.gaps[0].weightHelp.contains("98.2"), g.gaps[0].weightHelp)
-        XCTAssertFalse(g.gaps[2].weightHelp.contains("DevPrism"), "no DevPrism claim for a keyword-only gap")
-        XCTAssertEqual(g.summaryLine, "12 roles, 4 with a DevPrism gap analysis")
+        XCTAssertFalse(g.gaps[2].weightHelp.contains("skills analysis"), "no skills-analysis claim for a keyword-only gap")
+        XCTAssertEqual(g.summaryLine, "12 roles, 4 with a skills analysis")
     }
 
     func testAnEmptyGapListWithAKnownTargetSaysNoGapsFound() throws {
@@ -86,13 +86,13 @@ final class JobsGapsTests: XCTestCase {
         """.utf8))
         XCTAssertFalse(g.targetKnown)
         XCTAssertEqual(g.status, .listed)
-        XCTAssertEqual(g.targetNote, "Only DevPrism gaps were counted: your target summary was not read.")
+        XCTAssertEqual(g.targetNote, "Only skills-analysis gaps were counted: your target summary was not read.")
         XCTAssertEqual(g.insight?.warning, warn)
 
-        // No DevPrism gap either: said as such, and keyword gaps are not claimed absent.
+        // No skills-analysis gap either: said as such, and keyword gaps are not claimed absent.
         let none = try JobsGaps.decode(Data(#"{"view":"new","roles":4,"with_missing":1,"target_known":false,"total_gaps":0,"gaps":[],"insight":{"target":false}}"#.utf8))
         XCTAssertEqual(none.status, .none(keywordsJudged: false))
-        XCTAssertEqual(none.statusText, "No DevPrism gaps found. Keyword gaps were not judged.")
+        XCTAssertEqual(none.statusText, "No skills-analysis gaps found. Keyword gaps were not judged.")
         XCTAssertNotNil(none.targetNote)
     }
 

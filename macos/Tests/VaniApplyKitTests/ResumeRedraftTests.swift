@@ -82,7 +82,7 @@ final class ResumeRedraftWireTests: XCTestCase {
         XCTAssertEqual(Set(e.staleIDs), ["b1", "b7", "b8"], "an unverified bullet is stale like any other")
         XCTAssertEqual(try decode(ResumeEligibility.self, #"{"state":"current"}"#).unverified, [])
         let detail = try XCTUnwrap(ResumeWords.eligibilityDetail(e))
-        XCTAssertTrue(detail.contains("rkb no longer double-verifies a figure in b7, b8"), detail)
+        XCTAssertTrue(detail.contains("the resume builder no longer double-verifies a figure in b7, b8"), detail)
         XCTAssertTrue(detail.contains("reworded in the bank: b1"), detail)
         XCTAssertNil(ResumeWords.eligibilityDetail(ResumeEligibility(state: "current")), "a vouched-for version has nothing to explain")
         XCTAssertNotNil(ResumeWords.eligibilityDetail(ResumeEligibility(state: "unknown", why: "the figures of this version could not be re-checked: x")),

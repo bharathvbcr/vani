@@ -8,6 +8,7 @@ import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privac
 import type { Transport } from "./store";
 import { NATIVE_HOST } from "./store";
 import type { Bank } from "./types";
+import { DRAFT_COPY } from "./usercopy";
 
 export const MAX_QUESTION_CHARS = 1000;
 export const MAX_DESCRIPTION_CHARS = 60_000; // vani draft and suggest take a posting up to 60,000 runes (draft.MaxPostingRunes)
@@ -95,7 +96,7 @@ export const DRAFT_HELP: Record<DraftCode, string> = {
   ungrounded: ungroundedHelp(),
   config: "Drafting isn't set up: Vani has no model or no Anthropic key configured.",
   kb: "Vani couldn't read your knowledge base for evidence.",
-  account: "anthropic-account couldn't start Vani with an Anthropic key. Pick an account in the Vani Apply app's Settings, or run anthropic-account doctor.",
+  account: DRAFT_COPY.account,
   unsupported: "Drafting isn't available in Safari yet. Use Draft in the Vani Apply app.",
   unreachable: "The Vani Apply Mac app isn't reachable, so drafting is unavailable.",
   bad_reply: "The Mac app sent a reply that isn't a draft.",
@@ -103,7 +104,7 @@ export const DRAFT_HELP: Record<DraftCode, string> = {
   truncated: "The model ran out of room before the draft was finished, so it was not used. Try again.",
   refused: "The model declined to write this answer. Write it yourself.",
   not_drafted: "Vani does not draft this question (work authorization or self-identification). Answer it yourself.",
-  unavailable: "Vani could not read your Jarvis contacts, so this request was cancelled.",
+  unavailable: DRAFT_COPY.unavailable,
 };
 
 /** What to tell the user for a failed reply: DRAFT_HELP, naming what was unbacked for an `ungrounded` one. */

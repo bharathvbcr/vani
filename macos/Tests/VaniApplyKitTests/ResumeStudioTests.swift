@@ -482,7 +482,7 @@ final class ResumeWordsTests: XCTestCase {
         XCTAssertTrue(try text("damaged").message.contains("not the same as having no resume"))
         XCTAssertTrue(try text("timeout").message.contains("Nothing is saved unless"))
         XCTAssertTrue(try text("budget_exhausted").message.contains("spending cap"))
-        XCTAssertTrue(try text("account", "anthropic-account is not installed").message.contains("anthropic-account"))
+        XCTAssertTrue(try text("account", "anthropic-account is not installed").message.contains("Anthropic account"))
     }
 
     func testAStateThatDidNotRunIsNeverWordedLikeAPass() {

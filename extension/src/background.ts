@@ -17,6 +17,7 @@ import {
 } from "./store";
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
+import { contactsUnavailableForAction } from "./usercopy";
 import { bankIdentifyingWords } from "./privacy";
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
@@ -1359,7 +1360,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       }
       const loadedContacts = await loadBackgroundContacts();
       if (!loadedContacts.ok) {
-        return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
+        return { ok: false, code: "unavailable", error: contactsUnavailableForAction("Draft", loadedContacts.note) };
       }
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
       const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
@@ -1384,7 +1385,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         }
         const loadedContacts = await loadBackgroundContacts();
         if (!loadedContacts.ok) {
-          return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
+          return { error: contactsUnavailableForAction(msg.kind === "draft" ? "Draft" : "Suggest", loadedContacts.note), code: "unavailable" };
         }
         const idents = bankIdentifyingWords(held, loadedContacts.contacts);
         const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);

@@ -604,7 +604,7 @@ private struct BulletRowView: View {
             if row.included, editor.orphanBullets.contains(row.id) {
                 Label(ResumeOrphans.words, systemImage: "text.alignleft")
                     .font(.caption).foregroundStyle(.orange)
-                    .help("rkb's fit report names this bullet: its last line is a single word. The wording is reviewed text, so it cannot be reworded here; swap it, or move it, to change the break.")
+                    .help(UserCopy.resumeOrphanHelp)
                     .accessibilityIdentifier("studio.orphan.\(row.id)")
             }
             ForEach(editor.issues(for: .bullet(row.id))) { IssueText(issue: $0) }
@@ -747,7 +747,7 @@ struct ResumePreviewPane: View {
                     Chip(text: figures.short, tint: levelColor(figures.level)).help(figures.long)
                     ForEach(html.notes, id: \.self) { Text(verbatim: $0).font(.caption).foregroundStyle(.secondary) }
                 }
-                Text("This is how rkb draws the page on screen. The page count and the line breaks are not measured until you Fit.")
+                Text(UserCopy.resumeUnfittedBanner)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(10)

@@ -15,6 +15,7 @@ struct DraftSheet: View {
     @State private var running = false
     @State private var status: String?
     @State private var errorMessage: String?
+    @State private var errorDetails: String?
 
     /// Opens with the job's fields filled in (the Apply kit); no arguments opens it empty.
     init(company: String = "", title: String = "", posting: String = "") {
@@ -65,7 +66,10 @@ struct DraftSheet: View {
                 Text(status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
             if let message = errorMessage {
-                InlineErrorBanner(message: message) { errorMessage = nil }
+                InlineErrorBanner(message: message, technicalDetails: errorDetails) {
+                    errorMessage = nil
+                    errorDetails = nil
+                }
             }
             Text("Draft (edit before saving)").font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $draft).frame(minHeight: 150).border(.separator)
@@ -93,6 +97,7 @@ struct DraftSheet: View {
         running = true
         status = nil
         errorMessage = nil
+        errorDetails = nil
         defer { running = false }
         let job = DraftRequest.Job(company: company.isEmpty ? nil : company,
                                    title: title.isEmpty ? nil : title,
@@ -102,18 +107,9 @@ struct DraftSheet: View {
             draft = text
             status = "Drafted with \(reply.model ?? "Claude") from \(reply.evidence_items ?? 0) knowledge-base entries."
         } else {
-            errorMessage = message(for: reply)
-        }
-    }
-
-    private func message(for r: DraftReply) -> String {
-        switch r.code {
-        case "budget_exhausted": "Today's Claude budget is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow."
-        case "account": "anthropic-account could not start Vani with an Anthropic key: \(r.error ?? ""). Check the Anthropic account in Settings, or run `anthropic-account doctor`."
-        case "config": "Vani is not set up for drafting: \(r.error ?? ""). Check Settings ▸ Claude drafting."
-        case "timeout": "Claude did not answer in time. Try again."
-        case "ungrounded": r.ungroundedText ?? "Drafting failed."
-        default: r.error ?? "Drafting failed."
+            let translated = UserCopy.draftError(code: reply.code, error: reply.error, ungroundedText: reply.ungroundedText)
+            errorMessage = translated.message
+            errorDetails = translated.technicalDetails
         }
     }
 }

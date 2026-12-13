@@ -130,7 +130,7 @@ struct ResumeCoveragePanel: View {
             }
         }
         if !v.gapMissing.isEmpty {
-            group("Flagged missing by DevPrism", systemImage: "flag", tint: .secondary) { terms(v.gapMissing) }
+            group(UserCopy.resumeFlaggedMissingTitle, systemImage: "flag", tint: .secondary) { terms(v.gapMissing) }
         }
         Divider()
         HandOffBlock(editor: editor)

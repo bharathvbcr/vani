@@ -23,6 +23,7 @@ import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
+import { CONTACT_FROM_BANK } from "./usercopy";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld, pinDraftValue } from "./readback";
@@ -213,8 +214,7 @@ function contactMatch(info: FieldInfo, key: string, text: string): Match {
   return { answer, via: "autocomplete", score: 1, value: [text], review: false };
 }
 
-/** Why a contact basic filled from the answer bank is yellow: Jarvis, which holds the current one, could not be asked. */
-export const CONTACT_FROM_BANK = "Jarvis could not be asked, so this is your saved answer, which may be older than the contact Jarvis holds: check it";
+export { CONTACT_FROM_BANK };
 
 const SEARCH_MEMO_KEY = "vani.searchBoxes";
 

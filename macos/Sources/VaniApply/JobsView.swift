@@ -182,7 +182,7 @@ private struct SavedSearchesSection: View {
         } else if jobs.searchesLoading && jobs.searches.isEmpty {
             ProgressView().controlSize(.small)
         } else if jobs.searches.isEmpty {
-            Text("Nothing saved yet. Save a listing page from the browser extension, or add a board with `vani watchlist add`.")
+            Text(UserCopy.savedSearchesEmpty)
                 .font(.callout).foregroundStyle(.secondary)
         } else {
             ScrollView {
@@ -1210,7 +1210,7 @@ private struct JobList: View {
                         Label("No postings in this Vani state folder", systemImage: "folder.badge.questionmark")
                     } description: {
                         Text(verbatim: "The ledger at \(jobs.page?.ledger ?? "the default location") is empty.")
-                        Text("If Vani runs with another state folder (VANI_STATE_DIR), choose it under Settings › Vani, or run `vani run-once` to retrieve roles here.")
+                        Text(UserCopy.noPostingsEmptyGuidance)
                     }
                 } else if jobs.jobs.isEmpty {
                     ContentUnavailableView {
@@ -1407,7 +1407,7 @@ private struct JobList: View {
         case .saved: return "Save a role (⌘S) to keep it here."
         case .applied: return "Mark a role Applied (⇧⌘A) to track it here with the date."
         case .hidden: return "Hidden roles (⌘⌫) leave New and wait here."
-        case .all: return "Run `vani run-once` to retrieve roles."
+        case .all: return UserCopy.allJobsEmpty
         case .pending: return "Every posting Vani read from the boards has been triaged. New ones wait here until a run reads them."
         }
     }
@@ -2020,7 +2020,7 @@ private struct JobDetailContent: View {
 
     private var basisText: String {
         switch job.relevanceBasis {
-        case "rank": "from DevPrism rank and target keywords"
+        case "rank": UserCopy.jobsRelevanceRankBasis
         case "fit": "from triage fit and target keywords"
         default: "no rank or fit reading: keywords only"
         }
@@ -2190,7 +2190,7 @@ private struct JobDetailContent: View {
                 WrapLayout(spacing: 4) {
                     Text("Key").font(.caption2).foregroundStyle(.tertiary)
                     Chip(text: "in your target summary", tint: .green)
-                    Chip(text: "DevPrism: missing or weak", tint: .orange)
+                    Chip(text: UserCopy.jobsKeywordGapChip, tint: .orange)
                     Chip(text: "mentioned", tint: .secondary)
                 }
                 .opacity(0.85)
@@ -2207,7 +2207,7 @@ private struct JobDetailContent: View {
     private func keywordHelp(_ k: Job.Keyword) -> String {
         var parts = ["\(k.cat): mentioned \(k.n) \(k.n == 1 ? "time" : "times")"]
         if k.target == true { parts.append("your target summary names it") }
-        if k.gap == true { parts.append("DevPrism found it missing or weak in your knowledge base") }
+        if k.gap == true { parts.append(UserCopy.jobsKeywordGapHelp) }
         return parts.joined(separator: "; ")
     }
 

@@ -2,6 +2,7 @@
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
+import { contactSavedNote, contactStorageErrorNote } from "./usercopy";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
@@ -871,7 +872,7 @@ async function saveBasics(): Promise<void> {
     if (button) button.disabled = false;
   }
   const o = basicsSaveOutcome(reply);
-  const extra = putNotes.length ? ` ${putNotes[0]}` : storedPuts ? ` Saved ${storedPuts} contact ${storedPuts === 1 ? "value" : "values"} in Jarvis.` : "";
+  const extra = putNotes.length ? ` ${putNotes[0]}` : storedPuts ? ` ${contactSavedNote(storedPuts)}` : "";
   if (out) out.textContent = `${o.status}${extra}`;
   if (!basicsVisible()) toast(o.toast + extra);
   if (!o.saved) return; // what was typed stays in the boxes for another try
@@ -974,15 +975,12 @@ async function loadContacts(stale: () => boolean = () => false): Promise<Contact
   if (stale()) return { ok: false };
   if (!listed || listed.error || !Array.isArray(listed.keys)) {
     // A failed read is not an empty catalog. Keep values a put just stored.
-    const errorMsg = listed && typeof listed.error === "string" && listed.error.includes("bank executable is missing")
-      ? `${NOT_RUN_NOTE}: bank executable is missing`
-      : NOT_RUN_NOTE;
-    return { ok: false, errorMsg };
+    return { ok: false, errorMsg: contactStorageErrorNote(listed?.error) };
   }
   const overlay: Record<string, string> = {};
   for (const id of Object.keys(CONTACT_BY_ID)) overlay[id] = "";
   let failed = false;
-  let missingExec = false;
+  let failedError: string | undefined;
   const replies = await mapBounded(
     listed.keys,
     CONTACTS_CONCURRENCY,
@@ -991,7 +989,7 @@ async function loadContacts(stale: () => boolean = () => false): Promise<Contact
       if (stale()) return null;
       if (!got || got.error || typeof got.text !== "string") {
         failed = true;
-        if (got?.error?.includes("bank executable is missing")) missingExec = true;
+        if (typeof got?.error === "string" && !failedError) failedError = got.error;
         return null;
       }
       return got.text;
@@ -1000,7 +998,7 @@ async function loadContacts(stale: () => boolean = () => false): Promise<Contact
   );
   if (stale()) return { ok: false };
   if (failed) {
-    return { ok: false, errorMsg: missingExec ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE };
+    return { ok: false, errorMsg: contactStorageErrorNote(failedError) };
   }
   for (let i = 0; i < listed.keys.length; i++) {
     const text = replies[i];

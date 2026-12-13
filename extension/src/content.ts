@@ -16,6 +16,7 @@ import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
+import { contactsUnavailableForAction } from "./usercopy";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
@@ -1212,7 +1213,7 @@ async function loadContainmentContacts(): Promise<{ ok: true; contacts: Record<s
 async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
   const loadedContacts = await loadContainmentContacts();
   if (!loadedContacts.ok) {
-    return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
+    return { ok: false, code: "unavailable", error: contactsUnavailableForAction("Draft", loadedContacts.note) };
   }
   const contacts = loadedContacts.contacts;
   const idents = bankIdentifyingWords(lastBank, contacts);
@@ -1374,7 +1375,7 @@ async function draftJob(
   if (contacts === undefined) {
     const loadedContacts = await loadContainmentContacts();
     if (!loadedContacts.ok) {
-      return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
+      return { ok: false, code: "unavailable", error: contactsUnavailableForAction("Draft", loadedContacts.note) };
     }
     contacts = loadedContacts.contacts;
   }
@@ -1419,7 +1420,7 @@ async function suggestAll(): Promise<void> {
   try {
     const loadedContacts = await loadContainmentContacts();
     if (!loadedContacts.ok) {
-      toast(`Suggest cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
+      toast(contactsUnavailableForAction("Suggest", loadedContacts.note));
       return;
     }
     const contacts = loadedContacts.contacts;
@@ -1574,7 +1575,7 @@ async function reviewAll(): Promise<void> {
     // Fails closed if Jarvis is configured and unreachable; succeeds with {} if Jarvis is absent.
     const loadedContacts = await loadContainmentContacts();
     if (!loadedContacts.ok) {
-      toast(`Review cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
+      toast(contactsUnavailableForAction("Review", loadedContacts.note));
       return;
     }
     // A dropdown that loads its choices only when opened is read first, so the provider picks one of them

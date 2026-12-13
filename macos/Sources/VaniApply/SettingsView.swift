@@ -107,8 +107,16 @@ struct SettingsView: View {
                     }
                         .disabled(editedDraftSettings == model.draftSettings)
                 }
-                Text("Jobs lists the roles in that state folder's ledger and keeps your saved, applied and hidden marks and notes beside it (marks/); it spends nothing. Drafts run Vani's `vani draft` with the model and daily spending cap in that config (llm.model, decide.daily_usd.llm), shared with the daily listings run. Empty means Vani's default in ~/Library/Application Support/Vani. When that config's llm.provider is anthropic, Vani starts through anthropic-account, which reads the chosen account's key (and its workspace id, if listed) from your login Keychain and ~/.anthropic-accounts; this app never sees the key. Default is the first account listed.")
+                Text(UserCopy.settingsVaniSummary)
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Technical details") {
+                    Text(UserCopy.settingsVaniTechnicalDetails)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.caption).foregroundStyle(.secondary)
             }
 
             ModelSettingsSection(client: model.draftSettings.modelSwitchClient(vaniBinary: model.vaniBinary))
@@ -131,7 +139,7 @@ struct SettingsView: View {
                 if let notesProblem {
                     Text(notesProblem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
-                Text("Your own words on what you care about in your work and why. Drafts use them only for questions like \u{201C}Why <company>?\u{201D}, tying your reasons to what the posting says; the model is told not to add reasons you did not give. This text is sent to the model: do not put your name, contact details, location, work authorization, or names of people, employers or schools in it. Saved as motivation_notes in the Vani config above (saved settings), which Vani checks before it writes.")
+                Text(UserCopy.settingsMotivationSummary)
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -187,7 +195,7 @@ struct SettingsView: View {
                 if let problem = exclusions.problem {
                     Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
-                Text("Type an entry and press Return; paste several lines to add each. Any case. Each change is saved at once, and Jobs hides the roles it matches; the next run drops them, and removing an entry brings its roles back. Roles you saved, applied to or hid are never dropped. The line under each list says how it matches. `vani prefilter --list` shows what the next run will do. Saved as exclude in the Vani config above.")
+                Text(UserCopy.settingsExclusionsSummary)
                     .font(.caption).foregroundStyle(.secondary)
             }
 

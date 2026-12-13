@@ -228,6 +228,7 @@ final class FeedbackCoordinator {
 /// Inline red error banner with a warning icon, used inside modal sheets.
 struct InlineErrorBanner: View {
     let message: String
+    var technicalDetails: String? = nil
     var onDismiss: (() -> Void)? = nil
 
     var body: some View {
@@ -235,11 +236,25 @@ struct InlineErrorBanner: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
                 .accessibilityHidden(true)
-            Text(message)
-                .font(.callout)
-                .foregroundStyle(.red)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(message)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let technicalDetails, !technicalDetails.isEmpty {
+                    DisclosureGroup("Technical details") {
+                        Text(verbatim: technicalDetails)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
             Spacer(minLength: 0)
             if let onDismiss {
                 Button(action: onDismiss) {

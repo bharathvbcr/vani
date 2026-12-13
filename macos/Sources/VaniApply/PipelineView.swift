@@ -714,7 +714,7 @@ private struct LastRunSection: View {
     private func triggerText(_ t: PipelineStatus.LastRun.Trigger) -> String {
         switch t {
         case .schedule: "The daily schedule"
-        case .manual: "You (Run Now or vani run-once)"
+        case .manual: UserCopy.pipelineManualTrigger
         case .unknown(let raw): PipelineStatus.bounded(raw, max: 40)
         }
     }
@@ -933,7 +933,7 @@ private struct DecideSection: View {
                 } else {
                     Row(label: "Local model", value: "not configured", secondary: true)
                 }
-                Row(label: "Lappi", value: decide.lappiConfigured ? "configured" : "not configured", secondary: !decide.lappiConfigured)
+                Row(label: UserCopy.pipelineSecondaryClassifierLabel, value: decide.lappiConfigured ? "configured" : "not configured", secondary: !decide.lappiConfigured)
             } else {
                 Row(label: "Decision models", value: "Unknown: \(decide.reason ?? "unreadable")")
             }

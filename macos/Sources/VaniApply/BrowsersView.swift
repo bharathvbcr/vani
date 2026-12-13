@@ -41,8 +41,16 @@ struct BrowsersView: View {
                             .disabled(model.extensionID == ChromeConnector.defaultExtensionID)
                     }
                 }
-                Text("1. In chrome://extensions turn on Developer mode, choose Load unpacked and pick the extension folder. 2. Check that the ID Chrome shows matches the one above. 3. Click Connect. Connecting writes one file, \(ChromeConnector.hostName).json, in Chrome's NativeMessagingHosts folder; Disconnect removes it. Until then the extension keeps answers inside Chrome.")
+                Text(UserCopy.browsersChromeSteps)
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Technical details") {
+                    Text(UserCopy.browsersChromeTechnicalDetails(hostName: ChromeConnector.hostName))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Show Extension Folder") { NSWorkspace.shared.activateFileViewerSelecting([model.chromeExtensionFolder]) }
                         .disabled(!FileManager.default.fileExists(atPath: model.chromeExtensionFolder.path))

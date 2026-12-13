@@ -269,7 +269,7 @@ public enum ResumeOverrideRules {
             if field == .lead, isNumber(s) { return "The lead may not hold a figure: figures on the page come only from verified claims." }
         }
         for bad in forbidden where value.contains(bad) {
-            return "\(name) may not contain \(bad): rkb would render it."
+            return UserCopy.resumeEditForbiddenChar(field: name, char: bad)
         }
         return nil
     }
@@ -715,11 +715,11 @@ public struct ResumeDraft: Equatable, Sendable {
             }
             if total > 0, Double(quant) / Double(total) < 0.85 {
                 let pct = Int((100 * Double(quant) / Double(total)).rounded())
-                add(.page, "Only \(quant) of \(total) bullets carry a figure (\(pct)%); rkb's lint requires at least 85%.", blocking: false)
+                add(.page, UserCopy.resumeEditQuantifiedWarning(quant: quant, total: total, pct: pct), blocking: false)
             }
             if quant > 0, Double(impact) / Double(quant) < 0.75 {
                 let pct = Int((100 * Double(impact) / Double(quant)).rounded())
-                add(.page, "Only \(impact) of \(quant) quantified bullets carry a percentage, multiple, time or rate (\(pct)%); rkb's lint requires at least 75%.", blocking: false)
+                add(.page, UserCopy.resumeEditImpactWarning(impact: impact, quant: quant, pct: pct), blocking: false)
             }
         }
         return out

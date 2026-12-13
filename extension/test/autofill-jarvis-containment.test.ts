@@ -269,7 +269,7 @@ describe("loadReviewContacts for reviewAll", () => {
     });
     expect(res.ok).toBe(false);
     if (!res.ok) {
-      expect(res.note).toContain("bank executable is missing");
+      expect(res.note).toContain("local contact storage is unavailable");
       expect(res.note).not.toContain("Zqjarvisgiven");
     }
   });

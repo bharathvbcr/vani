@@ -104,7 +104,7 @@ struct InsightsPanel: View {
     private func basisText(_ s: JobsStats) -> String {
         let rank = s.basis["rank"] ?? 0, fit = s.basis["fit"] ?? 0, none = s.basis["none"] ?? 0
         var parts: [String] = []
-        if rank > 0 { parts.append("\(rank) by DevPrism rank") }
+        if rank > 0 { parts.append(UserCopy.insightsRankBasis(rank)) }
         if fit > 0 { parts.append("\(fit) by triage fit") }
         if none > 0 { parts.append("\(none) unread") }
         let dated = s.freshSource["posted"] ?? 0, seen = s.freshSource["seen"] ?? 0

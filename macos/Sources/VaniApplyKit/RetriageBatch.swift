@@ -565,7 +565,7 @@ public enum RetriageBatchPresentation {
             blocked = plan.eligible == 0 ? "None of the selected roles can be read." : "Every role that can be read already has a current Sonnet reading. Turn on “Read them again” to ask anyway."
         } else if let e = est {
             if e.capReached {
-                blocked = "Today's daily cap is spent (decide.daily_usd.llm in Vani's config), so Sonnet cannot be asked until it resets."
+                blocked = UserCopy.dailySpendingCapBlockedSonnet
             } else if e.typicalUSD == nil && e.maxUSD == nil {
                 blocked = "Vani did not say what this would cost, so it cannot be confirmed."
             } else if let fit = e.fitAtMax, fit < n {
@@ -633,7 +633,7 @@ public enum RetriageBatchPresentation {
     static func stopWords(_ code: String, message: String?) -> String? {
         switch code {
         case "cancelled": return "you stopped it."
-        case "cap_reached": return "today's Claude spending cap was reached (decide.daily_usd.llm)."
+        case "cap_reached": return UserCopy.dailySpendingCapBatchStopped
         case "no_key": return "no Anthropic key was available."
         case "provider": return "Sonnet could not be reached."
         default:

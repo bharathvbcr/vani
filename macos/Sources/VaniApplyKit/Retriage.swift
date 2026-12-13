@@ -611,7 +611,7 @@ public enum RetriagePresentation {
         if dry.storeFull {
             blocked = RetriageWords.storeFullReason
         } else if e.capReached {
-            blocked = "Today's daily cap is already spent (decide.daily_usd.llm in Vani's config), so Sonnet cannot be asked until it resets."
+            blocked = UserCopy.dailySpendingCapBlockedSonnet
         } else if e.typicalUSD == nil && e.maxUSD == nil {
             blocked = "Vani did not say what this would cost, so it cannot be confirmed."
         }
@@ -718,7 +718,7 @@ public enum RetriagePresentation {
 
     /// Plain words for a failure; nil for a `cancelled` that cost nothing (the owner stopped it).
     public static func errorText(for failure: RetriageFailure) -> RetriageErrorText? {
-        let detail = clipped(failure.message)
+        let detail = UserCopy.translateErrorDetail(clipped(failure.message))
         let message: String
         var retry = false
         switch failure.code {
@@ -729,9 +729,9 @@ public enum RetriagePresentation {
         case "unknown_key": message = "Vani no longer has this posting in its ledger. Refresh the list."
         case "text_gone": message = "The posting's text was cleared after the role closed, so there is nothing to send to Sonnet."
         case "untriaged": message = "No run has triaged this posting yet. Let a run read it first, then re-triage it."
-        case "no_llm": message = "No language-model provider is configured. Set llm.provider in Vani's config, then try again."
+        case "no_llm": message = UserCopy.noLanguageModelConfigured
         case "no_key": message = "No Anthropic key is available. Add it in Settings, then try again."
-        case "cap_reached": message = "Today's Claude spending cap is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow."
+        case "cap_reached": message = UserCopy.dailySpendingCapSpent
         case "provider":
             message = "Sonnet could not be reached, or did not answer in time. Nothing was saved."
             retry = true
@@ -752,7 +752,7 @@ public enum RetriagePresentation {
             retry = failure.cost == nil
         case "store_full": message = RetriageWords.storeFullReason
         case "config": message = "Vani's configuration cannot be used for this: \(detail)"
-        case "account": message = "anthropic-account could not start Vani with an Anthropic key: \(detail). Check the Anthropic account in Settings, or run `anthropic-account doctor`."
+        case "account": message = UserCopy.anthropicAccountError(detail: detail)
         case "keychain":
             message = detail
             retry = true

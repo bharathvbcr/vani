@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { emptyBank, type Bank, type FieldInfo } from "../src/types";
 import type { FieldRef } from "../src/extract";
 import { CONTACT_FROM_BANK, clearMarks, fillAll } from "../src/fill";
+import { CONTACT_STORAGE_UNAVAILABLE_DETAIL, CONTACT_STORAGE_UNAVAILABLE_NOTE, contactFallbackNote } from "../src/usercopy";
 import { mergeCapture } from "../src/bank";
 import {
   ANSWER_KEY_BY_JARVIS, MAX_CONTACT_ASKS, NOT_RUN_NOTE, contactItems, createFillContacts, jarvisKeyOf, mayAskContactKey,
@@ -137,7 +138,8 @@ describe("catalog", () => {
   test("a missing bank is not an empty catalog or a filled value", () => {
     const missing = readGet({ error: "inputs read failed: bank executable is missing", code: "E_JARVIS" });
     expect(missing.status).toBe("not_run");
-    expect(missing.note).toContain("bank executable is missing");
+    expect(missing.note).toBe(CONTACT_STORAGE_UNAVAILABLE_NOTE);
+    expect(missing.note).toContain(CONTACT_STORAGE_UNAVAILABLE_DETAIL);
     expect(missing.text).toBeUndefined();
     const empty = readChoice({ status: "empty" });
     expect(empty.status).toBe("empty");
@@ -146,7 +148,7 @@ describe("catalog", () => {
     expect(readChoice({ status: "filled", key: "website", text: secret, review: true })).toMatchObject({ status: "filled", review: true });
     expect(readImport({ error: "jarvis executable is missing", code: "unavailable" }).ok).toBe(false);
     expect(readImport({ stored: ["email"], failed: [{ key: "phone", code: "E_JARVIS", error: "inputs read failed: bank executable is missing" }] }).note)
-      .toContain("bank executable is missing");
+      .toContain(CONTACT_STORAGE_UNAVAILABLE_DETAIL);
   });
 });
 
@@ -530,8 +532,8 @@ describe("the popup leaves contacts Jarvis did not store to the answer bank", ()
     const fields = [f("Email"), f("Phone"), f("City"), f("Are you open to relocation?")];
     const out = contactFallback(fields, new Set(["email", "city"]));
     expect(out.fields.map(x => x.label)).toEqual(["Email", "City"]);
-    expect(out.note).toBe("Jarvis could not be reached, so 2 contact values were saved with your answers.");
-    expect(contactFallback(fields, new Set(["phone"])).note).toBe("Jarvis could not be reached, so 1 contact value was saved with your answers.");
+    expect(out.note).toBe(contactFallbackNote(2));
+    expect(contactFallback(fields, new Set(["phone"])).note).toBe(contactFallbackNote(1));
   });
   test("everything stored, or nothing to save, adds nothing and says nothing", () => {
     expect(contactFallback([f("Email")], new Set())).toEqual({ fields: [], note: null });

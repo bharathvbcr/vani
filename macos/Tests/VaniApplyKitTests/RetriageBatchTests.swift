@@ -492,7 +492,7 @@ final class RetriageBatchPresentationTests: XCTestCase {
         XCTAssertEqual(RetriageBatchPresentation.summaryLine(s), "Sonnet read 9 of 12 roles · role fit changed on 4")
         let d = RetriageBatchPresentation.summaryDetails(s)
         XCTAssertEqual(d[0], "1 role could not be read; nothing was saved for it.")
-        XCTAssertEqual(d[1], "2 roles not asked: today's Claude spending cap was reached (decide.daily_usd.llm).")
+        XCTAssertEqual(d[1], "2 roles not asked: \(UserCopy.dailySpendingCapBatchStopped)")
         XCTAssertEqual(d[2], "3 roles skipped before asking.")
         XCTAssertEqual(d[3], "Charged about $0.040 in all.")
         XCTAssertEqual(d.last, RetriageWords.ruleSeven)

@@ -9,11 +9,12 @@ import { autocompleteKey, contactOf, normalizeLabel } from "./normalize";
 import { bankIndexFor } from "./bankindex";
 import { personalShape, sensitiveWording } from "./legal";
 import { holdsIdentifying } from "./privacy";
+import { NOT_RUN_NOTE, contactFallbackNote, contactStorageErrorNote } from "./usercopy";
 
 /** How many unmatched fields on one page may ask the model. */
 export const MAX_CONTACT_ASKS = 8;
 
-export const NOT_RUN_NOTE = "the check did not run";
+export { NOT_RUN_NOTE };
 
 /** Jarvis catalog key for each contact basic the popup shows. */
 export const CONTACT_BY_ID: Readonly<Record<string, string>> = {
@@ -198,11 +199,10 @@ function readGetReply(reply: unknown): ContactGet {
   if (typeof r.error === "string" || typeof r.code === "string") {
     const msg = typeof r.error === "string" ? r.error : "";
     if (msg.includes("not stored")) return { status: "missing" };
-    if (msg.includes("bank executable is missing")) return { ...notRun(`${NOT_RUN_NOTE}: bank executable is missing`), ...owned };
-    return { ...notRun(msg.includes(NOT_RUN_NOTE) ? msg : NOT_RUN_NOTE), ...owned };
+    return { ...notRun(contactStorageErrorNote(msg)), ...owned };
   }
   if (typeof r.text === "string" && r.text !== "") return { status: "value", text: r.text };
-  if (r.status === "not_run") return { ...notRun(typeof r.note === "string" ? r.note : NOT_RUN_NOTE), ...owned };
+  if (r.status === "not_run") return { ...notRun(contactStorageErrorNote(typeof r.note === "string" ? r.note : undefined)), ...owned };
   if (r.status === "missing") return { status: "missing" };
   return notRun();
 }
@@ -219,9 +219,7 @@ function readChoiceReply(reply: unknown): ContactChoice {
   const r = record(reply);
   if (!r) return notRun();
   if (typeof r.error === "string" && r.status === undefined) {
-    const msg = r.error;
-    if (msg.includes("bank executable is missing")) return notRun(`${NOT_RUN_NOTE}: bank executable is missing`);
-    return notRun(msg.includes(NOT_RUN_NOTE) ? msg : NOT_RUN_NOTE);
+    return notRun(contactStorageErrorNote(r.error));
   }
   const status = r.status;
   if (typeof status !== "string" || !CHOICES.has(status)) return notRun();
@@ -229,7 +227,7 @@ function readChoiceReply(reply: unknown): ContactChoice {
     if (typeof r.key !== "string" || typeof r.text !== "string" || r.text === "" || r.review !== true) return notRun();
     return { status: "filled", key: r.key, text: r.text, review: true };
   }
-  if (status === "not_run") return notRun(typeof r.note === "string" && r.note.includes(NOT_RUN_NOTE) ? r.note : NOT_RUN_NOTE);
+  if (status === "not_run") return notRun(contactStorageErrorNote(typeof r.note === "string" ? r.note : undefined));
   return { status: status as ContactChoice["status"], note: typeof r.note === "string" ? r.note : undefined };
 }
 
@@ -256,7 +254,7 @@ export function contactFallback(fields: readonly FieldInfo[], unstored: Readonly
   if (out.length === 0) return { fields: [], note: null };
   // With no Jarvis set up the answers are where contacts belong: nothing went wrong, so nothing to say.
   if (noJarvis) return { fields: out, note: null };
-  return { fields: out, note: `Jarvis could not be reached, so ${out.length === 1 ? "1 contact value was" : `${out.length} contact values were`} saved with your answers.` };
+  return { fields: out, note: contactFallbackNote(out.length) };
 }
 
 export interface ContactEdit {
@@ -306,8 +304,7 @@ export function readImport(reply: unknown): { ok: boolean; stored: string[]; not
   const r = record(reply);
   if (!r) return { ok: false, stored: [], note: NOT_RUN_NOTE };
   if (typeof r.error === "string") {
-    const note = r.error.includes("bank executable is missing") ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE;
-    return { ok: false, stored: [], note };
+    return { ok: false, stored: [], note: contactStorageErrorNote(r.error) };
   }
   const stored = Array.isArray(r.stored) ? r.stored.filter((k): k is string => typeof k === "string") : [];
   const failed = Array.isArray(r.failed) ? r.failed : [];
@@ -315,8 +312,9 @@ export function readImport(reply: unknown): { ok: boolean; stored: string[]; not
     let note = NOT_RUN_NOTE;
     for (const item of failed) {
       const msg = record(item);
-      if (msg && typeof msg.error === "string" && msg.error.includes("bank executable is missing")) {
-        note = `${NOT_RUN_NOTE}: bank executable is missing`;
+      if (msg && typeof msg.error === "string") {
+        const translated = contactStorageErrorNote(msg.error);
+        if (translated !== NOT_RUN_NOTE) note = translated;
       }
     }
     return { ok: false, stored, note };

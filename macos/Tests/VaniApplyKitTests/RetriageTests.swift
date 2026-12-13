@@ -774,7 +774,7 @@ final class RetriagePresentationTests: XCTestCase {
     func testEveryCodeHasPlainWordsExceptCancelled() throws {
         let expected: [String: String] = [
             "no_key": "No Anthropic key is available. Add it in Settings, then try again.",
-            "cap_reached": "Today's Claude spending cap is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow.",
+            "cap_reached": UserCopy.dailySpendingCapSpent,
             "provider": "Sonnet could not be reached, or did not answer in time. Nothing was saved.",
             "refused": "Sonnet declined to read this posting. Nothing was saved.",
             "unsure": "Sonnet could not tell on at least one of the four readings, so nothing was saved.",
@@ -783,7 +783,7 @@ final class RetriagePresentationTests: XCTestCase {
             "text_gone": "The posting's text was cleared after the role closed, so there is nothing to send to Sonnet.",
             "untriaged": "No run has triaged this posting yet. Let a run read it first, then re-triage it.",
             "unknown_key": "Vani no longer has this posting in its ledger. Refresh the list.",
-            "no_llm": "No language-model provider is configured. Set llm.provider in Vani's config, then try again.",
+            "no_llm": UserCopy.noLanguageModelConfigured,
             // Was "Sonnet answered, but the reading could not be saved.", which was wrong for a store
             // found unreadable before any model was asked; vani's own words now say which it was.
             "store_full": RetriageWords.storeFullReason,

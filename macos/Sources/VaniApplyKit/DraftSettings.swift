@@ -99,7 +99,7 @@ public struct DraftSettings: Codable, Equatable, Sendable {
         }
         out.anthropicAccount = anthropicAccount.trimmingCharacters(in: .whitespacesAndNewlines)
         guard out.anthropicAccount.isEmpty || AnthropicAccount.isValidName(out.anthropicAccount) else {
-            throw BankError("Anthropic account must be a name from anthropic-account list (letters, digits, . _ -)")
+            throw BankError("Anthropic account name must use only letters, digits, ., _, or -")
         }
         return out
     }
