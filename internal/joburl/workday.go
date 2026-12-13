@@ -73,7 +73,7 @@ func WorkdayPosting(norm string) (string, bool) {
 	}
 	var kept []string
 	for _, s := range posting[:len(posting)-1] {
-		if workdaySegmentIsID(s) {
+		if WorkdaySegmentIsID(s) {
 			kept = append(kept, s)
 		}
 	}
@@ -155,12 +155,22 @@ var workdayGeoPostalPrefixes = map[string]bool{
 	"LT": true, "SK": true, "CZ": true, "TW": true,
 }
 
-// workdaySegmentIsID reports whether an intermediate Workday path segment
-// (between /job or /details and the final slug) carries a requisition or
-// posting identifier, while excluding location tokens (city names, state/country
-// codes, postal codes, percent-encoded addresses). Runs in O(len(seg)) with no
-// regex backtracking.
-func workdaySegmentIsID(seg string) bool {
+// workdayGeoPostal6Prefixes are two-letter ISO country codes that use 6-digit
+// numeric postal codes. A segment shaped like "<CODE>-<6 digits>" (e.g.
+// IN-560001, CN-100000, SG-018956, RU-101000) is a location postal token, not a
+// requisition ID.
+var workdayGeoPostal6Prefixes = map[string]bool{
+	"IN": true, "CN": true, "SG": true, "RU": true, "RO": true, "BY": true,
+	"KZ": true, "VN": true, "NG": true, "CO": true, "EC": true, "UZ": true,
+	"KG": true, "TJ": true, "TM": true, "TT": true,
+}
+
+// WorkdaySegmentIsID reports whether an intermediate Workday path segment
+// (between /job or /details and the final slug) or a standalone requisition
+// token carries a requisition or posting identifier, while excluding location
+// tokens (city names, state/country codes, postal codes, percent-encoded
+// addresses). Runs in O(len(seg)) with no regex backtracking.
+func WorkdaySegmentIsID(seg string) bool {
 	n := len(seg)
 	if n < 4 || n > 64 {
 		return false
@@ -197,7 +207,7 @@ func workdaySegmentIsID(seg string) bool {
 	if allDigits {
 		return n >= 6
 	}
-	// Prefixed requisition ID: [A-Z]{1,4}([-_][0-9]{2,}|[0-9]{3,})([-_][0-9]{1,6})?
+	// Prefixed requisition ID: [A-Z]{1,4}([-_][0-9]{2,}|[0-9]{3,})([-_][A-Z0-9]{1,6})?
 	i := 0
 	for i < n && seg[i] >= 'A' && seg[i] <= 'Z' {
 		i++
@@ -219,7 +229,8 @@ func workdaySegmentIsID(seg string) bool {
 	if (sep != 0 && d1 < 2) || (sep == 0 && d1 < 3) {
 		return false
 	}
-	d2 := 0
+	s2Len := 0
+	s2AllDigits := true
 	sep2 := byte(0)
 	if i < n {
 		if seg[i] != '-' && seg[i] != '_' {
@@ -227,17 +238,24 @@ func workdaySegmentIsID(seg string) bool {
 		}
 		sep2 = seg[i]
 		i++
-		d2Start := i
-		for i < n && seg[i] >= '0' && seg[i] <= '9' {
+		s2Start := i
+		for i < n && ((seg[i] >= '0' && seg[i] <= '9') || (seg[i] >= 'A' && seg[i] <= 'Z')) {
+			if seg[i] < '0' || seg[i] > '9' {
+				s2AllDigits = false
+			}
 			i++
 		}
-		d2 = i - d2Start
-		if d2 < 1 || d2 > 6 || i != n {
+		s2Len = i - s2Start
+		if s2Len < 1 || s2Len > 6 || i != n {
 			return false
 		}
 	}
 	// Exclude "<state/country>-<5-digit postal>" and "<state/country>-<5>-<4>" ZIP+4 tokens.
-	if len(prefix) == 2 && sep == '-' && d1 == 5 && (d2 == 0 || (sep2 == '-' && d2 == 4)) && workdayGeoPostalPrefixes[prefix] {
+	if len(prefix) == 2 && sep == '-' && d1 == 5 && (s2Len == 0 || (sep2 == '-' && s2AllDigits && s2Len == 4)) && workdayGeoPostalPrefixes[prefix] {
+		return false
+	}
+	// Exclude "<country>-<6-digit postal>" tokens (e.g. IN-560001, CN-100000).
+	if len(prefix) == 2 && sep == '-' && d1 == 6 && s2Len == 0 && workdayGeoPostal6Prefixes[prefix] {
 		return false
 	}
 	return true

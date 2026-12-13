@@ -297,6 +297,25 @@ func TestJobsFindFoldsWorkdayRoutesToOnePosting(t *testing.T) {
 	}
 }
 
+func TestJobsFindWorkdayRegionSuffixAndSixDigitPostal(t *testing.T) {
+	_, state := setup(t)
+	const host = "https://acme.wd5.myworkdayjobs.com"
+	seedFind(t, state,
+		findSeed{key: "wd:acme:us", url: host + "/careers/job/JR-1001-US/Senior-Engineer-2026", status: posting.Digested},
+		findSeed{key: "wd:acme:uk", url: host + "/careers/job/JR-1001-UK/Senior-Engineer-2026", status: posting.Digested},
+		findSeed{key: "wd:acme:in", url: host + "/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001", status: posting.Digested},
+	)
+	if out := findJSON(t, host+"/en-US/careers/job/Austin-TX/JR-1001-US/Senior-Engineer-2026/apply"); out.Job == nil || out.Job.Key != "wd:acme:us" || out.Ambiguous {
+		t.Errorf("JR-1001-US lookup = %+v, job %+v", out, out.Job)
+	}
+	if out := findJSON(t, host+"/en-GB/careers/job/London-UK/JR-1001-UK/Senior-Engineer-2026/apply"); out.Job == nil || out.Job.Key != "wd:acme:uk" || out.Ambiguous {
+		t.Errorf("JR-1001-UK lookup = %+v, job %+v", out, out.Job)
+	}
+	if out := findJSON(t, host+"/careers/details/Senior-Engineer_JR-1001"); out.Job == nil || out.Job.Key != "wd:acme:in" || out.Ambiguous {
+		t.Errorf("IN-560001 details lookup = %+v, job %+v", out, out.Job)
+	}
+}
+
 // Two ledger rows that fold to the same posting are ambiguous, not the first one.
 func TestJobsFindWorkdayFoldDoesNotGuess(t *testing.T) {
 	_, state := setup(t)
