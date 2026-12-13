@@ -330,13 +330,23 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(imp["stored"] as? [String], ["email"])
         XCTAssertTrue(ContactsMarker.exists(in: dir))
 
-        // 3. When Jarvis is unconfigured, agentReply returns code "unsupported" and jarvis_owns_contacts: false.
+        // 3. When Jarvis is unconfigured, agentReply delegates to `vani contacts` which returns
+        // code "unsupported" and jarvis_owns_contacts: false.
         let unconfiguredDir = try tempDir(self)
+        let unconfiguredState = try tempDir(self)
+        let fakeVani = unconfiguredDir.appendingPathComponent("vani")
+        let script = """
+        #!/bin/sh
+        printf '{"status":"not_run","note":"the check did not run","code":"unsupported","error":"contacts are not available here","jarvis_owns_contacts":false}\n'
+        exit 1
+        """
+        try Data(script.utf8).write(to: fakeVani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeVani.path)
         let unconfiguredStore = BankStore(directory: unconfiguredDir)
         let unconfiguredAgent = ContactsAgent { req in
             guard let data = try? JSONSerialization.data(withJSONObject: req) else { return ["error": "bad"] }
             let r = ContactsOp.agentReply(request: data, storeDir: unconfiguredDir) {
-                DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani"))
+                DraftRunner(vaniBinary: fakeVani, stateDir: unconfiguredState.path, keys: .noKey)
             }
             guard let out = r.reply, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] else {
                 return ["status": "not_run", "note": "the check did not run", "code": "unavailable"]

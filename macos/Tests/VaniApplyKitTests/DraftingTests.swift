@@ -449,7 +449,7 @@ final class DraftingTests: XCTestCase {
         XCTAssertEqual(try DraftSettings.load(from: dir).anthropicAccount, "org500", "a refused save leaves the file alone")
     }
 
-    func testRunJobAutofillDraftAndSuggestForwardJarvisEnvironment() throws {
+    func testRunJobAndDraftDoNotForwardJarvisEnvironment() throws {
         let dir = try tempDir(self)
         let vani = dir.appendingPathComponent("vani")
         let script = """
@@ -459,45 +459,48 @@ final class DraftingTests: XCTestCase {
         try Data(script.utf8).write(to: vani)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vani.path)
 
-        let jarvis = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis", bank: "/opt/jarvis/build/jarvis-bank")
-        let runner = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: jarvis)
+        let runner = DraftRunner(vaniBinary: vani, stateDir: dir.path, keys: .noKey)
 
         for (kind, payload) in [
             (JobKind.autofill, #"{"provider":"claude-code"}"#),
             (JobKind.draft, #"{"question":"Why?"}"#),
             (JobKind.suggest, #"{"fields":[]}"#),
+            (JobKind.resume, #"{"job":{"description":"Build"}}"#),
         ] {
             let data = runner.runJob(kind, input: Data(payload.utf8))
             let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], "kind=\(kind.rawValue)")
-            XCTAssertEqual(obj["bin"] as? String, jarvis.binary, "kind=\(kind.rawValue)")
-            XCTAssertEqual(obj["root"] as? String, jarvis.root, "kind=\(kind.rawValue)")
-            XCTAssertEqual(obj["bank"] as? String, jarvis.bank, "kind=\(kind.rawValue)")
+            XCTAssertEqual(obj["bin"] as? String, "", "kind=\(kind.rawValue)")
+            XCTAssertEqual(obj["root"] as? String, "", "kind=\(kind.rawValue)")
+            XCTAssertEqual(obj["bank"] as? String, "", "kind=\(kind.rawValue)")
         }
-
-        // Resume jobs do not receive Jarvis env vars.
-        let resumeData = runner.runJob(.resume, input: Data(#"{"job":{"description":"Build"}}"#.utf8))
-        let resumeObj = try XCTUnwrap(JSONSerialization.jsonObject(with: resumeData) as? [String: Any])
-        XCTAssertEqual(resumeObj["bin"] as? String, "")
-        XCTAssertEqual(resumeObj["root"] as? String, "")
-        XCTAssertEqual(resumeObj["bank"] as? String, "")
     }
 
-    func testRunDraftForwardsJarvisEnvironmentWhenConfigured() throws {
-        let dir = try tempDir(self)
-        let vani = dir.appendingPathComponent("vani")
-        let script = """
-        #!/bin/sh
-        printf '{"draft":"%s|%s|%s","model":"m","evidence_items":0}\n' "$VANI_JARVIS_BINARY" "$VANI_JARVIS_ROOT" "$VANI_JARVIS_BANK"
-        """
-        try Data(script.utf8).write(to: vani)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vani.path)
+    func testJarvisMigrationCopiesWithStrictPermissionsAndNeverOverwrites() throws {
+        let legacyDir = try tempDir(self)
+        let stateDir = try tempDir(self).appendingPathComponent("state", isDirectory: true)
+        let legacyConfig = Data(#"{"binary":"/opt/jarvis/bin/jarvis","root":"/opt/jarvis"}"#.utf8)
+        try legacyConfig.write(to: legacyDir.appendingPathComponent(JarvisLocation.fileName))
+        ContactsMarker.write(in: legacyDir)
 
-        let req = DraftRequest(question: "Why Acme?", job: .init(company: "Acme", title: "Engineer", description: "Build distributed systems."))
-        let jarvis = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis", bank: "/opt/jarvis/build/jarvis-bank")
-        let withJarvis = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: jarvis).run(req)
-        XCTAssertEqual(withJarvis.draft, "\(jarvis.binary)|\(jarvis.root)|\(jarvis.bank)")
+        JarvisMigration.migrateIfNeeded(from: legacyDir, to: stateDir)
 
-        let withoutJarvis = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: nil).run(req)
-        XCTAssertEqual(withoutJarvis.draft, "||")
+        let fm = FileManager.default
+        let dstConfig = stateDir.appendingPathComponent(JarvisLocation.fileName)
+        let dstMarker = stateDir.appendingPathComponent(ContactsMarker.name)
+        XCTAssertEqual(try Data(contentsOf: dstConfig), legacyConfig)
+        XCTAssertTrue(fm.fileExists(atPath: dstMarker.path))
+
+        let dirPerms = (try fm.attributesOfItem(atPath: stateDir.path)[.posixPermissions] as? NSNumber)?.intValue
+        let cfgPerms = (try fm.attributesOfItem(atPath: dstConfig.path)[.posixPermissions] as? NSNumber)?.intValue
+        let markerPerms = (try fm.attributesOfItem(atPath: dstMarker.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(dirPerms, 0o700)
+        XCTAssertEqual(cfgPerms, 0o600)
+        XCTAssertEqual(markerPerms, 0o600)
+
+        // Existing file in stateDir must never be overwritten by later migration.
+        let updatedLegacy = Data(#"{"binary":"/other/jarvis","root":"/other"}"#.utf8)
+        try updatedLegacy.write(to: legacyDir.appendingPathComponent(JarvisLocation.fileName))
+        JarvisMigration.migrateIfNeeded(from: legacyDir, to: stateDir)
+        XCTAssertEqual(try Data(contentsOf: dstConfig), legacyConfig)
     }
 }

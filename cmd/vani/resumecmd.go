@@ -207,7 +207,7 @@ func (e *env) resumeConfig(ctx context.Context, withModel bool) (resumeWiring, e
 	if err != nil {
 		return resumeWiring{}, coded(codeConfig, "resume: %v", err)
 	}
-	jarvisValues, err := loadJarvisContactMap(ctx)
+	jarvisValues, err := loadJarvisContactMap(ctx, e.stateDir)
 	if err != nil {
 		return resumeWiring{}, coded(jarvisio.CodeUnavailable, "resume: %v", err)
 	}

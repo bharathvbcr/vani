@@ -32,7 +32,27 @@ type catalog interface {
 	Put(ctx context.Context, key, text string) error
 }
 
-var openCatalog = func() catalog { return jarvisFromEnv() }
+// openCatalog is a test seam; when non-nil, resolveCatalogFor uses it instead
+// of the authoritative resolveJarvis loader.
+var openCatalog func() catalog
+
+func resolveCatalogFor(stateDir string) (catalog, bool, error) {
+	if openCatalog != nil {
+		cat := openCatalog()
+		if cat == nil {
+			return nil, false, nil
+		}
+		return cat, true, nil
+	}
+	c, configured, err := resolveJarvis(stateDir)
+	if err != nil {
+		return nil, true, err
+	}
+	if !configured {
+		return nil, false, nil
+	}
+	return c, true, nil
+}
 
 // contactModels builds the decision route and the Claude asker. Tests replace it.
 // A nil return with a nil error means that step cannot be asked.
@@ -71,12 +91,28 @@ type contactChoice struct {
 	Note   string `json:"note,omitempty"`
 }
 
-func jarvisFromEnv() jarvisio.Client {
-	return jarvisio.Client{
-		Binary:  os.Getenv("VANI_JARVIS_BINARY"),
-		Root:    os.Getenv("VANI_JARVIS_ROOT"),
-		Bank:    os.Getenv("VANI_JARVIS_BANK"),
-		Timeout: 8 * time.Second,
+func contactsUnsupportedReply() map[string]any {
+	return map[string]any{
+		"status":               "not_run",
+		"note":                 contacts.NotRunNote,
+		"code":                 "unsupported",
+		"error":                "contacts are not available here",
+		"jarvis_owns_contacts": false,
+	}
+}
+
+func contactsUnavailableReply(err error) map[string]any {
+	msg := contacts.NotRunNote
+	var je *jarvisio.Error
+	if errors.As(err, &je) && je.Message != "" {
+		msg = je.Message
+	}
+	return map[string]any{
+		"status":               "not_run",
+		"note":                 contacts.NotRunNote,
+		"code":                 jarvisio.CodeUnavailable,
+		"error":                msg,
+		"jarvis_owns_contacts": true,
 	}
 }
 
@@ -98,11 +134,29 @@ func (e *env) cmdContacts(args []string) error {
 	if err := dec.Decode(&req); err != nil || dec.More() {
 		return e.writeReply(codeReply("the request is not a contacts request", jarvisio.CodeBadRequest), errAlreadyReported)
 	}
+	switch req.Op {
+	case "put", "list", "get", "import", "choose":
+	default:
+		return e.writeReply(codeReply("unknown contacts op", jarvisio.CodeBadRequest), errAlreadyReported)
+	}
+	cat, configured, jerr := resolveCatalogFor(e.stateDir)
+	if !configured {
+		if req.Op == "choose" {
+			return e.writeReply(contactsUnsupportedReply(), nil)
+		}
+		return e.writeReply(contactsUnsupportedReply(), errAlreadyReported)
+	}
+	if jerr != nil {
+		if req.Op == "choose" {
+			return e.writeReply(contactsUnavailableReply(jerr), nil)
+		}
+		return e.writeReply(contactsUnavailableReply(jerr), errAlreadyReported)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	switch req.Op {
 	case "put":
-		err := openCatalog().Put(ctx, req.Key, req.Text)
+		err := cat.Put(ctx, req.Key, req.Text)
 		if err != nil {
 			body, code := failReply(err)
 			return e.writeReply(body, contactsReported(code))
@@ -111,7 +165,7 @@ func (e *env) cmdContacts(args []string) error {
 			Stored bool `json:"stored"`
 		}{true}, nil)
 	case "list":
-		keys, err := openCatalog().List(ctx)
+		keys, err := cat.List(ctx)
 		if err != nil {
 			body, code := failReply(err)
 			return e.writeReply(body, contactsReported(code))
@@ -120,7 +174,7 @@ func (e *env) cmdContacts(args []string) error {
 			Keys []string `json:"keys"`
 		}{keys}, nil)
 	case "get":
-		text, err := openCatalog().Get(ctx, req.Key)
+		text, err := cat.Get(ctx, req.Key)
 		if err != nil {
 			body, code := failReply(err)
 			return e.writeReply(body, contactsReported(code))
@@ -130,20 +184,19 @@ func (e *env) cmdContacts(args []string) error {
 			Text string `json:"text"`
 		}{req.Key, text}, nil)
 	case "import":
-		return e.writeReply(e.importContacts(ctx, req.Items), nil)
+		return e.writeReply(e.importContacts(ctx, cat, req.Items), nil)
 	case "choose":
-		res := e.chooseContact(ctx, contacts.Field{Label: req.Label, Kind: req.Kind})
+		res := e.chooseContact(ctx, cat, contacts.Field{Label: req.Label, Kind: req.Kind})
 		return e.writeReply(contactChoice{Status: string(res.Status), Key: res.Key, Text: res.Text, Review: res.Review, Detail: res.Detail, Note: res.Note}, nil)
 	default:
 		return e.writeReply(codeReply("unknown contacts op", jarvisio.CodeBadRequest), errAlreadyReported)
 	}
 }
 
-func (e *env) importContacts(ctx context.Context, items []contactItem) any {
+func (e *env) importContacts(ctx context.Context, cat catalog, items []contactItem) any {
 	if len(items) > len(contacts.Keys) {
 		return codeReply("too many contact values", jarvisio.CodeBadRequest)
 	}
-	cat := openCatalog()
 	stored := []string{}
 	type fail struct {
 		Key   string `json:"key"`
@@ -175,14 +228,16 @@ func (e *env) importContacts(ctx context.Context, items []contactItem) any {
 		}
 		stored = append(stored, item.Key)
 	}
+	if len(stored) > 0 && len(failed) == 0 {
+		writeContactsCopiedMarker(e.stateDir)
+	}
 	return struct {
 		Stored []string `json:"stored"`
 		Failed []fail   `json:"failed,omitempty"`
 	}{stored, failed}
 }
 
-func (e *env) chooseContact(ctx context.Context, f contacts.Field) contacts.Result {
-	cat := openCatalog()
+func (e *env) chooseContact(ctx context.Context, cat catalog, f contacts.Field) contacts.Result {
 	var cfg config.Config
 	if e.configPath != "" {
 		if loaded, err := e.loadConfig(); err == nil {
@@ -260,7 +315,11 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 		return nil, nil, err
 	}
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
-	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	cat, _, err := resolveCatalogFor(e.stateDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, cat)
 	if err != nil {
 		return nil, nil, err
 	}

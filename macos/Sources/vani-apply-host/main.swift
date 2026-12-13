@@ -109,7 +109,9 @@ while true {
     lastActivity.lock(); lastRequest = Date(); busy = true; lastActivity.unlock()
 
     output.write(NativeMessaging.replyFrame(forRequest: request) { obj in
-        let contacts: ContactsRunning? = JarvisLocation.load(from: store.directory).map { ContactsClient(runner: drafter, jarvis: $0) }
+        let stateURL = URL(fileURLWithPath: drafter.stateDir ?? VaniProcess.defaultStateDir, isDirectory: true)
+        JarvisMigration.migrateIfNeeded(from: store.directory, to: stateURL)
+        let contacts: ContactsRunning = ContactsClient(runner: drafter)
         return NativeProtocol.handle(obj, store: store, source: .chrome, drafter: drafter, agent: XPCAgentClient(), jobs: jobs,
                                      openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts)
     })

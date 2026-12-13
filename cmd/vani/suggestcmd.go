@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
@@ -94,8 +95,15 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	cat, _, err := resolveCatalogFor(e.stateDir)
 	if err != nil {
+		return nil, jarvisio.CodeUnavailable, fmt.Errorf("suggest: %w", err)
+	}
+	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, cat)
+	if err != nil {
+		if jarvisio.Unavailable(err) || jarvisio.BankMissing(err) {
+			return nil, jarvisio.CodeUnavailable, fmt.Errorf("suggest: %w", err)
+		}
 		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
 	}
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
@@ -169,8 +177,11 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 	ident := w.ownerIdent
 	if ident == nil {
-		var err error
-		ident, err = loadOwnerIdentity(context.Background(), w.cfg, w.stateDir, openCatalog())
+		cat, _, err := resolveCatalogFor(w.stateDir)
+		if err != nil {
+			return nil, fmt.Errorf("suggest: %w", err)
+		}
+		ident, err = loadOwnerIdentity(context.Background(), w.cfg, w.stateDir, cat)
 		if err != nil {
 			return nil, fmt.Errorf("suggest: %w", err)
 		}

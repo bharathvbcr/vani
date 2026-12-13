@@ -37,11 +37,37 @@ var ErrAppPairMismatch = errors.New("config: the Mac app uses another config or 
 // directory.
 var ErrRelativePath = errors.New("config: relative path in environment")
 
+// AppGroupApplyDir is the Mac app's shared App Group apply folder under home,
+// where draft-settings.json and legacy jarvis.json / contacts-copied live.
+func AppGroupApplyDir(home string) string {
+	return filepath.Join(home, "Library", "Group Containers", appGroup, "apply")
+}
+
 // AppSettingsPath is the Mac app's settings file under home. Its vaniConfig
 // and vaniStateDir (DraftSettings.swift) name the config and state dir the app
 // runs vani on; empty means the platform default.
 func AppSettingsPath(home string) string {
-	return filepath.Join(home, "Library", "Group Containers", appGroup, "apply", "draft-settings.json")
+	return filepath.Join(AppGroupApplyDir(home), "draft-settings.json")
+}
+
+// AppStateDirMatches reports whether stateDir is the macOS default state dir
+// for home or the vaniStateDir configured in the Mac app's draft-settings.json.
+// Used to scope one-time migration from the App Group folder so isolated test
+// temp dirs are never polluted by a user's live App Group files.
+func AppStateDirMatches(home, stateDir string) bool {
+	if home == "" || stateDir == "" {
+		return false
+	}
+	clean := filepath.Clean(stateDir)
+	_, defState := pathsFor("darwin", func(string) string { return "" }, home)
+	if clean == filepath.Clean(defState) {
+		return true
+	}
+	app, err := readAppSettings(AppSettingsPath(home))
+	if err != nil || app.StateDir == "" {
+		return false
+	}
+	return clean == filepath.Clean(app.StateDir)
 }
 
 // Resolved is where this process keeps its config and state, and why.

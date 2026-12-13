@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -29,10 +28,10 @@ type ownerIdentity struct {
 
 // loadOwnerIdentity collects owner terms from track.LoadWords,
 // cover.LetterheadLinesStrict, and Jarvis catalog values when Jarvis is
-// installed. A missing track.WordsFile, unconfigured letterhead, or absent
-// Jarvis installation is not an error; unreadable/malformed configured
-// letterhead, corrupt/oversized track.WordsFile, or Jarvis read failures
-// return an error so callers can refuse or fail closed.
+// configured. A missing track.WordsFile, unconfigured letterhead, or absent
+// Jarvis configuration is not an error; unreadable/malformed configured
+// letterhead, corrupt/oversized track.WordsFile, broken Jarvis config, or
+// Jarvis read failures return an error so callers fail closed.
 func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, cat contacts.Store) (*ownerIdentity, error) {
 	words, err := track.LoadWords(track.Dir(cfg, stateDir))
 	if err != nil {
@@ -45,6 +44,15 @@ func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, 
 	var terms []string
 	terms = append(terms, words.OwnerTerms()...)
 	terms = append(terms, letterhead...)
+	if cat == nil {
+		client, configured, err := resolveJarvis(stateDir)
+		if err != nil {
+			return nil, fmt.Errorf("owner identity: %w", err)
+		}
+		if configured {
+			cat = client
+		}
+	}
 	if cat != nil {
 		jterms, err := loadJarvisIdentityValues(ctx, cat)
 		if err != nil {
@@ -58,26 +66,6 @@ func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, 
 	}, nil
 }
 
-// jarvisNotInstalled reports that Jarvis is not configured or its executable/bank
-// is absent, so there are no stored Jarvis values that could be omitted.
-func jarvisNotInstalled(err error) bool {
-	if jarvisio.BankMissing(err) {
-		return true
-	}
-	var je *jarvisio.Error
-	if !errors.As(err, &je) || je.Code != jarvisio.CodeUnavailable {
-		return false
-	}
-	switch je.Message {
-	case "jarvis serve is not configured",
-		"jarvis binary and root must be absolute paths",
-		"jarvis executable is missing":
-		return true
-	default:
-		return false
-	}
-}
-
 func loadJarvisIdentityValues(ctx context.Context, cat contacts.Store) ([]string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -86,9 +74,6 @@ func loadJarvisIdentityValues(ctx context.Context, cat contacts.Store) ([]string
 	defer cancel()
 	keys, err := cat.List(jctx)
 	if err != nil {
-		if jarvisNotInstalled(err) {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("owner identity: jarvis list failed: %w", err)
 	}
 	values := map[string]string{}

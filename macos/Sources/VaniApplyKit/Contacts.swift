@@ -66,6 +66,60 @@ public enum ContactsMarker {
     }
 }
 
+/// One-time migration of legacy `jarvis.json` and `contacts-copied` from the
+/// macOS App Group directory into Vani's Go CLI `stateDir`. Preserves strict
+/// permissions (`0o700` directory, `0o600` files), never overwrites existing
+/// files in `stateDir`, and never logs contact values or sensitive paths.
+public enum JarvisMigration {
+    private static let maxBytes = 8192
+
+    public static func migrateIfNeeded(from storeDir: URL, to stateDir: URL) {
+        guard storeDir.standardizedFileURL.path != stateDir.standardizedFileURL.path else { return }
+        let fm = FileManager.default
+        for name in [JarvisLocation.fileName, ContactsMarker.name] {
+            let dst = stateDir.appendingPathComponent(name)
+            if fm.fileExists(atPath: dst.path) { continue }
+            let src = storeDir.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: src.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+            guard let data = try? Data(contentsOf: src), data.count <= maxBytes + 1 else { continue }
+            try? fm.createDirectory(at: stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stateDir.path)
+            writePrivateAtomically(data, to: dst)
+        }
+    }
+
+    private static func writePrivateAtomically(_ data: Data, to target: URL) {
+        let dir = target.deletingLastPathComponent()
+        let tmp = dir.appendingPathComponent(".\(target.lastPathComponent).tmp-\(UUID().uuidString)")
+        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return }
+        var ok = true
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let n = write(fd, base.advanced(by: written), raw.count - written)
+                if n <= 0 { ok = false; break }
+                written += n
+            }
+        }
+        if ok {
+            if fcntl(fd, F_FULLFSYNC) != 0 { _ = fsync(fd) }
+        }
+        if close(fd) != 0 { ok = false }
+        guard ok, rename(tmp.path, target.path) == 0 else {
+            unlink(tmp.path)
+            return
+        }
+        let dirFd = open(dir.path, O_RDONLY | O_CLOEXEC)
+        if dirFd >= 0 {
+            if fcntl(dirFd, F_FULLFSYNC) != 0 { _ = fsync(dirFd) }
+            close(dirFd)
+        }
+    }
+}
+
 extension Bank {
     /// Answer-bank keys the contact catalog used to live under.
     public static let contactAnswerKeys: Set<String> = [
@@ -85,27 +139,17 @@ public protocol ContactsRunning: Sendable {
 }
 
 extension DraftRunner {
-    /// One `vani contacts` call. The reply may hold a contact value for the
+    /// One `vani contacts` call. Jarvis discovery and validation are owned by the
+    /// Go CLI (`vani contacts`). The reply may hold a contact value for the
     /// extension to write; this method does not log it.
-    public func contacts(_ request: [String: Any], jarvis: JarvisLocation) -> [String: Any] {
-        let notRun: [String: Any] = ["status": "not_run", "note": "the check did not run", "code": "unavailable"]
-        guard jarvis.checked != nil else {
-            var out = notRun
-            out["error"] = "jarvis serve is not configured"
-            return out
-        }
+    public func contacts(_ request: [String: Any]) -> [String: Any] {
         let data: Data
         do { data = try JSONSerialization.data(withJSONObject: request) } catch {
             return ["error": "the request is not a contacts request", "code": "E_BAD_REQUEST"]
         }
         let op = request["op"] as? String ?? ""
         let model = op == "choose"
-        var extra = [
-            "VANI_JARVIS_BINARY": jarvis.binary,
-            "VANI_JARVIS_ROOT": jarvis.root,
-            "VANI_NO_KEYCHAIN": "1",
-        ]
-        if !jarvis.bank.isEmpty { extra["VANI_JARVIS_BANK"] = jarvis.bank }
+        let extra = ["VANI_NO_KEYCHAIN": "1"]
         switch invoke(arguments: ["contacts"], input: data, timeout: model ? ContactsOp.chooseTimeout : ContactsOp.shortTimeout,
                       withDecisionKey: model, usesModel: model, extraEnvironment: extra) {
         case let .failure(f):
@@ -120,12 +164,10 @@ extension DraftRunner {
 
 public struct ContactsClient: ContactsRunning {
     public var runner: DraftRunner
-    public var jarvis: JarvisLocation
-    public init(runner: DraftRunner, jarvis: JarvisLocation) {
+    public init(runner: DraftRunner) {
         self.runner = runner
-        self.jarvis = jarvis
     }
-    public func run(_ request: [String: Any]) -> [String: Any] { runner.contacts(request, jarvis: jarvis) }
+    public func run(_ request: [String: Any]) -> [String: Any] { runner.contacts(request) }
 }
 
 /// Validation, timeouts, and agent-side dispatch for the `contacts` XPC op.
@@ -192,19 +234,17 @@ public enum ContactsOp {
         }
     }
 
-    /// The agent's answer to one XPC `contacts` call: validates the payload, loads Jarvis
-    /// from `storeDir`, and runs `ContactsClient` when configured. Unconfigured Jarvis
-    /// answers `code: "unsupported"` so the caller can cache the negative reply.
+    /// The agent's answer to one XPC `contacts` call: validates the payload, migrates
+    /// legacy Jarvis files from `storeDir` into Vani's state directory if needed, and
+    /// delegates Jarvis availability and execution to `vani contacts`.
     public static func agentReply(request data: Data, storeDir: URL, runner: () -> DraftRunner) -> (reply: Data?, error: String?) {
         guard let validated = validatedRequest(from: data) else {
             return (nil, "not a contacts request")
         }
-        let replyObject: [String: Any]
-        if let jarvis = JarvisLocation.load(from: storeDir) {
-            replyObject = ContactsClient(runner: runner(), jarvis: jarvis).run(validated)
-        } else {
-            replyObject = unsupportedReply
-        }
+        let r = runner()
+        let stateURL = URL(fileURLWithPath: r.stateDir ?? VaniProcess.defaultStateDir, isDirectory: true)
+        JarvisMigration.migrateIfNeeded(from: storeDir, to: stateURL)
+        let replyObject = ContactsClient(runner: r).run(validated)
         guard let out = try? JSONSerialization.data(withJSONObject: replyObject) else {
             return (nil, "the reply could not be encoded")
         }

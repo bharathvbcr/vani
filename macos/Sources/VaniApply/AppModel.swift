@@ -801,7 +801,9 @@ final class AppModel {
 
     func exportData() -> Data? {
         do {
-            let exported = (store != nil && ContactsMarker.exists(in: store!.directory)) ? snapshot.bank.omittingContactAnswers() : snapshot.bank
+            let stateURL = URL(fileURLWithPath: draftSettings.vaniStateDir.isEmpty ? VaniProcess.defaultStateDir : draftSettings.vaniStateDir, isDirectory: true)
+            let contactsCopied = (store != nil && ContactsMarker.exists(in: store!.directory)) || ContactsMarker.exists(in: stateURL)
+            let exported = contactsCopied ? snapshot.bank.omittingContactAnswers() : snapshot.bank
             let data = try Editing.exportData(exported)
             if let store {
                 let entry = ActivityEntry(source: .app, event: .export, counts: ["answers": exported.answers.count])

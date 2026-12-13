@@ -272,7 +272,7 @@ func (w *wired) jarvisOwnerStrings(ctx context.Context) ([]string, error) {
 	if out, ok := w.cachedJarvisStrings(); ok { // another caller read it while this one waited
 		return out, nil
 	}
-	values, err := loadJarvisContactMap(ctx)
+	values, err := loadJarvisContactMap(ctx, w.stateDir)
 	if err != nil {
 		return nil, err // not cached: the next caller retries, failing closed again if Jarvis is still down
 	}

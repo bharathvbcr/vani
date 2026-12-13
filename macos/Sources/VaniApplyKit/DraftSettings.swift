@@ -189,24 +189,26 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     public func runner(vaniBinary: URL,
                        keys: DraftRunner.KeySource = .anthropicAccount(AnthropicAccount.locate()),
                        keychainTimeout: TimeInterval = DraftRunner.keychainTimeout,
-                       decisionKey: KeyLookup? = nil,
-                       jarvis: JarvisLocation? = nil) -> DraftRunner {
+                       decisionKey: KeyLookup? = nil) -> DraftRunner {
         DraftRunner(vaniBinary: vaniBinary,
                     configPath: vaniConfig.isEmpty ? nil : vaniConfig,
                     stateDir: vaniStateDir.isEmpty ? nil : vaniStateDir,
                     keys: keys,
                     account: anthropicAccount.isEmpty ? nil : anthropicAccount,
                     keychainTimeout: keychainTimeout,
-                    decisionKey: decisionKey,
-                    jarvis: jarvis)
+                    decisionKey: decisionKey)
     }
 
     /// The runner for the settings saved in `directory`. When the file is present but unreadable
     /// the runner refuses every launch with code "settings" and the reason.
     public static func runner(loadingFrom directory: URL, vaniBinary: URL,
                               keys: DraftRunner.KeySource = .anthropicAccount(AnthropicAccount.locate())) -> DraftRunner {
-        let jarvis = JarvisLocation.load(from: directory)
-        do { return try load(from: directory).runner(vaniBinary: vaniBinary, keys: keys, jarvis: jarvis) } catch let e as LoadError {
+        do {
+            let s = try load(from: directory)
+            let stateURL = URL(fileURLWithPath: s.vaniStateDir.isEmpty ? VaniProcess.defaultStateDir : s.vaniStateDir, isDirectory: true)
+            JarvisMigration.migrateIfNeeded(from: directory, to: stateURL)
+            return s.runner(vaniBinary: vaniBinary, keys: keys)
+        } catch let e as LoadError {
             return DraftRunner(vaniBinary: vaniBinary, keys: keys, refusal: e.reply)
         } catch {
             return DraftRunner(vaniBinary: vaniBinary, keys: keys, refusal: .failure(LoadError.code, String(describing: error)))

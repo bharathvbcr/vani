@@ -347,11 +347,23 @@ func TestOwnerIdentityFailsClosedOnJarvisAndLetterheadErrors(t *testing.T) {
 	cfg := config.Default()
 	stateDir := t.TempDir()
 
-	// Missing Jarvis executable is not an error (Jarvis not installed).
+	// Absent Jarvis (nil catalog and no Jarvis config/marker in stateDir) is not an error.
+	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, nil); err != nil {
+		t.Fatalf("absent jarvis should not fail: %v", err)
+	}
+
+	// Missing Jarvis executable when Jarvis is configured must fail closed.
 	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, &failingGetCatalog{
 		listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis executable is missing"},
-	}); err != nil {
-		t.Fatalf("missing jarvis executable should not fail: %v", err)
+	}); err == nil {
+		t.Fatal("missing jarvis executable should fail closed")
+	}
+
+	// Missing Jarvis bank when Jarvis is configured must fail closed.
+	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, &failingGetCatalog{
+		listErr: &jarvisio.Error{Code: jarvisio.CodeJarvis, Message: "inputs read failed: bank executable is missing"},
+	}); err == nil {
+		t.Fatal("missing jarvis bank should fail closed")
 	}
 
 	// Jarvis serve timeout / did-not-answer must fail closed.

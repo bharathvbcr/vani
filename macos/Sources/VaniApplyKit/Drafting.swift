@@ -373,8 +373,6 @@ public struct DraftRunner: Sendable {
     /// The account to pass as --account; nil or empty lets the launcher pick.
     public let account: String?
     public let workspace: String?
-    /// Jarvis contact store location, forwarded to `vani autofill` for PII containment when configured.
-    public let jarvis: JarvisLocation?
     let key: KeyLookup
     let decisionKey: KeyLookup
     /// The Google AI Studio key, read when the config's llm.provider is gemini.
@@ -408,7 +406,6 @@ public struct DraftRunner: Sendable {
                 decisionKey: KeyLookup? = nil,
                 aiStudioKey: @escaping KeyLookup = { try Keychain.genericPassword(service: Keychain.geminiService) },
                 adzunaKey: @escaping KeyLookup = { try Keychain.genericPassword(service: Keychain.adzunaService) },
-                jarvis: JarvisLocation? = nil,
                 refusal: DraftReply? = nil) {
         self.refusal = refusal
         self.vaniBinary = vaniBinary
@@ -417,7 +414,6 @@ public struct DraftRunner: Sendable {
         self.keys = keys
         self.account = account
         self.workspace = workspace
-        self.jarvis = jarvis
         self.timeout = timeout
         self.keychainTimeout = keychainTimeout
         self.key = key
@@ -443,17 +439,6 @@ public struct DraftRunner: Sendable {
         }
     }
 
-    /// Environment variables describing the configured Jarvis installation, or empty when Jarvis is absent.
-    private var jarvisEnvironment: [String: String] {
-        guard let jarvis else { return [:] }
-        var env: [String: String] = [
-            "VANI_JARVIS_BINARY": jarvis.binary,
-            "VANI_JARVIS_ROOT": jarvis.root,
-        ]
-        if !jarvis.bank.isEmpty { env["VANI_JARVIS_BANK"] = jarvis.bank }
-        return env
-    }
-
     /// Run one draft. Never throws: every failure is a reply with a code.
     public func run(_ request: DraftRequest) -> DraftReply {
         if let refusal { return refusal }
@@ -464,7 +449,7 @@ public struct DraftRunner: Sendable {
         do { input = try JSONEncoder().encode(request) } catch {
             return .failure("bad_request", "could not encode the request")
         }
-        switch invoke(arguments: ["draft"], input: input, extraEnvironment: jarvisEnvironment) {
+        switch invoke(arguments: ["draft"], input: input) {
         case let .failure(f):
             return f
         case let .output(out):
@@ -488,16 +473,9 @@ public struct DraftRunner: Sendable {
     public func runJob(_ kind: JobKind, input: Data) -> Data {
         // The keyed resume is not one `vani <kind>`: it is a build and a use (ResumeJob.swift).
         if kind == .resumeJob { return runResumeJob(input: input) }
-        let extra: [String: String]
-        switch kind {
-        case .autofill, .draft, .suggest:
-            extra = jarvisEnvironment
-        case .resume, .resumeJob:
-            extra = [:]
-        }
         let failure: DraftReply
         switch invoke(arguments: [kind.rawValue], input: input, timeout: kind == .draft ? timeout : kind.timeout, withDecisionKey: kind == .suggest,
-                      usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes, extraEnvironment: extra) {
+                      usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes) {
         case let .failure(f):
             failure = f
         case let .output(out):

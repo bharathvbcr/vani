@@ -109,7 +109,7 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 	// The CLI bounds itself at the configured timeout; this bounds the whole run.
 	ctx, stop := context.WithTimeout(ctx, time.Duration(cfg.Autofill.EffectiveTimeoutSeconds()+30)*time.Second)
 	defer stop()
-	jarvisValues, err := loadJarvisContactMap(ctx)
+	jarvisValues, err := loadJarvisContactMap(ctx, e.stateDir)
 	if err != nil {
 		return autofillReply{Provider: name}, jarvisio.CodeUnavailable, fmt.Errorf("autofill: %w", err)
 	}

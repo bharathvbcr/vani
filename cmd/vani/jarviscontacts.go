@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -28,32 +27,32 @@ const (
 // job past its ceiling. Tests replace it.
 var autofillJarvisTimeout = 15 * time.Second
 
-// autofillJarvisStore returns the Jarvis contact store when any VANI_JARVIS_*
-// environment variable is set. Tests replace it with a fake store.
-var autofillJarvisStore = func() (contacts.Store, bool) {
-	bin := os.Getenv("VANI_JARVIS_BINARY")
-	root := os.Getenv("VANI_JARVIS_ROOT")
-	bank := os.Getenv("VANI_JARVIS_BANK")
-	if bin == "" && root == "" && bank == "" {
-		return nil, false
-	}
-	return jarvisio.Client{
-		Binary:  bin,
-		Root:    root,
-		Bank:    bank,
-		Timeout: 8 * time.Second,
-	}, true
-}
+// autofillJarvisStore is a test seam; when non-nil, loadJarvisContactMap uses
+// it instead of the authoritative resolveJarvis loader.
+var autofillJarvisStore func() (contacts.Store, bool)
 
 // loadJarvisContactMap reads stored Jarvis contact values for local PII
-// containment and scrubbing when Jarvis is configured. Returns (nil, nil) when
-// Jarvis is not configured. Fails closed on any List or Get error other than a
-// missing key (jarvisio.NotStored). Contact values are never logged or included
-// in errors.
-func loadJarvisContactMap(ctx context.Context) (map[string]string, error) {
-	store, configured := autofillJarvisStore()
-	if !configured || store == nil {
-		return nil, nil
+// containment and scrubbing using the authoritative Jarvis loader. Returns
+// (nil, nil) when Jarvis is not configured. Fails closed on any configuration,
+// validation, List, or Get error other than a missing key (jarvisio.NotStored).
+// Contact values are never logged or included in errors.
+func loadJarvisContactMap(ctx context.Context, stateDir string) (map[string]string, error) {
+	var store contacts.Store
+	if autofillJarvisStore != nil {
+		var configured bool
+		store, configured = autofillJarvisStore()
+		if !configured || store == nil {
+			return nil, nil
+		}
+	} else {
+		client, configured, err := resolveJarvis(stateDir)
+		if err != nil {
+			return nil, fmt.Errorf("jarvis contacts unavailable: %w", err)
+		}
+		if !configured {
+			return nil, nil
+		}
+		store = client
 	}
 	jctx, cancel := context.WithTimeout(ctx, autofillJarvisTimeout)
 	defer cancel()
@@ -77,8 +76,8 @@ func loadJarvisContactMap(ctx context.Context) (map[string]string, error) {
 
 // loadJarvisContacts reads stored Jarvis contact values as autofill answers
 // for local PII containment (loadJarvisContactMap); caller prefixes the error.
-func loadJarvisContacts(ctx context.Context, caller string) ([]autofill.Answer, error) {
-	values, err := loadJarvisContactMap(ctx)
+func loadJarvisContacts(ctx context.Context, stateDir, caller string) ([]autofill.Answer, error) {
+	values, err := loadJarvisContactMap(ctx, stateDir)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", caller, err)
 	}
@@ -100,7 +99,7 @@ func combineIdentifyingMatchers(a, b func(string) bool) func(string) bool {
 
 // loadIdentifyingMatcher combines owner identifying words from
 // identifying-words.txt (when present) with Jarvis contact identifying words
-// (when VANI_JARVIS_* is configured). Fails closed with jarvisio.CodeUnavailable
+// (when Jarvis is configured). Fails closed with jarvisio.CodeUnavailable
 // when Jarvis is configured and unreadable, and with codeConfig when
 // identifying-words.txt is unreadable.
 func (e *env) loadIdentifyingMatcher(ctx context.Context, cfg config.Config, caller string) (func(string) bool, string, error) {
@@ -108,7 +107,7 @@ func (e *env) loadIdentifyingMatcher(ctx context.Context, cfg config.Config, cal
 	if err != nil {
 		return nil, codeConfig, fmt.Errorf("%s: %w", caller, err)
 	}
-	jarvisValues, err := loadJarvisContactMap(ctx)
+	jarvisValues, err := loadJarvisContactMap(ctx, e.stateDir)
 	if err != nil {
 		return nil, jarvisio.CodeUnavailable, fmt.Errorf("%s: %w", caller, err)
 	}

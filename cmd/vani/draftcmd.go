@@ -124,7 +124,7 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	jarvisValues, err := loadJarvisContactMap(ctx)
+	jarvisValues, err := loadJarvisContactMap(ctx, e.stateDir)
 	if err != nil {
 		return draft.Result{}, jarvisio.CodeUnavailable, fmt.Errorf("draft: %w", err)
 	}

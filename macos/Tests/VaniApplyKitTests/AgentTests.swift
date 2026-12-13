@@ -334,17 +334,29 @@ final class AgentTests: XCTestCase {
         let goodList = try XCTUnwrap(ContactsOp.validatedRequest(from: Data(#"{"op":"list"}"#.utf8)))
         XCTAssertEqual(goodList["op"] as? String, "list")
 
-        // Unconfigured Jarvis returns code "unsupported" without invoking the runner.
+        // Unconfigured Jarvis delegates to `vani contacts`, which answers code "unsupported"
+        // with jarvis_owns_contacts: false.
         let dir = try tempDir(self)
+        let stateDir = try tempDir(self)
+        let fakeVani = dir.appendingPathComponent("vani")
+        let script = """
+        #!/bin/sh
+        printf '{"status":"not_run","note":"the check did not run","code":"unsupported","error":"contacts are not available here","jarvis_owns_contacts":false}\n'
+        exit 1
+        """
+        try Data(script.utf8).write(to: fakeVani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeVani.path)
+
         var runnerCalled = false
         let res = ContactsOp.agentReply(request: Data(#"{"op":"get","key":"email"}"#.utf8), storeDir: dir) {
             runnerCalled = true
-            return DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani"))
+            return DraftRunner(vaniBinary: fakeVani, stateDir: stateDir.path, keys: .noKey)
         }
-        XCTAssertFalse(runnerCalled)
+        XCTAssertTrue(runnerCalled)
         XCTAssertNil(res.error)
         let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(res.reply)) as? [String: Any])
         XCTAssertEqual(obj["code"] as? String, "unsupported")
         XCTAssertEqual(obj["status"] as? String, "not_run")
+        XCTAssertEqual(obj[jarvisOwnsContactsKey] as? Bool, false)
     }
 }
