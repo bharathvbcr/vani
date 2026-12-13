@@ -533,3 +533,56 @@ describe("readJobInfo #content fallback account chrome (selector parity)", () =>
     expect(readJobInfo(doc).description).toContain("accountable delivery of streaming systems");
   });
 });
+
+describe("readJobInfo embedded state and host classification", () => {
+  test("extracts company from __remixContext and __appData even when strings contain '};'", () => {
+    const remix = {
+      state: {
+        loaderData: {
+          "routes/$url_token": {
+            jobPost: {
+              content: "Example code: const x = { a: 1 };",
+              company_name: "RemixCorp",
+            },
+          },
+        },
+      },
+    };
+    const remixDoc = makeDoc([
+      el("div", { class: "job__description" }, "Build scalable distributed systems in Go."),
+      el("script", {}, `window.__remixContext = ${JSON.stringify(remix)};`),
+    ], "Staff Engineer");
+    expect(readJobInfo(remixDoc).company).toBe("RemixCorp");
+
+    const appData = {
+      organization: { name: "Ashby }; Labs" },
+    };
+    const ashbyDoc = makeDoc([
+      el("h1", { class: "ashby-job-posting-heading" }, "ML Engineer"),
+      el("div", { class: "ashby-job-posting-description" }, "Train and evaluate models."),
+      el("script", {}, `window.__appData = ${JSON.stringify(appData)};`),
+    ], "ML Engineer");
+    expect(readJobInfo(ashbyDoc).company).toBe("Ashby }; Labs");
+  });
+
+  test("blocks stale embedded state company fallback after SPA route change", () => {
+    const doc = makeDoc([
+      el("div", { class: "job__description" }, "New route description."),
+      el("script", {}, `window.__appData = ${JSON.stringify({ organization: { name: "StaleOrg" } })};`),
+    ], "New Role");
+    const info = readJobInfo(doc, {
+      href: "https://jobs.ashbyhq.com/neworg/222",
+      loadedHref: "https://jobs.ashbyhq.com/staleorg/111",
+    });
+    expect(info.company).toBe("");
+  });
+
+  test("does not classify spoofed linkedin.com.evil.example as LinkedIn", () => {
+    const doc = makeDoc([
+      el("div", { class: "job__description" }, "Distributed systems engineering role."),
+    ], "Systems Engineer at LegitCo");
+    const info = readJobInfo(doc, { href: "https://linkedin.com.evil.example/jobs/view/123456" });
+    expect(info.title).toBe("Systems Engineer at LegitCo");
+    expect(info.description).toContain("Distributed systems engineering role.");
+  });
+});

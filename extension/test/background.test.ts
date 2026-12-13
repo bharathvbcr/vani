@@ -924,6 +924,14 @@ describe("message checks", () => {
     }
     expect(checkToContent({ type: "resumeNoted", name: "" })).toEqual({ error: "malformed resumeNoted message" });
     expect(checkToContent({ type: "fill", overwrite: "yes" })).toEqual({ error: "malformed fill message" });
+    const urls200 = Array.from({ length: 200 }, (_, i) => `https://www.linkedin.com/jobs/view/${i + 10000}/`);
+    expect(checkToContent({ type: "crawlToVani", saveSearch: false, mode: "page", urls: urls200 })).toEqual({
+      msg: { type: "crawlToVani", saveSearch: false, mode: "page", urls: urls200 } as never,
+    });
+    const urls201 = [...urls200, "https://www.linkedin.com/jobs/view/999999/"];
+    expect(checkToContent({ type: "crawlToVani", saveSearch: false, mode: "page", urls: urls201 })).toEqual({
+      error: "malformed crawlToVani message",
+    });
   });
 
   test("editAnswer accepts key, value array, and optional review flag", () => {
