@@ -203,3 +203,126 @@ func TestRobotsAllows429RetryAndCooldown(t *testing.T) {
 		}
 	})
 }
+
+func TestReadRobotsPolicy(t *testing.T) {
+	t.Run("absent robots.txt allows all and has zero delay", func(t *testing.T) {
+		for _, code := range []int{404, 403} {
+			d := robotsReply(code, "not found")
+			policy, err := ReadRobotsPolicy(context.Background(), d, "x.example.com")
+			if err != nil {
+				t.Fatalf("status %d: err = %v", code, err)
+			}
+			if !policy.Allows("/anything") || !policy.Allows("/secret") {
+				t.Errorf("status %d: expected Allows to be true", code)
+			}
+			if got := policy.CrawlDelay(); got != 0 {
+				t.Errorf("status %d: CrawlDelay() = %s, want 0", code, got)
+			}
+			if got := policy.PaceInterval(2 * time.Second); got != 2*time.Second {
+				t.Errorf("status %d: PaceInterval(2s) = %s, want 2s", code, got)
+			}
+		}
+	})
+
+	t.Run("valid crawl-delay and rules from one read", func(t *testing.T) {
+		d := robotsReply(200, "User-agent: *\nCrawl-delay: 5\nDisallow: /private/\nAllow: /jobs/\n")
+		policy, err := ReadRobotsPolicy(context.Background(), d, "x.example.com")
+		if err != nil {
+			t.Fatalf("ReadRobotsPolicy: %v", err)
+		}
+		if len(d.requests()) != 1 {
+			t.Fatalf("got %d requests, want 1", len(d.requests()))
+		}
+		if !policy.Allows("/jobs/123") || policy.Allows("/private/sitemap.xml") {
+			t.Errorf("Allows(/jobs/123)=%v, Allows(/private/sitemap.xml)=%v", policy.Allows("/jobs/123"), policy.Allows("/private/sitemap.xml"))
+		}
+		if got := policy.CrawlDelay(); got != 5*time.Second {
+			t.Errorf("CrawlDelay() = %s, want 5s", got)
+		}
+		if got := policy.PaceInterval(2 * time.Second); got != 5*time.Second {
+			t.Errorf("PaceInterval(2s) = %s, want 5s", got)
+		}
+		if got := policy.PaceInterval(7 * time.Second); got != 7*time.Second {
+			t.Errorf("PaceInterval(7s) = %s, want 7s", got)
+		}
+	})
+
+	// Ported from #469: a fractional Crawl-delay rounds up to the millisecond,
+	// and a delay below the adapter's own spacing keeps that spacing.
+	t.Run("fractional and below-floor crawl-delay", func(t *testing.T) {
+		for _, c := range []struct {
+			body        string
+			floor, want time.Duration
+		}{
+			{"User-agent: *\nCrawl-delay: 2.5\n", 2 * time.Second, 2500 * time.Millisecond},
+			{"User-agent: *\nCrawl-delay: 0.0001\n", 0, time.Millisecond},
+			{"User-agent: *\nCrawl-delay: 1\n", 2 * time.Second, 2 * time.Second},
+		} {
+			policy, err := ReadRobotsPolicy(context.Background(), robotsReply(200, c.body), "x.example.com")
+			if err != nil {
+				t.Fatalf("%q: %v", c.body, err)
+			}
+			if got := policy.PaceInterval(c.floor); got != c.want {
+				t.Errorf("%q: PaceInterval(%s) = %s, want %s", c.body, c.floor, got, c.want)
+			}
+		}
+	})
+
+	t.Run("crawl-delay at MaxInterval cap is allowed", func(t *testing.T) {
+		d := robotsReply(200, "User-agent: *\nCrawl-delay: 10\n")
+		policy, err := ReadRobotsPolicy(context.Background(), d, "x.example.com")
+		if err != nil {
+			t.Fatalf("ReadRobotsPolicy(10s): %v", err)
+		}
+		if got := policy.CrawlDelay(); got != 10*time.Second {
+			t.Errorf("CrawlDelay() = %s, want 10s", got)
+		}
+	})
+
+	t.Run("named Vani group overrides star crawl-delay", func(t *testing.T) {
+		d := robotsReply(200, "User-agent: *\nCrawl-delay: 20\nDisallow: /\n\nUser-agent: Vani\nCrawl-delay: 4\nAllow: /\n")
+		policy, err := ReadRobotsPolicy(context.Background(), d, "x.example.com")
+		if err != nil {
+			t.Fatalf("ReadRobotsPolicy: %v", err)
+		}
+		if !policy.Allows("/jobs") || policy.CrawlDelay() != 4*time.Second {
+			t.Errorf("Allows=%v CrawlDelay=%s; want true, 4s", policy.Allows("/jobs"), policy.CrawlDelay())
+		}
+	})
+
+	t.Run("crawl-delay over MaxInterval fails closed", func(t *testing.T) {
+		for _, body := range []string{
+			"User-agent: *\nCrawl-delay: 10.1\n",
+			"User-agent: *\nCrawl-delay: 20\n",
+		} {
+			d := robotsReply(200, body)
+			if _, err := ReadRobotsPolicy(context.Background(), d, "x.example.com"); !errors.Is(err, ErrCrawlDelayTooLong) {
+				t.Errorf("ReadRobotsPolicy(%q): err = %v, want ErrCrawlDelayTooLong", body, err)
+			}
+			if ok, err := RobotsAllows(context.Background(), robotsReply(200, body), "x.example.com", "/jobs"); ok || !errors.Is(err, ErrCrawlDelayTooLong) {
+				t.Errorf("RobotsAllows(%q): ok=%v err=%v, want false, ErrCrawlDelayTooLong", body, ok, err)
+			}
+			if got, err := RobotsAllowsPaths(context.Background(), robotsReply(200, body), "x.example.com", "/a", "/b"); got != nil || !errors.Is(err, ErrCrawlDelayTooLong) {
+				t.Errorf("RobotsAllowsPaths(%q): got=%v err=%v, want nil, ErrCrawlDelayTooLong", body, got, err)
+			}
+		}
+	})
+
+	t.Run("malformed crawl-delay fails closed", func(t *testing.T) {
+		for _, body := range []string{
+			"User-agent: *\nCrawl-delay: soon\n",
+			"User-agent: *\nCrawl-delay: -2\n",
+			"User-agent: *\nCrawl-delay: 5s\n",
+		} {
+			if _, err := ReadRobotsPolicy(context.Background(), robotsReply(200, body), "x.example.com"); err == nil {
+				t.Errorf("ReadRobotsPolicy(%q): expected error, got nil", body)
+			}
+			if ok, err := RobotsAllows(context.Background(), robotsReply(200, body), "x.example.com", "/jobs"); ok || err == nil {
+				t.Errorf("RobotsAllows(%q): ok=%v err=%v, want false and error", body, ok, err)
+			}
+			if got, err := RobotsAllowsPaths(context.Background(), robotsReply(200, body), "x.example.com", "/a", "/b"); got != nil || err == nil {
+				t.Errorf("RobotsAllowsPaths(%q): got=%v err=%v, want nil and error", body, got, err)
+			}
+		}
+	})
+}

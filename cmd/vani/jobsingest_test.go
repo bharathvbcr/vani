@@ -772,3 +772,25 @@ func TestIngestPageRobotsCheckFailureIsNotAPass(t *testing.T) {
 		t.Errorf("queued %d, watchlist %+v", out.Queued, watchlistOf(t, cfgPath).Watchlist)
 	}
 }
+
+// A careers page whose host declares a Crawl-delay above Vani's 10s cap is
+// refused at save time with a clear message while still queueing the jobs.
+func TestIngestRefusesAPageBoardWithLongCrawlDelay(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	asked := stubPageRobots(t, false, fmt.Errorf("%w: slow.example.com asks 15s, the cap is 10s; its pages are not fetched", page.ErrCrawlDelayTooLong))
+
+	out, _, _ := ingestCLI(t, 0, ingestPayload(t, "https://slow.example.com/careers", true, ingestJobs("slow.example.com", 4)))
+	if s := out.Search; s.Status != searchInvalid || !strings.Contains(s.Reason, "Crawl-delay") || !strings.Contains(s.Reason, page.MaxInterval.String()) {
+		t.Fatalf("search = %+v, want invalid naming Crawl-delay and %s cap", s, page.MaxInterval)
+	}
+	if len(*asked) != 1 || (*asked)[0] != "slow.example.com/careers" {
+		t.Errorf("robots check asked %v", *asked)
+	}
+	if out.Queued != 4 || spooled(t, stateDir)+len(ledgerRecords(t, stateDir)) == 0 {
+		t.Errorf("the jobs must still be queued: %+v", out)
+	}
+	if len(watchlistOf(t, cfgPath).Watchlist) != 0 {
+		t.Error("a page with Crawl-delay > 10s was saved to the watchlist")
+	}
+}

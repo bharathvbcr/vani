@@ -221,23 +221,24 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return out, nil
 }
 
-// checkRobots reads robots.txt once, paced as a request of the board, for the
-// sitemap and the job pages. A file that cannot be read fails the board
-// (page.RobotsAllowsPaths); a non-429 4xx is no robots.txt and allows.
+// checkRobots reads robots.txt once, paced as a request of the board, enforces
+// its Crawl-delay on pace, and checks the sitemap and job pages. A file that
+// cannot be read or asks a Crawl-delay above page.MaxInterval fails the board
+// (page.ReadRobotsPolicy); a non-429 4xx is no robots.txt and allows.
 func (s *source) checkRobots(ctx context.Context, pace *srcutil.Pacer) error {
 	if err := pace.Wait(ctx); err != nil {
 		return err
 	}
-	paths := []string{sitemapPath, jobPrefix}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, Host, paths...)
+	policy, err := page.ReadRobotsPolicy(ctx, s.d, Host)
 	if err != nil {
 		return err
 	}
-	for i, p := range paths {
-		if !allowed[i] {
+	for _, p := range []string{sitemapPath, jobPrefix} {
+		if !policy.Allows(p) {
 			return fmt.Errorf("robots.txt of %s disallows %s", Host, p)
 		}
 	}
+	pace.Every = policy.PaceInterval(paceEvery)
 	return nil
 }
 
