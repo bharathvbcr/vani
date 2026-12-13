@@ -432,6 +432,49 @@ func (r *jobsResident) refreshView() error {
 // resident's facts store (fileFacts), derived only for records it holds none
 // current for; wholeText (the config's exclusions read descriptions) reads
 // every one of them whole.
+func (r *jobsResident) findViewSnapshot(fresh bool) (findView, error) {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return findView{}, errResidentClosed
+	}
+	if r.ckptTimer != nil {
+		r.armCkptTimerLocked()
+	}
+	now := r.now()
+	v := r.finds
+	switch {
+	case fresh || v == nil || v.gen < r.readGen || now.Before(v.at) || now.Sub(v.at) > findStaleMax:
+		for round := 0; ; round++ {
+			if (fresh || round > 0) && r.refresh != nil {
+				prev := r.refresh
+				r.mu.Unlock()
+				<-prev.done
+				r.mu.Lock()
+			}
+			f := r.startRefresh()
+			r.mu.Unlock()
+			<-f.done
+			if f.err != nil {
+				return findView{}, f.err
+			}
+			r.mu.Lock()
+			if round > 0 || r.closed || r.finds == nil || r.finds.gen >= r.readGen {
+				break
+			}
+		}
+	case now.Sub(v.at) > findRefreshAfter:
+		r.startRefresh()
+	}
+	if r.closed || r.finds == nil {
+		r.mu.Unlock()
+		return findView{}, errResidentClosed
+	}
+	view := *r.finds
+	r.mu.Unlock()
+	return view, nil
+}
+
 func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeText, fresh bool) (findView, jobFindJSON, []ledger.Record, *textFacts, error) {
 	r.mu.Lock()
 	if r.closed {

@@ -85,6 +85,86 @@ func WorkdayPosting(norm string) (string, bool) {
 	return out, true
 }
 
+// WorkdayLegacyPosting computes the pre-#366 Workday posting key (no intermediate
+// ID segments, no job-naming query, keeping path escapes as written):
+// scheme://host/site/job/slug (or scheme://host/recruiting/tenant/site/job/slug
+// on wd{N}.myworkdaysite.com). Twin of applied.ts legacyPostingKey and
+// ResumePageKey.legacyPostingKey; vectors: legacy_posting_cases in
+// extension/test/vectors/joburl.json.
+func WorkdayLegacyPosting(norm string) (string, bool) {
+	base, slug, ok := workdayLegacyParts(norm, false)
+	if !ok {
+		return "", false
+	}
+	return base + "/" + slug, true
+}
+
+// WorkdayLegacyMatchKey computes a canonicalized, percent-decoded comparison key
+// for a Workday posting's legacy key (scheme://host/site/job/decodedSlug) so
+// legacy keys saved with raw escapes (Engineer%2DII) or pre-44a2e9fb Swift
+// percent-decoded paths (Engineer-II) match the same ledger posting(s).
+func WorkdayLegacyMatchKey(norm string) (string, bool) {
+	base, slug, ok := workdayLegacyParts(norm, true)
+	if !ok {
+		return "", false
+	}
+	if decoded, err := url.PathUnescape(slug); err == nil {
+		slug = decoded
+	}
+	return base + "/" + slug, true
+}
+
+func workdayLegacyParts(norm string, canonical bool) (base, slug string, ok bool) {
+	rest, _, _ := strings.Cut(norm, "?")
+	scheme, afterScheme, found := strings.Cut(rest, "://")
+	if !found {
+		return "", "", false
+	}
+	host, p, _ := strings.Cut(afterScheme, "/")
+	name, err := url.Parse(scheme + "://" + host)
+	if err != nil {
+		return "", "", false
+	}
+	shared := sources.WorkdaySiteHost(name.Hostname())
+	if !shared && !strings.HasSuffix(name.Hostname(), ".myworkdayjobs.com") {
+		return "", "", false
+	}
+	var segs []string
+	for _, s := range strings.Split(p, "/") {
+		if s != "" {
+			if canonical {
+				segs = append(segs, canonicalSegment(s))
+			} else {
+				segs = append(segs, s)
+			}
+		}
+	}
+	if len(segs) > 0 && workdayLocale.MatchString(segs[0]) {
+		segs = segs[1:]
+	}
+	site := 1
+	if shared {
+		if len(segs) < 3 || segs[0] != "recruiting" {
+			return "", "", false
+		}
+		site = 3
+	}
+	if len(segs) < site+2 || (segs[site] != "job" && segs[site] != "details") {
+		return "", "", false
+	}
+	posting := segs[site+1:]
+	for i, s := range posting {
+		if strings.EqualFold(s, "apply") {
+			posting = posting[:i]
+			break
+		}
+	}
+	if len(posting) == 0 {
+		return "", "", false
+	}
+	return scheme + "://" + host + "/" + strings.Join(segs[:site], "/") + "/job", posting[len(posting)-1], true
+}
+
 // canonicalSegment decodes the percent-encoded unreserved characters of one
 // escaped path segment (RFC 3986 2.3: ALPHA, DIGIT, "-", ".", "_", "~") and
 // upper-cases the hex of every escape it keeps, so JR%2D1001 and JR-1001 are

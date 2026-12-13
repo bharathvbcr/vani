@@ -78,7 +78,8 @@ public enum BankValidator {
                 postingKey: (a["postingKey"] as? String).flatMap { key in
                     let trimmed = String(key.prefix(2048))
                     return trimmed.isEmpty ? nil : trimmed
-                }
+                },
+                reuseOnly: isTrue(a["reuseOnly"]) ? true : nil
             )
         }
 

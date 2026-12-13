@@ -66,6 +66,10 @@ let drafter = DraftSettings.runner(loadingFrom: store.directory, vaniBinary: van
 // Each is bounded under the extension's own 10 s wait, so a hung vani is a coded
 // error there instead of a host that never answers.
 let jobs = DraftSettings.jobsBackend(loadingFrom: store.directory, vaniBinary: vaniBinary, timeout: 8)
+if let ledger = jobs as? LegacyWorkdayLedgerLookup, !LegacyWorkdayMigration.hasCompleted(in: store.directory) {
+    let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+    _ = try? LegacyWorkdayMigration.run(bankStore: store, resumeStore: resumes, ledger: ledger)
+}
 
 // Fill's similar op runs `vani answers similar` (Tessl embeddings) with the same paths as drafting.
 let similar = DraftSettings.similar(loadingFrom: store.directory, vaniBinary: vaniBinary)

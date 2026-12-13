@@ -201,6 +201,24 @@ public final class BankStore: @unchecked Sendable {
         }
     }
 
+    /// Read and conditionally update the bank under the exclusive lock, writing and bumping
+    /// the revision only when `change` reports `changed == true`.
+    @discardableResult
+    public func updateIfChanged<T>(_ change: (inout Bank) throws -> (changed: Bool, value: T)) throws -> T {
+        try withLock(exclusive: true) {
+            let current = try readUnlocked()
+            var bank = current.bank
+            let (changed, value) = try change(&bank)
+            if changed {
+                let checked = try BankValidator.validate(bank)
+                let next = StoredFile(rev: current.rev + 1, bank: checked.bank)
+                try writeUnlocked(next)
+                mirror(Snapshot(rev: next.rev, bank: next.bank))
+            }
+            return value
+        }
+    }
+
     /// True when a pre-import backup file is present in the store directory.
     public func hasPreImportBackup() -> Bool {
         if case .regular = PathProbe.leaf(preImportBackupURL) { return true }

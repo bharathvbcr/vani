@@ -330,9 +330,10 @@ public enum NativeProtocol {
             let updatedAt = try optional(row, "updatedAt", String.self, row: i) ?? isoNow()
             let review = try optional(row, "review", Bool.self, row: i) ?? false
             let postingKey = (try optional(row, "postingKey", String.self, row: i)).flatMap { $0.isEmpty ? nil : String($0.prefix(2048)) }
+            let reuseOnly = (try optional(row, "reuseOnly", Bool.self, row: i)) == true ? true : nil
             let sens = Classifier.classify(kind: kind, label: ([key] + labels).joined(separator: " "), name: "", autocomplete: "")
             out.append(Answer(key: key, labels: labels, kind: kind, value: value, sensitivity: sens, signatures: signatures,
-                              uses: uses, fills: fills, updatedAt: updatedAt, review: review, postingKey: postingKey))
+                              uses: uses, fills: fills, updatedAt: updatedAt, review: review, postingKey: postingKey, reuseOnly: reuseOnly))
         }
         return out
     }
@@ -423,12 +424,12 @@ public enum NativeProtocol {
                 let e = outcome.bound[0].entry
                 return ["ok": true, "key": key, "name": e.name, "bytes": e.bytes, "sha256": e.sha256, "pickedAt": e.pickedAt]
             case "resumeGet":
-                guard let (e, data) = try resumes.get(key: key) else { return ["found": false] }
+                guard let (e, data) = try resumes.get(key: key), e.reuseOnly != true else { return ["found": false] }
                 var out = described(e)
                 out["pdf"] = data.base64EncodedString()
                 return out
             case "resumeInfo":
-                guard let e = try resumes.info(key: key) else { return ["found": false] }
+                guard let e = try resumes.info(key: key), e.reuseOnly != true else { return ["found": false] }
                 return described(e)
             case "resumeUseRecent":
                 // The extension offered "the resume you chose for another job"; the owner clicked it. Bind that PDF to this
@@ -436,7 +437,7 @@ public enum NativeProtocol {
                 guard let newest = try resumes.catalog().first else { return ["found": false] }
                 guard let (e, data) = try resumes.get(key: newest.key) else { return ["found": false] }
                 var entry = e
-                if newest.key != key {
+                if newest.key != key || e.reuseOnly == true {
                     entry = try ResumeBinding.bind(data: data, name: e.name, keys: [key], resumes: resumes, store: store, source: source).bound[0].entry
                 }
                 var out = described(entry)
@@ -447,12 +448,12 @@ public enum NativeProtocol {
                 guard let openResume else {
                     return ["error": "opening a resume is not available here", "code": "unsupported"]
                 }
-                guard let (e, data) = try resumes.get(key: key) else { return ["found": false] }
+                guard let (e, data) = try resumes.get(key: key), e.reuseOnly != true else { return ["found": false] }
                 let url = try ResumeStore.previewCopy(name: e.name, data: data)
                 guard openResume(url) else { return ["error": "Preview did not open the resume", "code": "io"] }
                 return ["ok": true, "name": e.name, "bytes": e.bytes]
             default: // resumeDelete
-                let removed = try resumes.delete(key: key)
+                let removed = try resumes.delete(key: key, protectReuseOnly: true)
                 if removed { try? store.log(ActivityEntry(source: source, event: .resume, counts: ["removed": 1])) }
                 return ["ok": true, "removed": removed]
             }

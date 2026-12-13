@@ -105,9 +105,28 @@ public struct JobMatch: Codable, Equatable, Sendable {
     /// More than one posting claims the page, so none is offered.
     public var ambiguous: Bool?
     public var job: Ref?
+    /// Set by `vani jobs find --legacy-workday` when the ledger holds exactly one matching Workday requisition.
+    public var postingKey: String?
     public var torn: Bool?
     public var ledger: String?
     public var records: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case url, matches, ambiguous, job, torn, ledger, records
+        case postingKey = "posting_key"
+    }
+
+    public init(url: String, matches: Int, ambiguous: Bool? = nil, job: Ref? = nil,
+                postingKey: String? = nil, torn: Bool? = nil, ledger: String? = nil, records: Int? = nil) {
+        self.url = url
+        self.matches = matches
+        self.ambiguous = ambiguous
+        self.job = job
+        self.postingKey = postingKey
+        self.torn = torn
+        self.ledger = ledger
+        self.records = records
+    }
 
     /// What a browser is told: the job to ask about, or that there is none. The
     /// ledger path and record count stay on this side.
@@ -143,6 +162,28 @@ struct RefusingJobsBackend: JobsBackend {
     func find(url: String) throws -> JobMatch { throw error }
     func markApplied(key: String) throws { throw error }
     func ingest(payload: Data) throws -> Data { throw error }
+}
+
+/// Read-only ledger lookup used by `LegacyWorkdayMigration` to verify whether a pre-#366
+/// Workday legacy key maps to a single requisition in the local job ledger.
+public protocol LegacyWorkdayLedgerLookup: Sendable {
+    func findLegacyWorkday(url: String) throws -> JobMatch
+}
+
+extension JobsClient: LegacyWorkdayLedgerLookup {
+    /// `vani jobs find --json --legacy-workday --url URL`. Uses resident serve when available.
+    public func findLegacyWorkday(url: String) throws -> JobMatch {
+        let args = ["jobs", "find", "--json", "--legacy-workday", "--url", url]
+        guard let serve else { return try call(args) }
+        let name = "vani jobs find"
+        let deadline = Date().addingTimeInterval(timeout)
+        if let answer = try serve.find(args: ["--legacy-workday", "--url", url], timeout: timeout) {
+            return try Self.decode(answer, name: name, maxOutputBytes: Self.maxOutputBytes)
+        }
+        let left = deadline.timeIntervalSinceNow
+        guard left >= Self.findCommandReserve else { throw BankError("\(name) did not finish within \(Int(timeout)) s") }
+        return try command(args, timeout: left)
+    }
 }
 
 extension JobsClient: JobsBackend {

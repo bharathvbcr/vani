@@ -196,3 +196,47 @@ func (ix *linkIndex) matchPage(recs []ledger.Record, torn bool, m map[posting.Ke
 func matchPageURL(snap ledger.Snapshot, m map[posting.Key]marks.Entry, page string) jobFindJSON {
 	return newLinkIndex(snap.Records).matchPage(snap.Records, snap.Torn, m, page)
 }
+
+// matchLegacyWorkday resolves a pre-#366 Workday legacy posting key against
+// every Workday posting in recs, deduplicating by distinct full posting key
+// (joburl.WorkdayPosting). When exactly one distinct full posting key matches,
+// out.PostingKey names it; when two or more match, out.Ambiguous is true and
+// out.PostingKey is empty.
+func matchLegacyWorkday(recs []ledger.Record, torn bool, page string) jobFindJSON {
+	out := jobFindJSON{URL: page, Torn: torn}
+	want, ok := joburl.WorkdayLegacyMatchKey(page)
+	if !ok {
+		return out
+	}
+	fullKeys := map[string]struct{}{}
+	for i := range recs {
+		p := &recs[i].Posting
+		for _, raw := range [2]string{p.URL, p.ApplyURL} {
+			if raw == "" {
+				continue
+			}
+			norm, err := joburl.Normalize(raw)
+			if err != nil {
+				continue
+			}
+			leg, ok := joburl.WorkdayLegacyMatchKey(norm)
+			if !ok || leg != want {
+				continue
+			}
+			if full, ok := joburl.WorkdayPosting(norm); ok {
+				fullKeys[full] = struct{}{}
+			}
+		}
+	}
+	out.Matches = len(fullKeys)
+	switch len(fullKeys) {
+	case 0:
+	case 1:
+		for k := range fullKeys {
+			out.PostingKey = k
+		}
+	default:
+		out.Ambiguous = true
+	}
+	return out
+}

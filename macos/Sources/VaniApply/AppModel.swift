@@ -71,6 +71,13 @@ final class AppModel {
         // Re-read when a browser writes: a stat of bank.json every tick, the read itself (off the
         // main actor) only when that stamp moved.
         if autoStartTimer {
+            if let store = self.store, !LegacyWorkdayMigration.hasCompleted(in: store.directory) {
+                let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+                let ledger = jobsClient
+                Task.detached(priority: .utility) {
+                    _ = try? LegacyWorkdayMigration.run(bankStore: store, resumeStore: resumes, ledger: ledger)
+                }
+            }
             timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
                 Task { @MainActor in await self?.reloadIfChanged() }
             }

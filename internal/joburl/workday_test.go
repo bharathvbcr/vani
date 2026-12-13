@@ -116,6 +116,50 @@ func TestWorkdayPostingSharedVectors(t *testing.T) {
 	}
 }
 
+func TestWorkdayLegacyPostingSharedVectors(t *testing.T) {
+	raw, err := os.ReadFile("../../extension/test/vectors/joburl.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		LegacyCases []struct {
+			In  string  `json:"in"`
+			Out *string `json:"out"`
+		} `json:"legacy_posting_cases"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil || len(v.LegacyCases) < 10 {
+		t.Fatalf("legacy vectors: %d cases, %v", len(v.LegacyCases), err)
+	}
+	for _, c := range v.LegacyCases {
+		norm, err := Normalize(c.In)
+		if c.Out == nil {
+			if err == nil {
+				t.Errorf("Normalize(%q) = %q; want error", c.In, norm)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("Normalize(%q) unexpected error: %v", c.In, err)
+			continue
+		}
+		got := norm
+		if wd, ok := WorkdayLegacyPosting(norm); ok {
+			got = wd
+		}
+		if got != *c.Out {
+			t.Errorf("WorkdayLegacyPosting(Normalize(%q)) = %q; want %q", c.In, got, *c.Out)
+		}
+	}
+}
+
+func TestWorkdayLegacyMatchKeyNormalizesEscapes(t *testing.T) {
+	a, okA := WorkdayLegacyMatchKey("https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR%2D1001/Engineer%2DII/apply")
+	b, okB := WorkdayLegacyMatchKey("https://acme.wd5.myworkdayjobs.com/careers/job/Engineer-II")
+	if !okA || !okB || a != b {
+		t.Fatalf("match keys differ: (%q, %v) vs (%q, %v)", a, okA, b, okB)
+	}
+}
+
 func TestWorkdayPostingLeavesEverythingElseAlone(t *testing.T) {
 	const host = "https://acme.wd5.myworkdayjobs.com"
 	for _, in := range []string{

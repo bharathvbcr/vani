@@ -197,6 +197,16 @@ public enum ResumePageKey {
         return "\(p.base)/\(p.slug)"
     }
 
+    /// True when `raw` matches the pre-#366 Workday legacy posting key format:
+    /// `scheme://host/site/job/<slug>` (or `scheme://host/recruiting/tenant/site/job/<slug>`
+    /// on the shared host) with no intermediate ID segments and no query string.
+    public static func isWorkdayLegacyKey(_ raw: String) -> Bool {
+        guard let page = pageKey(raw) else { return false }
+        guard let p = workdayPosting(page, canonical: false) else { return false }
+        guard p.query.isEmpty, p.posting.count == 1 else { return false }
+        return page == "\(p.base)/\(p.slug)"
+    }
+
     /// A Workday posting page's parts (`base` is scheme://host/site/job), or nil for any other page.
     /// `canonical` applies canonicalSegment to each segment (postingKey); legacyPostingKey passes
     /// false so it reproduces main's key, which kept a segment's escapes as the page wrote them.

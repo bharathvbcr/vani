@@ -31,11 +31,15 @@ public struct Answer: Codable, Equatable, Identifiable, Sendable {
     public var review: Bool
     /// The posting a review answer was saved for. Absent when the page had no posting key.
     public var postingKey: String?
+    /// Set by legacy Workday migration when a legacy key had zero or multiple ledger matches:
+    /// never auto-filled, offered for explicit reuse only.
+    public var reuseOnly: Bool?
 
     public var id: String { key }
 
     public init(key: String, labels: [String], kind: FieldKind, value: [String], sensitivity: Sensitivity,
-                signatures: [String], uses: Int, fills: Int, updatedAt: String, review: Bool, postingKey: String? = nil) {
+                signatures: [String], uses: Int, fills: Int, updatedAt: String, review: Bool, postingKey: String? = nil,
+                reuseOnly: Bool? = nil) {
         self.key = key
         self.labels = labels
         self.kind = kind
@@ -47,6 +51,7 @@ public struct Answer: Codable, Equatable, Identifiable, Sendable {
         self.updatedAt = updatedAt
         self.review = review
         self.postingKey = postingKey
+        self.reuseOnly = reuseOnly
     }
 }
 

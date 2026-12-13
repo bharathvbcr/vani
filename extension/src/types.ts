@@ -89,6 +89,8 @@ export interface Answer {
   review: boolean;      // long free text: filled only as a draft to review
   /** The posting this review answer was saved for. Absent when the page had no posting key. */
   postingKey?: string;
+  /** Set by legacy Workday migration when a legacy key had zero or multiple ledger matches: never auto-filled, explicit reuse only. */
+  reuseOnly?: boolean;
 }
 
 export interface Settings {

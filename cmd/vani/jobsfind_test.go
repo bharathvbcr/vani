@@ -376,3 +376,76 @@ func TestJobsFindTreatsTheURLAsAValue(t *testing.T) {
 	mustCode(t, 2, "jobs", "find", "--url", "-json")
 	mustCode(t, 2, "jobs", "find", "--url=--json")
 }
+
+func TestJobsFindLegacyWorkday(t *testing.T) {
+	_, state := setup(t)
+	const w = "https://acme.wd5.myworkdayjobs.com"
+	seedFind(t, state,
+		// Single requisition for Designer (url + apply_url fold to the same full postingKey).
+		findSeed{
+			key:    "wd:acme:des1",
+			url:    w + "/en-US/careers/job/Austin-TX/JR-1001/Designer",
+			apply:  w + "/en-US/careers/job/Austin-TX/JR-1001/Designer/apply",
+			status: posting.Digested,
+		},
+		// Two distinct requisitions sharing the Engineer legacy key.
+		findSeed{
+			key:    "wd:acme:eng1",
+			url:    w + "/careers/job/JR-2001/Engineer",
+			status: posting.Digested,
+		},
+		findSeed{
+			key:    "wd:acme:eng2",
+			url:    w + "/careers/job/JR-2002/Engineer",
+			status: posting.Digested,
+		},
+		// Percent-encoded slug in ledger, matched by both raw %2D and decoded - legacy keys.
+		findSeed{
+			key:    "wd:acme:esc1",
+			url:    w + "/en-US/careers/job/Austin-TX/JR-3001/Staff%2DEngineer",
+			status: posting.Digested,
+		},
+	)
+
+	legacyFind := func(url string) jobFindJSON {
+		t.Helper()
+		o, _ := mustCode(t, 0, "jobs", "find", "--json", "--legacy-workday", "--url", url)
+		var out jobFindJSON
+		if err := json.Unmarshal([]byte(o), &out); err != nil {
+			t.Fatalf("legacy find reply %q: %v", o, err)
+		}
+		return out
+	}
+
+	// Single match -> returns full posting_key.
+	one := legacyFind(w + "/careers/job/Designer")
+	if one.Matches != 1 || one.Ambiguous || one.PostingKey != w+"/careers/job/JR-1001/Designer" {
+		t.Fatalf("single match: %+v", one)
+	}
+
+	// Multi-match -> ambiguous, empty posting_key.
+	multi := legacyFind(w + "/careers/job/Engineer")
+	if multi.Matches != 2 || !multi.Ambiguous || multi.PostingKey != "" {
+		t.Fatalf("multi match: %+v", multi)
+	}
+
+	// Zero match -> matches 0, not ambiguous, empty posting_key.
+	zero := legacyFind(w + "/careers/job/Nonexistent")
+	if zero.Matches != 0 || zero.Ambiguous || zero.PostingKey != "" {
+		t.Fatalf("zero match: %+v", zero)
+	}
+
+	// Percent-encoded and old-Swift decoded legacy keys both resolve to canonical posting_key.
+	for _, k := range []string{w + "/careers/job/Staff%2DEngineer", w + "/careers/job/Staff-Engineer"} {
+		esc := legacyFind(k)
+		if esc.Matches != 1 || esc.Ambiguous || esc.PostingKey != w+"/careers/job/JR-3001/Staff-Engineer" {
+			t.Fatalf("escaped match %q: %+v", k, esc)
+		}
+	}
+
+	// Non-Workday URL -> 0 matches.
+	nonWD := legacyFind("https://boards.greenhouse.io/acme/jobs/1")
+	if nonWD.Matches != 0 || nonWD.Ambiguous || nonWD.PostingKey != "" {
+		t.Fatalf("non-Workday: %+v", nonWD)
+	}
+}

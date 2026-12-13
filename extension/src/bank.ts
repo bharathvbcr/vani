@@ -518,6 +518,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // A page-filled value is for review on any posting: the page's reading of the person (a resume parser), not this job's essay.
     const long = savedForReview(f, value, ai, page);
     const bound = long && !ai && !page ? (postingKey || prev?.postingKey) : undefined;
+    const keepReuseOnly = bound !== undefined && !postingKey && prev?.reuseOnly === true;
     const next: Answer = {
       key: target,
       labels: addUnique(prev?.labels ?? [], label, MAX_LABELS),
@@ -530,6 +531,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
       updatedAt: now.toISOString(),
       review: long,
       ...(bound ? { postingKey: bound } : {}),
+      ...(keepReuseOnly ? { reuseOnly: true } : {}),
     };
     out.answers[target] = next;
     owners.add(next);
@@ -653,6 +655,7 @@ export function parseBank(json: string): { bank: Bank; droppedSecret: number } {
       updatedAt: typeof a.updatedAt === "string" ? a.updatedAt.slice(0, 40) : new Date(0).toISOString(),
       review: a.review === true,
       ...(typeof a.postingKey === "string" && a.postingKey.length > 0 && a.postingKey.length <= 2048 && !/[\u0000-\u001f]/.test(a.postingKey) ? { postingKey: a.postingKey } : {}),
+      ...(a.reuseOnly === true ? { reuseOnly: true } : {}),
     };
   }
   const bytes = bankBytes(bank);

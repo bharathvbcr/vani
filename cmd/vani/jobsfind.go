@@ -72,7 +72,10 @@ type jobFindJSON struct {
 	// Ambiguous: more than one posting claims the URL, so none is offered.
 	Ambiguous bool    `json:"ambiguous,omitempty"`
 	Job       *jobRef `json:"job,omitempty"`
-	Torn      bool    `json:"torn,omitempty"`
+	// PostingKey is set by --legacy-workday when the ledger holds exactly one
+	// Workday posting matching the queried legacy key.
+	PostingKey string `json:"posting_key,omitempty"`
+	Torn       bool   `json:"torn,omitempty"`
 	// Ledger and Records say which state was searched, so a no-match from the
 	// wrong state folder is not mistaken for "not a tracked job".
 	Ledger  string `json:"ledger"`
@@ -84,6 +87,7 @@ func (e *env) jobsFind(args []string) error {
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout")
 	rawURL := fs.String("url", "", "the page URL (http or https, at most 2048 bytes)")
 	fresh := fs.Bool("fresh", false, "read the ledger as it is now: under jobs serve, refresh the find view before matching, whatever its age (a find run once always does)")
+	legacyWorkday := fs.Bool("legacy-workday", false, "resolve a pre-#366 Workday legacy posting key against ledger Workday postings")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -95,6 +99,20 @@ func (e *env) jobsFind(args []string) error {
 		page, err := joburl.Normalize(*rawURL)
 		if err != nil {
 			return usagef("jobs find: --url: %v", err)
+		}
+		if *legacyWorkday {
+			var v findView
+			if e.resident != nil {
+				v, err = e.resident.findViewSnapshot(*fresh)
+			} else {
+				v, err = e.findViewOnce()
+			}
+			if err != nil {
+				return err
+			}
+			out = matchLegacyWorkday(v.recs, v.torn, page)
+			out.Ledger, out.Records = filepath.Join(e.stateDir, "ledger"), len(v.recs)
+			return nil
 		}
 		m, err := marks.Read(marks.Dir(e.stateDir))
 		if err != nil {
@@ -128,6 +146,8 @@ func (e *env) jobsFind(args []string) error {
 		switch {
 		case out.Job != nil:
 			fmt.Fprintf(e.stdout, "%s: %s at %s (%s)\n", out.Job.Key, out.Job.Title, out.Job.Company, orDash(string(out.Job.Mark)))
+		case out.PostingKey != "":
+			fmt.Fprintf(e.stdout, "%s -> %s\n", out.URL, out.PostingKey)
 		case out.Ambiguous:
 			fmt.Fprintf(e.stdout, "%d postings share %s\n", out.Matches, out.URL)
 		default:
@@ -163,6 +183,18 @@ func newFindView(snap ledger.Snapshot, gen uint64) findView {
 // and a save costs most of a second and about a gigabyte more on a large
 // ledger, which pushed lookups past the extension's limit. The views (list,
 // show, mark...) still save it, and a find only replays the events since.
+func (e *env) findViewOnce() (findView, error) {
+	opts := e.jobsReaderOptions()
+	opts.SaveAfter = 0
+	rd, err := ledger.OpenReader(filepath.Join(e.stateDir, "ledger"), opts)
+	if err != nil {
+		return findView{}, fmt.Errorf("jobs: read the ledger: %w", err)
+	}
+	defer rd.Close()
+	snap := rd.Snapshot()
+	return findView{recs: snap.Records, torn: snap.Torn}, nil
+}
+
 func (e *env) findOnce(page string) (findView, jobFindJSON, []ledger.Record, error) {
 	opts := e.jobsReaderOptions()
 	opts.SaveAfter = 0

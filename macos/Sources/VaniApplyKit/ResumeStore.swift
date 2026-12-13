@@ -35,6 +35,9 @@ public final class ResumeStore: @unchecked Sendable {
         public var bytes: Int
         public var sha256: String
         public var pickedAt: String
+        /// Set by legacy Workday migration when a legacy key had zero or multiple ledger matches:
+        /// kept as a read-only explicit reuse candidate, never auto-matched or deleted by a single requisition.
+        public var reuseOnly: Bool? = nil
     }
 
     /// One saved resume, without its bytes. `key` is the page key and is not shown.
@@ -43,11 +46,13 @@ public final class ResumeStore: @unchecked Sendable {
         public var name: String
         public var bytes: Int
         public var pickedAt: String
-        public init(key: String, name: String, bytes: Int, pickedAt: String) {
+        public var reuseOnly: Bool
+        public init(key: String, name: String, bytes: Int, pickedAt: String, reuseOnly: Bool = false) {
             self.key = key
             self.name = name
             self.bytes = bytes
             self.pickedAt = pickedAt
+            self.reuseOnly = reuseOnly
         }
     }
 
@@ -159,24 +164,25 @@ public final class ResumeStore: @unchecked Sendable {
     /// Every binding, newest first. The bytes stay in the store.
     public func catalog() throws -> [Listed] {
         try withLock(exclusive: false) {
-            try readIndex().entries.map { Listed(key: $0.key, name: $0.value.name, bytes: $0.value.bytes, pickedAt: $0.value.pickedAt) }
+            try readIndex().entries.map {
+                Listed(key: $0.key, name: $0.value.name, bytes: $0.value.bytes, pickedAt: $0.value.pickedAt,
+                       reuseOnly: $0.value.reuseOnly == true)
+            }
                 .sorted { $0.pickedAt == $1.pickedAt ? $0.key < $1.key : $0.pickedAt > $1.pickedAt }
         }
     }
 
-    /// The binding whose key is a URL's posting key, else one of its older keys in the order the extension
-    /// reads them (resume.ts runResume): the posting key before Workday ID segments were kept
-    /// (`ResumePageKey.legacyPostingKey`), then the page key, then the key this app wrote before its normalizer kept
-    /// path escapes (`ResumePageKey.oldSwiftPostingKey`; read only). The first URL that hits wins.
+    /// The binding whose key is a URL's full posting key, else this route's own page key.
+    /// Ambiguous pre-#366 Workday legacy keys (`legacyPostingKey`, `oldSwiftPostingKey`) and
+    /// entries marked `reuseOnly` are never auto-matched. The first URL that hits wins.
     public static func match(urls: [String], listed: [Listed]) -> Listed? {
+        let active = listed.filter { !$0.reuseOnly }
         for raw in urls {
             guard let post = ResumePageKey.postingKey(raw) else { continue }
             var keys = [post]
-            for old in [ResumePageKey.legacyPostingKey(raw), ResumePageKey.pageKey(raw), ResumePageKey.oldSwiftPostingKey(raw)] {
-                if let old, !keys.contains(old) { keys.append(old) }
-            }
+            if let page = ResumePageKey.pageKey(raw), !keys.contains(page) { keys.append(page) }
             for key in keys {
-                if let hit = listed.first(where: { $0.key == key }) { return hit }
+                if let hit = active.first(where: { $0.key == key }) { return hit }
             }
         }
         return nil
@@ -241,15 +247,32 @@ public final class ResumeStore: @unchecked Sendable {
         }
     }
 
-    /// Unbind key. True when something was bound.
+    /// Unbind key. True when something was bound and removed. When `protectReuseOnly` is true,
+    /// an entry quarantined as `reuseOnly` is left untouched and false is returned.
     @discardableResult
-    public func delete(key: String) throws -> Bool {
+    public func delete(key: String, protectReuseOnly: Bool = false) throws -> Bool {
         try withLock(exclusive: true) {
             var index = try readIndex()
-            guard let old = index.entries.removeValue(forKey: key) else { return false }
+            guard let existing = index.entries[key] else { return false }
+            if protectReuseOnly && existing.reuseOnly == true { return false }
+            index.entries.removeValue(forKey: key)
             try writeIndex(index)
-            removeIfUnused(old.file, index)
+            removeIfUnused(existing.file, index)
             return true
+        }
+    }
+
+    /// Atomically inspect and conditionally mutate the resume index under the exclusive advisory lock.
+    /// Writes `index.json` only when `body` reports `changed == true`.
+    @discardableResult
+    public func mutateIndex<T>(_ body: (inout [String: Entry]) throws -> (changed: Bool, value: T)) throws -> T {
+        try withLock(exclusive: true) {
+            var index = try readIndex()
+            let (changed, value) = try body(&index.entries)
+            if changed {
+                try writeIndex(index)
+            }
+            return value
         }
     }
 
