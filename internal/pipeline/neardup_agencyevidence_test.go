@@ -104,10 +104,10 @@ func TestAtsBoardWorkdayIncludesTheSite(t *testing.T) {
 		e.rec.Posting.URL = "https://acme.wd5.myworkdayjobs.com/" + site + "/job/Austin-TX/Engineer_R999"
 		return e
 	}
-	if !newAgencyEvidenceCheck(board).matches(mkEmp("External")) {
+	if !newAgencyEvidenceCheck(board).matches(mkEmp("External"), true) {
 		t.Error("a link to acme/External is not evidence for an acme/External posting")
 	}
-	if newAgencyEvidenceCheck(board).matches(mkEmp("Students")) {
+	if newAgencyEvidenceCheck(board).matches(mkEmp("Students"), true) {
 		t.Error("a link to acme/External counted as evidence for an acme/Students posting")
 	}
 }
@@ -178,7 +178,7 @@ func TestAgencyMatchesEvidencePassStopsAtTheDeadline(t *testing.T) {
 		t.Fatal("ensureRole stopped without a stop func")
 	}
 	calls := 0
-	prefer := func(*dupRec) bool { calls++; return false }
+	prefer := func(*dupRec, bool) bool { calls++; return false }
 	const allowed = 3
 	asked := 0
 	stop := func() bool { asked++; return asked > allowed }
@@ -200,4 +200,82 @@ func TestAgencyMatchesEvidencePassStopsAtTheDeadline(t *testing.T) {
 	if !ok || len(got) != nearDupAgencyMaxCandidates || calls <= nearDupAgencyMaxCandidates {
 		t.Fatalf("no deadline: %d candidates, ok %v, prefer %d times; want the cap %d, true, more than the cap", len(got), ok, calls, nearDupAgencyMaxCandidates)
 	}
+}
+
+// Shared prose tokens (including prefixed years, sequential placeholders, or
+// arbitrary copied Job IDs) must not self-certify as requisition evidence when
+// the employer posting lacks a matching structured requisition ID in its key
+// or URL.
+func TestAgencyRequisitionEvidenceRequiresStructuredEmployerAnchor(t *testing.T) {
+	for _, tc := range []struct {
+		id      string
+		generic bool
+	}{
+		{"r2026", true},
+		{"cr2025", true},
+		{"r1999", true},
+		{"2026", true},
+		{"id1234", true},
+		{"1234", true},
+		{"12345", true},
+		{"r0000", true},
+		{"id99999", true},
+		{"jr12345", false},
+		{"r20431", false},
+		{"abc9912", false},
+	} {
+		if got := isGenericReqID(tc.id); got != tc.generic {
+			t.Errorf("isGenericReqID(%q) = %v, want %v", tc.id, got, tc.generic)
+		}
+	}
+
+	for _, desc := range []string{
+		"Apply now with reference R-2026 for this engineering role.",
+		"Apply now with reference CR-2025 for this engineering role.",
+		"Apply now with reference ID-1234 for this engineering role.",
+		"Apply now. Job ID: ABC-9912 for this engineering role.",
+	} {
+		t.Run(desc, func(t *testing.T) {
+			emp := agencyEvidenceRec(boardKey(t, "gh", "1"), "Beta Systems", "Senior Software Engineer", desc)
+			board := agencyEvidenceRec(boardKey(t, "dc", "1"), "Globex Labs", "Senior Software Engineer", desc)
+			if newAgencyEvidenceCheck(board).matches(emp, true) {
+				t.Errorf("shared prose %q matched without structured employer requisition ID", desc)
+			}
+			if newAgencyEvidenceCheck(board).matches(emp, false) {
+				t.Errorf("shared prose %q matched on multiCompany without structured employer requisition ID", desc)
+			}
+		})
+	}
+}
+
+// A board posting citing "Ref JR-12345" in prose still matches an employer
+// posting whose Workday key or URL carries structured requisition ID JR-12345,
+// regardless of whether the matched shingle was single-company or multiCompany.
+func TestAgencyRequisitionProseMatchesStructuredEmployerKeyOrURL(t *testing.T) {
+	board := agencyEvidenceRec(boardKey(t, "dc", "1"), "Globex Labs", "Senior Software Engineer", "Ref JR-12345 when applying.")
+
+	t.Run("Workday key", func(t *testing.T) {
+		wdKey, err := posting.WorkdayKey("betasystems", "External", "JR-12345")
+		if err != nil {
+			t.Fatal(err)
+		}
+		emp := agencyEvidenceRec(wdKey, "Beta Systems", "Senior Software Engineer", "Build backend services.")
+		if !newAgencyEvidenceCheck(board).matches(emp, true) {
+			t.Error("prose Ref JR-12345 did not match Workday key JR-12345 (singleCompany=true)")
+		}
+		if !newAgencyEvidenceCheck(board).matches(emp, false) {
+			t.Error("prose Ref JR-12345 did not match Workday key JR-12345 (singleCompany=false)")
+		}
+	})
+
+	t.Run("employer URL req_id", func(t *testing.T) {
+		emp := agencyEvidenceRec(boardKey(t, "gh", "99"), "Beta Systems", "Senior Software Engineer", "Build backend services.")
+		emp.rec.Posting.URL = "https://careers.betasystems.example/jobs/99?req_id=JR-12345"
+		if !newAgencyEvidenceCheck(board).matches(emp, true) {
+			t.Error("prose Ref JR-12345 did not match employer URL req_id=JR-12345 (singleCompany=true)")
+		}
+		if !newAgencyEvidenceCheck(board).matches(emp, false) {
+			t.Error("prose Ref JR-12345 did not match employer URL req_id=JR-12345 (singleCompany=false)")
+		}
+	})
 }

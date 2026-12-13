@@ -520,6 +520,7 @@ type dupMatch struct {
 	contain     float64 // the containment, when widen has widenText
 	excerpt     bool    // matched via below-ratio non-opening excerpt containment
 	exactRescue bool    // candidate rescued by exact roleTitle lookup or exact-role/place cap priority
+	singleCo    bool    // agency candidate matched at least one single-company shingle
 }
 
 func better(a dupMatch, have dupMatch, haveOK bool) bool {
@@ -1426,7 +1427,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					continue
 				}
 				fit := placeFitOf(a.place(), b.place())
-				if fit == placeConflict {
+				if fit == placeConflict || fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
 					continue
 				}
 				a.text()
@@ -1444,15 +1445,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					}
 				}
 				if m.score < NearDupDuplicate {
-					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
-						continue
-					}
 					if m.contain = agencyContainment(a, b); m.contain < NearDupDuplicate {
 						continue
 					}
 					m.widen |= widenText
+				} else if !agencyBodyMatch(a, b) {
+					continue
 				}
-				if ev.matches(b) {
+				if ev.matches(b, tm.singleCo) {
 					addDup(m)
 				} else if better(m, cand, haveCand) {
 					cand, haveCand = m, true

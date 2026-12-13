@@ -544,6 +544,18 @@ const NearDupExcerptBodyShare = 0.50
 // text for an agency containment fold to pass.
 const NearDupAgencyBodyShare = 0.70
 
+// agencyBodyMatch reports whether emp has non-opening body shingles past
+// openingCutoffWords and at least NearDupAgencyBodyShare of them appear in
+// board's full text, so short or shared opening templates cannot fold distinct
+// roles.
+func agencyBodyMatch(board, emp *dupRec) bool {
+	empBody := emp.bodyShingles()
+	if len(empBody) == 0 {
+		return false
+	}
+	return sortedShareIn(empBody, board.fullText()) >= NearDupAgencyBodyShare
+}
+
 // agencyContainment is containment for unrelated-company agency matches: in
 // addition to containment >= NearDupDuplicate, the employer must have a
 // non-opening body and at least NearDupAgencyBodyShare of its body shingles
@@ -554,11 +566,7 @@ func agencyContainment(board, emp *dupRec) float64 {
 	if c < NearDupDuplicate {
 		return 0
 	}
-	empBody := emp.bodyShingles()
-	if len(empBody) == 0 {
-		return 0
-	}
-	if sortedShareIn(empBody, board.fullText()) < NearDupAgencyBodyShare {
+	if !agencyBodyMatch(board, emp) {
 		return 0
 	}
 	return c
@@ -1066,8 +1074,9 @@ type agencyPartKey struct {
 }
 
 type agencyPart struct {
-	buckets map[uint64][]int
-	wide    map[uint64]bool
+	buckets      map[uint64][]int
+	wide         map[uint64]bool
+	multiCompany map[uint64]bool
 }
 
 // agencyIndex is a bounded, lazy text-first inverted index of rare 5-word
@@ -1138,7 +1147,11 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 			pk := agencyPartKey{role: role, country: c}
 			part := localParts[pk]
 			if part == nil {
-				part = &agencyPart{buckets: map[uint64][]int{}, wide: map[uint64]bool{}}
+				part = &agencyPart{
+					buckets:      map[uint64][]int{},
+					wide:         map[uint64]bool{},
+					multiCompany: map[uint64]bool{},
+				}
 				localParts[pk] = part
 			}
 			for _, h := range fps {
@@ -1146,18 +1159,19 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 					continue
 				}
 				bs := part.buckets[h]
-				// A shingle shared by more than one distinct employer company in
-				// a (role, country) partition is cross-employer template text and
-				// cannot trigger terminal agency folding, even below the bucket cap.
-				if len(bs) > 0 && (b.company == "" || recs[bs[0]].company != b.company) {
-					part.wide[h] = true
-					delete(part.buckets, h)
-					continue
-				}
 				if len(bs) >= nearDupAgencyMaxBucket {
 					part.wide[h] = true
 					delete(part.buckets, h)
+					delete(part.multiCompany, h)
 					continue
+				}
+				// A shingle shared by more than one distinct employer company
+				// (or an empty company) in a (role, country) partition is
+				// retained up to nearDupAgencyMaxBucket for evidenced lookups,
+				// but marked multiCompany so the staffing-name shortcut alone
+				// cannot fold onto it.
+				if b.company == "" || (len(bs) > 0 && recs[bs[0]].company != b.company) {
+					part.multiCompany[h] = true
 				}
 				part.buckets[h] = append(bs, j)
 			}
@@ -1186,7 +1200,7 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // read up to NearDupFullTextMaxBytes of a candidate's text per prefer call, so
 // it asks stop (nil: never) before each call; ok is false when stop ended it,
 // and the caller cuts the comparison as at its own deadline.
-func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec) bool, stop func() bool) (out []dupMatch, ok bool) {
+func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec, bool) bool, stop func() bool) (out []dupMatch, ok bool) {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil, true
 	}
@@ -1215,9 +1229,15 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		return nil, true
 	}
 	var hits map[int]int
+	var singleCoHit map[int]bool
 	for _, h := range fps {
 		for _, part := range parts {
-			for _, j := range part.buckets[h] {
+			bs := part.buckets[h]
+			if len(bs) == 0 {
+				continue
+			}
+			singleCo := !part.multiCompany[h]
+			for _, j := range bs {
 				if j >= i || recs[j].rec.Key == a.rec.Key || skip[j] {
 					continue
 				}
@@ -1225,6 +1245,12 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 					hits = map[int]int{}
 				}
 				hits[j]++
+				if singleCo {
+					if singleCoHit == nil {
+						singleCoHit = map[int]bool{}
+					}
+					singleCoHit[j] = true
+				}
 			}
 		}
 	}
@@ -1232,7 +1258,8 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		return nil, true
 	}
 	type candHit struct {
-		j, n int
+		j, n     int
+		singleCo bool
 	}
 	list := make([]candHit, 0, len(hits))
 	for j, n := range hits {
@@ -1244,7 +1271,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		if placeFitOf(pl, b.place()) == placeConflict {
 			continue
 		}
-		list = append(list, candHit{j: j, n: n})
+		list = append(list, candHit{j: j, n: n, singleCo: singleCoHit[j]})
 	}
 	if len(list) == 0 {
 		return nil, true
@@ -1263,7 +1290,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 			if stop != nil && stop() {
 				return nil, false
 			}
-			if prefer(recs[ch.j]) {
+			if prefer(recs[ch.j], ch.singleCo) {
 				evidenced = append(evidenced, ch)
 			} else {
 				rest = append(rest, ch)
@@ -1276,7 +1303,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	}
 	out = make([]dupMatch, len(list))
 	for k, ch := range list {
-		out[k] = dupMatch{j: ch.j}
+		out[k] = dupMatch{j: ch.j, singleCo: ch.singleCo}
 	}
 	return out, true
 }
@@ -1437,12 +1464,13 @@ type atsBoard struct {
 // when at least one positive signal holds:
 //
 //  1. a's company name matches a curated staffing/recruiting agency indicator
-//     (and agencyPart already ensured every matched shingle belongs to a
-//     single employer company in the (role, country) partition);
+//     and the candidate matched at least one shingle not marked multiCompany
+//     in the (role, country) partition;
 //  2. a's ApplyURL or URL targets the matched employer's ATS host and board
 //     token;
 //  3. a's title or description explicitly cites the matched employer company
-//     name, or a and b share a non-generic requisition identifier.
+//     name, or a shares a non-generic requisition identifier with b's
+//     structured employer requisition metadata (key or URL).
 type agencyEvidenceCheck struct {
 	a          *dupRec
 	staffing   bool
@@ -1460,13 +1488,15 @@ func newAgencyEvidenceCheck(a *dupRec) *agencyEvidenceCheck {
 	return &agencyEvidenceCheck{a: a}
 }
 
-func (e *agencyEvidenceCheck) matches(b *dupRec) bool {
-	if !e.staffReady {
-		e.staffing = isStaffingCompany(e.a.company)
-		e.staffReady = true
-	}
-	if e.staffing {
-		return true
+func (e *agencyEvidenceCheck) matches(b *dupRec, singleCompany bool) bool {
+	if singleCompany {
+		if !e.staffReady {
+			e.staffing = isStaffingCompany(e.a.company)
+			e.staffReady = true
+		}
+		if e.staffing {
+			return true
+		}
 	}
 	if e.matchesEmployerATS(b) {
 		return true
@@ -1483,7 +1513,7 @@ func (e *agencyEvidenceCheck) matches(b *dupRec) bool {
 		e.reqs = agencyRequisitionIDs(e.a)
 		e.reqsReady = true
 	}
-	if len(e.reqs) > 0 && sharesRequisition(e.reqs, agencyRequisitionIDs(b)) {
+	if len(e.reqs) > 0 && sharesRequisition(e.reqs, requisitionIDs(b.rec.Key, b.rec.Posting)) {
 		return true
 	}
 	return false
@@ -1665,28 +1695,48 @@ var agencyTightReqPrefixes = map[string]bool{
 }
 
 func isGenericReqID(id string) bool {
-	if len(id) == 4 && id[0] >= '1' && id[0] <= '2' && isAllDigits(id) {
-		// Reject 4-digit years like 2025, 2026.
-		if (id[0] == '1' && id[1] == '9') || (id[0] == '2' && id[1] == '0') {
-			return true
+	digits := strings.TrimLeftFunc(id, unicode.IsLetter)
+	hasPrefix := len(digits) < len(id)
+	if !isAllDigits(digits) {
+		return false
+	}
+	if len(digits) < 4 {
+		return !hasPrefix
+	}
+	if len(digits) == 4 && ((digits[0] == '1' && digits[1] == '9') || (digits[0] == '2' && digits[1] == '0')) {
+		// Reject 4-digit years like 2025, 2026 (including prefixed R-2026, CR-2025).
+		return true
+	}
+	same := true
+	for i := 1; i < len(digits); i++ {
+		if digits[i] != digits[0] {
+			same = false
+			break
 		}
 	}
-	if isAllDigits(id) {
-		if len(id) < 4 {
-			return true
-		}
-		same := true
-		for i := 1; i < len(id); i++ {
-			if id[i] != id[0] {
-				same = false
-				break
-			}
-		}
-		if same {
-			return true
-		}
+	if same {
+		return true
+	}
+	if isSequentialDigits(digits) && (!hasPrefix || len(digits) == 4) {
+		return true
 	}
 	return false
+}
+
+func isSequentialDigits(s string) bool {
+	if len(s) < 4 {
+		return false
+	}
+	inc, dec := true, true
+	for i := 1; i < len(s); i++ {
+		if s[i] != s[i-1]+1 {
+			inc = false
+		}
+		if s[i] != s[i-1]-1 {
+			dec = false
+		}
+	}
+	return inc || dec
 }
 
 func isAllDigits(s string) bool {
