@@ -1301,9 +1301,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			}
 			if related {
 				// A related company name only ever makes a Duplicate: the same
-				// role (or a cut title of the employer's), a place that fits,
-				// and the text (window or containment).
-				if (!sameRole && !(onto && cutTitleOf(a, b))) || !placeFits() {
+				// role, a normalized role, or a cut title of the employer's, a
+				// place that fits, and the text (window or containment).
+				if (!sameRole && !normRole && !(onto && cutTitleOf(a, b))) || !placeFits() {
 					continue
 				}
 				m.widen |= widenCompany
@@ -1314,12 +1314,17 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					}
 					m.widen |= widenText
 				}
-				if sameRole {
+				switch {
+				case sameRole:
 					addDup(m)
 					// A same-role pass under a related name counts for the one-role
 					// check too: the copy's title is that posting's role, not a cut.
 					rolePass = rolePass || onto
-				} else {
+				case normRole:
+					m.widen |= widenTitle
+					addDup(m)
+					rolePass = rolePass || onto
+				default:
 					m.widen |= widenTitle
 					cutPass = append(cutPass, m)
 				}
@@ -1392,10 +1397,10 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 	}
 	// Text-first staffing-agency lookup: when a job-board subject has no same-
-	// or related-company duplicate yet, search the bounded (role, country)
+	// or related-company duplicate yet, search the bounded (normRole, country)
 	// rare-shingle index over employer postings under unrelated company names.
-	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
-		if !d.agencyIndex.ensureRole(a.role, d.recs, stop) {
+	if agRole := effectiveNormRole(a); !haveDup && a.tier == tierJobBoard && agRole != "" && len(d.agencyIndex.empByRole[agRole]) > 0 {
+		if !d.agencyIndex.ensureRole(agRole, d.recs, stop) {
 			d.cut = true
 			return false
 		}
@@ -1422,7 +1427,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					continue
 				}
 				b := d.recs[tm.j]
-				if a.role != b.role || conflictingModes(a, b) {
+				if conflictingModes(a, b) {
+					continue
+				}
+				sameRole := a.role != "" && a.role == b.role
+				normRole := !sameRole && a.normRole != "" && a.normRole == b.normRole
+				if !sameRole && !normRole {
 					continue
 				}
 				fit := placeFitOf(a.place(), b.place())
@@ -1437,6 +1447,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				}
 				compared++
 				m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), widen: widenAgency}
+				if !sameRole {
+					m.widen |= widenTitle
+				}
 				if a.loc != b.loc {
 					m.widened = true
 					if placeFitWidens(fit) {

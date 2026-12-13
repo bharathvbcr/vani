@@ -177,13 +177,13 @@ type relIndex struct {
 	wide   map[relKey]bool
 }
 
-// buildRelIndex indexes the employer postings of recs (in rank order) by role
-// and company part, for relatedMatches. When any record has cutOK, employer
-// titles longer than a needed titleCutRunes length are also indexed by their
-// folded cut-title head with cut: true. Every related pair shares a key: two
-// names with a word in common share that word, and two equal or
-// prefix-related once squashed share the squashPrefix. Each key holds at most
-// NearDupRelatedMaxNames groups; its group lookup is bounded by that.
+// buildRelIndex indexes the employer postings of recs (in rank order) by
+// effectiveNormRole and company part, for relatedMatches. When any record has
+// cutOK, employer titles longer than a needed titleCutRunes length are also
+// indexed by their folded cut-title head with cut: true. Every related pair
+// shares a key: two names with a word in common share that word, and two equal
+// or prefix-related once squashed share the squashPrefix. Each key holds at
+// most NearDupRelatedMaxNames groups; its group lookup is bounded by that.
 func buildRelIndex(recs []*dupRec) relIndex {
 	ix := relIndex{groups: map[relKey][]relGroup{}, wide: map[relKey]bool{}}
 	var cutLens []int
@@ -216,10 +216,11 @@ func buildRelIndex(recs []*dupRec) relIndex {
 		}
 	}
 	for i, r := range recs {
-		if r.tier != tierEmployer || r.company == "" || r.role == "" {
+		role := effectiveNormRole(r)
+		if r.tier != tierEmployer || r.company == "" || role == "" {
 			continue
 		}
-		for _, k := range relKeys(r.role, r.company, false) {
+		for _, k := range relKeys(role, r.company, false) {
 			add(k, i, r.company)
 		}
 		if len(cutLens) > 0 && len(r.rec.Posting.Title) > minCutLen {
@@ -257,7 +258,8 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 // true, scanning aborts immediately and ok is false so callers do not decide
 // from a partial candidate scan.
 func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop func() bool) (out []dupMatch, capped, skipped, ok bool) {
-	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
+	role := effectiveNormRole(a)
+	if a.tier != tierJobBoard || a.company == "" || role == "" {
 		return nil, false, false, true
 	}
 	col := newCandidateCollector(a, recs, NearDupMaxCandidates, stop, true, false)
@@ -309,7 +311,7 @@ func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop f
 		}
 		return false, false
 	}
-	tooMany, stopped := scan(relKeys(a.role, a.company, false))
+	tooMany, stopped := scan(relKeys(role, a.company, false))
 	if stopped {
 		return nil, false, false, false
 	}
@@ -864,6 +866,15 @@ func normRoleTitle(s string) string {
 	return strings.Join(out, " ")
 }
 
+// effectiveNormRole returns r's normalized role title when populated, falling
+// back to r.role when r.normRole is empty.
+func effectiveNormRole(r *dupRec) string {
+	if r.normRole != "" {
+		return r.normRole
+	}
+	return r.role
+}
+
 const (
 	// nearDupAgencyFingerprints is the number of deterministic smallest 5-word
 	// shingle hashes indexed per employer posting in the text-first staffing
@@ -1071,9 +1082,10 @@ type agencyPart struct {
 }
 
 // agencyIndex is a bounded, lazy text-first inverted index of rare 5-word
-// shingles over employer postings, partitioned by (roleTitle, country).
-// Partitions are built on demand per role using zero-allocation streaming
-// bottom-K fingerprinting so non-matching postings are never full-shingled.
+// shingles over employer postings, partitioned by (effectiveNormRole, country).
+// Partitions are built on demand per normalized role using zero-allocation
+// streaming bottom-K fingerprinting so non-matching postings are never
+// full-shingled.
 type agencyIndex struct {
 	empByRole map[string][]int
 	built     map[string]bool
@@ -1083,15 +1095,19 @@ type agencyIndex struct {
 func newAgencyIndex(recs []*dupRec) *agencyIndex {
 	boardRoles := map[string]bool{}
 	for _, r := range recs {
-		if r.tier == tierJobBoard && r.subj != notSubject && r.role != "" {
-			boardRoles[r.role] = true
+		if r.tier == tierJobBoard && r.subj != notSubject {
+			if role := effectiveNormRole(r); role != "" {
+				boardRoles[role] = true
+			}
 		}
 	}
 	empByRole := map[string][]int{}
 	if len(boardRoles) > 0 {
 		for i, r := range recs {
-			if r.tier == tierEmployer && r.role != "" && boardRoles[r.role] {
-				empByRole[r.role] = append(empByRole[r.role], i)
+			if r.tier == tierEmployer {
+				if role := effectiveNormRole(r); role != "" && boardRoles[role] {
+					empByRole[role] = append(empByRole[role], i)
+				}
 			}
 		}
 	}
@@ -1171,7 +1187,7 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 }
 
 // agencyMatches finds bounded employer candidates ranked before job-board
-// posting a with identical roleTitle, compatible country partition, and
+// posting a with matching effectiveNormRole, compatible country partition, and
 // unrelated company name via shared rare 5-word shingles extracted from the
 // first maxBytes of a's description. Past the first textsim.DefaultMaxBytes
 // window, fingerprints are sampled from every window (agencyQueryFingerprints),
@@ -1187,7 +1203,8 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // it asks stop (nil: never) before each call; ok is false when stop ended it,
 // and the caller cuts the comparison as at its own deadline.
 func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec) bool, stop func() bool) (out []dupMatch, ok bool) {
-	if a.tier != tierJobBoard || a.role == "" {
+	role := effectiveNormRole(a)
+	if a.tier != tierJobBoard || role == "" {
 		return nil, true
 	}
 	pl := a.place()
@@ -1203,7 +1220,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	}
 	var parts []*agencyPart
 	for _, c := range countries {
-		if part := ix.parts[agencyPartKey{role: a.role, country: c}]; part != nil {
+		if part := ix.parts[agencyPartKey{role: role, country: c}]; part != nil {
 			parts = append(parts, part)
 		}
 	}
