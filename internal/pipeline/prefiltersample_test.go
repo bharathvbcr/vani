@@ -326,13 +326,10 @@ func TestListedDropsForPreservesAuditRulesAndPostDetailMatch(t *testing.T) {
 			if strings.Contains(strings.ToLower(p.Title), "intern") {
 				return `title matches "intern"`, true
 			}
-			if caps.MayHaveExtraLocations || caps.MayBeRemote {
+			if caps.MissingCountry || caps.MayHaveExtraLocations || caps.MayBeRemote {
 				return "", false
 			}
 			if p.Location == "Smalltown" {
-				if caps.MissingCountry {
-					return "", false
-				}
 				return "location is outside only_locations (" + LocationUnrecognisedMark + ")", true
 			}
 			if p.Location == "London" {
@@ -345,16 +342,22 @@ func TestListedDropsForPreservesAuditRulesAndPostDetailMatch(t *testing.T) {
 	recorded := map[string]string{}
 	rec := func(p posting.Posting, rule string) { recorded[p.Title+"|"+p.Location] = rule }
 
-	// MissingCountry abstains on Smalltown, drops London and records exclude_location.
+	// MissingCountry abstains on both Smalltown and London (no false exclude_location).
 	missingCountry := pol.ListedDropsFor(ListedLocationCaps{MissingCountry: true}, rec)
 	if missingCountry(posting.Posting{Title: "Engineer", Location: "Smalltown"}) {
 		t.Error("MissingCountry must abstain on unrecognised Smalltown")
 	}
-	if !missingCountry(posting.Posting{Title: "Engineer", Location: "London"}) {
-		t.Error("MissingCountry must drop known foreign London")
+	if missingCountry(posting.Posting{Title: "Engineer", Location: "London"}) {
+		t.Error("MissingCountry must abstain on bare London")
 	}
-	if got := recorded["Engineer|London"]; got != "exclude_location" {
-		t.Errorf("rule for London = %q, want exclude_location", got)
+	if got := recorded["Engineer|London"]; got != "" {
+		t.Errorf("rule for London under MissingCountry = %q, want empty", got)
+	}
+	if !missingCountry(posting.Posting{Title: "Software Intern", Location: "Smalltown"}) {
+		t.Error("MissingCountry must still drop excluded title")
+	}
+	if got := recorded["Software Intern|Smalltown"]; got != "exclude_title" {
+		t.Errorf("rule for intern under MissingCountry = %q, want exclude_title", got)
 	}
 
 	// MayHaveExtraLocations abstains on London, but still drops title exclusions and ReadTitle.
