@@ -204,6 +204,24 @@ func TestRobotsAllows429RetryAndCooldown(t *testing.T) {
 	})
 }
 
+// Ported from #416: a policy read under a run's RobotsCache asks the host once
+// and answers later paths and the Crawl-delay from the cached file.
+func TestReadRobotsPolicySharesTheRunCache(t *testing.T) {
+	d := robotsReply(200, "User-agent: *\nCrawl-delay: 2.5\nDisallow: /private\nAllow: /\n")
+	ctx := WithRobotsCache(context.Background(), NewRobotsCache(16, 1<<20))
+	first, err := ReadRobotsPolicy(ctx, d, "x.example.com")
+	if err != nil || !first.Allows("/public") || first.CrawlDelay() != 2500*time.Millisecond {
+		t.Fatalf("first read: allows=%v delay=%s err=%v", first.Allows("/public"), first.CrawlDelay(), err)
+	}
+	second, err := ReadRobotsPolicy(ctx, d, "X.Example.com")
+	if err != nil || second.Allows("/private/job") || second.CrawlDelay() != 2500*time.Millisecond {
+		t.Fatalf("cached read: allows=%v delay=%s err=%v", second.Allows("/private/job"), second.CrawlDelay(), err)
+	}
+	if n := len(d.requests()); n != 1 {
+		t.Fatalf("robots.txt requested %d times, want 1", n)
+	}
+}
+
 func TestReadRobotsPolicy(t *testing.T) {
 	t.Run("absent robots.txt allows all and has zero delay", func(t *testing.T) {
 		for _, code := range []int{404, 403} {
