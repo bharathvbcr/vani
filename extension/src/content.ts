@@ -681,7 +681,9 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       pastDeadline: () => { const past = Date.now() >= deadline.soft; if (past) roundsCut = true; return past; },
       onRound: s => {
         tel.onRound(s);
-        if (s.round === 1 && s.stop === undefined) toast(`Filled ${s.filled}, checking for new fields...`);
+        if (s.round === 1 && s.stop === undefined) {
+          toast(s.filled > 0 ? `Filled ${s.filled}, checking for new fields...` : "Checking for new fields...");
+        }
       },
     });
     await emptyLists.flush();
