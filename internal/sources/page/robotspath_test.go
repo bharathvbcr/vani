@@ -202,3 +202,81 @@ func TestRobotsAllows429RetryAndCooldown(t *testing.T) {
 		}
 	})
 }
+
+func TestRobotsPolicyForPathsCrawlDelay(t *testing.T) {
+	ctx := srcutil.WithRetryBudget(context.Background(), 0)
+
+	t.Run("valid delay and path permissions from one read", func(t *testing.T) {
+		d := robotsReply(200, "User-agent: *\nDisallow: /private/\nCrawl-delay: 5\n")
+		pol, err := RobotsPolicyForPaths(ctx, d, "x.example.com", "/jobs", "/private/1")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if len(pol.Allowed) != 2 || !pol.Allowed[0] || pol.Allowed[1] {
+			t.Fatalf("Allowed = %v, want [true false]", pol.Allowed)
+		}
+		if pol.CrawlDelay != 5*time.Second {
+			t.Fatalf("CrawlDelay = %s, want 5s", pol.CrawlDelay)
+		}
+		if reqs := d.requests(); len(reqs) != 1 {
+			t.Fatalf("%d robots.txt reads, want 1: %v", len(reqs), reqs)
+		}
+	})
+
+	t.Run("fractional and max boundary delays", func(t *testing.T) {
+		for _, tc := range []struct {
+			body string
+			want time.Duration
+		}{
+			{"User-agent: *\nCrawl-delay: 2.5\n", 2500 * time.Millisecond},
+			{"User-agent: *\nCrawl-delay: 10\n", MaxInterval},
+			{"User-agent: *\nAllow: /\n", 0},
+		} {
+			pol, err := RobotsPolicyForPaths(ctx, robotsReply(200, tc.body), "x.example.com", "/jobs")
+			if err != nil {
+				t.Fatalf("body %q: unexpected err: %v", tc.body, err)
+			}
+			if pol.CrawlDelay != tc.want {
+				t.Fatalf("body %q: CrawlDelay = %s, want %s", tc.body, pol.CrawlDelay, tc.want)
+			}
+		}
+	})
+
+	t.Run("404 has zero delay and allows", func(t *testing.T) {
+		pol, err := RobotsPolicyForPaths(ctx, robotsReply(404, "missing"), "x.example.com", "/jobs")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if pol.CrawlDelay != 0 || len(pol.Allowed) != 1 || !pol.Allowed[0] {
+			t.Fatalf("pol = %+v, want allowed with 0 delay", pol)
+		}
+	})
+
+	t.Run("delay above MaxInterval fails closed with ErrCrawlDelayTooLong", func(t *testing.T) {
+		for _, raw := range []string{"10.1", "15", "60"} {
+			body := "User-agent: *\nAllow: /\nCrawl-delay: " + raw + "\n"
+			if pol, err := RobotsPolicyForPaths(ctx, robotsReply(200, body), "x.example.com", "/jobs"); !errors.Is(err, ErrCrawlDelayTooLong) || pol.Allowed != nil {
+				t.Errorf("RobotsPolicyForPaths(%s): got %+v, %v; want ErrCrawlDelayTooLong", raw, pol, err)
+			}
+			if got, err := RobotsAllowsPaths(ctx, robotsReply(200, body), "x.example.com", "/jobs"); !errors.Is(err, ErrCrawlDelayTooLong) || got != nil {
+				t.Errorf("RobotsAllowsPaths(%s): got %v, %v; want ErrCrawlDelayTooLong", raw, got, err)
+			}
+			if allowed, err := RobotsAllows(ctx, robotsReply(200, body), "x.example.com", "/jobs"); !errors.Is(err, ErrCrawlDelayTooLong) || allowed {
+				t.Errorf("RobotsAllows(%s): got %v, %v; want false, ErrCrawlDelayTooLong", raw, allowed, err)
+			}
+		}
+	})
+
+	t.Run("malformed Crawl-delay fails closed with parse error", func(t *testing.T) {
+		body := "User-agent: *\nAllow: /\nCrawl-delay: soon\n"
+		if pol, err := RobotsPolicyForPaths(ctx, robotsReply(200, body), "x.example.com", "/jobs"); err == nil || errors.Is(err, ErrCrawlDelayTooLong) || pol.Allowed != nil {
+			t.Errorf("RobotsPolicyForPaths: got %+v, %v; want parse error", pol, err)
+		}
+		if got, err := RobotsAllowsPaths(ctx, robotsReply(200, body), "x.example.com", "/jobs"); err == nil || got != nil {
+			t.Errorf("RobotsAllowsPaths: got %v, %v; want parse error", got, err)
+		}
+		if allowed, err := RobotsAllows(ctx, robotsReply(200, body), "x.example.com", "/jobs"); err == nil || allowed {
+			t.Errorf("RobotsAllows: got %v, %v; want false and parse error", allowed, err)
+		}
+	})
+}

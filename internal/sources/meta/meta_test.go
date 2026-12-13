@@ -14,6 +14,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -213,6 +214,70 @@ func TestRobotsThatCannotBeReadFailsTheBoard(t *testing.T) {
 	s, _ := newBounded(t, d, nil)
 	if got, err := s.List(context.Background(), board); err == nil || got != nil {
 		t.Fatalf("%v %v", got, err)
+	}
+}
+
+func TestCrawlDelayEnforcementAndPacing(t *testing.T) {
+	ids := idsN(2)
+	t.Run("delay above 10s fails closed before the sitemap", func(t *testing.T) {
+		base := site(t, ids, nil)
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if r.URL == robotsURL {
+				return ok("User-agent: *\nCrawl-delay: 12\n"), true
+			}
+			return base.Handler(r)
+		})
+		s, _ := newBounded(t, d, nil)
+		got, err := s.List(context.Background(), board)
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) || got != nil {
+			t.Fatalf("got %v, err = %v; want ErrCrawlDelayTooLong", got, err)
+		}
+		for _, u := range d.URLs() {
+			if u != robotsURL {
+				t.Fatalf("asked %s after Crawl-delay > 10s", u)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		delay string
+		want  time.Duration
+	}{
+		{"above floor", "9", 9 * time.Second},
+		{"below floor keeps default", "1", paceEvery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := site(t, ids, nil)
+			d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				if r.URL == robotsURL {
+					return ok("User-agent: *\nCrawl-delay: " + tc.delay + "\n"), true
+				}
+				return base.Handler(r)
+			})
+			var waits []time.Duration
+			s, err := NewWith(d, Options{
+				Stored: func(sources.Board) []posting.Posting { return nil },
+				Wait: func(ctx context.Context, dur time.Duration) error {
+					waits = append(waits, dur)
+					return ctx.Err()
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.List(context.Background(), board); err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(waits) != 3 {
+				t.Fatalf("got %d waits (%v), want 3", len(waits), waits)
+			}
+			for i, w := range waits {
+				if w != tc.want {
+					t.Errorf("wait[%d] = %s, want %s", i, w, tc.want)
+				}
+			}
+		})
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -129,6 +130,60 @@ func TestPaceBudgetEndsARunThatWouldWaitTooLong(t *testing.T) {
 	_, err = s.details(context.Background(), pace, board, board.Host, company, rows, &st)
 	if !errors.Is(err, srcutil.ErrPaceBudget) {
 		t.Fatalf("err %v, want ErrPaceBudget", err)
+	}
+}
+
+func TestCrawlDelayEnforcementAndPacing(t *testing.T) {
+	locs := locsN(2)
+	t.Run("delay above 10s fails closed before the sitemap", func(t *testing.T) {
+		base := siteDoer(locs, nil)
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if r.URL == robotsURL {
+				return ok("User-agent: *\nCrawl-delay: 25\n"), true
+			}
+			return base.Handler(r)
+		})
+		s, _, _ := newBounded(t, d, Options{Stored: storedNone})
+		got, err := s.List(context.Background(), board)
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) || got != nil {
+			t.Fatalf("got %v, err = %v; want ErrCrawlDelayTooLong", got, err)
+		}
+		for _, u := range d.URLs() {
+			if u != robotsURL {
+				t.Fatalf("asked %s after Crawl-delay > 10s", u)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		delay string
+		want  time.Duration
+	}{
+		{"above floor", "5", 5 * time.Second},
+		{"below floor keeps default", "1", paceEvery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := siteDoer(locs, nil)
+			d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				if r.URL == robotsURL {
+					return ok("User-agent: *\nCrawl-delay: " + tc.delay + "\n"), true
+				}
+				return base.Handler(r)
+			})
+			s, _, waits := newBounded(t, d, Options{Stored: storedNone})
+			if _, err := s.List(context.Background(), board); err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(*waits) != 3 {
+				t.Fatalf("got %d waits (%v), want 3", len(*waits), *waits)
+			}
+			for i, w := range *waits {
+				if w != tc.want {
+					t.Errorf("wait[%d] = %s, want %s", i, w, tc.want)
+				}
+			}
+		})
 	}
 }
 

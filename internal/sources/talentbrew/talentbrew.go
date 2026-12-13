@@ -290,15 +290,16 @@ func (s *source) checkRobots(ctx context.Context, pace *srcutil.Pacer, host stri
 		return err
 	}
 	paths := []string{"/sitemap.xml", "/job/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	pol, err := page.RobotsPolicyForPaths(ctx, s.d, host, paths...)
 	if err != nil {
 		return err
 	}
 	for i, p := range paths {
-		if !allowed[i] {
+		if !pol.Allowed[i] {
 			return fmt.Errorf("robots.txt of %s disallows %s", host, p)
 		}
 	}
+	pace.Every = max(pace.Every, pol.CrawlDelay)
 	return nil
 }
 

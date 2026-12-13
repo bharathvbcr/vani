@@ -525,11 +525,12 @@ func (s *source) robots(ctx context.Context, pace *srcutil.Pacer, host string) (
 		return access{}, err
 	}
 	paths := []string{pcsxRoot + "search", pcsxRoot + "position_details", v2Path, v2Path + "/"}
-	ok, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	pol, err := page.RobotsPolicyForPaths(ctx, s.d, host, paths...)
 	if err != nil {
 		return access{}, err
 	}
-	return access{pcsx: ok[0] && ok[1], v2: ok[2] && ok[3]}, nil
+	pace.Every = max(pace.Every, pol.CrawlDelay)
+	return access{pcsx: pol.Allowed[0] && pol.Allowed[1], v2: pol.Allowed[2] && pol.Allowed[3]}, nil
 }
 
 // searchV2 is the search of a board whose pcsx search answered 403 (denied):

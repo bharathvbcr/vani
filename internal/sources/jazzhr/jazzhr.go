@@ -146,15 +146,16 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, err
 	}
 	paths := []string{"/apply", "/apply/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	pol, err := page.RobotsPolicyForPaths(ctx, s.d, host, paths...)
 	if err != nil {
 		return nil, fmt.Errorf("jazzhr %q: %w", b.Token, err)
 	}
 	for i, p := range paths {
-		if !allowed[i] {
+		if !pol.Allowed[i] {
 			return nil, fmt.Errorf("jazzhr %q: robots.txt of %s disallows %s", b.Token, host, p)
 		}
 	}
+	pace.Every = max(pace.Every, pol.CrawlDelay)
 	if err := pace.Wait(ctx); err != nil {
 		return nil, err
 	}

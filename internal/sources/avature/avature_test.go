@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -905,6 +906,53 @@ func TestRequestsArePaced(t *testing.T) {
 	want := len(f.listOffsets()) + f.detailCount() - 1
 	if waits != want {
 		t.Errorf("%d waits for %d paced requests", waits, want+1)
+	}
+}
+
+func TestCrawlDelayEnforcementAndPacing(t *testing.T) {
+	t.Run("delay above 10s fails closed with zero listing requests", func(t *testing.T) {
+		f := newFake(t, 3)
+		f.robots = "User-agent: *\nCrawl-delay: 15\n"
+		_, err := f.list()
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) {
+			t.Fatalf("err = %v, want ErrCrawlDelayTooLong", err)
+		}
+		for _, r := range f.reqs {
+			if r != "/robots.txt" {
+				t.Fatalf("requested %s after Crawl-delay > 10s", r)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		delay string
+		want  time.Duration
+	}{
+		{"above floor", "7", 7 * time.Second},
+		{"below floor keeps default", "1", paceEvery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t, 3)
+			f.robots = "User-agent: *\nCrawl-delay: " + tc.delay + "\n"
+			d := srctest.NewFunc(f.handle)
+			var waits []time.Duration
+			s := NewWith(d, Options{Wait: func(ctx context.Context, dur time.Duration) error {
+				waits = append(waits, dur)
+				return ctx.Err()
+			}})
+			if _, err := s.List(context.Background(), board()); err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(waits) == 0 {
+				t.Fatal("expected paced waits")
+			}
+			for i, w := range waits {
+				if w != tc.want {
+					t.Errorf("wait[%d] = %s, want %s", i, w, tc.want)
+				}
+			}
+		})
 	}
 }
 

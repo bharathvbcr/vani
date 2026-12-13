@@ -150,15 +150,16 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, err
 	}
 	paths := []string{"/sitemap.xml", "/jobs/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	pol, err := page.RobotsPolicyForPaths(ctx, s.d, host, paths...)
 	if err != nil {
 		return nil, fmt.Errorf("icims %q: %w", b.Token, err)
 	}
 	for i, p := range paths {
-		if !allowed[i] {
+		if !pol.Allowed[i] {
 			return nil, fmt.Errorf("icims %q: robots.txt of %s disallows %s", b.Token, host, p)
 		}
 	}
+	pace.Every = max(pace.Every, pol.CrawlDelay)
 	rows, err := s.fetchSitemap(ctx, pace, host)
 	if err != nil {
 		return nil, fmt.Errorf("icims %q: %w", b.Token, err)

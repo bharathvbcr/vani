@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -252,5 +253,53 @@ func TestRobotsReadStopsOnCancel(t *testing.T) {
 	}
 	if n := len(d.Requests()); n != 0 {
 		t.Errorf("%d requests on a cancelled context", n)
+	}
+}
+
+func TestRobotsCrawlDelayEnforcementAndPacing(t *testing.T) {
+	t.Run("delay above 10s fails closed before any API request", func(t *testing.T) {
+		f := fixtureSite(t)
+		rep := srctest.Reply{Status: 200, Body: []byte("User-agent: *\nCrawl-delay: 20\nAllow: /\n")}
+		f.robots = &rep
+		s, d := newSource(f)
+		got, err := s.List(noRetry(), board("LLM inference"))
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) || got != nil {
+			t.Fatalf("got %d postings, err = %v; want ErrCrawlDelayTooLong", len(got), err)
+		}
+		if paths := pathsOf(d); len(paths) != 1 || paths[0] != "/robots.txt" {
+			t.Fatalf("requests = %v, want [/robots.txt]", paths)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		delay string
+		want  time.Duration
+	}{
+		{"above floor", "4", 4 * time.Second},
+		{"below floor keeps default", "1", paceEvery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixtureSite(t)
+			rep := srctest.Reply{Status: 200, Body: []byte("User-agent: *\nCrawl-delay: " + tc.delay + "\nAllow: /\n")}
+			f.robots = &rep
+			s, d := newSource(f)
+			var waits []time.Duration
+			s.wait = func(ctx context.Context, dur time.Duration) error {
+				waits = append(waits, dur)
+				return ctx.Err()
+			}
+			if _, err := s.List(context.Background(), board("LLM inference")); err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if n := len(d.Requests()); n < 2 || len(waits) != n-1 {
+				t.Fatalf("%d requests, %d waits", n, len(waits))
+			}
+			for i, w := range waits {
+				if w != tc.want {
+					t.Errorf("wait[%d] = %s, want %s", i, w, tc.want)
+				}
+			}
+		})
 	}
 }

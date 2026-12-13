@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -157,19 +158,75 @@ func TestTooManyGoneFailsBoard(t *testing.T) {
 }
 
 func TestRobotsEnforcement(t *testing.T) {
-	for name, reply := range map[string]srctest.Reply{
-		"disallows jobs":    okText("User-agent: *\nDisallow: /jobs/\n"),
-		"disallows sitemap": okText("User-agent: *\nDisallow: /sitemap.xml\n"),
-		"crawl delay > 10s": okText("User-agent: *\nCrawl-delay: 20\n"),
-		"unreadable 500":    {Status: 500, Body: []byte("err")},
+	const (
+		robotsURL  = "https://careers-simventions.icims.com/robots.txt"
+		sitemapURL = "https://careers-simventions.icims.com/sitemap.xml"
+	)
+	for name, tc := range map[string]struct {
+		reply   srctest.Reply
+		wantErr error
+	}{
+		"disallows jobs":    {reply: okText("User-agent: *\nDisallow: /jobs/\n")},
+		"disallows sitemap": {reply: okText("User-agent: *\nDisallow: /sitemap.xml\n")},
+		"crawl delay > 10s": {reply: okText("User-agent: *\nCrawl-delay: 20\n"), wantErr: page.ErrCrawlDelayTooLong},
+		"malformed delay":   {reply: okText("User-agent: *\nCrawl-delay: fast\n")},
+		"unreadable 500":    {reply: srctest.Reply{Status: 500, Body: []byte("err")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := srctest.New(map[string]srctest.Reply{
-				"https://careers-simventions.icims.com/robots.txt": reply,
+				robotsURL:  tc.reply,
+				sitemapURL: okText(sitemap),
 			})
 			s := &source{d: d, now: time.Now, wait: noWait}
-			if _, err := s.List(context.Background(), board); err == nil {
+			_, err := s.List(context.Background(), board)
+			if err == nil {
 				t.Fatalf("%s: expected error, got nil", name)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("%s: err = %v, want %v", name, err, tc.wantErr)
+			}
+			for _, u := range d.URLs() {
+				if u != robotsURL {
+					t.Fatalf("%s: requested %s after robots.txt rejection", name, u)
+				}
+			}
+		})
+	}
+}
+
+func TestCrawlDelayRaisesPacing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		delay string
+		want  time.Duration
+	}{
+		{"above floor", "5", 5 * time.Second},
+		{"below floor keeps default", "1", paceEvery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := srctest.New(map[string]srctest.Reply{
+				"https://careers-simventions.icims.com/robots.txt":  okText("User-agent: *\nCrawl-delay: " + tc.delay + "\n"),
+				"https://careers-simventions.icims.com/sitemap.xml": okText(sitemap),
+				"https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job?in_iframe=1": okText(
+					detailHTML("Mid-Level DevSecOps Engineer", "<p>Build CI/CD pipelines.</p>", "2026-11-16", "TELECOMMUTE", "Dahlgren", "VA")),
+				"https://careers-simventions.icims.com/jobs/1767/.net-developer/job?in_iframe=1": okText(
+					detailHTML(".NET Developer", "<p>Write C# services.</p>", "2026-12-07", "", "Fredericksburg", "VA")),
+			})
+			var waits []time.Duration
+			s := &source{d: d, now: time.Now, wait: func(ctx context.Context, dur time.Duration) error {
+				waits = append(waits, dur)
+				return ctx.Err()
+			}}
+			if _, err := s.List(context.Background(), board); err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(waits) != 3 {
+				t.Fatalf("got %d waits (%v), want 3", len(waits), waits)
+			}
+			for i, w := range waits {
+				if w != tc.want {
+					t.Errorf("wait[%d] = %s, want %s", i, w, tc.want)
+				}
 			}
 		})
 	}

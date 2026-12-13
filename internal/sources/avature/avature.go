@@ -378,15 +378,16 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // this source never sends.
 func (s *source) checkRobots(ctx context.Context, st *site) error {
 	paths := []string{st.list.Path + "/", "/" + st.list.Portal + "/JobDetail/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, st.host, paths...)
+	pol, err := page.RobotsPolicyForPaths(ctx, s.d, st.host, paths...)
 	if err != nil {
 		return err
 	}
 	for i, p := range paths {
-		if !allowed[i] {
+		if !pol.Allowed[i] {
 			return fmt.Errorf("robots.txt of %s disallows %s", st.host, p)
 		}
 	}
+	st.pace.Every = max(st.pace.Every, pol.CrawlDelay)
 	return nil
 }
 
