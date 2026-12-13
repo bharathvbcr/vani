@@ -3,9 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
@@ -72,33 +74,91 @@ func TestW1cMergeWeightsOnlyRefusesAChangedCalibration(t *testing.T) {
 	if _, err := mergeRankfitPart(cur, true, fitted, true, true, other); err != nil {
 		t.Errorf("a full fit was refused: %v", err)
 	}
+	// Concurrent fit-mode changes must be refused on any weight fit (weights-only or full).
+	curSpared := cur
+	curSpared.SpareSeniorityMismatch = []string{"mid", "senior"}
+	if _, err := mergeRankfitPart(curSpared, true, fitted, false, true, curSnap); err == nil {
+		t.Error("weights-only fit merged over a concurrent SpareSeniorityMismatch change")
+	}
+	if _, err := mergeRankfitPart(curSpared, true, fitted, true, true, curSnap); err == nil {
+		t.Error("full fit merged over a concurrent SpareSeniorityMismatch change")
+	}
+	curNeut := curSpared
+	curNeut.NeutralizeSparedFit = true
+	sparedSnap := curSnap
+	sparedSnap.spareSeniorityMismatch = []string{"mid", "senior"}
+	if _, err := mergeRankfitPart(curNeut, true, fitted, false, true, sparedSnap); err == nil {
+		t.Error("weights-only fit merged over a concurrent NeutralizeSparedFit change")
+	}
+	curDF := cur
+	curDF.UseDomainFit = true
+	if _, err := mergeRankfitPart(curDF, true, fitted, true, true, curSnap); err == nil {
+		t.Error("full fit merged over a concurrent UseDomainFit change")
+	}
+	// Unchanged mode flags succeed.
+	neutSnap := sparedSnap
+	neutSnap.neutralizeSparedFit = true
+	if _, err := mergeRankfitPart(curNeut, true, fitted, false, true, neutSnap); err != nil {
+		t.Errorf("unchanged mode flags were refused: %v", err)
+	}
 }
 
-// A weights-only fit is evaluated under the file's calibration, not none.
+// A weights-only fit is evaluated under the file's calibration, not none, and
+// both full and weights-only fits carry the active fit-mode flags identically
+// to readRankWeights.
 func TestW1cFitBaseWeightsOnlyCarriesTheFilesCalibration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rank", "w.json")
-	if err := rankfit.Write(path, w1cMergeCur()); err != nil {
+	cur := w1cMergeCur()
+	cur.SpareSeniorityMismatch = []string{"mid", "senior"}
+	cur.NeutralizeSparedFit = true
+	if err := rankfit.Write(path, cur); err != nil {
 		t.Fatal(err)
 	}
-	base, seen, err := rankfitFitBase(path, false)
+	cfg := config.Config{RankWeightsFile: path}
+	cfg.Decide.UseDomainFit = true
+	live := readRankWeights(cfg)
+	if live.w == nil {
+		t.Fatalf("readRankWeights returned nil: %+v", live)
+	}
+	base, seen, err := rankfitFitBase(path, false, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if base.Calibration["lappi"] != (jobinsight.Calibration{B: 0.7}) || seen.fallback["lappi"].B != 0.7 {
 		t.Errorf("base calibration %+v, seen %+v; want the file's", base.Calibration, seen)
 	}
-	hand, _, _ := rankfitFitBase(path, true)
+	if !slices.Equal(base.SpareSeniorityMismatch, live.w.SpareSeniorityMismatch) ||
+		base.NeutralizeSparedFit != live.w.NeutralizeSparedFit ||
+		base.UseDomainFit != live.w.UseDomainFit {
+		t.Errorf("rankfitFitBase(doPlatt=false) modes (%v, %v, %v) != readRankWeights (%v, %v, %v)",
+			base.SpareSeniorityMismatch, base.NeutralizeSparedFit, base.UseDomainFit,
+			live.w.SpareSeniorityMismatch, live.w.NeutralizeSparedFit, live.w.UseDomainFit)
+	}
+	hand, handSeen, err := rankfitFitBase(path, true, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(hand.Calibration) != 0 {
 		t.Errorf("a platt fit started from calibration %+v", hand.Calibration)
 	}
-	if b, s, err := rankfitFitBase(filepath.Join(t.TempDir(), "none.json"), false); err != nil || len(s.fallback) != 0 || len(b.Calibration) != 0 {
+	if !slices.Equal(hand.SpareSeniorityMismatch, live.w.SpareSeniorityMismatch) ||
+		hand.NeutralizeSparedFit != live.w.NeutralizeSparedFit ||
+		hand.UseDomainFit != live.w.UseDomainFit {
+		t.Errorf("rankfitFitBase(doPlatt=true) modes (%v, %v, %v) != readRankWeights (%v, %v, %v)",
+			hand.SpareSeniorityMismatch, hand.NeutralizeSparedFit, hand.UseDomainFit,
+			live.w.SpareSeniorityMismatch, live.w.NeutralizeSparedFit, live.w.UseDomainFit)
+	}
+	if !handSeen.matchesModes(cur) {
+		t.Errorf("doPlatt snapshot did not capture file mode flags: %+v", handSeen)
+	}
+	if b, s, err := rankfitFitBase(filepath.Join(t.TempDir(), "none.json"), false, config.Config{}); err != nil || len(s.fallback) != 0 || len(b.Calibration) != 0 {
 		t.Errorf("no file: %+v %+v %v", b.Calibration, s, err)
 	}
 	bad := filepath.Join(t.TempDir(), "bad.json")
 	if err := os.WriteFile(bad, []byte(`{"v":1,`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := rankfitFitBase(bad, false); err == nil {
+	if _, _, err := rankfitFitBase(bad, false, config.Config{}); err == nil {
 		t.Error("a malformed file was not refused")
 	}
 }

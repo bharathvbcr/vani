@@ -153,6 +153,9 @@ func (e *env) cmdRelevance(args []string) error {
 		out.DoctorSilver, silverSkipped = doctor.BuildSilverAgreement(ds.Rows(), done), ds.Skipped
 	}
 	base := jobinsight.DefaultWeights()
+	if cfg, err := e.loadConfig(); err == nil {
+		base = activeFitModes(cfg).apply(base)
+	}
 	items, itemsErr := e.judgedItems(sampled, b.snap, base, nil)
 	if itemsErr != nil {
 		out.PartAUCError = itemsErr.Error()
@@ -274,7 +277,7 @@ func (e *env) judgedItems(done map[posting.Key]eval.Entry, snap ledger.Snapshot,
 			delete(targets, k) // passed-over impressions: not the owner's answer
 		}
 	}
-	items, _, _, err := e.rankfitItems(snap, me, targets, base)
+	items, _, _, _, err := e.rankfitItems(snap, me, targets, base)
 	return items, err
 }
 

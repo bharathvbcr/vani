@@ -8,10 +8,12 @@ import (
 	"io/fs"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
@@ -191,7 +193,13 @@ func (e *env) cmdRankfit(args []string) error {
 		return e.reply(*asJSON, jr, fmt.Errorf("rankfit %s; nothing written", strings.Join(notRun, "; ")), nil)
 	}
 
-	base, calBefore, err := rankfitFitBase(path, doPlatt)
+	var cfg config.Config
+	if c, err := e.loadConfig(); err == nil {
+		cfg = c
+	} else if !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(e.stderr, "vani: config unreadable for fit modes (%v); using weights file modes only\n", err)
+	}
+	base, calBefore, err := rankfitFitBase(path, doPlatt, cfg)
 	if err != nil {
 		return err
 	}
@@ -353,11 +361,15 @@ func printPlattFit(w io.Writer, label string, fit rankfit.PlattFit) {
 	}
 }
 
-// calSnapshot records both backend fallback and slot-specific calibrations from
-// a weights file so a weights-only fit can verify neither changed before write.
+// calSnapshot records both backend fallback and slot-specific calibrations, as
+// well as the fit-mode flags, from a weights file so mergeRankfitPart can
+// verify none changed on disk while the fit ran.
 type calSnapshot struct {
-	fallback map[string]jobinsight.Calibration
-	slots    map[string]map[string]jobinsight.Calibration
+	fallback               map[string]jobinsight.Calibration
+	slots                  map[string]map[string]jobinsight.Calibration
+	spareSeniorityMismatch []string
+	neutralizeSparedFit    bool
+	useDomainFit           bool
 }
 
 func equalSlotCalibration(a, b map[string]map[string]jobinsight.Calibration) bool {
@@ -377,26 +389,38 @@ func (s calSnapshot) matches(f rankfit.File) bool {
 	return maps.Equal(f.Calibration, s.fallback) && equalSlotCalibration(f.SlotCalibration, s.slots)
 }
 
+func (s calSnapshot) matchesModes(f rankfit.File) bool {
+	return slices.Equal(f.SpareSeniorityMismatch, s.spareSeniorityMismatch) &&
+		f.NeutralizeSparedFit == s.neutralizeSparedFit &&
+		f.UseDomainFit == s.useDomainFit
+}
+
 // rankfitFitBase is the weights a fit is evaluated under, and the calibration
-// the file held when it was read. A fit that refits the calibration starts from
-// the hand weights and applies its own calibration once fitted. A weights-only
-// fit keeps the file's calibration, so it is evaluated under the calibration it
-// will be written beside: the file at path is read here (one that cannot be
-// read is refused) and the calibration seen goes to mergeRankfitPart, which
-// checks it against what is on disk under the lock.
-func rankfitFitBase(path string, doPlatt bool) (jobinsight.Weights, calSnapshot, error) {
+// and fit-mode flags the file held when it was read. Both a full fit and a
+// weights-only fit load active fit-mode flags through fitModesOf (from path and
+// cfg) so offline fitting matches live ranking. A weights-only fit also keeps
+// the file's calibration. A file at path that exists and cannot be read is
+// refused; the snapshot goes to mergeRankfitPart, which checks it under the lock.
+func rankfitFitBase(path string, doPlatt bool, cfg config.Config) (jobinsight.Weights, calSnapshot, error) {
 	base := jobinsight.DefaultWeights()
-	if doPlatt {
-		return base, calSnapshot{}, nil
-	}
 	cur, err := rankfit.Load(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return base, calSnapshot{}, nil
+		return fitModesOf(nil, cfg).apply(base), calSnapshot{}, nil
 	case err != nil:
 		return base, calSnapshot{}, fmt.Errorf("rankfit: %s exists and cannot be read, so it is left as it is: %w", path, err)
 	}
-	snap := calSnapshot{fallback: cur.Calibration, slots: cur.SlotCalibration}
+	snap := calSnapshot{
+		spareSeniorityMismatch: slices.Clone(cur.SpareSeniorityMismatch),
+		neutralizeSparedFit:    cur.NeutralizeSparedFit,
+		useDomainFit:           cur.UseDomainFit,
+	}
+	base = fitModesOf(&cur, cfg).apply(base)
+	if doPlatt {
+		return base, snap, nil
+	}
+	snap.fallback = cur.Calibration
+	snap.slots = cur.SlotCalibration
 	return rankfit.File{Calibration: cur.Calibration, SlotCalibration: cur.SlotCalibration}.Apply(base), snap, nil
 }
 
@@ -412,10 +436,14 @@ func rankfitFitBase(path string, doPlatt bool) (jobinsight.Weights, calSnapshot,
 // fitted no backend is refused rather than refreshing the file's date over
 // unchanged numbers. A weights-only run was evaluated under calBefore, the
 // calibration read before it ran (rankfitFitBase); if the file's calibration is
-// no longer that, the run is refused and nothing is written.
+// no longer that, the run is refused and nothing is written. Likewise, any
+// weight fit is refused if the file's fit-mode flags changed while the fit ran.
 func mergeRankfitPart(cur rankfit.File, exists bool, fitted rankfit.File, doPlatt, doWeights bool, calBefore calSnapshot) (rankfit.File, error) {
 	if !doPlatt && !calBefore.matches(cur) {
 		return cur, errors.New("rankfit: the weights file's calibration changed while the fit ran, so the fit was evaluated under another one; nothing written")
+	}
+	if doWeights && !calBefore.matchesModes(cur) {
+		return cur, errors.New("rankfit: the weights file's fit mode changed while the fit ran, so the fit was evaluated under another mode; nothing written")
 	}
 	if !exists {
 		return fitted, nil
@@ -580,11 +608,16 @@ type rankfitReply struct {
 
 // rankfitItems builds each target's Score parts, the one way the fit and the
 // relevance report's part AUC both read them: as feedback recorded them when
-// the posting was judged or shown, else scored now under base. recorded counts
-// the first kind; absent counts targets with no ledger record (left out).
+// the posting was judged or shown (and the recorded fit mode matches base),
+// else scored now under base. When a recorded impression's fit mode does not
+// match base and the posting exists in snap, it is rescored under base
+// (counted in rescored); if the posting is absent from snap, it falls back to
+// ItemFromScores rather than dropping the label. recorded counts targets read
+// from recorded scores; absent counts unrecorded targets with no ledger record.
 func (e *env) rankfitItems(snap ledger.Snapshot, me map[posting.Key]marks.Entry, targets map[posting.Key]rankfit.Target,
-	base jobinsight.Weights) (items []rankfit.Item, recorded, absent int, err error) {
+	base jobinsight.Weights) (items []rankfit.Item, recorded, rescored, absent int, err error) {
 	var in *insight
+	wantMode := feedback.FitModeOf(base)
 	byKey := make(map[posting.Key]ledger.Record, len(snap.Records))
 	for _, r := range snap.Records {
 		byKey[r.Key] = r
@@ -592,9 +625,23 @@ func (e *env) rankfitItems(snap ledger.Snapshot, me map[posting.Key]marks.Entry,
 	for _, k := range slices.Sorted(maps.Keys(targets)) {
 		t := targets[k]
 		if t.Scores != nil {
+			r, inLedger := byKey[k]
+			if t.Scores.FitMode != wantMode && inLedger {
+				if in == nil {
+					if in, err = e.newInsight(jobinsight.DefaultScoreHalfLifeDays, snap, me); err != nil {
+						return nil, 0, 0, 0, err
+					}
+				}
+				it, err := rankfit.ItemFrom(string(k), jobinsight.ScoreWith(jobinsight.InputsFor(r, in.rc), base), t)
+				if err != nil {
+					return nil, 0, 0, 0, err
+				}
+				items, rescored = append(items, it), rescored+1
+				continue
+			}
 			it, err := rankfit.ItemFromScores(string(k), *t.Scores, base, t)
 			if err != nil {
-				return nil, 0, 0, err
+				return nil, 0, 0, 0, err
 			}
 			items, recorded = append(items, it), recorded+1
 			continue
@@ -606,16 +653,16 @@ func (e *env) rankfitItems(snap ledger.Snapshot, me map[posting.Key]marks.Entry,
 		}
 		if in == nil {
 			if in, err = e.newInsight(jobinsight.DefaultScoreHalfLifeDays, snap, me); err != nil {
-				return nil, 0, 0, err
+				return nil, 0, 0, 0, err
 			}
 		}
 		it, err := rankfit.ItemFrom(string(k), jobinsight.ScoreWith(jobinsight.InputsFor(r, in.rc), base), t)
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, 0, 0, 0, err
 		}
 		items = append(items, it)
 	}
-	return items, recorded, absent, nil
+	return items, recorded, rescored, absent, nil
 }
 
 // rankfitWeights builds each labelled posting's Score parts: as feedback
@@ -624,12 +671,18 @@ func (e *env) rankfitItems(snap ledger.Snapshot, me map[posting.Key]marks.Entry,
 // It fits the shares and prints the comparison with the hand weights.
 func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entry, targets map[posting.Key]rankfit.Target,
 	base jobinsight.Weights, opt rankfit.Options, w io.Writer) (rankfit.FitResult, error) {
-	items, recorded, absent, err := e.rankfitItems(snap, me, targets, base)
+	items, recorded, rescored, absent, err := e.rankfitItems(snap, me, targets, base)
 	if err != nil {
 		return rankfit.FitResult{}, err
 	}
-	fmt.Fprintf(w, "weight fit: %d labelled postings with the scores recorded when judged or shown, %d scored now, %d not in the ledger and left out\n",
-		recorded, len(items)-recorded, absent)
+	scoredNow := len(items) - recorded - rescored
+	if rescored > 0 {
+		fmt.Fprintf(w, "weight fit: %d labelled postings with the scores recorded when judged or shown, %d rescored for mode drift, %d scored now, %d not in the ledger and left out\n",
+			recorded, rescored, scoredNow, absent)
+	} else {
+		fmt.Fprintf(w, "weight fit: %d labelled postings with the scores recorded when judged or shown, %d scored now, %d not in the ledger and left out\n",
+			recorded, scoredNow, absent)
+	}
 	res, err := rankfit.Fit(items, base, opt)
 	if err != nil {
 		return res, fmt.Errorf("rankfit %w; nothing written", err)

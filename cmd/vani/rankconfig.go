@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/config"
@@ -81,13 +82,63 @@ type rankWeightsRead struct {
 	parts         []rankPart
 }
 
+// fitModes holds the active fit-mode flags shared between live ranking
+// (readRankWeights) and offline fitting (rankfitFitBase).
+type fitModes struct {
+	SpareSeniorityMismatch []string
+	NeutralizeSparedFit    bool
+	UseDomainFit           bool
+}
+
+// fitModesOf resolves the active fit-mode flags from a loaded weights file
+// (nil when none exists) and config.Config so live ranking and offline fitting
+// apply SpareSeniorityMismatch, NeutralizeSparedFit, and UseDomainFit identically.
+func fitModesOf(f *rankfit.File, cfg config.Config) fitModes {
+	var m fitModes
+	if f != nil {
+		if len(f.SpareSeniorityMismatch) > 0 {
+			m.SpareSeniorityMismatch = slices.Clone(f.SpareSeniorityMismatch)
+		}
+		m.NeutralizeSparedFit = f.NeutralizeSparedFit
+		m.UseDomainFit = f.UseDomainFit
+	}
+	if cfg.Decide.UseDomainFit {
+		m.UseDomainFit = true
+	}
+	return m
+}
+
+// apply overlays m's fit-mode flags onto w.
+func (m fitModes) apply(w jobinsight.Weights) jobinsight.Weights {
+	w.SpareSeniorityMismatch = slices.Clone(m.SpareSeniorityMismatch)
+	w.NeutralizeSparedFit = m.NeutralizeSparedFit
+	w.UseDomainFit = m.UseDomainFit
+	return w
+}
+
+// any reports whether any non-default fit mode is active.
+func (m fitModes) any() bool {
+	return len(m.SpareSeniorityMismatch) > 0 || m.NeutralizeSparedFit || m.UseDomainFit
+}
+
+// activeFitModes loads the active fit-mode flags from cfg's rank_weights_file
+// (when configured and readable) and cfg.Decide.UseDomainFit.
+func activeFitModes(cfg config.Config) fitModes {
+	if cfg.RankWeightsFile != "" {
+		if f, err := rankfit.Load(cfg.RankWeightsFile); err == nil {
+			return fitModesOf(&f, cfg)
+		}
+	}
+	return fitModesOf(nil, cfg)
+}
+
 // readRankWeights is the one reading of the config's rank_weights_file that
 // rankWeights, rankWeightsChecked and status all answer from.
 func readRankWeights(cfg config.Config) rankWeightsRead {
 	if cfg.RankWeightsFile == "" {
-		if cfg.Decide.UseDomainFit {
-			w := jobinsight.DefaultWeights()
-			w.UseDomainFit = true
+		modes := fitModesOf(nil, cfg)
+		if modes.any() {
+			w := modes.apply(jobinsight.DefaultWeights())
 			return rankWeightsRead{w: &w, used: rankWeightsHand + " (domain_fit)", parts: []rankPart{{Part: "use_domain_fit", InUse: true}}}
 		}
 		return rankWeightsRead{used: rankWeightsHand}
@@ -103,6 +154,7 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 			warn:  "rank_weights_file could not be used, so the hand weights rank: " + oneLine(err.Error(), 300),
 			parts: []rankPart{{Part: part, Reason: oneLine(err.Error(), 300)}}}
 	}
+	modes := fitModesOf(&f, cfg)
 	// The date is the file's last fit of any part (a platt-only or weights-only
 	// fit refreshes it; --spare-seniority does not), not the age of the shares.
 	r := rankWeightsRead{used: "fitted " + f.FittedAt.UTC().Format("2006-01-02")}
@@ -117,7 +169,7 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 			switch {
 			case f.HasCalibration():
 				r.used += " (calibration only; shares refused)"
-			case len(f.SpareSeniorityMismatch) > 0 || f.UseDomainFit || cfg.Decide.UseDomainFit:
+			case modes.any():
 				r.used += " (shares refused)"
 			default:
 				r.used = rankWeightsHand
@@ -131,13 +183,13 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 	if f.HasCalibration() {
 		r.parts = append(r.parts, rankPart{Part: "calibration", InUse: true})
 	}
-	if len(f.SpareSeniorityMismatch) > 0 {
+	if len(modes.SpareSeniorityMismatch) > 0 {
 		r.parts = append(r.parts, rankPart{Part: "spare_seniority_mismatch", InUse: true})
 	}
-	if f.UseDomainFit || cfg.Decide.UseDomainFit {
+	if modes.UseDomainFit {
 		r.parts = append(r.parts, rankPart{Part: "use_domain_fit", InUse: true})
 	}
-	if f.NeutralizeSparedFit {
+	if modes.NeutralizeSparedFit {
 		r.parts = append(r.parts, rankPart{Part: "neutralize_spared_fit", InUse: true})
 	}
 	if f.Report != nil {
@@ -148,10 +200,7 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 		}
 		r.parts = append(r.parts, p)
 	}
-	fitted := f.Apply(jobinsight.DefaultWeights())
-	if cfg.Decide.UseDomainFit {
-		fitted.UseDomainFit = true
-	}
+	fitted := modes.apply(f.Apply(jobinsight.DefaultWeights()))
 	r.w = &fitted
 	return r
 }

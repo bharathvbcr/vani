@@ -20,7 +20,7 @@ func TestW4aImpressionsSkipNotScoredRows(t *testing.T) {
 		{Key: "gh:a:0002", Section: digest.SectionExplore, Position: 2, Source: digest.ExploreSourceDropped, PSelect: 0.5, NotScored: true},
 		{Key: "gh:a:0003", Section: digest.SectionRanked, Position: 3, Result: jobinsight.Result{Score: 40, Relevance: 55}},
 	}
-	if err := recordImpressions(context.Background(), dir, time.Now(), "2026-10-20", shown); err != nil {
+	if err := recordImpressions(context.Background(), dir, time.Now(), "2026-10-20", shown, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := feedback.ReadImpressions(dir)

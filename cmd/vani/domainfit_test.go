@@ -55,14 +55,22 @@ func TestTriageModelIDAndWiringIsolateDomainFit(t *testing.T) {
 		t.Fatalf("reopenScope missing domain_fit options: %v", scope.Options)
 	}
 
-	// Default rankWeights keeps UseDomainFit off; Decide.UseDomainFit enables it.
+	// Default rankWeights keeps UseDomainFit off; Decide.UseDomainFit enables it
+	// identically for both live ranking (rankWeights) and offline fitting (rankfitFitBase).
 	if w, used, warn := rankWeights(base); w != nil || used != rankWeightsHand || warn != "" {
 		t.Fatalf("default rankWeights = (%v, %q, %q)", w, used, warn)
+	}
+	noFile := filepath.Join(t.TempDir(), "none.json")
+	if fb, _, err := rankfitFitBase(noFile, false, base); err != nil || fb.UseDomainFit {
+		t.Fatalf("default rankfitFitBase = (%+v, %v)", fb, err)
 	}
 	useDF := base
 	useDF.Decide.UseDomainFit = true
 	if w, _, warn := rankWeights(useDF); w == nil || !w.UseDomainFit || warn != "" {
 		t.Fatalf("Decide.UseDomainFit rankWeights = (%+v, %q)", w, warn)
+	}
+	if fb, _, err := rankfitFitBase(noFile, false, useDF); err != nil || !fb.UseDomainFit {
+		t.Fatalf("Decide.UseDomainFit rankfitFitBase = (%+v, %v)", fb, err)
 	}
 }
 

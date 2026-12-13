@@ -24,6 +24,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -53,9 +55,10 @@ const (
 	// MaxLogBytes is the size at which the live log is rotated.
 	MaxLogBytes = 16 << 20
 
-	maxKeyBytes   = 512
-	maxNameBytes  = 64
-	maxReasonByte = 300
+	maxKeyBytes     = 512
+	maxNameBytes    = 64
+	maxFitModeBytes = 128
+	maxReasonByte   = 300
 	lockFile      = "feedback.lock"
 	lockWait      = 5 * time.Second
 	lockPoll      = 25 * time.Millisecond
@@ -84,11 +87,14 @@ var ErrBusy = errors.New("feedback: the log is locked by another process")
 
 // Scores is a posting's ranking as a surface computed it. Priority and
 // Relevance are Score's 0-100 numbers; Factors are its parts by name (see
-// ScoresOf), only the known ones.
+// ScoresOf), only the known ones (plus NeutralSuffix markers for zero-weight
+// unknown parts). FitMode records the canonical fit-mode signature active when
+// the score was computed (empty for default fit modes or legacy rows).
 type Scores struct {
 	Priority  float64            `json:"priority"`
 	Relevance float64            `json:"relevance"`
 	Factors   map[string]float64 `json:"factors,omitempty"`
+	FitMode   string             `json:"fit_mode,omitempty"`
 }
 
 // Impression is one posting shown on a surface.
@@ -153,6 +159,9 @@ func (s Scores) check() error {
 			return fmt.Errorf("feedback: factor %q = %v must be named and within 0..%d", k, v, maxFactor)
 		}
 	}
+	if s.FitMode != "" && !token(s.FitMode, maxFitModeBytes) {
+		return fmt.Errorf("feedback: bad fit_mode %q", s.FitMode)
+	}
 	return nil
 }
 
@@ -160,20 +169,58 @@ func (s Scores) check() error {
 // A line written before it was recorded has none; read it as 1.
 const ConfSuffix = "_conf"
 
+// NeutralSuffix marks an unknown additive part whose weight was zeroed in the
+// blend (such as a spared mismatch_seniority fit under NeutralizeSparedFit):
+// recorded as "<part>_neutral": 1 so rankfit.ItemFromScores excludes it from
+// the blend denominator.
+const NeutralSuffix = "_neutral"
+
 // maxFactor bounds a factor value: Score's parts are 0-1 except the company
 // multiplier, which reaches jobinsight.CompanyMax (1.1).
 const maxFactor = 2
 
+// FitModeOf returns the canonical fit-mode signature for w's mode flags
+// (UseDomainFit, SpareSeniorityMismatch, NeutralizeSparedFit), or "" when all
+// three are at their defaults.
+func FitModeOf(w jobinsight.Weights) string {
+	var parts []string
+	if w.UseDomainFit {
+		parts = append(parts, "domain_fit")
+	}
+	var spared []string
+	for _, v := range w.SpareSeniorityMismatch {
+		if v = strings.TrimSpace(v); v != "" {
+			spared = append(spared, v)
+		}
+	}
+	if len(spared) > 0 {
+		slices.Sort(spared)
+		spared = slices.Compact(spared)
+		parts = append(parts, "spare:"+strings.Join(spared, "."))
+	}
+	if w.NeutralizeSparedFit {
+		parts = append(parts, "neutral")
+	}
+	return strings.Join(parts, ":")
+}
+
 // ScoresOf is a Score result as feedback keeps it: priority and relevance, the
-// four multiplicative parts, and each additive part that was known. Unknown
-// parts are left out: a fitter must not learn from a prior as if it were data.
+// four multiplicative parts, each additive part that was known, and a
+// NeutralSuffix marker for any unknown non-kb_match additive part whose weight
+// was zeroed in the blend. Other unknown parts are left out: a fitter must not
+// learn from a prior as if it were data.
 func ScoresOf(r jobinsight.Result) Scores {
 	f := map[string]float64{"match": r.Match, "gate": r.Gate, "fresh": r.Fresh, "company": r.Company}
 	for _, x := range r.Factors {
-		if _, multiplier := f[x.Name]; x.Known && !multiplier {
+		if _, multiplier := f[x.Name]; multiplier {
+			continue
+		}
+		if x.Known {
 			// The blend weighs a known part by Weight x Conf, so the
 			// confidence is kept beside the value (rankfit.ItemFromScores).
 			f[x.Name], f[x.Name+ConfSuffix] = x.Value, x.Conf
+		} else if x.Weight == 0 && x.Name != "kb_match" {
+			f[x.Name+NeutralSuffix] = 1
 		}
 	}
 	for k, v := range f {
@@ -203,8 +250,10 @@ func checkKey(k posting.Key) error {
 }
 
 // name is a short lower-case token: letters, digits and _:-.
-func name(s string) bool {
-	if s == "" || len(s) > maxNameBytes {
+func name(s string) bool { return token(s, maxNameBytes) }
+
+func token(s string, maxBytes int) bool {
+	if s == "" || len(s) > maxBytes {
 		return false
 	}
 	for _, r := range s {

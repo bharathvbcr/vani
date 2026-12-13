@@ -32,8 +32,8 @@ type Item struct {
 	// Known marks the parts in ScoreWith's known-evidence blend: known parts,
 	// with the employer only when preferred.
 	Known [NumParts]bool
-	// Present marks the parts that take a share at all: every part but an
-	// unasked kb_match.
+	// Present marks the parts that take a share at all: every part except an
+	// unasked kb_match or a neutralized part (weight 0).
 	Present [NumParts]bool
 	// Conf is how far each part's reading is trusted: ScoreWith weighs a part
 	// by share x Conf and gives the rest of its share to the prior. An unknown
@@ -90,7 +90,7 @@ func ItemFrom(key string, r jobinsight.Result, t Target) (Item, error) {
 			if !ok {
 				continue // company, and any factor the fit does not weigh
 			}
-			it.Value[i], it.Present[i], seen[i] = f.Value, true, true
+			it.Value[i], it.Present[i], seen[i] = f.Value, f.Weight > 0, true
 			// ScoreWith's employer part is always known, but only a preferred
 			// employer (value 1) counts as evidence.
 			it.Known[i] = f.Known && (i != PartEmployer || f.Value == 1)
@@ -122,6 +122,7 @@ func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Ta
 	for i, n := range PartNames {
 		v, ok := s.Factors[n]
 		c, hasConf := s.Factors[n+feedback.ConfSuffix]
+		neutral := s.Factors[n+feedback.NeutralSuffix] > 0
 		switch {
 		case ok && !(v >= 0 && v <= 1):
 			return Item{}, fmt.Errorf("rankfit: %s factor %s is %v, want 0..1", key, n, v)
@@ -134,6 +135,8 @@ func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Ta
 			it.Value[i], it.Present[i], it.Conf[i] = v, true, c
 			it.Known[i] = i != PartEmployer || v == 1
 		case i == PartKBMatch:
+		case neutral:
+			it.Value[i], it.Present[i] = prior, false
 		case i == PartEmployer: // always known to ScoreWith; recorded as 0 when absent
 			it.Present[i], it.Conf[i] = true, 1
 		default:

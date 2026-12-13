@@ -748,7 +748,7 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 	// (unmarked means seen-and-passed only when it was shown). A failure to
 	// record it never fails the digest, but it is said, not swallowed.
 	var pub published
-	if err := recordImpressions(ctx, e.stateDir, now(), date.Format("2006-01-02"), shown); err != nil {
+	if err := recordImpressions(ctx, e.stateDir, now(), date.Format("2006-01-02"), shown, opts.Weights); err != nil {
 		pub.impressionsError = err.Error()
 		fmt.Fprintf(e.stderr, "vani: the digest's impressions were not recorded, so this run's ranking cannot be measured: %v\n", err)
 	}

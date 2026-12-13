@@ -11,6 +11,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/digest"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -23,16 +24,23 @@ const (
 
 // recordImpressions logs every role a written digest lists, with its section,
 // position, score and, for an Explore row, its stratum and inclusion
-// probability, in one slate (the digest's date). Nothing shown logs nothing.
-func recordImpressions(ctx context.Context, stateDir string, at time.Time, slate string, shown []digest.Shown) error {
+// probability, in one slate (the digest's date). When w is non-nil, its active
+// fit-mode signature is stamped on each row's Scores. Nothing shown logs nothing.
+func recordImpressions(ctx context.Context, stateDir string, at time.Time, slate string, shown []digest.Shown, w *jobinsight.Weights) error {
+	var fitMode string
+	if w != nil {
+		fitMode = feedback.FitModeOf(*w)
+	}
 	rows := make([]feedback.Impression, 0, len(shown))
 	for _, s := range shown {
 		if s.NotScored {
 			continue // no score was computed: a zero would be logged as a measured priority
 		}
+		sc := feedback.ScoresOf(s.Result)
+		sc.FitMode = fitMode
 		rows = append(rows, feedback.Impression{At: at, SlateID: slate, Surface: feedback.SurfaceDigest, Section: s.Section,
 			Key: s.Key, Position: s.Position, Status: string(s.Status), DropReason: s.DropClass,
-			Source: s.Source, PSelect: s.PSelect, Scores: feedback.ScoresOf(s.Result)})
+			Source: s.Source, PSelect: s.PSelect, Scores: sc})
 	}
 	return appendImpressionRows(ctx, stateDir, rows)
 }

@@ -289,6 +289,62 @@ func TestScoresOf(t *testing.T) {
 	if err := s.check(); err != nil {
 		t.Fatalf("ScoresOf produced an invalid row: %v", err)
 	}
+	// Neutralized unknown non-kb_match factor records NeutralSuffix = 1;
+	// non-zero weight unknown factor and kb_match do not.
+	rNeut := jobinsight.Result{Score: 50, Relevance: 50, Match: 0.5, Gate: 1, Fresh: 1, Company: 1,
+		Factors: []jobinsight.Factor{
+			{Name: "fit", Value: 0, Weight: 0, Known: false},
+			{Name: "coverage", Value: 0.4, Weight: 0.2, Known: false},
+			{Name: "kb_match", Value: 0.4, Weight: 0, Known: false},
+			{Name: "semantic", Value: 0.7, Weight: 0.35, Known: true, Conf: 1},
+		}}
+	sn := ScoresOf(rNeut)
+	if sn.Factors["fit"+NeutralSuffix] != 1 {
+		t.Errorf("fit_neutral = %v, want 1", sn.Factors["fit"+NeutralSuffix])
+	}
+	if _, ok := sn.Factors["fit"]; ok {
+		t.Error("neutralized unknown fit should not record fit value")
+	}
+	if _, ok := sn.Factors["coverage"+NeutralSuffix]; ok {
+		t.Error("weighted unknown coverage should not record neutral marker")
+	}
+	if _, ok := sn.Factors["kb_match"+NeutralSuffix]; ok {
+		t.Error("kb_match should not record neutral marker")
+	}
+	if err := sn.check(); err != nil {
+		t.Fatalf("ScoresOf neutralized row invalid: %v", err)
+	}
+}
+
+func TestFitModeOfAndRoundTrip(t *testing.T) {
+	if got := FitModeOf(jobinsight.DefaultWeights()); got != "" {
+		t.Fatalf("default FitModeOf = %q, want empty", got)
+	}
+	w1 := jobinsight.DefaultWeights()
+	w1.SpareSeniorityMismatch = []string{"senior", " mid ", "senior"}
+	w1.NeutralizeSparedFit = true
+	w1.UseDomainFit = true
+	w2 := jobinsight.DefaultWeights()
+	w2.SpareSeniorityMismatch = []string{"mid", "senior"}
+	w2.NeutralizeSparedFit = true
+	w2.UseDomainFit = true
+	m1, m2 := FitModeOf(w1), FitModeOf(w2)
+	if m1 == "" || m1 != m2 {
+		t.Fatalf("FitModeOf canonicalization mismatch: %q vs %q", m1, m2)
+	}
+	dir := t.TempDir()
+	row := imp("gh:a:1", 1)
+	row.FitMode = m1
+	appendN(t, dir, row)
+	got, err := ReadImpressions(dir)
+	if err != nil || len(got.Rows) != 1 || got.Rows[0].FitMode != m1 {
+		t.Fatalf("FitMode round-trip: %+v %v", got, err)
+	}
+	bad := imp("gh:a:2", 1)
+	bad.FitMode = "Bad Mode!"
+	if _, err := AppendImpressions(context.Background(), dir, []Impression{bad}); err == nil {
+		t.Error("invalid FitMode accepted")
+	}
 }
 
 func TestAppendHonoursCancelledContextWhenBusy(t *testing.T) {

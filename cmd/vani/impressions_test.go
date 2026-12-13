@@ -85,7 +85,7 @@ func TestRunRecordsDigestImpressions(t *testing.T) {
 func TestRecordImpressions(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
-	if err := recordImpressions(ctx, dir, time.Now(), "2026-10-20", nil); err != nil {
+	if err := recordImpressions(ctx, dir, time.Now(), "2026-10-20", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(feedback.Dir(dir)); !os.IsNotExist(err) {
@@ -97,10 +97,13 @@ func TestRecordImpressions(t *testing.T) {
 			Result: jobinsight.Result{Score: 50, Relevance: 60, Match: 0.5, Gate: 1, Fresh: 1, Company: 1}}
 	}
 	shown[3].Section, shown[3].Source, shown[3].PSelect = digest.SectionExplore, digest.ExploreSourceDropped, 0.25
-	if err := recordImpressions(ctx, dir, time.Now(), "2026-10-20", shown); err != nil {
+	wMode := jobinsight.DefaultWeights()
+	wMode.SpareSeniorityMismatch = []string{"mid", "senior"}
+	wMode.NeutralizeSparedFit = true
+	if err := recordImpressions(ctx, dir, time.Now(), "2026-10-20", shown, &wMode); err != nil {
 		t.Fatalf("a digest longer than one append: %v", err)
 	}
-	if err := recordImpressions(ctx, dir, time.Now(), "2026-10-20", shown); err != nil {
+	if err := recordImpressions(ctx, dir, time.Now(), "2026-10-20", shown, &wMode); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := feedback.ReadImpressions(dir)
@@ -110,11 +113,14 @@ func TestRecordImpressions(t *testing.T) {
 	if r := got.Rows[3]; r.Source != digest.ExploreSourceDropped || r.PSelect != 0.25 {
 		t.Fatalf("an Explore row lost its stratum or p_select: %+v", r)
 	}
+	if want := feedback.FitModeOf(wMode); got.Rows[0].FitMode != want {
+		t.Fatalf("logged FitMode = %q, want %q", got.Rows[0].FitMode, want)
+	}
 	blocked := filepath.Join(t.TempDir(), "state")
 	if err := os.WriteFile(blocked, nil, 0o600); err != nil { // a file where the state dir should be
 		t.Fatal(err)
 	}
-	if err := recordImpressions(ctx, blocked, time.Now(), "2026-10-20", shown[:1]); err == nil {
+	if err := recordImpressions(ctx, blocked, time.Now(), "2026-10-20", shown[:1], nil); err == nil {
 		t.Fatal("an unwritable log reported success")
 	}
 }
