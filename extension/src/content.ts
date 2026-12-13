@@ -2557,10 +2557,14 @@ function onLiveInput(ev?: Event): void {
   // Only a trusted user edit outside an active fill lifts this frame's unconfirmed lock and asks the background to clear its record (#195).
   // Typing in Vani's own panel (retargeted to ui.host across the closed shadow boundary) is not an edit of the application (#159).
   const target = ev?.target;
-  const fromPanel = !!target && (
+  const el = target as Element | null | undefined;
+  const fromPanel = !!el && (
     target === ui?.host ||
-    (target instanceof Node && (!!ui?.host?.contains(target) || !!panelH?.el?.contains(target))) ||
-    (target instanceof Element && target.hasAttribute("data-vani-ui"))
+    (typeof el.nodeType === "number" && (
+      !!ui?.host?.contains(el) ||
+      !!panelH?.el?.contains(el) ||
+      (typeof el.hasAttribute === "function" && el.hasAttribute("data-vani-ui"))
+    ))
   );
   if (fromPanel) return;
   const userEdit = ev?.isTrusted === true && !fillClaimHeld() && !fillWriting() && !fillActing();

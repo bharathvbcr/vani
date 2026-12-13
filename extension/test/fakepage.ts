@@ -26,7 +26,34 @@ export interface FakePage {
 }
 
 /** A stand-in element: the members the panel kit uses are real, anything else is a no-op. */
+const fakeParents = new WeakMap<object, Any>();
 function fake(page: { texts: string[]; made: Any[] }, tag: string): Any {
+  const detach = (child: Any): void => {
+    if (!child || typeof child !== "object") return;
+    const prev = fakeParents.get(child);
+    if (prev) {
+      const i = prev.kids.indexOf(child);
+      if (i >= 0) prev.kids.splice(i, 1);
+      fakeParents.delete(child);
+    }
+  };
+  const adopt = (child: Any, index: number): void => {
+    if (child && typeof child === "object") {
+      const prev = fakeParents.get(child);
+      if (prev === t) {
+        const oldIdx = t.kids.indexOf(child);
+        if (oldIdx >= 0) {
+          t.kids.splice(oldIdx, 1);
+          if (oldIdx < index) index--;
+        }
+      } else {
+        detach(child);
+      }
+      fakeParents.set(child, t);
+      child.isConnected = true;
+    }
+    t.kids.splice(Math.max(0, Math.min(index, t.kids.length)), 0, child);
+  };
   const t: Any = {
     nodeType: 1, localName: tag, isConnected: true, attrs: {} as Record<string, string>, listeners: {} as Record<string, Array<(e: unknown) => void>>,
     kids: [] as Any[], style: {}, dataset: {}, hidden: false, className: "", open: false, disabled: false, title: "",
@@ -37,11 +64,20 @@ function fake(page: { texts: string[]; made: Any[] }, tag: string): Any {
     removeAttribute(n: string) { delete t.attrs[n]; },
     addEventListener(type: string, fn: (e: unknown) => void) { (t.listeners[type] ??= []).push(fn); },
     removeEventListener() {},
-    append(...k: Any[]) { t.kids.push(...k); },
-    prepend(...k: Any[]) { t.kids.unshift(...k); },
-    appendChild(k: Any) { t.kids.push(k); return k; },
-    replaceChildren(...k: Any[]) { t.kids = k; },
-    remove() { t.isConnected = false; },
+    append(...k: Any[]) { for (const c of k) adopt(c, t.kids.length); },
+    prepend(...k: Any[]) { for (let i = k.length - 1; i >= 0; i--) adopt(k[i], 0); },
+    appendChild(k: Any) { adopt(k, t.kids.length); return k; },
+    insertBefore(k: Any, ref: Any) {
+      const idx = ref == null ? -1 : t.kids.indexOf(ref);
+      adopt(k, idx >= 0 ? idx : t.kids.length);
+      return k;
+    },
+    replaceChildren(...k: Any[]) {
+      for (const old of [...t.kids]) detach(old);
+      t.kids = [];
+      for (const c of k) adopt(c, t.kids.length);
+    },
+    remove() { t.isConnected = false; detach(proxy); },
     attachShadow: () => fake(page, "shadow"),
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -50,14 +86,16 @@ function fake(page: { texts: string[]; made: Any[] }, tag: string): Any {
   };
   let text = "";
   let html = "";
-  Object.defineProperty(t, "textContent", { get: () => text, set: (v: string) => { text = String(v); page.texts.push(text); t.kids = []; } });
+  Object.defineProperty(t, "textContent", { get: () => text, set: (v: string) => { text = String(v); page.texts.push(text); for (const old of [...t.kids]) detach(old); t.kids = []; } });
   Object.defineProperty(t, "innerHTML", { get: () => html, set: (v: string) => { html = String(v); } });
   Object.defineProperty(t, "content", { get: () => ({ textContent: html }) });
+  Object.defineProperty(t, "children", { get: () => t.kids.filter((c: Any) => c && typeof c === "object" && c.nodeType === 1) });
   Object.defineProperty(t, "childElementCount", { get: () => t.kids.length });
   Object.defineProperty(t, "firstElementChild", { get: () => t.kids[0] ?? null });
   Object.defineProperty(t, "lastElementChild", { get: () => t.kids.at(-1) ?? null });
   page.made.push(t);
-  return new Proxy(t, { get: (o, p) => (p in o ? o[p as string] : typeof p === "string" ? () => undefined : undefined) });
+  const proxy = new Proxy(t, { get: (o, p) => (p in o ? o[p as string] : typeof p === "string" ? () => undefined : undefined) });
+  return proxy;
 }
 
 class InputEl {
