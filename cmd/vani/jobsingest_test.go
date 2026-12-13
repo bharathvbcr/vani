@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/inbox"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -34,6 +35,9 @@ func init() {
 	}
 	checkPageRobots = func(_ context.Context, host, path string) (bool, error) {
 		return false, fmt.Errorf("test reached the network for %s%s", host, path)
+	}
+	newIngestResolveDoer = func([]string) (egress.Doer, error) {
+		return nil, errors.New("test did not stub newIngestResolveDoer")
 	}
 }
 

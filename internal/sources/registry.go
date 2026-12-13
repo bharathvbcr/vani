@@ -604,7 +604,12 @@ var adapterSpecs = []AdapterSpec{
 			if len(segs) == 0 || segs[0] != "search" {
 				return Board{ATS: posting.TikTok}, true, fmt.Errorf("the page URL names no TikTok job page")
 			}
-			return Board{ATS: posting.TikTok, Token: "tiktok"}, true, nil
+			q := u.Query()
+			search := strings.TrimSpace(q.Get("keywords"))
+			if search == "" {
+				search = strings.TrimSpace(q.Get("keyword"))
+			}
+			return Board{ATS: posting.TikTok, Token: "tiktok", Search: search}, true, nil
 		},
 		SavedSearch: true,
 	},

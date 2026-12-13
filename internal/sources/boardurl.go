@@ -1,10 +1,16 @@
 package sources
 
 import (
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+// MaxBoardURLPathLen bounds the path length BoardFromURL will inspect.
+const MaxBoardURLPathLen = 2048
 
 // smartRecruitersAppPaths are first path segments on SmartRecruiters' hosts that
 // are not a company identifier (both seen in 2026-10-27 API and page links).
@@ -45,11 +51,21 @@ func pathSegments(p string) []string {
 // SmartRecruiters app page, a Workable "/j/{id}" shortlink); the error is the
 // reason. Otherwise b is the board, without a Company.
 //
-// u must be an https URL with a host; a caller that takes the URL from
-// untrusted text checks that first.
+// u must be an https URL with a host and no userinfo, explicit port, or
+// oversized path; extracted search parameters are checked for valid UTF-8,
+// control characters, and MaxSearchLen.
 func BoardFromURL(u *url.URL) (b Board, known bool, err error) {
 	if u == nil {
 		return Board{}, false, nil
+	}
+	if u.User != nil {
+		return Board{}, false, fmt.Errorf("the page URL must not carry userinfo")
+	}
+	if u.Port() != "" {
+		return Board{}, false, fmt.Errorf("the page URL must not carry an explicit port")
+	}
+	if len(u.Path) > MaxBoardURLPathLen || len(u.EscapedPath()) > MaxBoardURLPathLen {
+		return Board{}, false, fmt.Errorf("the page URL path exceeds %d bytes", MaxBoardURLPathLen)
 	}
 	for _, spec := range adapterSpecs {
 		if spec.MatchURL == nil {
@@ -57,6 +73,11 @@ func BoardFromURL(u *url.URL) (b Board, known bool, err error) {
 		}
 		b, known, err = spec.MatchURL(u)
 		if known {
+			if err == nil && b.Search != "" {
+				if len(b.Search) > MaxSearchLen || !utf8.ValidString(b.Search) || strings.ContainsFunc(b.Search, unicode.IsControl) {
+					return Board{ATS: b.ATS}, true, fmt.Errorf("the page URL search parameter must be at most %d bytes with no control characters", MaxSearchLen)
+				}
+			}
 			return b, true, err
 		}
 	}

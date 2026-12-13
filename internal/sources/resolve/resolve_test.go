@@ -11,7 +11,9 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func TestResolveDeterministicNoNetwork(t *testing.T) {
@@ -284,3 +286,171 @@ func ioNopCloser(s string) *stringCloser { return &stringCloser{Reader: strings.
 type stringCloser struct{ *strings.Reader }
 
 func (*stringCloser) Close() error { return nil }
+
+func TestResolveReusesRobotsCache(t *testing.T) {
+	var robotsFetches int
+	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		switch r.URL {
+		case "https://apply.workable.com/robots.txt":
+			robotsFetches++
+			return srctest.Reply{Status: 200, Body: []byte("User-agent: *\nAllow: /\n")}, true
+		case "https://apply.workable.com/j/HOP1":
+			return srctest.Reply{
+				Status: http.StatusFound,
+				Header: http.Header{"Location": {"https://apply.workable.com/acme-co/j/HOP1"}},
+			}, true
+		case "https://apply.workable.com/acme-co/j/HOP1":
+			return srctest.Reply{
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><head><title>Acme Co</title></head></html>`),
+			}, true
+		case "https://apply.workable.com/j/HOP2":
+			return srctest.Reply{
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><head><link rel="canonical" href="https://apply.workable.com/beta-co/j/HOP2"></head></html>`),
+			}, true
+		}
+		return srctest.Reply{Status: 404}, true
+	})
+
+	ctx := page.WithRobotsCache(context.Background(), page.NewRobotsCache(16, 1<<20))
+
+	res1, err := Resolve(ctx, d, "https://apply.workable.com/j/HOP1", Options{Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res1.Boards) != 1 || res1.Boards[0].Board.Token != "acme-co" {
+		t.Fatalf("res1 = %+v", res1)
+	}
+
+	res2, err := Resolve(ctx, d, "https://apply.workable.com/j/HOP2", Options{Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Boards) != 1 || res2.Boards[0].Board.Token != "beta-co" {
+		t.Fatalf("res2 = %+v", res2)
+	}
+
+	if robotsFetches != 1 {
+		t.Fatalf("robots.txt fetched %d times, want 1 (cached across hops and calls)", robotsFetches)
+	}
+}
+
+func TestResolveHonorsHostThrottleCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+		"throttled.example": {Runs: 3, Last: now.Add(-time.Minute), Until: now.Add(time.Hour)},
+	}, func() time.Time { return now })
+	ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+	d := srctest.New(map[string]srctest.Reply{
+		"https://throttled.example/robots.txt": {Status: 404},
+		"https://throttled.example/careers":    {Status: 200, Body: []byte(`<html></html>`)},
+	})
+
+	_, err := Resolve(ctx, d, "https://throttled.example/careers", Options{Active: true})
+	if !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+	}
+	if len(d.URLs()) != 0 {
+		t.Errorf("throttled host should not be fetched, got %v", d.URLs())
+	}
+}
+
+func TestResolvePerHopRedirectPolicyChecks(t *testing.T) {
+	t.Run("blocks redirect hop disallowed by target robots.txt", func(t *testing.T) {
+		var fetchedTargetPage bool
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://vanity.example/robots.txt":
+				return srctest.Reply{Status: 200, Body: []byte("User-agent: *\nAllow: /\n")}, true
+			case "https://vanity.example/careers":
+				return srctest.Reply{
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {"https://target.example/private/jobs"}},
+				}, true
+			case "https://target.example/robots.txt":
+				return srctest.Reply{Status: 200, Body: []byte("User-agent: *\nDisallow: /private/\n")}, true
+			case "https://target.example/private/jobs":
+				fetchedTargetPage = true
+				return srctest.Reply{Status: 200, Body: []byte(`<html></html>`)}, true
+			}
+			return srctest.Reply{Status: 404}, true
+		})
+
+		ctx := page.WithRobotsCache(context.Background(), page.NewRobotsCache(16, 1<<20))
+		_, err := Resolve(ctx, d, "https://vanity.example/careers", Options{Active: true})
+		if !errors.Is(err, ErrRobotsDisallowed) {
+			t.Fatalf("err = %v, want ErrRobotsDisallowed", err)
+		}
+		if fetchedTargetPage {
+			t.Errorf("fetched disallowed redirect target page before robots check")
+		}
+	})
+
+	t.Run("blocks redirect hop exceeding 10s Crawl-delay cap", func(t *testing.T) {
+		var fetchedTargetPage bool
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://vanity.example/robots.txt":
+				return srctest.Reply{Status: 404}, true
+			case "https://vanity.example/careers":
+				return srctest.Reply{
+					Status: http.StatusMovedPermanently,
+					Header: http.Header{"Location": {"https://slow.example/jobs"}},
+				}, true
+			case "https://slow.example/robots.txt":
+				return srctest.Reply{Status: 200, Body: []byte("User-agent: *\nCrawl-delay: 12\nAllow: /\n")}, true
+			case "https://slow.example/jobs":
+				fetchedTargetPage = true
+				return srctest.Reply{Status: 200, Body: []byte(`<html></html>`)}, true
+			}
+			return srctest.Reply{Status: 404}, true
+		})
+
+		ctx := page.WithRobotsCache(context.Background(), page.NewRobotsCache(16, 1<<20))
+		_, err := Resolve(ctx, d, "https://vanity.example/careers", Options{Active: true})
+		if !errors.Is(err, ErrCrawlDelayTooLong) {
+			t.Fatalf("err = %v, want ErrCrawlDelayTooLong", err)
+		}
+		if fetchedTargetPage {
+			t.Errorf("fetched redirect target page despite Crawl-delay > 10s")
+		}
+	})
+
+	t.Run("blocks redirect hop whose target host is throttled", func(t *testing.T) {
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"cooled.example": {Runs: 4, Last: now.Add(-time.Minute), Until: now.Add(time.Hour)},
+		}, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(page.WithRobotsCache(context.Background(), page.NewRobotsCache(16, 1<<20)), th)
+
+		var touchedTarget bool
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://vanity.example/robots.txt":
+				return srctest.Reply{Status: 404}, true
+			case "https://vanity.example/careers":
+				return srctest.Reply{
+					Status: http.StatusFound,
+					Header: http.Header{"Location": {"https://cooled.example/jobs"}},
+				}, true
+			default:
+				if strings.Contains(r.URL, "cooled.example") {
+					touchedTarget = true
+				}
+				return srctest.Reply{Status: 404}, true
+			}
+		})
+
+		_, err := Resolve(ctx, d, "https://vanity.example/careers", Options{Active: true})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if touchedTarget {
+			t.Errorf("redirect target host in cooldown should never be contacted")
+		}
+	})
+}

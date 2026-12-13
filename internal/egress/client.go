@@ -61,6 +61,10 @@ type Config struct {
 	MaxBodyBytes int64
 	// MaxRedirects bounds the redirect chain; every hop is fully re-vetted.
 	MaxRedirects int
+	// NoRedirects, when true, returns 3xx responses to the caller instead of
+	// following them automatically so callers can enforce per-hop policy
+	// (such as robots.txt and host throttling) before each hop.
+	NoRedirects bool
 	// UserAgent is sent when the caller did not set one.
 	UserAgent string
 	// PerHostInterval is the minimum spacing between requests to one host.
@@ -346,6 +350,9 @@ func (c *Client) checkAddrs(host string, addrs []netip.Addr) error {
 }
 
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if c.cfg.NoRedirects {
+		return http.ErrUseLastResponse
+	}
 	if len(via) > c.cfg.MaxRedirects {
 		return fmt.Errorf("%w: more than %d", ErrTooManyRedirects, c.cfg.MaxRedirects)
 	}

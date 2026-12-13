@@ -2,6 +2,7 @@ package page
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -32,6 +33,42 @@ func robotsAllows(ctx context.Context, d egress.Doer, host, path string, timeout
 // error answers none of them.
 func RobotsAllowsPaths(ctx context.Context, d egress.Doer, host string, paths ...string) ([]bool, error) {
 	return robotsAllowsPaths(ctx, d, host, paths, robotsTimeout)
+}
+
+// RobotsCheck fetches https://host/robots.txt through d (reusing any
+// RobotsCache and HostThrottle carried by ctx), enforces that any applicable
+// Crawl-delay is valid and at most maxCrawlDelay (defaulting to MaxInterval
+// when <= 0), and reports whether path is allowed for Vani.
+//
+// found is false when the host returned a non-429 4xx (no robots.txt, so
+// allowed is true). It fails closed on HTTP 5xx, 429, timeouts, network
+// errors, oversized bodies (ErrRobotsTooLarge), malformed Crawl-delay, or
+// Crawl-delay above maxCrawlDelay (ErrCrawlDelayTooLong).
+func RobotsCheck(ctx context.Context, d egress.Doer, host, path string, timeout, maxCrawlDelay time.Duration) (allowed bool, found bool, err error) {
+	if timeout <= 0 {
+		timeout = robotsTimeout
+	}
+	if maxCrawlDelay <= 0 {
+		maxCrawlDelay = MaxInterval
+	}
+	body, found, err := readRobots(ctx, d, host, timeout, "whether it permits this path is unknown")
+	if err != nil {
+		return false, false, err
+	}
+	if !found {
+		return true, false, nil
+	}
+	secs, err := parseCrawlDelay(body, robotsAgent)
+	if err != nil {
+		return false, true, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+	}
+	if secs > maxCrawlDelay.Seconds() {
+		return false, true, fmt.Errorf("page: robots.txt for %s: %w (%gs > %gs)", host, ErrCrawlDelayTooLong, secs, maxCrawlDelay.Seconds())
+	}
+	if path == "" {
+		path = "/"
+	}
+	return parseAllowed(body, robotsAgent, path), true, nil
 }
 
 func robotsAllowsPaths(ctx context.Context, d egress.Doer, host string, paths []string, timeout time.Duration) ([]bool, error) {

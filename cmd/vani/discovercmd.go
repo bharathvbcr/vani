@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/discover/searchplan"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/resolve"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -62,7 +64,23 @@ var newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
 // It is restricted to the owner's explicit allowed_hosts. Tests replace it so
 // none reaches the network.
 var newResolveDoer = func(allowed []string) (egress.Doer, error) {
-	return egress.New(egress.Config{AllowedHosts: allowed, MaxBodyBytes: resolve.MaxBodyBytes + 1})
+	return egress.New(egress.Config{AllowedHosts: allowed, MaxBodyBytes: resolve.MaxBodyBytes + 1, NoRedirects: true})
+}
+
+// withResolvePolicy attaches a run-scoped HostThrottle (seeded from stateDir's
+// cooldown.json when stateDir is set) and page.RobotsCache to ctx so active
+// resolution and site discovery share consistent rate-limit and robots policy.
+func (e *env) withResolvePolicy(ctx context.Context) (context.Context, func()) {
+	var cooldownPath string
+	if e.stateDir != "" {
+		cooldownPath = filepath.Join(e.stateDir, "hosts", "cooldown.json")
+	}
+	throttle, saveCooldowns := openHostThrottle(cooldownPath, func(f string, a ...any) {
+		fmt.Fprintf(e.stderr, "vani: "+f+"\n", a...)
+	})
+	ctx = srcutil.WithHostThrottle(ctx, throttle)
+	ctx = page.WithRobotsCache(ctx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
+	return ctx, saveCooldowns
 }
 
 // discoverSleep waits between pages; nil is the real wait. Tests replace it.
@@ -597,6 +615,8 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), resolve.RequestTimeout)
 	defer cancel()
+	ctx, saveCooldowns := e.withResolvePolicy(ctx)
+	defer saveCooldowns()
 
 	// Always try deterministic resolution first; no network is needed if it succeeds.
 	res, err := resolve.Resolve(ctx, nil, rawURL, resolve.Options{Active: false})
@@ -737,6 +757,8 @@ func (e *env) discoverSite(domain string, allow, asJSON bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), discoverTimeout)
 	defer cancel()
+	ctx, saveCooldowns := e.withResolvePolicy(ctx)
+	defer saveCooldowns()
 	res, err := site.Discover(ctx, doer, domain, site.Options{})
 	if err != nil {
 		return err

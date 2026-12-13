@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -27,6 +28,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/avature"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/sources/resolve"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 )
@@ -199,6 +201,13 @@ func (e *env) saveSearch(page inbox.Page, jobs []inbox.Job, company string) (ing
 		return ingestSearchJSON{}, sources.Board{}, fmt.Errorf("jobs ingest: save search: %w", err)
 	}
 	board, res := deriveBoard(page.URL, jobs, company, cfg.Watchlist)
+	if u, host, ok := shouldActiveResolve(page.URL, cfg.Watchlist); ok {
+		if resolved, upgraded := e.activeResolveForIngest(page.URL, host, company, cfg.AllowedHosts); upgraded {
+			board, res = resolved, ingestSearchJSON{}
+		} else if isWorkableShortlink(u) {
+			board, res = derivePageBoard(u, scrubPageURL(page.URL), host, jobs, company, cfg.Watchlist)
+		}
+	}
 	if res.Status != "" {
 		return res, sources.Board{}, nil
 	}
@@ -255,6 +264,117 @@ func (e *env) saveSearch(page inbox.Page, jobs []inbox.Job, company string) (ing
 // host kills `vani jobs ingest` at 30 s (JobIngest.swift, ingestTimeout), so the
 // check must end well before that for the CLI to still reply with its reason.
 const workdayCheckTimeout = 10 * time.Second
+
+// ingestResolveTimeout bounds active URL resolution inside saveSearch (<= 8 s)
+// so `vani jobs ingest` finishes well within the 30 s Swift host limit.
+const ingestResolveTimeout = 8 * time.Second
+
+// newIngestResolveDoer builds the egress client for bounded active resolution
+// inside saveSearch, restricted to the page host and the user's allowlist
+// policy with per-hop redirect checking enabled. Tests replace it so no test
+// reaches the network.
+var newIngestResolveDoer = func(allowed []string) (egress.Doer, error) {
+	return egress.New(egress.Config{
+		AllowedHosts: allowed,
+		MaxBodyBytes: resolve.MaxBodyBytes + 1,
+		NoRedirects:  true,
+	})
+}
+
+func normHostName(h string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+}
+
+func isWorkableShortlink(u *url.URL) bool {
+	if u == nil || normHostName(u.Hostname()) != "apply.workable.com" {
+		return false
+	}
+	segs := pathSegments(u.Path)
+	return len(segs) >= 2 && segs[0] == "j"
+}
+
+func matchWatchedBoard(host, first, scrubbed string, wl []sources.Board) (sources.Board, bool) {
+	for _, x := range wl {
+		if normHostName(x.Host) != host {
+			continue
+		}
+		switch x.ATS {
+		case posting.Avature:
+			if lp, err := avature.ParseListURL(x.URL, x.Host); err == nil && lp.Portal == first {
+				return x, true
+			}
+		case posting.TalentBrew, posting.Eightfold, posting.Jibe:
+			return x, true
+		}
+	}
+	for _, x := range wl {
+		if x.ATS == posting.Page && x.URL == scrubbed {
+			return x, true
+		}
+	}
+	return sources.Board{}, false
+}
+
+// shouldActiveResolve reports whether saveSearch should invoke bounded active
+// resolve.Resolve for pageURL: either a Workable /j/ shortlink or an unknown
+// vanity host that does not already match a watched board.
+func shouldActiveResolve(pageURL string, wl []sources.Board) (*url.URL, string, bool) {
+	u, err := url.Parse(strings.TrimSpace(pageURL))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return nil, "", false
+	}
+	host := normHostName(u.Hostname())
+	if isAggregator(host) {
+		return nil, "", false
+	}
+	_, known, berr := sources.BoardFromURL(u)
+	if berr != nil && !known {
+		return nil, "", false
+	}
+	if known {
+		if berr != nil && isWorkableShortlink(u) {
+			return u, host, true
+		}
+		return nil, "", false
+	}
+	segs := pathSegments(u.Path)
+	first := ""
+	if len(segs) > 0 {
+		first = segs[0]
+	}
+	if _, matched := matchWatchedBoard(host, first, scrubPageURL(pageURL), wl); matched {
+		return nil, "", false
+	}
+	return u, host, true
+}
+
+func (e *env) activeResolveForIngest(rawURL, pageHost, company string, allowedHosts []string) (sources.Board, bool) {
+	allowed := allowHost(slices.Clone(allowedHosts), pageHost)
+	doer, err := newIngestResolveDoer(allowed)
+	if err != nil {
+		return sources.Board{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ingestResolveTimeout)
+	defer cancel()
+	ctx, saveCooldowns := e.withResolvePolicy(ctx)
+	defer saveCooldowns()
+
+	res, err := resolve.Resolve(ctx, doer, rawURL, resolve.Options{
+		Active:         true,
+		RequestTimeout: ingestResolveTimeout,
+	})
+	if err != nil || res.Ambiguous || len(res.Boards) != 1 {
+		return sources.Board{}, false
+	}
+	cand := res.Boards[0].Board
+	if !sources.SupportsSavedSearch(cand.ATS) {
+		return sources.Board{}, false
+	}
+	if company != "" {
+		cand.Company = company
+	}
+	return cand, true
+}
 
 // checkWorkdaySize asks the board's Workday host how big the search is. Tests
 // replace it so no test reaches the network.
@@ -373,7 +493,7 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return fail(searchInvalid, "the page URL is not an https URL")
 	}
-	host := strings.ToLower(u.Hostname())
+	host := normHostName(u.Hostname())
 	segs := pathSegments(u.Path)
 	first := ""
 	if len(segs) > 0 {
@@ -383,6 +503,9 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 		return fail(searchUnsupported, "%s", aggregatorReason(host))
 	}
 	b, known, err := sources.BoardFromURL(u)
+	if err != nil && !known {
+		return fail(searchInvalid, "%v", err)
+	}
 	if known {
 		if err != nil {
 			return fail(searchInvalid, "%v", err)
@@ -393,18 +516,21 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 		}
 	}
 
-	// A page of an Avature portal already on the watchlist is that board. An
-	// Avature portal has no host of its own to recognise, so a host the owner
-	// has not added is a careers page like any other.
-	for _, x := range wl {
-		if x.ATS != posting.Avature || !strings.EqualFold(strings.TrimSpace(x.Host), host) {
-			continue
-		}
-		if lp, err := avature.ParseListURL(x.URL, x.Host); err == nil && lp.Portal == first {
-			return x, ingestSearchJSON{}
-		}
+	// A page of a watched custom-host ATS portal (Avature, TalentBrew,
+	// Eightfold, Jibe) or a watched careers page already on the watchlist is
+	// that board. Custom-host portals have no vendor host of their own to
+	// recognise, so an unwatched host falls through to active resolution or pg.
+	if matched, ok := matchWatchedBoard(host, first, scrubbed, wl); ok {
+		return matched, ingestSearchJSON{}
 	}
 
+	return derivePageBoard(u, scrubbed, host, jobs, company, wl)
+}
+
+func derivePageBoard(u *url.URL, scrubbed, host string, jobs []inbox.Job, company string, wl []sources.Board) (sources.Board, ingestSearchJSON) {
+	fail := func(status, format string, a ...any) (sources.Board, ingestSearchJSON) {
+		return sources.Board{}, ingestSearchJSON{Status: status, URL: scrubbed, Reason: fmt.Sprintf(format, a...)}
+	}
 	// Any other https page is a careers page, read by the pg adapter.
 	for _, x := range wl {
 		if x.ATS == posting.Page && x.URL == scrubbed {
