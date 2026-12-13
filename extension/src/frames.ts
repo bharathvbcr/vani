@@ -459,9 +459,6 @@ export interface CheckConfirmMeta {
 export interface CheckConfirmReply {
   confirmed: boolean;
   attemptId?: string;
-  url?: string;
-  origin?: string;
-  appKey?: string;
 }
 
 export interface ContentHandlers {

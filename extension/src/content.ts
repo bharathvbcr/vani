@@ -2885,16 +2885,12 @@ if (!window.__vaniApply && !coveredByParent()) {
     submitPage: () => submitThisPage(),
     checkConfirm: async meta => {
       if (meta?.expectedOrigin && location.origin !== meta.expectedOrigin) {
-        return { confirmed: false, ...(meta.attemptId ? { attemptId: meta.attemptId } : {}), origin: location.origin };
+        return { confirmed: false, ...(meta.attemptId ? { attemptId: meta.attemptId } : {}) };
       }
       const confirmed = await waitForSubmitConfirmation({ doc: document, win: window, href: () => location.href, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS });
-      const key = applicationKey(location.href);
       return {
         confirmed,
         ...(meta?.attemptId ? { attemptId: meta.attemptId } : {}),
-        url: location.href,
-        origin: location.origin,
-        ...(key ? { appKey: key } : {}),
       };
     },
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
