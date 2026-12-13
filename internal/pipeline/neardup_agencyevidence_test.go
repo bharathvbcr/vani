@@ -8,6 +8,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/textsim"
 )
 
 func agencyEvidenceRec(k posting.Key, co, title, desc string) *dupRec {
@@ -199,5 +200,82 @@ func TestAgencyMatchesEvidencePassStopsAtTheDeadline(t *testing.T) {
 	got, ok = agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, prefer, func() bool { return false })
 	if !ok || len(got) != nearDupAgencyMaxCandidates || calls <= nearDupAgencyMaxCandidates {
 		t.Fatalf("no deadline: %d candidates, ok %v, prefer %d times; want the cap %d, true, more than the cap", len(got), ok, calls, nearDupAgencyMaxCandidates)
+	}
+}
+
+func TestAgencySecondaryIndexBoundsAndTokenization(t *testing.T) {
+	const title = "Senior Software Engineer"
+	shared := words("boilerplateword", 120)
+
+	// Bucket capping: more than nearDupAgencyMaxBucket postings for one ATS
+	// board and company are bounded at nearDupAgencyMaxBucket.
+	var recs []*dupRec
+	const total = nearDupAgencyMaxBucket + 6
+	for i := range total {
+		k, err := posting.GreenhouseKey("acme", fmt.Sprint(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, agencyEvidenceRec(k, "Acme", title, shared))
+	}
+	// Add a second distinct employer with identical boilerplate so all shingles
+	// are deleted from part.buckets.
+	otherK, err := posting.GreenhouseKey("otherco", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs = append(recs, agencyEvidenceRec(otherK, "OtherCo", title, shared))
+	// Add a short/generic employer name that must NOT be indexed in byCompany.
+	genericK, err := posting.GreenhouseKey("core", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs = append(recs, agencyEvidenceRec(genericK, "Core", title, shared))
+
+	// Board posting with substring "acmelabs" (must NOT match "acme") and
+	// generic word "core" (must NOT match "Core").
+	boardSub := agencyEvidenceRec(boardKey(t, "dc", "sub"), "Jobs Hub", title, "Join acmelabs building core systems. "+shared)
+	boardSub.subj = subjDigestedBoard
+	recs = append(recs, boardSub)
+	subIdx := len(recs) - 1
+
+	ix := newAgencyIndex(recs)
+	// stop() returning true mid-build leaves nothing cached for the role.
+	stops := 0
+	if ix.ensureRole(boardSub.role, recs, func() bool { stops++; return stops > 2 }) {
+		t.Fatal("ensureRole succeeded despite stop() firing")
+	}
+	if ix.built[boardSub.role] || len(ix.parts) != 0 {
+		t.Fatalf("aborted ensureRole cached state: built=%v parts=%d", ix.built[boardSub.role], len(ix.parts))
+	}
+
+	if !ix.ensureRole(boardSub.role, recs, nil) {
+		t.Fatal("ensureRole failed without stop")
+	}
+	cs := boardSub.place().side.countries
+	if len(cs) == 0 {
+		t.Fatal("expected parsed country for Austin, TX")
+	}
+	part := ix.parts[agencyPartKey{role: boardSub.role, country: cs[0]}]
+	if part == nil {
+		t.Fatalf("missing %q partition", cs[0])
+	}
+	if len(part.buckets) != 0 {
+		t.Fatalf("expected boilerplate shingles deleted from part.buckets, got %d buckets", len(part.buckets))
+	}
+	ab := atsBoard{ats: posting.Greenhouse, token: "acme"}
+	if got := len(part.byATS[ab]); got != nearDupAgencyMaxBucket {
+		t.Fatalf("byATS[acme] len = %d, want %d", got, nearDupAgencyMaxBucket)
+	}
+	if got := len(part.byCompany["acme"]); got != nearDupAgencyMaxBucket {
+		t.Fatalf("byCompany[acme] len = %d, want %d", got, nearDupAgencyMaxBucket)
+	}
+	if _, ok := part.byCompany["core"]; ok {
+		t.Fatal("generic employer name 'core' was indexed in byCompany")
+	}
+
+	// Substring "acmelabs" and generic "core" must return zero matches.
+	if got, ok := agencyMatches(boardSub, subIdx, recs, ix, textsim.DefaultMaxBytes, nil, nil, nil); !ok || len(got) != 0 {
+		t.Fatalf("substring/generic board matched %v (ok=%v), want empty", got, ok)
 	}
 }

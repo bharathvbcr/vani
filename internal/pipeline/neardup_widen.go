@@ -544,6 +544,17 @@ const NearDupExcerptBodyShare = 0.50
 // text for an agency containment fold to pass.
 const NearDupAgencyBodyShare = 0.70
 
+// agencyBodyShareOK reports whether emp has a non-opening body and at least
+// NearDupAgencyBodyShare of its distinct body shingles appear in board's full
+// text so shared opening templates cannot hide distinct openings.
+func agencyBodyShareOK(board, emp *dupRec) bool {
+	empBody := emp.bodyShingles()
+	if len(empBody) == 0 {
+		return false
+	}
+	return sortedShareIn(empBody, board.fullText()) >= NearDupAgencyBodyShare
+}
+
 // agencyContainment is containment for unrelated-company agency matches: in
 // addition to containment >= NearDupDuplicate, the employer must have a
 // non-opening body and at least NearDupAgencyBodyShare of its body shingles
@@ -554,11 +565,7 @@ func agencyContainment(board, emp *dupRec) float64 {
 	if c < NearDupDuplicate {
 		return 0
 	}
-	empBody := emp.bodyShingles()
-	if len(empBody) == 0 {
-		return 0
-	}
-	if sortedShareIn(empBody, board.fullText()) < NearDupAgencyBodyShare {
+	if !agencyBodyShareOK(board, emp) {
 		return 0
 	}
 	return c
@@ -1066,8 +1073,11 @@ type agencyPartKey struct {
 }
 
 type agencyPart struct {
-	buckets map[uint64][]int
-	wide    map[uint64]bool
+	buckets      map[uint64][]int
+	wide         map[uint64]bool
+	byATS        map[atsBoard][]int
+	byCompany    map[string][]int
+	companyFirst map[uint64]int
 }
 
 // agencyIndex is a bounded, lazy text-first inverted index of rare 5-word
@@ -1134,12 +1144,38 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 		if pl.side.nothing() {
 			cs = []string{""}
 		}
+		boards := employerATSBoards(b)
+		coWords := strings.Fields(b.company)
+		indexCo := isDistinctiveEmployerWords(coWords)
+		var coFirstHash uint64
+		if indexCo {
+			coFirstHash = agencyWordHash(coWords[0])
+		}
 		for _, c := range cs {
 			pk := agencyPartKey{role: role, country: c}
 			part := localParts[pk]
 			if part == nil {
-				part = &agencyPart{buckets: map[uint64][]int{}, wide: map[uint64]bool{}}
+				part = &agencyPart{
+					buckets:      map[uint64][]int{},
+					wide:         map[uint64]bool{},
+					byATS:        map[atsBoard][]int{},
+					byCompany:    map[string][]int{},
+					companyFirst: map[uint64]int{},
+				}
 				localParts[pk] = part
+			}
+			for _, ab := range boards {
+				if len(part.byATS[ab]) < nearDupAgencyMaxBucket {
+					part.byATS[ab] = append(part.byATS[ab], j)
+				}
+			}
+			if indexCo {
+				if len(part.byCompany[b.company]) < nearDupAgencyMaxBucket {
+					part.byCompany[b.company] = append(part.byCompany[b.company], j)
+				}
+				if len(coWords) > part.companyFirst[coFirstHash] {
+					part.companyFirst[coFirstHash] = len(coWords)
+				}
 			}
 			for _, h := range fps {
 				if part.wide[h] {
@@ -1215,6 +1251,25 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		return nil, true
 	}
 	var hits map[int]int
+	var direct map[int]bool
+	addDirect := func(j int) {
+		if j >= i || recs[j].rec.Key == a.rec.Key || skip[j] {
+			return
+		}
+		if direct == nil {
+			direct = map[int]bool{}
+		}
+		if direct[j] {
+			return
+		}
+		direct[j] = true
+		if hits == nil {
+			hits = map[int]int{}
+		}
+		if _, ok := hits[j]; !ok {
+			hits[j] = 0
+		}
+	}
 	for _, h := range fps {
 		for _, part := range parts {
 			for _, j := range part.buckets[h] {
@@ -1228,11 +1283,41 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 			}
 		}
 	}
+	// Probe secondary ATS-board and employer-name indexes so employer-named
+	// and ATS-linked reposts still match when boilerplate shingles were
+	// deleted from part.buckets.
+	var aBoards []atsBoard
+	for _, raw := range []string{a.rec.Posting.ApplyURL, a.rec.Posting.URL} {
+		if ab, ok := atsBoardFromURL(raw); ok && !slices.Contains(aBoards, ab) {
+			aBoards = append(aBoards, ab)
+		}
+	}
+	if len(aBoards) > 0 {
+		for _, part := range parts {
+			for _, ab := range aBoards {
+				for _, j := range part.byATS[ab] {
+					addDirect(j)
+				}
+			}
+		}
+	}
+	hasByCompany := false
+	for _, part := range parts {
+		if len(part.byCompany) > 0 {
+			hasByCompany = true
+			break
+		}
+	}
+	if hasByCompany {
+		probeAgencyCompany(a.rec.Posting.Title, maxLooseTitleBytes, parts, addDirect)
+		probeAgencyCompany(a.sourceDesc(), maxBytes, parts, addDirect)
+	}
 	if len(hits) == 0 {
 		return nil, true
 	}
 	type candHit struct {
-		j, n int
+		j, n   int
+		direct bool
 	}
 	list := make([]candHit, 0, len(hits))
 	for j, n := range hits {
@@ -1244,12 +1329,18 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		if placeFitOf(pl, b.place()) == placeConflict {
 			continue
 		}
-		list = append(list, candHit{j: j, n: n})
+		list = append(list, candHit{j: j, n: n, direct: direct[j]})
 	}
 	if len(list) == 0 {
 		return nil, true
 	}
 	slices.SortFunc(list, func(x, y candHit) int {
+		if x.direct != y.direct {
+			if x.direct {
+				return -1
+			}
+			return 1
+		}
 		return cmp.Or(cmp.Compare(y.n, x.n), cmp.Compare(x.j, y.j))
 	})
 	if len(list) > nearDupAgencyMaxCandidates && prefer != nil {
@@ -1389,6 +1480,164 @@ var genericEmployerNames = map[string]bool{
 	"worth": true, "write": true, "yield": true, "young": true, "zoom": true,
 }
 
+// agencyWordHash computes the FNV-1a hash of an already-lowercased word.
+func agencyWordHash(w string) uint64 {
+	h := uint64(agencyFNVOffset)
+	for i := range len(w) {
+		h = (h ^ uint64(w[i])) * agencyFNVPrime
+	}
+	return h
+}
+
+// nextAgencyWord scans the next letter/digit word in s starting at pos,
+// returning its FNV-1a hash (over lowercased UTF-8 bytes), its start/end byte
+// offsets in s, and whether a word was found.
+func nextAgencyWord(s string, pos int) (wh uint64, start, end int, ok bool) {
+	n := len(s)
+	i := pos
+	for i < n {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+				break
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			break
+		}
+		i += sz
+	}
+	if i >= n {
+		return 0, n, n, false
+	}
+	start = i
+	wh = uint64(agencyFNVOffset)
+	var utfBuf [utf8.UTFMax]byte
+	for i < n {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+				wh = (wh ^ uint64(c)) * agencyFNVPrime
+				i++
+				continue
+			}
+			if c >= 'A' && c <= 'Z' {
+				wh = (wh ^ uint64(c+'a'-'A')) * agencyFNVPrime
+				i++
+				continue
+			}
+			break
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			m := utf8.EncodeRune(utfBuf[:], unicode.ToLower(r))
+			for j := range m {
+				wh = (wh ^ uint64(utfBuf[j])) * agencyFNVPrime
+			}
+			i += sz
+			continue
+		}
+		break
+	}
+	return wh, start, i, true
+}
+
+func appendLowerWord(dst []byte, w string) []byte {
+	var utfBuf [utf8.UTFMax]byte
+	for i := 0; i < len(w); {
+		c := w[i]
+		if c < utf8.RuneSelf {
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			dst = append(dst, c)
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(w[i:])
+		m := utf8.EncodeRune(utfBuf[:], unicode.ToLower(r))
+		dst = append(dst, utfBuf[:m]...)
+		i += sz
+	}
+	return dst
+}
+
+// probeAgencyCompany streams words from s (up to maxBytes) without allocating
+// a word slice and probes each partition's byCompany index on exact token
+// boundaries.
+func probeAgencyCompany(s string, maxBytes int, parts []*agencyPart, add func(int)) {
+	if maxBytes <= 0 || s == "" {
+		return
+	}
+	maxBytes = min(maxBytes, textsim.HardMaxBytes)
+	if len(s) > maxBytes {
+		for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+			maxBytes--
+		}
+		s = s[:maxBytes]
+	}
+	var buf [128]byte
+	pos := 0
+	for {
+		wh, start, end, ok := nextAgencyWord(s, pos)
+		if !ok {
+			return
+		}
+		pos = end
+		maxL := 0
+		for _, part := range parts {
+			if l := part.companyFirst[wh]; l > maxL {
+				maxL = l
+			}
+		}
+		if maxL == 0 {
+			continue
+		}
+		phrase := appendLowerWord(buf[:0], s[start:end])
+		for _, part := range parts {
+			for _, j := range part.byCompany[string(phrase)] {
+				add(j)
+			}
+		}
+		nextPos := end
+		for l := 2; l <= maxL; l++ {
+			_, ns, ne, nok := nextAgencyWord(s, nextPos)
+			if !nok {
+				break
+			}
+			nextPos = ne
+			phrase = append(phrase, ' ')
+			phrase = appendLowerWord(phrase, s[ns:ne])
+			for _, part := range parts {
+				for _, j := range part.byCompany[string(phrase)] {
+					add(j)
+				}
+			}
+		}
+	}
+}
+
+// isDistinctiveEmployerWords reports whether needle (tokenized looseCompany
+// words) is distinctive enough to count as employer-name evidence without
+// creating false positives on short or generic words.
+func isDistinctiveEmployerWords(needle []string) bool {
+	if len(needle) == 0 {
+		return false
+	}
+	if len(needle) == 1 {
+		return utf8.RuneCountInString(needle[0]) >= relatedPrefixRunes && !genericEmployerNames[needle[0]]
+	}
+	for _, w := range needle {
+		if utf8.RuneCountInString(w) >= relatedPrefixRunes && !genericEmployerNames[w] {
+			return true
+		}
+	}
+	return false
+}
+
 // mentionsEmployerWords reports whether empCompany (in looseCompany form)
 // appears as a contiguous word sequence in hay, guarded against short or
 // generic employer names so common words do not create false agency evidence.
@@ -1397,24 +1646,8 @@ func mentionsEmployerWords(hay []string, empCompany string) bool {
 		return false
 	}
 	needle := strings.Fields(empCompany)
-	if len(needle) == 0 || len(needle) > len(hay) {
+	if len(needle) == 0 || len(needle) > len(hay) || !isDistinctiveEmployerWords(needle) {
 		return false
-	}
-	if len(needle) == 1 {
-		if utf8.RuneCountInString(needle[0]) < relatedPrefixRunes || genericEmployerNames[needle[0]] {
-			return false
-		}
-	} else {
-		distinctive := false
-		for _, w := range needle {
-			if utf8.RuneCountInString(w) >= relatedPrefixRunes && !genericEmployerNames[w] {
-				distinctive = true
-				break
-			}
-		}
-		if !distinctive {
-			return false
-		}
 	}
 	first := needle[0]
 	limit := len(hay) - len(needle)
@@ -1431,6 +1664,21 @@ type atsBoard struct {
 	token string
 }
 
+// employerATSBoards extracts deduplicated deterministic ATS board tokens from
+// an employer posting's Key, ApplyURL, and URL.
+func employerATSBoards(b *dupRec) []atsBoard {
+	var out []atsBoard
+	if ab, ok := atsBoardFromKey(b.rec.Key); ok {
+		out = append(out, ab)
+	}
+	for _, raw := range []string{b.rec.Posting.ApplyURL, b.rec.Posting.URL} {
+		if ab, ok := atsBoardFromURL(raw); ok && !slices.Contains(out, ab) {
+			out = append(out, ab)
+		}
+	}
+	return out
+}
+
 // agencyEvidenceCheck lazily evaluates deterministic repost evidence for a
 // job-board posting a against candidate employer postings that already passed
 // the text, role, and place gates. Terminal agency folding is allowed only
@@ -1442,7 +1690,7 @@ type atsBoard struct {
 //  2. a's ApplyURL or URL targets the matched employer's ATS host and board
 //     token;
 //  3. a's title or description explicitly cites the matched employer company
-//     name, or a and b share a non-generic requisition identifier.
+//     name.
 type agencyEvidenceCheck struct {
 	a          *dupRec
 	staffing   bool
@@ -1452,8 +1700,6 @@ type agencyEvidenceCheck struct {
 	titleWords []string
 	descWords  []string
 	wordsReady bool
-	reqs       []string
-	reqsReady  bool
 }
 
 func newAgencyEvidenceCheck(a *dupRec) *agencyEvidenceCheck {
@@ -1477,13 +1723,6 @@ func (e *agencyEvidenceCheck) matches(b *dupRec) bool {
 		e.wordsReady = true
 	}
 	if mentionsEmployerWords(e.titleWords, b.company) || mentionsEmployerWords(e.descWords, b.company) {
-		return true
-	}
-	if !e.reqsReady {
-		e.reqs = agencyRequisitionIDs(e.a)
-		e.reqsReady = true
-	}
-	if len(e.reqs) > 0 && sharesRequisition(e.reqs, agencyRequisitionIDs(b)) {
 		return true
 	}
 	return false

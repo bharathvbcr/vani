@@ -504,7 +504,7 @@ func TestNearDupStaffingAgencyTextFirstMatch(t *testing.T) {
 		rerunWritesNothing(t, l, NearDupOptions{})
 	})
 
-	t.Run("board posting sharing non-generic requisition ID folds with board-text-fit and agency tag", func(t *testing.T) {
+	t.Run("copied requisition ID without ATS, employer mention, or staffing agency does not fold", func(t *testing.T) {
 		l := openLedger(t)
 		empKey, err := posting.WorkdayKey("betasystems", "careers", "JR-48291")
 		if err != nil {
@@ -514,13 +514,12 @@ func TestNearDupStaffingAgencyTextFirstMatch(t *testing.T) {
 		copyK := ndPut(t, l, boardKey(t, "dc", "44"), "Globex Labs", "Senior Software Engineer", "Austin, TX", "Requisition ID: JR-48291. "+jd, t1, posting.Digested)
 
 		rep := annotate(t, l, t1, NearDupOptions{})
-		if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
-			t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 || rep.Candidates != 1 {
+			t.Fatalf("report %+v, want Duplicates=0 AgencyFolds=0 Candidates=1", rep)
 		}
-		wantDuplicate(t, l, copyK, own)
-		r := rec(t, l, copyK)
-		if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit || !strings.Contains(r.Annotations[AnnDupWidened], "agency") {
-			t.Fatalf("annotations %v, want method=%q widened containing agency", r.Annotations, DupMethodBoardTextFit)
+		r := wantStatus(t, l, copyK, posting.Digested)
+		if r.Annotations[AnnDupCandidateOf] != string(own) {
+			t.Fatalf("annotations %v, want candidate_of=%q", r.Annotations, own)
 		}
 		rerunWritesNothing(t, l, NearDupOptions{})
 	})
@@ -614,6 +613,112 @@ func TestNearDupStaffingAgencyTextFirstMatch(t *testing.T) {
 				t.Fatalf("opening-only template folded via agency containment: %+v", rep)
 			}
 			wantStatus(t, l, copyK, posting.Digested)
+		})
+
+		t.Run("shared opening template meeting NearDupDuplicate fails NearDupAgencyBodyShare", func(t *testing.T) {
+			l := openLedger(t)
+			// Fill the entire 4 KiB first window with a shared opening template
+			// so window Jaccard == 1.0 (>= NearDupDuplicate), while the
+			// non-opening body past the first window differs completely.
+			sharedOpening := words("sharedopeningword", 320)
+			empDesc := sharedOpening + words("empdistinctrole", 400)
+			boardDesc := sharedOpening + words("boarddistinctrole", 400)
+			ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", empDesc, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Austin, TX", boardDesc, t1, posting.Digested)
+
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+				t.Fatalf("shared opening meeting NearDupDuplicate bypassed body-share check: %+v", rep)
+			}
+			wantStatus(t, l, copyK, posting.Digested)
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+	})
+
+	t.Run("boilerplate shingles deleted from buckets still match via byATS and byCompany", func(t *testing.T) {
+		shared := words("sharedtemplate", 120)
+
+		t.Run("ATS-linked repost folds onto its employer despite shared boilerplate", func(t *testing.T) {
+			l := openLedger(t)
+			emp1Key, err := posting.GreenhouseKey("betasystems", "20")
+			if err != nil {
+				t.Fatal(err)
+			}
+			emp2Key, err := posting.GreenhouseKey("gammacorp", "20")
+			if err != nil {
+				t.Fatal(err)
+			}
+			own := ndPut(t, l, emp1Key, "Beta Systems", "Senior Software Engineer", "Austin, TX", shared, t0, posting.Digested)
+			ndPut(t, l, emp2Key, "Gamma Corp", "Senior Software Engineer", "Austin, TX", shared, t0.Add(time.Second), posting.Digested)
+
+			copyK := boardKey(t, "dc", "20")
+			p := posting.Posting{
+				Key:         copyK,
+				ATS:         copyK.ATS(),
+				Company:     "Globex Labs",
+				Title:       "Senior Software Engineer",
+				Location:    "Austin, TX",
+				Description: shared,
+				ApplyURL:    "https://boards.greenhouse.io/betasystems/jobs/20?utm_source=dice",
+			}
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Live, Posting: &p}); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Digested, Reason: "test"}); err != nil {
+				t.Fatal(err)
+			}
+
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+				t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+			}
+			wantDuplicate(t, l, copyK, own)
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+
+		t.Run("employer-named repost in description folds despite shared boilerplate", func(t *testing.T) {
+			l := openLedger(t)
+			emp1Key, err := posting.GreenhouseKey("betasystems", "21")
+			if err != nil {
+				t.Fatal(err)
+			}
+			emp2Key, err := posting.GreenhouseKey("gammacorp", "21")
+			if err != nil {
+				t.Fatal(err)
+			}
+			own := ndPut(t, l, emp1Key, "Beta Systems", "Senior Software Engineer", "Austin, TX", shared, t0, posting.Digested)
+			ndPut(t, l, emp2Key, "Gamma Corp", "Senior Software Engineer", "Austin, TX", shared, t0.Add(time.Second), posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "21"), "Globex Labs", "Senior Software Engineer", "Austin, TX", "Our client Beta Systems is hiring. "+shared, t1, posting.Digested)
+
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+				t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+			}
+			wantDuplicate(t, l, copyK, own)
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+
+		t.Run("employer-named repost in title folds despite shared boilerplate", func(t *testing.T) {
+			l := openLedger(t)
+			emp1Key, err := posting.GreenhouseKey("betasystems", "22")
+			if err != nil {
+				t.Fatal(err)
+			}
+			emp2Key, err := posting.GreenhouseKey("gammacorp", "22")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const titled = "Beta Systems - Senior Software Engineer"
+			own := ndPut(t, l, emp1Key, "Beta Systems", titled, "Austin, TX", shared, t0, posting.Digested)
+			ndPut(t, l, emp2Key, "Gamma Corp", titled, "Austin, TX", shared, t0.Add(time.Second), posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "22"), "Globex Labs", titled, "Austin, TX", shared, t1, posting.Digested)
+
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+				t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+			}
+			wantDuplicate(t, l, copyK, own)
+			rerunWritesNothing(t, l, NearDupOptions{})
 		})
 	})
 }
