@@ -226,7 +226,7 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
     const wdGroup = makeControl("div", {}, {
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
       querySelector: (sel: string) => (sel.includes("attachments-FileUpload") || sel.includes("select-files") ? makeControl("div", {}) : null),
-      querySelectorAll: (sel: string) => (sel.includes("file-upload-item") && hasItem ? [makeControl("div", {})] : []),
+      querySelectorAll: (sel: string) => (sel.includes("file-upload-item") && hasItem ? [makeControl("div", {}, { textContent: COVER_NAME })] : []),
     });
     const coverInput = makeControl(
       "input",
@@ -248,11 +248,11 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
     await withDom([coverInput], async submit => {
       expect(await submit()).toEqual({ sent: true });
 
-      // User removes the uploaded item -> blocks submission (readback/cover)
+      // User removes the uploaded item -> clears tracked upload state and blocks submission (audit/readback/cover)
       hasItem = false;
       const afterRemove = await submit();
       expect(afterRemove.sent).toBe(false);
-      expect(["readback", "cover"]).toContain(afterRemove.code);
+      expect(["audit", "readback", "cover"]).toContain(afterRemove.code);
     });
   });
 
