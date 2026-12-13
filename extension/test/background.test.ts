@@ -1453,6 +1453,10 @@ describe("sender context: no page message steers a native call", () => {
   test("[103] contacts: a page may only get and choose; every other operation is bad_request and reaches no host", async () => {
     nativeReply = (m: object) => {
       const rec = m as { op?: string; request?: { op?: string } };
+      if (rec.op === "ping") return { ok: true, protocol: 1, rev: 1 };
+      if (rec.op === "get") {
+        return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } } };
+      }
       if (rec.op === "contacts" && rec.request?.op === "get") {
         return { code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false };
       }

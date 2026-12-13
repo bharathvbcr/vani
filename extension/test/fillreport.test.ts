@@ -3,8 +3,9 @@ import type { FieldRef } from "../src/extract";
 import { KEPT_NOT, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, type FillOutcome } from "../src/fill";
 import { NOT_RUN_NOTE } from "../src/contacts";
 import type { FormAuditReport } from "../src/formaudit";
-import { BASICS_HOST, basicsFields } from "../src/basics";
-import { mergeCapture } from "../src/bank";
+import { BASICS, BASICS_HOST, basicsFields } from "../src/basics";
+import { answerKey, mergeCapture } from "../src/bank";
+import { CONTACT_BASIC_KEYS } from "../src/fillreportscrub";
 import { type FieldInfo, emptyBank } from "../src/types";
 import { MAX_LABEL, MAX_ROWS, MAX_SLOW, MAX_REPORT_BYTES, validateFillReport, type FillReportRow } from "../src/fillreportwire";
 import {
@@ -499,5 +500,11 @@ describe("an error never carries a saved value", () => {
   });
   test("with no values given the message is only cleaned, as before", () => {
     expect(errorOf(new Error("plain")).message).toBe("plain");
+  });
+  test("CONTACT_BASIC_KEYS matches the contact group in basics.ts", () => {
+    const expected = BASICS
+      .filter(b => b.group === "contact")
+      .map(b => answerKey({ kind: b.kind, label: b.label, name: "", autocomplete: b.autocomplete, automationId: "", options: [], required: false, value: [] }));
+    expect([...CONTACT_BASIC_KEYS]).toEqual(expected);
   });
 });

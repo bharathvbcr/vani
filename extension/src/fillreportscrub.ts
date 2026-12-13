@@ -1,10 +1,9 @@
 // Pure personal-value scrubbing helpers for fill reports, kept separate from fillreport.ts
 // so the background worker can re-scrub validated reports without pulling fill.ts or autofilljob.ts
 // into background.js.
-import { BASICS, basicsValues } from "./basics";
 import { MAX_LABEL, MAX_MESSAGE, cleanText, type FillReport } from "./fillreportwire";
 import { bankIdentifyingWords, camelWords, holdsIdentifying } from "./privacy";
-import type { Bank } from "./types";
+import { type Bank, ownAnswer } from "./types";
 
 /** Values scrubbed from one label, and the longest value taken as one. */
 export const MAX_PERSONAL = 200;
@@ -44,7 +43,20 @@ export function scrubPersonal(text: string, values: readonly string[]): string {
   return scrubValues(text, values, "[you]", MAX_PERSONAL);
 }
 
-const NAME_PARTS = new Set(["first", "last"]);
+/** Bank answer keys for the contact group in basics.ts, kept inline so background.js does not bundle basics.ts. */
+export const CONTACT_BASIC_KEYS = [
+  "first name",
+  "last name",
+  "email",
+  "phone",
+  "city",
+  "country",
+  "linkedin",
+  "github",
+  "website",
+] as const;
+
+const NAME_KEYS = new Set<string>(["first name", "last name"]);
 
 /**
  * Values that must never stay in a kept label: the bank's contact answers (name, email, phone, city, links), each
@@ -64,13 +76,13 @@ export function personalValues(input: { bank: Bank | null; contacts: readonly st
     if (v.length > 60) return;
     for (const p of v.split(/\s+/)) if (/^\p{L}{3,}$/u.test(p)) add(p);
   };
-  const basics = input.bank ? basicsValues(input.bank) : {};
-  for (const b of BASICS) {
-    if (b.group !== "contact") continue;
-    const v = basics[b.id];
-    if (typeof v !== "string" || v === "") continue;
-    add(v);
-    if (NAME_PARTS.has(b.id)) parts(v);
+  if (input.bank) {
+    for (const key of CONTACT_BASIC_KEYS) {
+      const v = ownAnswer(input.bank.answers, key)?.value.join(", ") ?? "";
+      if (v === "") continue;
+      add(v);
+      if (NAME_KEYS.has(key)) parts(v);
+    }
   }
   for (const c of input.contacts.slice(0, MAX_PERSONAL)) {
     if (typeof c !== "string") continue;
