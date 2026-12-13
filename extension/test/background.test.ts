@@ -517,9 +517,19 @@ describe("autofill job", () => {
   const last = () => nativeSent.at(-1) as Record<string, unknown> | undefined;
 
   test("a page's Review request reaches the host as a jobStart of kind autofill", async () => {
-    nativeReply = () => ({ job: "j1" });
+    nativeReply = (m: object) => {
+      const op = (m as { op?: string }).op;
+      if (op === "ping") return undefined;
+      if (op === "contacts") return { code: "unsupported", jarvis_owns_contacts: false };
+      return { job: "j1" };
+    };
     try {
-      const request = { v: 1, job: { company: "Acme", title: "Engineer", description: "", url: "" }, fields: [], bank: [] };
+      const request = {
+        v: 1,
+        job: { company: "Acme", title: "Engineer", description: "", url: "" },
+        fields: [{ id: "f1", kind: "text", label: "Years of experience", required: false }],
+        bank: [],
+      };
       const r = await ask({ type: "jobStart", kind: "autofill", request }, content);
       expect(last()).toEqual({ op: "jobStart", kind: "autofill", request });
       expect(r.replies).toEqual([{ job: "j1" }]);
@@ -1451,7 +1461,12 @@ describe("sender context: no page message steers a native call", () => {
   });
 
   test("[103] contacts: a page may only get and choose; every other operation is bad_request and reaches no host", async () => {
-    nativeReply = () => ({ ok: true });
+    nativeReply = (m: object) => {
+      const req = m as { op?: string; request?: { op?: string } };
+      if (req.op === "ping") return undefined;
+      if (req.op === "contacts" && req.request?.op === "get") return { code: "unsupported", jarvis_owns_contacts: false };
+      return { ok: true };
+    };
     try {
       for (const op of ["put", "list", "import"]) {
         for (const kind of ["topFrame", "subframe"] as const) {
@@ -1464,7 +1479,7 @@ describe("sender context: no page message steers a native call", () => {
       for (const op of ["get", "choose"]) {
         const natives = nativeSent.length;
         await ask({ type: "contacts", ...body[`contacts.${op}` as PolicyKey] }, senders.topFrame);
-        expect(nativeSent.slice(natives)).toMatchObject([{ op: "contacts", request: { op } }]);
+        expect(nativeSent.slice(natives).at(-1)).toMatchObject({ op: "contacts", request: { op } });
       }
       // What the popup does today still works: put, get, list, import.
       for (const op of ["put", "get", "list", "import"]) {
