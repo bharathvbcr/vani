@@ -76,32 +76,86 @@ export class ChunkIntegrityError extends NativeError {
   override name = "ChunkIntegrityError";
 }
 
-/** One host process per message: Safari's promise API when present, else Chrome's callback API.
- *  A passed deadline is this call's only timer. A late reply after it fires is ignored. */
-export const spawnTransport: Transport = (msg, timeoutMs) =>
-  new Promise((resolve, reject) => {
+/** Controls a single-settlement abortable transport call. */
+export interface TransportSettlement {
+  resolve(value: unknown): void;
+  reject(err: Error): void;
+  /** Register a cleanup hook (e.g. port.disconnect()) invoked at most once when the call settles or times out. */
+  onCleanup(fn: () => void): void;
+}
+
+/**
+ * Shared single-settlement deadline and cleanup helper for native transports (`spawnTransport` and `draftTransport`).
+ * Enforces one settlement, clears the deadline timer on completion, catches synchronous throws from `start`,
+ * and runs any registered cleanup callback at most once (wrapped in try/catch).
+ */
+export function runAbortableTransport(
+  timeoutMs: number | undefined,
+  start: (ctl: TransportSettlement) => void,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let cleanup: (() => void) | undefined;
+
+    const runCleanup = () => {
+      const fn = cleanup;
+      cleanup = undefined;
+      if (fn) {
+        try { fn(); } catch { /* already closed */ }
+      }
+    };
+
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
-      if (timer !== undefined) clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      runCleanup();
       fn();
     };
+
+    const ctl: TransportSettlement = {
+      resolve: value => finish(() => resolve(value)),
+      reject: err => finish(() => reject(err)),
+      onCleanup: fn => {
+        if (settled) {
+          try { fn(); } catch { /* already closed */ }
+          return;
+        }
+        cleanup = fn;
+      },
+    };
+
     if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs >= 0) {
       timer = setTimeout(() => finish(() => reject(new Error("timed out"))), timeoutMs);
     }
+
+    try {
+      start(ctl);
+    } catch (e) {
+      ctl.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+  });
+}
+
+/** One host process per message: Safari's promise API when present, else Chrome's callback API.
+ *  A passed deadline is this call's only timer. A late reply after it fires is ignored. */
+export const spawnTransport: Transport = (msg, timeoutMs) =>
+  runAbortableTransport(timeoutMs, ctl => {
     if (globalThis.browser?.runtime?.sendNativeMessage) {
       globalThis.browser.runtime.sendNativeMessage(NATIVE_HOST, msg).then(
-        v => finish(() => resolve(v)),
-        e => finish(() => reject(e instanceof Error ? e : new Error(String(e)))),
+        v => ctl.resolve(v),
+        e => ctl.reject(e instanceof Error ? e : new Error(String(e))),
       );
       return;
     }
     chrome.runtime.sendNativeMessage(NATIVE_HOST, msg, response => {
       const err = chrome.runtime.lastError;
-      if (err) finish(() => reject(new Error(err.message ?? "native messaging failed")));
-      else finish(() => resolve(response));
+      if (err) ctl.reject(new Error(err.message ?? "native messaging failed"));
+      else ctl.resolve(response);
     });
   });
 
