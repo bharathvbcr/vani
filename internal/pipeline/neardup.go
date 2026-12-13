@@ -150,7 +150,9 @@ type NearDupOptions struct {
 	// title and description without calling the embedder, or nil, false on a
 	// cache miss. When set, digested job-board postings that matched no lexical
 	// candidate are searched against cached same-country employer vectors inside
-	// the digested similarity budget. Only annotates (Rule 7).
+	// the digested similarity budget. Only annotates (Rule 7). The stage only
+	// reads the slice it returns, so it may be the cache's own (shared, never
+	// copied: semantic.NewCachedDupVectorLookup).
 	CachedVector func(title, desc string) ([]float32, bool)
 	// DigestedSimilarityBudget is an optional dedicated similarity budget for
 	// digested job-board postings (bounded by Deadline). When zero, digested
@@ -160,6 +162,10 @@ type NearDupOptions struct {
 	// Deadline bounds the stage; zero is NearDupDeadline, and a negative value
 	// is an already-expired deadline (for tests).
 	Deadline time.Duration
+	// clock is the stage's reading of the time for its deadline and its
+	// similarity budgets (time.Now when nil). Tests set it to move time from
+	// inside the work they cut short.
+	clock func() time.Time
 	// SkipRepair skips the wrong-way fold repair pass at the start of
 	// AnnotateNearDuplicates. Set this when the caller already ran
 	// RepairWrongWayFolds before reading owner-work state.
@@ -295,6 +301,10 @@ type NearDupReport struct {
 	// pre-warm and the decisions), and SimilarityTook the part of that spent in
 	// readings. A Partial report says by these where its time went.
 	SetupTook, CompareTook, SimilarityTook time.Duration
+	// DigestedSimilarityTook is the part of SimilarityTook spent on digested
+	// job-board postings (readings and semantic searches), the time the
+	// digested similarity budget is charged.
+	DigestedSimilarityTook time.Duration
 }
 
 // legalSuffixes are dropped from the end of a company name.
@@ -698,7 +708,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	if err := ctx.Err(); err != nil {
 		return rep, err
 	}
-	compareStart := time.Now()
+	compareStart := opt.now()
 	deadlineAt := compareStart.Add(deadline)
 	sctx, cancel := context.WithDeadline(ctx, deadlineAt)
 	defer cancel()
@@ -709,7 +719,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// NearDupTitleMin), bounded to at most half the stage deadline. That bounds
 	// the pre-warm only; it does not reserve time for decide, which guarantees
 	// the newest posting its own way (see decide).
-	if sctx.Err() == nil && time.Now().Before(deadlineAt) && len(order) >= 32 && deadline > 0 {
+	if sctx.Err() == nil && opt.now().Before(deadlineAt) && len(order) >= 32 && deadline > 0 {
 		if workers := min(runtime.GOMAXPROCS(0), 8, len(order)); workers > 1 {
 			wctx, wcancel := context.WithTimeout(sctx, min(deadline/2, 500*time.Millisecond))
 			var next atomic.Int64
@@ -800,7 +810,8 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 			}
 		}
 	}
-	rep.CompareTook, rep.SimilarityTook = time.Since(compareStart), d.simSpent
+	rep.CompareTook, rep.SimilarityTook = opt.now().Sub(compareStart), d.simSpent
+	rep.DigestedSimilarityTook = d.digestedSimSpent
 	if d.cut {
 		if err := ctx.Err(); err != nil {
 			return rep, err
@@ -949,7 +960,7 @@ type nearDup struct {
 
 	openPhase    bool
 	digested     map[int]digestedCand
-	empVecs      []empVec
+	empVecs      empVecIndex
 	empVecsBuilt bool
 }
 
@@ -957,12 +968,175 @@ type digestedCand struct {
 	haveCand bool
 	candJ    int
 	haveSib  bool
-	want     map[string]string
+	// keptSemantic: want carries the earlier semantic reading
+	// (keepSemanticReading), already counted in Candidates.
+	keptSemantic bool
+	want         map[string]string
 }
 
 type empVec struct {
-	j   int
-	vec []float32
+	j     int
+	vec   []float32
+	place *placeParse
+	tail1 float64 // L2 norm of vec[empVecCheck1:] when len(vec) >= empVecMinPruneDim
+	tail2 float64 // L2 norm of vec[empVecCheck2:] when len(vec) >= empVecMinPruneDim
+}
+
+// countryEmpBucket holds the employers that name one country. An employer
+// whose places name US states is filed under each of those states (byState)
+// and under each of its place keys (byKey, placeParse.keys); every other one
+// is countryWide.
+type countryEmpBucket struct {
+	all         []int
+	countryWide []int
+	byState     map[string][]int
+	byKey       map[string][]int
+}
+
+type empVecIndex struct {
+	all       []empVec
+	unnamed   []int
+	byCountry map[string]*countryEmpBucket
+	other     []int
+	byLoose   map[string][]int
+	seen      []uint32
+	gen       uint32
+}
+
+func (idx *empVecIndex) add(ev empVec, p *placeParse) {
+	pos := len(idx.all)
+	idx.all = append(idx.all, ev)
+	if p.loose != "" {
+		if idx.byLoose == nil {
+			idx.byLoose = map[string][]int{}
+		}
+		idx.byLoose[p.loose] = append(idx.byLoose[p.loose], pos)
+	}
+	se := p.side
+	if se.nothing() {
+		idx.unnamed = append(idx.unnamed, pos)
+		return
+	}
+	if len(se.countries) == 0 || se.unknownCountry {
+		idx.other = append(idx.other, pos)
+		return
+	}
+	states := distinctStates(p.states)
+	if idx.byCountry == nil {
+		idx.byCountry = map[string]*countryEmpBucket{}
+	}
+	for _, c := range se.countries {
+		cb := idx.byCountry[c]
+		if cb == nil {
+			cb = &countryEmpBucket{}
+			idx.byCountry[c] = cb
+		}
+		cb.all = append(cb.all, pos)
+		if !se.specific || len(states) == 0 {
+			cb.countryWide = append(cb.countryWide, pos)
+		} else {
+			if cb.byState == nil {
+				cb.byState = map[string][]int{}
+				cb.byKey = map[string][]int{}
+			}
+			for _, st := range states {
+				cb.byState[st] = append(cb.byState[st], pos)
+			}
+			for _, k := range p.keys {
+				cb.byKey[k] = append(cb.byKey[k], pos)
+			}
+		}
+	}
+}
+
+// forEachCandidate visits every indexed employer vector that could possibly
+// satisfy placeFitOf(p, e) != placeConflict, deduplicating employers that
+// appear in multiple buckets via a generation stamp.
+//
+// It reads the fields placeFitOf reads, so for a board p that names a country
+// and a state the buckets cover each way placeFitOf can answer other than
+// placeConflict: placeEqual (byLoose), placeUnnamed (unnamed), placeCountry
+// (countryWide, or every employer of the country when p names no finer
+// place), placeRemoteFlag and placeSubset (every key of p is one of the
+// employer's, so its first is: byKey), and writtenAnotherWay's placeState and
+// placeArea (both sides naming states must share one: byState; an employer
+// naming none is countryWide). Every fit also needs a shared country. The
+// states are placeStateOf's, which can differ for the same place key (it
+// infers a state from letter case in a hyphenated code), so the key matches
+// are their own bucket rather than read through the states.
+func (idx *empVecIndex) forEachCandidate(p *placeParse, fn func(ev *empVec) bool) {
+	if len(idx.all) == 0 {
+		return
+	}
+	sb := p.side
+	if sb.nothing() {
+		for k := range idx.all {
+			if !fn(&idx.all[k]) {
+				return
+			}
+		}
+		return
+	}
+	if len(idx.seen) < len(idx.all) {
+		idx.seen = make([]uint32, len(idx.all))
+	}
+	idx.gen++
+	if idx.gen == 0 {
+		clear(idx.seen)
+		idx.gen = 1
+	}
+	gen := idx.gen
+	visit := func(bucket []int) bool {
+		for _, pos := range bucket {
+			if idx.seen[pos] == gen {
+				continue
+			}
+			idx.seen[pos] = gen
+			if !fn(&idx.all[pos]) {
+				return false
+			}
+		}
+		return true
+	}
+	if !visit(idx.unnamed) {
+		return
+	}
+	if p.loose != "" {
+		if !visit(idx.byLoose[p.loose]) {
+			return
+		}
+	}
+	if sb.unknownCountry && len(sb.countries) > 0 {
+		return
+	}
+	if len(sb.countries) == 0 {
+		visit(idx.other)
+		return
+	}
+	states := distinctStates(p.states)
+	for _, c := range sb.countries {
+		cb := idx.byCountry[c]
+		if cb == nil {
+			continue
+		}
+		if !sb.specific || len(states) == 0 {
+			if !visit(cb.all) {
+				return
+			}
+			continue
+		}
+		if !visit(cb.countryWide) {
+			return
+		}
+		if !visit(cb.byKey[p.keys[0]]) {
+			return
+		}
+		for _, st := range states {
+			if !visit(cb.byState[st]) {
+				return
+			}
+		}
+	}
 }
 
 // decide settles posting i, and first every posting ranked before it that it
@@ -1443,11 +1617,21 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	}
 	if !o.demoted && !digestedEmployer {
 		if digestedBoard {
+			kept := false
+			if !haveSib && !haveCand && d.opt.CachedVector != nil {
+				// A kept reading is the posting's candidate annotation after
+				// the run unless the semantic pass finishes and replaces or
+				// clears it (annotateDigestedSimilarity settles the count).
+				if kept = keepSemanticReading(want, a.rec.Annotations); kept {
+					rep.Candidates++
+				}
+			}
 			d.digested[i] = digestedCand{
-				haveCand: noted && dup.widen&(widenCompany|widenAgency) == 0 || (!haveSib && haveCand),
-				candJ:    cand.j,
-				haveSib:  haveSib,
-				want:     want,
+				haveCand:     noted && dup.widen&(widenCompany|widenAgency) == 0 || (!haveSib && haveCand),
+				candJ:        cand.j,
+				haveSib:      haveSib,
+				keptSemantic: kept,
+				want:         want,
 			}
 		}
 		o.event = annotationEvent(d.now, a, want)
@@ -1472,7 +1656,15 @@ func (d *nearDup) decide(i int, newest bool) bool {
 // whatever the scheduler did with sctx's timer, or by sctx (the caller's
 // context ended, or its timer fired).
 func (d *nearDup) expired() bool {
-	return !time.Now().Before(d.deadlineAt) || d.sctx.Err() != nil
+	return !d.opt.now().Before(d.deadlineAt) || d.sctx.Err() != nil
+}
+
+// now is the stage's clock (NearDupOptions.clock), time.Now by default.
+func (o *NearDupOptions) now() time.Time {
+	if o.clock != nil {
+		return o.clock()
+	}
+	return time.Now()
 }
 
 // candidates is posting i's title matches ranked before it, from the pre-warm when it
@@ -1544,9 +1736,9 @@ func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) 
 		base = d.pctx
 	}
 	cctx, cancel := context.WithTimeout(base, d.simBudget-d.simSpent)
-	start := time.Now()
+	start := d.opt.now()
 	cos, has, err := d.opt.Similarity(cctx, a, b)
-	d.simSpent += time.Since(start)
+	d.simSpent += d.opt.now().Sub(start)
 	budgetCut := cctx.Err() != nil
 	cancel()
 	taken := err == nil && has
@@ -1594,6 +1786,23 @@ func annotationEvent(now time.Time, a *dupRec, want map[string]string) *ledger.E
 		Annotations: ann, Reason: "near-duplicate annotation"}
 }
 
+// keepSemanticReading copies into want the digested job-board posting's
+// earlier semantic reading (a candidate with no shingle score, from
+// semanticCandidate: dup.candidate_of, dup.cosine, dup.veto), so a semantic
+// search that does not finish this run does not forget it. It reports
+// whether there was one to keep.
+func keepSemanticReading(want, had map[string]string) bool {
+	if had[AnnDupCandidateOf] == "" || had[AnnDupScore] != "" || had[AnnDupSiblingOf] != "" {
+		return false
+	}
+	for _, k := range []string{AnnDupCandidateOf, AnnDupCosine, AnnDupVeto} {
+		if v := had[k]; v != "" {
+			want[k] = v
+		}
+	}
+	return true
+}
+
 // annotateDigestedSimilarity runs Phase 2 similarity for a non-demoted digested
 // job-board posting i inside the digested similarity budget. It never changes
 // Status from Digested to Duplicate (Rule 7).
@@ -1636,11 +1845,27 @@ func (d *nearDup) annotateDigestedSimilarity(i int) bool {
 		if d.opt.CachedVector == nil {
 			return true
 		}
+		// decide kept the earlier semantic reading in want
+		// (keepSemanticReading): a search that does not finish leaves it, a
+		// finished one replaces or clears it.
 		if d.simOpen || d.digestedSimSpent >= d.digestedSimBudget {
 			d.rep.DigestedSimilaritySkipped++
 			return true
 		}
-		bestJ, bestCos, found := d.semanticCandidate(i)
+		bestJ, bestCos, found, skipped, ok := d.semanticCandidate(i)
+		if !ok {
+			return false
+		}
+		if skipped {
+			return true
+		}
+		delete(want, AnnDupCandidateOf)
+		delete(want, AnnDupCosine)
+		delete(want, AnnDupVeto)
+		if dc.keptSemantic {
+			// The finished search, not the kept reading, is the annotation now.
+			d.rep.Candidates--
+		}
 		if found {
 			want[AnnDupCandidateOf] = string(d.recs[bestJ].rec.Key)
 			want[AnnDupCosine] = strconv.FormatFloat(bestCos, 'f', 3, 64)
@@ -1667,9 +1892,9 @@ func (d *nearDup) digestedCosine(a, b string) (cos float64, read, ok, skipped bo
 		return 0, false, true, true
 	}
 	cctx, cancel := context.WithTimeout(d.sctx, d.digestedSimBudget-d.digestedSimSpent)
-	start := time.Now()
+	start := d.opt.now()
 	cos, has, err := d.opt.Similarity(cctx, a, b)
-	elapsed := time.Since(start)
+	elapsed := d.opt.now().Sub(start)
 	d.digestedSimSpent += elapsed
 	d.simSpent += elapsed
 	budgetCut := cctx.Err() != nil
@@ -1705,59 +1930,164 @@ func (d *nearDup) digestedCosine(a, b string) (cos float64, read, ok, skipped bo
 	return 0, false, true, false
 }
 
+const (
+	empVecMinPruneDim = 512
+	empVecCheck1      = 128
+	empVecCheck2      = 256
+	empVecPruneEps    = 1e-5
+	// empVecUnitTol is how far from 1 a row's squared norm may be for the
+	// bound to prune it. Within it every |a_i b_i| is about 1 at most, so the
+	// rounding of the sums is near 1e-13, far under empVecPruneEps.
+	empVecUnitTol = 1e-3
+)
+
+// suffixNorms is the norms of v from empVecCheck1 and from empVecCheck2 on,
+// for dot32Bounded's early exit. A row whose squared norm is not within
+// empVecUnitTol of 1 gets +Inf for both, which dot32Bounded reads as "take
+// dot32 whole": for such a row the rounding of the sums is not bounded by
+// empVecPruneEps (the vector cache's decoder returns rows as stored).
+func suffixNorms(v []float32) (tail1, tail2 float64) {
+	if len(v) < empVecMinPruneDim {
+		return 0, 0
+	}
+	var sum2 float64
+	for i := empVecCheck2; i < len(v); i++ {
+		x := float64(v[i])
+		sum2 += x * x
+	}
+	var sumMid float64
+	for i := empVecCheck1; i < empVecCheck2; i++ {
+		x := float64(v[i])
+		sumMid += x * x
+	}
+	var sumHead float64
+	for i := range empVecCheck1 {
+		x := float64(v[i])
+		sumHead += x * x
+	}
+	if !(math.Abs(sumHead+sumMid+sum2-1) <= empVecUnitTol) {
+		return math.Inf(1), math.Inf(1)
+	}
+	return math.Sqrt(sumMid + sum2), math.Sqrt(sum2)
+}
+
 // semanticCandidate searches cached employer vectors for the closest
 // same-country (boardPlaceFit != placeConflict) employer posting to digested
-// job-board posting i. Never invokes the embedder.
-func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found bool) {
+// job-board posting i. Never invokes the embedder. It returns ok == false when
+// the stage deadline expires during index construction or scan, and skipped
+// when the digested budget stops the search before it finishes (neither is a
+// finished search that found nothing).
+func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, skipped, ok bool) {
 	a := d.recs[i]
-	start := time.Now()
+	// The deferred charge is the only one: every budget skip below is taken
+	// when the time so far reaches the budget, so charging that time leaves
+	// the budget spent for the postings after this one.
+	start := d.opt.now()
 	defer func() {
-		elapsed := time.Since(start)
+		elapsed := d.opt.now().Sub(start)
 		d.digestedSimSpent += elapsed
 		d.simSpent += elapsed
 	}()
-	vecA, ok := d.opt.CachedVector(a.rec.Posting.Title, a.sourceDesc())
-	if !ok || len(vecA) == 0 {
-		return -1, 0, false
+	vecA, hasVec := d.opt.CachedVector(a.rec.Posting.Title, a.sourceDesc())
+	if !hasVec || len(vecA) == 0 {
+		return -1, 0, false, false, true
 	}
 	if !d.empVecsBuilt {
-		d.empVecsBuilt = true
+		var idx empVecIndex
 		for j, b := range d.recs {
+			// d.recs is sorted by nearDupRank, tier first and tierEmployer
+			// lowest, so the employer records are a prefix and the first other
+			// record ends them (TestNearDupRankPutsEmployersFirst).
 			if b.tier != tierEmployer {
-				continue
+				break
+			}
+			if j&63 == 63 {
+				if d.expired() {
+					d.simOverran = true
+					d.cut = true
+					return -1, 0, false, false, false
+				}
+				if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
+					d.rep.DigestedSimilaritySkipped++
+					return -1, 0, false, true, true
+				}
 			}
 			if d.out[j] != nil && d.out[j].demoted {
 				continue
 			}
 			if v, ok := d.opt.CachedVector(b.rec.Posting.Title, b.sourceDesc()); ok && len(v) > 0 {
-				d.empVecs = append(d.empVecs, empVec{j: j, vec: v})
+				t1, t2 := suffixNorms(v)
+				bp := b.place()
+				idx.add(empVec{j: j, vec: v, place: bp, tail1: t1, tail2: t2}, bp)
 			}
 		}
-	}
-	bestJ = -1
-	for idx, ev := range d.empVecs {
-		if idx&255 == 255 && (d.expired() || d.digestedSimSpent+time.Since(start) >= d.digestedSimBudget) {
-			break
+		if d.expired() {
+			d.simOverran = true
+			d.cut = true
+			return -1, 0, false, false, false
 		}
+		if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
+			d.rep.DigestedSimilaritySkipped++
+			return -1, 0, false, true, true
+		}
+		d.empVecs = idx
+		d.empVecsBuilt = true
+	}
+	qTail1, qTail2 := suffixNorms(vecA)
+	ap := a.place()
+	bestJ = -1
+	scanned := 0
+	abortedDeadline := false
+	abortedBudget := false
+	d.empVecs.forEachCandidate(ap, func(ev *empVec) bool {
+		if scanned&255 == 255 {
+			if d.expired() {
+				abortedDeadline = true
+				return false
+			}
+			if d.digestedSimSpent+d.opt.now().Sub(start) >= d.digestedSimBudget {
+				abortedBudget = true
+				return false
+			}
+		}
+		scanned++
 		if ev.j >= i || d.recs[ev.j].rec.Key == a.rec.Key {
-			continue
+			return true
 		}
 		// Enforce country isolation (boardPlaceFit != placeConflict) before scoring.
-		if placeFitOf(a.place(), d.recs[ev.j].place()) == placeConflict {
-			continue
+		if placeFitOf(ap, ev.place) == placeConflict {
+			return true
 		}
 		if len(vecA) != len(ev.vec) {
-			continue
+			return true
 		}
-		cos := dot32(vecA, ev.vec)
-		if math.IsNaN(cos) || cos < NearDupSemanticCandidateCos {
-			continue
+		thresh := NearDupSemanticCandidateCos
+		if bestJ >= 0 && bestCos > thresh {
+			thresh = bestCos
+		}
+		cos, pass := dot32Bounded(vecA, ev.vec, qTail1, qTail2, ev.tail1, ev.tail2, thresh)
+		if !pass {
+			return true
 		}
 		if bestJ < 0 || cos > bestCos || (cos == bestCos && ev.j < bestJ) {
 			bestJ, bestCos = ev.j, cos
 		}
+		return true
+	})
+	if abortedDeadline {
+		d.simOverran = true
+		d.cut = true
+		return -1, 0, false, false, false
 	}
-	return bestJ, bestCos, bestJ >= 0
+	// A walk that ends without abortedBudget visited every candidate, so its
+	// best is the real best even when the walk itself ran past the budget (as
+	// a similarity reading taken past it is kept, digestedCosine): it is
+	// annotated, and the spent budget skips the postings after it.
+	if abortedBudget {
+		d.rep.DigestedSimilaritySkipped++
+		return -1, 0, false, true, true
+	}
+	return bestJ, bestCos, bestJ >= 0, false, true
 }
 
 func dot32(a, b []float32) float64 {
@@ -1766,6 +2096,46 @@ func dot32(a, b []float32) float64 {
 		s += float64(a[i]) * float64(b[i])
 	}
 	return math.Max(-1, math.Min(1, s))
+}
+
+// dot32Bounded is dot32(a, b) when that reaches thresh, and false when it
+// cannot. Over vectors of empVecMinPruneDim or more it sums the same products
+// in the same order as dot32, so a cosine it returns is bit-for-bit dot32's,
+// and after the first empVecCheck1 and empVecCheck2 terms it stops when the
+// sum so far plus the Cauchy-Schwarz bound on the rest (the product of the
+// two suffix norms, from suffixNorms) cannot reach thresh. empVecPruneEps
+// covers the rounding of the suffix norms and of the sum, so it never stops
+// on a pair dot32 would pass. Shorter vectors, and a pair with a row that is
+// not unit length (an infinite suffix norm), take dot32 whole.
+func dot32Bounded(a, b []float32, qTail1, qTail2, eTail1, eTail2, thresh float64) (float64, bool) {
+	if len(a) < empVecMinPruneDim || math.IsInf(qTail1, 1) || math.IsInf(eTail1, 1) {
+		cos := dot32(a, b)
+		if math.IsNaN(cos) || cos < thresh {
+			return 0, false
+		}
+		return cos, true
+	}
+	var s float64
+	for i := range empVecCheck1 {
+		s += float64(a[i]) * float64(b[i])
+	}
+	if s+qTail1*eTail1+empVecPruneEps < thresh {
+		return 0, false
+	}
+	for i := empVecCheck1; i < empVecCheck2; i++ {
+		s += float64(a[i]) * float64(b[i])
+	}
+	if s+qTail2*eTail2+empVecPruneEps < thresh {
+		return 0, false
+	}
+	for i := empVecCheck2; i < len(a); i++ {
+		s += float64(a[i]) * float64(b[i])
+	}
+	cos := math.Max(-1, math.Min(1, s))
+	if math.IsNaN(cos) || cos < thresh {
+		return 0, false
+	}
+	return cos, true
 }
 
 // maxSimilarityErrorRunes bounds SimilarityFirstError.

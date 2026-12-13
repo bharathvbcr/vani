@@ -43,7 +43,7 @@ const (
 // cannot be read, is too big, has another version or holds a malformed vector
 // is an ErrCache error at open: nothing is guessed from it.
 type VectorCache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	path    string
 	max     int
 	nextSeq uint64
@@ -151,13 +151,30 @@ func (c *VectorCache) Get(model string, kind Kind, text string) ([]float32, bool
 	if !ok {
 		return nil, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	e := c.entries[k]
 	if e == nil {
 		return nil, false
 	}
 	return append([]float32(nil), e.vec...), true
+}
+
+// GetReadOnly returns the cached unit vector for text without copying, if
+// there is one. Callers must not mutate the returned slice; cached vectors are
+// immutable once stored.
+func (c *VectorCache) GetReadOnly(model string, kind Kind, text string) ([]float32, bool) {
+	k, ok := vectorKey(model, kind, text)
+	if !ok {
+		return nil, false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.entries[k]
+	if e == nil {
+		return nil, false
+	}
+	return e.vec, true
 }
 
 // Has reports whether a cached vector exists for (model, kind, text) without
@@ -167,16 +184,16 @@ func (c *VectorCache) Has(model string, kind Kind, text string) bool {
 	if !ok {
 		return false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return c.entries[k] != nil
 }
 
 // Models returns the sorted distinct model IDs present in the cache whose ID
 // starts with prefix (empty prefix matches all models).
 func (c *VectorCache) Models(prefix string) []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	seen := map[string]struct{}{}
 	for k := range c.entries {
 		m, _, ok := strings.Cut(k, "|")
@@ -239,8 +256,8 @@ func equalVec(a, b []float32) bool {
 
 // Len is the number of cached vectors.
 func (c *VectorCache) Len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return len(c.entries)
 }
 
