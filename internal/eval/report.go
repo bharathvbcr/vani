@@ -275,7 +275,7 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 			rep.NoTriage++
 			continue
 		}
-		for _, sl := range jdtriage.Slots {
+		for _, sl := range jdtriage.AllSlots() {
 			want := e.Labels[sl.Name]
 			if want == "" || want == Skip {
 				continue
@@ -410,7 +410,7 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 		}
 	}
 
-	for _, sl := range jdtriage.Slots {
+	for _, sl := range jdtriage.AllSlots() {
 		var backends []string
 		for k := range cells {
 			if k.slot == sl.Name {

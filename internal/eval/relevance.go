@@ -91,10 +91,12 @@ type ReliabilityBin struct {
 }
 
 // BackendRow is one backend's p against the owner's would_apply, over the
-// postings where its role_fit reading was a positive one with a recorded p.
+// postings where its fit reading (role_fit, or domain_fit when UseDomainFit is
+// enabled) was a positive one with a recorded p.
 type BackendRow struct {
 	Backend string `json:"backend"`
-	// Judged are the owner-judged postings this backend answered role_fit for;
+	Slot    string `json:"slot,omitempty"`
+	// Judged are the owner-judged postings this backend answered the fit slot for;
 	// Positive of them read as PositiveReadings, and Scored of those carry a p.
 	// MismatchSeniority, SparedSeniority, and MismatchDomain are tracked
 	// separately so calibration starvation is visible without inflating
@@ -241,28 +243,32 @@ func strata(m map[string]*Count, byDecile bool) []StratumRow {
 	return out
 }
 
-// fitAnnotationPrefix returns the ledger triage annotation prefix for a
-// record's fit reading: domain_fit when answered with a valid domain_fit value,
-// otherwise role_fit when answered.
-func fitAnnotationPrefix(ann map[string]string) (string, bool) {
-	dfPre := ledger.AnnTriagePrefix + jdtriage.SlotDomainFit
-	if ann[dfPre+ledger.AnnTriageSuffixReading] == "answered" && jdtriage.ValidDomainFit(ann[dfPre]) {
-		return dfPre, true
+// fitAnnotationSlot returns the active fit slot and ledger triage annotation
+// prefix for a record. When useDomainFit is false it reads only role_fit. When
+// useDomainFit is true it prefers an answered, valid domain_fit reading and
+// falls back to an answered role_fit reading.
+func fitAnnotationSlot(ann map[string]string, useDomainFit bool) (slot, pre string, ok bool) {
+	if useDomainFit {
+		dfPre := ledger.AnnTriagePrefix + jdtriage.SlotDomainFit
+		if ann[dfPre+ledger.AnnTriageSuffixReading] == "answered" && jdtriage.ValidDomainFit(ann[dfPre]) {
+			return jdtriage.SlotDomainFit, dfPre, true
+		}
 	}
 	rfPre := ledger.AnnTriagePrefix + "role_fit"
 	if ann[rfPre+ledger.AnnTriageSuffixReading] == "answered" {
-		return rfPre, true
+		return "role_fit", rfPre, true
 	}
-	return "", false
+	return "", "", false
 }
 
 func backendRows(judged, hit map[posting.Key]bool, recs []ledger.Record, names Names) []BackendRow {
-	rows := map[string]*BackendRow{}
+	type bk struct{ backend, slot string }
+	rows := map[bk]*BackendRow{}
 	for _, r := range recs {
 		if !judged[r.Key] {
 			continue
 		}
-		pre, ok := fitAnnotationPrefix(r.Annotations)
+		slot, pre, ok := fitAnnotationSlot(r.Annotations, names.UseDomainFit)
 		if !ok {
 			continue
 		}
@@ -270,13 +276,14 @@ func backendRows(judged, hit map[posting.Key]bool, recs []ledger.Record, names N
 		if backend == "" {
 			backend = UnknownBackend
 		}
-		row := rows[backend]
+		key := bk{backend: backend, slot: slot}
+		row := rows[key]
 		if row == nil {
-			row = &BackendRow{Backend: backend}
+			row = &BackendRow{Backend: backend, Slot: slot}
 			for i := range row.Bins {
 				row.Bins[i].Lo, row.Bins[i].Hi = float64(i)/reliabilityBins, float64(i+1)/reliabilityBins
 			}
-			rows[backend] = row
+			rows[key] = row
 		}
 		row.Judged++
 		val := r.Annotations[pre]
@@ -317,7 +324,12 @@ func backendRows(judged, hit map[posting.Key]bool, recs []ledger.Record, names N
 	for _, r := range rows {
 		out = append(out, *r)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Backend < out[j].Backend })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Backend != out[j].Backend {
+			return out[i].Backend < out[j].Backend
+		}
+		return out[i].Slot < out[j].Slot
+	})
 	return out
 }
 
@@ -364,6 +376,19 @@ func (r Relevance) Markdown() string {
 		b.WriteString("no data: no judged posting has a backend role_fit reading\n")
 		return b.String()
 	}
+	showSlot := false
+	for _, row := range r.Backends {
+		if row.Slot != "" && row.Slot != "role_fit" {
+			showSlot = true
+			break
+		}
+	}
+	rowLabel := func(row BackendRow) string {
+		if showSlot && row.Slot != "" {
+			return row.Backend + " (" + row.Slot + ")"
+		}
+		return row.Backend
+	}
 	b.WriteString("| backend | judged | positive reading | with p | wanted among scored | mean p | Brier |\n|---|---|---|---|---|---|---|\n")
 	for _, row := range r.Backends {
 		meanP, brier := "no data", "no data"
@@ -373,7 +398,7 @@ func (r Relevance) Markdown() string {
 		if v, ok := row.Brier(); ok {
 			brier = fmt.Sprintf("%.3f", v)
 		}
-		fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s | %s |\n", row.Backend, row.Judged, row.Positive, row.Scored, row.Count, meanP, brier)
+		fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s | %s |\n", rowLabel(row), row.Judged, row.Positive, row.Scored, row.Count, meanP, brier)
 	}
 	hasMismatch := false
 	for _, row := range r.Backends {
@@ -387,14 +412,14 @@ func (r Relevance) Markdown() string {
 		b.WriteString("| backend | judged | positive | spared mismatch_seniority | unspared mismatch_seniority | mismatch_domain |\n|---|---|---|---|---|---|\n")
 		for _, row := range r.Backends {
 			unspared := row.MismatchSeniority - row.SparedSeniority
-			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d |\n", row.Backend, row.Judged, row.Positive, row.SparedSeniority, unspared, row.MismatchDomain)
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d |\n", rowLabel(row), row.Judged, row.Positive, row.SparedSeniority, unspared, row.MismatchDomain)
 		}
 	}
 	for _, row := range r.Backends {
 		if row.N == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "\n%s, by p:\n\n| p in | mean p | wanted |\n|---|---|---|\n", row.Backend)
+		fmt.Fprintf(&b, "\n%s, by p:\n\n| p in | mean p | wanted |\n|---|---|---|\n", rowLabel(row))
 		for _, bin := range row.Bins {
 			if bin.N == 0 {
 				continue

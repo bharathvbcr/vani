@@ -188,3 +188,67 @@ func TestInputsForReadsDomainFitAndManualOverride(t *testing.T) {
 		t.Fatalf("malformed manual domain_fit should not be accepted: %+v", inBadMan.DomainFit)
 	}
 }
+
+func TestWeightsCalibratedAppliesCalibrationToDomainFit(t *testing.T) {
+	slotCal := Calibration{A: 0.5, B: -0.8}
+	backendCal := Calibration{A: 0.3, B: -1.2}
+	dfSlot := Slot{Value: "strong_fit", Answered: true, P: 0.90, HasP: true, Backend: "d1.3-ultra"}
+
+	// SlotCalibration takes precedence over backend Calibration for domain_fit.
+	wBoth := DefaultWeights()
+	wBoth.UseDomainFit = true
+	wBoth.Calibration = map[string]Calibration{"d1.3-ultra": backendCal}
+	wBoth.SlotCalibration = map[CalibrationKey]Calibration{
+		{Backend: "d1.3-ultra", Slot: jdtriage.SlotDomainFit}: slotCal,
+	}
+	gotSlot, ok := wBoth.calibrated(jdtriage.SlotDomainFit, dfSlot)
+	wantSlot, _ := slotCal.Conf(dfSlot.P, dfSlot.HasP)
+	if !ok || math.Abs(gotSlot-wantSlot) > 1e-12 {
+		t.Fatalf("SlotCalibration domain_fit = (%v, %v), want (%v, true)", gotSlot, ok, wantSlot)
+	}
+
+	// Backend-level Calibration applies as fallback when SlotCalibration lacks domain_fit.
+	wFallback := DefaultWeights()
+	wFallback.UseDomainFit = true
+	wFallback.Calibration = map[string]Calibration{"d1.3-ultra": backendCal}
+	gotFB, ok := wFallback.calibrated(jdtriage.SlotDomainFit, dfSlot)
+	wantFB, _ := backendCal.Conf(dfSlot.P, dfSlot.HasP)
+	if !ok || math.Abs(gotFB-wantFB) > 1e-12 {
+		t.Fatalf("backend Calibration fallback domain_fit = (%v, %v), want (%v, true)", gotFB, ok, wantFB)
+	}
+
+	// Non-triage slots (kb_match, unknown) still never read triage Calibration.
+	if c, ok := wFallback.calibrated("kb_match", dfSlot); ok || c != 0 {
+		t.Fatalf("kb_match must not read triage Calibration: got (%v, %v)", c, ok)
+	}
+
+	// BlendOf applies calibrated domain_fit confidence when UseDomainFit is true.
+	in := Inputs{
+		RoleFit:     Slot{Value: "mismatch_seniority", Answered: true, P: 0.95, HasP: true, Backend: "d1.3-ultra"},
+		DomainFit:   dfSlot,
+		Coverage:    70,
+		HasCoverage: true,
+		AgeKnown:    true,
+		AgeDays:     1,
+	}
+	uncal := DefaultWeights()
+	uncal.UseDomainFit = true
+	rUncal := ScoreWith(in, uncal)
+	rSlotCal := ScoreWith(in, wBoth)
+	if math.Abs(rSlotCal.Factors[0].Conf-wantSlot) > 1e-12 {
+		t.Fatalf("BlendOf fit factor conf = %v, want calibrated %v", rSlotCal.Factors[0].Conf, wantSlot)
+	}
+	if rSlotCal.Factors[0].Conf == rUncal.Factors[0].Conf {
+		t.Fatalf("calibrated domain_fit conf (%v) must differ from raw p (%v)", rSlotCal.Factors[0].Conf, rUncal.Factors[0].Conf)
+	}
+
+	// With UseDomainFit false, SlotCalibration for domain_fit does not affect scoring.
+	wOffNoCal := DefaultWeights()
+	wOffWithDFCal := DefaultWeights()
+	wOffWithDFCal.SlotCalibration = wBoth.SlotCalibration
+	rA := ScoreWith(in, wOffNoCal)
+	rB := ScoreWith(in, wOffWithDFCal)
+	if math.Float64bits(rA.Score) != math.Float64bits(rB.Score) || math.Float64bits(rA.Match) != math.Float64bits(rB.Match) {
+		t.Fatalf("UseDomainFit=false must ignore domain_fit SlotCalibration: %+v vs %+v", rA, rB)
+	}
+}

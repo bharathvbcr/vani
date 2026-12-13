@@ -217,7 +217,7 @@ func (e *env) cmdRankfit(args []string) error {
 		plattOpt := rankfit.PlattOptions{Ridge: rankfit.DefaultPlattRidge, Seed: *seed, HoldoutPct: *holdout}
 		for _, b := range slices.Sorted(maps.Keys(samples)) {
 			sparseSlots := map[string]bool{}
-			for _, sl := range jdtriage.Slots {
+			for _, sl := range jdtriage.AllSlots() {
 				ss := slotSamples[b][sl.Name]
 				if len(ss) == 0 {
 					continue
