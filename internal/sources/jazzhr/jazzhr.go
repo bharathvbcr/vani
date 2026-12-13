@@ -8,7 +8,7 @@
 // The board token is the site's subdomain label (e.g. "brightvisiontechnologies"),
 // validated by srcutil.CheckTenant so requests never leave {token}.applytojob.com.
 //
-// robots.txt is checked via page.RobotsAllowsPaths for /apply and /apply/ before
+// robots.txt is checked via page.ReadRobotsPolicy for /apply and /apply/ before
 // any listing or detail request; unreadable robots.txt, Crawl-delay > 10s, or
 // disallowed paths fail the board closed.
 //
@@ -145,16 +145,16 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := pace.Wait(ctx); err != nil {
 		return nil, err
 	}
-	paths := []string{"/apply", "/apply/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	policy, err := page.ReadRobotsPolicy(ctx, s.d, host)
 	if err != nil {
 		return nil, fmt.Errorf("jazzhr %q: %w", b.Token, err)
 	}
-	for i, p := range paths {
-		if !allowed[i] {
+	for _, p := range []string{"/apply", "/apply/"} {
+		if !policy.Allows(p) {
 			return nil, fmt.Errorf("jazzhr %q: robots.txt of %s disallows %s", b.Token, host, p)
 		}
 	}
+	pace.Every = policy.PaceInterval(paceEvery)
 	if err := pace.Wait(ctx); err != nil {
 		return nil, err
 	}

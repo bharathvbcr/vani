@@ -2,6 +2,7 @@ package page
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -9,12 +10,76 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 )
 
+// RobotsPolicy is the parsed robots.txt policy for one host: its applicable
+// Allow/Disallow rules and validated Crawl-delay (at most MaxInterval).
+// A zero RobotsPolicy represents an absent robots.txt (allows all paths, zero
+// Crawl-delay).
+type RobotsPolicy struct {
+	found      bool
+	rules      []robotsRule
+	crawlDelay time.Duration
+}
+
+// Allows reports whether the policy permits fetching path (an absolute path
+// without a query string). When robots.txt is absent, every path is allowed.
+func (p RobotsPolicy) Allows(path string) bool {
+	if !p.found {
+		return true
+	}
+	return parseAllowedRules(p.rules, path)
+}
+
+// CrawlDelay returns the host's robots.txt Crawl-delay for Vani, rounded up to
+// the millisecond, or 0 when robots.txt is absent or sets none.
+func (p RobotsPolicy) CrawlDelay() time.Duration {
+	return p.crawlDelay
+}
+
+// PaceInterval returns the longer of floor and the policy's Crawl-delay.
+func (p RobotsPolicy) PaceInterval(floor time.Duration) time.Duration {
+	return max(floor, p.crawlDelay)
+}
+
+// ReadRobotsPolicy reads https://host/robots.txt once through d, parses its
+// Crawl-delay and Allow/Disallow rules for Vani, and returns the resulting
+// RobotsPolicy. A non-429 4xx means no robots.txt (all paths allowed, zero
+// Crawl-delay). An unreadable robots.txt, a malformed Crawl-delay, or a
+// Crawl-delay above MaxInterval fails closed with an error
+// (ErrCrawlDelayTooLong when over MaxInterval).
+func ReadRobotsPolicy(ctx context.Context, d egress.Doer, host string) (RobotsPolicy, error) {
+	return readRobotsPolicy(ctx, d, host, robotsTimeout)
+}
+
+func readRobotsPolicy(ctx context.Context, d egress.Doer, host string, timeout time.Duration) (RobotsPolicy, error) {
+	host = strings.ToLower(host)
+	body, found, err := readRobots(ctx, d, host, timeout, "whether it permits this path is unknown")
+	if err != nil {
+		return RobotsPolicy{}, err
+	}
+	if !found {
+		return RobotsPolicy{}, nil
+	}
+	secs, err := parseCrawlDelay(body, robotsAgent)
+	if err != nil {
+		return RobotsPolicy{}, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+	}
+	if secs > MaxInterval.Seconds() {
+		return RobotsPolicy{}, fmt.Errorf("%w: %s asks %gs, the cap is %s; its pages are not fetched", ErrCrawlDelayTooLong, host, secs, MaxInterval)
+	}
+	return RobotsPolicy{
+		found:      true,
+		rules:      parseRobotsGroups(body, robotsAgent).applicable(),
+		crawlDelay: delayDuration(secs),
+	}, nil
+}
+
 // RobotsAllows reports whether the robots.txt of host permits Vani to fetch
 // path (an absolute path without a query string). It reads
-// https://host/robots.txt through d under the same bounds as the Crawl-delay
-// read: a 4xx is no robots.txt, which allows; a 5xx, a failed or timed-out
-// request or an oversized file is an error, never "allowed", because a check
-// that could not run must not pass as one that did.
+// https://host/robots.txt through d under the same bounds as ReadRobotsPolicy:
+// a non-429 4xx is no robots.txt, which allows; a 5xx, a failed or timed-out
+// request, an oversized file, a malformed Crawl-delay, or a Crawl-delay above
+// MaxInterval is an error, never "allowed", because a check that could not run
+// or whose Crawl-delay exceeds the cap must not pass.
 func RobotsAllows(ctx context.Context, d egress.Doer, host, path string) (bool, error) {
 	return robotsAllows(ctx, d, host, path, robotsTimeout)
 }
@@ -35,13 +100,13 @@ func RobotsAllowsPaths(ctx context.Context, d egress.Doer, host string, paths ..
 }
 
 func robotsAllowsPaths(ctx context.Context, d egress.Doer, host string, paths []string, timeout time.Duration) ([]bool, error) {
-	body, found, err := readRobots(ctx, d, host, timeout, "whether it permits this path is unknown")
+	policy, err := readRobotsPolicy(ctx, d, host, timeout)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]bool, len(paths))
 	for i, p := range paths {
-		out[i] = !found || parseAllowed(body, robotsAgent, p)
+		out[i] = policy.Allows(p)
 	}
 	return out, nil
 }
@@ -52,8 +117,12 @@ func robotsAllowsPaths(ctx context.Context, d egress.Doer, host string, paths []
 // An empty Disallow matches nothing. The content is untrusted: unknown lines
 // are skipped, and a pattern that does not compile matches nothing.
 func parseAllowed(body []byte, agent, path string) bool {
+	return parseAllowedRules(parseRobotsGroups(body, agent).applicable(), path)
+}
+
+func parseAllowedRules(rules []robotsRule, path string) bool {
 	best, allowed := -1, true
-	for _, r := range parseRobotsGroups(body, agent).applicable() {
+	for _, r := range rules {
 		if r.key == "crawl-delay" || r.val == "" {
 			continue // "Disallow:" with no path allows everything; an empty Allow adds nothing
 		}
