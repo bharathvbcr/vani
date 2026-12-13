@@ -732,7 +732,7 @@ func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, no
 	if weakKey(p.Key) {
 		return 0, nil
 	}
-	n, err := markWeakTwins(ctx, l, p, idx, twinned, now)
+	n, err := markWeakTwins(ctx, l, p, idx, twinned, now, policy)
 	if err != nil {
 		return n, err
 	}
@@ -747,7 +747,7 @@ func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, no
 // markWeakTwins marks live weakly keyed records that repeat the ATS posting p
 // as duplicates of it, so arrival order does not matter. A tuple is marked
 // once per board (twinned).
-func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx *ledgerIndex, twinned map[posting.Key]bool, now time.Time) (int, error) {
+func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx *ledgerIndex, twinned map[posting.Key]bool, now time.Time, policy survivorPolicy) (int, error) {
 	fk, err := posting.FallbackKey(p.Company, p.Title, p.Location)
 	if err != nil || twinned[fk] {
 		return 0, nil
@@ -764,7 +764,7 @@ func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx 
 			continue // the tuple alone is not proof (reconcile_requisition.go)
 		}
 		r, ok := l.Get(k)
-		if !ok || r.Status.Terminal() {
+		if !ok || r.Status.Terminal() || policy.isProtected(k) || policy.jobBoardRetainsSurvivor(k, r.Status, r.Posting.SourceHost, p.Key) {
 			continue
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,

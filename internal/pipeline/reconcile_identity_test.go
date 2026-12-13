@@ -596,6 +596,44 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 		wantLive(t, l, emp.Key)
 		wantDuplicate(t, l, pg.Key, emp.Key)
 	})
+
+	t.Run("markWeakTwins_skips_protected_weak_posting_and_demotes_unprotected", func(t *testing.T) {
+		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
+		// Use a different path with the same req_id so sharesIdentity matches
+		// via requisition id (exercising markWeakTwins without urlClaim).
+		pg := posting.Posting{
+			Key: posting.Key("pg:acme:12345"), ATS: posting.Page,
+			Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: roleLink("careers.acme.com", "p1", "Staff Engineer", "Remote"), Description: "d",
+		}
+		emp := ghJob(t, "12345", "Staff Engineer", "Remote", roleLink("boards.greenhouse.io", "12345", "Staff Engineer", "Remote"))
+
+		t.Run("protected", func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, acmePageBoard, t0, pg)
+			rc := NewReconciler(l)
+			rc.Protect(func(k posting.Key) bool { return k == pg.Key })
+			s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.New != 1 || s.Duplicate != 0 {
+				t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+			}
+			wantLive(t, l, pg.Key, emp.Key)
+		})
+
+		t.Run("unprotected", func(t *testing.T) {
+			l := openLedger(t)
+			reconcileOne(t, l, acmePageBoard, t0, pg)
+			s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+			if s.New != 1 || s.Duplicate != 1 {
+				t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+			}
+			wantLive(t, l, emp.Key)
+			wantDuplicate(t, l, pg.Key, emp.Key)
+		})
+	})
 }
 
 func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {

@@ -2,13 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/inbox"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -110,7 +115,7 @@ func TestDrainInboxAccountsForEveryJob(t *testing.T) {
 	protect := func(posting.Key) bool { return false }
 
 	spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer", "Data Engineer", "Site Reliability Engineer")
-	res, err := drainInbox(t.Context(), w.led, w.stateDir, protect)
+	res, err := drainInbox(t.Context(), w.led, w.stateDir, protect, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +129,7 @@ func TestDrainInboxAccountsForEveryJob(t *testing.T) {
 
 	// The same page again: every job is already known, the duplicate record too.
 	spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer", "Data Engineer", "Site Reliability Engineer")
-	res, err = drainInbox(t.Context(), w.led, w.stateDir, protect)
+	res, err = drainInbox(t.Context(), w.led, w.stateDir, protect, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,4 +139,144 @@ func TestDrainInboxAccountsForEveryJob(t *testing.T) {
 	if line := inboxFoldLine(res); !strings.HasSuffix(line, "3 job(s): 0 new, 3 already known") {
 		t.Fatalf("line %q", line)
 	}
+}
+
+// drainInbox wires WorkedOn so an unmarked digested job-board posting that the
+// owner worked on (e.g. via an eval label in the default or configured label
+// directory) retains survivor status when a matching employer scrape arrives
+// from the inbox, while an unworked digested job-board posting lets the
+// employer scrape land Live for handoff.
+func TestDrainInboxPreservesWorkedOnDigestedJobBoard(t *testing.T) {
+	const sharedURL = "https://careers.acme.com/jobs/101"
+	const jobTitle = "Staff Engineer"
+
+	seedDigestedBoard := func(t *testing.T, w *wired, id string) posting.Key {
+		t.Helper()
+		jb, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now().Add(-time.Hour)
+		if err := w.led.Append(context.Background(), ledger.Event{
+			V: ledger.SchemaVersion, At: t0, Key: jb, Status: posting.Live, Reason: "new",
+			Posting: &posting.Posting{
+				Key: jb, ATS: posting.Dice, Company: "Acme",
+				Title: jobTitle, Location: "Remote", URL: sharedURL,
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.led.Append(context.Background(), ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jb, Status: posting.Digested, Reason: "digested",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return jb
+	}
+
+	spoolEmployerScrape := func(t *testing.T, stateDir string) posting.Key {
+		t.Helper()
+		b := inbox.Batch{
+			Token:      "careers-acme-com-scrape",
+			SourceHost: "careers.acme.com",
+			Company:    "Acme",
+			Page:       inbox.Page{URL: "https://careers.acme.com/jobs"},
+			Jobs: []inbox.Job{{
+				Title:    jobTitle,
+				Company:  "Acme",
+				Location: "Remote",
+				URL:      sharedURL,
+			}},
+		}
+		if _, err := inbox.Write(filepath.Join(stateDir, inbox.Dir), b); err != nil {
+			t.Fatal(err)
+		}
+		ps := b.Postings()
+		if len(ps) != 1 {
+			t.Fatalf("expected 1 posting from batch, got %d", len(ps))
+		}
+		return ps[0].Key
+	}
+
+	t.Run("worked_on_default_labels_dir", func(t *testing.T) {
+		w, _ := openWired(t, config.Default())
+		jb := seedDigestedBoard(t, w, "d1")
+		putEntry(t, w.stateDir, eval.Entry{
+			Key:    jb,
+			Labels: map[string]string{eval.WouldApply: "yes"},
+			Source: eval.SourceManual,
+		})
+		empKey := spoolEmployerScrape(t, w.stateDir)
+
+		res, err := drainInbox(t.Context(), w.led, w.stateDir, func(posting.Key) bool { return false }, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.New != 0 || res.ListedDuplicate != 1 {
+			t.Fatalf("drain result: New=%d ListedDuplicate=%d, want New=0 ListedDuplicate=1", res.New, res.ListedDuplicate)
+		}
+		empRec, ok := w.led.Get(empKey)
+		if !ok || empRec.Status != posting.Duplicate || empRec.Annotations[pipeline.DuplicateOfKey] != string(jb) {
+			t.Fatalf("employer scrape record = %+v (ok=%v), want Duplicate of %s", empRec, ok, jb)
+		}
+		jbRec, _ := w.led.Get(jb)
+		if jbRec.Status != posting.Digested {
+			t.Fatalf("worked-on job-board status = %s, want Digested", jbRec.Status)
+		}
+	})
+
+	t.Run("worked_on_extra_label_dir", func(t *testing.T) {
+		extraDir := t.TempDir()
+		cfg := config.Default()
+		cfg.EvalLabelsDirs = []string{extraDir}
+		w, _ := openWired(t, cfg)
+		jb := seedDigestedBoard(t, w, "d2")
+
+		line, err := json.Marshal(eval.Entry{
+			Key:    jb,
+			Labels: map[string]string{eval.WouldApply: "yes"},
+			Source: eval.SourceManual,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(extraDir, eval.LabelsFile), append(line, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		empKey := spoolEmployerScrape(t, w.stateDir)
+
+		res, err := drainInbox(t.Context(), w.led, w.stateDir, func(posting.Key) bool { return false }, w.cfg.EvalLabelsDirs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.New != 0 || res.ListedDuplicate != 1 {
+			t.Fatalf("drain result: New=%d ListedDuplicate=%d, want New=0 ListedDuplicate=1", res.New, res.ListedDuplicate)
+		}
+		empRec, ok := w.led.Get(empKey)
+		if !ok || empRec.Status != posting.Duplicate || empRec.Annotations[pipeline.DuplicateOfKey] != string(jb) {
+			t.Fatalf("employer scrape record = %+v (ok=%v), want Duplicate of %s", empRec, ok, jb)
+		}
+	})
+
+	t.Run("unworked_digested_board_allows_employer_live", func(t *testing.T) {
+		w, _ := openWired(t, config.Default())
+		jb := seedDigestedBoard(t, w, "d3")
+		empKey := spoolEmployerScrape(t, w.stateDir)
+
+		res, err := drainInbox(t.Context(), w.led, w.stateDir, func(posting.Key) bool { return false }, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.New != 1 || res.ListedDuplicate != 0 {
+			t.Fatalf("drain result: New=%d ListedDuplicate=%d, want New=1 ListedDuplicate=0", res.New, res.ListedDuplicate)
+		}
+		empRec, ok := w.led.Get(empKey)
+		if !ok || empRec.Status != posting.Live {
+			t.Fatalf("employer scrape record = %+v (ok=%v), want Live", empRec, ok)
+		}
+		jbRec, _ := w.led.Get(jb)
+		if jbRec.Status != posting.Digested {
+			t.Fatalf("unworked job-board status = %s, want Digested", jbRec.Status)
+		}
+	})
 }
