@@ -38,7 +38,7 @@ import type { CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackgroun
 import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { unreadSite } from "./jobsites";
-import { getLinkedInDetailReader, isLinkedInJobDom } from "./linkedin-host";
+import { getLinkedInDetailReader, isLinkedInJobPage } from "./linkedin-host";
 import { type CrawlerBridge, type CrawlerUiHost, getCrawlerBridge } from "./crawler-bridge";
 import { detectPortal, type PortalInfo } from "./portal";
 import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "./relevance";
@@ -244,7 +244,7 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastRefs = s.refs;
   lastStats = statsOf(s);
   const matches = new Map<FieldRef, Match | null>();
-  if (window.top === window && isLinkedInJobDom(document, location.href) && !getLinkedInDetailReader()) {
+  if (window.top === window && isLinkedInJobPage(document, location.href) && !getLinkedInDetailReader()) {
     await ensureCrawler();
     jobCache = null;
   }
@@ -978,14 +978,13 @@ function crawlerHost(): CrawlerUiHost {
   };
 }
 
-/** Inject crawler.js on demand into the top frame via the background's scripting permission. */
+/** Inject crawler.js on demand into this frame via the background's scripting permission. */
 async function ensureCrawler(): Promise<CrawlerBridge | null> {
   const existing = getCrawlerBridge();
   if (existing) {
     existing.attachUi(crawlerHost());
     return existing;
   }
-  if (window.top !== window) return null;
   if (!crawlerBoot) {
     crawlerBoot = send<{ ok?: boolean; error?: string }>({ type: "bootCrawler" })
       .then(() => {
@@ -2821,7 +2820,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     // it waited gets none, so the popup never shows one page's row on another.
     getRelevance: async () => {
       const url = location.href;
-      if (window.top === window && isLinkedInJobDom(document, location.href) && !getLinkedInDetailReader()) {
+      if (window.top === window && isLinkedInJobPage(document, location.href) && !getLinkedInDetailReader()) {
         await ensureCrawler();
         jobCache = null;
       }

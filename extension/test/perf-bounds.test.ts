@@ -212,6 +212,34 @@ describe("postingKey and postingHeaderKey stability (Req 5)", () => {
     expect(postingKey(doc, url)).not.toBe(keyBefore);
     expect(postingHeaderKey(doc, url)).not.toBe(headBefore);
   });
+
+  test("postingKey detects tail changes beyond 2,000 nodes and falls back to #content when specific container is empty", () => {
+    const content = new FakeEl("div", { id: "content" });
+    for (let i = 0; i < 2_050; i++) {
+      content.append(new FakeEl("span", {}, "x"));
+    }
+    const tailEl = new FakeEl("p", {}, "Original tail requirement");
+    content.append(tailEl);
+    const body = new FakeEl("body").append(content);
+    const doc = {
+      title: "Engineer - Acme",
+      body,
+      querySelector: (s: string) => body.querySelector(s),
+      querySelectorAll: (s: string) => body.querySelectorAll(s),
+    } as unknown as Document;
+
+    const url = "https://boards.greenhouse.io/acme/jobs/456";
+    const keyBefore = postingKey(doc, url);
+    tailEl.textContent = "Updated tail requirement";
+    expect(postingKey(doc, url)).not.toBe(keyBefore);
+
+    // Empty specific container falls back to #content
+    const emptySpecific = new FakeEl("div", { "data-automation-id": "jobPostingDescription" });
+    body.append(emptySpecific);
+    const keyWithEmptySpecific = postingKey(doc, url);
+    tailEl.textContent = "Second tail update";
+    expect(postingKey(doc, url)).not.toBe(keyWithEmptySpecific);
+  });
 });
 
 describe("isHiddenLive and walkLiveText style caching (Req 6)", () => {
@@ -279,6 +307,7 @@ describe("tracker fieldOf guard and deferred pointerdown (Req 7)", () => {
     const body = new FakeEl("body");
     const plainDiv = new FakeEl("div", {}, "Click me");
     const input = new FakeEl("input", { type: "text", name: "first_name", "aria-label": "First Name" });
+    input.offsetParent = body;
     body.append(plainDiv, input);
 
     let moCb: ((records: MutationRecord[]) => void) | null = null;
@@ -308,7 +337,9 @@ describe("tracker fieldOf guard and deferred pointerdown (Req 7)", () => {
         getComputedStyle: () => makeStyle(),
         location: { href: "https://boards.greenhouse.io/acme/jobs/1" },
       };
+      const sent: unknown[] = [];
       const doc = {
+        nodeType: 9,
         body,
         documentElement: body,
         defaultView: win,
@@ -326,12 +357,18 @@ describe("tracker fieldOf guard and deferred pointerdown (Req 7)", () => {
         },
         getElementById: () => null,
       } as unknown as Document;
+      body.ownerDocument = doc;
+      plainDiv.ownerDocument = doc;
+      input.ownerDocument = doc;
 
       const tracker = createTracker({
         doc,
         host: "boards.greenhouse.io",
         getBank: async () => emptyBank(),
-        send: async () => ({ added: 0, updated: 0, skippedSecret: 0, skippedFull: 0 }),
+        send: async (fields) => {
+          sent.push(...fields);
+          return { added: fields.length, updated: 0, skippedSecret: 0, skippedFull: 0 };
+        },
       });
 
       const emit = (type: string, target: FakeEl, extra: Record<string, unknown> = {}) => {
@@ -361,7 +398,10 @@ describe("tracker fieldOf guard and deferred pointerdown (Req 7)", () => {
       input.value = "Ada";
       emit("input", input);
       await new Promise(r => setTimeout(r, 50));
-      expect(tracker.pendingCount()).toBeGreaterThanOrEqual(0);
+      expect(tracker.pendingCount()).toBe(1);
+      await tracker.flush("saved", true);
+      expect(sent.length).toBe(1);
+      expect((sent[0] as { value?: string[] }).value).toEqual(["Ada"]);
       tracker.dispose();
     } finally {
       g.MutationObserver = origMO;

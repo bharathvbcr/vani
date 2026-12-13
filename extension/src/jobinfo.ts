@@ -359,21 +359,34 @@ export function isReadableJob(j: JobInfo): boolean {
 }
 
 const MAX_KEY_NODES = 2_000;
+const MAX_TAIL_NODES = 64;
 const KEY_PREFIX_CHARS = 200;
+const KEY_TAIL_CHARS = 120;
+
+interface BodyFingerprint {
+  length: number;
+  prefix: string;
+  tail: string;
+  childCount: number;
+}
 
 /**
- * Lightweight prose fingerprint for a generic wrapper like `#content` that often encloses
- * both the posting description and an interactive application form. Skips excluded form and
- * account-chrome subtrees without touching `getComputedStyle`, so typing in form controls
- * inside `#content` keeps `postingKey` (and `jobCache`) warm.
+ * Lightweight bounded prose fingerprint for posting description containers.
+ * Never calls unbounded `root.textContent` on containers with children, and when
+ * `excludeForms` is true skips excluded form and account-chrome subtrees without
+ * touching `getComputedStyle`. If the forward node budget is exhausted, also samples
+ * trailing nodes from the end and records `childElementCount` so changes past the
+ * forward limit still invalidate `postingKey`.
  */
-function genericBodyFingerprint(root: Element): { length: number; prefix: string } {
+function boundedBodyFingerprint(root: Element, excludeForms: boolean): BodyFingerprint {
   let length = 0;
   let prefix = "";
   let nodes = MAX_KEY_NODES;
+  let truncated = false;
 
   const visit = (node: Node, depth: number): void => {
-    if (depth > MAX_LIVE_DEPTH || nodes <= 0) return;
+    if (depth > MAX_LIVE_DEPTH) return;
+    if (nodes <= 0) { truncated = true; return; }
     nodes--;
     const nt = node.nodeType;
     if (nt === TEXT_NODE) {
@@ -386,13 +399,19 @@ function genericBodyFingerprint(root: Element): { length: number; prefix: string
     }
     if (nt !== ELEMENT_NODE && nt !== undefined) return;
     const el = node as Element;
-    if (depth > 0 && isExcludedElement(el)) return;
+    if (excludeForms && depth > 0 && isExcludedElement(el)) return;
     const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
     const children = (el as { children?: ArrayLike<Element> }).children;
     if (childNodes && childNodes.length > 0) {
-      for (let i = 0; i < childNodes.length && nodes > 0; i++) visit(childNodes[i]!, depth + 1);
+      for (let i = 0; i < childNodes.length; i++) {
+        if (nodes <= 0) { truncated = true; break; }
+        visit(childNodes[i]!, depth + 1);
+      }
     } else if (children && children.length > 0) {
-      for (let i = 0; i < children.length && nodes > 0; i++) visit(children[i]! as unknown as Node, depth + 1);
+      for (let i = 0; i < children.length; i++) {
+        if (nodes <= 0) { truncated = true; break; }
+        visit(children[i]! as unknown as Node, depth + 1);
+      }
     } else {
       const t = el.textContent ?? "";
       if (t) {
@@ -403,7 +422,53 @@ function genericBodyFingerprint(root: Element): { length: number; prefix: string
   };
 
   visit(root as unknown as Node, 0);
-  return { length, prefix };
+
+  let tail = "";
+  if (truncated) {
+    let tailNodes = MAX_TAIL_NODES;
+    const tailChunks: string[] = [];
+    let tailChars = 0;
+    const visitTail = (node: Node, depth: number): void => {
+      if (depth > MAX_LIVE_DEPTH || tailNodes <= 0 || tailChars >= KEY_TAIL_CHARS) return;
+      tailNodes--;
+      const nt = node.nodeType;
+      if (nt === TEXT_NODE) {
+        const t = node.textContent ?? "";
+        if (t) {
+          const take = t.slice(-Math.min(t.length, KEY_TAIL_CHARS - tailChars));
+          tailChunks.push(take);
+          tailChars += take.length;
+        }
+        return;
+      }
+      if (nt !== ELEMENT_NODE && nt !== undefined) return;
+      const el = node as Element;
+      if (excludeForms && depth > 0 && isExcludedElement(el)) return;
+      const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
+      const children = (el as { children?: ArrayLike<Element> }).children;
+      if (childNodes && childNodes.length > 0) {
+        for (let i = childNodes.length - 1; i >= 0 && tailNodes > 0 && tailChars < KEY_TAIL_CHARS; i--) {
+          visitTail(childNodes[i]!, depth + 1);
+        }
+      } else if (children && children.length > 0) {
+        for (let i = children.length - 1; i >= 0 && tailNodes > 0 && tailChars < KEY_TAIL_CHARS; i--) {
+          visitTail(children[i]! as unknown as Node, depth + 1);
+        }
+      } else {
+        const t = el.textContent ?? "";
+        if (t) {
+          const take = t.slice(-Math.min(t.length, KEY_TAIL_CHARS - tailChars));
+          tailChunks.push(take);
+          tailChars += take.length;
+        }
+      }
+    };
+    visitTail(root as unknown as Node, 0);
+    tail = tailChunks.reverse().join("");
+  }
+
+  const childCount = (root as { children?: ArrayLike<Element> }).children?.length ?? 0;
+  return { length, prefix, tail, childCount };
 }
 
 /**
@@ -431,21 +496,23 @@ export function postingHeaderKey(doc: Document, href: string): string {
  */
 export function postingKey(doc: Document, href: string): string {
   const specific = doc.querySelector(RENDERED_DESCRIPTION) ?? doc.querySelector(SPECIFIC_DESCRIPTION_BODY);
-  const generic = specific ? null : doc.querySelector(GENERIC_DESCRIPTION_BODY);
-  const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
-  const fp = specific
-    ? (() => { const t = specific.textContent ?? ""; return { length: t.length, prefix: t.slice(0, KEY_PREFIX_CHARS) }; })()
+  const specificFp = specific ? boundedBodyFingerprint(specific, false) : null;
+  const generic = !specificFp || specificFp.length === 0 ? doc.querySelector(GENERIC_DESCRIPTION_BODY) : null;
+  const fp = specificFp && specificFp.length > 0
+    ? specificFp
     : generic
-      ? genericBodyFingerprint(generic)
-      : { length: 0, prefix: "" };
-  const meta = (p: string) => doc.querySelector(`meta[property="${p}"]`)?.getAttribute("content") ?? "";
+      ? boundedBodyFingerprint(generic, true)
+      : { length: 0, prefix: "", tail: "", childCount: 0 };
+  const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
+  const meta = (p: string) => doc.querySelector(`meta[property="${p}"], meta[name="${p}"]`)?.getAttribute("content") ?? "";
+  const ashbyHeading = clean(doc.querySelector(".ashby-job-posting-heading")?.textContent);
   const liMarker = isLinkedInHost(hostFromHref(href)) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
     ? linkedInPostingMarker(doc)
     : "";
-  // Length and opening together: two postings' bodies rarely agree on both.
+  // Length and opening (plus tail when truncated) together: two postings' bodies rarely agree on all of them.
   return [
     href, doc.title ?? "", clean(doc.querySelector(RENDERED_TITLE)?.textContent), clean(doc.querySelector(RENDERED_ID)?.textContent),
-    fp.length, fp.prefix, ld, meta("og:title"), meta("og:description").length, liMarker,
+    ashbyHeading, fp.length, fp.prefix, fp.tail, fp.childCount, ld, meta("og:title"), meta("og:description").length, meta("description").length, liMarker,
   ].join("\n");
 }
 
