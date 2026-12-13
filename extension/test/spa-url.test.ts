@@ -203,14 +203,20 @@ const PUSHED_KEY = "https://x.myworkdayjobs.com/careers/job/123"; // postingKey 
 
 describe("page url on coverGet, resumeGet, resumePut, resumeUseRecent and resumePreview (single-page boards)", () => {
   test("a same-origin pushed URL resolves keys from the pushed URL, from the top frame and from a subframe", async () => {
-    nativeReply = m => (m.op === "resumePut" ? { ok: true } : m.op === "resumeOpen" ? { ok: true, name: "Resume_Test.pdf", bytes: 16 } : { found: true });
+    nativeReply = m => (m.op === "resumePut" ? { ok: true }
+      : m.op === "resumeOpen" ? { ok: true, name: "Resume_Test.pdf", bytes: 16 }
+      : m.op === "resumeGet" && m.key === "https://top.example/" ? { found: false }
+      : { found: true });
     for (const type of DOC_TYPES) for (const s of [top, sub]) {
       nativeSent = [];
       const url = s === top ? PUSHED : "https://x.myworkdayjobs.com/embed/job/9";
       const expectedKey = s === top ? PUSHED_KEY : url;
       const r = await ask({ ...bodyOf(type), url }, s);
       expect([type, refused(r)]).toEqual([type, false]);
-      expect([type, docCalls(type).map(m => m.key)]).toEqual([type, [expectedKey]]);
+      // Subframe resumeGet checks the embedding top-frame URL first (matching popupResumeInfo precedence),
+      // then falls back to the subframe's pushed URL on a miss.
+      const prefix = s === sub && type === "resumeGet" ? ["https://top.example/"] : [];
+      expect([type, docCalls(type).map(m => m.key)]).toEqual([type, [...prefix, expectedKey]]);
     }
   });
 
