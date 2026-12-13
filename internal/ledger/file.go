@@ -378,6 +378,8 @@ func validate(e Event) error {
 		return fmt.Errorf("%w: zero time", ErrInvalidEvent)
 	case !e.SeenAt.IsZero() && (e.SeenAt.Year() < 1 || e.SeenAt.Year() > 9999):
 		return fmt.Errorf("%w: seen_at out of range %v", ErrInvalidEvent, e.SeenAt)
+	case e.SeenAtCorrected && e.SeenAt.IsZero():
+		return fmt.Errorf("%w: seen_at_corrected requires seen_at", ErrInvalidEvent)
 	case e.Posting != nil && e.Posting.Key != e.Key:
 		// A posting filed under another key would silently merge two postings.
 		return fmt.Errorf("%w: posting key %q under event key %q", ErrInvalidEvent, e.Posting.Key, e.Key)
@@ -438,21 +440,55 @@ func newerSighting(stored, seen, now time.Time) bool {
 	return stored.IsZero() || seen.After(stored) || stored.After(now.Add(MaxSeenAhead))
 }
 
+// needsSeenAtCorrection reports whether e is a valid sighting that repairs a
+// stored fast-clock LastSeenAt or FirstSeen past cut (now + MaxSeenAhead) and
+// does not yet carry the persisted SeenAtCorrected marker.
+func needsSeenAtCorrection(e Event, firstSeen, lastSeen, cut time.Time) bool {
+	return !e.SeenAtCorrected && !e.SeenAt.IsZero() && !e.SeenAt.After(cut) &&
+		(lastSeen.After(cut) || firstSeen.After(cut))
+}
+
+// foldSighting updates firstSeen and lastSeen from e's sighting timestamp.
+// Shared by fold and appendMany's per-key batch tracking so both apply
+// identical rules.
+func foldSighting(firstSeen, lastSeen *time.Time, e Event, now time.Time) {
+	cut := now.Add(MaxSeenAhead)
+	if !e.SeenAt.IsZero() {
+		if e.SeenAtCorrected || newerSighting(*lastSeen, e.SeenAt, now) {
+			*lastSeen = e.SeenAt
+		}
+		if (e.SeenAtCorrected || (firstSeen.After(cut) && !e.SeenAt.After(cut))) && (firstSeen.IsZero() || firstSeen.After(e.SeenAt)) {
+			*firstSeen = e.SeenAt
+		}
+		return
+	}
+	if e.Posting != nil && e.Status != posting.Dropped {
+		// Legacy events without SeenAt still carried Posting on non-dropped sightings.
+		if newerSighting(*lastSeen, e.At, now) {
+			*lastSeen = e.At
+		}
+		if firstSeen.After(cut) && !e.At.After(cut) && (firstSeen.IsZero() || firstSeen.After(e.At)) {
+			*firstSeen = e.At
+		}
+	}
+	if v := e.Annotations[AnnScrapeSeenAt]; v != "" {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() {
+			if newerSighting(*lastSeen, t, now) {
+				*lastSeen = t
+			}
+			if firstSeen.After(cut) && !t.After(cut) && (firstSeen.IsZero() || firstSeen.After(t)) {
+				*firstSeen = t
+			}
+		}
+	}
+}
+
 // fold applies a validated event to the in-memory state. now is the current
 // time for newerSighting.
 func fold(r *Record, e Event, in interner, now time.Time) {
 	r.LastEvent = e.At
 	r.Status = e.Status
-	if !e.SeenAt.IsZero() {
-		if newerSighting(r.LastSeenAt, e.SeenAt, now) {
-			r.LastSeenAt = e.SeenAt
-		}
-	} else if e.Posting != nil && e.Status != posting.Dropped {
-		// Legacy events without SeenAt still carried Posting on non-dropped sightings.
-		if newerSighting(r.LastSeenAt, e.At, now) {
-			r.LastSeenAt = e.At
-		}
-	}
+	foldSighting(&r.FirstSeen, &r.LastSeenAt, e, now)
 	if e.Posting != nil {
 		r.Posting = *e.Posting
 		r.Posting.Company, r.Posting.Location, r.Posting.Department, r.Posting.SourceHost = in.of(r.Posting.Company), in.of(r.Posting.Location), in.of(r.Posting.Department), in.of(r.Posting.SourceHost)
@@ -467,11 +503,6 @@ func fold(r *Record, e Event, in interner, now time.Time) {
 		if v == "" {
 			delete(r.Annotations, k) // an empty value forgets the key
 			continue
-		}
-		if k == AnnScrapeSeenAt && e.SeenAt.IsZero() {
-			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && newerSighting(r.LastSeenAt, t, now) {
-				r.LastSeenAt = t
-			}
 		}
 		r.Annotations[in.of(k)] = in.of(v)
 	}
@@ -535,11 +566,26 @@ func (f *File) appendOne(ctx context.Context, e Event, deferSync bool) error {
 	if f.broken != nil {
 		return f.broken
 	}
+	now := f.now()
+	if s, ok := f.recs[e.Key]; ok && needsSeenAtCorrection(e, s.FirstSeen, s.LastSeenAt, now.Add(MaxSeenAhead)) {
+		e.SeenAtCorrected = true
+		line, err = json.Marshal(e)
+		if err != nil {
+			return fmt.Errorf("ledger: marshal: %w", err)
+		}
+		if e, err = wireForm(e, line); err != nil {
+			return err
+		}
+		line = append(line, '\n')
+		if len(line) > MaxLineBytes {
+			return ErrLineTooLong
+		}
+	}
 	pre, err := f.prepare([]Event{e})
 	if err != nil {
 		return err
 	}
-	return f.writeLocked(line, []Event{e}, []int{len(line)}, pre, deferSync)
+	return f.writeLocked(line, []Event{e}, []int{len(line)}, pre, deferSync, now)
 }
 
 // writeLocked writes buf (the lines of evs, lens long each) after goodSize and
@@ -547,7 +593,7 @@ func (f *File) appendOne(ctx context.Context, e Event, deferSync bool) error {
 // durable events. With it (a group) it folds at once and leaves the fsync to the
 // group's end, or to the next sync once MaxBatchEvents events or MaxBatchBytes
 // bytes are pending. Caller holds f.mu and has checked closed and broken.
-func (f *File) writeLocked(buf []byte, evs []Event, lens []int, pre map[posting.Key]string, deferSync bool) error {
+func (f *File) writeLocked(buf []byte, evs []Event, lens []int, pre map[posting.Key]string, deferSync bool, now time.Time) error {
 	if f.Recovered {
 		// Cut the torn tail so the new line starts on a clean boundary.
 		if err := f.events.Truncate(f.goodSize); err != nil {
@@ -578,7 +624,7 @@ func (f *File) writeLocked(buf []byte, evs []Event, lens []int, pre map[posting.
 		offs[i], at = at, at+int64(n)
 	}
 	f.goodSize = end
-	f.commit(evs, offs, lens, pre)
+	f.commit(evs, offs, lens, pre, now)
 	if deferSync {
 		f.pendingEvents += len(evs)
 		f.pendingBytes += int64(len(buf))
@@ -683,11 +729,75 @@ func (f *File) appendMany(ctx context.Context, evs []Event, deferSync bool) erro
 	if f.broken != nil {
 		return f.broken
 	}
+	now := f.now()
+	cut := now.Add(MaxSeenAhead)
+	type seenState struct {
+		firstSeen, lastSeen time.Time
+	}
+	batchSeen := make(map[posting.Key]seenState, len(evs))
+	var patched map[int][]byte
+	for i := range evs {
+		e := evs[i]
+		st, ok := batchSeen[e.Key]
+		existed := ok
+		if !ok {
+			if s, has := f.recs[e.Key]; has {
+				st = seenState{firstSeen: s.FirstSeen, lastSeen: s.LastSeenAt}
+				existed = true
+			}
+		}
+		if existed && needsSeenAtCorrection(e, st.firstSeen, st.lastSeen, cut) {
+			e.SeenAtCorrected = true
+			line, err := json.Marshal(e)
+			if err != nil {
+				return fmt.Errorf("ledger: marshal: %w", err)
+			}
+			if e, err = wireForm(e, line); err != nil {
+				return err
+			}
+			if len(line)+1 > MaxLineBytes {
+				return ErrLineTooLong
+			}
+			evs[i] = e
+			if patched == nil {
+				patched = map[int][]byte{}
+			}
+			patched[i] = line
+		}
+		if !existed {
+			st.firstSeen = e.At
+		}
+		foldSighting(&st.firstSeen, &st.lastSeen, e, now)
+		batchSeen[e.Key] = st
+	}
+	if len(patched) > 0 {
+		oldBytes := buf.Bytes()
+		var newBuf bytes.Buffer
+		newBuf.Grow(len(oldBytes) + len(patched)*32)
+		off := 0
+		for i, n := range lens {
+			if line, ok := patched[i]; ok {
+				if newBuf.Len()+len(line)+1 > MaxBatchBytes {
+					return ErrBatchTooLarge
+				}
+				newBuf.Write(line)
+				newBuf.WriteByte('\n')
+				lens[i] = len(line) + 1
+			} else {
+				if newBuf.Len()+n > MaxBatchBytes {
+					return ErrBatchTooLarge
+				}
+				newBuf.Write(oldBytes[off : off+n])
+			}
+			off += n
+		}
+		buf = newBuf
+	}
 	pre, err := f.prepare(evs)
 	if err != nil {
 		return err
 	}
-	return f.writeLocked(buf.Bytes(), evs, lens, pre, deferSync)
+	return f.writeLocked(buf.Bytes(), evs, lens, pre, deferSync, now)
 }
 
 // Broken returns the error that poisoned this ledger, or nil. A broken ledger
