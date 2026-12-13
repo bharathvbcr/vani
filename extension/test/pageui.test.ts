@@ -465,10 +465,11 @@ describe("builders", () => {
     asNode(p.minimize).click();
     expect(asNode(p.el).attrs.has("data-min")).toBe(false);
     expect(seen).toEqual([true, false]);
+    const actionButtons = [p.fill, p.quickFill, p.save, p.clear, p.suggest, p.review, p.undo];
     p.setBusy(true);
-    expect(asNode(p.fill).attrs.has("disabled")).toBe(true);
+    for (const b of actionButtons) expect(asNode(b).attrs.has("disabled")).toBe(true);
     p.setBusy(false);
-    expect(asNode(p.fill).attrs.has("disabled")).toBe(false);
+    for (const b of actionButtons) expect(asNode(b).attrs.has("disabled")).toBe(false);
   });
 
   test("panel without a board has none; the board card swaps Scrape and Stop", () => {

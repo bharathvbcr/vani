@@ -63,4 +63,45 @@ describe("the draft panel stays in step with the page", () => {
     expect(block).not.toContain("generateTailoredDraft");
     expect(popup).not.toContain('type: "insertTailored"');
   });
+
+  test("Insert draft hoists its replace confirmation flag outside the click listener", () => {
+    const block = between(content, 'const use = btn("f", "Insert draft");', "row.append(use);");
+    const listenerAt = block.indexOf('use.addEventListener("click"');
+    const declAt = block.indexOf("let replace = false;");
+    expect(declAt).toBeGreaterThan(0);
+    expect(listenerAt).toBeGreaterThan(declAt);
+    const inside = block.slice(listenerAt);
+    expect(inside).not.toContain("let replace");
+    expect(inside).toContain("insertDraft(ref, note.draft, { overwrite: replace })");
+    expect(inside).toContain("replace = true;");
+  });
+
+  test("async panel actions share a reference-counted busy helper and ensurePanel syncs it", () => {
+    const helper = between(content, "let panelBusyCount = 0;", "/** The dock position");
+    expect(helper).toContain("async function withPanelBusy");
+    expect(helper).toContain("panelBusyCount++");
+    expect(helper).toContain("panelH?.setBusy(true)");
+    expect(helper).toContain("finally");
+    expect(helper).toContain("if (panelBusyCount === 0) panelH?.setBusy(false)");
+
+    const ensure = between(content, "function ensurePanel(", "/** The cards that hold");
+    expect(ensure).toContain("h.setBusy(panelBusyCount > 0)");
+
+    const captureFn = between(content, "async function capture(", "// The last scan's");
+    expect(captureFn).toContain("withPanelBusy(");
+
+    const fillFn = between(content, "async function fill(", "/** This frame's own result");
+    expect(fillFn).toContain("withPanelBusy(");
+
+    const undoFn = between(content, "async function undoLastFill(", "// --- floating panel");
+    expect(undoFn).toContain("withPanelBusy(");
+
+    const suggestFn = between(content, "async function suggestAll(", "async function fillChoice(");
+    expect(suggestFn).toContain("withPanelBusy(");
+    expect(suggestFn).not.toContain(".disabled =");
+
+    const reviewFn = between(content, "async function reviewAll(", "function closeReview(");
+    expect(reviewFn).toContain("withPanelBusy(");
+    expect(reviewFn).not.toContain(".disabled =");
+  });
 });

@@ -1048,7 +1048,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   if (board) body.append(board.el);
   el.append(head, body);
 
-  const actionButtons = [fill, quickFill, save, clear, suggest, review];
+  const actionButtons = [fill, quickFill, save, clear, suggest, review, undo];
   let minimized = false;
   const setMinimized = (m: boolean): void => {
     minimized = m;

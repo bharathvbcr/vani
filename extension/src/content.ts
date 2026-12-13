@@ -144,8 +144,10 @@ function announce(r: FlushResult): void {
 }
 
 async function capture(reason: string): Promise<CaptureReply> {
-  const r = await tracker.flush(reason, reason === "saved");
-  return r ?? NOTHING;
+  return withPanelBusy(async () => {
+    const r = await tracker.flush(reason, reason === "saved");
+    return r ?? NOTHING;
+  });
 }
 
 // The last scan's unanswered fields, for the live-help rows in the panel.
@@ -327,18 +329,20 @@ function askSimilar(req: SimilarRequest): Promise<unknown> {
  */
 async function fill(overwrite = false, typeahead = false, reopen = false): Promise<FillReply> {
   if (reopen) panelDismissed = false; // a Fill the owner asked for brings back a panel they closed, in the frames the background names (popup, shortcut: all; a panel's press: its own); the scan after it draws it
-  if (fillInvokedByHolder()) {
-    try {
-      const reply = await performFill(overwrite, typeahead);
-      ownFill = ownOf(reply);
-      return reply;
-    } catch (e) {
-      ownFill = { exit: "threw", fields: 0, totals: totalsOf([]) };
-      throw e;
+  return withPanelBusy(async () => {
+    if (fillInvokedByHolder()) {
+      try {
+        const reply = await performFill(overwrite, typeahead);
+        ownFill = ownOf(reply);
+        return reply;
+      } catch (e) {
+        ownFill = { exit: "threw", fields: 0, totals: totalsOf([]) };
+        throw e;
+      }
     }
-  }
-  await panelFill.run(overwrite, typeahead);
-  return { outcomes: [] };
+    await panelFill.run(overwrite, typeahead);
+    return { outcomes: [] };
+  });
 }
 
 /** This frame's own result of its latest fill, for the panel's press to read once the tab-wide fill returns (fillpanel.ts panelResult). */
@@ -755,28 +759,30 @@ function bankKeyOf(b: Bank): string {
 
 /** Put back what the last fill wrote, keeping anything the person has changed since, and say what happened. */
 async function undoLastFill(): Promise<void> {
-  // A field Review's Apply wrote was committed for saving (tracker.commit): put back, it is no longer the owner's answer.
-  const restored: FieldRef[] = [];
-  const wrote = filledElements(); // before the undo spends the list: what Fill wrote, as against what the person typed
-  const edited = new Set<Element>();
-  const r = await undoFill(ref => {
-    restored.push(ref);
-    if (!reviewCommitted.has(ref)) return;
-    reviewCommitted.delete(ref);
-    tracker.retract({ ...ref.info });
-  }, ref => { for (const e of ref.els) edited.add(e); });
-  // The entries Fill made go after their fields are put back (entries.ts undoEntries): only those still on the page, and not one the person has put something into.
-  const gone = await undoEntries(entryOps(), wrote, edited).catch(() => ({ deleted: 0, kept: 0, stuck: 0 }));
-  syncUndo();
-  if (restored.length > 0) sendReport(() => rowsReport("undo", restored.slice(0, MAX_CORRECTIONS).map(ref => rowOf(ref, "undone", {}, personalNow()))));
-  const parts = [`Undid ${r.restored} filled field${r.restored === 1 ? "" : "s"}`];
-  if (r.edited) parts.push(`${r.edited} you have changed since were kept`);
-  if (r.manual) parts.push(`${r.manual} could not be put back (clear ${r.manual === 1 ? "it" : "them"} by hand)`);
-  if (r.gone) parts.push(`${r.gone} no longer on the page`);
-  if (gone.deleted) parts.push(`removed ${gone.deleted} entr${gone.deleted === 1 ? "y" : "ies"} Fill added`);
-  if (gone.kept) parts.push(`${gone.kept} Fill added but you have filled in were kept`);
-  if (gone.stuck) parts.push(`${gone.stuck} Fill added could not be removed (delete ${gone.stuck === 1 ? "it" : "them"} by hand)`);
-  toast(parts.join(", ") + ".");
+  return withPanelBusy(async () => {
+    // A field Review's Apply wrote was committed for saving (tracker.commit): put back, it is no longer the owner's answer.
+    const restored: FieldRef[] = [];
+    const wrote = filledElements(); // before the undo spends the list: what Fill wrote, as against what the person typed
+    const edited = new Set<Element>();
+    const r = await undoFill(ref => {
+      restored.push(ref);
+      if (!reviewCommitted.has(ref)) return;
+      reviewCommitted.delete(ref);
+      tracker.retract({ ...ref.info });
+    }, ref => { for (const e of ref.els) edited.add(e); });
+    // The entries Fill made go after their fields are put back (entries.ts undoEntries): only those still on the page, and not one the person has put something into.
+    const gone = await undoEntries(entryOps(), wrote, edited).catch(() => ({ deleted: 0, kept: 0, stuck: 0 }));
+    syncUndo();
+    if (restored.length > 0) sendReport(() => rowsReport("undo", restored.slice(0, MAX_CORRECTIONS).map(ref => rowOf(ref, "undone", {}, personalNow()))));
+    const parts = [`Undid ${r.restored} filled field${r.restored === 1 ? "" : "s"}`];
+    if (r.edited) parts.push(`${r.edited} you have changed since were kept`);
+    if (r.manual) parts.push(`${r.manual} could not be put back (clear ${r.manual === 1 ? "it" : "them"} by hand)`);
+    if (r.gone) parts.push(`${r.gone} no longer on the page`);
+    if (gone.deleted) parts.push(`removed ${gone.deleted} entr${gone.deleted === 1 ? "y" : "ies"} Fill added`);
+    if (gone.kept) parts.push(`${gone.kept} Fill added but you have filled in were kept`);
+    if (gone.stuck) parts.push(`${gone.stuck} Fill added could not be removed (delete ${gone.stuck === 1 ? "it" : "them"} by hand)`);
+    toast(parts.join(", ") + ".");
+  });
 }
 
 // --- floating panel -----------------------------------------------------------
@@ -787,6 +793,18 @@ async function undoLastFill(): Promise<void> {
 
 let ui: Ui | null = null;
 let panelH: PanelHandle | null = null;
+let panelBusyCount = 0;
+
+async function withPanelBusy<T>(fn: () => Promise<T>): Promise<T> {
+  panelBusyCount++;
+  panelH?.setBusy(true);
+  try {
+    return await fn();
+  } finally {
+    panelBusyCount = Math.max(0, panelBusyCount - 1);
+    if (panelBusyCount === 0) panelH?.setBusy(false);
+  }
+}
 /** The dock position and the minimised state outlive the panel: closing and reopening it, or a rebuilt host, keeps both. */
 let savedPos: Pos | null = null;
 let savedMin = false;
@@ -914,6 +932,7 @@ function ensurePanel(reopen = false): void {
   u.drag(h.dragHandle, h.move);
   syncExtras();
   syncUndo();
+  h.setBusy(panelBusyCount > 0);
 }
 
 /** The cards that hold an offer, a note or a result, stacked above the dock; each key keeps one card. */
@@ -1403,100 +1422,95 @@ async function draftJob(
 /** Per question label: what Suggest said about it, shown in the panel list. */
 const suggestNotes = new Map<string, FieldSuggestion>();
 
-function suggestButton(): HTMLButtonElement | null {
-  return panelH?.suggest ?? null;
-}
-
 async function suggestAll(): Promise<void> {
   if (suggesting) { toast("Suggest is already running on this page."); return; }
   if (helpBusy) { toast("Finish or close the open draft in the list first, then Suggest."); return; }
   if (reviewing || reviewOpen) { toast("Close Review's list first, then Suggest."); return; }
   suggesting = true;
   helpBusy = true;
-  const b = suggestButton();
-  if (b) b.disabled = true;
   let ran = false;
-  try {
-    const loadedContacts = await loadContainmentContacts();
-    if (!loadedContacts.ok) {
-      toast(`Suggest cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
-      return;
-    }
-    const contacts = loadedContacts.contacts;
-    const job = jobInfo();
-    const idents = bankIdentifyingWords(lastBank, contacts);
-    // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
-    // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
-    const split = splitUnknown(lastUnknown, idents);
-    const refs = split.eligible;
-    const asks = split.choiceAsk;
-    // Nothing is started for a posting too short to draft from: the model would be asked, and paid, for a draft that has nothing to stand on.
-    const tooShort = refs.length + asks.length > 0 ? postingTooShort(job.description.trim().length) : null;
-    if (tooShort) { toast(tooShort); return; }
-    // `max_chars` goes with a field only when the page gives it a limit, so an essay is written to fit. A choice question
-    // goes with its option labels and nothing else (never the field's current value, which is empty).
-    const fields: SuggestField[] = [
-      ...refs.map((r, i): SuggestField => ({
-        id: `f${i}`, label: labelOf(r), kind: r.info.kind === "text" ? "text" : "textarea",
-        ...(r.info.maxChars !== undefined ? { maxChars: r.info.maxChars } : {}),
-      })),
-      ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r, idents) ?? [] })),
-    ];
-    let request: SuggestRequest;
+  await withPanelBusy(async () => {
     try {
-      request = buildSuggestRequest(fields, job, lastBank, contacts);
-    } catch (e) {
-      const why = e instanceof Error ? e.message : String(e);
-      // Counts only, never labels or values: enough to tell which filter emptied the list.
-      console.warn("Vani Suggest:", why, { unknown: lastUnknown.length, eligible: refs.length, posting: job.description.length });
-      toast(`Suggest: ${why} (${lastUnknown.length} new questions: ${split.choice} choice, ${split.prefilled} already have text, ${split.byHand} self-identification or by hand, ${split.other} other).`);
-      return;
-    }
-    const byId = new Map<string, FieldRef>([...refs.map((r, i): [string, FieldRef] => [`f${i}`, r]), ...asks.map((r, i): [string, FieldRef] => [`c${i}`, r])]);
-    ran = true;
-    const count = request.fields.length;
-    toast(`Asking Vani about ${count} questions...`);
-    // An older vani refuses the newer request shape whole; runSuggest resends it once in the old one (suggestjob.ts).
-    const run = await runSuggest(request, req => ({
-      start: () => send({ type: "jobStart", kind: "suggest", request: req }),
-      poll: id => send({ type: "jobPoll", job: id }),
-      onTick: ms => toast(`Vani is reading ${count} questions and drafting the answers... ${Math.round(ms / 1000)} s`),
-    }), SUGGEST_TIMEOUT_MS);
-    const parsed = run.result;
-    if (!parsed.ok) {
-      toast(parsed.code === "older" || !run.older ? parsed.error : `${parsed.error} ${OLDER_VANI}`);
-      return;
-    }
-    const tally = newTally();
-    for (const s of parsed.fields) {
-      const ref = byId.get(s.id);
-      if (!ref) continue;
-      suggestNotes.set(labelOf(ref), s);
-      if (s.status === "drafted" && s.answerKind === "choice" && s.choice !== undefined) {
-        // The option goes through Fill's own machinery (mapped onto this field's options, checked after the write), yellow,
-        // never over an answer already there. It is saved for review like a draft, not as a confident answer.
-        const o = await fillChoice(ref, s.choice);
-        tallyChoice(tally, o, whyNot(o));
-      } else if (s.status === "drafted") {
-        // Never over text typed while Suggest ran. A draft that did not go in says why, each reason as itself.
-        const o = insertDraft(ref, s.draft, { overwrite: false });
-        tallyInsert(tally, o, whyNot(o));
-      } else if (s.status === "failed") {
-        tally.failed++;
-      } else {
-        tally.left++;
+      const loadedContacts = await loadContainmentContacts();
+      if (!loadedContacts.ok) {
+        toast(`Suggest cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
+        return;
       }
+      const contacts = loadedContacts.contacts;
+      const job = jobInfo();
+      const idents = bankIdentifyingWords(lastBank, contacts);
+      // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
+      // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
+      const split = splitUnknown(lastUnknown, idents);
+      const refs = split.eligible;
+      const asks = split.choiceAsk;
+      // Nothing is started for a posting too short to draft from: the model would be asked, and paid, for a draft that has nothing to stand on.
+      const tooShort = refs.length + asks.length > 0 ? postingTooShort(job.description.trim().length) : null;
+      if (tooShort) { toast(tooShort); return; }
+      // `max_chars` goes with a field only when the page gives it a limit, so an essay is written to fit. A choice question
+      // goes with its option labels and nothing else (never the field's current value, which is empty).
+      const fields: SuggestField[] = [
+        ...refs.map((r, i): SuggestField => ({
+          id: `f${i}`, label: labelOf(r), kind: r.info.kind === "text" ? "text" : "textarea",
+          ...(r.info.maxChars !== undefined ? { maxChars: r.info.maxChars } : {}),
+        })),
+        ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r, idents) ?? [] })),
+      ];
+      let request: SuggestRequest;
+      try {
+        request = buildSuggestRequest(fields, job, lastBank, contacts);
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        // Counts only, never labels or values: enough to tell which filter emptied the list.
+        console.warn("Vani Suggest:", why, { unknown: lastUnknown.length, eligible: refs.length, posting: job.description.length });
+        toast(`Suggest: ${why} (${lastUnknown.length} new questions: ${split.choice} choice, ${split.prefilled} already have text, ${split.byHand} self-identification or by hand, ${split.other} other).`);
+        return;
+      }
+      const byId = new Map<string, FieldRef>([...refs.map((r, i): [string, FieldRef] => [`f${i}`, r]), ...asks.map((r, i): [string, FieldRef] => [`c${i}`, r])]);
+      ran = true;
+      const count = request.fields.length;
+      toast(`Asking Vani about ${count} questions...`);
+      // An older vani refuses the newer request shape whole; runSuggest resends it once in the old one (suggestjob.ts).
+      const run = await runSuggest(request, req => ({
+        start: () => send({ type: "jobStart", kind: "suggest", request: req }),
+        poll: id => send({ type: "jobPoll", job: id }),
+        onTick: ms => toast(`Vani is reading ${count} questions and drafting the answers... ${Math.round(ms / 1000)} s`),
+      }), SUGGEST_TIMEOUT_MS);
+      const parsed = run.result;
+      if (!parsed.ok) {
+        toast(parsed.code === "older" || !run.older ? parsed.error : `${parsed.error} ${OLDER_VANI}`);
+        return;
+      }
+      const tally = newTally();
+      for (const s of parsed.fields) {
+        const ref = byId.get(s.id);
+        if (!ref) continue;
+        suggestNotes.set(labelOf(ref), s);
+        if (s.status === "drafted" && s.answerKind === "choice" && s.choice !== undefined) {
+          // The option goes through Fill's own machinery (mapped onto this field's options, checked after the write), yellow,
+          // never over an answer already there. It is saved for review like a draft, not as a confident answer.
+          const o = await fillChoice(ref, s.choice);
+          tallyChoice(tally, o, whyNot(o));
+        } else if (s.status === "drafted") {
+          // Never over text typed while Suggest ran. A draft that did not go in says why, each reason as itself.
+          const o = insertDraft(ref, s.draft, { overwrite: false });
+          tallyInsert(tally, o, whyNot(o));
+        } else if (s.status === "failed") {
+          tally.failed++;
+        } else {
+          tally.left++;
+        }
+      }
+      // A choice question that was not sent (an older vani, or a field the request left out) is still the person's.
+      const sent = new Set(run.sent.fields.map(f => f.id));
+      const unsent = asks.filter((_, i) => !sent.has(`c${i}`)).length;
+      toast(suggestMessage(tally, { ...split, choice: split.choice + unsent }) + (run.older ? ` ${OLDER_VANI}` : ""));
+    } finally {
+      suggesting = false;
+      helpBusy = false;
+      if (ran) void scheduleScan();
     }
-    // A choice question that was not sent (an older vani, or a field the request left out) is still the person's.
-    const sent = new Set(run.sent.fields.map(f => f.id));
-    const unsent = asks.filter((_, i) => !sent.has(`c${i}`)).length;
-    toast(suggestMessage(tally, { ...split, choice: split.choice + unsent }) + (run.older ? ` ${OLDER_VANI}` : ""));
-  } finally {
-    suggesting = false;
-    helpBusy = false;
-    if (b) b.disabled = false;
-    if (ran) void scheduleScan();
-  }
+  });
 }
 
 /**
@@ -1558,57 +1572,57 @@ const REVIEW_CONTACTS_BUDGET_MS = 15_000;
 async function reviewAll(): Promise<void> {
   if (reviewing) { toast("Review is already running on this page."); return; }
   if (suggesting || helpBusy) { toast("Finish Suggest or the open draft first, then Review."); return; }
-  const provider = await readProvider();
-  const name = providerName(provider);
-  const button = reviewButton();
-  if (button) button.title = reviewTitle(provider);
-  const b = await bank();
-  if (!b) { toast("Review needs your saved answers, and they could not be read."); return; }
-  if (disabledHere(b)) { toast("Vani is turned off on this site."); return; }
-  const refs = scanForm(document).refs;
-  const page = applicationKey(location.href);
-  reviewing = true;
-  if (button) button.disabled = true;
-  try {
-    // Load Jarvis contact basics locally before building the request so Jarvis-only PII is scrubbed.
-    // Fails closed if Jarvis is configured and unreachable; succeeds with {} if Jarvis is absent.
-    const loadedContacts = await loadContainmentContacts();
-    if (!loadedContacts.ok) {
-      toast(`Review cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
-      return;
+  await withPanelBusy(async () => {
+    const provider = await readProvider();
+    const name = providerName(provider);
+    const button = reviewButton();
+    if (button) button.title = reviewTitle(provider);
+    const b = await bank();
+    if (!b) { toast("Review needs your saved answers, and they could not be read."); return; }
+    if (disabledHere(b)) { toast("Vani is turned off on this site."); return; }
+    const refs = scanForm(document).refs;
+    const page = applicationKey(location.href);
+    reviewing = true;
+    try {
+      // Load Jarvis contact basics locally before building the request so Jarvis-only PII is scrubbed.
+      // Fails closed if Jarvis is configured and unreachable; succeeds with {} if Jarvis is absent.
+      const loadedContacts = await loadContainmentContacts();
+      if (!loadedContacts.ok) {
+        toast(`Review cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
+        return;
+      }
+      // A dropdown that loads its choices only when opened is read first, so the provider picks one of them
+      // instead of guessing words no option has (it is closed again with nothing chosen).
+      const peeked = await peekLazyOptions(refs);
+      const sources: ReviewSource[] = refs.map(ref => {
+        let value: string[] = [];
+        try { value = readRefValue(ref); } catch { value = [...ref.info.value]; }
+        const opts = peeked.get(ref);
+        const info: FieldInfo = opts ? { ...ref.info, options: opts } : ref.info;
+        return {
+          info, value, filledBy: filledBy(ref.els[0], value),
+          match: matchField(info, b, location.hostname, Date.now(), page), reason: lastFillReasons.get(ref.info.label),
+        };
+      });
+      const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page, contacts: loadedContacts.contacts });
+      if (!made.ok) { toast(`Review: ${made.error}.`); return; }
+      const built = made.built;
+      const count = built.request.fields.length;
+      const note = trimmedNote(built.trimmed);
+      toast(`Asking ${name} to review ${count} fields...` + (note ? ` (${note})` : ""));
+      const r = await runJob({
+        start: () => send({ type: "jobStart", kind: "autofill", request: built.request }),
+        poll: id => send({ type: "jobPoll", job: id }),
+        onTick: ms => toast(`${name} is reviewing ${count} fields... ${Math.round(ms / 1000)} s`),
+      }, AUTOFILL_TIMEOUT_MS);
+      if (!r.ok) { toast(retell(r, provider).error); return; }
+      const parsed = parseAutofillReply(r.reply, built, provider);
+      if (!parsed.ok) { toast(parsed.error); return; }
+      showReview(parsed, built, refs, note);
+    } finally {
+      reviewing = false;
     }
-    // A dropdown that loads its choices only when opened is read first, so the provider picks one of them
-    // instead of guessing words no option has (it is closed again with nothing chosen).
-    const peeked = await peekLazyOptions(refs);
-    const sources: ReviewSource[] = refs.map(ref => {
-      let value: string[] = [];
-      try { value = readRefValue(ref); } catch { value = [...ref.info.value]; }
-      const opts = peeked.get(ref);
-      const info: FieldInfo = opts ? { ...ref.info, options: opts } : ref.info;
-      return {
-        info, value, filledBy: filledBy(ref.els[0], value),
-        match: matchField(info, b, location.hostname, Date.now(), page), reason: lastFillReasons.get(ref.info.label),
-      };
-    });
-    const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page, contacts: loadedContacts.contacts });
-    if (!made.ok) { toast(`Review: ${made.error}.`); return; }
-    const built = made.built;
-    const count = built.request.fields.length;
-    const note = trimmedNote(built.trimmed);
-    toast(`Asking ${name} to review ${count} fields...` + (note ? ` (${note})` : ""));
-    const r = await runJob({
-      start: () => send({ type: "jobStart", kind: "autofill", request: built.request }),
-      poll: id => send({ type: "jobPoll", job: id }),
-      onTick: ms => toast(`${name} is reviewing ${count} fields... ${Math.round(ms / 1000)} s`),
-    }, AUTOFILL_TIMEOUT_MS);
-    if (!r.ok) { toast(retell(r, provider).error); return; }
-    const parsed = parseAutofillReply(r.reply, built, provider);
-    if (!parsed.ok) { toast(parsed.error); return; }
-    showReview(parsed, built, refs, note);
-  } finally {
-    reviewing = false;
-    if (button) button.disabled = false;
-  }
+  });
 }
 
 function closeReview(): void {
@@ -2006,20 +2020,17 @@ function renderUnknown(c: Coverage): void {
     } else if (note?.status === "drafted" && note.answerKind !== "choice" && o.offer !== "regenerate" && note.draft.trim()) {
       const use = btn("f", "Insert draft");
       use.title = "Insert the draft Suggest wrote. Your text stays until you confirm a replace.";
+      let replace = false;
       use.addEventListener("click", () => {
-        let replace = false;
-        const go = (): void => {
-          const res = insertDraft(ref, note.draft, { overwrite: replace });
-          if (!res.filled && res.reason === "has_value" && !replace) {
-            replace = true;
-            use.textContent = "Replace the field's text";
-            toast(`"${preview(label)}" already has text. Click again to replace it.`);
-            return;
-          }
-          toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
-          if (res.filled) void scheduleScan();
-        };
-        go();
+        const res = insertDraft(ref, note.draft, { overwrite: replace });
+        if (!res.filled && res.reason === "has_value" && !replace) {
+          replace = true;
+          use.textContent = "Replace the field's text";
+          toast(`"${preview(label)}" already has text. Click again to replace it.`);
+          return;
+        }
+        toast(res.filled ? `Draft inserted into "${preview(label)}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(res)}`);
+        if (res.filled) void scheduleScan();
       });
       row.append(use);
     }
