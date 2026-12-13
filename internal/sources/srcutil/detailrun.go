@@ -89,6 +89,13 @@ type DetailStep struct {
 	// GoneErr is the board's error when more rows are gone than MaxGone allows,
 	// or all of them are with nothing reused. Required with Gone.
 	GoneErr func(gone, fetch int) error
+	// BadRows, when set, is the caller's Rows counter for this listing (for
+	// example, a search stage that already counted every listed row and may
+	// have skipped bad search rows). When non-nil, Run records detail bad rows
+	// and held rows on BadRows without creating a second Rows counter or adding
+	// Rows to CountBadRows again, still bounds detail bad rows by
+	// MaxGone(len(Plan.Fetch)), and leaves BadRows.Done to the caller.
+	BadRows *Rows
 	// BadRow, when set, reports whether a non-rate-limit, non-Gone error from
 	// Fetch is a malformed detail row (such as an empty title, invalid URL, or
 	// unparseable date) rather than a board or transport failure. When nil,
@@ -183,17 +190,20 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		reuse(i)
 		res.Reused++
 	}
-	// The bad-row bound of this step is on the rows it fetches (a tenth of
-	// len(Plan.Fetch)), but the listing's counter (CountBadRows) must see every
-	// listed row: the run bounds the rows this step skipped and the rows it
-	// skips later (storableListing) together, out of the whole listing, and a
-	// listed row the step neither returns nor reports (deferred, prefiltered,
-	// skipped) still counts there. So the rows not fetched are added to the
-	// counter alone.
-	bad := NewRows(ctx, d.Board, len(d.Plan.Fetch))
-	if rest := d.Rows - len(d.Plan.Fetch); rest > 0 {
-		if c, _ := ctx.Value(countKey{}).(*listingCounter); c != nil {
-			c.total.Add(int64(rest))
+	bad := d.BadRows
+	if bad == nil {
+		// The bad-row bound of this step is on the rows it fetches (a tenth of
+		// len(Plan.Fetch)), but the listing's counter (CountBadRows) must see every
+		// listed row: the run bounds the rows this step skipped and the rows it
+		// skips later (storableListing) together, out of the whole listing, and a
+		// listed row the step neither returns nor reports (deferred, prefiltered,
+		// skipped) still counts there. So the rows not fetched are added to the
+		// counter alone.
+		bad = NewRows(ctx, d.Board, len(d.Plan.Fetch))
+		if rest := d.Rows - len(d.Plan.Fetch); rest > 0 {
+			if c, _ := ctx.Value(countKey{}).(*listingCounter); c != nil {
+				c.total.Add(int64(rest))
+			}
 		}
 	}
 	if len(d.Plan.Held) > 0 && !bad.CanHold() {
@@ -228,6 +238,9 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 				return false, d.fetchErr(i, ferr)
 			}
 			res.Bad++
+			if res.Bad > allowed {
+				return false, d.fetchErr(i, fmt.Errorf("%w (%d bad rows of %d, over the %d the board may leave out)", err, res.Bad, len(d.Plan.Fetch), allowed))
+			}
 			if res.Bad == len(d.Plan.Fetch) && res.Reused == 0 {
 				return false, d.fetchErr(i, err)
 			}
@@ -306,7 +319,9 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 	if err == nil {
 		// Reported last, so a step that fails reports nothing (Rows.Done).
 		bad.Hold(res.Held, heldWhy)
-		err = bad.Done()
+		if d.BadRows == nil {
+			err = bad.Done()
+		}
 	}
 	return res, err
 }

@@ -340,3 +340,94 @@ func TestDetailWithoutDescriptionIsABadRow(t *testing.T) {
 		t.Fatalf("two bad of ten: err = %v, want ErrShape", err)
 	}
 }
+
+func TestBadRowsSharedAcrossSearchAndDetail(t *testing.T) {
+	// 100 search rows: 6 bad search rows (empty title) + 4 bad detail rows (no
+	// description) = 10 total bad rows, exactly at MaxGone(100) = 10.
+	gs := guids(0, 100)
+	searchBad := map[string]bool{}
+	for _, g := range gs[:6] {
+		searchBad[g] = true
+	}
+	detailBad := map[string]bool{}
+	for _, g := range gs[6:10] {
+		detailBad[g] = true
+	}
+	makeFake := func() *fake {
+		f := newFake(t, map[string][]string{"ml": gs})
+		f.edit = func(g string, row map[string]any) {
+			if searchBad[g] {
+				row["title"] = "  "
+			}
+		}
+		f.detail = func(g string) (answer, bool) {
+			if detailBad[g] {
+				return answer{sc: map[string]any{"skills": []any{}}}, true
+			}
+			return answer{}, false
+		}
+		return f
+	}
+
+	var sinkCalls []int
+	ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) {
+		sinkCalls = append(sinkCalls, n)
+	})
+	ctx, count := srcutil.CountBadRows(ctx)
+	var st Stats
+	got, err := src(makeFake().doer(), &Options{Report: func(_ sources.Board, x Stats) { st = x }}).List(ctx, diceBoard("ml"))
+	if err != nil {
+		t.Fatalf("6 search + 4 detail bad of 100: %v", err)
+	}
+	if len(got) != 90 || st.Bad != 4 {
+		t.Fatalf("got %d postings, stats %+v; want 90 postings, Bad=4", len(got), st)
+	}
+	if len(sinkCalls) != 1 || sinkCalls[0] != 10 {
+		t.Fatalf("sink got %v, want [10] (single combined report)", sinkCalls)
+	}
+	if lc := count(); lc.Total != 100 || lc.Skipped != 10 || !lc.Used {
+		t.Fatalf("CountBadRows = %+v, want Total=100 Skipped=10 Used=true", lc)
+	}
+
+	// Adding 1 more bad detail row (6 search + 5 detail = 11 > MaxGone(100)=10)
+	// must fail the board and report nothing to BadRowSink.
+	detailBad[gs[10]] = true
+	sinkCalls = nil
+	ctx = srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) {
+		sinkCalls = append(sinkCalls, n)
+	})
+	ctx, count = srcutil.CountBadRows(ctx)
+	if _, err := src(makeFake().doer(), &Options{}).List(ctx, diceBoard("ml")); !errors.Is(err, ErrShape) {
+		t.Fatalf("6 search + 5 detail bad of 100: err = %v, want ErrShape", err)
+	}
+	if len(sinkCalls) != 0 {
+		t.Fatalf("failed board reported %v to BadRowSink, want nothing", sinkCalls)
+	}
+	if lc := count(); lc.Total != 100 {
+		t.Fatalf("CountBadRows.Total = %d, want 100 (no double-count)", lc.Total)
+	}
+
+	// Detail-only bound: 100 search rows (0 bad), 90 reused, 10 fetched.
+	// 2 bad detail rows exceed MaxGone(10)=1 and must fail the board even though
+	// 2 <= MaxGone(100)=10, reporting nothing to BadRowSink.
+	reused := notOnTurn(0, 90)
+	fetched := notOnTurn(90, 10)
+	all := append(append([]string{}, reused...), fetched...)
+	f := newFake(t, map[string][]string{"ml": all})
+	f.detail = func(g string) (answer, bool) {
+		if g == fetched[0] || g == fetched[1] {
+			return answer{sc: map[string]any{"skills": []any{}}}, true
+		}
+		return answer{}, false
+	}
+	sinkCalls = nil
+	ctx = srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) {
+		sinkCalls = append(sinkCalls, n)
+	})
+	if _, err := src(f.doer(), &Options{Stored: storedOf(t, reused...)}).List(ctx, diceBoard("ml")); !errors.Is(err, ErrShape) {
+		t.Fatalf("2 bad of 10 fetched (90 reused): err = %v, want ErrShape", err)
+	}
+	if len(sinkCalls) != 0 {
+		t.Fatalf("failed board reported %v to BadRowSink, want nothing", sinkCalls)
+	}
+}

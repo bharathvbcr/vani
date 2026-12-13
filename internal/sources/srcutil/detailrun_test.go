@@ -520,3 +520,151 @@ func TestDetailStepCounterTotalsEveryListedRow(t *testing.T) {
 		t.Fatalf("no counter: res=%+v err=%v", res, err)
 	}
 }
+
+func TestDetailStepSharedBadRowsAvoidsDoubleCountAndReportsOnce(t *testing.T) {
+	errSearch := errors.New("search empty title")
+	errDetail := errors.New("detail missing description")
+	isBad := func(err error) bool { return errors.Is(err, errDetail) }
+	board := sources.Board{ATS: posting.Dice, Token: "ml"}
+
+	var sinkCalls []int
+	var sinkFirst []string
+	ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, first string) {
+		sinkCalls = append(sinkCalls, skipped)
+		sinkFirst = append(sinkFirst, first)
+	})
+	ctx, count := CountBadRows(ctx)
+
+	// Search saw 100 rows and skipped 6 bad rows; 94 surviving rows reach DetailStep.
+	bad := NewRows(ctx, board, 0)
+	bad.Add(100)
+	for range 6 {
+		if err := bad.Bad(errSearch); err != nil {
+			t.Fatalf("search bad row: %v", err)
+		}
+	}
+
+	// 4 bad detail rows: combined 10 <= MaxGone(100)=10 and detail 4 <= MaxGone(94)=9.
+	d, _ := stepOf(94, 94, 0, map[int]error{0: errDetail, 1: errDetail, 2: errDetail, 3: errDetail})
+	d.Board = board
+	d.BadRows = bad
+	d.BadRow = isBad
+	res, err := d.Run(ctx)
+	if err != nil {
+		t.Fatalf("shared bad rows within bound: %v", err)
+	}
+	if res.Bad != 4 || res.Fetched != 90 {
+		t.Fatalf("res = %+v, want Bad=4 Fetched=90", res)
+	}
+	// Run must leave Done to the caller when BadRows is shared.
+	if len(sinkCalls) != 0 {
+		t.Fatalf("Run called sink prematurely: %v", sinkCalls)
+	}
+	// CountBadRows must not double-count the 94 surviving rows.
+	if lc := count(); lc.Total != 100 || lc.Skipped != 10 || lc.Held != 0 || !lc.Used {
+		t.Fatalf("CountBadRows = %+v, want Total=100 Skipped=10 Held=0 Used=true", lc)
+	}
+	if err := bad.Done(); err != nil {
+		t.Fatalf("bad.Done: %v", err)
+	}
+	if len(sinkCalls) != 1 || sinkCalls[0] != 10 || sinkFirst[0] != errSearch.Error() {
+		t.Fatalf("sink got %v %q, want [10] %q", sinkCalls, sinkFirst, errSearch.Error())
+	}
+}
+
+func TestDetailStepSharedBadRowsEnforcesCombinedAndDetailBounds(t *testing.T) {
+	errSearch := errors.New("search empty title")
+	errDetail := errors.New("detail missing description")
+	isBad := func(err error) bool { return errors.Is(err, errDetail) }
+	board := sources.Board{ATS: posting.Dice, Token: "ml"}
+
+	// Combined search (6) + detail (5) = 11 > MaxGone(100)=10 must fail even
+	// though 5 <= MaxGone(94)=9, and report nothing to BadRowSink.
+	var sinkCalls []int
+	ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	})
+	ctx, count := CountBadRows(ctx)
+	bad := NewRows(ctx, board, 100)
+	for range 6 {
+		if err := bad.Bad(errSearch); err != nil {
+			t.Fatalf("search bad row: %v", err)
+		}
+	}
+	d, _ := stepOf(94, 94, 0, map[int]error{0: errDetail, 1: errDetail, 2: errDetail, 3: errDetail, 4: errDetail})
+	d.Board = board
+	d.BadRows = bad
+	d.BadRow = isBad
+	_, err := d.Run(ctx)
+	if !errors.Is(err, errDetail) || !strings.HasPrefix(err.Error(), "row 4: ") || len(sinkCalls) != 0 {
+		t.Fatalf("over combined bound: err=%v sink=%v", err, sinkCalls)
+	}
+	if lc := count(); lc.Total != 100 {
+		t.Fatalf("CountBadRows.Total = %d, want 100", lc.Total)
+	}
+
+	// Detail-only bound: 100 search rows (0 bad), 90 reused, 10 fetched.
+	// 2 bad detail rows <= MaxGone(100)=10, but > MaxGone(10)=1 -> must fail
+	// and report nothing to BadRowSink.
+	sinkCalls = nil
+	ctx = WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	})
+	bad = NewRows(ctx, board, 100)
+	d, _ = stepOf(100, 10, 0, map[int]error{0: errDetail, 1: errDetail})
+	d.Board = board
+	d.BadRows = bad
+	d.BadRow = isBad
+	_, err = d.Run(ctx)
+	if !errors.Is(err, errDetail) || !strings.HasPrefix(err.Error(), "row 1: ") || len(sinkCalls) != 0 {
+		t.Fatalf("over detail bound: err=%v sink=%v", err, sinkCalls)
+	}
+
+	// Without a BadRowSink, shared BadRows still fails fast on bad rows and
+	// refuses held rows with ErrCannotHold.
+	badNoSink := NewRows(context.Background(), board, 100)
+	d, _ = stepOf(10, 10, 0, map[int]error{2: errDetail})
+	d.Board = board
+	d.BadRows = badNoSink
+	d.BadRow = isBad
+	res, err := d.Run(context.Background())
+	if !errors.Is(err, errDetail) || res.Bad != 0 {
+		t.Fatalf("without sink: res=%+v err=%v", res, err)
+	}
+	rows := []DetailRow{{ID: "u0", Stored: true, Unusable: true}}
+	pl := PlanDetails(rows, 100, 0)
+	_, err = DetailStep{
+		Board: board, Rows: len(rows), Plan: pl, CanDefer: true, BadRows: badNoSink,
+		Fetch: func(context.Context, int) (*posting.Posting, error) { return nil, nil },
+		Reuse: func(int) posting.Posting { return posting.Posting{} },
+	}.Run(context.Background())
+	if !errors.Is(err, ErrCannotHold) {
+		t.Fatalf("held without sink: err=%v, want ErrCannotHold", err)
+	}
+
+	// Held rows on a shared BadRows counter are recorded on BadRows and reported
+	// once when the caller calls Done, without doubling CountBadRows.Total.
+	sinkCalls = nil
+	ctx = WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	})
+	ctx, count = CountBadRows(ctx)
+	badHeld := NewRows(ctx, board, 1)
+	res, err = DetailStep{
+		Board: board, Rows: len(rows), Plan: pl, CanDefer: true, BadRows: badHeld,
+		Fetch: func(context.Context, int) (*posting.Posting, error) { return nil, nil },
+		Reuse: func(int) posting.Posting { return posting.Posting{} },
+	}.Run(ctx)
+	if err != nil || res.Held != 1 || len(sinkCalls) != 0 {
+		t.Fatalf("held with shared BadRows: res=%+v err=%v sink=%v", res, err, sinkCalls)
+	}
+	if lc := count(); lc.Total != 1 || lc.Held != 1 {
+		t.Fatalf("CountBadRows = %+v, want Total=1 Held=1", lc)
+	}
+	if err := badHeld.Done(); err != nil {
+		t.Fatalf("badHeld.Done: %v", err)
+	}
+	if len(sinkCalls) != 1 || sinkCalls[0] != 1 {
+		t.Fatalf("sink got %v, want [1]", sinkCalls)
+	}
+}
