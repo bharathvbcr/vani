@@ -12,6 +12,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Vani/internal/autofill"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
@@ -398,4 +399,114 @@ func TestProviderScrubsJarvisOnlyPIIAndFailsClosedOnError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProviderWireAndAutofillScrubStandaloneLetterheadNamesWithoutJarvisAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	basePath := filepath.Join(dir, "base.json")
+	bankPath := filepath.Join(dir, "bank.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":"primary","sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bankPath, []byte(`{"headers":{"primary":{"name":"Ada Q. Lovelace","location":"New York, NY"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("providerwire_fallback_scrubs_standalone_names_and_fails_closed", func(t *testing.T) {
+		url, bodies := sseMessages(t, "ok")
+		w := anthropicWired(t)
+		w.cfg.KB.BaseSelection = basePath
+		w.cfg.KB.Bank = bankPath
+		w.ownerIdent = nil
+		t.Setenv("ANTHROPIC_BASE_URL", url)
+		t.Setenv("ANTHROPIC_WORKSPACE_ID", "")
+		// Jarvis absent.
+		for _, k := range []string{"VANI_JARVIS_BINARY", "VANI_JARVIS_ROOT", "VANI_JARVIS_BANK"} {
+			t.Setenv(k, "")
+		}
+
+		p, err := w.provider(ctx)
+		if err != nil {
+			t.Fatalf("w.provider: %v", err)
+		}
+		userText := llmbackend.BeginMarker + "\nHello Ada and Lovelace in New York.\n" + llmbackend.EndMarker
+		req := llm.Request{
+			Model:     "claude-opus-5-5",
+			MaxTokens: 64,
+			Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userText}}}},
+		}
+		llmbackend.Shape(p, &req)
+		if _, err := llmbackend.Turn(ctx, p, req); err != nil {
+			t.Fatalf("Turn: %v", err)
+		}
+		if len(*bodies) != 1 {
+			t.Fatalf("got %d requests, want 1", len(*bodies))
+		}
+		body := (*bodies)[0]
+		for _, forbidden := range []string{"Ada", "Lovelace"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("fallback providerwire leaked standalone letterhead name %q: %s", forbidden, body)
+			}
+		}
+		if !strings.Contains(body, "New York") {
+			t.Errorf("fallback providerwire unexpectedly mangled non-name words: %s", body)
+		}
+
+		// Missing/unreadable bank for configured named header must fail closed.
+		wBad := anthropicWired(t)
+		wBad.cfg.KB.BaseSelection = basePath
+		wBad.cfg.KB.Bank = filepath.Join(dir, "missing-bank.json")
+		wBad.ownerIdent = nil
+		if p2, err := wBad.provider(ctx); err == nil || p2 != nil {
+			t.Fatalf("wBad.provider = (%v, %v), want fail-closed error", p2, err)
+		}
+	})
+
+	t.Run("autofill_cli_scrubs_standalone_names_and_fails_closed", func(t *testing.T) {
+		p := &afProvider{text: `{"fields":[]}`}
+		afSetup(t, "claude-code", p, func(cfg *config.Config) {
+			cfg.KB.BaseSelection = basePath
+			cfg.KB.Selections = []string{basePath}
+			cfg.KB.Bank = bankPath
+		})
+		req := `{"v":1,"provider":"claude-code","job":{"company":"Acme","title":"Engineer","description":"Banner: Ada and Lovelace in New York."},
+"fields":[{"id":"a0","label":"Years of Go","kind":"text","value":["7"],"fill":{"state":"confident","key":"years of go"}}],
+"bank":[{"key":"years of go","labels":["Years of Go"],"value":["7"]}]}`
+		autofillInput = strings.NewReader(req)
+
+		stdout, stderr := mustCode(t, 0, "autofill")
+		if r := afOut(t, stdout); r.Error != "" {
+			t.Fatalf("unexpected error: %+v", r)
+		}
+		if len(p.got) != 1 {
+			t.Fatalf("model calls = %d, want 1", len(p.got))
+		}
+		sent := p.got[0].Messages[0].Text()
+		for _, forbidden := range []string{"Ada", "Lovelace"} {
+			if strings.Contains(sent, forbidden) {
+				t.Errorf("autofill CLI prompt leaked standalone letterhead name %q: %s", forbidden, sent)
+			}
+			if strings.Contains(stderr, forbidden) {
+				t.Errorf("autofill stderr leaked %q", forbidden)
+			}
+		}
+
+		// Unreadable/missing bank for configured named header must fail closed before calling model.
+		p2 := &afProvider{text: `{"fields":[]}`}
+		afSetup(t, "claude-code", p2, func(cfg *config.Config) {
+			cfg.KB.BaseSelection = basePath
+			cfg.KB.Selections = []string{basePath}
+			cfg.KB.Bank = filepath.Join(dir, "missing-bank.json")
+		})
+		autofillInput = strings.NewReader(req)
+		stdout, _ = mustCode(t, 1, "autofill")
+		r := afOut(t, stdout)
+		if r.Code != codeConfig {
+			t.Fatalf("autofill error code = %q (%s), want %q", r.Code, r.Error, codeConfig)
+		}
+		if len(p2.got) != 0 {
+			t.Errorf("autofill called model %d times despite unreadable bank header", len(p2.got))
+		}
+	})
 }

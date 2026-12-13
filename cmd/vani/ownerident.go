@@ -19,7 +19,7 @@ import (
 const jarvisIdentityTimeout = 5 * time.Second
 
 // ownerIdentity unifies owner-identifying terms across track.WordsFile,
-// resume letterhead lines (cover.LetterheadLines), and Jarvis catalog values.
+// resume letterhead terms (cover.LetterheadScrubTermsStrict), and Jarvis catalog values.
 // Raw values collected here must never be logged, printed, or persisted.
 type ownerIdentity struct {
 	trackOwner track.Words
@@ -28,7 +28,7 @@ type ownerIdentity struct {
 }
 
 // loadOwnerIdentity collects owner terms from track.LoadWords,
-// cover.LetterheadLinesStrict, and Jarvis catalog values when Jarvis is
+// cover.LetterheadScrubTermsStrict, and Jarvis catalog values when Jarvis is
 // installed. A missing track.WordsFile, unconfigured letterhead, or absent
 // Jarvis installation is not an error; unreadable/malformed configured
 // letterhead, corrupt/oversized track.WordsFile, or Jarvis read failures
@@ -38,7 +38,7 @@ func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, 
 	if err != nil {
 		return nil, err
 	}
-	letterhead, err := cover.LetterheadLinesStrict(cfg.KB.BaseSelection, cfg.KB.Bank)
+	letterhead, err := cover.LetterheadScrubTermsStrict(cfg.KB.BaseSelection, cfg.KB.Bank)
 	if err != nil {
 		return nil, err
 	}

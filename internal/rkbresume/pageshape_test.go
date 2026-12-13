@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 )
 
@@ -297,16 +298,16 @@ func TestWithoutKeepsAHeadingOnlyWhereTheEntryIsMarked(t *testing.T) {
 // ---- hardening: rkb's words never carry the header out
 
 func TestScrubberMasksEveryHeaderStringIgnoringCaseAndSkipsShortOnes(t *testing.T) {
-	sc := newScrubber([]string{"Zed Q. Owner", "zed.owner@example.invalid", "US", "  ", "Springfield, IL"})
-	got := sc.clean("ERROR: ZED Q. OWNER <zed.owner@example.invalid> of Springfield, IL in the US")
+	sc := llmbackend.NewScrubber([]string{"Zed Q. Owner", "zed.owner@example.invalid", "US", "  ", "Springfield, IL"})
+	got := sc.Scrub("ERROR: ZED Q. OWNER <zed.owner@example.invalid> of Springfield, IL in the US")
 	if strings.Contains(strings.ToLower(got), "zed") || strings.Contains(got, "Springfield") {
 		t.Errorf("header strings survive: %q", got)
 	}
 	if !strings.Contains(got, "in the US") {
 		t.Errorf("a two-letter value was masked, mangling ordinary text: %q", got)
 	}
-	if (scrubber{}).clean("anything") != "anything" {
-		t.Error("the zero scrubber changes text")
+	if ((*llmbackend.Scrubber)(nil)).Scrub("anything") != "anything" {
+		t.Error("the nil scrubber changes ordinary text")
 	}
 }
 

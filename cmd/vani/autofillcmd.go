@@ -174,7 +174,11 @@ func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model 
 		if err != nil {
 			return nil, model, agentcli.CodeOf(err), err
 		}
-		ownerStrings := combineOwnerStrings(jarvisStrings, cover.LetterheadLines(cfg.KB.BaseSelection, cfg.KB.Bank))
+		letterhead, err := cover.LetterheadScrubTermsStrict(cfg.KB.BaseSelection, cfg.KB.Bank)
+		if err != nil {
+			return nil, model, codeConfig, err
+		}
+		ownerStrings := combineOwnerStrings(jarvisStrings, letterhead)
 		p = llmbackend.WrapScrubbing(p, ownerStrings)
 		return turnAsker(p, model, func(ctx context.Context) context.Context { return ctx }), model, "", nil
 	case config.AutofillManvi:

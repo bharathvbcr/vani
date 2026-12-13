@@ -92,7 +92,11 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 		if err != nil {
 			return nil, err
 		}
-		ownerHeaders := combineOwnerStrings(jarvisStrings, cover.LetterheadLines(w.cfg.KB.BaseSelection, w.cfg.KB.Bank))
+		letterhead, err := cover.LetterheadScrubTermsStrict(w.cfg.KB.BaseSelection, w.cfg.KB.Bank)
+		if err != nil {
+			return nil, err
+		}
+		ownerHeaders := combineOwnerStrings(jarvisStrings, letterhead)
 		scrubbed = llmbackend.WrapScrubbing(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ownerHeaders)
 	}
 	return &budget.Provider{Inner: scrubbed, Ledger: l}, nil

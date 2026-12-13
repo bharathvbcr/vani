@@ -57,6 +57,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/rkbexec"
 )
@@ -432,7 +433,7 @@ func ctxError(ctx context.Context) *Error {
 type claimsRunner struct {
 	r     Runner
 	env   []string
-	scrub scrubber
+	scrub *llmbackend.Scrubber
 }
 
 func (a claimsRunner) Run(ctx context.Context, c Command, timeout time.Duration) (Output, error) {
@@ -440,9 +441,9 @@ func (a claimsRunner) Run(ctx context.Context, c Command, timeout time.Duration)
 		c.Env = a.env
 	}
 	out, err := a.r.Run(ctx, c, timeout)
-	out.Stdout, out.Stderr = a.scrub.clean(out.Stdout), a.scrub.clean(out.Stderr)
+	out.Stdout, out.Stderr = a.scrub.Scrub(out.Stdout), a.scrub.Scrub(out.Stderr)
 	if err != nil {
-		return out, errors.New(a.scrub.clean(err.Error()))
+		return out, errors.New(a.scrub.Scrub(err.Error()))
 	}
 	return out, nil
 }
