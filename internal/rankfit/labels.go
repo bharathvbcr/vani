@@ -54,6 +54,10 @@ type Target struct {
 	// both; a manual one, a mark and an impression have neither.
 	Source  string
 	PSelect float64
+	// Cell optionally overrides CellOf(Source) for post-stratification when a
+	// sampled audit label's drop class was renamed after the label was drawn.
+	// Empty falls back to CellOf(Source). Must be empty on unsampled targets.
+	Cell string
 }
 
 // Sampled reports whether source names an audit stratum, so the label carries

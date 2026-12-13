@@ -274,7 +274,7 @@ func (e *env) judgedItems(done map[posting.Key]eval.Entry, snap ledger.Snapshot,
 			delete(targets, k) // passed-over impressions: not the owner's answer
 		}
 	}
-	items, _, _, err := e.rankfitItems(snap, me, targets, base)
+	items, _, _, _, err := e.rankfitItems(snap, me, targets, base, e.dropRules())
 	return items, err
 }
 
