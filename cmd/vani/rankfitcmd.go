@@ -153,6 +153,13 @@ func (e *env) cmdRankfit(args []string) error {
 	}
 
 	doPlatt, doWeights := *part != "weights", *part != "platt"
+	var dropRules []eval.DropRule
+	if doWeights {
+		dropRules = e.dropRules()
+		if legacy := eval.LegacyDropCellCount(lab, snap.Records, dropRules); legacy > 0 {
+			fmt.Fprintf(e.stderr, "vani: warning: %d eval label(s) use legacy drop-class cell names and may be skipped; run `vani eval migrate-cells` to migrate them\n", legacy)
+		}
+	}
 	var notRun []string
 	if doPlatt {
 		usable := 0
@@ -298,7 +305,7 @@ func (e *env) cmdRankfit(args []string) error {
 			Seed:         *seed,
 			HoldoutPct:   *holdout,
 			MaxPairs:     *maxPairs,
-			PoolCounts:   rankfitPoolCounts(snap.Records, e.dropRules()),
+			PoolCounts:   rankfitPoolCounts(snap.Records, dropRules),
 			MarkWeight:   *markWeight,
 			PassedWeight: *passedWeight,
 		}

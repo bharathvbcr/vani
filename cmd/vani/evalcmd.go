@@ -217,6 +217,9 @@ func (e *env) openTeacherReadings() eval.TeacherSource {
 }
 
 func (e *env) cmdEval(args []string) error {
+	if len(args) > 0 && args[0] == "migrate-cells" {
+		return e.cmdEvalMigrateCells(args[1:])
+	}
 	fs := e.newFlags("eval")
 	labels := fs.String("labels", "", "label directory (default: state dir)")
 	heldOut := fs.String("held-out", "", "also report Promotion over a registered held-out split ("+strings.Join(eval.SplitNames(), ", ")+")")
@@ -299,4 +302,52 @@ func (e *env) evalNames() (eval.Names, error) {
 		n.OpenRouter = cfg.Decide.DecisionName()
 	}
 	return n, nil
+}
+
+func (e *env) cmdEvalMigrateCells(args []string) error {
+	fs := e.newFlags("eval migrate-cells")
+	labels := fs.String("labels", "", "label directory (default: state dir)")
+	dry := fs.Bool("dry-run", false, "preview which entries would be migrated without modifying disk")
+	asJSON := e.jsonFlag(fs, "one JSON object on stdout: counts and migrated entries")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	labelDir := *labels
+	if labelDir == "" {
+		labelDir = filepath.Join(e.stateDir, "eval", "labels")
+	}
+	var (
+		s   *eval.Store
+		err error
+	)
+	if *dry {
+		s = eval.StoreAt(labelDir)
+	} else {
+		s, err = e.openEvalStore(*labels)
+		if err != nil {
+			return err
+		}
+	}
+	recs, err := e.ledgerRecords()
+	if err != nil {
+		return err
+	}
+	res, err := s.MigrateLegacyDropCells(recs, e.dropRules(), *dry)
+	if err != nil {
+		return err
+	}
+	res.Changes = nonNil(res.Changes)
+	if res.BadLines > 0 {
+		fmt.Fprintf(e.stderr, "vani: %d malformed label lines skipped\n", res.BadLines)
+	}
+	return e.reply(*asJSON, res, nil, func() {
+		if res.DryRun {
+			fmt.Fprintf(e.stdout, "dry run: %d of %d eval entries would be migrated (%d unchanged)\n", res.Migrated, res.Total, res.Unchanged)
+		} else {
+			fmt.Fprintf(e.stdout, "migrated %d of %d eval entries (%d unchanged)\n", res.Migrated, res.Total, res.Unchanged)
+		}
+		for _, c := range res.Changes {
+			fmt.Fprintf(e.stdout, "  %s: %s -> %s\n", c.Key, c.From, c.To)
+		}
+	})
 }

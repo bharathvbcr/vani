@@ -87,6 +87,7 @@ var jsonLeaves = []jsonLeaf{
 	{"export pooled-vectors", jsonFlag, ""},
 	{"strata compare", jsonFlag, ""},
 	{"eval", jsonFlag, ""},
+	{"eval migrate-cells", jsonFlag, ""},
 	{"audit", jsonFlag, ""},
 	{"audit answer", jsonFlag, ""},
 	{"relevance", jsonFlag, ""},

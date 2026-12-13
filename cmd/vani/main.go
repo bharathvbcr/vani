@@ -157,6 +157,9 @@ commands:
                              summary it measures each fit. Draws and labels nothing
   eval [--json] [--labels DIR] [--held-out SPLIT] [--window]
                              per-backend precision and coverage on the labelled set
+  eval migrate-cells [--json] [--dry-run] [--labels DIR]
+                             migrate historical exclusion-drop label sources to their current canonical
+                             drop-class cells, recording the prior source in original_source
   audit [--list | --json] [--blind] [--seed S] [--scored N] [--dropped N] [--closed N]
                              weekly stratified would-I-apply sample (deciles + drop classes,
                              and --closed postings the engine closed: dead, or duplicate by fold method);

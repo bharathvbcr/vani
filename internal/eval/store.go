@@ -7,19 +7,23 @@ package eval
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -48,9 +52,12 @@ type Entry struct {
 	// Source and PSelect belong to a would_apply label (see WouldApply): the
 	// sampling stratum the posting was drawn from ("decile:10",
 	// "dropped:title:role_fit") or SourceManual, and the posting's inclusion
-	// probability in that draw. A triage-slot label carries neither.
-	Source  string  `json:"source,omitempty"`
-	PSelect float64 `json:"p_select,omitempty"`
+	// probability in that draw. OriginalSource records the pre-migration Source
+	// when a legacy drop-class cell name was migrated to its canonical
+	// AuditCell. A triage-slot label carries none of these.
+	Source         string  `json:"source,omitempty"`
+	OriginalSource string  `json:"original_source,omitempty"`
+	PSelect        float64 `json:"p_select,omitempty"`
 }
 
 const (
@@ -177,13 +184,16 @@ func validSource(s string) bool {
 func (l Entry) checkSampling() error {
 	_, wa := l.Labels[WouldApply]
 	if !wa {
-		if l.Source != "" || l.PSelect != 0 {
+		if l.Source != "" || l.OriginalSource != "" || l.PSelect != 0 {
 			return errors.New("eval: source and p_select belong to a would_apply label")
 		}
 		return nil
 	}
 	if !validSource(l.Source) {
 		return fmt.Errorf("eval: would_apply label needs a source of at most %d characters from a-z 0-9 _ : - .", maxSourceBytes)
+	}
+	if l.OriginalSource != "" && !validSource(l.OriginalSource) {
+		return fmt.Errorf("eval: original_source must be at most %d characters from a-z 0-9 _ : - .", maxSourceBytes)
 	}
 	if l.Source == SourceManual {
 		if l.PSelect != 0 {
@@ -284,7 +294,7 @@ func Merge(prev, next Entry) Entry {
 	}
 	if !nextWA {
 		if _, ok := prev.Labels[WouldApply]; ok {
-			out.Source, out.PSelect = prev.Source, prev.PSelect
+			out.Source, out.OriginalSource, out.PSelect = prev.Source, prev.OriginalSource, prev.PSelect
 		}
 	}
 	keptSlots := false
@@ -460,6 +470,184 @@ func (s *Store) Labels() (map[posting.Key]Entry, int, error) {
 // not create anything (a dry run): it opens no store, so no directory is made.
 func LabelsAt(labelDir string) (map[posting.Key]Entry, int, error) {
 	return (&Store{labelDir: labelDir}).Labels()
+}
+
+// StoreAt returns a Store handle for labelDir without creating any directories,
+// for read-only / dry-run operations that must not touch the filesystem.
+func StoreAt(labelDir string) *Store {
+	return &Store{labelDir: labelDir}
+}
+
+// CellMigrationChange records one eval entry whose Source is (or would be)
+// migrated from a legacy drop-class cell name to its current canonical AuditCell.
+type CellMigrationChange struct {
+	Key            posting.Key `json:"key"`
+	From           string      `json:"from"`
+	To             string      `json:"to"`
+	OriginalSource string      `json:"original_source"`
+}
+
+// CellMigrationResult summarizes a MigrateLegacyDropCells pass.
+type CellMigrationResult struct {
+	DryRun    bool                  `json:"dry_run"`
+	Total     int                   `json:"total"`
+	Migrated  int                   `json:"migrated"`
+	Unchanged int                   `json:"unchanged"`
+	BadLines  int                   `json:"bad_lines,omitempty"`
+	Changes   []CellMigrationChange `json:"changes"`
+}
+
+// LegacyDropCellCount counts entries in labels whose ledger record is
+// posting.Dropped and whose Source equals LegacyDropCell(r, rules).
+func LegacyDropCellCount(labels map[posting.Key]Entry, recs []ledger.Record, rules []DropRule) int {
+	if len(labels) == 0 || len(recs) == 0 {
+		return 0
+	}
+	byKey := make(map[posting.Key]ledger.Record, len(recs))
+	for _, r := range recs {
+		if r.Key == "" {
+			continue
+		}
+		if _, dup := byKey[r.Key]; dup {
+			continue
+		}
+		byKey[r.Key] = r
+	}
+	n := 0
+	for k, e := range labels {
+		r, ok := byKey[k]
+		if !ok || r.Status != posting.Dropped {
+			continue
+		}
+		if legacy := LegacyDropCell(r, rules); legacy != "" && e.Source == legacy {
+			n++
+		}
+	}
+	return n
+}
+
+// MigrateLegacyDropCells rewrites stored entries whose ledger record is
+// posting.Dropped and whose Source equals LegacyDropCell(r, rules) so Source
+// holds the posting's current AuditCell and OriginalSource (if empty) records
+// the prior Source. PSelect, LabeledAt, Labels, and TextSHA256 are never
+// altered. Entries absent from recs or no longer posting.Dropped are untouched.
+//
+// When dryRun is true, nothing is locked or written to disk. When dryRun is
+// false, the operation runs under lockLabels and writes atomically via a temp
+// file rename only if at least one entry changes, making repeat runs strictly
+// idempotent with zero writes on the second pass.
+func (s *Store) MigrateLegacyDropCells(recs []ledger.Record, rules []DropRule, dryRun bool) (CellMigrationResult, error) {
+	if s == nil {
+		return CellMigrationResult{}, errors.New("eval: no label store")
+	}
+	res := CellMigrationResult{DryRun: dryRun, Changes: []CellMigrationChange{}}
+	if !dryRun {
+		unlock, err := s.lockLabels()
+		if err != nil {
+			return res, err
+		}
+		defer unlock()
+	}
+
+	f, err := atomicfile.Open(s.labelsPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return res, nil
+	}
+	if err != nil {
+		return res, fmt.Errorf("eval: open labels: %w", err)
+	}
+	var lines []string
+	latestIdx := map[posting.Key]int{}
+	latestEntry := map[posting.Key]Entry{}
+	br := bufio.NewReaderSize(f, 64<<10)
+	for {
+		line, tooLong, rerr := readLine(br, maxLabelLine)
+		if rerr != nil && rerr != io.EOF {
+			_ = f.Close()
+			return res, fmt.Errorf("eval: read labels: %w", rerr)
+		}
+		// Skip only an empty trailing chunk at EOF (after the final '\n').
+		if rerr == io.EOF && line == "" {
+			break
+		}
+		idx := len(lines)
+		lines = append(lines, line)
+		if len(strings.TrimSpace(line)) > 0 {
+			var l Entry
+			if tooLong || json.Unmarshal([]byte(line), &l) != nil || l.V != SchemaVersion || l.Validate() != nil {
+				res.BadLines++
+			} else {
+				latestIdx[l.Key] = idx
+				latestEntry[l.Key] = l
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+	}
+	if err := f.Close(); err != nil {
+		return res, fmt.Errorf("eval: close labels: %w", err)
+	}
+
+	res.Total = len(latestEntry)
+	byKey := make(map[posting.Key]ledger.Record, len(recs))
+	for _, r := range recs {
+		if r.Key == "" {
+			continue
+		}
+		if _, dup := byKey[r.Key]; dup {
+			continue
+		}
+		byKey[r.Key] = r
+	}
+
+	for _, k := range slices.Sorted(maps.Keys(latestEntry)) {
+		e := latestEntry[k]
+		r, ok := byKey[k]
+		if !ok || r.Status != posting.Dropped {
+			continue
+		}
+		legacy := LegacyDropCell(r, rules)
+		if legacy == "" || e.Source != legacy {
+			continue
+		}
+		canonical := AuditCell(AuditCandidate{Key: r.Key, Dropped: true, Class: DropClass(r, rules)})
+		updated := e
+		if updated.OriginalSource == "" {
+			updated.OriginalSource = e.Source
+		}
+		updated.Source = canonical
+		if err := updated.Validate(); err != nil {
+			return res, fmt.Errorf("eval: migrate %q: %w", k, err)
+		}
+		encoded, err := json.Marshal(updated)
+		if err != nil {
+			return res, fmt.Errorf("eval: marshal migrated %q: %w", k, err)
+		}
+		lines[latestIdx[k]] = string(encoded)
+		res.Changes = append(res.Changes, CellMigrationChange{
+			Key:            k,
+			From:           e.Source,
+			To:             canonical,
+			OriginalSource: updated.OriginalSource,
+		})
+	}
+	res.Migrated = len(res.Changes)
+	res.Unchanged = res.Total - res.Migrated
+
+	if dryRun || res.Migrated == 0 {
+		return res, nil
+	}
+
+	var buf bytes.Buffer
+	for _, line := range lines {
+		buf.WriteString(line)
+		buf.WriteByte('\n')
+	}
+	if err := atomicfile.Write(s.labelsPath(), buf.Bytes()); err != nil {
+		return res, fmt.Errorf("eval: write migrated labels: %w", err)
+	}
+	return res, nil
 }
 
 // readLine returns one line without its newline, discarding bytes beyond max
