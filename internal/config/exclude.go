@@ -95,8 +95,9 @@ func (x Exclude) ReadsDescriptions() bool { return len(x.Descriptions) > 0 }
 // flip a location drop to a keep.
 type ListedLocationCaps struct {
 	// MissingCountry means the listing row omits country (for example, city
-	// and state only), so an unrecognised place name could turn out to be
-	// inside exclude.only_locations once the detail supplies its country.
+	// and state only), so any option whose verdict or country depends on an
+	// absent country field (Option.NeedsCountry) must abstain from location
+	// rules until detail supplies its country.
 	MissingCountry bool
 	// MayHaveExtraLocations means the detail endpoint may add locations beyond
 	// what the listing row shows, so another location could keep the posting.
@@ -129,7 +130,8 @@ func (x Exclude) MatchListed(p posting.Posting, caps ListedLocationCaps) (why st
 			}
 		}
 	}
-	skipLocation := caps.MayHaveExtraLocations || (caps.MayBeRemote && x.remoteAllowed())
+	skipLocation := caps.MayHaveExtraLocations || (caps.MayBeRemote && x.remoteAllowed()) ||
+		(caps.MissingCountry && x.needsCountry(p))
 	if !skipLocation {
 		if m := x.locationMatch(p); m != "" {
 			return fmt.Sprintf("location matches %q", m), true
@@ -271,6 +273,18 @@ func (x Exclude) outsideOnly(p posting.Posting) bool {
 // reason, the audit class ("exclude:location_unrecognised") and the count
 // derive from it, and a test pins the three together.
 const UnrecognisedLocationMark = "unrecognised location"
+
+// needsCountry reports whether any parsed location option of p has
+// NeedsCountry set, meaning an absent country field could change its verdict,
+// country, or state.
+func (x Exclude) needsCountry(p posting.Posting) bool {
+	for _, opt := range optionsOf(p).opts {
+		if opt.NeedsCountry {
+			return true
+		}
+	}
+	return false
+}
 
 // unrecognisedOutside reports whether a posting outsideOnly drops has a place
 // the tables do not know among its options: the drop rests on a name nothing

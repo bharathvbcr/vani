@@ -55,6 +55,13 @@ type Option struct {
 	// the place, which a place abroad the tables do know ("London", "Lagos")
 	// does not.
 	Unrecognised bool
+	// NeedsCountry is true when an absent country field could change this
+	// option's Verdict, Country, or State (for example, a bare city such as
+	// "London" or "Smalltown", a 2-letter USPS code such as "IN" or "MD", or a
+	// colliding state/country name such as "Georgia"). It is false only when
+	// the option already carries an explicit non-colliding country or foreign
+	// region, an explicit US token, or a non-colliding full US state name.
+	NeedsCountry bool
 }
 
 // maxOptionParts bounds the comma parts one place is read for. Parse bounds a
@@ -173,6 +180,9 @@ func PlaceOptions(p Place) []Option {
 			if cur.country == "" {
 				cur.country = q.country
 			}
+			if q.country != "" && !q.colliding {
+				cur.explicitCountry = true
+			}
 			cur.add(q, true)
 		case kindWide:
 			if cur == nil {
@@ -203,7 +213,7 @@ func PlaceOptions(p Place) []Option {
 			return nil
 		}
 		// Only office words ("HQ"): a place nothing can be read from.
-		return []Option{{Text: strings.Join(raw, ", "), Verdict: VerdictAmbiguous}}
+		return []Option{{Text: strings.Join(raw, ", "), Verdict: VerdictAmbiguous, NeedsCountry: true}}
 	}
 	opts = mergeCityRegion(mergeSites(opts))
 	out := make([]Option, len(opts))
@@ -343,13 +353,14 @@ const (
 )
 
 type part struct {
-	text    string
-	kind    partKind
-	head    headKind
-	country string // kindCountry, or a headForeign city's country
-	state   string // kindState: the USPS code
-	strong  bool   // kindState written by name, or read by Parse as the place's state
-	note    bool   // kindCountry read from a longer phrase: "Canada OK", "UK hours", "Mexico team"
+	text      string
+	kind      partKind
+	head      headKind
+	country   string // kindCountry, or a headForeign city's country
+	state     string // kindState: the USPS code
+	strong    bool   // kindState written by name, or read by Parse as the place's state
+	note      bool   // kindCountry read from a longer phrase: "Canada OK", "UK hours", "Mexico team"
+	colliding bool   // kindCountry resolved from a colliding state code or name ("Berlin, DE", "Tbilisi, Georgia")
 }
 
 // classifyPart reads one comma part of a place. In a place's first part a
@@ -744,9 +755,12 @@ func resolveCollisions(ps []part) {
 		}
 		for j := range ps {
 			// "Georgia (Country)": the board says which.
-			if j != i && (isCountryCity(ps[i].state, ps[i].text, ps[j].text) || ps[i].strong && NormArea(ps[j].text) == "country") {
-				ps[i].kind, ps[i].country, ps[i].state = kindCountry, c, ""
-				break
+			if j != i {
+				explicit := ps[i].strong && NormArea(ps[j].text) == "country"
+				if explicit || isCountryCity(ps[i].state, ps[i].text, ps[j].text) {
+					ps[i].kind, ps[i].country, ps[i].state, ps[i].colliding = kindCountry, c, "", !explicit
+					break
+				}
 			}
 		}
 	}
@@ -761,9 +775,10 @@ type optBuild struct {
 	headLike    bool // a state written by name that started the option stands for its city
 	states      []string
 	strongState bool // a state written by name after the option's city
-	us          bool
-	hasCountry  bool
-	country     string
+	us              bool
+	hasCountry      bool
+	explicitCountry bool // hasCountry with non-empty, non-colliding country
+	country         string
 	wide        bool
 	code        bool
 	negUS       bool
@@ -889,7 +904,7 @@ func isDigits(s string) bool {
 }
 
 func (o *optBuild) option() Option {
-	opt := Option{Text: strings.Join(o.texts, ", ")}
+	opt := Option{Text: strings.Join(o.texts, ", "), NeedsCountry: true}
 	switch {
 	case o.negUS:
 		opt.Verdict = VerdictNotUS
@@ -898,10 +913,16 @@ func (o *optBuild) option() Option {
 		if opt.Country == "" && o.head == headForeign {
 			opt.Country = o.headCountry // "Munich, Europe"
 		}
+		if o.explicitCountry {
+			opt.NeedsCountry = false
+		}
 	case o.us || len(o.states) > 0:
 		opt.Verdict, opt.Country = VerdictUS, "United States"
 		if len(o.states) > 0 {
 			opt.State = o.states[0]
+		}
+		if o.us || (o.strongState && len(o.states) > 0 && countryByName[o.states[0]] == nil) {
+			opt.NeedsCountry = false
 		}
 	case o.head == headUS && o.unqual:
 		opt.Verdict = VerdictAmbiguous

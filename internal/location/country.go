@@ -374,6 +374,7 @@ var foreignRegions = func() map[string]string {
 		"rio grande do sul")
 	add("Spain", "catalonia", "cataluña", "catalunya", "comunidad de madrid")
 	add("Netherlands", "north holland", "noord holland")
+	add("Pakistan", "sindh")
 	add("Philippines", "metro manila")
 	// "Paris, Île-de-France" is France: with a bare Paris ambiguous, its
 	// region has to say so.

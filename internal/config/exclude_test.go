@@ -337,9 +337,33 @@ func TestExcludeMatchListed(t *testing.T) {
 	exclLondonAndRemote := Exclude{
 		Locations: []string{"London", " Remote "},
 	}
+	exclCanada := Exclude{
+		Locations: []string{"Canada"},
+	}
+	exclCanadaAndRemote := Exclude{
+		Locations: []string{"Canada", " Remote "},
+	}
+	exclUS := Exclude{
+		Locations: []string{"United States"},
+	}
+	exclGeorgia := Exclude{
+		Locations: []string{"Georgia"},
+	}
+	exclDublin := Exclude{
+		Locations: []string{"Dublin"},
+	}
+	exclSmalltown := Exclude{
+		Locations: []string{"Smalltown"},
+	}
 
 	knownForeign := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "London"}
+	bareDublin := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Dublin"}
 	unrecognised := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Smalltown"}
+	mysoreIN := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Mysore, IN"}
+	madridMD := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Madrid, MD"}
+	tbilisiGA := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Tbilisi, Georgia"}
+	torontoOntario := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Toronto, Ontario"}
+	karachiSindh := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Karachi, Sindh"}
 	knownUS := posting.Posting{Title: "Software Engineer", Company: "Acme", Location: "Austin, TX"}
 	internForeign := posting.Posting{Title: "Software Engineer Intern", Company: "Acme", Location: "London"}
 	blockedCo := posting.Posting{Title: "Software Engineer", Company: "Blocked Co", Location: "London"}
@@ -366,35 +390,86 @@ func TestExcludeMatchListed(t *testing.T) {
 			"",
 		},
 
-		// MissingCountry alone (e.g. BambooHR with known on-site locationType).
-		"MissingCountry abstains on unrecognised city-only": {
+		// MissingCountry alone (e.g. BambooHR with known on-site locationType):
+		// abstains on country-dependent options (bare cities, 2-letter codes,
+		// colliding state/country names) under both locations and only_locations,
+		// while still dropping country-stable options.
+		"MissingCountry abstains on unrecognised Smalltown under only_locations": {
 			onlyUS, unrecognised, ListedLocationCaps{MissingCountry: true},
 			"",
 		},
-		"MissingCountry still drops known non-US city under only_locations": {
+		"MissingCountry abstains on unrecognised Smalltown under locations": {
+			exclSmalltown, unrecognised, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on bare London under only_locations": {
 			onlyUS, knownForeign, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on bare London under locations": {
+			exclLondon, knownForeign, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on bare Dublin under only_locations": {
+			onlyUS, bareDublin, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on bare Dublin under locations": {
+			exclDublin, bareDublin, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on Mysore IN under only_locations": {
+			Exclude{OnlyLocations: []string{"Canada"}}, mysoreIN, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on Mysore IN under locations": {
+			exclUS, mysoreIN, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on Madrid MD under only_locations": {
+			Exclude{OnlyLocations: []string{"Canada"}}, madridMD, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on Madrid MD under locations": {
+			exclUS, madridMD, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on Tbilisi Georgia under only_locations": {
+			onlyUS, tbilisiGA, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry abstains on Tbilisi Georgia under locations": {
+			exclGeorgia, tbilisiGA, ListedLocationCaps{MissingCountry: true},
+			"",
+		},
+		"MissingCountry drops Toronto Ontario under only_locations": {
+			onlyUS, torontoOntario, ListedLocationCaps{MissingCountry: true},
 			"location is outside only_locations",
 		},
-		"MissingCountry still drops known excluded city under locations": {
-			exclLondon, knownForeign, ListedLocationCaps{MissingCountry: true},
-			`location matches "London"`,
+		"MissingCountry drops Karachi Sindh under only_locations": {
+			onlyUS, karachiSindh, ListedLocationCaps{MissingCountry: true},
+			"location is outside only_locations",
+		},
+		"MissingCountry drops Toronto Ontario under locations": {
+			exclCanada, torontoOntario, ListedLocationCaps{MissingCountry: true},
+			`location matches "Canada"`,
 		},
 
 		// MayHaveExtraLocations abstains on all location rules.
 		"MayHaveExtraLocations abstains under only_locations": {
-			onlyUS, knownForeign, ListedLocationCaps{MayHaveExtraLocations: true},
+			onlyUS, torontoOntario, ListedLocationCaps{MayHaveExtraLocations: true},
 			"",
 		},
 		"MayHaveExtraLocations abstains under locations": {
-			exclLondon, knownForeign, ListedLocationCaps{MayHaveExtraLocations: true},
+			exclCanada, torontoOntario, ListedLocationCaps{MayHaveExtraLocations: true},
 			"",
 		},
 		"MayHaveExtraLocations abstains even when remote is excluded": {
-			exclLondonAndRemote, knownForeign, ListedLocationCaps{MayHaveExtraLocations: true},
+			exclCanadaAndRemote, torontoOntario, ListedLocationCaps{MayHaveExtraLocations: true},
 			"",
 		},
 		"MayHaveExtraLocations abstains under only_locations + excluded remote": {
-			onlyUSNoRemote, knownForeign, ListedLocationCaps{MayHaveExtraLocations: true},
+			onlyUSNoRemote, torontoOntario, ListedLocationCaps{MayHaveExtraLocations: true},
 			"",
 		},
 
@@ -423,12 +498,16 @@ func TestExcludeMatchListed(t *testing.T) {
 			onlyUSNoRemote, unrecognised, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
 			"",
 		},
-		"MissingCountry+MayBeRemote drops known foreign when remote excluded": {
+		"MissingCountry+MayBeRemote abstains on bare London even when remote excluded": {
 			onlyUSNoRemote, knownForeign, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
+			"",
+		},
+		"MissingCountry+MayBeRemote drops Toronto Ontario when remote excluded": {
+			onlyUSNoRemote, torontoOntario, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
 			"location is outside only_locations",
 		},
-		"MissingCountry+MayBeRemote abstains on known foreign when remote allowed": {
-			onlyUS, knownForeign, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
+		"MissingCountry+MayBeRemote abstains on Toronto Ontario when remote allowed": {
+			onlyUS, torontoOntario, ListedLocationCaps{MissingCountry: true, MayBeRemote: true},
 			"",
 		},
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -305,6 +306,10 @@ func TestListedDropsRecordedTellsRecWhatItDropsAndJudgesAsListedDropsDoes(t *tes
 }
 
 func TestListedDropsForPreservesAuditRulesAndPostDetailMatch(t *testing.T) {
+	excl := config.Exclude{
+		Titles:        []string{"intern"},
+		OnlyLocations: []string{"United States"},
+	}
 	pol := DropPolicy{
 		Rules: []DropRule{{Slot: "seniority", Values: []string{"director"}}},
 		ReadTitle: func(title string) []TitleReading {
@@ -313,54 +318,41 @@ func TestListedDropsForPreservesAuditRulesAndPostDetailMatch(t *testing.T) {
 			}
 			return nil
 		},
-		Exclude: func(p posting.Posting) (string, bool) {
-			if p.Location == "Smalltown" {
-				return "location is outside only_locations (" + LocationUnrecognisedMark + ")", true
-			}
-			if p.Location == "London" {
-				return "location is outside only_locations", true
-			}
-			return "", false
-		},
+		Exclude: excl.Match,
 		ExcludeListed: func(p posting.Posting, caps ListedLocationCaps) (string, bool) {
-			if strings.Contains(strings.ToLower(p.Title), "intern") {
-				return `title matches "intern"`, true
-			}
-			if caps.MayHaveExtraLocations || caps.MayBeRemote {
-				return "", false
-			}
-			if p.Location == "Smalltown" {
-				if caps.MissingCountry {
-					return "", false
-				}
-				return "location is outside only_locations (" + LocationUnrecognisedMark + ")", true
-			}
-			if p.Location == "London" {
-				return "location is outside only_locations", true
-			}
-			return "", false
+			return excl.MatchListed(p, config.ListedLocationCaps{
+				MissingCountry:        caps.MissingCountry,
+				MayHaveExtraLocations: caps.MayHaveExtraLocations,
+				MayBeRemote:           caps.MayBeRemote,
+			})
 		},
 	}
 
 	recorded := map[string]string{}
 	rec := func(p posting.Posting, rule string) { recorded[p.Title+"|"+p.Location] = rule }
 
-	// MissingCountry abstains on Smalltown, drops London and records exclude_location.
+	// MissingCountry abstains on country-dependent locations (Smalltown, London,
+	// Mysore IN, Madrid MD) and drops country-stable ones (Toronto Ontario,
+	// Karachi Sindh) with exclude_location.
 	missingCountry := pol.ListedDropsFor(ListedLocationCaps{MissingCountry: true}, rec)
-	if missingCountry(posting.Posting{Title: "Engineer", Location: "Smalltown"}) {
-		t.Error("MissingCountry must abstain on unrecognised Smalltown")
+	for _, loc := range []string{"Smalltown", "London", "Mysore, IN", "Madrid, MD"} {
+		if missingCountry(posting.Posting{Title: "Engineer", Location: loc}) {
+			t.Errorf("MissingCountry must abstain on country-dependent %q", loc)
+		}
 	}
-	if !missingCountry(posting.Posting{Title: "Engineer", Location: "London"}) {
-		t.Error("MissingCountry must drop known foreign London")
-	}
-	if got := recorded["Engineer|London"]; got != "exclude_location" {
-		t.Errorf("rule for London = %q, want exclude_location", got)
+	for _, loc := range []string{"Toronto, Ontario", "Karachi, Sindh"} {
+		if !missingCountry(posting.Posting{Title: "Engineer", Location: loc}) {
+			t.Errorf("MissingCountry must drop country-stable %q", loc)
+		}
+		if got := recorded["Engineer|"+loc]; got != "exclude_location" {
+			t.Errorf("rule for %q = %q, want exclude_location", loc, got)
+		}
 	}
 
-	// MayHaveExtraLocations abstains on London, but still drops title exclusions and ReadTitle.
+	// MayHaveExtraLocations abstains on Toronto, Ontario, but still drops title exclusions and ReadTitle.
 	multiLoc := pol.ListedDropsFor(ListedLocationCaps{MayHaveExtraLocations: true, MayBeRemote: true}, rec)
-	if multiLoc(posting.Posting{Title: "Engineer", Location: "London"}) {
-		t.Error("MayHaveExtraLocations must abstain on London")
+	if multiLoc(posting.Posting{Title: "Engineer", Location: "Toronto, Ontario"}) {
+		t.Error("MayHaveExtraLocations must abstain on Toronto, Ontario")
 	}
 	if !multiLoc(posting.Posting{Title: "Software Intern", Location: "London"}) {
 		t.Error("MayHaveExtraLocations must still drop excluded title")
