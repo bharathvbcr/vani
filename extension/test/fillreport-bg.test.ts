@@ -15,6 +15,7 @@ let local: Record<string, unknown> = {};
 let nativeSent: Array<Record<string, unknown>> = [];
 let tabsById: Array<{ id: number; url?: string }> = [];
 let disabledHosts: string[] = [];
+let bankAnswers: Record<string, unknown> = {};
 let reportReply: () => unknown = () => ({ ok: true });
 let contactsReply: (req: { op?: string; key?: string }) => unknown = () => ({ code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: false });
 let tabReply: (tabId: number, frameId: number) => unknown = () => undefined;
@@ -26,7 +27,7 @@ let session: Record<string, unknown> = { "vani.similarCache": [["stale", { reply
 function host(m: Record<string, unknown>): unknown {
   switch (m.op) {
     case "ping": return { ok: true, protocol: 1, rev: 1 };
-    case "get": return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts } } };
+    case "get": return { rev: 1, bank: { version: 1, answers: bankAnswers, settings: { captureSelfId: false, disabledHosts } } };
     case "contacts": return contactsReply((m.request ?? {}) as { op?: string; key?: string });
     case "fillReport": return reportReply();
     case "similar": return similarReply();
@@ -169,7 +170,21 @@ describe("fillReport message", () => {
     expect(reports()).toHaveLength(0);
   });
 
-  test("redacts Jarvis contact values (including city and country) from row labels and error messages even when the page fetched no contacts", async () => {
+  test("redacts Jarvis contact values (including city and country) from row labels, attributes, and error summaries, plus saved answers in error messages", async () => {
+    bankAnswers = {
+      work_auth_note: {
+        key: "work_auth_note",
+        labels: ["Work authorization details"],
+        kind: "text",
+        value: ["Zqvisaapprovaltoken"],
+        sensitivity: "standard",
+        signatures: [],
+        uses: 1,
+        fills: 1,
+        updatedAt: "",
+        review: false,
+      },
+    };
     const jarvisValues: Record<string, string> = {
       given_name: "Zqjarvisgiven",
       family_name: "Zqjarvisfamily",
@@ -186,28 +201,36 @@ describe("fillReport message", () => {
       rows: [{
         reason: "no_match", kind: "text", widget: "native", cls: "standard",
         label: "Bio for Zqjarvisgiven Zqjarvisfamily (zqjarvishandle) in Zqjarviscity, Zqjarviscountry",
-        name: "field_zqjarvishandle", automationId: "id_Zqjarviscity", autocomplete: "", required: false, options: 0,
+        name: "field_zqjarvishandle", automationId: "id_Zqjarviscity", autocomplete: "section-Zqjarvisfamily", required: false, options: 0,
       }],
       error: {
-        name: "TypeError",
-        message: "Failed writing Zqjarvisgiven at Zqjarviscity, Zqjarviscountry",
+        name: "ZqjarvisgivenError",
+        message: "Failed writing Zqjarvisgiven at Zqjarviscity, Zqjarviscountry with Zqvisaapprovaltoken",
         at: ["content.js:12:4"],
       },
     };
-    expect(await ask({ type: "fillReport", report: leakyReport }, top)).toEqual({ ok: true });
-    await until(() => reports().length === 1);
-    expect(reports()).toHaveLength(1);
-    const sent = reports()[0]!.report as FillReport;
-    const wire = JSON.stringify(sent);
-    expect(wire).not.toContain("Zqjarvisgiven");
-    expect(wire).not.toContain("Zqjarvisfamily");
-    expect(wire).not.toContain("zqjarvishandle");
-    expect(wire).not.toContain("Zqjarviscity");
-    expect(wire).not.toContain("Zqjarviscountry");
-    expect(sent.rows[0]!.label).toContain("[you]");
-    expect(sent.rows[0]!.name).toBe("");
-    expect(sent.rows[0]!.automationId).toBe("");
-    expect(sent.error?.message).toContain("[you]");
+    try {
+      expect(await ask({ type: "fillReport", report: leakyReport }, top)).toEqual({ ok: true });
+      await until(() => reports().length === 1);
+      expect(reports()).toHaveLength(1);
+      const sent = reports()[0]!.report as FillReport;
+      const wire = JSON.stringify(sent);
+      expect(wire).not.toContain("Zqjarvisgiven");
+      expect(wire).not.toContain("Zqjarvisfamily");
+      expect(wire).not.toContain("zqjarvishandle");
+      expect(wire).not.toContain("Zqjarviscity");
+      expect(wire).not.toContain("Zqjarviscountry");
+      expect(wire).not.toContain("Zqvisaapprovaltoken");
+      expect(sent.rows[0]!.label).toContain("[you]");
+      expect(sent.rows[0]!.name).toBe("");
+      expect(sent.rows[0]!.automationId).toBe("");
+      expect(sent.rows[0]!.autocomplete).toBe("");
+      expect(sent.error?.name).toBe("Error");
+      expect(sent.error?.message).toContain("[you]");
+      expect(sent.error?.message).toContain("[value]");
+    } finally {
+      bankAnswers = {};
+    }
   });
 
   test("drops the fill report silently (still returning ok) when Jarvis is configured and unreadable", async () => {

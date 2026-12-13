@@ -9,6 +9,7 @@ import {
   MAX_PERSONAL,
   MAX_PERSONAL_CHARS,
   MIN_PERSONAL_CHARS,
+  bankAnswerValues,
   personalValues,
   scrubFillReport,
   scrubPersonal,
@@ -26,7 +27,7 @@ import {
 import type { RoundStats } from "./rounds";
 import type { Bank, FieldInfo, MatchVia } from "./types";
 
-export { personalValues, scrubFillReport, scrubPersonal };
+export { bankAnswerValues, personalValues, scrubFillReport, scrubPersonal };
 
 /** A label is clipped to this before scrubbing, so a huge one costs a bounded scan. */
 const SCRUB_INPUT = 2000;
@@ -42,19 +43,6 @@ export function detailOf(text: string | undefined): Detail | undefined {
   if (text === NO_TEXT) return "no_text";
   if (text === PAGE_REFUSED_FILE || text === PAGE_REFUSED_COVER) return "page_refused";
   return undefined;
-}
-
-/** Every value of every saved answer, as strings, for scrubbing what a thrown error says: at most MAX_ANSWER_VALUES, no bank gives none. */
-export function bankAnswerValues(bank: Bank | null): string[] {
-  const out: string[] = [];
-  if (!bank) return out;
-  for (const a of Object.values(bank.answers)) {
-    if (!Array.isArray(a?.value)) continue;
-    for (const v of a.value) {
-      if (typeof v === "string" && out.length < MAX_ANSWER_VALUES) out.push(v);
-    }
-  }
-  return out;
 }
 
 export interface RowExtra { label?: string; via?: MatchVia; score?: number; detail?: string; /** A Detail already named by the driver (a Workday prompt's), which the free text cannot be matched to. */ code?: Detail; /** How many options a combobox showed while it was filled (the page had none to scan). */ options?: number; round?: number; ms?: number }

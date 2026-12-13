@@ -80,10 +80,24 @@ export function personalValues(input: { bank: Bank | null; contacts: readonly st
   return out;
 }
 
+/** Every value of every saved answer, as strings, for scrubbing what a thrown error says: at most MAX_ANSWER_VALUES, no bank gives none. */
+export function bankAnswerValues(bank: Bank | null): string[] {
+  const out: string[] = [];
+  if (!bank) return out;
+  for (const a of Object.values(bank.answers)) {
+    if (!Array.isArray(a?.value)) continue;
+    for (const v of a.value) {
+      if (typeof v === "string" && out.length < MAX_ANSWER_VALUES) out.push(v);
+    }
+  }
+  return out;
+}
+
 /**
  * Trust-boundary scrubber for a validated FillReport before it is logged by the background worker.
  * Redacts bank contact basics and all Jarvis contact values (including city and country) from row
- * labels, attributes, and error messages, even when the page fetched no contacts during Fill.
+ * labels, attributes (name, automationId, autocomplete), and error summaries, plus all saved bank
+ * answer values from error messages, even when the page fetched no contacts during Fill.
  */
 export function scrubFillReport(
   report: FillReport,
@@ -92,9 +106,10 @@ export function scrubFillReport(
 ): FillReport {
   const personal = personalValues({ bank, contacts: Object.values(contacts) });
   const idents = bankIdentifyingWords(bank, contacts, { includeCity: true, includeCountry: true });
-  if (personal.length === 0 && idents.length === 0) return report;
+  const answers = report.error ? bankAnswerValues(bank) : [];
+  if (personal.length === 0 && idents.length === 0 && answers.length === 0) return report;
 
-  const rows = report.rows.map(row => {
+  const rows = (personal.length === 0 && idents.length === 0) ? report.rows : report.rows.map(row => {
     const scrubbedLabel = row.label === ""
       ? ""
       : cleanText(scrubPersonal(row.label, personal), MAX_LABEL);
@@ -105,15 +120,25 @@ export function scrubFillReport(
     const automationId = row.automationId !== "" && (holdsIdentifying(row.automationId, idents) || holdsIdentifying(camelWords(row.automationId), idents))
       ? ""
       : row.automationId;
-    if (label === row.label && name === row.name && automationId === row.automationId) return row;
-    return { ...row, label, name, automationId };
+    const autocomplete = row.autocomplete !== "" && (holdsIdentifying(row.autocomplete, idents) || holdsIdentifying(camelWords(row.autocomplete), idents))
+      ? ""
+      : row.autocomplete;
+    if (label === row.label && name === row.name && automationId === row.automationId && autocomplete === row.autocomplete) return row;
+    return { ...row, label, name, automationId, autocomplete };
   });
 
   let error = report.error;
   if (error) {
-    const scrubbedMsg = cleanText(scrubPersonal(error.message, personal), MAX_MESSAGE);
+    const name = (holdsIdentifying(error.name, idents) || holdsIdentifying(camelWords(error.name), idents))
+      ? "Error"
+      : error.name;
+    const scrubbedPersonal = scrubPersonal(error.message, personal);
+    const scrubbedAnswers = answers.length > 0
+      ? scrubValues(scrubbedPersonal, answers, "[value]", MAX_ANSWER_VALUES)
+      : scrubbedPersonal;
+    const scrubbedMsg = cleanText(scrubbedAnswers, MAX_MESSAGE);
     const message = scrubbedMsg !== "" && holdsIdentifying(scrubbedMsg, idents) ? "[you]" : scrubbedMsg;
-    if (message !== error.message) error = { ...error, message };
+    if (name !== error.name || message !== error.message) error = { ...error, name, message };
   }
 
   return {
