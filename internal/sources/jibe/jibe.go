@@ -133,9 +133,25 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, fmt.Errorf("jibe %q: %w", b.Token, err)
 	}
 	queries := plan(b)
-	l := &lister{s: s, host: host, client: client, b: b, seen: s.now(), have: map[string]bool{},
+	bad := srcutil.NewRows(ctx, b, 0)
+	l := &lister{s: s, host: host, client: client, b: b, seen: s.now(),
 		pace: srcutil.Pacer{Every: crawlDelay, Budget: paceBudget, Sleep: s.wait},
-		bad:  srcutil.NewRows(ctx, b, 0)}
+		bad:  bad,
+		tracker: srcutil.PageTracker[row]{
+			Key: func(r row) string {
+				if r.Data == nil {
+					return ""
+				}
+				id := strings.TrimSpace(r.Data.ReqID)
+				if !idRE.MatchString(id) {
+					return ""
+				}
+				// The key lowercases the id, so ids differing only in case are one
+				// posting.
+				return strings.ToLower(id)
+			},
+			Rows: bad,
+		}}
 	for _, q := range queries {
 		if err := l.run(ctx, q); err != nil {
 			return nil, fmt.Errorf("jibe %q: %s: %w", b.Token, q, err)
@@ -188,15 +204,15 @@ func plan(b sources.Board) []query {
 
 // lister accumulates one board's postings across its queries.
 type lister struct {
-	s      *source
-	host   string
-	client string
-	b      sources.Board
-	seen   time.Time
-	have   map[string]bool
-	out    []posting.Posting
-	pace   srcutil.Pacer // spaces every request of the board
-	bad    *srcutil.Rows // rows that could not be read, skipped and counted
+	s       *source
+	host    string
+	client  string
+	b       sources.Board
+	seen    time.Time
+	out     []posting.Posting
+	pace    srcutil.Pacer // spaces every request of the board
+	bad     *srcutil.Rows // rows that could not be read, skipped and counted
+	tracker srcutil.PageTracker[row]
 }
 
 func (l *lister) get(ctx context.Context, q query, page int) (listing, error) {
@@ -227,7 +243,7 @@ func (l *lister) get(ctx context.Context, q query, page int) (listing, error) {
 
 // run pages one query to its total; a total over the cap fails first.
 func (l *lister) run(ctx context.Context, q query) error {
-	read := map[string]bool{}
+	l.tracker.NewTerm()
 	readCount := 0
 	total := -1
 	for page := 1; page <= maxPages; page++ {
@@ -247,37 +263,24 @@ func (l *lister) run(ctx context.Context, q query) error {
 				return fmt.Errorf("%w; use a narrower search or the location filter", err)
 			}
 		}
-		added := 0
-		for i, dr := range ls.Jobs {
-			if dr.Err != nil {
-				readCount++
-				added++
-				l.bad.Add(1)
-				if ferr := l.bad.Bad(dr.Err); ferr != nil {
-					return fmt.Errorf("page %d row %d: %w", page, i, ferr)
-				}
-				continue
+		res, err := l.tracker.Page(ls.Jobs)
+		if err != nil {
+			var re *srcutil.RowError
+			if errors.As(err, &re) {
+				return fmt.Errorf("page %d row %d: %w", page, re.Index, re.Err)
 			}
-			r := dr.Value
+			return err
+		}
+		readCount += res.Added
+		added := res.Added
+		for _, pr := range res.Rows {
+			r := pr.Value
 			if r.Data == nil {
-				return fmt.Errorf("%w: page %d row %d has no data", ErrShape, page, i)
+				return fmt.Errorf("%w: page %d row %d has no data", ErrShape, page, pr.Index)
 			}
 			id := strings.TrimSpace(r.Data.ReqID)
 			if !idRE.MatchString(id) {
 				return fmt.Errorf("%w: req_id %q", ErrShape, r.Data.ReqID)
-			}
-			// The key lowercases the id, so ids differing only in case are one
-			// posting.
-			lid := strings.ToLower(id)
-			if read[lid] {
-				continue
-			}
-			read[lid] = true
-			readCount++
-			added++
-			l.bad.Add(1)
-			if l.have[lid] {
-				continue // already listed by an earlier query
 			}
 			p, err := l.posting(*r.Data, id)
 			if err != nil {
@@ -286,7 +289,6 @@ func (l *lister) run(ctx context.Context, q query) error {
 				}
 				continue
 			}
-			l.have[lid] = true
 			l.out = append(l.out, p)
 			if err := srcutil.CheckCount(len(l.out)); err != nil {
 				return fmt.Errorf("%w: the board's queries together list more; narrow them", err)

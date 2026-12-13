@@ -196,21 +196,26 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	keys := map[posting.Key]bool{}
 	short := 0
 	rows := srcutil.NewRows(ctx, b, 0)
+	tracker := srcutil.PageTracker[job]{
+		Key: func(j job) string {
+			guid := strings.TrimSpace(j.GUID)
+			if !guidRE.MatchString(guid) {
+				return ""
+			}
+			return guid
+		},
+		Rows: rows,
+		WrapDecodeErr: func(_ int, err error) error {
+			return sec.Scrub(err)
+		},
+	}
 	for _, term := range terms {
-		jobs, missed, err := s.search(ctx, doer, pace, term, b.Filters, limit)
+		jobs, missed, err := s.search(ctx, doer, pace, term, b.Filters, limit, &tracker)
 		if err != nil {
 			return nil, sec.Scrub(fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, explainErr(err, authed)))
 		}
 		short += missed
-		rows.Add(len(jobs))
-		for _, r := range jobs {
-			if r.Err != nil {
-				if ferr := rows.Bad(r.Err); ferr != nil {
-					return nil, fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, ferr)
-				}
-				continue
-			}
-			j := r.Value
+		for _, j := range jobs {
 			p, keep, err := j.posting(b, seen)
 			if err != nil {
 				if ferr := rows.Bad(sec.Scrub(err)); ferr != nil {
@@ -317,9 +322,9 @@ func pageURL(term string, filters map[string][]string, page int) string {
 // judged on their union by List. Page 1's totalCount is a floor on the walk,
 // and zero-growth or empty final pages within ApproxShortfall finish cleanly
 // without triggering ErrShape, returning the tolerated shortfall count.
-func (s *source) search(ctx context.Context, d egress.Doer, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]srcutil.DecodedRow[job], int, error) {
-	var out []srcutil.DecodedRow[job]
-	ids := map[string]bool{}
+func (s *source) search(ctx context.Context, d egress.Doer, pace *srcutil.Pacer, term string, filters map[string][]string, limit int, tracker *srcutil.PageTracker[job]) ([]job, int, error) {
+	tracker.NewTerm()
+	var out []job
 	pager := srcutil.ApproxPager{Limit: limit}
 	maxPages := limit/pageSize + 2
 	for page := 1; page <= maxPages; page++ {
@@ -338,25 +343,18 @@ func (s *source) search(ctx context.Context, d egress.Doer, pace *srcutil.Pacer,
 			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the country, seniority and employment_type filters",
 				srcutil.ErrTooManyPostings, total, limit)
 		}
-		added := 0
-		for _, j := range resp.Jobs {
-			if j.Err == nil {
-				guid := strings.TrimSpace(j.Value.GUID)
-				if guidRE.MatchString(guid) {
-					if ids[guid] {
-						continue // paging shifted under a changing listing
-					}
-					ids[guid] = true
-				}
-			}
-			out = append(out, j)
-			added++
+		res, err := tracker.Page(resp.Jobs)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, pr := range res.Rows {
+			out = append(out, pr.Value)
 		}
 		dec, err := pager.Step(srcutil.PageStep{
 			Page:    page,
 			Total:   total,
 			RawRows: len(resp.Jobs),
-			Added:   added,
+			Added:   res.Added,
 		})
 		if err != nil {
 			if errors.Is(err, srcutil.ErrTooManyPostings) {

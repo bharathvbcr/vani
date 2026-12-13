@@ -2,15 +2,21 @@ package srcutil
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 )
 
 // DecodedRow is one element of a DecodedSlice: Value when the element decoded
 // into T, or Err when it was not a JSON object or failed to unmarshal into T.
+// Fingerprint is a canonical SHA-256 hex digest populated for every failed row
+// (Err != nil) so malformed objects and non-objects have a stable identity
+// without retaining untrusted payload text.
 type DecodedRow[T any] struct {
-	Value T
-	Err   error
+	Value       T
+	Err         error
+	Fingerprint string
 }
 
 // DecodedSlice is a JSON array whose elements are decoded one at a time so a
@@ -49,15 +55,36 @@ func (s *DecodedSlice[T]) UnmarshalJSON(data []byte) error {
 		elem := bytes.TrimSpace(raws[i])
 		if len(elem) == 0 || elem[0] != '{' {
 			out[i].Err = errRowNotObject
+			out[i].Fingerprint = canonicalFingerprint(elem)
 			continue
 		}
 		if err := json.Unmarshal(elem, &out[i].Value); err != nil {
 			out[i].Err = err
+			out[i].Fingerprint = canonicalFingerprint(elem)
 		}
 	}
 	if capped {
 		out[MaxPostings].Err = ErrTooManyPostings
+		out[MaxPostings].Fingerprint = canonicalFingerprint([]byte(ErrTooManyPostings.Error()))
 	}
 	*s = out
 	return nil
+}
+
+// canonicalFingerprint returns a SHA-256 hex digest of the canonical JSON
+// encoding of raw (object keys sorted, insignificant whitespace stripped,
+// numbers preserved via json.Number). Falls back to hashing trimmed raw bytes
+// if raw cannot be decoded as generic JSON.
+func canonicalFingerprint(raw []byte) string {
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err == nil {
+		if canon, err := json.Marshal(v); err == nil {
+			sum := sha256.Sum256(canon)
+			return hex.EncodeToString(sum[:])
+		}
+	}
+	sum := sha256.Sum256(bytes.TrimSpace(raw))
+	return hex.EncodeToString(sum[:])
 }

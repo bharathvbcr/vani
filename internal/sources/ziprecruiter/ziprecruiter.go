@@ -316,48 +316,40 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 
 	st := Stats{Windowed: true}
-	var listed []srcutil.DecodedRow[row]
-	have := map[string]bool{}
+	rows := srcutil.NewRows(ctx, b, 0)
+	tracker := srcutil.PageTracker[row]{
+		Key: func(r row) string {
+			return strings.TrimSpace(r.ListingKey)
+		},
+		Rows: rows,
+		WrapDecodeErr: func(_ int, err error) error {
+			return fmt.Errorf("%w: %w", ErrShape, err)
+		},
+	}
+	var listed []row
 	for _, term := range terms {
-		got, total, err := search(ctx, c, pace, q, term, &st.Requests)
+		got, total, err := search(ctx, c, pace, q, term, &st.Requests, &tracker)
 		if err != nil {
 			return nil, fmt.Errorf("ziprecruiter %q: search %q: %w", b.Token, term, err)
 		}
 		st.Matched += total
-		for _, r := range got {
-			if r.Err == nil {
-				if k := strings.TrimSpace(r.Value.ListingKey); k != "" {
-					if have[k] {
-						continue // another term served it
-					}
-					have[k] = true
-				}
-			}
-			listed = append(listed, r)
-		}
-		if len(listed) > MaxPostings {
+		listed = append(listed, got...)
+		if tracker.BoardTotal() > MaxPostings {
 			return nil, fmt.Errorf("ziprecruiter %q: %w: the board's searches together list more than %d postings",
 				b.Token, srcutil.ErrTooManyPostings, MaxPostings)
 		}
 	}
-	st.Listed = len(listed)
+	st.Listed = tracker.BoardTotal()
 	if s.report != nil {
 		defer func() { s.report(b, st) }()
 	}
 
 	seen := s.now()
 	currency := currencyOf(q.country)
-	rows := srcutil.NewRows(ctx, b, len(listed))
 	keys := map[posting.Key]bool{}
 	out := make([]posting.Posting, 0, len(listed))
-	for _, dr := range listed {
-		if dr.Err != nil {
-			if ferr := rows.Bad(fmt.Errorf("%w: %w", ErrShape, dr.Err)); ferr != nil {
-				return nil, fmt.Errorf("ziprecruiter %q: %w", b.Token, ferr)
-			}
-			continue
-		}
-		p, err := dr.Value.posting(b, currency, seen)
+	for _, r := range listed {
+		p, err := r.posting(b, currency, seen)
 		if errors.Is(err, errNoCompany) {
 			st.NoCompany++
 			continue
@@ -385,9 +377,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // short page, or one that repeats rows already read, which is how an offset
 // past the window answers), or NO_RESULTS. total is the first call's
 // meta.total. requests counts the calls made.
-func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query, term string, requests *int) ([]srcutil.DecodedRow[row], int, error) {
-	var out []srcutil.DecodedRow[row]
-	seen := map[string]bool{}
+func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query, term string, requests *int, tracker *srcutil.PageTracker[row]) ([]row, int, error) {
+	tracker.NewTerm()
+	var out []row
 	total := 0
 	for offset := 0; offset <= MaxOffset; offset += PageSize {
 		if err := pace.Wait(ctx); err != nil {
@@ -408,21 +400,14 @@ func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query
 		if end {
 			break
 		}
-		added := 0
-		for _, r := range rep.Results {
-			if r.Err == nil {
-				k := strings.TrimSpace(r.Value.ListingKey)
-				if k != "" && seen[k] {
-					continue // paging shifted, or an offset past the window
-				}
-				if k != "" {
-					seen[k] = true
-				}
-			}
-			out = append(out, r)
-			added++
+		res, err := tracker.Page(rep.Results)
+		if err != nil {
+			return nil, 0, err
 		}
-		if added < PageSize {
+		for _, pr := range res.Rows {
+			out = append(out, pr.Value)
+		}
+		if res.Added < PageSize {
 			break
 		}
 	}

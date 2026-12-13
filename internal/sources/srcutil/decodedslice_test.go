@@ -167,4 +167,62 @@ func TestDecodedSliceCapsDecodingAtMaxPostings(t *testing.T) {
 	if !errors.Is(s[MaxPostings].Err, ErrTooManyPostings) {
 		t.Fatalf("sentinel row err = %v, want ErrTooManyPostings", s[MaxPostings].Err)
 	}
+	if s[MaxPostings].Fingerprint == "" {
+		t.Fatalf("sentinel row fingerprint is empty")
+	}
+}
+
+func TestDecodedSliceCanonicalFingerprints(t *testing.T) {
+	raw := `[
+		{"id":"ok1","count":1},
+		{"id":"bad1","count":"oops"},
+		{ "count" : "oops" , "id" : "bad1" },
+		{"id":"bad2","count":"oops"},
+		null,
+		null,
+		"secret-payload-value",
+		[1, 2, 3],
+		[1,2,3]
+	]`
+	var s DecodedSlice[sampleRow]
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if s[0].Fingerprint != "" {
+		t.Errorf("valid row should not have fingerprint, got %q", s[0].Fingerprint)
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i].Err == nil {
+			t.Fatalf("row %d: expected error", i)
+		}
+		if len(s[i].Fingerprint) != 64 {
+			t.Errorf("row %d: fingerprint len = %d (%q), want 64-char sha256 hex", i, len(s[i].Fingerprint), s[i].Fingerprint)
+		}
+		if strings.Contains(s[i].Fingerprint, "secret-payload") {
+			t.Errorf("row %d: fingerprint leaked payload: %q", i, s[i].Fingerprint)
+		}
+	}
+	// Reordered keys and different whitespace produce identical fingerprints.
+	if s[1].Fingerprint != s[2].Fingerprint {
+		t.Errorf("reordered object fingerprints differ: %q vs %q", s[1].Fingerprint, s[2].Fingerprint)
+	}
+	// Partially decoded ID is still populated on the mistyped object.
+	if s[1].Value.ID != "bad1" || s[2].Value.ID != "bad1" {
+		t.Errorf("partially decoded IDs = %q, %q; want bad1", s[1].Value.ID, s[2].Value.ID)
+	}
+	// Distinct malformed objects produce distinct fingerprints.
+	if s[1].Fingerprint == s[3].Fingerprint {
+		t.Errorf("distinct malformed objects collided: %q", s[1].Fingerprint)
+	}
+	// Identical non-objects produce identical fingerprints.
+	if s[4].Fingerprint != s[5].Fingerprint {
+		t.Errorf("null fingerprints differ: %q vs %q", s[4].Fingerprint, s[5].Fingerprint)
+	}
+	if s[7].Fingerprint != s[8].Fingerprint {
+		t.Errorf("array whitespace fingerprints differ: %q vs %q", s[7].Fingerprint, s[8].Fingerprint)
+	}
+	// Different non-objects produce distinct fingerprints.
+	if s[4].Fingerprint == s[6].Fingerprint || s[6].Fingerprint == s[7].Fingerprint {
+		t.Errorf("distinct non-objects collided: null=%q str=%q arr=%q", s[4].Fingerprint, s[6].Fingerprint, s[7].Fingerprint)
+	}
 }

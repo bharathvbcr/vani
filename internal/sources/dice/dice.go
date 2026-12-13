@@ -385,11 +385,25 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
 	st := Stats{Windowed: q.windowed}
+	ctx = srcutil.EnsureBadRowCoordinator(ctx)
 	bad := srcutil.NewRows(ctx, b, 0)
+	tracker := srcutil.PageTracker[jobRow]{
+		Key: func(j jobRow) string {
+			guid := strings.ToLower(strings.TrimSpace(j.GUID))
+			if !guidRE.MatchString(guid) {
+				return ""
+			}
+			return guid
+		},
+		Rows: bad,
+		WrapDecodeErr: func(i int, err error) error {
+			return fmt.Errorf("row %d: %w", i, err)
+		},
+	}
 	var rows []listed
 	have := map[string]bool{}
 	for _, term := range terms {
-		got, err := s.search(ctx, c, pace, b, term, q, limit, bad, &st)
+		got, err := s.search(ctx, c, pace, b, term, q, limit, bad, &tracker, &st)
 		if err != nil {
 			return nil, fmt.Errorf("dice %q: search %q: %w", b.Token, term, err)
 		}
@@ -425,9 +439,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // fails the term before any further page. Rows shifted onto a page already read
 // are dropped as repeats. A row that cannot become a posting goes to bad
 // (srcutil.Rows).
-func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, term string, q query, limit int, bad *srcutil.Rows, st *Stats) ([]listed, error) {
+func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, term string, q query, limit int, bad *srcutil.Rows, tracker *srcutil.PageTracker[jobRow], st *Stats) ([]listed, error) {
+	tracker.NewTerm()
 	var out []listed
-	have := map[string]bool{}
 	read, repeated, tolerated, counted := 0, 0, 0, 0
 	// The diagnostics (Stats.Read and the rest) are recorded however the walk
 	// ends and steer nothing in it.
@@ -469,28 +483,14 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 			return nil, fmt.Errorf("%w: search matches %d postings, over the %d limit; narrow it with location, workplace_type or posted_within_days",
 				srcutil.ErrTooManyPostings, total, limit)
 		}
-		bad.Add(len(res.Data))
-		added := 0
-		for i, dr := range res.Data {
-			if dr.Err != nil {
-				read++
-				added++
-				if ferr := bad.Bad(fmt.Errorf("row %d: %w", i, dr.Err)); ferr != nil {
-					return nil, ferr
-				}
-				continue
-			}
-			j := dr.Value
-			guid := strings.ToLower(strings.TrimSpace(j.GUID))
-			if guidRE.MatchString(guid) {
-				if have[guid] {
-					repeated++
-					continue // paging shifted under a changing listing
-				}
-				have[guid] = true
-			}
-			read++
-			added++
+		pr, err := tracker.Page(res.Data)
+		if err != nil {
+			return nil, err
+		}
+		repeated += pr.Repeated
+		read += pr.Added
+		for _, row := range pr.Rows {
+			j := row.Value
 			r, err := j.check(b)
 			if err != nil {
 				if ferr := bad.Bad(fmt.Errorf("job %q: %w", mcphttp.Clean(j.GUID), err)); ferr != nil {
@@ -505,7 +505,7 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 			Total:      total,
 			TotalPages: pages,
 			RawRows:    len(res.Data),
-			Added:      added,
+			Added:      pr.Added,
 		})
 		counted = pager.Target()
 		if err != nil {

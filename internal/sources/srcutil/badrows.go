@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
+	"sync"
 
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
@@ -65,75 +65,169 @@ func WithBadRowSink(ctx context.Context, sink BadRowSink) context.Context {
 	return context.WithValue(ctx, badRowsKey{}, sink)
 }
 
-// Rows tracks the rows one listing skipped. It belongs to one List call and is
-// not safe for concurrent use.
+// Rows tracks the rows one listing stage skipped. It belongs to one stage of a
+// List call and is not safe for concurrent use on its own, though multiple
+// stages share a thread-safe listingCoordinator through ctx.
 type Rows struct {
-	sink    BadRowSink
-	count   *listingCounter // the listing's counter (CountBadRows), or nil
-	b       sources.Board
-	total   int
-	prior   int // rows an earlier stage of this listing skipped; counted against the bound, not reported
-	skipped int
-	held    int
-	first   string
+	sink       BadRowSink
+	count      *listingCoordinator // the listing's coordinator (CountBadRows), or nil
+	b          sources.Board
+	total      int
+	prior      int // rows an earlier stage of this listing skipped; counted against the bound, not reported
+	skipped    int
+	held       int
+	first      string
+	refinement bool // true when joined as a refinement stage (DetailStep.Run, storableListing)
 }
 
-// NewRows starts counting for a listing of total rows on b. A paged listing
-// that does not know its total yet passes 0 and calls Add as each page lands.
+// NewRows starts counting for an initial row-count stage of a listing of total
+// rows on b. A paged listing that does not know its total yet passes 0 and
+// calls Add as each page lands.
 func NewRows(ctx context.Context, b sources.Board, total int) *Rows {
 	sink, _ := ctx.Value(badRowsKey{}).(BadRowSink)
-	count, _ := ctx.Value(countKey{}).(*listingCounter)
+	count, _ := ctx.Value(countKey{}).(*listingCoordinator)
 	if count != nil {
-		count.used.Store(1)
-		count.total.Add(int64(max(total, 0)))
+		count.registerInitial(total)
 	}
 	return &Rows{sink: sink, count: count, b: b, total: total}
 }
 
-// NewRowsAfter starts counting for a listing of total rows on b, of which an
-// earlier stage already skipped already. The bound is on both together, so two
-// stages that each stay inside it cannot together leave out more than it
-// allows; Done reports only the rows this Rows skipped, so the sum a sink
-// receives across the stages stays exact.
+// NewRowsAfter starts counting for a refinement stage of a listing of total
+// rows on b, of which an earlier stage already skipped already. The bound is on
+// both together, so two stages that each stay inside it cannot together leave
+// out more than it allows; Done reports only the rows this Rows skipped, so the
+// sum a sink receives across the stages stays exact. When ctx carries an active
+// CountBadRows coordinator, NewRowsAfter joins it as a refinement stage without
+// duplicating an earlier stage's row total and inherits any prior skips recorded
+// on the coordinator.
 func NewRowsAfter(ctx context.Context, b sources.Board, total, already int) *Rows {
-	r := NewRows(ctx, b, total)
-	r.prior = max(already, 0)
+	r := newRefinementRows(ctx, b, total, total)
+	if a := max(already, 0); a > r.prior {
+		r.prior = a
+	}
+	return r
+}
+
+// newRefinementRows starts a refinement stage (DetailStep.Run or
+// storableListing) whose own local bound is stageTotal, while the listing-level
+// coordinator tracks listingTotal once if no earlier stage already counted the
+// listed rows.
+func newRefinementRows(ctx context.Context, b sources.Board, stageTotal, listingTotal int) *Rows {
+	sink, _ := ctx.Value(badRowsKey{}).(BadRowSink)
+	count, _ := ctx.Value(countKey{}).(*listingCoordinator)
+	r := &Rows{sink: sink, count: count, b: b, total: stageTotal}
+	if count != nil {
+		_, priorSkipped, _ := count.joinRefinement(listingTotal)
+		r.prior = priorSkipped
+		r.refinement = true
+	}
 	return r
 }
 
 // ListingCount is what every Rows an adapter started during one List call saw:
-// the rows it counted (NewRows and Add) and the rows it skipped. Used says
-// whether the adapter used Rows at all; 11 adapters do not, and their counts
-// are zero.
+// the non-duplicated listing total, cumulative bad rows skipped, and held rows.
+// Used says whether the adapter used Rows at all; 11 adapters do not, and their
+// counts are zero.
 type ListingCount struct {
 	Total, Skipped int
 	Held           int // stored postings the listing left out on purpose (Rows.Hold); not bad rows, never counted toward the bound
 	Used           bool
 }
 
-type listingCounter struct{ total, skipped, held, used atomic.Int64 }
+// listingCoordinator coordinates row totals, skips, and holds across all stages
+// of a single listing (initial search/page stages and refinement stages such as
+// DetailStep.Run and storableListing). It holds only integer counters (never
+// untrusted row payload content) and is safe for concurrent use.
+type listingCoordinator struct {
+	mu      sync.Mutex
+	total   int
+	skipped int
+	held    int
+	used    bool
+}
 
-type countKey struct{}
+func (c *listingCoordinator) registerInitial(n int) {
+	c.mu.Lock()
+	c.used = true
+	c.total += max(n, 0)
+	c.mu.Unlock()
+}
 
-// CountBadRows returns ctx carrying a per-listing counter, and the function
-// that reads it. Every Rows created under the returned ctx adds its rows and
-// skips to the counter as it counts, whether or not a BadRowSink is installed
-// or ever called, so the caller can bound what a paged adapter (a Rows per
-// page) left out across all of its pages. The sink is untouched: each Rows
-// still reports only its own skips, so the sums a sink receives stay exact.
-// The counter belongs to this ctx: another List call has its own.
-func CountBadRows(ctx context.Context) (context.Context, func() ListingCount) {
-	c := &listingCounter{}
-	return context.WithValue(ctx, countKey{}, c), func() ListingCount {
-		return ListingCount{Total: int(c.total.Load()), Skipped: int(c.skipped.Load()), Held: int(c.held.Load()), Used: c.used.Load() > 0}
+func (c *listingCoordinator) addTotal(n int) {
+	c.mu.Lock()
+	c.total += n
+	c.mu.Unlock()
+}
+
+func (c *listingCoordinator) joinRefinement(fallbackTotal int) (coordTotal, priorSkipped int, hadEarlier bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.used {
+		return c.total, c.skipped, true
+	}
+	c.used = true
+	c.total = max(fallbackTotal, 0)
+	return c.total, c.skipped, false
+}
+
+func (c *listingCoordinator) addSkipped(n int) (total, skipped int) {
+	c.mu.Lock()
+	c.skipped += n
+	t, s := c.total, c.skipped
+	c.mu.Unlock()
+	return t, s
+}
+
+func (c *listingCoordinator) addHeld(n int) {
+	c.mu.Lock()
+	c.held += n
+	c.mu.Unlock()
+}
+
+func (c *listingCoordinator) snapshot() ListingCount {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return ListingCount{
+		Total:   c.total,
+		Skipped: c.skipped,
+		Held:    c.held,
+		Used:    c.used,
 	}
 }
 
-// Add counts n more rows of the listing.
+type countKey struct{}
+
+// CountBadRows returns ctx carrying an isolated per-listing coordinator, and
+// the function that reads its snapshot. Initial stages (NewRows/Add) record the
+// listing total, while refinement stages (DetailStep.Run and storableListing)
+// join the coordinator without duplicating the total and automatically inherit
+// prior-stage skips so every stage shares one listing-level 10% skip budget.
+// The sink is untouched: each Rows still reports only its own skips, so the
+// sums a sink receives stay exact. The coordinator belongs to this ctx: another
+// List call has its own.
+func CountBadRows(ctx context.Context) (context.Context, func() ListingCount) {
+	c := &listingCoordinator{}
+	return context.WithValue(ctx, countKey{}, c), c.snapshot
+}
+
+// EnsureBadRowCoordinator returns ctx unchanged if it already carries an active
+// CountBadRows coordinator, or attaches a fresh coordinator scoped to this
+// listing otherwise. Multi-stage adapters use this so direct List calls outside
+// listOneBoard still enforce a single combined skip budget across stages.
+func EnsureBadRowCoordinator(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(countKey{}).(*listingCoordinator); ok {
+		return ctx
+	}
+	cctx, _ := CountBadRows(ctx)
+	return cctx
+}
+
+// Add counts n more rows of the listing. Refinement stages do not add to the
+// coordinator's listing total.
 func (r *Rows) Add(n int) {
 	r.total += n
-	if r.count != nil {
-		r.count.total.Add(int64(n))
+	if r.count != nil && !r.refinement {
+		r.count.addTotal(n)
 	}
 }
 
@@ -152,11 +246,22 @@ func (r *Rows) Bad(err error) error {
 		return err
 	}
 	r.skipped++
-	if r.count != nil {
-		r.count.skipped.Add(1)
-	}
 	if r.first == "" || r.skipped == 1 {
 		r.first = err.Error() // a bad row's error outranks a hold's constant reason
+	}
+	if r.count != nil {
+		coordTotal, coordSkipped := r.count.addSkipped(1)
+		if r.refinement {
+			if r.skipped > MaxGone(r.total) {
+				return r.overCounts(err, r.skipped, r.total)
+			}
+			effTotal := max(coordTotal, r.total)
+			effSkipped := max(coordSkipped, r.skipped+r.prior)
+			if effSkipped > MaxGone(effTotal) {
+				return r.overCounts(err, effSkipped, effTotal)
+			}
+			return nil
+		}
 	}
 	if r.skipped+r.prior > MaxGone(r.total) {
 		return r.over(err)
@@ -183,7 +288,7 @@ func (r *Rows) Hold(n int, why string) bool {
 	if n > 0 {
 		r.held += n
 		if r.count != nil {
-			r.count.held.Add(int64(n))
+			r.count.addHeld(n)
 		}
 		if r.first == "" {
 			r.first = why
@@ -193,7 +298,11 @@ func (r *Rows) Hold(n int, why string) bool {
 }
 
 func (r *Rows) over(err error) error {
-	return fmt.Errorf("%w (%d bad rows of %d, over the %d the board may leave out)", err, r.skipped+r.prior, r.total, MaxGone(r.total))
+	return r.overCounts(err, r.skipped+r.prior, r.total)
+}
+
+func (r *Rows) overCounts(err error, bad, total int) error {
+	return fmt.Errorf("%w (%d bad rows of %d, over the %d the board may leave out)", err, bad, total, MaxGone(total))
 }
 
 // Done ends the listing. It returns an error when the rows skipped turn out to
@@ -204,7 +313,17 @@ func (r *Rows) Done() error {
 	if r.sink == nil {
 		return nil
 	}
-	if r.skipped+r.prior > MaxGone(r.total) {
+	if r.refinement && r.count != nil {
+		if r.skipped > MaxGone(r.total) {
+			return r.overCounts(fmt.Errorf("rows could not be read: %s", r.first), r.skipped, r.total)
+		}
+		snap := r.count.snapshot()
+		effTotal := max(snap.Total, r.total)
+		effSkipped := max(snap.Skipped, r.skipped+r.prior)
+		if effSkipped > MaxGone(effTotal) {
+			return r.overCounts(fmt.Errorf("rows could not be read: %s", r.first), effSkipped, effTotal)
+		}
+	} else if r.skipped+r.prior > MaxGone(r.total) {
 		return r.over(fmt.Errorf("rows could not be read: %s", r.first))
 	}
 	if r.skipped+r.held == 0 {

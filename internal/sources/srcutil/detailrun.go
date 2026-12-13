@@ -184,18 +184,12 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		res.Reused++
 	}
 	// The bad-row bound of this step is on the rows it fetches (a tenth of
-	// len(Plan.Fetch)), but the listing's counter (CountBadRows) must see every
-	// listed row: the run bounds the rows this step skipped and the rows it
-	// skips later (storableListing) together, out of the whole listing, and a
-	// listed row the step neither returns nor reports (deferred, prefiltered,
-	// skipped) still counts there. So the rows not fetched are added to the
-	// counter alone.
-	bad := NewRows(ctx, d.Board, len(d.Plan.Fetch))
-	if rest := d.Rows - len(d.Plan.Fetch); rest > 0 {
-		if c, _ := ctx.Value(countKey{}).(*listingCounter); c != nil {
-			c.total.Add(int64(rest))
-		}
-	}
+	// len(Plan.Fetch)), while the listing's coordinator (CountBadRows) tracks
+	// the whole listing once without double-counting when an earlier search
+	// stage already counted the listed rows. Prior-stage skips are inherited
+	// automatically from the coordinator so search + detail share one 10%
+	// listing budget.
+	bad := newRefinementRows(ctx, d.Board, len(d.Plan.Fetch), d.Rows)
 	if len(d.Plan.Held) > 0 && !bad.CanHold() {
 		return res, fmt.Errorf("%w (%d held)", ErrCannotHold, len(d.Plan.Held))
 	}

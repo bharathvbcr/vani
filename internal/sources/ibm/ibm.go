@@ -195,21 +195,26 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	keys := map[posting.Key]bool{}
 	short := 0
 	rows := srcutil.NewRows(ctx, b, 0)
+	tracker := srcutil.PageTracker[hit]{
+		Key: func(h hit) string {
+			if h.Source == nil {
+				return ""
+			}
+			id := h.Source.ID.String()
+			if !idRE.MatchString(id) {
+				return ""
+			}
+			return id
+		},
+		Rows: rows,
+	}
 	for _, term := range terms {
-		jobs, missed, err := s.search(ctx, term)
+		jobs, missed, err := s.search(ctx, term, &tracker)
 		if err != nil {
 			return nil, fmt.Errorf("ibm %q: search %q: %w", b.Token, term, err)
 		}
 		short += missed
-		rows.Add(len(jobs))
-		for _, r := range jobs {
-			if r.Err != nil {
-				if ferr := rows.Bad(r.Err); ferr != nil {
-					return nil, fmt.Errorf("ibm %q: search %q: %w", b.Token, term, ferr)
-				}
-				continue
-			}
-			j := r.Value
+		for _, j := range jobs {
 			if confluentTitle(j.Title) != (token == TokenConfluent) {
 				continue // the other board's role
 			}
@@ -264,9 +269,10 @@ func shortfall(total int) int { return max(1, total/100) }
 // hits or no new ones before that is an incomplete listing, and a listing over
 // MaxPostings fails before any paging. It never returns a short list as if it
 // were whole.
-func (s *source) search(ctx context.Context, term string) (jobs []srcutil.DecodedRow[job], short int, err error) {
-	var out []srcutil.DecodedRow[job]
-	ids := map[string]bool{}
+func (s *source) search(ctx context.Context, term string, tracker *srcutil.PageTracker[hit]) (jobs []job, short int, err error) {
+	tracker.NewTerm()
+	var out []job
+	termRead := 0
 	total, from := -1, 0
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
@@ -287,30 +293,25 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 			}
 		}
 		rows := resp.Hits.Hits
-		added := 0
-		for _, h := range rows {
-			if h.Err != nil {
-				out = append(out, srcutil.DecodedRow[job]{Err: h.Err})
-				added++
-				continue
-			}
-			if h.Value.Source == nil {
+		res, err := tracker.Page(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		termRead += res.Added
+		for _, pr := range res.Rows {
+			h := pr.Value
+			if h.Source == nil {
 				return nil, 0, fmt.Errorf("%w: a hit has no _source", ErrShape)
 			}
-			id := h.Value.Source.ID.String()
+			id := h.Source.ID.String()
 			if !idRE.MatchString(id) {
 				return nil, 0, fmt.Errorf("%w: field_text_01 %q", ErrShape, id)
 			}
-			if ids[id] {
-				continue // paging shifted under a changing listing
-			}
-			ids[id] = true
-			out = append(out, srcutil.DecodedRow[job]{Value: *h.Value.Source})
-			added++
+			out = append(out, *h.Source)
 		}
 		if page == 0 {
 			// A page cannot list more hits than the search counts.
-			if err := srcutil.TotalCoversRows(total, len(out)); err != nil {
+			if err := srcutil.TotalCoversRows(total, termRead); err != nil {
 				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
@@ -322,13 +323,13 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 		}
 		from += len(rows)
 		if from >= total {
-			if len(out) < total-shortfall(total) {
-				return nil, 0, fmt.Errorf("%w: listed %d of the %d postings it counts", ErrShape, len(out), total)
+			if termRead < total-shortfall(total) {
+				return nil, 0, fmt.Errorf("%w: listed %d of the %d postings it counts", ErrShape, termRead, total)
 			}
-			return out, max(0, total-len(out)), nil
+			return out, max(0, total-termRead), nil
 		}
-		if added == 0 {
-			return nil, 0, fmt.Errorf("%w: the page at from=%d added nothing, with %d of %d read", ErrShape, from-len(rows), len(out), total)
+		if res.Added == 0 {
+			return nil, 0, fmt.Errorf("%w: the page at from=%d added nothing, with %d of %d read", ErrShape, from-len(rows), termRead, total)
 		}
 	}
 	return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

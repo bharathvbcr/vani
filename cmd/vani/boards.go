@@ -300,7 +300,7 @@ func listOneBoard(ctx context.Context, src sources.Source, b sources.Board) (lis
 	if err != nil {
 		return listed, err
 	}
-	return storableListing(ctx, b, listed, counted())
+	return storableListing(listCtx, b, listed, counted())
 }
 
 // failsBoardOnBadRow is the adapters that keep failing their board on a row

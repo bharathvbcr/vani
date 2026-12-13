@@ -187,12 +187,12 @@ type lister struct {
 	b     sources.Board
 	site  string
 	pace  srcutil.Pacer
-	seen  time.Time
-	codes []string        // the location_code_list sent; empty is no filter
-	only  map[string]bool // the same codes, as a set; nil when there is no filter
-	have  map[string]bool // ids already listed, by an earlier term
-	out   []posting.Posting
-	bad   *srcutil.Rows // rows that could not be read, skipped and counted
+	seen    time.Time
+	codes   []string        // the location_code_list sent; empty is no filter
+	only    map[string]bool // the same codes, as a set; nil when there is no filter
+	out     []posting.Posting
+	bad     *srcutil.Rows // rows that could not be read, skipped and counted
+	tracker srcutil.PageTracker[row]
 }
 
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {
@@ -206,8 +206,22 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := sources.CheckFilters(posting.TikTok, b.Filters); err != nil {
 		return nil, fmt.Errorf("tiktok %q: %w", b.Token, err)
 	}
-	l := &lister{s: s, b: b, site: site, seen: s.now(), have: map[string]bool{},
-		pace: srcutil.Pacer{Every: pace, Budget: paceBudget, Sleep: s.wait}, bad: srcutil.NewRows(ctx, b, 0)}
+	bad := srcutil.NewRows(ctx, b, 0)
+	l := &lister{s: s, b: b, site: site, seen: s.now(),
+		pace: srcutil.Pacer{Every: pace, Budget: paceBudget, Sleep: s.wait}, bad: bad,
+		tracker: srcutil.PageTracker[row]{
+			Key: func(r row) string {
+				if !idRE.MatchString(r.ID) {
+					return ""
+				}
+				return r.ID
+			},
+			Rows: bad,
+			WrapDecodeErr: func(_ int, err error) error {
+				return fmt.Errorf("decode: %w", err)
+			},
+			StrictWithinTerm: true,
+		}}
 	if len(b.Filters) > 0 {
 		if err := l.resolveFilters(ctx); err != nil {
 			return nil, fmt.Errorf("tiktok %q: %w", b.Token, err)
@@ -327,7 +341,7 @@ func (l *lister) page(ctx context.Context, term string, offset int) (count int, 
 // between pages, an id read twice, a short page before the count is reached,
 // and an empty page short of it. A partial listing would age live postings.
 func (l *lister) run(ctx context.Context, term string) error {
-	read := map[string]bool{}
+	l.tracker.NewTerm()
 	readCount := 0
 	total := -1
 	offset := 0
@@ -350,26 +364,23 @@ func (l *lister) run(ctx context.Context, term string) error {
 			}
 			return fmt.Errorf("%w: offset %d answered no rows with %d of %d read", ErrShape, offset, readCount, total)
 		}
-		l.bad.Add(len(rows))
-		for i, dr := range rows {
-			if dr.Err != nil {
-				readCount++
-				if ferr := l.bad.Bad(fmt.Errorf("decode: %w", dr.Err)); ferr != nil {
-					return fmt.Errorf("offset %d row %d: %w", offset, i, ferr)
-				}
-				continue
+		res, err := l.tracker.Page(rows)
+		if err != nil {
+			var dup *srcutil.DuplicateRowError
+			if errors.As(err, &dup) {
+				return fmt.Errorf("%w: id %s read twice (offset %d); the paging repeated or wrapped", ErrShape, dup.Key, offset)
 			}
-			r := dr.Value
+			var re *srcutil.RowError
+			if errors.As(err, &re) {
+				return fmt.Errorf("offset %d row %d: %w", offset, re.Index, re.Err)
+			}
+			return err
+		}
+		readCount += res.Added
+		for _, pr := range res.Rows {
+			r := pr.Value
 			if !idRE.MatchString(r.ID) {
-				return fmt.Errorf("%w: offset %d row %d has id %q", ErrShape, offset, i, r.ID)
-			}
-			if read[r.ID] {
-				return fmt.Errorf("%w: id %s read twice (offset %d); the paging repeated or wrapped", ErrShape, r.ID, offset)
-			}
-			read[r.ID] = true
-			readCount++
-			if l.have[r.ID] {
-				continue // already listed by an earlier term
+				return fmt.Errorf("%w: offset %d row %d has id %q", ErrShape, offset, pr.Index, r.ID)
 			}
 			p, err := l.posting(r)
 			if err != nil {
@@ -378,7 +389,6 @@ func (l *lister) run(ctx context.Context, term string) error {
 				}
 				continue
 			}
-			l.have[r.ID] = true
 			l.out = append(l.out, p)
 			if err := srcutil.CheckCount(len(l.out)); err != nil {
 				return fmt.Errorf("%w: the board's terms together list more; narrow them", err)
