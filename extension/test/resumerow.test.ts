@@ -218,4 +218,41 @@ describe("resume row View", () => {
     expect(els.name.textContent).toBe("none chosen; Fill leaves the resume box empty");
     expect(els.status.textContent).toBe("No resume is saved for this page");
   });
+
+  test("an ambiguous legacy Workday resume is surfaced as an explicit Reuse legacy button when nothing is bound", async () => {
+    const WD_URL = "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply";
+    const base = fake();
+    const useLegacy = { hidden: true, disabled: false, textContent: "Reuse legacy", onclick: null as null | (() => Promise<void> | void) };
+    const els = { ...base, useLegacy };
+    const sent: ToBackground[] = [];
+    let bound = false;
+    await resumeRow(WD_URL, els as unknown as ResumeRowEls, async msg => {
+      sent.push(msg);
+      if (msg.type === "resumeInfo") {
+        return bound
+          ? { found: true, name: "Resume_Legacy.pdf", bytes: 4096, pickedAt: "2026-10-19T00:00:00Z" }
+          : { found: false };
+      }
+      if (msg.type === "resumeLegacyInfo") {
+        return { found: true, name: "Resume_Legacy.pdf", bytes: 4096, pickedAt: "2026-10-19T00:00:00Z" };
+      }
+      if (msg.type === "resumeUseLegacy") {
+        bound = true;
+        return { found: true, name: "Resume_Legacy.pdf", bytes: 4096, pickedAt: "2026-10-19T00:00:00Z" };
+      }
+      return { ok: true };
+    }, async () => WD_URL);
+
+    expect(els.name.textContent).toBe("none chosen; Fill leaves the resume box empty");
+    expect(els.useLegacy.hidden).toBe(false);
+    expect(els.status.hidden).toBe(false);
+    expect(els.status.textContent).toContain("Resume_Legacy.pdf");
+
+    await els.useLegacy.onclick!();
+    expect(sent.some(m => m.type === "resumeUseLegacy")).toBe(true);
+    expect(els.useLegacy.hidden).toBe(true);
+    expect(els.view.hidden).toBe(false);
+    expect(els.remove.hidden).toBe(false);
+    expect(els.name.textContent).toContain("Resume_Legacy.pdf");
+  });
 });

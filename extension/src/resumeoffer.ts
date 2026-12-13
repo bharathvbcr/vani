@@ -10,13 +10,13 @@ import type { JobInfo } from "./draft";
 import type { FillOutcome } from "./fill";
 import { MAX_RESUME_BYTES, type RecentResume, type ResumeFetch, buildResumeJobRequest, buildResumeRequest, checkResumeName, isPdf, parseBuiltResume, resumeKey, toBase64 } from "./resume";
 
-export type OfferAction = "recent" | "build" | "choose" | "view" | "dismiss";
+export type OfferAction = "legacy" | "recent" | "build" | "choose" | "view" | "dismiss";
 
 /** A picked file: bytes is null when it was over the cap and so never read. */
 export interface PickedFile { name: string; size: number; bytes: Uint8Array | null }
 
 export interface OfferUi {
-  /** Show the question (or a failure, with the same choices to try again). `recentLabel` is the label of the "recent" action when it is among them. */
+  /** Show the question (or a failure, with the same choices to try again). `recentLabel` is the label of the "recent" or "legacy" action when it is among them. */
   ask(text: string, actions: OfferAction[], recentLabel?: string): void;
   /** Working: the buttons are disabled and the text says what is happening. */
   busy(text: string): void;
@@ -48,6 +48,10 @@ export interface OfferDeps {
   recent(): Promise<RecentResume | null>;
   /** Bind that resume to this job in the Mac app and fetch it (the same reply as this job's own resume); a reason when it could not. */
   useRecent(url: string): Promise<ResumeFetch>;
+  /** An ambiguous pre-#366 Workday legacy resume matching this URL's shared legacy key: name and date only. Optional. */
+  legacy?(url: string): Promise<RecentResume | null>;
+  /** Copy that legacy resume onto this job's current posting key (leaving the legacy key untouched) and fetch it. Optional. */
+  useLegacy?(url: string): Promise<ResumeFetch>;
   /** Attach it to the page's resume box now. */
   attach(r: Extract<ResumeFetch, { ok: true }>): Promise<FillOutcome[]>;
   /**
@@ -62,15 +66,27 @@ export const OFFER_TEXT =
   "No resume is chosen for this job, so the resume box is empty. Build one now from your knowledge base " +
   "tailored to this posting in your own resume template (check it before you submit), or choose a PDF?";
 
+const pickDay = (r: RecentResume): string | undefined => /^\d{4}-\d{2}-\d{2}/.exec(r.pickedAt)?.[0];
+
 /** The recent resume's button: its name, and when it was chosen (a date, or "earlier" when the Mac app gave none). */
 export function recentLabel(r: RecentResume): string {
-  const day = /^\d{4}-\d{2}-\d{2}/.exec(r.pickedAt)?.[0];
-  return `Attach ${r.name} (chosen ${day ?? "earlier"})`;
+  return `Attach ${r.name} (chosen ${pickDay(r) ?? "earlier"})`;
 }
 
 /** The offer's text when a recent resume exists: it says the file was made for another job. */
 export function offerTextWithRecent(r: RecentResume): string {
   return `${OFFER_TEXT} Or attach ${r.name}, the resume you chose for another job; it was not made for this posting.`;
+}
+
+/** The legacy resume's button: names the file saved under an older shared Workday key. */
+export function legacyLabel(r: RecentResume): string {
+  const day = pickDay(r);
+  return `Reuse ${r.name} (legacy${day ? `, ${day}` : ""})`;
+}
+
+/** The offer's text when an ambiguous legacy Workday resume exists: explains why it was not auto-attached. */
+export function offerTextWithLegacy(r: RecentResume): string {
+  return `${OFFER_TEXT} Or reuse ${r.name} from a shared Workday key (not attached automatically).`;
 }
 
 export function createResumeOffer(d: OfferDeps) {
@@ -124,38 +140,57 @@ export function createResumeOffer(d: OfferDeps) {
     ask(`${r.name} was not attached: ${why}.${kept}${saved}`, ["view", "choose", "dismiss"]);
   }
 
+  async function runReuse(
+    fn: (url: string) => Promise<ResumeFetch>,
+    busyText: string,
+    what: string,
+    missingDetail: string,
+    kept: string,
+  ): Promise<void> {
+    if (working) return;
+    working = true;
+    const startUrl = d.currentUrl();
+    const startKey = resumeKey(startUrl);
+    try {
+      d.ui.busy(busyText);
+      let r: ResumeFetch;
+      try { r = await fn(startUrl); } catch (e) { r = { ok: false, reason: "resume_unavailable", detail: e instanceof Error ? e.message : String(e) }; }
+      if (!r.ok && r.reason === "no_resume") r = { ok: false, reason: "no_resume", detail: missingDetail };
+      await finish(r, what, startUrl, startKey, kept, true);
+    } finally {
+      working = false;
+    }
+  }
+
   return {
     /** After a Fill: offer when a resume box was left empty for want of a resume. */
     offerAfterFill(outcomes: FillOutcome[]): boolean {
       if (dismissed || working || !outcomes.some(o => o.reason === "no_resume")) return false;
       ask(OFFER_TEXT, ["build", "choose", "dismiss"]);
-      // The recent resume, when the Mac app has one, joins the same bar as its primary action. The bar is already up; a
-      // late answer replaces it only while nothing else has been shown, so it never undoes a click, a dismissal or a result.
+      // An ambiguous legacy Workday resume (if any) or the most recent resume joins the same bar as its primary action.
+      // A late answer replaces it only while nothing else has been shown, so it never undoes a click, a dismissal or a result.
       const at = shown;
-      void d.recent().then(
-        r => {
-          if (r && !dismissed && !working && shown === at) ask(offerTextWithRecent(r), ["recent", "build", "choose", "dismiss"], recentLabel(r));
-        },
-        () => undefined,
-      );
+      const startUrl = d.currentUrl();
+      const settled = d.legacy
+        ? Promise.all([d.legacy(startUrl).catch(() => null), d.recent().catch(() => null)])
+        : d.recent().then(rec => [null, rec] as const, () => [null, null] as const);
+      void settled.then(([leg, rec]) => {
+        if (dismissed || working || shown !== at) return;
+        if (leg) ask(offerTextWithLegacy(leg), ["legacy", "build", "choose", "dismiss"], legacyLabel(leg));
+        else if (rec) ask(offerTextWithRecent(rec), ["recent", "build", "choose", "dismiss"], recentLabel(rec));
+      });
       return true;
+    },
+
+    /** Explicit opt-in reuse of a shared legacy Workday resume: copies it to this posting's key and attaches it yellow. */
+    async useLegacy(): Promise<void> {
+      if (!d.useLegacy) return;
+      await runReuse(d.useLegacy, "Reusing legacy resume…", "Reusing legacy resume", "that legacy resume is no longer saved", " Copied from a shared Workday key; check it fits.");
     },
 
     /** The primary action: this job gets the most recently chosen resume (bound by the Mac app), attached now and outlined yellow. */
     async useRecent(): Promise<void> {
-      if (working) return;
-      working = true;
-      const startUrl = d.currentUrl();
-      const startKey = resumeKey(startUrl);
-      try {
-        d.ui.busy("Attaching your most recent resume…");
-        let r: ResumeFetch;
-        try { r = await d.useRecent(startUrl); } catch (e) { r = { ok: false, reason: "resume_unavailable", detail: e instanceof Error ? e.message : String(e) }; }
-        if (!r.ok && r.reason === "no_resume") r = { ok: false, reason: "no_resume", detail: "there is no earlier resume to reuse" };
-        await finish(r, "Attaching the recent resume", startUrl, startKey, " It was chosen for another job and is now this job's resume; check it fits this posting.", true);
-      } finally {
-        working = false;
-      }
+      await runReuse(d.useRecent, "Attaching your most recent resume…", "Attaching the recent resume", "there is no earlier resume to reuse", " It was chosen for another job and is now this job's resume; check it fits this posting.");
     },
 
     async build(): Promise<void> {

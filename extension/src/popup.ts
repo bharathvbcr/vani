@@ -2222,6 +2222,7 @@ async function rescanTab(notify = false): Promise<void> {
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),
       pick: $("#resume-pick") as HTMLButtonElement, view: $("#resume-view") as HTMLButtonElement, remove: $("#resume-remove") as HTMLButtonElement,
+      useLegacy: ($("#resume-use-legacy") as HTMLButtonElement | null) ?? undefined,
     }, bg, async () => {
       const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { url: t?.url, tabId: t?.id };

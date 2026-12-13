@@ -196,11 +196,30 @@ public enum ResumePageKey {
     /// The posting key the Mac app itself wrote before 44a2e9fb, whose normalizer percent-decoded every path
     /// escape: .../JR-1001/Engineer%2DII was bound under .../job/Engineer-II, and /a%2Db under /a-b. Neither
     /// postingKey nor legacyPostingKey (main's extension key, which kept %2D) reads those bindings, so
-    /// ResumeStore.match tries this last. Read only, never written: the extension never computes it.
+    /// ResumeStore.match tries this only when unambiguous, and ambiguousLegacyMatches surfaces it separately.
+    /// Read only, never written: the extension never computes it.
     public static func oldSwiftPostingKey(_ raw: String) -> String? {
         guard let page = pageKey(raw, decoding: true) else { return nil }
         guard let p = workdayPosting(page, canonical: false, decoding: true) else { return page }
         return "\(p.base)/\(p.slug)"
+    }
+
+    /// `key` with each path segment canonical (`canonicalSegment`), the rest as written: how a legacy key,
+    /// which kept the escapes its page used (`legacyPostingKey`) or decoded them (`oldSwiftPostingKey`),
+    /// compares with a current `postingKey`. Mirrors `applied.ts canonicalKeyPath`.
+    public static func canonicalKeyPath(_ key: String) -> String {
+        guard key.contains("%"), let parts = split(key) else { return key }
+        let segs = parts.path.split(separator: "/", omittingEmptySubsequences: false).map { canonicalSegment(String($0)) }
+        let path = segs.joined(separator: "/")
+        let hostPort = parts.port.map { "\(parts.host):\($0)" } ?? parts.host
+        let query = parts.query.isEmpty ? "" : "?\(parts.query)"
+        return "\(parts.scheme)://\(hostPort)\(path)\(query)"
+    }
+
+    /// Whether `legacy` is an unambiguous spelling of `current` (no Workday requisition ID segments or
+    /// job-naming query parameters were stripped; only percent-encoding differs).
+    public static func isUnambiguousLegacyKey(_ legacy: String, for current: String) -> Bool {
+        legacy == current || canonicalKeyPath(legacy) == canonicalKeyPath(current)
     }
 
     /// A Workday posting page's parts (`base` is scheme://host/site/job), or nil for any other page.

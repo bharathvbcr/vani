@@ -83,6 +83,9 @@ export type PageToBackground =
   // The newest resume bound for any job (name and date only), and binding it to the sender's page: the one-click offer.
   | { type: "resumeRecent" }
   | { type: "resumeUseRecent"; url?: string }
+  // Explicit opt-in reuse of a pre-#366 shared Workday legacy resume (mainEraResumeKey), never auto-attached.
+  | { type: "resumeLegacyInfo"; url?: string }
+  | { type: "resumeUseLegacy"; url?: string }
   | { type: "resumePut"; name: string; pdf: string; url?: string }
   | { type: "resumePreview"; url?: string }
   | { type: "resumeShow"; name: string; pdf: string }
@@ -132,6 +135,8 @@ export type ExtensionToBackground =
   | { type: "coverInfo"; url: string }
   | { type: "coverOpen"; url: string }
   | { type: "resumeInfo"; url: string; tabId?: number }
+  | { type: "resumeLegacyInfo"; url: string }
+  | { type: "resumeUseLegacy"; url: string }
   | { type: "resumePut"; url: string; name: string; pdf: string }
   | { type: "resumeDelete"; url: string }
   | { type: "resumePreview"; key?: string; tabId?: number }
@@ -249,6 +254,8 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumeGet: m => optBudget(m.budgetMs),
   resumeRecent: () => true,
   resumeUseRecent: () => true,
+  resumeLegacyInfo: m => m.url === undefined || typeof m.url === "string",
+  resumeUseLegacy: m => m.url === undefined || typeof m.url === "string",
   resumeInfo: m => typeof m.url === "string" && optTabId(m),
   resumePut: m => typeof m.name === "string" && typeof m.pdf === "string",
   resumeDelete: m => typeof m.url === "string",
@@ -330,7 +337,7 @@ export const MAX_JOB_URL = 2048;
 /** The only page messages that may carry a `url`: the page being viewed, which the browser's sender.url misses after history.pushState. */
 export const PAGE_URL_TYPES: ReadonlySet<string> = new Set([
   "appliedSignal", "jobRow", "jobKey",
-  "coverGet", "resumeGet", "resumePut", "resumeUseRecent", "resumePreview",
+  "coverGet", "resumeGet", "resumePut", "resumeUseRecent", "resumeLegacyInfo", "resumeUseLegacy", "resumePreview",
   "submitBegin", "submitConfirm",
 ]);
 
@@ -404,6 +411,8 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   resumeGet: PAGE,
   resumeRecent: PAGE,
   resumeUseRecent: PAGE,
+  resumeLegacyInfo: ANY,
+  resumeUseLegacy: ANY,
   resumeInfo: POPUP,
   resumePut: ANY,
   resumeDelete: POPUP,

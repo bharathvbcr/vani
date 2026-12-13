@@ -501,3 +501,38 @@ describe("job pinning and SPA route reset", () => {
     expect(h.log.at(-1)).toContain("Saved Resume_JobA.pdf for the previous job without touching this page.");
   });
 });
+
+describe("explicit reuse of an ambiguous legacy Workday resume", () => {
+  const settle = () => new Promise<void>(r => setTimeout(r, 0));
+  const legacyMeta = { name: "Resume_Workday_Legacy.pdf", pickedAt: "2026-10-19T12:00:00.000Z" };
+  const legacyFetch: Extract<ResumeFetch, { ok: true }> = { ok: true, name: legacyMeta.name, bytes: PDF, pickedAt: legacyMeta.pickedAt };
+
+  test("surfaces legacy action when a matching legacy Workday resume exists and attaches it yellow on click", async () => {
+    const usedUrls: string[] = [];
+    const h = harness({
+      legacy: async () => legacyMeta,
+      useLegacy: async u => { usedUrls.push(u); return legacyFetch; },
+    });
+    expect(h.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "no_resume" }])).toBe(true);
+    await settle();
+    expect(h.asked.at(-1)).toEqual(["legacy", "build", "choose", "dismiss"]);
+    expect(h.log.at(-1)).toContain("Resume_Workday_Legacy.pdf");
+    expect(h.log.at(-1)).toContain("not attached automatically");
+
+    await h.offer.useLegacy();
+    expect(usedUrls).toEqual([JOB_A_URL]);
+    expect(h.saves).toEqual([]); // already bound onto resumeKey by reuseLegacyResume
+    expect(h.attached.map(a => a.name)).toEqual(["Resume_Workday_Legacy.pdf"]);
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+  });
+
+  test("falls back to recent resume when no legacy Workday resume matches", async () => {
+    const h = harness({
+      legacy: async () => null,
+      recent: async () => ({ name: "Resume_Recent.pdf", pickedAt: "2026-12-01T10:00:00.000Z" }),
+    });
+    expect(h.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "no_resume" }])).toBe(true);
+    await settle();
+    expect(h.asked.at(-1)).toEqual(["recent", "build", "choose", "dismiss"]);
+  });
+});
