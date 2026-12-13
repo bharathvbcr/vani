@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -201,18 +202,44 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 		t.Errorf("cancelled ctx: %v", err)
 	}
 
-	for name, body := range map[string]string{
-		"empty":      "",
-		"non jazzhr": "<html><body>502 Bad Gateway</body></html>",
+	for name, tc := range map[string]struct {
+		body             string
+		wantBotChallenge bool
+	}{
+		"empty": {
+			body: "",
+		},
+		"non jazzhr": {
+			body: "<html><body>502 Bad Gateway</body></html>",
+		},
+		"generic error echoing host": {
+			body: "<html><body><h1>Service Temporarily Unavailable</h1><p>brightvisiontechnologies.applytojob.com is temporarily unavailable.</p></body></html>",
+		},
+		"cloudflare challenge echoing host": {
+			body:             "<html><head><title>Just a moment...</title></head><body><h1>Checking your browser before accessing brightvisiontechnologies.applytojob.com</h1><p>Enable JavaScript and cookies to continue.</p></body></html>",
+			wantBotChallenge: true,
+		},
+		"waf challenge echoing jazzhr marker": {
+			body:             `<html><head><title>Attention Required!</title></head><body class="jobs-list"><p>Verify you are human to access brightvisiontechnologies.applytojob.com</p></body></html>`,
+			wantBotChallenge: true,
+		},
+		"loading placeholder": {
+			body:             `<html><body class="resumator"><div class="jobs-list">Loading jobs...</div></body></html>`,
+			wantBotChallenge: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := srctest.New(map[string]srctest.Reply{
 				"https://brightvisiontechnologies.applytojob.com/robots.txt": {Status: 404},
-				"https://brightvisiontechnologies.applytojob.com/apply":      okText(body),
+				"https://brightvisiontechnologies.applytojob.com/apply":      okText(tc.body),
 			})
 			s := &source{d: d, now: time.Now, wait: noWait}
-			if _, err := s.List(context.Background(), board); !errors.Is(err, ErrShape) {
+			_, err := s.List(context.Background(), board)
+			if !errors.Is(err, ErrShape) {
 				t.Errorf("%s: err = %v, want ErrShape", name, err)
+			}
+			if got := errors.Is(err, page.ErrBotChallenge); got != tc.wantBotChallenge {
+				t.Errorf("%s: errors.Is(err, page.ErrBotChallenge) = %v, want %v (err = %v)", name, got, tc.wantBotChallenge, err)
 			}
 		})
 	}

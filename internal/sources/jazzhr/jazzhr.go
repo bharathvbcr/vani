@@ -222,8 +222,13 @@ func parseList(doc, host string) ([]row, error) {
 		loc := "https://" + host + "/apply/" + id + "/" + pm[2]
 		rows = append(rows, row{id: id, loc: loc, title: title})
 	}
-	if len(rows) == 0 && !looksLikeJazzHRBoard(doc) {
-		return nil, fmt.Errorf("%w: the page does not look like a JazzHR board", ErrShape)
+	if len(rows) == 0 {
+		if page.LooksLikeBotWall(doc) || page.LooksLikePlaceholderShell(doc) {
+			return nil, fmt.Errorf("%w: %w", ErrShape, page.ErrBotChallenge)
+		}
+		if !looksLikeJazzHRBoard(doc) {
+			return nil, fmt.Errorf("%w: the page does not look like a JazzHR board", ErrShape)
+		}
 	}
 	return rows, nil
 }
@@ -233,7 +238,6 @@ func parseList(doc, host string) ([]row, error) {
 func looksLikeJazzHRBoard(doc string) bool {
 	return strings.Contains(doc, "resumator") ||
 		strings.Contains(doc, "jobs-list") ||
-		strings.Contains(doc, "applytojob.com") ||
 		strings.Contains(doc, "job-board-list")
 }
 
