@@ -1,16 +1,18 @@
 import CryptoKit
 import Foundation
 
-// One used cover letter per posting key, beside the resume store:
+// One used cover letter per canonical job key, with normalized http(s) posting URL
+// aliases for instant local lookup beside the resume store:
 //
 //   <group>/apply/letters/index.json
 //   <group>/apply/letters/<sha>.pdf   optional
 //   <group>/apply/letters/<sha>.txt   the body
 //
 // Files are mode 0600. The activity log records an event and a count from the
-// caller that binds a letter, never the text or the file name.
+// caller that binds a letter, never the text, the file name, or page URLs.
 
 public final class CoverStore: @unchecked Sendable {
+    public static let formatVersion = 2
     public static let maxBytes = 512 * 1024
     public static let maxTextBytes = 32 * 1024
     public static let maxEntries = 200
@@ -30,6 +32,33 @@ public final class CoverStore: @unchecked Sendable {
     struct Index: Codable {
         var version: Int
         var entries: [String: Entry]
+        var aliases: [String: String]
+
+        enum CodingKeys: String, CodingKey {
+            case version, entries, aliases
+        }
+
+        init(version: Int = CoverStore.formatVersion, entries: [String: Entry] = [:], aliases: [String: String] = [:]) {
+            self.version = version
+            self.entries = entries
+            self.aliases = aliases
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            version = try c.decode(Int.self, forKey: .version)
+            entries = try c.decode([String: Entry].self, forKey: .entries)
+            if version == 1 {
+                aliases = try c.decodeIfPresent([String: String].self, forKey: .aliases) ?? [:]
+            } else {
+                aliases = try c.decode([String: String].self, forKey: .aliases)
+            }
+        }
+    }
+
+    enum Lookup<T> {
+        case hit(T)
+        case miss(storeEmpty: Bool)
     }
 
     public struct Failure: Error, CustomStringConvertible {
@@ -62,9 +91,10 @@ public final class CoverStore: @unchecked Sendable {
         return bad ? nil : s
     }
 
-    /// Bind the used letter. `pdf` may be nil when drawing failed and the text was kept.
+    /// Bind the used letter under its canonical `key` and atomically replace its normalized `http(s)`
+    /// posting URL aliases. `pdf` may be nil when drawing failed and the text was kept.
     @discardableResult
-    public func put(key: String, name: String, pdf: Data?, body: String) throws -> Entry {
+    public func put(key: String, name: String, pdf: Data?, body: String, urls: [String] = []) throws -> Entry {
         guard !key.isEmpty, key.utf8.count <= 2048 else { throw Failure("bad_request", "the posting key was refused") }
         let text = Data(body.utf8)
         guard !text.isEmpty, text.count <= Self.maxTextBytes else {
@@ -76,6 +106,12 @@ public final class CoverStore: @unchecked Sendable {
             }
         }
         let display = Self.checkedName(name) ?? "Cover_Letter.pdf"
+        var normalizedAliases: [String] = []
+        for raw in urls {
+            if let alias = ResumePageKey.postingKey(raw), !normalizedAliases.contains(alias) {
+                normalizedAliases.append(alias)
+            }
+        }
         return try withLock {
             var index = try readIndex()
             if index.entries[key] == nil && index.entries.count >= Self.maxEntries {
@@ -97,6 +133,10 @@ public final class CoverStore: @unchecked Sendable {
             let entry = Entry(file: file, textFile: textFile, name: display, bytes: bytes, textBytes: text.count,
                               sha256: sha, textSHA256: textSHA, pickedAt: isoNow())
             index.entries[key] = entry
+            index.aliases = index.aliases.filter { $0.value != key }
+            for alias in normalizedAliases {
+                index.aliases[alias] = key
+            }
             try writeIndex(index)
             if let old {
                 if old.file != file { removeIfUnused(old.file, index) }
@@ -107,17 +147,52 @@ public final class CoverStore: @unchecked Sendable {
     }
 
     public func info(key: String) throws -> Entry? {
-        try withLock { try readIndex().entries[key] }
+        switch try lookupInfo(key: key) {
+        case let .hit(entry): return entry
+        case .miss: return nil
+        }
     }
 
     /// The used letter. `pdf` is nil when this version has no PDF. The body is always present.
     public func get(key: String) throws -> (entry: Entry, pdf: Data?, body: String)? {
+        switch try lookupGet(key: key) {
+        case let .hit(got): return got
+        case .miss: return nil
+        }
+    }
+
+    func lookupInfo(key: String) throws -> Lookup<Entry> {
         try withLock {
-            guard let entry = try readIndex().entries[key] else { return nil }
+            let index = try readIndex()
+            if let entry = resolveEntry(for: key, in: index) {
+                return .hit(entry)
+            }
+            return .miss(storeEmpty: index.entries.isEmpty)
+        }
+    }
+
+    func lookupGet(key: String) throws -> Lookup<(entry: Entry, pdf: Data?, body: String)> {
+        try withLock {
+            let index = try readIndex()
+            guard let entry = resolveEntry(for: key, in: index) else {
+                return .miss(storeEmpty: index.entries.isEmpty)
+            }
             let body = try readText(entry)
             let pdf = try readPDF(entry)
-            return (entry, pdf, body)
+            return .hit((entry, pdf, body))
         }
+    }
+
+    private func resolveEntry(for key: String, in index: Index) -> Entry? {
+        if let normalized = ResumePageKey.postingKey(key) {
+            if let canonical = index.aliases[normalized], let entry = index.entries[canonical] {
+                return entry
+            }
+            if let entry = index.entries[normalized] {
+                return entry
+            }
+        }
+        return index.entries[key]
     }
 
     private func readText(_ entry: Entry) throws -> String {
@@ -160,10 +235,17 @@ public final class CoverStore: @unchecked Sendable {
     private static func hex(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
 
     private func readIndex() throws -> Index {
-        guard FileManager.default.fileExists(atPath: indexURL.path) else { return Index(version: 1, entries: [:]) }
+        guard FileManager.default.fileExists(atPath: indexURL.path) else {
+            return Index(version: Self.formatVersion, entries: [:], aliases: [:])
+        }
         let data = try readFile(indexURL, max: 1 << 20, what: "cover letter index")
-        guard let index = try? JSONDecoder().decode(Index.self, from: data), index.version == 1 else {
+        guard var index = try? JSONDecoder().decode(Index.self, from: data),
+              index.version == 1 || index.version == Self.formatVersion else {
             throw Failure("unreadable", "the cover letter index is unreadable")
+        }
+        if index.version == 1 {
+            index.version = Self.formatVersion
+            try? writeIndex(index)
         }
         return index
     }

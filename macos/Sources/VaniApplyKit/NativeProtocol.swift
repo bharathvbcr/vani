@@ -84,15 +84,20 @@ import Foundation
 
 public enum NativeProtocol {
     public static let version = 1
+    /// Maximum time `coverGet`, `coverInfo`, and `coverOpen` wait for a fallback `JobsBackend.find(url:)`
+    /// after a local URL alias miss, so a slow jobs lookup never stalls the store/read lane.
+    public static let coverFallbackTimeout: TimeInterval = 1.5
 
     public static func handle(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner? = nil,
                               agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                               openResume: (@Sendable (URL) -> Bool)? = nil,
                               similar: SimilarBackend? = nil,
-                              contacts: ContactsRunning? = nil) -> [String: Any] {
+                              contacts: ContactsRunning? = nil,
+                              coverFallbackTimeout: TimeInterval = NativeProtocol.coverFallbackTimeout) -> [String: Any] {
         do {
             return try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                                openResume: openResume, similar: similar, contacts: contacts)
+                                openResume: openResume, similar: similar, contacts: contacts,
+                                coverFallbackTimeout: coverFallbackTimeout)
         } catch {
             return ["error": String(describing: error)]
         }
@@ -100,7 +105,8 @@ public enum NativeProtocol {
 
     private static func dispatch(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner?,
                                  agent: AgentClient?, jobs: JobsBackend?, openResume: (@Sendable (URL) -> Bool)?,
-                                 similar: SimilarBackend?, contacts: ContactsRunning?) throws -> [String: Any] {
+                                 similar: SimilarBackend?, contacts: ContactsRunning?,
+                                 coverFallbackTimeout: TimeInterval) throws -> [String: Any] {
         guard let req = request as? [String: Any], let op = req["op"] as? String else {
             throw BankError("request is not an object with an op")
         }
@@ -254,7 +260,8 @@ public enum NativeProtocol {
             guard let backend = similar ?? (agent as? SimilarBackend) else { return SimilarOp.unavailable("unsupported") }
             return backend.similar(request)
         case "coverGet", "coverInfo", "coverOpen":
-            return coverOp(op, req, store: store, openResume: openResume)
+            return coverOp(op, req, store: store, jobs: jobs ?? (agent as? JobsBackend),
+                           openResume: openResume, fallbackTimeout: coverFallbackTimeout)
         case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeOpen", "resumeRecent", "resumeUseRecent":
             return resumeOp(op, req, store: store, source: source, openResume: openResume)
         case "resumeOpenData":
@@ -351,26 +358,75 @@ public enum NativeProtocol {
         return n
     }
 
-    private static func coverOp(_ op: String, _ req: [String: Any], store: BankStore, openResume: (@Sendable (URL) -> Bool)?) -> [String: Any] {
+    private final class CoverFallbackBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var key: String?
+        func set(_ value: String?) { lock.withLock { key = value } }
+        func get() -> String? { lock.withLock { key } }
+    }
+
+    /// Resolve a page URL to a Vani job key on a local cover alias miss, strictly bounded so a slow
+    /// `JobsBackend.find(url:)` cannot stall the native host read lane.
+    private static func resolveCoverJobKey(url: String, jobs: JobsBackend, timeout: TimeInterval) -> String? {
+        guard timeout > 0 else { return nil }
+        let done = DispatchSemaphore(value: 0)
+        let box = CoverFallbackBox()
+        DispatchQueue.global(qos: .userInitiated).async {
+            if let match = try? jobs.find(url: url), match.ambiguous != true,
+               let foundKey = match.job?.key, !foundKey.isEmpty {
+                box.set(foundKey)
+            }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + timeout) == .success else { return nil }
+        return box.get()
+    }
+
+    private static func coverOp(_ op: String, _ req: [String: Any], store: BankStore, jobs: JobsBackend?,
+                                openResume: (@Sendable (URL) -> Bool)?, fallbackTimeout: TimeInterval) -> [String: Any] {
         let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
         guard let key = JobLinks.checkedURL(req["key"]) else {
             return ["error": "\(op) needs the job page's http(s) key", "code": "bad_request"]
         }
+        func fetchCover() throws -> (entry: CoverStore.Entry, pdf: Data?, body: String)? {
+            switch try letters.lookupGet(key: key) {
+            case let .hit(got):
+                return got
+            case let .miss(storeEmpty):
+                guard !storeEmpty, let jobs,
+                      let jobKey = resolveCoverJobKey(url: key, jobs: jobs, timeout: fallbackTimeout) else {
+                    return nil
+                }
+                return try letters.get(key: jobKey)
+            }
+        }
+        func fetchCoverInfo() throws -> CoverStore.Entry? {
+            switch try letters.lookupInfo(key: key) {
+            case let .hit(entry):
+                return entry
+            case let .miss(storeEmpty):
+                guard !storeEmpty, let jobs,
+                      let jobKey = resolveCoverJobKey(url: key, jobs: jobs, timeout: fallbackTimeout) else {
+                    return nil
+                }
+                return try letters.info(key: jobKey)
+            }
+        }
         do {
             switch op {
             case "coverGet":
-                guard let got = try letters.get(key: key) else { return ["found": false] }
+                guard let got = try fetchCover() else { return ["found": false] }
                 var out: [String: Any] = ["found": true, "name": got.entry.name, "bytes": got.entry.bytes,
                                           "textBytes": got.entry.textBytes, "sha256": got.entry.textSHA256,
                                           "pickedAt": got.entry.pickedAt, "body": got.body]
                 if let pdf = got.pdf { out["pdf"] = pdf.base64EncodedString(); out["bytes"] = pdf.count }
                 return out
             case "coverInfo":
-                guard let e = try letters.info(key: key) else { return ["found": false] }
+                guard let e = try fetchCoverInfo() else { return ["found": false] }
                 return ["found": true, "name": e.name, "bytes": e.bytes, "textBytes": e.textBytes, "pickedAt": e.pickedAt]
             default:
                 guard let openResume else { return ["error": "opening a cover letter is not available here", "code": "unsupported"] }
-                guard let got = try letters.get(key: key) else { return ["found": false] }
+                guard let got = try fetchCover() else { return ["found": false] }
                 guard let pdf = got.pdf else { return ["error": "this letter has no PDF", "code": "render"] }
                 let url = try ResumeStore.previewCopy(name: got.entry.name, data: pdf)
                 guard openResume(url) else { return ["error": "Preview did not open the cover letter", "code": "io"] }

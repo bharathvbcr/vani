@@ -5,6 +5,21 @@ import VaniApplyKit
 
 /// The cover letter flow in this process against a fake `vani jobs cover`. No real vani, no
 /// Keychain, no owner state.
+private final class CountingCoverJobs: JobsBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [String] = []
+    var calls: [String] { lock.withLock { seen } }
+    func find(url: String) throws -> JobMatch {
+        lock.withLock { seen.append(url) }
+        let json = """
+        {"url":"\(url)","matches":1,"job":{"key":"gh:acme:1","company":"Acme","title":"Engineer","status":"digested","matched_on":"url"}}
+        """
+        return try JSONDecoder().decode(JobMatch.self, from: Data(json.utf8))
+    }
+    func markApplied(key: String) throws { throw BankError("unused") }
+    func ingest(payload: Data) throws -> Data { throw BankError("unused") }
+}
+
 @MainActor
 final class CoverLetterModelTests: XCTestCase {
     private struct Rig {
@@ -123,5 +138,52 @@ final class CoverLetterModelTests: XCTestCase {
         try await eventually("use after release") { !m.busy }
         XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
         XCTAssertFalse(try store.recentActivity().isEmpty)
+    }
+
+    func testUseRoundTripsToNativeProtocolViaAliasesAndFallback() async throws {
+        let r = try rig(body: "Dear Acme team, excited for the role.")
+        let pdfData = Data("%PDF-1.4\nroundtrip\n".utf8)
+        let pdfURL = r.state.appendingPathComponent("letters/v1.pdf")
+        try pdfData.write(to: pdfURL)
+        let script = try String(contentsOf: r.vani, encoding: .utf8)
+            .replacingOccurrences(of: "\"pdf\":false", with: "\"pdf\":true,\"pdf_path\":\"\(pdfURL.path)\"")
+        try Data(script.utf8).write(to: r.vani)
+
+        let store = BankStore(directory: r.bank, lockWait: 5)
+        let m = model(r, store: store)
+        var tracked = Job(key: "gh:acme:1", company: "Acme", title: "Engineer")
+        tracked.url = "https://job-boards.greenhouse.io/acme/jobs/1?utm_source=feed"
+        tracked.applyURL = "https://apply.acme.com/roles/1"
+
+        m.use(tracked)
+        try await eventually("use") { !m.busy }
+        XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
+
+        let jobs = CountingCoverJobs()
+
+        let postingGet = NativeProtocol.handle(["op": "coverGet", "key": "https://boards.greenhouse.io/acme/jobs/1"],
+                                               store: store, source: .chrome, jobs: jobs)
+        XCTAssertEqual(postingGet["found"] as? Bool, true)
+        XCTAssertEqual(postingGet["body"] as? String, "Dear Acme team, excited for the role.")
+        XCTAssertEqual(Data(base64Encoded: postingGet["pdf"] as? String ?? ""), pdfData)
+
+        let applyInfo = NativeProtocol.handle(["op": "coverInfo", "key": "https://apply.acme.com/roles/1"],
+                                              store: store, source: .chrome, jobs: jobs)
+        XCTAssertEqual(applyInfo["found"] as? Bool, true)
+        XCTAssertEqual(applyInfo["name"] as? String, "Cover_Letter.pdf")
+        XCTAssertTrue(jobs.calls.isEmpty, "local alias hits must not invoke JobsBackend")
+
+        let redirected = "https://ats.redirect.example/apply/42"
+        let fallbackGet = NativeProtocol.handle(["op": "coverGet", "key": redirected],
+                                                store: store, source: .chrome, jobs: jobs)
+        XCTAssertEqual(fallbackGet["found"] as? Bool, true)
+        XCTAssertEqual(fallbackGet["body"] as? String, "Dear Acme team, excited for the role.")
+        XCTAssertEqual(jobs.calls, [redirected])
+
+        let logged = String(decoding: try JSONEncoder().encode(try store.recentActivity(limit: 20)), as: UTF8.self)
+        XCTAssertFalse(logged.contains("Dear Acme team"))
+        XCTAssertFalse(logged.contains("Cover_Letter"))
+        XCTAssertFalse(logged.contains("greenhouse.io"))
+        XCTAssertFalse(logged.contains("apply.acme.com"))
     }
 }

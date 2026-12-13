@@ -43,17 +43,18 @@ final class CoverLetterModel {
         busy = true
         status = "Using the letter…"
         let key = job.key
+        let urls = ResumeBinding.targets(url: job.url, applyURL: job.applyURL).keys
         let letter = make()
         let store = bankStore()
         Task {
-            let message = await BlockingWork.value { Self.useLetter(key: key, letter: letter, store: store) }
+            let message = await BlockingWork.value { Self.useLetter(key: key, urls: urls, letter: letter, store: store) }
             busy = false
             status = message
         }
     }
 
     /// Runs off the main actor. Returns the status line.
-    private nonisolated static func useLetter(key: String, letter: CoverLetterClient, store: BankStore?) -> String {
+    private nonisolated static func useLetter(key: String, urls: [String], letter: CoverLetterClient, store: BankStore?) -> String {
         switch letter.use(key) {
         case let .failure(_, message):
             return BoundedText.sentence(message)
@@ -68,7 +69,7 @@ final class CoverLetterModel {
             }
             let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
             do {
-                _ = try letters.put(key: key, name: "Cover_Letter.pdf", pdf: pdf, body: body)
+                _ = try letters.put(key: key, name: "Cover_Letter.pdf", pdf: pdf, body: body, urls: urls)
                 try? store.log(ActivityEntry(source: .app, event: .cover, counts: ["chosen": 1]))
                 return "v\(used.version) is the letter the browser may attach."
             } catch {
