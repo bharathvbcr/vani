@@ -29,11 +29,26 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // pinned resume preview). Measured together (dist-chrome and dist-safari identical): content.js 529,004 B
   // (516.6 KB), popup.js 180,013 B (175.8 KB), background.js 146,583 B (143.1 KB), total 855,600 B (835.6 KB).
   // Each ceiling below is the measurement plus ~10 KB, rounded up to a whole KB.
-  "content.js": 527 * KB,
+  // Capability-pack split: extracted side-effect-free transport.ts (removing store.ts & nativeport.ts from
+  // content.js and popup.js) and split crawler/scraper/LinkedIn into lazy crawler.js and drafting/review/suggest
+  // into lazy drafting.js. Always-on content.js drops from 516.6 KB to 374.0 KB (< 380 KB ceiling).
+  "content.js": 380 * KB,
   "popup.js": 186 * KB,
   "background.js": 154 * KB,
 };
-const TOTAL_BUDGET_BYTES = 846 * KB;
+const TOTAL_BUDGET_BYTES = 720 * KB;
+
+/** Distinctive markers from store.ts and nativeport.ts that must stay in background.js only. */
+const STORE_NATIVE_MARKERS = [
+  "vaniBankMerged",
+  "vaniBankHome",
+  "connectNative",
+];
+
+/** Distinctive markers from the lazy crawler pack that must not be statically bundled in content.js. */
+const CRAWLER_ONLY_MARKERS = [
+  "job-card-container",
+];
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [
@@ -65,7 +80,7 @@ describe("built bundles", () => {
   for (const dist of ["dist-chrome", "dist-safari"]) {
     test(`${dist} scripts are ASCII and parse under windows-1252`, () => {
       const files = readdirSync(join(root, dist)).filter(f => f.endsWith(".js"));
-      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "popup.js", "picker.js"]));
+      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "crawler.js", "drafting.js", "popup.js", "picker.js"]));
       for (const f of files) {
         const bytes = readFileSync(join(root, dist, f));
         const high = bytes.findIndex(b => b > 0x7f);
@@ -76,11 +91,11 @@ describe("built bundles", () => {
 
     test(`${dist} minified bundles stay under size ceilings`, () => {
       const limits: Record<string, number> = {
-        // content.js measured 529,004 B with the second Stitch batch (see BUDGET_BYTES): 520 KB left 3.4 KB, below
-        // the 527 KB budget, so this coarse ceiling moves to the next round 10 KB.
-        "content.js": 530 * 1024,
-        "popup.js": 370 * 1024,
-        "background.js": 170 * 1024,
+        "content.js": 380 * 1024,
+        "crawler.js": 180 * 1024,
+        "drafting.js": 200 * 1024,
+        "popup.js": 190 * 1024,
+        "background.js": 160 * 1024,
         "content-boot.js": 2 * 1024,
       };
       for (const [file, maxBytes] of Object.entries(limits)) {
@@ -112,6 +127,22 @@ describe("built bundles", () => {
       const content = readFileSync(join(root, dist, "content.js"), "utf8");
       for (const marker of PAGE_UI_MARKERS) {
         expect(content).toContain(marker);
+      }
+    });
+
+    test(`${dist} content.js and popup.js contain no store.ts/nativeport.ts code, and content.js contains no crawler pack code`, () => {
+      const bg = readFileSync(join(root, dist, "background.js"), "utf8");
+      const content = readFileSync(join(root, dist, "content.js"), "utf8");
+      const popup = readFileSync(join(root, dist, "popup.js"), "utf8");
+      const crawler = readFileSync(join(root, dist, "crawler.js"), "utf8");
+      for (const marker of STORE_NATIVE_MARKERS) {
+        expect({ file: "background.js", marker, found: bg.includes(marker) }).toEqual({ file: "background.js", marker, found: true });
+        expect({ file: "content.js", marker, found: content.includes(marker) }).toEqual({ file: "content.js", marker, found: false });
+        expect({ file: "popup.js", marker, found: popup.includes(marker) }).toEqual({ file: "popup.js", marker, found: false });
+      }
+      for (const marker of CRAWLER_ONLY_MARKERS) {
+        expect({ file: "crawler.js", marker, found: crawler.includes(marker) }).toEqual({ file: "crawler.js", marker, found: true });
+        expect({ file: "content.js", marker, found: content.includes(marker) }).toEqual({ file: "content.js", marker, found: false });
       }
     });
   }

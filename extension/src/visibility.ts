@@ -298,42 +298,54 @@ function normComputed(val: string | undefined | null): string {
 /**
  * Live hidden-element check that combines `isHiddenStatic(el)` with `view.getComputedStyle(el)`
  * checks for stylesheet-driven hiding rules. Falls back to `isHiddenStatic(el)` when `view` is absent.
+ * When `cache` is provided, repeated lookups for the same element reuse the cached result.
  */
-export function isHiddenLive(el: Element | null | undefined, view?: Window | null): boolean {
+export function isHiddenLive(
+  el: Element | null | undefined,
+  view?: Window | null,
+  cache?: WeakMap<Element, boolean>,
+): boolean {
   if (!el) return false;
-  if (isHiddenStatic(el)) return true;
-  if (!view || typeof view.getComputedStyle !== "function") return false;
+  if (cache?.has(el)) return cache.get(el)!;
+
+  const finish = (hidden: boolean): boolean => {
+    cache?.set(el, hidden);
+    return hidden;
+  };
+
+  if (isHiddenStatic(el)) return finish(true);
+  if (!view || typeof view.getComputedStyle !== "function") return finish(false);
 
   let cs: CSSStyleDeclaration | null = null;
   try {
     cs = view.getComputedStyle(el);
   } catch {
-    return false;
+    return finish(false);
   }
-  if (!cs) return false;
+  if (!cs) return finish(false);
 
   const display = normComputed(cs.display);
-  if (display === "none") return true;
+  if (display === "none") return finish(true);
 
   const visibility = normComputed(cs.visibility);
-  if (visibility === "hidden" || visibility === "collapse") return true;
+  if (visibility === "hidden" || visibility === "collapse") return finish(true);
 
   const opacity = normComputed(cs.opacity);
-  if (opacity && isZeroNumber(opacity)) return true;
+  if (opacity && isZeroNumber(opacity)) return finish(true);
 
   const fontSize = normComputed(cs.fontSize);
-  if (fontSize && isZeroLength(fontSize)) return true;
+  if (fontSize && isZeroLength(fontSize)) return finish(true);
 
   const color = normComputed(cs.color);
   if (color && isTransparentColor(color)) {
     const bgClip =
       normComputed(cs.backgroundClip) ||
       normComputed((cs as unknown as { webkitBackgroundClip?: string }).webkitBackgroundClip);
-    if (bgClip !== "text") return true;
+    if (bgClip !== "text") return finish(true);
   }
 
   const clipPath = normComputed(cs.clipPath);
-  if (clipPath && isZeroClipPath(clipPath)) return true;
+  if (clipPath && isZeroClipPath(clipPath)) return finish(true);
 
   const clip = normComputed(cs.clip);
   if (
@@ -341,8 +353,8 @@ export function isHiddenLive(el: Element | null | undefined, view?: Window | nul
     isZeroClipRect(clip) &&
     isOverflowHidden(normComputed(cs.overflow), normComputed(cs.overflowX), normComputed(cs.overflowY))
   ) {
-    return true;
+    return finish(true);
   }
 
-  return false;
+  return finish(false);
 }

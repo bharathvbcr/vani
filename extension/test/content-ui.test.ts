@@ -7,11 +7,14 @@ import { FILL_BUSY, contentListener, releaseFillClaim } from "../src/frames";
 // one behaviour a unit can reach, the busy refusal of a message-driven Fill, is run for real. These pins show how the code
 // is built; they do not show a panel on a page.
 const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
-function between(start: string, end: string): string {
-  const a = content.indexOf(start);
-  const b = content.indexOf(end, a + start.length);
+const crawlerPack = readFileSync(join(import.meta.dir, "../src/packs/crawler.ts"), "utf8");
+const draftingPack = readFileSync(join(import.meta.dir, "../src/packs/drafting.ts"), "utf8");
+const allContent = `${content}\n${crawlerPack}\n${draftingPack}`;
+function between(start: string, end: string, src: string = content): string {
+  const a = src.indexOf(start);
+  const b = src.indexOf(end, a + start.length);
   if (a < 0 || b < 0) throw new Error(`missing slice ${start} .. ${end}`);
-  return content.slice(a, b);
+  return src.slice(a, b);
 }
 
 describe("everything injected shares one host, with no inline style", () => {
@@ -55,7 +58,7 @@ describe("closing the panel sticks", () => {
   test("only a route change or a request for Vani brings it back", () => {
     // The declaration, then the resets: fill(), ensurePanel's own reopen flag, and the route change. Reopens: a draft the popup asked for, Review's reply, the two crawl modes.
     expect(content.match(/panelDismissed = false/g)?.length).toBe(4);
-    expect(content.match(/ensurePanel\(true\)/g)?.length).toBe(4);
+    expect(allContent.match(/ensurePanel\(true\)/g)?.length).toBe(4);
     expect(between("onStep: reason", "reportStep(")).toContain("panelDismissed = false");
     // Only where the background says so (reopen): the popup's and the shortcut's Fill in every frame, a panel's own press in its own frame. A fill message that does not say so leaves a closed panel closed.
     expect(between("async function fill(", "if (fillInvokedByHolder())")).toContain("if (reopen) panelDismissed = false;");
@@ -106,7 +109,7 @@ describe("closing the panel sticks", () => {
 
 describe("the crawl button and the repeat-apply card", () => {
   test("the crawl button's tooltip says Workday reads the API and elsewhere fetches same-origin postings", () => {
-    const tip = between("crawlGo.title = ", "crawlGo.disabled");
+    const tip = between("crawlGo.title = ", "crawlGo.disabled", crawlerPack);
     expect(tip).toContain("Workday");
     expect(tip).toContain("same-origin");
     expect(tip).not.toContain("elsewhere a job carries what its listing shows");
@@ -449,14 +452,14 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
 
 describe("structured crawl outcomes in content script", () => {
   test("drawer crawl handler checks isCrawlSendOk and distinguishes partial sends from full success", () => {
-    const drawerCrawl = between('crawlGo.addEventListener("click", () => {', "const actions = document.createElement");
+    const drawerCrawl = between('crawlGo.addEventListener("click", () => {', "const actions = document.createElement", crawlerPack);
     expect(drawerCrawl).toContain("const ok = isCrawlSendOk(r);");
     expect(drawerCrawl).toContain('r.sendStatus === "partial"');
     expect(drawerCrawl).toContain('ok ? "Crawl finished; see the list for what Vani took."');
   });
 
   test("crawlToVani message handler forwards sendStatus and sentCount", () => {
-    const handler = between("crawlToVani: async (saveSearch, mode, urls) => {", "getRelevance: async () => {");
+    const handler = between("crawlToVani: async (saveSearch, mode, urls) => {", "stopCrawl,", crawlerPack);
     expect(handler).toContain("sendStatus: r.sendStatus");
     expect(handler).toContain("sentCount: r.sentCount");
   });

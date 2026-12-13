@@ -14,7 +14,7 @@
 // deadline is that call's own timer and is not sent to the host. Its tombstone counts toward
 // maxTombstones only once the port's full callTimeoutMs has passed since the write with no reply,
 // so short deadlines do not tear down a healthy port but cannot wedge a full reply window forever.
-import type { Transport } from "./store";
+import type { Transport } from "./transport";
 
 /** The slice of chrome.runtime.Port this transport uses. */
 export interface NativePort {

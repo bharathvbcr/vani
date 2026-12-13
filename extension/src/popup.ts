@@ -14,7 +14,7 @@ import { sendScrape } from "./crawler";
 import { type CrawlSendStatus, isCrawlSendOk } from "./crawlrun";
 import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
-import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
+import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin-lite";
 import { scoreWord } from "./jobrow";
 import type { PortalInfo } from "./portal";
 import type { FormAuditReport } from "./formaudit";

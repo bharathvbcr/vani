@@ -217,21 +217,18 @@ export function createTracker(d: TrackerDeps): Tracker {
   const marks = new WeakMap<object, number>();
   /** The last strict scan, by control: how an event's target is resolved to the field that contains it. */
   let index = new Map<Element, FieldRef>();
-  /** The DOM changed since `index` was built (see the MutationObserver in wireRoot). */
-  let indexStale = true;
-  /** Targets that were not a field even after a fresh scan; they are not rescanned until the DOM changes. */
+  /** Targets that were not a field after lazy resolution; cleared when the DOM mutates. */
   let missed = new WeakSet<object>();
+  /** Added element subtrees waiting for asynchronous incremental indexing. */
+  const pendingSubtrees = new Set<Element>();
+  let needsPrune = false;
+  let deltaTimer: unknown;
+  const MAX_DELTA_SUBTREES = 64;
 
-  function rescan(): FormScan {
-    const scan = scanForm(d.doc, { strict: true });
-    wireRoots(scan.roots);
-    index = new Map();
-    for (const r of scan.refs) for (const e of r.els) index.set(e, r);
-    // A Workday date is operated through boxes that are not its inputs: the display box over a hidden input, the calendar icon
-    // (third-party notes, unverified live). Its wrapper stands for the date, so an event anywhere in it marks that date, and only
-    // when the wrapper holds no other field. Tracker-side only: FieldRef.els, which fill, undo and readRefValue use, is unchanged.
+  function indexRefs(refs: readonly FieldRef[]): void {
     const owners = new Map<Element, FieldRef[]>();
-    for (const r of scan.refs) {
+    for (const r of refs) {
+      for (const e of r.els) index.set(e, r);
       const w = r.els[0]?.closest?.(WD_DATE_WRAPPER);
       if (w) owners.set(w, [...(owners.get(w) ?? []), r]);
     }
@@ -239,7 +236,59 @@ export function createTracker(d: TrackerDeps): Tracker {
       const r = rs[0]!;
       if (rs.length === 1 && r.widget === "split-date" && r.els.every(e => w.contains(e)) && !index.has(w)) index.set(w, r);
     }
-    indexStale = false;
+  }
+
+  function pruneIndex(): void {
+    for (const [e] of index) if (e.isConnected === false) index.delete(e);
+  }
+
+  function drainSubtrees(): void {
+    deltaTimer = undefined;
+    if (disposed) { pendingSubtrees.clear(); return; }
+    if (needsPrune) {
+      needsPrune = false;
+      pruneIndex();
+      pruneObservers();
+    }
+    if (pendingSubtrees.size === 0) return;
+    const batch: Element[] = [];
+    for (const el of pendingSubtrees) {
+      pendingSubtrees.delete(el);
+      if (el.isConnected === false) continue;
+      batch.push(el);
+      if (batch.length >= MAX_DELTA_SUBTREES) break;
+    }
+    for (const el of batch) {
+      if (el.isConnected === false) continue;
+      // Skip subtrees already covered by another element in this batch.
+      if (batch.some(other => other !== el && other.contains?.(el))) continue;
+      const scan = scanForm(el, { strict: true });
+      wireRoots(scan.roots);
+      indexRefs(scan.refs);
+    }
+    if (pendingSubtrees.size > 0 && !disposed) {
+      deltaTimer = clock.setTimer(drainSubtrees, 0);
+    }
+  }
+
+  function scheduleDelta(): void {
+    if (disposed || deltaTimer !== undefined) return;
+    deltaTimer = clock.setTimer(drainSubtrees, 0);
+  }
+
+  function enqueueSubtree(el: Element): void {
+    if (el.isConnected === false) return;
+    if (pendingSubtrees.size < MAX_DELTA_SUBTREES * 4) pendingSubtrees.add(el);
+    scheduleDelta();
+  }
+
+  function rescan(): FormScan {
+    pendingSubtrees.clear();
+    needsPrune = false;
+    const scan = scanForm(d.doc, { strict: true });
+    wireRoots(scan.roots);
+    index = new Map();
+    indexRefs(scan.refs);
     return scan;
   }
 
@@ -250,14 +299,39 @@ export function createTracker(d: TrackerDeps): Tracker {
     return out;
   }
 
-  /** The deepest scanned field that contains `o`: one event marks one field, never the fields around it. */
+  /** Smallest local container around a control for lazy single-control resolution without scanning the whole document. */
+  function localScopeOf(target: Element): Element {
+    const wdWrap = target.closest?.(WD_DATE_WRAPPER);
+    if (wdWrap) return wdWrap;
+    const group = target.closest?.('fieldset, [role="radiogroup"], [role="group"]');
+    if (group && group !== d.doc.body && group !== d.doc.documentElement) return group;
+    const parent = target.parentElement;
+    if (parent && parent !== d.doc.body && parent !== d.doc.documentElement) return parent;
+    return target;
+  }
+
+  /** The deepest scanned field that contains `o`: resolves lazily on cache miss without a full-document scan. */
   function fieldOf(o: Element): FieldRef | undefined {
     const ancestors = ancestorsOf(o);
-    const find = (): FieldRef | undefined => { for (const n of ancestors) { const r = index.get(n); if (r) return r; } return undefined; };
+    const find = (): FieldRef | undefined => {
+      for (const n of ancestors) {
+        const r = index.get(n);
+        if (r) {
+          if (r.els.some(e => e.isConnected !== false)) return r;
+          index.delete(n);
+        }
+      }
+      return undefined;
+    };
     const hit = find();
     if (hit) return hit;
-    if (!indexStale && (missed.has(o) || !o.closest?.(FIELDISH))) return undefined;
-    rescan();
+    if (missed.has(o)) return undefined;
+    const target = typeof o.closest === "function" ? (o.closest(WD_DATE_WRAPPER) ?? o.closest(FIELDISH)) : o;
+    if (!target) { missed.add(o); return undefined; }
+    const scope = localScopeOf(target);
+    const scan = scanForm(scope, { strict: true });
+    wireRoots(scan.roots);
+    indexRefs(scan.refs);
     const r = find();
     if (!r) missed.add(o);
     return r;
@@ -818,15 +892,36 @@ export function createTracker(d: TrackerDeps): Tracker {
     // A load does not bubble, so this capture listener hears every image, script and stylesheet too: only a frame's is ours.
     on("load", ev => {
       if (!isFrameLoad(ev)) return;
-      indexStale = true;
       missed = new WeakSet();
       pruneObservers();
+      const frame = ev.target as HTMLIFrameElement | null;
+      try {
+        const fd = frame?.contentDocument;
+        if (fd) {
+          wireRoot(fd);
+          if (fd.documentElement) enqueueSubtree(fd.documentElement);
+        }
+      } catch { /* cross-origin */ }
       markDom();
       commitSoon(50);
-    }); // a frame finished loading: invalidate index, rescan, wire it
+    }); // a frame finished loading: wire it and index its subtree asynchronously
     pruneObservers();
     if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
-      const mo = new MutationObserver(() => { indexStale = true; missed = new WeakSet(); markDom(); });
+      const mo = new MutationObserver((records) => {
+        missed = new WeakSet();
+        if (Array.isArray(records)) {
+          for (const rec of records) {
+            for (const n of Array.from(rec.addedNodes ?? [])) {
+              if (n.nodeType === 1) enqueueSubtree(n as Element);
+            }
+            if ((rec.removedNodes?.length ?? 0) > 0) {
+              needsPrune = true;
+              scheduleDelta();
+            }
+          }
+        }
+        markDom();
+      });
       mo.observe(root, { childList: true, subtree: true });
       observers.set(root, mo);
     }
@@ -876,6 +971,8 @@ export function createTracker(d: TrackerDeps): Tracker {
       deferred.clear();
       clearTimeout(commitTimer);
       clock.clearTimer(domTimer);
+      clock.clearTimer(deltaTimer);
+      pendingSubtrees.clear();
       for (const o of observers.values()) o.disconnect();
       observers.clear();
       for (const offs of rootCleanups.values()) for (const c of offs) c();

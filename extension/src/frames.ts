@@ -24,6 +24,25 @@ import {
 import type { FillOutcome } from "./fill";
 import { checkResumeFile, checkResumeName } from "./resume";
 import { createSessionMapStore } from "./sessionstore";
+import { CAPABILITY_FILES, type CapabilityName } from "./capabilities";
+
+/** Messages whose handler lives in a lazy capability pack rather than always-on content.js. */
+export const MESSAGE_CAPABILITY: Partial<Readonly<Record<ToContent["type"], CapabilityName>>> = {
+  scrapeJobs: "crawler",
+  crawlToVani: "crawler",
+  draftField: "drafting",
+  insertTailored: "drafting",
+};
+
+/** Ensure the capability pack for `msg.type` is injected into the target frame(s) via scripting.executeScript. Idempotent via window guards. */
+async function ensurePack(tabId: number, msgType: ToContent["type"], timeoutMs: number, frameIds?: number[]): Promise<void> {
+  const cap = MESSAGE_CAPABILITY[msgType];
+  if (!cap) return;
+  const file = CAPABILITY_FILES[cap];
+  if (!chrome.scripting?.executeScript) return;
+  const target = frameIds && frameIds.length > 0 ? { tabId, frameIds } : { tabId, allFrames: true };
+  await bounded(chrome.scripting.executeScript({ target, files: [file] }), timeoutMs, `loading ${file}`).catch(() => undefined);
+}
 
 /** Reply when a fill is already writing. Not an empty outcome list: that would look like a successful fill of nothing. */
 export const FILL_BUSY = "a fill is already running";
@@ -262,10 +281,12 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   };
   if (opts.frameId !== undefined) {
     const only = pinnedFrame(opts.frameId);
+    await ensurePack(target, msg.type, timeoutMs, [only]);
     return fanOut(askIds([only]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
   }
   if (opts.origin !== undefined) {
     const ids = await bounded(opts.registered(target, opts.origin), timeoutMs, "the background's frame list");
+    if (ids.length > 0) await ensurePack(target, msg.type, timeoutMs, ids);
     const pinned = await fanOut(askIds(ids), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
     if (pinned.asked === 0) throw new Error("the page that offered this is no longer open in the tab");
     return pinned;
@@ -275,7 +296,9 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
       probeFrames(target, timeoutMs).catch((): number[] => []),
       bounded(opts.registered(target), timeoutMs, "the background's frame list").catch((): number[] => []),
     ]);
-    const result = await fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    const allIds = [...new Set([...probed, ...registered])];
+    if (allIds.length > 0) await ensurePack(target, msg.type, timeoutMs, allIds);
+    const result = await fanOut(askIds(allIds), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
     return { result, probedCount: probed.length };
   };
   const first = await ask();
@@ -283,7 +306,8 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   // A non-idempotent request that a live frame may have taken is never resent; with no frame answering, that is a failure,
   // not an empty success (a Save would otherwise report "Saved 0 answers").
   if (opts.idempotent === false && first.probedCount > 0) throw new Error("the page's frame went away before answering; not resent");
-  await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files: ["content.js"] }), timeoutMs, "starting Vani on the page");
+  const files = MESSAGE_CAPABILITY[msg.type] ? ["content.js", CAPABILITY_FILES[MESSAGE_CAPABILITY[msg.type]!]] : ["content.js"];
+  await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files }), timeoutMs, "starting Vani on the page");
   const second = await ask();
   if (second.result.asked === 0) throw new Error("Vani could not start on this page");
   return second.result;

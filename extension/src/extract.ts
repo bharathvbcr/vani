@@ -854,6 +854,10 @@ function frameDoc(el: Element): Document | null {
 /** Candidates in document order, descending into open shadow roots and same-origin frames. */
 function walk(root: ParentNode, w: Walk, depth: number): void {
   w.roots.push(root);
+  if ((root as Element).nodeType === 1 && (root as HTMLElement).matches?.(CANDIDATE)) {
+    w.scanned++;
+    w.cands.push(root as HTMLElement);
+  }
   const own = (root as Element).shadowRoot; // scanning from a shadow host itself
   if (own && depth < MAX_DEPTH) walk(own, w, depth + 1);
   for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {

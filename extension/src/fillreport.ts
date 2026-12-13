@@ -2,7 +2,7 @@
 // the personal-value scrub, the error summary and the report builder. Nothing here reads a value from a page: a row
 // holds the field's own page text, its kind and widget, and why it was left. No DOM global is touched.
 import { classify } from "./classify";
-import { camelWords, holdsIdentifying, residenceWording } from "./autofilljob";
+import { camelWords, holdsIdentifying, residenceWording } from "./privacy";
 import { personalShape, personalWording } from "./legal";
 import { basicsValues, BASICS } from "./basics";
 import { NOT_RUN_NOTE } from "./contacts";

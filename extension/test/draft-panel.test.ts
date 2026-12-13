@@ -11,11 +11,12 @@ function between(src: string, start: string, end: string): string {
 
 describe("the draft panel stays in step with the page", () => {
   const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+  const drafting = readFileSync(join(import.meta.dir, "../src/packs/drafting.ts"), "utf8");
   const popup = readFileSync(join(import.meta.dir, "../src/popup.ts"), "utf8");
 
   test("opening a draft shows the full panel, and minimizing does not abort it", () => {
-    const start = between(content, "async function startDraft(", "async function draftJob(");
-    expect(start).toContain("expandPanel()");
+    const start = between(drafting, "async function startDraft(", "async function suggestAll(");
+    expect(start).toContain("c.expandPanel()");
     expect(between(content, "function expandPanel(", "function ensurePanel(")).toContain("setMinimized(false)");
     const minAt = content.indexOf("onMinimize:");
     const min = content.slice(minAt, content.indexOf("onClose:", minAt));
@@ -25,7 +26,7 @@ describe("the draft panel stays in step with the page", () => {
   });
 
   test("a tailored insert and a one-field save rescan, and the header Save stays page-wide", () => {
-    const save = between(content, "async function saveOne(", "function beginDraft(");
+    const save = between(content, "async function saveOne(", "function renderBankUnreadable(");
     expect(save.indexOf("tracker.noteSent")).toBeGreaterThan(0);
     expect(save.indexOf("tracker.noteSent")).toBeLessThan(save.indexOf("void scheduleScan()"));
     expect(save).not.toContain("tracker.flush");
@@ -48,10 +49,10 @@ describe("the draft panel stays in step with the page", () => {
     expect(inserted).toBeGreaterThan(held);
     expect(rescanned).toBeGreaterThan(inserted);
 
-    const handler = between(content, "insertTailored:", "resumeNoted:");
+    const handler = between(drafting, "function insertTailored(", "const cap: DraftingCapability = {");
     const ok = handler.lastIndexOf("return { ok: true }");
-    expect(handler.lastIndexOf("void scheduleScan()")).toBeGreaterThan(handler.indexOf("insertDraft"));
-    expect(handler.lastIndexOf("void scheduleScan()")).toBeLessThan(ok);
+    expect(handler.lastIndexOf("c.scheduleScan()")).toBeGreaterThan(handler.indexOf("insertDraft"));
+    expect(handler.lastIndexOf("c.scheduleScan()")).toBeLessThan(ok);
   });
 
   test("the popup explains a blank open answer and does not insert one", () => {

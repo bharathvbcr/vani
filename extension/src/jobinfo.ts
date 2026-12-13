@@ -6,7 +6,7 @@ import { clean } from "./guards";
 import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
-import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { cleanCompanyLogoAlt, getLinkedInDetailReader, isLinkedInHost, linkedInPostingMarker } from "./linkedin-lite";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
 
 const MAX_LD_BLOCKS = 20;
@@ -148,7 +148,8 @@ function normalizeLiveText(raw: string): string {
 function walkLiveText(root: Element | null, doc: Document): string {
   if (!root) return "";
   const view = doc.defaultView ?? null;
-  if (isExcludedElement(root) || isHiddenLive(root, view)) return "";
+  const hiddenCache = new WeakMap<Element, boolean>();
+  if (isExcludedElement(root) || isHiddenLive(root, view, hiddenCache)) return "";
 
   const rootChildNodes = (root as { childNodes?: ArrayLike<Node> }).childNodes;
   const rootChildren = (root as { children?: ArrayLike<Element> }).children;
@@ -188,7 +189,7 @@ function walkLiveText(root: Element | null, doc: Document): string {
     if (nt !== ELEMENT_NODE && nt !== undefined) return;
 
     const el = node as Element;
-    if (depth > 0 && (isExcludedElement(el) || isHiddenLive(el, view))) return;
+    if (depth > 0 && (isExcludedElement(el) || isHiddenLive(el, view, hiddenCache))) return;
 
     const tag = elementTag(el);
     if (tag === "br") {
@@ -358,14 +359,63 @@ export function isReadableJob(j: JobInfo): boolean {
 }
 
 /**
+ * Fast, bounded, form-free signature of a posting container without invoking getComputedStyle.
+ * Skips <form>, interactive controls, and account chrome so typing into form fields inside
+ * generic containers (#content, main) does not invalidate postingKey / jobCache.
+ */
+function formFreeSignature(root: Element | null): { len: number; head: string } {
+  if (!root || isExcludedElement(root)) return { len: 0, head: "" };
+  const rootChildNodes = (root as { childNodes?: ArrayLike<Node> }).childNodes;
+  const rootChildren = (root as { children?: ArrayLike<Element> }).children;
+  if ((!rootChildNodes || rootChildNodes.length === 0) && (!rootChildren || rootChildren.length === 0)) {
+    const raw = root.textContent ?? "";
+    return { len: raw.length, head: raw.slice(0, 200) };
+  }
+  let len = 0;
+  let head = "";
+  let nodesLeft = 600;
+  const walk = (node: Node, depth: number): void => {
+    if (depth > MAX_LIVE_DEPTH || nodesLeft <= 0) return;
+    nodesLeft--;
+    const nt = node.nodeType;
+    if (nt === TEXT_NODE) {
+      const t = node.textContent ?? "";
+      if (t) {
+        len += t.length;
+        if (head.length < 200) head += t.slice(0, 200 - head.length);
+      }
+      return;
+    }
+    if (nt !== ELEMENT_NODE && nt !== undefined) return;
+    const el = node as Element;
+    if (depth > 0 && isExcludedElement(el)) return;
+    const cn = (el as { childNodes?: ArrayLike<Node> }).childNodes;
+    const ch = (el as { children?: ArrayLike<Element> }).children;
+    if (cn && cn.length > 0) {
+      for (let i = 0; i < cn.length && nodesLeft > 0; i++) walk(cn[i]!, depth + 1);
+    } else if (ch && ch.length > 0) {
+      for (let i = 0; i < ch.length && nodesLeft > 0; i++) walk(ch[i]! as unknown as Node, depth + 1);
+    } else {
+      const t = el.textContent ?? "";
+      if (t) {
+        len += t.length;
+        if (head.length < 200) head += t.slice(0, 200 - head.length);
+      }
+    }
+  };
+  walk(root as unknown as Node, 0);
+  return { len, head };
+}
+
+/**
  * Everything readJobInfo's answer depends on that changes as a single-page board
- * navigates: the URL, the tab title, the rendered header and the size of the rendered
- * description. A read is reused only while this is unchanged.
+ * navigates: the URL, the tab title, the rendered header and the form-free signature
+ * of the rendered description. A read is reused only while this is unchanged.
  */
 export function postingKey(doc: Document, href: string): string {
   const body = doc.querySelector(RENDERED_DESCRIPTION) ?? findDescriptionBody(doc);
   const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
-  const bodyText = body?.textContent ?? "";
+  const sig = formFreeSignature(body);
   const meta = (p: string) => doc.querySelector(`meta[property="${p}"]`)?.getAttribute("content") ?? "";
   const liMarker = isLinkedInHost(hostFromHref(href)) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
     ? linkedInPostingMarker(doc)
@@ -373,8 +423,48 @@ export function postingKey(doc: Document, href: string): string {
   // Length and opening together: two postings' bodies rarely agree on both.
   return [
     href, doc.title ?? "", clean(doc.querySelector(RENDERED_TITLE)?.textContent), clean(doc.querySelector(RENDERED_ID)?.textContent),
-    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, liMarker,
+    sig.len, sig.head, ld, meta("og:title"), meta("og:description").length, liMarker,
   ].join("\n");
+}
+
+interface IdleHost {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+  cancelIdleCallback?: (id: number) => void;
+  setTimeout: typeof setTimeout;
+  clearTimeout: typeof clearTimeout;
+}
+
+/**
+ * Schedules live posting text extraction during browser idle time (`requestIdleCallback`,
+ * falling back to `setTimeout(..., 0)` where unsupported). Returns a cancel function so
+ * overlapping passive scans coalesce without blocking interactive main-thread work.
+ */
+export function scheduleJobInfoRead(
+  doc: Document,
+  ctx: JobReadContext,
+  onReady: (job: JobInfo, key: string) => void,
+  opts: { timeoutMs?: number } = {},
+): () => void {
+  const host = (doc.defaultView ?? globalThis) as unknown as IdleHost;
+  let cancelled = false;
+  const run = (): void => {
+    if (cancelled) return;
+    const key = postingKey(doc, ctx.href ?? "");
+    const job = readJobInfo(doc, ctx);
+    if (!cancelled) onReady(job, key);
+  };
+  if (typeof host.requestIdleCallback === "function") {
+    const id = host.requestIdleCallback(run, { timeout: opts.timeoutMs ?? 500 });
+    return () => {
+      cancelled = true;
+      host.cancelIdleCallback?.(id);
+    };
+  }
+  const id = host.setTimeout(run, 0);
+  return () => {
+    cancelled = true;
+    host.clearTimeout(id);
+  };
 }
 
 /**
@@ -412,7 +502,8 @@ function hostFromHref(raw?: string): string {
 export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
   if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
-    const li = readLinkedInDetail(doc, ctx.href ?? "");
+    const reader = getLinkedInDetailReader();
+    const li = reader ? reader(doc, ctx.href ?? "") : null;
     if (li) return { company: li.company, title: li.title, description: li.description };
     if (onLinkedIn) return { company: "", title: "", description: "" };
   }

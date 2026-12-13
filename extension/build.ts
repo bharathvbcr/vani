@@ -75,7 +75,15 @@ async function readJson<T>(rel: string): Promise<T> {
 async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
-  await bundle(["src/content.ts", "src/content-boot.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified);
+  await bundle([
+    "src/content.ts",
+    "src/content-boot.ts",
+    "src/packs/crawler.ts",
+    "src/packs/drafting.ts",
+    "src/background.ts",
+    "src/popup.ts",
+    "src/picker.ts",
+  ], outdir, !unminified);
   const staticDir = join(root, "static");
   await cp(staticDir, outdir, { recursive: true });
   for (const name of await readdir(staticDir)) {

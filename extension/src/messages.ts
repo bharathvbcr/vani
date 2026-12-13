@@ -18,6 +18,7 @@ import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 import { validBudget } from "./nativewait";
+import { type CapabilityName, isCapabilityName } from "./capabilities";
 
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
 type ContactsMessage =
@@ -69,6 +70,8 @@ export type PageToBackground =
   | { type: "jobKey"; url?: string }
   /** A minimal frame bootstrap asks the background to inject content.js into the sender's own frame. */
   | { type: "bootContent" }
+  /** A content script asks the background to inject a lazy capability pack into the sender's own frame. */
+  | { type: "ensureCapability"; capability: CapabilityName }
   /** A content script started in the sender's frame (frames.ts): the frame is listed for the popup to ask. */
   | { type: "frameReady" }
   /** The registered frames of the sender's own tab. */
@@ -240,6 +243,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   appliedMark: optTabId,
   appliedDismiss: optTabId,
   bootContent: () => true,
+  ensureCapability: m => isCapabilityName(m.capability),
   frameReady: () => true,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
@@ -395,6 +399,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   appliedMark: ANY,
   appliedDismiss: ANY,
   bootContent: PAGE,
+  ensureCapability: PAGE,
   frameReady: PAGE,
   frames: ANY,
   ingestJobs: ANY,
@@ -439,9 +444,9 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
     const sent = pageSentURL(msg, ctx);
     if ("error" in sent) return refuse(`${key} ${sent.error}`);
   }
-  if (msg.type === "bootContent") {
+  if (msg.type === "bootContent" || msg.type === "ensureCapability") {
     if (ctx.tabId === undefined || !Number.isInteger(ctx.tabId) || ctx.tabId < 0 || ctx.frameId === undefined || !Number.isInteger(ctx.frameId) || ctx.frameId < 0) {
-      return refuse("bootContent requires a valid tab and frame");
+      return refuse(`${msg.type} requires a valid tab and frame`);
     }
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");

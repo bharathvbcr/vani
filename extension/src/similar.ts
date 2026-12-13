@@ -21,7 +21,7 @@ import { heldReview, matchField, refusalOf } from "./match";
 import { MAX_SIMILAR_TEXT, MAX_SIMILAR_TEXTS } from "./messages";
 import { contactOf, normalizeLabel } from "./normalize";
 import { classify } from "./classify";
-import { camelWords, residenceWording } from "./autofilljob";
+import { camelWords, residenceWording } from "./privacy";
 import { genericFollowUp, motivationEssay } from "./intents";
 import { legalWording, personalShape, personalWording } from "./legal";
 import { jarvisKeyOf } from "./contacts";

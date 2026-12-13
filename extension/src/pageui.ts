@@ -580,7 +580,85 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
 
   const view = doc.defaultView;
   const live = !!view && typeof view.requestAnimationFrame === "function" && typeof MutationObserver === "function" && typeof ResizeObserver === "function";
+  const hasIO = live && typeof IntersectionObserver === "function";
   const stops: Array<() => void> = [];
+
+  /** Cached fixed/sticky bars; refreshed only on mount, resize, or structural DOM changes. */
+  let cachedBars: Box[] = [];
+  let barsDirty = true;
+  /** Observed primary controls' latest viewport rects (when IntersectionObserver is available). */
+  const visiblePrimaries = new Map<Element, Box>();
+  const observedControls = new Set<Element>();
+  const shadowObservers = new Map<ShadowRoot, MutationObserver>();
+  const MAX_OBSERVED_CONTROLS = MAX_PRIMARY_RECT_READS;
+  const MAX_SHADOW_ROOTS = 64;
+  let rectsStale = false;
+
+  const boxFromRect = (r: { left: number; top: number; right: number; bottom: number; width: number; height: number }): Box | null => {
+    if (!(r.width >= 4 && r.height >= 4)) return null;
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+  };
+
+  const isVisibleControl = (el: Element, vw: number, vh: number, box: Box): boolean => {
+    if (!el.isConnected || el === host || host.contains(el)) return false;
+    if (box.right <= 0 || box.bottom <= 0 || box.left >= vw || box.top >= vh) return false;
+    if (isLink(el) && !/\b(btn|button)\b/i.test(el.getAttribute("class") ?? "")) return false;
+    const checkVis = (el as Element & { checkVisibility?: () => boolean }).checkVisibility;
+    if (typeof checkVis === "function" && !checkVis.call(el)) return false;
+    return true;
+  };
+
+  const scanSecondaryControls = (vw: number, vh: number, roots: readonly ParentNode[]): AvoidControl[] => {
+    const out: AvoidControl[] = [];
+    const seen = new Set<Element>();
+    let reads = 0;
+    const pass = (list: ArrayLike<Element>): void => {
+      let onScreen = 0;
+      const n = Math.min(list.length, MAX_LOOKED_AT);
+      for (let i = 0; i < n && onScreen < MAX_EXAMINED && reads < MAX_RECT_READS && out.length < MAX_AVOID_CONTROLS; i++) {
+        const el = list[i]!;
+        if (seen.has(el) || el === host || host.contains(el)) continue;
+        const r = el.getBoundingClientRect();
+        reads++;
+        seen.add(el);
+        const box = boxFromRect(r);
+        if (!box || !isVisibleControl(el, vw, vh, box)) continue;
+        onScreen++;
+        out.push({ box, weight: primaryOf(el) ? PRIMARY_WEIGHT : CONTROL_WEIGHT });
+      }
+    };
+    for (const r of roots) {
+      if (reads >= MAX_RECT_READS || out.length >= MAX_AVOID_CONTROLS) break;
+      pass(Array.from(r.querySelectorAll(BUTTON_SELECTOR)));
+      pass(Array.from(r.querySelectorAll(FIELD_SELECTOR)));
+    }
+    return out;
+  };
+
+  const observedControlsList = (vw: number, vh: number, scanOpts: ScanControlsOptions): AvoidControl[] => {
+    const primaries: AvoidControl[] = [];
+    for (const [el, cached] of [...visiblePrimaries]) {
+      if (!el.isConnected) { visiblePrimaries.delete(el); continue; }
+      let box: Box | null = cached;
+      if (rectsStale) {
+        box = boxFromRect(el.getBoundingClientRect());
+        if (box) visiblePrimaries.set(el, box);
+        else { visiblePrimaries.delete(el); continue; }
+      }
+      if (!isVisibleControl(el, vw, vh, box)) continue;
+      primaries.push({ box, weight: PRIMARY_WEIGHT });
+    }
+    rectsStale = false;
+    if (scanOpts.primaryOnly) return primaries;
+    if (scanOpts.currentBox) {
+      const maxArea = vw * vh * MAX_CONTROL_SHARE;
+      const bounded = boundControls(primaries).filter(c => (c.box.right - c.box.left) * (c.box.bottom - c.box.top) <= maxArea);
+      if (overlapOf(scanOpts.currentBox, bounded).primary <= 0) return primaries;
+    }
+    const roots: ParentNode[] = [doc];
+    for (const sr of shadowObservers.keys()) if (sr.host?.isConnected) roots.push(sr);
+    return [...primaries, ...scanSecondaryControls(vw, vh, roots)];
+  };
 
   /** The union of what the dock shows: its notices and cards, clamped to the visible stack box. */
   const footprint = (): { width: number; height: number } | null => {
@@ -633,7 +711,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const stackWidth = stack.getBoundingClientRect().width;
     if (dragged) setSide(pos.right + stackWidth / 2 > vw / 2 ? "left" : "right");
     const effectiveSize = yielded && full ? full : size;
-    const bars = scanBars(doc, view, host);
+    const bars = hasIO ? (barsDirty ? (barsDirty = false, cachedBars = scanBars(doc, view, host)) : cachedBars) : scanBars(doc, view, host);
     let scanOpts: ScanControlsOptions;
     if (dragged) {
       scanOpts = { primaryOnly: true };
@@ -654,7 +732,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       viewport: { width: vw, height: vh },
       size: effectiveSize,
       stackWidth,
-      controls: scanControls(doc, view, host, scanOpts),
+      controls: hasIO ? observedControlsList(vw, vh, scanOpts) : scanControls(doc, view, host, scanOpts),
       bars,
       current: corner,
       dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
@@ -716,41 +794,225 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
 
   if (live && view) {
     const opt = { capture: true, passive: true } as const;
-    view.addEventListener("scroll", throttled, opt);
-    view.addEventListener("resize", throttled, opt);
-    const onVisibility = (): void => { if (!doc.hidden) { dirty = true; schedule(); } };
-    doc.addEventListener("visibilitychange", onVisibility);
-    // The safety interval only looks again when something marked the layout dirty, so the shifts no MutationObserver
-    // sees still have to: an image or frame loading (load does not bubble, so capture it at the document), and a CSS
-    // transition or animation ending. Each is throttled like a scroll.
-    const SHIFTS = ["load", "transitionend", "animationend"] as const;
-    for (const t of SHIFTS) doc.addEventListener(t, throttled, opt);
-    stops.push(() => {
-      view.removeEventListener("scroll", throttled, opt);
-      view.removeEventListener("resize", throttled, opt);
-      doc.removeEventListener("visibilitychange", onVisibility);
-      for (const t of SHIFTS) doc.removeEventListener(t, throttled, opt);
-    });
-    let debounce: number | undefined;
-    const pageChanged = new MutationObserver(() => {
-      dirty = true;
-      if (destroyed || doc.hidden || debounce !== undefined) return;
-      debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
-    });
-    const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] }); };
-    watch();
-    stops.push(() => { pageChanged.disconnect(); if (debounce !== undefined) view.clearTimeout(debounce); });
-    // The dock's own size: notices and cards come and go, and the panel folds.
-    const markAndSchedule = (): void => { dirty = true; schedule(); };
-    const ownChanged = new MutationObserver(markAndSchedule);
-    ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
-    const resized = new ResizeObserver(markAndSchedule);
-    resized.observe(stack);
-    stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
-    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (dirty && !doc.hidden && footprint()) schedule(); }, SAFETY_MS);
-    stops.push(() => view.clearInterval(safety));
-    stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
-    schedule();
+    if (hasIO) {
+      // Observer-driven avoidance: zero scroll listeners and zero safety polling intervals.
+      const onVpIntersect: IntersectionObserverCallback = (entries) => {
+        if (destroyed) return;
+        let changed = false;
+        for (const entry of entries) {
+          const el = entry.target;
+          if (!el.isConnected || !entry.isIntersecting) {
+            if (visiblePrimaries.delete(el)) changed = true;
+            continue;
+          }
+          const box = boxFromRect(entry.boundingClientRect);
+          if (box) {
+            visiblePrimaries.set(el, box);
+            changed = true;
+          }
+        }
+        if (changed) { dirty = true; schedule(); }
+      };
+      const onBandIntersect: IntersectionObserverCallback = (entries) => {
+        if (destroyed) return;
+        let changed = false;
+        for (const entry of entries) {
+          const el = entry.target;
+          if (!el.isConnected) {
+            if (visiblePrimaries.delete(el)) changed = true;
+            continue;
+          }
+          if (entry.isIntersecting) {
+            const box = boxFromRect(entry.boundingClientRect);
+            if (box) {
+              visiblePrimaries.set(el, box);
+              changed = true;
+            }
+          }
+        }
+        if (changed) { dirty = true; schedule(); }
+      };
+      const vpObserver = new IntersectionObserver(onVpIntersect, { root: null, threshold: [0, 0.25, 0.5, 0.75, 1] });
+      const bottomBandObserver = new IntersectionObserver(onBandIntersect, { root: null, rootMargin: "-65% 0px 0px 0px", threshold: [0, 0.25, 0.5, 0.75, 1] });
+      const topBandObserver = new IntersectionObserver(onBandIntersect, { root: null, rootMargin: "0px 0px -65% 0px", threshold: [0, 0.25, 0.5, 0.75, 1] });
+
+      const observeControl = (el: Element): void => {
+        if (observedControls.has(el) || observedControls.size >= MAX_OBSERVED_CONTROLS) return;
+        if (el === host || host.contains(el)) return;
+        if (!primaryOf(el)) return;
+        observedControls.add(el);
+        vpObserver.observe(el);
+        bottomBandObserver.observe(el);
+        topBandObserver.observe(el);
+      };
+
+      const unobserveControl = (el: Element): void => {
+        if (!observedControls.delete(el)) return;
+        visiblePrimaries.delete(el);
+        vpObserver.unobserve(el);
+        bottomBandObserver.unobserve(el);
+        topBandObserver.unobserve(el);
+      };
+
+      const pruneDisconnected = (): void => {
+        for (const el of [...observedControls]) {
+          if (!el.isConnected) unobserveControl(el);
+        }
+        for (const [sr, mo] of [...shadowObservers]) {
+          if (!sr.host?.isConnected) {
+            mo.disconnect();
+            shadowObservers.delete(sr);
+          }
+        }
+      };
+
+      let debounce: number | undefined;
+      const scheduleStructural = (): void => {
+        barsDirty = true;
+        rectsStale = true;
+        dirty = true;
+        if (destroyed || doc.hidden || debounce !== undefined) return;
+        debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
+      };
+
+      const handleMutations: MutationCallback = (records) => {
+        if (destroyed) return;
+        if (!host.isConnected) { ui.destroy(); return; }
+        let removedAny = false;
+        let touched = false;
+        for (const rec of records) {
+          for (const n of Array.from(rec.addedNodes)) {
+            if (n.nodeType !== 1) continue;
+            const el = n as Element;
+            if (el === host || host.contains(el)) continue;
+            touched = true;
+            observeSubtree(el);
+          }
+          for (const n of Array.from(rec.removedNodes)) {
+            if (n.nodeType !== 1) continue;
+            if (n === host) { ui.destroy(); return; }
+            removedAny = true;
+            touched = true;
+          }
+        }
+        if (removedAny) pruneDisconnected();
+        if (touched) scheduleStructural();
+      };
+
+      const watchShadow = (sr: ShadowRoot): void => {
+        if (shadowObservers.has(sr) || shadowObservers.size >= MAX_SHADOW_ROOTS) return;
+        if (sr === root) return;
+        const mo = new MutationObserver(handleMutations);
+        mo.observe(sr, { childList: true, subtree: true });
+        shadowObservers.set(sr, mo);
+        observeSubtree(sr);
+      };
+
+      const observeSubtree = (node: ParentNode): void => {
+        if (node === host) return;
+        if ((node as Element).nodeType === 1) {
+          const el = node as Element;
+          if (host.contains(el)) return;
+          if (el.matches?.(PRIMARY_SELECTOR) || el.matches?.(WORDED_SELECTOR)) observeControl(el);
+          if (el.shadowRoot) watchShadow(el.shadowRoot);
+        }
+        if (typeof node.querySelectorAll !== "function") return;
+        const primaries = node.querySelectorAll(PRIMARY_SELECTOR);
+        const pCap = Math.min(primaries.length, MAX_LOOKED_AT);
+        for (let i = 0; i < pCap && observedControls.size < MAX_OBSERVED_CONTROLS; i++) observeControl(primaries[i]!);
+        const worded = node.querySelectorAll(WORDED_SELECTOR);
+        const wCap = Math.min(worded.length, MAX_LOOKED_AT);
+        for (let i = 0; i < wCap && observedControls.size < MAX_OBSERVED_CONTROLS; i++) observeControl(worded[i]!);
+        // Discover open same-origin shadow roots within this subtree (bounded).
+        if (shadowObservers.size < MAX_SHADOW_ROOTS) {
+          const all = node.querySelectorAll("*");
+          const aCap = Math.min(all.length, MAX_EXAMINED);
+          for (let i = 0; i < aCap && shadowObservers.size < MAX_SHADOW_ROOTS; i++) {
+            const sr = all[i]!.shadowRoot;
+            if (sr) watchShadow(sr);
+          }
+        }
+      };
+
+      const onShift = (): void => { barsDirty = true; rectsStale = true; throttled(); };
+      view.addEventListener("resize", onShift, opt);
+      const onVisibility = (): void => { if (!doc.hidden) { barsDirty = true; rectsStale = true; dirty = true; schedule(); } };
+      doc.addEventListener("visibilitychange", onVisibility);
+      const SHIFTS = ["load", "transitionend", "animationend"] as const;
+      for (const t of SHIFTS) doc.addEventListener(t, onShift, opt);
+
+      const pageChanged = new MutationObserver(handleMutations);
+      const watchTarget = doc.documentElement ?? doc.body;
+      if (watchTarget) {
+        pageChanged.observe(watchTarget, { childList: true, subtree: true });
+        observeSubtree(watchTarget);
+      }
+
+      const markAndSchedule = (): void => { dirty = true; schedule(); };
+      const ownChanged = new MutationObserver(markAndSchedule);
+      ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
+      const resized = new ResizeObserver((entries) => {
+        for (const e of entries) {
+          if (e.target === doc.documentElement) { barsDirty = true; rectsStale = true; }
+        }
+        markAndSchedule();
+      });
+      resized.observe(stack);
+      if (doc.documentElement) resized.observe(doc.documentElement);
+
+      stops.push(() => {
+        view.removeEventListener("resize", onShift, opt);
+        doc.removeEventListener("visibilitychange", onVisibility);
+        for (const t of SHIFTS) doc.removeEventListener(t, onShift, opt);
+        pageChanged.disconnect();
+        if (debounce !== undefined) view.clearTimeout(debounce);
+        for (const mo of shadowObservers.values()) mo.disconnect();
+        shadowObservers.clear();
+        vpObserver.disconnect();
+        bottomBandObserver.disconnect();
+        topBandObserver.disconnect();
+        observedControls.clear();
+        visiblePrimaries.clear();
+        ownChanged.disconnect();
+        resized.disconnect();
+        if (frame) view.cancelAnimationFrame(frame);
+        if (trailing !== undefined) view.clearTimeout(trailing);
+      });
+      schedule();
+    } else {
+      // Graceful degradation for environments without IntersectionObserver (e.g. JSDOM / headless unit harnesses).
+      view.addEventListener("scroll", throttled, opt);
+      view.addEventListener("resize", throttled, opt);
+      const onVisibility = (): void => { if (!doc.hidden) { dirty = true; schedule(); } };
+      doc.addEventListener("visibilitychange", onVisibility);
+      const SHIFTS = ["load", "transitionend", "animationend"] as const;
+      for (const t of SHIFTS) doc.addEventListener(t, throttled, opt);
+      stops.push(() => {
+        view.removeEventListener("scroll", throttled, opt);
+        view.removeEventListener("resize", throttled, opt);
+        doc.removeEventListener("visibilitychange", onVisibility);
+        for (const t of SHIFTS) doc.removeEventListener(t, throttled, opt);
+      });
+      let debounce: number | undefined;
+      const pageChanged = new MutationObserver(() => {
+        dirty = true;
+        if (destroyed || doc.hidden || debounce !== undefined) return;
+        debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
+      });
+      const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] }); };
+      watch();
+      stops.push(() => { pageChanged.disconnect(); if (debounce !== undefined) view.clearTimeout(debounce); });
+      const markAndSchedule = (): void => { dirty = true; schedule(); };
+      const ownChanged = new MutationObserver(markAndSchedule);
+      ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
+      const resized = new ResizeObserver(markAndSchedule);
+      resized.observe(stack);
+      stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
+      const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (dirty && !doc.hidden && footprint()) schedule(); }, SAFETY_MS);
+      stops.push(() => view.clearInterval(safety));
+      stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
+      schedule();
+    }
   }
 
   const metrics = (): { win: Window | null; vw: number; vh: number; stackWidth: number; size: { width: number; height: number } } => {

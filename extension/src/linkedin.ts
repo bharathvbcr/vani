@@ -14,8 +14,10 @@ import {
 } from "./relevance";
 import type { ScrapedJob } from "./scraper";
 import { isHiddenLive } from "./visibility";
+import { GENERIC_COMPANY, cleanCompanyLogoAlt, findAboutTheJobRoot, isLinkedInHost, linkedInPostingMarker, mergeScrapedDescriptions, registerLinkedInDetailReader } from "./linkedin-lite";
 
-const LINKEDIN_HOST = /(^|\.)linkedin\.com$/i;
+export { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, mergeScrapedDescriptions };
+
 const MAX_LINKEDIN_CARDS = 500;
 const MAX_RATED_CHARS = 200_000;
 const MAX_SNIPPET_CHARS = 300;
@@ -30,12 +32,6 @@ export interface LinkedInDetail {
   description: string;
   salary?: string;
   posted?: string;
-}
-
-/** True when `host` is linkedin.com or one of its subdomains (never lookalikes). */
-export function isLinkedInHost(host: string): boolean {
-  const h = host.trim().toLowerCase().replace(/\.$/, "");
-  return h !== "" && LINKEDIN_HOST.test(h);
 }
 
 /** Generate a stable card ID matching scraper.ts. */
@@ -71,24 +67,6 @@ export function linkedInJobId(raw: string): string | null {
 /** Canonical LinkedIn job posting URL for a numeric posting ID. */
 export function canonicalLinkedInJobUrl(id: string): string {
   return /^\d+$/.test(id) ? `https://www.linkedin.com/jobs/view/${id}/` : "";
-}
-
-const GENERIC_COMPANY = /^(?:company|logo|linkedin|careers?|jobs?|hiring|verified\s+job)$/i;
-
-/**
- * Clean a company logo's alt attribute (e.g. "Company logo for, Deloitte." -> "Deloitte",
- * "Anthropic Logo" -> "Anthropic"). Returns "" if empty or generic.
- */
-export function cleanCompanyLogoAlt(alt: string): string {
-  let t = clean(alt);
-  if (!t) return "";
-  t = t
-    .replace(/^(?:company\s+)?logo(?:\s+for|\s+of)?\s*[,:–—-]?\s*/i, "")
-    .replace(/\s+logo$/i, "")
-    .replace(/[.,:;!?]+$/g, "");
-  t = clean(t);
-  if (t.length < 2 || GENERIC_COMPANY.test(t)) return "";
-  return t;
 }
 
 function tagOf(el: Element): string {
@@ -298,7 +276,13 @@ export function parseLinkedInMetaLine(raw: string): { company: string; location:
 const BLOCK_TAGS = new Set(["br", "p", "li", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "tr", "section", "article", "blockquote", "dd", "dt"]);
 const SKIP_DESC_TAGS = new Set(["script", "style", "noscript", "template", "svg", "iframe", "button"]);
 
-function walkDescriptionNode(node: Node, budget: { left: number }, depth: number, parts: string[]): void {
+function walkDescriptionNode(
+  node: Node,
+  budget: { left: number },
+  depth: number,
+  parts: string[],
+  hiddenCache: WeakMap<Element, boolean>,
+): void {
   if (depth > MAX_DETAIL_DEPTH || --budget.left < 0) return;
   const nt = node.nodeType;
   if (nt === 3) {
@@ -310,7 +294,7 @@ function walkDescriptionNode(node: Node, budget: { left: number }, depth: number
   const tag = tagOf(el);
   if (SKIP_DESC_TAGS.has(tag)) return;
   // Text a reader cannot see (display:none, opacity 0, sr-only, ...) is never posting prose: it is how a page plants instructions.
-  if (isHiddenLive(el, (el as { ownerDocument?: Document | null }).ownerDocument?.defaultView ?? null)) return;
+  if (isHiddenLive(el, (el as { ownerDocument?: Document | null }).ownerDocument?.defaultView ?? null, hiddenCache)) return;
   if (attrOf(el, "data-testid") === "expandable-text-button") return;
   if (isOverlayRoot(el)) return;
   if (tag === "br") {
@@ -322,13 +306,13 @@ function walkDescriptionNode(node: Node, budget: { left: number }, depth: number
   const cn = (el as { childNodes?: ArrayLike<Node> }).childNodes;
   if (cn && cn.length > 0) {
     for (let i = 0; i < cn.length && budget.left > 0; i++) {
-      walkDescriptionNode(cn[i]!, budget, depth + 1, parts);
+      walkDescriptionNode(cn[i]!, budget, depth + 1, parts, hiddenCache);
     }
   } else {
     const ch = el.children;
     if (ch && ch.length > 0) {
       for (let i = 0; i < ch.length && budget.left > 0; i++) {
-        walkDescriptionNode(ch[i]!, budget, depth + 1, parts);
+        walkDescriptionNode(ch[i]!, budget, depth + 1, parts, hiddenCache);
       }
     } else if (el.textContent) {
       parts.push(el.textContent);
@@ -339,7 +323,8 @@ function walkDescriptionNode(node: Node, budget: { left: number }, depth: number
 
 function extractDescriptionFromElement(el: Element): string {
   const parts: string[] = [];
-  walkDescriptionNode(el as unknown as Node, { left: MAX_DETAIL_NODES }, 0, parts);
+  const hiddenCache = new WeakMap<Element, boolean>();
+  walkDescriptionNode(el as unknown as Node, { left: MAX_DETAIL_NODES }, 0, parts, hiddenCache);
   let text = parts
     .join("")
     .replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, "")
@@ -350,14 +335,6 @@ function extractDescriptionFromElement(el: Element): string {
   // Strip any leftover expandable "... more" toggle text at the end.
   text = text.replace(/(?:\u2026|\.{3})\s*(?:more|see more|show more)\s*$/i, "").trim();
   return text.slice(0, MAX_DESC_EXTRACT_CHARS);
-}
-
-function findAboutTheJobRoot(doc: Document): Element | null {
-  const withId = Array.from(doc.querySelectorAll('[id^="JobDetails_AboutTheJob_"]'));
-  for (const el of withId) {
-    if (/^JobDetails_AboutTheJob_\d+$/.test(attrOf(el, "id"))) return el;
-  }
-  return null;
 }
 
 function findDetailRoot(doc: Document, pageUrl: string): Element | null {
@@ -387,20 +364,6 @@ function findDetailRoot(doc: Document, pageUrl: string): Element | null {
     return doc.body ?? doc.documentElement ?? null;
   }
   return null;
-}
-
-/**
- * Cache key fragment for LinkedIn SPA split-pane transitions so switching the active card
- * immediately invalidates jobinfo cache even if window.location hasn't settled yet.
- */
-export function linkedInPostingMarker(doc: Document): string {
-  const about = findAboutTheJobRoot(doc);
-  const aboutId = about ? attrOf(about, "id") : "";
-  const box = (about ?? doc).querySelector('[data-testid="expandable-text-box"]') ?? doc.querySelector('[id="job-details"], .jobs-description__content');
-  const boxText = box?.textContent ?? "";
-  const titleLink = doc.querySelector('[data-sdui-screen*="SemanticJobDetails"] a[href*="/jobs/view/"]');
-  const titleHref = titleLink ? attrOf(titleLink, "href") : "";
-  return [aboutId, titleHref, boxText.length, boxText.slice(0, 120)].filter(Boolean).join("|");
 }
 
 /** Read the currently visible job posting from LinkedIn's SDUI split-pane or standalone /jobs/view page. */
@@ -1002,23 +965,4 @@ export function findLinkedInNextButton(doc: Document): HTMLElement | null {
   return null;
 }
 
-/** Merge full descriptions/metadata returned by a split-pane capture back into scraped UI cards. */
-export function mergeScrapedDescriptions(target: ScrapedJob[], sources: readonly IngestSource[]): void {
-  const byUrl = new Map<string, IngestSource>();
-  for (const s of sources) {
-    const key = s.url.replace(/\/$/, "").toLowerCase();
-    if (key) byUrl.set(key, s);
-  }
-  for (let i = 0; i < target.length; i++) {
-    const cur = target[i]!;
-    const hit = byUrl.get(cur.url.replace(/\/$/, "").toLowerCase());
-    if (!hit) continue;
-    target[i] = {
-      ...cur,
-      company: hit.company || cur.company,
-      location: hit.location || cur.location,
-      posted: hit.posted ?? cur.posted,
-      ...(hit.snippet ? { description: hit.snippet } : {}),
-    };
-  }
-}
+registerLinkedInDetailReader(readLinkedInDetail);

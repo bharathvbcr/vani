@@ -22,6 +22,7 @@ import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MA
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
+import { CAPABILITY_FILES } from "./capabilities";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
 import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
@@ -1476,6 +1477,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       }
       await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["content.js"] });
       return { ok: true, injected: true };
+    }
+    case "ensureCapability": {
+      if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      const file = CAPABILITY_FILES[msg.capability];
+      await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: [file] });
+      return { ok: true, injected: true, capability: msg.capability };
     }
     case "frameReady": {
       // Only a content script is in a frame; the popup has no tab and no frameId.
