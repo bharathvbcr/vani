@@ -4,7 +4,7 @@
 // step detection, and form interaction tips.
 
 import { isWorkdaySharedHost, workdaySharedPath } from "./applied";
-import { jobSiteOf } from "./jobsites";
+import { classifyHost, jobSiteOf, matchesDomain } from "./jobsites";
 
 export type PortalId =
   | "greenhouse"
@@ -58,7 +58,7 @@ function isWorkdayBoard(host: string, path: string, qa: (sel: string) => unknown
     if (segs[0] && /^[a-z]{2}(-[a-z]{2,4})?$/.test(segs[0])) segs.shift();
     return workdaySharedPath(segs)?.rest.length === 0;
   }
-  if (!host.includes("myworkdayjobs.com")) return path.includes("/search") || path.includes("/jobs");
+  if (!matchesDomain(host, "myworkdayjobs.com")) return path.includes("/search") || path.includes("/jobs");
   return !/\/(job|details|login)(\/|$)/.test(path);
 }
 
@@ -94,8 +94,10 @@ export function detectPortal(
     };
   }
 
+  const hostKind = classifyHost(host);
+
   // 1. Workday
-  if (host.includes("myworkdayjobs.com") || host.includes("workday.com") || isWorkdaySharedHost(host)) {
+  if (hostKind === "workday") {
     let stepInfo: PortalInfo["stepInfo"] | undefined;
     // Workday multi-step indicator
     const stepEls = qa("[data-automation-id*='progressStep'], [data-automation-id*='stepItem']") as Array<{
@@ -130,7 +132,7 @@ export function detectPortal(
 
   // 2. Greenhouse
   if (
-    host.includes("greenhouse.io") ||
+    hostKind === "greenhouse" ||
     q("form#application_form, form#application-form, .application--form, div#app_body, [data-qa='greenhouse-job-board']") !== null ||
     (qa("script") as Array<{ src?: string }>).some(s => s.src?.includes("greenhouse.io"))
   ) {
@@ -151,7 +153,7 @@ export function detectPortal(
 
   // 3. Lever
   if (
-    host.includes("lever.co") ||
+    hostKind === "lever" ||
     q(".application-form, .lever-job, [data-qa='lever-application']") !== null ||
     (qa("script") as Array<{ src?: string }>).some(s => s.src?.includes("lever.co"))
   ) {
@@ -172,11 +174,11 @@ export function detectPortal(
 
   // 4. Ashby
   if (
-    host.includes("ashbyhq.com") ||
+    hostKind === "ashby" ||
     q("[data-ashby-embed], [class*='ashby-application'], .ashby-job-posting-brief, .ashby-job-board-heading") !== null ||
     (qa("script") as Array<{ src?: string }>).some(s => s.src?.includes("ashbyhq.com"))
   ) {
-    const isAshbyBoardPath = host.includes("ashbyhq.com") && /^\/[^/]+\/?$/.test(path);
+    const isAshbyBoardPath = hostKind === "ashby" && /^\/[^/]+\/?$/.test(path);
     const hasAshbyBoardDom = q(".ashby-job-posting-brief, .ashby-job-posting-brief-list, .ashby-job-board-heading") !== null;
     const isSinglePosting = q(".ashby-job-posting-heading, .ashby-job-posting-description, [class*='ashby-application']") !== null;
     return {
@@ -195,7 +197,7 @@ export function detectPortal(
   }
 
   // 5. SmartRecruiters
-  if (host.includes("smartrecruiters.com") || q("[data-smartrecruiters]") !== null) {
+  if (hostKind === "smartrecruiters" || q("[data-smartrecruiters]") !== null) {
     return {
       id: "smartrecruiters",
       name: "SmartRecruiters",
@@ -211,7 +213,7 @@ export function detectPortal(
   }
 
   // 6. Taleo / Oracle Cloud
-  if (host.includes("taleo.net") || host.includes("oraclecloud.com") || q("#taleoContent, [data-taleo]") !== null) {
+  if (hostKind === "taleo" || q("#taleoContent, [data-taleo]") !== null) {
     return {
       id: "taleo",
       name: "Taleo (Oracle)",
@@ -227,7 +229,7 @@ export function detectPortal(
   }
 
   // 7. iCIMS
-  if (host.includes("icims.com") || q("iframe[src*='icims.com']") !== null) {
+  if (hostKind === "icims" || q("iframe[src*='icims.com']") !== null) {
     return {
       id: "icims",
       name: "iCIMS ATS",
@@ -243,7 +245,7 @@ export function detectPortal(
   }
 
   // 8. BambooHR
-  if (host.includes("bamboohr.com")) {
+  if (hostKind === "bamboohr") {
     return {
       id: "bamboohr",
       name: "BambooHR",
@@ -257,7 +259,7 @@ export function detectPortal(
   }
 
   // 9. Rippling
-  if (host.includes("rippling-ats.com") || host.includes("rippling.com") || q("[data-rippling]") !== null) {
+  if (hostKind === "rippling" || q("[data-rippling]") !== null) {
     return {
       id: "rippling",
       name: "Rippling ATS",
@@ -271,11 +273,7 @@ export function detectPortal(
   }
 
   // 10. SAP SuccessFactors
-  const isSuccessFactorsHost =
-    host === "successfactors.com" || host.endsWith(".successfactors.com") ||
-    host === "successfactors.eu" || host.endsWith(".successfactors.eu") ||
-    host === "sapsf.com" || host.endsWith(".sapsf.com") ||
-    host === "sapsf.eu" || host.endsWith(".sapsf.eu");
+  const isSuccessFactorsHost = hostKind === "successfactors";
   if (
     isSuccessFactorsHost ||
     q("iframe[src*='successfactors.com'], iframe[src*='successfactors.eu'], iframe[src*='sapsf.com'], iframe[src*='sapsf.eu'], #career_ns, .rcmApplication, [data-successfactors]") !== null
@@ -307,7 +305,7 @@ export function detectPortal(
   }
 
   // 11. Major Job Boards
-  if (host.includes("linkedin.com")) {
+  if (hostKind === "linkedin") {
     return {
       id: "linkedin",
       name: "LinkedIn Jobs",
@@ -323,7 +321,7 @@ export function detectPortal(
     };
   }
 
-  if (host.includes("indeed.com")) {
+  if (hostKind === "indeed") {
     return {
       id: "indeed",
       name: "Indeed",

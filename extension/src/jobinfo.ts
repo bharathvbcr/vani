@@ -5,9 +5,12 @@
 import { clean } from "./guards";
 import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
-import { pageKey } from "./applied";
-import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { classifyHost } from "./jobsites";
+import { cleanCompanyLogoAlt, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { canUseEmbeddedState, extractAssignedJson, routeChanged, type JobReadContext } from "./state";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
+
+export { routeChanged, type JobReadContext };
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -260,24 +263,6 @@ const MAX_RENDERED_CHARS = 200_000;
 // (a board landing page's og tags) is never a posting.
 const RENDERS_POSTING: ReadonlySet<string> = new Set(["workday"]);
 
-/** Where the page was loaded and where it is now, and which board it is (portal.ts id); without them only the rendered header can show the metadata is stale. */
-export interface JobReadContext {
-  href?: string;
-  loadedHref?: string;
-  portal?: string;
-}
-
-/**
- * Whether the page moved to another posting's URL since its document loaded (an in-app
- * navigation). URLs are compared as applied.ts's pageKey reduces them (tracking
- * parameters and the fragment dropped, job-id parameters kept); a URL it refuses
- * (about:srcdoc, blob:) is compared as written. An unknown load URL is no change.
- */
-export function routeChanged(href: string, loadedHref: string | undefined): boolean {
-  if (!loadedHref || href === loadedHref) return false;
-  return (pageKey(href) ?? href) !== (pageKey(loadedHref) ?? loadedHref);
-}
-
 const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
 /** The few HTML entities a JSON-LD title carries, decoded so "R&amp;D" compares equal to "R&D". */
@@ -367,7 +352,7 @@ export function postingKey(doc: Document, href: string): string {
   const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
   const bodyText = body?.textContent ?? "";
   const meta = (p: string) => doc.querySelector(`meta[property="${p}"]`)?.getAttribute("content") ?? "";
-  const liMarker = isLinkedInHost(hostFromHref(href)) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
+  const liMarker = classifyHost(hostFromHref(href)) === "linkedin" || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
     ? linkedInPostingMarker(doc)
     : "";
   // Length and opening together: two postings' bodies rarely agree on both.
@@ -410,7 +395,7 @@ function hostFromHref(raw?: string): string {
 }
 
 export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
-  const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
+  const onLinkedIn = ctx.portal === "linkedin" || classifyHost(hostFromHref(ctx.href)) === "linkedin";
   if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
     const li = readLinkedInDetail(doc, ctx.href ?? "");
     if (li) return { company: li.company, title: li.title, description: li.description };
@@ -493,41 +478,36 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
         company = clean(atMatch[1]);
       }
     }
-    if (!company.trim()) {
+    if (!company.trim() && canUseEmbeddedState(doc, ctx)) {
       const scripts = Array.from(doc.querySelectorAll("script"));
       for (const s of scripts) {
         const raw = s.textContent ?? "";
         if (!raw.includes("__remixContext") && !raw.includes("__appData")) continue;
         if (raw.includes("__appData")) {
-          const am = raw.match(/window\.__appData\s*=\s*(\{.+?\});/s) ?? raw.match(/__appData\s*=\s*(\{.+?\});/s);
-          if (am) {
-            try {
-              const appData = JSON.parse(am[1]!);
-              if (typeof appData?.organization?.name === "string" && clean(appData.organization.name)) {
-                company = clean(appData.organization.name);
-                break;
-              }
-            } catch {}
+          const appData = extractAssignedJson(raw, "__appData");
+          const orgObj = appData?.organization as Record<string, unknown> | undefined;
+          if (typeof orgObj?.name === "string" && clean(orgObj.name)) {
+            company = clean(orgObj.name);
+            break;
           }
         }
-        const m = raw.match(/window\.__remixContext\s*=\s*(\{.+?\});/s) ?? raw.match(/__remixContext\s*=\s*(\{.+?\});/s);
-        if (m) {
-          try {
-            const data = JSON.parse(m[1]!);
-            const loaderData = data?.state?.loaderData;
-            for (const k of Object.keys(loaderData ?? {})) {
-              const post = loaderData[k]?.jobPost;
-              if (post?.company_name) {
-                company = clean(String(post.company_name));
-                break;
-              }
-              const b = loaderData[k]?.board;
-              if (b?.name) {
-                company = clean(String(b.name));
-                break;
-              }
+        const data = extractAssignedJson(raw, "__remixContext");
+        const state = data?.state as Record<string, unknown> | undefined;
+        const loaderData = state?.loaderData as Record<string, Record<string, unknown>> | undefined;
+        if (loaderData && typeof loaderData === "object") {
+          for (const k of Object.keys(loaderData)) {
+            const post = loaderData[k]?.jobPost as Record<string, unknown> | undefined;
+            if (post?.company_name) {
+              company = clean(String(post.company_name));
+              break;
             }
-          } catch {}
+            const b = loaderData[k]?.board as Record<string, unknown> | undefined;
+            if (b?.name) {
+              company = clean(String(b.name));
+              break;
+            }
+          }
+          if (company.trim()) break;
         }
       }
     }

@@ -17,6 +17,7 @@
 // so no location is sent and the user picks one on the site. Naukri reads keyword and city from the
 // path (`/data-engineer-jobs-in-hyderabad`), with `k` repeating the keyword.
 
+import { isWorkdaySharedHost } from "./applied";
 import { DEFAULT_PROFILE, type UserTargetProfile } from "./relevance";
 
 export type JobSite = "linkedin" | "glassdoor" | "naukri";
@@ -56,9 +57,8 @@ const SITE_DOMAINS: Record<JobSite, readonly string[]> = {
   naukri: ["naukri.com"],
 };
 
-// Other multi-employer aggregators Vani's daemon does not poll daily (matches internal/posting/source.go).
-const OTHER_AGGREGATOR_DOMAINS: readonly string[] = [
-  // Indeed
+// All 32 regional Indeed domains (held in lockstep with aggregator-hosts.json via OTHER_AGGREGATOR_DOMAINS).
+export const INDEED_DOMAINS: readonly string[] = [
   "indeed.com", "indeed.co.uk", "indeed.ca", "indeed.co.in",
   "indeed.com.au", "indeed.de", "indeed.fr", "indeed.nl",
   "indeed.es", "indeed.it", "indeed.ch", "indeed.at",
@@ -67,6 +67,12 @@ const OTHER_AGGREGATOR_DOMAINS: readonly string[] = [
   "indeed.com.ph", "indeed.com.pk", "indeed.co.za", "indeed.co.nz",
   "indeed.pl", "indeed.pt", "indeed.se", "indeed.dk",
   "indeed.no", "indeed.fi", "indeed.ae", "indeed.co.kr",
+];
+
+// Other multi-employer aggregators Vani's daemon does not poll daily (matches internal/posting/source.go).
+const OTHER_AGGREGATOR_DOMAINS: readonly string[] = [
+  // Indeed
+  ...INDEED_DOMAINS,
   // Monster
   "monster.com", "monster.co.uk", "monster.ca", "monster.de",
   "monster.fr", "monster.nl", "monster.es", "monster.it",
@@ -96,19 +102,69 @@ const UNSUPPORTED_SAVE_DOMAINS: readonly string[] = [
   ...OTHER_AGGREGATOR_DOMAINS,
 ];
 
-function matchesDomain(host: string, domain: string): boolean {
+export type ClassifiedHost =
+  | "workday"
+  | "greenhouse"
+  | "lever"
+  | "ashby"
+  | "smartrecruiters"
+  | "taleo"
+  | "icims"
+  | "bamboohr"
+  | "rippling"
+  | "successfactors"
+  | "linkedin"
+  | "indeed"
+  | "glassdoor"
+  | "naukri";
+
+const ATS_DOMAINS: ReadonlyArray<readonly [ClassifiedHost, readonly string[]]> = [
+  ["workday", ["myworkdayjobs.com", "workday.com"]],
+  ["greenhouse", ["greenhouse.io"]],
+  ["lever", ["lever.co"]],
+  ["ashby", ["ashbyhq.com"]],
+  ["smartrecruiters", ["smartrecruiters.com"]],
+  ["taleo", ["taleo.net", "oraclecloud.com"]],
+  ["icims", ["icims.com"]],
+  ["bamboohr", ["bamboohr.com"]],
+  ["rippling", ["rippling-ats.com", "rippling.com"]],
+  ["successfactors", ["successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu"]],
+];
+
+function normHost(host: string): string {
+  return host.trim().toLowerCase().replace(/\.$/, "");
+}
+
+export function matchesDomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith("." + domain);
+}
+
+/**
+ * Canonical ATS and job-board host classifier backed by `matchesDomain`.
+ * Matches exact domains and subdomains (case-insensitive, ignoring trailing dot)
+ * and rejects lookalike suffixes such as `linkedin.com.evil.example`.
+ */
+export function classifyHost(host: string): ClassifiedHost | null {
+  const h = normHost(host);
+  if (!h) return null;
+  if (isWorkdaySharedHost(h)) return "workday";
+  for (const [kind, domains] of ATS_DOMAINS) {
+    if (domains.some(d => matchesDomain(h, d))) return kind;
+  }
+  const site = jobSiteOf(h);
+  if (site) return site.id;
+  return INDEED_DOMAINS.some(d => matchesDomain(h, d)) ? "indeed" : null;
 }
 
 /** True when Vani refuses `save_search` for `host` (third-party aggregators where only saved jobs are ingested). */
 export function isUnsupportedSaveHost(host: string): boolean {
-  const h = host.trim().toLowerCase().replace(/\.$/, "");
+  const h = normHost(host);
   return h !== "" && UNSUPPORTED_SAVE_DOMAINS.some(d => matchesDomain(h, d));
 }
 
 /** The job site a page's host belongs to, or null. */
 export function jobSiteOf(host: string): JobSiteInfo | null {
-  const h = host.trim().toLowerCase().replace(/\.$/, "");
+  const h = normHost(host);
   if (!h) return null;
   return JOB_SITES.find(s => SITE_DOMAINS[s.id].some(d => matchesDomain(h, d))) ?? null;
 }
