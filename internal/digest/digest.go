@@ -125,6 +125,12 @@ type Options struct {
 	// title signals' Rank, nil for none. The same as `vani jobs` applies.
 	Rules     []jobinsight.DropRule
 	TitleRank func(title string) int
+	// Target and Hits are jobinsight.RankContext.Target and Hits: whether a
+	// target summary is configured and the distinct boilerplate-stripped target
+	// terms a posting's title and further body name. Zero values leave the
+	// keyword part unknown (its prior).
+	Target bool
+	Hits   func(r ledger.Record) (title, body int)
 	// AgeNeutral is jobinsight.RankContext.AgeNeutral: employers whose undated
 	// postings are not aged.
 	AgeNeutral map[string]bool
@@ -254,6 +260,7 @@ type scorer struct {
 func newScorer(all []ledger.Record, m map[posting.Key]marks.Mark, now time.Time, o Options) *scorer {
 	c := jobinsight.NewRankContext(all, m, now)
 	c.Semantic, c.DropRules, c.TitleRank, c.AgeNeutral, c.KBMatch = o.Semantic, o.Rules, o.TitleRank, o.AgeNeutral, o.KBMatch
+	c.Target, c.Hits = o.Target, o.Hits
 	c.HalfLifeDays, c.Weights, c.EscalateBelowP, c.Manual = o.HalfLifeDays, o.Weights, o.EscalateBelowP, o.Manual
 	return &scorer{c: c, memo: map[posting.Key]jobinsight.Result{}}
 }
@@ -475,11 +482,11 @@ func sectionOf(r ledger.Record, sc *scorer) string {
 
 // sortDigest orders out by jobinsight.Score, built from the whole ledger (so
 // the first-crawl and company-marks parts see every posting) and the marks.
-// The digest has no keyword vocabulary, so that part takes its prior for every
-// role alike; the embedding part, rules and title signals come from Options, as
-// `vani jobs` applies them. Postings DevPrism never scored (and not unsure)
-// stay behind the scored and unsure ones: Render lists them under "Not ranked",
-// each bucket in priority order.
+// Keyword hits, the embedding part, rules and title signals come from Options,
+// as `vani jobs` applies them (when Options.Target is false or Options.Hits is
+// nil, the keyword part takes its prior). Postings DevPrism never scored (and
+// not unsure) stay behind the scored and unsure ones: Render lists them under
+// "Not ranked", each bucket in priority order.
 func sortDigest(out []ledger.Record, sc *scorer) {
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]

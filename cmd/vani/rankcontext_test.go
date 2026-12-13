@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/digest"
+	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -568,4 +570,237 @@ func TestNoProductionCallersInvokeBareJobinsightScore(t *testing.T) {
 		t.Fatalf("production code must not call bare jobinsight.Score (use RankContext.ScoreOf/OrderOf or ScoreWith):\n%s",
 			strings.Join(violations, "\n"))
 	}
+}
+
+func keywordFactor(factors []jobinsight.Factor) (jobinsight.Factor, bool) {
+	for _, f := range factors {
+		if f.Name == "keyword" {
+			return f, true
+		}
+	}
+	return jobinsight.Factor{}, false
+}
+
+// TestDigestMatchesJobsInsightWithTargetSummary enforces cross-surface parity
+// between digest.RenderShown and newInsightFor (vani jobs) when TargetSummary
+// is configured, including per-company boilerplate stripping, hydrated dropped
+// Explore picks, feedback.ScoresOf impression logging, rankfit.ItemFromScores
+// reading measured keyword values, and blank target_summary fallback.
+func TestDigestMatchesJobsInsightWithTargetSummary(t *testing.T) {
+	fixedNow(t)
+
+	cfg := config.Default()
+	cfg.TargetSummary = "Staff Go and Kubernetes engineer building LLM inference systems."
+	state := t.TempDir()
+
+	baseAnn := func(cov, fit string) map[string]string {
+		return map[string]string{
+			ledger.AnnRank:            cov,
+			ledger.AnnCoverage:        cov,
+			"triage.role_fit":         fit,
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+	}
+
+	var recs []ledger.Record
+	// Boilerplate-heavy company (>= BoilerplateMin postings all containing "Kubernetes").
+	for i := range jobinsight.BoilerplateMin {
+		k := posting.Key("gh:blurb:" + string(rune('a'+i)))
+		r := semRec(string(k), "Backend Engineer", "About BlurbCo: we run Kubernetes at scale.")
+		r.Posting.Company = "BlurbCo"
+		r.Status = posting.Digested
+		r.Annotations = baseAnn("60", "partial_fit")
+		if i == 0 {
+			r.Status = posting.Explained
+			r.Posting.Title = "Staff Go Engineer"
+			r.Posting.Description = "About BlurbCo: we run Kubernetes at scale. Build LLM inference services in Go."
+			r.Annotations = baseAnn("70", "strong_fit")
+		} else if i == 1 {
+			r.Status = posting.Explained
+			r.Annotations = baseAnn("70", "strong_fit")
+		}
+		recs = append(recs, r)
+	}
+
+	// Small company postings: one with target terms, one without.
+	rMatch := semRec("gh:small:match", "Go Inference Engineer", "Own LLM inference and Kubernetes infrastructure.")
+	rMatch.Posting.Company = "SmallCo"
+	rMatch.Status = posting.Explained
+	rMatch.Annotations = baseAnn("65", "strong_fit")
+
+	rPlain := semRec("gh:small:plain", "Backend Engineer", "Build billing dashboards and internal tools.")
+	rPlain.Posting.Company = "SmallCo"
+	rPlain.Status = posting.Explained
+	rPlain.Annotations = baseAnn("65", "strong_fit")
+
+	// Saved closed role (already hydrated by withMarkedText in publishDigest).
+	rSaved := semRec("gh:small:saved", "Staff Go Engineer", "Build inference tooling.")
+	rSaved.Posting.Company = "SmallCo"
+	rSaved.Status = posting.Digested
+	rSaved.Annotations = baseAnn("75", "strong_fit")
+
+	// Dropped Explore pick with BodyEvicted == true; hydrated via opts.Hydrate.
+	rDropped := semRec("gh:blurb:dropped", "LLM Engineer", "")
+	rDropped.Posting.Company = "BlurbCo"
+	rDropped.Status = posting.Dropped
+	rDropped.BodyEvicted = true
+	rDropped.Annotations = baseAnn("55", "partial_fit")
+
+	rDroppedFull := rDropped
+	rDroppedFull.BodyEvicted = false
+	rDroppedFull.Posting.Description = "About BlurbCo: we run Kubernetes at scale. Own inference pipelines."
+
+	recs = append(recs, rMatch, rPlain, rSaved, rDropped)
+
+	mk := map[posting.Key]marks.Mark{rSaved.Key: marks.Saved}
+	markEntries := map[posting.Key]marks.Entry{rSaved.Key: {Mark: marks.Saved}}
+
+	in, err := newInsightFor(cfg, nil, state, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: recs}, markEntries)
+	if err != nil {
+		t.Fatalf("newInsightFor: %v", err)
+	}
+
+	digOpts, digWarn := digestOptions(cfg, state)
+	if digWarn != "" {
+		t.Fatalf("digestOptions warning: %s", digWarn)
+	}
+	if err := attachDigestTarget(&digOpts, cfg.TargetSummary, recs, mk); err != nil {
+		t.Fatalf("attachDigestTarget: %v", err)
+	}
+	if !digOpts.Target || digOpts.Hits == nil {
+		t.Fatalf("expected Target=true and non-nil Hits, got Target=%v Hits=%v", digOpts.Target, digOpts.Hits != nil)
+	}
+	digOpts.ExploreDropped = 1
+	digOpts.Hydrate = func(r ledger.Record) (ledger.Record, bool) {
+		if r.Key == rDropped.Key {
+			return rDroppedFull, true
+		}
+		return r, false
+	}
+
+	_, _, shown := digest.RenderShown(recs, mk, now(), digest.Counts{}, digOpts)
+	if len(shown) == 0 {
+		t.Fatal("expected non-empty shown slice")
+	}
+
+	byKey := map[posting.Key]ledger.Record{}
+	for _, r := range recs {
+		byKey[r.Key] = r
+	}
+	byKey[rDropped.Key] = rDroppedFull
+
+	sawExplore := false
+	for _, s := range shown {
+		if s.NotScored {
+			t.Fatalf("%s unexpectedly NotScored", s.Key)
+		}
+		if s.Section == digest.SectionExplore {
+			sawExplore = true
+		}
+		rec := byKey[s.Key]
+		wantJobs := in.rc.ScoreOf(rec)
+		if s.Result.Score != wantJobs.Score || s.Result.Relevance != wantJobs.Relevance || s.Result.RelevanceKnown != wantJobs.RelevanceKnown {
+			t.Errorf("%s (%s): digest=(score=%v rel=%v relKnown=%v) != jobs=(score=%v rel=%v relKnown=%v)",
+				s.Key, s.Section, s.Result.Score, s.Result.Relevance, s.Result.RelevanceKnown,
+				wantJobs.Score, wantJobs.Relevance, wantJobs.RelevanceKnown)
+		}
+		gotKW, okDig := keywordFactor(s.Result.Factors)
+		wantKW, okJobs := keywordFactor(wantJobs.Factors)
+		if !okDig || !okJobs || !gotKW.Known || gotKW.Value != wantKW.Value || gotKW.Conf != wantKW.Conf {
+			t.Errorf("%s: keyword factor digest=%+v (ok=%v) != jobs=%+v (ok=%v)", s.Key, gotKW, okDig, wantKW, okJobs)
+		}
+
+		// feedback.ScoresOf must record "keyword" and "keyword_conf".
+		sc := feedback.ScoresOf(s.Result)
+		kwVal, hasKW := sc.Factors["keyword"]
+		kwConf, hasConf := sc.Factors["keyword"+feedback.ConfSuffix]
+		if !hasKW || !hasConf {
+			t.Errorf("%s: feedback.ScoresOf missing keyword factors: %+v", s.Key, sc.Factors)
+		}
+		if kwVal != gotKW.Value || kwConf != gotKW.Conf {
+			t.Errorf("%s: feedback.ScoresOf keyword=(%v,%v), want (%v,%v)", s.Key, kwVal, kwConf, gotKW.Value, gotKW.Conf)
+		}
+
+		// rankfit.ItemFromScores must read measured "keyword" instead of unknown prior.
+		item, err := rankfit.ItemFromScores(string(s.Key), sc, jobinsight.DefaultWeights(), rankfit.Target{})
+		if err != nil {
+			t.Fatalf("%s: ItemFromScores: %v", s.Key, err)
+		}
+		if !item.Known[rankfit.PartKeyword] || item.Value[rankfit.PartKeyword] != kwVal {
+			t.Errorf("%s: ItemFromScores keyword known=%v val=%v, want true/%v",
+				s.Key, item.Known[rankfit.PartKeyword], item.Value[rankfit.PartKeyword], kwVal)
+		}
+	}
+	if !sawExplore {
+		t.Fatal("expected hydrated dropped Explore pick in shown")
+	}
+
+	// Blank target_summary keeps keyword unknown at prior with no warnings or errors.
+	t.Run("blank_target_summary", func(t *testing.T) {
+		blankOpts, blankWarn := digestOptions(config.Default(), state)
+		if blankWarn != "" {
+			t.Fatalf("unexpected warning: %s", blankWarn)
+		}
+		if err := attachDigestTarget(&blankOpts, "   ", recs, mk); err != nil {
+			t.Fatalf("attachDigestTarget blank: %v", err)
+		}
+		if blankOpts.Target || blankOpts.Hits != nil {
+			t.Fatalf("blank summary should keep Target=false, Hits=nil; got Target=%v Hits=%v", blankOpts.Target, blankOpts.Hits != nil)
+		}
+		_, _, blankShown := digest.RenderShown(recs, mk, now(), digest.Counts{}, blankOpts)
+		for _, s := range blankShown {
+			sc := feedback.ScoresOf(s.Result)
+			if _, hasKW := sc.Factors["keyword"]; hasKW {
+				t.Errorf("%s: blank summary should omit keyword factor, got %+v", s.Key, sc.Factors)
+			}
+			item, err := rankfit.ItemFromScores(string(s.Key), sc, jobinsight.DefaultWeights(), rankfit.Target{})
+			if err != nil {
+				t.Fatalf("%s: ItemFromScores: %v", s.Key, err)
+			}
+			if item.Known[rankfit.PartKeyword] {
+				t.Errorf("%s: blank summary should leave keyword unknown in rankfit", s.Key)
+			}
+		}
+	})
+
+	// End-to-end publishDigest persists digest impressions with "keyword" and "keyword_conf".
+	t.Run("publishDigest_persists_keyword_impressions", func(t *testing.T) {
+		pubState := t.TempDir()
+		l := &memLedger{recs: map[posting.Key]*ledger.Record{}}
+		for _, r := range []ledger.Record{rMatch, rPlain} {
+			cp := r
+			l.recs[r.Key] = &cp
+		}
+		e := &env{stateDir: pubState, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+		opts, warn := digestOptions(cfg, pubState)
+		if warn != "" {
+			t.Fatalf("digestOptions warning: %s", warn)
+		}
+		pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, now(), time.UTC, opts, cfg.TargetSummary)
+		if err != nil || pub.impressionsError != "" {
+			t.Fatalf("publishDigest: err=%v impressionsError=%q", err, pub.impressionsError)
+		}
+		rd, err := feedback.ReadImpressions(pubState)
+		if err != nil {
+			t.Fatalf("ReadImpressions: %v", err)
+		}
+		if len(rd.Rows) != 2 {
+			t.Fatalf("got %d impressions, want 2", len(rd.Rows))
+		}
+		for _, imp := range rd.Rows {
+			if _, ok := imp.Scores.Factors["keyword"]; !ok {
+				t.Errorf("%s: persisted impression missing keyword factor: %+v", imp.Key, imp.Scores.Factors)
+			}
+			if _, ok := imp.Scores.Factors["keyword"+feedback.ConfSuffix]; !ok {
+				t.Errorf("%s: persisted impression missing keyword_conf factor: %+v", imp.Key, imp.Scores.Factors)
+			}
+		}
+		// rMatch should be position 1 (higher keyword score) and rPlain position 2.
+		if rd.Rows[0].Key != rMatch.Key || rd.Rows[1].Key != rPlain.Key {
+			t.Errorf("persisted impression order = [%s, %s], want [%s, %s]",
+				rd.Rows[0].Key, rd.Rows[1].Key, rMatch.Key, rPlain.Key)
+		}
+	})
 }

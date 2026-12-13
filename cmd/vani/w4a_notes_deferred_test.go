@@ -43,7 +43,7 @@ func w4aPublishDigest(t *testing.T, l ledger.Ledger) string {
 	t.Helper()
 	_, stateDir := setup(t)
 	e := &env{stateDir: stateDir, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
-	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC), time.UTC, digestOptionsForTest())
+	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC), time.UTC, digestOptionsForTest(), "")
 	if err != nil || pub.path == "" {
 		t.Fatalf("publish: %v, path %q", err, pub.path)
 	}
