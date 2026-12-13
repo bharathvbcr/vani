@@ -57,3 +57,98 @@ func TestStringListTakesOneOrMany(t *testing.T) {
 		t.Fatal("a number read as a string list")
 	}
 }
+
+func TestParseDateKindSupportsZonelessISO8601(t *testing.T) {
+	got, dateOnly, err := ParseDateKind("2026-10-27T14:30:00")
+	want := time.Date(2026, 10, 27, 14, 30, 0, 0, time.UTC)
+	if err != nil || dateOnly || !got.Equal(want) || got.Location() != time.UTC {
+		t.Fatalf("zoneless = (%v, %v, %v), want (%v, false, nil)", got, dateOnly, err, want)
+	}
+	got, dateOnly, err = ParseDateKind("2026-10-27")
+	wantDate := time.Date(2026, 10, 27, 0, 0, 0, 0, time.UTC)
+	if err != nil || !dateOnly || !got.Equal(wantDate) {
+		t.Fatalf("dateOnly = (%v, %v, %v), want (%v, true, nil)", got, dateOnly, err, wantDate)
+	}
+	if got, err := ParseDate("2026-10-27T14:30:00"); err != nil || !got.Equal(want) {
+		t.Fatalf("ParseDate(zoneless) = (%v, %v), want %v", got, err, want)
+	}
+}
+
+func TestExtractSchemaOrgVariants(t *testing.T) {
+	t.Run("graph wrapper, Country object, prefixed type, single jobLocation, zoneless date, control chars", func(t *testing.T) {
+		doc := `<script type="application/ld+json">{
+			"@context": "https://schema.org",
+			"@graph": [
+				{"@type": "Organization", "name": "Acme"},
+				{
+					"@type": "https://schema.org/JobPosting",
+					"title": "Systems Engineer",
+					"description": "<p>Build` + "\t" + `fast` + "\n" + `systems.</p>",
+					"datePosted": "2026-10-27T14:30:00",
+					"validThrough": "2026-12-31",
+					"hiringOrganization": {"@type": "Organization", "name": "Acme Corp"},
+					"jobLocation": {
+						"@type": "Place",
+						"address": {
+							"@type": "PostalAddress",
+							"addressLocality": "Austin",
+							"addressRegion": "TX",
+							"addressCountry": {"@type": "Country", "name": "US"}
+						}
+					},
+					"jobLocationType": ["TELECOMMUTE"],
+					"employmentType": "FULL_TIME",
+					"occupationalCategory": "Engineering",
+					"url": "https://careers.acme.test/jobs/1"
+				}
+			]
+		}</script>`
+		posts := Extract(doc)
+		if len(posts) != 1 {
+			t.Fatalf("got %d postings, want 1", len(posts))
+		}
+		jp := posts[0]
+		if jp.Title != "Systems Engineer" || jp.HiringOrganization != "Acme Corp" ||
+			!strings.Contains(jp.Description, "Build fast systems.") ||
+			jp.DatePosted != "2026-10-27T14:30:00" || jp.ValidThrough != "2026-12-31" ||
+			!jp.IsRemote() || jp.String("occupationalCategory") != "Engineering" {
+			t.Fatalf("unexpected posting: %+v", jp)
+		}
+		if len(jp.Locations) != 1 || jp.Locations[0].Address.Locality != "Austin" ||
+			jp.Locations[0].Address.Region != "TX" || jp.Locations[0].Address.Country != "US" {
+			t.Fatalf("unexpected locations: %+v", jp.Locations)
+		}
+		if len(jp.URL) != 1 || jp.URL[0] != "https://careers.acme.test/jobs/1" {
+			t.Fatalf("unexpected URLs: %+v", jp.URL)
+		}
+	})
+
+	t.Run("top-level array and schema prefix preserve document order", func(t *testing.T) {
+		doc := `<script type="application/ld+json">[
+			{"@type": "schema:JobPosting", "title": "First"},
+			{"@type": ["Thing", "http://schema.org/JobPosting"], "title": "Second"}
+		]</script>`
+		posts := Extract(doc)
+		if len(posts) != 2 || posts[0].Title != "First" || posts[1].Title != "Second" {
+			t.Fatalf("got %+v", posts)
+		}
+	})
+
+	t.Run("leading nul outside string rejected", func(t *testing.T) {
+		posts := ExtractBlocks([]string{"\x00" + `{"@type":"JobPosting","title":"No"}`})
+		if len(posts) != 0 {
+			t.Fatalf("expected leading NUL outside string to be rejected, got %+v", posts)
+		}
+	})
+
+	t.Run("recursion caps enforced", func(t *testing.T) {
+		deep := strings.Repeat(`{"a":`, MaxParseDepth+5) + `{"@type":"JobPosting","title":"Deep"}` + strings.Repeat(`}`, MaxParseDepth+5)
+		if posts := ExtractBlocks([]string{deep}); len(posts) != 0 {
+			t.Fatalf("expected parse depth cap to reject block, got %+v", posts)
+		}
+		walkDeep := strings.Repeat(`{"a":`, MaxDepth+1) + `{"@type":"JobPosting","title":"WalkDeep"}` + strings.Repeat(`}`, MaxDepth+1)
+		if posts := ExtractBlocks([]string{walkDeep}); len(posts) != 0 {
+			t.Fatalf("expected walk depth cap to skip node, got %+v", posts)
+		}
+	})
+}

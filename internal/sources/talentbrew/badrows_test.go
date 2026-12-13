@@ -80,4 +80,19 @@ func TestDetailBadRowIsolation(t *testing.T) {
 			t.Fatalf("sink should not fire on transport error, got %d", reported)
 		}
 	})
+
+	t.Run("missing JobPosting isolated as bad row with sink", func(t *testing.T) {
+		src, reps := makeBounded(map[string]srctest.Reply{
+			locs[0]: ok(`<html><head><script type="application/ld+json">{"@type":"Organization","name":"Intuit"}</script></head></html>`),
+		})
+		var reported int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
+		got, err := src.List(ctx, board)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 9 || reported != 1 || len(*reps) != 1 || (*reps)[0].Bad != 1 {
+			t.Fatalf("got=%d reported=%d stats=%+v", len(got), reported, *reps)
+		}
+	})
 }

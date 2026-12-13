@@ -228,3 +228,118 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 		t.Errorf("missing jsonld: err = %v, want ErrShape", err)
 	}
 }
+
+func TestSchemaOrgEdgeCases(t *testing.T) {
+	graphHTML := `<!doctype html><html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "Organization", "name": "Bright Vision Technologies"},
+			{
+				"@type": "https://schema.org/JobPosting",
+				"title": "Graph Analytics Engineer",
+				"description": "<p>Build` + "\t" + `graph` + "\n" + `pipelines.</p>",
+				"datePosted": "2026-12-11T09:45:00",
+				"jobLocation": {"@type": "Place", "address": {"addressLocality": "Dallas", "addressRegion": "TX", "addressCountry": {"@type": "Country", "name": "US"}}}
+			}
+		]
+	}</script></head><body></body></html>`
+	arrayHTML := `<!doctype html><html><head><script type="application/ld+json">[
+		{"@type": "schema:JobPosting",
+		 "title": "Array ML Engineer",
+		 "description": "<p>Train` + "\t" + `models.</p>",
+		 "datePosted": "2026-12-10T11:20:00",
+		 "jobLocation": {"@type": "Place", "address": {"addressLocality": "Austin", "addressRegion": "TX", "addressCountry": {"@type": "Country", "name": "US"}}}}
+	]</script></head><body></body></html>`
+
+	d := srctest.New(map[string]srctest.Reply{
+		"https://brightvisiontechnologies.applytojob.com/robots.txt":                           okText(robotsOK),
+		"https://brightvisiontechnologies.applytojob.com/apply":                                okText(listHTML),
+		"https://brightvisiontechnologies.applytojob.com/apply/OeXTxBNGsn/Analytics-Engineer":  okText(graphHTML),
+		"https://brightvisiontechnologies.applytojob.com/apply/aGh6pP1Lol/ML-Systems-Engineer": okText(arrayHTML),
+	})
+	s := &source{d: d, now: func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }, wait: noWait}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Title != "Graph Analytics Engineer" || got[0].Location != "Dallas, TX, US" ||
+		!strings.Contains(got[0].Description, "Build graph pipelines.") ||
+		!got[0].PostedAt.Equal(time.Date(2026, 12, 11, 9, 45, 0, 0, time.UTC)) {
+		t.Errorf("p0 = %+v", got[0])
+	}
+	if got[1].Title != "Array ML Engineer" || got[1].Location != "Austin, TX, US" ||
+		!strings.Contains(got[1].Description, "Train models.") ||
+		!got[1].PostedAt.Equal(time.Date(2026, 12, 10, 11, 20, 0, 0, time.UTC)) {
+		t.Errorf("p1 = %+v", got[1])
+	}
+}
+
+func TestDetailBadRowIsolation(t *testing.T) {
+	var list strings.Builder
+	list.WriteString(`<html class="job-board-list">`)
+	urls := make([]string, 10)
+	for i := range urls {
+		path := fmt.Sprintf("/apply/id%04d/Role-%d", i, i)
+		urls[i] = "https://brightvisiontechnologies.applytojob.com" + path
+		fmt.Fprintf(&list, `<a href="%s">Role %d</a>`, path, i)
+	}
+	list.WriteString("</html>")
+
+	makeReplies := func(overrides map[int]srctest.Reply) *srctest.Doer {
+		m := map[string]srctest.Reply{
+			"https://brightvisiontechnologies.applytojob.com/robots.txt": okText(robotsOK),
+			"https://brightvisiontechnologies.applytojob.com/apply":      okText(list.String()),
+		}
+		for i, u := range urls {
+			if rp, ok := overrides[i]; ok {
+				m[u] = rp
+			} else {
+				m[u] = okText(detailHTML(fmt.Sprintf("Role %d", i), "<p>Body</p>", "2026-12-01", "", "Austin", "TX"))
+			}
+		}
+		return srctest.New(m)
+	}
+
+	t.Run("one bad row skipped with sink and reported in Stats.Bad", func(t *testing.T) {
+		for name, badReply := range map[string]srctest.Reply{
+			"missing jobposting": okText("<html><body>no jsonld</body></html>"),
+			"bad date":           okText(detailHTML("Role 0", "<p>Body</p>", "not-a-date", "", "Austin", "TX")),
+		} {
+			t.Run(name, func(t *testing.T) {
+				var rep Stats
+				s, err := NewWith(makeReplies(map[int]srctest.Reply{0: badReply}), Options{
+					Stored: func(sources.Board) []posting.Posting { return nil },
+					Report: func(_ sources.Board, st Stats) { rep = st },
+					Wait:   noWait,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var reported int
+				ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { reported += n })
+				got, err := s.List(ctx, board)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if len(got) != 9 || reported != 1 || rep.Bad != 1 {
+					t.Fatalf("got=%d reported=%d stats=%+v", len(got), reported, rep)
+				}
+			})
+		}
+	})
+
+	t.Run("exceeding MaxGone fails board even with sink", func(t *testing.T) {
+		bad := okText("<html><body>no jsonld</body></html>")
+		s, err := NewWith(makeReplies(map[int]srctest.Reply{0: bad, 1: bad}), Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Wait:   noWait,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, _ int, _ string) {})
+		if _, err := s.List(ctx, board); err == nil {
+			t.Fatal("expected error when bad rows exceed MaxGone(10)=1")
+		}
+	})
+}

@@ -562,9 +562,9 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	}
 	jp, ok := findJobPosting(string(page), host, company, r.id)
 	if !ok {
-		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id))
 	}
-	return jp.posting(b, r, key, seen)
+	return toPosting(jp, b, r, key, seen)
 }
 
 // sentHome reports whether a job page's answer came from the home page of the
