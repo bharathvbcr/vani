@@ -429,29 +429,73 @@ func (in interner) of(s string) string {
 // now being the folding process's current time (File.now on a live append,
 // the reader's clock on replay). Sightings only move forward, so an older one
 // is ignored: a delayed or out-of-order event never rolls LastSeenAt back.
-// The one exception is a stored sighting more than MaxSeenAhead past now. Only
-// a clock running fast can have written it; it would otherwise pin LastSeenAt
-// in the future, where every consumer rejects it, so the next sighting
-// repairs it. The test is against now and not against the event's own time,
-// which a delayed event and a corrected clock share (review on #383).
-func newerSighting(stored, seen, now time.Time) bool {
-	return stored.IsZero() || seen.After(stored) || stored.After(now.Add(MaxSeenAhead))
+// The exceptions are an explicit clock-repair marker (repair == true) written
+// when the event repaired a fast-clock stamp, or a stored sighting more than
+// MaxSeenAhead past now (which preserves repair of pre-existing ledger events
+// while the fast-clock stamp remains in the future). The test is against now
+// and not against the event's own time, which a delayed event and a corrected
+// clock share (review on #383).
+func newerSighting(stored, seen, now time.Time, repair bool) bool {
+	if seen.IsZero() {
+		return false
+	}
+	return repair || stored.IsZero() || seen.After(stored) || stored.After(now.Add(MaxSeenAhead))
+}
+
+// repairFirstSeen reports whether a sighting at seen lowers the stored
+// FirstSeen timestamp. A sighting lowers FirstSeen when FirstSeen is zero, or
+// when FirstSeen is later than seen and either the event carries a persisted
+// ClockRepair marker or FirstSeen sits more than MaxSeenAhead past now.
+func repairFirstSeen(stored, seen, now time.Time, repair bool) bool {
+	if seen.IsZero() {
+		return false
+	}
+	if stored.IsZero() {
+		return true
+	}
+	if !stored.After(seen) {
+		return false
+	}
+	return repair || stored.After(now.Add(MaxSeenAhead))
+}
+
+// sightingTimes calls fn for each sighting timestamp e carries, matching fold:
+// non-zero Event.SeenAt, legacy non-dropped events carrying Event.Posting, or
+// legacy AnnScrapeSeenAt annotations when Event.SeenAt is zero.
+func sightingTimes(e Event, fn func(time.Time)) {
+	if !e.SeenAt.IsZero() {
+		fn(e.SeenAt)
+		return
+	}
+	if e.Posting != nil && e.Status != posting.Dropped {
+		fn(e.At)
+	}
+	if v := e.Annotations[AnnScrapeSeenAt]; v != "" {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() {
+			fn(t)
+		}
+	}
+}
+
+func foldSighting(r *Record, seen, now time.Time, repair bool) {
+	if newerSighting(r.LastSeenAt, seen, now, repair) {
+		r.LastSeenAt = seen
+	}
+	if repairFirstSeen(r.FirstSeen, seen, now, repair) {
+		r.FirstSeen = seen
+	}
 }
 
 // fold applies a validated event to the in-memory state. now is the current
-// time for newerSighting.
+// time for newerSighting and repairFirstSeen.
 func fold(r *Record, e Event, in interner, now time.Time) {
 	r.LastEvent = e.At
 	r.Status = e.Status
 	if !e.SeenAt.IsZero() {
-		if newerSighting(r.LastSeenAt, e.SeenAt, now) {
-			r.LastSeenAt = e.SeenAt
-		}
+		foldSighting(r, e.SeenAt, now, e.ClockRepair)
 	} else if e.Posting != nil && e.Status != posting.Dropped {
 		// Legacy events without SeenAt still carried Posting on non-dropped sightings.
-		if newerSighting(r.LastSeenAt, e.At, now) {
-			r.LastSeenAt = e.At
-		}
+		foldSighting(r, e.At, now, e.ClockRepair)
 	}
 	if e.Posting != nil {
 		r.Posting = *e.Posting
@@ -469,12 +513,47 @@ func fold(r *Record, e Event, in interner, now time.Time) {
 			continue
 		}
 		if k == AnnScrapeSeenAt && e.SeenAt.IsZero() {
-			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && newerSighting(r.LastSeenAt, t, now) {
-				r.LastSeenAt = t
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() {
+				foldSighting(r, t, now, e.ClockRepair)
 			}
 		}
 		r.Annotations[in.of(k)] = in.of(v)
 	}
+}
+
+// sightingState tracks the folded FirstSeen and LastSeenAt of a key while
+// stamping ClockRepair under f.mu before writing a batch.
+type sightingState struct {
+	firstSeen  time.Time
+	lastSeenAt time.Time
+}
+
+// needsClockRepair reports whether sighting event e repairs a stored FirstSeen
+// or LastSeenAt that sits past cut (now + MaxSeenAhead) using a sighting that
+// is itself not ahead of cut.
+func needsClockRepair(st sightingState, e Event, cut time.Time) bool {
+	if e.ClockRepair || (!st.firstSeen.After(cut) && !st.lastSeenAt.After(cut)) {
+		return false
+	}
+	repair := false
+	sightingTimes(e, func(seen time.Time) {
+		if !seen.After(cut) {
+			repair = true
+		}
+	})
+	return repair
+}
+
+// advanceSightingState updates st with e's sightings, matching fold.
+func advanceSightingState(st *sightingState, e Event, now time.Time) {
+	sightingTimes(e, func(seen time.Time) {
+		if newerSighting(st.lastSeenAt, seen, now, e.ClockRepair) {
+			st.lastSeenAt = seen
+		}
+		if repairFirstSeen(st.firstSeen, seen, now, e.ClockRepair) {
+			st.firstSeen = seen
+		}
+	})
 }
 
 // invalidUTF8Mark is how encoding/json writes a byte that is not valid UTF-8:
@@ -535,11 +614,30 @@ func (f *File) appendOne(ctx context.Context, e Event, deferSync bool) error {
 	if f.broken != nil {
 		return f.broken
 	}
+	now := f.now()
+	cut := now.Add(MaxSeenAhead)
+	var st sightingState
+	if s := f.recs[e.Key]; s != nil {
+		st = sightingState{firstSeen: s.FirstSeen, lastSeenAt: s.LastSeenAt}
+	} else {
+		st = sightingState{firstSeen: e.At}
+	}
+	if needsClockRepair(st, e, cut) {
+		e.ClockRepair = true
+		line, err = json.Marshal(e)
+		if err != nil {
+			return fmt.Errorf("ledger: marshal: %w", err)
+		}
+		line = append(line, '\n')
+		if len(line) > MaxLineBytes {
+			return ErrLineTooLong
+		}
+	}
 	pre, err := f.prepare([]Event{e})
 	if err != nil {
 		return err
 	}
-	return f.writeLocked(line, []Event{e}, []int{len(line)}, pre, deferSync)
+	return f.writeLocked(line, []Event{e}, []int{len(line)}, pre, deferSync, now)
 }
 
 // writeLocked writes buf (the lines of evs, lens long each) after goodSize and
@@ -547,7 +645,7 @@ func (f *File) appendOne(ctx context.Context, e Event, deferSync bool) error {
 // durable events. With it (a group) it folds at once and leaves the fsync to the
 // group's end, or to the next sync once MaxBatchEvents events or MaxBatchBytes
 // bytes are pending. Caller holds f.mu and has checked closed and broken.
-func (f *File) writeLocked(buf []byte, evs []Event, lens []int, pre map[posting.Key]string, deferSync bool) error {
+func (f *File) writeLocked(buf []byte, evs []Event, lens []int, pre map[posting.Key]string, deferSync bool, now time.Time) error {
 	if f.Recovered {
 		// Cut the torn tail so the new line starts on a clean boundary.
 		if err := f.events.Truncate(f.goodSize); err != nil {
@@ -578,7 +676,7 @@ func (f *File) writeLocked(buf []byte, evs []Event, lens []int, pre map[posting.
 		offs[i], at = at, at+int64(n)
 	}
 	f.goodSize = end
-	f.commit(evs, offs, lens, pre)
+	f.commit(evs, offs, lens, pre, now)
 	if deferSync {
 		f.pendingEvents += len(evs)
 		f.pendingBytes += int64(len(buf))
@@ -683,11 +781,86 @@ func (f *File) appendMany(ctx context.Context, evs []Event, deferSync bool) erro
 	if f.broken != nil {
 		return f.broken
 	}
+	now := f.now()
+	cut := now.Add(MaxSeenAhead)
+	possible := false
+	for _, e := range evs {
+		if s := f.recs[e.Key]; s != nil && (s.FirstSeen.After(cut) || s.LastSeenAt.After(cut)) {
+			possible = true
+			break
+		}
+		if e.At.After(cut) || e.SeenAt.After(cut) {
+			possible = true
+			break
+		}
+		if e.SeenAt.IsZero() {
+			if v := e.Annotations[AnnScrapeSeenAt]; v != "" {
+				if t, err := time.Parse(time.RFC3339Nano, v); err == nil && t.After(cut) {
+					possible = true
+					break
+				}
+			}
+		}
+	}
+	if possible {
+		batchState := make(map[posting.Key]sightingState, len(evs))
+		var repaired []bool
+		for i, e := range evs {
+			st, ok := batchState[e.Key]
+			if !ok {
+				if s := f.recs[e.Key]; s != nil {
+					st = sightingState{firstSeen: s.FirstSeen, lastSeenAt: s.LastSeenAt}
+				} else {
+					st = sightingState{firstSeen: e.At}
+				}
+			}
+			if needsClockRepair(st, e, cut) {
+				evs[i].ClockRepair = true
+				e = evs[i]
+				if repaired == nil {
+					repaired = make([]bool, len(evs))
+				}
+				repaired[i] = true
+			}
+			advanceSightingState(&st, e, now)
+			batchState[e.Key] = st
+		}
+		if repaired != nil {
+			oldBytes := buf.Bytes()
+			var rebuilt bytes.Buffer
+			rebuilt.Grow(len(oldBytes) + 32)
+			newLens := make([]int, len(evs))
+			off := 0
+			for i, n := range lens {
+				if !repaired[i] {
+					rebuilt.Write(oldBytes[off : off+n])
+					newLens[i] = n
+				} else {
+					line, err := json.Marshal(evs[i])
+					if err != nil {
+						return fmt.Errorf("ledger: marshal: %w", err)
+					}
+					if len(line)+1 > MaxLineBytes {
+						return ErrLineTooLong
+					}
+					rebuilt.Write(line)
+					rebuilt.WriteByte('\n')
+					newLens[i] = len(line) + 1
+				}
+				if rebuilt.Len() > MaxBatchBytes {
+					return ErrBatchTooLarge
+				}
+				off += n
+			}
+			buf = rebuilt
+			lens = newLens
+		}
+	}
 	pre, err := f.prepare(evs)
 	if err != nil {
 		return err
 	}
-	return f.writeLocked(buf.Bytes(), evs, lens, pre, deferSync)
+	return f.writeLocked(buf.Bytes(), evs, lens, pre, deferSync, now)
 }
 
 // Broken returns the error that poisoned this ledger, or nil. A broken ledger
