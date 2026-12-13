@@ -14,11 +14,12 @@
 // Page content is untrusted: it only ever becomes data in an ingest batch, bounded by ingest.ts.
 
 import { ID_PARAMS, isWorkdaySharedHost, workdaySharedPath } from "./applied";
-import { clipBytes, excerpt, extractDetail, normalizeCapturedLocation, plainText } from "./detail";
+import { MAX_DETAIL_DEPTH, MAX_DETAIL_NODES, clipBytes, excerpt, extractDetail, normalizeCapturedLocation, plainText } from "./detail";
 import { isRecord } from "./guards";
 import { type IngestOutcome, type IngestPage, type IngestSource, MAX_INGEST_JOBS, MAX_SNIPPET, buildIngestBatch, describeIngest, isIngestReply, leftOutText, prepareIngest, sendable } from "./ingest";
 import { findLinkedInCardButton, findLinkedInNextButton, findLinkedInScrollContainer, isLinkedInHost, linkedInJobId, readLinkedInDetail } from "./linkedin";
 import { type UserTargetProfile, rankListing } from "./relevance";
+import { type HtmlParser, extractVisibleHtml } from "./visibletext";
 
 export { clipBytes, excerpt, plainText };
 
@@ -89,6 +90,10 @@ export interface CrawlOptions {
   onlyUrls?: ReadonlySet<string>;
   /** The company the jobs belong to; Workday's API does not name it. */
   company?: string;
+  /** Optional inert HTML parser for filtering HTML descriptions (e.g. Workday CXS jobDescription). */
+  parseHtml?: HtmlParser;
+  /** Optional Document providing a defaultView/DOMParser context. */
+  doc?: Document;
   profile?: Partial<UserTargetProfile>;
   onProgress?: (p: CrawlProgress) => void;
 }
@@ -567,13 +572,18 @@ function boardJobUrl(raw: unknown, b: WorkdayBoard): string | undefined {
   }
 }
 
-function readDetail(raw: unknown, b: WorkdayBoard): Detail | null {
+function readDetail(raw: unknown, b: WorkdayBoard, parseHtml?: HtmlParser, doc?: Document): Detail | null {
   const info = isRecord(raw) && isRecord(raw.jobPostingInfo) ? raw.jobPostingInfo : null;
   if (!info) return null;
   const places = [clean(info.location), ...(Array.isArray(info.additionalLocations) ? info.additionalLocations.slice(0, 200).map(clean) : [])].filter(Boolean);
   const location = normalizeCapturedLocation(places.join("; "));
   const start = typeof info.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(info.startDate) ? `${info.startDate}T00:00:00Z` : undefined;
-  const text = plainText(typeof info.jobDescription === "string" ? info.jobDescription : "");
+  const text = extractVisibleHtml(typeof info.jobDescription === "string" ? info.jobDescription : "", {
+    doc,
+    parseHtml,
+    maxNodes: MAX_DETAIL_NODES,
+    maxDepth: MAX_DETAIL_DEPTH,
+  });
   return {
     description: hasText(text) ? text : "",
     location,
@@ -637,7 +647,12 @@ export async function crawlWorkday(b: WorkdayBoard, options: CrawlOptions = {}, 
       await pool(picked.map((r, i) => ({ r, i })), ctx.concurrency, async ({ r, i }) => {
         let d: Detail | null = null;
         try {
-          d = readDetail(await requestJson(ctx, `${b.origin}/wday/cxs/${b.tenant}/${b.site}${r.path}`, { method: "GET", headers: { Accept: "application/json" } }), b);
+          d = readDetail(
+            await requestJson(ctx, `${b.origin}/wday/cxs/${b.tenant}/${b.site}${r.path}`, { method: "GET", headers: { Accept: "application/json" } }),
+            b,
+            options.parseHtml,
+            options.doc,
+          );
         } catch (e) {
           if (e instanceof Stop) throw e;
           d = null;
@@ -1140,7 +1155,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
         continue;
       }
       failedInRow = 0;
-      const detail = extractDetail(detailDoc, item.j.url);
+      const detail = extractDetail(detailDoc, item.j.url, options.parseHtml ? { parseHtml: options.parseHtml } : undefined);
       const updated: PageJob = { ...item.j };
       if (detail.description) {
         updated.snippet = detail.description;
@@ -1714,7 +1729,7 @@ export async function sendScrape(
 /** The crawl a page calls for: Workday's API on a Workday board, live-DOM crawl on LinkedIn, pagination anywhere else. */
 export async function crawlListing(doc: Document, pageUrl: string, deps: PageDeps, options: CrawlOptions = {}, http?: Http): Promise<CrawlReport> {
   const wd = parseWorkdayBoard(pageUrl);
-  if (wd) return crawlWorkday(wd, options, http);
+  if (wd) return crawlWorkday(wd, { doc, ...options }, http);
   if (isLinkedInHost(hostOfUrl(pageUrl))) return crawlLinkedIn(doc, pageUrl, deps, options);
   return crawlPages(doc, pageUrl, deps, options);
 }

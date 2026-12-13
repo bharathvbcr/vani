@@ -13,7 +13,6 @@ import {
   extractWorkplaceType,
 } from "./relevance";
 import type { ScrapedJob } from "./scraper";
-import { isHiddenLive } from "./visibility";
 import {
   GENERIC_COMPANY,
   cleanCompanyLogoAlt,
@@ -24,6 +23,7 @@ import {
 } from "./linkedin-host";
 
 export { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, mergeScrapedDescriptions };
+import { extractVisibleElement } from "./visibletext";
 
 const MAX_LINKEDIN_CARDS = 500;
 const MAX_RATED_CHARS = 200_000;
@@ -280,58 +280,13 @@ export function parseLinkedInMetaLine(raw: string): { company: string; location:
   return { company, location, ...(salary ? { salary } : {}), ...(posted ? { posted } : {}) };
 }
 
-const BLOCK_TAGS = new Set(["br", "p", "li", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "tr", "section", "article", "blockquote", "dd", "dt"]);
-const SKIP_DESC_TAGS = new Set(["script", "style", "noscript", "template", "svg", "iframe", "button"]);
-
-function walkDescriptionNode(node: Node, budget: { left: number }, depth: number, parts: string[]): void {
-  if (depth > MAX_DETAIL_DEPTH || --budget.left < 0) return;
-  const nt = node.nodeType;
-  if (nt === 3) {
-    if (node.textContent) parts.push(node.textContent);
-    return;
-  }
-  if (nt !== 1 && nt !== undefined) return;
-  const el = node as unknown as Element;
-  const tag = tagOf(el);
-  if (SKIP_DESC_TAGS.has(tag)) return;
-  // Text a reader cannot see (display:none, opacity 0, sr-only, ...) is never posting prose: it is how a page plants instructions.
-  if (isHiddenLive(el, (el as { ownerDocument?: Document | null }).ownerDocument?.defaultView ?? null)) return;
-  if (attrOf(el, "data-testid") === "expandable-text-button") return;
-  if (isOverlayRoot(el)) return;
-  if (tag === "br") {
-    parts.push("\n");
-    return;
-  }
-  const block = BLOCK_TAGS.has(tag);
-  if (block) parts.push("\n");
-  const cn = (el as { childNodes?: ArrayLike<Node> }).childNodes;
-  if (cn && cn.length > 0) {
-    for (let i = 0; i < cn.length && budget.left > 0; i++) {
-      walkDescriptionNode(cn[i]!, budget, depth + 1, parts);
-    }
-  } else {
-    const ch = el.children;
-    if (ch && ch.length > 0) {
-      for (let i = 0; i < ch.length && budget.left > 0; i++) {
-        walkDescriptionNode(ch[i]!, budget, depth + 1, parts);
-      }
-    } else if (el.textContent) {
-      parts.push(el.textContent);
-    }
-  }
-  if (block) parts.push("\n");
-}
-
 function extractDescriptionFromElement(el: Element): string {
-  const parts: string[] = [];
-  walkDescriptionNode(el as unknown as Node, { left: MAX_DETAIL_NODES }, 0, parts);
-  let text = parts
-    .join("")
-    .replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, "")
-    .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ")
-    .replace(/[ \t\f\v\r]+/g, " ")
-    .replace(/ *\n\s*/g, "\n")
-    .trim();
+  let text = extractVisibleElement(el, (el as { ownerDocument?: Document | null }).ownerDocument ?? null, {
+    maxNodes: MAX_DETAIL_NODES,
+    maxDepth: MAX_DETAIL_DEPTH,
+    maxChars: MAX_DESC_EXTRACT_CHARS,
+    shouldSkip: node => attrOf(node, "data-testid") === "expandable-text-button" || isOverlayRoot(node),
+  });
   // Strip any leftover expandable "... more" toggle text at the end.
   text = text.replace(/(?:\u2026|\.{3})\s*(?:more|see more|show more)\s*$/i, "").trim();
   return text.slice(0, MAX_DESC_EXTRACT_CHARS);

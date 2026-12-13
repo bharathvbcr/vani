@@ -7,7 +7,7 @@ import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
 import { cleanCompanyLogoAlt, getLinkedInDetailReader, isLinkedInHost, linkedInPostingMarker } from "./linkedin-host";
-import { isHiddenLive, isHiddenStatic } from "./visibility";
+import { DEFAULT_MAX_DEPTH, type HtmlParser, extractVisibleElement, extractVisibleHtml, isExcludedLiveElement } from "./visibletext";
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -16,42 +16,9 @@ function text(x: unknown): string {
   return typeof x === "string" ? x : "";
 }
 
-// Tags after which a line ends, so "<b>Title:</b></p>AI Engineer" or adjacent cells do not run together.
-const LINE_END = /<\s*(br|\/p|\/li|\/h[1-6]|\/div|\/tr|\/td|\/th|\/section|\/ul|\/ol|\/dd|\/dt)\s*\/?>/gi;
-
-/**
- * Drops script, style, noscript and template elements, whose text is code or a fallback
- * and never posting prose (textContent would include it). One pass: a lazy regex over the
- * same text is quadratic on unclosed tags, which page content controls. An unclosed one
- * runs to the end, as a browser reads it.
- */
-function stripNotProse(html: string): string {
-  const open = /<(script|style|noscript|template)\b/gi;
-  const lower = html.toLowerCase();
-  let out = "", from = 0;
-  for (let m = open.exec(html); m; m = open.exec(html)) {
-    out += html.slice(from, m.index) + " ";
-    const close = lower.indexOf(`</${m[1]!.toLowerCase()}`, open.lastIndex);
-    if (close < 0) return out;
-    const end = lower.indexOf(">", close);
-    from = end < 0 ? html.length : end + 1;
-    open.lastIndex = from;
-  }
-  return out + html.slice(from);
-}
-
-/** HTML in a JSON-LD description, flattened to text without running or loading anything. */
-export function htmlToText(html: string, doc: Document): string {
-  const t = doc.createElement("template") as HTMLTemplateElement; // inert: no scripts run, no images load
-  t.innerHTML = stripNotProse(html).replace(LINE_END, "$&\n");
-  const root = t.content;
-  if (root && typeof root.querySelectorAll === "function") {
-    for (const el of Array.from(root.querySelectorAll("*"))) {
-      if (isHiddenStatic(el) && typeof el.remove === "function") el.remove();
-    }
-  }
-  const raw = root ? (root.textContent ?? "") : (t.textContent ?? "");
-  return raw.replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+/** HTML in a JSON-LD description, flattened to visible text without running or loading anything. */
+export function htmlToText(html: string, doc?: Document, parseHtml?: HtmlParser): string {
+  return extractVisibleHtml(html, { doc, parseHtml });
 }
 
 function postings(node: unknown, out: Record<string, unknown>[], depth = 0): void {
@@ -78,177 +45,13 @@ const RENDERED_ID = '[data-automation-id="requisitionId"] dd';
 const SPECIFIC_DESCRIPTION_BODY = ".job__description, [class*='job__description'], .ashby-job-posting-description, .job-post-content, [data-qa='job-description']";
 const GENERIC_DESCRIPTION_BODY = "#content";
 
-// Interactive form containers/controls, non-prose tags, and logged-in account chrome
-// stripped before extracting fallback description text from #content or generic containers.
-const EXCLUDED_TAGS: ReadonlySet<string> = new Set([
-  "form", "input", "textarea", "select", "option", "optgroup", "fieldset", "button",
-  "script", "style", "noscript", "template",
-  "nav", "header", "footer",
-]);
-const EXCLUDED_ROLES: ReadonlySet<string> = new Set(["form", "textbox", "navigation", "banner", "contentinfo"]);
-const ACCOUNT_CHROME_ATTR = /(?:^|[\s_-])(?:account(?:[-_ ]?(?:menu|bar|header|nav|info|badge|banner|dropdown|panel|controls))?|user[-_ ]?(?:menu|nav|info|bar|badge|avatar|profile)|profile[-_ ]?(?:menu|dropdown|badge|nav|bar)|signed[-_ ]?in|logged[-_ ]?in|sign[-_ ]?(?:in|out)|log[-_ ]?(?:in|out)|candidate[-_ ]?menu|applicant[-_ ]?menu)(?:$|[\s_-])/i;
-const LIVE_BLOCK_TAGS: ReadonlySet<string> = new Set([
-  "br", "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "div", "tr", "td", "th",
-  "section", "ul", "ol", "dd", "dt", "article", "blockquote", "pre", "table",
-]);
-const ELEMENT_NODE = 1;
-const TEXT_NODE = 3;
-const MAX_LIVE_NODES = 10_000;
-const MAX_LIVE_DEPTH = 48;
-
-function elementTag(el: Element): string {
-  const raw = (el as unknown as { tagName?: string; tag?: string }).tagName ?? (el as unknown as { tag?: string }).tag ?? "";
-  return raw.toLowerCase();
-}
-
-// Attribute substrings (compared lowercased) that mark account chrome even where ACCOUNT_CHROME_ATTR's token
-// boundaries miss them ("accountSettingsButton", "mainUserProfileCard"). They are the substrings the fallback's
-// former clone-and-remove selector matched, kept so the per-element walk excludes everything that selector did.
-const ACCOUNT_CHROME_SUBSTRINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["id", ["account-menu", "accountmenu", "account-bar", "accountbar", "user-menu", "usermenu", "user-profile", "userprofile", "logged-in", "signed-in"]],
-  ["class", [
-    "account-menu", "accountmenu", "account-bar", "accountbar", "account-header", "account-nav", "account-info", "account-badge",
-    "account-banner", "account-dropdown", "user-menu", "usermenu", "user-nav", "user-info", "user-profile", "userprofile",
-    "profile-menu", "profile-dropdown", "profile-badge", "logged-in", "signed-in",
-  ]],
-  ["data-automation-id", ["account", "signin", "usermenu", "profile"]],
-  ["data-testid", ["account", "user-menu", "usermenu", "profile-menu"]],
-  ["aria-label", ["account", "user menu", "profile menu", "signed in"]],
-];
-
-function isAccountChrome(el: Element): boolean {
-  if ((el.getAttribute?.("id") ?? "").toLowerCase() === "account") return true;
-  for (const [attr, subs] of ACCOUNT_CHROME_SUBSTRINGS) {
-    const val = el.getAttribute?.(attr);
-    if (!val) continue;
-    if (ACCOUNT_CHROME_ATTR.test(val)) return true;
-    const lower = val.toLowerCase();
-    if (subs.some(s => lower.includes(s))) return true;
-  }
-  return false;
-}
-
-function isExcludedElement(el: Element): boolean {
-  if (EXCLUDED_TAGS.has(elementTag(el))) return true;
-  const role = el.getAttribute?.("role")?.trim().toLowerCase() ?? "";
-  if (role && EXCLUDED_ROLES.has(role)) return true;
-  const ce = el.getAttribute?.("contenteditable");
-  if (ce !== null && ce !== undefined && ce.toLowerCase() !== "false") return true;
-  return isAccountChrome(el);
-}
-
-function normalizeLiveText(raw: string): string {
-  return raw.replace(/[ \t\f\v]+/g, " ").replace(/ *\n\s*/g, "\n").trim();
-}
-
-/**
- * Walks live DOM nodes with a bounded node and character budget, skipping excluded
- * form/chrome nodes and elements hidden statically or via computed style.
- */
-function walkLiveText(root: Element | null, doc: Document): string {
-  if (!root) return "";
-  const view = doc.defaultView ?? null;
-  const styleCache = new WeakMap<Element, CSSStyleDeclaration | null>();
-  if (isExcludedElement(root) || isHiddenLive(root, view, styleCache)) return "";
-
-  const rootChildNodes = (root as { childNodes?: ArrayLike<Node> }).childNodes;
-  const rootChildren = (root as { children?: ArrayLike<Element> }).children;
-  if ((!rootChildNodes || rootChildNodes.length === 0) && (!rootChildren || rootChildren.length === 0)) {
-    const html = (root as { innerHTML?: unknown }).innerHTML;
-    if (typeof html === "string" && html.includes("<")) {
-      return htmlToText(html.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
-    }
-    return normalizeLiveText((root.textContent ?? "").slice(0, MAX_RENDERED_CHARS * 2)).slice(0, MAX_RENDERED_CHARS);
-  }
-
-  const chunks: string[] = [];
-  const budget = { nodes: MAX_LIVE_NODES, chars: MAX_RENDERED_CHARS * 2 };
-
-  const pushBreak = (): void => {
-    if (budget.chars <= 0 || chunks.length === 0) return;
-    const last = chunks[chunks.length - 1]!;
-    if (!last.endsWith("\n")) {
-      chunks.push("\n");
-      budget.chars--;
-    }
-  };
-
-  const walk = (node: Node, depth: number): void => {
-    if (depth > MAX_LIVE_DEPTH || budget.nodes <= 0 || budget.chars <= 0) return;
-    budget.nodes--;
-
-    const nt = node.nodeType;
-    if (nt === TEXT_NODE) {
-      const t = (node.textContent ?? "").slice(0, budget.chars);
-      if (t) {
-        chunks.push(t);
-        budget.chars -= t.length;
-      }
-      return;
-    }
-    if (nt !== ELEMENT_NODE && nt !== undefined) return;
-
-    const el = node as Element;
-    if (depth > 0 && (isExcludedElement(el) || isHiddenLive(el, view, styleCache))) return;
-
-    const tag = elementTag(el);
-    if (tag === "br") {
-      chunks.push("\n");
-      budget.chars--;
-      return;
-    }
-
-    const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
-    const children = (el as { children?: ArrayLike<Element> }).children;
-    if (childNodes && childNodes.length > 0) {
-      for (let i = 0; i < childNodes.length; i++) {
-        if (budget.nodes <= 0 || budget.chars <= 0) break;
-        walk(childNodes[i]!, depth + 1);
-      }
-    } else if (children && children.length > 0) {
-      for (let i = 0; i < children.length; i++) {
-        if (budget.nodes <= 0 || budget.chars <= 0) break;
-        const before = chunks.length;
-        walk(children[i]! as unknown as Node, depth + 1);
-        if (chunks.length > before && budget.chars > 0) {
-          const last = chunks[chunks.length - 1]!;
-          if (!last.endsWith("\n") && !last.endsWith(" ")) {
-            chunks.push(" ");
-            budget.chars--;
-          }
-        }
-      }
-    } else {
-      const html = (el as { innerHTML?: unknown }).innerHTML;
-      if (typeof html === "string" && html.includes("<")) {
-        const t = htmlToText(html.slice(0, budget.chars * 4), doc).slice(0, budget.chars);
-        if (t) {
-          chunks.push(t);
-          budget.chars -= t.length;
-        }
-      } else {
-        const t = (el.textContent ?? "").slice(0, budget.chars);
-        if (t) {
-          chunks.push(t);
-          budget.chars -= t.length;
-        }
-      }
-    }
-
-    if (LIVE_BLOCK_TAGS.has(tag)) pushBreak();
-  };
-
-  walk(root as unknown as Node, 0);
-  return normalizeLiveText(chunks.join("")).slice(0, MAX_RENDERED_CHARS);
-}
-
 /**
  * Extracts prose text from a fallback description container after skipping interactive
  * form elements (<form>, <input>, <textarea>, <select>, ...), logged-in account chrome,
  * and hidden DOM elements.
  */
 function extractDescriptionText(el: Element | null, doc: Document): string {
-  return walkLiveText(el, doc);
+  return extractVisibleElement(el, doc, { maxChars: MAX_RENDERED_CHARS });
 }
 
 function findDescriptionBody(doc: Document): Element | null {
@@ -350,7 +153,7 @@ function ends(s: string): string {
 }
 
 function renderedText(el: Element | null, doc: Document): string {
-  return walkLiveText(el, doc);
+  return extractVisibleElement(el, doc, { maxChars: MAX_RENDERED_CHARS });
 }
 
 /** A title and enough description to rate: anything less is not a posting read from this page. */
@@ -358,6 +161,10 @@ export function isReadableJob(j: JobInfo): boolean {
   return j.title.trim() !== "" && j.description.trim().length >= MIN_JOB_DESCRIPTION;
 }
 
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+const MAX_LIVE_DEPTH = DEFAULT_MAX_DEPTH;
+const isExcludedElement = isExcludedLiveElement;
 const MAX_KEY_NODES = 2_000;
 const MAX_TAIL_NODES = 64;
 const KEY_PREFIX_CHARS = 200;
@@ -473,7 +280,7 @@ function boundedBodyFingerprint(root: Element, excludeForms: boolean): BodyFinge
 
 /**
  * Fast header-only key (URL, tab title, rendered posting heading/id, and LinkedIn marker).
- * Used on `onLiveInput` so typing inside a form skips `postingKey` / `walkLiveText` when
+ * Used on `onLiveInput` so typing inside a form skips `postingKey` / the rendered-text walk when
  * the URL and posting header are unchanged.
  */
 export function postingHeaderKey(doc: Document, href: string): string {
