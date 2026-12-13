@@ -93,3 +93,36 @@ func TestTriagerDomainFitWithEmptyTargetSummary(t *testing.T) {
 		t.Errorf("expected domain_fit slot even with empty TargetSummary, got %+v", c.q.Slots)
 	}
 }
+
+func TestCalibratableSlotHelpers(t *testing.T) {
+	if len(Slots) != 4 {
+		t.Fatalf("jdtriage.Slots length = %d, want 4 (fixture.json must stay unchanged)", len(Slots))
+	}
+	spec := DomainFitSlotSpec()
+	if spec.Name != SlotDomainFit || len(spec.Options) != len(DomainFitOptions) {
+		t.Fatalf("DomainFitSlotSpec = %+v", spec)
+	}
+	// Mutating returned spec must not mutate package-level DomainFitOptions.
+	spec.Options[0].Value = "mutated"
+	if DomainFitOptions[0].Value == "mutated" {
+		t.Fatal("DomainFitSlotSpec aliased DomainFitOptions")
+	}
+
+	all := AllTriageSlots()
+	if len(all) != len(Slots)+1 {
+		t.Fatalf("len(AllTriageSlots()) = %d, want %d", len(all), len(Slots)+1)
+	}
+	if all[len(all)-1].Name != SlotDomainFit {
+		t.Fatalf("last slot in AllTriageSlots() = %q, want %q", all[len(all)-1].Name, SlotDomainFit)
+	}
+	for _, sl := range all {
+		if !IsCalibratableSlot(sl.Name) {
+			t.Errorf("IsCalibratableSlot(%q) = false, want true", sl.Name)
+		}
+	}
+	for _, bad := range []string{"", "kb_match", "category", "would_apply", "unknown"} {
+		if IsCalibratableSlot(bad) {
+			t.Errorf("IsCalibratableSlot(%q) = true, want false", bad)
+		}
+	}
+}

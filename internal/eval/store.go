@@ -134,10 +134,11 @@ func NewStore(labelDir, textDir string) (*Store, error) {
 
 func (s *Store) labelsPath() string { return filepath.Join(s.labelDir, LabelsFile) }
 
-// slotOptions maps each triage slot to its legal option values.
+// slotOptions maps each triage slot (including domain_fit) to its legal option values.
 func slotOptions() map[string]map[string]bool {
-	out := make(map[string]map[string]bool, len(jdtriage.Slots))
-	for _, sl := range jdtriage.Slots {
+	slots := jdtriage.AllTriageSlots()
+	out := make(map[string]map[string]bool, len(slots)+2)
+	for _, sl := range slots {
 		m := make(map[string]bool, len(sl.Options))
 		for _, o := range sl.Options {
 			m[o.Value] = true

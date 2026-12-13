@@ -123,6 +123,31 @@ func TestSlotCalibrationAndDomainFitKnobsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDomainFitSlotCalibrationFileRoundTripAndApply(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "rank", "weights.json")
+	cal := jobinsight.Calibration{A: 1.1, B: -0.25, UsesP: true}
+	in := File{
+		V:        FileVersion,
+		FittedAt: t0,
+		SlotCalibration: map[string]map[string]jobinsight.Calibration{
+			"d1-ultra": {"domain_fit": cal},
+		},
+	}
+	if err := Write(path, in); err != nil {
+		t.Fatalf("Write domain_fit slot calibration: %v", err)
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load domain_fit slot calibration: %v", err)
+	}
+	w := f.Apply(jobinsight.DefaultWeights())
+	got, ok := w.SlotCalibration[jobinsight.CalibrationKey{Backend: "d1-ultra", Slot: "domain_fit"}]
+	if !ok || got != cal {
+		t.Fatalf("applied domain_fit slot calibration = (%+v, %v), want (%+v, true)", got, ok, cal)
+	}
+}
+
 func TestLoadRefusesDefectiveFiles(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

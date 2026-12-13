@@ -472,14 +472,10 @@ const undatedBoardHalfLives = 0.75
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// isTriageSlot reports whether slot is one of jdtriage.Slots.
+// isTriageSlot reports whether slot is a calibratable triage slot
+// (jdtriage.AllTriageSlots: the four v2 slots plus domain_fit).
 func isTriageSlot(slot string) bool {
-	for _, sl := range jdtriage.Slots {
-		if sl.Name == slot {
-			return true
-		}
-	}
-	return false
+	return jdtriage.IsCalibratableSlot(slot)
 }
 
 // conf is how far a slot's reading is trusted, in [0,1].

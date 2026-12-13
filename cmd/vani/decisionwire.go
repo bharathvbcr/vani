@@ -85,12 +85,17 @@ func triageDescriptions(d config.Decide) map[string]map[string]string {
 }
 
 // triageInstructions is the per-slot question map for the run's unified
-// triage question: nil for OpenRouter, whose Liquid model was validated on the
-// combined prompt (its requests stay byte-identical), and every slot's own
-// question for SubQ and Gemini, which answer each named question on its own and
-// never show the model the key (Google's docs say so; SubQ's do not say).
+// triage question: nil for OpenRouter when DomainFit is off so its Liquid
+// model requests stay byte-identical on the combined prompt, a single-entry
+// map setting DomainFitPrompt for domain_fit when OpenRouter has DomainFit on
+// (leaving v2 slots and category on q.Prompt), and every slot's own question
+// for SubQ and Gemini, which answer each named question on its own and never
+// show the model the key (Google's docs say so; SubQ's do not say).
 func triageInstructions(d config.Decide) map[string]string {
 	if d.ProviderID() == config.DecisionOpenRouter {
+		if d.DomainFit {
+			return map[string]string{jdtriage.SlotDomainFit: jdtriage.DomainFitPrompt}
+		}
 		return nil
 	}
 	instr := jobcategory.UnifiedInstructions()

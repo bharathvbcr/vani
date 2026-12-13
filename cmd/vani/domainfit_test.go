@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,10 +11,12 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
+	"github.com/bharathvbcr/decide/jev"
 )
 
 func TestTriageModelIDAndWiringIsolateDomainFit(t *testing.T) {
@@ -46,8 +50,51 @@ func TestTriageModelIDAndWiringIsolateDomainFit(t *testing.T) {
 	if instr := triageInstructions(config.Decide{Provider: config.DecisionGemini, DomainFit: true}); instr[jdtriage.SlotDomainFit] != jdtriage.DomainFitPrompt {
 		t.Fatalf("Gemini triageInstructions missing domain_fit prompt: %v", instr)
 	}
-	if instr := triageInstructions(config.Decide{OpenRouterModel: "liquid/d1.3-ultra", DomainFit: true}); instr != nil {
-		t.Fatalf("OpenRouter triageInstructions should stay nil, got %v", instr)
+	if instr := triageInstructions(config.Decide{OpenRouterModel: "liquid/d1.3-ultra", DomainFit: false}); instr != nil {
+		t.Fatalf("OpenRouter triageInstructions with DomainFit=false should stay nil, got %v", instr)
+	}
+	orInstr := triageInstructions(config.Decide{OpenRouterModel: "liquid/d1.3-ultra", DomainFit: true})
+	if len(orInstr) != 1 || orInstr[jdtriage.SlotDomainFit] != jdtriage.DomainFitPrompt {
+		t.Fatalf("OpenRouter triageInstructions with DomainFit=true = %v, want single-entry domain_fit prompt", orInstr)
+	}
+
+	// End-to-end OpenRouter wire check: domain_fit sends DomainFitPrompt while v2 slots and category keep q.Prompt.
+	q := jobcategory.UnifiedQuestion(posting.Posting{Title: "Staff ML Engineer", Description: "Build inference runtimes."}, base.TargetSummary)
+	q.Slots = append(q.Slots, jdtriage.DomainFitSlot())
+	d := &recordingDoer{body: `{"answers":{},"usage":{"total_input_tokens":1}}`}
+	jb, err := jev.New(jev.Config{
+		Model:        "liquid/d1.3-ultra",
+		Endpoint:     "https://openrouter.ai/api/v1/decisions",
+		Key:          "test-key",
+		Descriptions: triageDescriptions(on.Decide),
+		Instructions: triageInstructions(on.Decide),
+	}, d)
+	if err != nil {
+		t.Fatalf("jev.New: %v", err)
+	}
+	if _, err := jb.Decide(context.Background(), q); err != nil {
+		t.Fatalf("jb.Decide: %v", err)
+	}
+	var sent struct {
+		Questions map[string]struct {
+			Instructions string `json:"instructions"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(d.bodies[0], &sent); err != nil {
+		t.Fatalf("unmarshal OpenRouter request: %v", err)
+	}
+	if len(sent.Questions) != len(q.Slots) {
+		t.Fatalf("sent %d questions, want %d", len(sent.Questions), len(q.Slots))
+	}
+	for _, sl := range q.Slots {
+		gotInstr := sent.Questions[sl.Name].Instructions
+		if sl.Name == jdtriage.SlotDomainFit {
+			if gotInstr != jdtriage.DomainFitPrompt {
+				t.Errorf("OpenRouter slot %s instructions = %q, want DomainFitPrompt", sl.Name, gotInstr)
+			}
+		} else if gotInstr != q.Prompt {
+			t.Errorf("OpenRouter slot %s instructions = %q, want q.Prompt (%q)", sl.Name, gotInstr, q.Prompt)
+		}
 	}
 
 	scope := reopenScope(on)

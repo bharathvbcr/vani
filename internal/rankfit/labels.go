@@ -368,7 +368,7 @@ func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) Platt
 			out.Inherited++
 			continue
 		}
-		for _, sl := range jdtriage.Slots {
+		for _, sl := range jdtriage.AllTriageSlots() {
 			want := e.Labels[sl.Name]
 			if want == "" || want == eval.Skip {
 				continue

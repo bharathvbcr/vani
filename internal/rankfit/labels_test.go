@@ -91,3 +91,37 @@ func TestPlattSamplesExcludesInheritedAndPartitionsSlots(t *testing.T) {
 		t.Fatalf("slot partition %+v", got.BySlot["d1-ultra"])
 	}
 }
+
+func TestPlattSamplesIncludesDomainFit(t *testing.T) {
+	t.Parallel()
+	recs := []ledger.Record{
+		rec("gh:a:1", map[string]string{
+			"triage.domain_fit": "strong_fit", "triage.domain_fit.reading": "answered", "triage.domain_fit.backend": "d1-ultra", "triage.domain_fit.p": "0.85",
+		}),
+		rec("gh:a:2", map[string]string{
+			"triage.domain_fit": "adjacent", "triage.domain_fit.reading": "answered", "triage.domain_fit.backend": "d1-ultra", "triage.domain_fit.p": "0.65",
+		}),
+		rec("gh:a:3", map[string]string{
+			"triage.domain_fit": "strong_fit", "triage.domain_fit.reading": "unsure", "triage.domain_fit.backend": "d1-ultra", "triage.domain_fit.p": "0.55",
+		}),
+	}
+	labels := map[posting.Key]eval.Entry{
+		"gh:a:1": {Labels: map[string]string{"domain_fit": "strong_fit"}},
+		"gh:a:2": {Labels: map[string]string{"domain_fit": "mismatch_domain"}},
+		"gh:a:3": {Labels: map[string]string{"domain_fit": "strong_fit"}},
+	}
+	got := PlattSamples(recs, labels)
+	df := got.BySlot["d1-ultra"]["domain_fit"]
+	if len(df) != 2 {
+		t.Fatalf("domain_fit samples = %+v, want 2", df)
+	}
+	if !df[0].Correct || !df[0].HasP || df[0].P != 0.85 || df[0].Slot != "domain_fit" {
+		t.Errorf("df[0] = %+v", df[0])
+	}
+	if df[1].Correct || !df[1].HasP || df[1].P != 0.65 || df[1].Slot != "domain_fit" {
+		t.Errorf("df[1] = %+v", df[1])
+	}
+	if len(got.ByBackend["d1-ultra"]) != 2 {
+		t.Errorf("ByBackend[d1-ultra] = %+v, want 2", got.ByBackend["d1-ultra"])
+	}
+}

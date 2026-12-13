@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,5 +193,79 @@ func TestPromptHashAndTeacherTaskIsolateDomainFit(t *testing.T) {
 	}
 	if store.Has(p.Key, task.Ident(p, "claude-haiku")) {
 		t.Fatal("domain_fit task ident must not match a stored row from base task")
+	}
+}
+
+func TestStoreAcceptsAndValidatesDomainFitLabels(t *testing.T) {
+	s, _, _ := newStore(t)
+	good := Entry{
+		Key: "gh:acme:df-store-1",
+		Labels: map[string]string{
+			"role_fit":             "mismatch_seniority",
+			jdtriage.SlotDomainFit: "strong_fit",
+		},
+	}
+	if err := s.Put(good); err != nil {
+		t.Fatalf("Put valid domain_fit label failed: %v", err)
+	}
+	got, _, err := s.Labels()
+	if err != nil {
+		t.Fatalf("Labels() failed: %v", err)
+	}
+	if got[good.Key].Labels[jdtriage.SlotDomainFit] != "strong_fit" {
+		t.Fatalf("stored domain_fit = %q, want strong_fit", got[good.Key].Labels[jdtriage.SlotDomainFit])
+	}
+
+	// Skip is valid; mismatch_seniority is not a domain_fit option.
+	if err := (Entry{Key: "gh:acme:df-skip", Labels: map[string]string{jdtriage.SlotDomainFit: Skip}}).Validate(); err != nil {
+		t.Fatalf("Skip on domain_fit rejected: %v", err)
+	}
+	if err := (Entry{Key: "gh:acme:df-bad", Labels: map[string]string{jdtriage.SlotDomainFit: "mismatch_seniority"}}).Validate(); err == nil {
+		t.Fatal("invalid domain_fit value mismatch_seniority was accepted")
+	}
+}
+
+func TestLabelPromptsDomainFitOnlyWhenAnnotated(t *testing.T) {
+	s, _, _ := newStore(t)
+	rWithDF := mkRec("gh:acme:df-1", posting.Triaged, map[string]string{
+		"triage.role_fit":           "mismatch_seniority",
+		"triage.role_fit.reading":   "answered",
+		"triage.role_fit.backend":   "d1-ultra",
+		"triage.domain_fit":         "strong_fit",
+		"triage.domain_fit.reading": "answered",
+		"triage.domain_fit.backend": "d1-ultra",
+		"triage.domain_fit.p":       "0.8700",
+	})
+	rV2Only := mkRec("gh:acme:v2-1", posting.Triaged, map[string]string{
+		"triage.role_fit":         "strong_fit",
+		"triage.role_fit.reading": "answered",
+		"triage.role_fit.backend": "d1-ultra",
+	})
+	// rWithDF asks 5 slots (4 v2 + domain_fit); rV2Only asks 4 slots only.
+	in := strings.Join([]string{
+		"1", "1", "1", "1", "2", // rWithDF: role_fit, sponsorship, work_mode, seniority, domain_fit=partial_fit
+		"1", "1", "1", "1", // rV2Only: 4 v2 slots only
+	}, "\n") + "\n"
+	var out strings.Builder
+	n, err := Label(strings.NewReader(in), &out, []ledger.Record{rWithDF, rV2Only}, s, Names{})
+	if err != nil || n != 2 {
+		t.Fatalf("Label n=%d err=%v\n%s", n, err, out.String())
+	}
+	got, _, err := s.Labels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["gh:acme:df-1"].Labels[jdtriage.SlotDomainFit] != "partial_fit" {
+		t.Errorf("df-1 domain_fit = %q, want partial_fit", got["gh:acme:df-1"].Labels[jdtriage.SlotDomainFit])
+	}
+	if _, hasDF := got["gh:acme:v2-1"].Labels[jdtriage.SlotDomainFit]; hasDF {
+		t.Errorf("v2-1 should not have a domain_fit label: %+v", got["gh:acme:v2-1"].Labels)
+	}
+	o := out.String()
+	if !strings.Contains(o, "domain_fit: strong_fit (answered, d1-ultra, p=0.8700)") {
+		t.Errorf("showPosting output missing domain_fit line:\n%s", o)
+	}
+	if strings.Count(o, "Slot domain_fit:") != 1 {
+		t.Errorf("expected exactly 1 domain_fit prompt, got %d:\n%s", strings.Count(o, "Slot domain_fit:"), o)
 	}
 }

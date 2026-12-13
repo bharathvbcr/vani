@@ -14,8 +14,9 @@ const (
 	SlotDomainFit = "domain_fit"
 
 	// DomainFitPrompt is the per-slot question for decision APIs that ask each
-	// slot independently (SubQ, Gemini, local per_slot). It evaluates only work
-	// and domain alignment against TargetSummary and ignores seniority level.
+	// slot independently (SubQ, Gemini, OpenRouter when DomainFit is enabled,
+	// and local per_slot). It evaluates only work and domain alignment against
+	// TargetSummary and ignores seniority level.
 	DomainFitPrompt = "How well does this job posting's work and domain match the target roles stated before the title? Judge only on work and domain alignment, ignoring seniority or years of experience."
 )
 
@@ -71,4 +72,35 @@ func DomainFitDescriptions() map[string]string {
 // ValidDomainFit reports whether v is one of the four canonical domain_fit values.
 func ValidDomainFit(v string) bool {
 	return slices.Contains(DomainFitOptionValues(), v)
+}
+
+// DomainFitSlotSpec returns the SlotSpec for the additive domain_fit slot.
+func DomainFitSlotSpec() SlotSpec {
+	return SlotSpec{
+		Name:    SlotDomainFit,
+		Options: slices.Clone(DomainFitOptions),
+	}
+}
+
+// AllTriageSlots returns the four v2 fixture slots followed by the additive
+// domain_fit slot, leaving Slots and fixture.json untouched.
+func AllTriageSlots() []SlotSpec {
+	out := make([]SlotSpec, 0, len(Slots)+1)
+	out = append(out, Slots...)
+	out = append(out, DomainFitSlotSpec())
+	return out
+}
+
+// IsCalibratableSlot reports whether name is one of the four v2 triage slots
+// or the additive domain_fit slot.
+func IsCalibratableSlot(name string) bool {
+	if name == SlotDomainFit {
+		return true
+	}
+	for _, sl := range Slots {
+		if sl.Name == name {
+			return true
+		}
+	}
+	return false
 }

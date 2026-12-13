@@ -188,3 +188,62 @@ func TestInputsForReadsDomainFitAndManualOverride(t *testing.T) {
 		t.Fatalf("malformed manual domain_fit should not be accepted: %+v", inBadMan.DomainFit)
 	}
 }
+
+func TestDomainFitCalibrationSlotAndBackendFallback(t *testing.T) {
+	dfSlot := Slot{Value: "strong_fit", Answered: true, P: 0.90, HasP: true, Backend: "d1-ultra"}
+	slotCal := Calibration{A: 1.5, B: -0.2, UsesP: true}
+	backendCal := Calibration{A: 0.6, B: -0.8, UsesP: true}
+
+	// 1. Per-slot calibration takes precedence over backend-level calibration.
+	wBoth := DefaultWeights()
+	wBoth.UseDomainFit = true
+	wBoth.Calibration = map[string]Calibration{"d1-ultra": backendCal}
+	wBoth.SlotCalibration = map[CalibrationKey]Calibration{
+		{Backend: "d1-ultra", Slot: jdtriage.SlotDomainFit}: slotCal,
+	}
+	wantSlot, ok := slotCal.Conf(dfSlot.P, dfSlot.HasP)
+	if !ok {
+		t.Fatal("slotCal.Conf failed")
+	}
+	if got, calOK := wBoth.calibrated(jdtriage.SlotDomainFit, dfSlot); !calOK || math.Abs(got-wantSlot) > 1e-12 {
+		t.Fatalf("calibrated(domain_fit) with SlotCalibration = (%v, %v), want (%v, true)", got, calOK, wantSlot)
+	}
+	if got := wBoth.conf(jdtriage.SlotDomainFit, dfSlot); math.Abs(got-wantSlot) > 1e-12 {
+		t.Fatalf("conf(domain_fit) with SlotCalibration = %v, want %v", got, wantSlot)
+	}
+
+	// 2. Without SlotCalibration for domain_fit, falls back to backend Calibration.
+	wFallback := DefaultWeights()
+	wFallback.UseDomainFit = true
+	wFallback.Calibration = map[string]Calibration{"d1-ultra": backendCal}
+	wantBackend, ok := backendCal.Conf(dfSlot.P, dfSlot.HasP)
+	if !ok {
+		t.Fatal("backendCal.Conf failed")
+	}
+	if got, calOK := wFallback.calibrated(jdtriage.SlotDomainFit, dfSlot); !calOK || math.Abs(got-wantBackend) > 1e-12 {
+		t.Fatalf("calibrated(domain_fit) backend fallback = (%v, %v), want (%v, true)", got, calOK, wantBackend)
+	}
+	if got := wFallback.conf(jdtriage.SlotDomainFit, dfSlot); math.Abs(got-wantBackend) > 1e-12 {
+		t.Fatalf("conf(domain_fit) backend fallback = %v, want %v", got, wantBackend)
+	}
+
+	// 3. Verify BlendOf actually uses calibrated domain_fit confidence.
+	in := Inputs{
+		RoleFit:   Slot{Value: "mismatch_seniority", Answered: true, P: 0.95, HasP: true, Backend: "d1-ultra"},
+		DomainFit: dfSlot,
+	}
+	bSlot := BlendOf(in, wBoth)
+	if bSlot.parts[0].name != "fit" || math.Abs(bSlot.parts[0].conf-wantSlot) > 1e-12 {
+		t.Fatalf("BlendOf fit part with SlotCalibration = %+v, want conf=%v", bSlot.parts[0], wantSlot)
+	}
+	bFallback := BlendOf(in, wFallback)
+	if bFallback.parts[0].name != "fit" || math.Abs(bFallback.parts[0].conf-wantBackend) > 1e-12 {
+		t.Fatalf("BlendOf fit part with backend fallback = %+v, want conf=%v", bFallback.parts[0], wantBackend)
+	}
+
+	// 4. Non-triage slots like kb_match still never read triage calibration.
+	kbSlot := Slot{Value: "strong", Answered: true, P: 0.90, HasP: true, Backend: "d1-ultra"}
+	if _, calOK := wFallback.calibrated("kb_match", kbSlot); calOK {
+		t.Fatal("non-triage slot kb_match must not use triage calibration")
+	}
+}

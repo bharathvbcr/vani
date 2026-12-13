@@ -222,12 +222,7 @@ func validateBackendName(name string) error {
 }
 
 func isTriageSlotName(slot string) bool {
-	for _, sl := range jdtriage.Slots {
-		if sl.Name == slot {
-			return true
-		}
-	}
-	return false
+	return jdtriage.IsCalibratableSlot(slot)
 }
 
 // Load reads and validates a rank weights file. Any defect is an error: the
@@ -418,7 +413,7 @@ func (f File) Apply(base jobinsight.Weights) jobinsight.Weights {
 	if len(f.SlotCalibration) > 0 {
 		w.SlotCalibration = maps.Clone(base.SlotCalibration)
 		if w.SlotCalibration == nil {
-			w.SlotCalibration = make(map[jobinsight.CalibrationKey]jobinsight.Calibration, len(f.SlotCalibration)*len(jdtriage.Slots))
+			w.SlotCalibration = make(map[jobinsight.CalibrationKey]jobinsight.Calibration, len(f.SlotCalibration)*len(jdtriage.AllTriageSlots()))
 		}
 		for backend, slots := range f.SlotCalibration {
 			for slot, c := range slots {
