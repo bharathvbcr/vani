@@ -74,11 +74,9 @@ func rtGrades(adj []float64, age []int, h float64) []int {
 	return g
 }
 
-// setObservedAge sets AgeKnown/AgeDays, SeenKnown/SeenDays, and UndatedBoard
-// from the synthetic company's dated flag and crawlAge.
+// setObservedAge sets AgeKnown/AgeDays and SeenKnown/SeenDays from the
+// synthetic company's dated flag and crawlAge.
 func setObservedAge(in *jobinsight.Inputs, w *world, p *posting, a int) {
-	co := w.companies[p.company]
-	in.UndatedBoard = !co.dated
 	aObs, sObs := observedAge(w, p, a)
 	setAge(in, aObs, sObs)
 }
@@ -186,10 +184,8 @@ var rtVariants = []rtVariant{
 			}
 			if r.Float64() < pu {
 				setAge(&rw.in[i], -1, rw.age[i])
-				rw.in[i].UndatedBoard = true
 			} else {
 				setAge(&rw.in[i], rw.age[i])
-				rw.in[i].UndatedBoard = false
 			}
 		}
 		return rw
@@ -206,10 +202,24 @@ var rtVariants = []rtVariant{
 			}
 			if r.Float64() < pu {
 				setAge(&rw.in[i], -1)
-				rw.in[i].UndatedBoard = true
 			} else {
 				setAge(&rw.in[i], rw.age[i])
-				rw.in[i].UndatedBoard = false
+			}
+		}
+		return rw
+	}},
+	{"e3-initial-crawl-backlog", defaultHs, func(w *world, r *rand.Rand) rtWorld {
+		rw := baseRT(w)
+		crawlDay := make([]int, len(w.companies))
+		for c := range crawlDay {
+			crawlDay[c] = r.IntN(3)
+		}
+		for i := range rw.in {
+			c := w.postings[i].company
+			if !w.companies[c].dated && c%2 == 0 {
+				// Newly onboarded undated board: every backlog posting was first seen
+				// 0..2 days ago while its true age stays drawn from the backlog.
+				setAge(&rw.in[i], -1, crawlDay[c])
 			}
 		}
 		return rw

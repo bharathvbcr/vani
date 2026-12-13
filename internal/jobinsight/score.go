@@ -185,12 +185,6 @@ type Inputs struct {
 	// the guess is held at Weights.NeutralFresh and does not age. A date the board
 	// gave (FromPosted) still counts.
 	AgeNeutral bool
-	// UndatedBoard is true when NewRankContext detected that this posting's board
-	// omits posted dates. When AgeKnown is false, SeenKnown is true, and
-	// AgeNeutral is false, Score uses a gentler assumed initial age
-	// (undatedBoardHalfLives) instead of unknownAgeHalfLives while still ageing
-	// from SeenDays. AgeNeutral takes precedence over UndatedBoard.
-	UndatedBoard bool
 
 	// KBMatch is a language model's read of whether the posting's work is the
 	// work in the owner's knowledge base (one of KBMatchOrder). Only the postings
@@ -448,7 +442,7 @@ func DefaultWeights() Weights {
 		KBMatch:      0.15,
 		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
 		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
-		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
+		FreshFloor: 0.25, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
 		// Thin evidence shrinks toward the prior hard: a posting known only by its
 		// semantic score reads well below one with every part known at that value.
@@ -457,17 +451,9 @@ func DefaultWeights() Weights {
 }
 
 // unknownAgeHalfLives is the age, in half-lives, an undated posting is assumed
-// to have when first seen (Weights.UnknownAgeDays unset): 2^-1 puts its
-// freshness at 0.35 + 0.65*0.50 = 0.675 at the default floor.
-const unknownAgeHalfLives = 1.0
-
-// undatedBoardHalfLives is the gentler assumed age, in half-lives, for an
-// initial-crawl posting on a board detected as omitting posted dates: 2^-0.75
-// puts its day-0 freshness at 0.35 + 0.65*0.595 = 0.736 at the default floor,
-// strictly below same-day dated (1.0) and DefaultNeutralFresh (0.78), above
-// unknownAgeHalfLives (0.675), while still decaying monotonically as SeenDays
-// grows.
-const undatedBoardHalfLives = 0.75
+// to have when first seen (Weights.UnknownAgeDays unset): 2^-1.5 puts its
+// freshness at 0.25 + 0.75*0.354 = 0.515 at the default floor.
+const unknownAgeHalfLives = 1.5
 
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

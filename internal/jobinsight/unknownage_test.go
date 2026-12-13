@@ -151,13 +151,13 @@ func TestInputsForUnknownAgeCarriesSeenDays(t *testing.T) {
 	}
 }
 
-// Calibrated undated freshness avoids both the 48.5% Day-0 cut (SeenKnown) and
-// the 75% collapse (no sighting date), while staying strictly below Day-0 dated
-// postings and at or below DefaultNeutralFresh.
+// Conservative unknown-age freshness keeps FreshFloor at 0.25 and day-0
+// SeenKnown undated postings at 0.25 + 0.75 * 2^-1.5 (~0.515), strictly below
+// DefaultNeutralFresh and day-0 dated postings, and above FreshFloor.
 func TestUndatedFreshnessBounds(t *testing.T) {
 	w := DefaultWeights()
-	if w.FreshFloor < 0.30 || w.FreshFloor >= 0.50 {
-		t.Errorf("FreshFloor %.2f outside calibrated range [0.30, 0.50)", w.FreshFloor)
+	if w.FreshFloor != 0.25 {
+		t.Errorf("FreshFloor %.2f, want 0.25", w.FreshFloor)
 	}
 	day0Seen := ScoreWith(googleShaped(0), w)
 	day0DatedIn := googleShaped(0)
@@ -165,8 +165,12 @@ func TestUndatedFreshnessBounds(t *testing.T) {
 	day0Dated := ScoreWith(day0DatedIn, w)
 	noDates := ScoreWith(Inputs{AgeDays: -1}, w)
 
-	if day0Seen.Fresh < 0.65 || day0Seen.Fresh > DefaultNeutralFresh {
-		t.Errorf("Day-0 SeenKnown undated fresh %.4f outside [0.65, %.2f]", day0Seen.Fresh, DefaultNeutralFresh)
+	wantDay0 := 0.25 + 0.75*math.Exp2(-1.5)
+	if math.Abs(day0Seen.Fresh-wantDay0) > 1e-9 {
+		t.Errorf("Day-0 SeenKnown undated fresh %.6f, want %.6f", day0Seen.Fresh, wantDay0)
+	}
+	if !(day0Seen.Fresh > w.FreshFloor && day0Seen.Fresh < DefaultNeutralFresh) {
+		t.Errorf("Day-0 SeenKnown undated fresh %.4f must sit in (%.2f, %.2f)", day0Seen.Fresh, w.FreshFloor, DefaultNeutralFresh)
 	}
 	if !(day0Dated.Fresh > day0Seen.Fresh) {
 		t.Errorf("Day-0 dated fresh %.4f must exceed Day-0 SeenKnown undated fresh %.4f", day0Dated.Fresh, day0Seen.Fresh)

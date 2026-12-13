@@ -29,7 +29,6 @@ func inputsForOracle(r ledger.Record, c RankContext) Inputs {
 		HalfLifeDays: c.HalfLifeDays,
 		AgeDays:      -1,
 		AgeNeutral:   c.AgeNeutral[companyKey(r.Posting.Company)],
-		UndatedBoard: c.UndatedBoard[BoardOf(string(r.Key))],
 	}
 
 	rank, hasRank := parseFloat(ann[ledger.AnnRank])
