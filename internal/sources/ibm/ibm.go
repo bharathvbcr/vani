@@ -108,6 +108,10 @@ func NewWith(d egress.Doer, o Options) sources.Source { return &source{d: d, now
 
 func (*source) ATS() posting.ATS { return posting.IBM }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingFull}
+}
+
 // sourceFields is the explicit _source list asked for; without one the API
 // returns hits with no _source at all.
 var sourceFields = []string{

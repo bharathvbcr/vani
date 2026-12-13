@@ -98,7 +98,7 @@ func TestEmptyBoardLineSaysWhenUnknownReadsEmpty(t *testing.T) {
 // with adapter-owned silent-empty constants (currently SmartRecruiters'
 // UnknownCompanyReadsEmpty), and that the note it adds is not blank.
 func TestUnknownReadsEmptyNoteParity(t *testing.T) {
-	if smartrecruiters.UnknownCompanyReadsEmpty && !sourceCapabilities(posting.SmartRecruiters).UnknownReadsEmpty {
+	if smartrecruiters.UnknownCompanyReadsEmpty && sourceCapabilities(posting.SmartRecruiters).UnknownBoard != sources.UnknownReadsEmpty {
 		t.Fatal("smartrecruiters.UnknownCompanyReadsEmpty is true, but its capability does not declare UnknownReadsEmpty")
 	}
 	if strings.TrimSpace(unknownReadsEmptyNoteText) == "" {

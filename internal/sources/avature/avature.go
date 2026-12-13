@@ -254,6 +254,10 @@ func NewWith(d egress.Doer, opt Options) sources.Source {
 
 func (*source) ATS() posting.ATS { return posting.Avature }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingFull}
+}
+
 // row is one card of a listing page.
 type row struct {
 	id       string

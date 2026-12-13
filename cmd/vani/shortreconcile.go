@@ -23,19 +23,8 @@ func (w *wired) boardFetchOf(b sources.Board) boardFetch {
 	return w.fetches[fetchKey(b.ATS, b.Token)]
 }
 
-// isSearchBoard reports whether ats is a non-windowed multi-employer search
-// board whose listings drift across runs and therefore reconcile with
-// Liveness.SearchBoardHold rather than OrdinaryHold.
-func isSearchBoard(ats posting.ATS) bool {
-	switch ats {
-	case posting.Dice, posting.Himalayas, posting.Adzuna:
-		return true
-	default:
-		return false
-	}
-}
-
-// reconcileBoard folds one board's listing into the ledger through rec.
+// reconcileBoard folds one board's listing into the ledger through rec using
+// the adapter's declared BoardCapabilities.ListingMode and per-run fetch stats.
 //
 // A listing that counted more rows than it listed (Short > 0) is the board's
 // word about what it listed, not about what it left out: the postings behind
@@ -49,7 +38,8 @@ func isSearchBoard(ats posting.ATS) bool {
 // that is short on every run still ages, after the hold. The run record names
 // the shortfall (Boards.Short) and the newly held postings (Boards.Mass).
 //
-// A windowed listing (boardFetch.Windowed: a search that is never listed in
+// A windowed listing (ListingAlwaysWindowed, or boardFetch.Windowed on a
+// ListingConditionalWindowed or other board: a search that is never listed in
 // full, or one restricted by recency) is reconciled by
 // pipeline.ReconcileWindow: what it leaves out is held the same way, but an
 // empty window is never a true mass absence, and since the window is the
@@ -58,9 +48,14 @@ func isSearchBoard(ats posting.ATS) bool {
 // is folded: the window already says nothing about what it leaves out, and
 // folding it as an unreadable listing would make a later clean read a mass
 // death (a failure) of postings that only left the window.
+//
+// Non-windowed multi-employer search boards (ListingSearchBoard, or
+// ListingConditionalWindowed when not recency-windowed) reconcile via
+// pipeline.ReconcileSearchBoard with Liveness.SearchBoardHold.
 func (w *wired) reconcileBoard(ctx context.Context, rec *pipeline.Reconciler, b sources.Board, listed []posting.Posting, now time.Time) (pipeline.Summary, error) {
 	f := w.boardFetchOf(b)
-	if f.Windowed {
+	caps := sourceCapabilities(b.ATS)
+	if caps.ListingMode == sources.ListingAlwaysWindowed || f.Windowed {
 		if f.BadRows > 0 {
 			w.warnf("board %s/%s: %d row(s) could not be read; the board's listing is a window, so what it leaves out is held and then closes as any posting that leaves the window does", b.ATS, b.Token, f.BadRows)
 		}
@@ -76,8 +71,10 @@ func (w *wired) reconcileBoard(ctx context.Context, rec *pipeline.Reconciler, b 
 		w.warnf("board %s/%s: counted %d job(s) it did not list; folded as a full listing whose absent postings are held as a mass absence, not aged by the ordinary rule", b.ATS, b.Token, short)
 		return rec.ReconcileShort(ctx, b, listed, now)
 	}
-	if isSearchBoard(b.ATS) {
+	switch caps.ListingMode {
+	case sources.ListingSearchBoard, sources.ListingConditionalWindowed:
 		return rec.ReconcileSearchBoard(ctx, b, listed, now)
+	default:
+		return rec.Reconcile(ctx, b, listed, now)
 	}
-	return rec.Reconcile(ctx, b, listed, now)
 }

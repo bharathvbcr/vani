@@ -56,6 +56,10 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 
 func (*source) ATS() posting.ATS { return posting.Amazon }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingFull}
+}
+
 type response struct {
 	Error *string                   `json:"error"`
 	Hits  *int                      `json:"hits"`

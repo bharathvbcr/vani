@@ -221,7 +221,14 @@ func (*source) ATS() posting.ATS { return posting.SmartRecruiters }
 // Capabilities declares that SmartRecruiters answers an unknown company token
 // the same way as a valid company with zero open postings.
 func (*source) Capabilities() sources.BoardCapabilities {
-	return sources.BoardCapabilities{UnknownReadsEmpty: UnknownCompanyReadsEmpty}
+	unknown := sources.UnknownReturns404
+	if UnknownCompanyReadsEmpty {
+		unknown = sources.UnknownReadsEmpty
+	}
+	return sources.BoardCapabilities{
+		UnknownBoard: unknown,
+		ListingMode:  sources.ListingFull,
+	}
 }
 
 // location is the structured place of a posting, listing and detail alike.

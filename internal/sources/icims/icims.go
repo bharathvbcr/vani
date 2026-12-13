@@ -127,6 +127,10 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.ICIMS }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingFull}
+}
+
 type row struct {
 	id   string
 	loc  string // canonical https://{host}/jobs/{id}/{slug}/job

@@ -242,6 +242,10 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (s *source) ATS() posting.ATS { return posting.OracleHCM }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingFull}
+}
+
 // row is one requisition of a listing page.
 type row struct {
 	ID                 reqID  `json:"Id"`

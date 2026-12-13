@@ -22,18 +22,21 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
-// Board health is reporting. It never changes what reconcile does: when a
-// posting dies is decided by internal/pipeline alone (liveness.go).
+// Board health tracks each watched board's lifecycle across runs: when it last
+// gave a good full read, how many attempts since were not good, and its
+// persisted lifecycle state (Healthy, Degraded, GoneConfirmed, Retired). Once a
+// board enters GoneConfirmed (via confirmed FailureNotFound observations over
+// time, or optional empty-streak escalation on UnknownReadsEmpty adapters),
+// runwire invokes pipeline.ReconcileGone to hold and close unmarked,
+// unworked-on postings while preserving Protected and WorkedOn records.
 //
-// It is each watched board's memory across runs: when it last gave a good full
-// read and how many attempts since were not good. A run record says what one
-// run did; a board that fails every run (a host in a 429 cooldown, an API that
-// moved) shows as one failed line per run and nothing more, while its stored
-// postings sit unrefreshed. Health measures time since the last good read, not
-// a run streak: ten manual runs in an afternoon are not ten days. A board is
-// stale when that age exceeds boardStaleAfter, so a board no run reaches (a
-// run cut short, a daemon that is not running) is named as well as one that
-// fails.
+// A run record says what one run did; a board that fails every run (a host in a
+// 429 cooldown, an API that moved) shows as one failed line per run and nothing
+// more, while its stored postings sit unrefreshed. Health measures time since
+// the last good read, not a run streak: ten manual runs in an afternoon are not
+// ten days. A board is stale when that age exceeds boardStaleAfter, so a board
+// no run reaches (a run cut short, a daemon that is not running) is named as
+// well as one that fails.
 //
 // A good read is a board that listed. A failed, rate-limited or skipped board
 // is not. (A listing that left most of a board's postings absent is a read, and
@@ -54,7 +57,7 @@ import (
 // number), so maxBoardHealthEntries of them fit maxBoardHealthFile;
 // TestBoardHealthWorstCaseFitsItsFile writes the worst case to prove it.
 const (
-	boardHealthVersion       = 2
+	boardHealthVersion       = 3
 	maxBoardHealthEntries    = 2048
 	maxBoardHealthEntryBytes = 4 << 10
 	maxBoardHealthFile       = maxBoardHealthEntries*maxBoardHealthEntryBytes + 64<<10
@@ -74,7 +77,35 @@ const (
 	maxStaleListed = 20
 	// maxBoardFailCount bounds the attempt counter.
 	maxBoardFailCount = 1_000_000
+	// minGoneNotFoundCount is the minimum number of confirmed FailureNotFound
+	// observations since LastOK required before entering GoneConfirmed.
+	minGoneNotFoundCount = 3
+	// minGoneConfirmDuration is the minimum elapsed time since GoneSince
+	// required alongside minGoneNotFoundCount before entering GoneConfirmed, so
+	// transient 404 outages or several manual runs in one afternoon never close
+	// postings.
+	minGoneConfirmDuration = 48 * time.Hour
 )
+
+// BoardLifecycleState is the persisted lifecycle state of a watched board in
+// health.json (version 3).
+type BoardLifecycleState string
+
+const (
+	BoardStateHealthy       BoardLifecycleState = "healthy"
+	BoardStateDegraded      BoardLifecycleState = "degraded"
+	BoardStateGoneConfirmed BoardLifecycleState = "gone_confirmed"
+	BoardStateRetired       BoardLifecycleState = "retired"
+)
+
+func validBoardLifecycleState(s BoardLifecycleState) bool {
+	switch s {
+	case BoardStateHealthy, BoardStateDegraded, BoardStateGoneConfirmed, BoardStateRetired:
+		return true
+	default:
+		return false
+	}
+}
 
 // FailureClass is the typed outcome classification of one board listing attempt.
 type FailureClass string
@@ -151,12 +182,22 @@ type boardHealthRec struct {
 	// A failed attempt leaves them as they are.
 	ZeroSince time.Time `json:"zero_since,omitzero"`
 	ZeroReads int       `json:"zero_reads,omitempty"`
+	// State is the board's explicit lifecycle state (v3): Healthy, Degraded,
+	// GoneConfirmed, or Retired.
+	State BoardLifecycleState `json:"state,omitempty"`
+	// NotFoundCount is the number of confirmed FailureNotFound attempts since
+	// LastOK. Never cleared by rate-limited, skipped, or transient attempts;
+	// cleared only on a good read.
+	NotFoundCount int `json:"not_found_count,omitempty"`
+	// LastNotFoundAt is when the latest confirmed FailureNotFound occurred.
+	LastNotFoundAt time.Time `json:"last_not_found_at,omitzero"`
 	// GoneSince is when the board first failed with srcutil.ErrBoardNotFound
 	// since LastOK. Kept across later transient failures (timeout, 5xx, 429,
-	// skipped) and cleared only on a good read. It dates the gone reading;
-	// whether the board still reads as gone is isGone's call (the Recent ring,
-	// with GoneSince standing in for a record that has no ring). Additive.
+	// skipped) and cleared only on a good read.
 	GoneSince time.Time `json:"gone_since,omitzero"`
+	// HoldStartedAt is when the board entered GoneConfirmed and its gone-board
+	// hold began. Cleared only on a good read that restores Healthy.
+	HoldStartedAt time.Time `json:"hold_started_at,omitzero"`
 }
 
 type boardHealthDoc struct {
@@ -197,6 +238,12 @@ func (r boardHealthRec) sane(at time.Time) boardHealthRec {
 	}
 	if ahead(r.GoneSince) {
 		r.GoneSince = at
+	}
+	if ahead(r.LastNotFoundAt) {
+		r.LastNotFoundAt = time.Time{}
+	}
+	if ahead(r.HoldStartedAt) {
+		r.HoldStartedAt = at
 	}
 	if len(r.Recent) > 0 {
 		clean := make([]boardHealthAttempt, len(r.Recent))
@@ -240,6 +287,10 @@ type staleBoard struct {
 	Seeded       bool         `json:"seeded,omitempty"`
 	// GoneSince is boardHealthRec.GoneSince for a board that reads as gone.
 	GoneSince *time.Time `json:"gone_since,omitempty"`
+	// State is the board's lifecycle state (v3).
+	State BoardLifecycleState `json:"state,omitempty"`
+	// HoldStartedAt is when the board entered GoneConfirmed.
+	HoldStartedAt *time.Time `json:"hold_started_at,omitempty"`
 }
 
 // boardHealthKey names a board in the file using canonical normalized keys
@@ -344,7 +395,8 @@ func appendRecent(recent []boardHealthAttempt, a boardHealthAttempt) []boardHeal
 	return out
 }
 
-// applyAttempt folds one tried board into its record.
+// applyAttempt folds one tried board into its record using the board lifecycle
+// state machine (Healthy, Degraded, GoneConfirmed, Retired).
 func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) boardHealthRec {
 	r = r.sane(at)
 	class := classifyAttempt(e)
@@ -355,7 +407,7 @@ func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) bo
 			v := *e.Listed
 			lastListed = &v
 		}
-		return boardHealthRec{
+		out := boardHealthRec{
 			LastOK:          at,
 			LastTried:       at,
 			Outcome:         boardRead,
@@ -367,7 +419,17 @@ func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) bo
 			UnansweredSince: r.UnansweredSince,
 			ZeroSince:       r.ZeroSince,
 			ZeroReads:       r.ZeroReads,
+			State:           BoardStateHealthy,
 		}
+		// If this board entered GoneConfirmed or Retired via empty-streak
+		// escalation (NotFoundCount == 0) and still lists 0 postings, preserve
+		// its lifecycle state and HoldStartedAt until it lists postings again.
+		if r.NotFoundCount == 0 && (r.State == BoardStateGoneConfirmed || r.State == BoardStateRetired) && lastListed != nil && *lastListed == 0 {
+			out.State = r.State
+			out.HoldStartedAt = r.HoldStartedAt
+			out.GoneSince = r.GoneSince
+		}
+		return out
 	}
 	// Preserve sticky gone state from a pre-upgrade health record whose prior
 	// attempt failed with ErrBoardNotFound before GoneSince existed.
@@ -380,6 +442,10 @@ func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) bo
 		default:
 			r.GoneSince = at
 		}
+		if r.NotFoundCount == 0 {
+			r.NotFoundCount = 1
+			r.LastNotFoundAt = r.GoneSince
+		}
 	}
 	r.LastTried = at
 	r.Outcome = e.Outcome
@@ -390,34 +456,46 @@ func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) bo
 	}
 	r.Fails = min(r.Fails+1, maxBoardFailCount)
 	r.LastError = healthErrorText(oneLine(e.Error, maxBoardErrorRunes))
-	if r.GoneSince.IsZero() && class == FailureNotFound {
-		r.GoneSince = at
+	if class == FailureNotFound {
+		if r.GoneSince.IsZero() {
+			r.GoneSince = at
+		}
+		r.NotFoundCount = min(r.NotFoundCount+1, maxBoardFailCount)
+		r.LastNotFoundAt = at
+		if r.State != BoardStateRetired && r.State != BoardStateGoneConfirmed {
+			if r.NotFoundCount >= minGoneNotFoundCount && !r.GoneSince.IsZero() && at.Sub(r.GoneSince) >= minGoneConfirmDuration {
+				r.State = BoardStateGoneConfirmed
+				if r.HoldStartedAt.IsZero() {
+					r.HoldStartedAt = at
+				}
+			} else {
+				r.State = BoardStateDegraded
+			}
+		}
+	} else {
+		// Rate-limited, skipped, or transient failures never clear
+		// GoneConfirmed or Retired state.
+		if r.State != BoardStateGoneConfirmed && r.State != BoardStateRetired {
+			r.State = BoardStateDegraded
+		}
 	}
 	r.Seeded = r.Seeded || seeded
 	return r
 }
 
-// isGone reports whether r indicates the ATS no longer has this board: a
-// FailureNotFound occurred in the recent attempt history with no good read
-// (FailureNone) since. A board with no failures since its last good read is
-// never gone.
+// isGone reports whether r indicates the ATS no longer has this board according
+// to the persisted board lifecycle state machine. Unlike the legacy v2 ring
+// buffer, subsequent rate-limited, skipped, or transient failure streaks never
+// clear gone state; only a good read transitions the board back to Healthy.
 func (r boardHealthRec) isGone(at time.Time) bool {
 	r = r.sane(at)
+	if r.State == BoardStateGoneConfirmed || r.State == BoardStateRetired {
+		return true
+	}
 	if r.Fails <= 0 {
 		return false
 	}
-	if len(r.Recent) > 0 {
-		for i := len(r.Recent) - 1; i >= 0; i-- {
-			switch r.Recent[i].Class {
-			case FailureNone:
-				return false
-			case FailureNotFound:
-				return true
-			}
-		}
-		return false
-	}
-	if !r.GoneSince.IsZero() || r.FailureClass == FailureNotFound {
+	if r.NotFoundCount > 0 || !r.GoneSince.IsZero() || r.FailureClass == FailureNotFound {
 		return true
 	}
 	return r.Outcome == boardFailed && strings.Contains(r.LastError, srcutil.ErrBoardNotFound.Error())
@@ -503,7 +581,7 @@ func loadBoardHealthAt(path string, at time.Time) (doc boardHealthDoc, ok bool, 
 		return doc, false, fmt.Sprintf("board health ignored: %s is over %d bytes", path, maxBoardHealthFile)
 	}
 	var got boardHealthDoc
-	if err := json.Unmarshal(raw, &got); err != nil || (got.Version != 1 && got.Version != boardHealthVersion) {
+	if err := json.Unmarshal(raw, &got); err != nil || (got.Version != 1 && got.Version != 2 && got.Version != boardHealthVersion) {
 		return doc, false, fmt.Sprintf("board health ignored: %s is not a version %d board health file", path, boardHealthVersion)
 	}
 	doc.Updated = got.Updated
@@ -530,10 +608,13 @@ func loadBoardHealthAt(path string, at time.Time) (doc boardHealthDoc, ok bool, 
 		if r.LastListed != nil && *r.LastListed < 0 {
 			r.LastListed = nil
 		}
-		if got.Version == 1 {
-			r = upgradeV1Rec(r)
-		} else {
-			r = sanitizeV2Rec(r)
+		switch got.Version {
+		case 1:
+			r = upgradeV2ToV3Rec(upgradeV1Rec(r))
+		case 2:
+			r = upgradeV2ToV3Rec(sanitizeV2Rec(r))
+		default:
+			r = sanitizeV3Rec(r)
 		}
 		if !at.IsZero() {
 			r = r.sane(at)
@@ -609,6 +690,83 @@ func sanitizeV2Rec(r boardHealthRec) boardHealthRec {
 	return r
 }
 
+// upgradeV2ToV3Rec deterministically migrates a sanitized v2 boardHealthRec to
+// v3 without losing LastOK, Fails, or GoneSince. It derives NotFoundCount,
+// LastNotFoundAt, State, and HoldStartedAt from v2 fields and the Recent ring.
+func upgradeV2ToV3Rec(r boardHealthRec) boardHealthRec {
+	if r.Fails <= 0 {
+		r.State = BoardStateHealthy
+		r.NotFoundCount = 0
+		r.LastNotFoundAt = time.Time{}
+		r.GoneSince = time.Time{}
+		r.HoldStartedAt = time.Time{}
+		return r
+	}
+	var nfCount int
+	var firstNF, lastNF time.Time
+	for i := len(r.Recent) - 1; i >= 0; i-- {
+		a := r.Recent[i]
+		if a.Class == FailureNone {
+			break
+		}
+		if a.Class == FailureNotFound {
+			nfCount++
+			if lastNF.IsZero() && !a.At.IsZero() {
+				lastNF = a.At
+			}
+			if !a.At.IsZero() {
+				firstNF = a.At
+			}
+		}
+	}
+	hasNotFoundSignal := nfCount > 0 || !r.GoneSince.IsZero() || r.FailureClass == FailureNotFound ||
+		(r.Outcome == boardFailed && strings.Contains(r.LastError, srcutil.ErrBoardNotFound.Error()))
+	if hasNotFoundSignal {
+		if nfCount == 0 {
+			nfCount = 1
+		}
+		r.NotFoundCount = min(nfCount, maxBoardFailCount)
+		if r.GoneSince.IsZero() {
+			switch {
+			case !firstNF.IsZero():
+				r.GoneSince = firstNF
+			case !r.LastTried.IsZero():
+				r.GoneSince = r.LastTried
+			case !r.FailSince.IsZero():
+				r.GoneSince = r.FailSince
+			}
+		}
+		if !lastNF.IsZero() {
+			r.LastNotFoundAt = lastNF
+		} else if !r.GoneSince.IsZero() {
+			r.LastNotFoundAt = r.GoneSince
+		}
+	}
+	if r.NotFoundCount >= minGoneNotFoundCount && !r.GoneSince.IsZero() && !r.LastNotFoundAt.IsZero() && r.LastNotFoundAt.Sub(r.GoneSince) >= minGoneConfirmDuration {
+		r.State = BoardStateGoneConfirmed
+		if r.HoldStartedAt.IsZero() {
+			r.HoldStartedAt = r.LastNotFoundAt
+		}
+	} else {
+		r.State = BoardStateDegraded
+	}
+	return r
+}
+
+// sanitizeV3Rec validates v3 fields on load so a corrupted v3 file cannot
+// inject unbounded counters, oversized Recent slices, or unknown enum values.
+func sanitizeV3Rec(r boardHealthRec) boardHealthRec {
+	r = sanitizeV2Rec(r)
+	if r.NotFoundCount < 0 {
+		r.NotFoundCount = 0
+	}
+	r.NotFoundCount = min(r.NotFoundCount, maxBoardFailCount)
+	if !validBoardLifecycleState(r.State) {
+		r = upgradeV2ToV3Rec(r)
+	}
+	return r
+}
+
 // mergeBoardHealthRec deterministically merges two records that collide after
 // canonical key normalization (e.g. mixed-case v1 keys) without losing LastOK
 // or ZeroSince.
@@ -620,8 +778,26 @@ func mergeBoardHealthRec(a, b boardHealthRec) boardHealthRec {
 	out := primary
 	// A gone reading the older record dated after the survivor's last good
 	// read still stands while the survivor has failures to read.
-	if out.GoneSince.IsZero() && !secondary.GoneSince.IsZero() && out.Fails > 0 && secondary.GoneSince.After(out.LastOK) {
-		out.GoneSince = secondary.GoneSince
+	if out.Fails > 0 {
+		if out.GoneSince.IsZero() && !secondary.GoneSince.IsZero() && secondary.GoneSince.After(out.LastOK) {
+			out.GoneSince = secondary.GoneSince
+		} else if !out.GoneSince.IsZero() && !secondary.GoneSince.IsZero() && secondary.GoneSince.After(out.LastOK) && secondary.GoneSince.Before(out.GoneSince) {
+			out.GoneSince = secondary.GoneSince
+		}
+		if secondary.NotFoundCount > out.NotFoundCount && (secondary.LastNotFoundAt.IsZero() || secondary.LastNotFoundAt.After(out.LastOK)) {
+			out.NotFoundCount = secondary.NotFoundCount
+		}
+		if secondary.LastNotFoundAt.After(out.LastNotFoundAt) && secondary.LastNotFoundAt.After(out.LastOK) {
+			out.LastNotFoundAt = secondary.LastNotFoundAt
+		}
+		if out.HoldStartedAt.IsZero() && !secondary.HoldStartedAt.IsZero() && secondary.HoldStartedAt.After(out.LastOK) {
+			out.HoldStartedAt = secondary.HoldStartedAt
+		}
+		if out.State != BoardStateRetired && secondary.State == BoardStateRetired && secondary.LastTried.After(out.LastOK) {
+			out.State = BoardStateRetired
+		} else if out.State != BoardStateRetired && out.State != BoardStateGoneConfirmed && secondary.State == BoardStateGoneConfirmed && secondary.LastTried.After(out.LastOK) {
+			out.State = BoardStateGoneConfirmed
+		}
 	}
 	if secondary.LastOK.After(out.LastOK) {
 		out.LastOK = secondary.LastOK
@@ -810,6 +986,7 @@ func evaluateBoardHealth(doc boardHealthDoc, watchlist []sources.Board, recs []l
 				Gone:         gone,
 				Error:        r.LastError,
 				Seeded:       r.Seeded,
+				State:        r.State,
 			}
 			if !r.LastOK.IsZero() {
 				t := r.LastOK
@@ -818,6 +995,10 @@ func evaluateBoardHealth(doc boardHealthDoc, watchlist []sources.Board, recs []l
 			if gone && !r.GoneSince.IsZero() {
 				t := r.GoneSince
 				s.GoneSince = &t
+			}
+			if !r.HoldStartedAt.IsZero() {
+				t := r.HoldStartedAt
+				s.HoldStartedAt = &t
 			}
 			return s
 		}
@@ -1062,6 +1243,9 @@ func readBoardHealthView(stateDir string, watchlist []sources.Board, at time.Tim
 // last attempt failed with the sources "board not found" answer. A board no run
 // has tried since its last good read (Fails 0) has no failure to read.
 func (s staleBoard) boardGone() bool {
+	if s.State == BoardStateGoneConfirmed || s.State == BoardStateRetired {
+		return true
+	}
 	if s.Fails <= 0 {
 		return false
 	}
@@ -1133,4 +1317,69 @@ func staleBoardLine(s staleBoard, at time.Time) string {
 		line += " [rebuilt from run history]"
 	}
 	return line
+}
+
+// escalateEmptyReads checks watched boards whose adapter declares
+// UnknownReadsEmpty (e.g. SmartRecruiters) for a sustained zero-listing streak
+// (>= minGoneNotFoundCount reads spanning >= minGoneConfirmDuration) while the
+// ledger still holds open postings for that board. Matching boards escalate to
+// BoardStateGoneConfirmed with HoldStartedAt set so they surface clear
+// migration alerts and follow the same ReconcileGone hold policy as 404 boards.
+// Returns true if any board health record changed.
+func (h *boardHealth) escalateEmptyReads(watched []sources.Board, recs []ledger.Record, at time.Time, warnf func(string, ...any)) bool {
+	if h == nil || len(watched) == 0 || len(recs) == 0 {
+		return false
+	}
+	openPrefixes := make(map[string]int)
+	for _, rec := range recs {
+		if rec.Status == posting.Dead || rec.Status == posting.Duplicate || rec.Status == posting.Dropped {
+			continue
+		}
+		k := string(rec.Key)
+		if i := strings.LastIndexByte(k, ':'); i >= 0 {
+			openPrefixes[k[:i+1]]++
+		}
+	}
+	if len(openPrefixes) == 0 {
+		return false
+	}
+	changed := false
+	seen := make(map[string]bool, len(watched))
+	for _, b := range watched {
+		if sourceCapabilities(b.ATS).UnknownBoard != sources.UnknownReadsEmpty {
+			continue
+		}
+		k := boardHealthKey(string(b.ATS), b.Token)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		openN := openPrefixes[b.KeyPrefix()]
+		if openN == 0 {
+			continue
+		}
+		r, ok := h.doc.Boards[k]
+		if !ok {
+			continue
+		}
+		r = r.sane(at)
+		if r.State == BoardStateGoneConfirmed || r.State == BoardStateRetired {
+			continue
+		}
+		if r.ZeroReads < minGoneNotFoundCount || r.ZeroSince.IsZero() || at.Sub(r.ZeroSince) < minGoneConfirmDuration {
+			continue
+		}
+		r.State = BoardStateGoneConfirmed
+		if r.GoneSince.IsZero() {
+			r.GoneSince = r.ZeroSince
+		}
+		if r.HoldStartedAt.IsZero() {
+			r.HoldStartedAt = at
+		}
+		h.doc.Boards[k] = r
+		changed = true
+		warnf("empty board escalated: %s/%s (%d open posting(s)): %d consecutive empty reads since %s; %s",
+			b.ATS, b.Token, openN, r.ZeroReads, r.ZeroSince.UTC().Format("2006-01-02"), unknownReadsEmptyNoteText)
+	}
+	return changed
 }

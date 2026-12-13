@@ -499,7 +499,7 @@ func (w *wired) readBoards(ctx context.Context, deps SourceDeps, policy pipeline
 	// A row an adapter cannot read is skipped and counted as a shortfall,
 	// which reconcileBoard folds as a short listing (badrows.go).
 	ctx = srcutil.WithBadRowSink(ctx, w.badRowSink)
-	health := openBoardHealth(w.stateDir, w.warnf) // reporting only: nothing below reads it back into reconcile
+	health := openBoardHealth(w.stateDir, w.warnf)
 	boards, err := listBoards(ctx, w.cfg.Watchlist, srcs, pageErr, reconcile, w.warnf, filepath.Join(w.stateDir, "hosts", "cooldown.json"))
 	// Every board the listing finished feeds health, whether or not the run
 	// then ended on a cancel or a ledger error (those leave out only the board
@@ -512,6 +512,31 @@ func (w *wired) readBoards(ctx context.Context, deps SourceDeps, policy pipeline
 	}
 	recs := w.led.All()
 	_, _, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
+	if health != nil && err == nil {
+		healthDirty := false
+		if w.cfg.Liveness.EscalateEmptyReads {
+			if health.escalateEmptyReads(w.cfg.Watchlist, recs, at, w.warnf) {
+				healthDirty = true
+			}
+		}
+		goneChanged, closedAny, gerr := w.reconcileGoneBoards(ctx, health, w.cfg.Watchlist, recs, protect, at)
+		if goneChanged {
+			healthDirty = true
+		}
+		if healthDirty {
+			health.doc.Updated = at
+			if serr := saveBoardHealth(health.path, health.doc); serr != nil {
+				boards.HealthError = healthErrorText(oneLine(serr.Error(), maxBoardErrorRunes))
+				w.warnf("board health not saved: %v", serr)
+			}
+		}
+		if closedAny {
+			recs = w.led.All()
+		}
+		if gerr != nil {
+			err = gerr
+		}
+	}
 	if health != nil {
 		eval := evaluateBoardHealth(health.doc, w.watchedBoards(), recs, true, at)
 		boards.Stale, boards.StaleCount, boards.stalePrefixes = eval.Stale, eval.StaleCount, eval.StalePrefixes
@@ -572,6 +597,81 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 		w.warnf("scrape expiry: %d expired, %d deferred, %d protected (%d open)", rep.Expired, rep.Deferred, rep.Protected, rep.Open)
 	}
 	return nil
+}
+
+// reconcileGoneBoards runs pipeline.ReconcileGone for each board in watchlist
+// whose persisted health state is BoardStateGoneConfirmed. Unmarked,
+// unworked-on postings close once GoneBoardHold elapses since HoldStartedAt,
+// while Protected and WorkedOn records remain open. When the hold has elapsed
+// and no eligible postings remain open, the board transitions to
+// BoardStateRetired.
+func (w *wired) reconcileGoneBoards(ctx context.Context, health *boardHealth, watchlist []sources.Board, recs []ledger.Record, protect func(posting.Key) bool, at time.Time) (healthChanged, closedAny bool, err error) {
+	if health == nil || len(watchlist) == 0 {
+		return false, false, nil
+	}
+	var gone []sources.Board
+	seen := make(map[string]bool, len(watchlist))
+	for _, b := range watchlist {
+		k := boardHealthKey(string(b.ATS), b.Token)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		r, ok := health.doc.Boards[k]
+		if !ok {
+			continue
+		}
+		if r.sane(at).State == BoardStateGoneConfirmed {
+			gone = append(gone, b)
+		}
+	}
+	if len(gone) == 0 {
+		return false, false, nil
+	}
+	w.mu.Lock()
+	hold := w.cfg.Liveness.GoneBoardHold()
+	labelDirs := w.cfg.EvalLabelsDirs
+	w.mu.Unlock()
+	worked := readWorkedOn(w.stateDir, recs, labelDirs)
+	if note := worked.note(); note != "" {
+		w.warnf("gone board reconcile: %s", note)
+	}
+	for _, b := range gone {
+		k := boardHealthKey(string(b.ATS), b.Token)
+		r := health.doc.Boards[k].sane(at)
+		reason := "board not found"
+		if r.NotFoundCount == 0 && r.ZeroReads > 0 {
+			reason = "sustained empty listing on unknown-empty ATS"
+		}
+		rep, rerr := pipeline.ReconcileGone(ctx, w.led, b, at, pipeline.GoneOptions{
+			Hold:          hold,
+			HoldStartedAt: r.HoldStartedAt,
+			Reason:        reason,
+			Protected:     protect,
+			WorkedOn:      func(pk posting.Key) bool { return worked.protects(pk, "") },
+		})
+		if rerr != nil {
+			return healthChanged, closedAny, fmt.Errorf("reconcile gone %s/%s: %w", b.ATS, b.Token, rerr)
+		}
+		if rep.ClockBehind {
+			w.warnf("board %s/%s: gone-board hold paused (clock behind %s)", b.ATS, b.Token, rep.ClockAhead.UTC().Format(time.RFC3339))
+			continue
+		}
+		if rep.Closed > 0 {
+			closedAny = true
+			w.warnf("board %s/%s: gone-board hold expired: %d posting(s) closed, %d protected/worked-on kept (%d open)", b.ATS, b.Token, rep.Closed, rep.Protected, rep.Open)
+		} else if rep.Held > 0 {
+			w.warnf("board %s/%s: confirmed gone; %d posting(s) held until %s (%d protected/worked-on)",
+				b.ATS, b.Token, rep.Held, r.HoldStartedAt.Add(hold).UTC().Format("2006-01-02"), rep.Protected)
+		}
+		holdExpired := !r.HoldStartedAt.IsZero() && !at.Before(r.HoldStartedAt.Add(hold))
+		if holdExpired && rep.Held == 0 {
+			r.State = BoardStateRetired
+			health.doc.Boards[k] = r
+			healthChanged = true
+		}
+	}
+	return healthChanged, closedAny, nil
 }
 
 // annotateNearDups runs the near-duplicate stage over the ledger, with the

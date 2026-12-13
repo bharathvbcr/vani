@@ -198,15 +198,20 @@ const (
 	// 20-hour false-closure churn while keeping employer ATS boards on
 	// OrdinaryHold.
 	DefaultSearchBoardHold = 7 * 24 * time.Hour
+	// DefaultGoneBoardHold is how long open, unmarked, unworked-on postings on
+	// a GoneConfirmed board stay open after HoldStartedAt before ReconcileGone
+	// closes them.
+	DefaultGoneBoardHold = DefaultMassHold
 )
 
-// Liveness tunes the mass-absence and search-board hold rules. A zero field
-// means its default.
+// Liveness tunes the mass-absence, search-board, and gone-board hold rules. A
+// zero field means its default.
 type Liveness struct {
 	MassShare       float64
 	MassMinOpen     int
 	MassHold        time.Duration
 	SearchBoardHold time.Duration
+	GoneBoardHold   time.Duration
 }
 
 // DefaultLiveness returns the documented defaults.
@@ -216,6 +221,7 @@ func DefaultLiveness() Liveness {
 		MassMinOpen:     DefaultMassMinOpen,
 		MassHold:        DefaultMassHold,
 		SearchBoardHold: DefaultSearchBoardHold,
+		GoneBoardHold:   DefaultGoneBoardHold,
 	}
 }
 
@@ -237,6 +243,9 @@ func (lv Liveness) Validate() error {
 	if lv.SearchBoardHold != 0 && (lv.SearchBoardHold < OrdinaryHold || lv.SearchBoardHold > MaxMassHold) {
 		errs = append(errs, fmt.Errorf("search board hold %s must be within %s..%s", lv.SearchBoardHold, OrdinaryHold, MaxMassHold))
 	}
+	if lv.GoneBoardHold != 0 && (lv.GoneBoardHold < OrdinaryHold || lv.GoneBoardHold > MaxMassHold) {
+		errs = append(errs, fmt.Errorf("gone board hold %s must be within %s..%s", lv.GoneBoardHold, OrdinaryHold, MaxMassHold))
+	}
 	return errors.Join(errs...)
 }
 
@@ -255,6 +264,9 @@ func (lv Liveness) resolved() Liveness {
 	}
 	if lv.SearchBoardHold != 0 {
 		d.SearchBoardHold = lv.SearchBoardHold
+	}
+	if lv.GoneBoardHold != 0 {
+		d.GoneBoardHold = lv.GoneBoardHold
 	}
 	return d
 }

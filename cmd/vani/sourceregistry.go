@@ -38,6 +38,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/manatal"
 	"github.com/bharathvbcr/Vani/internal/sources/meta"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/personio"
 	"github.com/bharathvbcr/Vani/internal/sources/pinpoint"
 	"github.com/bharathvbcr/Vani/internal/sources/recruitee"
@@ -474,6 +475,10 @@ func sourceCapabilities(ats posting.ATS) sources.BoardCapabilities {
 	capsOnce.Do(func() {
 		capsCache = make(map[posting.ATS]sources.BoardCapabilities, len(SourceRegistry))
 		for _, reg := range SourceRegistry {
+			if reg.Page {
+				capsCache[reg.ATS] = sources.CapabilitiesOf(page.New(nil, page.ProxyInfo{}))
+				continue
+			}
 			if reg.Simple == nil {
 				continue
 			}

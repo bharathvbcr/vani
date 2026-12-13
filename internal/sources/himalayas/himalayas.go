@@ -141,6 +141,10 @@ func NewWith(d egress.Doer, o Options) sources.Source {
 
 func (*source) ATS() posting.ATS { return posting.Himalayas }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingSearchBoard}
+}
+
 type response struct {
 	TotalCount *int                      `json:"totalCount"`
 	Jobs       srcutil.DecodedSlice[job] `json:"jobs"`

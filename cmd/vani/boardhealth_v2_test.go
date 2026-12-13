@@ -255,15 +255,17 @@ func TestBoardHealthRingBuffer404ThenTransients(t *testing.T) {
 		}
 	}
 
-	// A 5th transient failure overflows the 5-entry ring buffer, evicting not_found.
+	// A 5th transient failure overflows the 5-entry ring buffer, but v3's
+	// explicit NotFoundCount and GoneSince preserve gone state indefinitely
+	// until a good read arrives.
 	r5 := applyAttempt(r, timeout, bhNow, false)
-	if r5.isGone(bhNow) {
-		t.Fatalf("after 5 transients post-404: expected not_found evicted from ring buffer: %+v", r5.Recent)
+	if !r5.isGone(bhNow) || r5.NotFoundCount != 1 {
+		t.Fatalf("after 5 transients post-404: expected gone state preserved, got %+v", r5)
 	}
 
-	// A good read immediately clears gone status even when not_found is still in Recent.
+	// A good read immediately clears gone status and restores Healthy.
 	rOK := applyAttempt(r, bhRead(b), bhNow, false)
-	if rOK.isGone(bhNow) || rOK.FailureClass != FailureNone || rOK.Fails != 0 {
+	if rOK.isGone(bhNow) || rOK.FailureClass != FailureNone || rOK.Fails != 0 || rOK.State != BoardStateHealthy {
 		t.Fatalf("good read did not clear gone status: %+v", rOK)
 	}
 }
@@ -380,12 +382,12 @@ func TestBoardHealthV2WorstCaseFitsFile(t *testing.T) {
 	if per := len(raw) / maxBoardHealthEntries; per > maxBoardHealthEntryBytes {
 		t.Fatalf("v2 entry is %d bytes, bound %d", per, maxBoardHealthEntryBytes)
 	}
-	// Round-trip through JSON to verify version=2 and Recent length=5.
+	// Round-trip through JSON to verify version=boardHealthVersion and Recent length=5.
 	var back boardHealthDoc
 	if err := json.Unmarshal(raw, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.Version != 2 || len(back.Boards) != maxBoardHealthEntries {
+	if back.Version != boardHealthVersion || len(back.Boards) != maxBoardHealthEntries {
 		t.Fatalf("round-trip version=%d count=%d", back.Version, len(back.Boards))
 	}
 }

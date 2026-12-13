@@ -99,15 +99,15 @@ func emptyBoardLine(b emptyBoard) string {
 	}
 	line := fmt.Sprintf("%s: lists no postings now but listed some before (%s); remove it from the watchlist if it closed for good",
 		name, strings.Join(parts, ", "))
-	if sourceCapabilities(posting.ATS(b.ATS)).UnknownReadsEmpty {
+	if sourceCapabilities(posting.ATS(b.ATS)).UnknownBoard == sources.UnknownReadsEmpty {
 		line += "; " + unknownReadsEmptyNoteText
 	}
 	return line
 }
 
 // unknownReadsEmptyNoteText explains that an ATS whose adapter declares
-// BoardCapabilities.UnknownReadsEmpty answers an unknown board token the same
-// way as a valid board with zero postings.
+// BoardCapabilities.UnknownBoard == sources.UnknownReadsEmpty answers an
+// unknown board token the same way as a valid board with zero postings.
 const unknownReadsEmptyNoteText = "this API answers an unknown company the same way, so the company may have moved to another job board"
 
 // emptyBoardLines are the lines for a person, bounded by what was kept; count is

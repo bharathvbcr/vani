@@ -130,8 +130,17 @@ func TestRemoteOKWindowIsNoMassAbsence(t *testing.T) {
 		t.Fatalf("absent posting: %s, %d missed, annotations %v", r.Status, r.MissedRuns, r.Annotations)
 	}
 
+	// RemoteOK declares ListingAlwaysWindowed, so reconcileBoard routes it
+	// through ReconcileWindow even when no per-run boardFetch.Windowed note is
+	// present.
 	w, b, all, t0 = setup()
-	if s, _ := foldNotes(t, w, b, listed(all), t0.Add(24*time.Hour)); !s.Mass || s.MassMarked != 8 {
+	if s, _ := foldNotes(t, w, b, listed(all), t0.Add(24*time.Hour)); s.Mass || s.MassMarked != 0 || s.Missed != 8 {
+		t.Fatalf("always-windowed capability without fetch note: %+v", s)
+	}
+
+	// Contrast: a ListingFull board that leaves 8 of 10 out is a mass absence.
+	fw, fb, fall, ft0 := shortBoardSetup(t)
+	if s, _ := foldNotes(t, fw, fb, fall[:2], ft0.Add(24*time.Hour)); !s.Mass || s.MassMarked != 8 {
 		t.Fatalf("contrast: a whole listing that leaves 8 of 10 out is a mass absence: %+v", s)
 	}
 }

@@ -397,12 +397,42 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 		t.Fatalf("parity table has %d entries, SourceRegistry has %d", len(cases), len(SourceRegistry))
 	}
 
-	// Verify SmartRecruiters declares UnknownReadsEmpty via CapabilityProvider.
-	if !sourceCapabilities(posting.SmartRecruiters).UnknownReadsEmpty {
+	// Contract check: every adapter in SourceRegistry must implement
+	// CapabilityProvider and declare explicit UnknownBoard (never Unverified)
+	// and ListingMode (never Unset).
+	for _, reg := range SourceRegistry {
+		caps := sourceCapabilities(reg.ATS)
+		if caps.UnknownBoard == sources.UnknownUnverified {
+			t.Fatalf("SourceRegistry adapter %q has UnknownUnverified UnknownBoardBehavior; audit and declare Capabilities()", reg.ATS)
+		}
+		if caps.UnknownBoard != sources.UnknownReturns404 && caps.UnknownBoard != sources.UnknownReadsEmpty {
+			t.Fatalf("SourceRegistry adapter %q has invalid UnknownBoardBehavior %q", reg.ATS, caps.UnknownBoard)
+		}
+		if caps.ListingMode == sources.ListingUnset {
+			t.Fatalf("SourceRegistry adapter %q has unset ListingMode; declare Capabilities()", reg.ATS)
+		}
+		switch caps.ListingMode {
+		case sources.ListingFull, sources.ListingSearchBoard, sources.ListingAlwaysWindowed, sources.ListingConditionalWindowed:
+		default:
+			t.Fatalf("SourceRegistry adapter %q has invalid ListingMode %q", reg.ATS, caps.ListingMode)
+		}
+	}
+	if sourceCapabilities(posting.SmartRecruiters).UnknownBoard != sources.UnknownReadsEmpty {
 		t.Fatal("SmartRecruiters must declare UnknownReadsEmpty via BoardCapabilities")
 	}
-	if sourceCapabilities(posting.Greenhouse).UnknownReadsEmpty {
-		t.Fatal("Greenhouse should not declare UnknownReadsEmpty")
+	if sourceCapabilities(posting.Greenhouse).UnknownBoard != sources.UnknownReturns404 {
+		t.Fatal("Greenhouse must declare UnknownReturns404 via BoardCapabilities")
+	}
+	if sourceCapabilities(posting.RemoteOK).ListingMode != sources.ListingAlwaysWindowed ||
+		sourceCapabilities(posting.ZipRecruiter).ListingMode != sources.ListingAlwaysWindowed {
+		t.Fatal("RemoteOK and ZipRecruiter must declare ListingAlwaysWindowed")
+	}
+	if sourceCapabilities(posting.Dice).ListingMode != sources.ListingConditionalWindowed ||
+		sourceCapabilities(posting.Adzuna).ListingMode != sources.ListingConditionalWindowed {
+		t.Fatal("Dice and Adzuna must declare ListingConditionalWindowed")
+	}
+	if sourceCapabilities(posting.Himalayas).ListingMode != sources.ListingSearchBoard {
+		t.Fatal("Himalayas must declare ListingSearchBoard")
 	}
 
 	for _, reg := range SourceRegistry {

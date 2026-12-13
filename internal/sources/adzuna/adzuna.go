@@ -229,7 +229,7 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 func (*source) ATS() posting.ATS { return posting.Adzuna }
 
 func (*source) Capabilities() sources.BoardCapabilities {
-	return sources.BoardCapabilities{Windowed: true}
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingConditionalWindowed}
 }
 
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {

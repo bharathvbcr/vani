@@ -66,6 +66,10 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 
 func (*source) ATS() posting.ATS { return posting.Google }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingFull}
+}
+
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {
 	if err := srcutil.CheckBoard(b, posting.Google); err != nil {
 		return nil, err

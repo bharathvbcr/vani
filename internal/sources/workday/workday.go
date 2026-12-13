@@ -157,6 +157,10 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (s *source) ATS() posting.ATS { return posting.Workday }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingFull}
+}
+
 type listRequest struct {
 	AppliedFacets map[string][]string `json:"appliedFacets"`
 	Limit         int                 `json:"limit"`

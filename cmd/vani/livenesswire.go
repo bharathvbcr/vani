@@ -19,6 +19,7 @@ func livenessOf(cfg config.Config) pipeline.Liveness {
 		MassMinOpen:     cfg.Liveness.MinOpen(),
 		MassHold:        cfg.Liveness.Hold(),
 		SearchBoardHold: cfg.Liveness.SearchBoardHold(),
+		GoneBoardHold:   cfg.Liveness.GoneBoardHold(),
 	}
 }
 

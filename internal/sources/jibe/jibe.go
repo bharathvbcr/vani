@@ -78,6 +78,10 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now, wai
 
 func (*source) ATS() posting.ATS { return posting.Jibe }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingFull}
+}
+
 type listing struct {
 	TotalCount *int                      `json:"totalCount"`
 	Jobs       srcutil.DecodedSlice[row] `json:"jobs"`

@@ -31,7 +31,8 @@ func TestLivenessDefaultsAgree(t *testing.T) {
 	}
 	if config.DefaultMassShare != pipeline.DefaultMassShare || config.DefaultMassMinOpen != pipeline.DefaultMassMinOpen ||
 		time.Duration(config.DefaultMassHoldHours)*time.Hour != pipeline.DefaultMassHold ||
-		time.Duration(config.DefaultSearchBoardHoldHours)*time.Hour != pipeline.DefaultSearchBoardHold {
+		time.Duration(config.DefaultSearchBoardHoldHours)*time.Hour != pipeline.DefaultSearchBoardHold ||
+		time.Duration(config.DefaultGoneBoardHoldHours)*time.Hour != pipeline.DefaultGoneBoardHold {
 		t.Fatal("default constants differ")
 	}
 	if time.Duration(config.MinMassHoldHours)*time.Hour != pipeline.OrdinaryHold || time.Duration(config.MaxMassHoldHours)*time.Hour != pipeline.MaxMassHold {
@@ -44,12 +45,12 @@ func TestLivenessDefaultsAgree(t *testing.T) {
 	}
 	// Every value config accepts, pipeline accepts: the edges of its ranges.
 	share := 1.0
-	edge := config.Liveness{MassShare: &share, MassMinOpen: 1, MassHoldHours: config.MinMassHoldHours, SearchBoardHoldHours: config.MinMassHoldHours}
-	if err := (pipeline.Liveness{MassShare: edge.Share(), MassMinOpen: edge.MinOpen(), MassHold: edge.Hold(), SearchBoardHold: edge.SearchBoardHold()}).Validate(); err != nil {
+	edge := config.Liveness{MassShare: &share, MassMinOpen: 1, MassHoldHours: config.MinMassHoldHours, SearchBoardHoldHours: config.MinMassHoldHours, GoneBoardHoldHours: config.MinMassHoldHours}
+	if err := (pipeline.Liveness{MassShare: edge.Share(), MassMinOpen: edge.MinOpen(), MassHold: edge.Hold(), SearchBoardHold: edge.SearchBoardHold(), GoneBoardHold: edge.GoneBoardHold()}).Validate(); err != nil {
 		t.Fatalf("the low edge: %v", err)
 	}
-	edge = config.Liveness{MassMinOpen: config.MaxMassMinOpen, MassHoldHours: config.MaxMassHoldHours, SearchBoardHoldHours: config.MaxMassHoldHours}
-	if err := (pipeline.Liveness{MassShare: edge.Share(), MassMinOpen: edge.MinOpen(), MassHold: edge.Hold(), SearchBoardHold: edge.SearchBoardHold()}).Validate(); err != nil {
+	edge = config.Liveness{MassMinOpen: config.MaxMassMinOpen, MassHoldHours: config.MaxMassHoldHours, SearchBoardHoldHours: config.MaxMassHoldHours, GoneBoardHoldHours: config.MaxMassHoldHours}
+	if err := (pipeline.Liveness{MassShare: edge.Share(), MassMinOpen: edge.MinOpen(), MassHold: edge.Hold(), SearchBoardHold: edge.SearchBoardHold(), GoneBoardHold: edge.GoneBoardHold()}).Validate(); err != nil {
 		t.Fatalf("the high edge: %v", err)
 	}
 }
@@ -64,9 +65,9 @@ func TestConfigLivenessReachesTheRunsReconciler(t *testing.T) {
 		t.Fatalf("defaults: %+v %v", rec, err)
 	}
 	share := 0.4
-	cfg.Liveness = config.Liveness{MassShare: &share, MassMinOpen: 7, MassHoldHours: 72, SearchBoardHoldHours: 120}
+	cfg.Liveness = config.Liveness{MassShare: &share, MassMinOpen: 7, MassHoldHours: 72, SearchBoardHoldHours: 120, GoneBoardHoldHours: 96}
 	rec, err = newBoardReconciler(cfg, newTestLedger(t))
-	want := pipeline.Liveness{MassShare: 0.4, MassMinOpen: 7, MassHold: 72 * time.Hour, SearchBoardHold: 120 * time.Hour}
+	want := pipeline.Liveness{MassShare: 0.4, MassMinOpen: 7, MassHold: 72 * time.Hour, SearchBoardHold: 120 * time.Hour, GoneBoardHold: 96 * time.Hour}
 	if err != nil || rec.Liveness() != want {
 		t.Fatalf("set: %+v %v", rec.Liveness(), err)
 	}
@@ -78,6 +79,11 @@ func TestConfigLivenessReachesTheRunsReconciler(t *testing.T) {
 	cfg.Liveness.SearchBoardHoldHours = 3
 	if _, err := newBoardReconciler(cfg, newTestLedger(t)); err == nil || !strings.Contains(err.Error(), "search board hold") {
 		t.Fatalf("a search board hold under the ordinary hold was accepted: %v", err)
+	}
+	cfg.Liveness.SearchBoardHoldHours = 120
+	cfg.Liveness.GoneBoardHoldHours = 3
+	if _, err := newBoardReconciler(cfg, newTestLedger(t)); err == nil || !strings.Contains(err.Error(), "gone board hold") {
+		t.Fatalf("a gone board hold under the ordinary hold was accepted: %v", err)
 	}
 }
 

@@ -123,6 +123,10 @@ func NewWith(d egress.Doer, opt Options) sources.Source {
 
 func (*source) ATS() posting.ATS { return posting.BambooHR }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownBoard: sources.UnknownReturns404, ListingMode: sources.ListingFull}
+}
+
 type listResponse struct {
 	Meta struct {
 		TotalCount *int `json:"totalCount"`

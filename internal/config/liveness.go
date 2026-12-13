@@ -15,6 +15,7 @@ const (
 	DefaultMassMinOpen          = 10
 	DefaultMassHoldHours        = 14 * 24
 	DefaultSearchBoardHoldHours = 7 * 24
+	DefaultGoneBoardHoldHours   = 14 * 24
 	// MinMassHoldHours is the ordinary absence hold (pipeline.OrdinaryHold): a
 	// mass hold shorter than it would let a mass mark shorten a posting's life.
 	MinMassHoldHours = 20
@@ -61,6 +62,16 @@ type Liveness struct {
 	// Dead. 0 means DefaultScrapeExpiryDays; at least MinScrapeExpiryDays, at
 	// most MaxScrapeExpiryDays.
 	ScrapeExpiryDays int `json:"scrape_expiry_days,omitempty"`
+	// GoneBoardHoldHours is how long open, unmarked, unworked-on postings on a
+	// GoneConfirmed board stay open after the board enters GoneConfirmed before
+	// being closed automatically. 0 means DefaultGoneBoardHoldHours (14d); at
+	// least MinMassHoldHours, at most MaxMassHoldHours.
+	GoneBoardHoldHours int `json:"gone_board_hold_hours,omitempty"`
+	// EscalateEmptyReads, when true, escalates sustained empty-listing streaks
+	// on UnknownReadsEmpty adapters (e.g. SmartRecruiters) that still hold open
+	// postings into GoneConfirmed so they follow the same migration alert and
+	// hold policy as confirmed 404 boards.
+	EscalateEmptyReads bool `json:"escalate_empty_reads,omitempty"`
 }
 
 // Share is MassShare with unset read as the default.
@@ -103,6 +114,14 @@ func (l Liveness) ScrapeExpiry() time.Duration {
 	return time.Duration(l.ScrapeExpiryDays) * 24 * time.Hour
 }
 
+// GoneBoardHold is GoneBoardHoldHours with zero read as the default.
+func (l Liveness) GoneBoardHold() time.Duration {
+	if l.GoneBoardHoldHours == 0 {
+		return DefaultGoneBoardHoldHours * time.Hour
+	}
+	return time.Duration(l.GoneBoardHoldHours) * time.Hour
+}
+
 func (l Liveness) validate(add func(string, ...any)) {
 	if l.MassShare != nil {
 		if s := *l.MassShare; math.IsNaN(s) || s <= 0 || s > 1 {
@@ -123,5 +142,9 @@ func (l Liveness) validate(add func(string, ...any)) {
 	if l.ScrapeExpiryDays != 0 && (l.ScrapeExpiryDays < MinScrapeExpiryDays || l.ScrapeExpiryDays > MaxScrapeExpiryDays) {
 		add("liveness.scrape_expiry_days %d must be within %d..%d (0 is the default %d)",
 			l.ScrapeExpiryDays, MinScrapeExpiryDays, MaxScrapeExpiryDays, DefaultScrapeExpiryDays)
+	}
+	if l.GoneBoardHoldHours != 0 && (l.GoneBoardHoldHours < MinMassHoldHours || l.GoneBoardHoldHours > MaxMassHoldHours) {
+		add("liveness.gone_board_hold_hours %d must be within %d..%d (0 is the default %d)",
+			l.GoneBoardHoldHours, MinMassHoldHours, MaxMassHoldHours, DefaultGoneBoardHoldHours)
 	}
 }
