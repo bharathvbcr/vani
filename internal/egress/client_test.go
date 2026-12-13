@@ -609,3 +609,55 @@ func TestAlreadyCancelledContext(t *testing.T) {
 		t.Errorf("dialed with a cancelled context: %v", *dialed)
 	}
 }
+
+func TestNoRedirectDoer(t *testing.T) {
+	hops := 0
+	srv := okServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hops++
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "https://example.com/final", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("final"))
+	})
+	dns := &fakeDNS{answers: map[string][]string{"example.com": {publicIP}}}
+	c, _ := newTestClient(t, Config{AllowedHosts: []string{"example.com"}, MaxRedirects: 3}, dns, srv)
+
+	if got := MaxRedirects(c); got != 3 {
+		t.Fatalf("MaxRedirects(c) = %d, want 3", got)
+	}
+	if got := MaxRedirects(nil); got != defaultMaxRedirects {
+		t.Fatalf("MaxRedirects(nil) = %d, want %d", got, defaultMaxRedirects)
+	}
+
+	nr := NoRedirectDoer(c)
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/start", nil)
+	resp, err := nr.Do(context.Background(), req)
+	if err != nil {
+		t.Fatalf("NoRedirectDoer.Do: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "https://example.com/final" {
+		t.Fatalf("got status %d location %q, want 302 https://example.com/final", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if hops != 1 {
+		t.Fatalf("NoRedirectDoer followed redirect (%d hops)", hops)
+	}
+
+	// Disallowed host is still refused by vetURL.
+	badReq, _ := http.NewRequest(http.MethodGet, "https://evil.example/start", nil)
+	if _, err := nr.Do(context.Background(), badReq); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("disallowed host: err = %v, want ErrNotAllowed", err)
+	}
+
+	// Normal Client.Do still follows redirects unchanged.
+	resp2, err := get(t, c, "https://example.com/start")
+	if err != nil {
+		t.Fatalf("Client.Do: %v", err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("Client.Do status = %d, want 200", resp2.StatusCode)
+	}
+}

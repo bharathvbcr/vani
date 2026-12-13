@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // discoverFixture is a real freehire.me search page (2026-10-28), reduced to
@@ -628,5 +630,137 @@ func TestDiscoverURLDeterministicAndActiveResolution(t *testing.T) {
 	}
 	if doc.Method != "active" || len(doc.Boards) != 1 || doc.Boards[0].ATS != "wk" || doc.Boards[0].Token != "acme" {
 		t.Fatalf("unexpected active result: %+v", doc)
+	}
+}
+
+type ctxInspectDoer struct {
+	next      egress.Doer
+	sawBudget bool
+}
+
+func (c *ctxInspectDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	if left, ok := srcutil.RunRetryBudgetLeft(ctx); ok && left > 0 {
+		c.sawBudget = true
+	}
+	return c.next.Do(ctx, req)
+}
+
+func TestDiscoverURLWiresHostThrottleRobotsCacheAndRetryBudget(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	oldClock := boardsClock
+	boardsClock = func() time.Time { return now }
+	t.Cleanup(func() { boardsClock = oldClock })
+
+	cooldownPath := filepath.Join(stateDir, "hosts", "cooldown.json")
+	if err := srcutil.SaveCooldowns(cooldownPath, map[string]srcutil.HostCooldown{
+		"cooling.example": {Runs: 2, Last: now.Add(-1 * time.Minute)},
+	}, now); err != nil {
+		t.Fatalf("SaveCooldowns: %v", err)
+	}
+
+	// 1. Pre-existing cooldown is loaded via openHostThrottle and stops
+	// resolution before any network request is made.
+	coolingCalled := 0
+	oldResolve := newResolveDoer
+	newResolveDoer = func(allowed []string) (egress.Doer, error) {
+		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			coolingCalled++
+			return srctest.Reply{Status: 200}, true
+		}), nil
+	}
+	t.Cleanup(func() { newResolveDoer = oldResolve })
+
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--url", "https://cooling.example/careers", "--resolve", "--allow-host")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected rate-limited cooldown error, got %q", stderr)
+	}
+	if coolingCalled != 0 {
+		t.Fatalf("cooling host received %d network requests, want 0", coolingCalled)
+	}
+
+	// 2. HTTP 429 during active resolution persists cooldown state back to
+	// hosts/cooldown.json via openHostThrottle's save function.
+	newResolveDoer = func(allowed []string) (egress.Doer, error) {
+		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://limited.example/robots.txt":
+				return srctest.Reply{Status: 404}, true
+			case "https://limited.example/careers":
+				return srctest.Reply{Status: 429, Header: http.Header{"Retry-After": {"3600"}}}, true
+			default:
+				return srctest.Reply{}, false
+			}
+		}), nil
+	}
+	_, stderr = mustCode(t, 1, "watchlist", "discover", "--url", "https://limited.example/careers", "--resolve", "--allow-host")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected rate-limited error on 429, got %q", stderr)
+	}
+	saved, warn := srcutil.LoadCooldowns(cooldownPath, now)
+	if warn != "" {
+		t.Fatalf("LoadCooldowns warning: %s", warn)
+	}
+	if _, ok := saved["limited.example"]; !ok {
+		t.Fatalf("expected limited.example persisted in %s, got %+v", cooldownPath, saved)
+	}
+
+	// 3. RunRetryBudget and RobotsCache are attached to the active resolution context.
+	var inspector *ctxInspectDoer
+	robotsCalls := 0
+	newResolveDoer = func(allowed []string) (egress.Doer, error) {
+		inner := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			switch r.URL {
+			case "https://cached.example/robots.txt":
+				robotsCalls++
+				return srctest.Reply{Status: 200, Body: []byte("User-agent: *\nAllow: /\n")}, true
+			case "https://cached.example/go":
+				return srctest.Reply{Status: 302, Header: http.Header{"Location": {"/careers"}}}, true
+			case "https://cached.example/careers":
+				return srctest.Reply{
+					Status: 200,
+					Header: http.Header{"Content-Type": {"text/html"}},
+					Body:   []byte(`<html><head><link rel="canonical" href="https://apply.workable.com/acme/j/ABC123/"></head></html>`),
+				}, true
+			default:
+				return srctest.Reply{}, false
+			}
+		})
+		inspector = &ctxInspectDoer{next: inner}
+		return inspector, nil
+	}
+	out, _ := mustCode(t, 0, "watchlist", "discover", "--url", "https://cached.example/go", "--resolve", "--allow-host", "--json")
+	var doc urlDiscoverJSON
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode json: %v\n%s", err, out)
+	}
+	if len(doc.Boards) != 1 || doc.Boards[0].Token != "acme" {
+		t.Fatalf("unexpected resolved boards: %+v", doc)
+	}
+	if !inspector.sawBudget {
+		t.Error("expected srcutil.RunRetryBudget to be attached to resolve context")
+	}
+	if robotsCalls != 1 {
+		t.Errorf("expected RobotsCache to deduplicate same-host robots.txt fetch to 1, got %d", robotsCalls)
+	}
+}
+
+func TestDeriveBoardRejectsMalformedBoardURLs(t *testing.T) {
+	longPath := "/" + strings.Repeat("a", sources.MaxBoardPathLen)
+	longSearch := strings.Repeat("s", sources.MaxSearchLen+1)
+	for name, raw := range map[string]string{
+		"explicit port":          "https://boards.greenhouse.io:8443/acme/jobs/1",
+		"userinfo":               "https://user:pass@boards.greenhouse.io/acme/jobs/1",
+		"oversized path":         "https://boards.greenhouse.io" + longPath,
+		"control char in query":  "https://acme.wd5.myworkdayjobs.com/Careers?q=ml%00eng",
+		"oversized query search": "https://acme.wd5.myworkdayjobs.com/Careers?q=" + longSearch,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, res := deriveBoard(raw, nil, "Acme", nil)
+			if res.Status != searchInvalid || b.ATS != "" {
+				t.Fatalf("deriveBoard(%q) = (board %+v, res %+v), want status %q and empty board", raw, b, res, searchInvalid)
+			}
+		})
 	}
 }

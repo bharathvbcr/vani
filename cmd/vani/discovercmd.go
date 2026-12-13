@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/discover/searchplan"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/resolve"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -613,7 +615,18 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 		if err != nil {
 			return err
 		}
-		res, err = resolve.Resolve(ctx, doer, rawURL, resolve.Options{Active: true})
+		var cooldownFile string
+		if e.stateDir != "" {
+			cooldownFile = filepath.Join(e.stateDir, "hosts", "cooldown.json")
+		}
+		warnf := func(format string, args ...any) {
+			fmt.Fprintf(e.stderr, "warning: "+format+"\n", args...)
+		}
+		throttle, saveThrottle := openHostThrottle(cooldownFile, warnf)
+		defer saveThrottle()
+		resolveCtx := srcutil.WithHostThrottle(srcutil.WithRunRetryBudget(ctx, srcutil.RunRetryBudget), throttle)
+		resolveCtx = page.WithRobotsCache(resolveCtx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
+		res, err = resolve.Resolve(resolveCtx, doer, rawURL, resolve.Options{Active: true})
 		if errors.Is(err, resolve.ErrRobotsDisallowed) {
 			robotsBlocked = true
 			res.URL = rawURL

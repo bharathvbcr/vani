@@ -270,6 +270,10 @@ func AllowsHost(entries []string, host string) bool {
 // Do sends req under the egress policy. The caller closes the response body,
 // which returns ErrBodyTooLarge once more than MaxBodyBytes has been read.
 func (c *Client) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	return c.doWithClient(ctx, req, c.http)
+}
+
+func (c *Client) doWithClient(ctx context.Context, req *http.Request, hc *http.Client) (*http.Response, error) {
 	if req == nil || req.URL == nil {
 		return nil, errors.New("egress: nil request or URL")
 	}
@@ -289,12 +293,52 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*http.Response, err
 	if r.Header.Get("User-Agent") == "" {
 		r.Header.Set("User-Agent", c.cfg.UserAgent)
 	}
-	resp, err := c.http.Do(r)
+	resp, err := hc.Do(r)
 	if err != nil {
 		return nil, err
 	}
 	resp.Body = &limitedBody{rc: resp.Body, remaining: c.cfg.MaxBodyBytes}
 	return resp, nil
+}
+
+type noRedirectDoer struct {
+	c    *Client
+	http *http.Client
+}
+
+func (n *noRedirectDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	return n.c.doWithClient(ctx, req, n.http)
+}
+
+// NoRedirectDoer returns an egress.Doer that shares d's allowlist, DNS pinning,
+// blocked-address checks, per-host pacing, and body cap while returning 3xx
+// responses directly instead of following redirects automatically. Non-*Client
+// implementations (such as test doubles) are returned unchanged.
+func NoRedirectDoer(d Doer) Doer {
+	c, ok := d.(*Client)
+	if !ok || c == nil {
+		return d
+	}
+	return &noRedirectDoer{
+		c: c,
+		http: &http.Client{
+			Transport: c.transp,
+			Timeout:   c.cfg.Timeout,
+			Jar:       nil,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+}
+
+// MaxRedirects reports the redirect hop cap configured on d, or the package
+// default (5) when d is not an *egress.Client.
+func MaxRedirects(d Doer) int {
+	if c, ok := d.(*Client); ok && c != nil && c.cfg.MaxRedirects > 0 {
+		return c.cfg.MaxRedirects
+	}
+	return defaultMaxRedirects
 }
 
 func hostKey(u *url.URL) string { return normHost(u.Hostname()) }

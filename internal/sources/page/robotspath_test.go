@@ -202,3 +202,78 @@ func TestRobotsAllows429RetryAndCooldown(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckRobotsPolicy(t *testing.T) {
+	t.Run("allowed, disallowed, absent, crawl-delay cap, malformed, 5xx, oversized", func(t *testing.T) {
+		ctx := srcutil.WithRetryBudget(context.Background(), 0)
+		for _, tc := range []struct {
+			name        string
+			d           *robotsDoer
+			path        string
+			wantAllowed bool
+			wantFound   bool
+			wantErr     error
+			anyErr      bool
+		}{
+			{"allowed within crawl-delay", robotsReply(200, "User-agent: *\nCrawl-delay: 5\nAllow: /jobs\nDisallow: /\n"), "/jobs/1", true, true, nil, false},
+			{"disallowed path", robotsReply(200, "User-agent: *\nCrawl-delay: 2\nDisallow: /jobs\n"), "/jobs/1", false, true, nil, false},
+			{"404 treated as absent", robotsReply(404, "not found"), "/jobs/1", true, false, nil, false},
+			{"crawl-delay over cap fails closed", robotsReply(200, "User-agent: *\nCrawl-delay: 11\nAllow: /\n"), "/jobs/1", false, true, ErrCrawlDelayTooLong, true},
+			{"malformed crawl-delay fails closed", robotsReply(200, "User-agent: *\nCrawl-delay: soon\nAllow: /\n"), "/jobs/1", false, true, nil, true},
+			{"503 fails closed", robotsReply(503, ""), "/jobs/1", false, false, nil, true},
+			{"oversized fails closed", robotsReply(200, strings.Repeat("#", maxRobotsBytes+1)), "/jobs/1", false, false, ErrRobotsTooLarge, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				allowed, found, err := CheckRobotsPolicy(ctx, tc.d, "x.example.com", tc.path, 10*time.Second)
+				if tc.anyErr {
+					if err == nil {
+						t.Fatalf("expected error, got allowed=%v found=%v", allowed, found)
+					}
+					if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+						t.Fatalf("err = %v, want %v", err, tc.wantErr)
+					}
+					if allowed {
+						t.Fatalf("error case must not report allowed=true")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("unexpected err: %v", err)
+				}
+				if allowed != tc.wantAllowed || found != tc.wantFound {
+					t.Fatalf("got allowed=%v found=%v, want allowed=%v found=%v", allowed, found, tc.wantAllowed, tc.wantFound)
+				}
+			})
+		}
+	})
+
+	t.Run("uses RobotsCache and HostThrottle", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"cooling.example": {Runs: 2, Last: now.Add(-1 * time.Minute)},
+		}, func() time.Time { return now })
+		cache := NewRobotsCache(16, 1<<20)
+		ctx := WithRobotsCache(srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), 0), th), cache)
+
+		d := robotsReply(200, "User-agent: *\nCrawl-delay: 2\nDisallow: /private\n")
+		allowed, found, err := CheckRobotsPolicy(ctx, d, "ok.example", "/public", 10*time.Second)
+		if err != nil || !allowed || !found {
+			t.Fatalf("first check: allowed=%v found=%v err=%v", allowed, found, err)
+		}
+		allowed, found, err = CheckRobotsPolicy(ctx, d, "ok.example", "/private", 10*time.Second)
+		if err != nil || allowed || !found {
+			t.Fatalf("second check: allowed=%v found=%v err=%v", allowed, found, err)
+		}
+		if got := len(d.requests()); got != 1 {
+			t.Fatalf("expected 1 cached robots.txt fetch, got %d", got)
+		}
+
+		allowed, _, err = CheckRobotsPolicy(ctx, d, "cooling.example", "/public", 10*time.Second)
+		if allowed || !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("cooling host: allowed=%v err=%v, want false, ErrRateLimited", allowed, err)
+		}
+		if got := len(d.requests()); got != 1 {
+			t.Fatalf("cooling host must not send network requests, got %d total", got)
+		}
+	})
+}

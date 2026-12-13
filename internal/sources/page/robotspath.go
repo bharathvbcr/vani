@@ -2,12 +2,51 @@ package page
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 )
+
+// CheckRobotsPolicy reports whether robots.txt for host permits Vani to fetch
+// path and sets a Crawl-delay at or below maxCrawlDelay (MaxInterval when
+// non-positive). It reads https://host/robots.txt through readRobots, sharing
+// RobotsCache, HostThrottle admission (srcutil.AdmitHost), and
+// srcutil.GetExchange.
+//
+// Following RFC 9309 §2.3.1, a non-429 4xx means there is no robots.txt
+// (allowed=true, found=false, err=nil). A Crawl-delay above maxCrawlDelay
+// returns ErrCrawlDelayTooLong. A 5xx, HTTP 429, timeout, oversized body, or
+// malformed Crawl-delay returns a non-nil error (fail-closed).
+func CheckRobotsPolicy(ctx context.Context, d egress.Doer, host, path string, maxCrawlDelay time.Duration) (allowed bool, found bool, err error) {
+	return checkRobotsPolicy(ctx, d, host, path, maxCrawlDelay, robotsTimeout)
+}
+
+func checkRobotsPolicy(ctx context.Context, d egress.Doer, host, path string, maxCrawlDelay, timeout time.Duration) (allowed bool, found bool, err error) {
+	if maxCrawlDelay <= 0 {
+		maxCrawlDelay = MaxInterval
+	}
+	if path == "" {
+		path = "/"
+	}
+	body, found, err := readRobots(ctx, d, host, timeout, "whether it permits this path is unknown")
+	if err != nil {
+		return false, false, err
+	}
+	if !found {
+		return true, false, nil
+	}
+	secs, err := parseCrawlDelay(body, robotsAgent)
+	if err != nil {
+		return false, true, fmt.Errorf("page: robots.txt for %s: %w", strings.ToLower(host), err)
+	}
+	if secs > maxCrawlDelay.Seconds() {
+		return false, true, fmt.Errorf("%w: %s asks %gs, the cap is %s", ErrCrawlDelayTooLong, strings.ToLower(host), secs, maxCrawlDelay)
+	}
+	return parseAllowed(body, robotsAgent, path), true, nil
+}
 
 // RobotsAllows reports whether the robots.txt of host permits Vani to fetch
 // path (an absolute path without a query string). It reads
