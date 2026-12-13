@@ -298,5 +298,8 @@ func (e *env) evalNames() (eval.Names, error) {
 	if cfg.DecisionConfigured() {
 		n.OpenRouter = cfg.Decide.DecisionName()
 	}
+	if live, _, _ := rankWeights(cfg); live != nil {
+		n.UseDomainFit = live.UseDomainFit
+	}
 	return n, nil
 }
