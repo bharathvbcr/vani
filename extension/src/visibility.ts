@@ -5,7 +5,7 @@
 
 const MAX_STYLE_CHARS = 16_384;
 
-const HIDDEN_CLASSES: ReadonlySet<string> = new Set([
+const HIDDEN_CLASSES: ReadonlySet<string> = /*@__PURE__*/ new Set([
   "sr-only",
   "visually-hidden",
   "screen-reader-text",

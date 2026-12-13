@@ -661,13 +661,14 @@ describe("content script replies", () => {
     });
   });
 
-  test("checkConfirm returns the handler result and defaults to false on error or missing handler", async () => {
-    const withHandler = subframe({ checkConfirm: async () => ({ confirmed: true }) });
-    expect(await ask(withHandler, { type: "checkConfirm" })).toEqual({ async: true, replies: [{ confirmed: true }] });
+  test("checkConfirm returns the handler result with attemptId and defaults to false on error or missing handler", async () => {
+    const withHandler = subframe({ checkConfirm: async (attemptId, postingKey) => ({ confirmed: attemptId === "a1" && postingKey === "gh:acme:42" }) });
+    expect(await ask(withHandler, { type: "checkConfirm", attemptId: "a1", postingKey: "gh:acme:42" })).toEqual({ async: true, replies: [{ confirmed: true, attemptId: "a1" }] });
     const failing = subframe({ checkConfirm: () => { throw new Error("boom"); } });
-    expect(await ask(failing, { type: "checkConfirm" })).toEqual({ async: true, replies: [{ confirmed: false }] });
+    expect(await ask(failing, { type: "checkConfirm", attemptId: "a1" })).toEqual({ async: true, replies: [{ confirmed: false, attemptId: "a1" }] });
     const missing = subframe();
-    expect(await ask(missing, { type: "checkConfirm" })).toEqual({ async: true, replies: [{ confirmed: false }] });
+    expect(await ask(missing, { type: "checkConfirm", attemptId: "a1" })).toEqual({ async: true, replies: [{ confirmed: false, attemptId: "a1" }] });
+    expect(await ask(withHandler, { type: "checkConfirm" })).toEqual({ async: false, replies: [{ error: "malformed checkConfirm message" }] });
   });
 
   test("a message that is not one of ours is answered with an error and runs nothing", async () => {

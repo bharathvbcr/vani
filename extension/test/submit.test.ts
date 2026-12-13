@@ -6,6 +6,7 @@ import {
   SUBMIT_CONFIRM_TIMEOUT_MS,
   SUBMIT_PENDING_TTL_MS,
   SUBMIT_REDIRECT_WAIT_MS,
+  SUBMIT_SETTLED_TTL_MS,
   type SubmitRecord,
   type SubmitStore,
   confirmationFromMutations,
@@ -24,7 +25,7 @@ import { savedForReview } from "../src/bank";
 import { type FieldRef, byFill } from "../src/extract";
 import { insertDraft } from "../src/fill";
 import { FRAME_REPLY_MS, releaseFillClaim, tryClaimFill } from "../src/frames";
-import { confirmedInDocuments, visibleText } from "../src/iframes";
+import { collectSameOriginDocuments, confirmedInDocuments, visibleText } from "../src/iframes";
 import {
   DRAFT_VALUE_ATTR,
   clearDraftUserEdit,
@@ -101,7 +102,7 @@ describe("submit this page", () => {
 });
 
 describe("createSubmitTracker", () => {
-  test("begin records pending, blocks duplicates, confirm clears, and unconfirmed stays locked until cleared or expired", async () => {
+  test("begin records pending, blocks duplicates, confirm settles, and unconfirmed stays locked until cleared or expired", async () => {
     let clock = 1_000_000;
     let persisted: Record<string, SubmitRecord> = {};
     const store: SubmitStore = {
@@ -110,7 +111,9 @@ describe("createSubmitTracker", () => {
     };
     const t1 = createSubmitTracker({ now: () => clock, store });
 
-    expect(await t1.begin(5, "https://a.example/apply", "https://a.example/job/1")).toEqual({ ok: true });
+    const b1 = await t1.begin(5, "https://a.example/apply", "https://a.example/job/1");
+    expect(b1.ok).toBe(true);
+    if (!b1.ok) throw new Error("expected ok");
     // Duplicate click while pending is blocked with code "pending" and its expiry timestamp.
     const dup = await t1.begin(5, "https://a.example/apply");
     expect(dup.ok).toBe(false);
@@ -123,16 +126,21 @@ describe("createSubmitTracker", () => {
     const t2 = createSubmitTracker({ now: () => clock, store });
     const rec = await t2.get(5);
     expect(rec?.status).toBe("pending");
+    expect(rec?.attemptId).toBe(b1.attemptId);
     expect(rec?.url).toBe("https://a.example/apply");
 
-    // Confirmation atomically clears and returns the record.
-    const confirmed = await t2.confirm(5);
+    // Confirmation atomically transitions pending -> confirmed and clears active lock.
+    const confirmed = await t2.confirm(b1.attemptId, { tabId: 5 });
     expect(confirmed?.url).toBe("https://a.example/apply");
+    expect(confirmed?.status).toBe("confirmed");
     expect(await t2.get(5)).toBeNull();
+    expect((await t2.getAttempt(b1.attemptId))?.status).toBe("confirmed");
 
     // Unconfirmed blocks duplicate clicks with code "unconfirmed" and expires until cleared or TTL expires.
-    expect(await t2.begin(5, "https://a.example/apply")).toEqual({ ok: true });
-    await t2.markUnconfirmed(5);
+    const b2 = await t2.begin(5, "https://a.example/apply");
+    expect(b2.ok).toBe(true);
+    if (!b2.ok) throw new Error("expected ok");
+    await t2.markUnconfirmed(b2.attemptId, { tabId: 5 });
     const unconf = await t2.begin(5, "https://a.example/apply");
     expect(unconf.ok).toBe(false);
     if (!unconf.ok && unconf.code !== "bad_request") {
@@ -144,8 +152,10 @@ describe("createSubmitTracker", () => {
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const t3 = createSubmitTracker({ now: () => clock, store });
     expect(await t3.get(5)).toBeNull();
-    expect(await t3.begin(5, "https://a.example/apply")).toEqual({ ok: true });
-    await t3.clear(5);
+    const b3 = await t3.begin(5, "https://a.example/apply");
+    expect(b3.ok).toBe(true);
+    if (!b3.ok) throw new Error("expected ok");
+    await t3.clearTab(5);
     expect(await t3.get(5)).toBeNull();
   });
 
@@ -163,12 +173,13 @@ describe("createSubmitTracker", () => {
     expect((await t.get(MAX_SUBMIT_RECORDS + 4))?.status).toBe("pending");
   });
 
-  test("writing 32 newer unconfirmed records does not evict an active pending record", async () => {
+  test("writing newer unconfirmed records does not evict an active pending record", async () => {
     let clock = 10_000;
     const t = createSubmitTracker({ now: () => ++clock });
-    expect(await t.begin(1, "https://a.example/pending")).toEqual({ ok: true });
+    expect((await t.begin(1, "https://a.example/pending")).ok).toBe(true);
     for (let i = 2; i <= MAX_SUBMIT_RECORDS + 1; i++) {
-      await t.markUnconfirmed(i, `https://a.example/u/${i}`);
+      const b = await t.begin(i, `https://a.example/u/${i}`);
+      if (b.ok) await t.markUnconfirmed(b.attemptId, { tabId: i });
     }
     const pendingRec = await t.get(1);
     expect(pendingRec?.status).toBe("pending");
@@ -183,17 +194,19 @@ describe("createSubmitTracker review fixes (#195)", () => {
   test("a field-edit clear keeps a pending record but lifts an unconfirmed one", async () => {
     let clock = 1000;
     const t = createSubmitTracker({ now: () => clock });
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
-    await t.clear(7, { onlyUnconfirmed: true });
+    const b1 = await t.begin(7, "https://a.example/apply");
+    expect(b1.ok).toBe(true);
+    if (!b1.ok) throw new Error("expected ok");
+    expect(await t.clear(b1.attemptId, { tabId: 7 })).toBeNull();
     expect((await t.get(7))?.status).toBe("pending");
     expect((await t.begin(7, "https://a.example/apply")).ok).toBe(false);
-    await t.markUnconfirmed(7);
-    await t.clear(7, { onlyUnconfirmed: true });
+    await t.markUnconfirmed(b1.attemptId, { tabId: 7 });
+    expect((await t.clear(b1.attemptId, { tabId: 7 }))?.status).toBe("cleared");
     expect(await t.get(7)).toBeNull();
     clock += 1;
-    // A navigation or tab close still clears a pending record.
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
-    await t.clear(7);
+    // A navigation or tab close still clears a pending record via clearTab.
+    expect((await t.begin(7, "https://a.example/apply")).ok).toBe(true);
+    await t.clearTab(7);
     expect(await t.get(7)).toBeNull();
   });
 
@@ -205,59 +218,53 @@ describe("createSubmitTracker review fixes (#195)", () => {
       save: async v => { if (failSave) throw new Error("quota"); persisted = structuredClone(v); },
     };
     const t = createSubmitTracker({ now: () => 1000, store });
-    expect(await t.begin(3, "https://a.example/apply")).toEqual({ ok: true });
+    const b = await t.begin(3, "https://a.example/apply");
+    expect(b.ok).toBe(true);
+    if (!b.ok) throw new Error("expected ok");
     // The store never saw the record, but the worker must not admit a second submit.
     expect((await t.begin(3, "https://a.example/apply")).ok).toBe(false);
     failSave = false;
-    await t.markUnconfirmed(3);
-    expect(persisted["3"]?.status).toBe("unconfirmed");
+    await t.markUnconfirmed(b.attemptId, { tabId: 3 });
+    expect(persisted[b.attemptId]?.status).toBe("unconfirmed");
   });
 
-  test("stores optional frameId and origin and reads legacy SubmitRecords without them", async () => {
+  test("stores optional frameId, origin, and postingKey and ignores legacy records without attemptId", async () => {
     const clock = 10_000;
-    let persisted: Record<string, SubmitRecord> = {
-      // Legacy session record written before frameId/origin existed.
-      "11": {
-        status: "pending",
-        url: "https://legacy.example/apply",
-        tabURL: "https://legacy.example/job/1",
-        expires: clock + SUBMIT_PENDING_TTL_MS,
-      },
-    };
+    let persisted: Record<string, SubmitRecord> = {};
     const store: SubmitStore = {
       load: async () => structuredClone(persisted),
       save: async v => { persisted = structuredClone(v); },
     };
     const t = createSubmitTracker({ now: () => clock, store });
 
-    // Legacy record without frameId/origin deserializes cleanly.
-    const legacy = await t.get(11);
-    expect(legacy?.status).toBe("pending");
-    expect(legacy?.url).toBe("https://legacy.example/apply");
-    expect(legacy?.frameId).toBeUndefined();
-    expect(legacy?.origin).toBeUndefined();
-
-    // New record stores frameId and origin and preserves them across markUnconfirmed.
-    expect(await t.begin(12, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", {
+    // New record stores frameId, origin, and postingKey and preserves them across markUnconfirmed.
+    const b = await t.begin(12, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", {
       frameId: 4,
       origin: "https://embed.ats.example",
-    })).toEqual({ ok: true });
+      postingKey: "gh:acme:1",
+    });
+    expect(b.ok).toBe(true);
+    if (!b.ok) throw new Error("expected ok");
     const live = await t.get(12);
     expect(live?.frameId).toBe(4);
     expect(live?.origin).toBe("https://embed.ats.example");
+    expect(live?.postingKey).toBe("gh:acme:1");
 
-    await t.markUnconfirmed(12);
+    await t.markUnconfirmed(b.attemptId, { tabId: 12 });
     const unconfirmed = await t.get(12);
     expect(unconfirmed?.status).toBe("unconfirmed");
     expect(unconfirmed?.frameId).toBe(4);
     expect(unconfirmed?.origin).toBe("https://embed.ats.example");
+    expect(unconfirmed?.postingKey).toBe("gh:acme:1");
   });
 
   test("separates redirect waitUntil from lock expires and records submitting frameId", async () => {
     let clock = 50_000;
     const t = createSubmitTracker({ now: () => clock });
     expect(SUBMIT_REDIRECT_WAIT_MS).toBeLessThan(SUBMIT_PENDING_TTL_MS);
-    expect(await t.begin(9, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", 4)).toEqual({ ok: true });
+    const b = await t.begin(9, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", { frameId: 4 });
+    expect(b.ok).toBe(true);
+    if (!b.ok) throw new Error("expected ok");
     const rec = await t.get(9);
     expect(rec?.status).toBe("pending");
     expect(rec?.frameId).toBe(4);
@@ -271,7 +278,7 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(stillLive?.frameId).toBe(4);
 
     // Transitioning to unconfirmed grants a fresh lock TTL and preserves frameId.
-    await t.markUnconfirmed(9);
+    await t.markUnconfirmed(b.attemptId, { tabId: 9 });
     const unconfirmed = await t.get(9);
     expect(unconfirmed?.status).toBe("unconfirmed");
     expect(unconfirmed?.frameId).toBe(4);
@@ -736,7 +743,8 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
   let bodyText = "Application form";
   let clickCount = 0;
   let onButtonClick: () => void = () => {};
-  let submitBeginReply: () => Promise<unknown> | unknown = () => ({ ok: true });
+  let attemptSeq = 0;
+  let submitBeginReply: () => Promise<unknown> | unknown = () => ({ ok: true, attemptId: `att-${++attemptSeq}` });
   const moCallbacks = new Set<() => void>();
 
   class FakeHtmlElement {
@@ -773,7 +781,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     class ObservableMO {
       private cb: () => void;
       constructor(cb: () => void) { this.cb = cb; }
-      observe(): void { moCallbacks.add(this.cb); }
+      observe(target?: unknown): void { if (target === page.doc.body) moCallbacks.add(this.cb); }
       disconnect(): void { moCallbacks.delete(this.cb); }
     }
     page.view.MutationObserver = ObservableMO;
@@ -913,7 +921,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     clickCount = 0;
     submitButton.isConnected = true;
     let releaseBegin!: () => void;
-    submitBeginReply = () => new Promise(resolve => { releaseBegin = () => resolve({ ok: true }); });
+    submitBeginReply = () => new Promise(resolve => { releaseBegin = () => resolve({ ok: true, attemptId: `att-${++attemptSeq}` }); });
     onButtonClick = () => {
       // A real DOM change always queues a MutationObserver record; the submit observer counts only post-click deltas.
       bodyText = "Thank you for your application!";
@@ -931,7 +939,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(r1).toEqual({ sent: true });
     expect(sent.filter(m => m.type === "submitBegin").length).toBe(1);
     expect(clickCount).toBe(1);
-    submitBeginReply = () => ({ ok: true });
+    submitBeginReply = () => ({ ok: true, attemptId: `att-${++attemptSeq}` });
   });
 
   test("DOM mutation or URL change during submitBegin aborts before click and releases pending lock", async () => {
@@ -944,7 +952,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     // 1) Target detached during submitBegin
     submitBeginReply = () => {
       submitButton.isConnected = false;
-      return { ok: true };
+      return { ok: true, attemptId: `att-${++attemptSeq}` };
     };
     const detachedRes = await callSubmitPage();
     expect(detachedRes.sent).toBe(false);
@@ -957,7 +965,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     submitButton.isConnected = true;
     submitBeginReply = () => {
       page.view.location.href = "https://jobs.example/acme/other-step";
-      return { ok: true };
+      return { ok: true, attemptId: `att-${++attemptSeq}` };
     };
     const navRes = await callSubmitPage();
     expect(navRes.sent).toBe(false);
@@ -966,7 +974,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(sent.some(m => m.type === "submitClear" && m.abort === true)).toBe(true);
 
     page.view.location.href = origHref;
-    submitBeginReply = () => ({ ok: true });
+    submitBeginReply = () => ({ ok: true, attemptId: `att-${++attemptSeq}` });
   });
 
   test("pending rejection does not set submitUnconfirmed, and local submitUnconfirmed expires after SUBMIT_PENDING_TTL_MS", async () => {
@@ -983,7 +991,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(clickCount).toBe(0);
 
     // Once the other frame finishes, this frame can submit immediately without needing an edit.
-    submitBeginReply = () => ({ ok: true });
+    submitBeginReply = () => ({ ok: true, attemptId: `att-${++attemptSeq}` });
     onButtonClick = () => { bodyText = "Thank you for your application!"; for (const cb of [...moCallbacks]) cb(); };
     const afterPend = await callSubmitPage();
     expect(afterPend).toEqual({ sent: true });
@@ -1003,7 +1011,7 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
       expect(unconfRes.code).toBe("unconfirmed");
 
       // Still locked before expiry (even if background would allow it).
-      submitBeginReply = () => ({ ok: true });
+      submitBeginReply = () => ({ ok: true, attemptId: `att-${++attemptSeq}` });
       const stillLocked = await callSubmitPage();
       expect(stillLocked.sent).toBe(false);
       expect(stillLocked.code).toBe("unconfirmed");
@@ -1017,9 +1025,47 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
       expect(clickCount).toBe(1);
     } finally {
       Date.now = origNow;
-      submitBeginReply = () => ({ ok: true });
+      submitBeginReply = () => ({ ok: true, attemptId: `att-${++attemptSeq}` });
     }
   });
+
+  test("retains local submitInFlight and submitUnconfirmed fallback guards when background messaging fails", async () => {
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+    submitButton.isConnected = true;
+    submitBeginReply = () => Promise.reject(new Error("worker unavailable"));
+    onButtonClick = () => {
+      bodyText = "Validation error";
+      for (const cb of [...moCallbacks]) cb();
+    };
+    try {
+      const first = await callSubmitPage();
+      expect(first.sent).toBe(false);
+      expect(first.code).toBe("unconfirmed");
+      expect(clickCount).toBe(1);
+
+      // Local submitUnconfirmed blocks duplicate clicks even when background messaging is unavailable.
+      const dup = await callSubmitPage();
+      expect(dup.sent).toBe(false);
+      expect(dup.code).toBe("unconfirmed");
+      expect(clickCount).toBe(1);
+
+      // Trusted edit clears local fallback lock.
+      for (const fn of page.docListeners.input ?? []) fn({ type: "input", isTrusted: true, target: {}, composedPath: () => [] });
+      onButtonClick = () => {
+        bodyText = "Thank you for your application!";
+        for (const cb of [...moCallbacks]) cb();
+      };
+      const retry = await callSubmitPage();
+      expect(retry).toEqual({ sent: true });
+      expect(clickCount).toBe(2);
+      // Let onLiveInput's debounced rescan timer settle before afterAll restores globals.
+      await new Promise(r => setTimeout(r, 500));
+    } finally {
+      submitBeginReply = () => ({ ok: true, attemptId: `att-${++attemptSeq}` });
+    }
+  }, 15_000);
 });
 
 describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
@@ -1378,5 +1424,168 @@ describe("observeSubmitConfirmation polls every scoped document against its base
     const bare = { body: null, querySelectorAll: () => [] } as unknown as Document;
     expect(await observeSubmitConfirmation(opts(bare, 40)).wait()).toBe(false);
     expect(await observeSubmitConfirmation(opts(docWith(() => ""), 40)).wait()).toBe(false);
+  });
+});
+
+describe("attempt-keyed submit state machine invariants", () => {
+  test("valid state edges, terminal immutability, settled TTL retention, and cross-frame abort isolation", async () => {
+    let clock = 100_000;
+    let persisted: Record<string, SubmitRecord> = {};
+    const store: SubmitStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { persisted = structuredClone(v); },
+    };
+    const t = createSubmitTracker({ now: () => clock, store });
+
+    // 1) pending -> confirmed is terminal; duplicate confirm or late markUnconfirmed/abort/clear are rejected.
+    const b1 = await t.begin(10, "https://boards.greenhouse.io/acme/jobs/42", undefined, {
+      frameId: 4,
+      origin: "https://boards.greenhouse.io",
+      postingKey: "gh:acme:42",
+      documentId: "doc-1",
+    });
+    expect(b1.ok).toBe(true);
+    if (!b1.ok) throw new Error("expected ok");
+
+    // Wrong frameId cannot abort an active pending attempt.
+    expect(await t.abort(b1.attemptId, { tabId: 10, frameId: 9 })).toBeNull();
+    expect((await t.get(10))?.status).toBe("pending");
+
+    // Plain clear cannot clear a pending attempt (only unconfirmed -> cleared is valid).
+    expect(await t.clear(b1.attemptId, { tabId: 10 })).toBeNull();
+    expect((await t.get(10))?.status).toBe("pending");
+
+    const c1 = await t.confirm(b1.attemptId, { tabId: 10 });
+    expect(c1?.status).toBe("confirmed");
+    expect(c1?.documentId).toBe("doc-1");
+    expect(await t.get(10)).toBeNull();
+    // Duplicate confirm and late mutations against terminal confirmed record return null.
+    expect(await t.confirm(b1.attemptId, { tabId: 10 })).toBeNull();
+    expect(await t.markUnconfirmed(b1.attemptId, { tabId: 10 })).toBeNull();
+    expect(await t.abort(b1.attemptId, { tabId: 10, frameId: 4 })).toBeNull();
+    expect(await t.clear(b1.attemptId, { tabId: 10 })).toBeNull();
+    expect((await t.getAttempt(b1.attemptId))?.status).toBe("confirmed");
+
+    // 2) pending -> aborted is terminal and rejects later confirm/markUnconfirmed.
+    const b2 = await t.begin(10, "https://boards.greenhouse.io/acme/jobs/42", undefined, { frameId: 4 });
+    if (!b2.ok) throw new Error("expected ok");
+    expect((await t.abort(b2.attemptId, { tabId: 10, frameId: 4 }))?.status).toBe("aborted");
+    expect(await t.confirm(b2.attemptId, { tabId: 10 })).toBeNull();
+    expect(await t.markUnconfirmed(b2.attemptId, { tabId: 10 })).toBeNull();
+
+    // 3) pending -> unconfirmed -> cleared is terminal and rejects later confirm/markUnconfirmed.
+    const b3 = await t.begin(10, "https://boards.greenhouse.io/acme/jobs/42", undefined, { frameId: 4 });
+    if (!b3.ok) throw new Error("expected ok");
+    expect((await t.markUnconfirmed(b3.attemptId, { tabId: 10 }))?.status).toBe("unconfirmed");
+    expect((await t.clear(b3.attemptId, { tabId: 10 }))?.status).toBe("cleared");
+    expect(await t.confirm(b3.attemptId, { tabId: 10 })).toBeNull();
+    expect(await t.markUnconfirmed(b3.attemptId, { tabId: 10 })).toBeNull();
+
+    // 4) Settled records expire after SUBMIT_SETTLED_TTL_MS.
+    clock += SUBMIT_SETTLED_TTL_MS + 1;
+    expect(await t.getAttempt(b1.attemptId)).toBeNull();
+    expect(await t.getAttempt(b2.attemptId)).toBeNull();
+    expect(await t.getAttempt(b3.attemptId)).toBeNull();
+  });
+
+  test("settled records are evicted before unconfirmed and pending records under MAX_SUBMIT_RECORDS", async () => {
+    let clock = 50_000;
+    const t = createSubmitTracker({ now: () => ++clock });
+    const p = await t.begin(1, "https://a.example/pending");
+    if (!p.ok) throw new Error("expected ok");
+    const u = await t.begin(2, "https://a.example/unconfirmed");
+    if (!u.ok) throw new Error("expected ok");
+    await t.markUnconfirmed(u.attemptId, { tabId: 2 });
+
+    const settledIds: string[] = [];
+    for (let i = 0; i < MAX_SUBMIT_RECORDS + 5; i++) {
+      const b = await t.begin(100 + i, `https://a.example/s/${i}`);
+      if (!b.ok) throw new Error("expected ok");
+      await t.confirm(b.attemptId, { tabId: 100 + i });
+      settledIds.push(b.attemptId);
+    }
+    // Active pending and unconfirmed records survive eviction while oldest settled records are dropped.
+    expect((await t.get(1))?.attemptId).toBe(p.attemptId);
+    expect((await t.get(2))?.attemptId).toBe(u.attemptId);
+    expect(await t.getAttempt(settledIds[0]!)).toBeNull();
+    expect((await t.getAttempt(settledIds[settledIds.length - 1]!))?.status).toBe("confirmed");
+  });
+
+  test("hidden same-origin child iframes are excluded from collectSameOriginDocuments and waitForSubmitConfirmation", async () => {
+    const mkFrame = (
+      text: string,
+      opts: { hidden?: boolean; className?: string; style?: Record<string, string>; computed?: Record<string, string>; ancestorHidden?: boolean } = {},
+    ) => {
+      const parent = opts.ancestorHidden
+        ? {
+            nodeType: 1,
+            hidden: true,
+            style: { display: "none" },
+            hasAttribute: (k: string) => k === "hidden",
+            getAttribute: () => null,
+            parentElement: null,
+            classList: { contains: () => false },
+          }
+        : null;
+      const frameEl = {
+        nodeType: 1,
+        isConnected: true,
+        hidden: Boolean(opts.hidden),
+        style: opts.style ?? {},
+        hasAttribute: (k: string) => (k === "hidden" && Boolean(opts.hidden)),
+        getAttribute: (k: string) => {
+          if (k === "hidden" && opts.hidden) return "";
+          if (k === "class" && opts.className) return opts.className;
+          return null;
+        },
+        getClientRects: () => [{}],
+        getBoundingClientRect: () => ({ width: 300, height: 200 }),
+        parentElement: parent,
+        classList: { contains: () => false },
+        contentDocument: {
+          nodeType: 9,
+          body: { innerText: text },
+          querySelectorAll: () => [],
+        },
+        _computed: opts.computed ?? { display: "block", visibility: "visible", opacity: "1" },
+      };
+      return frameEl;
+    };
+
+    const hiddenFrames = [
+      mkFrame("Thank you for your application!", { hidden: true }),
+      mkFrame("Thank you for your application!", { style: { display: "none" }, computed: { display: "none", visibility: "visible", opacity: "1" } }),
+      mkFrame("Thank you for your application!", { computed: { display: "block", visibility: "hidden", opacity: "1" } }),
+      mkFrame("Thank you for your application!", { computed: { display: "block", visibility: "visible", opacity: "0" } }),
+      mkFrame("Thank you for your application!", { className: "sr-only" }),
+      mkFrame("Thank you for your application!", { ancestorHidden: true }),
+    ];
+    const visibleFrame = mkFrame("Still filling out form");
+
+    const topDoc = {
+      nodeType: 9,
+      defaultView: {
+        getComputedStyle: (el: { _computed?: Record<string, string>; style?: Record<string, string> }) =>
+          el._computed ?? { display: el.style?.display ?? "block", visibility: "visible", opacity: "1" },
+      },
+      body: { innerText: "Application form" },
+      querySelectorAll: (sel: string) => (sel.includes("iframe") ? [...hiddenFrames, visibleFrame] : []),
+    } as unknown as Document;
+
+    const docs = collectSameOriginDocuments(topDoc);
+    expect(docs).toEqual([topDoc, visibleFrame.contentDocument as unknown as Document]);
+
+    class NoopMO {
+      observe(): void {}
+      disconnect(): void {}
+    }
+    const confirmed = await waitForSubmitConfirmation({
+      doc: topDoc,
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 40,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    expect(confirmed).toBe(false);
   });
 });

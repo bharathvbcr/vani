@@ -97,11 +97,11 @@ export type PageToBackground =
   /** Record a pending submit for the sender's tab before clicking Submit. */
   | { type: "submitBegin"; url?: string }
   /** Confirmation text appeared on the sender's page after an explicit submit. */
-  | { type: "submitConfirm"; url?: string }
+  | { type: "submitConfirm"; attemptId: string; url?: string }
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
-  | { type: "submitUnconfirmed" }
+  | { type: "submitUnconfirmed"; attemptId: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
-  | { type: "submitClear"; abort?: boolean };
+  | { type: "submitClear"; attemptId: string; abort?: boolean };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -158,7 +158,7 @@ export type ToContent =
   /** The owner turned Submit this page on. Fill, Draft and scan do not send it. */
   | { type: "submitPage"; armed: true }
   /** Check whether the loaded post-redirect document shows visible confirmation text. */
-  | { type: "checkConfirm" }
+  | { type: "checkConfirm"; attemptId: string; postingKey?: string }
   | { type: "capture" }
   | { type: "clearMarks" }
   /** To the top frame only: a form in a frame found a job to ask about, so show the question here. */
@@ -212,6 +212,7 @@ export function similarMessage(m: Record<string, unknown>): boolean {
 }
 const optBudget = (x: unknown) => x === undefined || validBudget(x);
 const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= MAX_ATTEMPT);
+const isAttemptId = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= 128;
 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
 export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, unknown>) => boolean } = {
@@ -259,9 +260,9 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
   submitPage: m => optBool(m.armed) && optTabId(m),
   submitBegin: () => true,
-  submitConfirm: () => true,
-  submitUnconfirmed: () => true,
-  submitClear: m => optBool(m.abort),
+  submitConfirm: m => isAttemptId(m.attemptId),
+  submitUnconfirmed: m => isAttemptId(m.attemptId),
+  submitClear: m => isAttemptId(m.attemptId) && optBool(m.abort),
 };
 
 /**
@@ -283,6 +284,8 @@ export interface SenderContext {
   tabId?: number;
   /** The sending frame (a page sender only). */
   frameId?: number;
+  /** The sending document id when the browser reports it (Chrome MV3; absent on Safari). */
+  documentId?: string;
   /** The sender's URL as the browser reports it. */
   url?: string;
   /** The sender's origin as the browser reports it, else the URL's; null when neither is an origin. */
@@ -293,7 +296,7 @@ export interface SenderContext {
   hosts: string[] | null;
 }
 
-export interface SenderLike { tab?: { id?: number; url?: string } | null; url?: string; origin?: string; frameId?: number }
+export interface SenderLike { tab?: { id?: number; url?: string } | null; url?: string; origin?: string; frameId?: number; documentId?: string }
 
 export function senderContext(sender: SenderLike, ownURL: string, named?: unknown): SenderContext {
   const ok = (o: string): boolean => o !== "" && o !== "null";
@@ -317,6 +320,7 @@ export function senderContext(sender: SenderLike, ownURL: string, named?: unknow
     kind,
     ...(tabId === undefined ? {} : { tabId }),
     ...(isPageKind(kind) && sender.frameId !== undefined ? { frameId: sender.frameId } : {}),
+    ...(isPageKind(kind) && typeof sender.documentId === "string" && sender.documentId !== "" ? { documentId: sender.documentId } : {}),
     ...(typeof sender.url === "string" ? { url: sender.url } : {}),
     origin,
     ...(typeof tabURL === "string" ? { tabURL } : {}),
@@ -328,7 +332,7 @@ export function senderContext(sender: SenderLike, ownURL: string, named?: unknow
 export const MAX_JOB_URL = 2048;
 
 /** The only page messages that may carry a `url`: the page being viewed, which the browser's sender.url misses after history.pushState. */
-export const PAGE_URL_TYPES: ReadonlySet<string> = new Set([
+export const PAGE_URL_TYPES: ReadonlySet<string> = /*@__PURE__*/ new Set([
   "appliedSignal", "jobRow", "jobKey",
   "coverGet", "resumeGet", "resumePut", "resumeUseRecent", "resumePreview",
   "submitBegin", "submitConfirm",
@@ -460,7 +464,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   noFields: () => true,
   stillFilling: () => true,
   submitPage: m => m.armed === true,
-  checkConfirm: () => true,
+  checkConfirm: m => isAttemptId(m.attemptId) && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= MAX_JOB_URL)),
   capture: () => true,
   clearMarks: () => true,
   appliedShow: () => true,
@@ -543,7 +547,7 @@ export function isScanReply(r: unknown): r is ScanReply {
 }
 
 /** Structural keys whose values are identifiers, metadata, or URLs rather than free-text page content. */
-const SANITIZE_SKIP_KEYS: ReadonlySet<string> = new Set([
+const SANITIZE_SKIP_KEYS: ReadonlySet<string> = /*@__PURE__*/ new Set([
   "id", "kind", "provider", "state", "via", "updated_at", "url", "key",
 ]);
 

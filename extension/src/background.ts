@@ -22,7 +22,7 @@ import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MA
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
-import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
+import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
 import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
@@ -35,6 +35,7 @@ import {
   type SubmitRecord,
   type SubmitStore,
   createSubmitTracker,
+  submitLockDetail,
 } from "./submit";
 import { type SessionMapBacking, createSessionMapStore } from "./sessionstore";
 import {
@@ -337,15 +338,7 @@ async function popupResumePreview(key: string | undefined, tabId: number | undef
 // worker still has them when the confirmation page loads (memory only where that API is
 // missing). Nothing is ever marked unasked.
 const OFFERS_KEY = "vani.appliedOffers";
-const offerStore: OfferStore | undefined = chrome.storage.session
-  ? {
-    load: async () => {
-      const r = (await chrome.storage.session!.get(OFFERS_KEY))[OFFERS_KEY];
-      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, StoredOffer> : {};
-    },
-    save: offers => chrome.storage.session!.set({ [OFFERS_KEY]: offers }),
-  }
-  : undefined;
+const offerStore: OfferStore | undefined = chromeSessionBacking<StoredOffer>(OFFERS_KEY);
 /** Every jobFind of this worker (the panel's row, the resume offer's key, the Submit signal) goes through one lookup per page. Exported for the tests to clear. */
 const rawFindCache = createFindCache({ native: url => native({ op: "jobFind", url }) });
 
@@ -491,32 +484,27 @@ async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise
 // Pending/unconfirmed explicit submit records per tab in chrome.storage.session so full-page
 // HTTP POST redirects and MV3 service worker restarts stay coordinated and auto-expire cleanly.
 const SUBMIT_PENDING_KEY = "vani.submitPending";
-const submitStore: SubmitStore | undefined = chrome.storage.session
-  ? {
-    load: async () => {
-      const r = (await chrome.storage.session!.get(SUBMIT_PENDING_KEY))[SUBMIT_PENDING_KEY];
-      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, SubmitRecord> : {};
-    },
-    save: records => chrome.storage.session!.set({ [SUBMIT_PENDING_KEY]: records }),
-  }
-  : undefined;
+const submitStore: SubmitStore | undefined = chromeSessionBacking<SubmitRecord>(SUBMIT_PENDING_KEY);
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
 
 interface SubmitWaiter {
+  bindAttempt(attemptId: string): void;
   onLoading(): void;
   onComplete(): void;
-  onFrameReady(): void;
+  onFrameReady(frameId?: number): void;
   onRemoved(): void;
 }
 /** Tabs currently in the middle of a top-level load (status === "loading"). */
 const tabLoading = new Set<number>();
+/** Tabs that observed a top-level navigation ("loading") during a pending submit. */
+const tabTopNavigated = new Set<number>();
 /** Active popup submitPage requests waiting for a tab's post-redirect document to finish loading. */
 const pendingSubmitWaiters = new Map<number, SubmitWaiter>();
-/** Active popup submitPage requests notified when submitConfirm confirms the tab during toFrames. */
-const pendingSubmitConfirmed = new Map<number, () => void>();
-/** Deduplicates concurrent post-redirect confirmation checks per tab (e.g. tabs.onUpdated + frameReady). */
-const inFlightConfirmChecks = new Map<number, Promise<{ sent: boolean; code?: string; detail?: string } | null>>();
+/** Active popup submitPage requests notified when submitConfirm confirms the tab's attempt during toFrames. */
+const pendingSubmitConfirmed = new Map<number, (attemptId: string) => void>();
+/** Deduplicates concurrent post-redirect confirmation checks per attemptId (never aliasing across attempts). */
+const inFlightConfirmChecks = new Map<string, Promise<{ sent: boolean; code?: string; detail?: string } | null>>();
 
 /**
  * Create the passive Mark Applied offer for a confirmed submission and ask the top frame
@@ -541,116 +529,112 @@ async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<
   return { shownInTop: false };
 }
 
-/** Check the loaded post-redirect frames for visible confirmation text and resolve pending submit state. */
-async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
-  const rec = await submitTracker.get(tabId);
+/** Return whether a `frameReady` event correlates with a pending submit attempt's navigation lifecycle. */
+function frameCorrelatesAttempt(
+  rec: SubmitRecord,
+  frameId: number,
+  origin: string | null,
+  url: string | undefined,
+  documentId: string | undefined,
+  topNavigated: boolean,
+): boolean {
+  if (rec.documentId && documentId && rec.documentId === documentId) return false;
+  return (rec.frameId !== undefined && frameId === rec.frameId)
+    || Boolean(rec.origin && origin === rec.origin)
+    || Boolean(rec.postingKey && url && postingKey(url) === rec.postingKey)
+    || (frameId === 0 && (topNavigated || rec.frameId === undefined || (url !== undefined && rec.tabURL !== undefined && url !== rec.tabURL)));
+}
+
+/** Check correlated post-redirect frames for visible confirmation text and resolve the attempt atomically. */
+async function runPostRedirectConfirm(
+  attemptId: string,
+  opts: { triggerFrameId?: number; topNavigated?: boolean } = {},
+): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+  const rec = await submitTracker.getAttempt(attemptId);
   if (!rec || rec.status !== "pending") return null;
+  const tabId = rec.tabId;
+  const checkMsg: ToContent = { type: "checkConfirm", attemptId: rec.attemptId, ...(rec.postingKey ? { postingKey: rec.postingKey } : {}) };
   const deadline = Date.now() + POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
   let confirmed = false;
   const tried = new Set<number>();
 
-  // 1. Prioritize the recorded submitting frame first so iframe confirmations resolve without waiting on other frames.
-  if (rec.frameId !== undefined) {
-    tried.add(rec.frameId);
-    const remaining = Math.max(1, deadline - Date.now());
+  const queryFrames = async (ids: number[], extra?: { frameId?: number; origin?: string }): Promise<boolean> => {
+    const todo = ids.filter(id => !tried.has(id));
+    const remaining = deadline - Date.now();
+    if (todo.length === 0 || remaining <= 0) return false;
+    for (const id of todo) tried.add(id);
     try {
-      const primary = await toFrames<{ confirmed: boolean }>(
-        { type: "checkConfirm" },
-        { registered: async () => [rec.frameId!], tabId, frameId: rec.frameId, timeoutMs: remaining },
-      );
-      confirmed = primary.answered.some(a => a.reply.confirmed === true);
-    } catch {
-      confirmed = false;
-    }
-  }
+      const r = await toFrames<{ confirmed: boolean; attemptId?: string }>(checkMsg, {
+        registered: async () => todo, tabId, ...extra, timeoutMs: remaining,
+      });
+      return r.answered.some(a => a.reply.confirmed === true && (a.reply.attemptId === undefined || a.reply.attemptId === rec.attemptId));
+    } catch { return false; }
+  };
 
-  // 2. Query any other frames matching the submitting frame's origin (captures cross-origin ATS iframe reloads
-  // with a new frameId without fanning out to unrelated frames on the page).
-  if (!confirmed && rec.origin) {
-    const remaining = deadline - Date.now();
-    if (remaining > 0) {
-      try {
-        const sameOrigin = (await frameRegistry.list(tabId, rec.origin).catch((): number[] => []))
-          .filter(id => !tried.has(id));
-        if (sameOrigin.length > 0) {
-          for (const id of sameOrigin) tried.add(id);
-          const pinned = await toFrames<{ confirmed: boolean }>(
-            { type: "checkConfirm" },
-            { registered: async () => sameOrigin, tabId, origin: rec.origin, timeoutMs: remaining },
-          );
-          confirmed = pinned.answered.some(a => a.reply.confirmed === true);
-        }
-      } catch {
-        confirmed = false;
-      }
-    }
-  }
-
-  // 3. Fall back to remaining registered frames (plus top frame 0 in case frameReady hasn't arrived yet)
-  // when a cross-origin redirect occurred or no submitting/origin-pinned frame confirmed.
+  if (rec.frameId !== undefined) confirmed = await queryFrames([rec.frameId], { frameId: rec.frameId });
   if (!confirmed) {
-    const remaining = deadline - Date.now();
-    if (remaining > 0) {
-      try {
-        const registered = await frameRegistry.list(tabId).catch((): number[] => []);
-        const others = [...new Set([...registered, 0])].filter(id => !tried.has(id));
-        if (others.length > 0) {
-          const fallback = await toFrames<{ confirmed: boolean }>(
-            { type: "checkConfirm" },
-            { registered: async () => others, tabId, timeoutMs: remaining },
-          );
-          confirmed = fallback.answered.some(a => a.reply.confirmed === true);
-        }
-      } catch {
-        confirmed = false;
+    const entries = await frameRegistry.entries(tabId).catch(() => []);
+    if (rec.origin) {
+      confirmed = await queryFrames(entries.filter(e => e.origin === rec.origin).map(e => e.frameId), { origin: rec.origin });
+    }
+    if (!confirmed) {
+      const corr: number[] = opts.triggerFrameId !== undefined ? [opts.triggerFrameId] : [];
+      if (rec.postingKey) {
+        for (const e of entries) if (e.url && postingKey(e.url) === rec.postingKey) corr.push(e.frameId);
       }
+      const topUrl = entries.find(e => e.frameId === 0)?.url;
+      if (opts.topNavigated || tabTopNavigated.has(tabId) || rec.frameId === undefined || rec.frameId === 0 || (topUrl && rec.tabURL && topUrl !== rec.tabURL)) {
+        corr.push(0);
+      }
+      confirmed = await queryFrames(corr);
     }
   }
 
+  tabTopNavigated.delete(tabId);
   if (confirmed) {
-    const done = await submitTracker.confirm(tabId);
+    const done = await submitTracker.confirm(rec.attemptId, { tabId });
     if (done) {
       const tab = await namedTab(tabId);
       await notifyAppliedAfterConfirm(tabId, [done.url, done.tabURL, tab?.url]);
+      return { sent: true };
     }
-    return { sent: true };
+    return (await submitTracker.getAttempt(rec.attemptId))?.status === "confirmed" ? { sent: true } : null;
   }
-  await submitTracker.markUnconfirmed(tabId, rec.url, rec.tabURL, rec.frameId);
-  return {
-    sent: false,
-    code: "unconfirmed",
-    detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again.",
-  };
+  const locked = await submitTracker.markUnconfirmed(rec.attemptId, { tabId, url: rec.url, tabURL: rec.tabURL, frameId: rec.frameId });
+  if (!locked) return (await submitTracker.getAttempt(rec.attemptId))?.status === "confirmed" ? { sent: true } : null;
+  return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
 }
 
-function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
-  const existing = inFlightConfirmChecks.get(tabId);
+function checkPostRedirectConfirm(
+  attemptId: string,
+  opts?: { triggerFrameId?: number; topNavigated?: boolean },
+): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+  const existing = inFlightConfirmChecks.get(attemptId);
   if (existing) return existing;
-  const p = runPostRedirectConfirm(tabId).finally(() => {
-    if (inFlightConfirmChecks.get(tabId) === p) inFlightConfirmChecks.delete(tabId);
+  const p = runPostRedirectConfirm(attemptId, opts).finally(() => {
+    if (inFlightConfirmChecks.get(attemptId) === p) inFlightConfirmChecks.delete(attemptId);
   });
-  inFlightConfirmChecks.set(tabId, p);
+  inFlightConfirmChecks.set(attemptId, p);
   return p;
 }
 
 async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string; error?: string }> {
   const existing = await submitTracker.get(tabId);
-  if (existing) {
-    return {
-      sent: false,
-      code: existing.status,
-      detail: existing.status === "pending"
-        ? "A submit is already in progress on this tab, so it will not be clicked again."
-        : "The last submit was not confirmed, so it will not be clicked again.",
-    };
+  if (existing && (existing.status === "pending" || existing.status === "unconfirmed")) {
+    return { sent: false, code: existing.status, detail: submitLockDetail(existing.status) };
   }
   // Register a waiter before fanning out so a fast redirect completing during toFrames still wakes us.
   // Require a post-submit "loading" event before "complete" marks the redirect finished.
+  let boundAttemptId: string | null = null;
   let sawLoading = false;
   let loadCompleted = false;
+  let triggerFrameId: number | undefined;
   let confirmedBySignal = false;
   let wakeWaiter: (() => void) | undefined;
   const waiter: SubmitWaiter = {
+    bindAttempt(attemptId) {
+      boundAttemptId = attemptId;
+    },
     onLoading() {
       sawLoading = true;
       loadCompleted = false;
@@ -660,7 +644,8 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
       loadCompleted = true;
       wakeWaiter?.();
     },
-    onFrameReady() {
+    onFrameReady(frameId) {
+      if (frameId !== undefined) triggerFrameId = frameId;
       loadCompleted = true;
       wakeWaiter?.();
     },
@@ -669,7 +654,8 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
       wakeWaiter?.();
     },
   };
-  const onConfirmed = (): void => {
+  const onConfirmed = (attemptId: string): void => {
+    if (boundAttemptId !== null && attemptId !== boundAttemptId) return;
     confirmedBySignal = true;
     wakeWaiter?.();
   };
@@ -683,7 +669,7 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
     const sentReply = r.answered.map(a => a.reply).find(x => x?.sent === true);
     if (sentReply || confirmedBySignal) return { sent: true };
 
-    const pending = await submitTracker.get(tabId);
+    const pending = boundAttemptId ? await submitTracker.getAttempt(boundAttemptId) : await submitTracker.get(tabId);
     if (pending?.status === "pending") {
       // The frame clicked Submit and unloaded during a full-page or iframe HTTP POST redirect.
       // Wait up to waitUntil (strictly before expires) so slow redirects still transition to unconfirmed.
@@ -697,7 +683,10 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
         });
       }
       if (confirmedBySignal) return { sent: true };
-      const post = await checkPostRedirectConfirm(tabId);
+      const post = await checkPostRedirectConfirm(pending.attemptId, {
+        triggerFrameId,
+        topNavigated: sawLoading,
+      });
       if (post) return post;
     }
 
@@ -738,75 +727,49 @@ const applied = createBroker({ native: brokerNative, store: offerStore });
 // The frames of each tab whose content script started, for the popup to ask one by one (frames.ts).
 const FRAMES_KEY = "vani.frames";
 const frameRegistry = createFrameRegistry({
-  store: chrome.storage.session
-    ? {
-      load: async () => {
-        const r = (await chrome.storage.session!.get(FRAMES_KEY))[FRAMES_KEY];
-        return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Awaited<ReturnType<FrameStore["load"]>> : {};
-      },
-      save: v => chrome.storage.session!.set({ [FRAMES_KEY]: v }),
-    }
-    : undefined,
+  store: chromeSessionBacking<Awaited<ReturnType<FrameStore["load"]>>[string]>(FRAMES_KEY),
 });
 
 // Frames whose bootContent was declined because a host was disabled; re-enabling the host injects them without a reload.
 const DEFERRED_BOOT_KEY = "vani.deferredBoot";
 interface DeferredTab { frames: Record<string, string[]>; at: number }
-function createDeferredBoot(store?: { load(): Promise<Record<string, DeferredTab>>; save(v: Record<string, DeferredTab>): Promise<void> }) {
-  let memory: Record<string, DeferredTab> = {};
-  const io = store ?? { load: async () => memory, save: async v => { memory = v; } };
-  let cache: Record<string, DeferredTab> = {};
-  let chain: Promise<unknown> = Promise.resolve();
-  const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn, fn);
-    chain = next.catch(() => undefined);
-    return next;
-  };
+function createDeferredBoot(store?: SessionMapBacking<DeferredTab>) {
   const validId = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0;
-  async function read(): Promise<Record<string, DeferredTab>> {
-    let raw: unknown;
-    try { raw = await io.load(); } catch { raw = cache; }
-    const out: Record<string, DeferredTab> = {};
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
-    for (const [k, v] of Object.entries(raw)) {
-      const e = v as Partial<DeferredTab> | null;
-      if (!e || typeof e.frames !== "object" || e.frames === null || Array.isArray(e.frames) || typeof e.at !== "number") continue;
+  const table = createSessionMapStore<DeferredTab>({
+    store,
+    maxEntries: MAX_TABS,
+    sanitize: raw => {
+      const e = raw as Partial<DeferredTab> | null;
+      if (!e || typeof e.frames !== "object" || e.frames === null || Array.isArray(e.frames) || typeof e.at !== "number") return null;
       const frames: Record<string, string[]> = {};
       for (const [f, hosts] of Object.entries(e.frames)) {
-        const fid = Number(f);
-        if (validId(fid) && Array.isArray(hosts)) {
+        if (validId(Number(f)) && Array.isArray(hosts)) {
           const clean = hosts.filter((h): h is string => typeof h === "string" && h.length > 0);
-          if (clean.length > 0) frames[String(fid)] = clean;
+          if (clean.length > 0) frames[f] = clean;
         }
       }
-      if (Object.keys(frames).length > 0) out[k] = { frames, at: e.at };
-    }
-    return out;
-  }
-  async function write(m: Record<string, DeferredTab>): Promise<void> {
-    cache = Object.fromEntries(Object.entries(m).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_TABS));
-    try { await io.save(cache); } catch { /* the in-memory copy still serves this worker */ }
-  }
+      return Object.keys(frames).length > 0 ? { frames, at: e.at } : null;
+    },
+    sortKey: e => e.at,
+  });
   return {
-    record: (tabId: number, frameId: number, hosts: readonly string[]): Promise<void> => serialize(async () => {
+    record: (tabId: number, frameId: number, hosts: readonly string[]): Promise<void> => table.withLock(async ({ read, write }) => {
       if (!validId(tabId) || !validId(frameId) || hosts.length === 0) return;
       const m = await read();
       const k = String(tabId);
-      const prev = m[k]?.frames ?? {};
-      const entries = Object.entries(prev).filter(([f]) => f !== String(frameId));
+      const entries = Object.entries(m[k]?.frames ?? {}).filter(([f]) => f !== String(frameId));
       entries.push([String(frameId), [...hosts]]);
       m[k] = { frames: Object.fromEntries(entries.slice(-MAX_FRAMES_PER_TAB)), at: Date.now() };
       await write(m);
     }),
-    forget: (tabId: number): Promise<void> => serialize(async () => {
+    forget: (tabId: number): Promise<void> => table.withLock(async ({ read, write }) => {
       if (!validId(tabId)) return;
-      const k = String(tabId);
       const m = await read();
-      if (!(k in m)) return;
-      delete m[k];
+      if (!(String(tabId) in m)) return;
+      delete m[String(tabId)];
       await write(m);
     }),
-    takeEnabled: (isDisabled: (hosts: readonly string[]) => boolean): Promise<Array<{ tabId: number; frameId: number }>> => serialize(async () => {
+    takeEnabled: (isDisabled: (hosts: readonly string[]) => boolean): Promise<Array<{ tabId: number; frameId: number }>> => table.withLock(async ({ read, write }) => {
       const m = await read();
       const ready: Array<{ tabId: number; frameId: number }> = [];
       let changed = false;
@@ -815,12 +778,10 @@ function createDeferredBoot(store?: { load(): Promise<Record<string, DeferredTab
         if (!validId(tabId)) continue;
         for (const [fk, hosts] of Object.entries(tab.frames)) {
           const frameId = Number(fk);
-          if (!validId(frameId)) continue;
-          if (!isDisabled(hosts)) {
-            ready.push({ tabId, frameId });
-            delete tab.frames[fk];
-            changed = true;
-          }
+          if (!validId(frameId) || isDisabled(hosts)) continue;
+          ready.push({ tabId, frameId });
+          delete tab.frames[fk];
+          changed = true;
         }
         if (Object.keys(tab.frames).length === 0) delete m[tk];
       }
@@ -829,17 +790,7 @@ function createDeferredBoot(store?: { load(): Promise<Record<string, DeferredTab
     }),
   };
 }
-const deferredBoot = createDeferredBoot(
-  chrome.storage.session
-    ? {
-      load: async () => {
-        const r = (await chrome.storage.session!.get(DEFERRED_BOOT_KEY))[DEFERRED_BOOT_KEY];
-        return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, DeferredTab> : {};
-      },
-      save: v => chrome.storage.session!.set({ [DEFERRED_BOOT_KEY]: v }),
-    }
-    : undefined,
-);
+const deferredBoot = createDeferredBoot(chromeSessionBacking<DeferredTab>(DEFERRED_BOOT_KEY));
 
 /** Send to every frame of the active tab that runs Vani: the keyboard shortcut here, and the live check (test/live-bg.ts). */
 export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanOut<T>> {
@@ -1097,10 +1048,11 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // Clear an unconfirmed submit lock when the applicant navigates to a different posting.
   if (typeof info.url === "string" && info.url !== "") {
-    const nextKey = pageKey(info.url);
+    const nextKey = postingKey(info.url) ?? pageKey(info.url);
     void submitTracker.get(tabId).then(rec => {
-      if (rec && rec.status === "unconfirmed" && nextKey !== pageKey(rec.tabURL ?? rec.url)) {
-        return submitTracker.clear(tabId);
+      const recKey = rec ? (rec.postingKey ?? postingKey(rec.tabURL ?? rec.url) ?? pageKey(rec.tabURL ?? rec.url)) : null;
+      if (rec && rec.status === "unconfirmed" && nextKey !== recKey) {
+        return submitTracker.clear(rec.attemptId, { tabId });
       }
       return undefined;
     }, () => undefined);
@@ -1110,6 +1062,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === "loading") {
     clearFillGate(tabId);
     tabLoading.add(tabId);
+    tabTopNavigated.add(tabId);
     void frameRegistry.forget(tabId);
     void deferredBoot.forget(tabId);
     noFieldsTabs.delete(tabId);
@@ -1124,7 +1077,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     } else {
       // If the popup closed or the MV3 service worker restarted during a redirect, still check the landed page.
       void submitTracker.get(tabId).then(rec => {
-        if (rec?.status === "pending") return checkPostRedirectConfirm(tabId);
+        if (rec?.status === "pending") return checkPostRedirectConfirm(rec.attemptId, { topNavigated: true });
         return undefined;
       }, () => undefined);
     }
@@ -1133,13 +1086,14 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 chrome.tabs.onRemoved.addListener(tabId => {
   clearFillGate(tabId);
   tabLoading.delete(tabId);
+  tabTopNavigated.delete(tabId);
   const waiter = pendingSubmitWaiters.get(tabId);
   if (waiter) { pendingSubmitWaiters.delete(tabId); waiter.onRemoved(); }
   noFieldsTabs.delete(tabId);
   void applied.dismiss(tabId);
   void frameRegistry.forget(tabId);
   void deferredBoot.forget(tabId);
-  void submitTracker.clear(tabId);
+  void submitTracker.clearTab(tabId);
   void clearTabJobContext(tabId);
 });
 
@@ -1483,15 +1437,17 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       settleFillFrame(ctx.tabId, ctx.frameId);
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
-      // If a submit is pending on this tab (e.g. an embedded ATS iframe reloaded inside a static host page),
-      // wake an active waiter or check confirmation directly (e.g. after popup close or MV3 worker restart).
+      // Only wake an active waiter or trigger a post-redirect check when this frame correlates with the pending attempt.
       const pending = await submitTracker.get(ctx.tabId);
-      if (pending?.status === "pending") {
+      if (pending?.status === "pending" && frameCorrelatesAttempt(pending, ctx.frameId, ctx.origin, ctx.url, ctx.documentId, tabTopNavigated.has(ctx.tabId))) {
         const waiter = pendingSubmitWaiters.get(ctx.tabId);
         if (waiter) {
-          waiter.onFrameReady();
+          waiter.onFrameReady(ctx.frameId);
         } else {
-          void checkPostRedirectConfirm(ctx.tabId).catch(() => undefined);
+          void checkPostRedirectConfirm(pending.attemptId, {
+            triggerFrameId: ctx.frameId,
+            topNavigated: tabTopNavigated.has(ctx.tabId) || ctx.frameId === 0,
+          }).catch(() => undefined);
         }
       }
       return { ok: true };
@@ -1638,25 +1594,38 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "submitBegin": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return { ok: false, code: "bad_request", detail: url.error };
-      return submitTracker.begin(ctx.tabId, url, ctx.tabURL, {
+      const res = await submitTracker.begin(ctx.tabId, url, ctx.tabURL, {
         frameId: ctx.frameId,
         origin: ctx.origin ?? undefined,
+        postingKey: postingKey(url) ?? (ctx.tabURL ? postingKey(ctx.tabURL) : null) ?? undefined,
+        documentId: ctx.documentId,
       });
+      if (res.ok && ctx.tabId !== undefined) {
+        tabTopNavigated.delete(ctx.tabId);
+        pendingSubmitWaiters.get(ctx.tabId)?.bindAttempt(res.attemptId);
+      }
+      return res;
     }
     case "submitConfirm": {
       const url = pageURL(ctx, msg);
-      const rec = await submitTracker.confirm(ctx.tabId);
-      if (ctx.tabId !== undefined) pendingSubmitConfirmed.get(ctx.tabId)?.();
-      void notifyAppliedAfterConfirm(ctx.tabId, [url, ctx.tabURL, rec?.url, rec?.tabURL]).catch(() => undefined);
+      const rec = await submitTracker.confirm(msg.attemptId, { tabId: ctx.tabId });
+      if (rec) {
+        if (ctx.tabId !== undefined) pendingSubmitConfirmed.get(ctx.tabId)?.(rec.attemptId);
+        void notifyAppliedAfterConfirm(ctx.tabId, [url, ctx.tabURL, rec.url, rec.tabURL]).catch(() => undefined);
+      }
       return { ok: true };
     }
     case "submitUnconfirmed": {
-      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL, ctx.frameId);
+      await submitTracker.markUnconfirmed(msg.attemptId, { tabId: ctx.tabId, url: ctx.url, tabURL: ctx.tabURL, frameId: ctx.frameId });
       return { ok: true };
     }
     case "submitClear": {
-      // A field edit lifts an unconfirmed lock only; a pre-click abort from the submitting frame lifts its pending lock.
-      await submitTracker.clear(ctx.tabId, msg.abort === true ? undefined : { onlyUnconfirmed: true });
+      // A field edit lifts an unconfirmed lock only; a pre-click abort only aborts a pending attempt owned by this frame.
+      if (msg.abort === true) {
+        await submitTracker.abort(msg.attemptId, { tabId: ctx.tabId, frameId: ctx.frameId });
+      } else {
+        await submitTracker.clear(msg.attemptId, { tabId: ctx.tabId });
+      }
       return { ok: true };
     }
     case "attachResume": {

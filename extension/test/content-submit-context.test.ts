@@ -51,7 +51,7 @@ beforeAll(async () => {
             formNote: "Requires security clearance.",
           });
         }
-        if (msg.type === "submitBegin") return Promise.resolve({ ok: true });
+        if (msg.type === "submitBegin") return Promise.resolve({ ok: true, attemptId: "att-ctx" });
         if (msg.type === "submitConfirm") return Promise.resolve({ ok: true });
         if (msg.type === "coverGet") {
           return Promise.resolve({
@@ -106,13 +106,13 @@ describe("decoupled repeatApply and formNote on /apply and iframes", () => {
     };
     doc.body = body;
     try {
-      const p = sendToContent<{ confirmed: boolean }>({ type: "checkConfirm" });
+      const p = sendToContent<{ confirmed: boolean; attemptId?: string }>({ type: "checkConfirm", attemptId: "att-1" });
       setTimeout(() => {
         body.innerText = "Thank you for your application! We have received your application.";
         notify?.();
       }, 20);
       const res = await p;
-      expect(res).toEqual({ confirmed: true });
+      expect(res).toEqual({ confirmed: true, attemptId: "att-1" });
     } finally {
       doc.body = prevBody;
       g.MutationObserver = prevMO;
@@ -134,8 +134,8 @@ describe("decoupled repeatApply and formNote on /apply and iframes", () => {
     doc.body = { innerText: "Careers portal frame" };
     doc.querySelectorAll = (sel: string) => (sel.includes("iframe") ? [{ contentDocument: childDoc }] : []);
     try {
-      const res = await sendToContent<{ confirmed: boolean }>({ type: "checkConfirm" });
-      expect(res).toEqual({ confirmed: true });
+      const res = await sendToContent<{ confirmed: boolean; attemptId?: string }>({ type: "checkConfirm", attemptId: "att-2" });
+      expect(res).toEqual({ confirmed: true, attemptId: "att-2" });
     } finally {
       doc.body = prevBody;
       doc.querySelectorAll = prevQsa;

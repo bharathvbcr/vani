@@ -318,6 +318,8 @@ export interface FrameRegistry {
   list(tabId: number, origin?: string): Promise<number[]>;
   /** Page URLs recorded for this tab's frames, in frame order. Empty when none were recorded. */
   pages(tabId: number): Promise<string[]>;
+  /** Recorded frame metadata (frameId, origin, url) for this tab, in frame order. */
+  entries(tabId: number): Promise<Array<{ frameId: number; origin?: string; url?: string }>>;
   forget(tabId: number): Promise<void>;
 }
 
@@ -383,15 +385,13 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
     },
     pages: async tabId => {
       const k = slot(tabId);
-      if (k === null) return [];
-      const e = await table.get(k);
-      if (!e) return [];
-      const out: string[] = [];
-      for (const f of e.frames) {
-        const u = e.urls?.[String(f)];
-        if (typeof u === "string") out.push(u);
-      }
-      return out;
+      const e = k === null ? null : await table.get(k);
+      return e ? e.frames.flatMap(f => (typeof e.urls?.[String(f)] === "string" ? [e.urls[String(f)]!] : [])) : [];
+    },
+    entries: async tabId => {
+      const k = slot(tabId);
+      const e = k === null ? null : await table.get(k);
+      return e ? e.frames.map(f => ({ frameId: f, ...(e.origins?.[String(f)] ? { origin: e.origins[String(f)] } : {}), ...(e.urls?.[String(f)] ? { url: e.urls[String(f)] } : {}) })) : [];
     },
     forget: tabId => table.withLock(async ({ read, write }) => {
       const k = slot(tabId);
@@ -430,7 +430,7 @@ export interface ContentHandlers {
   /** Say in this frame's panel that the tab-wide fill found no form field anywhere, and report it once. Only the top frame is asked. */
   noFields?(): void;
   submitPage?(): Promise<unknown> | unknown;
-  checkConfirm?(): Promise<{ confirmed: boolean }> | { confirmed: boolean };
+  checkConfirm?(attemptId: string, postingKey?: string): Promise<{ confirmed: boolean; attemptId?: string }> | { confirmed: boolean; attemptId?: string };
   capture(): Promise<CaptureReply>;
   clearMarks?(): void | Promise<void>;
   /** Show a pending Applied question; only the top frame has one (null in a sub-frame). */
@@ -544,8 +544,8 @@ export function contentListener(h: ContentHandlers): Listener {
       return true;
     }
     if (msg.type === "checkConfirm") {
-      void Promise.resolve().then(() => h.checkConfirm?.() ?? { confirmed: false })
-        .then(sendResponse, () => sendResponse({ confirmed: false }));
+      void Promise.resolve().then(() => h.checkConfirm?.(msg.attemptId, msg.postingKey))
+        .then(r => sendResponse({ confirmed: !!r?.confirmed, attemptId: msg.attemptId }), () => sendResponse({ confirmed: false, attemptId: msg.attemptId }));
       return true;
     }
     if (msg.type === "fill") {

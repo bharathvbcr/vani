@@ -1,24 +1,28 @@
 // Submit this page is a separate action from Fill. It is off until the owner
 // turns it on, and it clicks at most one final-submit control. It does not
 // type a password, a captcha, or an agreement.
-import { isFinalSubmit } from "./applied";
+import { isFinalSubmit, postingKey as normalizePostingKey } from "./applied";
 import { createSessionMapStore } from "./sessionstore";
-import { collectSameOriginDocuments, visibleText } from "./iframes";
+import { collectSameOriginDocuments, isFrameHidden, visibleText } from "./iframes";
 
 /** How long runTabSubmit waits for a post-redirect load before checking confirmation. Strictly shorter than SUBMIT_PENDING_TTL_MS. */
 export const SUBMIT_REDIRECT_WAIT_MS = 10_000;
 /** How long a pending or unconfirmed submit record stays live before expiring automatically. */
 export const SUBMIT_PENDING_TTL_MS = 15_000;
-/** Bounded number of tabs kept in the submit tracker's session table. */
-export const MAX_SUBMIT_RECORDS = 32;
+/** How long settled terminal records (confirmed/aborted/cleared) are retained for idempotent late-message handling. */
+export const SUBMIT_SETTLED_TTL_MS = 30_000;
+/** Bounded total number of attempt records kept in the submit tracker's session table. */
+export const MAX_SUBMIT_RECORDS = 64;
 /** How long submitThisPage waits on the same document for async XHR confirmation text. */
 export const CONFIRM_WAIT_MS = 4_000;
 /** How long checkConfirm waits on a post-redirect document for client-rendered confirmation text. */
 export const POST_REDIRECT_CONFIRM_WAIT_MS = 2_500;
 
-export type SubmitStatus = "pending" | "unconfirmed";
+export type SubmitStatus = "pending" | "confirmed" | "unconfirmed" | "aborted" | "cleared";
 
 export interface SubmitRecord {
+  attemptId: string;
+  tabId: number;
   status: SubmitStatus;
   /** The frame or page URL where the submit click was initiated. */
   url: string;
@@ -28,9 +32,13 @@ export interface SubmitRecord {
   frameId?: number;
   /** The submitting frame's origin, if known. */
   origin?: string;
+  /** Normalized posting key for the submitted application, if known. */
+  postingKey?: string;
+  /** Chrome MV3 documentId of the submitting frame, if available (absent on Safari). */
+  documentId?: string;
   /** Epoch ms when the redirect wait window ends (strictly before `expires` so slow redirects still transition to `unconfirmed`). */
   waitUntil?: number;
-  /** Epoch ms when this record expires so a restarted MV3 worker never leaves a tab locked. */
+  /** Epoch ms when this record expires so a restarted MV3 worker never leaves a tab locked or bloats storage. */
   expires: number;
 }
 
@@ -43,151 +51,197 @@ export interface SubmitTrackerDeps {
   now?(): number;
   ttlMs?: number;
   waitMs?: number;
+  settledTtlMs?: number;
+  id?(): string;
   store?: SubmitStore;
 }
 
 export type SubmitBeginReply =
-  | { ok: true }
-  | { ok: false; code: "pending" | "unconfirmed"; detail: string; expires: number }
+  | { ok: true; attemptId: string }
+  | { ok: false; code: "pending" | "unconfirmed"; detail: string; expires: number; attemptId: string }
   | { ok: false; code: "bad_request"; detail: string };
 
 export interface SubmitBeginMeta {
   frameId?: number;
   origin?: string;
+  postingKey?: string;
+  documentId?: string;
 }
 
 export interface SubmitTracker {
-  /** Record a pending submit for `tabId` before clicking the submit control; refuses duplicate clicks while live. */
+  /** Record a pending submit attempt for `tabId` before clicking the submit control; refuses duplicate clicks while an active attempt is live. */
   begin(tabId: number | undefined, url: string, tabURL?: string, meta?: SubmitBeginMeta | number): Promise<SubmitBeginReply>;
-  /** Current live record for `tabId`, or null when absent or expired. */
+  /** Current active (pending or unconfirmed) record for `tabId`, or null when absent, settled, or expired. */
   get(tabId: number | undefined): Promise<SubmitRecord | null>;
-  /** Transition the tab's record to unconfirmed with a bounded TTL so duplicate clicks remain blocked until cleared or expired. */
-  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string, frameId?: number): Promise<void>;
-  /** Atomically clear and return the tab's live record once confirmation is detected. */
-  confirm(tabId: number | undefined): Promise<SubmitRecord | null>;
-  /** Clear any record for `tabId` (navigated to another posting, or closed the tab). With `onlyUnconfirmed`
-   *  (a field edit), a pending record is kept: an edit in one frame must not lift another frame's in-flight lock. */
-  clear(tabId: number | undefined, opts?: { onlyUnconfirmed?: boolean }): Promise<void>;
+  /** Look up any live or retained terminal record by `attemptId`, or null when absent or expired. */
+  getAttempt(attemptId: string | undefined): Promise<SubmitRecord | null>;
+  /** Transition `pending -> unconfirmed` for `attemptId`. Rejects terminal, missing, or wrong-tab records without mutating them. */
+  markUnconfirmed(attemptId: string | undefined, opts?: { tabId?: number; url?: string; tabURL?: string; frameId?: number }): Promise<SubmitRecord | null>;
+  /** Transition `pending -> confirmed` for `attemptId`. Returns the confirmed record only on the winning transition; null on idempotent retries or invalid states. */
+  confirm(attemptId: string | undefined, opts?: { tabId?: number }): Promise<SubmitRecord | null>;
+  /** Transition `pending -> aborted` for `attemptId`. Enforces tabId and frameId ownership so another frame cannot abort an active pending attempt. */
+  abort(attemptId: string | undefined, opts?: { tabId?: number; frameId?: number }): Promise<SubmitRecord | null>;
+  /** Transition `unconfirmed -> cleared` for `attemptId`. Rejects pending or terminal records. */
+  clear(attemptId: string | undefined, opts?: { tabId?: number }): Promise<SubmitRecord | null>;
+  /** Tab-level cleanup on navigation away or tab close: transitions unconfirmed -> cleared, and (unless onlyUnconfirmed) pending -> aborted. */
+  clearTab(tabId: number | undefined, opts?: { onlyUnconfirmed?: boolean }): Promise<void>;
 }
 
+export const submitLockDetail = (s: "pending" | "unconfirmed"): string =>
+  s === "pending"
+    ? "A submit is already in progress on this tab, so it will not be clicked again."
+    : "The last submit was not confirmed, so it will not be clicked again.";
+
+const STATUS_RANK: Record<string, number> = { pending: 2, unconfirmed: 1, confirmed: 0, aborted: 0, cleared: 0 };
+const isActiveStatus = (s: SubmitStatus): s is "pending" | "unconfirmed" => (STATUS_RANK[s] ?? 0) > 0;
+
 /**
- * Per-tab pending/unconfirmed submit state, modeled on applied.ts createBroker().
+ * Attempt-keyed multi-record submit state machine with a per-tab active pointer.
  * Backed by chrome.storage.session when available so full-page redirects and service worker restarts
- * preserve the lock while always expiring cleanly after `ttlMs`.
+ * preserve active locks and short-lived terminal history while staying strictly bounded.
  */
 export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   const now = d.now ?? Date.now;
   const ttlMs = d.ttlMs ?? SUBMIT_PENDING_TTL_MS;
+  const settledTtlMs = d.settledTtlMs ?? SUBMIT_SETTLED_TTL_MS;
   const waitMs = d.waitMs !== undefined
     ? Math.max(0, Math.min(d.waitMs, ttlMs))
     : Math.min(SUBMIT_REDIRECT_WAIT_MS, Math.floor((ttlMs * 2) / 3));
+  let seq = 0;
+  const genId = d.id ?? (() => `${now().toString(36)}-${(++seq).toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+  const activeByTab = new Map<number, string>();
+
   const table = createSessionMapStore<SubmitRecord>({
     store: d.store,
     maxEntries: MAX_SUBMIT_RECORDS,
     sanitize: raw => {
       const e = raw as Partial<SubmitRecord> | null;
-      if (
-        e &&
-        (e.status === "pending" || e.status === "unconfirmed") &&
-        typeof e.url === "string" &&
-        typeof e.expires === "number" &&
-        e.expires > now()
-      ) {
-        return e as SubmitRecord;
-      }
-      return null;
+      return e && typeof e.attemptId === "string" && e.attemptId.length > 0
+        && typeof e.tabId === "number" && Number.isInteger(e.tabId) && e.tabId >= 0
+        && typeof e.status === "string" && Object.hasOwn(STATUS_RANK, e.status)
+        && typeof e.url === "string" && typeof e.expires === "number" && e.expires > now()
+        ? e as SubmitRecord
+        : null;
     },
     sortKey: e => e.expires,
-    // At the cap a pending record (a click in flight) outranks an unconfirmed one (#334).
-    rank: e => (e.status === "pending" ? 1 : 0),
+    // Pending outranks unconfirmed, and both outrank settled terminal history at the storage cap.
+    rank: e => STATUS_RANK[e.status] ?? 0,
   });
 
-  const slot = (tabId: number | undefined): string | null =>
-    tabId === undefined || !Number.isInteger(tabId) || tabId < 0 ? null : String(tabId);
-  const validFrameId = (frameId: number | undefined): number | undefined =>
-    frameId !== undefined && Number.isInteger(frameId) && frameId >= 0 ? frameId : undefined;
+  const validTab = (id: number | undefined): number | null =>
+    id !== undefined && Number.isInteger(id) && id >= 0 ? id : null;
+  const validFrameId = (id: number | undefined): number | undefined =>
+    id !== undefined && Number.isInteger(id) && id >= 0 ? id : undefined;
+
+  const findActive = (m: Record<string, SubmitRecord>, tabId: number): SubmitRecord | null => {
+    const ptr = activeByTab.get(tabId);
+    const hit = ptr ? m[ptr] : undefined;
+    if (hit && hit.tabId === tabId && isActiveStatus(hit.status)) return hit;
+    for (const r of Object.values(m)) {
+      if (r.tabId === tabId && isActiveStatus(r.status)) {
+        activeByTab.set(tabId, r.attemptId);
+        return r;
+      }
+    }
+    activeByTab.delete(tabId);
+    return null;
+  };
+
+  const settle = (m: Record<string, SubmitRecord>, rec: SubmitRecord, status: "confirmed" | "aborted" | "cleared"): SubmitRecord => {
+    const next: SubmitRecord = { ...rec, status, expires: now() + settledTtlMs };
+    delete next.waitUntil;
+    m[rec.attemptId] = next;
+    if (activeByTab.get(rec.tabId) === rec.attemptId) activeByTab.delete(rec.tabId);
+    return next;
+  };
+
+  const transition = (
+    aid: string | undefined,
+    expected: "pending" | "unconfirmed",
+    opts: { tabId?: number; frameId?: number } | undefined,
+    apply: (m: Record<string, SubmitRecord>, prev: SubmitRecord) => SubmitRecord,
+  ): Promise<SubmitRecord | null> => {
+    if (!aid) return Promise.resolve(null);
+    return table.withLock(async ({ read, write }) => {
+      const m = await read();
+      const prev = m[aid];
+      if (!prev || prev.status !== expected) return null;
+      if (opts?.tabId !== undefined && prev.tabId !== opts.tabId) return null;
+      if (opts?.frameId !== undefined && prev.frameId !== undefined && prev.frameId !== opts.frameId) return null;
+      const next = apply(m, prev);
+      await write(m);
+      return next;
+    });
+  };
 
   return {
     async begin(tabId, url, tabURL, meta) {
-      const k = slot(tabId);
-      if (k === null) return { ok: false, code: "bad_request", detail: "No tab for submit." };
-      const rawFrameId = typeof meta === "number" ? meta : meta?.frameId;
-      const fid = validFrameId(rawFrameId);
-      const origin = typeof meta === "object" && meta !== null && typeof meta.origin === "string" && meta.origin.length > 0
-        ? meta.origin
-        : undefined;
+      const tid = validTab(tabId);
+      if (tid === null) return { ok: false, code: "bad_request", detail: "No tab for submit." };
+      const obj = typeof meta === "object" && meta !== null ? meta : undefined;
+      const fid = validFrameId(typeof meta === "number" ? meta : obj?.frameId);
+      const origin = obj?.origin || undefined;
+      const pKey = (obj?.postingKey || normalizePostingKey(url) || (tabURL ? normalizePostingKey(tabURL) : null)) ?? undefined;
+      const documentId = obj?.documentId || undefined;
       return table.withLock(async ({ read, write }) => {
         const m = await read();
-        const existing = m[k];
+        const existing = findActive(m, tid);
         if (existing) {
-          return {
-            ok: false as const,
-            code: existing.status,
-            expires: existing.expires,
-            detail: existing.status === "pending"
-              ? "A submit is already in progress on this tab, so it will not be clicked again."
-              : "The last submit was not confirmed, so it will not be clicked again.",
-          };
+          const code = existing.status as "pending" | "unconfirmed";
+          return { ok: false as const, code, expires: existing.expires, attemptId: existing.attemptId, detail: submitLockDetail(code) };
         }
         const t = now();
-        m[k] = {
+        const attemptId = genId();
+        m[attemptId] = {
+          attemptId,
+          tabId: tid,
           status: "pending",
           url,
           ...(tabURL ? { tabURL } : {}),
           ...(fid !== undefined ? { frameId: fid } : {}),
           ...(origin ? { origin } : {}),
+          ...(pKey ? { postingKey: pKey } : {}),
+          ...(documentId ? { documentId } : {}),
           waitUntil: t + waitMs,
           expires: t + ttlMs,
         };
+        activeByTab.set(tid, attemptId);
         await write(m);
-        return { ok: true as const };
+        return { ok: true as const, attemptId };
       });
     },
     async get(tabId) {
-      const k = slot(tabId);
-      if (k === null) return null;
-      return table.get(k);
+      const tid = validTab(tabId);
+      return tid === null ? null : table.withLock(async ({ read }) => findActive(await read(), tid));
     },
-    async markUnconfirmed(tabId, url, tabURL, frameId) {
-      const k = slot(tabId);
-      if (k === null) return;
+    getAttempt: aid => (aid ? table.get(aid) : Promise.resolve(null)),
+    markUnconfirmed: (aid, opts) => transition(aid, "pending", opts ? { tabId: opts.tabId } : undefined, (m, prev) => {
+      const fid = validFrameId(opts?.frameId) ?? validFrameId(prev.frameId);
+      const next: SubmitRecord = {
+        ...prev,
+        status: "unconfirmed",
+        url: opts?.url ?? prev.url,
+        ...(opts?.tabURL ? { tabURL: opts.tabURL } : {}),
+        ...(fid !== undefined ? { frameId: fid } : {}),
+        expires: now() + ttlMs,
+      };
+      delete next.waitUntil;
+      m[prev.attemptId] = next;
+      activeByTab.set(prev.tabId, prev.attemptId);
+      return next;
+    }),
+    confirm: (aid, opts) => transition(aid, "pending", opts, (m, prev) => settle(m, prev, "confirmed")),
+    abort: (aid, opts) => transition(aid, "pending", opts, (m, prev) => settle(m, prev, "aborted")),
+    clear: (aid, opts) => transition(aid, "unconfirmed", opts, (m, prev) => settle(m, prev, "cleared")),
+    async clearTab(tabId, opts) {
+      const tid = validTab(tabId);
+      if (tid === null) return;
       await table.withLock(async ({ read, write }) => {
         const m = await read();
-        const prev = m[k];
-        const fid = validFrameId(frameId) ?? validFrameId(prev?.frameId);
-        m[k] = {
-          status: "unconfirmed",
-          url: url ?? prev?.url ?? "",
-          ...(tabURL ?? prev?.tabURL ? { tabURL: tabURL ?? prev?.tabURL } : {}),
-          ...(fid !== undefined ? { frameId: fid } : {}),
-          ...(prev?.origin ? { origin: prev.origin } : {}),
-          expires: now() + ttlMs,
-        };
+        const prev = findActive(m, tid);
+        if (!prev || (opts?.onlyUnconfirmed && prev.status === "pending")) return;
+        settle(m, prev, prev.status === "unconfirmed" ? "cleared" : "aborted");
         await write(m);
-      });
-    },
-    async confirm(tabId) {
-      const k = slot(tabId);
-      if (k === null) return null;
-      return table.withLock(async ({ read, write }) => {
-        const m = await read();
-        const prev = m[k] ?? null;
-        if (prev) {
-          delete m[k];
-          await write(m);
-        }
-        return prev;
-      });
-    },
-    async clear(tabId, opts) {
-      const k = slot(tabId);
-      if (k === null) return;
-      await table.withLock(async ({ read, write }) => {
-        const m = await read();
-        if (k in m && !(opts?.onlyUnconfirmed && m[k]!.status === "pending")) {
-          delete m[k];
-          await write(m);
-        }
       });
     },
   };
@@ -286,7 +340,7 @@ export function decideSubmit(g: SubmitGate): SubmitDecision {
 export const SUBMIT_CONFIRM_TIMEOUT_MS = 8_000;
 const SUBMIT_CONFIRM_POLL_MS = 200;
 const CONFIRM_ATTR_FILTER = ["hidden", "aria-hidden", "style", "class", "role", "aria-live"];
-const CONFIRM_ATTR_SET = new Set(CONFIRM_ATTR_FILTER);
+const CONFIRM_ATTR_SET = /*@__PURE__*/ new Set(CONFIRM_ATTR_FILTER);
 const MAX_RENDERED_NODES = 10_000;
 /** The confirmation phrases looksConfirmed matches; renderedConfirmationPhrases counts the same ones. */
 const CONFIRMED_SOURCE = "thank you for (?:your |the )?application|application (?:has been |was )?(?:submitted|received)|we(?:'ve| have) received your application|your application (?:has been |was )?submitted";
@@ -318,26 +372,23 @@ export function looksConfirmedUrl(href: string): boolean {
   }
 }
 
+const hiddenStyle = (s: { display?: string; visibility?: string } | null | undefined): boolean =>
+  !!s && (s.display === "none" || s.visibility === "hidden" || s.visibility === "collapse");
+
 /** Whether an element and its ancestors are rendered: not a non-rendered tag, no hidden/aria-hidden, no display:none or visibility:hidden. */
 function rendered(el: Element): boolean {
   const view = el.ownerDocument?.defaultView;
   for (let n: Element | null = el; n; n = n.parentElement ?? null) {
     const tag = typeof n.tagName === "string" ? n.tagName.toUpperCase() : "";
     if (tag === "TEMPLATE" || tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return false;
-    if (typeof n.hasAttribute === "function" && n.hasAttribute("hidden")) return false;
-    if (typeof n.getAttribute === "function" && n.getAttribute("aria-hidden") === "true") return false;
+    if (n.hasAttribute?.("hidden") || n.getAttribute?.("aria-hidden") === "true") return false;
     const cs = view?.getComputedStyle?.(n);
-    if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) return false;
-    if (!cs) {
-      const inlineStyle = (n as HTMLElement).style;
-      if (inlineStyle && (inlineStyle.display === "none" || inlineStyle.visibility === "hidden" || inlineStyle.visibility === "collapse")) {
+    if (cs) {
+      if (hiddenStyle(cs)) return false;
+    } else {
+      const inline = (n as HTMLElement).style;
+      if (inline ? hiddenStyle(inline) : /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b/i.test(n.getAttribute?.("style") ?? "")) {
         return false;
-      }
-      if (!inlineStyle && typeof n.getAttribute === "function") {
-        const styleAttr = n.getAttribute("style");
-        if (styleAttr && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b/i.test(styleAttr)) {
-          return false;
-        }
       }
     }
   }
@@ -418,7 +469,7 @@ export function confirmationFromMutations(records: readonly MutationRecord[]): b
   return false;
 }
 
-const CONFIRMED_COUNT_RE = new RegExp(CONFIRMED_SOURCE, "gi");
+const CONFIRMED_COUNT_RE = /*@__PURE__*/ new RegExp(CONFIRMED_SOURCE, "gi");
 
 /**
  * The confirmation phrases the document's rendered body text shows, by phrase (lowercased, whitespace folded) with how many
@@ -448,6 +499,38 @@ export function hasConfirmationInDom(doc: Document): boolean {
     }
   }
   return false;
+}
+
+const CONFIRM_OBS_OPTS: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  characterData: true,
+  attributes: true,
+  attributeFilter: CONFIRM_ATTR_FILTER,
+};
+
+function resolveMO(
+  explicit: typeof MutationObserver | undefined,
+  win: Window | undefined,
+  doc?: Document,
+): typeof MutationObserver | undefined {
+  return explicit
+    ?? (doc?.defaultView as { MutationObserver?: typeof MutationObserver } | null | undefined)?.MutationObserver
+    ?? (win as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
+    ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
+}
+
+function watchRoutes(win: Window | undefined, cb: () => void, cleanups: Array<() => void>): void {
+  if (!win?.addEventListener) return;
+  for (const ev of ["popstate", "hashchange"]) {
+    win.addEventListener(ev, cb);
+    cleanups.push(() => win.removeEventListener?.(ev, cb));
+  }
+  const nav = (win as unknown as { navigation?: EventTarget }).navigation;
+  if (nav?.addEventListener) {
+    nav.addEventListener("navigate", cb);
+    cleanups.push(() => nav.removeEventListener?.("navigate", cb));
+  }
 }
 
 export interface ObserveSubmitConfirmationOptions {
@@ -555,11 +638,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   for (const doc of opts.docs) {
     if (!doc) continue;
     polledDocs.push(doc);
-    const docWin = doc.defaultView as (Window & { MutationObserver?: typeof MutationObserver }) | null | undefined;
-    const MO = opts.MutationObserver
-      ?? docWin?.MutationObserver
-      ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
-      ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
+    const MO = resolveMO(opts.MutationObserver, win, doc);
     const root = doc.body ?? doc.documentElement ?? doc;
     if (MO && root) {
       try {
@@ -572,13 +651,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
             resolveConfirmed();
           }
         });
-        obs.observe(root, {
-          childList: true,
-          subtree: true,
-          characterData: true,
-          attributes: true,
-          attributeFilter: CONFIRM_ATTR_FILTER,
-        });
+        obs.observe(root, CONFIRM_OBS_OPTS);
         observers.push(obs);
         observerDocs.set(obs, doc);
       } catch {
@@ -587,17 +660,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
     }
   }
 
-  if (win?.addEventListener) {
-    for (const ev of ["popstate", "hashchange"]) {
-      win.addEventListener(ev, onRouteUpdate);
-      cleanups.push(() => win.removeEventListener?.(ev, onRouteUpdate));
-    }
-    const nav = (win as unknown as { navigation?: EventTarget }).navigation;
-    if (nav?.addEventListener) {
-      nav.addEventListener("navigate", onRouteUpdate);
-      cleanups.push(() => nav.removeEventListener?.("navigate", onRouteUpdate));
-    }
-  }
+  watchRoutes(win, onRouteUpdate, cleanups);
 
   return {
     stop,
@@ -674,6 +737,12 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
   const check = (): boolean => {
     const docs = collectSameOriginDocuments(opts.doc, opts.roots);
     for (const d of docs) {
+      if (d !== opts.doc) {
+        try {
+          const fe = d.defaultView?.frameElement;
+          if (fe && isFrameHidden(fe, opts.win)) continue;
+        } catch { /* ignore */ }
+      }
       if (hasConfirmationInDom(d)) return true;
       if (d !== opts.doc) {
         try {
@@ -695,66 +764,32 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
     let pollTimer: ReturnType<typeof setInterval> | undefined;
     const observers: MutationObserver[] = [];
     const cleanups: Array<() => void> = [];
-
-    const finish = (confirmed: boolean): void => {
+    const finish = (ok: boolean): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearInterval(pollTimer);
-      for (const observer of observers) {
-        try { observer.disconnect(); } catch { /* ignore */ }
-      }
+      for (const o of observers) { try { o.disconnect(); } catch { /* ignore */ } }
       for (const fn of cleanups) fn();
-      resolve(confirmed);
+      resolve(ok);
     };
-
-    const onUpdate = (): void => {
-      if (check()) finish(true);
-    };
-
+    const onUpdate = (): void => { if (check()) finish(true); };
     const win = opts.win ?? (typeof window !== "undefined" ? window : undefined);
-    const MO = opts.MutationObserver
-      ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
-      ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
+    const MO = resolveMO(opts.MutationObserver, win);
     if (MO) {
       for (const d of collectSameOriginDocuments(opts.doc, opts.roots)) {
         const root = d.body ?? d.documentElement ?? d;
         if (!root) continue;
         try {
-          const observer = new MO(() => onUpdate());
-          observer.observe(root, {
-            childList: true,
-            subtree: true,
-            characterData: true,
-            attributes: true,
-            attributeFilter: CONFIRM_ATTR_FILTER,
-          });
-          observers.push(observer);
-        } catch {
-          // Fall back to route listeners and polling if the root cannot be observed.
-        }
+          const o = new MO(onUpdate);
+          o.observe(root, CONFIRM_OBS_OPTS);
+          observers.push(o);
+        } catch { /* fallback to route/poll */ }
       }
     }
-
-    if (win?.addEventListener) {
-      for (const ev of ["popstate", "hashchange"]) {
-        win.addEventListener(ev, onUpdate);
-        cleanups.push(() => win.removeEventListener?.(ev, onUpdate));
-      }
-      const nav = (win as unknown as { navigation?: EventTarget }).navigation;
-      if (nav?.addEventListener) {
-        nav.addEventListener("navigate", onUpdate);
-        cleanups.push(() => nav.removeEventListener?.("navigate", onUpdate));
-      }
-    }
-
-    if (pollMs > 0 && pollMs < timeoutMs) {
-      pollTimer = setInterval(onUpdate, pollMs);
-    }
-
-    timer = setTimeout(() => {
-      finish(check());
-    }, timeoutMs);
+    watchRoutes(win, onUpdate, cleanups);
+    if (pollMs > 0 && pollMs < timeoutMs) pollTimer = setInterval(onUpdate, pollMs);
+    timer = setTimeout(() => finish(check()), timeoutMs);
   });
 }
 

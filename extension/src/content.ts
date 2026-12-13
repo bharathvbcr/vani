@@ -2429,8 +2429,9 @@ function onLiveInput(ev?: Event): void {
   if (userEdit) {
     noteDraftUserEdit(target);
     if (submitUnconfirmed) {
+      const aid = submitUnconfirmedAttemptId;
       clearSubmitUnconfirmed();
-      void send({ type: "submitClear" }).catch(() => undefined);
+      if (aid) void send({ type: "submitClear", attemptId: aid }).catch(() => undefined);
     }
   }
   clearTimeout(liveInputTimer);
@@ -2680,21 +2681,24 @@ const resumeOffer = createResumeOffer({
 let submitUnconfirmed = false;
 let submitUnconfirmedUrl: string | null = null;
 let submitUnconfirmedExpires = 0;
+let submitUnconfirmedAttemptId: string | null = null;
 let submitInFlight = false;
 
-function setSubmitUnconfirmed(url: string, expires?: number): void {
+function setSubmitUnconfirmed(url: string, expires?: number, attemptId?: string | null): void {
   const maxExpires = Date.now() + SUBMIT_PENDING_TTL_MS;
   submitUnconfirmed = true;
   submitUnconfirmedUrl = url;
   submitUnconfirmedExpires = typeof expires === "number" && Number.isFinite(expires)
     ? Math.min(expires, maxExpires)
     : maxExpires;
+  submitUnconfirmedAttemptId = attemptId ?? null;
 }
 
 function clearSubmitUnconfirmed(): void {
   submitUnconfirmed = false;
   submitUnconfirmedUrl = null;
   submitUnconfirmedExpires = 0;
+  submitUnconfirmedAttemptId = null;
 }
 
 function controlText(el: Element): string {
@@ -2752,20 +2756,21 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     if (!decision.click) return { sent: false, code: decision.code, detail: decision.detail };
     const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
     if (!target) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
-    let began: { ok?: boolean; code?: string; detail?: string; expires?: number } | undefined;
+    let began: { ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number } | undefined;
     try {
-      began = await send<{ ok?: boolean; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
+      began = await send<{ ok?: boolean; attemptId?: string; code?: string; detail?: string; expires?: number }>({ type: "submitBegin", url: location.href });
     } catch { /* background unavailable; fall back to local guard */ }
     if (began && began.ok === false) {
       if (began.code === "unconfirmed") {
-        setSubmitUnconfirmed(location.href, began.expires);
+        setSubmitUnconfirmed(location.href, began.expires, began.attemptId);
       }
       return { sent: false, code: began.code ?? "unconfirmed", detail: began.detail ?? "The last submit was not confirmed, so it will not be submitted again." };
     }
+    const attemptId = began?.ok === true && typeof began.attemptId === "string" ? began.attemptId : undefined;
 
     const releasePending = async (): Promise<void> => {
-      if (began?.ok === true) {
-        try { await send({ type: "submitClear", abort: true }); } catch { /* ignore */ }
+      if (attemptId) {
+        try { await send({ type: "submitClear", attemptId, abort: true }); } catch { /* ignore */ }
       }
     };
 
@@ -2817,12 +2822,14 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     if (confirmed) {
       clearSubmitUnconfirmed();
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
-      try { await send({ type: "submitConfirm", url: location.href }); } catch { /* ignore */ }
+      if (attemptId) {
+        try { await send({ type: "submitConfirm", attemptId, url: location.href }); } catch { /* ignore */ }
+      }
       if (window.top === window) void applied?.resume();
       return { sent: true };
     }
-    setSubmitUnconfirmed(location.href);
-    void send({ type: "submitUnconfirmed" }).catch(() => undefined);
+    setSubmitUnconfirmed(location.href, undefined, attemptId);
+    if (attemptId) void send({ type: "submitUnconfirmed", attemptId }).catch(() => undefined);
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } finally {
     observer?.stop();
@@ -2852,7 +2859,9 @@ if (!window.__vaniApply && !coveredByParent()) {
       if (reason === "route change") {
         panelDismissed = false; // a new page: a panel the owner closed may come back
         resumeOffer.resetForRoute(location.href);
-        if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
+        if (submitUnconfirmed && submitUnconfirmedAttemptId) {
+          void send({ type: "submitClear", attemptId: submitUnconfirmedAttemptId }).catch(() => undefined);
+        }
         clearSubmitUnconfirmed();
         resetUploadedFields();
       }
@@ -2870,8 +2879,9 @@ if (!window.__vaniApply && !coveredByParent()) {
     scan,
     fill,
     submitPage: () => submitThisPage(),
-    checkConfirm: async () => ({
+    checkConfirm: async attemptId => ({
       confirmed: await waitForSubmitConfirmation({ doc: document, win: window, href: () => location.href, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS }),
+      attemptId,
     }),
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },

@@ -231,7 +231,7 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
         sendMessage(msg: { type?: string }) {
           if (msg.type === "getBank") return Promise.resolve({ bank: emptyBank() });
           if (msg.type === "coverGet") return Promise.resolve({ found: true, name: COVER_NAME, pdf: COVER_B64, body: "Dear hiring team" });
-          if (msg.type === "submitBegin") return Promise.resolve({ ok: true });
+          if (msg.type === "submitBegin") return Promise.resolve({ ok: true, attemptId: "att-u1" });
           if (msg.type === "submitConfirm") return Promise.resolve({ ok: true });
           if (msg.type === "appliedPending") return Promise.resolve({ offer: null });
           if (msg.type === "jobRow") return Promise.resolve({ row: null });

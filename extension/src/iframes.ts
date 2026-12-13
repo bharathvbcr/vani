@@ -2,6 +2,8 @@
 // viewport coordinate translation for top-level overlays, multi-root submit
 // control discovery, and confirmation text checks across frame documents.
 
+import { isHiddenLive } from "./visibility";
+
 const MAX_FRAME_DEPTH = 16;
 export const SUBMIT_CONTROL_SELECTOR = "button, input[type='submit'], [role='button']";
 
@@ -117,7 +119,17 @@ export function visibleText(node: { innerText?: unknown; textContent?: unknown }
   return typeof node.textContent === "string" ? node.textContent : "";
 }
 
-/** Collect the top document and any accessible same-origin child iframe documents without duplicates. */
+export function isFrameHidden(frame: Element, fallbackView?: Window | null): boolean {
+  const view = frame.ownerDocument?.defaultView ?? fallbackView;
+  for (let n: Element | null = frame; n; n = n.parentElement ?? null) {
+    if (isHiddenLive(n, view)) return true;
+    const inline = (n as HTMLElement).style;
+    if (inline && (inline.display === "none" || inline.visibility === "hidden" || inline.visibility === "collapse")) return true;
+  }
+  return false;
+}
+
+/** Collect the top document and any visible accessible same-origin child iframe documents without duplicates. */
 export function collectSameOriginDocuments(
   topDoc: Document,
   roots: readonly ParentNode[] = [],
@@ -131,7 +143,16 @@ export function collectSameOriginDocuments(
   };
   add(topDoc);
   for (const r of roots) {
-    if (r && r.nodeType === 9) add(r as Document);
+    if (r && r.nodeType === 9) {
+      const doc = r as Document;
+      if (doc !== topDoc) {
+        try {
+          const fe = doc.defaultView?.frameElement;
+          if (fe && isFrameHidden(fe, topDoc.defaultView)) continue;
+        } catch { /* ignore */ }
+      }
+      add(doc);
+    }
   }
   const queue: ParentNode[] = [topDoc, ...roots];
   const visitedRoots = new Set<ParentNode>();
@@ -148,6 +169,7 @@ export function collectSameOriginDocuments(
       continue;
     }
     for (const frame of frames) {
+      if (isFrameHidden(frame, topDoc.defaultView)) continue;
       let childDoc: Document | null = null;
       try {
         childDoc = (frame as HTMLIFrameElement).contentDocument;

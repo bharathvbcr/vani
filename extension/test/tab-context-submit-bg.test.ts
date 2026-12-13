@@ -100,7 +100,7 @@ beforeAll(async () => {
   };
   const bg = await import("../src/background.ts?tab-context-submit-bg");
   clearFindCache = bg.findCache.clear;
-  clearSubmit = (tabId: number) => bg.submitTracker.clear(tabId);
+  clearSubmit = (tabId: number) => bg.submitTracker.clearTab(tabId);
 });
 
 afterAll(() => { for (const t of nativeTimers) clearTimeout(t); nativeTimers.clear(); g.chrome = saved.chrome; g.browser = saved.browser; Date.now = saved.now; });
@@ -312,8 +312,8 @@ describe("redirect-aware submit tracking", () => {
   test("unconfirmed submit blocks duplicate clicks until cleared by edit, navigation, or TTL expiry", async () => {
     const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
     await ask({ type: "frameReady" }, frameSender);
-    await ask({ type: "submitBegin", url: APPLY_URL }, frameSender);
-    await ask({ type: "submitUnconfirmed" }, frameSender);
+    const b1 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId: string };
+    await ask({ type: "submitUnconfirmed", attemptId: b1.attemptId }, frameSender);
 
     // Duplicate click from popup is blocked without asking any frame.
     tabSent = [];
@@ -323,12 +323,12 @@ describe("redirect-aware submit tracking", () => {
     expect(tabSent.length).toBe(0);
 
     // Clearing via submitClear (applicant edited a field) unlocks.
-    await ask({ type: "submitClear" }, frameSender);
-    const beganAgain = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
+    await ask({ type: "submitClear", attemptId: b1.attemptId }, frameSender);
+    const beganAgain = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId: string };
     expect(beganAgain.ok).toBe(true);
 
     // Mark unconfirmed again, then navigate to a different posting -> clears lock.
-    await ask({ type: "submitUnconfirmed" }, frameSender);
+    await ask({ type: "submitUnconfirmed", attemptId: beganAgain.attemptId }, frameSender);
     for (const cb of updatedCbs) cb(7, { url: "https://careers.acme.com/jobs/99/apply" });
     await new Promise(r => setTimeout(r, 10));
     const afterNav = await ask({ type: "submitBegin", url: "https://careers.acme.com/jobs/99/apply" }, { ...frameSender, url: "https://careers.acme.com/jobs/99/apply" }) as { ok: boolean };
@@ -444,7 +444,7 @@ describe("redirect-aware submit tracking", () => {
       const m = msg as { type?: string };
       if (m.type === "submitPage") {
         return ask({ type: "submitBegin", url: APPLY_URL }, frameSender)
-          .then(() => ask({ type: "submitConfirm", url: APPLY_URL }, frameSender))
+          .then(b => ask({ type: "submitConfirm", attemptId: (b as { attemptId: string }).attemptId, url: APPLY_URL }, frameSender))
           .then(confirmReply => {
             expect(confirmReply).toEqual({ ok: true });
             return { sent: true };
@@ -472,7 +472,7 @@ describe("redirect-aware submit tracking", () => {
       const m = msg as { type?: string };
       if (m.type === "submitPage") {
         return ask({ type: "submitBegin", url: APPLY_URL }, frameSender)
-          .then(() => ask({ type: "submitConfirm", url: APPLY_URL }, frameSender))
+          .then(b => ask({ type: "submitConfirm", attemptId: (b as { attemptId: string }).attemptId, url: APPLY_URL }, frameSender))
           .then(() => {
             throw new Error("The message port closed before a response was received.");
           });
@@ -527,15 +527,19 @@ describe("redirect-aware submit tracking", () => {
 
   test("submitClear with abort: true releases a pending lock while plain submitClear keeps it", async () => {
     const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
-    expect(await ask({ type: "submitBegin", url: APPLY_URL }, frameSender)).toEqual({ ok: true });
+    const b1 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId?: string };
+    expect(b1.ok).toBe(true);
+    expect(typeof b1.attemptId).toBe("string");
 
-    await ask({ type: "submitClear" }, frameSender);
+    await ask({ type: "submitClear", attemptId: b1.attemptId }, frameSender);
     const stillPending = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; code?: string };
     expect(stillPending.ok).toBe(false);
     expect(stillPending.code).toBe("pending");
 
-    await ask({ type: "submitClear", abort: true }, frameSender);
-    expect(await ask({ type: "submitBegin", url: APPLY_URL }, frameSender)).toEqual({ ok: true });
+    await ask({ type: "submitClear", attemptId: b1.attemptId, abort: true }, frameSender);
+    const b2 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId?: string };
+    expect(b2.ok).toBe(true);
+    expect(b2.attemptId).not.toBe(b1.attemptId);
   });
 
   test("cross-origin ATS iframe reload wakes pendingSubmitWaiters via frameReady, prioritizes submitting frame, and confirms", async () => {
@@ -693,5 +697,142 @@ describe("redirect-aware submit tracking", () => {
     expect(res.transportFailed).toEqual([4]);
     expect(res.failed).toEqual([{ frameId: 4, error: ch102 }]);
     expect(injectCalls).toBe(0);
+  });
+
+  test("cross-frame abort isolation: another frame or wrong attemptId cannot abort an active pending submit", async () => {
+    const atsSender = { tab: { id: 7, url: APPLY_URL }, frameId: 4, url: APPLY_URL, origin: "https://careers.acme.com" };
+    const otherFrame = { tab: { id: 7, url: APPLY_URL }, frameId: 9, url: "https://analytics.example/widget", origin: "https://analytics.example" };
+    const b1 = await ask({ type: "submitBegin", url: APPLY_URL }, atsSender) as { ok: boolean; attemptId: string };
+    expect(b1.ok).toBe(true);
+
+    // Different frameId with the same attemptId cannot abort.
+    await ask({ type: "submitClear", attemptId: b1.attemptId, abort: true }, otherFrame);
+    const stillLocked1 = await ask({ type: "submitBegin", url: APPLY_URL }, atsSender) as { ok: boolean; code?: string };
+    expect(stillLocked1.ok).toBe(false);
+    expect(stillLocked1.code).toBe("pending");
+
+    // Same frameId with a wrong attemptId cannot abort.
+    await ask({ type: "submitClear", attemptId: "wrong-attempt", abort: true }, atsSender);
+    const stillLocked2 = await ask({ type: "submitBegin", url: APPLY_URL }, atsSender) as { ok: boolean; code?: string };
+    expect(stillLocked2.ok).toBe(false);
+    expect(stillLocked2.code).toBe("pending");
+
+    // Submitting frame with the matching attemptId aborts cleanly.
+    await ask({ type: "submitClear", attemptId: b1.attemptId, abort: true }, atsSender);
+    const b2 = await ask({ type: "submitBegin", url: APPLY_URL }, atsSender) as { ok: boolean; attemptId: string };
+    expect(b2.ok).toBe(true);
+    expect(b2.attemptId).not.toBe(b1.attemptId);
+  });
+
+  test("delayed replies from an older attemptId never re-lock a confirmed tab, confirm a newer attempt, or emit duplicate Applied offers", async () => {
+    nativeReply = m => (m.op === "jobFind" && m.url === APPLY_URL ? TRACKED : { found: false });
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    tabReply = (_tabId, msg) => ((msg as { type?: string }).type === "appliedShow" ? { shown: true } : undefined);
+
+    const b1 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId: string };
+    expect(await ask({ type: "submitConfirm", attemptId: b1.attemptId, url: APPLY_URL }, frameSender)).toEqual({ ok: true });
+    await new Promise(r => setTimeout(r, 15));
+    const appliedCountAfterFirst = tabSent.filter(s => (s.msg as { type?: string }).type === "appliedShow").length;
+    expect(appliedCountAfterFirst).toBe(1);
+
+    // Late duplicate submitConfirm and submitUnconfirmed for attempt 1 are no-ops: no duplicate offer, no re-lock.
+    await ask({ type: "submitConfirm", attemptId: b1.attemptId, url: APPLY_URL }, frameSender);
+    await ask({ type: "submitUnconfirmed", attemptId: b1.attemptId, url: APPLY_URL }, frameSender);
+    await new Promise(r => setTimeout(r, 15));
+    expect(tabSent.filter(s => (s.msg as { type?: string }).type === "appliedShow").length).toBe(1);
+
+    // Start attempt 2; a late confirm for attempt 1 must NOT confirm attempt 2.
+    const b2 = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; attemptId: string };
+    expect(b2.ok).toBe(true);
+    await ask({ type: "submitConfirm", attemptId: b1.attemptId, url: APPLY_URL }, frameSender);
+    const stillPending = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; code?: string };
+    expect(stillPending.ok).toBe(false);
+    expect(stillPending.code).toBe("pending");
+    expect(jobMarks().length).toBe(0);
+  });
+
+  test("unrelated subframe frameReady is ignored and checkConfirm is never broadcast to unrelated frames", async () => {
+    const TOP_URL = "https://careers.acme.com/jobs/42";
+    const ATS_APPLY = "https://boards.greenhouse.io/acme/jobs/42";
+    const ATS_THANKS = "https://boards.greenhouse.io/acme/jobs/42/confirmation";
+    tabsById = [{ id: 7, url: TOP_URL }];
+    nativeReply = m => (m.op === "jobFind" && (m.url === TOP_URL || m.url === ATS_APPLY) ? { ...TRACKED, url: TOP_URL } : { found: false });
+
+    const atsSender = { tab: { id: 7, url: TOP_URL }, frameId: 4, url: ATS_APPLY, origin: "https://boards.greenhouse.io" };
+    const chatSender = { tab: { id: 7, url: TOP_URL }, frameId: 9, url: "https://chat.example/widget", origin: "https://chat.example" };
+    await ask({ type: "frameReady" }, atsSender);
+    await ask({ type: "frameReady" }, chatSender);
+
+    const b1 = await ask({ type: "submitBegin", url: ATS_APPLY }, atsSender) as { ok: boolean; attemptId: string };
+    expect(b1.ok).toBe(true);
+
+    const seenChecks: Array<{ frameId: number; attemptId?: string; postingKey?: string }> = [];
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string; attemptId?: string; postingKey?: string };
+      if (m.type === "checkConfirm") {
+        seenChecks.push({ frameId, attemptId: m.attemptId, postingKey: m.postingKey });
+        return { confirmed: frameId === 4, attemptId: m.attemptId };
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    // Unrelated chat widget subframe sends frameReady -> must be ignored (zero checkConfirm calls).
+    await ask({ type: "frameReady" }, chatSender);
+    await new Promise(r => setTimeout(r, 20));
+    expect(seenChecks).toEqual([]);
+
+    // Submitting ATS iframe reloads without documentId (Safari graceful degradation) -> correlates and confirms.
+    await ask({ type: "frameReady" }, { ...atsSender, url: ATS_THANKS });
+    await new Promise(r => setTimeout(r, 20));
+    expect(seenChecks.length).toBe(1);
+    expect(seenChecks[0]?.frameId).toBe(4);
+    expect(seenChecks[0]?.attemptId).toBe(b1.attemptId);
+    expect(seenChecks[0]?.postingKey).toBe(ATS_APPLY);
+  });
+
+  test("inFlightConfirmChecks deduplicates by attemptId and never aliases across sequential attempts", async () => {
+    const TOP_URL = "https://careers.acme.com/jobs/42";
+    const ATS_APPLY = "https://boards.greenhouse.io/acme/jobs/42";
+    tabsById = [{ id: 7, url: TOP_URL }];
+    const atsSender = { tab: { id: 7, url: TOP_URL }, frameId: 4, url: ATS_APPLY, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, atsSender);
+
+    const b1 = await ask({ type: "submitBegin", url: ATS_APPLY }, atsSender) as { ok: boolean; attemptId: string };
+    let releaseFirstCheck!: (v: { confirmed: boolean; attemptId: string }) => void;
+    const checks: string[] = [];
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string; attemptId?: string };
+      if (m.type === "checkConfirm") {
+        checks.push(m.attemptId ?? "");
+        if (m.attemptId === b1.attemptId) {
+          return new Promise(resolve => { releaseFirstCheck = resolve; });
+        }
+        return { confirmed: true, attemptId: m.attemptId };
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    // Two concurrent frameReady events for b1 deduplicate into a single checkConfirm.
+    await ask({ type: "frameReady" }, atsSender);
+    await ask({ type: "frameReady" }, atsSender);
+    await new Promise(r => setTimeout(r, 15));
+    expect(checks).toEqual([b1.attemptId]);
+
+    // Abort b1 while its checkConfirm is still in flight, then begin b2 and trigger frameReady.
+    await ask({ type: "submitClear", attemptId: b1.attemptId, abort: true }, atsSender);
+    const b2 = await ask({ type: "submitBegin", url: ATS_APPLY }, atsSender) as { ok: boolean; attemptId: string };
+    expect(b2.ok).toBe(true);
+
+    // b2 must run its own checkConfirm rather than awaiting b1's in-flight promise.
+    await ask({ type: "frameReady" }, atsSender);
+    await new Promise(r => setTimeout(r, 20));
+    expect(checks).toEqual([b1.attemptId, b2.attemptId]);
+
+    // Resolving b1's stale promise afterwards must not affect anything.
+    releaseFirstCheck({ confirmed: true, attemptId: b1.attemptId });
+    await new Promise(r => setTimeout(r, 10));
+    expect(jobMarks().length).toBe(0);
   });
 });
