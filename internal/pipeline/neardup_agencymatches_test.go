@@ -334,3 +334,39 @@ func TestAgencyIdentityStopAbortsWithoutPartialCache(t *testing.T) {
 		t.Fatalf("stop asked %d times, want 4 (aborted promptly mid-scan)", asked)
 	}
 }
+
+// Multi-word employer names with a generic prefix (anchored on their longest
+// distinctive word) retrieve candidates across both named-country and
+// unnamed-country partitions without double-counting or dropping the second
+// partition.
+func TestAgencyIdentityMatchesAnchorAcrossPartitions(t *testing.T) {
+	const title = "Senior Software Engineer"
+	shared := words("sharedopen", 120)
+	mk := func(k posting.Key, co, loc, desc string) *dupRec {
+		return &dupRec{
+			rec:     ledger.Record{Key: k, Posting: posting.Posting{Company: co, Title: title, Location: loc, Description: desc}},
+			company: looseCompany(co),
+			role:    roleTitle(title),
+			tier:    tierOf(k),
+		}
+	}
+	recs := []*dupRec{
+		mk(boardKey(t, "gh", "1"), "The QuasarLabs", "Austin, TX", shared),
+		mk(boardKey(t, "gh", "2"), "The QuasarLabs", "", shared),
+		mk(boardKey(t, "dc", "1"), "Apex Staffing Partners", "Austin, TX", "Hiring for The QuasarLabs team. "+shared),
+	}
+	bi := len(recs) - 1
+	recs[bi].subj = subjDigestedBoard
+
+	ix := newAgencyIndex(recs)
+	if !ix.ensureRole(recs[bi].role, recs, nil) {
+		t.Fatal("ensureRole stopped without a stop func")
+	}
+	got, ok := agencyIdentityMatches(recs[bi], bi, recs, ix, nil, nil, nil)
+	if !ok {
+		t.Fatal("agencyIdentityMatches stopped without a stop func")
+	}
+	if len(got) != 2 || got[0].j != 0 || got[1].j != 1 {
+		t.Fatalf("agencyIdentityMatches = %v, want [0, 1]", got)
+	}
+}

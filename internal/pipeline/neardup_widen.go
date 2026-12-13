@@ -1065,15 +1065,21 @@ type agencyPartKey struct {
 	role, country string
 }
 
+type agencyCompanyEntry struct {
+	company   string
+	words     []string
+	anchorIdx int
+}
+
 type agencyPart struct {
 	buckets map[uint64][]int
 	wide    map[uint64]bool
 	// Bounded employer-identity fallback maps for evidenced reposts whose
 	// opening shingles were dropped as cross-employer template text.
-	byATS     map[atsBoard][]int
-	byCompany map[string][]int
-	companies []string
-	byReq     map[string][]int
+	byATS           map[atsBoard][]int
+	byCompany       map[string][]int
+	byCompanyAnchor map[string][]agencyCompanyEntry
+	byReq           map[string][]int
 }
 
 func appendAgencyBucket[K comparable](m map[K][]int, key K, j int) {
@@ -1143,7 +1149,7 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 			continue
 		}
 		atsBoards := employerATSBoards(b)
-		distinctiveCo := isDistinctiveEmployerName(b.company)
+		coWords, coAnchorIdx, distinctiveCo := distinctiveEmployerAnchor(b.company)
 		if stop != nil && stop() {
 			return false
 		}
@@ -1190,9 +1196,15 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 			if distinctiveCo {
 				if part.byCompany == nil {
 					part.byCompany = map[string][]int{}
+					part.byCompanyAnchor = map[string][]agencyCompanyEntry{}
 				}
 				if _, exists := part.byCompany[b.company]; !exists {
-					part.companies = append(part.companies, b.company)
+					anchor := coWords[coAnchorIdx]
+					part.byCompanyAnchor[anchor] = append(part.byCompanyAnchor[anchor], agencyCompanyEntry{
+						company:   b.company,
+						words:     coWords,
+						anchorIdx: coAnchorIdx,
+					})
 				}
 				appendAgencyBucket(part.byCompany, b.company, j)
 			}
@@ -1407,27 +1419,44 @@ func agencyIdentityMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, sk
 		}
 		titleWords, descWords := ev.words()
 		if len(titleWords) > 0 || len(descWords) > 0 {
-			var checked map[string]bool
-			for _, part := range parts {
-				for _, co := range part.companies {
-					if a.company != "" && (co == a.company || relatedCompany(a.company, co)) {
-						continue
+			var matched map[string]bool
+			scan := func(hay []string) bool {
+				for pos, w := range hay {
+					if pos&31 == 0 && stop != nil && stop() {
+						return false
 					}
-					matched, seen := checked[co]
-					if !seen {
-						if stop != nil && stop() {
-							return nil, false
+					for _, part := range parts {
+						entries := part.byCompanyAnchor[w]
+						for _, e := range entries {
+							if matched[e.company] {
+								continue
+							}
+							start := pos - e.anchorIdx
+							if start < 0 || start+len(e.words) > len(hay) {
+								continue
+							}
+							if a.company != "" && (e.company == a.company || relatedCompany(a.company, e.company)) {
+								continue
+							}
+							if stop != nil && stop() {
+								return false
+							}
+							if slices.Equal(hay[start:start+len(e.words)], e.words) {
+								if matched == nil {
+									matched = map[string]bool{}
+								}
+								matched[e.company] = true
+								for _, p := range parts {
+									addBucket(p.byCompany[e.company])
+								}
+							}
 						}
-						matched = mentionsEmployerWords(titleWords, co) || mentionsEmployerWords(descWords, co)
-						if checked == nil {
-							checked = map[string]bool{}
-						}
-						checked[co] = matched
-					}
-					if matched {
-						addBucket(part.byCompany[co])
 					}
 				}
+				return true
+			}
+			if !scan(titleWords) || !scan(descWords) {
+				return nil, false
 			}
 		}
 	}
@@ -1573,26 +1602,36 @@ var genericEmployerNames = map[string]bool{
 	"worth": true, "write": true, "yield": true, "young": true, "zoom": true,
 }
 
+// distinctiveEmployerAnchor splits empCompany (in looseCompany form) into
+// words and picks its longest distinctive word (length >= relatedPrefixRunes
+// and not in genericEmployerNames, breaking ties by earliest position) as an
+// anchor for O(words) mention lookup. It returns ok=false for empty, short,
+// or all-generic employer names.
+func distinctiveEmployerAnchor(empCompany string) (words []string, anchorIdx int, ok bool) {
+	if empCompany == "" {
+		return nil, 0, false
+	}
+	needle := strings.Fields(empCompany)
+	bestIdx, bestLen := -1, 0
+	for idx, w := range needle {
+		n := utf8.RuneCountInString(w)
+		if n >= relatedPrefixRunes && !genericEmployerNames[w] && n > bestLen {
+			bestIdx = idx
+			bestLen = n
+		}
+	}
+	if bestIdx < 0 {
+		return nil, 0, false
+	}
+	return needle, bestIdx, true
+}
+
 // isDistinctiveEmployerName reports whether empCompany (in looseCompany form)
 // is specific enough to serve as employer-mention evidence or a byCompany
 // fallback key, excluding empty, short, and all-generic employer names.
 func isDistinctiveEmployerName(empCompany string) bool {
-	if empCompany == "" {
-		return false
-	}
-	needle := strings.Fields(empCompany)
-	if len(needle) == 0 {
-		return false
-	}
-	if len(needle) == 1 {
-		return utf8.RuneCountInString(needle[0]) >= relatedPrefixRunes && !genericEmployerNames[needle[0]]
-	}
-	for _, w := range needle {
-		if utf8.RuneCountInString(w) >= relatedPrefixRunes && !genericEmployerNames[w] {
-			return true
-		}
-	}
-	return false
+	_, _, ok := distinctiveEmployerAnchor(empCompany)
+	return ok
 }
 
 // mentionsEmployerWords reports whether empCompany (in looseCompany form)
