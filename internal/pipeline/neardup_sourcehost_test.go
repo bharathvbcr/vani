@@ -1,10 +1,18 @@
 package pipeline
 
 import (
+	"context"
 	"testing"
+	"time"
 
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
+
+// tierOf is a test-only helper for fixtures without SourceHost metadata.
+func tierOf(k posting.Key) int8 {
+	return tierOfPosting(k, "")
+}
 
 func TestTierOfPostingUsesSourceHost(t *testing.T) {
 	// my-dice.com has a scrape token ending in "-dice-com", but real SourceHost
@@ -50,4 +58,116 @@ func TestSurvivorPolicyIdentityTierUsesSourceHost(t *testing.T) {
 	if !protect.jobBoardRetainsSurvivor("pg:www-indeed-co-uk-scrape:abc", posting.Live, "www.indeed.co.uk", rival) {
 		t.Fatal("a protected Indeed copy lost its survivor status")
 	}
+}
+
+// TestSurvivorPolicyCanDemoteUsesSourceHost verifies that survivorPolicy.canDemote
+// classifies the copy with tierOfPosting(copyRec.Key, copyRec.Posting.SourceHost)
+// rather than key-only tierOf:
+//   - a Digested worked-on scraped job-board copy whose key slug does not name
+//     an aggregator, but whose SourceHost is an aggregator, carries over and
+//     demotes onto an employer survivor;
+//   - a Digested worked-on employer page whose key slug ends in "-dice-com",
+//     but whose SourceHost is "my-dice.com", is classified as tierEmployer and
+//     never invokes job-board CarryOver.
+func TestSurvivorPolicyCanDemoteUsesSourceHost(t *testing.T) {
+	const survivor = posting.Key("gh:acme:1")
+
+	t.Run("unit: aggregator SourceHost carries over despite non-aggregator slug", func(t *testing.T) {
+		carried := false
+		pol := survivorPolicy{
+			WorkedOn: func(copyKey, surv posting.Key) bool { return copyKey == "pg:custom-board:1" && surv == survivor },
+			CarryOver: func(copyKey, surv posting.Key) bool {
+				carried = true
+				return copyKey == "pg:custom-board:1" && surv == survivor
+			},
+		}
+		copyRec := ledger.Record{
+			Key:    "pg:custom-board:1",
+			Status: posting.Digested,
+			Posting: posting.Posting{
+				Key:        "pg:custom-board:1",
+				ATS:        posting.Page,
+				SourceHost: "www.indeed.co.uk",
+			},
+		}
+		demote, carriedOver := pol.canDemote(copyRec, survivor)
+		if !demote || !carriedOver || !carried {
+			t.Fatalf("canDemote = (%v, %v), carried=%v; want (true, true), carried=true", demote, carriedOver, carried)
+		}
+	})
+
+	t.Run("unit: employer SourceHost blocks job-board carryover despite -dice-com slug", func(t *testing.T) {
+		carried := false
+		pol := survivorPolicy{
+			WorkedOn: func(copyKey, _ posting.Key) bool { return copyKey == "pg:my-dice-com-scrape:abc" },
+			CarryOver: func(_, _ posting.Key) bool {
+				carried = true
+				return true
+			},
+		}
+		copyRec := ledger.Record{
+			Key:    "pg:my-dice-com-scrape:abc",
+			Status: posting.Digested,
+			Posting: posting.Posting{
+				Key:        "pg:my-dice-com-scrape:abc",
+				ATS:        posting.Page,
+				SourceHost: "my-dice.com",
+			},
+		}
+		demote, carriedOver := pol.canDemote(copyRec, survivor)
+		if demote || carriedOver || carried {
+			t.Fatalf("canDemote = (%v, %v), carried=%v; want (false, false), carried=false", demote, carriedOver, carried)
+		}
+	})
+
+	t.Run("end-to-end: AnnotateNearDuplicates carries over worked-on SourceHost job-board copy", func(t *testing.T) {
+		ctx := context.Background()
+		t0 := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+		l := openLedger(t)
+		desc := words("build distributed storage services and pipelines", 80)
+
+		jbKey := posting.Key("pg:custom-board:1")
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: posting.Live, Reason: "new",
+			Posting: &posting.Posting{
+				Key: jbKey, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", SourceHost: "www.indeed.co.uk", Description: desc,
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jbKey, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: survivor, Status: posting.Live, Reason: "new",
+			Posting: &posting.Posting{
+				Key: survivor, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer",
+				Location: "Remote", Description: desc,
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Hour + time.Minute), Key: survivor, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+
+		carried := false
+		rep, err := AnnotateNearDuplicates(ctx, l, t0.Add(2*time.Hour), NearDupOptions{
+			WorkedOn: func(copyKey, surv posting.Key) bool { return copyKey == jbKey && surv == survivor },
+			CarryOver: func(copyKey, surv posting.Key) bool {
+				carried = true
+				return copyKey == jbKey && surv == survivor
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !carried || rep.Duplicates != 1 {
+			t.Fatalf("carried=%v, report=%+v; want carried=true Duplicates=1", carried, rep)
+		}
+		wantDuplicate(t, l, jbKey, survivor)
+		wantStatus(t, l, survivor, posting.Digested)
+	})
 }

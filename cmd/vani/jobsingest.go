@@ -180,7 +180,11 @@ func (e *env) ingest() (*ingestJSON, error) {
 	defer led.Close()
 	ctx, stop := signalContext()
 	defer stop()
-	res, err := drainInbox(ctx, led, e.stateDir, protectMarked(e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: "+f+"\n", a...) }))
+	var labelDirs []string
+	if cfg, _, err := readConfig(e.configPath); err == nil {
+		labelDirs = cfg.EvalLabelsDirs
+	}
+	res, err := drainInbox(ctx, led, e.stateDir, labelDirs, protectMarked(e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: "+f+"\n", a...) }))
 	if res.Report.Bad != nil {
 		fmt.Fprintf(e.stderr, "vani: %d unreadable inbox file(s) moved to %s\n", len(res.Report.Bad), filepath.Join(e.stateDir, inbox.Dir, inbox.BadDir))
 	}
@@ -781,10 +785,9 @@ const inboxDrainLimit = inbox.MaxDrainFiles
 
 // drainInbox folds the spooled batches into led with ReconcilePartial (no
 // absence pass). The caller owns led and must be its only writer meanwhile.
-func drainInbox(ctx context.Context, led ledger.Ledger, stateDir string, protect func(posting.Key) bool) (drainResult, error) {
+func drainInbox(ctx context.Context, led ledger.Ledger, stateDir string, labelDirs []string, protect func(posting.Key) bool) (drainResult, error) {
 	var res drainResult
-	rec := pipeline.NewReconciler(led)
-	rec.Protect(protect)
+	rec := newProtectedReconciler(led, stateDir, labelDirs, protect)
 	seen := map[posting.Key]bool{}
 	var keys []posting.Key
 	rep, err := inbox.Drain(ctx, filepath.Join(stateDir, inbox.Dir), inboxDrainLimit, func(b inbox.Batch) error {

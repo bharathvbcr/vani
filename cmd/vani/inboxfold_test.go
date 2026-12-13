@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/inbox"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -110,7 +111,7 @@ func TestDrainInboxAccountsForEveryJob(t *testing.T) {
 	protect := func(posting.Key) bool { return false }
 
 	spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer", "Data Engineer", "Site Reliability Engineer")
-	res, err := drainInbox(t.Context(), w.led, w.stateDir, protect)
+	res, err := drainInbox(t.Context(), w.led, w.stateDir, nil, protect)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestDrainInboxAccountsForEveryJob(t *testing.T) {
 
 	// The same page again: every job is already known, the duplicate record too.
 	spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer", "Data Engineer", "Site Reliability Engineer")
-	res, err = drainInbox(t.Context(), w.led, w.stateDir, protect)
+	res, err = drainInbox(t.Context(), w.led, w.stateDir, nil, protect)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,4 +135,62 @@ func TestDrainInboxAccountsForEveryJob(t *testing.T) {
 	if line := inboxFoldLine(res); !strings.HasSuffix(line, "3 job(s): 0 new, 3 already known") {
 		t.Fatalf("line %q", line)
 	}
+}
+
+// TestDrainInboxRetainsWorkedOnJobBoardSurvivor verifies that drainInbox wires
+// WorkedOn through newProtectedReconciler: a Digested job-board posting the
+// owner worked on (via an eval label, without a mark) retains survivor status
+// when the employer's careers-page listing arrives through the inbox, while an
+// unworked Digested job-board posting lets the employer listing stay Live.
+func TestDrainInboxRetainsWorkedOnJobBoardSurvivor(t *testing.T) {
+	t.Run("worked-on Digested job-board copy retains survivor", func(t *testing.T) {
+		w, _ := openWired(t, config.Default())
+		const sharedURL = "https://careers.acme.com/jobs/aP123"
+		jb := posting.Key("dc:dice:100")
+		t0 := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0, Key: jb, Status: posting.Live, Reason: "new",
+			Posting: &posting.Posting{Key: jb, ATS: posting.Dice, Company: "Acme", Title: "Platform Engineer", Location: "Remote", URL: sharedURL}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0.Add(time.Minute), Key: jb, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+		// Record owner work via an eval label (not a mark, so Protect returns false).
+		putEntry(t, w.stateDir, eval.Entry{Key: jb, Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual})
+
+		spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer")
+		res, err := drainInbox(t.Context(), w.led, w.stateDir, w.cfg.EvalLabelsDirs, func(posting.Key) bool { return false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.New != 0 || res.ListedDuplicate != 1 {
+			t.Fatalf("drain result = %+v, want New=0 ListedDuplicate=1", res)
+		}
+		if r, ok := w.led.Get(jb); !ok || r.Status != posting.Digested {
+			t.Fatalf("job-board record = %+v (ok=%v), want Digested", r, ok)
+		}
+	})
+
+	t.Run("unworked Digested job-board copy lets employer scrape stay Live", func(t *testing.T) {
+		w, _ := openWired(t, config.Default())
+		const sharedURL = "https://careers.acme.com/jobs/aP123"
+		jb := posting.Key("dc:dice:101")
+		t0 := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0, Key: jb, Status: posting.Live, Reason: "new",
+			Posting: &posting.Posting{Key: jb, ATS: posting.Dice, Company: "Acme", Title: "Platform Engineer", Location: "Remote", URL: sharedURL}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0.Add(time.Minute), Key: jb, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+
+		spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer")
+		res, err := drainInbox(t.Context(), w.led, w.stateDir, w.cfg.EvalLabelsDirs, func(posting.Key) bool { return false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.New != 1 || res.ListedDuplicate != 0 {
+			t.Fatalf("drain result = %+v, want New=1 ListedDuplicate=0", res)
+		}
+	})
 }
