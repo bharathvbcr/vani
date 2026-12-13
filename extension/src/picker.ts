@@ -57,7 +57,7 @@ export interface PickerEnv {
   doc: Document;
   search: string;
   send: Send;
-  confirmFn: (msg: string) => boolean;
+  confirmFn?: (msg: string) => boolean;
   closeTab: () => void;
   replaceUrl?: (path: string) => void;
 }
@@ -71,7 +71,7 @@ export interface PickerController {
 }
 
 export async function initPicker(env: PickerEnv): Promise<PickerController> {
-  const { doc, send, confirmFn, closeTab } = env;
+  const { doc, send, closeTab } = env;
   const params = parsePickerParams(env.search);
   const jobUrl = params.url;
   const validJobKey = jobUrl ? resumeKey(jobUrl) : null;
@@ -104,9 +104,54 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   const importDropzone = byId("import-dropzone");
   const importInput = byId<HTMLInputElement>("import-file");
   const chooseJsonBtn = byId<HTMLButtonElement>("choose-json-btn");
+  const importConfirm = byId("import-confirm");
+  const importConfirmText = byId("import-confirm-text");
+  const importCancelBtn = byId<HTMLButtonElement>("import-cancel-btn");
+  const importConfirmBtn = byId<HTMLButtonElement>("import-confirm-btn");
   const importBanner = byId("import-banner");
   const importBannerText = byId("import-banner-text");
   const closeImportTabBtn = byId<HTMLButtonElement>("close-import-tab-btn");
+
+  let pendingImport: { json: string } | null = null;
+
+  function isFocusInside(container: HTMLElement | null | undefined): boolean {
+    const active = (doc as Document & { activeElement?: Node | null }).activeElement;
+    if (!container || !active) return false;
+    if (active === container) return true;
+    return typeof container.contains === "function" ? container.contains(active) : false;
+  }
+
+  function focusEl(el: HTMLElement | null | undefined): void {
+    if (el && typeof el.focus === "function") el.focus();
+  }
+
+  function setDropzoneDisabled(zone: HTMLElement, btn: HTMLButtonElement, disabled: boolean): void {
+    btn.disabled = disabled;
+    if (disabled) {
+      zone.classList.add("is-disabled");
+      zone.classList.remove("drag-over");
+    } else {
+      zone.classList.remove("is-disabled");
+    }
+  }
+
+  function hideAttachmentRow(hadFocus = false): void {
+    const shouldRestoreFocus = hadFocus || isFocusInside(attachmentRow);
+    attachmentRow.hidden = true;
+    if (shouldRestoreFocus && !resumeSection.hidden) {
+      focusEl(choosePdfBtn.disabled ? closeTabBtn : choosePdfBtn);
+    }
+  }
+
+  function clearPendingImport(restoreFocus: boolean): void {
+    const hadFocus = isFocusInside(importConfirm);
+    pendingImport = null;
+    importConfirmText.textContent = "";
+    importConfirm.hidden = true;
+    if ((restoreFocus || hadFocus) && !importSection.hidden) {
+      focusEl(chooseJsonBtn);
+    }
+  }
 
   function setBanner(el: HTMLElement, textEl: HTMLElement, msg: string, tone: "ok" | "error" | "info"): void {
     textEl.textContent = msg;
@@ -118,6 +163,9 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     const isResume = mode === "resume";
     resumeSection.hidden = !isResume;
     importSection.hidden = isResume;
+    if (!validJobKey) {
+      setDropzoneDisabled(resumeDropzone, choosePdfBtn, true);
+    }
 
     if (isResume) {
       doc.title = "Vani Apply — Attach Job Resume (PDF)";
@@ -143,20 +191,26 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   }
 
   function setMode(next: PickerMode): void {
+    clearPendingImport(false);
     mode = next;
     syncModeUi();
     env.replaceUrl?.(buildPickerPath({ mode, url: jobUrl, tabId: params.tabId, title: params.title }));
-    if (mode === "resume" && validJobKey) void refreshResume();
+    if (mode === "import") {
+      focusEl(chooseJsonBtn);
+    } else {
+      focusEl(choosePdfBtn.disabled ? closeTabBtn : choosePdfBtn);
+      if (validJobKey) void refreshResume();
+    }
   }
 
   async function refreshResume(): Promise<void> {
     if (!jobUrl || !validJobKey) {
-      choosePdfBtn.disabled = true;
-      attachmentRow.hidden = true;
+      setDropzoneDisabled(resumeDropzone, choosePdfBtn, true);
+      hideAttachmentRow();
       setBanner(resumeBanner, resumeBannerText, "This picker tab is not bound to a valid job posting URL.", "error");
       return;
     }
-    choosePdfBtn.disabled = false;
+    setDropzoneDisabled(resumeDropzone, choosePdfBtn, false);
     let info;
     try {
       info = parseResumeInfo(await send<unknown>({ type: "resumeInfo", url: jobUrl }));
@@ -164,13 +218,13 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       info = { error: e instanceof Error ? e.message : String(e) };
     }
     if ("error" in info) {
-      attachmentRow.hidden = true;
+      hideAttachmentRow();
       const msg = /reachable/.test(info.error)
         ? "Needs the Vani Apply Mac app, which keeps the resume."
         : `Could not read resume status: ${info.error}`;
       setBanner(resumeBanner, resumeBannerText, msg, "error");
     } else if (!info.found) {
-      attachmentRow.hidden = true;
+      hideAttachmentRow();
       if (info.several) {
         setBanner(resumeBanner, resumeBannerText, "More than one resume is saved on this page.", "info");
       }
@@ -200,7 +254,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       return;
     }
 
-    choosePdfBtn.disabled = true;
+    setDropzoneDisabled(resumeDropzone, choosePdfBtn, true);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (bytes.length > MAX_RESUME_BYTES) {
@@ -229,12 +283,13 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     } catch (e) {
       setBanner(resumeBanner, resumeBannerText, `Not attached: ${e instanceof Error ? e.message : String(e)}`, "error");
     } finally {
-      choosePdfBtn.disabled = false;
+      setDropzoneDisabled(resumeDropzone, choosePdfBtn, !validJobKey);
     }
   }
 
   /** The file is size-checked and parsed before anything is asked or sent, so a bad file never reaches the confirmation. */
   async function handleImportFile(file: { name: string; size?: number; text(): Promise<string> }): Promise<void> {
+    clearPendingImport(false);
     let json: string;
     let parsed: ReturnType<typeof parseBank>;
     try {
@@ -252,8 +307,21 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       ? ` ${parsed.droppedSecret} secret-looking ${parsed.droppedSecret === 1 ? "entry" : "entries"} will be dropped.`
       : "";
     const ask = `Replace all saved answers with "${file.name}" (${incoming} ${incoming === 1 ? "answer" : "answers"})?${dropped}`;
-    if (!confirmFn(ask)) return;
-    chooseJsonBtn.disabled = true;
+    pendingImport = { json };
+    setBanner(importBanner, importBannerText, "", "info");
+    importConfirmText.textContent = ask;
+    importConfirm.hidden = false;
+    focusEl(importCancelBtn);
+  }
+
+  async function commitPendingImport(): Promise<void> {
+    if (!pendingImport) return;
+    const { json } = pendingImport;
+    const hadFocus = isFocusInside(importConfirm);
+    pendingImport = null;
+    setDropzoneDisabled(importDropzone, chooseJsonBtn, true);
+    importConfirmBtn.disabled = true;
+    importCancelBtn.disabled = true;
     try {
       const r = await send<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({
         type: "replaceBank",
@@ -269,7 +337,14 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     } catch (e) {
       setBanner(importBanner, importBannerText, `Import failed: ${e instanceof Error ? e.message : String(e)}`, "error");
     } finally {
-      chooseJsonBtn.disabled = false;
+      importConfirmText.textContent = "";
+      importConfirm.hidden = true;
+      setDropzoneDisabled(importDropzone, chooseJsonBtn, false);
+      importConfirmBtn.disabled = false;
+      importCancelBtn.disabled = false;
+      if (hadFocus && !importSection.hidden) {
+        focusEl(chooseJsonBtn);
+      }
     }
   }
 
@@ -284,6 +359,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
 
   viewResumeBtn.onclick = async () => {
     if (!validJobKey) return;
+    const hadFocus = isFocusInside(attachmentRow);
     viewResumeBtn.disabled = true;
     try {
       const r = parseResumeOpen(await send<unknown>({
@@ -295,10 +371,10 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       } else if ("found" in r && r.changed) {
         setBanner(resumeBanner, resumeBannerText, "This page changed, so that resume was not opened.", "error");
       } else if ("found" in r && r.several) {
-        attachmentRow.hidden = true;
+        hideAttachmentRow(hadFocus);
         setBanner(resumeBanner, resumeBannerText, "More than one resume is saved on this page, so none was opened.", "info");
       } else if ("found" in r) {
-        attachmentRow.hidden = true;
+        hideAttachmentRow(hadFocus);
         setBanner(resumeBanner, resumeBannerText, "No resume is saved for this job posting.", "info");
       } else {
         setBanner(resumeBanner, resumeBannerText, `Could not open it: ${r.error}`, "error");
@@ -312,6 +388,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
 
   removeResumeBtn.onclick = async () => {
     if (!validJobKey) return;
+    const hadFocus = isFocusInside(attachmentRow);
     removeResumeBtn.disabled = true;
     try {
       const r = await send<{ ok?: boolean; error?: string }>({
@@ -322,7 +399,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
         setBanner(resumeBanner, resumeBannerText, `Not removed: ${r.error}`, "error");
         return;
       }
-      attachmentRow.hidden = true;
+      hideAttachmentRow(hadFocus);
       setBanner(resumeBanner, resumeBannerText, "Resume removed from this job posting.", "info");
       await refreshResume();
     } catch (e) {
@@ -333,6 +410,8 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   };
 
   chooseJsonBtn.onclick = () => { importInput.click(); };
+  importCancelBtn.onclick = () => { clearPendingImport(true); };
+  importConfirmBtn.onclick = commitPendingImport;
   importInput.onchange = async () => {
     const file = importInput.files?.[0];
     importInput.value = "";
@@ -340,13 +419,30 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     await handleImportFile(file);
   };
 
-  // Drag-and-drop support on dropzones
-  const bindDrop = (zone: HTMLElement, onFile: (file: File) => Promise<void>) => {
+  // Drag-and-drop and click activation on dropzones
+  const bindDrop = (
+    zone: HTMLElement,
+    chooseBtn: HTMLButtonElement,
+    fileInput: HTMLInputElement,
+    onFile: (file: File) => Promise<void>,
+  ) => {
+    zone.addEventListener("click", e => {
+      if (chooseBtn.disabled) return;
+      const target = (e as MouseEvent).target as Node | null | undefined;
+      if (target === fileInput) return;
+      if (target && (target === chooseBtn || (typeof chooseBtn.contains === "function" && chooseBtn.contains(target)))) {
+        return;
+      }
+      fileInput.click();
+    });
     zone.addEventListener("dragover", e => {
       e.preventDefault();
+      if (chooseBtn.disabled) return;
       zone.classList.add("drag-over");
     });
-    zone.addEventListener("dragleave", () => {
+    zone.addEventListener("dragleave", e => {
+      const related = (e as DragEvent).relatedTarget as Node | null | undefined;
+      if (related && typeof zone.contains === "function" && zone.contains(related)) return;
       zone.classList.remove("drag-over");
     });
     zone.addEventListener("drop", e => {
@@ -356,8 +452,8 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
       if (file) void onFile(file);
     });
   };
-  bindDrop(resumeDropzone, handleResumeFile);
-  bindDrop(importDropzone, handleImportFile);
+  bindDrop(resumeDropzone, choosePdfBtn, resumeInput, handleResumeFile);
+  bindDrop(importDropzone, chooseJsonBtn, importInput, handleImportFile);
 
   modeSwitchBtn.onclick = () => {
     setMode(mode === "resume" ? "import" : "resume");
@@ -389,7 +485,6 @@ if (onPickerPage && typeof document !== "undefined" && typeof chrome !== "undefi
       doc: document,
       search: window.location.search,
       send: <T>(msg: ExtensionToBackground) => chrome.runtime.sendMessage<T>(msg),
-      confirmFn: msg => window.confirm(msg),
       closeTab: () => window.close(),
       replaceUrl: path => {
         try { window.history.replaceState(null, "", path); } catch { /* ignore */ }
