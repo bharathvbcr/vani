@@ -70,3 +70,29 @@ func TestTeacherDropProxyCountsCandidateMisses(t *testing.T) {
 		t.Errorf("unreadable markdown: %s", md)
 	}
 }
+
+func TestTeacherDropProxyGatedOnUseDomainFit(t *testing.T) {
+	model := map[string]string{"triage.backend": "d1-ultra", "triage.role_fit": "mismatch_domain"}
+	recs := []ledger.Record{
+		{Key: "gh:a:1", Status: posting.Dropped, Annotations: model},
+		{Key: "gh:a:2", Status: posting.Dropped, Annotations: model},
+		{Key: "gh:a:3", Status: posting.Dropped, Annotations: model},
+		{Key: "gh:a:4", Status: posting.Dropped, Annotations: model},
+	}
+	teacher := fakeTeacher{
+		"gh:a:1": {"role_fit": "mismatch_seniority", "domain_fit": "strong_fit"},
+		"gh:a:2": {"role_fit": "strong_fit", "domain_fit": "mismatch_domain"},
+		"gh:a:3": {"role_fit": "partial_fit", "domain_fit": "mismatch_seniority"}, // malformed domain_fit
+		"gh:a:4": {"role_fit": "partial_fit"},                                     // legacy role_fit-only
+	}
+
+	off := BuildTeacherDropProxy(recs, classRules, TeacherSource{Readings: teacher, Status: TeacherProxyAvailable, UseDomainFit: false})
+	if len(off.Rows) != 1 || off.Rows[0] != (TeacherDropRow{Class: "dropped:model:role_fit", Dropped: 4, Read: 4, Positive: 3}) {
+		t.Fatalf("UseDomainFit=false rows = %+v, want Read=4 Positive=3", off.Rows)
+	}
+
+	on := BuildTeacherDropProxy(recs, classRules, TeacherSource{Readings: teacher, Status: TeacherProxyAvailable, UseDomainFit: true})
+	if len(on.Rows) != 1 || on.Rows[0] != (TeacherDropRow{Class: "dropped:model:role_fit", Dropped: 4, Read: 2, Positive: 1}) {
+		t.Fatalf("UseDomainFit=true rows = %+v, want Read=2 Positive=1", on.Rows)
+	}
+}

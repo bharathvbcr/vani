@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/rankfit"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -185,5 +187,100 @@ func TestBuildDomainFitShadowMeasuresSensitivityAndEngFitAUCLift(t *testing.T) {
 	hold := buildDomainFitShadow(done, noDFSetup, nil, nil, eval.Names{})
 	if hold.Promotable {
 		t.Fatalf("shadow with no domain_fit readings must not be promotable: %+v", hold)
+	}
+}
+
+func TestNamesAndDropRulesAndAuditTeacherViewsGateOnUseDomainFit(t *testing.T) {
+	cfgPath, state := setup(t)
+	mustCode(t, 0, "init")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ts, err := eval.OpenTeacherStore(filepath.Join(state, eval.TeacherFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	if err := ts.Append(eval.TeacherRow{
+		V: eval.TeacherSchema, Key: "gh:a:1", TextSHA256: "t", Model: "claude-sonnet",
+		FixtureSHA: eval.FixtureSHA(), PromptHash: "p",
+		Slots: map[string]eval.TeacherSlot{
+			"role_fit":   {Reading: string(decide.Answered), Value: "mismatch_seniority"},
+			"domain_fit": {Reading: string(decide.Answered), Value: "strong_fit"},
+		},
+		At: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default config: UseDomainFit is false -> namesAndDropRules and teacherViews read only role_fit.
+	e := &env{configPath: cfgPath, stateDir: state}
+	names, _, err := e.namesAndDropRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names.UseDomainFit {
+		t.Fatal("default namesAndDropRules().UseDomainFit = true, want false")
+	}
+	cands := []eval.AuditCandidate{{Key: "gh:a:1", Score: 1}}
+	if err := e.teacherViews(cands, "claude-sonnet", false); err != nil {
+		t.Fatal(err)
+	}
+	if cands[0].Teacher != eval.TeacherRejects {
+		t.Fatalf("UseDomainFit=false teacherViews = %v, want TeacherRejects (from role_fit)", cands[0].Teacher)
+	}
+
+	// Enable decide.use_domain_fit: namesAndDropRules and teacherViews switch to domain_fit.
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Decide.UseDomainFit = true
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	names, _, err = e.namesAndDropRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !names.UseDomainFit {
+		t.Fatal("decide.use_domain_fit=true: namesAndDropRules().UseDomainFit = false, want true")
+	}
+	cands = []eval.AuditCandidate{{Key: "gh:a:1", Score: 1}}
+	if err := e.teacherViews(cands, "claude-sonnet", false); err != nil {
+		t.Fatal(err)
+	}
+	if cands[0].Teacher != eval.TeacherWants {
+		t.Fatalf("UseDomainFit=true teacherViews = %v, want TeacherWants (from domain_fit)", cands[0].Teacher)
+	}
+
+	// Enable via rank_weights_file while decide.use_domain_fit is false.
+	wfPath := filepath.Join(state, "rank_weights.json")
+	if err := rankfit.Write(wfPath, rankfit.File{
+		V:            rankfit.FileVersion,
+		FittedAt:     now,
+		UseDomainFit: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Decide.UseDomainFit = false
+	cfg.RankWeightsFile = wfPath
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	names, _, err = e.namesAndDropRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !names.UseDomainFit {
+		t.Fatal("rank_weights_file use_domain_fit=true: namesAndDropRules().UseDomainFit = false, want true")
+	}
+	cands = []eval.AuditCandidate{{Key: "gh:a:1", Score: 1}}
+	if err := e.teacherViews(cands, "claude-sonnet", false); err != nil {
+		t.Fatal(err)
+	}
+	if cands[0].Teacher != eval.TeacherWants {
+		t.Fatalf("rank_weights_file UseDomainFit=true teacherViews = %v, want TeacherWants (from domain_fit)", cands[0].Teacher)
 	}
 }

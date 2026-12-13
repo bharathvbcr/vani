@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -55,6 +56,9 @@ type TeacherSource struct {
 	Readings TeacherReadings
 	Status   string
 	Detail   string
+	// UseDomainFit selects the active fit slot (domain_fit when true, else
+	// role_fit) for BuildTeacherDropProxy.
+	UseDomainFit bool
 }
 
 // BuildTeacherDropProxy counts, per DropClass, the dropped records with a
@@ -74,6 +78,7 @@ func BuildTeacherDropProxy(recs []ledger.Record, rules []DropRule, src TeacherSo
 		return out
 	}
 	out.Available = true
+	slot := ActiveFitSlot(src.UseDomainFit)
 	rows := map[string]*TeacherDropRow{}
 	seen := map[posting.Key]bool{}
 	for _, r := range recs {
@@ -92,8 +97,8 @@ func BuildTeacherDropProxy(recs []ledger.Record, rules []DropRule, src TeacherSo
 		if !ok {
 			continue
 		}
-		v, answered := slots["role_fit"]
-		if !answered {
+		v, answered := slots[slot]
+		if !answered || (slot == jdtriage.SlotDomainFit && !jdtriage.ValidDomainFit(v)) {
 			continue
 		}
 		row.Read++

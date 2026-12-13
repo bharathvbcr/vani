@@ -1,6 +1,10 @@
 package eval
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+)
 
 // LegacyOpenRouterName is the name the OpenRouter decision model answered
 // under until 2026-10-19, when Vani began naming it after its model
@@ -43,6 +47,25 @@ type Names struct {
 	// Evaluation reports use it to separate spared mismatch_seniority counts
 	// from PositiveReadings and mismatch_domain without altering Brier/Wilson.
 	SparedSeniority []string
+	// UseDomainFit reports whether the active rank weights score the additive
+	// domain_fit slot in place of role_fit (Weights.UseDomainFit /
+	// decide.use_domain_fit). Evaluation reports gate domain_fit reads on this
+	// flag so shadow collection does not contaminate role_fit metrics.
+	UseDomainFit bool
+}
+
+// ActiveFitSlot returns the triage fit slot active for evaluation:
+// jdtriage.SlotDomainFit when useDomainFit is true, otherwise "role_fit".
+func ActiveFitSlot(useDomainFit bool) string {
+	if useDomainFit {
+		return jdtriage.SlotDomainFit
+	}
+	return "role_fit"
+}
+
+// FitSlot returns the active fit slot for n.
+func (n Names) FitSlot() string {
+	return ActiveFitSlot(n.UseDomainFit)
 }
 
 // sparedLevel reports whether v is a non-empty seniority value listed in levels.

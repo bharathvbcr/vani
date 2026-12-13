@@ -258,10 +258,53 @@ func TestSummarizeTeacherViewsSeparatesSparedSeniority(t *testing.T) {
 	if TeacherSparedSeniority(rows[3], []string{"mid", "senior"}) {
 		t.Error("mismatch_domain must not be spared")
 	}
-	got := SummarizeTeacherViews(rows, []string{"mid", "senior"})
+	got := SummarizeTeacherViews(rows, []string{"mid", "senior"}, false)
 	want := TeacherViewSummary{Wants: 1, SparedSeniority: 1, MismatchDomain: 1, OtherRejects: 1, Unread: 1}
 	if got != want {
 		t.Errorf("summary = %+v, want %+v", got, want)
+	}
+}
+
+func TestSummarizeTeacherViewsDomainFitClassifiesFromActiveSlot(t *testing.T) {
+	ans := string(decide.Answered)
+	rows := []TeacherRow{
+		{
+			// Spared role_fit=mismatch_seniority paired with domain_fit=mismatch_domain:
+			// under domain_fit it must count under MismatchDomain, never SparedSeniority.
+			Slots: map[string]TeacherSlot{
+				"role_fit":   {Reading: ans, Value: "mismatch_seniority"},
+				"seniority":  {Reading: ans, Value: "senior"},
+				"domain_fit": {Reading: ans, Value: "mismatch_domain"},
+			},
+		},
+		{
+			// Legacy row with no domain_fit falls back to role_fit (spared seniority).
+			Slots: map[string]TeacherSlot{
+				"role_fit":  {Reading: ans, Value: "mismatch_seniority"},
+				"seniority": {Reading: ans, Value: "senior"},
+			},
+		},
+		{
+			// role_fit=strong_fit overridden by domain_fit=mismatch_domain when UseDomainFit=true.
+			Slots: map[string]TeacherSlot{
+				"role_fit":   {Reading: ans, Value: "strong_fit"},
+				"seniority":  {Reading: ans, Value: "mid"},
+				"domain_fit": {Reading: ans, Value: "mismatch_domain"},
+			},
+		},
+	}
+	spared := []string{"mid", "senior"}
+
+	gotOn := SummarizeTeacherViews(rows, spared, true)
+	wantOn := TeacherViewSummary{SparedSeniority: 1, MismatchDomain: 2}
+	if gotOn != wantOn {
+		t.Errorf("SummarizeTeacherViews(useDomainFit=true) = %+v, want %+v", gotOn, wantOn)
+	}
+
+	gotOff := SummarizeTeacherViews(rows, spared, false)
+	wantOff := TeacherViewSummary{Wants: 1, SparedSeniority: 2}
+	if gotOff != wantOff {
+		t.Errorf("SummarizeTeacherViews(useDomainFit=false) = %+v, want %+v", gotOff, wantOff)
 	}
 }
 

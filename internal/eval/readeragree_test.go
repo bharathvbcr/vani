@@ -261,3 +261,73 @@ func TestReaderAgreementSeparatesSparedSeniorityFromMismatchDomain(t *testing.T)
 		}
 	}
 }
+
+func TestReaderAgreementGatedOnUseDomainFit(t *testing.T) {
+	labels := map[posting.Key]Entry{
+		"gh:df:1": judged("yes", "decile:9"),
+		"gh:df:2": judged("no", "decile:2"),
+		"gh:df:3": judged("yes", "dropped:model:role_fit"),
+	}
+	mk := func(k posting.Key, rf, df, sen string) ledger.Record {
+		return ledger.Record{Key: k, Annotations: map[string]string{
+			"triage.role_fit":           rf,
+			"triage.role_fit.reading":   "answered",
+			"triage.role_fit.backend":   "d1-ultra",
+			"triage.domain_fit":         df,
+			"triage.domain_fit.reading": "answered",
+			"triage.domain_fit.backend": "d1-ultra",
+			"triage.seniority":          sen,
+			"triage.seniority.reading":  "answered",
+			"triage.seniority.backend":  "d1-ultra",
+		}}
+	}
+	recs := []ledger.Record{
+		mk("gh:df:1", "mismatch_seniority", "strong_fit", "senior"),
+		mk("gh:df:2", "mismatch_seniority", "mismatch_domain", "senior"),
+		mk("gh:df:3", "mismatch_domain", "mismatch_seniority", "mid"), // malformed domain_fit: ignored
+	}
+
+	// UseDomainFit=false: reads only role_fit and omits domain_fit slot table.
+	off := BuildReaderAgreement(labels, recs, nil, TeacherProxyMissing, Names{SparedSeniority: []string{"senior"}})
+	if len(off.Readers) != 1 {
+		t.Fatalf("off readers = %+v", off.Readers)
+	}
+	rOff := off.Readers[0]
+	if rOff.Sensitivity != (Count{Wanted: 0, N: 2}) || rOff.Specificity != (Count{Wanted: 1, N: 1}) {
+		t.Errorf("off sens/spec = %+v / %+v", rOff.Sensitivity, rOff.Specificity)
+	}
+	if rOff.ScoredSensitivity != (Count{Wanted: 0, N: 1}) || rOff.ScoredSpecificity != (Count{Wanted: 1, N: 1}) {
+		t.Errorf("off scored sens/spec = %+v / %+v", rOff.ScoredSensitivity, rOff.ScoredSpecificity)
+	}
+	if len(rOff.Slots) != 2 || rOff.Slots[0].Slot != "role_fit" || rOff.Slots[1].Slot != "seniority" {
+		t.Errorf("off slots = %+v, want [role_fit, seniority]", rOff.Slots)
+	}
+	if rOff.SparedMismatchSeniority == nil || rOff.SparedMismatchSeniority.Yes != 1 || rOff.SparedMismatchSeniority.No != 1 {
+		t.Errorf("off SparedMismatchSeniority = %+v", rOff.SparedMismatchSeniority)
+	}
+
+	// UseDomainFit=true: computes metrics and mismatch breakdown from domain_fit and renders domain_fit table.
+	on := BuildReaderAgreement(labels, recs, nil, TeacherProxyMissing, Names{SparedSeniority: []string{"senior"}, UseDomainFit: true})
+	if len(on.Readers) != 1 {
+		t.Fatalf("on readers = %+v", on.Readers)
+	}
+	rOn := on.Readers[0]
+	if rOn.Sensitivity != (Count{Wanted: 1, N: 1}) || rOn.Specificity != (Count{Wanted: 1, N: 1}) {
+		t.Errorf("on sens/spec = %+v / %+v, want 1/1 and 1/1", rOn.Sensitivity, rOn.Specificity)
+	}
+	if rOn.ScoredSensitivity != (Count{Wanted: 1, N: 1}) || rOn.ScoredSpecificity != (Count{Wanted: 1, N: 1}) {
+		t.Errorf("on scored sens/spec = %+v / %+v, want 1/1 and 1/1", rOn.ScoredSensitivity, rOn.ScoredSpecificity)
+	}
+	if len(rOn.Slots) != 3 || rOn.Slots[0].Slot != "domain_fit" {
+		t.Errorf("on slots = %+v, want domain_fit first", rOn.Slots)
+	}
+	if rOn.SparedMismatchSeniority != nil || rOn.UnsparedMismatchSeniority != nil {
+		t.Errorf("on seniority mismatch cells must be nil under domain_fit: spared=%+v unspared=%+v", rOn.SparedMismatchSeniority, rOn.UnsparedMismatchSeniority)
+	}
+	if rOn.MismatchDomain == nil || *rOn.MismatchDomain != (ReaderCell{Value: "mismatch_domain", No: 1}) {
+		t.Errorf("on MismatchDomain = %+v, want No=1", rOn.MismatchDomain)
+	}
+	if md := on.Markdown(); !strings.Contains(md, "domain_fit | yes | maybe | no") {
+		t.Errorf("on markdown missing domain_fit table:\n%s", md)
+	}
+}

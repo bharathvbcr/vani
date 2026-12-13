@@ -139,7 +139,9 @@ func (e *env) cmdRelevance(args []string) error {
 		rules = append(rules, eval.DropRule{Slot: s.Slot, Values: s.Values})
 	}
 	recall := eval.BuildDropRecall(done, b.recallMembers(rules))
-	proxy := eval.BuildTeacherDropProxy(b.snap.Records, rules, e.openTeacherReadings())
+	teacherSrc := e.openTeacherReadings()
+	teacherSrc.UseDomainFit = names.UseDomainFit
+	proxy := eval.BuildTeacherDropProxy(b.snap.Records, rules, teacherSrc)
 	store, status, detail := e.openTeacherLog()
 	readers := eval.BuildReaderAgreement(done, b.snap.Records, store, status, names)
 	readers.TeacherDetail = detail
@@ -356,8 +358,11 @@ func (e *env) namesAndDropRules() (eval.Names, []eval.DropRuleSpec, error) {
 	if cfg.LLM.Provider != "" {
 		n.LLMModel = cfg.LLM.EffectiveTriageModel()
 	}
-	if live, _, _ := rankWeights(cfg); live != nil && len(live.SpareSeniorityMismatch) > 0 {
-		n.SparedSeniority = slices.Clone(live.SpareSeniorityMismatch)
+	if live, _, _ := rankWeights(cfg); live != nil {
+		if len(live.SpareSeniorityMismatch) > 0 {
+			n.SparedSeniority = slices.Clone(live.SpareSeniorityMismatch)
+		}
+		n.UseDomainFit = live.UseDomainFit
 	}
 	specs := make([]eval.DropRuleSpec, 0, len(cfg.DropRules))
 	for _, r := range cfg.DropRules {

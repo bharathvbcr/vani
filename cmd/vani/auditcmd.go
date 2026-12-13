@@ -542,6 +542,12 @@ func (e *env) teacherViews(cands []eval.AuditCandidate, model string, teacherGiv
 		}
 		return errors.New(msg)
 	}
+	useDomainFit := false
+	if cfg, err := e.loadConfig(); err == nil {
+		if live, _, _ := rankWeights(cfg); live != nil {
+			useDomainFit = live.UseDomainFit
+		}
+	}
 	rows := 0
 	for i := range cands {
 		c := &cands[i]
@@ -551,7 +557,7 @@ func (e *env) teacherViews(cands []eval.AuditCandidate, model string, teacherGiv
 		}
 		if row, ok := store.LatestByModel("", c.Key)[model]; ok {
 			rows++
-			c.Teacher = eval.TeacherViewOf(row)
+			c.Teacher = eval.TeacherViewFor(row, useDomainFit)
 		}
 	}
 	if rows == 0 {

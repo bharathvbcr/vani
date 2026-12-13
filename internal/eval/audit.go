@@ -76,17 +76,30 @@ const (
 	TeacherRejects
 )
 
-// TeacherViewOf is how the disagreement cells read one teacher row's fit slot:
-// domain_fit when answered with a valid domain_fit option, otherwise role_fit.
-// It returns TeacherWants for an answered reading among PositiveReadings,
-// TeacherRejects for any other answered reading but adjacent (a near miss is
-// no disagreement), and TeacherUnread for a row without the slot, an unanswered
-// reading or an empty value.
+// TeacherViewOf is how the disagreement cells read one teacher row's role_fit
+// slot (the default when UseDomainFit is off). Use TeacherViewFor when the
+// caller has resolved UseDomainFit from live rank weights.
 func TeacherViewOf(row TeacherRow) TeacherView {
-	if sl, ok := row.Slots[jdtriage.SlotDomainFit]; ok && sl.Reading == string(decide.Answered) && jdtriage.ValidDomainFit(sl.Value) {
-		return TeacherViewOfSlot(row, jdtriage.SlotDomainFit)
+	return TeacherViewFor(row, false)
+}
+
+// TeacherViewFor reads one teacher row's active fit slot: when useDomainFit is
+// true, domain_fit is used when answered with a valid domain_fit value, falling
+// back to role_fit; when useDomainFit is false, only role_fit is read.
+func TeacherViewFor(row TeacherRow, useDomainFit bool) TeacherView {
+	view, _ := teacherViewAndSlot(row, useDomainFit)
+	return view
+}
+
+// teacherViewAndSlot resolves the TeacherView and the exact slot that produced
+// it so downstream classifiers (SummarizeTeacherViews) inspect the same slot.
+func teacherViewAndSlot(row TeacherRow, useDomainFit bool) (TeacherView, string) {
+	if useDomainFit {
+		if sl, ok := row.Slots[jdtriage.SlotDomainFit]; ok && sl.Reading == string(decide.Answered) && jdtriage.ValidDomainFit(sl.Value) {
+			return TeacherViewOfSlot(row, jdtriage.SlotDomainFit), jdtriage.SlotDomainFit
+		}
 	}
-	return TeacherViewOfSlot(row, "role_fit")
+	return TeacherViewOfSlot(row, "role_fit"), "role_fit"
 }
 
 // TeacherViewOfSlot reads a specific fit slot ("domain_fit" or "role_fit") from
@@ -137,22 +150,25 @@ type TeacherViewSummary struct {
 	Unread          int `json:"unread"`
 }
 
-// SummarizeTeacherViews counts rows by teacher role_fit category while keeping
-// spared mismatch_seniority separate from Wants (PositiveReadings) and
-// mismatch_domain.
-func SummarizeTeacherViews(rows []TeacherRow, sparedLevels []string) TeacherViewSummary {
+// SummarizeTeacherViews counts rows by teacher fit category for the active slot
+// (domain_fit with role_fit fallback when useDomainFit is true; role_fit only
+// when false), keeping spared mismatch_seniority separate from Wants
+// (PositiveReadings) and mismatch_domain. SparedSeniority is applied only when
+// role_fit is the rejecting slot.
+func SummarizeTeacherViews(rows []TeacherRow, sparedLevels []string, useDomainFit bool) TeacherViewSummary {
 	var s TeacherViewSummary
 	for _, row := range rows {
-		switch TeacherViewOf(row) {
+		view, slot := teacherViewAndSlot(row, useDomainFit)
+		switch view {
 		case TeacherWants:
 			s.Wants++
 		case TeacherUnread:
 			s.Unread++
 		case TeacherRejects:
 			switch {
-			case TeacherSparedSeniority(row, sparedLevels):
+			case slot == "role_fit" && TeacherSparedSeniority(row, sparedLevels):
 				s.SparedSeniority++
-			case row.Slots["role_fit"].Value == "mismatch_domain":
+			case row.Slots[slot].Value == "mismatch_domain":
 				s.MismatchDomain++
 			default:
 				s.OtherRejects++
