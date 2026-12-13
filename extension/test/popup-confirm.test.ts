@@ -219,11 +219,11 @@ describe("in-popup confirmation modal (#modal-confirm)", () => {
     const env = await bootPopup(bankWith([
       makeAnswer("preferred pronoun", "SUPER-SECRET-SELF-ID", "self_id"),
     ]));
-    const tbody = env.el("#answers");
-    const row = tbody.kids[0];
-    expect(row).toBeDefined();
-    const actionsTd = row.kids[3];
-    const delBtn = actionsTd.kids[2];
+    const list = env.el("#answers");
+    const card = list.kids[0];
+    expect(card).toBeDefined();
+    const actionsRow = card.kids[2];
+    const delBtn = actionsRow.kids[2];
     expect(delBtn.textContent).toBe("Del");
 
     // Clicking Del opens #modal-confirm without calling window.confirm().

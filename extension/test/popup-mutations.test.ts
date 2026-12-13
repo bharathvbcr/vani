@@ -89,9 +89,9 @@ async function boot(initialBank: Bank): Promise<Env> {
 }
 
 function rowButtons(e: Env, rowIndex = 0): { copy: Any; edit: Any; del: Any } {
-  const tr = e.el("#answers").kids[rowIndex];
-  const actTd = tr.kids[3];
-  return { copy: actTd.kids[0], edit: actTd.kids[1], del: actTd.kids[2] };
+  const card = e.el("#answers").kids[rowIndex];
+  const actions = card.kids[2];
+  return { copy: actions.kids[0], edit: actions.kids[1], del: actions.kids[2] };
 }
 
 afterEach(() => { for (const k of KEYS) g[k] = saved[k]; });

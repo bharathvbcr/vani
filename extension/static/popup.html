@@ -864,7 +864,22 @@
     font-weight: 500;
     color: var(--text);
   }
-  .grid input, .grid select {
+  /* Unified form selects */
+  select {
+    font: inherit;
+    font-size: 12px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    transition: border-color 0.15s ease;
+  }
+  select:focus, .grid input:focus, .grid select:focus {
+    border-color: var(--accent-text);
+    box-shadow: 0 0 0 2px var(--ok-bg);
+  }
+  .grid input {
     padding: 5px 8px;
     font: inherit;
     font-size: 12px;
@@ -875,9 +890,8 @@
     width: 100%;
     transition: border-color 0.15s ease;
   }
-  .grid input:focus, .grid select:focus {
-    border-color: var(--accent-text);
-    box-shadow: 0 0 0 2px var(--ok-bg);
+  .grid select {
+    width: 100%;
   }
 
   /* Answers Tab */
@@ -937,7 +951,7 @@
     font-weight: 600;
   }
 
-  /* Table / Card list for answers */
+  /* Stacked card list for answers */
   .scroll {
     max-height: 340px;
     overflow-y: auto;
@@ -945,43 +959,75 @@
     border-radius: var(--radius);
     background: var(--surface);
   }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12px;
+  .answer-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px;
   }
-  th {
-    text-align: left;
-    padding: 7px 10px;
-    background: var(--surface-active);
-    color: var(--muted);
+  .answer-list:empty {
+    display: none;
+  }
+  .answer-card {
+    background: var(--surface-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+  .answer-card:hover {
+    border-color: var(--border-hover);
+  }
+  .answer-card.review {
+    border-left: 3px solid var(--rev);
+  }
+  .answer-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .answer-card-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .answer-card-key {
     font-weight: 600;
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    border-bottom: 1px solid var(--border);
-  }
-  td {
-    border-top: 1px solid var(--border);
-    padding: 7px 10px;
-    vertical-align: top;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--text);
     word-break: break-word;
   }
-  tr:hover td {
-    background: var(--surface-hover);
+  .answer-card-fills {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
-  td:nth-child(1) { font-weight: 600; width: 32%; }
-  td:nth-child(2) { color: var(--text); }
-  td:nth-child(3) { white-space: nowrap; font-size: 11px; color: var(--muted); width: 14%; text-align: center; }
-  td:nth-child(4) { white-space: nowrap; width: 18%; text-align: right; }
-  td.review { border-left: 3px solid var(--rev); }
-  .answer-val {
+  .answer-card-body {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--muted);
+    word-break: break-word;
+  }
+  .answer-card-body .badge-rev {
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .answer-card-actions {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 6px;
+    margin-top: 2px;
+  }
+  button.answer-copy-btn {
+    min-width: 74px;
+    white-space: nowrap;
   }
 
   /* Empty State */
@@ -1099,6 +1145,10 @@
     padding: 10px 0;
     border-bottom: 1px solid var(--border);
   }
+  .setting-row select {
+    flex-shrink: 0;
+    max-width: 185px;
+  }
   .setting-info {
     flex: 1;
     padding-right: 12px;
@@ -1114,22 +1164,48 @@
     color: var(--muted);
   }
 
-  /* Quota Bar */
+  /* Quota Bars */
   .quota-container {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
     margin-top: 10px;
+  }
+  .quota-meter {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .quota-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .quota-value {
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
   }
   .quota-bar-track {
     height: 6px;
     background: var(--surface-active);
     border-radius: 3px;
     overflow: hidden;
-    margin: 4px 0 6px;
   }
   .quota-bar-fill {
     height: 100%;
     background: var(--ok);
     width: 0%;
-    transition: width 0.3s ease;
+    border-radius: 3px;
+    transition: width 0.3s ease, background-color 0.2s ease;
+  }
+  .quota-bar-fill[data-tone="warn"] {
+    background: var(--rev);
+  }
+  .quota-bar-fill[data-tone="danger"] {
+    background: var(--danger);
   }
 
   /* Interactive Modal Dialogs */
@@ -1185,7 +1261,7 @@
     color: var(--muted);
     margin-bottom: 4px;
   }
-  .modal-field input, .modal-field textarea, .modal-field select {
+  .modal-field input, .modal-field textarea {
     width: 100%;
     padding: 6px 8px;
     font: inherit;
@@ -1194,6 +1270,10 @@
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
+  }
+  .modal-field select {
+    width: 100%;
+    background: var(--surface);
   }
   .modal-field textarea {
     min-height: 80px;
@@ -1682,7 +1762,7 @@
     <div class="row-between" style="margin: 4px 0 8px;">
       <strong id="count" style="font-size: 12px;">0 saved answers</strong>
       <label class="sr-only" for="sort-answers">Sort saved answers</label>
-      <select id="sort-answers" style="font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text);">
+      <select id="sort-answers">
         <option value="recent">Recently updated</option>
         <option value="alpha">Alphabetical</option>
         <option value="uses">Most filled</option>
@@ -1690,17 +1770,7 @@
     </div>
 
     <div class="scroll">
-      <table>
-        <thead>
-          <tr>
-            <th>Question</th>
-            <th>Answer</th>
-            <th>Fills</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody id="answers"></tbody>
-      </table>
+      <div id="answers" class="answer-list"></div>
       <div id="empty-answers" class="empty-state" hidden>
         <div class="empty-state-icon" aria-hidden="true">📋</div>
         <div>No matching answers found</div>
@@ -1742,7 +1812,7 @@
           <label class="setting-title" for="autofill-provider">AI review provider</label>
           <div class="setting-desc">Who checks a filled form when you press Review in the page panel. Review sends the page's questions, their current values and your saved answers (never secret ones; self-ID only when that is on).</div>
         </div>
-        <select id="autofill-provider" style="font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text);"></select>
+        <select id="autofill-provider"></select>
       </div>
     </div>
 
@@ -1750,12 +1820,23 @@
       <h2 class="section-card-title">Storage & Sync</h2>
       <div class="muted"><span id="storage"></span></div>
       <div class="quota-container">
-        <div class="row-between" style="margin: 4px 0 2px;">
-          <span class="muted">Storage Usage</span>
-          <span id="size" class="muted"></span>
+        <div class="quota-meter">
+          <div class="quota-meta">
+            <span id="quota-count-label" class="muted">Saved answers</span>
+            <span id="quota-count" class="quota-value">0 / 2,000</span>
+          </div>
+          <div id="quota-count-bar" class="quota-bar-track" role="progressbar" aria-labelledby="quota-count-label" aria-valuemin="0" aria-valuemax="2000" aria-valuenow="0" aria-valuetext="0 of 2,000 saved answers">
+            <div id="quota-count-fill" class="quota-bar-fill"></div>
+          </div>
         </div>
-        <div class="quota-bar-track">
-          <div id="quota-fill" class="quota-bar-fill"></div>
+        <div class="quota-meter">
+          <div class="quota-meta">
+            <span id="quota-size-label" class="muted">Storage size</span>
+            <span id="size" class="quota-value">0 KB / 10 MB</span>
+          </div>
+          <div id="quota-size-bar" class="quota-bar-track" role="progressbar" aria-labelledby="quota-size-label" aria-valuemin="0" aria-valuemax="10000000" aria-valuenow="0" aria-valuetext="0 KB of 10 MB storage used">
+            <div id="quota-size-fill" class="quota-bar-fill"></div>
+          </div>
         </div>
       </div>
     </div>

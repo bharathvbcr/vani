@@ -384,12 +384,12 @@ describe("bank-only popup mutations make 0 contacts calls during refresh()", () 
     const contactsBefore = e.contactMsgs().length;
     const getBankBefore = e.sent.filter(m => m.type === "getBank").length;
 
-    // 1. deleteAnswer (find Del button in rendered #answers table)
-    const rows = e.el("#answers").kids as Any[];
-    expect(rows.length).toBeGreaterThan(0);
-    const actCell = rows[0].kids[3];
-    const editBtn = actCell.kids[1];
-    const delBtn = actCell.kids[2];
+    // 1. deleteAnswer (find Del button in rendered #answers card list)
+    const cards = e.el("#answers").kids as Any[];
+    expect(cards.length).toBeGreaterThan(0);
+    const actionsRow = cards[0].kids[2];
+    const editBtn = actionsRow.kids[1];
+    const delBtn = actionsRow.kids[2];
     // Del asks through the in-popup confirmation dialog (#207/#47), not window.confirm: answer it.
     const deleting = delBtn.onclick();
     await settle(5);

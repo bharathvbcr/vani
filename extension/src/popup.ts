@@ -30,6 +30,7 @@ import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./auto
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
+import { type QuotaMeter, quotaMeters } from "./quota";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -387,46 +388,59 @@ function render(): void {
     rows.sort((x, y) => y.updatedAt.localeCompare(x.updatedAt));
   }
 
-  const tbody = $("#answers");
-  tbody.textContent = "";
+  const list = $("#answers");
+  list.textContent = "";
   const emptyEl = $("#empty-answers");
   if (emptyEl) emptyEl.hidden = rows.length > 0;
 
   for (const a of rows) {
-    const tr = document.createElement("tr");
-    const k = document.createElement("td");
-    k.textContent = a.key;
-    k.title = a.labels.join("\n");
+    const card = document.createElement("article");
+    card.className = a.review ? "answer-card review" : "answer-card";
+
+    const head = document.createElement("div");
+    head.className = "answer-card-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "answer-card-title";
+    const keyEl = document.createElement("span");
+    keyEl.className = "answer-card-key";
+    keyEl.textContent = a.key;
+    keyEl.title = a.labels.join("\n");
+    titleWrap.append(keyEl);
     if (a.labels.length > 1) {
       const badge = document.createElement("span");
       badge.className = "badge badge-muted";
-      badge.style.marginLeft = "4px";
       badge.textContent = `+${a.labels.length - 1}`;
       badge.title = `${a.labels.length} matching wordings`;
-      k.append(badge);
+      titleWrap.append(badge);
     }
 
-    const v = document.createElement("td");
-    const valText = preview(a);
-    v.textContent = valText;
+    const fillsPill = document.createElement("span");
+    fillsPill.className = "badge badge-muted answer-card-fills";
+    fillsPill.textContent = `${a.fills} ${a.fills === 1 ? "fill" : "fills"}`;
+    fillsPill.title = `${a.uses} times used on page, ${a.fills} times submitted`;
+
+    head.append(titleWrap, fillsPill);
+
+    const body = document.createElement("div");
+    body.className = "answer-card-body";
+    body.textContent = preview(a);
     if (a.review) {
-      v.className = "review";
       const chip = document.createElement("span");
       chip.className = "badge badge-rev";
-      chip.style.marginLeft = "6px";
       chip.textContent = "Review";
-      v.append(chip);
+      body.append(chip);
     }
 
-    const n = document.createElement("td");
-    n.textContent = `${a.fills}`;
-    n.title = `${a.uses} times used on page, ${a.fills} times submitted`;
+    const actions = document.createElement("div");
+    actions.className = "answer-card-actions";
 
-    const act = document.createElement("td");
     const copy = document.createElement("button");
-    copy.className = "sm";
+    copy.type = "button";
+    copy.className = "sm answer-copy-btn";
     copy.textContent = "Copy";
     copy.title = "Copy answer value to clipboard";
+    copy.setAttribute("aria-label", `Copy answer for ${a.key}`);
     copy.onclick = async () => {
       try {
         await navigator.clipboard.writeText(a.value.join(", "));
@@ -438,15 +452,20 @@ function render(): void {
     };
 
     const edit = document.createElement("button");
+    edit.type = "button";
     edit.className = "sm";
     edit.textContent = "Edit";
+    edit.title = `Edit answer for ${a.key}`;
+    edit.setAttribute("aria-label", `Edit answer for ${a.key}`);
     edit.dataset.editKey = a.key;
     edit.onclick = () => openEditModal(a);
 
     const del = document.createElement("button");
+    del.type = "button";
     del.className = "sm danger";
     del.textContent = "Del";
     del.title = `Forget "${a.key}"`;
+    del.setAttribute("aria-label", `Delete answer for ${a.key}`);
     del.disabled = deletingKeys.has(a.key);
     del.onclick = async () => {
       if (!bankReady || del.disabled || deletingKeys.has(a.key)) return;
@@ -461,23 +480,38 @@ function render(): void {
       await runDeleteAnswer(a.key, del);
     };
 
-    act.append(copy, edit, del);
-    tr.append(k, v, n, act);
-    tbody.append(tr);
+    actions.append(copy, edit, del);
+    card.append(head, body, actions);
+    list.append(card);
   }
 
-  $("#count").textContent = `${Object.keys(current.answers).length} saved answers`;
+  const totalAnswers = Object.keys(current.answers).length;
+  $("#count").textContent = `${totalAnswers} saved answers`;
   $("#storage").textContent = (mode === "mac-app" ? "Stored by the Vani Apply Mac app." : "Stored in this browser only.") + (note ? ` ${note}` : "");
   const bytes = bankBytes(current);
-  $("#size").textContent = `${Math.round(bytes / 1000)} KB`;
-  const quotaFill = $("#quota-fill");
-  if (quotaFill) {
-    quotaFill.style.display = "none";
-  }
+  const meters = quotaMeters(totalAnswers, bytes, mode);
+  applyQuotaMeter("#quota-count", "#quota-count-bar", "#quota-count-fill", meters.count);
+  applyQuotaMeter("#size", "#quota-size-bar", "#quota-size-fill", meters.size);
 
   renderBasics();
   ($("#selfid") as HTMLInputElement).checked = current.settings.captureSelfId;
   ($("#disabled") as HTMLInputElement).checked = hostDisabled(current, host);
+}
+
+function applyQuotaMeter(labelSel: string, barSel: string, fillSel: string, meter: QuotaMeter): void {
+  const labelEl = $(labelSel);
+  if (labelEl) labelEl.textContent = meter.label;
+  const barEl = $(barSel);
+  if (barEl) {
+    barEl.setAttribute("aria-valuemax", String(meter.max));
+    barEl.setAttribute("aria-valuenow", String(meter.value));
+    barEl.setAttribute("aria-valuetext", meter.valueText);
+  }
+  const fillEl = $(fillSel);
+  if (fillEl) {
+    fillEl.style.width = `${meter.widthPct}%`;
+    fillEl.dataset.tone = meter.tone;
+  }
 }
 
 // --- answer delete mutation -----------------------------------------------------------
