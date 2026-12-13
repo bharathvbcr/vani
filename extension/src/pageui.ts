@@ -16,143 +16,121 @@ export const DEFAULT_SECTION_MAX = 10;
 export const SECTION_MAX_CEILING = 50;
 const MAX_COORD = 20000;
 
-export const PAGE_CSS = [
-  renderTokenCss(":host", { extraRootDecls: ["all: initial;"] }),
-  "* { box-sizing: border-box; }",
-  "[hidden] { display: none !important; }",
-  ".stack { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex; flex-direction: column;",
-  "  align-items: stretch; gap: 0; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px);",
-  "  overflow: visible;",
-  "  font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; letter-spacing: -0.005em;",
-  "  color: var(--text); pointer-events: none; }",
-  ".stack > * { width: 100%; }",
-  ".stack { transition: right 0.2s cubic-bezier(0.4, 0, 0.2, 1), top 0.2s cubic-bezier(0.4, 0, 0.2, 1), bottom 0.2s cubic-bezier(0.4, 0, 0.2, 1); }",
-  ".stack[data-drag] { transition: none; }",
-  ".stack[data-no-anim] { transition: none; }",
-  // The dock holds the pinned panel; a folded panel (the pill) is as wide as its header, at the stack's edge.
-  ".dock { position: relative; z-index: 1; flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; pointer-events: none; }",
-  ".dock:empty { display: none; }",
-  ".stack[data-side=\"left\"] .dock { align-items: flex-start; }",
-  ".dock > * { pointer-events: auto; width: 100%; }",
-  ".dock > .panel[data-min], .stack[data-yield] .dock > .panel { width: auto; max-width: 100%; }",
-  ".stack[data-yield] .extra, .stack[data-yield] .panel .body { display: none; }",
-  ".stack[data-yield] .panel .card-head { margin-bottom: 0; }",
-  // Inner scrollable card region: negative margins + matching padding give >= 20px horizontal and 24px vertical shadow clearance.
-  ".stack-scroll { flex: 0 1 auto; min-height: 0; width: calc(100% + 40px); overflow-y: auto; overscroll-behavior: contain;",
-  "  display: flex; flex-direction: column; margin: -24px -20px -24px -20px; padding: 24px 20px 24px 20px; pointer-events: none; }",
-  ".stack-scroll::-webkit-scrollbar { width: 5px; }",
-  ".stack-scroll::-webkit-scrollbar-track { background: transparent; }",
-  ".stack-scroll::-webkit-scrollbar-thumb { background: var(--border-hover); border-radius: 9999px; }",
-  ".notices { display: flex; flex-direction: column; gap: var(--s2); pointer-events: none; }",
-  ".notices:empty { display: none; }",
-  ".notices > * { pointer-events: auto; }",
-  ".dock:not(:empty) + .stack-scroll > .notices:not(:empty) { margin-top: var(--s2); }",
-  ".cards { display: flex; flex-direction: column; gap: var(--s2); pointer-events: none; }",
-  ".cards:empty { display: none; }",
-  ".cards > * { pointer-events: auto; }",
-  ".overlay { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; color: var(--text); }",
-  ".overlay > * { pointer-events: auto; }",
-  ".card { background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3); margin-bottom: 0; box-shadow: var(--shadow); }",
-  ".card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin-bottom: var(--s2); }",
-  ".card-title { margin: 0; font-size: 12px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }",
-  ".card-note { margin: var(--s2) 0 0; font-size: 12px; color: var(--muted); }",
-  ".card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }",
-  ".panel { padding: var(--s3); }",
-  ".panel .card-head { margin-bottom: var(--s2); }",
-  ".panel[data-min] .body { display: none; }",
-  ".quick-fill { display: none; }",
-  ".panel[data-min] .quick-fill, .stack[data-yield] .panel .quick-fill { display: inline-flex; }",
-  ".panel[data-min] .card-head { margin-bottom: 0; }",
-  ".drag { display: flex; align-items: center; gap: var(--s2); min-width: 0; flex: 1; cursor: grab; user-select: none; }",
-  ".drag:active { cursor: grabbing; }",
-  ".head-actions { display: flex; align-items: center; gap: var(--s1); }",
-  ".status { margin: 0 0 var(--s2); }",
-  ".status p { margin: 0; }",
-  ".status-main { font-size: 12px; font-weight: 600; color: var(--text); }",
-  ".status-sub { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }",
-  ".row { display: flex; gap: var(--s2); align-items: center; margin: var(--s2) 0; flex-wrap: wrap; }",
-  ".row > .primary { flex: 1; }",
-  ".muted { color: var(--muted); font-size: 12px; }",
-  ".ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }",
-  ".badge { display: inline-flex; align-items: center; gap: 4px; padding: 2.5px 8px; border-radius: 9999px; font-size: 11px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }",
-  ".badge-ok { background: var(--ok-bg); color: var(--accent-text); border: 1px solid var(--ok-border); }",
-  ".badge-rev { background: var(--rev-bg); color: var(--rev-text); border: 1px solid var(--rev-border); }",
-  ".badge-ai { background: var(--ai-bg); color: var(--ai-text); border: 1px solid var(--ai-border); }",
-  ".badge-muted { background: var(--surface-active); color: var(--muted); border: 1px solid var(--border); }",
-  ".badge-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }",
-  ":where(button) { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);",
-  "  background: var(--surface); color: var(--text); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;",
-  "  max-width: 100%; overflow-wrap: anywhere; transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1); }",
-  ":where(button:hover:not(:disabled)) { background: var(--surface-hover); border-color: var(--border-hover); }",
-  ":where(button:active:not(:disabled)) { background: var(--surface-active); transform: translateY(1px); }",
-  "button:focus-visible, summary:focus-visible, a.stitle:focus-visible, .ssave input[type=\"checkbox\"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
-  "button:disabled { opacity: 0.5; cursor: default; }",
-  "button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }",
-  "button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }",
-  "button.primary:active:not(:disabled) { background: var(--accent-active); border-color: var(--accent-active); }",
-  "button.accent { background: var(--ai); color: #fff; border-color: var(--ai); }",
-  "button.accent:hover:not(:disabled) { background: var(--ai-hover); border-color: var(--ai-hover); }",
-  "button.accent:active:not(:disabled) { background: var(--ai-active); border-color: var(--ai-active); }",
-  "button.danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }",
-  "button.danger:hover:not(:disabled) { background: var(--danger-fill); color: #fff; border-color: var(--danger-fill); }",
-  "button.danger:active:not(:disabled) { background: var(--danger-active); color: #fff; border-color: var(--danger-active); }",
-  "button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-sm); }",
-  ".icon-btn { width: 28px; height: 28px; padding: 0; background: var(--bg); color: var(--muted); }",
-  ".icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }",
-  ".link-btn { min-width: 24px; min-height: 24px; padding: 2px 4px; border: none; background: none; color: var(--accent-text); font-size: 11px; justify-content: flex-start; text-align: left; }",
-  ".link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }",
-  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);",
-  "  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }",
-  "details.card > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); cursor: pointer; list-style: none; }",
-  "details.card > summary::-webkit-details-marker { display: none; }",
-  "details.card > summary > .card-title { flex: 1; }",
-  "details.card > summary::after { content: \"\"; width: 6px; height: 6px; flex: none; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.15s ease; }",
-  "details.card[open] > summary::after { transform: rotate(45deg); }",
-  "details.card > ul { margin: var(--s2) 0 0; padding: var(--s1); list-style: none; max-height: 240px; overflow-y: auto; }",
-  "details.card li { padding: 3px 0; font-size: 12px; color: var(--text); overflow-wrap: anywhere; }",
-  "details.card li.more { color: var(--muted); }",
-  ".notice { display: flex; flex-direction: column; gap: var(--s2); }",
-  ".notice p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }",
-  ".tip { position: fixed; max-width: min(320px, calc(100vw - 16px)); background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius);",
-  "  padding: var(--s2) var(--s3); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: var(--s1); align-items: flex-start; }",
-  ".tip p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }",
-  "@media (prefers-reduced-motion: reduce) { button, details.card > summary::after, .stack { transition: none; } }",
-  // Rules for the rows the panel's lists hold (questions, drafts, review, scraped jobs) and the overlay.
-  ".extra { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }",
-  ".extra > :empty { display: none; }",
-  ".u li { margin: 0 0 var(--s2); padding: var(--s2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }",
-  ".u li.more { border: 0; background: none; padding: 2px 0; color: var(--muted); }",
-  ".u li.bad { color: var(--danger-text); }",
-  ".q { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }",
-  ".chip { display: inline-block; margin-top: var(--s1); font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 9999px; background: var(--surface-active); color: var(--muted); }",
-  ".chip.on { background: var(--ai-bg); color: var(--ai-text); }",
-  ".chip.warn { background: var(--rev-bg); color: var(--rev-text); }",
-  ".snip { margin-top: var(--s1); font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }",
-  ".why, .m { margin-top: var(--s1); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }",
-  ".snip, .why, .m, .dr, .sjob, .ssave { user-select: text; }",
-  ".h { display: flex; flex-wrap: wrap; gap: var(--s1); margin-top: var(--s2); }",
-  ".dr { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
-  ".dr textarea { font: inherit; width: 100%; min-height: 96px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--s2); resize: vertical; }",
-  ".dr textarea:focus-visible { outline: 2px solid var(--ai-text); outline-offset: 1px; }",
-  ".sjob { display: flex; gap: var(--s2); align-items: flex-start; justify-content: space-between; }",
-  ".sjob-main { min-width: 0; flex: 1; }",
-  ".stitle { display: block; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }",
-  "a.stitle:hover { text-decoration: underline; }",
-  "a.stitle:focus-visible { border-radius: var(--radius-xs); outline: 2px solid var(--accent-text); outline-offset: 1px; }",
-  ".ssub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
-  ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
-  ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
-  ".ssave input[type=\"checkbox\"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }",
-  ".overlay > .tip { pointer-events: auto; }",
-  ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }",
-  "dialog.rv-back { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; }",
-  "dialog.rv-back:not([open]) { display: none; }",
-  "dialog.rv-back[open] { display: flex; align-items: center; justify-content: center; }",
-  "dialog.rv-back::backdrop { background: rgba(0, 0, 0, 0.5); }",
-  ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
-  ".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }",
-  ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }"
-].join("\n");
+export const PAGE_CSS = renderTokenCss(":host", { extraRootDecls: ["all: initial;"] }) + `
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+.stack,.overlay{position:fixed;z-index:2147483647;pointer-events:none;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;color:var(--text)}
+.stack { right: 16px; bottom: 16px; display: flex; flex-direction: column; align-items: stretch; gap: 0; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: visible; letter-spacing: -0.005em; pointer-events: none; }
+.stack>*{width:100%}
+.stack{transition:right .2s cubic-bezier(.4,0,.2,1),top .2s cubic-bezier(.4,0,.2,1),bottom .2s cubic-bezier(.4,0,.2,1)}
+.stack[data-drag] { transition: none; }
+.stack[data-no-anim] { transition: none; }
+.dock { position: relative; z-index: 1; flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; pointer-events: none; }
+.dock:empty,.notices:empty,.cards:empty,.extra>:empty{display:none}
+.stack[data-side="left"] .dock { align-items: flex-start; }
+.dock>*,.notices>*,.cards>*,.overlay>*{pointer-events:auto}
+.dock>*{width:100%}
+.dock > .panel[data-min], .stack[data-yield] .dock > .panel { width: auto; max-width: 100%; }
+.stack[data-yield] .extra, .stack[data-yield] .panel .body { display: none; }
+.stack[data-yield] .panel .card-head,.panel[data-min] .card-head{margin-bottom:0}
+.stack-scroll { flex: 0 1 auto; min-height: 0; width: calc(100% + 40px); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; margin: -24px -20px -24px -20px; padding: 24px 20px 24px 20px; pointer-events: none; }
+.stack-scroll::-webkit-scrollbar{width:5px}
+.stack-scroll::-webkit-scrollbar-track{background:transparent}
+.stack-scroll::-webkit-scrollbar-thumb{background:var(--border-hover);border-radius:9999px}
+.notices,.cards{display:flex;flex-direction:column;gap:var(--s2);pointer-events:none}
+.dock:not(:empty)+.stack-scroll>.notices:not(:empty){margin-top:var(--s2)}
+.overlay{inset:0}
+.card{background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius);padding:var(--s3);margin-bottom:0;box-shadow:var(--shadow)}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);margin-bottom:var(--s2)}
+.card-title{margin:0;font-size:12px;font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.card-note{margin:var(--s2) 0 0;font-size:12px;color:var(--muted)}
+.card-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2)}
+.panel{padding:var(--s3)}
+.panel .card-head{margin-bottom:var(--s2)}
+.panel[data-min] .body,.quick-fill{display:none}
+.panel[data-min] .quick-fill,.stack[data-yield] .panel .quick-fill{display:inline-flex}
+.drag{display:flex;align-items:center;gap:var(--s2);min-width:0;flex:1;cursor:grab;user-select:none}
+.drag:active{cursor:grabbing}
+.head-actions{display:flex;align-items:center;gap:var(--s1)}
+.status{margin:0 0 var(--s2)}
+.status p{margin:0}
+.status-main{font-size:12px;font-weight:600;color:var(--text)}
+.status-sub{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
+.row{display:flex;gap:var(--s2);align-items:center;margin:var(--s2) 0;flex-wrap:wrap}
+.row>.primary{flex:1}
+.muted{color:var(--muted);font-size:12px}
+.ico{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.badge { display:inline-flex;align-items:center;gap:4px;padding:2.5px 8px;border-radius:9999px;font-size:11px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
+.badge-ok{background:var(--ok-bg);color:var(--accent-text);border:1px solid var(--ok-border)}
+.badge-rev{background:var(--rev-bg);color:var(--rev-text);border:1px solid var(--rev-border)}
+.badge-ai{background:var(--ai-bg);color:var(--ai-text);border:1px solid var(--ai-border)}
+.badge-muted{background:var(--surface-active);color:var(--muted);border:1px solid var(--border)}
+.badge-danger{background:var(--danger-bg);color:var(--danger-text);border:1px solid var(--danger-border)}
+:where(button){font:inherit;font-size:12px;font-weight:500;padding:6px 12px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;max-width: 100%; overflow-wrap: anywhere;transition:all .15s cubic-bezier(.4,0,.2,1)}
+:where(button:hover:not(:disabled)){background:var(--surface-hover);border-color:var(--border-hover)}
+:where(button:active:not(:disabled)){background:var(--surface-active);transform:translateY(1px)}
+button:focus-visible,summary:focus-visible,a.stitle:focus-visible,.ssave input[type="checkbox"]:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+button.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
+button.primary:active:not(:disabled){background: var(--accent-active);border-color:var(--accent-active)}
+button.accent{background:var(--ai);color:#fff;border-color:var(--ai)}
+button.accent:hover:not(:disabled){background: var(--ai-hover);border-color:var(--ai-hover)}
+button.accent:active:not(:disabled){background: var(--ai-active);border-color:var(--ai-active)}
+button.danger{background:var(--danger-bg);color:var(--danger-text);border-color:var(--danger-border)}
+button.danger:hover:not(:disabled){background: var(--danger-fill);color:#fff;border-color:var(--danger-fill)}
+button.danger:active:not(:disabled){background: var(--danger-active);color:#fff;border-color:var(--danger-active)}
+button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-sm); }
+.icon-btn{width:28px;height:28px;padding:0;background:var(--bg);color:var(--muted)}
+.icon-btn:hover:not(:disabled){color:var(--text);background:var(--surface-hover)}
+.link-btn { min-width: 24px; min-height: 24px;padding:2px 4px;border:none;background:none;color:var(--accent-text);font-size:11px;justify-content:flex-start;text-align:left}
+.link-btn:hover:not(:disabled){background:none;text-decoration:underline}
+.kbd { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600}
+details.card>summary{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);cursor:pointer;list-style:none}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary>.card-title{flex:1}
+details.card > summary::after {content:"";width:6px;height:6px;flex:none;border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(-45deg);transition:transform .15s ease}
+details.card[open] > summary::after { transform: rotate(45deg); }
+details.card > ul { margin: var(--s2) 0 0; padding: var(--s1); list-style: none; max-height: 240px; overflow-y: auto; }
+details.card li{padding:3px 0;font-size:12px;color:var(--text);overflow-wrap:anywhere}
+details.card li.more{color:var(--muted)}
+.notice{display:flex;flex-direction:column;gap:var(--s2)}
+.notice p,.tip p{margin:0;font-size:12px;overflow-wrap:anywhere}
+.tip{position:fixed;max-width:min(320px,calc(100vw - 16px));background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius);padding:var(--s2) var(--s3);box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:var(--s1);align-items:flex-start}
+@media (prefers-reduced-motion: reduce) { button, details.card > summary::after, .stack { transition: none; } }
+.extra { display:flex;flex-direction:column;gap:var(--s2);margin-top:var(--s2)}
+.u li { margin:0 0 var(--s2);padding:var(--s2);border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface)}
+.u li.more{border:0;background:none;padding:2px 0;color:var(--muted)}
+.u li.bad{color:var(--danger-text)}
+.q{font-weight:600;line-height:1.35;overflow-wrap:anywhere}
+.chip{display:inline-block;margin-top:var(--s1);font-size:11px;font-weight:600;padding:1px 8px;border-radius:9999px;background:var(--surface-active);color:var(--muted)}
+.chip.on{background:var(--ai-bg);color:var(--ai-text)}
+.chip.warn { background:var(--rev-bg);color:var(--rev-text)}
+.snip{margin-top:var(--s1);font-size:12px;color:var(--muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.why,.m{margin-top:var(--s1);font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.snip, .why, .m, .dr, .sjob, .ssave { user-select: text; }
+.h{display:flex;flex-wrap:wrap;gap:var(--s1);margin-top:var(--s2)}
+.dr,.ssave{margin-top:var(--s2);display:flex;flex-direction:column;gap:var(--s2)}
+.dr textarea{font:inherit;width:100%;min-height:96px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);padding:var(--s2);resize:vertical}
+.dr textarea:focus-visible{outline:2px solid var(--ai-text);outline-offset:1px}
+.sjob { display:flex;gap:var(--s2);align-items:flex-start;justify-content:space-between}
+.sjob-main{min-width:0;flex:1}
+.stitle{display:block;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}
+a.stitle:hover{text-decoration:underline}
+a.stitle:focus-visible{border-radius:var(--radius-xs);outline:2px solid var(--accent-text);outline-offset:1px}
+.ssub{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ssave { }
+.ssave label{display:flex;gap:var(--s1);align-items:center;font-size:12px}
+.ssave input[type="checkbox"]:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+.overlay > .tip { pointer-events: auto; }
+.sr-only { position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
+dialog.rv-back { position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;color:var(--text);font:inherit}
+dialog.rv-back:not([open]){display:none}
+dialog.rv-back[open]{display:flex;align-items:center;justify-content:center}
+dialog.rv-back::backdrop{background:rgba(0,0,0,.5)}
+.rv-box{display:flex;flex-direction:column;gap:var(--s2);width:min(920px,calc(100% - 48px));height:min(90vh,calc(100% - 48px));overflow:hidden}
+.rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.rv-pdf { flex:1;width:100%;border:0;background:#fff}`;
 
 /** Text from the page or a model, bounded and stripped of control characters. */
 export function clip(text: unknown, max = MAX_TEXT): string {
@@ -344,27 +322,36 @@ function buildPlacement(
   roomX: number,
   roomY: number,
 ): Placement {
-  const clampedRight = Math.floor(clampInset(right, roomX));
-  const clampedOffset = Math.floor(clampInset(offset, roomY));
-  const clampedRoomY = Math.max(0, roomY);
-  const top = vAnchor === "top" ? clampedOffset : Math.floor(Math.max(0, clampedRoomY - clampedOffset));
-  const bottom = vAnchor === "bottom" ? clampedOffset : Math.floor(Math.max(0, clampedRoomY - clampedOffset));
-  return { corner, side, vAnchor, right: clampedRight, offset: clampedOffset, bottom, top };
+  const r = Math.floor(clampInset(right, roomX));
+  const o = Math.floor(clampInset(offset, roomY));
+  const other = Math.floor(Math.max(0, Math.max(0, roomY) - o));
+  return { corner, side, vAnchor, right: r, offset: o, bottom: vAnchor === "bottom" ? o : other, top: vAnchor === "top" ? o : other };
+}
+
+function cornerPlacement(corner: Corner, roomX: number, roomY: number, lifts: { bottom: number; top: number }): Placement {
+  const side = cornerSide(corner);
+  const vAnchor = cornerVAnchor(corner);
+  return buildPlacement(
+    corner,
+    side,
+    vAnchor,
+    side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN,
+    DOCK_MARGIN + (vAnchor === "bottom" ? lifts.bottom : lifts.top),
+    roomX,
+    roomY,
+  );
 }
 
 /** The rectangle the dock's content covers for a stack with these edge-anchored insets. */
 function contentBox(
   vw: number,
   vh: number,
-  right: number,
-  vAnchor: VAnchor,
-  offset: number,
-  side: Side,
+  p: Pick<Placement, "right" | "vAnchor" | "offset" | "side">,
   size: { width: number; height: number },
   stackWidth: number,
 ): Box {
-  const left = side === "right" ? vw - right - size.width : vw - right - stackWidth;
-  const top = vAnchor === "top" ? offset : vh - offset - size.height;
+  const left = p.side === "right" ? vw - p.right - size.width : vw - p.right - stackWidth;
+  const top = p.vAnchor === "top" ? p.offset : vh - p.offset - size.height;
   return { left, top, right: left + size.width, bottom: top + size.height };
 }
 
@@ -381,38 +368,30 @@ export function decideDock(input: AvoidInput): AvoidDecision {
   const roomY = vh - size.height;
   const mode: DockMode = input.mode ?? (input.dragged ? "free" : "auto");
 
+  const settle = (placement: Placement): AvoidDecision =>
+    overlapOf(contentBox(vw, vh, placement, size, stackWidth), controls).primary > 0
+      ? { action: "yield", placement }
+      : { action: "clear", placement };
+
   if (mode === "free") {
     const d = input.dragged;
     if (!d) return { action: "keep" };
     const vAnchor: VAnchor = d.vAnchor === "top" ? "top" : "bottom";
     const rawOffset = d.offset !== undefined ? d.offset : d.bottom;
     if (!Number.isFinite(d.right) || typeof rawOffset !== "number" || !Number.isFinite(rawOffset)) return { action: "keep" };
-    const clampedRight = Math.round(clampInset(d.right, roomX));
-    const side: Side = clampedRight + stackWidth / 2 > vw / 2 ? "left" : "right";
-    const placement = buildPlacement(null, side, vAnchor, d.right, rawOffset, roomX, roomY);
-    const covered = overlapOf(contentBox(vw, vh, placement.right, placement.vAnchor, placement.offset, placement.side, size, stackWidth), controls);
-    return covered.primary > 0 ? { action: "yield", placement } : { action: "clear", placement };
+    const side: Side = Math.round(clampInset(d.right, roomX)) + stackWidth / 2 > vw / 2 ? "left" : "right";
+    return settle(buildPlacement(null, side, vAnchor, d.right, rawOffset, roomX, roomY));
   }
 
   const lifts = barLifts(vw, vh, Array.isArray(input.bars) ? input.bars : []);
   if (mode === "corner") {
     const corner: Corner = input.current && CORNERS.includes(input.current) ? input.current : CORNERS[0]!;
-    const side = cornerSide(corner);
-    const vAnchor = cornerVAnchor(corner);
-    const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
-    const offset = vAnchor === "bottom" ? DOCK_MARGIN + lifts.bottom : DOCK_MARGIN + lifts.top;
-    const placement = buildPlacement(corner, side, vAnchor, right, offset, roomX, roomY);
-    const covered = overlapOf(contentBox(vw, vh, placement.right, placement.vAnchor, placement.offset, placement.side, size, stackWidth), controls);
-    return covered.primary > 0 ? { action: "yield", placement } : { action: "clear", placement };
+    return settle(cornerPlacement(corner, roomX, roomY, lifts));
   }
 
   const options = CORNERS.map(corner => {
-    const side = cornerSide(corner);
-    const vAnchor = cornerVAnchor(corner);
-    const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
-    const offset = vAnchor === "bottom" ? DOCK_MARGIN + lifts.bottom : DOCK_MARGIN + lifts.top;
-    const placement = buildPlacement(corner, side, vAnchor, right, offset, roomX, roomY);
-    return { placement, ...overlapOf(contentBox(vw, vh, placement.right, placement.vAnchor, placement.offset, side, size, stackWidth), controls) };
+    const placement = cornerPlacement(corner, roomX, roomY, lifts);
+    return { placement, ...overlapOf(contentBox(vw, vh, placement, size, stackWidth), controls) };
   });
   // The dock stays where it is (the default corner at first) unless it covers a primary action: buttons and fields alone never
   // move it, so it cannot hop about while the person scrolls past them.
@@ -450,38 +429,19 @@ export type Pos = AnchoredPos | LegacyPos;
 export function normalizePos(raw: unknown): AnchoredPos | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
+  const right = coord(r.right, DOCK_MARGIN);
+  const side: Side = r.side === "left" ? "left" : "right";
+  const pick = (a: VAnchor): number => coord(r.offset ?? (a === "top" ? r.top : r.bottom), DOCK_MARGIN);
   if (r.mode === "corner") {
     const corner: Corner = typeof r.corner === "string" && (CORNERS as readonly string[]).includes(r.corner)
       ? (r.corner as Corner)
-      : (r.vAnchor === "top" ? (r.side === "left" ? "tl" : "tr") : (r.side === "left" ? "bl" : "br"));
-    return {
-      mode: "corner",
-      corner,
-      side: cornerSide(corner),
-      vAnchor: cornerVAnchor(corner),
-      right: coord(r.right, DOCK_MARGIN),
-      offset: coord(r.offset ?? (cornerVAnchor(corner) === "top" ? r.top : r.bottom), DOCK_MARGIN),
-    };
+      : (r.vAnchor === "top" ? (side === "left" ? "tl" : "tr") : (side === "left" ? "bl" : "br"));
+    const vAnchor = cornerVAnchor(corner);
+    return { mode: "corner", corner, side: cornerSide(corner), vAnchor, right, offset: pick(vAnchor) };
   }
-  if (r.mode === "free" || r.vAnchor === "top" || r.vAnchor === "bottom") {
+  if (r.mode === "free" || r.vAnchor === "top" || r.vAnchor === "bottom" || "right" in r || "bottom" in r) {
     const vAnchor: VAnchor = r.vAnchor === "top" ? "top" : "bottom";
-    const side: Side = r.side === "left" ? "left" : "right";
-    return {
-      mode: "free",
-      side,
-      vAnchor,
-      right: coord(r.right, DOCK_MARGIN),
-      offset: coord(r.offset ?? (vAnchor === "top" ? r.top : r.bottom), DOCK_MARGIN),
-    };
-  }
-  if ("right" in r || "bottom" in r) {
-    return {
-      mode: "free",
-      side: r.side === "left" ? "left" : "right",
-      vAnchor: "bottom",
-      right: coord(r.right, DOCK_MARGIN),
-      offset: coord(r.bottom, DOCK_MARGIN),
-    };
+    return { mode: "free", side, vAnchor, right, offset: pick(vAnchor) };
   }
   return null;
 }
@@ -665,37 +625,33 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   root.append(css, rules, stack, overlay, liveRegion);
 
   /** Current placement state: auto-avoiding, corner-pinned, or free-dragged, anchored from top or bottom edge. */
-  let state: { mode: DockMode; corner: Corner | null; side: Side; vAnchor: VAnchor; right: number; offset: number } = {
-    mode: "auto",
-    corner: null,
-    side: "right",
-    vAnchor: "bottom",
-    right: DOCK_MARGIN,
-    offset: DOCK_MARGIN,
-  };
+  let mode: DockMode = "auto";
+  let corner: Corner | null = null;
+  let side: Side = "right";
+  let vAnchor: VAnchor = "bottom";
+  let right = DOCK_MARGIN;
+  let offset = DOCK_MARGIN;
   let tip: { x: number; y: number } | undefined;
-  const setSide = (side: Side): void => {
-    if (side === "left") stack.setAttribute("data-side", "left");
+  const setSide = (s: Side): void => {
+    if (s === "left") stack.setAttribute("data-side", "left");
     else stack.removeAttribute("data-side");
   };
   const writeRules = (): void => {
-    const vRule = state.vAnchor === "top"
-      ? "top: " + state.offset + "px; bottom: auto;"
-      : "bottom: " + state.offset + "px; top: auto;";
+    const vRule = vAnchor === "top"
+      ? "top: " + offset + "px; bottom: auto;"
+      : "bottom: " + offset + "px; top: auto;";
     const tipRule = tip ? " .tip { left: " + tip.x + "px; top: " + tip.y + "px; }" : "";
-    rules.textContent = ".stack { right: " + state.right + "px; " + vRule + " }" + tipRule;
+    rules.textContent = ".stack { right: " + right + "px; " + vRule + " }" + tipRule;
   };
   const saved = normalizePos(opts.getPos?.());
   if (saved) {
-    state = {
-      mode: saved.mode,
-      corner: saved.mode === "corner" ? (saved.corner ?? "br") : null,
-      side: saved.side,
-      vAnchor: saved.vAnchor,
-      right: saved.right,
-      offset: saved.offset,
-    };
-    setSide(state.side);
+    mode = saved.mode;
+    corner = saved.mode === "corner" ? (saved.corner ?? "br") : null;
+    side = saved.side;
+    vAnchor = saved.vAnchor;
+    right = saved.right;
+    offset = saved.offset;
+    setSide(side);
   }
   let dragging = false;
   let yielded = false;
@@ -734,10 +690,12 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   /** The union of what the dock shows: its panel, notices and secondary cards, clamped to the visible stack box. */
   const footprint = (): { width: number; height: number } | null => {
     let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
-    for (const el of [...Array.from(dock.children), ...Array.from(notices.children), ...Array.from(cards.children)]) {
-      const q = el.getBoundingClientRect();
-      if (!(q.width > 0 && q.height > 0)) continue;
-      l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
+    for (const box of [dock, notices, cards]) {
+      for (const el of Array.from(box.children)) {
+        const q = el.getBoundingClientRect();
+        if (!(q.width > 0 && q.height > 0)) continue;
+        l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
+      }
     }
     if (!(r > l && b > t)) return null;
     const sr = stack.getBoundingClientRect();
@@ -761,17 +719,17 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const b = dock.querySelector<HTMLElement>(".panel button[aria-expanded]");
     if (a && b && a !== b && dock.contains(a) && !a.closest(".card-head")) b.focus({ preventScroll: true });
   };
-  const applyPlacement = (p: Placement, nextMode: DockMode = state.mode): void => {
-    const anchorChanged = p.vAnchor !== state.vAnchor;
-    state = {
-      mode: nextMode,
-      corner: p.corner,
-      side: p.side,
-      vAnchor: p.vAnchor,
-      right: p.right,
-      offset: p.offset,
-    };
-    setSide(p.side);
+  const samePos = (p: Placement): boolean =>
+    p.right === right && p.offset === offset && p.vAnchor === vAnchor && p.side === side && p.corner === corner;
+  const applyPlacement = (p: Placement, nextMode: DockMode = mode): void => {
+    const anchorChanged = p.vAnchor !== vAnchor;
+    mode = nextMode;
+    corner = p.corner;
+    side = p.side;
+    vAnchor = p.vAnchor;
+    right = p.right;
+    offset = p.offset;
+    setSide(side);
     if (anchorChanged) {
       stack.setAttribute("data-no-anim", "");
       writeRules();
@@ -790,10 +748,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     }
   };
   const syncClamped = (p: Placement | undefined): void => {
-    if (!p) return;
-    if (p.right !== state.right || p.offset !== state.offset || p.vAnchor !== state.vAnchor || p.side !== state.side || p.corner !== state.corner) {
-      applyPlacement(p, state.mode);
-    }
+    if (p && !samePos(p)) applyPlacement(p, mode);
   };
 
   const check = (): void => {
@@ -809,36 +764,25 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     if (!yielded && !folded) full = size;
     const stackWidth = stack.getBoundingClientRect().width;
     const effectiveSize = yielded && full ? full : size;
+    const effStackWidth = positive(stackWidth) ? stackWidth : effectiveSize.width;
     const bars = scanBars(doc, view, host);
-    let scanOpts: ScanControlsOptions;
-    if (state.mode !== "auto") {
+    let scanOpts: ScanControlsOptions = {};
+    if (mode !== "auto") {
       scanOpts = { primaryOnly: true };
     } else if (positive(vw) && positive(vh)) {
-      const effStackWidth = positive(stackWidth) ? stackWidth : effectiveSize.width;
-      const lifts = barLifts(vw, vh, bars);
-      const roomX = vw - effStackWidth;
-      const roomY = vh - effectiveSize.height;
-      const curCorner: Corner = state.corner ?? CORNERS[0]!;
-      const curSide = cornerSide(curCorner);
-      const curVAnchor = cornerVAnchor(curCorner);
-      const curRight = curSide === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
-      const curOffset = curVAnchor === "bottom" ? DOCK_MARGIN + lifts.bottom : DOCK_MARGIN + lifts.top;
-      const curP = buildPlacement(curCorner, curSide, curVAnchor, curRight, curOffset, roomX, roomY);
-      scanOpts = { currentBox: contentBox(vw, vh, curP.right, curP.vAnchor, curP.offset, curP.side, effectiveSize, effStackWidth) };
-    } else {
-      scanOpts = {};
+      const curP = cornerPlacement(corner ?? CORNERS[0]!, vw - effStackWidth, vh - effectiveSize.height, barLifts(vw, vh, bars));
+      scanOpts = { currentBox: contentBox(vw, vh, curP, effectiveSize, effStackWidth) };
     }
-    const effStackWidth = positive(stackWidth) ? stackWidth : effectiveSize.width;
     const input: AvoidInput = {
       viewport: { width: vw, height: vh },
       size: effectiveSize,
       stackWidth,
       controls: scanControls(doc, view, host, scanOpts),
       bars,
-      mode: state.mode,
-      current: state.corner,
-      dragged: state.mode === "free"
-        ? { right: state.right, offset: state.offset, vAnchor: state.vAnchor, side: state.right + effStackWidth / 2 > vw / 2 ? "left" : "right" }
+      mode,
+      current: corner,
+      dragged: mode === "free"
+        ? { right, offset, vAnchor, side: right + effStackWidth / 2 > vw / 2 ? "left" : "right" }
         : null
     };
     const decision = decideDock(input);
@@ -860,11 +804,9 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       syncClamped(decision.placement);
       // The pill is as small as the panel gets, but where it sits still matters: a pill over Next moves to a corner it clears
       // (a user-placed one stays: its spot is the person's, and the pill is the smallest footprint there is).
-      if (yielded && state.mode === "auto") {
+      if (yielded && mode === "auto") {
         const pill = decideDock({ ...input, size });
-        if (pill.action === "place" && (pill.placement.corner !== state.corner || pill.placement.right !== state.right || pill.placement.offset !== state.offset || pill.placement.vAnchor !== state.vAnchor) && change()) {
-          applyPlacement(pill.placement, "auto");
-        }
+        if (pill.action === "place" && !samePos(pill.placement) && change()) applyPlacement(pill.placement, "auto");
       }
       if (held || folded || yielded) return;
       // A panel being typed in keeps its focus, so it is asked again later; a button's focus moves to the header button.
@@ -875,10 +817,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     held = false;
     const p = decision.placement;
     if (yielded && change()) setYield(false);
-    if (p.right !== state.right || p.offset !== state.offset || p.vAnchor !== state.vAnchor || p.corner !== state.corner || p.side !== state.side) {
-      if (!change()) return;
-      applyPlacement(p, "auto");
-    }
+    if (!samePos(p) && change()) applyPlacement(p, "auto");
   };
 
   let frame = 0;
@@ -939,22 +878,18 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     schedule();
   }
 
-  const metrics = (): { win: Window | null; vw: number; vh: number; stackWidth: number; size: { width: number; height: number } } => {
+  const metrics = (): { win: Window | null; vw: number; vh: number; stackWidth: number; stackHeight: number; size: { width: number; height: number } } => {
     const win = doc.defaultView;
     const vw = doc.documentElement?.clientWidth || win?.innerWidth || 0;
     const vh = doc.documentElement?.clientHeight || win?.innerHeight || 0;
     const sr = stack.getBoundingClientRect();
-    const stackWidth = sr.width;
-    const size = footprint() ?? { width: sr.width, height: sr.height };
-    return { win, vw, vh, stackWidth, size };
+    return { win, vw, vh, stackWidth: sr.width, stackHeight: sr.height, size: footprint() ?? { width: sr.width, height: sr.height } };
   };
   const currentCorner = (vw: number, vh: number, stackWidth: number, height: number): Corner => {
-    if (state.corner) return state.corner;
+    if (corner) return corner;
     if (vw > 0 && vh > 0) {
-      const left = state.right + stackWidth / 2 > vw / 2;
-      const top = state.vAnchor === "top"
-        ? state.offset + height / 2 < vh / 2
-        : state.offset + height / 2 > vh / 2;
+      const left = right + stackWidth / 2 > vw / 2;
+      const top = vAnchor === "top" ? offset + height / 2 < vh / 2 : offset + height / 2 > vh / 2;
       return top ? (left ? "tl" : "tr") : (left ? "bl" : "br");
     }
     return CORNERS[0]!;
@@ -962,15 +897,8 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const moveToCorner = (target: Corner): void => {
     const { win, vw, vh, stackWidth, size } = metrics();
     const bars = win && typeof doc.elementsFromPoint === "function" && typeof win.getComputedStyle === "function" ? scanBars(doc, win, host) : [];
-    const lifts = barLifts(vw, vh, bars);
     const effW = stackWidth > 0 ? stackWidth : size.width;
-    const roomX = vw - effW;
-    const roomY = vh - size.height;
-    const side = cornerSide(target);
-    const vAnchor = cornerVAnchor(target);
-    const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
-    const offset = vAnchor === "bottom" ? DOCK_MARGIN + lifts.bottom : DOCK_MARGIN + lifts.top;
-    const p = buildPlacement(target, side, vAnchor, right, offset, roomX, roomY);
+    const p = cornerPlacement(target, vw - effW, vh - size.height, barLifts(vw, vh, bars));
     applyPlacement(p, "corner");
     opts.setPos?.({ mode: "corner", corner: target, side: p.side, vAnchor: p.vAnchor, right: p.right, offset: p.offset });
     if (view && live) schedule();
@@ -982,30 +910,17 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     drag(handle, moveBtn) {
       handle.addEventListener("pointerdown", (down: PointerEvent) => {
         if (down.button !== 0) return;
-        const { vw, vh, stackWidth, size } = metrics();
-        const sr = stack.getBoundingClientRect();
-        const boxW = stackWidth > 0 ? stackWidth : size.width;
-        const boxH = sr.height > 0 ? sr.height : size.height;
-        const maxRight = vw > 0 ? Math.max(0, vw - boxW) : MAX_COORD;
-        const maxOffset = vh > 0 ? Math.max(0, vh - boxH) : MAX_COORD;
-        const start = {
-          x: down.clientX,
-          y: down.clientY,
-          right: state.right,
-          offset: state.offset,
-          vAnchor: state.vAnchor,
-        };
+        const { vw, vh, stackWidth, stackHeight, size } = metrics();
+        const maxRight = vw > 0 ? Math.max(0, vw - (stackWidth > 0 ? stackWidth : size.width)) : MAX_COORD;
+        const maxOffset = vh > 0 ? Math.max(0, vh - (stackHeight > 0 ? stackHeight : size.height)) : MAX_COORD;
+        const startX = down.clientX, startY = down.clientY, startRight = right, startOffset = offset, startAnchor = vAnchor;
         let moved = false;
         dragging = true;
         stack.setAttribute("data-drag", "");
         const move = (e: PointerEvent): void => {
           moved = true;
-          const dx = e.clientX - start.x;
-          const dy = e.clientY - start.y;
-          const nextRight = Math.floor(clampInset(start.right - dx, maxRight));
-          const rawOffset = start.vAnchor === "top" ? start.offset + dy : start.offset - dy;
-          const nextOffset = Math.floor(clampInset(rawOffset, maxOffset));
-          state = { ...state, right: nextRight, offset: nextOffset };
+          right = Math.floor(clampInset(startRight - (e.clientX - startX), maxRight));
+          offset = Math.floor(clampInset(startAnchor === "top" ? startOffset + (e.clientY - startY) : startOffset - (e.clientY - startY), maxOffset));
           writeRules();
         };
         const up = (): void => {
@@ -1017,28 +932,22 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
           // A click on the handle is not a drag: only a move makes the spot the person's own.
           if (!moved) return;
           const cur = metrics();
-          const curSr = stack.getBoundingClientRect();
           const w = cur.stackWidth > 0 ? cur.stackWidth : cur.size.width;
-          const h = curSr.height > 0 ? curSr.height : cur.size.height;
+          const h = cur.stackHeight > 0 ? cur.stackHeight : cur.size.height;
           const roomX = cur.vw > 0 ? Math.max(0, cur.vw - w) : MAX_COORD;
           const roomY = cur.vh > 0 ? Math.max(0, cur.vh - h) : MAX_COORD;
-          const right = Math.floor(clampInset(state.right, roomX));
-          const side: Side = cur.vw > 0 && right + w / 2 > cur.vw / 2 ? "left" : "right";
+          const nextRight = Math.floor(clampInset(right, roomX));
+          const nextSide: Side = cur.vw > 0 && nextRight + w / 2 > cur.vw / 2 ? "left" : "right";
           // Select nearest vertical anchor edge on release so future height changes grow away from that edge.
-          let vAnchor: VAnchor = state.vAnchor;
-          let offset = Math.floor(clampInset(state.offset, roomY));
+          let nextAnchor: VAnchor = vAnchor;
+          let nextOffset = Math.floor(clampInset(offset, roomY));
           if (cur.vh > 0) {
-            const distTop = state.vAnchor === "top" ? offset : Math.max(0, roomY - offset);
-            const distBottom = state.vAnchor === "bottom" ? offset : Math.max(0, roomY - offset);
-            if (distTop < distBottom) {
-              vAnchor = "top";
-              offset = Math.floor(clampInset(distTop, roomY));
-            } else {
-              vAnchor = "bottom";
-              offset = Math.floor(clampInset(distBottom, roomY));
-            }
+            const distTop = vAnchor === "top" ? nextOffset : Math.max(0, roomY - nextOffset);
+            const distBottom = vAnchor === "bottom" ? nextOffset : Math.max(0, roomY - nextOffset);
+            nextAnchor = distTop < distBottom ? "top" : "bottom";
+            nextOffset = Math.floor(clampInset(nextAnchor === "top" ? distTop : distBottom, roomY));
           }
-          const p = buildPlacement(null, side, vAnchor, right, offset, roomX, roomY);
+          const p = buildPlacement(null, nextSide, nextAnchor, nextRight, nextOffset, roomX, roomY);
           applyPlacement(p, "free");
           opts.setPos?.({ mode: "free", side: p.side, vAnchor: p.vAnchor, right: p.right, offset: p.offset });
           if (view && live) schedule();
