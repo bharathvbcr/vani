@@ -255,6 +255,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	// repeats an ATS-keyed one is the duplicate, never the other way round.
 	// twinned holds the tuples whose weak records this board already marked.
 	twinned := map[posting.Key]bool{}
+	// overlay records postings written or revived as open (or demoted) during
+	// this board loop without mutating the board-start index.
+	var overlay urlOverlay
 
 	seen := map[posting.Key]bool{}
 	for _, p := range listed {
@@ -293,7 +296,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
 			var orig posting.Key
 			policy := rc.survivorPolicy()
-			if o, why, ok := twinOf(p, now, idx, policy); ok {
+			if o, why, ok := twinOf(p, now, idx, &overlay, policy); ok {
 				orig = o
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
@@ -320,16 +323,17 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			}
 			if e.Status == posting.Live {
 				s.New++
+				overlay.addOpen(p, e.Status)
 				// An ATS posting may repeat a fallback record, or the same role
 				// under another ATS, seen earlier.
-				n, err := markTwins(ctx, l, p, now, now, idx, twinned, policy)
+				n, err := markTwins(ctx, l, p, now, now, idx, &overlay, twinned, policy)
 				if err != nil {
 					return s, err
 				}
 				s.Duplicate += n
 			}
 		case rec.Status == posting.Duplicate:
-			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, idx, twinned, rc.survivorPolicy())
+			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, idx, &overlay, twinned, rc.survivorPolicy())
 			if err != nil {
 				return s, err
 			}
@@ -360,6 +364,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			overlay.addOpen(p, e.Status)
 			s.Changed++
 		case full && rec.Status == posting.Dropped && (rc.hasPendingReopen(p.Key) || wasGone || rc.reopen.movedExclusion(rec, relist)):
 			// The board lists a drop that waits to be let back, or an exclusion
@@ -397,6 +402,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				s.Refreshed++ // an exclusion drop that stays, taking the listed fields
 				break
 			}
+			overlay.addOpen(relist, e.Status)
 			s.Reopened++
 		case rec.Status == posting.Dead:
 			// Same content, listed again: its annotations still hold, so it goes
@@ -413,6 +419,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			overlay.addOpen(relist, e.Status)
 			s.Reappeared++
 		case rec.MissedRuns > 0:
 			e := reappearedEvent(rec, relist, hash, rendered, now)
@@ -728,26 +735,26 @@ func weakKey(k posting.Key) bool {
 // sharing its identity link (markURLTwins), and, when it ranks first, its
 // cross-ATS twins become its duplicates. rank is when p was first seen (see
 // markCrossTwins).
-func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
+func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, overlay *urlOverlay, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
 		return 0, nil
 	}
-	n, err := markWeakTwins(ctx, l, p, idx, twinned, now)
+	n, err := markWeakTwins(ctx, l, p, idx, overlay, twinned, now)
 	if err != nil {
 		return n, err
 	}
-	u, err := markURLTwins(ctx, l, p, now, idx, policy)
+	u, err := markURLTwins(ctx, l, p, now, idx, overlay, policy)
 	if err != nil {
 		return n + u, err
 	}
-	m, err := markCrossTwins(ctx, l, p, rank, now, idx, policy)
+	m, err := markCrossTwins(ctx, l, p, rank, now, idx, overlay, policy)
 	return n + u + m, err
 }
 
 // markWeakTwins marks live weakly keyed records that repeat the ATS posting p
 // as duplicates of it, so arrival order does not matter. A tuple is marked
 // once per board (twinned).
-func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx *ledgerIndex, twinned map[posting.Key]bool, now time.Time) (int, error) {
+func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx *ledgerIndex, overlay *urlOverlay, twinned map[posting.Key]bool, now time.Time) (int, error) {
 	fk, err := posting.FallbackKey(p.Company, p.Title, p.Location)
 	if err != nil || twinned[fk] {
 		return 0, nil
@@ -775,6 +782,11 @@ func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx 
 	evs = append(evs, reparents...)
 	n, err := appendBatched(ctx, l, evs)
 	n = min(n, demoted)
+	if overlay != nil {
+		for i := range n {
+			overlay.markClosed(evs[i].Key)
+		}
+	}
 	if err != nil {
 		return n, err
 	}

@@ -42,6 +42,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 	}
 
 	seen := map[posting.Key]bool{}
+	urlUpdates := map[posting.Key]ledger.Record{}
 	for _, p := range listed {
 		if err := ctx.Err(); err != nil {
 			return s, err
@@ -95,7 +96,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
 			var orig posting.Key
-			if o, why, ok := bruteTwinOf(p, now, existing); ok {
+			if o, why, ok := bruteTwinOf(p, now, existing, urlUpdates); ok {
 				orig = o
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
@@ -116,20 +117,21 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			}
 			if e.Status == posting.Live {
 				s.New++
+				urlUpdates[p.Key] = ledger.Record{Key: p.Key, Status: e.Status, Posting: p}
 				// An ATS posting may repeat a fallback record, or the same role
 				// under another ATS, seen earlier.
 				if !weakKey(p.Key) {
-					n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
+					n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, urlUpdates, now)
 					if err != nil {
 						return s, err
 					}
 					s.Duplicate += n
-					n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
+					n, err = oracleMarkURLTwins(ctx, l, p, now, existing, urlUpdates)
 					if err != nil {
 						return s, err
 					}
 					s.Duplicate += n
-					n, err = oracleMarkCrossTwins(ctx, l, p, now, now, existing)
+					n, err = oracleMarkCrossTwins(ctx, l, p, now, now, existing, urlUpdates)
 					if err != nil {
 						return s, err
 					}
@@ -147,12 +149,13 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			}
 			var twin posting.Key
 			var why string
-			if k, w, ok := bruteTwinOf(p, rec.FirstSeen, existing); ok && k != of && !chain[k] {
+			if k, w, ok := bruteTwinOf(p, rec.FirstSeen, existing, urlUpdates); ok && k != of && !chain[k] {
 				if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) {
 					twin, why = k, w
 				}
 			}
-			if err := l.Append(ctx, reviveEvent(rec, p, hash, now, twin, why)); err != nil {
+			ev := reviveEvent(rec, p, hash, now, twin, why)
+			if err := l.Append(ctx, ev); err != nil {
 				return s, err
 			}
 			if twin != "" {
@@ -161,22 +164,25 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 				}
 			}
 			s.Revived++
-			if twin == "" && !weakKey(p.Key) {
-				n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
-				if err != nil {
-					return s, err
+			if twin == "" {
+				urlUpdates[p.Key] = ledger.Record{Key: p.Key, Status: ev.Status, Posting: p}
+				if !weakKey(p.Key) {
+					n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, urlUpdates, now)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
+					n, err = oracleMarkURLTwins(ctx, l, p, now, existing, urlUpdates)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
+					n, err = oracleMarkCrossTwins(ctx, l, p, rec.FirstSeen, now, existing, urlUpdates)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
 				}
-				s.Duplicate += n
-				n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
-				if err != nil {
-					return s, err
-				}
-				s.Duplicate += n
-				n, err = oracleMarkCrossTwins(ctx, l, p, rec.FirstSeen, now, existing)
-				if err != nil {
-					return s, err
-				}
-				s.Duplicate += n
 			}
 		case rendered && sourceHash(rec.Posting.Description) != sourceHash(p.Description):
 			if score, keep := keepAcrossEdit(rec, p); keep {
@@ -194,6 +200,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			urlUpdates[p.Key] = ledger.Record{Key: p.Key, Status: e.Status, Posting: p}
 			s.Changed++
 		case rec.Status == posting.Dead:
 			// Same content, listed again: its annotations still hold, so it goes
@@ -208,6 +215,7 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			urlUpdates[p.Key] = ledger.Record{Key: p.Key, Status: e.Status, Posting: relist}
 			s.Reappeared++
 		case rec.MissedRuns > 0:
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
@@ -444,7 +452,7 @@ func oracleAbsence(ctx context.Context, l ledger.Ledger, existing []ledger.Recor
 
 // oracleMarkWeakTwins marks live weakly keyed records that repeat the ATS posting p
 // as duplicates of it, so arrival order does not matter.
-func oracleMarkWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, weak map[posting.Key][]posting.Key, existing []ledger.Record, now time.Time) (int, error) {
+func oracleMarkWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, weak map[posting.Key][]posting.Key, existing []ledger.Record, urlUpdates map[posting.Key]ledger.Record, now time.Time) (int, error) {
 	fk, err := posting.FallbackKey(p.Company, p.Title, p.Location)
 	if err != nil {
 		return 0, nil
@@ -466,6 +474,9 @@ func oracleMarkWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting
 			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key)}
 		if err := l.Append(ctx, e); err != nil {
 			return n, err
+		}
+		if urlUpdates != nil {
+			urlUpdates[k] = ledger.Record{Key: k, Status: posting.Duplicate}
 		}
 		demoted = append(demoted, k)
 		n++

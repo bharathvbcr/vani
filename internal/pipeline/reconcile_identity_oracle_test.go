@@ -23,12 +23,43 @@ func tupleOf(p posting.Posting) (posting.Key, bool) {
 	return fk, err == nil
 }
 
-func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, bool) {
+func oracleURLState(existing []ledger.Record, urlUpdates map[posting.Key]ledger.Record) []ledger.Record {
+	if len(urlUpdates) == 0 {
+		return existing
+	}
+	out := make([]ledger.Record, 0, len(existing)+len(urlUpdates))
+	seen := make(map[posting.Key]bool, len(existing))
+	for _, r := range existing {
+		seen[r.Key] = true
+		if u, ok := urlUpdates[r.Key]; ok {
+			out = append(out, u)
+		} else {
+			out = append(out, r)
+		}
+	}
+	var added []ledger.Record
+	for k, r := range urlUpdates {
+		if !seen[k] {
+			added = append(added, r)
+		}
+	}
+	slices.SortFunc(added, func(a, b ledger.Record) int {
+		return compareKeys(a.Key, b.Key)
+	})
+	out = append(out, added...)
+	slices.SortFunc(out, func(a, b ledger.Record) int {
+		return compareKeys(a.Key, b.Key)
+	})
+	return out
+}
+
+func bruteURLClaim(p posting.Posting, existing []ledger.Record, urlUpdates map[posting.Key]ledger.Record) (ledger.Record, bool) {
+	urlRecs := oracleURLState(existing, urlUpdates)
 	var found ledger.Record
 	has := false
 	for _, u := range urlKeys(p) {
 		var claim []ledger.Record
-		for _, r := range existing {
+		for _, r := range urlRecs {
 			if r.Key == p.Key || weakKey(r.Key) || closed(r.Status) {
 				continue
 			}
@@ -47,10 +78,10 @@ func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, 
 	return found, has
 }
 
-func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (posting.Key, string, bool) {
+func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record, urlUpdates map[posting.Key]ledger.Record) (posting.Key, string, bool) {
 	// Rule 1: a link exactly one live ATS-keyed record carries. An employer-tier
 	// ATS posting beats a non-terminal, unprotected job-board record.
-	if found, ok := bruteURLClaim(p, existing); ok {
+	if found, ok := bruteURLClaim(p, existing, urlUpdates); ok {
 		if tierOfPosting(p.Key, p.SourceHost) >= identityTier(found.Key, found.Status, found.Posting.SourceHost, p.Key, survivorPolicy{}) {
 			return found.Key, "same url", true
 		}
@@ -171,30 +202,71 @@ func bruteSurvivor(p posting.Posting, now time.Time, fk posting.Key, existing []
 	return all[0].key, true
 }
 
-func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, existing []ledger.Record) (int, error) {
+func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, existing []ledger.Record, urlUpdates map[posting.Key]ledger.Record) (int, error) {
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
-	found, ok := bruteURLClaim(p, existing)
-	if !ok || tierOfPosting(p.Key, p.SourceHost) >= identityTier(found.Key, found.Status, found.Posting.SourceHost, p.Key, survivorPolicy{}) {
+	pTier := tierOfPosting(p.Key, p.SourceHost)
+	urlRecs := oracleURLState(existing, urlUpdates)
+	var demoteKeys []posting.Key
+	demoteSeen := map[posting.Key]bool{}
+	for _, u := range urlKeys(p) {
+		var urlDemote []posting.Key
+		blocked := false
+		for _, r := range urlRecs {
+			if r.Key == p.Key || closed(r.Status) || !slices.Contains(urlKeys(r.Posting), u) {
+				continue
+			}
+			if !weakKey(r.Key) && tierOfPosting(r.Key, r.Posting.SourceHost) == tierEmployer {
+				blocked = true
+				break
+			}
+			if r.Status.Terminal() || tierOfPosting(r.Key, r.Posting.SourceHost) < pTier {
+				continue
+			}
+			urlDemote = append(urlDemote, r.Key)
+		}
+		if blocked {
+			continue
+		}
+		for _, k := range urlDemote {
+			if !demoteSeen[k] {
+				demoteSeen[k] = true
+				demoteKeys = append(demoteKeys, k)
+			}
+		}
+	}
+	if len(demoteKeys) == 0 {
 		return 0, nil
 	}
-	r, ok := l.Get(found.Key)
-	if !ok || r.Status.Terminal() {
-		return 0, nil
+	n := 0
+	var demoted []posting.Key
+	for _, k := range demoteKeys {
+		r, ok := l.Get(k)
+		if !ok || r.Status.Terminal() {
+			continue
+		}
+		e := ledger.Event{
+			V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
+			Reason:      "duplicate of " + string(p.Key) + " (same url)",
+		}
+		if err := l.Append(ctx, e); err != nil {
+			return n, err
+		}
+		if urlUpdates != nil {
+			urlUpdates[k] = ledger.Record{Key: k, Status: posting.Duplicate}
+		}
+		demoted = append(demoted, k)
+		n++
 	}
-	e := ledger.Event{
-		V: ledger.SchemaVersion, At: now, Key: found.Key, Status: posting.Duplicate,
-		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
-		Reason:      "duplicate of " + string(p.Key) + " (same url)",
+	seen := map[posting.Key]bool{}
+	for _, k := range demoted {
+		if err := oracleReparent(ctx, l, existing, k, p.Key, now, seen); err != nil {
+			return n, err
+		}
 	}
-	if err := l.Append(ctx, e); err != nil {
-		return 0, err
-	}
-	if err := oracleReparent(ctx, l, existing, found.Key, p.Key, now, nil); err != nil {
-		return 1, err
-	}
-	return 1, nil
+	return n, nil
 }
 
 func compareKeys(a, b posting.Key) int {
@@ -207,7 +279,7 @@ func compareKeys(a, b posting.Key) int {
 	return 0
 }
 
-func oracleMarkCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, existing []ledger.Record) (int, error) {
+func oracleMarkCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, existing []ledger.Record, urlUpdates map[posting.Key]ledger.Record) (int, error) {
 	fk, ok := tupleOf(p)
 	if !ok || weakKey(p.Key) {
 		return 0, nil
@@ -226,6 +298,9 @@ func oracleMarkCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Postin
 			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key) + " (same role on another ats)"}
 		if err := l.Append(ctx, e); err != nil {
 			return n, err
+		}
+		if urlUpdates != nil {
+			urlUpdates[c.Key] = ledger.Record{Key: c.Key, Status: posting.Duplicate}
 		}
 		demoted = append(demoted, c.Key)
 		n++

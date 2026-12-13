@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
 	"hash/fnv"
 	"reflect"
@@ -263,8 +264,18 @@ func TestURLThatIsAmbiguousOrNotAPostingIsNotIdentity(t *testing.T) {
 	t.Run("claimed by two records", func(t *testing.T) {
 		l := openLedger(t)
 		a := ghJob(t, "1", "Staff Engineer", "Remote", shared)
-		b := ghJob(t, "2", "Staff Designer", "Remote", shared) // same listing: neither sees the other
-		reconcileOne(t, l, board, t0, a, b)
+		b := ghJob(t, "2", "Staff Designer", "Remote", shared)
+		// Seed two pre-existing Live employer records claiming the same URL
+		// (e.g. from legacy state) so urlClaim sees an ambiguous multi-claim URL.
+		for _, p := range []posting.Posting{a, b} {
+			p := p
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p,
+				Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "new",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		c := lvJob(t, "a1", "Platform Lead", "Berlin", shared+"?utm_source=x")
 		s := reconcileOne(t, l, lvBoard, t0.Add(time.Hour), c)
 		if s.Duplicate != 0 {
@@ -937,5 +948,267 @@ func TestWeakKeyEmployerURLTwinRespectsJobBoardPrecedence(t *testing.T) {
 		}
 		wantLive(t, l, jb.Key)
 		wantDuplicate(t, l, li.Key, jb.Key)
+	})
+}
+
+type reasonLedger struct {
+	ledger.Ledger
+	reasons map[posting.Key]string
+}
+
+func newReasonLedger(t *testing.T) *reasonLedger {
+	t.Helper()
+	return &reasonLedger{Ledger: openLedger(t), reasons: map[posting.Key]string{}}
+}
+
+func (r *reasonLedger) Append(ctx context.Context, e ledger.Event) error {
+	if err := r.Ledger.Append(ctx, e); err != nil {
+		return err
+	}
+	r.reasons[e.Key] = e.Reason
+	return nil
+}
+
+func (r *reasonLedger) AppendBatch(ctx context.Context, evs []ledger.Event) error {
+	if err := r.Ledger.AppendBatch(ctx, evs); err != nil {
+		return err
+	}
+	for _, e := range evs {
+		r.reasons[e.Key] = e.Reason
+	}
+	return nil
+}
+
+func TestIntraBoardURLOverlayFoldsDuplicates(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	dcJob := func(t *testing.T, id, title, loc, url string) posting.Posting {
+		t.Helper()
+		k, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{Key: k, ATS: posting.Dice, Company: "Acme", Title: title, Location: loc, URL: url, Description: "d"}
+	}
+
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/4012345"
+
+	t.Run("same board listing folds later duplicates by identityURL", func(t *testing.T) {
+		l := newReasonLedger(t)
+		p1 := dcJob(t, "d1", "Staff Engineer", "Remote", sharedURL)
+		p2 := dcJob(t, "d2", "Platform Lead", "Berlin", sharedURL+"?utm_source=dice")
+		p3 := dcJob(t, "d3", "Backend Engineer", "Austin", sharedURL+"/apply")
+
+		s := reconcileOne(t, l, dcBoard, t0, p1, p2, p3)
+		if s.New != 1 || s.Duplicate != 2 || s.ListedDuplicate != 2 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=2 ListedDuplicate=2", s)
+		}
+		wantLive(t, l, p1.Key)
+		wantDuplicate(t, l, p2.Key, p1.Key)
+		wantDuplicate(t, l, p3.Key, p1.Key)
+		for _, k := range []posting.Key{p2.Key, p3.Key} {
+			if !strings.Contains(l.reasons[k], "same url") {
+				t.Fatalf("%s reason = %q, want substring %q", k, l.reasons[k], "same url")
+			}
+		}
+	})
+
+	t.Run("revived duplicate earlier in same board folds later posting with same URL", func(t *testing.T) {
+		l := newReasonLedger(t)
+		oldSurv := ghJob(t, "999", "Old Survivor", "Remote", "https://boards.greenhouse.io/acme/jobs/9999999")
+		reconcileOne(t, l, board, t0, oldSurv)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: oldSurv.Key, Status: posting.Dead}); err != nil {
+			t.Fatal(err)
+		}
+
+		reviving := dcJob(t, "d1", "Staff Engineer", "Remote", sharedURL)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0, Key: reviving.Key, Status: posting.Duplicate, Posting: &reviving,
+			Annotations: map[string]string{DescHashKey: reviving.DescriptionHash(), DuplicateOfKey: string(oldSurv.Key)},
+			Reason:      "duplicate of " + string(oldSurv.Key),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		later := dcJob(t, "d2", "Platform Lead", "Berlin", sharedURL+"?utm_source=dice")
+		s := reconcileOne(t, l, dcBoard, t0.Add(time.Hour), reviving, later)
+		if s.Revived != 1 || s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want Revived=1 New=0 Duplicate=1", s)
+		}
+		wantLive(t, l, reviving.Key)
+		wantDuplicate(t, l, later.Key, reviving.Key)
+		if !strings.Contains(l.reasons[later.Key], "same url") {
+			t.Fatalf("%s reason = %q, want substring %q", later.Key, l.reasons[later.Key], "same url")
+		}
+	})
+}
+
+func TestMarkURLTwinsWeakScrapesAndMultiCopyJobBoards(t *testing.T) {
+	dcJob := func(t *testing.T, id, title, loc, url string) posting.Posting {
+		t.Helper()
+		k, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{Key: k, ATS: posting.Dice, Company: "Acme", Title: title, Location: loc, URL: url, Description: "d"}
+	}
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/4012345"
+
+	t.Run("employer ATS demotes weakKey job-board scrape even when company title location differ", func(t *testing.T) {
+		l := newReasonLedger(t)
+		liBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "LinkedIn"}
+		scrape := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:12345"), ATS: posting.Page,
+			Company: "Acme Inc.", Title: "Principal Platform Engineer", Location: "US - Remote",
+			URL: sharedURL + "?utm_source=linkedin", Description: "d",
+		}
+		reconcileOne(t, l, liBoard, t0, scrape)
+		wantLive(t, l, scrape.Key)
+
+		emp := ghJob(t, "4012345", "Staff Engineer", "San Francisco, CA", sharedURL)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, scrape.Key, emp.Key)
+		if !strings.Contains(l.reasons[scrape.Key], "same url") {
+			t.Fatalf("%s reason = %q, want substring %q", scrape.Key, l.reasons[scrape.Key], "same url")
+		}
+	})
+
+	t.Run("employer ATS demotes multiple pre-existing Live job-board copies and reparents children", func(t *testing.T) {
+		l := openLedger(t)
+		jb1 := dcJob(t, "d1", "Platform Lead", "Berlin", sharedURL)
+		jb2 := posting.Posting{
+			Key: boardKey(t, "hm", "h1"), ATS: posting.Himalayas,
+			Company: "Acme Corp", Title: "Senior Staff Engineer", Location: "Remote",
+			URL: sharedURL + "?utm_source=himalayas", Description: "d",
+		}
+		// Seed two pre-existing Live job-board records sharing the same URL.
+		for _, p := range []posting.Posting{jb1, jb2} {
+			p := p
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p,
+				Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "new",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		child1 := posting.Posting{
+			Key: posting.Key("pg:www-indeed-com-scrape:11"), ATS: posting.Page,
+			Company: "Acme", Title: "Platform Lead", Location: "Berlin",
+			URL: "https://indeed.example/11", Description: "d",
+		}
+		child2 := posting.Posting{
+			Key: posting.Key("pg:www-linkedin-com-scrape:22"), ATS: posting.Page,
+			Company: "Acme", Title: "Senior Staff Engineer", Location: "Remote",
+			URL: "https://linkedin.example/22", Description: "d",
+		}
+		for _, pair := range []struct {
+			child  posting.Posting
+			parent posting.Key
+		}{
+			{child1, jb1.Key},
+			{child2, jb2.Key},
+		} {
+			p := pair.child
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: p.Key, Status: posting.Duplicate, Posting: &p,
+				Annotations: map[string]string{DescHashKey: p.DescriptionHash(), DuplicateOfKey: string(pair.parent)},
+				Reason:      "legacy child",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		emp := ghJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 2 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=2", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, jb1.Key, emp.Key)
+		wantDuplicate(t, l, jb2.Key, emp.Key)
+		wantDuplicate(t, l, child1.Key, emp.Key)
+		wantDuplicate(t, l, child2.Key, emp.Key)
+	})
+
+	t.Run("multi-copy URL skips demotion when protected or worked-on or employer ATS claims URL", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			setup   func(t *testing.T, l ledger.Ledger, rc *Reconciler, jb1, jb2 posting.Posting)
+			wantJB2 posting.Status
+		}{
+			{
+				name: "protected_job_board_blocks_url",
+				setup: func(t *testing.T, l ledger.Ledger, rc *Reconciler, jb1, _ posting.Posting) {
+					rc.Protect(func(k posting.Key) bool { return k == jb1.Key })
+				},
+				wantJB2: posting.Live,
+			},
+			{
+				name: "worked_on_digested_job_board_blocks_url",
+				setup: func(t *testing.T, l ledger.Ledger, rc *Reconciler, jb1, _ posting.Posting) {
+					if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jb1.Key, Status: posting.Digested}); err != nil {
+						t.Fatal(err)
+					}
+					rc.WorkedOn(func(copyKey, _ posting.Key) bool { return copyKey == jb1.Key })
+				},
+				wantJB2: posting.Live,
+			},
+			{
+				name: "other_employer_ats_blocks_url",
+				setup: func(t *testing.T, l ledger.Ledger, _ *Reconciler, _, _ posting.Posting) {
+					otherEmp := lvJob(t, "a1", "Other Employer", "NYC", sharedURL)
+					if err := l.Append(ctx, ledger.Event{
+						V: ledger.SchemaVersion, At: t0, Key: otherEmp.Key, Status: posting.Live, Posting: &otherEmp,
+						Annotations: map[string]string{DescHashKey: otherEmp.DescriptionHash()}, Reason: "new",
+					}); err != nil {
+						t.Fatal(err)
+					}
+				},
+				wantJB2: posting.Live,
+			},
+			{
+				name: "unworked_digested_job_board_is_untouched_while_live_copy_is_demoted",
+				setup: func(t *testing.T, l ledger.Ledger, _ *Reconciler, jb1, _ posting.Posting) {
+					if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: jb1.Key, Status: posting.Digested}); err != nil {
+						t.Fatal(err)
+					}
+				},
+				wantJB2: posting.Duplicate,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jb1 := dcJob(t, "d1", "Platform Lead", "Berlin", sharedURL)
+				jb2 := posting.Posting{
+					Key: boardKey(t, "hm", "h1"), ATS: posting.Himalayas,
+					Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+					URL: sharedURL, Description: "d",
+				}
+				for _, p := range []posting.Posting{jb1, jb2} {
+					p := p
+					if err := l.Append(ctx, ledger.Event{
+						V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p,
+						Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "new",
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				rc := NewReconciler(l)
+				tc.setup(t, l, rc, jb1, jb2)
+				emp := ghJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
+				if _, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				wantLive(t, l, emp.Key)
+				wantStatus(t, l, jb2.Key, tc.wantJB2)
+				if tc.wantJB2 == posting.Duplicate {
+					wantDuplicate(t, l, jb2.Key, emp.Key)
+					wantStatus(t, l, jb1.Key, posting.Digested)
+				}
+			})
+		}
 	})
 }

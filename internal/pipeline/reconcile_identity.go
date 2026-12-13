@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -275,8 +276,124 @@ func identityTier(k posting.Key, status posting.Status, sourceHost string, rival
 // ok is false when p repeats nothing. It decides p alone; markURLTwins and
 // markCrossTwins are its mirror for the record that arrives second but ranks
 // first.
-func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (orig posting.Key, reason string, ok bool) {
-	if k, found := urlTwin(p, idx, policy); found {
+// urlOverlayEntry is the board-local state of a record written, revived, or
+// demoted during the current board's reconcileIn loop.
+type urlOverlayEntry struct {
+	status     posting.Status
+	sourceHost string
+	urls       []string
+}
+
+// urlOverlay tracks postings written or revived as open (or demoted to
+// Duplicate) during the current board's reconcileIn loop, keyed by identity
+// URL, without mutating the board-start ledgerIndex. Its maps are allocated
+// lazily so unchanged boards incur zero allocations.
+type urlOverlay struct {
+	byURL map[string][]posting.Key
+	info  map[posting.Key]urlOverlayEntry
+}
+
+// addOpen records a posting written or revived as open during the current board
+// loop so later postings in the same board listing see it under its urlKeys.
+func (o *urlOverlay) addOpen(p posting.Posting, status posting.Status) {
+	if o == nil || closed(status) {
+		return
+	}
+	urls := urlKeys(p)
+	if len(urls) == 0 {
+		if _, tracked := o.info[p.Key]; !tracked {
+			return
+		}
+	}
+	if o.info == nil {
+		o.info = map[posting.Key]urlOverlayEntry{}
+	}
+	o.info[p.Key] = urlOverlayEntry{status: status, sourceHost: p.SourceHost, urls: urls}
+	if len(urls) == 0 {
+		return
+	}
+	if o.byURL == nil {
+		o.byURL = map[string][]posting.Key{}
+	}
+	for _, u := range urls {
+		o.byURL[u] = insertSorted(o.byURL[u], p.Key)
+	}
+}
+
+// markClosed records that k was demoted to Duplicate during the current board
+// loop so later URL checks in the same board skip it.
+func (o *urlOverlay) markClosed(k posting.Key) {
+	if o == nil {
+		return
+	}
+	if o.info == nil {
+		o.info = map[posting.Key]urlOverlayEntry{}
+	}
+	in := o.info[k]
+	in.status = posting.Duplicate
+	in.urls = nil
+	o.info[k] = in
+}
+
+// urlRecordInfo returns k's effective open status and sourceHost for URL u,
+// applying any board-local overlay entry over the board-start index.
+func urlRecordInfo(k posting.Key, u string, idx *ledgerIndex, overlay *urlOverlay) (status posting.Status, sourceHost string, ok bool) {
+	if overlay != nil {
+		if in, found := overlay.info[k]; found {
+			if closed(in.status) || !slices.Contains(in.urls, u) {
+				return in.status, in.sourceHost, false
+			}
+			return in.status, in.sourceHost, true
+		}
+	}
+	if idx != nil {
+		if in, found := idx.info[k]; found {
+			return in.status, in.sourceHost, true
+		}
+	}
+	return "", "", false
+}
+
+// urlCandidates returns all unique keys indexed under u across idx.byURL and
+// overlay.byURL in sorted key order, without allocating when only one side has
+// entries.
+func urlCandidates(u string, idx *ledgerIndex, overlay *urlOverlay) []posting.Key {
+	var base, extra []posting.Key
+	if idx != nil {
+		base = idx.byURL[u]
+	}
+	if overlay != nil {
+		extra = overlay.byURL[u]
+	}
+	if len(extra) == 0 {
+		return base
+	}
+	if len(base) == 0 {
+		return extra
+	}
+	out := make([]posting.Key, 0, len(base)+len(extra))
+	i, j := 0, 0
+	for i < len(base) && j < len(extra) {
+		switch cmp.Compare(base[i], extra[j]) {
+		case -1:
+			out = append(out, base[i])
+			i++
+		case 1:
+			out = append(out, extra[j])
+			j++
+		default:
+			out = append(out, base[i])
+			i++
+			j++
+		}
+	}
+	out = append(out, base[i:]...)
+	out = append(out, extra[j:]...)
+	return out
+}
+
+func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, overlay *urlOverlay, policy survivorPolicy) (orig posting.Key, reason string, ok bool) {
+	if k, found := urlTwin(p, idx, overlay, policy); found {
 		return k, "same url", true
 	}
 	if weakKey(p.Key) {
@@ -295,13 +412,17 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 
 // urlClaim finds the unique live ATS-keyed record claiming p's identity links.
 // Two of p's links naming different records name none.
-func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
+func urlClaim(p posting.Posting, idx *ledgerIndex, overlay *urlOverlay) (posting.Key, bool) {
 	var found posting.Key
 	for _, u := range urlKeys(p) {
 		var claim posting.Key
 		n := 0
-		for _, k := range idx.byURL[u] {
-			if k == p.Key || weakKey(k) || closed(idx.info[k].status) {
+		for _, k := range urlCandidates(u, idx, overlay) {
+			if k == p.Key || weakKey(k) {
+				continue
+			}
+			st, _, ok := urlRecordInfo(k, u, idx, overlay)
+			if !ok || closed(st) {
 				continue
 			}
 			claim, n = k, n+1
@@ -325,42 +446,112 @@ func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
 // job-board records wait for handoff in AnnotateNearDuplicates). That holds for
 // a weakly keyed employer careers page too: it stays live beside such a record
 // rather than folding onto it, as wrong-way repair would reopen it (PR #379).
-func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
-	found, ok := urlClaim(p, idx)
+func urlTwin(p posting.Posting, idx *ledgerIndex, overlay *urlOverlay, policy survivorPolicy) (posting.Key, bool) {
+	found, ok := urlClaim(p, idx, overlay)
 	if !ok {
 		return "", false
 	}
-	if tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
+	var st posting.Status
+	var sourceHost string
+	if overlay != nil {
+		if in, has := overlay.info[found]; has {
+			st, sourceHost = in.status, in.sourceHost
+		} else {
+			in := idx.info[found]
+			st, sourceHost = in.status, in.sourceHost
+		}
+	} else {
+		in := idx.info[found]
+		st, sourceHost = in.status, in.sourceHost
+	}
+	if tierOfPosting(p.Key, p.SourceHost) < identityTier(found, st, sourceHost, p.Key, policy) {
 		return "", false
 	}
 	return found, true
 }
 
 // markURLTwins is rule 1 from the other side: an employer-tier ATS posting p
-// written live beats a non-terminal, unprotected job-board record that shares
-// its identity link, demoting that job-board record to p's duplicate. Digested
-// job-board records are left untouched here so handoff waits until p is
-// Digested.
-func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
+// written live beats all eligible non-terminal, unprotected records sharing its
+// identity link (including multi-copy job-board URLs and weakKey job-board
+// scrapes) unless another open employer-tier ATS record or a protected/worked-on
+// survivor claims that URL. Digested job-board records are left untouched here
+// so handoff waits until p is Digested.
+func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, overlay *urlOverlay, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
-	claim, ok := urlClaim(p, idx)
-	if !ok || tierOfPosting(p.Key, p.SourceHost) >= identityTier(claim, idx.info[claim].status, idx.info[claim].sourceHost, p.Key, policy) {
+	pTier := tierOfPosting(p.Key, p.SourceHost)
+	var demoteKeys []posting.Key
+	var demoteSeen map[posting.Key]bool
+	for _, u := range urlKeys(p) {
+		cands := urlCandidates(u, idx, overlay)
+		if len(cands) == 0 {
+			continue
+		}
+		var urlDemote []posting.Key
+		blocked := false
+		for _, k := range cands {
+			if k == p.Key {
+				continue
+			}
+			st, sourceHost, ok := urlRecordInfo(k, u, idx, overlay)
+			if !ok || closed(st) {
+				continue
+			}
+			if (!weakKey(k) && tierOfPosting(k, sourceHost) == tierEmployer) ||
+				policy.isProtected(k) ||
+				policy.jobBoardRetainsSurvivor(k, st, sourceHost, p.Key) {
+				blocked = true
+				break
+			}
+			if st.Terminal() || tierOfPosting(k, sourceHost) < pTier {
+				continue
+			}
+			urlDemote = append(urlDemote, k)
+		}
+		if blocked || len(urlDemote) == 0 {
+			continue
+		}
+		if demoteSeen == nil {
+			demoteSeen = map[posting.Key]bool{}
+		}
+		for _, k := range urlDemote {
+			if !demoteSeen[k] {
+				demoteSeen[k] = true
+				demoteKeys = append(demoteKeys, k)
+			}
+		}
+	}
+	if len(demoteKeys) == 0 {
 		return 0, nil
 	}
-	r, ok := l.Get(claim)
-	if !ok || r.Status.Terminal() || policy.isProtected(claim) || policy.jobBoardRetainsSurvivor(claim, r.Status, r.Posting.SourceHost, p.Key) {
+	var evs, reparents []ledger.Event
+	reparentSeen := map[posting.Key]bool{}
+	for _, k := range demoteKeys {
+		r, ok := l.Get(k)
+		if !ok || r.Status.Terminal() || policy.isProtected(k) || policy.jobBoardRetainsSurvivor(k, r.Status, r.Posting.SourceHost, p.Key) {
+			continue
+		}
+		evs = append(evs, ledger.Event{
+			V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
+			Reason:      "duplicate of " + string(p.Key) + " (same url)",
+		})
+		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, reparentSeen)...)
+	}
+	demoted := len(evs)
+	if demoted == 0 {
 		return 0, nil
 	}
-	evs := []ledger.Event{{
-		V: ledger.SchemaVersion, At: now, Key: claim, Status: posting.Duplicate,
-		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
-		Reason:      "duplicate of " + string(p.Key) + " (same url)",
-	}}
-	evs = append(evs, reparentEvents(l, idx, claim, p.Key, now, nil)...)
+	evs = append(evs, reparents...)
 	n, err := appendBatched(ctx, l, evs)
-	return min(n, 1), err
+	n = min(n, demoted)
+	if overlay != nil {
+		for i := range n {
+			overlay.markClosed(evs[i].Key)
+		}
+	}
+	return n, err
 }
 
 // crossCandidates are the live records under a different ATS with p's tuple
@@ -411,7 +602,7 @@ func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, policy su
 // that is terminal now or that policy protects is left alone. rank is when p
 // was first seen, which orders it against the candidates: now for a record
 // written this run, its own first sighting for a revived one.
-func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
+func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, overlay *urlOverlay, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
 		return 0, nil
 	}
@@ -432,5 +623,11 @@ func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, ran
 	demoted := len(evs)
 	evs = append(evs, reparents...)
 	n, err := appendBatched(ctx, l, evs)
-	return min(n, demoted), err
+	n = min(n, demoted)
+	if overlay != nil {
+		for i := range n {
+			overlay.markClosed(evs[i].Key)
+		}
+	}
+	return n, err
 }
