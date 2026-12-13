@@ -266,7 +266,7 @@ func TestKeyOnlyOnTheWire(t *testing.T) {
 	st := Stats{}
 	kd := newKeyDoer(s, testID, testKey, srcutil.NewSecrets(testID, testKey), &st)
 	rec := &recorder{next: kd}
-	rows, _, _, err := search(context.Background(), rec, "gb", "machine learning", url.Values{}, MaxPostings)
+	rows, _, _, err := search(context.Background(), rec, "gb", "machine learning", url.Values{}, MaxPostings, srcutil.NewPageDeduper(srcutil.DupSkip))
 	if err != nil || len(rows) != 70 {
 		t.Fatalf("got %d rows, %v", len(rows), err)
 	}

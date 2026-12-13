@@ -188,9 +188,9 @@ type lister struct {
 	site  string
 	pace  srcutil.Pacer
 	seen  time.Time
-	codes []string        // the location_code_list sent; empty is no filter
-	only  map[string]bool // the same codes, as a set; nil when there is no filter
-	have  map[string]bool // ids already listed, by an earlier term
+	codes []string             // the location_code_list sent; empty is no filter
+	only  map[string]bool      // the same codes, as a set; nil when there is no filter
+	dedup *srcutil.PageDeduper // deduplicates valid IDs and malformed rows across pages and terms
 	out   []posting.Posting
 	bad   *srcutil.Rows // rows that could not be read, skipped and counted
 }
@@ -206,7 +206,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := sources.CheckFilters(posting.TikTok, b.Filters); err != nil {
 		return nil, fmt.Errorf("tiktok %q: %w", b.Token, err)
 	}
-	l := &lister{s: s, b: b, site: site, seen: s.now(), have: map[string]bool{},
+	l := &lister{s: s, b: b, site: site, seen: s.now(), dedup: srcutil.NewPageDeduper(srcutil.DupFail),
 		pace: srcutil.Pacer{Every: pace, Budget: paceBudget, Sleep: s.wait}, bad: srcutil.NewRows(ctx, b, 0)}
 	if len(b.Filters) > 0 {
 		if err := l.resolveFilters(ctx); err != nil {
@@ -327,7 +327,7 @@ func (l *lister) page(ctx context.Context, term string, offset int) (count int, 
 // between pages, an id read twice, a short page before the count is reached,
 // and an empty page short of it. A partial listing would age live postings.
 func (l *lister) run(ctx context.Context, term string) error {
-	read := map[string]bool{}
+	l.dedup.NextTerm()
 	readCount := 0
 	total := -1
 	offset := 0
@@ -353,7 +353,14 @@ func (l *lister) run(ctx context.Context, term string) error {
 		l.bad.Add(len(rows))
 		for i, dr := range rows {
 			if dr.Err != nil {
+				outcome, derr := l.dedup.See("", dr.Fingerprint)
+				if derr != nil {
+					return fmt.Errorf("%w: malformed row read twice (offset %d); the paging repeated or wrapped: %w", ErrShape, offset, derr)
+				}
 				readCount++
+				if outcome == srcutil.DedupSeenOtherTerm {
+					continue
+				}
 				if ferr := l.bad.Bad(fmt.Errorf("decode: %w", dr.Err)); ferr != nil {
 					return fmt.Errorf("offset %d row %d: %w", offset, i, ferr)
 				}
@@ -363,12 +370,12 @@ func (l *lister) run(ctx context.Context, term string) error {
 			if !idRE.MatchString(r.ID) {
 				return fmt.Errorf("%w: offset %d row %d has id %q", ErrShape, offset, i, r.ID)
 			}
-			if read[r.ID] {
-				return fmt.Errorf("%w: id %s read twice (offset %d); the paging repeated or wrapped", ErrShape, r.ID, offset)
+			outcome, derr := l.dedup.See(r.ID, dr.Fingerprint)
+			if derr != nil {
+				return fmt.Errorf("%w: id %s read twice (offset %d); the paging repeated or wrapped: %w", ErrShape, r.ID, offset, derr)
 			}
-			read[r.ID] = true
 			readCount++
-			if l.have[r.ID] {
+			if outcome == srcutil.DedupSeenOtherTerm {
 				continue // already listed by an earlier term
 			}
 			p, err := l.posting(r)
@@ -378,7 +385,6 @@ func (l *lister) run(ctx context.Context, term string) error {
 				}
 				continue
 			}
-			l.have[r.ID] = true
 			l.out = append(l.out, p)
 			if err := srcutil.CheckCount(len(l.out)); err != nil {
 				return fmt.Errorf("%w: the board's terms together list more; narrow them", err)

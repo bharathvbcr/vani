@@ -386,19 +386,15 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
 	st := Stats{Windowed: q.windowed}
 	bad := srcutil.NewRows(ctx, b, 0)
+	dedup := srcutil.NewPageDeduper(srcutil.DupSkip)
 	var rows []listed
-	have := map[string]bool{}
 	for _, term := range terms {
-		got, err := s.search(ctx, c, pace, b, term, q, limit, bad, &st)
+		dedup.NextTerm()
+		got, err := s.search(ctx, c, pace, b, term, q, limit, bad, dedup, &st)
 		if err != nil {
 			return nil, fmt.Errorf("dice %q: search %q: %w", b.Token, term, err)
 		}
-		for _, r := range got {
-			if !have[r.guid] {
-				have[r.guid] = true
-				rows = append(rows, r)
-			}
-		}
+		rows = append(rows, got...)
 		if len(rows) > limit {
 			return nil, fmt.Errorf("dice %q: %w: the board's searches together list more than %d postings; narrow them with location, workplace_type or posted_within_days",
 				b.Token, srcutil.ErrTooManyPostings, limit)
@@ -408,7 +404,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if s.opt != nil && s.opt.Report != nil {
 		defer func() { s.opt.Report(b, st) }()
 	}
-	out, err := s.details(ctx, c, pace, b, rows, &st)
+	out, err := s.details(ctx, c, pace, b, rows, bad, &st)
 	if err != nil {
 		return nil, fmt.Errorf("dice %q: %w", b.Token, err)
 	}
@@ -425,9 +421,8 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // fails the term before any further page. Rows shifted onto a page already read
 // are dropped as repeats. A row that cannot become a posting goes to bad
 // (srcutil.Rows).
-func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, term string, q query, limit int, bad *srcutil.Rows, st *Stats) ([]listed, error) {
+func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, term string, q query, limit int, bad *srcutil.Rows, dedup *srcutil.PageDeduper, st *Stats) ([]listed, error) {
 	var out []listed
-	have := map[string]bool{}
 	read, repeated, tolerated, counted := 0, 0, 0, 0
 	// The diagnostics (Stats.Read and the rest) are recorded however the walk
 	// ends and steer nothing in it.
@@ -472,25 +467,31 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 		bad.Add(len(res.Data))
 		added := 0
 		for i, dr := range res.Data {
-			if dr.Err != nil {
+			id := ""
+			if dr.Err == nil {
+				if g := strings.ToLower(strings.TrimSpace(dr.Value.GUID)); guidRE.MatchString(g) {
+					id = g
+				}
+			}
+			outcome, _ := dedup.See(id, dr.Fingerprint)
+			switch outcome {
+			case srcutil.DedupRepeatInTerm:
+				repeated++
+				continue // paging shifted under a changing listing
+			case srcutil.DedupSeenOtherTerm:
 				read++
 				added++
+				continue // already processed by an earlier term
+			}
+			read++
+			added++
+			if dr.Err != nil {
 				if ferr := bad.Bad(fmt.Errorf("row %d: %w", i, dr.Err)); ferr != nil {
 					return nil, ferr
 				}
 				continue
 			}
 			j := dr.Value
-			guid := strings.ToLower(strings.TrimSpace(j.GUID))
-			if guidRE.MatchString(guid) {
-				if have[guid] {
-					repeated++
-					continue // paging shifted under a changing listing
-				}
-				have[guid] = true
-			}
-			read++
-			added++
 			r, err := j.check(b)
 			if err != nil {
 				if ferr := bad.Bad(fmt.Errorf("job %q: %w", mcphttp.Clean(j.GUID), err)); ferr != nil {
@@ -654,7 +655,7 @@ func (r listed) posting() posting.Posting {
 // stored row is reused unless its turn has come; new rows DropListed rejects
 // are skipped; new rows are fetched first, then the scheduled ones, up to MaxDetails, and the new rows
 // past it are deferred. Results keep listing order.
-func (s *source) details(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, rows []listed, st *Stats) ([]posting.Posting, error) {
+func (s *source) details(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, rows []listed, bad *srcutil.Rows, st *Stats) ([]posting.Posting, error) {
 	seen := s.now()
 	stored := map[posting.Key]posting.Posting{}
 	if s.opt != nil {
@@ -681,7 +682,7 @@ func (s *source) details(ctx context.Context, c *mcphttp.Client, pace *srcutil.P
 	}
 	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
+		Board: b, Rows: len(rows), Plan: pl, ParentRows: bad, CanDefer: s.opt != nil,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, c, pace, rows[i], seen)
 			return &p, err

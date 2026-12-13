@@ -101,6 +101,25 @@ func NewRowsAfter(ctx context.Context, b sources.Board, total, already int) *Row
 	return r
 }
 
+// SubStage opens a child-stage tracker that shares r's listing counter
+// (CountBadRows) and BadRowSink without adding stageTotal to
+// listingCounter.total again. The child enforces MaxGone across cumulative
+// parent and child skips against the combined listing total, while Done reports
+// only the child's own skips and holds to the sink.
+func (r *Rows) SubStage(stageTotal int) *Rows {
+	st := max(stageTotal, 0)
+	if r == nil {
+		return &Rows{total: st}
+	}
+	return &Rows{
+		sink:  r.sink,
+		count: r.count,
+		b:     r.b,
+		total: max(r.total, st),
+		prior: r.prior + r.skipped,
+	}
+}
+
 // ListingCount is what every Rows an adapter started during one List call saw:
 // the rows it counted (NewRows and Add) and the rows it skipped. Used says
 // whether the adapter used Rows at all; 11 adapters do not, and their counts

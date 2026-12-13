@@ -297,8 +297,10 @@ func (s *source) list(ctx context.Context, kd *keyDoer, b sources.Board, terms [
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
 	rows := srcutil.NewRows(ctx, b, 0)
+	dedup := srcutil.NewPageDeduper(srcutil.DupSkip)
 	for _, term := range terms {
-		got, count, missed, err := search(ctx, kd, b.Token, term, params, limit)
+		dedup.NextTerm()
+		got, count, missed, err := search(ctx, kd, b.Token, term, params, limit, dedup)
 		st.Matched += count
 		if err != nil {
 			return nil, fmt.Errorf("adzuna %q: search %q: %w", b.Token, term, kd.explain(err))
@@ -546,17 +548,17 @@ type job struct {
 
 // row is one result: decoded, or the reason it could not be.
 type row struct {
-	j   job
-	id  string
-	err error
+	j           job
+	id          string
+	err         error
+	fingerprint [32]byte
 }
 
 // search pages one term to its approximate count using srcutil.ApproxPager and
 // returns its rows, its first page's count, and any tolerated shortfall. A
 // count over limit fails before any further page.
-func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int) ([]row, int, int, error) {
+func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int, dedup *srcutil.PageDeduper) ([]row, int, int, error) {
 	var out []row
-	ids := map[string]bool{}
 	matched := 0
 	// Paging under sort_by=date shifts while it is read: an advert posted
 	// mid-walk repeats a row on the next page, one withdrawn skips one.
@@ -589,14 +591,19 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 		added := 0
 		for _, raw := range resp.Results {
 			r := decodeRow(raw)
+			id := ""
 			if r.err == nil {
-				if ids[r.id] {
-					continue // paging shifted under a changing listing
-				}
-				ids[r.id] = true
+				id = r.id
+			}
+			outcome, _ := dedup.See(id, r.fingerprint)
+			if outcome == srcutil.DedupRepeatInTerm {
+				continue // paging shifted under a changing listing
+			}
+			added++
+			if outcome == srcutil.DedupSeenOtherTerm {
+				continue // already seen in an earlier term
 			}
 			out = append(out, r)
-			added++
 		}
 		dec, err := pager.Step(srcutil.PageStep{
 			Page:    page,
@@ -620,22 +627,23 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 var idRE = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 func decodeRow(raw json.RawMessage) row {
+	fp := srcutil.RowFingerprint(raw)
 	var j job
 	if err := json.Unmarshal(raw, &j); err != nil {
-		return row{err: fmt.Errorf("%w: a result is not a job object", ErrShape)}
+		return row{err: fmt.Errorf("%w: a result is not a job object", ErrShape), fingerprint: fp}
 	}
 	id := strings.TrimSpace(string(j.ID))
 	if strings.HasPrefix(id, `"`) {
 		var s string
 		if err := json.Unmarshal(j.ID, &s); err != nil {
-			return row{err: fmt.Errorf("%w: a result's id is malformed", ErrShape)}
+			return row{err: fmt.Errorf("%w: a result's id is malformed", ErrShape), fingerprint: fp}
 		}
 		id = strings.TrimSpace(s)
 	}
 	if !idRE.MatchString(id) {
-		return row{err: fmt.Errorf("%w: a result's id is not up to 20 digits", ErrShape)}
+		return row{err: fmt.Errorf("%w: a result's id is not up to 20 digits", ErrShape), fingerprint: fp}
 	}
-	return row{j: j, id: id}
+	return row{j: j, id: id, fingerprint: fp}
 }
 
 // exceptionError is an exception named in a 200 body.

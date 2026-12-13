@@ -195,8 +195,10 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	keys := map[posting.Key]bool{}
 	short := 0
 	rows := srcutil.NewRows(ctx, b, 0)
+	dedup := srcutil.NewPageDeduper(srcutil.DupSkip)
 	for _, term := range terms {
-		jobs, missed, err := s.search(ctx, term)
+		dedup.NextTerm()
+		jobs, missed, err := s.search(ctx, term, dedup)
 		if err != nil {
 			return nil, fmt.Errorf("ibm %q: search %q: %w", b.Token, term, err)
 		}
@@ -264,9 +266,9 @@ func shortfall(total int) int { return max(1, total/100) }
 // hits or no new ones before that is an incomplete listing, and a listing over
 // MaxPostings fails before any paging. It never returns a short list as if it
 // were whole.
-func (s *source) search(ctx context.Context, term string) (jobs []srcutil.DecodedRow[job], short int, err error) {
+func (s *source) search(ctx context.Context, term string, dedup *srcutil.PageDeduper) (jobs []srcutil.DecodedRow[job], short int, err error) {
 	var out []srcutil.DecodedRow[job]
-	ids := map[string]bool{}
+	readCount := 0
 	total, from := -1, 0
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
@@ -290,8 +292,16 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 		added := 0
 		for _, h := range rows {
 			if h.Err != nil {
-				out = append(out, srcutil.DecodedRow[job]{Err: h.Err})
+				outcome, _ := dedup.See("", h.Fingerprint)
+				if outcome == srcutil.DedupRepeatInTerm {
+					continue
+				}
+				readCount++
 				added++
+				if outcome == srcutil.DedupSeenOtherTerm {
+					continue
+				}
+				out = append(out, srcutil.DecodedRow[job]{Err: h.Err, Fingerprint: h.Fingerprint})
 				continue
 			}
 			if h.Value.Source == nil {
@@ -301,16 +311,20 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 			if !idRE.MatchString(id) {
 				return nil, 0, fmt.Errorf("%w: field_text_01 %q", ErrShape, id)
 			}
-			if ids[id] {
+			outcome, _ := dedup.See(id, h.Fingerprint)
+			if outcome == srcutil.DedupRepeatInTerm {
 				continue // paging shifted under a changing listing
 			}
-			ids[id] = true
-			out = append(out, srcutil.DecodedRow[job]{Value: *h.Value.Source})
+			readCount++
 			added++
+			if outcome == srcutil.DedupSeenOtherTerm {
+				continue
+			}
+			out = append(out, srcutil.DecodedRow[job]{Value: *h.Value.Source, Fingerprint: h.Fingerprint})
 		}
 		if page == 0 {
 			// A page cannot list more hits than the search counts.
-			if err := srcutil.TotalCoversRows(total, len(out)); err != nil {
+			if err := srcutil.TotalCoversRows(total, readCount); err != nil {
 				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
@@ -322,13 +336,13 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 		}
 		from += len(rows)
 		if from >= total {
-			if len(out) < total-shortfall(total) {
-				return nil, 0, fmt.Errorf("%w: listed %d of the %d postings it counts", ErrShape, len(out), total)
+			if readCount < total-shortfall(total) {
+				return nil, 0, fmt.Errorf("%w: listed %d of the %d postings it counts", ErrShape, readCount, total)
 			}
-			return out, max(0, total-len(out)), nil
+			return out, max(0, total-readCount), nil
 		}
 		if added == 0 {
-			return nil, 0, fmt.Errorf("%w: the page at from=%d added nothing, with %d of %d read", ErrShape, from-len(rows), len(out), total)
+			return nil, 0, fmt.Errorf("%w: the page at from=%d added nothing, with %d of %d read", ErrShape, from-len(rows), readCount, total)
 		}
 	}
 	return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

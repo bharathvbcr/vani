@@ -103,8 +103,10 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
 	rows := srcutil.NewRows(ctx, b, 0)
+	dedup := srcutil.NewPageDeduper(srcutil.DupSkip)
 	for _, term := range terms {
-		jobs, err := s.search(ctx, term, b.Filters)
+		dedup.NextTerm()
+		jobs, err := s.search(ctx, term, b.Filters, dedup)
 		if err != nil {
 			return nil, fmt.Errorf("amazon %q: search %q: %w", b.Token, term, err)
 		}
@@ -155,16 +157,16 @@ func pageURL(term string, filters map[string][]string, offset int) string {
 
 // search pages one term to its hit count. hits over the cap fails before any
 // paging; a page that adds nothing before the count is reached is ErrShape.
-func (s *source) search(ctx context.Context, term string, filters map[string][]string) ([]srcutil.DecodedRow[job], error) {
+func (s *source) search(ctx context.Context, term string, filters map[string][]string, dedup *srcutil.PageDeduper) ([]srcutil.DecodedRow[job], error) {
 	var out []srcutil.DecodedRow[job]
-	ids := map[string]bool{}
+	readCount := 0
 	hits := -1
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		var resp response
-		if err := srcutil.GetJSON(ctx, s.d, pageURL(term, filters, len(out)), &resp); err != nil {
+		if err := srcutil.GetJSON(ctx, s.d, pageURL(term, filters, readCount), &resp); err != nil {
 			return nil, err
 		}
 		if resp.Error != nil && strings.TrimSpace(*resp.Error) != "" {
@@ -182,26 +184,32 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 		}
 		added := 0
 		for _, j := range resp.Jobs {
-			if j.Err == nil {
-				if ids[j.Value.IDIcims] {
-					continue // paging shifted under a changing listing
-				}
-				ids[j.Value.IDIcims] = true
+			id := ""
+			if j.Err == nil && idRE.MatchString(j.Value.IDIcims) {
+				id = j.Value.IDIcims
+			}
+			outcome, _ := dedup.See(id, j.Fingerprint)
+			if outcome == srcutil.DedupRepeatInTerm {
+				continue // paging shifted under a changing listing
+			}
+			readCount++
+			added++
+			if outcome == srcutil.DedupSeenOtherTerm {
+				continue // already seen in an earlier term
 			}
 			out = append(out, j)
-			added++
 		}
 		if page == 0 {
 			// A page cannot list more jobs than the search matches.
-			if err := srcutil.TotalCoversRows(hits, len(out)); err != nil {
+			if err := srcutil.TotalCoversRows(hits, readCount); err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
-		if len(out) >= hits {
+		if readCount >= hits {
 			return out, nil
 		}
 		if added == 0 {
-			return nil, fmt.Errorf("%w: page at offset %d added nothing with %d of %d read", ErrShape, len(out), len(out), hits)
+			return nil, fmt.Errorf("%w: page at offset %d added nothing with %d of %d read", ErrShape, readCount, readCount, hits)
 		}
 	}
 	return nil, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

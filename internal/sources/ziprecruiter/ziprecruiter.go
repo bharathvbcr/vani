@@ -317,24 +317,15 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 
 	st := Stats{Windowed: true}
 	var listed []srcutil.DecodedRow[row]
-	have := map[string]bool{}
+	dedup := srcutil.NewPageDeduper(srcutil.DupSkip)
 	for _, term := range terms {
-		got, total, err := search(ctx, c, pace, q, term, &st.Requests)
+		dedup.NextTerm()
+		got, total, err := search(ctx, c, pace, q, term, dedup, &st.Requests)
 		if err != nil {
 			return nil, fmt.Errorf("ziprecruiter %q: search %q: %w", b.Token, term, err)
 		}
 		st.Matched += total
-		for _, r := range got {
-			if r.Err == nil {
-				if k := strings.TrimSpace(r.Value.ListingKey); k != "" {
-					if have[k] {
-						continue // another term served it
-					}
-					have[k] = true
-				}
-			}
-			listed = append(listed, r)
-		}
+		listed = append(listed, got...)
 		if len(listed) > MaxPostings {
 			return nil, fmt.Errorf("ziprecruiter %q: %w: the board's searches together list more than %d postings",
 				b.Token, srcutil.ErrTooManyPostings, MaxPostings)
@@ -385,9 +376,8 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // short page, or one that repeats rows already read, which is how an offset
 // past the window answers), or NO_RESULTS. total is the first call's
 // meta.total. requests counts the calls made.
-func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query, term string, requests *int) ([]srcutil.DecodedRow[row], int, error) {
+func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query, term string, dedup *srcutil.PageDeduper, requests *int) ([]srcutil.DecodedRow[row], int, error) {
 	var out []srcutil.DecodedRow[row]
-	seen := map[string]bool{}
 	total := 0
 	for offset := 0; offset <= MaxOffset; offset += PageSize {
 		if err := pace.Wait(ctx); err != nil {
@@ -410,17 +400,19 @@ func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query
 		}
 		added := 0
 		for _, r := range rep.Results {
+			id := ""
 			if r.Err == nil {
-				k := strings.TrimSpace(r.Value.ListingKey)
-				if k != "" && seen[k] {
-					continue // paging shifted, or an offset past the window
-				}
-				if k != "" {
-					seen[k] = true
-				}
+				id = strings.TrimSpace(r.Value.ListingKey)
+			}
+			outcome, _ := dedup.See(id, r.Fingerprint)
+			if outcome == srcutil.DedupRepeatInTerm {
+				continue // paging shifted, or an offset past the window
+			}
+			added++
+			if outcome == srcutil.DedupSeenOtherTerm {
+				continue // another term served it
 			}
 			out = append(out, r)
-			added++
 		}
 		if added < PageSize {
 			break
