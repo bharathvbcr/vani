@@ -190,9 +190,10 @@ type lister struct {
 	seen  time.Time
 	codes []string        // the location_code_list sent; empty is no filter
 	only  map[string]bool // the same codes, as a set; nil when there is no filter
-	have  map[string]bool // ids already listed, by an earlier term
-	out   []posting.Posting
-	bad   *srcutil.Rows // rows that could not be read, skipped and counted
+	have    map[string]bool // ids already listed, by an earlier term
+	haveBad map[string]bool // malformed row fingerprints already charged by an earlier term
+	out     []posting.Posting
+	bad     *srcutil.Rows // rows that could not be read, skipped and counted
 }
 
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {
@@ -206,7 +207,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := sources.CheckFilters(posting.TikTok, b.Filters); err != nil {
 		return nil, fmt.Errorf("tiktok %q: %w", b.Token, err)
 	}
-	l := &lister{s: s, b: b, site: site, seen: s.now(), have: map[string]bool{},
+	l := &lister{s: s, b: b, site: site, seen: s.now(), have: map[string]bool{}, haveBad: map[string]bool{},
 		pace: srcutil.Pacer{Every: pace, Budget: paceBudget, Sleep: s.wait}, bad: srcutil.NewRows(ctx, b, 0)}
 	if len(b.Filters) > 0 {
 		if err := l.resolveFilters(ctx); err != nil {
@@ -328,6 +329,7 @@ func (l *lister) page(ctx context.Context, term string, offset int) (count int, 
 // and an empty page short of it. A partial listing would age live postings.
 func (l *lister) run(ctx context.Context, term string) error {
 	read := map[string]bool{}
+	readBad := map[string]bool{}
 	readCount := 0
 	total := -1
 	offset := 0
@@ -353,7 +355,19 @@ func (l *lister) run(ctx context.Context, term string) error {
 		l.bad.Add(len(rows))
 		for i, dr := range rows {
 			if dr.Err != nil {
+				if dr.Fingerprint != "" {
+					if readBad[dr.Fingerprint] {
+						return fmt.Errorf("%w: malformed row read twice (offset %d); the paging repeated or wrapped", ErrShape, offset)
+					}
+					readBad[dr.Fingerprint] = true
+				}
 				readCount++
+				if dr.Fingerprint != "" && l.haveBad[dr.Fingerprint] {
+					continue // already counted by an earlier term
+				}
+				if dr.Fingerprint != "" {
+					l.haveBad[dr.Fingerprint] = true
+				}
 				if ferr := l.bad.Bad(fmt.Errorf("decode: %w", dr.Err)); ferr != nil {
 					return fmt.Errorf("offset %d row %d: %w", offset, i, ferr)
 				}

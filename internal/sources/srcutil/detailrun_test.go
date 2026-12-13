@@ -520,3 +520,117 @@ func TestDetailStepCounterTotalsEveryListedRow(t *testing.T) {
 		t.Fatalf("no counter: res=%+v err=%v", res, err)
 	}
 }
+
+func TestDetailStepMultiStageHandoffBoundsCombinedAndDoesNotDoubleCount(t *testing.T) {
+	errBad := errors.New("no description")
+	isBad := func(err error) bool { return errors.Is(err, errBad) }
+	b := sources.Board{Token: "dice"}
+
+	t.Run("6% search + 6% detail fails at 11th combined bad row", func(t *testing.T) {
+		var sinkCalls []int
+		ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+			sinkCalls = append(sinkCalls, skipped)
+		})
+		ctx, count := CountBadRows(ctx)
+
+		// Stage 1 (search): 100 rows, 6 bad -> 94 remaining.
+		searchRows := NewRows(ctx, b, 100)
+		for i := 0; i < 6; i++ {
+			if err := searchRows.Bad(errors.New("bad search row")); err != nil {
+				t.Fatalf("search bad %d: %v", i, err)
+			}
+		}
+
+		// Stage 2 (detail): 94 rows, 6 bad detail rows -> combined 12 > MaxGone(100)=10.
+		errs := map[int]error{}
+		for i := 0; i < 6; i++ {
+			errs[i] = errBad
+		}
+		d, _ := stepOf(94, 94, 0, errs)
+		d.Board = b
+		d.BadRow = isBad
+		d.PriorTotal = searchRows.Total()
+		d.PriorSkipped = searchRows.Skipped()
+		_, err := d.Run(ctx)
+		if !errors.Is(err, errBad) || !strings.Contains(err.Error(), "11 bad rows of 100") {
+			t.Fatalf("got err=%v, want 11 bad rows of 100 error", err)
+		}
+		if len(sinkCalls) != 0 {
+			t.Fatalf("failed step reported to sink: %v", sinkCalls)
+		}
+		if lc := count(); lc.Total != 100 {
+			t.Fatalf("CountBadRows.Total = %d, want 100 (no double counting)", lc.Total)
+		}
+	})
+
+	t.Run("5% search + 3% detail succeeds with exact CountBadRows and sink sum", func(t *testing.T) {
+		var sinkCalls []int
+		ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+			sinkCalls = append(sinkCalls, skipped)
+		})
+		ctx, count := CountBadRows(ctx)
+
+		searchRows := NewRows(ctx, b, 100)
+		for i := 0; i < 5; i++ {
+			if err := searchRows.Bad(errors.New("bad search row")); err != nil {
+				t.Fatalf("search bad %d: %v", i, err)
+			}
+		}
+
+		errs := map[int]error{0: errBad, 1: errBad, 2: errBad}
+		d, _ := stepOf(95, 95, 0, errs)
+		d.Board = b
+		d.BadRow = isBad
+		d.PriorTotal = searchRows.Total()
+		d.PriorSkipped = searchRows.Skipped()
+		res, err := d.Run(ctx)
+		if err != nil || res.Bad != 3 || res.Fetched != 92 {
+			t.Fatalf("detail step: res=%+v err=%v", res, err)
+		}
+		if err := searchRows.Done(); err != nil {
+			t.Fatalf("searchRows.Done: %v", err)
+		}
+		// Detail reports 3, search reports 5 -> total 8.
+		if len(sinkCalls) != 2 || sinkCalls[0] != 3 || sinkCalls[1] != 5 {
+			t.Fatalf("sinkCalls = %v, want [3 5]", sinkCalls)
+		}
+		if lc := count(); lc.Total != 100 || lc.Skipped != 8 || !lc.Used {
+			t.Fatalf("CountBadRows = %+v, want Total=100 Skipped=8 Used=true", lc)
+		}
+	})
+
+	t.Run("reused rows with 6% search bad and 0 detail bad succeeds", func(t *testing.T) {
+		var sinkCalls []int
+		ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+			sinkCalls = append(sinkCalls, skipped)
+		})
+		ctx, count := CountBadRows(ctx)
+
+		searchRows := NewRows(ctx, b, 100)
+		for i := 0; i < 6; i++ {
+			if err := searchRows.Bad(errors.New("bad search row")); err != nil {
+				t.Fatalf("search bad %d: %v", i, err)
+			}
+		}
+
+		// 94 rows: 80 reused, 14 fetched (MaxGone(14)=1 < 6, so must bound against 100).
+		d, _ := stepOf(94, 14, 0, nil)
+		d.Board = b
+		d.BadRow = isBad
+		d.PriorTotal = searchRows.Total()
+		d.PriorSkipped = searchRows.Skipped()
+		res, err := d.Run(ctx)
+		if err != nil || res.Reused != 80 || res.Fetched != 14 {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		if err := searchRows.Done(); err != nil {
+			t.Fatalf("searchRows.Done: %v", err)
+		}
+		if len(sinkCalls) != 1 || sinkCalls[0] != 6 {
+			t.Fatalf("sinkCalls = %v, want [6]", sinkCalls)
+		}
+		if lc := count(); lc.Total != 100 || lc.Skipped != 6 {
+			t.Fatalf("CountBadRows = %+v, want Total=100 Skipped=6", lc)
+		}
+	})
+}

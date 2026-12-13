@@ -80,6 +80,7 @@ package dice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -388,8 +389,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	bad := srcutil.NewRows(ctx, b, 0)
 	var rows []listed
 	have := map[string]bool{}
+	seenBad := map[string]bool{}
 	for _, term := range terms {
-		got, err := s.search(ctx, c, pace, b, term, q, limit, bad, &st)
+		got, err := s.search(ctx, c, pace, b, term, q, limit, bad, seenBad, &st)
 		if err != nil {
 			return nil, fmt.Errorf("dice %q: search %q: %w", b.Token, term, err)
 		}
@@ -408,7 +410,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if s.opt != nil && s.opt.Report != nil {
 		defer func() { s.opt.Report(b, st) }()
 	}
-	out, err := s.details(ctx, c, pace, b, rows, &st)
+	out, err := s.details(ctx, c, pace, b, rows, bad.Total(), bad.Skipped(), &st)
 	if err != nil {
 		return nil, fmt.Errorf("dice %q: %w", b.Token, err)
 	}
@@ -425,9 +427,10 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // fails the term before any further page. Rows shifted onto a page already read
 // are dropped as repeats. A row that cannot become a posting goes to bad
 // (srcutil.Rows).
-func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, term string, q query, limit int, bad *srcutil.Rows, st *Stats) ([]listed, error) {
+func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, term string, q query, limit int, bad *srcutil.Rows, seenBad map[string]bool, st *Stats) ([]listed, error) {
 	var out []listed
 	have := map[string]bool{}
+	haveBad := map[string]bool{}
 	read, repeated, tolerated, counted := 0, 0, 0, 0
 	// The diagnostics (Stats.Read and the rest) are recorded however the walk
 	// ends and steer nothing in it.
@@ -473,8 +476,21 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 		added := 0
 		for i, dr := range res.Data {
 			if dr.Err != nil {
+				if dr.Fingerprint != "" && haveBad[dr.Fingerprint] {
+					repeated++
+					continue // paging shifted under a changing listing
+				}
+				if dr.Fingerprint != "" {
+					haveBad[dr.Fingerprint] = true
+				}
 				read++
 				added++
+				if dr.Fingerprint != "" && seenBad[dr.Fingerprint] {
+					continue // already counted by an earlier term
+				}
+				if dr.Fingerprint != "" {
+					seenBad[dr.Fingerprint] = true
+				}
 				if ferr := bad.Bad(fmt.Errorf("row %d: %w", i, dr.Err)); ferr != nil {
 					return nil, ferr
 				}
@@ -488,6 +504,25 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 					continue // paging shifted under a changing listing
 				}
 				have[guid] = true
+			} else {
+				fp := jobRowFingerprint(j)
+				if haveBad[fp] {
+					repeated++
+					continue // paging shifted under a changing listing
+				}
+				haveBad[fp] = true
+				read++
+				added++
+				if seenBad[fp] {
+					continue // already counted by an earlier term
+				}
+				seenBad[fp] = true
+				if _, err := j.check(b); err != nil {
+					if ferr := bad.Bad(fmt.Errorf("job %q: %w", mcphttp.Clean(j.GUID), err)); ferr != nil {
+						return nil, ferr
+					}
+				}
+				continue
 			}
 			read++
 			added++
@@ -648,13 +683,20 @@ func (r listed) posting() posting.Posting {
 	return posting.Posting{ATS: posting.Dice, Company: r.company, Title: r.title, Location: r.location, Remote: r.remote}
 }
 
+// jobRowFingerprint hashes a decoded search row whose GUID is invalid so
+// repeated invalid-ID rows can be deduplicated without hashing healthy rows.
+func jobRowFingerprint(j jobRow) string {
+	raw, _ := json.Marshal(j)
+	return srcutil.RowFingerprint(raw)
+}
+
 // details turns listed rows into postings, as SmartRecruiters' detail step
 // does. Without Options every row is fetched, and a board needing more than
 // MaxDetails fails. With Options the rows are planned by srcutil.PlanDetails: a
 // stored row is reused unless its turn has come; new rows DropListed rejects
 // are skipped; new rows are fetched first, then the scheduled ones, up to MaxDetails, and the new rows
 // past it are deferred. Results keep listing order.
-func (s *source) details(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, rows []listed, st *Stats) ([]posting.Posting, error) {
+func (s *source) details(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, rows []listed, priorTotal, priorSkipped int, st *Stats) ([]posting.Posting, error) {
 	seen := s.now()
 	stored := map[posting.Key]posting.Posting{}
 	if s.opt != nil {
@@ -682,6 +724,7 @@ func (s *source) details(ctx context.Context, c *mcphttp.Client, pace *srcutil.P
 	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
 	res, err := srcutil.DetailStep{
 		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
+		PriorTotal: priorTotal, PriorSkipped: priorSkipped,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, c, pace, rows[i], seen)
 			return &p, err

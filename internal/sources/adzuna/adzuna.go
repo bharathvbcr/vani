@@ -297,6 +297,7 @@ func (s *source) list(ctx context.Context, kd *keyDoer, b sources.Board, terms [
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
 	rows := srcutil.NewRows(ctx, b, 0)
+	badFPs := map[string]bool{}
 	for _, term := range terms {
 		got, count, missed, err := search(ctx, kd, b.Token, term, params, limit)
 		st.Matched += count
@@ -306,6 +307,12 @@ func (s *source) list(ctx context.Context, kd *keyDoer, b sources.Board, terms [
 		st.Short += missed
 		rows.Add(len(got))
 		for _, r := range got {
+			if r.err != nil && r.fp != "" {
+				if badFPs[r.fp] {
+					continue // already counted by an earlier term
+				}
+				badFPs[r.fp] = true
+			}
 			p, err := r.posting(b, seen, kd.sec)
 			if errors.Is(err, errNoCompany) {
 				st.NoCompany++
@@ -548,6 +555,7 @@ type job struct {
 type row struct {
 	j   job
 	id  string
+	fp  string
 	err error
 }
 
@@ -557,6 +565,7 @@ type row struct {
 func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int) ([]row, int, int, error) {
 	var out []row
 	ids := map[string]bool{}
+	badFPs := map[string]bool{}
 	matched := 0
 	// Paging under sort_by=date shifts while it is read: an advert posted
 	// mid-walk repeats a row on the next page, one withdrawn skips one.
@@ -594,6 +603,11 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 					continue // paging shifted under a changing listing
 				}
 				ids[r.id] = true
+			} else if r.fp != "" {
+				if badFPs[r.fp] {
+					continue // paging shifted under a changing listing
+				}
+				badFPs[r.fp] = true
 			}
 			out = append(out, r)
 			added++
@@ -622,18 +636,18 @@ var idRE = regexp.MustCompile(`^[0-9]{1,20}$`)
 func decodeRow(raw json.RawMessage) row {
 	var j job
 	if err := json.Unmarshal(raw, &j); err != nil {
-		return row{err: fmt.Errorf("%w: a result is not a job object", ErrShape)}
+		return row{fp: srcutil.RowFingerprint(raw), err: fmt.Errorf("%w: a result is not a job object", ErrShape)}
 	}
 	id := strings.TrimSpace(string(j.ID))
 	if strings.HasPrefix(id, `"`) {
 		var s string
 		if err := json.Unmarshal(j.ID, &s); err != nil {
-			return row{err: fmt.Errorf("%w: a result's id is malformed", ErrShape)}
+			return row{fp: srcutil.RowFingerprint(raw), err: fmt.Errorf("%w: a result's id is malformed", ErrShape)}
 		}
 		id = strings.TrimSpace(s)
 	}
 	if !idRE.MatchString(id) {
-		return row{err: fmt.Errorf("%w: a result's id is not up to 20 digits", ErrShape)}
+		return row{fp: srcutil.RowFingerprint(raw), err: fmt.Errorf("%w: a result's id is not up to 20 digits", ErrShape)}
 	}
 	return row{j: j, id: id}
 }

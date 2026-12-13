@@ -102,6 +102,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	seen := s.now()
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
+	badFPs := map[string]bool{}
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
 		jobs, err := s.search(ctx, term, b.Filters)
@@ -111,10 +112,22 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		rows.Add(len(jobs))
 		for _, r := range jobs {
 			if r.Err != nil {
+				if r.Fingerprint != "" {
+					if badFPs[r.Fingerprint] {
+						continue // already counted by an earlier term
+					}
+					badFPs[r.Fingerprint] = true
+				}
 				if ferr := rows.Bad(r.Err); ferr != nil {
 					return nil, fmt.Errorf("amazon %q: search %q: %w", b.Token, term, ferr)
 				}
 				continue
+			}
+			if r.Fingerprint != "" {
+				if badFPs[r.Fingerprint] {
+					continue // already counted by an earlier term
+				}
+				badFPs[r.Fingerprint] = true
 			}
 			j := r.Value
 			p, err := j.posting(b, seen)
@@ -158,6 +171,7 @@ func pageURL(term string, filters map[string][]string, offset int) string {
 func (s *source) search(ctx context.Context, term string, filters map[string][]string) ([]srcutil.DecodedRow[job], error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
+	badFPs := map[string]bool{}
 	hits := -1
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
@@ -182,11 +196,26 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 		}
 		added := 0
 		for _, j := range resp.Jobs {
-			if j.Err == nil {
+			if j.Err != nil {
+				if j.Fingerprint != "" && badFPs[j.Fingerprint] {
+					continue // paging shifted under a changing listing
+				}
+				if j.Fingerprint != "" {
+					badFPs[j.Fingerprint] = true
+				}
+			} else if idRE.MatchString(j.Value.IDIcims) {
 				if ids[j.Value.IDIcims] {
 					continue // paging shifted under a changing listing
 				}
 				ids[j.Value.IDIcims] = true
+			} else {
+				raw, _ := json.Marshal(j.Value)
+				fp := srcutil.RowFingerprint(raw)
+				if badFPs[fp] {
+					continue // paging shifted under a changing listing
+				}
+				badFPs[fp] = true
+				j.Fingerprint = fp
 			}
 			out = append(out, j)
 			added++

@@ -137,6 +137,9 @@ func (r *Rows) Add(n int) {
 	}
 }
 
+// Total is how many rows of the listing have been counted so far (NewRows and Add).
+func (r *Rows) Total() int { return r.total }
+
 // Skipped is how many rows Bad has skipped so far. An adapter whose board
 // counts its own rows adds it to the postings it kept, so a skipped row still
 // counts as a row the board sent.

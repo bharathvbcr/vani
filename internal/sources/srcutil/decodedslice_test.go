@@ -168,3 +168,48 @@ func TestDecodedSliceCapsDecodingAtMaxPostings(t *testing.T) {
 		t.Fatalf("sentinel row err = %v, want ErrTooManyPostings", s[MaxPostings].Err)
 	}
 }
+
+func TestRowFingerprintAndDecodedRowFingerprints(t *testing.T) {
+	// RowFingerprint trims leading/trailing whitespace and is deterministic.
+	fp1 := RowFingerprint([]byte(`  {"id":123}  `))
+	fp2 := RowFingerprint([]byte(`{"id":123}`))
+	fp3 := RowFingerprint([]byte(`{"id":124}`))
+	if fp1 == "" || len(fp1) != 64 {
+		t.Fatalf("unexpected fingerprint %q (len %d)", fp1, len(fp1))
+	}
+	if fp1 != fp2 {
+		t.Fatalf("trimmed whitespace changed fingerprint: %q vs %q", fp1, fp2)
+	}
+	if fp1 == fp3 {
+		t.Fatalf("distinct payloads produced identical fingerprint %q", fp1)
+	}
+
+	raw := `[
+		{"id":"ok1","count":1},
+		null,
+		  null  ,
+		{"id":"bad","count":"oops"},
+		  {"id":"bad","count":"oops"}  ,
+		{"id":"bad2","count":"oops"}
+	]`
+	var s DecodedSlice[sampleRow]
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// Healthy row must have an empty fingerprint (no hashing overhead).
+	if s[0].Err != nil || s[0].Fingerprint != "" {
+		t.Fatalf("healthy row 0: Err=%v Fingerprint=%q, want nil and empty", s[0].Err, s[0].Fingerprint)
+	}
+	// Identical malformed non-objects share the same fingerprint.
+	if s[1].Err == nil || s[2].Err == nil || s[1].Fingerprint == "" || s[1].Fingerprint != s[2].Fingerprint {
+		t.Fatalf("non-object fingerprints: row1=%q row2=%q", s[1].Fingerprint, s[2].Fingerprint)
+	}
+	// Identical malformed objects (ignoring surrounding whitespace) share the same fingerprint.
+	if s[3].Err == nil || s[4].Err == nil || s[3].Fingerprint == "" || s[3].Fingerprint != s[4].Fingerprint {
+		t.Fatalf("malformed object fingerprints: row3=%q row4=%q", s[3].Fingerprint, s[4].Fingerprint)
+	}
+	// Distinct malformed rows have distinct fingerprints.
+	if s[3].Fingerprint == s[5].Fingerprint || s[1].Fingerprint == s[3].Fingerprint {
+		t.Fatalf("distinct malformed rows collided: row1=%q row3=%q row5=%q", s[1].Fingerprint, s[3].Fingerprint, s[5].Fingerprint)
+	}
+}

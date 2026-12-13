@@ -67,6 +67,7 @@ package ziprecruiter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -318,6 +319,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	st := Stats{Windowed: true}
 	var listed []srcutil.DecodedRow[row]
 	have := map[string]bool{}
+	haveBad := map[string]bool{}
 	for _, term := range terms {
 		got, total, err := search(ctx, c, pace, q, term, &st.Requests)
 		if err != nil {
@@ -325,13 +327,23 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		st.Matched += total
 		for _, r := range got {
-			if r.Err == nil {
-				if k := strings.TrimSpace(r.Value.ListingKey); k != "" {
-					if have[k] {
+			if r.Err != nil {
+				if r.Fingerprint != "" {
+					if haveBad[r.Fingerprint] {
 						continue // another term served it
 					}
-					have[k] = true
+					haveBad[r.Fingerprint] = true
 				}
+			} else if k := strings.TrimSpace(r.Value.ListingKey); k != "" {
+				if have[k] {
+					continue // another term served it
+				}
+				have[k] = true
+			} else if r.Fingerprint != "" {
+				if haveBad[r.Fingerprint] {
+					continue // another term served it
+				}
+				haveBad[r.Fingerprint] = true
 			}
 			listed = append(listed, r)
 		}
@@ -388,6 +400,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query, term string, requests *int) ([]srcutil.DecodedRow[row], int, error) {
 	var out []srcutil.DecodedRow[row]
 	seen := map[string]bool{}
+	seenBad := map[string]bool{}
 	total := 0
 	for offset := 0; offset <= MaxOffset; offset += PageSize {
 		if err := pace.Wait(ctx); err != nil {
@@ -410,14 +423,26 @@ func search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, q query
 		}
 		added := 0
 		for _, r := range rep.Results {
-			if r.Err == nil {
-				k := strings.TrimSpace(r.Value.ListingKey)
-				if k != "" && seen[k] {
+			if r.Err != nil {
+				if r.Fingerprint != "" && seenBad[r.Fingerprint] {
 					continue // paging shifted, or an offset past the window
 				}
-				if k != "" {
-					seen[k] = true
+				if r.Fingerprint != "" {
+					seenBad[r.Fingerprint] = true
 				}
+			} else if k := strings.TrimSpace(r.Value.ListingKey); k != "" {
+				if seen[k] {
+					continue // paging shifted, or an offset past the window
+				}
+				seen[k] = true
+			} else {
+				raw, _ := json.Marshal(r.Value)
+				fp := srcutil.RowFingerprint(raw)
+				if seenBad[fp] {
+					continue // paging shifted, or an offset past the window
+				}
+				seenBad[fp] = true
+				r.Fingerprint = fp
 			}
 			out = append(out, r)
 			added++

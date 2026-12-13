@@ -59,6 +59,16 @@ type DetailStep struct {
 	// Rows is how many rows were listed; Plan indexes into them.
 	Rows int
 	Plan DetailPlan
+	// PriorTotal, when > 0, is the number of rows already counted by an earlier
+	// stage of this listing (such as a search stage using srcutil.Rows). When
+	// PriorTotal > 0 or PriorSkipped > 0, DetailStep bounds combined prior and
+	// detail bad rows against the full listing total via NewRowsAfter and does
+	// not re-add already-counted rows to CountBadRows. When both are zero,
+	// single-stage adapters keep their existing len(Plan.Fetch) bound and
+	// CountBadRows accounting unchanged.
+	PriorTotal int
+	// PriorSkipped is the number of bad rows the earlier stage already skipped.
+	PriorSkipped int
 	// CanDefer is whether a new row may be left out when its request misses
 	// (see DetailMisses).
 	CanDefer bool
@@ -184,16 +194,29 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		res.Reused++
 	}
 	// The bad-row bound of this step is on the rows it fetches (a tenth of
-	// len(Plan.Fetch)), but the listing's counter (CountBadRows) must see every
-	// listed row: the run bounds the rows this step skipped and the rows it
-	// skips later (storableListing) together, out of the whole listing, and a
-	// listed row the step neither returns nor reports (deferred, prefiltered,
-	// skipped) still counts there. So the rows not fetched are added to the
-	// counter alone.
-	bad := NewRows(ctx, d.Board, len(d.Plan.Fetch))
-	if rest := d.Rows - len(d.Plan.Fetch); rest > 0 {
-		if c, _ := ctx.Value(countKey{}).(*listingCounter); c != nil {
-			c.total.Add(int64(rest))
+	// len(Plan.Fetch)) for single-stage adapters, while the listing's counter
+	// (CountBadRows) must see every listed row so the run bounds this step and
+	// storableListing together out of the whole listing. When an earlier stage
+	// already counted rows and/or skipped bad rows (PriorTotal / PriorSkipped),
+	// NewRowsAfter bounds the combined skips against the whole listing total
+	// without re-adding already-counted rows to listingCounter.total.
+	var bad *Rows
+	if d.PriorTotal > 0 || d.PriorSkipped > 0 {
+		priorSkipped := max(d.PriorSkipped, 0)
+		total := max(d.PriorTotal, d.Rows+priorSkipped)
+		bad = NewRowsAfter(ctx, d.Board, 0, priorSkipped)
+		bad.total = total
+		if extra := total - max(d.PriorTotal, 0); extra > 0 {
+			if c, _ := ctx.Value(countKey{}).(*listingCounter); c != nil {
+				c.total.Add(int64(extra))
+			}
+		}
+	} else {
+		bad = NewRows(ctx, d.Board, len(d.Plan.Fetch))
+		if rest := d.Rows - len(d.Plan.Fetch); rest > 0 {
+			if c, _ := ctx.Value(countKey{}).(*listingCounter); c != nil {
+				c.total.Add(int64(rest))
+			}
 		}
 	}
 	if len(d.Plan.Held) > 0 && !bad.CanHold() {

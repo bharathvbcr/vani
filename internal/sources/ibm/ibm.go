@@ -193,6 +193,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	seen := s.now()
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
+	badFPs := map[string]bool{}
 	short := 0
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
@@ -204,6 +205,12 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		rows.Add(len(jobs))
 		for _, r := range jobs {
 			if r.Err != nil {
+				if r.Fingerprint != "" {
+					if badFPs[r.Fingerprint] {
+						continue // already counted by an earlier term
+					}
+					badFPs[r.Fingerprint] = true
+				}
 				if ferr := rows.Bad(r.Err); ferr != nil {
 					return nil, fmt.Errorf("ibm %q: search %q: %w", b.Token, term, ferr)
 				}
@@ -267,6 +274,7 @@ func shortfall(total int) int { return max(1, total/100) }
 func (s *source) search(ctx context.Context, term string) (jobs []srcutil.DecodedRow[job], short int, err error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
+	badFPs := map[string]bool{}
 	total, from := -1, 0
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
@@ -290,7 +298,13 @@ func (s *source) search(ctx context.Context, term string) (jobs []srcutil.Decode
 		added := 0
 		for _, h := range rows {
 			if h.Err != nil {
-				out = append(out, srcutil.DecodedRow[job]{Err: h.Err})
+				if h.Fingerprint != "" && badFPs[h.Fingerprint] {
+					continue // paging shifted under a changing listing
+				}
+				if h.Fingerprint != "" {
+					badFPs[h.Fingerprint] = true
+				}
+				out = append(out, srcutil.DecodedRow[job]{Err: h.Err, Fingerprint: h.Fingerprint})
 				added++
 				continue
 			}

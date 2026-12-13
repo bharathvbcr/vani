@@ -133,7 +133,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, fmt.Errorf("jibe %q: %w", b.Token, err)
 	}
 	queries := plan(b)
-	l := &lister{s: s, host: host, client: client, b: b, seen: s.now(), have: map[string]bool{},
+	l := &lister{s: s, host: host, client: client, b: b, seen: s.now(), have: map[string]bool{}, haveBad: map[string]bool{},
 		pace: srcutil.Pacer{Every: crawlDelay, Budget: paceBudget, Sleep: s.wait},
 		bad:  srcutil.NewRows(ctx, b, 0)}
 	for _, q := range queries {
@@ -188,15 +188,16 @@ func plan(b sources.Board) []query {
 
 // lister accumulates one board's postings across its queries.
 type lister struct {
-	s      *source
-	host   string
-	client string
-	b      sources.Board
-	seen   time.Time
-	have   map[string]bool
-	out    []posting.Posting
-	pace   srcutil.Pacer // spaces every request of the board
-	bad    *srcutil.Rows // rows that could not be read, skipped and counted
+	s       *source
+	host    string
+	client  string
+	b       sources.Board
+	seen    time.Time
+	have    map[string]bool
+	haveBad map[string]bool // malformed row fingerprints already charged across queries
+	out     []posting.Posting
+	pace    srcutil.Pacer // spaces every request of the board
+	bad     *srcutil.Rows // rows that could not be read, skipped and counted
 }
 
 func (l *lister) get(ctx context.Context, q query, page int) (listing, error) {
@@ -228,6 +229,7 @@ func (l *lister) get(ctx context.Context, q query, page int) (listing, error) {
 // run pages one query to its total; a total over the cap fails first.
 func (l *lister) run(ctx context.Context, q query) error {
 	read := map[string]bool{}
+	readBad := map[string]bool{}
 	readCount := 0
 	total := -1
 	for page := 1; page <= maxPages; page++ {
@@ -247,12 +249,24 @@ func (l *lister) run(ctx context.Context, q query) error {
 				return fmt.Errorf("%w; use a narrower search or the location filter", err)
 			}
 		}
+		l.bad.Add(len(ls.Jobs))
 		added := 0
 		for i, dr := range ls.Jobs {
 			if dr.Err != nil {
+				if dr.Fingerprint != "" && readBad[dr.Fingerprint] {
+					continue
+				}
+				if dr.Fingerprint != "" {
+					readBad[dr.Fingerprint] = true
+				}
 				readCount++
 				added++
-				l.bad.Add(1)
+				if dr.Fingerprint != "" && l.haveBad[dr.Fingerprint] {
+					continue // already counted by an earlier query
+				}
+				if dr.Fingerprint != "" {
+					l.haveBad[dr.Fingerprint] = true
+				}
 				if ferr := l.bad.Bad(dr.Err); ferr != nil {
 					return fmt.Errorf("page %d row %d: %w", page, i, ferr)
 				}
@@ -275,7 +289,6 @@ func (l *lister) run(ctx context.Context, q query) error {
 			read[lid] = true
 			readCount++
 			added++
-			l.bad.Add(1)
 			if l.have[lid] {
 				continue // already listed by an earlier query
 			}
