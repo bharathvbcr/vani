@@ -5,8 +5,7 @@
 // confident answer; the page shows it yellow, for review.
 import { clean, clip } from "./guards";
 import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
-import type { Transport } from "./store";
-import { NATIVE_HOST } from "./store";
+import { NATIVE_HOST, type Transport } from "./nativehost";
 import type { Bank } from "./types";
 
 export const MAX_QUESTION_CHARS = 1000;

@@ -1477,6 +1477,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["content.js"] });
       return { ok: true, injected: true };
     }
+    case "bootCrawler": {
+      if (ctx.tabId === undefined || ctx.frameId !== 0) return { error: "not from top frame", code: "bad_request" };
+      await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [0] }, files: ["crawler.js"] });
+      return { ok: true, injected: true };
+    }
     case "frameReady": {
       // Only a content script is in a frame; the popup has no tab and no frameId.
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).

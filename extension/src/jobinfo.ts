@@ -6,7 +6,7 @@ import { clean } from "./guards";
 import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
-import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { cleanCompanyLogoAlt, getLinkedInDetailReader, isLinkedInHost, linkedInPostingMarker } from "./linkedin-host";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
 
 const MAX_LD_BLOCKS = 20;
@@ -148,7 +148,8 @@ function normalizeLiveText(raw: string): string {
 function walkLiveText(root: Element | null, doc: Document): string {
   if (!root) return "";
   const view = doc.defaultView ?? null;
-  if (isExcludedElement(root) || isHiddenLive(root, view)) return "";
+  const styleCache = new WeakMap<Element, CSSStyleDeclaration | null>();
+  if (isExcludedElement(root) || isHiddenLive(root, view, styleCache)) return "";
 
   const rootChildNodes = (root as { childNodes?: ArrayLike<Node> }).childNodes;
   const rootChildren = (root as { children?: ArrayLike<Element> }).children;
@@ -188,7 +189,7 @@ function walkLiveText(root: Element | null, doc: Document): string {
     if (nt !== ELEMENT_NODE && nt !== undefined) return;
 
     const el = node as Element;
-    if (depth > 0 && (isExcludedElement(el) || isHiddenLive(el, view))) return;
+    if (depth > 0 && (isExcludedElement(el) || isHiddenLive(el, view, styleCache))) return;
 
     const tag = elementTag(el);
     if (tag === "br") {
@@ -357,15 +358,86 @@ export function isReadableJob(j: JobInfo): boolean {
   return j.title.trim() !== "" && j.description.trim().length >= MIN_JOB_DESCRIPTION;
 }
 
+const MAX_KEY_NODES = 2_000;
+const KEY_PREFIX_CHARS = 200;
+
+/**
+ * Lightweight prose fingerprint for a generic wrapper like `#content` that often encloses
+ * both the posting description and an interactive application form. Skips excluded form and
+ * account-chrome subtrees without touching `getComputedStyle`, so typing in form controls
+ * inside `#content` keeps `postingKey` (and `jobCache`) warm.
+ */
+function genericBodyFingerprint(root: Element): { length: number; prefix: string } {
+  let length = 0;
+  let prefix = "";
+  let nodes = MAX_KEY_NODES;
+
+  const visit = (node: Node, depth: number): void => {
+    if (depth > MAX_LIVE_DEPTH || nodes <= 0) return;
+    nodes--;
+    const nt = node.nodeType;
+    if (nt === TEXT_NODE) {
+      const t = node.textContent ?? "";
+      if (t) {
+        length += t.length;
+        if (prefix.length < KEY_PREFIX_CHARS) prefix += t.slice(0, KEY_PREFIX_CHARS - prefix.length);
+      }
+      return;
+    }
+    if (nt !== ELEMENT_NODE && nt !== undefined) return;
+    const el = node as Element;
+    if (depth > 0 && isExcludedElement(el)) return;
+    const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
+    const children = (el as { children?: ArrayLike<Element> }).children;
+    if (childNodes && childNodes.length > 0) {
+      for (let i = 0; i < childNodes.length && nodes > 0; i++) visit(childNodes[i]!, depth + 1);
+    } else if (children && children.length > 0) {
+      for (let i = 0; i < children.length && nodes > 0; i++) visit(children[i]! as unknown as Node, depth + 1);
+    } else {
+      const t = el.textContent ?? "";
+      if (t) {
+        length += t.length;
+        if (prefix.length < KEY_PREFIX_CHARS) prefix += t.slice(0, KEY_PREFIX_CHARS - prefix.length);
+      }
+    }
+  };
+
+  visit(root as unknown as Node, 0);
+  return { length, prefix };
+}
+
+/**
+ * Fast header-only key (URL, tab title, rendered posting heading/id, and LinkedIn marker).
+ * Used on `onLiveInput` so typing inside a form skips `postingKey` / `walkLiveText` when
+ * the URL and posting header are unchanged.
+ */
+export function postingHeaderKey(doc: Document, href: string): string {
+  const liMarker = isLinkedInHost(hostFromHref(href)) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
+    ? linkedInPostingMarker(doc)
+    : "";
+  return [
+    href,
+    doc.title ?? "",
+    clean(doc.querySelector(RENDERED_TITLE)?.textContent),
+    clean(doc.querySelector(RENDERED_ID)?.textContent),
+    liMarker,
+  ].join("\n");
+}
+
 /**
  * Everything readJobInfo's answer depends on that changes as a single-page board
  * navigates: the URL, the tab title, the rendered header and the size of the rendered
  * description. A read is reused only while this is unchanged.
  */
 export function postingKey(doc: Document, href: string): string {
-  const body = doc.querySelector(RENDERED_DESCRIPTION) ?? findDescriptionBody(doc);
+  const specific = doc.querySelector(RENDERED_DESCRIPTION) ?? doc.querySelector(SPECIFIC_DESCRIPTION_BODY);
+  const generic = specific ? null : doc.querySelector(GENERIC_DESCRIPTION_BODY);
   const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
-  const bodyText = body?.textContent ?? "";
+  const fp = specific
+    ? (() => { const t = specific.textContent ?? ""; return { length: t.length, prefix: t.slice(0, KEY_PREFIX_CHARS) }; })()
+    : generic
+      ? genericBodyFingerprint(generic)
+      : { length: 0, prefix: "" };
   const meta = (p: string) => doc.querySelector(`meta[property="${p}"]`)?.getAttribute("content") ?? "";
   const liMarker = isLinkedInHost(hostFromHref(href)) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
     ? linkedInPostingMarker(doc)
@@ -373,7 +445,7 @@ export function postingKey(doc: Document, href: string): string {
   // Length and opening together: two postings' bodies rarely agree on both.
   return [
     href, doc.title ?? "", clean(doc.querySelector(RENDERED_TITLE)?.textContent), clean(doc.querySelector(RENDERED_ID)?.textContent),
-    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, liMarker,
+    fp.length, fp.prefix, ld, meta("og:title"), meta("og:description").length, liMarker,
   ].join("\n");
 }
 
@@ -412,7 +484,8 @@ function hostFromHref(raw?: string): string {
 export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
   if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
-    const li = readLinkedInDetail(doc, ctx.href ?? "");
+    const reader = getLinkedInDetailReader();
+    const li = reader ? reader(doc, ctx.href ?? "") : null;
     if (li) return { company: li.company, title: li.title, description: li.description };
     if (onLinkedIn) return { company: "", title: "", description: "" };
   }

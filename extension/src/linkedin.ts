@@ -14,8 +14,17 @@ import {
 } from "./relevance";
 import type { ScrapedJob } from "./scraper";
 import { isHiddenLive } from "./visibility";
+import {
+  GENERIC_COMPANY,
+  cleanCompanyLogoAlt,
+  findAboutTheJobRoot,
+  isLinkedInHost,
+  linkedInPostingMarker,
+  mergeScrapedDescriptions,
+} from "./linkedin-host";
 
-const LINKEDIN_HOST = /(^|\.)linkedin\.com$/i;
+export { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, mergeScrapedDescriptions };
+
 const MAX_LINKEDIN_CARDS = 500;
 const MAX_RATED_CHARS = 200_000;
 const MAX_SNIPPET_CHARS = 300;
@@ -30,12 +39,6 @@ export interface LinkedInDetail {
   description: string;
   salary?: string;
   posted?: string;
-}
-
-/** True when `host` is linkedin.com or one of its subdomains (never lookalikes). */
-export function isLinkedInHost(host: string): boolean {
-  const h = host.trim().toLowerCase().replace(/\.$/, "");
-  return h !== "" && LINKEDIN_HOST.test(h);
 }
 
 /** Generate a stable card ID matching scraper.ts. */
@@ -71,24 +74,6 @@ export function linkedInJobId(raw: string): string | null {
 /** Canonical LinkedIn job posting URL for a numeric posting ID. */
 export function canonicalLinkedInJobUrl(id: string): string {
   return /^\d+$/.test(id) ? `https://www.linkedin.com/jobs/view/${id}/` : "";
-}
-
-const GENERIC_COMPANY = /^(?:company|logo|linkedin|careers?|jobs?|hiring|verified\s+job)$/i;
-
-/**
- * Clean a company logo's alt attribute (e.g. "Company logo for, Deloitte." -> "Deloitte",
- * "Anthropic Logo" -> "Anthropic"). Returns "" if empty or generic.
- */
-export function cleanCompanyLogoAlt(alt: string): string {
-  let t = clean(alt);
-  if (!t) return "";
-  t = t
-    .replace(/^(?:company\s+)?logo(?:\s+for|\s+of)?\s*[,:–—-]?\s*/i, "")
-    .replace(/\s+logo$/i, "")
-    .replace(/[.,:;!?]+$/g, "");
-  t = clean(t);
-  if (t.length < 2 || GENERIC_COMPANY.test(t)) return "";
-  return t;
 }
 
 function tagOf(el: Element): string {
@@ -352,14 +337,6 @@ function extractDescriptionFromElement(el: Element): string {
   return text.slice(0, MAX_DESC_EXTRACT_CHARS);
 }
 
-function findAboutTheJobRoot(doc: Document): Element | null {
-  const withId = Array.from(doc.querySelectorAll('[id^="JobDetails_AboutTheJob_"]'));
-  for (const el of withId) {
-    if (/^JobDetails_AboutTheJob_\d+$/.test(attrOf(el, "id"))) return el;
-  }
-  return null;
-}
-
 function findDetailRoot(doc: Document, pageUrl: string): Element | null {
   const sdui = doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]');
   if (sdui) return sdui;
@@ -387,20 +364,6 @@ function findDetailRoot(doc: Document, pageUrl: string): Element | null {
     return doc.body ?? doc.documentElement ?? null;
   }
   return null;
-}
-
-/**
- * Cache key fragment for LinkedIn SPA split-pane transitions so switching the active card
- * immediately invalidates jobinfo cache even if window.location hasn't settled yet.
- */
-export function linkedInPostingMarker(doc: Document): string {
-  const about = findAboutTheJobRoot(doc);
-  const aboutId = about ? attrOf(about, "id") : "";
-  const box = (about ?? doc).querySelector('[data-testid="expandable-text-box"]') ?? doc.querySelector('[id="job-details"], .jobs-description__content');
-  const boxText = box?.textContent ?? "";
-  const titleLink = doc.querySelector('[data-sdui-screen*="SemanticJobDetails"] a[href*="/jobs/view/"]');
-  const titleHref = titleLink ? attrOf(titleLink, "href") : "";
-  return [aboutId, titleHref, boxText.length, boxText.slice(0, 120)].filter(Boolean).join("|");
 }
 
 /** Read the currently visible job posting from LinkedIn's SDUI split-pane or standalone /jobs/view page. */
@@ -1000,25 +963,4 @@ export function findLinkedInNextButton(doc: Document): HTMLElement | null {
   }
 
   return null;
-}
-
-/** Merge full descriptions/metadata returned by a split-pane capture back into scraped UI cards. */
-export function mergeScrapedDescriptions(target: ScrapedJob[], sources: readonly IngestSource[]): void {
-  const byUrl = new Map<string, IngestSource>();
-  for (const s of sources) {
-    const key = s.url.replace(/\/$/, "").toLowerCase();
-    if (key) byUrl.set(key, s);
-  }
-  for (let i = 0; i < target.length; i++) {
-    const cur = target[i]!;
-    const hit = byUrl.get(cur.url.replace(/\/$/, "").toLowerCase());
-    if (!hit) continue;
-    target[i] = {
-      ...cur,
-      company: hit.company || cur.company,
-      location: hit.location || cur.location,
-      posted: hit.posted ?? cur.posted,
-      ...(hit.snippet ? { description: hit.snippet } : {}),
-    };
-  }
 }

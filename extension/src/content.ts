@@ -24,7 +24,7 @@ import {
   UNDRAFTED_NOTE, type DraftOffer, askableChoice, choiceMatch, currentText, draftEnabled, draftOffer, newTally, pickOrdinal, postingTooShort, splitUnknown, suggest,
   suggestMessage, tallyChoice, tallyInsert,
 } from "./suggest";
-import { isReadableJob, navigationHref, postingKey, readJobInfo } from "./jobinfo";
+import { isReadableJob, navigationHref, postingHeaderKey, postingKey, readJobInfo } from "./jobinfo";
 import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, DRAFT_HELP, MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo, buildDraftRequest, draftHelp, maxWordsFor, parseDraftReply } from "./draft";
 import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
 import { classify } from "./classify";
@@ -37,11 +37,12 @@ import {
 import type { CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
 import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
-import { isUnsupportedSaveHost, unreadSite } from "./jobsites";
-import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
+import { unreadSite } from "./jobsites";
+import { getLinkedInDetailReader, isLinkedInJobDom } from "./linkedin-host";
+import { type CrawlerBridge, type CrawlerUiHost, getCrawlerBridge } from "./crawler-bridge";
 import { detectPortal, type PortalInfo } from "./portal";
 import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "./relevance";
-import { type FindRow, applyVaniRow, withRowError } from "./jobrow";
+import { type FindRow, applyVaniRow, scorePillText, scoreTone, withRowError } from "./jobrow";
 import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
@@ -56,9 +57,6 @@ import { parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
 import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
 import { collectSubmitControls, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
-import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
-import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
-import { isHttpUrl } from "./joblink";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
 import { TYPEAHEAD_KEY, TYPE_CITY_KEY, emptyBank, type Match, parseTypeCity, parseTypeahead } from "./types";
@@ -68,9 +66,6 @@ import {
   changeText, proposedValue, settleApply,
 } from "./autofilljob";
 import { createBankMemo } from "./bankcache";
-import { sendable } from "./ingest";
-import { sendScrape } from "./crawler";
-import { crawlStatus, isCrawlRunning, isCrawlSendOk, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
 import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
 import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
@@ -241,7 +236,7 @@ async function scan(cached = false): Promise<ScanReply> {
 const BANK_UNREADABLE = "Vani could not read your saved answers.";
 
 /** A scan, and whether its bank read failed: with no bank nothing was matched, so its unknown list is not a finding. */
-async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnreadable: boolean }> {
+async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promise<{ reply: ScanReply; bankUnreadable: boolean }> {
   const b = await (cached ? scanBank() : bank());
   const s = scanForm(document);
   wireDocuments(s.roots);
@@ -249,7 +244,11 @@ async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnread
   lastRefs = s.refs;
   lastStats = statsOf(s);
   const matches = new Map<FieldRef, Match | null>();
-  const job = jobInfo();
+  if (window.top === window && isLinkedInJobDom(document, location.href) && !getLinkedInDetailReader()) {
+    await ensureCrawler();
+    jobCache = null;
+  }
+  const job = jobInfo(opts?.liveInput === true);
   const coverage = coverageOf(s.refs, b, location.hostname, { capped: s.capped, unread: s.unread }, matches, job.description.trim().length, whyNoMatch, applicationKey(location.href));
   lastScan = { refs: s.refs, matches, bank: b };
   // A field is "unknown" exactly when it was matched (not skipped) and nothing matched; without a bank nothing is matched, so ask bucketOf.
@@ -881,14 +880,19 @@ function ensurePanel(reopen = false): void {
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
     board: {
-      onScrape: () => { renderScrapedDrawer(scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref())); },
-      onStop: () => { stopCrawl(); toast("Stopping..."); },
+      onScrape: () => {
+        void ensureCrawler().then(c => {
+          if (!c) { toast("Could not load the scraper on this page."); return; }
+          c.openScrapedDrawer(crawlerHost());
+        });
+      },
+      onStop: () => { getCrawlerBridge()?.stopCrawl(); toast("Stopping..."); },
     },
   });
   panelH = h;
   h.review.title = reviewTitle("");
   void readProvider().then(p => { if (panelH === h) h.review.title = reviewTitle(p); });
-  if (h.board) { setHidden(h.board.el, true); h.board.setRunning(isCrawlRunning()); }
+  if (h.board) { setHidden(h.board.el, true); h.board.setRunning(getCrawlerBridge()?.isCrawlRunning() === true); }
   h.setMinimized(savedMin);
   h.setPortal(portalBadge);
   if (statusMain) h.setStatus(statusMain);
@@ -952,140 +956,46 @@ function renderMissed(audit: FormAuditReport): void {
   missedBox.replaceChildren(el);
 }
 
-function renderScrapedDrawer(res: ScrapeResult): void {
-  if (!scrapeBox) return;
-  scrapeBox.replaceChildren();
-  const ranked = selectJobs(res.jobs, { query: "", minScore: 0, remoteOnly: false });
-  const shown = ranked.slice(0, DRAWER_PREVIEW);
-  // Save hands over every one of res.jobs, in batches. Job links the scraper did not read (past its bound) are res.unread, said below.
-  const can = sendable(res.jobs);
-  const unread = unreadText(res.unread);
-  const more = boardTotalText(res.boardTotal, res.jobs.length);
-  const skipped = skippedText(res.skipped);
+let crawlerBoot: Promise<CrawlerBridge | null> | null = null;
 
-  const card = details();
-  card.open = true;
-  const note = document.createElement("p");
-  note.className = "card-note";
-  note.textContent = res.refused || [drawerSummary(res.jobs.length, shown.length, can.count, can.leftOut), unread && unread + ".", more && more + ".", skipped && skipped + "."].filter(Boolean).join(" ");
-  const close = btn("s", "Close");
-  close.addEventListener("click", () => { scrapeBox?.replaceChildren(); });
-  card.append(titleRow("Scraped jobs", res.jobs.length, "muted"), note);
-  scrapeBox.append(card);
-  if (res.refused) { card.append(close); return; }
-  if (ranked.length === 0) {
-    card.append(close);
-    toast("No jobs found on this page.");
-    return;
-  }
-
-  const list = document.createElement("ul");
-  list.className = "u";
-  for (const j of shown) {
-    const item = document.createElement("li");
-    item.className = "sjob";
-    const textCol = document.createElement("div");
-    textCol.className = "sjob-main";
-    const titleEl = document.createElement(isHttpUrl(j.url) ? "a" : "div");
-    titleEl.className = "stitle";
-    titleEl.textContent = j.title;
-    titleEl.title = j.title;
-    if (titleEl instanceof HTMLAnchorElement) {
-      titleEl.href = j.url;
-      titleEl.target = "_blank";
-      titleEl.rel = "noopener noreferrer";
-    }
-    const subEl = document.createElement("div");
-    subEl.className = "ssub";
-    const place = j.location.trim() || (j.relevance.workplaceType && j.relevance.workplaceType !== "Unknown" ? j.relevance.workplaceType : "");
-    subEl.textContent = [companyLine(j.company), place].filter(Boolean).join(" - ");
-    textCol.append(titleEl, subEl);
-    const score = badge(document, scorePillText(j.relevance), scoreTone(j.relevance.score));
-    score.title = j.relevance.fitLabel;
-    item.append(textCol, score);
-    list.append(item);
-  }
-
-  const saveRow = document.createElement("div");
-  saveRow.className = "ssave";
-  const canSaveSearch = !isUnsupportedSaveHost(res.host || location.hostname);
-  const again = document.createElement("label");
-  if (!canSaveSearch) again.title = "Vani does not poll this job site daily; jobs you scrape here are still saved.";
-  const againBox = document.createElement("input");
-  againBox.type = "checkbox";
-  againBox.checked = canSaveSearch;
-  again.append(againBox, document.createTextNode("Search this page again daily"));
-  const saveBtn = btn("f", "Save to Vani");
-  const result = document.createElement("p");
-  result.className = "muted";
-  result.setAttribute("role", "status");
-  const crawlDeps = () => ({
+function crawlerHost(): CrawlerUiHost {
+  return {
     doc: document,
-    pageUrl: location.href,
-    pageTitle: document.title,
-    profile: targetProfileFromBank(lastBank),
-    send: (m: unknown) => send<unknown>(m as PageToBackground),
-  });
-  /** What Vani answered to a save: a card of its own, so it stays when the list is closed. */
-  const answered = (text: string): void => {
-    result.textContent = "";
-    putNotice("scrape", noticeCard(text, [{ label: "Dismiss", onClick: () => putNotice("scrape", null) }]));
+    getBank: () => lastBank,
+    loadedHref,
+    send: m => send<unknown>(m),
+    toast,
+    putNotice,
+    noticeCard,
+    ensurePanelExpanded: () => { ensurePanel(true); expandPanel(); },
+    getScrapeBox: () => scrapeBox,
+    setBoardRunning: active => { panelH?.board?.setRunning(active); },
+    setBoardText: text => { panelH?.board?.setText(text); },
+    makeDetails: details,
+    makeTitleRow: titleRow,
+    makeBtn: btn,
+    makeBadge: (text, tone) => badge(document, text, tone),
   };
-  saveBtn.addEventListener("click", () => {
-    saveBtn.disabled = true;
-    if (isLinkedInHost(res.host || location.hostname) && res.jobs.some(j => !j.description)) {
-      result.textContent = "Reading full JDs...";
-      void runLockedCrawl(crawlDeps(), againBox.checked, t => { result.textContent = t; toast(t); }, { maxPages: 1 })
-        .then(r => {
-          mergeScrapedDescriptions(res.jobs, r.report.jobs);
-          answered(r.text);
-          toast(r.text);
-        })
-        .finally(() => { saveBtn.disabled = false; });
-    } else {
-      result.textContent = "Sending...";
-      void saveScrapeToVani(res, againBox.checked, (from, to, total) => {
-        if (total > to - from + 1) result.textContent = "Sending " + from + "-" + to + " of " + total + "...";
-      }).then(answered).finally(() => { saveBtn.disabled = false; });
-    }
-  });
-  // The list shows one page; this walks every page of the listing (crawlrun.ts) and sends it the same way.
-  const crawlGo = btn("s", "Crawl all pages to Vani");
-  crawlGo.title = "Read every page of this listing and send its jobs to Vani. On Workday it reads the board's API and fetches descriptions; on LinkedIn it scrolls each page and clicks cards in the split pane to capture full descriptions; elsewhere it walks pagination and fetches same-origin posting pages";
-  crawlGo.disabled = isCrawlRunning();
-  const crawlNote = document.createElement("p");
-  crawlNote.className = "muted";
-  crawlNote.setAttribute("role", "status");
-  crawlSlot = { go: crawlGo, note: crawlNote };
-  crawlGo.addEventListener("click", () => {
-    if (isCrawlRunning()) { crawlNote.textContent = "A crawl is already running on this page."; return; }
-    void runLockedCrawl(crawlDeps(), againBox.checked, t => { crawlNote.textContent = t; })
-      .then(r => {
-        crawlNote.textContent = r.text;
-        const ok = isCrawlSendOk(r);
-        toast(
-          ok ? "Crawl finished; see the list for what Vani took."
-            : r.sendStatus === "partial" ? "Crawl partially sent; see the list for what failed."
-              : "Crawl ended; see the list.",
-        );
-      });
-  });
-  const actions = document.createElement("div");
-  actions.className = "card-actions";
-  actions.append(saveBtn, crawlGo, close);
-  saveRow.append(again, actions, result, crawlNote);
-  // The list scrolls (pageui.css gives it a height) and the save row stays in view under it.
-  card.append(list, saveRow);
-  panelH?.board?.setText("Scraped " + ranked.length + (ranked.length === 1 ? " job." : " jobs."));
-  toast("Scraped " + ranked.length + " " + (ranked.length === 1 ? "job" : "jobs") + ".");
 }
 
-/** The save row's crawl button and status line, kept current by the crawl state (registered once, at the bottom). */
-let crawlSlot: { go: HTMLButtonElement; note: HTMLElement } | null = null;
-
-/** Send every scraped job to Vani, in bounded batches (crawler.ts sendScrape), and say what Vani answered; a failure is reported, never swallowed. */
-async function saveScrapeToVani(res: ScrapeResult, saveSearch: boolean, onBatch: (from: number, to: number, total: number) => void): Promise<string> {
-  return (await sendScrape(res, saveSearch, m => send<unknown>(m as PageToBackground), onBatch)).text;
+/** Inject crawler.js on demand into the top frame via the background's scripting permission. */
+async function ensureCrawler(): Promise<CrawlerBridge | null> {
+  const existing = getCrawlerBridge();
+  if (existing) {
+    existing.attachUi(crawlerHost());
+    return existing;
+  }
+  if (window.top !== window) return null;
+  if (!crawlerBoot) {
+    crawlerBoot = send<{ ok?: boolean; error?: string }>({ type: "bootCrawler" })
+      .then(() => {
+        const bridge = getCrawlerBridge();
+        if (bridge) bridge.attachUi(crawlerHost());
+        return bridge;
+      }, () => null)
+      .finally(() => { crawlerBoot = null; });
+  }
+  return crawlerBoot;
 }
 
 /** How long a message stays up before a rescan may replace it with the coverage line. */
@@ -1187,15 +1097,21 @@ function loadedHref(): string {
 }
 
 /** Rescans happen on every DOM change; the posting is re-read only when something it is read from changed (postingKey). */
-let jobCache: { key: string; job: JobInfo } | null = null;
-function jobInfo(): JobInfo {
+let jobCache: { key: string; headerKey: string; job: JobInfo } | null = null;
+function jobInfo(reuseIfHeaderUnchanged = false): JobInfo {
   // A job site whose terms forbid automated reading (jobsites.ts): its posting text is not read,
   // so it is neither rated nor sent to Vani. Filling a form there still works.
   if (unreadSite(location.hostname)) return { company: "", title: "", description: "" };
+  const headerKey = postingHeaderKey(document, location.href);
+  if (reuseIfHeaderUnchanged && jobCache?.headerKey === headerKey) {
+    return jobCache.job;
+  }
   const key = postingKey(document, location.href);
   if (jobCache?.key !== key) {
     const ctx = { href: location.href, loadedHref: loadedHref(), portal: detectPortal(document, location.href).id };
-    jobCache = { key, job: readJobInfo(document, ctx) };
+    jobCache = { key, headerKey, job: readJobInfo(document, ctx) };
+  } else {
+    jobCache.headerKey = headerKey;
   }
   return jobCache.job;
 }
@@ -2175,17 +2091,17 @@ let scanDeferred: ReturnType<typeof setTimeout> | undefined;
 const SCAN_RETRY_MS = 150;
 const MAX_SCAN_RETRIES = 200;
 
-async function scheduleScan(): Promise<void> {
+async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
   // A fill is writing: each field it fills fires input events that would rescan and redraw the panel under it. One scan runs once it has settled.
   if (fillClaimHeld()) {
     if (scanDeferred === undefined && scanRetries < MAX_SCAN_RETRIES) {
       scanRetries++;
-      scanDeferred = setTimeout(() => { scanDeferred = undefined; void scheduleScan(); }, SCAN_RETRY_MS);
+      scanDeferred = setTimeout(() => { scanDeferred = undefined; void scheduleScan(opts); }, SCAN_RETRY_MS);
     }
     return;
   }
   scanRetries = 0;
-  const { reply: s, bankUnreadable } = await scanRead(true);
+  const { reply: s, bankUnreadable } = await scanRead(true, opts);
   const c = s.coverage;
   // relevance is present only for a posting read from this page (scan()); the score bar is home.ts's looksLikeJob's.
   const isJobPage = s.portal?.isJobBoard || (s.relevance !== undefined && s.relevance.score > 0);
@@ -2434,7 +2350,7 @@ function onLiveInput(ev?: Event): void {
     }
   }
   clearTimeout(liveInputTimer);
-  liveInputTimer = setTimeout(() => { void scheduleScan(); }, 300);
+  liveInputTimer = setTimeout(() => { void scheduleScan({ liveInput: true }); }, 300);
 }
 
 const wiredDocs = new WeakSet<Document>();
@@ -2884,49 +2800,31 @@ if (!window.__vaniApply && !coveredByParent()) {
     capture: () => capture("saved"),
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,
-    scrapeJobs: () => scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref()),
+    scrapeJobs: async () => {
+      const crawler = await ensureCrawler();
+      if (!crawler) return { jobs: [], host: location.hostname, pageUrl: location.href, pageTitle: document.title, error: "Could not load the scraper on this page." };
+      return crawler.scrapeJobs(crawlerHost());
+    },
     crawlToVani: async (saveSearch, mode, urls) => {
       if (window.top !== window) return { ok: false, error: "not top frame" };
-      if (mode === "status") {
-        const s = crawlStatus();
-        return { ok: true, running: s.running, text: s.status };
+      const loaded = getCrawlerBridge();
+      if (!loaded) {
+        if (mode === "status") return { ok: true, running: false, text: "" };
+        if (mode === "stop") return { ok: true, stopped: false, text: "No crawl is running on this page." };
       }
-      if (mode === "stop") {
-        const stopped = stopCrawl();
-        if (stopped) toast("Stopping...");
-        return { ok: true, stopped, text: stopped ? "Stopping crawl..." : "No crawl is running on this page." };
-      }
-      const deps = () => ({
-        doc: document,
-        pageUrl: location.href,
-        pageTitle: document.title,
-        profile: targetProfileFromBank(lastBank),
-        send: (m: unknown) => send<unknown>(m as PageToBackground),
-      });
-      if (mode === "page") {
-        ensurePanel(true);
-        expandPanel();
-        const r = await runLockedCrawl(deps(), saveSearch, t => toast(t), { maxPages: 1, onlyUrls: urls });
-        toast(r.text);
-        return { ok: r.ok, sendStatus: r.sendStatus, sentCount: r.sentCount, text: r.text, jobs: r.report.jobs };
-      }
-      if (isCrawlRunning()) {
-        return { ok: false, sendStatus: "skipped", sentCount: 0, started: false, text: "A crawl is already running on this page." };
-      }
-      ensurePanel(true);
-      expandPanel();
-      void runLockedCrawl(deps(), saveSearch, t => toast(t)).then(r => { toast(r.text); });
-      return {
-        ok: true,
-        started: true,
-        text: "Crawling all pages with full JDs - check the on-page Vani panel for live progress.",
-      };
+      const crawler = loaded ?? await ensureCrawler();
+      if (!crawler) return { ok: false, error: "Could not load the crawler on this page." };
+      return crawler.crawlToVani(crawlerHost(), saveSearch, mode, urls);
     },
     // The popup's follow-up to a scan that did not wait: waits for the row of this page (joining the lookup the scan started,
     // or reading the one held; never a second lookup) and answers with the relevance as it stands. A page that moved on while
     // it waited gets none, so the popup never shows one page's row on another.
     getRelevance: async () => {
       const url = location.href;
+      if (window.top === window && isLinkedInJobDom(document, location.href) && !getLinkedInDetailReader()) {
+        await ensureCrawler();
+        jobCache = null;
+      }
       if (isReadableJob(jobInfo())) await requestVaniRow();
       const estimate = isReadableJob(jobInfo()) ? evaluateRelevance(jobInfo(), targetProfileFromBank(lastBank)) : undefined;
       return {
@@ -2970,15 +2868,7 @@ if (!window.__vaniApply && !coveredByParent()) {
   // The popup cannot list a cross-origin frame it may not script; this frame tells the background it is here.
   void send({ type: "frameReady" }).catch(() => undefined);
   wireDocument(document);
-  // The board card shows Stop while a crawl runs; the save row's crawl button and status line follow it.
-  onCrawlState((active, text) => {
-    panelH?.board?.setRunning(active);
-    if (text) panelH?.board?.setText(text);
-    if (crawlSlot?.go.isConnected) {
-      crawlSlot.go.disabled = active;
-      if (text) crawlSlot.note.textContent = text;
-    }
-  });
+  getCrawlerBridge()?.attachUi(crawlerHost());
 
   void scheduleScan();
 }

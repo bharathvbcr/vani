@@ -9,8 +9,9 @@ import { MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
 import type { FillReport, FillReportMeta } from "./fillreportwire";
+import { NATIVE_HOST, type Transport } from "./nativehost";
 
-export const NATIVE_HOST = "dev.vbcr.vani_apply";
+export { NATIVE_HOST, type Transport };
 const KEY = "vaniBank";
 /** The digest of the browser bank last merged into the Mac app ("" or absent: none). See migrate(). */
 const MERGED_KEY = "vaniBankMerged";
@@ -42,10 +43,6 @@ export interface LogEntry {
   host?: string;
   counts?: Record<string, number>;
 }
-
-/** Sends one JSON request to the native host and resolves with its JSON reply; rejects when the host cannot be reached.
- *  `timeoutMs`, when a caller passes it, is that call's deadline only. It is never a field of `msg`. */
-export type Transport = (msg: object, timeoutMs?: number) => Promise<unknown>;
 
 /** The slice of chrome.storage.local the store uses. */
 export interface LocalArea {
