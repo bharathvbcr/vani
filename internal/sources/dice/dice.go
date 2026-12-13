@@ -293,8 +293,11 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.Dice }
 
+// Capabilities returns the zero BoardCapabilities: Dice is only windowed when
+// a board sets posted_within_days (reported per board via Stats.Windowed),
+// while unwindowed Dice searches reconcile via ReconcileSearchBoard.
 func (*source) Capabilities() sources.BoardCapabilities {
-	return sources.BoardCapabilities{Windowed: true}
+	return sources.BoardCapabilities{}
 }
 
 // searchResult is search_jobs' structuredContent.

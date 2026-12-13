@@ -469,12 +469,14 @@ var (
 )
 
 // sourceCapabilities returns the BoardCapabilities declared by the registered
-// adapter for ats (via sources.CapabilityProvider).
+// adapter for ats (via sources.CapabilityProvider). Every entry in
+// SourceRegistry is resolved so callers never miss an adapter.
 func sourceCapabilities(ats posting.ATS) sources.BoardCapabilities {
 	capsOnce.Do(func() {
 		capsCache = make(map[posting.ATS]sources.BoardCapabilities, len(SourceRegistry))
 		for _, reg := range SourceRegistry {
 			if reg.Simple == nil {
+				capsCache[reg.ATS] = sources.BoardCapabilities{}
 				continue
 			}
 			capsCache[reg.ATS] = sources.CapabilitiesOf(reg.Simple(noopDoer{}))

@@ -240,7 +240,19 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 	return &source{d: d, now: time.Now, opt: &o}, nil
 }
 
+// UnknownSiteReadsEmpty reports that Oracle HCM's candidate-experience API
+// does not answer HTTP 404 for an unknown siteNumber (it answers HTTP 200
+// rather than 404, so an empty board cannot be distinguished from a moved or
+// decommissioned site).
+const UnknownSiteReadsEmpty = true
+
 func (s *source) ATS() posting.ATS { return posting.OracleHCM }
+
+// Capabilities declares that Oracle HCM does not distinguish an unknown site
+// token with HTTP 404.
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownReadsEmpty: UnknownSiteReadsEmpty}
+}
 
 // row is one requisition of a listing page.
 type row struct {

@@ -397,12 +397,26 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 		t.Fatalf("parity table has %d entries, SourceRegistry has %d", len(cases), len(SourceRegistry))
 	}
 
-	// Verify SmartRecruiters declares UnknownReadsEmpty via CapabilityProvider.
-	if !sourceCapabilities(posting.SmartRecruiters).UnknownReadsEmpty {
-		t.Fatal("SmartRecruiters must declare UnknownReadsEmpty via BoardCapabilities")
+	// Verify capabilities for every single registered adapter in SourceRegistry.
+	wantUnknownEmpty := map[posting.ATS]bool{
+		posting.SmartRecruiters: true,
+		posting.OracleHCM:       true,
 	}
-	if sourceCapabilities(posting.Greenhouse).UnknownReadsEmpty {
-		t.Fatal("Greenhouse should not declare UnknownReadsEmpty")
+	wantAlwaysWindowed := map[posting.ATS]bool{
+		posting.RemoteOK:     true,
+		posting.ZipRecruiter: true,
+	}
+	for _, reg := range SourceRegistry {
+		caps := sourceCapabilities(reg.ATS)
+		if caps.UnknownReadsEmpty != wantUnknownEmpty[reg.ATS] {
+			t.Errorf("%s: UnknownReadsEmpty = %v, want %v", reg.ATS, caps.UnknownReadsEmpty, wantUnknownEmpty[reg.ATS])
+		}
+		if caps.Windowed != wantAlwaysWindowed[reg.ATS] {
+			t.Errorf("%s: Windowed = %v, want %v", reg.ATS, caps.Windowed, wantAlwaysWindowed[reg.ATS])
+		}
+	}
+	if len(capsCache) != len(SourceRegistry) {
+		t.Fatalf("capsCache resolved %d adapters, want %d", len(capsCache), len(SourceRegistry))
 	}
 
 	for _, reg := range SourceRegistry {
@@ -525,6 +539,36 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 				eval := evaluateBoardHealth(doc, cfg.Watchlist, nil, false, time.Now())
 				if eval.GoneCount != 1 {
 					t.Errorf("evaluateBoardHealth GoneCount = %d, want 1", eval.GoneCount)
+				}
+			})
+		} else {
+			// Every adapter without a 404 -> ErrBoardNotFound case must still have
+			// an explicit unknown-token / endpoint-404 test: either it declares
+			// UnknownReadsEmpty (HTTP 200 empty) or its 404 fails the board closed.
+			t.Run(string(reg.ATS)+"/unknown_token", func(t *testing.T) {
+				if sourceCapabilities(reg.ATS).UnknownReadsEmpty {
+					line := emptyBoardLine(emptyBoard{ATS: string(reg.ATS), Token: tc.board.Token, Company: tc.board.Company, Closed: 1})
+					if !strings.Contains(line, unknownReadsEmptyNoteText) {
+						t.Fatalf("emptyBoardLine missing UnknownReadsEmpty note: %q", line)
+					}
+					return
+				}
+				l := newTestLedger(t)
+				state := t.TempDir()
+				cfg := config.Default()
+				cfg.Watchlist = []sources.Board{tc.board}
+				w := &wired{cfg: cfg, stateDir: state, led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
+				if tc.verified {
+					if err := saveBoardReadiness(state, tc.board.ATS, sources.ReadinessVerified, "test", time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				counts, err := w.readBoards(context.Background(), SourceDeps{Doer: srctest.NewFunc(notFound404)}, pipeline.DropPolicy{}, nil)
+				if err != nil {
+					t.Fatalf("readBoards error: %v", err)
+				}
+				if counts.Read != 0 {
+					t.Fatalf("expected Read=0 on HTTP 404 for %s, got %+v", reg.ATS, counts)
 				}
 			})
 		}

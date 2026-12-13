@@ -306,22 +306,27 @@ func (w *wired) noteBoardFetch(b sources.Board, f boardFetch) {
 // applyFetchesLocked copies fetch counts onto the board report. Totals count
 // every board, including one the item list had to drop. The caller holds w.mu.
 func (w *wired) applyFetchesLocked(rep *boardsReport) {
-	if rep == nil || len(w.fetches) == 0 {
+	if rep == nil {
 		return
 	}
 	seen := map[boardKey]bool{}
 	for i := range rep.Items {
 		it := &rep.Items[i]
 		f, ok := w.fetches[boardKey{it.ATS, it.Token}]
-		if !ok {
+		capWindowed := it.Outcome == boardRead && sourceCapabilities(posting.ATS(it.ATS)).Windowed
+		if !ok && !capWindowed {
 			continue
 		}
-		seen[boardKey{it.ATS, it.Token}] = true
+		if ok {
+			seen[boardKey{it.ATS, it.Token}] = true
+		}
 		// A listing's short rows age stored postings only when the board was
 		// read and reconciled; an adapter may report them before a detail
 		// fails the board, so a board that did not read keeps none.
 		if it.Outcome != boardRead {
 			f.Short, f.Windowed = 0, false
+		} else if capWindowed {
+			f.Windowed = true
 		}
 		it.Deferred = f.Deferred
 		it.PayFailed = f.PayFailed
@@ -340,6 +345,9 @@ func (w *wired) applyFetchesLocked(rep *boardsReport) {
 	for k, f := range w.fetches {
 		if seen[k] {
 			continue
+		}
+		if sourceCapabilities(posting.ATS(k.ATS)).Windowed {
+			f.Windowed = true
 		}
 		addFetch(rep, f)
 	}

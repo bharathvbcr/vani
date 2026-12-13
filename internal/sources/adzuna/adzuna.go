@@ -228,8 +228,11 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.Adzuna }
 
+// Capabilities returns the zero BoardCapabilities: Adzuna is only windowed when
+// a board sets max_days_old (reported per board via Stats.Windowed), while
+// unwindowed Adzuna searches reconcile via ReconcileSearchBoard.
 func (*source) Capabilities() sources.BoardCapabilities {
-	return sources.BoardCapabilities{Windowed: true}
+	return sources.BoardCapabilities{}
 }
 
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {

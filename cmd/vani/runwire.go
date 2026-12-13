@@ -512,7 +512,18 @@ func (w *wired) readBoards(ctx context.Context, deps SourceDeps, policy pipeline
 	}
 	recs := w.led.All()
 	_, _, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
+	w.mu.Lock()
+	goneExpiryDays := w.cfg.Liveness.GoneBoardExpiryDays
+	w.mu.Unlock()
+	boards.GoneExpiryDays = goneExpiryDays
 	if health != nil {
+		if err == nil {
+			if expErr := w.expireGoneBoards(ctx, health.doc, protect, at, &boards); expErr != nil {
+				w.warnf("gone-board expiry: %v", expErr)
+			} else if boards.GoneExpired > 0 || boards.GoneDeferred > 0 {
+				recs = w.led.All()
+			}
+		}
 		eval := evaluateBoardHealth(health.doc, w.watchedBoards(), recs, true, at)
 		boards.Stale, boards.StaleCount, boards.stalePrefixes = eval.Stale, eval.StaleCount, eval.StalePrefixes
 		boards.stalePrefixesComputed = true
@@ -521,7 +532,7 @@ func (w *wired) readBoards(ctx context.Context, deps SourceDeps, policy pipeline
 		boards.Empty, boards.EmptyCount = emptyBoardsOf(recs, boards.all)
 	}
 	for _, s := range boards.Stale {
-		w.warnf("stale board: %s", staleBoardLine(s, at))
+		w.warnf("stale board: %s", staleBoardLineWith(s, at, goneExpiryDays))
 	}
 	for _, b := range boards.Empty {
 		w.warnf("empty board: %s", emptyBoardLine(b))
@@ -570,6 +581,71 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 	}
 	if rep.Expired > 0 || rep.Deferred > 0 {
 		w.warnf("scrape expiry: %d expired, %d deferred, %d protected (%d open)", rep.Expired, rep.Deferred, rep.Protected, rep.Open)
+	}
+	return nil
+}
+
+// expireGoneBoards closes open, unmarked, unworked-on postings on watched
+// boards that have stayed confirmed gone past liveness.gone_board_expiry_days.
+// Disabled by default (when gone_board_expiry_days == 0). Logs aggregate
+// counts and clock/store warnings only, never posting titles, URLs, or
+// personal data.
+func (w *wired) expireGoneBoards(ctx context.Context, doc boardHealthDoc, protect func(posting.Key) bool, at time.Time, boards *boardsReport) error {
+	w.mu.Lock()
+	maxAge := w.cfg.Liveness.GoneBoardExpiry()
+	labelDirs := w.cfg.EvalLabelsDirs
+	w.mu.Unlock()
+	if maxAge == 0 {
+		return nil
+	}
+	watched := w.watchedBoards()
+	var gone []pipeline.GoneBoard
+	seen := make(map[string]bool, len(watched))
+	for _, b := range watched {
+		k := boardHealthKey(string(b.ATS), b.Token)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		r, ok := doc.Boards[k]
+		if !ok {
+			continue
+		}
+		r = r.sane(at)
+		if !r.isGone(at) || r.GoneSince.IsZero() {
+			continue
+		}
+		if prefix := b.KeyPrefix(); prefix != "" {
+			gone = append(gone, pipeline.GoneBoard{Prefix: prefix, GoneSince: r.GoneSince})
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	worked := readWorkedOn(w.stateDir, w.led.All(), labelDirs)
+	rep, err := pipeline.ExpireGoneBoards(ctx, w.led, at, pipeline.GoneBoardExpiryOptions{
+		MaxAge:    maxAge,
+		Boards:    gone,
+		Protected: protect,
+		WorkedOn:  func(k posting.Key) bool { return worked.protects(k, "") },
+	})
+	if note := worked.note(); note != "" {
+		w.warnf("gone-board expiry: %s", note)
+	}
+	if err != nil {
+		return err
+	}
+	if rep.ClockBehind {
+		w.warnf("gone-board expiry: skipped (clock behind newest ledger event %s)", rep.ClockAhead.UTC().Format(time.RFC3339))
+		return nil
+	}
+	if boards != nil {
+		boards.GoneExpired = rep.Expired
+		boards.GoneDeferred = rep.Deferred
+	}
+	if rep.Expired > 0 || rep.Deferred > 0 {
+		w.warnf("gone-board expiry: %d expired, %d deferred, %d protected (%d open across %d gone board(s))",
+			rep.Expired, rep.Deferred, rep.Protected, rep.Open, rep.Boards)
 	}
 	return nil
 }

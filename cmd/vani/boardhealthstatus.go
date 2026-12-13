@@ -40,6 +40,9 @@ type boardHealthFacet struct {
 	ListsNothing      []zeroBoard `json:"lists_nothing,omitempty"`
 	ListsNothingCount int         `json:"lists_nothing_count,omitempty"`
 	ListsNothingNote  string      `json:"lists_nothing_note,omitempty"`
+	// GoneExpiryDays is the configured liveness.gone_board_expiry_days (0 when
+	// automatic gone-board expiry is disabled). Additive.
+	GoneExpiryDays int `json:"gone_expiry_days,omitempty"`
 }
 
 // boardHealthFacet reads board health and the ledger as they stand, judged at
@@ -104,6 +107,7 @@ func (e *env) boardHealthFacetFrom(cfg config.Config, at time.Time, folded *fold
 		ListsNothingCount: eval.ListsNothingCount,
 		ListsNothingNote:  note,
 		EmptyNote:         emptyNote,
+		GoneExpiryDays:    cfg.Liveness.GoneBoardExpiryDays,
 	}
 }
 
@@ -126,7 +130,7 @@ func boardHealthLines(f boardHealthFacet, at time.Time) []string {
 		out = append(out, fmt.Sprintf("stale boards (%d): no good read for over %s, so their postings are not refreshed:", f.StaleCount, boardStaleAfter))
 		for _, s := range f.Stale {
 			staleKeys[boardHealthKey(s.ATS, s.Token)] = true
-			out = append(out, "  "+oneLine(staleBoardLine(s, at), 640))
+			out = append(out, "  "+oneLine(staleBoardLineWith(s, at, f.GoneExpiryDays), 640))
 		}
 		if hidden := f.StaleCount - len(f.Stale); hidden > 0 {
 			out = append(out, fmt.Sprintf("  (%d more)", hidden))
@@ -141,7 +145,7 @@ func boardHealthLines(f boardHealthFacet, at time.Time) []string {
 	if len(recentGone) > 0 {
 		out = append(out, fmt.Sprintf("gone boards (%d): the ATS answered board not found:", len(recentGone)))
 		for _, g := range recentGone {
-			out = append(out, "  "+oneLine(staleBoardLine(g, at), 640))
+			out = append(out, "  "+oneLine(staleBoardLineWith(g, at, f.GoneExpiryDays), 640))
 		}
 	}
 	if f.UntrackedCount > 0 {

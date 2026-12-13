@@ -183,9 +183,10 @@ func TestBoardHealthCorruptedV2Files(t *testing.T) {
 }
 
 // TestBoardHealthRingBuffer404ThenTransients verifies that a board returning
-// ErrBoardNotFound followed by up to 4 transient/429 failures remains classified
-// as gone, shows both the gone warning and transient context in vani status,
-// clears on a good read, and rolls off after 5 subsequent non-404 failures.
+// ErrBoardNotFound stays classified as gone across 5+ subsequent transient,
+// rate-limited, or skipped failures via sticky GoneSince (while Recent keeps
+// the latest 5 attempts for diagnostic context), shows both the gone warning
+// and transient context in vani status, and clears on a good read.
 func TestBoardHealthRingBuffer404ThenTransients(t *testing.T) {
 	b := bhBoard("MovedCo")
 	notFound := boardReport{
@@ -202,6 +203,13 @@ func TestBoardHealthRingBuffer404ThenTransients(t *testing.T) {
 		Company: b.Company,
 		Outcome: boardRateLimited,
 		Error:   "sources: rate limited (429)",
+	}
+	skipped := boardReport{
+		ATS:     string(b.ATS),
+		Token:   b.Token,
+		Company: b.Company,
+		Outcome: boardSkipped,
+		Error:   "host in cooldown",
 	}
 	timeout := bhFail(b, "context deadline exceeded")
 
@@ -255,15 +263,42 @@ func TestBoardHealthRingBuffer404ThenTransients(t *testing.T) {
 		}
 	}
 
-	// A 5th transient failure overflows the 5-entry ring buffer, evicting not_found.
+	// A 5th transient failure rolls FailureNotFound out of the 5-entry Recent
+	// ring buffer (kept for diagnostics), but sticky GoneSince keeps isGone true.
 	r5 := applyAttempt(r, timeout, bhNow, false)
-	if r5.isGone(bhNow) {
-		t.Fatalf("after 5 transients post-404: expected not_found evicted from ring buffer: %+v", r5.Recent)
+	if len(r5.Recent) != maxBoardHealthRecent {
+		t.Fatalf("Recent len = %d, want %d", len(r5.Recent), maxBoardHealthRecent)
+	}
+	if !r5.isGone(bhNow) {
+		t.Fatalf("after 5 transients post-404: expected sticky GoneSince to keep isGone true: %+v", r5)
 	}
 
-	// A good read immediately clears gone status even when not_found is still in Recent.
-	rOK := applyAttempt(r, bhRead(b), bhNow, false)
-	if rOK.isGone(bhNow) || rOK.FailureClass != FailureNone || rOK.Fails != 0 {
+	// Verify 5 consecutive rate_limited or skipped attempts after 404 also stay gone.
+	for _, tc := range []struct {
+		name    string
+		attempt boardReport
+	}{
+		{"5x transient", timeout},
+		{"5x rate_limited", rateLimited},
+		{"5x skipped", skipped},
+	} {
+		rec := applyAttempt(boardHealthRec{}, bhRead(b), bhNow.Add(-48*time.Hour), false)
+		rec = applyAttempt(rec, notFound, bhNow.Add(-24*time.Hour), false)
+		for i := 1; i <= 5; i++ {
+			rec = applyAttempt(rec, tc.attempt, bhNow.Add(-time.Duration(10-i)*time.Hour), false)
+		}
+		if !rec.isGone(bhNow) {
+			t.Fatalf("%s: isGone = false, want true (GoneSince=%v, Fails=%d)", tc.name, rec.GoneSince, rec.Fails)
+		}
+		recOK := applyAttempt(rec, bhRead(b), bhNow, false)
+		if recOK.isGone(bhNow) || !recOK.GoneSince.IsZero() {
+			t.Fatalf("%s: good read did not clear gone: %+v", tc.name, recOK)
+		}
+	}
+
+	// A good read immediately clears gone status and GoneSince.
+	rOK := applyAttempt(r5, bhRead(b), bhNow, false)
+	if rOK.isGone(bhNow) || !rOK.GoneSince.IsZero() || rOK.FailureClass != FailureNone || rOK.Fails != 0 {
 		t.Fatalf("good read did not clear gone status: %+v", rOK)
 	}
 }

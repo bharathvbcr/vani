@@ -32,6 +32,12 @@ const (
 	// MaxScrapeExpiryDays bounds scrape_expiry_days at a year
 	// (pipeline.MaxScrapeExpiry).
 	MaxScrapeExpiryDays = 365
+	// MinGoneBoardExpiryDays bounds gone_board_expiry_days at 1 day when enabled
+	// (pipeline.MinGoneBoardExpiry). Zero disables automatic gone-board expiry.
+	MinGoneBoardExpiryDays = 1
+	// MaxGoneBoardExpiryDays bounds gone_board_expiry_days at a year
+	// (pipeline.MaxGoneBoardExpiry).
+	MaxGoneBoardExpiryDays = 365
 )
 
 // Liveness tunes when a posting a board stops listing is declared dead. Every
@@ -61,6 +67,12 @@ type Liveness struct {
 	// Dead. 0 means DefaultScrapeExpiryDays; at least MinScrapeExpiryDays, at
 	// most MaxScrapeExpiryDays.
 	ScrapeExpiryDays int `json:"scrape_expiry_days,omitempty"`
+	// GoneBoardExpiryDays is how many days a watched board must stay gone
+	// (after answering ErrBoardNotFound with no good read since) before its
+	// open, unmarked, unworked-on postings expire to Dead. 0 (the default)
+	// disables automatic gone-board expiry; when non-zero, at least
+	// MinGoneBoardExpiryDays, at most MaxGoneBoardExpiryDays.
+	GoneBoardExpiryDays int `json:"gone_board_expiry_days,omitempty"`
 }
 
 // Share is MassShare with unset read as the default.
@@ -103,6 +115,14 @@ func (l Liveness) ScrapeExpiry() time.Duration {
 	return time.Duration(l.ScrapeExpiryDays) * 24 * time.Hour
 }
 
+// GoneBoardExpiry is GoneBoardExpiryDays as a duration; zero means disabled.
+func (l Liveness) GoneBoardExpiry() time.Duration {
+	if l.GoneBoardExpiryDays <= 0 {
+		return 0
+	}
+	return time.Duration(l.GoneBoardExpiryDays) * 24 * time.Hour
+}
+
 func (l Liveness) validate(add func(string, ...any)) {
 	if l.MassShare != nil {
 		if s := *l.MassShare; math.IsNaN(s) || s <= 0 || s > 1 {
@@ -123,5 +143,9 @@ func (l Liveness) validate(add func(string, ...any)) {
 	if l.ScrapeExpiryDays != 0 && (l.ScrapeExpiryDays < MinScrapeExpiryDays || l.ScrapeExpiryDays > MaxScrapeExpiryDays) {
 		add("liveness.scrape_expiry_days %d must be within %d..%d (0 is the default %d)",
 			l.ScrapeExpiryDays, MinScrapeExpiryDays, MaxScrapeExpiryDays, DefaultScrapeExpiryDays)
+	}
+	if l.GoneBoardExpiryDays != 0 && (l.GoneBoardExpiryDays < MinGoneBoardExpiryDays || l.GoneBoardExpiryDays > MaxGoneBoardExpiryDays) {
+		add("liveness.gone_board_expiry_days %d must be within %d..%d (0 disables automatic expiry)",
+			l.GoneBoardExpiryDays, MinGoneBoardExpiryDays, MaxGoneBoardExpiryDays)
 	}
 }

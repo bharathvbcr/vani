@@ -8,6 +8,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -95,13 +96,45 @@ func TestEmptyBoardLineSaysWhenUnknownReadsEmpty(t *testing.T) {
 
 // TestUnknownReadsEmptyNoteParity verifies that the adapter capability the
 // empty-board line reads (BoardCapabilities.UnknownReadsEmpty) stays in sync
-// with adapter-owned silent-empty constants (currently SmartRecruiters'
-// UnknownCompanyReadsEmpty), and that the note it adds is not blank.
+// with adapter-owned silent-empty constants (SmartRecruiters and Oracle HCM),
+// and that the note it adds is not blank.
 func TestUnknownReadsEmptyNoteParity(t *testing.T) {
 	if smartrecruiters.UnknownCompanyReadsEmpty && !sourceCapabilities(posting.SmartRecruiters).UnknownReadsEmpty {
 		t.Fatal("smartrecruiters.UnknownCompanyReadsEmpty is true, but its capability does not declare UnknownReadsEmpty")
 	}
+	if oraclehcm.UnknownSiteReadsEmpty && !sourceCapabilities(posting.OracleHCM).UnknownReadsEmpty {
+		t.Fatal("oraclehcm.UnknownSiteReadsEmpty is true, but its capability does not declare UnknownReadsEmpty")
+	}
+	oh := emptyBoardLine(emptyBoard{ATS: string(posting.OracleHCM), Token: "acme/CX_1", Company: "Acme", Closed: 5})
+	if !strings.Contains(oh, unknownReadsEmptyNoteText) {
+		t.Errorf("Oracle HCM emptyBoardLine missing UnknownReadsEmpty note: %q", oh)
+	}
 	if strings.TrimSpace(unknownReadsEmptyNoteText) == "" {
 		t.Error("unknownReadsEmptyNoteText is blank")
+	}
+}
+
+func TestGoneAdviceReflectsAutomaticExpirySetting(t *testing.T) {
+	goneAt := bhNow.Add(-5 * 24 * time.Hour)
+	// Disabled (default): postings stay open until removed.
+	disabled := goneAdviceWith("gh", "acme", &goneAt, 0, bhNow)
+	if !strings.Contains(disabled, "its stored postings stay open until then") {
+		t.Errorf("disabled advice = %q", disabled)
+	}
+	// Enabled, before expiry date: names the close date.
+	before := goneAdviceWith("gh", "acme", &goneAt, 14, bhNow)
+	wantDate := goneAt.Add(14 * 24 * time.Hour).UTC().Format("2006-01-02")
+	if !strings.Contains(before, "will close automatically after "+wantDate) || !strings.Contains(before, "gone_board_expiry_days=14") {
+		t.Errorf("enabled-before advice = %q, want date %s", before, wantDate)
+	}
+	// Enabled, past expiry date: states postings are due to expire.
+	after := goneAdviceWith("gh", "acme", &goneAt, 3, bhNow)
+	if !strings.Contains(after, "due to expire automatically") || !strings.Contains(after, "gone_board_expiry_days=3") {
+		t.Errorf("enabled-after advice = %q", after)
+	}
+	// Enabled, missing GoneSince: states the configured day count.
+	noDate := goneAdviceWith("gh", "acme", nil, 14, bhNow)
+	if !strings.Contains(noDate, "close automatically after 14 day(s) gone") {
+		t.Errorf("enabled-no-date advice = %q", noDate)
 	}
 }

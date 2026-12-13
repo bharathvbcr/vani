@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -398,13 +399,18 @@ func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) bo
 }
 
 // isGone reports whether r indicates the ATS no longer has this board: a
-// FailureNotFound occurred in the recent attempt history with no good read
-// (FailureNone) since. A board with no failures since its last good read is
-// never gone.
+// non-zero GoneSince keeps the board gone whenever Fails > 0 and no good read
+// occurred since GoneSince, even after 5+ later non-404 attempts roll
+// FailureNotFound out of Recent. Recent is still checked for records without
+// GoneSince and kept for diagnostic context. A board with no failures since
+// its last good read is never gone.
 func (r boardHealthRec) isGone(at time.Time) bool {
 	r = r.sane(at)
 	if r.Fails <= 0 {
 		return false
+	}
+	if !r.GoneSince.IsZero() && !r.LastOK.After(r.GoneSince) {
+		return true
 	}
 	if len(r.Recent) > 0 {
 		for i := len(r.Recent) - 1; i >= 0; i-- {
@@ -417,7 +423,7 @@ func (r boardHealthRec) isGone(at time.Time) bool {
 		}
 		return false
 	}
-	if !r.GoneSince.IsZero() || r.FailureClass == FailureNotFound {
+	if r.FailureClass == FailureNotFound {
 		return true
 	}
 	return r.Outcome == boardFailed && strings.Contains(r.LastError, srcutil.ErrBoardNotFound.Error())
@@ -584,6 +590,9 @@ func upgradeV1Rec(r boardHealthRec) boardHealthRec {
 			at = r.FailSince
 		}
 		r.Recent = []boardHealthAttempt{{Class: r.FailureClass, At: at}}
+		if r.FailureClass == FailureNotFound && r.GoneSince.IsZero() && !at.IsZero() {
+			r.GoneSince = at
+		}
 	}
 	return r
 }
@@ -1071,15 +1080,33 @@ func (s staleBoard) boardGone() bool {
 	return s.Outcome == boardFailed && strings.Contains(s.Error, srcutil.ErrBoardNotFound.Error())
 }
 
-// goneAdvice is what to do about a board the ATS no longer has. The command is
-// given only for a token that needs no shell quoting: a board name is
-// untrusted text and is never put into a command that would need escaping.
+// goneAdvice is what to do about a board the ATS no longer has when automatic
+// gone-board expiry is disabled. The command is given only for a token that
+// needs no shell quoting: a board name is untrusted text and is never put into
+// a command that would need escaping.
 func goneAdvice(ats, token string) string {
+	return goneAdviceWith(ats, token, nil, 0, time.Time{})
+}
+
+// goneAdviceWith is goneAdvice parameterized by the configured
+// gone_board_expiry_days setting (0 means disabled) and the board's GoneSince
+// timestamp so status and run logs reflect whether and when postings will close.
+func goneAdviceWith(ats, token string, goneSince *time.Time, expiryDays int, at time.Time) string {
 	remove := "remove it from the watchlist"
 	if plainBoardWord(ats) && plainBoardWord(token) {
 		remove = "remove it (vani watchlist remove --ats " + ats + " --token " + token + ")"
 	}
-	return "the ATS no longer has this board: " + remove + " or add it where it moved; its stored postings stay open until then"
+	if expiryDays <= 0 {
+		return "the ATS no longer has this board: " + remove + " or add it where it moved; its stored postings stay open until then"
+	}
+	if goneSince != nil && !goneSince.IsZero() {
+		closeAt := goneSince.Add(time.Duration(expiryDays) * 24 * time.Hour)
+		if !at.IsZero() && !at.Before(closeAt) {
+			return "the ATS no longer has this board: " + remove + " or add it where it moved; unmarked, unworked-on postings are due to expire automatically (gone_board_expiry_days=" + strconv.Itoa(expiryDays) + ")"
+		}
+		return "the ATS no longer has this board: " + remove + " or add it where it moved; unmarked, unworked-on postings will close automatically after " + closeAt.UTC().Format("2006-01-02") + " (gone_board_expiry_days=" + strconv.Itoa(expiryDays) + ")"
+	}
+	return "the ATS no longer has this board: " + remove + " or add it where it moved; unmarked, unworked-on postings close automatically after " + strconv.Itoa(expiryDays) + " day(s) gone"
 }
 
 // plainBoardWord is whether s is non-empty and made only of letters, digits and . _ - ~,
@@ -1099,6 +1126,11 @@ func plainBoardWord(s string) bool {
 
 // staleBoardLine is one stale board for a person: name, how long, why.
 func staleBoardLine(s staleBoard, at time.Time) string {
+	return staleBoardLineWith(s, at, 0)
+}
+
+// staleBoardLineWith is staleBoardLine parameterized by gone_board_expiry_days.
+func staleBoardLineWith(s staleBoard, at time.Time, goneExpiryDays int) string {
 	name := s.ATS + ":" + s.Token
 	if s.Company != "" {
 		name = s.Company + " (" + name + ")"
@@ -1121,10 +1153,11 @@ func staleBoardLine(s staleBoard, at time.Time) string {
 		line += ", last " + s.Outcome
 	}
 	if s.boardGone() {
+		advice := goneAdviceWith(s.ATS, s.Token, s.GoneSince, goneExpiryDays, at)
 		if s.Error != "" && !strings.Contains(s.Error, srcutil.ErrBoardNotFound.Error()) {
-			line += ": " + srcutil.ErrBoardNotFound.Error() + " (last attempt: " + s.Error + "); " + goneAdvice(s.ATS, s.Token)
+			line += ": " + srcutil.ErrBoardNotFound.Error() + " (last attempt: " + s.Error + "); " + advice
 		} else {
-			line += ": " + srcutil.ErrBoardNotFound.Error() + "; " + goneAdvice(s.ATS, s.Token)
+			line += ": " + srcutil.ErrBoardNotFound.Error() + "; " + advice
 		}
 	} else if s.Error != "" {
 		line += ": " + s.Error

@@ -726,7 +726,7 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 		at := now()
 		counts.StaleCount = boards.StaleCount
 		for _, s := range boards.Stale {
-			counts.StaleBoards = append(counts.StaleBoards, staleBoardLine(s, at))
+			counts.StaleBoards = append(counts.StaleBoards, staleBoardLineWith(s, at, boards.GoneExpiryDays))
 		}
 		counts.ClockBehind = boards.ClockBehind
 		counts.MassDead = boards.MassDead

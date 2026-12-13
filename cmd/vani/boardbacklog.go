@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 // A board's backlog and its ongoing problems, as reporting.
@@ -41,7 +42,8 @@ func trackBacklog(r boardHealthRec, e boardReport, f boardFetch, at time.Time) b
 	}
 	r.DeferredSince = streak(r.DeferredSince, f.Deferred > 0, at)
 	// A windowed board's unlisted rows are its design: no short streak.
-	r.ShortSince = streak(r.ShortSince, f.Short > 0 && !f.Windowed, at)
+	windowed := f.Windowed || sourceCapabilities(posting.ATS(e.ATS)).Windowed
+	r.ShortSince = streak(r.ShortSince, f.Short > 0 && !windowed, at)
 	r.UnansweredSince = streak(r.UnansweredSince, f.Unanswered > 0, at)
 	return r
 }

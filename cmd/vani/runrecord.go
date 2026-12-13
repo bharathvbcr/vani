@@ -524,6 +524,13 @@ type boardsReport struct {
 	// this run closed (removedwire.go), at most pipeline.MaxRemovedBoards.
 	// Those closings are not deaths: no absence total counts them. Additive.
 	Removed []removedBoardRun `json:"removed,omitempty"`
+	// GoneExpired and GoneDeferred count open postings on confirmed gone boards
+	// closed or deferred by the opt-in gone-board expiry pass (gone_expiry.go).
+	// GoneExpiryDays records liveness.gone_board_expiry_days in force for this
+	// run so stale-board advice matches the run's configuration. Additive.
+	GoneExpired    int `json:"gone_expired,omitempty"`
+	GoneDeferred   int `json:"gone_deferred,omitempty"`
+	GoneExpiryDays int `json:"gone_expiry_days,omitempty"`
 
 	// all is every tried board, uncut, for this process (board health and the
 	// empty list). Never written.

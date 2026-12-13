@@ -666,7 +666,7 @@ func (e *env) runReportOf(ref runRef, at time.Time, detail bool) runReport {
 			detailLines = append(detailLines, fmt.Sprintf("Stale boards (%d): no good read for over %s, so their postings were not refreshed:",
 				r.Boards.StaleCount, boardStaleAfter))
 			for _, s := range r.Boards.Stale {
-				detailLines = append(detailLines, b.clean(staleBoardLine(s, when)))
+				detailLines = append(detailLines, b.clean(staleBoardLineWith(s, when, r.Boards.GoneExpiryDays)))
 			}
 			if hidden := r.Boards.StaleCount - len(r.Boards.Stale); hidden > 0 {
 				detailLines = append(detailLines, fmt.Sprintf("(%d more stale board(s); vani status names them)", hidden))
@@ -937,6 +937,12 @@ func boardFetchSummary(b *boardsReport) string {
 	}
 	if b.Windowed > 0 {
 		parts = append(parts, fmt.Sprintf("%d windowed search(es) (listed in part by design: postings out of the window are held, then closed as expected)", b.Windowed))
+	}
+	if b.GoneExpired > 0 {
+		parts = append(parts, fmt.Sprintf("%d posting(s) expired on gone board(s)", b.GoneExpired))
+	}
+	if b.GoneDeferred > 0 {
+		parts = append(parts, fmt.Sprintf("%d gone-board expiry closure(s) deferred one read", b.GoneDeferred))
 	}
 	return strings.Join(parts, ", ")
 }

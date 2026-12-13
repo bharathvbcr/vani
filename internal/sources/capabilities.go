@@ -7,8 +7,11 @@ type BoardCapabilities struct {
 	// UnknownReadsEmpty is true when the ATS API answers an unknown board token
 	// identically to a valid board with zero open postings.
 	UnknownReadsEmpty bool
-	// Windowed is true when the adapter's listings are windowed by design
-	// (e.g. recency-limited or capped search pages).
+	// Windowed is true when the adapter's listings are unconditionally windowed
+	// by design (e.g. recency-limited or capped search pages such as Remote OK
+	// and ZipRecruiter). Adapters that are only windowed when a per-board
+	// recency filter is set (such as Dice and Adzuna) leave this false and
+	// report per-board Stats.Windowed instead.
 	Windowed bool
 }
 
