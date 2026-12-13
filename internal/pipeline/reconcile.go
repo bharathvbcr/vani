@@ -132,9 +132,10 @@ func Reconcile(ctx context.Context, l ledger.Ledger, b sources.Board, listed []p
 	return NewReconciler(l).Reconcile(ctx, b, listed, now)
 }
 
-// Reconcile folds one board's full listing into the ledger. It sees the
-// ledger as it stands when the board starts, as a fresh scan would: the
-// boards before it included, this board's own writes not.
+// Reconcile folds one board's full listing into the ledger. Liveness and
+// absence checks see the ledger as it stands when the board starts, while
+// exact-identity deduplication and duplicate reparenting see committed writes
+// from earlier in the same listing.
 func (rc *Reconciler) Reconcile(ctx context.Context, b sources.Board, listed []posting.Posting, now time.Time) (Summary, error) {
 	return rc.reconcile(ctx, b, listed, now, true, shortNone)
 }
@@ -248,7 +249,21 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	var s Summary
 	prefix := b.KeyPrefix()
 	idx := rc.index()
-	l := touching{Ledger: g, touched: idx.touched}
+	l := touching{Ledger: g, idx: idx}
+
+	// Snapshot pre-listing liveness inputs before the listing loop mutates
+	// idx's map-backed tables: clockEvidence and open key collection must
+	// reflect start-of-board state.
+	var clock clockEvidence
+	var open []posting.Key
+	if full {
+		clock = idx.clockEvidence(prefix, now)
+		for _, k := range idx.board(prefix) { // in key order
+			if !closed(idx.info[k].status) {
+				open = append(open, k)
+			}
+		}
+	}
 
 	// Company|title|location tuples, for cross-source dedupe (see
 	// ledgerIndex). A weakly keyed posting (fallback or careers page) that
@@ -509,16 +524,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	// PendingReopenExpiry, or whose record is no longer dropped, are cleared
 	// (pendingreopen.go). Dropped records are closed: the absence pass below
 	// never ages them, so the two never touch the same record.
-	clock := idx.clockEvidence(prefix, now)
 	rc.reopen.expire(l, prefix, seen, now, clock.behind, short != shortNone)
 	// The absence pass (liveness.go). open is the board's open keys as the
 	// index held them when the board started, before this listing.
-	var open []posting.Key
-	for _, k := range idx.board(prefix) { // in key order
-		if !closed(idx.info[k].status) {
-			open = append(open, k)
-		}
-	}
 	a, err := ageAbsent(ctx, l, rc.live, open, seen, clock, now, short)
 	s.addAbsence(a)
 	return s, err
