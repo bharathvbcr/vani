@@ -5,6 +5,9 @@
 import { clean, isRecord } from "./guards";
 import { MAX_LOCATION, MAX_POSTED, MAX_SNIPPET } from "./ingest";
 import { isHiddenStatic } from "./visibility";
+import { type HtmlParser, extractVisibleHtml, normalizeVisibleText, plainText } from "./visibletext";
+
+export { plainText };
 
 export const MAX_DETAIL_NODES = 8000;
 export const MAX_DETAIL_DEPTH = 40;
@@ -83,73 +86,10 @@ export function excerpt(text: string, max = MAX_SNIPPET): { text: string; shorte
   return { text: clipBytes(from, max), shortened: true };
 }
 
-const ENTITY: Record<string, string> = {
-  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", shy: "",
-  rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—", hellip: "…", bull: "•", middot: "·",
-};
-
-/** Character references decoded in one pass, so `&amp;lt;` stays the text `&lt;`. */
-function decodeEntities(s: string): string {
-  return s.replace(/&(#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,8});/gi, (m, ref: string) => {
-    if (ref[0] !== "#") return ENTITY[ref.toLowerCase()] ?? m;
-    const cp = ref[1] === "x" || ref[1] === "X" ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
-    return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : "";
-  });
-}
-
 const BLOCK_TAG = /^(br|p|li|div|h[1-6]|ul|ol|tr|table|section|article|header|footer|blockquote|pre|dd|dt)$/;
-const RAW_TAG = /^(script|style|noscript|template|textarea|title|xmp|iframe|noembed|noframes)$/;
 
 function normalizeProse(s: string): string {
-  return s
-    .replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, "")
-    .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ")
-    .replace(/[ \t\f\v\r]+/g, " ")
-    .replace(/ *\n\s*/g, "\n")
-    .trim();
-}
-
-/**
- * HTML flattened to text without running or loading anything, in one forward pass (no backtracking
- * on hostile input). Script and style bodies are dropped; an element left open drops the rest.
- */
-export function plainText(html: string): string {
-  const lower = html.toLowerCase();
-  const parts: string[] = [];
-  let i = 0;
-  let gtAt = -2; // the next ">" found so far, kept so "<a<a<a…" is scanned once, not once per "<"
-  while (i < html.length) {
-    const lt = html.indexOf("<", i);
-    if (lt < 0) { parts.push(decodeEntities(html.slice(i))); break; }
-    if (lt > i) parts.push(decodeEntities(html.slice(i, lt)));
-    const c = html[lt + 1] ?? "";
-    if (!/[A-Za-z/!?]/.test(c)) { parts.push("<"); i = lt + 1; continue; } // "a < b" is text
-    if (html.startsWith("<!--", lt)) {
-      const end = html.indexOf("-->", lt + 4);
-      if (end < 0) break;
-      i = end + 3;
-      continue;
-    }
-    if (gtAt !== -1 && gtAt <= lt) gtAt = html.indexOf(">", lt + 1);
-    const gt = gtAt;
-    if (gt < 0) break; // an unclosed tag: the rest is markup, never text
-    const inner = html.indexOf("<", lt + 1);
-    if (inner >= 0 && inner < gt) { parts.push(" "); i = inner; continue; } // "<scr<script>": the inner "<" opens the tag
-    const name = /^\/?\s*([a-z][a-z0-9-]*)/.exec(lower.slice(lt + 1, Math.min(gt, lt + 40)))?.[1] ?? "";
-    const closing = html[lt + 1] === "/";
-    if (!closing && RAW_TAG.test(name)) {
-      const close = lower.indexOf(`</${name}`, gt + 1);
-      if (close < 0) break; // a raw element left open drops everything after it
-      const end = html.indexOf(">", close);
-      parts.push(" ");
-      if (end < 0) break;
-      i = end + 1;
-      continue;
-    }
-    parts.push(BLOCK_TAG.test(name) ? "\n" : " ");
-    i = gt + 1;
-  }
-  return normalizeProse(parts.join(""));
+  return normalizeVisibleText(s);
 }
 
 /** Text that says something: at least one letter or digit. */
@@ -242,7 +182,7 @@ function postingUrlCandidate(p: Record<string, unknown>): string {
   return "";
 }
 
-function extractJsonLdDetail(doc: Document, pageUrl: string): DetailExtract | null {
+function extractJsonLdDetail(doc: Document, pageUrl: string, parseHtml?: HtmlParser): DetailExtract | null {
   const scripts = doc.querySelectorAll ? Array.from(doc.querySelectorAll('script[type="application/ld+json"]')).slice(0, MAX_LD_BLOCKS) : [];
   if (scripts.length === 0) return null;
 
@@ -260,7 +200,13 @@ function extractJsonLdDetail(doc: Document, pageUrl: string): DetailExtract | nu
   const withDesc: Array<{ posting: Record<string, unknown>; text: string }> = [];
   for (const p of postings) {
     if (typeof p.description !== "string" || !p.description.trim()) continue;
-    const text = plainText(p.description.slice(0, MAX_RAW_DESC_CHARS));
+    const text = extractVisibleHtml(p.description, {
+      doc,
+      parseHtml,
+      maxInputChars: MAX_RAW_DESC_CHARS,
+      maxNodes: MAX_DETAIL_NODES,
+      maxDepth: MAX_DETAIL_DEPTH,
+    });
     if (hasText(text)) withDesc.push({ posting: p, text });
   }
   if (withDesc.length === 0) return null;
@@ -561,9 +507,9 @@ function extractDomDetail(doc: Document): DetailExtract {
  * Extract a posting's description (and optional location / posted date) from a fetched detail document.
  * Prefers a matching JSON-LD JobPosting, falling back to boilerplate-pruned main DOM prose.
  */
-export function extractDetail(doc: Document, pageUrl: string): DetailExtract {
+export function extractDetail(doc: Document, pageUrl: string, opts?: { parseHtml?: HtmlParser }): DetailExtract {
   if (!doc) return { description: "", shortened: false };
-  const fromLd = extractJsonLdDetail(doc, pageUrl);
+  const fromLd = extractJsonLdDetail(doc, pageUrl, opts?.parseHtml);
   if (fromLd) return fromLd;
   return extractDomDetail(doc);
 }

@@ -14,10 +14,11 @@ import {
 import { ID_PARAMS, isWorkdaySharedHost, postingKey } from "./applied";
 import { excerpt, isPagerText, isWorkableShortcodePath, sameListing } from "./crawler";
 import { normalizeCapturedLocation } from "./detail";
-import { type JobReadContext, htmlToText, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
+import { type JobReadContext, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
 import { scorePillText } from "./joblist";
 import { unreadSite, unreadSiteText } from "./jobsites";
 import { canonicalLinkedInJobUrl, cleanCompanyLogoAlt, isLinkedInHost, linkedInJobId, scrapeLinkedInPage } from "./linkedin";
+import { extractVisibleElement, extractVisibleHtml } from "./visibletext";
 
 const WORKDAY_JOBS_HOST = /(^|\.)myworkdayjobs\.com$/;
 /** A Workday host: tenant-labelled, or the shared wd{N}.myworkdaysite.com. */
@@ -399,14 +400,13 @@ function roleExcerpt(full: string): { description?: string } {
   return text ? { description: excerpt(text).text } : {};
 }
 
-/** A JSON-LD description as text, bounded before it is parsed. A document that cannot parse markup keeps the text as written, so the posting is still listed. */
+/** A JSON-LD or HTML description as visible text, bounded before it is parsed. */
 function descriptionText(raw: string, doc: Document): string {
-  const bounded = raw.slice(0, MAX_RATED_CHARS * 4);
-  try {
-    return htmlToText(bounded, doc).slice(0, MAX_RATED_CHARS);
-  } catch {
-    return clean(bounded).slice(0, MAX_RATED_CHARS);
-  }
+  return extractVisibleHtml(raw, {
+    doc,
+    maxInputChars: MAX_RATED_CHARS * 4,
+    maxChars: MAX_RATED_CHARS,
+  });
 }
 
 function isJobPostingType(type: unknown): boolean {
@@ -742,8 +742,8 @@ function scrapeRemixGreenhouse(doc: Document, base: string, profile?: Partial<Us
           const postCompany = clean(String(singlePost.company_name ?? company));
           const location = clean(String(singlePost.job_post_location ?? singlePost.location ?? ""));
           const url = resolveUrl(String(singlePost.public_url ?? (globalThis.location ? globalThis.location.href : base)), base);
-          const rawContent = clean(String(singlePost.content ?? singlePost.introduction ?? "")).slice(0, MAX_RATED_CHARS);
-          const snippet = rawContent.slice(0, SNIPPET_CHARS);
+          const rawContent = descriptionText(String(singlePost.content ?? singlePost.introduction ?? ""), doc);
+          const snippet = clean(rawContent).slice(0, SNIPPET_CHARS);
 
           if (title && url) {
             const relevance = evaluateRelevance({ title, company: postCompany, description: rawContent, location }, profile);
@@ -1018,8 +1018,8 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
       const descEl = doc.querySelector(".job__description, [class*='description'], main");
       const title = clean(titleEl?.textContent);
       const location = clean(locEl?.textContent);
-      const full = clean(descEl?.textContent).slice(0, MAX_RATED_CHARS);
-      const snippet = full.slice(0, SNIPPET_CHARS);
+      const full = extractVisibleElement(descEl, doc, { maxChars: MAX_RATED_CHARS });
+      const snippet = clean(full).slice(0, SNIPPET_CHARS);
       const url = resolveUrl(doc.querySelector("link[rel='canonical']")?.getAttribute("href") ?? (globalThis.location ? globalThis.location.href : base), base);
 
       if (title && !/^(open\s+roles|jobs|careers)$/i.test(title)) {
@@ -1097,7 +1097,7 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
           else if (label === "compensation" && val) salary = val;
         }
       }
-      const full = descriptionText(ashbyDesc.innerHTML || ashbyDesc.textContent || "", doc);
+      const full = extractVisibleElement(ashbyDesc, doc, { maxChars: MAX_RATED_CHARS });
       const snippet = clean(full).slice(0, SNIPPET_CHARS);
       const url = resolveUrl(globalThis.location ? globalThis.location.href : base, base);
       if (title && url) {

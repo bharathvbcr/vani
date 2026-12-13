@@ -434,27 +434,21 @@ describe("readJobInfo and htmlToText hidden-element filtering", () => {
       }
       return root;
     };
-    const templateDoc = {
-      createElement: () => {
-        let frag = parseFragment("");
-        return {
-          set innerHTML(v: string) { frag = parseFragment(v); },
-          get content() {
-            return {
-              get textContent() { return frag.textContent; },
-              querySelectorAll() {
-                const out: TNode[] = [];
-                const walk = (n: TNode) => {
-                  for (const c of n.children) {
-                    if (c.nodeType === 1) { out.push(c); walk(c); }
-                  }
-                };
-                walk(frag);
-                return out;
-              },
-            };
-          },
-        };
+    const parseInertDoc = (html: string): Document => {
+      const frag = parseFragment(html);
+      return {
+        body: frag,
+        documentElement: frag,
+        querySelector: () => null,
+      } as unknown as Document;
+    };
+    const domParserDoc = {
+      defaultView: {
+        DOMParser: class {
+          parseFromString(html: string): Document {
+            return parseInertDoc(html);
+          }
+        },
       },
     } as unknown as Document;
 
@@ -467,13 +461,14 @@ describe("readJobInfo and htmlToText hidden-element filtering", () => {
       '<div style="backface-visibility: hidden"><p>Keep visible transformed prose.</p></div>',
     ].join("");
 
-    const out = htmlToText(rawHtml, templateDoc);
-    expect(out).toContain("Own distributed storage pipelines.");
-    expect(out).toContain("Keep visible transformed prose.");
-    expect(out).not.toContain("IGNORE_ME_DISPLAY");
-    expect(out).not.toContain("IGNORE_ME_OPACITY");
-    expect(out).not.toContain("IGNORE_ME_SR");
-    expect(out).not.toContain("IGNORE_ME_HIDDEN");
+    for (const out of [htmlToText(rawHtml, domParserDoc), htmlToText(rawHtml, undefined, parseInertDoc)]) {
+      expect(out).toContain("Own distributed storage pipelines.");
+      expect(out).toContain("Keep visible transformed prose.");
+      expect(out).not.toContain("IGNORE_ME_DISPLAY");
+      expect(out).not.toContain("IGNORE_ME_OPACITY");
+      expect(out).not.toContain("IGNORE_ME_SR");
+      expect(out).not.toContain("IGNORE_ME_HIDDEN");
+    }
   });
 });
 

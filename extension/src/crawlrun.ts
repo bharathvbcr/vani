@@ -121,6 +121,7 @@ export async function runCrawlToVani(
     signal,
     profile: deps.profile,
     company: company || undefined,
+    ...(deps.parseHtml ? { parseHtml: deps.parseHtml } : {}),
     ...(opts?.maxPages !== undefined ? { maxPages: opts.maxPages } : {}),
     ...(opts?.onlyUrls ? { onlyUrls: new Set(opts.onlyUrls) } : {}),
     onProgress: p => onStatus(progressText(p)),
