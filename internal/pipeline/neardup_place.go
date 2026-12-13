@@ -27,7 +27,8 @@ const (
 	// and no remote scope.
 	placeUnnamed
 	// placeCountry: one side names only countries (a country, or remote
-	// scoped to one), and the other names a place in one of them.
+	// scoped to one), and every country named by the subject is also named
+	// by the survivor.
 	placeCountry
 	// placeSubset: every place the job board names is one of the employer's
 	// (the board lists one city of a multi-city posting).
@@ -58,11 +59,13 @@ func placeFitWidens(f placeFit) bool { return f == placeState || f == placeArea 
 //
 //   - a side that names nothing at all (no place, no country, and no remote
 //     scope) fits anything;
-//   - when either side names a country, both must name countries, share at
-//     least one, and name no place or remote scope whose country cannot be
-//     told (regional remote scopes such as "Remote - Europe", "Remote -
-//     Americas", or "Remote (Anywhere)" are unknown-country scopes, not
-//     unnamed locations); a side that names only countries then fits;
+//   - when either side names a country, both must name countries, every
+//     country named by the subject must also be named by the survivor (so
+//     they share at least one), and neither may name a place or remote scope
+//     whose country cannot be told (regional remote scopes such as "Remote -
+//     Europe", "Remote - Americas", or "Remote (Anywhere)" are
+//     unknown-country scopes, not unnamed locations); a side that names only
+//     countries then fits;
 //   - two place-less regional remote scopes fit only when both normalize to
 //     the same RemoteScope; any other place-less regional scope conflicts;
 //   - otherwise every place the job board names must be one of the
@@ -242,7 +245,7 @@ func placeFitOf(b, e *placeParse) placeFit {
 		return placeUnnamed
 	}
 	if len(sb.countries) > 0 || len(se.countries) > 0 {
-		if sb.unknownCountry || se.unknownCountry || !sharesCountry(sb.countries, se.countries) {
+		if !addsNoCountry(b, e) || !sharesCountry(sb.countries, se.countries) {
 			return placeConflict
 		}
 		if !sb.specific || !se.specific {
