@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -368,5 +369,59 @@ func TestAgencyIdentityMatchesAnchorAcrossPartitions(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].j != 0 || got[1].j != 1 {
 		t.Fatalf("agencyIdentityMatches = %v, want [0, 1]", got)
+	}
+}
+
+// scanAgencyWords must match textsim.Words on word index, lowercased FNV-1a
+// hash, and rune count across ASCII, Unicode, punctuation, and mid-rune
+// maxBytes truncation so zero-allocation anchor lookup never diverges from
+// ev.words().
+func TestScanAgencyWordsMatchesTextsimWords(t *testing.T) {
+	cases := []struct {
+		name     string
+		s        string
+		maxBytes int
+	}{
+		{name: "ascii", s: "Hiring for The QuasarLabs (Austin, TX) — Req #42!", maxBytes: 1024},
+		{name: "unicode", s: "Über-Café Münchner_Straße 2026 naïve", maxBytes: 1024},
+		{name: "mid-rune-cut", s: "Alpha ÜberCafé Beta", maxBytes: 7},
+		{name: "invalid-utf8", s: "abc\xffdef\xfe123", maxBytes: 64},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := textsim.Words(tc.s, tc.maxBytes)
+			type seen struct {
+				pos   int
+				wh    uint64
+				runes int
+			}
+			var got []seen
+			ok := scanAgencyWords(tc.s, tc.maxBytes, nil, func(pos int, wh uint64, runes int) bool {
+				got = append(got, seen{pos: pos, wh: wh, runes: runes})
+				return true
+			})
+			if !ok {
+				t.Fatal("scanAgencyWords returned false without stop")
+			}
+			if len(got) != len(want) {
+				t.Fatalf("word count = %d, want %d (%v)", len(got), len(want), want)
+			}
+			for i, w := range want {
+				if got[i].pos != i {
+					t.Fatalf("word %d (%q): pos = %d, want %d", i, w, got[i].pos, i)
+				}
+				if got[i].wh != agencyWordHash(w) {
+					t.Fatalf("word %d (%q): hash = %x, want %x", i, w, got[i].wh, agencyWordHash(w))
+				}
+				if got[i].runes != utf8.RuneCountInString(w) {
+					t.Fatalf("word %d (%q): runes = %d, want %d", i, w, got[i].runes, utf8.RuneCountInString(w))
+				}
+			}
+		})
+	}
+	// Verify stop cancels scanAgencyWords cleanly.
+	calls := 0
+	if scanAgencyWords(words("tok", 80), 4096, func() bool { calls++; return calls >= 2 }, func(int, uint64, int) bool { return true }) {
+		t.Fatal("scanAgencyWords returned true after stop fired")
 	}
 }

@@ -1078,7 +1078,7 @@ type agencyPart struct {
 	// opening shingles were dropped as cross-employer template text.
 	byATS           map[atsBoard][]int
 	byCompany       map[string][]int
-	byCompanyAnchor map[string][]agencyCompanyEntry
+	byCompanyAnchor map[uint64][]agencyCompanyEntry
 	byReq           map[string][]int
 }
 
@@ -1196,11 +1196,11 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 			if distinctiveCo {
 				if part.byCompany == nil {
 					part.byCompany = map[string][]int{}
-					part.byCompanyAnchor = map[string][]agencyCompanyEntry{}
+					part.byCompanyAnchor = map[uint64][]agencyCompanyEntry{}
 				}
 				if _, exists := part.byCompany[b.company]; !exists {
-					anchor := coWords[coAnchorIdx]
-					part.byCompanyAnchor[anchor] = append(part.byCompanyAnchor[anchor], agencyCompanyEntry{
+					anchorHash := agencyWordHash(coWords[coAnchorIdx])
+					part.byCompanyAnchor[anchorHash] = append(part.byCompanyAnchor[anchorHash], agencyCompanyEntry{
 						company:   b.company,
 						words:     coWords,
 						anchorIdx: coAnchorIdx,
@@ -1417,47 +1417,56 @@ func agencyIdentityMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, sk
 		if stop != nil && stop() {
 			return nil, false
 		}
-		titleWords, descWords := ev.words()
-		if len(titleWords) > 0 || len(descWords) > 0 {
-			var matched map[string]bool
-			scan := func(hay []string) bool {
-				for pos, w := range hay {
-					if pos&31 == 0 && stop != nil && stop() {
-						return false
+		var matched map[string]bool
+		scanText := func(s string, maxBytes int, isTitle bool) bool {
+			var hay []string
+			return scanAgencyWords(s, maxBytes, stop, func(pos int, wh uint64, runes int) bool {
+				if runes < relatedPrefixRunes {
+					return true
+				}
+				for _, part := range parts {
+					entries := part.byCompanyAnchor[wh]
+					if len(entries) == 0 {
+						continue
 					}
-					for _, part := range parts {
-						entries := part.byCompanyAnchor[w]
-						for _, e := range entries {
-							if matched[e.company] {
-								continue
+					for _, e := range entries {
+						if matched[e.company] {
+							continue
+						}
+						if a.company != "" && (e.company == a.company || relatedCompany(a.company, e.company)) {
+							continue
+						}
+						if stop != nil && stop() {
+							return false
+						}
+						if hay == nil {
+							titleWords, descWords := ev.words()
+							if isTitle {
+								hay = titleWords
+							} else {
+								hay = descWords
 							}
-							start := pos - e.anchorIdx
-							if start < 0 || start+len(e.words) > len(hay) {
-								continue
+						}
+						start := pos - e.anchorIdx
+						if start < 0 || start+len(e.words) > len(hay) {
+							continue
+						}
+						if slices.Equal(hay[start:start+len(e.words)], e.words) {
+							if matched == nil {
+								matched = map[string]bool{}
 							}
-							if a.company != "" && (e.company == a.company || relatedCompany(a.company, e.company)) {
-								continue
-							}
-							if stop != nil && stop() {
-								return false
-							}
-							if slices.Equal(hay[start:start+len(e.words)], e.words) {
-								if matched == nil {
-									matched = map[string]bool{}
-								}
-								matched[e.company] = true
-								for _, p := range parts {
-									addBucket(p.byCompany[e.company])
-								}
+							matched[e.company] = true
+							for _, p := range parts {
+								addBucket(p.byCompany[e.company])
 							}
 						}
 					}
 				}
 				return true
-			}
-			if !scan(titleWords) || !scan(descWords) {
-				return nil, false
-			}
+			})
+		}
+		if !scanText(a.rec.Posting.Title, maxLooseTitleBytes, true) || !scanText(a.sourceDesc(), NearDupFullTextMaxBytes, false) {
+			return nil, false
 		}
 	}
 
@@ -1600,6 +1609,95 @@ var genericEmployerNames = map[string]bool{
 	"vision": true, "vital": true, "voice": true, "watch": true, "water": true,
 	"wave": true, "whole": true, "wise": true, "work": true, "world": true,
 	"worth": true, "write": true, "yield": true, "young": true, "zoom": true,
+}
+
+// agencyWordHash computes the 64-bit FNV-1a hash of an already-lowercased word
+// matching the per-word hashing in bottomKShingles and scanAgencyWords.
+func agencyWordHash(w string) uint64 {
+	h := uint64(agencyFNVOffset)
+	for i := 0; i < len(w); i++ {
+		h = (h ^ uint64(w[i])) * agencyFNVPrime
+	}
+	return h
+}
+
+// scanAgencyWords streams lowercased letter/digit words from s (up to maxBytes,
+// matching textsim.Words) without allocating a word slice, calling fn with each
+// word's 0-based index, 64-bit FNV-1a hash, and rune count. Returns false if
+// stop fires or fn returns false.
+func scanAgencyWords(s string, maxBytes int, stop func() bool, fn func(pos int, wh uint64, runes int) bool) bool {
+	if maxBytes <= 0 || s == "" {
+		return true
+	}
+	maxBytes = min(maxBytes, textsim.HardMaxBytes)
+	if len(s) > maxBytes {
+		for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+			maxBytes--
+		}
+		s = s[:maxBytes]
+	}
+	var utfBuf [utf8.UTFMax]byte
+	i, n, pos := 0, len(s), 0
+	for i < n {
+		if pos&31 == 0 && stop != nil && stop() {
+			return false
+		}
+		for i < n {
+			c := s[i]
+			if c < utf8.RuneSelf {
+				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+					break
+				}
+				i++
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				break
+			}
+			i += sz
+		}
+		if i >= n {
+			break
+		}
+		wh := uint64(agencyFNVOffset)
+		runes := 0
+		for i < n {
+			c := s[i]
+			if c < utf8.RuneSelf {
+				if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+					wh = (wh ^ uint64(c)) * agencyFNVPrime
+					runes++
+					i++
+					continue
+				}
+				if c >= 'A' && c <= 'Z' {
+					wh = (wh ^ uint64(c+'a'-'A')) * agencyFNVPrime
+					runes++
+					i++
+					continue
+				}
+				break
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				lr := unicode.ToLower(r)
+				m := utf8.EncodeRune(utfBuf[:], lr)
+				for j := range m {
+					wh = (wh ^ uint64(utfBuf[j])) * agencyFNVPrime
+				}
+				runes++
+				i += sz
+				continue
+			}
+			break
+		}
+		if !fn(pos, wh, runes) {
+			return false
+		}
+		pos++
+	}
+	return true
 }
 
 // distinctiveEmployerAnchor splits empCompany (in looseCompany form) into
@@ -1791,6 +1889,9 @@ func atsBoardFromKey(k posting.Key) (atsBoard, bool) {
 // atsBoardFromURL extracts the ATS system and board token targeted by raw, if
 // raw is a recognized employer ATS URL.
 func atsBoardFromURL(raw string) (atsBoard, bool) {
+	if raw == "" {
+		return atsBoard{}, false
+	}
 	norm, err := joburl.Normalize(raw)
 	if err != nil {
 		return atsBoard{}, false
