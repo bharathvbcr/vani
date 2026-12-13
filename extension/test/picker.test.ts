@@ -23,39 +23,92 @@ type FakeEl = {
   onchange: (() => Promise<void> | void) | null;
   clicked: number;
   click(): void;
-  classList: { add(c: string): void; remove(c: string): void };
+  focus(): void;
+  children: Set<FakeEl>;
+  contains(node: unknown): boolean;
+  classes: Set<string>;
+  classList: { add(c: string): void; remove(c: string): void; contains(c: string): boolean };
+  listeners: Map<string, Array<(e: unknown) => void>>;
   addEventListener(type: string, fn: (e: unknown) => void): void;
+  dispatch(type: string, event?: Record<string, unknown>): void;
 };
 
 function makeFakeDoc() {
   const map = new Map<string, FakeEl>();
+  let activeElement: FakeEl | null = null;
+
+  const makeEl = (id: string): FakeEl => {
+    const classes = new Set<string>();
+    const children = new Set<FakeEl>();
+    const listeners = new Map<string, Array<(e: unknown) => void>>();
+    const el: FakeEl = {
+      id,
+      hidden: false,
+      disabled: false,
+      textContent: "",
+      value: "",
+      files: null,
+      dataset: {},
+      onclick: null,
+      onchange: null,
+      clicked: 0,
+      click() { this.clicked++; },
+      focus() { activeElement = this; },
+      children,
+      contains(node: unknown): boolean {
+        if (node === el) return true;
+        for (const child of children) {
+          if (child.contains(node)) return true;
+        }
+        return false;
+      },
+      classes,
+      classList: {
+        add(c: string) { classes.add(c); },
+        remove(c: string) { classes.delete(c); },
+        contains(c: string) { return classes.has(c); },
+      },
+      listeners,
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      dispatch(type: string, event: Record<string, unknown> = {}) {
+        const payload = { preventDefault() {}, target: el, ...event };
+        for (const fn of listeners.get(type) ?? []) fn(payload);
+      },
+    };
+    return el;
+  };
+
   const get = (id: string): FakeEl => {
     let el = map.get(id);
     if (!el) {
-      el = {
-        id,
-        hidden: false,
-        disabled: false,
-        textContent: "",
-        value: "",
-        files: null,
-        dataset: {},
-        onclick: null,
-        onchange: null,
-        clicked: 0,
-        click() { this.clicked++; },
-        classList: { add() {}, remove() {} },
-        addEventListener() {},
-      };
+      el = makeEl(id);
       map.set(id, el);
     }
     return el;
   };
+
+  // Wire parent-child containment matching picker.html
+  get("resume-dropzone").children.add(get("resume-file"));
+  get("resume-dropzone").children.add(get("choose-pdf-btn"));
+  get("attachment-row").children.add(get("view-resume-btn"));
+  get("attachment-row").children.add(get("remove-resume-btn"));
+  get("import-dropzone").children.add(get("import-file"));
+  get("import-dropzone").children.add(get("choose-json-btn"));
+  get("import-confirm").children.add(get("import-cancel-btn"));
+  get("import-confirm").children.add(get("import-confirm-btn"));
+  get("mode-switcher").children.add(get("mode-switch-btn"));
+
   const doc = {
     title: "",
+    get activeElement() { return activeElement; },
+    set activeElement(el: FakeEl | null) { activeElement = el; },
     getElementById: get,
   } as unknown as Document;
-  return { doc, get };
+  return { doc, get, makeEl };
 }
 
 describe("picker URL helpers", () => {
@@ -244,11 +297,10 @@ describe("picker.ts resume mode", () => {
 });
 
 describe("picker.ts import mode", () => {
-  test("confirms replacement, sends replaceBank, and reports imported answer count", async () => {
+  test("confirms replacement inline, sends replaceBank, and reports imported answer count", async () => {
     const { doc, get } = makeFakeDoc();
     const sent: ExtensionToBackground[] = [];
-    let allowConfirm = false;
-    const asked: string[] = [];
+    let confirmFnCalls = 0;
     const bankJson = exportBank(bankWith([answer("city", "Testville"), answer("passport number", "X9999999")]));
 
     const ctrl = await initPicker({
@@ -258,7 +310,7 @@ describe("picker.ts import mode", () => {
         sent.push(msg);
         return { ok: true, answers: 14, droppedSecret: 1 } as never;
       },
-      confirmFn: msg => { asked.push(msg); return allowConfirm; },
+      confirmFn: () => { confirmFnCalls++; return true; },
       closeTab: () => {},
     });
 
@@ -267,67 +319,275 @@ describe("picker.ts import mode", () => {
     expect(get("mode-import").hidden).toBe(false);
     expect(get("mode-switcher").hidden).toBe(true); // no job URL bound
 
-    // Declined confirmation sends nothing; the question names the file and the counts, never a value
+    // Selecting a valid JSON file reveals inline confirmation with focus on Cancel and sends nothing yet
     await ctrl.handleImportFile({ name: "backup.json", size: bankJson.length, text: async () => bankJson });
+    expect(confirmFnCalls).toBe(0);
     expect(sent).toEqual([]);
-    expect(asked[0]).toContain("backup.json");
-    expect(asked[0]).toContain("1 answer)");
-    expect(asked[0]).toContain("1 secret-looking entry will be dropped");
-    expect(asked[0]).not.toContain("X9999999");
+    expect(get("import-confirm").hidden).toBe(false);
+    expect(doc.activeElement).toBe(get("import-cancel-btn"));
+    expect(get("import-confirm-text").textContent).toContain("backup.json");
+    expect(get("import-confirm-text").textContent).toContain("1 answer)");
+    expect(get("import-confirm-text").textContent).toContain("1 secret-looking entry will be dropped");
+    expect(get("import-confirm-text").textContent).not.toContain("X9999999");
 
-    // Accepted confirmation sends replaceBank and reports count
-    allowConfirm = true;
+    // Canceling hides the panel, clears pending state, and restores focus to #choose-json-btn
+    get("import-cancel-btn").onclick!();
+    expect(get("import-confirm").hidden).toBe(true);
+    expect(doc.activeElement).toBe(get("choose-json-btn"));
+    await get("import-confirm-btn").onclick!();
+    expect(sent).toEqual([]);
+
+    // Re-selecting and clicking Replace answers sends replaceBank and reports count
     await ctrl.handleImportFile({ name: "backup.json", size: bankJson.length, text: async () => bankJson });
+    expect(get("import-confirm").hidden).toBe(false);
+    get("import-confirm-btn").focus();
+    await get("import-confirm-btn").onclick!();
     expect(sent).toEqual([{ type: "replaceBank", json: bankJson }]);
+    expect(get("import-confirm").hidden).toBe(true);
+    expect(doc.activeElement).toBe(get("choose-json-btn"));
     expect(get("import-banner").dataset.tone).toBe("ok");
     expect(get("import-banner-text").textContent).toBe("Imported 14 answers; 1 sensitive entries dropped.");
+  });
+
+  test("clears pending inline confirmation on mode switch or selecting another file", async () => {
+    const { doc, get } = makeFakeDoc();
+    const sent: ExtensionToBackground[] = [];
+    const bankA = exportBank(bankWith([answer("city", "Austin")]));
+    const bankB = exportBank(bankWith([answer("city", "Boston")]));
+
+    const ctrl = await initPicker({
+      doc,
+      search: `?mode=import&url=${encodeURIComponent(JOB_URL)}`,
+      send: async msg => {
+        sent.push(msg);
+        if (msg.type === "resumeInfo") return { found: false } as never;
+        return { ok: true, answers: 1, droppedSecret: 0 } as never;
+      },
+      closeTab: () => {},
+    });
+
+    await ctrl.handleImportFile({ name: "first.json", size: bankA.length, text: async () => bankA });
+    expect(get("import-confirm").hidden).toBe(false);
+
+    // Switching modes clears pending state and moves focus to #choose-pdf-btn
+    ctrl.setMode("resume");
+    expect(get("import-confirm").hidden).toBe(true);
+    expect(doc.activeElement).toBe(get("choose-pdf-btn"));
+    await get("import-confirm-btn").onclick!();
+    expect(sent.filter(m => m.type === "replaceBank")).toEqual([]);
+
+    // Switching back to import moves focus to #choose-json-btn
+    ctrl.setMode("import");
+    expect(doc.activeElement).toBe(get("choose-json-btn"));
+
+    // Selecting a valid file then a bad file clears the pending confirmation
+    await ctrl.handleImportFile({ name: "first.json", size: bankA.length, text: async () => bankA });
+    expect(get("import-confirm").hidden).toBe(false);
+    await ctrl.handleImportFile({ name: "bad.json", size: 4, text: async () => "{bad" });
+    expect(get("import-confirm").hidden).toBe(true);
+    await get("import-confirm-btn").onclick!();
+    expect(sent.filter(m => m.type === "replaceBank")).toEqual([]);
+
+    // Selecting a second valid file replaces the pending payload
+    await ctrl.handleImportFile({ name: "first.json", size: bankA.length, text: async () => bankA });
+    await ctrl.handleImportFile({ name: "second.json", size: bankB.length, text: async () => bankB });
+    expect(get("import-confirm-text").textContent).toContain("second.json");
+    await get("import-confirm-btn").onclick!();
+    expect(sent.filter(m => m.type === "replaceBank")).toEqual([{ type: "replaceBank", json: bankB }]);
   });
 
   test("a malformed, wrong-version or oversized file is refused before any confirmation or send", async () => {
     const { doc, get } = makeFakeDoc();
     const sent: ExtensionToBackground[] = [];
-    let asked = 0;
     const ctrl = await initPicker({
       doc,
       search: "?mode=import",
       send: async msg => { sent.push(msg); return { ok: true } as never; },
-      confirmFn: () => { asked++; return true; },
       closeTab: () => {},
     });
+    get("import-confirm").hidden = true;
 
     for (const text of ["{not-json", '{"answers":{}}', "", "null", '{"version":1,"answers":[]}']) {
       await ctrl.handleImportFile({ name: "bad.json", size: text.length, text: async () => text });
       expect(get("import-banner").dataset.tone).toBe("error");
       expect(get("import-banner-text").textContent).toContain("Import refused:");
+      expect(get("import-confirm").hidden).toBe(true);
     }
 
     let readCalled = false;
     await ctrl.handleImportFile({ name: "huge.json", size: MAX_BANK_BYTES + 1, text: async () => { readCalled = true; return "{}"; } });
     expect(readCalled).toBe(false);
     expect(get("import-banner-text").textContent).toContain("larger than");
+    expect(get("import-confirm").hidden).toBe(true);
 
-    expect(asked).toBe(0);
     expect(sent).toEqual([]);
   });
 
-  test("mode switcher toggles between resume and import when a job URL is bound", async () => {
+  test("mode switcher toggles between resume and import and moves focus into revealed section", async () => {
     const { doc, get } = makeFakeDoc();
     const replaced: string[] = [];
     const ctrl = await initPicker({
       doc,
       search: `?mode=resume&url=${encodeURIComponent(JOB_URL)}`,
       send: async () => ({ found: false }) as never,
-      confirmFn: () => true,
       closeTab: () => {},
       replaceUrl: path => { replaced.push(path); },
     });
 
     expect(ctrl.getMode()).toBe("resume");
+    get("mode-switch-btn").focus();
     get("mode-switch-btn").onclick!();
     expect(ctrl.getMode()).toBe("import");
     expect(get("mode-import").hidden).toBe(false);
     expect(get("mode-switcher").hidden).toBe(false);
+    expect(doc.activeElement).toBe(get("choose-json-btn"));
     expect(replaced[0]).toContain("mode=import");
+
+    // Without a valid job URL, switching to import hides #mode-switcher and focuses #choose-json-btn;
+    // switching back to resume focuses #close-tab-btn because #choose-pdf-btn is disabled.
+    const noJob = makeFakeDoc();
+    const noJobCtrl = await initPicker({
+      doc: noJob.doc,
+      search: "?mode=resume&url=chrome://extensions",
+      send: async () => ({}) as never,
+      closeTab: () => {},
+    });
+    noJob.get("mode-switch-btn").focus();
+    noJob.get("mode-switch-btn").onclick!();
+    expect(noJob.get("mode-switcher").hidden).toBe(true);
+    expect(noJob.doc.activeElement).toBe(noJob.get("choose-json-btn"));
+
+    noJobCtrl.setMode("resume");
+    expect(noJob.get("choose-pdf-btn").disabled).toBe(true);
+    expect(noJob.doc.activeElement).toBe(noJob.get("close-tab-btn"));
+  });
+});
+
+describe("picker.ts focus management and dropzone interactions", () => {
+  test("moves focus to #choose-pdf-btn when removing a resume or preview hides #attachment-row", async () => {
+    const { doc, get } = makeFakeDoc();
+    let previewResp: unknown = { found: false };
+    let infoResp: unknown = { found: true, name: "Resume.pdf", bytes: PDF_BYTES.length, pickedAt: "2026-12-09T00:00:00Z" };
+
+    await initPicker({
+      doc,
+      search: `?mode=resume&url=${encodeURIComponent(JOB_URL)}`,
+      send: async msg => {
+        if (msg.type === "resumeInfo") return infoResp as never;
+        if (msg.type === "resumePreview") return previewResp as never;
+        if (msg.type === "resumeDelete") {
+          infoResp = { found: false };
+          return { ok: true } as never;
+        }
+        return { ok: true } as never;
+      },
+      closeTab: () => {},
+    });
+
+    expect(get("attachment-row").hidden).toBe(false);
+
+    // Preview returning found:false hides attachment-row and moves focus to #choose-pdf-btn
+    get("view-resume-btn").focus();
+    await get("view-resume-btn").onclick!();
+    expect(get("attachment-row").hidden).toBe(true);
+    expect(doc.activeElement).toBe(get("choose-pdf-btn"));
+
+    // Restore visible row and test removeResumeBtn moving focus to #choose-pdf-btn
+    get("attachment-row").hidden = false;
+    get("remove-resume-btn").focus();
+    await get("remove-resume-btn").onclick!();
+    expect(get("attachment-row").hidden).toBe(true);
+    expect(doc.activeElement).toBe(get("choose-pdf-btn"));
+  });
+
+  test("dragleave ignores child elements inside dropzone and removes .drag-over only when leaving", async () => {
+    const { doc, get, makeEl } = makeFakeDoc();
+    await initPicker({
+      doc,
+      search: `?mode=resume&url=${encodeURIComponent(JOB_URL)}`,
+      send: async () => ({ found: false }) as never,
+      closeTab: () => {},
+    });
+
+    const resumeZone = get("resume-dropzone");
+    const hintChild = makeEl("resume-hint");
+    resumeZone.children.add(hintChild);
+    const outside = makeEl("outside-node");
+
+    resumeZone.dispatch("dragover");
+    expect(resumeZone.classList.contains("drag-over")).toBe(true);
+
+    // Moving to a child inside the dropzone must not flicker .drag-over off
+    resumeZone.dispatch("dragleave", { relatedTarget: hintChild });
+    expect(resumeZone.classList.contains("drag-over")).toBe(true);
+    resumeZone.dispatch("dragleave", { relatedTarget: get("choose-pdf-btn") });
+    expect(resumeZone.classList.contains("drag-over")).toBe(true);
+
+    // Leaving to an outside element or null clears .drag-over
+    resumeZone.dispatch("dragleave", { relatedTarget: outside });
+    expect(resumeZone.classList.contains("drag-over")).toBe(false);
+
+    const importZone = get("import-dropzone");
+    importZone.dispatch("dragover");
+    expect(importZone.classList.contains("drag-over")).toBe(true);
+    importZone.dispatch("dragleave", { relatedTarget: get("choose-json-btn") });
+    expect(importZone.classList.contains("drag-over")).toBe(true);
+    importZone.dispatch("dragleave", { relatedTarget: null });
+    expect(importZone.classList.contains("drag-over")).toBe(false);
+  });
+
+  test("dropzone clicks open file input once when enabled, ignore inner button bubbles, and ignore disabled dropzones", async () => {
+    const { doc, get, makeEl } = makeFakeDoc();
+    await initPicker({
+      doc,
+      search: `?mode=resume&url=${encodeURIComponent(JOB_URL)}`,
+      send: async () => ({ found: false }) as never,
+      closeTab: () => {},
+    });
+
+    const resumeZone = get("resume-dropzone");
+    const resumeFile = get("resume-file");
+    const choosePdf = get("choose-pdf-btn");
+    const pdfBtnSpan = makeEl("pdf-btn-span");
+    choosePdf.children.add(pdfBtnSpan);
+    const pdfHint = makeEl("pdf-hint");
+    resumeZone.children.add(pdfHint);
+
+    // Clicking the dropzone background or hint triggers resumeFile once
+    resumeZone.dispatch("click", { target: resumeZone });
+    expect(resumeFile.clicked).toBe(1);
+    resumeZone.dispatch("click", { target: pdfHint });
+    expect(resumeFile.clicked).toBe(2);
+
+    // Clicking the inner button (or its span) and bubbling to dropzone triggers resumeFile only once
+    choosePdf.onclick!();
+    resumeZone.dispatch("click", { target: pdfBtnSpan });
+    resumeZone.dispatch("click", { target: resumeFile });
+    expect(resumeFile.clicked).toBe(3);
+
+    // Import dropzone behaves identically
+    const importZone = get("import-dropzone");
+    const importFile = get("import-file");
+    const chooseJson = get("choose-json-btn");
+    importZone.dispatch("click", { target: importZone });
+    expect(importFile.clicked).toBe(1);
+    chooseJson.onclick!();
+    importZone.dispatch("click", { target: chooseJson });
+    importZone.dispatch("click", { target: importFile });
+    expect(importFile.clicked).toBe(2);
+
+    // Disabled resume dropzone ignores clicks and marks .is-disabled
+    const disabled = makeFakeDoc();
+    await initPicker({
+      doc: disabled.doc,
+      search: "?mode=resume&url=chrome://extensions",
+      send: async () => ({}) as never,
+      closeTab: () => {},
+    });
+    expect(disabled.get("choose-pdf-btn").disabled).toBe(true);
+    expect(disabled.get("resume-dropzone").classList.contains("is-disabled")).toBe(true);
+    disabled.get("resume-dropzone").dispatch("click", { target: disabled.get("resume-dropzone") });
+    expect(disabled.get("resume-file").clicked).toBe(0);
   });
 });
 
@@ -359,6 +619,15 @@ describe("picker.html static checks", () => {
     expect(html).not.toContain("--danger-hover");
     expect(html).not.toContain("--surface-low");
     expect(html).not.toContain("--border-subtle");
+  });
+
+  test("separates dropzone hover from drag-over, disables transitions under reduced motion, and avoids window.confirm", () => {
+    const pickerTs = readFileSync(join(import.meta.dir, "../src/picker.ts"), "utf8");
+    expect(html).not.toMatch(/\.dropzone:hover,\s*\.dropzone\.drag-over/);
+    expect(html).toMatch(/\.dropzone:hover:not\(\.is-disabled\)\s*\{[^}]*border-color:\s*var\(--border-hover\)/);
+    expect(html).toMatch(/\.dropzone\.drag-over\s*\{[^}]*border-color:\s*var\(--accent\)[^}]*background:\s*var\(--ok-bg\)/);
+    expect(html).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.dropzone,\s*button\s*\{[^}]*transition:\s*none;/);
+    expect(pickerTs).not.toContain("window.confirm");
   });
 });
 

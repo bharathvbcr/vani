@@ -223,9 +223,15 @@
     align-items: center;
     justify-content: center;
     text-align: center;
+    cursor: pointer;
     transition: border-color 0.15s ease, background-color 0.15s ease;
   }
-  .dropzone:hover,
+  .dropzone:hover:not(.is-disabled) {
+    border-color: var(--border-hover);
+  }
+  .dropzone.is-disabled {
+    cursor: default;
+  }
   .dropzone.drag-over {
     border-color: var(--accent);
     background: var(--ok-bg);
@@ -288,6 +294,47 @@
     background: var(--danger-fill);
     border-color: var(--danger-fill);
     color: #ffffff;
+  }
+
+  button.danger-solid {
+    background: var(--danger-fill);
+    border-color: var(--danger-fill);
+    color: #ffffff;
+    font-weight: 600;
+  }
+  button.danger-solid:hover:not(:disabled) {
+    background: var(--danger-active);
+    border-color: var(--danger-active);
+  }
+
+  .confirm-panel {
+    margin-top: 16px;
+    padding: 16px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .confirm-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .confirm-text {
+    margin: 6px 0 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+  .confirm-actions {
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .confirm-actions button:not(.danger-solid) {
+    background: var(--surface-card);
   }
 
   .attachment-row {
@@ -386,6 +433,13 @@
     background: var(--ok-bg);
     color: var(--accent-text);
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dropzone,
+    button {
+      transition: none;
+    }
+  }
 </style>
 </head>
 <body>
@@ -422,7 +476,7 @@
           </svg>
           <span>Choose PDF file</span>
         </button>
-        <p class="dropzone-hint">PDF up to 512 KB</p>
+        <p class="dropzone-hint">Click anywhere or drop a PDF up to 512 KB</p>
       </div>
 
       <div id="attachment-row" class="attachment-row" hidden>
@@ -465,7 +519,16 @@
           </svg>
           <span>Choose JSON file</span>
         </button>
-        <p class="dropzone-hint">Vani JSON backup file</p>
+        <p class="dropzone-hint">Click anywhere or drop a Vani JSON backup file</p>
+      </div>
+
+      <div id="import-confirm" class="confirm-panel" role="region" aria-labelledby="import-confirm-title" hidden>
+        <h2 id="import-confirm-title" class="confirm-title">Replace saved answers?</h2>
+        <p id="import-confirm-text" class="confirm-text"></p>
+        <div class="confirm-actions">
+          <button type="button" id="import-cancel-btn">Cancel</button>
+          <button type="button" id="import-confirm-btn" class="danger-solid">Replace answers</button>
+        </div>
       </div>
 
       <div id="import-banner" class="banner" role="status" aria-live="polite" data-tone="ok" hidden>
