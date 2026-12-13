@@ -144,27 +144,51 @@ func (s *lazyScorer) get(ctx context.Context) (scorerClient, error) {
 }
 
 func (s *lazyScorer) Gap(ctx context.Context, jd, persona string) (resume.Gap, error) {
+	return s.GapWithOptions(ctx, jd, persona, resume.CallOptions{})
+}
+
+func (s *lazyScorer) GapWithOptions(ctx context.Context, jd, persona string, opts resume.CallOptions) (resume.Gap, error) {
 	if s.maxWorkers > 1 {
-		return s.getPool().Gap(ctx, jd, persona)
+		return s.getPool().GapWithOptions(ctx, jd, persona, opts)
 	}
 	c, err := s.get(ctx)
 	if err != nil {
 		return resume.Gap{}, err
 	}
-	g, err := c.Gap(ctx, jd, persona)
+	var g resume.Gap
+	if opts != (resume.CallOptions{}) {
+		if oc, ok := c.(resume.OptionsScorer); ok {
+			g, err = oc.GapWithOptions(ctx, jd, persona, opts)
+			s.dropIfGone(ctx, c, err)
+			return g, err
+		}
+	}
+	g, err = c.Gap(ctx, jd, persona)
 	s.dropIfGone(ctx, c, err)
 	return g, err
 }
 
 func (s *lazyScorer) Score(ctx context.Context, jd, persona string) (resume.Score, error) {
+	return s.ScoreWithOptions(ctx, jd, persona, resume.CallOptions{})
+}
+
+func (s *lazyScorer) ScoreWithOptions(ctx context.Context, jd, persona string, opts resume.CallOptions) (resume.Score, error) {
 	if s.maxWorkers > 1 {
-		return s.getPool().Score(ctx, jd, persona)
+		return s.getPool().ScoreWithOptions(ctx, jd, persona, opts)
 	}
 	c, err := s.get(ctx)
 	if err != nil {
 		return resume.Score{}, err
 	}
-	sc, err := c.Score(ctx, jd, persona)
+	var sc resume.Score
+	if opts != (resume.CallOptions{}) {
+		if oc, ok := c.(resume.OptionsScorer); ok {
+			sc, err = oc.ScoreWithOptions(ctx, jd, persona, opts)
+			s.dropIfGone(ctx, c, err)
+			return sc, err
+		}
+	}
+	sc, err = c.Score(ctx, jd, persona)
 	s.dropIfGone(ctx, c, err)
 	return sc, err
 }

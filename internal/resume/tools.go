@@ -7,31 +7,49 @@ import (
 )
 
 // modelArgs are the arguments shared by the scoring tools. PageBudget is
-// pinned; PersonaID is omitted when empty so DevPrism applies its default.
+// pinned; PersonaID, PersonaMode, and RoleTitle are omitted when empty so
+// DevPrism applies its defaults.
 type modelArgs struct {
-	JD         string `json:"jd_text"`
-	PersonaID  string `json:"persona_id,omitempty"`
-	PageBudget int    `json:"page_budget"`
+	JD          string `json:"jd_text"`
+	PersonaID   string `json:"persona_id,omitempty"`
+	PersonaMode string `json:"persona_mode,omitempty"`
+	RoleTitle   string `json:"role_title,omitempty"`
+	PageBudget  int    `json:"page_budget"`
 }
 
-// Gap calls resume_gap_analysis. Mapping (output shape: mcp/tools_resume.rs
-// :637-647, items in career_match/gap.rs:51-69):
+// Gap calls resume_gap_analysis with default CallOptions.
+func (c *Client) Gap(ctx context.Context, jd, personaID string) (Gap, error) {
+	return c.GapWithOptions(ctx, jd, personaID, CallOptions{})
+}
+
+// GapWithOptions calls resume_gap_analysis. Mapping (output shape:
+// mcp/tools_resume.rs, items in career_match/gap.rs):
 //
-//	coveragePercentage -> Gap.CoveragePct (null, DevPrism's answer for a JD with no
-//	                      must-have skills, is read only then: Gap.NoMustHaves, CoveragePct 0)
-//	mustHave.items[]   -> Gap.MustHaves {skill -> Requirement, status -> Status}
+//	coveragePercentage     -> Gap.CoveragePct (null, DevPrism's answer for a JD with no
+//	                          must-have skills, is read only then: Gap.NoMustHaves, CoveragePct 0)
+//	poolCoveragePercentage -> Gap.PoolCoveragePct (optional; absent on older DevPrism servers)
+//	selectedPersonaId      -> Gap.SelectedPersonaID (optional)
+//	mustHave.items[]       -> Gap.MustHaves {skill -> Requirement, status -> Status}
 //
 // Status is "covered", "weak" or "missing" (gap.rs:21-27).
-func (c *Client) Gap(ctx context.Context, jd, personaID string) (Gap, error) {
-	raw, err := c.CallTool(ctx, "resume_gap_analysis", modelArgs{JD: jd, PersonaID: personaID, PageBudget: PageBudget})
+func (c *Client) GapWithOptions(ctx context.Context, jd, personaID string, opts CallOptions) (Gap, error) {
+	raw, err := c.CallTool(ctx, "resume_gap_analysis", modelArgs{
+		JD:          jd,
+		PersonaID:   personaID,
+		PersonaMode: opts.PersonaMode,
+		RoleTitle:   opts.RoleTitle,
+		PageBudget:  PageBudget,
+	})
 	if err != nil {
 		return Gap{}, err
 	}
 	var out struct {
 		// Raw, so an absent key (nil) is told from an explicit null.
-		CoveragePercentage json.RawMessage `json:"coveragePercentage"`
-		ExtractionEmpty    bool            `json:"extractionEmpty"`
-		MustHave           *struct {
+		CoveragePercentage     json.RawMessage `json:"coveragePercentage"`
+		PoolCoveragePercentage json.RawMessage `json:"poolCoveragePercentage"`
+		SelectedPersonaID      string          `json:"selectedPersonaId"`
+		ExtractionEmpty        bool            `json:"extractionEmpty"`
+		MustHave               *struct {
 			Items []struct {
 				Skill  string `json:"skill"`
 				Status string `json:"status"`
@@ -51,7 +69,17 @@ func (c *Client) Gap(ctx context.Context, jd, personaID string) (Gap, error) {
 	if pct == nil && !out.ExtractionEmpty && len(out.MustHave.Items) > 0 {
 		return Gap{}, fmt.Errorf("%w: resume_gap_analysis coveragePercentage is null with must-haves", ErrMalformed)
 	}
-	g := Gap{MustHaves: make([]Coverage, 0, len(out.MustHave.Items))}
+	var poolPct *float64
+	if len(out.PoolCoveragePercentage) > 0 {
+		if err := json.Unmarshal(out.PoolCoveragePercentage, &poolPct); err != nil {
+			return Gap{}, fmt.Errorf("%w: resume_gap_analysis poolCoveragePercentage", ErrMalformed)
+		}
+	}
+	g := Gap{
+		PoolCoveragePct:   poolPct,
+		SelectedPersonaID: out.SelectedPersonaID,
+		MustHaves:         make([]Coverage, 0, len(out.MustHave.Items)),
+	}
 	if pct != nil {
 		g.CoveragePct = *pct
 	}
@@ -67,25 +95,38 @@ func (c *Client) Gap(ctx context.Context, jd, personaID string) (Gap, error) {
 	return g, nil
 }
 
-// Score calls resume_score_and_select. Only BlockIDs is mapped
-// (selectedBlocks[].blockId, mcp/tools_resume.rs:716-729). The output has no
+// Score calls resume_score_and_select with default CallOptions.
+func (c *Client) Score(ctx context.Context, jd, personaID string) (Score, error) {
+	return c.ScoreWithOptions(ctx, jd, personaID, CallOptions{})
+}
+
+// ScoreWithOptions calls resume_score_and_select. Only BlockIDs and
+// SelectedPersonaID are mapped (selectedBlocks[].blockId). The output has no
 // aggregate score and no aggregate components (only per-block "score" and
 // "scoreComponents"), so Total and Components stay zero rather than being
-// invented; rank on Gap.CoveragePct and the uncovered must-haves instead.
-func (c *Client) Score(ctx context.Context, jd, personaID string) (Score, error) {
-	raw, err := c.CallTool(ctx, "resume_score_and_select", modelArgs{JD: jd, PersonaID: personaID, PageBudget: PageBudget})
+// invented; rank on Gap.CoveragePct / Gap.PoolCoveragePct and the uncovered
+// must-haves instead.
+func (c *Client) ScoreWithOptions(ctx context.Context, jd, personaID string, opts CallOptions) (Score, error) {
+	raw, err := c.CallTool(ctx, "resume_score_and_select", modelArgs{
+		JD:          jd,
+		PersonaID:   personaID,
+		PersonaMode: opts.PersonaMode,
+		RoleTitle:   opts.RoleTitle,
+		PageBudget:  PageBudget,
+	})
 	if err != nil {
 		return Score{}, err
 	}
 	var out struct {
-		SelectedBlocks *[]struct {
+		SelectedPersonaID string `json:"selectedPersonaId"`
+		SelectedBlocks    *[]struct {
 			BlockID string `json:"blockId"`
 		} `json:"selectedBlocks"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil || out.SelectedBlocks == nil {
 		return Score{}, fmt.Errorf("%w: resume_score_and_select", ErrMalformed)
 	}
-	s := Score{}
+	s := Score{SelectedPersonaID: out.SelectedPersonaID}
 	for _, b := range *out.SelectedBlocks {
 		s.BlockIDs = append(s.BlockIDs, b.BlockID)
 	}

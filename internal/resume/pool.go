@@ -108,26 +108,52 @@ func (p *Pool) ToolsHash() string {
 
 // Gap leases one worker, runs resume_gap_analysis, and returns the worker.
 func (p *Pool) Gap(ctx context.Context, jd, personaID string) (Gap, error) {
+	return p.GapWithOptions(ctx, jd, personaID, CallOptions{})
+}
+
+// GapWithOptions leases one worker, runs resume_gap_analysis with options, and returns the worker.
+func (p *Pool) GapWithOptions(ctx context.Context, jd, personaID string, opts CallOptions) (Gap, error) {
 	w, err := p.acquire(ctx)
 	if err != nil {
 		return Gap{}, err
 	}
 	var callErr error
 	defer func() { p.release(ctx, w, callErr) }()
-	g, err := w.Gap(ctx, jd, personaID)
+	var g Gap
+	if opts != (CallOptions{}) {
+		if ow, ok := w.(OptionsScorer); ok {
+			g, err = ow.GapWithOptions(ctx, jd, personaID, opts)
+			callErr = err
+			return g, err
+		}
+	}
+	g, err = w.Gap(ctx, jd, personaID)
 	callErr = err
 	return g, err
 }
 
 // Score leases one worker, runs resume_score_and_select, and returns the worker.
 func (p *Pool) Score(ctx context.Context, jd, personaID string) (Score, error) {
+	return p.ScoreWithOptions(ctx, jd, personaID, CallOptions{})
+}
+
+// ScoreWithOptions leases one worker, runs resume_score_and_select with options, and returns the worker.
+func (p *Pool) ScoreWithOptions(ctx context.Context, jd, personaID string, opts CallOptions) (Score, error) {
 	w, err := p.acquire(ctx)
 	if err != nil {
 		return Score{}, err
 	}
 	var callErr error
 	defer func() { p.release(ctx, w, callErr) }()
-	sc, err := w.Score(ctx, jd, personaID)
+	var sc Score
+	if opts != (CallOptions{}) {
+		if ow, ok := w.(OptionsScorer); ok {
+			sc, err = ow.ScoreWithOptions(ctx, jd, personaID, opts)
+			callErr = err
+			return sc, err
+		}
+	}
+	sc, err = w.Score(ctx, jd, personaID)
 	callErr = err
 	return sc, err
 }

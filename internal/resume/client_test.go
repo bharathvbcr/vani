@@ -67,9 +67,11 @@ func runFakeServer() {
 			Params struct {
 				Name      string `json:"name"`
 				Arguments struct {
-					JD         string `json:"jd_text"`
-					PersonaID  string `json:"persona_id"`
-					PageBudget int    `json:"page_budget"`
+					JD          string `json:"jd_text"`
+					PersonaID   string `json:"persona_id"`
+					PersonaMode string `json:"persona_mode"`
+					RoleTitle   string `json:"role_title"`
+					PageBudget  int    `json:"page_budget"`
 				} `json:"arguments"`
 			} `json:"params"`
 		}
@@ -163,6 +165,36 @@ func runFakeServer() {
 				continue
 			case "NOCOVERAGEKEY":
 				reply(map[string]any{"extractionEmpty": true, "mustHave": map[string]any{"items": []any{}}})
+				continue
+			case "POOLCOV":
+				if req.Params.Name == "resume_score_and_select" {
+					reply(map[string]any{
+						"selectedPersonaId": "backend",
+						"pageBudget":        a.PageBudget,
+						"selectedBlocks": []any{
+							map[string]any{"blockId": a.PersonaMode + ":" + a.RoleTitle},
+						},
+					})
+					continue
+				}
+				reply(map[string]any{
+					"coveragePercentage":     40,
+					"poolCoveragePercentage": 80,
+					"selectedPersonaId":      "backend",
+					"mustHave": map[string]any{
+						"items": []any{
+							map[string]any{"skill": a.PersonaMode + ":" + a.RoleTitle, "status": "covered"},
+						},
+					},
+				})
+				continue
+			case "POOLCOV_NULL":
+				reply(map[string]any{
+					"coveragePercentage":     nil,
+					"poolCoveragePercentage": nil,
+					"extractionEmpty":        true,
+					"mustHave":               map[string]any{"items": []any{}},
+				})
 				continue
 			case "BADSHAPE":
 				reply(map[string]any{"unexpected": 1})

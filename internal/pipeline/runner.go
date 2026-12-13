@@ -313,14 +313,29 @@ func (r *Runner) scoreAnnotations(ctx context.Context, rec ledger.Record) (map[s
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	gap, err := r.Scorer.Gap(ctx, rec.Posting.Description, "")
+	opts := resume.CallOptions{
+		PersonaMode: "auto",
+		RoleTitle:   rec.Posting.Title,
+	}
+	var gap resume.Gap
+	var err error
+	if os, ok := r.Scorer.(resume.OptionsScorer); ok {
+		gap, err = os.GapWithOptions(ctx, rec.Posting.Description, "", opts)
+	} else {
+		gap, err = r.Scorer.Gap(ctx, rec.Posting.Description, "")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: gap %s: %w", rec.Key, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sc, err := r.Scorer.Score(ctx, rec.Posting.Description, "")
+	var sc resume.Score
+	if os, ok := r.Scorer.(resume.OptionsScorer); ok {
+		sc, err = os.ScoreWithOptions(ctx, rec.Posting.Description, "", opts)
+	} else {
+		sc, err = r.Scorer.Score(ctx, rec.Posting.Description, "")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: score %s: %w", rec.Key, err)
 	}
@@ -337,6 +352,9 @@ func (r *Runner) scoreAnnotations(ctx context.Context, rec ledger.Record) (map[s
 		}, nil
 	}
 	rank := gap.CoveragePct
+	if gap.PoolCoveragePct != nil {
+		rank = 0.5*gap.CoveragePct + 0.5*(*gap.PoolCoveragePct)
+	}
 	if r.preferredEmployer(rec.Posting.Company) {
 		rank += ledger.EmployerRankBoost
 	}
