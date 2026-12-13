@@ -49,6 +49,7 @@ export async function resumeRow(
   let boundTab = tabId;
   /** The posting key the row is showing. View, Choose and Remove send this, and only while the tab is still this page. */
   let shownKey: string | null = resumeKey(tabUrl);
+  let showPromise: Promise<void> = Promise.resolve();
 
   /** The live tab must still be the posting this row was drawn for. A move or a failed read does not open, choose, or remove. */
   async function stillThisPage(action: "opened" | "chosen" | "removed"): Promise<boolean> {
@@ -161,6 +162,7 @@ export async function resumeRow(
   };
 
   els.pick.onclick = async () => {
+    await showPromise;
     if (stale()) return;
     if (!await stillThisPage("chosen")) return;
     const targetUrl = shownKey ?? pageURL;
@@ -189,15 +191,21 @@ export async function resumeRow(
     if (stale()) return;
     if (!await stillThisPage("removed")) return;
     try {
-      const r = await send<{ ok?: boolean; error?: string }>({ type: "resumeDelete", url: shownKey ?? pageURL });
+      const r = await send<{ ok?: boolean; error?: string }>(
+        boundTab === undefined
+          ? { type: "resumeDelete", url: shownKey ?? pageURL }
+          : { type: "resumeDelete", url: shownKey ?? pageURL, tabId: boundTab },
+      );
       if (stale()) return;
       if (r?.error) { els.name.textContent = `not removed: ${r.error}`; return; }
     } catch (e) {
       if (!stale()) els.name.textContent = `not removed: ${e instanceof Error ? e.message : String(e)}`;
       return;
     }
-    await show();
+    showPromise = show();
+    await showPromise;
   };
 
-  await show();
+  showPromise = show();
+  await showPromise;
 }

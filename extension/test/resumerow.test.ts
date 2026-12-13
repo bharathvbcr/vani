@@ -218,4 +218,29 @@ describe("resume row View", () => {
     expect(els.name.textContent).toBe("none chosen; Fill leaves the resume box empty");
     expect(els.status.textContent).toBe("No resume is saved for this page");
   });
+
+  test("Choose waits for in-flight resumeInfo and passes the verified iframe shownKey and tabId", async () => {
+    const els = fake();
+    const picked: Array<{ url: string; tabId?: number }> = [];
+    let resolveInfo!: (v: unknown) => void;
+    const rowDone = resumeRow(JOB_A, els as unknown as ResumeRowEls, async msg => {
+      if (msg.type === "resumeInfo") return new Promise(r => { resolveInfo = r; });
+      return { ok: true };
+    }, async () => ({ url: JOB_A, tabId: 7 }), 7, {
+      openPicker: target => { picked.push(target); },
+    });
+
+    // Click Attach PDF before initial resumeInfo resolves
+    const pickDone = els.pick.onclick!();
+    expect(picked).toEqual([]);
+    resolveInfo({ found: true, name: "Iframe_Resume.pdf", bytes: 1024, pickedAt: "2026-12-09T00:00:00Z", key: JOB_B });
+    await Promise.all([rowDone, pickDone]);
+    expect(picked).toEqual([{ url: JOB_B, tabId: 7 }]);
+  });
+
+  test("Remove passes tabId when boundTab is present so shadowed iframe bindings can be retired", async () => {
+    const { els, sent } = await draw(JOB_A, async () => ({ url: JOB_A, tabId: 7 }), undefined, 7);
+    await els.remove.onclick!();
+    expect(sent.filter(m => m.type === "resumeDelete")).toEqual([{ type: "resumeDelete", url: resumeKey(JOB_A)!, tabId: 7 }]);
+  });
 });

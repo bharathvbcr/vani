@@ -132,8 +132,8 @@ export type ExtensionToBackground =
   | { type: "coverInfo"; url: string }
   | { type: "coverOpen"; url: string }
   | { type: "resumeInfo"; url: string; tabId?: number }
-  | { type: "resumePut"; url: string; name: string; pdf: string }
-  | { type: "resumeDelete"; url: string }
+  | { type: "resumePut"; url: string; name: string; pdf: string; tabId?: number }
+  | { type: "resumeDelete"; url: string; tabId?: number }
   | { type: "resumePreview"; key?: string; tabId?: number }
   /**
    * Fill the active tab (or `tabId`) from the popup. The background claims the tab's fill gate, then asks each frame.
@@ -250,8 +250,8 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumeRecent: () => true,
   resumeUseRecent: () => true,
   resumeInfo: m => typeof m.url === "string" && optTabId(m),
-  resumePut: m => typeof m.name === "string" && typeof m.pdf === "string",
-  resumeDelete: m => typeof m.url === "string",
+  resumePut: m => typeof m.name === "string" && typeof m.pdf === "string" && optTabId(m),
+  resumeDelete: m => typeof m.url === "string" && optTabId(m),
   resumePreview: m => (m.key === undefined || (typeof m.key === "string" && m.key.length <= 2048)) && optTabId(m),
   resumeShow: m => typeof m.name === "string" && typeof m.pdf === "string",
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",

@@ -286,11 +286,33 @@ async function pdfBadge(tabId: number): Promise<void> {
   }, BADGE_MS);
 }
 
-/** The popup's resume row. `tabId` is re-read with chrome.tabs.get. A key is opened only when it is that page, or one frame of that tab. */
-async function popupResumeInfo(tabId: number): Promise<unknown> {
+/**
+ * The popup's (and picker's) resume row. `tabId` is re-read with chrome.tabs.get.
+ * When `expectedUrl` is given (an extensionTab picker pinned to one job), the live tab must still host
+ * `resumeKey(expectedUrl)` as its top URL or as a registered frame in `frameRegistry` before probing
+ * other frames; otherwise subframe probing is skipped and only `expectedUrl` is queried.
+ */
+async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unknown> {
+  const expectedKey = expectedUrl !== undefined ? resumeKey(expectedUrl) : null;
+  const fallbackPinned = async (): Promise<unknown> => {
+    if (expectedUrl === undefined) return { found: false };
+    const info = await runResume({ type: "resumeInfo", url: expectedUrl }, native);
+    if (expectedKey && isFoundResume(info)) return withResumeKey(info, expectedKey);
+    return withoutResumeBytes(info);
+  };
   const tab = await namedTab(tabId);
-  if (!tab) return { found: false };
+  if (!tab) return fallbackPinned();
   const topKey = resumeKey(tab.url);
+  if (expectedUrl !== undefined) {
+    if (!expectedKey) return fallbackPinned();
+    let verified = topKey === expectedKey;
+    if (!verified) {
+      let pages: string[] = [];
+      try { pages = await frameRegistry.pages(tab.id); } catch { pages = []; }
+      verified = pages.some(u => resumeKey(u) === expectedKey);
+    }
+    if (!verified) return fallbackPinned();
+  }
   if (topKey) {
     const info = await runResume({ type: "resumeInfo", url: tab.url }, native);
     if (isFoundResume(info)) return withResumeKey(info, topKey);
@@ -301,6 +323,27 @@ async function popupResumeInfo(tabId: number): Promise<unknown> {
   if (probe.kind === "several") return { found: false, several: true };
   if (probe.kind === "one") return withResumeKey(probe.info, probe.key);
   return { found: false };
+}
+
+/**
+ * When the popup or picker writes or deletes a top-frame resume for a verified tab,
+ * retire any single shadowed iframe-keyed binding so Fill cannot fall back to a stale file.
+ */
+async function retireShadowedFrameResume(
+  tabId: number,
+  writtenUrl: string,
+  nativeOp: (op: object) => Promise<unknown>,
+): Promise<void> {
+  const writeKey = resumeKey(writtenUrl);
+  if (!writeKey) return;
+  const tab = await namedTab(tabId);
+  if (!tab) return;
+  const topKey = resumeKey(tab.url);
+  if (!topKey || writeKey !== topKey) return;
+  const probe = await probeOtherFrames(tab.id, topKey);
+  if (probe.kind === "one") {
+    await runResume({ type: "resumeDelete", url: probe.url }, nativeOp).catch(() => undefined);
+  }
 }
 
 /** The popup's View. No key: the active tab, then its one embed. A key that is no longer on the tab opens nothing. */
@@ -1537,22 +1580,26 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The popup is in no tab and names the page in the message (Choose and Remove).
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      // A Fill's resumeGet carries the time the Fill has left: its legacy-key lookup and the tab's lookup below draw on the same budget.
+      // A Fill's resumeGet carries the time the Fill has left: its top-frame lookup and iframe fallback below draw on the same budget.
       const call = budgeted(native, msg.type === "resumeGet" ? msg.budgetMs : undefined);
       const nativeOp = (op: object): Promise<unknown> => call(op, JOB_CALL_MS);
+      // Subframe resumeGet matches popupResumeInfo precedence: check the top-frame key first, then fall back to the iframe key on a miss.
+      if (msg.type === "resumeGet" && ctx.kind === "subframe" && ctx.tabURL && resumeKey(ctx.tabURL) && resumeKey(ctx.tabURL) !== resumeKey(url)) {
+        const top = await runResume({ type: "resumeGet", url: ctx.tabURL }, nativeOp);
+        if (!isMissingResume(top)) return top;
+      }
       const r = await runResume({ ...msg, url }, nativeOp);
-      // A form in a frame has a URL of its own; the resume may be bound to the page around it (as for appliedSignal).
-      if (msg.type === "resumeGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && resumeKey(ctx.tabURL)) {
-        return runResume({ type: "resumeGet", url: ctx.tabURL }, nativeOp);
+      // On a top-frame put or delete from the popup or picker for a verified tab, retire any shadowed iframe-keyed binding.
+      if ((msg.type === "resumePut" || msg.type === "resumeDelete") && !isPageKind(ctx.kind) && ctx.tabId !== undefined && !isHostError(r) && replyRecord(r)) {
+        await retireShadowedFrameResume(ctx.tabId, url, nativeOp);
       }
       return r;
     }
     case "resumeInfo": {
-      // A tab id means the popup asked about that tab. The background reads the tab. The message's URL
-      // is not the page that is looked up, so a stale URL cannot show another job's file. With no tab
-      // id the popup still names the page, which is how the row worked before frames were recorded.
-      if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId);
-      return runResume({ type: "resumeInfo", url: msg.url }, native);
+      // A tab id means the popup or picker asked about that tab. For the popup, the background reads the tab directly.
+      // For an extensionTab picker, pass msg.url so popupResumeInfo verifies the tab still hosts that job before probing subframes.
+      if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId, ctx.kind === "extensionTab" ? msg.url : undefined);
+      return withoutResumeBytes(await runResume({ type: "resumeInfo", url: msg.url }, native));
     }
     case "resumePreview": {
       // A content script is its own frame. A key or tab id it sends is ignored, so it cannot name

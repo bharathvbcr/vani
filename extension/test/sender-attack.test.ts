@@ -406,12 +406,13 @@ describe("attack: regression against 4a53b96 for embed-URL frames", () => {
     await ask({ type: "appliedSignal", url: "https://x.example/job/1", tabId: 5 }, popup);
     expect(nativeSent.filter(m => m.op === "jobFind").map(m => m.url)).toEqual(["https://x.example/job/1"]);
   });
-  test("resumeGet from an embed subframe keys on the embed URL, falling back to the tab's page only when the embed has none", async () => {
+  test("resumeGet from an embed subframe checks the tab's top-frame key first, falling back to the embed URL on a miss", async () => {
     nativeReply = () => ({ ok: true, found: false });
     await ask({ type: "resumeGet" }, { tab: { id: 3, url: "https://acme.example/careers" }, frameId: 4, url: embed });
     const urls = nativeSent.map(m => JSON.stringify(m));
-    expect(urls.length).toBeGreaterThanOrEqual(1);
-    expect(urls[0]).toContain("12345");
+    expect(urls.length).toBe(2);
+    expect(urls[0]).toContain("https://acme.example/careers");
+    expect(urls[1]).toContain("12345");
   });
 });
 
