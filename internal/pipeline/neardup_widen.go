@@ -1068,6 +1068,18 @@ type agencyPartKey struct {
 type agencyPart struct {
 	buckets map[uint64][]int
 	wide    map[uint64]bool
+	// Bounded employer-identity fallback maps for evidenced reposts whose
+	// opening shingles were dropped as cross-employer template text.
+	byATS     map[atsBoard][]int
+	byCompany map[string][]int
+	companies []string
+	byReq     map[string][]int
+}
+
+func appendAgencyBucket[K comparable](m map[K][]int, key K, j int) {
+	if bs := m[key]; len(bs) < nearDupAgencyMaxBucket {
+		m[key] = append(bs, j)
+	}
 }
 
 // agencyIndex is a bounded, lazy text-first inverted index of rare 5-word
@@ -1130,6 +1142,12 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 		if len(fps) == 0 {
 			continue
 		}
+		atsBoards := employerATSBoards(b)
+		distinctiveCo := isDistinctiveEmployerName(b.company)
+		if stop != nil && stop() {
+			return false
+		}
+		reqs := agencyRequisitionIDs(b)
 		cs := pl.side.countries
 		if pl.side.nothing() {
 			cs = []string{""}
@@ -1161,6 +1179,31 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 				}
 				part.buckets[h] = append(bs, j)
 			}
+			if len(atsBoards) > 0 {
+				if part.byATS == nil {
+					part.byATS = map[atsBoard][]int{}
+				}
+				for _, ab := range atsBoards {
+					appendAgencyBucket(part.byATS, ab, j)
+				}
+			}
+			if distinctiveCo {
+				if part.byCompany == nil {
+					part.byCompany = map[string][]int{}
+				}
+				if _, exists := part.byCompany[b.company]; !exists {
+					part.companies = append(part.companies, b.company)
+				}
+				appendAgencyBucket(part.byCompany, b.company, j)
+			}
+			if len(reqs) > 0 {
+				if part.byReq == nil {
+					part.byReq = map[string][]int{}
+				}
+				for _, req := range reqs {
+					appendAgencyBucket(part.byReq, req, j)
+				}
+			}
 		}
 	}
 	for pk, part := range localParts {
@@ -1168,6 +1211,23 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 	}
 	ix.built[role] = true
 	return true
+}
+
+func (ix *agencyIndex) matchingParts(role string, pl *placeParse) []*agencyPart {
+	var countries []string
+	if pl.side.nothing() {
+		countries = []string{""}
+	} else {
+		countries = append(countries, pl.side.countries...)
+		countries = append(countries, "")
+	}
+	var parts []*agencyPart
+	for _, c := range countries {
+		if part := ix.parts[agencyPartKey{role: role, country: c}]; part != nil {
+			parts = append(parts, part)
+		}
+	}
+	return parts
 }
 
 // agencyMatches finds bounded employer candidates ranked before job-board
@@ -1194,19 +1254,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	if pl.side.unknownCountry {
 		return nil, true
 	}
-	var countries []string
-	if pl.side.nothing() {
-		countries = []string{""}
-	} else {
-		countries = append(countries, pl.side.countries...)
-		countries = append(countries, "")
-	}
-	var parts []*agencyPart
-	for _, c := range countries {
-		if part := ix.parts[agencyPartKey{role: a.role, country: c}]; part != nil {
-			parts = append(parts, part)
-		}
-	}
+	parts := ix.matchingParts(a.role, pl)
 	if len(parts) == 0 {
 		return nil, true
 	}
@@ -1271,6 +1319,142 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		}
 		list = append(evidenced, rest...)
 	}
+	if len(list) > nearDupAgencyMaxCandidates {
+		list = list[:nearDupAgencyMaxCandidates]
+	}
+	out = make([]dupMatch, len(list))
+	for k, ch := range list {
+		out[k] = dupMatch{j: ch.j}
+	}
+	return out, true
+}
+
+// agencyIdentityMatches is the bounded employer-identity fallback lookup used
+// when the single-employer shingle passes find no duplicate. It retrieves
+// employer candidates strictly via explicit employer-identifying signals:
+// ATS board tokens (byATS), non-generic requisition IDs (byReq), and
+// non-generic employer name mentions (byCompany). Staffing brand names alone
+// never produce candidates here. Same-company, related-company, skip, and
+// placeConflict candidates are filtered out before capping at
+// nearDupAgencyMaxCandidates. stop is checked before full-text extraction and
+// before every mentionsEmployerWords check; ok is false when stop ended it.
+func agencyIdentityMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, skip map[int]bool, ev *agencyEvidenceCheck, stop func() bool) (out []dupMatch, ok bool) {
+	if a.tier != tierJobBoard || a.role == "" {
+		return nil, true
+	}
+	pl := a.place()
+	if pl.side.unknownCountry {
+		return nil, true
+	}
+	parts := ix.matchingParts(a.role, pl)
+	if len(parts) == 0 {
+		return nil, true
+	}
+	if stop != nil && stop() {
+		return nil, false
+	}
+	if ev == nil {
+		ev = newAgencyEvidenceCheck(a)
+	}
+	var hits map[int]int
+	addBucket := func(bs []int) {
+		for _, j := range bs {
+			if j >= i || recs[j].rec.Key == a.rec.Key || skip[j] {
+				continue
+			}
+			if hits == nil {
+				hits = map[int]int{}
+			}
+			hits[j]++
+		}
+	}
+
+	hasATS, hasReq, hasCompany := false, false, false
+	for _, part := range parts {
+		if len(part.byATS) > 0 {
+			hasATS = true
+		}
+		if len(part.byReq) > 0 {
+			hasReq = true
+		}
+		if len(part.byCompany) > 0 {
+			hasCompany = true
+		}
+	}
+
+	if hasATS {
+		for _, ab := range ev.atsBoards() {
+			for _, part := range parts {
+				addBucket(part.byATS[ab])
+			}
+		}
+	}
+
+	if hasReq {
+		if stop != nil && stop() {
+			return nil, false
+		}
+		for _, req := range ev.reqIDs() {
+			for _, part := range parts {
+				addBucket(part.byReq[req])
+			}
+		}
+	}
+
+	if hasCompany {
+		if stop != nil && stop() {
+			return nil, false
+		}
+		titleWords, descWords := ev.words()
+		if len(titleWords) > 0 || len(descWords) > 0 {
+			var checked map[string]bool
+			for _, part := range parts {
+				for _, co := range part.companies {
+					if a.company != "" && (co == a.company || relatedCompany(a.company, co)) {
+						continue
+					}
+					matched, seen := checked[co]
+					if !seen {
+						if stop != nil && stop() {
+							return nil, false
+						}
+						matched = mentionsEmployerWords(titleWords, co) || mentionsEmployerWords(descWords, co)
+						if checked == nil {
+							checked = map[string]bool{}
+						}
+						checked[co] = matched
+					}
+					if matched {
+						addBucket(part.byCompany[co])
+					}
+				}
+			}
+		}
+	}
+
+	if len(hits) == 0 {
+		return nil, true
+	}
+	type candHit struct {
+		j, n int
+	}
+	list := make([]candHit, 0, len(hits))
+	for j, n := range hits {
+		b := recs[j]
+		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
+			continue
+		}
+		if placeFitOf(pl, b.place()) == placeConflict {
+			continue
+		}
+		list = append(list, candHit{j: j, n: n})
+	}
+	if len(list) == 0 {
+		return nil, true
+	}
+	slices.SortFunc(list, func(x, y candHit) int {
+		return cmp.Or(cmp.Compare(y.n, x.n), cmp.Compare(x.j, y.j))
+	})
 	if len(list) > nearDupAgencyMaxCandidates {
 		list = list[:nearDupAgencyMaxCandidates]
 	}
@@ -1389,32 +1573,38 @@ var genericEmployerNames = map[string]bool{
 	"worth": true, "write": true, "yield": true, "young": true, "zoom": true,
 }
 
+// isDistinctiveEmployerName reports whether empCompany (in looseCompany form)
+// is specific enough to serve as employer-mention evidence or a byCompany
+// fallback key, excluding empty, short, and all-generic employer names.
+func isDistinctiveEmployerName(empCompany string) bool {
+	if empCompany == "" {
+		return false
+	}
+	needle := strings.Fields(empCompany)
+	if len(needle) == 0 {
+		return false
+	}
+	if len(needle) == 1 {
+		return utf8.RuneCountInString(needle[0]) >= relatedPrefixRunes && !genericEmployerNames[needle[0]]
+	}
+	for _, w := range needle {
+		if utf8.RuneCountInString(w) >= relatedPrefixRunes && !genericEmployerNames[w] {
+			return true
+		}
+	}
+	return false
+}
+
 // mentionsEmployerWords reports whether empCompany (in looseCompany form)
 // appears as a contiguous word sequence in hay, guarded against short or
 // generic employer names so common words do not create false agency evidence.
 func mentionsEmployerWords(hay []string, empCompany string) bool {
-	if empCompany == "" || len(hay) == 0 {
+	if !isDistinctiveEmployerName(empCompany) || len(hay) == 0 {
 		return false
 	}
 	needle := strings.Fields(empCompany)
-	if len(needle) == 0 || len(needle) > len(hay) {
+	if len(needle) > len(hay) {
 		return false
-	}
-	if len(needle) == 1 {
-		if utf8.RuneCountInString(needle[0]) < relatedPrefixRunes || genericEmployerNames[needle[0]] {
-			return false
-		}
-	} else {
-		distinctive := false
-		for _, w := range needle {
-			if utf8.RuneCountInString(w) >= relatedPrefixRunes && !genericEmployerNames[w] {
-				distinctive = true
-				break
-			}
-		}
-		if !distinctive {
-			return false
-		}
 	}
 	first := needle[0]
 	limit := len(hay) - len(needle)
@@ -1460,6 +1650,35 @@ func newAgencyEvidenceCheck(a *dupRec) *agencyEvidenceCheck {
 	return &agencyEvidenceCheck{a: a}
 }
 
+func (e *agencyEvidenceCheck) atsBoards() []atsBoard {
+	if !e.boardReady {
+		for _, raw := range []string{e.a.rec.Posting.ApplyURL, e.a.rec.Posting.URL} {
+			if ab, ok := atsBoardFromURL(raw); ok && !slices.Contains(e.boards, ab) {
+				e.boards = append(e.boards, ab)
+			}
+		}
+		e.boardReady = true
+	}
+	return e.boards
+}
+
+func (e *agencyEvidenceCheck) words() ([]string, []string) {
+	if !e.wordsReady {
+		e.titleWords = textsim.Words(e.a.rec.Posting.Title, maxLooseTitleBytes)
+		e.descWords = textsim.Words(e.a.sourceDesc(), NearDupFullTextMaxBytes)
+		e.wordsReady = true
+	}
+	return e.titleWords, e.descWords
+}
+
+func (e *agencyEvidenceCheck) reqIDs() []string {
+	if !e.reqsReady {
+		e.reqs = agencyRequisitionIDs(e.a)
+		e.reqsReady = true
+	}
+	return e.reqs
+}
+
 func (e *agencyEvidenceCheck) matches(b *dupRec) bool {
 	if !e.staffReady {
 		e.staffing = isStaffingCompany(e.a.company)
@@ -1471,45 +1690,44 @@ func (e *agencyEvidenceCheck) matches(b *dupRec) bool {
 	if e.matchesEmployerATS(b) {
 		return true
 	}
-	if !e.wordsReady {
-		e.titleWords = textsim.Words(e.a.rec.Posting.Title, maxLooseTitleBytes)
-		e.descWords = textsim.Words(e.a.sourceDesc(), NearDupFullTextMaxBytes)
-		e.wordsReady = true
-	}
-	if mentionsEmployerWords(e.titleWords, b.company) || mentionsEmployerWords(e.descWords, b.company) {
+	titleWords, descWords := e.words()
+	if mentionsEmployerWords(titleWords, b.company) || mentionsEmployerWords(descWords, b.company) {
 		return true
 	}
-	if !e.reqsReady {
-		e.reqs = agencyRequisitionIDs(e.a)
-		e.reqsReady = true
-	}
-	if len(e.reqs) > 0 && sharesRequisition(e.reqs, agencyRequisitionIDs(b)) {
+	reqs := e.reqIDs()
+	if len(reqs) > 0 && sharesRequisition(reqs, agencyRequisitionIDs(b)) {
 		return true
 	}
 	return false
 }
 
 func (e *agencyEvidenceCheck) matchesEmployerATS(b *dupRec) bool {
-	if !e.boardReady {
-		for _, raw := range []string{e.a.rec.Posting.ApplyURL, e.a.rec.Posting.URL} {
-			if ab, ok := atsBoardFromURL(raw); ok && !slices.Contains(e.boards, ab) {
-				e.boards = append(e.boards, ab)
-			}
-		}
-		e.boardReady = true
-	}
-	if len(e.boards) == 0 {
+	boards := e.atsBoards()
+	if len(boards) == 0 {
 		return false
 	}
-	if ab, ok := atsBoardFromKey(b.rec.Key); ok && slices.Contains(e.boards, ab) {
+	if ab, ok := atsBoardFromKey(b.rec.Key); ok && slices.Contains(boards, ab) {
 		return true
 	}
 	for _, raw := range []string{b.rec.Posting.ApplyURL, b.rec.Posting.URL} {
-		if ab, ok := atsBoardFromURL(raw); ok && slices.Contains(e.boards, ab) {
+		if ab, ok := atsBoardFromURL(raw); ok && slices.Contains(boards, ab) {
 			return true
 		}
 	}
 	return false
+}
+
+func employerATSBoards(b *dupRec) []atsBoard {
+	var out []atsBoard
+	if ab, ok := atsBoardFromKey(b.rec.Key); ok {
+		out = append(out, ab)
+	}
+	for _, raw := range []string{b.rec.Posting.ApplyURL, b.rec.Posting.URL} {
+		if ab, ok := atsBoardFromURL(raw); ok && !slices.Contains(out, ab) {
+			out = append(out, ab)
+		}
+	}
+	return out
 }
 
 func atsBoardFromKey(k posting.Key) (atsBoard, bool) {

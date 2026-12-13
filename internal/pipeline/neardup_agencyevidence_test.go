@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -199,5 +200,178 @@ func TestAgencyMatchesEvidencePassStopsAtTheDeadline(t *testing.T) {
 	got, ok = agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, prefer, func() bool { return false })
 	if !ok || len(got) != nearDupAgencyMaxCandidates || calls <= nearDupAgencyMaxCandidates {
 		t.Fatalf("no deadline: %d candidates, ok %v, prefer %d times; want the cap %d, true, more than the cap", len(got), ok, calls, nearDupAgencyMaxCandidates)
+	}
+}
+
+// End-to-end AnnotateNearDuplicates fallback tests: when 2 or 20 distinct
+// employers share identical opening 4 KiB text in one (role, country)
+// partition, single-employer shingles are dropped from agencyPart.buckets, and
+// agencyIdentityMatches recovers evidenced reposts via ATS board token,
+// employer company mention, or requisition ID while leaving unverified
+// staffing-brand-only reposts open.
+func TestNearDupAgencyIdentityFallbackEndToEnd(t *testing.T) {
+	const title = "Senior Software Engineer"
+	sharedOpening := words("sharedtemplate", 420) // > 4 KiB opening boilerplate
+
+	for _, others := range []int{2, 20} {
+		t.Run(fmt.Sprintf("others=%d", others), func(t *testing.T) {
+			seedShared := func(t *testing.T, l ledger.Ledger, targetKey posting.Key, targetCo, targetDesc string) posting.Key {
+				t.Helper()
+				for i := range others {
+					k, err := posting.GreenhouseKey(fmt.Sprintf("otherco%d", i), "1")
+					if err != nil {
+						t.Fatal(err)
+					}
+					ndPut(t, l, k, fmt.Sprintf("OtherCo%d", i), title, "Austin, TX", sharedOpening, t0.Add(time.Duration(i)*time.Second), posting.Digested)
+				}
+				return ndPut(t, l, targetKey, targetCo, title, "Austin, TX", targetDesc, t0.Add(time.Duration(others+1)*time.Second), posting.Digested)
+			}
+
+			t.Run("ATS board fallback folds evidenced repost", func(t *testing.T) {
+				l := openLedger(t)
+				empK, err := posting.GreenhouseKey("acmecorp", "77")
+				if err != nil {
+					t.Fatal(err)
+				}
+				own := seedShared(t, l, empK, "AcmeCorp", sharedOpening)
+
+				copyK := boardKey(t, "dc", "ats-1")
+				p := posting.Posting{
+					Key:         copyK,
+					ATS:         copyK.ATS(),
+					Company:     "Apex Staffing Partners",
+					Title:       title,
+					Location:    "Austin, TX",
+					Description: sharedOpening,
+					ApplyURL:    "https://boards.greenhouse.io/acmecorp/jobs/77?utm_source=dice",
+				}
+				if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Live, Posting: &p}); err != nil {
+					t.Fatal(err)
+				}
+				if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Digested, Reason: "test"}); err != nil {
+					t.Fatal(err)
+				}
+
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+					t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+				}
+				wantDuplicate(t, l, copyK, own)
+				r := rec(t, l, copyK)
+				if r.Annotations[AnnDupMethod] != DupMethodBoardTextFit || !strings.Contains(r.Annotations[AnnDupWidened], "agency") {
+					t.Fatalf("annotations %v, want method=%q widened containing agency", r.Annotations, DupMethodBoardTextFit)
+				}
+				rerunWritesNothing(t, l, NearDupOptions{})
+			})
+
+			t.Run("employer mention fallback folds evidenced repost", func(t *testing.T) {
+				l := openLedger(t)
+				empK, err := posting.GreenhouseKey("zephyrlabs", "88")
+				if err != nil {
+					t.Fatal(err)
+				}
+				own := seedShared(t, l, empK, "Zephyr Labs", sharedOpening)
+				copyK := ndPut(t, l, boardKey(t, "dc", "mention-1"), "Apex Staffing Partners", title, "Austin, TX", "Hiring for Zephyr Labs. "+sharedOpening, t1, posting.Digested)
+
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+					t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+				}
+				wantDuplicate(t, l, copyK, own)
+				rerunWritesNothing(t, l, NearDupOptions{})
+			})
+
+			t.Run("requisition ID fallback folds evidenced repost", func(t *testing.T) {
+				l := openLedger(t)
+				empK, err := posting.WorkdayKey("nimbusio", "external", "JR-61234")
+				if err != nil {
+					t.Fatal(err)
+				}
+				own := seedShared(t, l, empK, "NimbusIO", sharedOpening)
+				copyK := ndPut(t, l, boardKey(t, "dc", "req-1"), "Apex Staffing Partners", title, "Austin, TX", "Requisition ID: JR-61234. "+sharedOpening, t1, posting.Digested)
+
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 1 || rep.AgencyFolds != 1 {
+					t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1", rep)
+				}
+				wantDuplicate(t, l, copyK, own)
+				rerunWritesNothing(t, l, NearDupOptions{})
+			})
+
+			t.Run("wrapped repost beyond 4 KiB folds via fallback and agencyContainment", func(t *testing.T) {
+				l := openLedger(t)
+				empK, err := posting.GreenhouseKey("acmecorp", "99")
+				if err != nil {
+					t.Fatal(err)
+				}
+				empDesc := words("sharedshort", 120)
+				for i := range others {
+					k, err := posting.GreenhouseKey(fmt.Sprintf("otherwrap%d", i), "1")
+					if err != nil {
+						t.Fatal(err)
+					}
+					ndPut(t, l, k, fmt.Sprintf("OtherWrap%d", i), title, "Austin, TX", empDesc, t0.Add(time.Duration(i)*time.Second), posting.Digested)
+				}
+				own := ndPut(t, l, empK, "AcmeCorp", title, "Austin, TX", empDesc, t0.Add(time.Duration(others+1)*time.Second), posting.Digested)
+
+				wrapper := words("agencywrapper", 420) // > 4 KiB
+				copyK := ndPut(t, l, boardKey(t, "dc", "wrap-1"), "Apex Staffing Partners", title, "Austin, TX", wrapper+"Client AcmeCorp is hiring. "+empDesc, t1, posting.Digested)
+
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 1 || rep.AgencyFolds != 1 || rep.TextWidened != 1 {
+					t.Fatalf("report %+v, want Duplicates=1 AgencyFolds=1 TextWidened=1", rep)
+				}
+				wantDuplicate(t, l, copyK, own)
+				rerunWritesNothing(t, l, NearDupOptions{})
+			})
+
+			t.Run("unverified staffing-only repost stays open", func(t *testing.T) {
+				l := openLedger(t)
+				empK, err := posting.GreenhouseKey("acmecorp", "100")
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedShared(t, l, empK, "AcmeCorp", sharedOpening)
+				copyK := ndPut(t, l, boardKey(t, "dc", "unverified-1"), "Apex Staffing Partners", title, "Austin, TX", sharedOpening, t1, posting.Digested)
+
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+					t.Fatalf("unverified staffing repost folded unexpectedly: %+v", rep)
+				}
+				wantStatus(t, l, copyK, posting.Digested)
+				rerunWritesNothing(t, l, NearDupOptions{})
+			})
+
+			t.Run("evidenced fallback still enforces text overlap and place gates", func(t *testing.T) {
+				l := openLedger(t)
+				empK, err := posting.GreenhouseKey("acmecorp", "101")
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedShared(t, l, empK, "AcmeCorp", sharedOpening)
+				// Same ATS ApplyURL, but completely different description text.
+				copyK := boardKey(t, "dc", "low-overlap")
+				p := posting.Posting{
+					Key:         copyK,
+					ATS:         copyK.ATS(),
+					Company:     "Apex Staffing Partners",
+					Title:       title,
+					Location:    "Austin, TX",
+					Description: words("completelydifferent", 120),
+					ApplyURL:    "https://boards.greenhouse.io/acmecorp/jobs/101",
+				}
+				if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Live, Posting: &p}); err != nil {
+					t.Fatal(err)
+				}
+				if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Digested, Reason: "test"}); err != nil {
+					t.Fatal(err)
+				}
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+					t.Fatalf("low-overlap fallback candidate folded unexpectedly: %+v", rep)
+				}
+				wantStatus(t, l, copyK, posting.Digested)
+			})
+		})
 	}
 }

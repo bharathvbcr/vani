@@ -1468,7 +1468,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			d.cut = true
 			return false
 		}
-		if !scoreAgency(cands, canRetry) {
+		if !scoreAgency(cands, true) {
 			return false
 		}
 		// If the board posting wraps an employer posting past the 4 KiB window
@@ -1477,6 +1477,20 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		// out before the candidate cap, so they cannot crowd out new ones.
 		if !haveDup && canRetry {
 			cands, ok := agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, tried, ev.matches, stop)
+			if !ok {
+				d.cut = true
+				return false
+			}
+			if !scoreAgency(cands, true) {
+				return false
+			}
+		}
+		// Employer-identity fallback: when single-employer shingle passes find
+		// no duplicate (e.g. shared cross-employer opening text dropped from
+		// part.buckets), probe the bounded ATS-board, requisition-ID, and
+		// employer-mention maps before running the same text and place gates.
+		if !haveDup {
+			cands, ok := agencyIdentityMatches(a, i, d.recs, d.agencyIndex, tried, ev, stop)
 			if !ok {
 				d.cut = true
 				return false

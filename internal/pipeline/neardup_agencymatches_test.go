@@ -8,6 +8,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/textsim"
 )
 
 // agencyMatches leaves out same- and related-company employers and every
@@ -117,5 +118,219 @@ func TestAgencyMatchesFiltersPlaceConflictBeforeTheCap(t *testing.T) {
 	got, _ := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, nil, nil)
 	if len(got) != 1 || got[0].j != empJ {
 		t.Fatalf("agencyMatches with %d placeConflict distractors = %v, want only [%d]", distractors, got, empJ)
+	}
+}
+
+// agencyIdentityMatches returns zero candidates when a staffing repost carries
+// only a staffing brand name (no ATS URL, employer mention, or requisition ID),
+// even when many employers share the same opening text.
+func TestAgencyIdentityMatchesStaffingBrandOnlyReturnsZero(t *testing.T) {
+	const title = "Senior Software Engineer"
+	shared := words("sharedopen", 120)
+	var recs []*dupRec
+	for i := range 20 {
+		k, err := posting.GreenhouseKey(fmt.Sprintf("employer%d", i), "1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, &dupRec{
+			rec:     ledger.Record{Key: k, Posting: posting.Posting{Company: fmt.Sprintf("Employer%d", i), Title: title, Location: "Austin, TX", Description: shared}},
+			company: looseCompany(fmt.Sprintf("Employer%d", i)),
+			role:    roleTitle(title),
+			tier:    tierOf(k),
+		})
+	}
+	boardK := boardKey(t, "dc", "staffing-only")
+	recs = append(recs, &dupRec{
+		rec:     ledger.Record{Key: boardK, Posting: posting.Posting{Company: "Apex Staffing Partners", Title: title, Location: "Austin, TX", Description: shared}},
+		company: looseCompany("Apex Staffing Partners"),
+		role:    roleTitle(title),
+		tier:    tierOf(boardK),
+		subj:    subjDigestedBoard,
+	})
+	bi := len(recs) - 1
+	a := recs[bi]
+
+	ix := newAgencyIndex(recs)
+	if !ix.ensureRole(a.role, recs, nil) {
+		t.Fatal("ensureRole stopped without a stop func")
+	}
+	// Single-employer shingle buckets must have dropped all cross-employer shingles.
+	if got, ok := agencyMatches(a, bi, recs, ix, textsim.DefaultMaxBytes, nil, nil, nil); !ok || len(got) != 0 {
+		t.Fatalf("agencyMatches = %v, ok %v; want empty, true", got, ok)
+	}
+	// Identity fallback must also return zero candidates without explicit employer evidence.
+	if got, ok := agencyIdentityMatches(a, bi, recs, ix, nil, nil, nil); !ok || len(got) != 0 {
+		t.Fatalf("agencyIdentityMatches for staffing-only repost = %v, ok %v; want nil, true", got, ok)
+	}
+}
+
+// agencyIdentityMatches excludes same-company, related-company, skip, and
+// placeConflict candidates before the nearDupAgencyMaxCandidates cap, and
+// ensureRole caps each fallback bucket at nearDupAgencyMaxBucket.
+func TestAgencyIdentityMatchesFiltersAndCaps(t *testing.T) {
+	const title = "Senior Software Engineer"
+	shared := words("sharedopen", 120)
+	mk := func(k posting.Key, co, loc, desc string) *dupRec {
+		return &dupRec{
+			rec:     ledger.Record{Key: k, Posting: posting.Posting{Company: co, Title: title, Location: loc, Description: desc}},
+			company: looseCompany(co),
+			role:    roleTitle(title),
+			tier:    tierOf(k),
+		}
+	}
+
+	var recs []*dupRec
+	// Place-conflict employers with the same requisition ID as the board posting.
+	const conflicts = nearDupAgencyMaxCandidates + 4
+	for i := range conflicts {
+		k, err := posting.GreenhouseKey(fmt.Sprintf("conflict%d", i), fmt.Sprint(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, mk(k, fmt.Sprintf("ConflictCo%d", i), "Seattle, WA", "Requisition ID: JR-99100. "+shared))
+	}
+	// Same-company and related-company employers mentioning the same ATS board.
+	sameK, err := posting.GreenhouseKey("targetboard", "same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs = append(recs, mk(sameK, "Apex Staffing Partners", "Austin, TX", shared))
+	sameJ := len(recs) - 1
+
+	// Skipped employer on the same ATS board.
+	skipK, err := posting.GreenhouseKey("targetboard", "skip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs = append(recs, mk(skipK, "TargetCorp", "Austin, TX", shared))
+	skipJ := len(recs) - 1
+
+	// Eligible employer twin on the same ATS board.
+	empK, err := posting.GreenhouseKey("targetboard", "twin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs = append(recs, mk(empK, "TargetCorp", "Austin, TX", shared))
+	empJ := len(recs) - 1
+
+	boardK := boardKey(t, "dc", "1")
+	board := mk(boardK, "Apex Staffing Partners", "Austin, TX", "Requisition ID: JR-99100. "+shared)
+	board.rec.Posting.ApplyURL = "https://boards.greenhouse.io/targetboard/jobs/twin"
+	board.subj = subjDigestedBoard
+	recs = append(recs, board)
+	bi := len(recs) - 1
+
+	ix := newAgencyIndex(recs)
+	if !ix.ensureRole(board.role, recs, nil) {
+		t.Fatal("ensureRole stopped without a stop func")
+	}
+
+	// Verify byReq bucket was capped at nearDupAgencyMaxBucket.
+	parts := ix.matchingParts(board.role, board.place())
+	if len(parts) == 0 {
+		t.Fatal("missing partition for board role/country")
+	}
+	part := parts[0]
+	if got := len(part.byReq["jr99100"]); got != nearDupAgencyMaxBucket {
+		t.Fatalf("len(part.byReq[jr99100]) = %d, want cap %d", got, nearDupAgencyMaxBucket)
+	}
+
+	got, ok := agencyIdentityMatches(board, bi, recs, ix, map[int]bool{skipJ: true}, nil, nil)
+	if !ok {
+		t.Fatal("agencyIdentityMatches stopped without a stop func")
+	}
+	if len(got) != 1 || got[0].j != empJ {
+		t.Fatalf("agencyIdentityMatches = %v, want only [%d] (sameJ=%d, skipJ=%d)", got, empJ, sameJ, skipJ)
+	}
+}
+
+// Generic company names and generic requisition IDs are excluded from the
+// fallback maps in ensureRole.
+func TestAgencyIdentityIndexExcludesGenericNamesAndReqIDs(t *testing.T) {
+	const title = "Senior Software Engineer"
+	shared := words("sharedopen", 120)
+	mk := func(k posting.Key, co, desc string) *dupRec {
+		return &dupRec{
+			rec:     ledger.Record{Key: k, Posting: posting.Posting{Company: co, Title: title, Location: "Austin, TX", Description: desc}},
+			company: looseCompany(co),
+			role:    roleTitle(title),
+			tier:    tierOf(k),
+		}
+	}
+	recs := []*dupRec{
+		mk(boardKey(t, "gh", "1"), "Core", "Requisition ID: 2026. "+shared),
+		mk(boardKey(t, "gh", "2"), "Go", "Requisition ID: 9999. "+shared),
+		mk(boardKey(t, "gh", "3"), "Global Services", "Requisition ID: 123. "+shared),
+		mk(boardKey(t, "dc", "1"), "Jobs Hub", "Core Go Global Services Requisition ID: 2026 9999 123. "+shared),
+	}
+	bi := len(recs) - 1
+	recs[bi].subj = subjDigestedBoard
+	ix := newAgencyIndex(recs)
+	if !ix.ensureRole(recs[bi].role, recs, nil) {
+		t.Fatal("ensureRole stopped without a stop func")
+	}
+	parts := ix.matchingParts(recs[bi].role, recs[bi].place())
+	if len(parts) == 0 {
+		t.Fatal("missing partition for board role/country")
+	}
+	part := parts[0]
+	if len(part.byCompany) != 0 {
+		t.Fatalf("generic company names entered byCompany: %v", part.byCompany)
+	}
+	if len(part.byReq) != 0 {
+		t.Fatalf("generic req IDs entered byReq: %v", part.byReq)
+	}
+	if got, ok := agencyIdentityMatches(recs[bi], bi, recs, ix, nil, nil, nil); !ok || len(got) != 0 {
+		t.Fatalf("agencyIdentityMatches with only generic names/reqs = %v, ok %v; want nil, true", got, ok)
+	}
+}
+
+// When stop fires during ensureRole or agencyIdentityMatches, building aborts
+// without caching partial partition state and lookup returns ok=false promptly.
+func TestAgencyIdentityStopAbortsWithoutPartialCache(t *testing.T) {
+	const title = "Senior Software Engineer"
+	shared := words("sharedopen", 120)
+	var recs []*dupRec
+	for i := range 10 {
+		co := fmt.Sprintf("DistinctCo%d", i)
+		recs = append(recs, &dupRec{
+			rec:     ledger.Record{Key: boardKey(t, "gh", fmt.Sprint(i)), Posting: posting.Posting{Company: co, Title: title, Location: "Austin, TX", Description: shared}},
+			company: looseCompany(co),
+			role:    roleTitle(title),
+			tier:    tierEmployer,
+		})
+	}
+	board := &dupRec{
+		rec:     ledger.Record{Key: boardKey(t, "dc", "1"), Posting: posting.Posting{Company: "Apex Staffing Partners", Title: title, Location: "Austin, TX", Description: "Client DistinctCo9. " + shared}},
+		company: looseCompany("Apex Staffing Partners"),
+		role:    roleTitle(title),
+		tier:    tierJobBoard,
+		subj:    subjDigestedBoard,
+	}
+	recs = append(recs, board)
+	bi := len(recs) - 1
+
+	// 1. Stop during ensureRole (after first employer's outer check, before its req scan).
+	ix := newAgencyIndex(recs)
+	checks := 0
+	if ix.ensureRole(board.role, recs, func() bool { checks++; return checks >= 2 }) {
+		t.Fatal("ensureRole succeeded despite stop firing before agencyRequisitionIDs")
+	}
+	if ix.built[board.role] || len(ix.parts) != 0 {
+		t.Fatalf("partial partition state cached after ensureRole abort: built=%v parts=%d", ix.built[board.role], len(ix.parts))
+	}
+
+	// Build cleanly, then verify stop during agencyIdentityMatches company scan.
+	if !ix.ensureRole(board.role, recs, nil) {
+		t.Fatal("ensureRole failed without stop")
+	}
+	asked := 0
+	got, ok := agencyIdentityMatches(board, bi, recs, ix, nil, nil, func() bool { asked++; return asked > 3 })
+	if ok || got != nil {
+		t.Fatalf("agencyIdentityMatches past stop = %v, ok %v; want nil, false", got, ok)
+	}
+	if asked != 4 {
+		t.Fatalf("stop asked %d times, want 4 (aborted promptly mid-scan)", asked)
 	}
 }
