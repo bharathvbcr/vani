@@ -2,17 +2,28 @@ import ApplicationServices
 import XCTest
 import VaniApplyKit
 
-/// AX tree regression checks over the Jobs tab driven in `JobsTabHost`:
-/// verifies that icon-only buttons, active filter chips, overflow menus, selection
-/// traits, Apply Kit step containers, and Insights chart controls expose clear AX
-/// labels, traits, and separate interactive children.
+/// AX tree regression checks over the Jobs tab (`JobsTabHost`) and Resume Studio
+/// (`ResumeStudioHost`): verifies that icon-only buttons, active filter chips, overflow
+/// menus, selection traits, Apply Kit step containers, Insights chart controls, Resume
+/// Studio override/redraft fields, disclosure toggles, and bound reorder controls expose
+/// clear AX labels, values, enabled states, and traits.
 final class AccessibilityRegressionTests: XCTestCase {
     private var session: JobsTabSession?
+    private var studioSession: ResumeStudioSession?
 
     override func tearDown() {
         session?.close()
         session = nil
+        studioSession?.close()
+        studioSession = nil
         super.tearDown()
+    }
+
+    private func startStudio() throws -> ResumeStudioSession {
+        let s = try ResumeStudioSession(fixture: ResumeStudioFixture(self))
+        studioSession = s
+        try s.waitForState("Resume Studio loaded") { $0.loaded && $0.shownVersion == 3 }
+        return s
     }
 
     private func start() throws -> JobsTabSession {
@@ -148,5 +159,154 @@ final class AccessibilityRegressionTests: XCTestCase {
         }
         try s.press(scatterPoint, "Platform Engineer scatter point")
         try s.waitForState("selection fx:alpha:1") { $0.selection == "fx:alpha:1" }
+    }
+
+    // MARK: Resume Studio
+
+    func testResumeStudioButtonsAndTextInputsHaveNonEmptyLabelsIncludingOverridesAndRedraft() throws {
+        let s = try startStudio()
+
+        // projA has an existing title override, so its override fields are expanded on load.
+        // Verify all 5 override fields expose their visible labels as accessibleName.
+        for field in ResumeOverrideField.allCases {
+            let input = try s.element("override field \(field.rawValue) for projA") {
+                ($0.role == kAXTextFieldRole || $0.role == kAXTextAreaRole)
+                    && $0.identifier == "studio.override.projA.\(field.rawValue)"
+            }
+            XCTAssertEqual(
+                input.accessibleName,
+                field.label,
+                "override field \(field.rawValue) must expose its visible label"
+            )
+        }
+
+        let unlabeledButtons = s.unlabeledButtons()
+        XCTAssertTrue(
+            unlabeledButtons.isEmpty,
+            "found unlabeled buttons in Resume Studio: \(unlabeledButtons.map { "\($0.role) id=\($0.identifier) help=\($0.help)" })"
+        )
+
+        let unlabeledInputs = s.unlabeledTextInputs()
+        XCTAssertTrue(
+            unlabeledInputs.isEmpty,
+            "found unlabeled text inputs in Resume Studio: \(unlabeledInputs.map { "\($0.role) id=\($0.identifier) placeholder=\($0.placeholder)" })"
+        )
+
+        // Open the Redraft sheet and verify RedraftFormView exposes zero unlabeled controls
+        // and that the instruction field exposes its visible label rather than only its prompt.
+        try s.openRedraft()
+        try s.waitForState("Redraft sheet open") { $0.isRedraftOpen }
+
+        let instructionField = try s.element("redraft instruction field") {
+            ($0.role == kAXTextFieldRole || $0.role == kAXTextAreaRole)
+                && $0.identifier == "redraft.instruction"
+        }
+        XCTAssertEqual(instructionField.accessibleName, "Instruction (optional)")
+
+        let redraftUnlabeledButtons = s.unlabeledButtons()
+        XCTAssertTrue(
+            redraftUnlabeledButtons.isEmpty,
+            "found unlabeled buttons with Redraft open: \(redraftUnlabeledButtons.map { "\($0.role) id=\($0.identifier) help=\($0.help)" })"
+        )
+
+        let redraftUnlabeledInputs = s.unlabeledTextInputs()
+        XCTAssertTrue(
+            redraftUnlabeledInputs.isEmpty,
+            "found unlabeled text inputs with Redraft open: \(redraftUnlabeledInputs.map { "\($0.role) id=\($0.identifier) placeholder=\($0.placeholder)" })"
+        )
+
+        try s.closeRedraft()
+    }
+
+    func testResumeStudioOverrideDisclosureButtonTransitionsExpandedAndCollapsedState() throws {
+        let s = try startStudio()
+
+        // job1 starts with no overrides, so its disclosure button is initially Collapsed.
+        let collapsedToggle = try s.element("collapsed override toggle for job1") {
+            $0.role == kAXButtonRole && $0.identifier == "studio.overrides.job1"
+        }
+        XCTAssertEqual(collapsedToggle.value, "Collapsed")
+        XCTAssertFalse(collapsedToggle.isSelected, "collapsed override disclosure must not report selected trait")
+
+        // Expanding reveals job1's override fields and updates value + selection trait.
+        try s.press(collapsedToggle, "Override ML Engineer fields")
+        let expandedToggle = try s.element("expanded override toggle for job1") {
+            $0.role == kAXButtonRole
+                && $0.identifier == "studio.overrides.job1"
+                && $0.value == "Expanded"
+        }
+        XCTAssertTrue(expandedToggle.isSelected, "expanded override disclosure must report selected trait")
+
+        let stackField = try s.element("job1 stack override field") {
+            ($0.role == kAXTextFieldRole || $0.role == kAXTextAreaRole)
+                && $0.identifier == "studio.override.job1.stack"
+        }
+        XCTAssertEqual(stackField.accessibleName, ResumeOverrideField.stack.label)
+
+        // Pressing again collapses it back to Collapsed.
+        try s.press(expandedToggle, "Override ML Engineer fields")
+        let recollapsedToggle = try s.element("recollapsed override toggle for job1") {
+            $0.role == kAXButtonRole
+                && $0.identifier == "studio.overrides.job1"
+                && $0.value == "Collapsed"
+        }
+        XCTAssertFalse(recollapsedToggle.isSelected, "recollapsed override disclosure must clear selected trait")
+    }
+
+    func testResumeStudioReorderButtonsDisableAtSectionAndEntryBounds() throws {
+        let s = try startStudio()
+
+        // Reorderable sections are ["Projects", "Open Source"]:
+        // Projects is first -> up disabled, down enabled.
+        // Open Source is last -> up enabled, down disabled.
+        let projectsUp = try s.element("Move Projects section up") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move Projects section up"
+        }
+        let projectsDown = try s.element("Move Projects section down") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move Projects section down"
+        }
+        XCTAssertFalse(projectsUp.isEnabled, "first reorderable section must disable Move up")
+        XCTAssertTrue(projectsDown.isEnabled, "first reorderable section must enable Move down")
+
+        let openSourceUp = try s.element("Move Open Source section up") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move Open Source section up"
+        }
+        let openSourceDown = try s.element("Move Open Source section down") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move Open Source section down"
+        }
+        XCTAssertTrue(openSourceUp.isEnabled, "last reorderable section must enable Move up")
+        XCTAssertFalse(openSourceDown.isEnabled, "last reorderable section must disable Move down")
+
+        // Experience has a single entry (job1 / "ML Engineer") -> both up and down disabled.
+        let singleEntryUp = try s.element("Move ML Engineer up") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move ML Engineer up"
+        }
+        let singleEntryDown = try s.element("Move ML Engineer down") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move ML Engineer down"
+        }
+        XCTAssertFalse(singleEntryUp.isEnabled, "single entry must disable Move up")
+        XCTAssertFalse(singleEntryDown.isEnabled, "single entry must disable Move down")
+
+        // Add projB to Projects so Projects has ["projA" ("Compiler"), "projB" ("Project B")].
+        try s.addEntry("projB", to: "Projects")
+        try s.waitForState("projB added to Projects") { $0.entries["Projects"] == ["projA", "projB"] }
+
+        let firstEntryUp = try s.element("Move Compiler up") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move Compiler up"
+        }
+        let firstEntryDown = try s.element("Move Compiler down") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move Compiler down"
+        }
+        XCTAssertFalse(firstEntryUp.isEnabled, "first entry in section must disable Move up")
+        XCTAssertTrue(firstEntryDown.isEnabled, "first entry in two-entry section must enable Move down")
+
+        let lastEntryUp = try s.element("Move Project B up") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move Project B up"
+        }
+        let lastEntryDown = try s.element("Move Project B down") {
+            $0.role == kAXButtonRole && $0.accessibleName == "Move Project B down"
+        }
+        XCTAssertTrue(lastEntryUp.isEnabled, "last entry in two-entry section must enable Move up")
+        XCTAssertFalse(lastEntryDown.isEnabled, "last entry in section must disable Move down")
     }
 }

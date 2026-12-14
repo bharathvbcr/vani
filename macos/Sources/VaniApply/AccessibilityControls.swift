@@ -123,3 +123,170 @@ extension View {
             .accessibilityRemoveTraits(isSelected ? [] : .isSelected)
     }
 }
+
+/// A text field paired with a visible label that always attaches `.accessibilityLabel(label)`
+/// so VoiceOver announces the field's purpose instead of an empty string or placeholder text.
+struct AccessibleLabeledField<TrailingLabel: View>: View {
+    enum Axis {
+        case horizontal(labelWidth: CGFloat? = nil)
+        case vertical
+    }
+
+    let label: String
+    let prompt: String?
+    @Binding var text: String
+    let axis: Axis
+    let fieldIdentifier: String?
+    let trailingLabel: TrailingLabel
+
+    init(
+        _ label: String,
+        prompt: String? = nil,
+        text: Binding<String>,
+        axis: Axis = .vertical,
+        fieldIdentifier: String? = nil,
+        @ViewBuilder trailingLabel: () -> TrailingLabel
+    ) {
+        precondition(!label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "AccessibleLabeledField requires a non-empty label")
+        self.label = label
+        self.prompt = prompt
+        self._text = text
+        self.axis = axis
+        self.fieldIdentifier = fieldIdentifier
+        self.trailingLabel = trailingLabel()
+    }
+
+    var body: some View {
+        switch axis {
+        case let .horizontal(labelWidth):
+            HStack {
+                Text(verbatim: label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: labelWidth, alignment: .leading)
+                field
+            }
+        case .vertical:
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(verbatim: label)
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    trailingLabel
+                }
+                field
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var field: some View {
+        let promptText = prompt.flatMap { $0.isEmpty ? nil : Text(verbatim: $0) }
+        let input = TextField(label, text: $text, prompt: promptText)
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .accessibilityLabel(label)
+        if let fieldIdentifier {
+            input.accessibilityIdentifier(fieldIdentifier)
+        } else {
+            input
+        }
+    }
+}
+
+extension AccessibleLabeledField where TrailingLabel == EmptyView {
+    init(
+        _ label: String,
+        prompt: String? = nil,
+        text: Binding<String>,
+        axis: Axis = .vertical,
+        fieldIdentifier: String? = nil
+    ) {
+        self.init(label, prompt: prompt, text: text, axis: axis, fieldIdentifier: fieldIdentifier) {
+            EmptyView()
+        }
+    }
+}
+
+/// An icon-only disclosure toggle that wraps `AccessibleIconButton` and exposes its
+/// expanded or collapsed state to VoiceOver via both value and selection trait.
+struct AccessibleDisclosureButton: View {
+    let label: String
+    let systemImage: String
+    let help: String?
+    let isExpanded: Bool
+    let action: () -> Void
+
+    init(
+        _ label: String,
+        systemImage: String,
+        help: String? = nil,
+        isExpanded: Bool,
+        action: @escaping () -> Void
+    ) {
+        self.label = label
+        self.systemImage = systemImage
+        self.help = help
+        self.isExpanded = isExpanded
+        self.action = action
+    }
+
+    var body: some View {
+        AccessibleIconButton(label, systemImage: systemImage, help: help, action: action)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilitySelectable(isExpanded)
+    }
+}
+
+/// A paired move-up / move-down icon button group that enforces accessible labels,
+/// tooltips, and disabled states at list boundaries.
+struct ReorderControlPair: View {
+    let itemName: String
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let isEnabled: Bool
+    let moveUpHelp: String
+    let moveDownHelp: String
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+
+    init(
+        itemName: String,
+        canMoveUp: Bool,
+        canMoveDown: Bool,
+        isEnabled: Bool = true,
+        moveUpHelp: String? = nil,
+        moveDownHelp: String? = nil,
+        onMoveUp: @escaping () -> Void,
+        onMoveDown: @escaping () -> Void
+    ) {
+        self.itemName = itemName
+        self.canMoveUp = canMoveUp
+        self.canMoveDown = canMoveDown
+        self.isEnabled = isEnabled
+        self.moveUpHelp = moveUpHelp ?? (canMoveUp ? "Move \(itemName) up." : "\(itemName) is already first.")
+        self.moveDownHelp = moveDownHelp ?? (canMoveDown ? "Move \(itemName) down." : "\(itemName) is already last.")
+        self.onMoveUp = onMoveUp
+        self.onMoveDown = onMoveDown
+    }
+
+    var body: some View {
+        AccessibleIconButton(
+            "Move \(itemName) up",
+            systemImage: "chevron.up",
+            help: moveUpHelp,
+            action: onMoveUp
+        )
+        .buttonStyle(.borderless)
+        .disabled(!isEnabled || !canMoveUp)
+
+        AccessibleIconButton(
+            "Move \(itemName) down",
+            systemImage: "chevron.down",
+            help: moveDownHelp,
+            action: onMoveDown
+        )
+        .buttonStyle(.borderless)
+        .disabled(!isEnabled || !canMoveDown)
+    }
+}

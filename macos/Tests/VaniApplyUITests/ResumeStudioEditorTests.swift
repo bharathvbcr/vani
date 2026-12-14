@@ -558,6 +558,26 @@ final class ResumeStudioEditorTests: StudioFakeCase {
         XCTAssertNil(e.pdfURL)
     }
 
+    func testEditorExposesEntryAndSectionReorderBounds() async throws {
+        let r = try rig(), e = r.editor
+        XCTAssertFalse(e.canMoveEntry("job1", by: 1), "before load there is no draft")
+        XCTAssertFalse(e.canMoveSection("Projects", by: 1), "before load there is no pool")
+
+        await e.open()
+        XCTAssertFalse(e.canMoveEntry("job1", by: -1))
+        XCTAssertFalse(e.canMoveEntry("job1", by: 1))
+        XCTAssertFalse(e.canMoveSection("Projects", by: -1))
+        XCTAssertTrue(e.canMoveSection("Projects", by: 1))
+        XCTAssertTrue(e.canMoveSection("Open Source", by: -1))
+        XCTAssertFalse(e.canMoveSection("Open Source", by: 1))
+
+        e.addEntry("projB", to: "Projects")
+        XCTAssertFalse(e.canMoveEntry("projA", by: -1))
+        XCTAssertTrue(e.canMoveEntry("projA", by: 1))
+        XCTAssertTrue(e.canMoveEntry("projB", by: -1))
+        XCTAssertFalse(e.canMoveEntry("projB", by: 1))
+    }
+
     // MARK: Helpers
 
     private func eventually(_ what: String, _ done: () -> Bool) async throws {

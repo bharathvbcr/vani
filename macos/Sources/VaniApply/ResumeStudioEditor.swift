@@ -300,7 +300,16 @@ final class ResumeStudioEditor {
 
     func removeEntry(_ id: String) { mutate { d, _ in d.removeEntry(id); return nil } }
 
+    func canMoveEntry(_ id: String, by delta: Int) -> Bool {
+        draft?.canMoveEntry(id, by: delta) ?? false
+    }
+
     func moveEntry(_ id: String, by delta: Int) { mutate { d, _ in d.moveEntry(id, by: delta); return nil } }
+
+    func canMoveSection(_ title: String, by delta: Int) -> Bool {
+        guard let draft, let pool else { return false }
+        return draft.canMoveSection(title, by: delta, among: pool.reorderableSections)
+    }
 
     func moveSection(_ title: String, by delta: Int) {
         mutate { d, p in d.moveSection(title, by: delta, among: p.reorderableSections); return nil }
