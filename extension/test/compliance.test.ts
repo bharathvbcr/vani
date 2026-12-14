@@ -59,6 +59,36 @@ describe("scripts/compliance.sh", () => {
     }
   });
 
+  test("macos_app_mas covers the app and the Safari appex only: a mas build ships no Chrome extension", () => {
+    const app = join(tmp(), "Vani Apply.app");
+    try {
+      mkdirSync(join(app, "Contents", "Resources"), { recursive: true });
+      mkdirSync(join(app, "Contents", "PlugIns", "Vani Apply Extension.appex", "Contents", "Resources"), { recursive: true });
+      // macos_app refuses this app (no chrome-extension), which is why bundle.sh's mas profile needs its own target.
+      expect(run("stage", "macos_app", app).status).not.toBe(0);
+      const staged = run("stage", "macos_app_mas", app);
+      expect(staged.out).toBe("");
+      expect(staged.status).toBe(0);
+      for (const d of ["Contents/Resources", "Contents/PlugIns/Vani Apply Extension.appex/Contents/Resources"]) {
+        expect(existsSync(join(app, d, "LICENSE"))).toBe(true);
+        expect(existsSync(join(app, d, "NOTICE"))).toBe(true);
+      }
+      expect(existsSync(join(app, "Contents", "Resources", "chrome-extension"))).toBe(false);
+      expect(run("verify", "macos_app_mas", app).status).toBe(0);
+      rmSync(join(app, "Contents", "PlugIns", "Vani Apply Extension.appex", "Contents", "Resources", "NOTICE"));
+      expect(run("verify", "macos_app_mas", app).status).not.toBe(0);
+    } finally {
+      rmSync(join(app, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("bundle.sh stages the mas profile with macos_app_mas and every other profile with macos_app", () => {
+    const sh = readFileSync(join(repo, "macos", "scripts", "bundle.sh"), "utf8");
+    const stages = [...sh.matchAll(/compliance\.sh" stage (\S+) "\$APP"/g)].map(m => m[1]);
+    expect(stages.sort()).toEqual(["macos_app", "macos_app_mas"]);
+    expect(sh).toMatch(/if \[ "\$DISTRIBUTION" = "mas" \]; then\n\s+"\$VANI\/scripts\/compliance\.sh" stage macos_app_mas "\$APP"\nelse\n\s+"\$VANI\/scripts\/compliance\.sh" stage macos_app "\$APP"/);
+  });
+
   test("release notes must carry every Required Notice line", () => {
     const notices = run("required-notices");
     expect(notices.status).toBe(0);

@@ -11,6 +11,7 @@
 #   compliance.sh license-url             the license URL named in LICENSE
 #
 # Targets: macos_app (<dir> is Vani Apply.app: its Resources, the Safari appex's Resources and the embedded
+# chrome-extension), macos_app_mas (the same app built with VANI_DISTRIBUTION=mas, which ships no
 # chrome-extension), cli_stage and extension (<dir> itself). Bash only; exits non-zero with a reason on any miss.
 set -euo pipefail
 
@@ -40,8 +41,11 @@ places() {
       PLACES=("$dir/Contents/Resources"
         "$dir/Contents/PlugIns/Vani Apply Extension.appex/Contents/Resources"
         "$dir/Contents/Resources/chrome-extension") ;;
+    macos_app_mas)
+      PLACES=("$dir/Contents/Resources"
+        "$dir/Contents/PlugIns/Vani Apply Extension.appex/Contents/Resources") ;;
     cli_stage|extension) PLACES=("$dir") ;;
-    *) die "unknown target '$target' (macos_app, cli_stage, extension)" ;;
+    *) die "unknown target '$target' (macos_app, macos_app_mas, cli_stage, extension)" ;;
   esac
 }
 

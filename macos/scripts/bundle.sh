@@ -167,9 +167,13 @@ else
   # The unpacked Chrome extension, for "Load unpacked" (Browsers > Show Extension Folder).
   cp -R "$VANI/extension/dist-chrome" "$APP/Contents/Resources/chrome-extension"
 fi
-# Stage and verify LICENSE and NOTICE across the app, Safari appex, and embedded Chrome extension
-# before codesigning so the signature seals the notice files cleanly.
-"$VANI/scripts/compliance.sh" stage macos_app "$APP"
+# Stage and verify LICENSE and NOTICE across the app, the Safari appex and (outside mas, which ships no
+# Chrome extension) the embedded Chrome extension, before codesigning so the signature seals them.
+if [ "$DISTRIBUTION" = "mas" ]; then
+  "$VANI/scripts/compliance.sh" stage macos_app_mas "$APP"
+else
+  "$VANI/scripts/compliance.sh" stage macos_app "$APP"
+fi
 
 sign() { codesign --force --options runtime "$TIMESTAMP_FLAG" --sign "$IDENTITY" "$@"; }
 
