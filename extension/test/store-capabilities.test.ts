@@ -50,4 +50,28 @@ describe("store ping appVersion and capabilities negotiation", () => {
     const bad = createStore({ transport: badTransport, local: memLocal(), session: null });
     await expect(bad.storageMode()).rejects.toThrow("unsupported Mac app protocol 0");
   });
+
+  test("clears negotiated hostInfo and capabilities when a later ping fails", async () => {
+    let clock = 1000;
+    let reachable = true;
+    const transport: Transport = async (msg) => {
+      if (!reachable) throw new Error("host disconnected");
+      const op = (msg as { op?: string }).op;
+      if (op === "ping") {
+        return { ok: true, protocol: 1, rev: 1, appVersion: "1.4.0", capabilities: ["chunkedGet"] };
+      }
+      return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } } };
+    };
+    const store = createStore({ transport, local: memLocal(), session: null, now: () => clock, modeTtlMs: 100 });
+    expect(await store.storageMode()).toBe("mac-app");
+    expect(store.hostInfo()?.appVersion).toBe("1.4.0");
+    expect(store.hasCapability("chunkedGet")).toBe(true);
+
+    // Expire ping TTL and simulate host disconnect.
+    clock += 200;
+    reachable = false;
+    await expect(store.storageMode()).rejects.toThrow("did not answer");
+    expect(store.hostInfo()).toBeNull();
+    expect(store.hasCapability("chunkedGet")).toBe(false);
+  });
 });

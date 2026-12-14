@@ -122,6 +122,7 @@ type Reading struct {
 	TextSHA256 string            `json:"text_sha256,omitempty"`
 	FixtureSHA string            `json:"fixture_sha,omitempty"`
 	PromptHash string            `json:"prompt_hash,omitempty"`
+	version    int               `json:"-"`
 	extra      *jsoncompat.Extra `json:"-"`
 }
 
@@ -144,7 +145,11 @@ type event struct {
 
 // setEvent is rd's set line.
 func setEvent(rd Reading) event {
-	return event{V: Version, At: rd.At.UTC(), Key: rd.Key, Op: opSet, Slots: rd.Slots, Model: rd.Model, Text: rd.Text, Prompt: rd.Prompt,
+	v := rd.version
+	if v < Version {
+		v = Version
+	}
+	return event{V: v, At: rd.At.UTC(), Key: rd.Key, Op: opSet, Slots: rd.Slots, Model: rd.Model, Text: rd.Text, Prompt: rd.Prompt,
 		TextSHA256: rd.TextSHA256, FixtureSHA: rd.FixtureSHA, PromptHash: rd.PromptHash, extra: rd.extra}
 }
 
@@ -336,7 +341,7 @@ func fold(m map[posting.Key]Reading, e event) {
 		return
 	}
 	m[e.Key] = Reading{Key: e.Key, Slots: maps.Clone(e.Slots), Model: e.Model, At: e.At, Text: e.Text, Prompt: e.Prompt,
-		TextSHA256: e.TextSHA256, FixtureSHA: e.FixtureSHA, PromptHash: e.PromptHash, extra: e.extra}
+		TextSHA256: e.TextSHA256, FixtureSHA: e.FixtureSHA, PromptHash: e.PromptHash, version: e.V, extra: e.extra}
 }
 
 type replayed struct {

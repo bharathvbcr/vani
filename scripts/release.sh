@@ -67,6 +67,8 @@ PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 
   || die "version-mismatch: $VERSION given but CFBundleShortVersionString is $PLIST_VERSION (bump $PLIST first)"
 [ -z "${VANI_CLI_BINARY:-}" ] \
   || die "vani-cli-override: VANI_CLI_BINARY is set; a release embeds the stamped vani it builds itself"
+[ "$SKIP_NOTARIZE" = 0 ] || [ "$DRY" = 1 ] \
+  || die "skip-notarize-requires-dry-run: --skip-notarize is only allowed with --dry-run"
 
 "$GH" repo view "$REPO" --json nameWithOwner --jq .nameWithOwner >/dev/null 2>&1 \
   || die "repo-unreachable: could not reach $REPO through gh"
@@ -111,6 +113,10 @@ if "$GIT" -C "$ROOT" rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
 fi
 REMOTE_TAG="$("$GIT" -C "$ROOT" ls-remote --tags origin "refs/tags/$VERSION")" || problem "tag-lookup-failed: could not ask origin whether $VERSION exists"
 [ -z "$REMOTE_TAG" ] || problem "tag-exists-on-origin: $VERSION"
+PLIST_ED_KEY="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$PLIST" 2>/dev/null || true)"
+if [ -z "${VANI_SPARKLE_PUBLIC_ED_KEY:-}" ] && [ -z "$PLIST_ED_KEY" ]; then
+  problem "sparkle-public-key-missing: set VANI_SPARKLE_PUBLIC_ED_KEY or SUPublicEDKey in $PLIST so Sparkle can verify updates"
+fi
 
 if [ "$SKIP_TESTS" = 1 ]; then
   echo "release.sh: WARNING tests skipped (--skip-tests); the release notes will say so" >&2

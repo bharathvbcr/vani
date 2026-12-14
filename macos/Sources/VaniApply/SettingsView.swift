@@ -25,7 +25,8 @@ struct SettingsView: View {
 
     private var editedDraftSettings: DraftSettings {
         DraftSettings(vaniConfig: draftConfig, vaniStateDir: draftState, anthropicAccount: draftAccount,
-                      jobsHalfLifeDays: draftHalfLife == JobsClient.defaultHalfLifeDays ? nil : draftHalfLife)
+                      jobsHalfLifeDays: draftHalfLife == JobsClient.defaultHalfLifeDays ? nil : draftHalfLife,
+                      extra: model.draftSettings.extra)
     }
 
     /// The listed accounts, plus a saved one the registry no longer lists, so

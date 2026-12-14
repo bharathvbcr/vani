@@ -80,6 +80,7 @@ func TestReleaseRefusals(t *testing.T) {
 		{"two versions", privateGH, []string{good, good}, "more than one VERSION"},
 		{"unknown flag", privateGH, []string{good, "--force"}, "unknown flag"},
 		{"mismatch", privateGH, []string{"v9.9.9", "--dry-run"}, "version-mismatch"},
+		{"skip notarize without dry run", privateGH, []string{good, "--skip-notarize"}, "skip-notarize-requires-dry-run"},
 		{"gh fails", brokenGH, []string{good, "--dry-run"}, "repo-unreachable"},
 	}
 	for _, c := range cases {
@@ -179,7 +180,8 @@ func newReleaseRepo(t *testing.T, version string) *releaseRepo {
 	r.env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
 		"VANI_RELEASE_GH=" + filepath.Join(dir, "gh"), "VANI_RELEASE_GIT=" + realGit(t),
-		"VANI_RELEASE_XCRUN=" + filepath.Join(bin, "xcrun"), "VANI_RELEASE_SIGN_UPDATE=" + filepath.Join(bin, "sign_update")}
+		"VANI_RELEASE_XCRUN=" + filepath.Join(bin, "xcrun"), "VANI_RELEASE_SIGN_UPDATE=" + filepath.Join(bin, "sign_update"),
+		"VANI_SPARKLE_PUBLIC_ED_KEY=TESTPUBKEY=="}
 	r.git(t, r.root, "init", "-q", "-b", "main")
 	r.git(t, dir, "init", "-q", "--bare", "-b", "main", r.origin)
 	r.git(t, r.root, "add", ".")

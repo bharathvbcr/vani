@@ -190,7 +190,8 @@ public enum KeychainBroker {
             }
             let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
             if dpStatus == errSecItemNotFound && writableServices.contains(service) {
-                _ = writeDataProtection(service: service, account: account, value: trimmed)
+                // Only add if still absent so migration never overwrites a concurrent save.
+                _ = addDataProtectionIfAbsent(service: service, account: account, value: trimmed)
             }
             return KeychainBrokerResponse(ok: true, value: trimmed)
         case errSecItemNotFound:
@@ -252,6 +253,14 @@ public enum KeychainBroker {
         return KeychainBrokerResponse(ok: false, code: "denied", error: "The Keychain refused to save \(service) (status \(dpStatus))")
     }
 
+    private static func addDataProtectionIfAbsent(service: String, account: String, value: String) -> OSStatus {
+        var add = dpBaseQuery(service: service, account: account)
+        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecAttrLabel as String] = service
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(add as CFDictionary, nil)
+    }
+
     private static func writeDataProtection(service: String, account: String, value: String) -> OSStatus {
         let match = dpBaseQuery(service: service, account: account)
         let data = Data(value.utf8)
@@ -262,6 +271,9 @@ public enum KeychainBroker {
             add[kSecAttrLabel as String] = service
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             status = SecItemAdd(add as CFDictionary, nil)
+            if status == errSecDuplicateItem {
+                status = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            }
         }
         return status
     }

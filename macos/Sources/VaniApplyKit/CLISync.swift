@@ -36,16 +36,22 @@ public enum CLISync {
         }
 
         var lastError = "no writable bin directory"
+        var skippedRegular: URL?
         for link in linkLocations {
             let result = syncOne(link: link, target: helper)
             switch result {
-            case .upToDate, .updated, .skippedRegularFile:
+            case .upToDate, .updated, .skippedMissingHelper:
                 return result
-            case .skippedMissingHelper:
-                return result
+            case .skippedRegularFile(let url):
+                if skippedRegular == nil {
+                    skippedRegular = url
+                }
             case .failed(let reason):
                 lastError = reason
             }
+        }
+        if let skippedRegular {
+            return .skippedRegularFile(skippedRegular)
         }
         return .failed(lastError)
     }

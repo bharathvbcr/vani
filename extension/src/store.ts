@@ -497,11 +497,13 @@ export function createStore(opts: StoreOptions = {}) {
         try {
           r = await call({ op: "ping" });
         } catch (e) {
+          negotiatedHost = null;
           if (!(e instanceof TransportError)) throw e;
           if (await homeIsMacApp()) throw new BankUnreachableError(`your saved answers are kept by the Vani Apply Mac app, which did not answer (${msgOf(e)})`);
           return false;
         }
         if (r.ok !== true || typeof r.protocol !== "number" || !Number.isSafeInteger(r.protocol) || r.protocol < 1) {
+          negotiatedHost = null;
           throw new NativeError(`unsupported Mac app protocol ${String(r.protocol)}`);
         }
         const caps = new Set<string>();

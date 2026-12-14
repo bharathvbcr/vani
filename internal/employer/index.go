@@ -66,6 +66,9 @@ func (x *Index) Merge(p Partial) error {
 	for k, s := range x.sources {
 		next[k] = s
 	}
+	if prev, ok := next[p.Source.SHA256]; ok && p.extra == nil && prev.extra != nil {
+		p.extra = prev.extra
+	}
 	next[p.Source.SHA256] = p
 	v, err := buildView(next)
 	if err != nil {

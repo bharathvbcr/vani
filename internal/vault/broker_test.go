@@ -97,3 +97,17 @@ func TestBrokerHonorsVaniNoKeychain(t *testing.T) {
 		t.Fatalf("ModelKey with VANI_NO_KEYCHAIN=1: %v, want ErrNoKeychain", err)
 	}
 }
+
+func TestBrokerRejectsEnvOverrideAndRelativePath(t *testing.T) {
+	t.Setenv("VANI_NO_KEYCHAIN", "")
+	fake := writeFakeBroker(t, `printf '{"ok":true,"value":"leaked"}'`)
+	t.Setenv("VANI_KEYCHAIN_BROKER", fake)
+	if got := locateBroker(); got == fake {
+		t.Fatalf("locateBroker() honored VANI_KEYCHAIN_BROKER env var (%q); must ignore env overrides", got)
+	}
+
+	v := NewWithBroker("relative/broker")
+	if _, err := v.Get(context.Background(), "name"); err == nil {
+		t.Fatalf("expected error for relative broker path, got nil")
+	}
+}

@@ -69,6 +69,6 @@ final class SparkleUpdater: NSObject, SPUUpdaterDelegate {
                 group.leave()
             }
         }
-        _ = group.wait(timeout: .now() + .seconds(2))
+        group.wait()
     }
 }

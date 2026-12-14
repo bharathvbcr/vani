@@ -9,11 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 )
 
 const (
-	brokerEnvVar      = "VANI_KEYCHAIN_BROKER"
 	brokerAgentName   = "vani-apply-agent"
 	brokerMaxOutBytes = 16 * 1024
 )
@@ -34,16 +32,10 @@ type brokerResponse struct {
 }
 
 // locateBroker returns the path to the signed Keychain broker binary when
-// available: first VANI_KEYCHAIN_BROKER (test/deployment seam), then a sibling
-// vani-apply-agent beside the running vani executable (inside Vani Apply.app/
-// Contents/Helpers/). Returns "" when no broker is present (standalone CLI).
+// available as a sibling vani-apply-agent beside the running vani executable
+// (inside Vani Apply.app/Contents/Helpers/). Returns "" when no broker is
+// present (standalone CLI). Never reads a binary path from environment variables.
 func locateBroker() string {
-	if env := strings.TrimSpace(os.Getenv(brokerEnvVar)); env != "" {
-		if isExecutableFile(env) {
-			return env
-		}
-		return ""
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return ""
@@ -52,7 +44,7 @@ func locateBroker() string {
 		exe = resolved
 	}
 	cand := filepath.Join(filepath.Dir(exe), brokerAgentName)
-	if isExecutableFile(cand) {
+	if filepath.IsAbs(cand) && isExecutableFile(cand) {
 		return cand
 	}
 	return ""
@@ -72,11 +64,16 @@ func runBroker(ctx context.Context, bin string, req brokerRequest) (brokerRespon
 	if os.Getenv("VANI_NO_KEYCHAIN") == "1" {
 		return brokerResponse{OK: false, Code: "disabled", Error: "Keychain disabled by VANI_NO_KEYCHAIN=1"}, nil
 	}
+	if !filepath.IsAbs(bin) || !isExecutableFile(bin) {
+		return brokerResponse{}, errors.New("invalid broker path")
+	}
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return brokerResponse{}, errors.New("broker request encode failed")
 	}
-	cmd := exec.CommandContext(ctx, bin, "--keychain-broker")
+	// bin is either the sibling vani-apply-agent resolved next to os.Executable()
+	// or an explicit test seam from NewWithBroker; never user or env input.
+	cmd := exec.CommandContext(ctx, bin, "--keychain-broker") // nosemgrep: go.lang.security.audit.dangerous-exec-command
 	cmd.Stdin = bytes.NewReader(payload)
 	var stdout bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: brokerMaxOutBytes}

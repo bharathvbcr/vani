@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import Security
 import VaniApplyKit
 
 // The Vani Apply agent. launchd starts it on demand when a browser connects to
@@ -19,17 +21,34 @@ if CommandLine.arguments.dropFirst().first == "--version" {
 }
 
 if CommandLine.arguments.dropFirst().first == "--keychain-broker" {
-    let input = FileHandle.standardInput.readData(ofLength: KeychainBroker.maxRequestBytes + 1)
-    guard input.count <= KeychainBroker.maxRequestBytes else {
-        let resp = KeychainBrokerResponse(ok: false, code: "invalid", error: "request exceeds limit")
+    func writeBrokerReply(_ resp: KeychainBrokerResponse) -> Never {
         if let out = try? JSONEncoder().encode(resp) {
             FileHandle.standardOutput.write(out)
         }
         exit(0)
     }
-    // Try routing through the running XPC agent first (validates team HAUHVD8M37),
-    // falling back to direct Data Protection Keychain access inside this signed binary.
-    let outputData = XPCAgentClient().keychainOp(request: input) ?? KeychainBroker.handle(requestData: input)
+
+    // Require the parent process to satisfy the same team code-signing requirement
+    // enforced on XPC connections (`AgentConstants.clientRequirement`), so arbitrary
+    // local processes cannot invoke this binary to read stored credentials.
+    var guest: SecCode?
+    var requirement: SecRequirement?
+    let attrs: [String: Any] = [kSecGuestAttributePid as String: getppid()]
+    guard SecCodeCopyGuestWithAttributes(nil, attrs as CFDictionary, [], &guest) == errSecSuccess,
+          let callerCode = guest,
+          SecRequirementCreateWithString(AgentConstants.clientRequirement as CFString, [], &requirement) == errSecSuccess,
+          let req = requirement,
+          SecCodeCheckValidity(callerCode, [], req) == errSecSuccess else {
+        writeBrokerReply(KeychainBrokerResponse(ok: false, code: "denied", error: "caller is not signed by team HAUHVD8M37"))
+    }
+
+    let input = FileHandle.standardInput.readData(ofLength: KeychainBroker.maxRequestBytes + 1)
+    guard input.count <= KeychainBroker.maxRequestBytes else {
+        writeBrokerReply(KeychainBrokerResponse(ok: false, code: "invalid", error: "request exceeds limit"))
+    }
+    guard let outputData = XPCAgentClient().keychainOp(request: input) else {
+        writeBrokerReply(KeychainBrokerResponse(ok: false, code: "denied", error: "keychain broker agent unavailable"))
+    }
     FileHandle.standardOutput.write(outputData)
     exit(0)
 }
