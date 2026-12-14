@@ -50,6 +50,8 @@ export async function resumeRow(
   let boundTab = tabId;
   /** The posting key the row is showing. View, Choose and Remove send this, and only while the tab is still this page. */
   let shownKey: string | null = resumeKey(tabUrl);
+  /** The row's latest read: Choose waits for it, or it would open the picker with the key from before the read answered. */
+  let showPromise: Promise<void> = Promise.resolve();
 
   const note = (s: string): void => { els.status.hidden = false; els.status.textContent = s; };
   const leg = els.useLegacy;
@@ -177,6 +179,7 @@ export async function resumeRow(
   };
 
   els.pick.onclick = async () => {
+    await showPromise;
     if (stale()) return;
     if (!await stillThisPage("chosen")) return;
     const targetUrl = shownKey ?? pageURL;
@@ -229,8 +232,10 @@ export async function resumeRow(
       if (!stale()) els.name.textContent = `not removed: ${e instanceof Error ? e.message : String(e)}`;
       return;
     }
-    await show();
+    showPromise = show();
+    await showPromise;
   };
 
-  await show();
+  showPromise = show();
+  await showPromise;
 }

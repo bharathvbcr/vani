@@ -301,11 +301,32 @@ async function pdfBadge(tabId: number): Promise<void> {
   }, BADGE_MS);
 }
 
-/** The popup's resume row. `tabId` is re-read with chrome.tabs.get. A key is opened only when it is that page, or one frame of that tab. */
-async function popupResumeInfo(tabId: number): Promise<unknown> {
+/**
+ * The popup's (and picker's) resume row. `tabId` is re-read with chrome.tabs.get. A key is opened only when it is
+ * that page, or one frame of that tab. When `expectedUrl` is given (a picker pinned to one job), the live tab must
+ * still host `resumeKey(expectedUrl)`, as its top URL or as a registered frame, before the tab's frames are probed;
+ * a tab that moved on, or is gone, is not probed and only `expectedUrl` itself is looked up.
+ */
+async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unknown> {
+  const expectedKey = expectedUrl !== undefined ? resumeKey(expectedUrl) : null;
+  const pinned = async (): Promise<unknown> => {
+    if (expectedUrl === undefined) return { found: false };
+    const info = await runResume({ type: "resumeInfo", url: expectedUrl }, native);
+    return expectedKey && isFoundResume(info) ? withResumeKey(info, expectedKey) : withoutResumeBytes(info);
+  };
   const tab = await namedTab(tabId);
-  if (!tab) return { found: false };
+  if (!tab) return pinned();
   const topKey = resumeKey(tab.url);
+  if (expectedUrl !== undefined) {
+    if (!expectedKey) return pinned();
+    let verified = topKey === expectedKey;
+    if (!verified) {
+      let pages: string[] = [];
+      try { pages = await frameRegistry.pages(tab.id); } catch { pages = []; }
+      verified = pages.some(u => resumeKey(u) === expectedKey);
+    }
+    if (!verified) return pinned();
+  }
   if (topKey) {
     const info = await runResume({ type: "resumeInfo", url: tab.url }, native);
     if (isFoundResume(info)) return withResumeKey(info, topKey);
@@ -1579,10 +1600,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return r;
     }
     case "resumeInfo": {
-      // A tab id means the popup asked about that tab. The background reads the tab. The message's URL
-      // is not the page that is looked up, so a stale URL cannot show another job's file. With no tab
-      // id the popup still names the page, which is how the row worked before frames were recorded.
-      if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId);
+      // A tab id means the popup or picker asked about that tab. The background reads the tab. For the popup the
+      // message's URL is not the page that is looked up, so a stale URL cannot show another job's file. A picker is
+      // pinned to one job: its URL is only a claim that popupResumeInfo checks against the live tab before probing
+      // frames. With no tab id the popup still names the page, which is how the row worked before frames were recorded.
+      if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId, ctx.kind === "extensionTab" ? msg.url : undefined);
       return runResume({ type: "resumeInfo", url: msg.url }, native);
     }
     case "resumePreview": {

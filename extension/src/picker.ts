@@ -75,6 +75,7 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   const params = parsePickerParams(env.search);
   const jobUrl = params.url;
   const validJobKey = jobUrl ? resumeKey(jobUrl) : null;
+  let activeKey: string | null = validJobKey;
   let mode: PickerMode = params.mode;
 
   const byId = <T extends HTMLElement = HTMLElement>(id: string): T => doc.getElementById(id) as T;
@@ -213,22 +214,27 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
     setDropzoneDisabled(resumeDropzone, choosePdfBtn, false);
     let info;
     try {
-      info = parseResumeInfo(await send<unknown>({ type: "resumeInfo", url: jobUrl }));
+      info = parseResumeInfo(await send<unknown>(
+        params.tabId === undefined ? { type: "resumeInfo", url: jobUrl } : { type: "resumeInfo", url: jobUrl, tabId: params.tabId },
+      ));
     } catch (e) {
       info = { error: e instanceof Error ? e.message : String(e) };
     }
     if ("error" in info) {
+      activeKey = validJobKey;
       hideAttachmentRow();
       const msg = /reachable/.test(info.error)
         ? "Needs the Vani Apply Mac app, which keeps the resume."
         : `Could not read resume status: ${info.error}`;
       setBanner(resumeBanner, resumeBannerText, msg, "error");
     } else if (!info.found) {
+      activeKey = validJobKey;
       hideAttachmentRow();
       if (info.several) {
         setBanner(resumeBanner, resumeBannerText, "More than one resume is saved on this page.", "info");
       }
     } else {
+      activeKey = params.tabId !== undefined && info.key && resumeKey(info.key) ? info.key : validJobKey;
       const datePart = info.pickedAt ? `, chosen ${info.pickedAt.slice(0, 10)}` : "";
       resumeFileName.textContent = `${info.name} (${kb(info.bytes)}${datePart})`;
       attachmentRow.hidden = false;
@@ -266,9 +272,10 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
         return;
       }
       const pdf = toBase64(bytes);
+      const targetKey = activeKey ?? validJobKey;
       const r = await send<{ ok?: boolean; error?: string }>({
         type: "resumePut",
-        url: validJobKey,
+        url: targetKey,
         name: checkedName,
         pdf,
       });
@@ -358,13 +365,15 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   };
 
   viewResumeBtn.onclick = async () => {
-    if (!validJobKey) return;
+    const targetKey = activeKey ?? validJobKey;
+    if (!targetKey) return;
     const hadFocus = isFocusInside(attachmentRow);
     viewResumeBtn.disabled = true;
     try {
       const r = parseResumeOpen(await send<unknown>({
         type: "resumePreview",
-        key: validJobKey,
+        key: targetKey,
+        ...(params.tabId !== undefined ? { tabId: params.tabId } : {}),
       }));
       if ("ok" in r) {
         setBanner(resumeBanner, resumeBannerText, `Opened ${r.name} in Preview.`, "ok");
@@ -387,13 +396,14 @@ export async function initPicker(env: PickerEnv): Promise<PickerController> {
   };
 
   removeResumeBtn.onclick = async () => {
-    if (!validJobKey) return;
+    const targetKey = activeKey ?? validJobKey;
+    if (!targetKey) return;
     const hadFocus = isFocusInside(attachmentRow);
     removeResumeBtn.disabled = true;
     try {
       const r = await send<{ ok?: boolean; error?: string }>({
         type: "resumeDelete",
-        url: validJobKey,
+        url: targetKey,
       });
       if (r?.error) {
         setBanner(resumeBanner, resumeBannerText, `Not removed: ${r.error}`, "error");
