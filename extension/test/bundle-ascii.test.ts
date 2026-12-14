@@ -19,13 +19,16 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // background.js 148,144 B, no crawler.js (863,792 B for the three). Measured after the split and the
   // later ports in this bundle (#428, #439, #489): content.js 424,635 B (414.7 KB), popup.js 167,520 B (163.6 KB),
   // background.js 148,687 B (145.2 KB), crawler.js 159,090 B (155.4 KB), total of the four 899,932 B (878.8 KB). crawler.js loads only on a LinkedIn job page
-  // or a scrape, so it is budgeted but is not on every page. Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB.
-  "content.js": 423 * KB,
-  "popup.js": 172 * KB,
-  "background.js": 154 * KB,
-  "crawler.js": 164 * KB,
+  // or a scrape, so it is budgeted but is not on every page. Re-measured on the combined integ7/ext-b branch (with
+  // #419/#421/#432/#440/#466/#477/#420/#504/#505 too): content.js 428,326 B (418.3 KB), popup.js 169,900 B (165.9 KB),
+  // background.js 151,494 B (147.9 KB), crawler.js 160,370 B (156.6 KB), total of the four 910,090 B (888.8 KB).
+  // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
+  "content.js": 427 * KB,
+  "popup.js": 174 * KB,
+  "background.js": 156 * KB,
+  "crawler.js": 165 * KB,
 };
-const TOTAL_BUDGET_BYTES = 889 * KB;
+const TOTAL_BUDGET_BYTES = 899 * KB;
 
 /** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
 const STORE_NATIVE_MARKERS = [
