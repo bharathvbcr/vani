@@ -1,0 +1,70 @@
+name: Bug report
+description: Report a bug in the Vani CLI, Vani Apply macOS app, browser extension, or an ATS adapter.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug!
+        **Privacy reminder:** Never paste API keys, Keychain tokens, resumes, cover letters, answer banks, private job notes, or personal contact details into a public issue.
+        To report a security vulnerability privately, use [GitHub Security Advisories](https://github.com/bharathvbcr/vani/security/advisories/new) instead.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      description: Which part of Vani is affected?
+      options:
+        - CLI (`vani`)
+        - Vani Apply macOS app
+        - Browser extension (Chrome / Safari)
+        - ATS / job-board adapter
+        - Docs / setup / bootstrap
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version & Environment
+      description: Output of `vani version`, OS/architecture, and browser version if relevant.
+      placeholder: "e.g. vani v0.x.y, macOS 15.x arm64, Chrome 131"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear, concise description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, flags, or UI steps that reproduce the issue.
+      placeholder: |
+        1. Run `...`
+        2. Click `...`
+        3. Observe `...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostics (optional)
+      description: |
+        For CLI / macOS app issues, run `vani support bundle --out /tmp/vani-support.json` (free, local, zero network or LLM calls), review the file, and paste relevant sections here.
+        For browser extension issues, use **Settings → Support & Feedback → Copy diagnostics**.
+      render: json
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy & security check
+      options:
+        - label: I have reviewed any attached output and removed API keys, tokens, resumes, answer-bank entries, and personal contact details.
+          required: true

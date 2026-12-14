@@ -1,0 +1,45 @@
+name: Job source or copied-code notice
+description: Request inclusion or exclusion of a job source, or report copied code (see docs/LEGAL.md).
+labels: ["legal-notice"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Per [docs/LEGAL.md](https://github.com/bharathvbcr/vani/blob/main/docs/LEGAL.md#include-or-exclude-a-source), the author will include or exclude a job source on notice, and will attribute or remove any substantial copy of another work.
+        Employers and board operators do not need to use any special legal wording.
+
+  - type: dropdown
+    id: notice_type
+    attributes:
+      label: Notice type
+      options:
+        - Exclude a job source / ATS adapter
+        - Include a job source / ATS adapter
+        - Copied-code attribution or removal notice
+    validations:
+      required: true
+
+  - type: input
+    id: reporter
+    attributes:
+      label: Your role or organization (optional)
+      description: Your role and the organization you represent, if applicable. You do not need to give a personal name.
+    validations:
+      required: false
+
+  - type: input
+    id: source
+    attributes:
+      label: Employer, board, or file
+      description: The site URL, board token (if known), or repository file path.
+      placeholder: "e.g. https://careers.example.com or boards/example"
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Any additional context or requested action.
+    validations:
+      required: true

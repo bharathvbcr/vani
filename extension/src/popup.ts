@@ -31,6 +31,7 @@ import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./auto
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
+import { SUPPORT_URLS, formatExtensionDiagnostics } from "./support";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -2705,6 +2706,56 @@ $("#import-btn").onclick = () => {
   if (!bankReady) return;
   void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
+
+function openSupportUrl(url: string): void {
+  if (typeof chrome !== "undefined" && chrome.tabs?.create) {
+    void chrome.tabs.create({ url });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+const supportBugBtn = $("#support-bug") as HTMLButtonElement | null;
+if (supportBugBtn) {
+  supportBugBtn.onclick = () => openSupportUrl(SUPPORT_URLS.bugReport);
+}
+
+const supportGuideLink = $("#support-guide-link") as HTMLAnchorElement | null;
+if (supportGuideLink) {
+  supportGuideLink.href = SUPPORT_URLS.supportGuide;
+  supportGuideLink.onclick = (e) => {
+    e.preventDefault();
+    openSupportUrl(SUPPORT_URLS.supportGuide);
+  };
+}
+
+const supportSecurityLink = $("#support-security-link") as HTMLAnchorElement | null;
+if (supportSecurityLink) {
+  supportSecurityLink.href = SUPPORT_URLS.securityPolicy;
+  supportSecurityLink.onclick = (e) => {
+    e.preventDefault();
+    openSupportUrl(SUPPORT_URLS.securityPolicy);
+  };
+}
+
+const supportCopyDiagBtn = $("#support-copy-diag") as HTMLButtonElement | null;
+if (supportCopyDiagBtn) {
+  supportCopyDiagBtn.onclick = async () => {
+    const version = (typeof chrome !== "undefined" && chrome.runtime?.getManifest?.()?.version) || "unknown";
+    const text = formatExtensionDiagnostics({
+      version,
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
+      host,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      flashCopied(supportCopyDiagBtn, "✓ Copied");
+      toast("Diagnostics copied.");
+    } catch {
+      toast("Could not copy diagnostics.");
+    }
+  };
+}
 
 buildBasics();
 syncBankControls();
