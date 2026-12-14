@@ -279,6 +279,8 @@ struct AX {
     var help: String { attribute(kAXHelpAttribute) as? String ?? "" }
     var placeholder: String { attribute(kAXPlaceholderValueAttribute) as? String ?? "" }
     var identifier: String { attribute(kAXIdentifierAttribute) as? String ?? "" }
+    var value: String { attribute(kAXValueAttribute) as? String ?? "" }
+    var isEnabled: Bool { (attribute(kAXEnabledAttribute) as? Bool) ?? true }
     var accessibleName: String { title.isEmpty ? label : title }
     var isSelected: Bool {
         if let selected = attribute(kAXSelectedAttribute) as? Bool, selected { return true }
