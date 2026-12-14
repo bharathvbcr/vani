@@ -370,6 +370,7 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 			zeroHandler:  jsonOK(`{"count":0,"results":[]}`),
 			notFound:     notFound404,
 			expectReport: true,
+			verified:     true,
 		},
 		posting.Dice: {
 			board:        sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice", Search: "golang"},
@@ -504,6 +505,11 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 					deps = SourceDeps{Doer: srctest.NewFunc(tc.notFound)}
 				}
 
+				if tc.verified {
+					if err := saveBoardReadiness(state, tc.board.ATS, sources.ReadinessVerified, "test", time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
 				counts, err := w.readBoards(context.Background(), deps, pipeline.DropPolicy{}, nil)
 				if err != nil {
 					t.Fatalf("readBoards error: %v", err)

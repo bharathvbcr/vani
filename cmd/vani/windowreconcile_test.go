@@ -795,6 +795,9 @@ func TestReadBoardsWiredWindowedReportHooks(t *testing.T) {
 			return srctest.Reply{}, false
 		})
 		w := newWired(t, l, b)
+		if err := saveBoardReadiness(w.stateDir, posting.Adzuna, sources.ReadinessVerified, "test", t0); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil); err != nil {
 			t.Fatalf("readBoards Adzuna: %v", err)
 		}

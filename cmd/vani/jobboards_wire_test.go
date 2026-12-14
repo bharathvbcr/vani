@@ -85,9 +85,12 @@ func TestReadBoardsJobBoardReportHooksAndReconciliation(t *testing.T) {
 
 	t.Run("all five job boards fire Report hooks and route reconciliation", func(t *testing.T) {
 		stateDir := t.TempDir()
-		// Promote zr to verified so all 5 job boards run through readBoards.
-		if err := saveBoardReadiness(stateDir, posting.ZipRecruiter, sources.ReadinessVerified, "verified in test", base); err != nil {
-			t.Fatal(err)
+		// Promote zr (quarantined by default) and ad (unverified by default)
+		// to verified so all 5 job boards run through readBoards.
+		for _, ats := range []posting.ATS{posting.ZipRecruiter, posting.Adzuna} {
+			if err := saveBoardReadiness(stateDir, ats, sources.ReadinessVerified, "verified in test", base); err != nil {
+				t.Fatal(err)
+			}
 		}
 		led, err := ledger.Open(filepath.Join(stateDir, "ledger.jsonl"))
 		if err != nil {

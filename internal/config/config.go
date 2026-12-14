@@ -150,6 +150,65 @@ type Config struct {
 	Semantic Semantic `json:"semantic,omitzero"`
 	// Digest sizes the digest's Top open and Explore sections.
 	Digest Digest `json:"digest,omitzero"`
+	// Readiness configures automated pre-listing readiness probing and
+	// quarantine for multi-employer job boards.
+	Readiness Readiness `json:"readiness,omitzero"`
+}
+
+// Readiness configures automated pre-listing readiness probing and quarantine
+// for multi-employer job boards. A nil field reads as its default.
+type Readiness struct {
+	// VerifiedTTLDays is how many days a verified board stays fresh before
+	// scheduled runs re-probe it. Nil means DefaultReadinessVerifiedTTLDays.
+	VerifiedTTLDays *int `json:"verified_ttl_days,omitempty"`
+	// AutoProbe enables automated pre-listing readiness probes for watched
+	// multi-employer boards whose verification is missing or expired.
+	// Nil means DefaultReadinessAutoProbe (true).
+	AutoProbe *bool `json:"auto_probe,omitempty"`
+	// QuarantineAfterFailures is how many consecutive failed probes transition
+	// a board to quarantined. Nil means DefaultReadinessQuarantineAfterFailures.
+	QuarantineAfterFailures *int `json:"quarantine_after_failures,omitempty"`
+	// ProbeTimeoutSeconds bounds each automated board probe in seconds.
+	// Nil means DefaultReadinessProbeTimeoutSeconds.
+	ProbeTimeoutSeconds *int `json:"probe_timeout_seconds,omitempty"`
+}
+
+// Readiness defaults and bounds.
+const (
+	DefaultReadinessVerifiedTTLDays         = 14
+	MaxReadinessVerifiedTTLDays             = 365
+	DefaultReadinessAutoProbe               = true
+	DefaultReadinessQuarantineAfterFailures = 3
+	MaxReadinessQuarantineAfterFailures     = 20
+	DefaultReadinessProbeTimeoutSeconds     = 15
+	MaxReadinessProbeTimeoutSeconds         = 120
+)
+
+// ReadinessVerifiedTTL is Readiness.VerifiedTTLDays as a duration, with absent
+// read as DefaultReadinessVerifiedTTLDays.
+func (c Config) ReadinessVerifiedTTL() time.Duration {
+	return time.Duration(orDefault(c.Readiness.VerifiedTTLDays, DefaultReadinessVerifiedTTLDays)) * 24 * time.Hour
+}
+
+// ReadinessAutoProbe reports whether automated pre-listing readiness probing is
+// enabled (default true).
+func (c Config) ReadinessAutoProbe() bool {
+	if c.Readiness.AutoProbe == nil {
+		return DefaultReadinessAutoProbe
+	}
+	return *c.Readiness.AutoProbe
+}
+
+// ReadinessQuarantineAfterFailures is Readiness.QuarantineAfterFailures with
+// absent read as DefaultReadinessQuarantineAfterFailures.
+func (c Config) ReadinessQuarantineAfterFailures() int {
+	return orDefault(c.Readiness.QuarantineAfterFailures, DefaultReadinessQuarantineAfterFailures)
+}
+
+// ReadinessProbeTimeout is Readiness.ProbeTimeoutSeconds as a duration, with
+// absent read as DefaultReadinessProbeTimeoutSeconds.
+func (c Config) ReadinessProbeTimeout() time.Duration {
+	return time.Duration(orDefault(c.Readiness.ProbeTimeoutSeconds, DefaultReadinessProbeTimeoutSeconds)) * time.Second
 }
 
 // Digest sizes the digest's extra sections. A nil field reads as its default;
@@ -1592,6 +1651,21 @@ func (c Config) Validate() error {
 	if c.Digest.PartialFreshnessDays != nil {
 		if n := *c.Digest.PartialFreshnessDays; n < 1 || n > MaxPartialFreshnessDays {
 			add("digest.partial_freshness_days %d must be within 1..%d (absent means %d)", n, MaxPartialFreshnessDays, DefaultPartialFreshnessDays)
+		}
+	}
+	if c.Readiness.VerifiedTTLDays != nil {
+		if n := *c.Readiness.VerifiedTTLDays; n < 1 || n > MaxReadinessVerifiedTTLDays {
+			add("readiness.verified_ttl_days %d must be within 1..%d (absent means %d)", n, MaxReadinessVerifiedTTLDays, DefaultReadinessVerifiedTTLDays)
+		}
+	}
+	if c.Readiness.QuarantineAfterFailures != nil {
+		if n := *c.Readiness.QuarantineAfterFailures; n < 1 || n > MaxReadinessQuarantineAfterFailures {
+			add("readiness.quarantine_after_failures %d must be within 1..%d (absent means %d)", n, MaxReadinessQuarantineAfterFailures, DefaultReadinessQuarantineAfterFailures)
+		}
+	}
+	if c.Readiness.ProbeTimeoutSeconds != nil {
+		if n := *c.Readiness.ProbeTimeoutSeconds; n < 1 || n > MaxReadinessProbeTimeoutSeconds {
+			add("readiness.probe_timeout_seconds %d must be within 1..%d (absent means %d)", n, MaxReadinessProbeTimeoutSeconds, DefaultReadinessProbeTimeoutSeconds)
 		}
 	}
 	if c.AdvancePerRun < 0 || c.AdvancePerRun > MaxAdvancePerRun {

@@ -36,12 +36,15 @@ func (t ReadinessTier) Valid() bool {
 // BoardReadiness describes one multi-employer job board adapter's readiness
 // tier, explanation, and actionable next step.
 type BoardReadiness struct {
-	ATS        posting.ATS   `json:"ats"`
-	Name       string        `json:"name"`
-	Tier       ReadinessTier `json:"tier"`
-	Reason     string        `json:"reason,omitempty"`
-	NextStep   string        `json:"next_step,omitempty"`
-	VerifiedAt time.Time     `json:"verified_at,omitzero"`
+	ATS                 posting.ATS   `json:"ats"`
+	Name                string        `json:"name"`
+	Tier                ReadinessTier `json:"tier"`
+	Reason              string        `json:"reason,omitempty"`
+	NextStep            string        `json:"next_step,omitempty"`
+	VerifiedAt          time.Time     `json:"verified_at,omitzero"`
+	ConsecutiveFailures int           `json:"consecutive_failures,omitempty"`
+	LastProbeAt         time.Time     `json:"last_probe_at,omitzero"`
+	LastError           string        `json:"last_error,omitempty"`
 }
 
 // defaultJobBoardReadiness is the compiled-in baseline readiness table for

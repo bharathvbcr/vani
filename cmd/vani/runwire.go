@@ -20,6 +20,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
 	"github.com/bharathvbcr/Vani/internal/sources/ashby"
 	"github.com/bharathvbcr/Vani/internal/sources/greenhouse"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -460,14 +461,23 @@ func (w *wired) readBoards(ctx context.Context, deps SourceDeps, policy pipeline
 		return pipeline.BoardCounts{}, err
 	}
 	defer stopSources()
-	// Quarantined multi-employer boards (such as ZipRecruiter until verified
-	// via `vani source verify`) are skipped cleanly so they do not fail a
-	// healthy run.
+	// Refresh expired or missing readiness probes for watched multi-employer
+	// boards before listing, strictly reusing the run's egress.Doer and
+	// obeying w.cfg.AllowedHosts.
+	w.probeWatchedBoards(ctx, deps.Doer)
+	// Quarantined and unverified multi-employer boards are skipped cleanly so
+	// broken or unverified adapters never run unguarded in scheduled pipelines.
 	for _, r := range loadBoardReadiness(w.stateDir) {
-		if r.Tier == sources.ReadinessQuarantined {
+		switch r.Tier {
+		case sources.ReadinessQuarantined:
 			srcs[r.ATS] = skippedSource{
 				ats: r.ATS,
 				why: fmt.Sprintf("%s adapter is quarantined; run 'vani source verify %s' to verify and enable it", r.ATS, r.ATS),
+			}
+		case sources.ReadinessUnverified:
+			srcs[r.ATS] = skippedSource{
+				ats: r.ATS,
+				why: fmt.Sprintf("%s adapter is unverified; run 'vani source verify %s' to verify and enable it", r.ATS, r.ATS),
 			}
 		}
 	}
@@ -541,6 +551,76 @@ func (w *wired) readBoards(ctx context.Context, deps SourceDeps, policy pipeline
 	w.boards = &boards
 	w.mu.Unlock()
 	return pipeline.BoardCounts{Configured: boards.Configured, Read: boards.Read}, err
+}
+
+// probeWatchedBoards runs bounded pre-listing readiness probes for watched
+// multi-employer boards whose VerifiedAt is missing or expired. Probes reuse
+// the run's egress.Doer under w.cfg.AllowedHosts; hosts outside AllowedHosts
+// are skipped with a warning, and quarantined boards are never auto-probed.
+func (w *wired) probeWatchedBoards(ctx context.Context, doer egress.Doer) {
+	if !w.cfg.ReadinessAutoProbe() || doer == nil {
+		return
+	}
+	byATS := map[posting.ATS]sources.BoardReadiness{}
+	for _, r := range loadBoardReadiness(w.stateDir) {
+		byATS[r.ATS] = r
+	}
+	probeNow := now().UTC()
+	ttl := w.cfg.ReadinessVerifiedTTL()
+	timeout := w.cfg.ReadinessProbeTimeout()
+	quarantineAfter := w.cfg.ReadinessQuarantineAfterFailures()
+
+	seen := map[posting.ATS]bool{}
+	for _, b := range w.cfg.Watchlist {
+		if ctx.Err() != nil {
+			return
+		}
+		if !sources.IsMultiEmployerBoard(b.ATS) || seen[b.ATS] {
+			continue
+		}
+		seen[b.ATS] = true
+		r, ok := byATS[b.ATS]
+		if !ok {
+			continue
+		}
+		// Never auto-probe quarantined boards: operator must run `vani source verify`.
+		if r.Tier == sources.ReadinessQuarantined {
+			continue
+		}
+		needsProbe := r.Tier == sources.ReadinessUnverified ||
+			r.VerifiedAt.IsZero() ||
+			probeNow.Sub(r.VerifiedAt) >= ttl
+		if !needsProbe {
+			continue
+		}
+		host, err := verifyHostFor(b.ATS)
+		if err != nil {
+			continue
+		}
+		if !egress.AllowsHost(w.cfg.AllowedHosts, host) {
+			w.warnf("readiness probe skipped for %s (%s): host %s is not in allowed_hosts", b.ATS, r.Name, host)
+			continue
+		}
+		country := defaultAdzunaCountry
+		if b.ATS == posting.Adzuna && adzuna.ValidCountry(b.Token) {
+			country = b.Token
+		}
+		pctx, cancel := context.WithTimeout(ctx, timeout)
+		res := verifySourceWith(pctx, b.ATS, doer, verifyOptions{
+			Query:                   defaultVerifyQuery,
+			Country:                 country,
+			StateDir:                w.stateDir,
+			AdzunaCreds:             w.adzunaCredentials,
+			HmlCreds:                w.himalayasCredentials,
+			Now:                     now,
+			QuarantineAfterFailures: quarantineAfter,
+		})
+		cancel()
+		if !res.OK {
+			w.warnf("readiness probe failed for %s (%s): tier=%s consecutive_failures=%d: %s",
+				b.ATS, res.Name, res.Tier, res.ConsecutiveFailures, verifyFailureSummary(res))
+		}
+	}
 }
 
 // expireScrapes closes open, unmarked, unworked-on browser-scraped postings

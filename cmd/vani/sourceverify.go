@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -37,45 +39,67 @@ type verifyCheck struct {
 }
 
 type verifyResult struct {
-	ATS        posting.ATS           `json:"ats"`
-	Name       string                `json:"name"`
-	OK         bool                  `json:"ok"`
-	Tier       sources.ReadinessTier `json:"tier"`
-	Checks     []verifyCheck         `json:"checks"`
-	Error      string                `json:"error,omitempty"`
-	VerifiedAt time.Time             `json:"verified_at,omitzero"`
+	ATS                 posting.ATS           `json:"ats"`
+	Name                string                `json:"name"`
+	OK                  bool                  `json:"ok"`
+	Tier                sources.ReadinessTier `json:"tier"`
+	Checks              []verifyCheck         `json:"checks"`
+	Error               string                `json:"error,omitempty"`
+	VerifiedAt          time.Time             `json:"verified_at,omitzero"`
+	ConsecutiveFailures int                   `json:"consecutive_failures,omitempty"`
+	LastProbeAt         time.Time             `json:"last_probe_at,omitzero"`
+	refused             bool
 }
 
 type verifyOptions struct {
-	Query       string
-	Country     string
-	StateDir    string
-	AdzunaCreds func(ctx context.Context) (string, string, error)
-	HmlCreds    func(ctx context.Context) (string, error)
-	Now         func() time.Time
+	Query                   string
+	Country                 string
+	StateDir                string
+	AdzunaCreds             func(ctx context.Context) (string, string, error)
+	HmlCreds                func(ctx context.Context) (string, error)
+	Now                     func() time.Time
+	QuarantineAfterFailures int
 }
 
 func (e *env) cmdSource(args []string) error {
 	if len(args) == 0 || args[0] != "verify" {
-		return usagef("source: expected subcommand \"verify <hm|dc|ad|zr>\"")
+		return usagef("source: expected subcommand \"verify <hm|ro|dc|ad|zr>\"")
 	}
 	fs := e.newFlags("source verify")
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout with check results and updated readiness tier")
 	query := fs.String("query", defaultVerifyQuery, "bounded search term for the read-only verification probe")
 	country := fs.String("country", defaultAdzunaCountry, "Adzuna country code (e.g. us, gb) when verifying ad")
+	allowUnlisted := fs.Bool("allow-unlisted", false, "allow probing a board host not listed in config allowed_hosts")
 	if err := parsePositional(fs, args[1:]); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return usagef("source verify: expected one job board adapter key: hm, dc, ad or zr")
+		return usagef("source verify: expected one job board adapter key: hm, ro, dc, ad or zr")
 	}
 	ats := posting.ATS(strings.ToLower(strings.TrimSpace(fs.Arg(0))))
 	host, err := verifyHostFor(ats)
 	if err != nil {
 		return usagef("source verify: %v", err)
 	}
+	allowedHosts := []string{host}
+	quarantineAfter := config.DefaultReadinessQuarantineAfterFailures
+	if !*allowUnlisted {
+		cfg, err := e.loadConfig()
+		if err != nil {
+			return fmt.Errorf("source verify: load config for allowed_hosts check (or pass --allow-unlisted): %w", err)
+		}
+		if !egress.AllowsHost(cfg.AllowedHosts, host) {
+			return fmt.Errorf("source verify: host %s is not in allowed_hosts (add it to config or pass --allow-unlisted)", host)
+		}
+		allowedHosts = cfg.AllowedHosts
+		quarantineAfter = cfg.ReadinessQuarantineAfterFailures()
+	} else if e.configPath != "" {
+		if cfg, err := e.loadConfig(); err == nil {
+			quarantineAfter = cfg.ReadinessQuarantineAfterFailures()
+		}
+	}
 	client, err := egress.New(egress.Config{
-		AllowedHosts: []string{host},
+		AllowedHosts: allowedHosts,
 		Timeout:      20 * time.Second,
 	})
 	if err != nil {
@@ -86,12 +110,13 @@ func (e *env) cmdSource(args []string) error {
 
 	w := &wired{stateDir: e.stateDir, warn: e.stderr}
 	opts := verifyOptions{
-		Query:       strings.TrimSpace(*query),
-		Country:     strings.ToLower(strings.TrimSpace(*country)),
-		StateDir:    e.stateDir,
-		AdzunaCreds: w.adzunaCredentials,
-		HmlCreds:    w.himalayasCredentials,
-		Now:         now,
+		Query:                   strings.TrimSpace(*query),
+		Country:                 strings.ToLower(strings.TrimSpace(*country)),
+		StateDir:                e.stateDir,
+		AdzunaCreds:             w.adzunaCredentials,
+		HmlCreds:                w.himalayasCredentials,
+		Now:                     now,
+		QuarantineAfterFailures: quarantineAfter,
 	}
 	return e.replyVerify(*asJSON, verifySourceWith(ctx, ats, client, opts))
 }
@@ -150,6 +175,8 @@ func verifyHostFor(ats posting.ATS) (string, error) {
 	switch ats {
 	case posting.Himalayas:
 		return himalayas.Host, nil
+	case posting.RemoteOK:
+		return "remoteok.com", nil
 	case posting.Dice:
 		return "mcp.dice.com", nil
 	case posting.Adzuna:
@@ -157,8 +184,39 @@ func verifyHostFor(ats posting.ATS) (string, error) {
 	case posting.ZipRecruiter:
 		return "api.ziprecruiter.com", nil
 	default:
-		return "", fmt.Errorf("unsupported adapter %q (expected one of: hm, dc, ad, zr)", ats)
+		return "", fmt.Errorf("unsupported adapter %q (expected one of: hm, ro, dc, ad, zr)", ats)
 	}
+}
+
+func isRefusalErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, srcutil.ErrRateLimited) {
+		return true
+	}
+	var se *egress.StatusError
+	return errors.As(err, &se) && (se.Code == http.StatusForbidden || se.Code == http.StatusTooManyRequests)
+}
+
+func verifyFailureSummary(res verifyResult) string {
+	if res.Error != "" {
+		return res.Error
+	}
+	var failed []string
+	for _, c := range res.Checks {
+		if !c.OK {
+			if c.Detail != "" {
+				failed = append(failed, c.Name+": "+c.Detail)
+			} else {
+				failed = append(failed, c.Name)
+			}
+		}
+	}
+	if len(failed) > 0 {
+		return strings.Join(failed, "; ")
+	}
+	return fmt.Sprintf("source verify %s failed", res.ATS)
 }
 
 // verifySourceWith runs bounded, read-only verification checks for ats through
@@ -170,6 +228,10 @@ func verifySourceWith(ctx context.Context, ats posting.ATS, d egress.Doer, opts 
 	if opts.Country == "" {
 		opts.Country = defaultAdzunaCountry
 	}
+	quarantineAfter := opts.QuarantineAfterFailures
+	if quarantineAfter <= 0 {
+		quarantineAfter = config.DefaultReadinessQuarantineAfterFailures
+	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -180,20 +242,24 @@ func verifySourceWith(ctx context.Context, ats posting.ATS, d egress.Doer, opts 
 		Name: base.Name,
 		Tier: base.Tier,
 	}
+	var curFailures int
 	if cur, ok := readinessOf(opts.StateDir, ats); ok {
 		res.Tier = cur.Tier
+		curFailures = cur.ConsecutiveFailures
 	}
 	switch ats {
 	case posting.Adzuna:
 		verifyAdzuna(ctx, d, opts, &res)
 	case posting.Himalayas:
 		verifyHimalayas(ctx, d, opts, &res)
+	case posting.RemoteOK:
+		verifyRemoteOK(ctx, d, opts, &res)
 	case posting.Dice:
 		verifyDice(ctx, d, opts, &res)
 	case posting.ZipRecruiter:
 		verifyZipRecruiter(ctx, d, opts, &res)
 	default:
-		res.Error = fmt.Sprintf("unsupported adapter %q (expected hm, dc, ad, or zr)", ats)
+		res.Error = fmt.Sprintf("unsupported adapter %q (expected hm, ro, dc, ad, or zr)", ats)
 		return res
 	}
 	allOK := len(res.Checks) > 0 && res.Error == ""
@@ -205,12 +271,23 @@ func verifySourceWith(ctx context.Context, ats posting.ATS, d egress.Doer, opts 
 	}
 	res.OK = allOK
 	at := nowFn().UTC()
+	res.LastProbeAt = at
 	if res.OK {
 		if opts.StateDir != "" {
 			// The promotion is the command's result: a probe that passed but
 			// could not record Verified leaves scheduled listing on the old
 			// tier, so it is reported as a failure, not a pass.
-			if err := saveBoardReadiness(opts.StateDir, ats, sources.ReadinessVerified, "live probe passed", at); err != nil {
+			_, err := updateBoardReadiness(opts.StateDir, ats, func(_ readinessRecord) readinessRecord {
+				return readinessRecord{
+					Tier:                sources.ReadinessVerified,
+					Reason:              "live probe passed",
+					VerifiedAt:          at,
+					ConsecutiveFailures: 0,
+					LastProbeAt:         at,
+					LastError:           "",
+				}
+			})
+			if err != nil {
 				res.OK = false
 				res.Error = fmt.Sprintf("probe passed but readiness was not saved: %v", err)
 				return res
@@ -218,10 +295,45 @@ func verifySourceWith(ctx context.Context, ats posting.ATS, d egress.Doer, opts 
 		}
 		res.Tier = sources.ReadinessVerified
 		res.VerifiedAt = at
-	} else if res.Tier == sources.ReadinessQuarantined && opts.StateDir != "" {
-		if err := saveBoardReadiness(opts.StateDir, ats, sources.ReadinessQuarantined, res.Error, at); err != nil {
-			res.Error = strings.TrimSpace(res.Error + "; readiness was not saved: " + err.Error())
+		res.ConsecutiveFailures = 0
+		return res
+	}
+
+	failSummary := verifyFailureSummary(res)
+	computeFailure := func(prevTier sources.ReadinessTier, prevFailures int) (sources.ReadinessTier, int) {
+		failures := prevFailures + 1
+		nextTier := prevTier
+		if !nextTier.Valid() {
+			nextTier = base.Tier
 		}
+		if nextTier == sources.ReadinessVerified {
+			nextTier = sources.ReadinessUnverified
+		}
+		if res.refused || res.Tier == sources.ReadinessQuarantined || failures >= quarantineAfter {
+			nextTier = sources.ReadinessQuarantined
+		}
+		return nextTier, failures
+	}
+	if opts.StateDir != "" {
+		rec, err := updateBoardReadiness(opts.StateDir, ats, func(prev readinessRecord) readinessRecord {
+			nextTier, failures := computeFailure(prev.Tier, prev.ConsecutiveFailures)
+			return readinessRecord{
+				Tier:                nextTier,
+				Reason:              failSummary,
+				ConsecutiveFailures: failures,
+				LastProbeAt:         at,
+				LastError:           failSummary,
+			}
+		})
+		if err != nil {
+			res.Tier, res.ConsecutiveFailures = computeFailure(res.Tier, curFailures)
+			res.Error = strings.TrimSpace(res.Error + "; readiness was not saved: " + err.Error())
+		} else {
+			res.Tier = rec.Tier
+			res.ConsecutiveFailures = rec.ConsecutiveFailures
+		}
+	} else {
+		res.Tier, res.ConsecutiveFailures = computeFailure(res.Tier, curFailures)
 	}
 	return res
 }
@@ -290,6 +402,9 @@ func verifyAdzuna(ctx context.Context, d egress.Doer, opts verifyOptions, res *v
 		u := fmt.Sprintf("https://%s/v1/api/jobs/%s/search/%d?%s", adzuna.Host, opts.Country, page, q.Encode())
 		var p adzPage
 		if err := srcutil.GetJSON(ctx, kd, u, &p); err != nil {
+			if isRefusalErr(err) {
+				res.refused = true
+			}
 			return adzPage{}, sec.Scrub(err)
 		}
 		if p.Exception != "" {
@@ -488,6 +603,9 @@ func verifyHimalayas(ctx context.Context, d egress.Doer, opts verifyOptions, res
 		u := "https://" + himalayas.Host + "/jobs/api/search?" + q.Encode()
 		var p hmlPage
 		if err := srcutil.GetJSON(ctx, doer, u, &p); err != nil {
+			if isRefusalErr(err) {
+				res.refused = true
+			}
 			if !authed && errors.Is(err, srcutil.ErrRateLimited) {
 				return hmlPage{}, fmt.Errorf("keyless quota exhausted (HTTP 429); set %s or login Keychain item %q: %w",
 					himalayasAPIKeyEnv, vault.HimalayasService, err)
@@ -559,6 +677,113 @@ func verifyHimalayas(ctx context.Context, d egress.Doer, opts verifyOptions, res
 	}
 }
 
+var roIDRE = regexp.MustCompile(`^[0-9]{1,15}$`)
+
+func verifyRemoteOK(ctx context.Context, d egress.Doer, _ verifyOptions, res *verifyResult) {
+	const roAPIURL = "https://remoteok.com/api"
+	const roMaxBody int64 = 4 << 20
+	var raw []json.RawMessage
+	if err := srcutil.GetJSONLimit(ctx, d, roAPIURL, roMaxBody, &raw); err != nil {
+		if isRefusalErr(err) {
+			res.refused = true
+		}
+		res.Error = err.Error()
+		res.Checks = append(res.Checks, verifyCheck{Name: "payload_shape", OK: false, Detail: res.Error})
+		return
+	}
+	if raw == nil {
+		res.Error = "remoteok: reply is not a JSON array"
+		res.Checks = append(res.Checks, verifyCheck{Name: "payload_shape", OK: false, Detail: res.Error})
+		return
+	}
+	if err := srcutil.CheckCount(len(raw)); err != nil {
+		res.Error = err.Error()
+		res.Checks = append(res.Checks, verifyCheck{Name: "payload_shape", OK: false, Detail: res.Error})
+		return
+	}
+	type roRow struct {
+		ID       json.RawMessage `json:"id"`
+		Company  string          `json:"company"`
+		Position string          `json:"position"`
+		URL      string          `json:"url"`
+		ApplyURL string          `json:"apply_url"`
+		Legal    *string         `json:"legal"`
+	}
+	isNotice := func(r roRow) bool {
+		return r.Legal != nil && len(bytes.TrimSpace(r.ID)) == 0
+	}
+	rows := make([]roRow, 0, len(raw))
+	hadNotice := false
+	for i, el := range raw {
+		var r roRow
+		if err := json.Unmarshal(el, &r); err != nil {
+			res.Error = fmt.Sprintf("row %d is not a job object: %v", i, err)
+			res.Checks = append(res.Checks, verifyCheck{Name: "payload_shape", OK: false, Detail: res.Error})
+			return
+		}
+		if isNotice(r) {
+			if i == 0 {
+				hadNotice = true
+				continue
+			}
+			res.Error = fmt.Sprintf("unexpected notice element at index %d", i)
+			res.Checks = append(res.Checks, verifyCheck{Name: "payload_shape", OK: false, Detail: res.Error})
+			return
+		}
+		rows = append(rows, r)
+	}
+	res.Checks = append(res.Checks, verifyCheck{
+		Name:   "payload_shape",
+		OK:     true,
+		Detail: fmt.Sprintf("HTTP 200 valid JSON array: rows=%d, notice=%v", len(rows), hadNotice),
+	})
+
+	parseID := func(idRaw json.RawMessage) bool {
+		b := bytes.TrimSpace(idRaw)
+		if len(b) == 0 {
+			return false
+		}
+		var s string
+		if b[0] == '"' {
+			if err := json.Unmarshal(b, &s); err != nil {
+				return false
+			}
+		} else {
+			s = string(b)
+		}
+		return roIDRE.MatchString(s)
+	}
+
+	badRows := 0
+	for _, r := range rows {
+		if !parseID(r.ID) || strings.TrimSpace(r.Position) == "" || strings.TrimSpace(r.Company) == "" {
+			badRows++
+			continue
+		}
+		page := strings.TrimSpace(r.URL)
+		if page == "" || srcutil.CheckURL("url", page) != nil {
+			badRows++
+			continue
+		}
+		if err := srcutil.CheckURL("apply_url", strings.TrimSpace(r.ApplyURL)); err != nil {
+			badRows++
+		}
+	}
+	if badRows > 0 {
+		res.Checks = append(res.Checks, verifyCheck{
+			Name:   "link_stability",
+			OK:     false,
+			Detail: fmt.Sprintf("%d of %d rows had invalid id, company, position, url, or apply_url", badRows, len(rows)),
+		})
+	} else {
+		res.Checks = append(res.Checks, verifyCheck{
+			Name:   "link_stability",
+			OK:     true,
+			Detail: fmt.Sprintf("all %d rows carry valid id, url, and apply_url values", len(rows)),
+		})
+	}
+}
+
 func verifyDice(ctx context.Context, d egress.Doer, opts verifyOptions, res *verifyResult) {
 	c, err := mcphttp.New(d, dice.Endpoint)
 	if err != nil {
@@ -567,6 +792,9 @@ func verifyDice(ctx context.Context, d egress.Doer, opts verifyOptions, res *ver
 		return
 	}
 	if err := c.Open(ctx); err != nil {
+		if isRefusalErr(err) {
+			res.refused = true
+		}
 		res.Error = err.Error()
 		res.Checks = append(res.Checks, verifyCheck{Name: "payload_shape", OK: false, Detail: res.Error})
 		return
@@ -595,6 +823,9 @@ func verifyDice(ctx context.Context, d egress.Doer, opts verifyOptions, res *ver
 			"sort":          "datePosted",
 		}
 		if err := c.Call(ctx, "search_jobs", args, &r); err != nil {
+			if isRefusalErr(err) {
+				res.refused = true
+			}
 			return diceResp{}, err
 		}
 		if r.Metadata == nil || r.Metadata.Total == nil || r.Metadata.TotalPages == nil || r.Data == nil {
@@ -657,9 +888,8 @@ func verifyZipRecruiter(ctx context.Context, d egress.Doer, opts verifyOptions, 
 		return
 	}
 	if err := c.Open(ctx); err != nil {
-		var se *egress.StatusError
-		if (errors.As(err, &se) && (se.Code == http.StatusForbidden || se.Code == http.StatusTooManyRequests)) ||
-			errors.Is(err, srcutil.ErrRateLimited) {
+		if isRefusalErr(err) {
+			res.refused = true
 			res.Tier = sources.ReadinessQuarantined
 			res.Error = fmt.Sprintf("api.ziprecruiter.com/mcp refused initialize (%v); adapter stays quarantined", err)
 		} else {
@@ -690,6 +920,9 @@ func verifyZipRecruiter(ctx context.Context, d egress.Doer, opts verifyOptions, 
 			"offset":  offset,
 		}
 		if err := c.Call(ctx, "search_jobs", args, &r); err != nil {
+			if isRefusalErr(err) {
+				res.refused = true
+			}
 			return zrResp{}, err
 		}
 		if r.Status != "OK" && r.Status != "NO_RESULTS" {

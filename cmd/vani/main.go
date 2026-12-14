@@ -68,7 +68,7 @@ commands:
                              last writer wins). The next run drops what they match and reopens
                              what they no longer match; vani prefilter shows it first
   watchlist list [--json]    list boards
-  source verify [--json] [--query TEXT] [--country CODE] hm|dc|ad|zr
+  source verify [--json] [--query TEXT] [--country CODE] [--allow-unlisted] hm|ro|dc|ad|zr
                              run a bounded read-only verification probe against a multi-employer
                              job board adapter and update its readiness state
   watchlist add [--json] --ats CODE --token T --company C [--allow-host]
