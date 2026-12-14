@@ -51,3 +51,30 @@ func TestSurvivorPolicyIdentityTierUsesSourceHost(t *testing.T) {
 		t.Fatal("a protected Indeed copy lost its survivor status")
 	}
 }
+
+func TestSurvivorPolicyCanDemoteUsesSourceHost(t *testing.T) {
+	const rival = "gh:acme:1"
+	wantMatch := CarryOverMatch{Widened: true, PlaceWidened: true, Score: 0.95}
+	var gotMatch CarryOverMatch
+	calls := 0
+	pol := survivorPolicy{
+		WorkedOn: func(posting.Key, posting.Key) bool { return true },
+		CarryOver: func(_ posting.Key, _ posting.Key, m CarryOverMatch) bool {
+			calls++
+			gotMatch = m
+			return true
+		},
+	}
+
+	// Non-aggregator SourceHost classifies lookalike scrape slug as tierEmployer: never invokes CarryOver.
+	demote, carried := pol.canDemote("pg:my-dice-com-scrape:1", posting.Digested, "my-dice.com", rival, wantMatch)
+	if demote || carried || calls != 0 {
+		t.Fatalf("canDemote(my-dice.com) = (%v, %v) calls=%d, want (false, false) calls=0", demote, carried, calls)
+	}
+
+	// Aggregator SourceHost classifies non-scrape pg: key as tierJobBoard: invokes CarryOver and forwards match.
+	demote, carried = pol.canDemote("pg:my-search:1", posting.Digested, "dice.com", rival, wantMatch)
+	if !demote || !carried || calls != 1 || gotMatch != wantMatch {
+		t.Fatalf("canDemote(dice.com) = (%v, %v) calls=%d match=%+v, want (true, true) calls=1 match=%+v", demote, carried, calls, gotMatch, wantMatch)
+	}
+}

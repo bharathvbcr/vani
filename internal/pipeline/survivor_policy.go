@@ -19,7 +19,7 @@ import "github.com/bharathvbcr/Vani/internal/posting"
 type survivorPolicy struct {
 	Protected func(posting.Key) bool
 	WorkedOn  func(copy, survivor posting.Key) bool
-	CarryOver func(copy, survivor posting.Key) bool
+	CarryOver func(copy, survivor posting.Key, match CarryOverMatch) bool
 }
 
 // isProtected reports whether k is explicitly protected by the owner's marks.
@@ -61,16 +61,17 @@ func (p survivorPolicy) identityTier(k posting.Key, status posting.Status, sourc
 	return tierEmployer
 }
 
-// canDemote evaluates whether copyKey (with copyStatus) may be demoted onto
-// survivorKey during AnnotateNearDuplicates. When Protected or WorkedOn guards
-// the copy, CarryOver is attempted only for non-Protected Digested copies;
-// failing or absent CarryOver keeps the copy fail-closed.
-func (p survivorPolicy) canDemote(copyKey posting.Key, copyStatus posting.Status, survivorKey posting.Key) (demote, carriedOver bool) {
+// canDemote evaluates whether copyKey (with copyStatus and copySourceHost) may
+// be demoted onto survivorKey during AnnotateNearDuplicates. When Protected or
+// WorkedOn guards the copy, CarryOver is attempted only for non-Protected
+// Digested job-board copies (classified via tierOfPosting); failing or absent
+// CarryOver keeps the copy fail-closed.
+func (p survivorPolicy) canDemote(copyKey posting.Key, copyStatus posting.Status, copySourceHost string, survivorKey posting.Key, match CarryOverMatch) (demote, carriedOver bool) {
 	if p.isProtected(copyKey) {
 		return false, false
 	}
 	if copyStatus == posting.Digested && p.WorkedOn != nil && p.WorkedOn(copyKey, survivorKey) {
-		if tierOf(copyKey) == tierJobBoard && p.CarryOver != nil && p.CarryOver(copyKey, survivorKey) {
+		if tierOfPosting(copyKey, copySourceHost) == tierJobBoard && p.CarryOver != nil && p.CarryOver(copyKey, survivorKey, match) {
 			return true, true
 		}
 		return false, false

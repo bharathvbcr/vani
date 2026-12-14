@@ -483,7 +483,7 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("differing title, location, or description fails closed without carryover", func(t *testing.T) {
+	t.Run("zero-value CarryOverMatch rejects differing title, location, or description", func(t *testing.T) {
 		base := neardupTestJD("")
 		for _, tc := range []struct {
 			name                         string
@@ -496,14 +496,106 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				state := t.TempDir()
+				surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: tc.survTitle, Location: tc.survLoc, Description: tc.survDesc}
+				copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: tc.copyTitle, Location: tc.copyLoc, Description: tc.copyDesc}
+				orig := manualtriage.Reading{
+					Key:        copyP.Key,
+					Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+					Model:      rtSonnet,
+					At:         t1,
+					Text:       manualtriage.TextSHA256(copyP),
+					Prompt:     manualtriage.PromptSHA256("test-prompt"),
+					TextSHA256: provHash,
+					FixtureSHA: fixHash,
+					PromptHash: promptHash,
+				}
+				if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+					t.Fatal(err)
+				}
+				recs := []ledger.Record{
+					{Key: surv.Key, Status: posting.Digested, Posting: surv},
+					{Key: copyP.Key, Status: posting.Digested, Posting: copyP},
+				}
+				w := readWorkedOn(state, recs, nil)
+				if w.carryOver(copyP.Key, surv.Key, pipeline.CarryOverMatch{}) {
+					t.Fatalf("carryOver returned true for %s with zero-value CarryOverMatch", tc.name)
+				}
+				if _, has := rtStored(t, state)[surv.Key]; has {
+					t.Fatalf("survivor unexpectedly received a carried-over reading for %s", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("approved widened duplicates carry over bound to survivor text without provenance", func(t *testing.T) {
+		base := neardupTestJD("core role details")
+		wrapperPrefix := strings.Repeat("dice wrapper boilerplate intro text ", 80)
+		for _, tc := range []struct {
+			name        string
+			copyKey     posting.Key
+			copyHost    string
+			copyCompany string
+			copyLoc     string
+			copyDesc    string
+			survCompany string
+			survLoc     string
+			survDesc    string
+		}{
+			{
+				name:        "place widened Austin TX USA vs Austin TX",
+				copyKey:     "dc:dice:1",
+				copyCompany: "Acme",
+				copyLoc:     "Austin, TX, USA",
+				copyDesc:    base,
+				survCompany: "Acme",
+				survLoc:     "Austin, TX",
+				survDesc:    base,
+			},
+			{
+				name:        "non-excerpt text widened wrapper prefix",
+				copyKey:     "dc:dice:2",
+				copyCompany: "Acme",
+				copyLoc:     "Remote",
+				copyDesc:    wrapperPrefix + base,
+				survCompany: "Acme",
+				survLoc:     "Remote",
+				survDesc:    base,
+			},
+			{
+				name:        "company widened with location difference",
+				copyKey:     "dc:dice:3",
+				copyCompany: "Acme Systems",
+				copyLoc:     "United States",
+				copyDesc:    base,
+				survCompany: "Acme",
+				survLoc:     "Denver, CO",
+				survDesc:    base,
+			},
+			{
+				name:        "scraped pg copy with dice.com SourceHost",
+				copyKey:     "pg:my-search:1",
+				copyHost:    "dice.com",
+				copyCompany: "Acme",
+				copyLoc:     "Austin, TX, USA",
+				copyDesc:    base + " Apply via Dice today.",
+				survCompany: "Acme",
+				survLoc:     "Austin, TX",
+				survDesc:    base,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
 				led, err := ledger.Open(filepath.Join(state, "ledger"))
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer led.Close()
 
-				surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: tc.survTitle, Location: tc.survLoc, Description: tc.survDesc}
-				copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: tc.copyTitle, Location: tc.copyLoc, Description: tc.copyDesc}
+				surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: tc.survCompany, Title: "Senior ML Engineer", Location: tc.survLoc, Description: tc.survDesc}
+				copyP := posting.Posting{Key: tc.copyKey, ATS: tc.copyKey.ATS(), SourceHost: tc.copyHost, Company: tc.copyCompany, Title: "Senior ML Engineer", Location: tc.copyLoc, Description: tc.copyDesc}
+				if manualtriage.TextSHA256(copyP) == manualtriage.TextSHA256(surv) {
+					t.Fatalf("test setup: rendered hashes unexpectedly equal for %s", tc.name)
+				}
 				neardupSeedPosting(t, led, surv, posting.Digested, t0)
 				neardupSeedPosting(t, led, copyP, posting.Digested, t1)
 
@@ -523,9 +615,130 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 				}
 
 				w := readWorkedOn(state, led.All(), nil)
-				if w.carryOver(copyP.Key, surv.Key) {
-					t.Fatalf("carryOver returned true for %s", tc.name)
+				rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+					WorkedOn:  w.protects,
+					CarryOver: w.carryOver,
+				})
+				if err != nil {
+					t.Fatal(err)
 				}
+				if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
+					t.Fatalf("report %+v, want duplicates=1 carriedOver=1 kept=0", rep)
+				}
+				rec, ok := led.Get(copyP.Key)
+				if !ok || rec.Status != posting.Duplicate || rec.Annotations[pipeline.DuplicateOfKey] != string(surv.Key) {
+					t.Fatalf("copy record = %+v, want Duplicate of %s", rec, surv.Key)
+				}
+				got, ok := rtStored(t, state)[surv.Key]
+				if !ok {
+					t.Fatalf("survivor %s has no carried-over reading", surv.Key)
+				}
+				wantSurvHash := manualtriage.TextSHA256(surv)
+				if got.Text != wantSurvHash {
+					t.Fatalf("carried reading Text = %q, want survivor hash %q", got.Text, wantSurvHash)
+				}
+				if got.StateOf(surv, false) != manualtriage.Current {
+					t.Fatalf("carried reading state = %s, want current", got.StateOf(surv, false))
+				}
+				editedSurv := surv
+				editedSurv.Description = surv.Description + " Updated requirements."
+				if got.StateOf(editedSurv, false) != manualtriage.TextChanged {
+					t.Fatalf("carried reading state after survivor edit = %s, want text_changed", got.StateOf(editedSurv, false))
+				}
+				if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
+					t.Fatalf("teacher provenance should be cleared when hashes differ: %+v", got)
+				}
+			})
+		}
+	})
+
+	t.Run("risky widenings (TitleWidened, Excerpt, AgencyWidened) fail closed", func(t *testing.T) {
+		base := neardupTestJD("risky widening test")
+		numberedWords := func(prefix string, n int) string {
+			var b strings.Builder
+			for i := range n {
+				fmt.Fprintf(&b, "%s%d ", prefix, i)
+			}
+			return b.String()
+		}
+
+		// End-to-end risky widenings: TitleWidened, Excerpt, and AgencyWidened.
+		excerptIntro := numberedWords("intro", 220)
+		excerptBody := numberedWords("rolebody", 140)
+		excerptTail := numberedWords("tail", 540)
+		excerptFull := excerptIntro + excerptBody + excerptTail
+		agencyJD := numberedWords("duty", 120)
+		for _, tc := range []struct {
+			name        string
+			copyCompany string
+			copyTitle   string
+			copyLoc     string
+			copyDesc    string
+			survCompany string
+			survTitle   string
+			survLoc     string
+			survDesc    string
+		}{
+			{
+				name:        "end-to-end TitleWidened stays Digested",
+				copyCompany: "Acme",
+				copyTitle:   "URGENT: Senior ML Engineer",
+				copyLoc:     "Remote",
+				copyDesc:    base,
+				survCompany: "Acme",
+				survTitle:   "Senior ML Engineer",
+				survLoc:     "Remote",
+				survDesc:    base,
+			},
+			{
+				name:        "end-to-end Excerpt stays Digested",
+				copyCompany: "Acme",
+				copyTitle:   "Senior ML Engineer",
+				copyLoc:     "Austin, TX",
+				copyDesc:    excerptBody,
+				survCompany: "Acme",
+				survTitle:   "Senior ML Engineer",
+				survLoc:     "Austin, TX",
+				survDesc:    excerptFull,
+			},
+			{
+				name:        "end-to-end AgencyWidened stays Digested",
+				copyCompany: "Apex Staffing Partners",
+				copyTitle:   "Senior ML Engineer",
+				copyLoc:     "United States",
+				copyDesc:    agencyJD,
+				survCompany: "Acme",
+				survTitle:   "Senior ML Engineer",
+				survLoc:     "Austin, TX",
+				survDesc:    agencyJD,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				led, err := ledger.Open(filepath.Join(state, "ledger"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer led.Close()
+
+				surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: tc.survCompany, Title: tc.survTitle, Location: tc.survLoc, Description: tc.survDesc}
+				copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: tc.copyCompany, Title: tc.copyTitle, Location: tc.copyLoc, Description: tc.copyDesc}
+				neardupSeedPosting(t, led, surv, posting.Digested, t0)
+				neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+				orig := manualtriage.Reading{
+					Key:    copyP.Key,
+					Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+					Model:  rtSonnet,
+					At:     t1,
+					Text:   manualtriage.TextSHA256(copyP),
+					Prompt: manualtriage.PromptSHA256("test-prompt"),
+				}
+				if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+					t.Fatal(err)
+				}
+
+				w := readWorkedOn(state, led.All(), nil)
 				rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
 					WorkedOn:  w.protects,
 					CarryOver: w.carryOver,
@@ -536,15 +749,52 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 				if rep.DigestedBoardKept != 1 || rep.DigestedBoardCarriedOver != 0 || rep.Duplicates != 0 {
 					t.Fatalf("report %+v, want kept=1 carriedOver=0 duplicates=0", rep)
 				}
-				if n := w.note(); n != "" {
-					t.Fatalf("unexpected note: %q", n)
-				}
 				rec, ok := led.Get(copyP.Key)
 				if !ok || rec.Status != posting.Digested {
 					t.Fatalf("copy status = %v, want Digested", rec.Status)
 				}
 				if _, has := rtStored(t, state)[surv.Key]; has {
-					t.Fatalf("survivor unexpectedly received a carried-over reading for %s", tc.name)
+					t.Fatalf("survivor unexpectedly received a reading for %s", tc.name)
+				}
+			})
+		}
+
+		// Direct carryOver checks for Excerpt, AgencyWidened, TitleWidened, and low-score/low-containment matches.
+		for _, tc := range []struct {
+			name  string
+			match pipeline.CarryOverMatch
+		}{
+			{"Excerpt", pipeline.CarryOverMatch{TextWidened: true, Excerpt: true, Contain: 0.96, Score: 0.40}},
+			{"AgencyWidened", pipeline.CarryOverMatch{AgencyWidened: true, Score: 0.98}},
+			{"TitleWidened", pipeline.CarryOverMatch{TitleWidened: true, Score: 0.98}},
+			{"low score without text containment", pipeline.CarryOverMatch{PlaceWidened: true, Score: 0.85}},
+			{"TextWidened with low containment", pipeline.CarryOverMatch{TextWidened: true, Score: 0.70, Contain: 0.85}},
+		} {
+			t.Run("direct "+tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: base}
+				copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX, USA", Description: base}
+				orig := manualtriage.Reading{
+					Key:    copyP.Key,
+					Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+					Model:  rtSonnet,
+					At:     t1,
+					Text:   manualtriage.TextSHA256(copyP),
+					Prompt: manualtriage.PromptSHA256("test-prompt"),
+				}
+				if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+					t.Fatal(err)
+				}
+				recs := []ledger.Record{
+					{Key: surv.Key, Status: posting.Digested, Posting: surv},
+					{Key: copyP.Key, Status: posting.Digested, Posting: copyP},
+				}
+				w := readWorkedOn(state, recs, nil)
+				if w.carryOver(copyP.Key, surv.Key, tc.match) {
+					t.Fatalf("carryOver unexpectedly returned true for %s (%+v)", tc.name, tc.match)
+				}
+				if _, has := rtStored(t, state)[surv.Key]; has {
+					t.Fatalf("survivor unexpectedly received a reading for %s", tc.name)
 				}
 			})
 		}
@@ -568,7 +818,7 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 			Text:   strings.Repeat("0", 64),
 			Prompt: manualtriage.PromptSHA256("test-prompt"),
 		}
-		if w.carryOver(copyP.Key, surv.Key) {
+		if w.carryOver(copyP.Key, surv.Key, pipeline.CarryOverMatch{}) {
 			t.Fatal("carryOver succeeded despite rd.Text != TextSHA256(copy)")
 		}
 		if _, has := rtStored(t, state)[surv.Key]; has {
@@ -600,7 +850,7 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 			FixtureSHA: fixHash,
 			PromptHash: promptHash,
 		}
-		if !w.carryOver(copyP.Key, surv.Key) {
+		if !w.carryOver(copyP.Key, surv.Key, pipeline.CarryOverMatch{}) {
 			t.Fatal("carryOver refused a reading whose rendered text matches the survivor")
 		}
 		got, ok := rtStored(t, state)[surv.Key]
@@ -810,7 +1060,7 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 			{Key: empCopy.Key, Status: posting.Digested, Posting: empCopy},
 		}
 		w := readWorkedOn(state, recs, nil)
-		if w.carryOver(empCopy.Key, surv.Key) {
+		if w.carryOver(empCopy.Key, surv.Key, pipeline.CarryOverMatch{}) {
 			t.Fatal("carryOver succeeded for a non-job-board employer copy")
 		}
 		if _, has := rtStored(t, state)[surv.Key]; has {
@@ -1578,7 +1828,7 @@ func TestWorkedOnCarryOverGuardUsesSourceHost(t *testing.T) {
 				{Key: cp.Key, Status: posting.Digested, Posting: cp},
 			}
 			w := readWorkedOn(state, recs, nil)
-			if got := w.carryOver(cp.Key, surv.Key); got != tc.want {
+			if got := w.carryOver(cp.Key, surv.Key, pipeline.CarryOverMatch{}); got != tc.want {
 				t.Fatalf("carryOver(%s, host %q) = %v, want %v", cp.Key, tc.sourceHost, got, tc.want)
 			}
 			if _, has := rtStored(t, state)[surv.Key]; has != tc.want {

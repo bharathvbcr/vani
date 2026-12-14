@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/letterstore"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
 )
@@ -389,14 +390,30 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 	return !hasSurv
 }
 
+// allowCarryOverMatch reports whether near-duplicate match evidence permits
+// carrying a manual re-triage reading across a rendered-text hash difference.
+// Excerpts, staffing-agency wraps, and title widenings fail closed; approved
+// widenings (place, company, non-excerpt text containment) and high-overlap
+// matches pass. A zero-value CarryOverMatch returns false.
+func allowCarryOverMatch(match pipeline.CarryOverMatch) bool {
+	if match.Excerpt || match.AgencyWidened || match.TitleWidened {
+		return false
+	}
+	return match.Score >= pipeline.NearDupDuplicate || (match.TextWidened && match.Contain >= pipeline.NearDupDuplicate)
+}
+
 // carryOver transfers a current re-triage reading from a digested job-board
 // copy to its digested survivor when the copy has no mark, note, eval label,
 // resume, or cover letter, and the survivor has no current reading and no mark.
-// It returns true only after manualtriage.SetIfNoCurrent writes the reading; if
-// a concurrent Current reading already exists on the survivor it records
-// w.survTriage[survivor] and returns false without counting a failure. Any
-// write error fails closed, keeps the copy unfolded, and is recorded in note().
-func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
+// Exact rendered-text hash matches are always allowed; differing rendered-text
+// hashes are allowed only when match satisfies allowCarryOverMatch, in which
+// case the carried reading is bound to the survivor's rendered text hash with
+// teacher provenance cleared. It returns true only after
+// manualtriage.SetIfNoCurrent writes the reading; if a concurrent Current
+// reading already exists on the survivor it records w.survTriage[survivor] and
+// returns false without counting a failure. Any write error fails closed, keeps
+// the copy unfolded, and is recorded in note().
+func (w *workedOn) carryOver(copy, survivor posting.Key, match pipeline.CarryOverMatch) bool {
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return false
 	}
@@ -422,7 +439,10 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	}
 	copyHash := w.textMemo.TextSHA256(copyRec.Posting)
 	survHash := w.textMemo.TextSHA256(survRec.Posting)
-	if copyHash != rd.Text || survHash != copyHash {
+	if copyHash != rd.Text {
+		return false
+	}
+	if survHash != copyHash && !allowCarryOverMatch(match) {
 		return false
 	}
 	transferred := manualtriage.Reading{
@@ -430,13 +450,14 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		Slots:  maps.Clone(rd.Slots),
 		Model:  rd.Model,
 		At:     rd.At,
-		Text:   rd.Text,
+		Text:   survHash,
 		Prompt: rd.Prompt,
 	}
 	// The rendered hash covers only the first jdtriage.MaxContextBytes of the
 	// description, while TextSHA256 is the raw description's hash: teacher
-	// provenance names the survivor's text only when the raw descriptions match.
-	if copyRec.Posting.Description == survRec.Posting.Description {
+	// provenance names the survivor's text only when both rendered and raw
+	// descriptions match.
+	if survHash == copyHash && copyRec.Posting.Description == survRec.Posting.Description {
 		transferred.TextSHA256 = rd.TextSHA256
 		transferred.FixtureSHA = rd.FixtureSHA
 		transferred.PromptHash = rd.PromptHash

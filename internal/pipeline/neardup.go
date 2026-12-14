@@ -111,6 +111,20 @@ const (
 	maxLooseCompanyBytes = 256
 )
 
+// CarryOverMatch summarizes the near-duplicate match evidence for a would-be
+// duplicate pair passed to NearDupOptions.CarryOver.
+type CarryOverMatch struct {
+	Widened        bool
+	PlaceWidened   bool
+	CompanyWidened bool
+	TextWidened    bool
+	TitleWidened   bool
+	AgencyWidened  bool
+	Excerpt        bool
+	Score          float64
+	Contain        float64
+}
+
 // NearDupOptions configures AnnotateNearDuplicates; the zero value is valid.
 type NearDupOptions struct {
 	// Protected names postings that must never be demoted (the user's marks).
@@ -131,10 +145,11 @@ type NearDupOptions struct {
 	// CarryOver, when set, is called for a digested job-board duplicate that
 	// WorkedOn protected (and Protected did not) to try carrying its work (such
 	// as a current re-triage reading) over to survivor so the copy can fold.
-	// Returning true folds the copy and counts it under
-	// DigestedBoardCarriedOver; returning false fails closed and keeps the copy
-	// under DigestedBoardKept.
-	CarryOver func(copy, survivor posting.Key) bool
+	// match carries the near-duplicate match evidence (widened gates, excerpt,
+	// window overlap score, and full-text containment). Returning true folds the
+	// copy and counts it under DigestedBoardCarriedOver; returning false fails
+	// closed and keeps the copy under DigestedBoardKept.
+	CarryOver func(copy, survivor posting.Key, match CarryOverMatch) bool
 	// Similarity is an optional second opinion on a candidate pair (an embedding
 	// cosine over the two descriptions). It only annotates (AnnDupCosine): no
 	// status depends on it. Nil means not configured, and the report says so. An
@@ -520,6 +535,20 @@ type dupMatch struct {
 	contain     float64 // the containment, when widen has widenText
 	excerpt     bool    // matched via below-ratio non-opening excerpt containment
 	exactRescue bool    // candidate rescued by exact roleTitle lookup or exact-role/place cap priority
+}
+
+func (m dupMatch) carryOverMatch() CarryOverMatch {
+	return CarryOverMatch{
+		Widened:        m.widened,
+		PlaceWidened:   m.widen&widenPlace != 0,
+		CompanyWidened: m.widen&widenCompany != 0,
+		TextWidened:    m.widen&widenText != 0,
+		TitleWidened:   m.widen&widenTitle != 0,
+		AgencyWidened:  m.widen&widenAgency != 0,
+		Excerpt:        m.excerpt,
+		Score:          m.score,
+		Contain:        m.contain,
+	}
 }
 
 func better(a dupMatch, have dupMatch, haveOK bool) bool {
@@ -1515,7 +1544,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	carriedOver := false
 	if haveDup && !waiting {
 		var demote bool
-		demote, carriedOver = d.policy.canDemote(a.rec.Key, a.rec.Status, d.recs[dup.j].rec.Key)
+		demote, carriedOver = d.policy.canDemote(a.rec.Key, a.rec.Status, a.rec.Posting.SourceHost, d.recs[dup.j].rec.Key, dup.carryOverMatch())
 		protected = !demote
 	}
 	want := map[string]string{}

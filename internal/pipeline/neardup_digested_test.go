@@ -100,17 +100,22 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
 		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
 		var got [2]posting.Key
+		var gotMatch CarryOverMatch
 		calls := 0
 		rep := annotate(t, l, t1, NearDupOptions{
 			WorkedOn: allWorked,
-			CarryOver: func(c, s posting.Key) bool {
+			CarryOver: func(c, s posting.Key, m CarryOverMatch) bool {
 				calls++
 				got = [2]posting.Key{c, s}
+				gotMatch = m
 				return true
 			},
 		})
 		if calls != 1 || got != [2]posting.Key{copyK, own} {
 			t.Fatalf("CarryOver calls=%d got=%v, want 1 (%s, %s)", calls, got, copyK, own)
+		}
+		if gotMatch.Score < NearDupDuplicate || gotMatch.Widened || gotMatch.PlaceWidened || gotMatch.CompanyWidened || gotMatch.TextWidened || gotMatch.TitleWidened || gotMatch.AgencyWidened || gotMatch.Excerpt {
+			t.Fatalf("unexpected match evidence for exact copy: %+v", gotMatch)
 		}
 		wantDuplicate(t, l, copyK, own)
 		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
@@ -125,7 +130,7 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 		calls := 0
 		rep := annotate(t, l, t1, NearDupOptions{
 			WorkedOn:  allWorked,
-			CarryOver: func(posting.Key, posting.Key) bool { calls++; return false },
+			CarryOver: func(posting.Key, posting.Key, CarryOverMatch) bool { calls++; return false },
 		})
 		if calls != 1 {
 			t.Fatalf("CarryOver calls=%d, want 1", calls)
@@ -145,7 +150,7 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 		rep := annotate(t, l, t1, NearDupOptions{
 			Protected: all,
 			WorkedOn:  allWorked,
-			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+			CarryOver: func(posting.Key, posting.Key, CarryOverMatch) bool { calls++; return true },
 		})
 		if calls != 0 {
 			t.Fatalf("CarryOver called %d times for a Protected copy", calls)
@@ -163,7 +168,7 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 		calls := 0
 		rep := annotate(t, l, t1, NearDupOptions{
 			WorkedOn:  allWorked,
-			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+			CarryOver: func(posting.Key, posting.Key, CarryOverMatch) bool { calls++; return true },
 		})
 		if calls != 0 {
 			t.Fatalf("CarryOver called %d times while waiting", calls)
@@ -181,7 +186,7 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 		calls := 0
 		opt := NearDupOptions{
 			WorkedOn:  allWorked,
-			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+			CarryOver: func(posting.Key, posting.Key, CarryOverMatch) bool { calls++; return true },
 		}
 		rep := annotate(t, l, t1, opt)
 		if calls != 0 {
@@ -193,6 +198,99 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 			t.Fatalf("report %+v, want DigestedEmployerKept=1 and no duplicates or carryover", rep)
 		}
 		rerunWritesNothing(t, l, opt)
+	})
+
+	t.Run("scraped pg copy with aggregator SourceHost invokes carryover and folds", func(t *testing.T) {
+		l := openLedger(t)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		copyK := posting.Key("pg:my-search:1")
+		cp := posting.Posting{
+			Key:         copyK,
+			ATS:         posting.Page,
+			SourceHost:  "dice.com",
+			Company:     "Acme",
+			Title:       "Engineer",
+			Location:    "Remote",
+			Description: jd,
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Live, Posting: &cp}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Digested, Reason: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		rep := annotate(t, l, t1, NearDupOptions{
+			WorkedOn:  allWorked,
+			CarryOver: func(c, s posting.Key, m CarryOverMatch) bool { calls++; return c == copyK && s == own && m.Score >= NearDupDuplicate },
+		})
+		if calls != 1 {
+			t.Fatalf("CarryOver calls=%d, want 1", calls)
+		}
+		wantDuplicate(t, l, copyK, own)
+		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+	})
+
+	t.Run("scraped pg copy with non-aggregator SourceHost never invokes carryover", func(t *testing.T) {
+		l := openLedger(t)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		copyK := posting.Key("pg:my-dice-com-scrape:1")
+		cp := posting.Posting{
+			Key:         copyK,
+			ATS:         posting.Page,
+			SourceHost:  "my-dice.com",
+			Company:     "Acme",
+			Title:       "Engineer",
+			Location:    "Remote",
+			Description: jd,
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Live, Posting: &cp}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Digested, Reason: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		rep := annotate(t, l, t1, NearDupOptions{
+			WorkedOn:  allWorked,
+			CarryOver: func(posting.Key, posting.Key, CarryOverMatch) bool { calls++; return true },
+		})
+		if calls != 0 {
+			t.Fatalf("CarryOver called %d times for employer-host pg copy", calls)
+		}
+		wantStatus(t, l, own, posting.Digested)
+		wantStatus(t, l, copyK, posting.Digested)
+		if rep.DigestedEmployerKept != 1 || rep.DigestedBoardCarriedOver != 0 || rep.Duplicates != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+	})
+
+	t.Run("carryover receives widened match evidence", func(t *testing.T) {
+		l := openLedger(t)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Austin, TX", jd, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme Systems", "Engineer", "TX", jd, t1, posting.Digested)
+		var gotMatch CarryOverMatch
+		calls := 0
+		rep := annotate(t, l, t1, NearDupOptions{
+			WorkedOn: allWorked,
+			CarryOver: func(c, s posting.Key, m CarryOverMatch) bool {
+				calls++
+				gotMatch = m
+				return c == copyK && s == own
+			},
+		})
+		if calls != 1 {
+			t.Fatalf("CarryOver calls=%d, want 1", calls)
+		}
+		if !gotMatch.Widened || !gotMatch.PlaceWidened || !gotMatch.CompanyWidened || gotMatch.TitleWidened || gotMatch.AgencyWidened || gotMatch.Excerpt || gotMatch.Score < NearDupDuplicate {
+			t.Fatalf("unexpected match evidence: %+v", gotMatch)
+		}
+		wantDuplicate(t, l, copyK, own)
+		if rep.DigestedBoardCarriedOver != 1 {
+			t.Fatalf("report %+v", rep)
+		}
 	})
 }
 
