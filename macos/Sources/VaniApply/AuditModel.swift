@@ -160,14 +160,22 @@ final class AuditModel {
     /// nil when it was. Measurement only: it never blocks the card.
     private(set) var impressionsError: String?
 
-    /// Tells vani this card is on screen (key and position only), one slate per
-    /// draw, so the audit's cards count as seen. A card shown again is not
-    /// logged twice.
+    /// Tells vani this card is on screen (key, position, stratum and inclusion
+    /// probability), one slate per draw, so the audit's cards count as seen.
+    /// A card shown again is not logged twice.
     private func reportImpression(of pick: AuditPick) async {
         guard let seed, let index = session?.index else { return }
         let jobs = client().jobs, section = pick.stratum
         let result = await BlockingWork.run {
-            try jobs.logImpressions(surface: .audit, slate: seed, section: section, keys: [pick.key], firstPosition: index + 1)
+            try jobs.logImpressions(
+                surface: .audit,
+                slate: seed,
+                section: section,
+                keys: [pick.key],
+                firstPosition: index + 1,
+                source: pick.stratum,
+                pSelect: pick.pSelect
+            )
         }
         switch result {
         case .success: impressionsError = nil

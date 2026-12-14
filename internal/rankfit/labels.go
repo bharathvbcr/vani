@@ -210,10 +210,15 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 		}
 		if im.Surface == feedback.SurfaceAudit {
 			recordExposure(im.Key, im.At)
+			src := im.Source
+			if src == "" {
+				// Older Mac audit impressions logged the stratum only in Section.
+				src = im.Section
+			}
 			switch {
-			case strings.HasPrefix(im.Source, eval.ClosedPrefix):
+			case strings.HasPrefix(src, eval.ClosedPrefix):
 				closedExcluded[im.Key] = true
-			case eval.SelectedOnReading(im.Source), eval.EngineeringStratum(im.Source):
+			case eval.SelectedOnReading(src), eval.EngineeringStratum(src):
 				overlayExcluded[im.Key] = true
 			}
 		} else {
