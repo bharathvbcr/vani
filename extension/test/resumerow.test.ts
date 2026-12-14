@@ -255,4 +255,21 @@ describe("resume row View", () => {
     expect(els.remove.hidden).toBe(false);
     expect(els.name.textContent).toContain("Resume_Legacy.pdf");
   });
+
+  test("a legacy lookup that fails is said so on the row, not left as 'none chosen' alone", async () => {
+    const WD_URL = "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply";
+    for (const fail of [{ error: "the Vani Apply Mac app is not reachable" }, "throw"] as const) {
+      const base = fake();
+      const useLegacy = { hidden: true, disabled: false, textContent: "Reuse legacy", onclick: null as null | (() => Promise<void> | void) };
+      const els = { ...base, useLegacy };
+      await resumeRow(WD_URL, els as unknown as ResumeRowEls, async msg => {
+        if (msg.type === "resumeInfo") return { found: false };
+        if (msg.type === "resumeLegacyInfo") { if (fail === "throw") throw new Error("no answer"); return fail; }
+        return {};
+      }, async () => WD_URL);
+      expect(els.useLegacy.hidden).toBe(true);
+      expect(els.status.hidden).toBe(false);
+      expect(els.status.textContent).toContain("Could not check for an earlier shared Workday resume");
+    }
+  });
 });

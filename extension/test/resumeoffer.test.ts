@@ -1,7 +1,7 @@
 // The build-or-choose offer on a form whose resume box Fill left empty. Fakes for the
 // bar, the agent job, the file picker, the Mac app and the page. Neutral test values only.
 import { describe, expect, test } from "bun:test";
-import { type BuildJob, OFFER_TEXT, type OfferAction, type OfferDeps, createResumeOffer } from "../src/resumeoffer";
+import { type BuildJob, LEGACY_UNCHECKED_TEXT, OFFER_TEXT, type OfferAction, type OfferDeps, createResumeOffer } from "../src/resumeoffer";
 import type { FillOutcome } from "../src/fill";
 import { type ResumeFetch, toBase64 } from "../src/resume";
 
@@ -534,5 +534,21 @@ describe("explicit reuse of an ambiguous legacy Workday resume", () => {
     expect(h.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "no_resume" }])).toBe(true);
     await settle();
     expect(h.asked.at(-1)).toEqual(["recent", "build", "choose", "dismiss"]);
+  });
+
+  test("a legacy lookup that could not run is said so on the bar, never read as 'no legacy resume'", async () => {
+    const h = harness({
+      legacy: async () => { throw new Error("Vani Apply Mac app not reachable"); },
+      recent: async () => null,
+    });
+    expect(h.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "no_resume" }])).toBe(true);
+    await settle();
+    expect(h.log.at(-1)).toContain(LEGACY_UNCHECKED_TEXT);
+    expect(h.asked.at(-1)).toEqual(["build", "choose", "dismiss"]);
+    // and a lookup that ran and found nothing stays quiet
+    const quiet = harness({ legacy: async () => null, recent: async () => null });
+    quiet.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "no_resume" }]);
+    await settle();
+    expect(quiet.log.at(-1)).not.toContain(LEGACY_UNCHECKED_TEXT);
   });
 });

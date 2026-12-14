@@ -2649,7 +2649,12 @@ const resumeOffer = createResumeOffer({
   pick: pickPdf,
   recent: async () => send<unknown>({ type: "resumeRecent" }).then(parseResumeRecent, () => null),
   useRecent: sendResumeReuse("resumeUseRecent"),
-  legacy: async url => send<unknown>({ type: "resumeLegacyInfo", url }).then(parseResumeRecent, () => null),
+  legacy: async url => {
+    const r = await send<unknown>({ type: "resumeLegacyInfo", url });
+    // The Mac app being down is an error reply, not "no legacy resume": reject so the offer says it could not check.
+    if (typeof r === "object" && r !== null && typeof (r as { error?: unknown }).error === "string") throw new Error((r as { error: string }).error);
+    return parseResumeRecent(r);
+  },
   useLegacy: sendResumeReuse("resumeUseLegacy"),
   save: async (url, name, pdf) => {
     const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", url, name, pdf });

@@ -48,7 +48,7 @@ export interface OfferDeps {
   recent(): Promise<RecentResume | null>;
   /** Bind that resume to this job in the Mac app and fetch it (the same reply as this job's own resume); a reason when it could not. */
   useRecent(url: string): Promise<ResumeFetch>;
-  /** An ambiguous pre-#366 Workday legacy resume matching this URL's shared legacy key: name and date only. Optional. */
+  /** An ambiguous pre-#366 Workday legacy resume matching this URL's shared legacy key: name and date only; null when none; rejects when the lookup could not run. Optional. */
   legacy?(url: string): Promise<RecentResume | null>;
   /** Copy that legacy resume onto this job's current posting key (leaving the legacy key untouched) and fetch it. Optional. */
   useLegacy?(url: string): Promise<ResumeFetch>;
@@ -88,6 +88,10 @@ export function legacyLabel(r: RecentResume): string {
 export function offerTextWithLegacy(r: RecentResume): string {
   return `${OFFER_TEXT} Or reuse ${r.name} from a shared Workday key (not attached automatically).`;
 }
+
+/** The legacy lookup rejected (the Mac app did not answer): shown, never read as "no legacy resume". */
+const LEGACY_UNCHECKED = Symbol("legacy lookup failed");
+export const LEGACY_UNCHECKED_TEXT = "Could not check whether an earlier shared Workday resume is saved for this job.";
 
 export function createResumeOffer(d: OfferDeps) {
   let dismissed = false;
@@ -172,11 +176,15 @@ export function createResumeOffer(d: OfferDeps) {
       const at = shown;
       const startUrl = d.currentUrl();
       const settled = d.legacy
-        ? Promise.all([d.legacy(startUrl).catch(() => null), d.recent().catch(() => null)])
+        ? Promise.all([d.legacy(startUrl).catch(() => LEGACY_UNCHECKED), d.recent().catch(() => null)])
         : d.recent().then(rec => [null, rec] as const, () => [null, null] as const);
       void settled.then(([leg, rec]) => {
         if (dismissed || working || shown !== at) return;
-        if (leg) ask(offerTextWithLegacy(leg), ["legacy", "build", "choose", "dismiss"], legacyLabel(leg));
+        // A legacy lookup that could not run is said so; it is not the same as "no legacy resume".
+        if (leg === LEGACY_UNCHECKED) {
+          if (rec) ask(`${offerTextWithRecent(rec)} ${LEGACY_UNCHECKED_TEXT}`, ["recent", "build", "choose", "dismiss"], recentLabel(rec));
+          else ask(`${OFFER_TEXT} ${LEGACY_UNCHECKED_TEXT}`, ["build", "choose", "dismiss"]);
+        } else if (leg) ask(offerTextWithLegacy(leg), ["legacy", "build", "choose", "dismiss"], legacyLabel(leg));
         else if (rec) ask(offerTextWithRecent(rec), ["recent", "build", "choose", "dismiss"], recentLabel(rec));
       });
       return true;

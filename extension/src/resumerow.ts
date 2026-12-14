@@ -109,11 +109,14 @@ export async function resumeRow(
         try {
           const legacy = parseResumeInfo(await send<unknown>({ type: "resumeLegacyInfo", url: pageURL }));
           if (stale()) return;
-          if (!("error" in legacy) && legacy.found) {
+          if ("error" in legacy) note(`Could not check for an earlier shared Workday resume: ${legacy.error}`);
+          else if (legacy.found) {
             note(`Legacy Workday resume: ${legacy.name} (${kb(legacy.bytes)}). Not attached automatically.`);
             leg.hidden = false;
           }
-        } catch { /* ignore */ }
+        } catch (e) {
+          if (!stale()) note(`Could not check for an earlier shared Workday resume: ${e instanceof Error ? e.message : String(e)}`);
+        }
       }
     } else {
       shownKey = info.key ?? shownKey;
