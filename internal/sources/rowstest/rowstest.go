@@ -6,7 +6,7 @@ package rowstest
 
 import (
 	"context"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,7 +70,7 @@ func Check(t *testing.T, c Case) {
 	for name := range c.BadRows {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	at := func(name string, i int) string {
 		return strings.ReplaceAll(c.BadRows[name], Index, strconv.Itoa(i))
 	}
@@ -102,6 +102,7 @@ func Check(t *testing.T, c Case) {
 			{"one of one", 1, []int{0}, true},
 			{"two of twelve", 12, []int{3, 4}, false},
 			{"two of twenty", 20, []int{0, 19}, true},
+			{"two of twenty early", 20, []int{0, 1}, true},
 			{"three of twenty", 20, []int{0, 1, 19}, false},
 		} {
 			bad := map[int]string{}

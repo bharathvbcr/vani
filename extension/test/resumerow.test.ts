@@ -218,4 +218,77 @@ describe("resume row View", () => {
     expect(els.name.textContent).toBe("none chosen; Fill leaves the resume box empty");
     expect(els.status.textContent).toBe("No resume is saved for this page");
   });
+
+  test("an ambiguous legacy Workday resume is surfaced as an explicit Reuse legacy button when nothing is bound", async () => {
+    const WD_URL = "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply";
+    const base = fake();
+    const useLegacy = { hidden: true, disabled: false, textContent: "Reuse legacy", onclick: null as null | (() => Promise<void> | void) };
+    const els = { ...base, useLegacy };
+    const sent: ToBackground[] = [];
+    let bound = false;
+    await resumeRow(WD_URL, els as unknown as ResumeRowEls, async msg => {
+      sent.push(msg);
+      if (msg.type === "resumeInfo") {
+        return bound
+          ? { found: true, name: "Resume_Legacy.pdf", bytes: 4096, pickedAt: "2026-10-19T00:00:00Z" }
+          : { found: false };
+      }
+      if (msg.type === "resumeLegacyInfo") {
+        return { found: true, name: "Resume_Legacy.pdf", bytes: 4096, pickedAt: "2026-10-19T00:00:00Z" };
+      }
+      if (msg.type === "resumeUseLegacy") {
+        bound = true;
+        return { found: true, name: "Resume_Legacy.pdf", bytes: 4096, pickedAt: "2026-10-19T00:00:00Z" };
+      }
+      return { ok: true };
+    }, async () => WD_URL);
+
+    expect(els.name.textContent).toBe("none chosen; Fill leaves the resume box empty");
+    expect(els.useLegacy.hidden).toBe(false);
+    expect(els.status.hidden).toBe(false);
+    expect(els.status.textContent).toContain("Resume_Legacy.pdf");
+
+    await els.useLegacy.onclick!();
+    expect(sent.some(m => m.type === "resumeUseLegacy")).toBe(true);
+    expect(els.useLegacy.hidden).toBe(true);
+    expect(els.view.hidden).toBe(false);
+    expect(els.remove.hidden).toBe(false);
+    expect(els.name.textContent).toContain("Resume_Legacy.pdf");
+  });
+
+  test("a legacy lookup that fails is said so on the row, not left as 'none chosen' alone", async () => {
+    const WD_URL = "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply";
+    for (const fail of [{ error: "the Vani Apply Mac app is not reachable" }, "throw"] as const) {
+      const base = fake();
+      const useLegacy = { hidden: true, disabled: false, textContent: "Reuse legacy", onclick: null as null | (() => Promise<void> | void) };
+      const els = { ...base, useLegacy };
+      await resumeRow(WD_URL, els as unknown as ResumeRowEls, async msg => {
+        if (msg.type === "resumeInfo") return { found: false };
+        if (msg.type === "resumeLegacyInfo") { if (fail === "throw") throw new Error("no answer"); return fail; }
+        return {};
+      }, async () => WD_URL);
+      expect(els.useLegacy.hidden).toBe(true);
+      expect(els.status.hidden).toBe(false);
+      expect(els.status.textContent).toContain("Could not check for an earlier shared Workday resume");
+    }
+  });
+
+  test("Choose waits for in-flight resumeInfo and passes the verified iframe shownKey and tabId", async () => {
+    const els = fake();
+    const picked: Array<{ url: string; tabId?: number }> = [];
+    let resolveInfo!: (v: unknown) => void;
+    const rowDone = resumeRow(JOB_A, els as unknown as ResumeRowEls, async msg => {
+      if (msg.type === "resumeInfo") return new Promise(r => { resolveInfo = r; });
+      return { ok: true };
+    }, async () => ({ url: JOB_A, tabId: 7 }), 7, {
+      openPicker: target => { picked.push(target); },
+    });
+
+    // Click Attach PDF before initial resumeInfo resolves
+    const pickDone = els.pick.onclick!();
+    expect(picked).toEqual([]);
+    resolveInfo({ found: true, name: "Iframe_Resume.pdf", bytes: 1024, pickedAt: "2026-12-09T00:00:00Z", key: JOB_B });
+    await Promise.all([rowDone, pickDone]);
+    expect(picked).toEqual([{ url: JOB_B, tabId: 7 }]);
+  });
 });

@@ -350,9 +350,9 @@ describe("sender policy", () => {
     jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" },
     similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: { url: own }, appliedPending: {}, jobRow: { url: own }, jobKey: { url: own }, appliedMark: {}, appliedDismiss: {},
-    bootContent: {}, frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
+    bootContent: {}, bootCrawler: {}, frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
-    resumeGet: { url: own }, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
+    resumeGet: { url: own }, resumeRecent: {}, resumeUseRecent: {}, resumeLegacyInfo: { url: own }, resumeUseLegacy: { url: own }, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     resumeDelete: { url: own }, resumePreview: {}, resumeShow: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
     fillSettled: {}, fillRun: {},
@@ -928,6 +928,14 @@ describe("message checks", () => {
     }
     expect(checkToContent({ type: "resumeNoted", name: "" })).toEqual({ error: "malformed resumeNoted message" });
     expect(checkToContent({ type: "fill", overwrite: "yes" })).toEqual({ error: "malformed fill message" });
+    const urls200 = Array.from({ length: 200 }, (_, i) => `https://www.linkedin.com/jobs/view/${i + 10000}/`);
+    expect(checkToContent({ type: "crawlToVani", saveSearch: false, mode: "page", urls: urls200 })).toEqual({
+      msg: { type: "crawlToVani", saveSearch: false, mode: "page", urls: urls200 } as never,
+    });
+    const urls201 = [...urls200, "https://www.linkedin.com/jobs/view/999999/"];
+    expect(checkToContent({ type: "crawlToVani", saveSearch: false, mode: "page", urls: urls201 })).toEqual({
+      error: "malformed crawlToVani message",
+    });
   });
 
   test("editAnswer accepts key, value array, and optional review flag", () => {
@@ -1341,9 +1349,9 @@ describe("sender context: no page message steers a native call", () => {
     "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
     contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },
-    appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, bootContent: {}, frameReady: {}, frames: {},
+    appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, bootContent: {}, bootCrawler: {}, frameReady: {}, frames: {},
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
-    coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
+    coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeRecent: {}, resumeUseRecent: {}, resumeLegacyInfo: {}, resumeUseLegacy: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
     fillSettled: {}, fillRun: {},
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},

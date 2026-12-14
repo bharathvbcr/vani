@@ -160,6 +160,14 @@ func (s Scores) check() error {
 // A line written before it was recorded has none; read it as 1.
 const ConfSuffix = "_conf"
 
+// NeutralSuffix marks the fit part when jobinsight's NeutralizeSparedFit took
+// its weight to 0 ("fit_neutral" = 1), so rankfit.ItemFromScores leaves it
+// absent rather than giving it a prior share. Only the fit carries it: the spare
+// rule zeroes it whatever shares a fitter tries, while any other part at 0 is so
+// only under the live shares (a hand-edited weights file) and still takes the
+// prior's share under the hand shares a fit starts from.
+const NeutralSuffix = "_neutral"
+
 // maxFactor bounds a factor value: Score's parts are 0-1 except the company
 // multiplier, which reaches jobinsight.CompanyMax (1.1).
 const maxFactor = 2
@@ -167,13 +175,20 @@ const maxFactor = 2
 // ScoresOf is a Score result as feedback keeps it: priority and relevance, the
 // four multiplicative parts, and each additive part that was known. Unknown
 // parts are left out: a fitter must not learn from a prior as if it were data.
+// An unknown fit whose weight was zeroed (neutralized spared fit) is marked with
+// NeutralSuffix so rankfit.ItemFromScores excludes it too.
 func ScoresOf(r jobinsight.Result) Scores {
 	f := map[string]float64{"match": r.Match, "gate": r.Gate, "fresh": r.Fresh, "company": r.Company}
 	for _, x := range r.Factors {
-		if _, multiplier := f[x.Name]; x.Known && !multiplier {
+		if _, multiplier := f[x.Name]; multiplier {
+			continue
+		}
+		if x.Known {
 			// The blend weighs a known part by Weight x Conf, so the
 			// confidence is kept beside the value (rankfit.ItemFromScores).
 			f[x.Name], f[x.Name+ConfSuffix] = x.Value, x.Conf
+		} else if x.Weight == 0 && x.Name == "fit" {
+			f[x.Name+NeutralSuffix] = 1
 		}
 	}
 	for k, v := range f {

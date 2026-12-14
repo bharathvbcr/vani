@@ -32,10 +32,11 @@ const distTest = join(root, "dist-test");
 
 type Manifest = Record<string, unknown> & { permissions: string[] };
 
-async function bundleEntry(entry: string, outdir: string, minify: boolean): Promise<void> {
+async function bundleEntry(entry: string, outdir: string, minify: boolean, outName?: string): Promise<void> {
   const r = await Bun.build({
     entrypoints: [join(root, entry)],
     outdir,
+    ...(outName ? { naming: outName } : {}),
     target: "browser",
     format: "iife",
     minify,
@@ -76,6 +77,7 @@ async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
   await bundle(["src/content.ts", "src/content-boot.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified);
+  await bundleEntry("src/crawler-entry.ts", outdir, !unminified, "crawler.js");
   const staticDir = join(root, "static");
   await cp(staticDir, outdir, { recursive: true });
   for (const name of await readdir(staticDir)) {

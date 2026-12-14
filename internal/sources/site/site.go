@@ -25,6 +25,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/avature"
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // Exported bounds on site discovery requests, sizes, and outputs.
@@ -120,6 +121,16 @@ func Discover(
 	domain string,
 	opts Options,
 ) (Result, error) {
+	return discover(ctx, d, domain, opts, nil)
+}
+
+func discover(
+	ctx context.Context,
+	d egress.Doer,
+	domain string,
+	opts Options,
+	sleep func(context.Context, time.Duration) error,
+) (Result, error) {
 	if ctx == nil {
 		return Result{}, errors.New("site: nil context")
 	}
@@ -161,6 +172,16 @@ func Discover(
 	res.RobotsFetched = policy.fetched
 	res.Notes = append(res.Notes, notes...)
 
+	pacer := &srcutil.Pacer{
+		Every: policy.crawlDelay,
+		Sleep: sleep,
+	}
+	// Record the robots.txt request that already went out so the next fetch
+	// honors Crawl-delay after it.
+	if err := pacer.Wait(ctx); err != nil {
+		return Result{}, err
+	}
+
 	var allURLs []discoveredURL
 	seenURLs := map[string]int{}
 	addURL := func(item discoveredURL) {
@@ -181,6 +202,7 @@ func Discover(
 	smRes, err := readSitemaps(
 		ctx,
 		d,
+		pacer,
 		domain,
 		ro.requestTimeout,
 		ro.maxSitemaps,
@@ -203,6 +225,7 @@ func Discover(
 	scanRes, err := scanSitePages(
 		ctx,
 		d,
+		pacer,
 		domain,
 		ro.requestTimeout,
 		ro.maxCareerPages,
@@ -281,10 +304,13 @@ func resolveOptions(opts Options) (resolvedOptions, error) {
 }
 
 // fetchSameHost fetches rawURL through d under per-request timeout and maxBytes
-// limit, refusing any request or redirect off domain and any body exceeding maxBytes.
+// limit, pacing via pacer when non-nil, refusing any request or redirect off
+// domain, returning an error wrapping srcutil.ErrRateLimited on HTTP 429, and
+// refusing any body exceeding maxBytes.
 func fetchSameHost(
 	ctx context.Context,
 	d egress.Doer,
+	pacer *srcutil.Pacer,
 	rawURL string,
 	domain string,
 	accept string,
@@ -295,6 +321,12 @@ func fetchSameHost(
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" ||
 		u.User != nil || u.Port() != "" || !strings.EqualFold(u.Hostname(), domain) {
 		return fetchResponse{}, fmt.Errorf("site: refused non-same-host https URL %q", rawURL)
+	}
+
+	if pacer != nil {
+		if err := pacer.Wait(ctx); err != nil {
+			return fetchResponse{}, err
+		}
 	}
 
 	rctx, cancel := context.WithTimeout(ctx, timeout)
@@ -326,6 +358,14 @@ func fetchSameHost(
 
 	if resp.Request != nil && resp.Request.URL != nil && !strings.EqualFold(resp.Request.URL.Hostname(), domain) {
 		return fetchResponse{}, fmt.Errorf("site: %s redirected off %s to %s", rawURL, domain, resp.Request.URL.Hostname())
+	}
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
+		if ra := cleanLine(resp.Header.Get("Retry-After"), 80); ra != "" {
+			return fetchResponse{}, fmt.Errorf("site: %s returned HTTP 429 (Retry-After: %s): %w", rawURL, ra, srcutil.ErrRateLimited)
+		}
+		return fetchResponse{}, fmt.Errorf("site: %s returned HTTP 429: %w", rawURL, srcutil.ErrRateLimited)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))

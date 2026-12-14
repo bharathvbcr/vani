@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,7 +44,7 @@ func TestRedteamContinuationDetectorOverTheRealBank(t *testing.T) {
 		t.Skipf("no real bank: %v", err)
 	}
 	files, _ := filepath.Glob(filepath.Join(rtRealSelection, "*.json"))
-	sort.Strings(files)
+	slices.Sort(files)
 	var sels []kbsync.Selection
 	for _, f := range files {
 		s, err := kbsync.LoadSelection(f)
@@ -67,7 +67,7 @@ func TestRedteamContinuationDetectorOverTheRealBank(t *testing.T) {
 	for id := range detected {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	t.Logf("detected continuations (%d): %s", len(ids), strings.Join(ids, ", "))
 
 	// Detected, listed in a selection, but with no predecessor under any entry
@@ -80,7 +80,7 @@ func TestRedteamContinuationDetectorOverTheRealBank(t *testing.T) {
 			}
 		}
 	}
-	sort.Strings(noPred)
+	slices.Sort(noPred)
 	t.Logf("continuations that come first in some selection list (never offered under that entry) (%d): %s", len(noPred), strings.Join(noPred, ", "))
 
 	// Where each detected continuation sits: entry@predecessor, and whether a
@@ -92,7 +92,7 @@ func TestRedteamContinuationDetectorOverTheRealBank(t *testing.T) {
 				where = append(where, entry+"<-"+pred)
 			}
 		}
-		sort.Strings(where)
+		slices.Sort(where)
 		if len(where) == 0 {
 			t.Logf("continuation %s is in no selection (never offered)", id)
 			continue
@@ -116,9 +116,9 @@ func TestRedteamContinuationDetectorOverTheRealBank(t *testing.T) {
 	for n := range hits {
 		names = append(names, n)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, n := range names {
-		sort.Strings(hits[n])
+		slices.Sort(hits[n])
 		t.Logf("candidate false negatives by pattern %q (%d): %s", n, len(hits[n]), strings.Join(hits[n], ", "))
 	}
 
@@ -138,7 +138,7 @@ func TestRedteamContinuationDetectorOverTheRealBank(t *testing.T) {
 			anchored = append(anchored, id)
 		}
 	}
-	sort.Strings(anchored)
+	slices.Sort(anchored)
 	if len(anchored) > 0 {
 		t.Errorf("anchored continuation phrases that follow a bold lead are missed by the detector (%d): %s", len(anchored), strings.Join(anchored, ", "))
 	}

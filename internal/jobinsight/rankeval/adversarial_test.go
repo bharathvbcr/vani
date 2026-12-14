@@ -1,9 +1,10 @@
 package rankeval
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -246,7 +247,7 @@ func TestOneCompanyCannotFlood(t *testing.T) {
 	for i := range idx {
 		idx[i] = i
 	}
-	sort.SliceStable(idx, func(a, b int) bool { return sc[idx[a]] > sc[idx[b]] })
+	slices.SortStableFunc(idx, func(a, b int) int { return cmp.Compare(sc[b], sc[a]) })
 	for pos := range 20 {
 		if !items[idx[pos]].strong {
 			t.Fatalf("position %d is a liked-company mediocre posting (score %.2f); strong unmarked best %.2f", pos, sc[idx[pos]], sc[len(sc)-1])

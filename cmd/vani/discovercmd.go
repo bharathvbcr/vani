@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/discover/searchplan"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/resolve"
 	"github.com/bharathvbcr/Vani/internal/sources/site"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -62,7 +64,11 @@ var newSiteDiscoverDoer = func(domain string) (egress.Doer, error) {
 // It is restricted to the owner's explicit allowed_hosts. Tests replace it so
 // none reaches the network.
 var newResolveDoer = func(allowed []string) (egress.Doer, error) {
-	return egress.New(egress.Config{AllowedHosts: allowed, MaxBodyBytes: resolve.MaxBodyBytes + 1})
+	return egress.New(egress.Config{
+		AllowedHosts: allowed,
+		MaxBodyBytes: resolve.MaxBodyBytes + 1,
+		NoRedirects:  true,
+	})
 }
 
 // discoverSleep waits between pages; nil is the real wait. Tests replace it.
@@ -595,7 +601,7 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), resolve.RequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), discoverTimeout)
 	defer cancel()
 
 	// Always try deterministic resolution first; no network is needed if it succeeds.
@@ -613,7 +619,21 @@ func (e *env) discoverURL(rawURL string, active, allow, asJSON bool) error {
 		if err != nil {
 			return err
 		}
-		res, err = resolve.Resolve(ctx, doer, rawURL, resolve.Options{Active: true})
+		warnf := func(format string, args ...any) {
+			fmt.Fprintf(e.stderr, "warning: "+format+"\n", args...)
+		}
+		cooldownFile := ""
+		if e.stateDir != "" {
+			cooldownFile = filepath.Join(e.stateDir, "hosts", "cooldown.json")
+		}
+		throttle, saveThrottle := openHostThrottle(cooldownFile, warnf)
+		defer saveThrottle()
+		resolveCtx := srcutil.WithHostThrottle(ctx, throttle)
+		resolveCtx = page.WithRobotsCache(resolveCtx, page.NewRobotsCache(page.DefaultMaxRobotsCacheHosts, page.DefaultMaxRobotsCacheBytes))
+		res, err = resolve.Resolve(resolveCtx, doer, rawURL, resolve.Options{
+			Active:         true,
+			RequestTimeout: resolve.RequestTimeout,
+		})
 		if errors.Is(err, resolve.ErrRobotsDisallowed) {
 			robotsBlocked = true
 			res.URL = rawURL

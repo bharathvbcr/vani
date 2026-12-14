@@ -1,9 +1,9 @@
 package jobview
 
 import (
+	"cmp"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -200,12 +200,11 @@ func statsOfCands(sel []cand, info InsightInfo, target map[string]bool) Stats {
 		out.Companies = append(out.Companies, CompanyStat{Company: a.name, N: a.n, Strong: a.strong,
 			MeanRelevance: math.Round(a.sum/float64(a.n)*10) / 10})
 	}
-	sort.Slice(out.Companies, func(i, j int) bool {
-		a, b := out.Companies[i], out.Companies[j]
-		if a.N != b.N {
-			return a.N > b.N
+	slices.SortFunc(out.Companies, func(a, b CompanyStat) int {
+		if c := cmp.Compare(b.N, a.N); c != 0 {
+			return c
 		}
-		return strings.ToLower(a.Company) < strings.ToLower(b.Company)
+		return cmp.Compare(strings.ToLower(a.Company), strings.ToLower(b.Company))
 	})
 	if len(out.Companies) > statCompany {
 		out.Companies = out.Companies[:statCompany]
@@ -213,12 +212,8 @@ func statsOfCands(sel []cand, info InsightInfo, target map[string]bool) Stats {
 	for _, k := range terms {
 		out.Keywords = append(out.Keywords, *k)
 	}
-	sort.Slice(out.Keywords, func(i, j int) bool {
-		a, b := out.Keywords[i], out.Keywords[j]
-		if a.N != b.N {
-			return a.N > b.N
-		}
-		return a.Term < b.Term
+	slices.SortFunc(out.Keywords, func(a, b KeywordStat) int {
+		return cmp.Or(cmp.Compare(b.N, a.N), cmp.Compare(a.Term, b.Term))
 	})
 	if len(out.Keywords) > statKeywords {
 		out.Keywords = out.Keywords[:statKeywords]
@@ -239,15 +234,14 @@ func rankedAreas(areas areaCounts) []AreaStat {
 	for _, a := range areas {
 		out = append(out, *a)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.N != b.N {
-			return a.N > b.N
+	slices.SortFunc(out, func(a, b AreaStat) int {
+		if c := cmp.Compare(b.N, a.N); c != 0 {
+			return c
 		}
-		if la, lb := strings.ToLower(a.Area), strings.ToLower(b.Area); la != lb {
-			return la < lb
+		if c := cmp.Compare(strings.ToLower(a.Area), strings.ToLower(b.Area)); c != 0 {
+			return c
 		}
-		return a.State < b.State
+		return cmp.Compare(a.State, b.State)
 	})
 	if len(out) > statAreas {
 		out = out[:statAreas]
@@ -381,7 +375,7 @@ func payStatsOfCands(sel []cand, cur string) PayStats {
 		}
 	}
 	if n := len(mids); n > 0 {
-		sort.Float64s(mids)
+		slices.Sort(mids)
 		out.Median = mids[n/2]
 		if n%2 == 0 {
 			out.Median = (mids[n/2-1] + mids[n/2]) / 2

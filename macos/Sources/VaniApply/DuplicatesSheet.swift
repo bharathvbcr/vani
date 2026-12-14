@@ -5,7 +5,6 @@ import VaniApplyKit
 /// one merged row would hold. Nothing is written until "Merge selected" is confirmed.
 struct DuplicatesSheet: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
 
     private struct Choice {
         var selected: Bool
@@ -18,6 +17,7 @@ struct DuplicatesSheet: View {
     @State private var choices: [String: Choice] = [:]
     @State private var semantic: SimilarResult?
     @State private var confirming = false
+    @State private var mergeError: String?
 
     private func choice(_ c: Dedup.Cluster) -> Choice {
         choices[c.id] ?? Choice(selected: false, survivor: c.survivor, valueFrom: c.preselectedValueKey)
@@ -51,7 +51,14 @@ struct DuplicatesSheet: View {
     }
 
     var body: some View {
-        AdaptiveSheetContainer(minWidth: 480, idealWidth: 680, minHeight: 360, idealHeight: 500) {
+        AdaptiveModalSheet(
+            minWidth: 480,
+            idealWidth: 680,
+            minHeight: 360,
+            idealHeight: 500,
+            dismissLabel: "Close",
+            error: $mergeError
+        ) {
             Text("Find duplicates").font(.headline)
             Text("Rows that ask the same question are merged into one. The merged row keeps every wording, so forms still match.")
                 .font(.callout).foregroundStyle(.secondary)
@@ -67,18 +74,16 @@ struct DuplicatesSheet: View {
                 }
                 .padding(.vertical, 2)
             }
-        } footer: {
+        } footerLeading: {
             Text(footer).font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("Close", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Merge selected (\(chosen.count))") { confirming = true }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(chosen.isEmpty || model.storeError != nil)
-            }
+        } primaryAction: {
+            Button("Merge selected (\(chosen.count))") { confirming = true }
+                .keyboardShortcut(.defaultAction)
+                .disabled(chosen.isEmpty || model.storeError != nil)
         }
         .confirmationDialog("Merge \(chosen.count) group\(chosen.count == 1 ? "" : "s")?", isPresented: $confirming) {
             Button("Merge", role: .destructive) {
+                mergeError = nil
                 let plans = chosen.map(plan)
                 Task { if await model.merge(plans) { load(keeping: false) } }
             }
@@ -107,7 +112,7 @@ struct DuplicatesSheet: View {
     private func clusterRow(_ c: Dedup.Cluster) -> some View {
         let ch = choice(c)
         let result = outcome(c)
-        let blockedReason: String? = { if case let .failure(e) = result { String(describing: e) } else { nil } }()
+        let blockedReason: String? = { if case let .failure(e) = result { UserFacingErrorMapper.map(e).message } else { nil } }()
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 let clusterLabel = "Select duplicate group: \(c.keys.joined(separator: ", "))"

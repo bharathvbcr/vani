@@ -151,8 +151,9 @@ public enum FillReports {
             "label": clean(label, max: maxLabel), "name": cleanIdent(name), "automationId": cleanIdent(automationId),
             "autocomplete": cleanIdent(autocomplete), "required": BankValidator.isTrue(r["required"]), "options": options,
         ]
-        // A withheld label stays withheld: a self-ID or secret field's question is never kept.
-        if cls != "standard" && out["label"] as? String != "" { return nil }
+        // A withheld row stays withheld: a self-ID or secret field's text and attributes are never kept.
+        if cls != "standard" && (out["label"] as? String != "" || out["name"] as? String != ""
+            || out["automationId"] as? String != "" || out["autocomplete"] as? String != "") { return nil }
         if r["via"] != nil { guard let v = oneOf(vias, r["via"]) else { return nil }; out["via"] = v }
         if r["band"] != nil { guard let v = oneOf(bands, r["band"]) else { return nil }; out["band"] = v }
         // A detail this reader does not know (a newer build's) costs the row its detail, not the row or the report.

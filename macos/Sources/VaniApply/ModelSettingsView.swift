@@ -17,10 +17,11 @@ struct ModelSettingsSection: View {
     @State private var draftModel = ""
     @State private var triageModel = ""
     @State private var busy = false
-    @State private var problem: String?
+    @State private var problem: UserFacingError?
+    @State private var retryAction: (() -> Void)?
     @State private var pasted: [String: String] = [:]
     @State private var stored: [String: Bool] = [:]
-    @State private var keyProblem: String?
+    @State private var keyProblem: UserFacingError?
 
     var body: some View {
         Section("Models") {
@@ -49,7 +50,14 @@ struct ModelSettingsSection: View {
                     Button("Save models", action: save).disabled(busy || selection(choices) == nil)
                 }
                 if let problem {
-                    Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    InlineErrorBanner(
+                        error: problem,
+                        onRetry: problem.canRetry ? retryAction : nil,
+                        onDismiss: {
+                            self.problem = nil
+                            self.retryAction = nil
+                        }
+                    )
                 }
                 Text("The decision model answers each posting's triage questions; the language model writes drafts and re-reads the postings the decision model was unsure about. Saved in the Vani config above, with each model's prices and the provider's host, in one write Vani checks first. Spend stays within decide.daily_usd (openrouter caps whichever decision model is chosen; llm caps the language model). Readings are filed under each model's own name, and the drop floor was tuned on Liquid: check `vani eval` after switching the decision model.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -57,14 +65,23 @@ struct ModelSettingsSection: View {
 
                 ForEach(choices.keyItems) { item in keyRow(item) }
                 if let keyProblem {
-                    Text(keyProblem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    InlineErrorBanner(
+                        error: keyProblem,
+                        onDismiss: { self.keyProblem = nil }
+                    )
                 }
                 Text("A pasted key is saved in your login Keychain for this Mac user and is handed only to the vani this app starts, in its environment. Claude's key stays with anthropic-account (the account picker above).")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if let problem {
-                Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
-                Button("Reload", action: load).disabled(busy)
+                InlineErrorBanner(
+                    error: problem,
+                    onRetry: retryAction ?? { load() },
+                    onDismiss: {
+                        self.problem = nil
+                        self.retryAction = nil
+                    }
+                )
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -128,6 +145,7 @@ struct ModelSettingsSection: View {
         draftModel = c.llm.model
         triageModel = c.llm.triageModel
         problem = nil
+        retryAction = nil
         refreshKeys(c)
     }
 
@@ -138,7 +156,10 @@ struct ModelSettingsSection: View {
     }
 
     @MainActor
-    private func run(_ op: @escaping @Sendable (ModelSwitchClient) throws -> ModelChoices) {
+    private func run(
+        _ op: @escaping @Sendable (ModelSwitchClient) throws -> ModelChoices,
+        retry: @escaping () -> Void
+    ) {
         let client = client
         busy = true
         Task {
@@ -146,16 +167,18 @@ struct ModelSettingsSection: View {
             busy = false
             switch result {
             case let .success(c): show(c)
-            case let .failure(err): problem = String(describing: err)
+            case let .failure(err):
+                problem = UserFacingErrorMapper.map(err)
+                retryAction = retry
             }
         }
     }
 
-    private func load() { run { try $0.load() } }
+    private func load() { run({ try $0.load() }, retry: { load() }) }
 
     private func save() {
         guard let c = choices, let s = selection(c) else { return }
-        run { try $0.save(s) }
+        run({ try $0.save(s) }, retry: { save() })
     }
 
     private func saveKey(_ item: ModelKeyItem) {
@@ -165,7 +188,7 @@ struct ModelSettingsSection: View {
             pasted[item.service] = ""
             keyProblem = nil
         } catch {
-            keyProblem = String(describing: error)
+            keyProblem = UserFacingErrorMapper.map(error)
         }
         if let choices { refreshKeys(choices) }
     }
@@ -194,7 +217,7 @@ struct ModelSettingsSection: View {
             try keys.remove(service: item.service)
             keyProblem = nil
         } catch {
-            keyProblem = String(describing: error)
+            keyProblem = UserFacingErrorMapper.map(error)
         }
         if let choices { refreshKeys(choices) }
     }

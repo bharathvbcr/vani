@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -37,8 +36,9 @@ func (s *slowJarvisStore) Get(ctx context.Context, key string) (string, error) {
 }
 
 // Concurrent first callers of one wired value read Jarvis once and all get
-// the same strings; a failed read is not cached.
-func TestJarvisOwnerStringsReadsJarvisOnceUnderConcurrency(t *testing.T) {
+// the same identity; a failed read is not cached; reload forgets the identity.
+// (Was the jarvisOwnerStrings test; ownerIdentity is the one cache now.)
+func TestOwnerIdentityReadsJarvisOnceUnderConcurrency(t *testing.T) {
 	store := &slowJarvisStore{
 		inner: &afJarvisStore{
 			keys:   []string{"given_name", "website"},
@@ -49,27 +49,27 @@ func TestJarvisOwnerStringsReadsJarvisOnceUnderConcurrency(t *testing.T) {
 	setFakeJarvis(t, store, 5*time.Second)
 
 	t.Run("failure is not cached", func(t *testing.T) {
-		w := &wired{}
+		w := &wired{stateDir: t.TempDir()}
 		store.fail.Store(true)
-		if _, err := w.jarvisOwnerStrings(context.Background()); err == nil {
+		if _, err := w.ownerIdentity(context.Background()); err == nil {
 			t.Fatal("a failed Jarvis read returned no error")
 		}
 		store.fail.Store(false)
-		got, err := w.jarvisOwnerStrings(context.Background())
-		if err != nil || len(got) == 0 {
+		got, err := w.ownerIdentity(context.Background())
+		if err != nil || !got.HasIdentifying("hello Zqoncegiven") {
 			t.Fatalf("retry after a failure: %v, %v", got, err)
 		}
 	})
 
 	t.Run("concurrent first callers", func(t *testing.T) {
 		store.listCalls.Store(0)
-		w := &wired{}
+		w := &wired{stateDir: t.TempDir()}
 		const callers = 8
-		results := make([][]string, callers)
+		results := make([]*ownerIdentity, callers)
 		errs := make([]error, callers)
 		var wg sync.WaitGroup
 		for i := range callers {
-			wg.Go(func() { results[i], errs[i] = w.jarvisOwnerStrings(context.Background()) })
+			wg.Go(func() { results[i], errs[i] = w.ownerIdentity(context.Background()) })
 		}
 		wg.Wait()
 		if n := store.listCalls.Load(); n != 1 {
@@ -79,18 +79,22 @@ func TestJarvisOwnerStringsReadsJarvisOnceUnderConcurrency(t *testing.T) {
 			if errs[i] != nil {
 				t.Fatalf("caller %d: %v", i, errs[i])
 			}
-			if len(results[i]) == 0 || !slices.Equal(results[i], results[0]) {
-				t.Errorf("caller %d got %v, want %v", i, results[i], results[0])
+			if results[i] != results[0] || !results[i].HasIdentifying("see zqonceportfolio") {
+				t.Errorf("caller %d got a different or empty identity", i)
 			}
 		}
-		// Callers get copies: changing one does not change the cache.
-		results[0][0] = "changed"
-		again, _ := w.jarvisOwnerStrings(context.Background())
-		if again[0] == "changed" {
-			t.Error("the cached strings were shared with a caller")
+		if _, err := w.ownerIdentity(context.Background()); err != nil {
+			t.Fatal(err)
 		}
 		if n := store.listCalls.Load(); n != 1 {
 			t.Errorf("a cached read went to Jarvis again (%d reads)", n)
+		}
+		w.reload(w.cfg)
+		if _, err := w.ownerIdentity(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if n := store.listCalls.Load(); n != 2 {
+			t.Errorf("reload kept the old identity (%d reads, want 2)", n)
 		}
 	})
 }

@@ -226,3 +226,30 @@ func TestIdleWarmKeepsUnsavedCountWhenAFailedChunkCouldNotSave(t *testing.T) {
 		t.Errorf("%d duplicate vectors on disk after the window, want 19 (one chunk failed)", got)
 	}
 }
+
+// A check-and-window cycle opens semantic-vectors.json once in dupWorkingSet
+// and reuses that VectorCache handle inside window instead of opening and
+// decoding the file a second time.
+func TestIdleWarmOpensVectorCacheOncePerCycle(t *testing.T) {
+	f := dupOnlyFixture(t, 12)
+	idleChunkDocs = 4
+
+	var vcOpens atomic.Int32
+	oldOpen := openVectorCache
+	openVectorCache = func(dir string, max int) (*semantic.VectorCache, error) {
+		vcOpens.Add(1)
+		return semantic.OpenVectorCache(dir, max)
+	}
+	t.Cleanup(func() { openVectorCache = oldOpen })
+
+	f.w.step(context.Background())
+	if st := f.state_(t); st.Kind != idleDone || st.Last.DupWarmed != 12 {
+		t.Fatalf("state %+v\n%s", st, f.log.String())
+	}
+	if got := vcOpens.Load(); got != 1 {
+		t.Fatalf("idle warm step opened VectorCache %d times, want 1", got)
+	}
+	if got := cachedDupVectors(t, f); got != 12 {
+		t.Errorf("%d duplicate vectors on disk after window, want 12", got)
+	}
+}

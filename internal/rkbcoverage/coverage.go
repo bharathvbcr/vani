@@ -25,7 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -283,6 +283,6 @@ func Compute(in Input) (Report, error) {
 			}
 		}
 	}
-	sort.Strings(rep.Unjudged)
+	slices.Sort(rep.Unjudged)
 	return rep, nil
 }
