@@ -187,8 +187,16 @@ struct AddAnswerSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        AdaptiveModalSheet(
+            minWidth: 440,
+            idealWidth: 480,
+            minHeight: 340,
+            idealHeight: 440,
+            dismissLabel: "Cancel",
+            error: $saveError
+        ) {
             Text("Add an answer").font(.headline)
+        } content: {
             Form {
                 TextField("Question", text: $question, prompt: Text("as the form asks it, e.g. Notice period"))
                 Picker("Kind", selection: $kind) {
@@ -223,25 +231,16 @@ struct AddAnswerSheet: View {
                     }
                 }
             }
-            if let message = saveError {
-                InlineErrorBanner(message: message) { saveError = nil }
+        } primaryAction: {
+            Button("Add") {
+                saveError = nil
+                let q = question
+                let k = kind
+                let body = text
+                Task { if await model.add(question: q, kind: k, text: body) { dismiss() } }
             }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Add") {
-                    saveError = nil
-                    let q = question
-                    let k = kind
-                    let body = text
-                    Task { if await model.add(question: q, kind: k, text: body) { dismiss() } }
-                }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(sensitivity == .secret || question.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(sensitivity == .secret || question.trimmingCharacters(in: .whitespaces).isEmpty)
         }
-        .padding(20)
-        .frame(width: 480)
-        .sheetErrorScope($saveError)
     }
 }
