@@ -22,13 +22,17 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // or a scrape, so it is budgeted but is not on every page. Re-measured on the combined integ7/ext-b branch (with
   // #419/#421/#432/#440/#466/#477/#420/#504/#505 too): content.js 428,326 B (418.3 KB), popup.js 169,900 B (165.9 KB),
   // background.js 151,494 B (147.9 KB), crawler.js 160,370 B (156.6 KB), total of the four 910,090 B (888.8 KB).
+  // Measured on the combined integ7/all branch (all ten integ7 lanes: ext-a #429/#450/#500/#423/#425/#460, ext-b,
+  // ext-ui's popup cover-letter row), dist-chrome and dist-safari identical: content.js 432,041 B (421.9 KB),
+  // popup.js 174,759 B (170.7 KB), background.js 154,517 B (150.9 KB), crawler.js 160,370 B (156.6 KB),
+  // total of the four 921,687 B (900.1 KB).
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
-  "content.js": 427 * KB,
-  "popup.js": 174 * KB,
-  "background.js": 156 * KB,
+  "content.js": 430 * KB,
+  "popup.js": 179 * KB,
+  "background.js": 159 * KB,
   "crawler.js": 165 * KB,
 };
-const TOTAL_BUDGET_BYTES = 899 * KB;
+const TOTAL_BUDGET_BYTES = 911 * KB;
 
 /** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
 const STORE_NATIVE_MARKERS = [
