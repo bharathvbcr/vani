@@ -396,3 +396,67 @@ func TestUninstallDryRunAndExecutionPreservesUnrelatedManifests(t *testing.T) {
 		t.Errorf("expected launchctl and defaults calls, got: %v", cr.calls)
 	}
 }
+
+func TestExecCmdRunnerRejectsUnsupportedCommand(t *testing.T) {
+	if _, err := (execCmdRunner{}).Run(context.Background(), "/bin/sh", "-c", "echo nope"); err == nil {
+		t.Fatalf("expected unsupported command to be rejected")
+	}
+}
+
+func TestExportRejectsAliasedSourcePath(t *testing.T) {
+	env, _, _ := buildFixtureEnv(t)
+	orig, err := os.ReadFile(env.ConfigPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if _, err := Export(context.Background(), env, ExportOptions{OutPath: env.ConfigPath}); err == nil {
+		t.Fatalf("expected Export to reject --out aliasing config.json")
+	}
+	after, err := os.ReadFile(env.ConfigPath)
+	if err != nil {
+		t.Fatalf("read config after failed export: %v", err)
+	}
+	if string(after) != string(orig) {
+		t.Fatalf("source config.json was modified on rejected aliased export")
+	}
+}
+
+func TestWipeRKBResolvesCustomConfigAndRejectsOutsideRoot(t *testing.T) {
+	env, _, _ := buildFixtureEnv(t)
+	customBank := filepath.Join(env.RKBRoot, "sub", "custom-bank.json")
+	if err := os.MkdirAll(filepath.Dir(customBank), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(customBank, []byte(`{"custom":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(env.RKBConfigPath, []byte(`{"bank":"sub/custom-bank.json"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Wipe(context.Background(), env, WipeOptions{Scope: ScopeRKB}); err != nil {
+		t.Fatalf("Wipe rkb failed: %v", err)
+	}
+	if pathExists(customBank) {
+		t.Errorf("expected custom configured rkb bank %s to be deleted before config removal", customBank)
+	}
+	if pathExists(env.RKBConfigPath) {
+		t.Errorf("expected rkb config %s to be deleted", env.RKBConfigPath)
+	}
+
+	// Now verify a config pointing outside RKBRoot is rejected without deleting outside files.
+	outside := filepath.Join(t.TempDir(), "keep.txt")
+	if err := os.WriteFile(outside, []byte("precious"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(env.RKBConfigPath, []byte(`{"bank":"`+filepath.ToSlash(outside)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Wipe(context.Background(), env, WipeOptions{Scope: ScopeRKB}); err == nil {
+		t.Fatalf("expected Wipe rkb to refuse deleting path outside rkb root")
+	}
+	if !pathExists(outside) {
+		t.Errorf("outside file %s was deleted!", outside)
+	}
+}
+

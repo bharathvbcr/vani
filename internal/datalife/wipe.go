@@ -249,14 +249,46 @@ func wipeKeychain(ctx context.Context, env Env, dryRun bool, report *WipeReport)
 	return nil
 }
 
+func isWithinRoot(root, target string) bool {
+	if root == "" || target == "" {
+		return false
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	if r, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootAbs = r
+	}
+	if t, err := filepath.EvalSymlinks(targetAbs); err == nil {
+		targetAbs = t
+	}
+	rel, err := filepath.Rel(rootAbs, targetAbs)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
 func wipeRKB(ctx context.Context, env Env, rkbRoot string, dryRun bool, timeout time.Duration, report *WipeReport) error {
-	if env.RKBConfigPath != "" {
-		if err := removeTarget(env.RKBConfigPath, dryRun, report); err != nil {
-			return err
+	var bankPath, resumesDir, verifyPath string
+	hasRoot := rkbRoot != "" && pathExists(rkbRoot)
+	if hasRoot {
+		bankPath, resumesDir, verifyPath = resolveRKBPaths(rkbRoot, env.RKBConfigPath)
+		for _, p := range []string{bankPath, resumesDir, verifyPath} {
+			if p != "" && !isWithinRoot(rkbRoot, p) {
+				return fmt.Errorf("datalife: refusing to wipe rkb path %s outside rkb root %s", p, rkbRoot)
+			}
 		}
 	}
-	if rkbRoot != "" && pathExists(rkbRoot) {
-		bankPath, resumesDir, verifyPath := resolveRKBPaths(rkbRoot, env.RKBConfigPath)
+	if hasRoot {
 		for _, p := range []string{bankPath, verifyPath} {
 			if !pathExists(p) {
 				continue
@@ -280,6 +312,11 @@ func wipeRKB(ctx context.Context, env Env, rkbRoot string, dryRun bool, timeout 
 			}
 		}
 		if err := removeTarget(resumesDir, dryRun, report); err != nil {
+			return err
+		}
+	}
+	if env.RKBConfigPath != "" {
+		if err := removeTarget(env.RKBConfigPath, dryRun, report); err != nil {
 			return err
 		}
 	}

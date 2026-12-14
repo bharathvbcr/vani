@@ -44,7 +44,7 @@ func rkbUserConfigFile() string {
 	return ""
 }
 
-func resolveRKBDataPaths() (bankPath, resumesDir, verifyPath, userCfg string) {
+func rkbDataRoot() string {
 	root := codeRootFlag
 	if root == "" {
 		root = os.Getenv("RKB_CODE_ROOT")
@@ -52,6 +52,39 @@ func resolveRKBDataPaths() (bankPath, resumesDir, verifyPath, userCfg string) {
 	if root == "" {
 		root = codeRoot()
 	}
+	return root
+}
+
+func isWithinRKBRoot(root, target string) bool {
+	if root == "" || target == "" {
+		return false
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	if r, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootAbs = r
+	}
+	if t, err := filepath.EvalSymlinks(targetAbs); err == nil {
+		targetAbs = t
+	}
+	rel, err := filepath.Rel(rootAbs, targetAbs)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+func resolveRKBDataPaths() (bankPath, resumesDir, verifyPath, userCfg string) {
+	root := rkbDataRoot()
 	join := func(p string) string {
 		if p == "" {
 			return ""
@@ -134,6 +167,14 @@ func exportRKBArchive(outPath string) error {
 	addFile := func(archPath, diskPath string) error {
 		if diskPath == "" || !fileExists(diskPath) {
 			return nil
+		}
+		if abs, err := filepath.Abs(diskPath); err == nil && abs == outAbs {
+			return fmt.Errorf("export output path %s aliases source file %s", outAbs, diskPath)
+		}
+		if outInfo, oerr := os.Stat(outAbs); oerr == nil {
+			if srcInfo, serr := os.Stat(diskPath); serr == nil && os.SameFile(outInfo, srcInfo) {
+				return fmt.Errorf("export output path %s aliases source file %s", outAbs, diskPath)
+			}
 		}
 		data, err := os.ReadFile(diskPath)
 		if err != nil {
@@ -257,7 +298,13 @@ func cmdDataWipe(a *args) {
 }
 
 func wipeRKBData(dryRun bool) ([]string, error) {
+	root := rkbDataRoot()
 	bankPath, resumesDir, verifyPath, userCfg := resolveRKBDataPaths()
+	for _, p := range []string{bankPath, resumesDir, verifyPath} {
+		if p != "" && !isWithinRKBRoot(root, p) {
+			return nil, fmt.Errorf("refusing to wipe rkb path %s outside rkb root %s", p, root)
+		}
+	}
 	var targets []string
 	var unlocks []func()
 	defer func() {

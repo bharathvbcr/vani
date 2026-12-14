@@ -4,6 +4,7 @@ package datalife
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -89,7 +90,16 @@ type CmdRunner interface {
 type execCmdRunner struct{}
 
 func (execCmdRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).Output()
+	switch name {
+	case "/bin/launchctl":
+		return exec.CommandContext(ctx, "/bin/launchctl", args...).Output()
+	case "/usr/bin/defaults":
+		return exec.CommandContext(ctx, "/usr/bin/defaults", args...).Output()
+	case "rkb":
+		return exec.CommandContext(ctx, "rkb", args...).Output()
+	default:
+		return nil, fmt.Errorf("datalife: unsupported command %q", name)
+	}
 }
 
 // Env holds resolved paths and injectable dependencies for lifecycle operations.
@@ -135,7 +145,10 @@ func DefaultEnv(getenv func(string) string, home, configPath, stateDir string) E
 		}
 	}
 
-	rkbBin, _ := exec.LookPath("rkb")
+	var rkbBin string
+	if _, err := exec.LookPath("rkb"); err == nil {
+		rkbBin = "rkb"
+	}
 
 	return Env{
 		GOOS:                     runtime.GOOS,

@@ -234,8 +234,18 @@ func (a *archiveWriter) addBytes(store, archivePath string, data []byte, sm *Sto
 
 func (a *archiveWriter) addFile(store, archivePath, diskPath string, sm *StoreManifest) error {
 	abs, err := filepath.Abs(diskPath)
-	if err == nil && (abs == a.outAbs || abs == a.tmpAbs) {
-		return nil
+	if err == nil {
+		if abs == a.tmpAbs {
+			return nil
+		}
+		if abs == a.outAbs {
+			return fmt.Errorf("datalife: export output path %s aliases source file %s", a.outAbs, diskPath)
+		}
+	}
+	if outInfo, oerr := os.Stat(a.outAbs); oerr == nil {
+		if srcInfo, serr := os.Stat(diskPath); serr == nil && os.SameFile(outInfo, srcInfo) {
+			return fmt.Errorf("datalife: export output path %s aliases source file %s", a.outAbs, diskPath)
+		}
 	}
 	data, err := os.ReadFile(diskPath)
 	if err != nil {
