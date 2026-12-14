@@ -168,7 +168,7 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 // matcher so callers such as `vani suggest` share one Jarvis contact load.
 func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration, hasIdentifying func(string) bool) (*draft.Drafter, string, error) {
 	// Whichever way cfg was built, its note is checked before a prompt can be.
-	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
+	if err := checkMotivationNotes(ctx, cfg, e.stateDir, cfg.MotivationNotes); err != nil {
 		return nil, codeConfig, err
 	}
 	var evidence []draft.Evidence

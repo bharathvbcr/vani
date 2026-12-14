@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,12 +21,19 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/decide/jdreasons"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
+	"github.com/bharathvbcr/decide/jev"
 )
 
 func TestSuggestBlocksLetterheadAndJarvisWithoutTrackWordsFile(t *testing.T) {
@@ -471,4 +481,246 @@ func TestFieldRouterLLMFallbackAndDraftUseUnifiedIdentity(t *testing.T) {
 			t.Errorf("draft request leaked Jarvis-only owner name: %q", msg)
 		}
 	}
+}
+
+// TestAllCloudDecisionPathsScrubUnifiedOwnerIdentity verifies that every cloud
+// jev.New path (daily triage runnerFor, kbmatchDecider, notes, fieldRouter,
+// contactModels, and decisionBackend directly) scrubs terms from
+// identifying-words.txt, strict letterhead, and Jarvis contacts before bytes
+// leave the process.
+func TestAllCloudDecisionPathsScrubUnifiedOwnerIdentity(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"answers":{"kb_match":{"choice":"fit","confidence":0.9},"fit":{"choice":"none","confidence":0.9},"gap":{"choice":"none","confidence":0.9},"check":{"choice":"none","confidence":0.9},"role_fit":{"choice":"yes","confidence":0.9},"us_role":{"choice":"yes","confidence":0.9},"category":{"choice":"systems","confidence":0.9}},"usage":{"input_tokens":10}}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	tracksDir := filepath.Join(stateDir, "tracks")
+	if err := os.MkdirAll(tracksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tracksDir, track.WordsFile), []byte("ZqDecisionTrack\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(dir, "base.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":{"name":"ZqDecisionHeader"},"sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat := &fakeCatalog{
+		keys: []string{"given_name"},
+		text: map[string]string{"given_name": "ZqDecisionJarvis"},
+	}
+	prevCat := openCatalog
+	openCatalog = func() catalog { return cat }
+	t.Cleanup(func() { openCatalog = prevCat })
+
+	t.Setenv(noKeychainEnv, "1")
+	t.Setenv("SUBQ_API_KEY", "test-subq-key")
+
+	cfg := config.Default()
+	cfg.Decide.Provider = config.DecisionSubQ
+	cfg.AllowedHosts = append(cfg.AllowedHosts, "api.subq.ai")
+	cfg.KB.BaseSelection = basePath
+
+	loopDoer, err := egress.NewLoopback(5*time.Second, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prevKBEP, prevKBDoer := kbmatchEndpoint, kbmatchDoer
+	prevNotesEP := notesEndpoint
+	kbmatchEndpoint = srv.URL + "/v1/systemone"
+	kbmatchDoer = func(config.Config) (egress.Doer, error) { return loopDoer, nil }
+	notesEndpoint = srv.URL + "/v1/systemone"
+	t.Cleanup(func() {
+		kbmatchEndpoint, kbmatchDoer = prevKBEP, prevKBDoer
+		notesEndpoint = prevNotesEP
+	})
+
+	piiText := "Posting with ZqDecisionTrack, ZqDecisionHeader, ZqDecisionJarvis, and ada@example.com."
+	forbidden := []string{"ZqDecisionTrack", "ZqDecisionHeader", "ZqDecisionJarvis", "ada@example.com"}
+
+	// 1. Direct wired.decisionBackend (used by daily triage runnerFor and summarywhatiftriage).
+	w := &wired{cfg: cfg, stateDir: stateDir, warn: io.Discard}
+	db, err := w.decisionBackend(ctx, jev.Config{
+		Descriptions: triageDescriptions(cfg.Decide),
+		Instructions: triageInstructions(cfg.Decide),
+	}, srv.URL+"/v1/systemone", loopDoer)
+	if err != nil {
+		t.Fatalf("decisionBackend: %v", err)
+	}
+	if _, err := db.Decide(ctx, decide.Question{
+		Task:    jdtriage.Task,
+		Prompt:  "Triage",
+		Context: []byte(piiText),
+		Slots:   []decide.Slot{{Name: "role_fit", Options: []string{"yes", "no"}}},
+	}); err != nil {
+		t.Fatalf("decisionBackend.Decide: %v", err)
+	}
+
+	// 2. kbmatchDecider OpenRouter path.
+	wKB := &wired{cfg: cfg, stateDir: stateDir, warn: io.Discard}
+	kbDec, err := kbmatchDecider(ctx, wKB, config.KBMatchOpenRouter)
+	if err != nil {
+		t.Fatalf("kbmatchDecider: %v", err)
+	}
+	if _, err := kbDec.Decide(ctx, decide.Question{
+		Task:    kbmatch.Task,
+		Prompt:  "Match",
+		Context: []byte(piiText),
+		Slots:   []decide.Slot{{Name: kbmatch.Slot, Options: append([]string(nil), jobinsight.KBMatchOrder[:]...)}},
+	}); err != nil {
+		t.Fatalf("kbmatchDecider.Decide: %v", err)
+	}
+
+	// 3. notes (reasonscmd.go) OpenRouter path.
+	reasonsCat := jdreasons.Catalog{
+		Version:      jdreasons.Version,
+		TargetSHA256: jdreasons.TargetHash(cfg.TargetSummary),
+		Fit:          []jdreasons.Item{{ID: "f1", Label: "Systems fit", Description: "Strong systems background."}},
+		Gap:          []jdreasons.Item{{ID: "g1", Label: "Domain gap", Description: "Different domain."}},
+		Check:        []jdreasons.Item{{ID: "c1", Label: "Level check", Description: "Verify level."}},
+	}
+	if err := jdreasons.Write(filepath.Join(stateDir, jdreasons.FileName), reasonsCat, true); err != nil {
+		t.Fatal(err)
+	}
+	wNotes := &wired{cfg: cfg, stateDir: stateDir, warn: io.Discard}
+	explainer, skip := wNotes.notes(loopDoer, nil)
+	if skip || explainer == nil {
+		t.Fatalf("w.notes returned (%v, %v), want active explainer", explainer, skip)
+	}
+	if _, err := explainer.Explain(ctx, ledger.Record{Posting: posting.Posting{
+		Company:     "Acme",
+		Title:       "Engineer",
+		Description: piiText,
+	}}); err != nil {
+		t.Fatalf("notes Explain: %v", err)
+	}
+
+	// 4. Verify runnerFor wraps its OpenRouter decision backend in ScrubbingBackend.
+	wRun := &wired{cfg: cfg, stateDir: stateDir, warn: io.Discard}
+	if _, err := wRun.runnerFor(ctx, loopDoer, true); err != nil {
+		t.Fatalf("runnerFor: %v", err)
+	}
+	if wRun.ownerIdent == nil {
+		t.Fatal("runnerFor did not populate w.ownerIdent via decisionBackend")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) < 3 {
+		t.Fatalf("expected at least 3 HTTP spy requests, got %d", len(bodies))
+	}
+	for i, body := range bodies {
+		for _, secret := range forbidden {
+			if strings.Contains(body, secret) {
+				t.Errorf("decision HTTP request #%d leaked %q: %s", i, secret, body)
+			}
+		}
+		if !strings.Contains(body, llmbackend.RedactedMask) {
+			t.Errorf("decision HTTP request #%d missing redacted mask: %s", i, body)
+		}
+	}
+}
+
+// checkScrubASTViolations inspects a parsed Go file in cmd/vani and reports
+// any production call to jev.New outside the approved shared builders
+// (decisionwire.go:decisionBackend and wire.go:localBackendNamed) or any call
+// to llmbackend.WrapScrubbing (which omits identifying-words.txt).
+func checkScrubASTViolations(filename string, f *ast.File, fset *token.FileSet) []string {
+	var violations []string
+	var inspectNode func(funcName string, node ast.Node)
+	inspectNode = func(funcName string, node ast.Node) {
+		ast.Inspect(node, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			pos := fset.Position(call.Pos())
+			switch pkg.Name + "." + sel.Sel.Name {
+			case "jev.New":
+				allowed := (filename == "decisionwire.go" && funcName == "decisionBackend") ||
+					(filename == "wire.go" && funcName == "localBackendNamed")
+				if !allowed {
+					violations = append(violations, fmt.Sprintf("%s:%d: direct jev.New call in %s (use wired.decisionBackend)", filename, pos.Line, funcName))
+				}
+			case "llmbackend.WrapScrubbing":
+				violations = append(violations, fmt.Sprintf("%s:%d: direct llmbackend.WrapScrubbing call in %s (use llmbackend.WrapScrubbingWithScrubber with ownerIdentity)", filename, pos.Line, funcName))
+			}
+			return true
+		})
+	}
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			inspectNode(d.Name.Name, d.Body)
+		default:
+			inspectNode("<top-level>", decl)
+		}
+	}
+	return violations
+}
+
+// TestASTGuardNoDirectJevNewOrWrapScrubbing enforces that no production file
+// in cmd/vani/ bypasses the shared ownerIdentity-scrubbed builders.
+func TestASTGuardNoDirectJevNewOrWrapScrubbing(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	parsed := 0
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		parsed++
+		for _, v := range checkScrubASTViolations(name, f, fset) {
+			t.Error(v)
+		}
+	}
+	if parsed == 0 {
+		t.Fatal("parsed 0 production .go files in cmd/vani")
+	}
+
+	// Self-test: verify the guard rejects direct jev.New and llmbackend.WrapScrubbing calls.
+	t.Run("rejects_direct_calls", func(t *testing.T) {
+		badSrc := `package main
+func sneaky() {
+	_, _ = jev.New(jc, d)
+	_ = llmbackend.WrapScrubbing(p, nil)
+}
+`
+		fset2 := token.NewFileSet()
+		f, err := parser.ParseFile(fset2, "sneaky.go", badSrc, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := checkScrubASTViolations("sneaky.go", f, fset2)
+		if len(got) != 2 {
+			t.Fatalf("expected 2 AST guard violations, got %d: %v", len(got), got)
+		}
+	})
 }

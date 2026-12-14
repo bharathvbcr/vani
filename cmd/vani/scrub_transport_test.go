@@ -11,12 +11,15 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
+	"github.com/bharathvbcr/Vani/internal/agentcli"
 	"github.com/bharathvbcr/Vani/internal/autofill"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // TestProviderWrapsExternalAdapterWithScrubbing verifies that wired.provider
@@ -397,5 +400,270 @@ func TestProviderScrubsJarvisOnlyPIIAndFailsClosedOnError(t *testing.T) {
 				t.Fatalf("w.provider = (%v, %v), want fail-closed error", p2, err)
 			}
 		})
+	}
+}
+
+func TestProviderUnifiedOwnerIdentityAndReload(t *testing.T) {
+	ctx := context.Background()
+	url, bodies := sseMessages(t, "ok")
+
+	w := anthropicWired(t)
+	tracksDir := filepath.Join(w.stateDir, "tracks")
+	if err := os.MkdirAll(tracksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wordsPath := filepath.Join(tracksDir, track.WordsFile)
+	if err := os.WriteFile(wordsPath, []byte("ZqTrackSecret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(t.TempDir(), "base.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":{"name":"ZqLetterheadOwner"},"sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.cfg.KB.BaseSelection = basePath
+	t.Setenv("ANTHROPIC_BASE_URL", url)
+	t.Setenv("ANTHROPIC_WORKSPACE_ID", "")
+	setFakeJarvis(t, &afJarvisStore{
+		keys:   []string{"given_name"},
+		values: map[string]string{"given_name": "ZqJarvisSecret"},
+	}, 0)
+
+	send := func(untrusted string) string {
+		t.Helper()
+		p, err := w.provider(ctx)
+		if err != nil {
+			t.Fatalf("w.provider: %v", err)
+		}
+		before := len(*bodies)
+		userText := "Trusted prefix.\n" + llmbackend.BeginMarker + "\n" + untrusted + "\n" + llmbackend.EndMarker + "\nTrusted suffix."
+		req := llm.Request{
+			Model:     "claude-opus-5-5",
+			MaxTokens: 64,
+			System:    "Trusted system.",
+			Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userText}}}},
+		}
+		llmbackend.Shape(p, &req)
+		if _, err := llmbackend.Turn(ctx, p, req); err != nil {
+			t.Fatalf("Turn: %v", err)
+		}
+		if len(*bodies) != before+1 {
+			t.Fatalf("got %d requests, want %d", len(*bodies), before+1)
+		}
+		return (*bodies)[before]
+	}
+
+	body := send("Leaked: ZqTrackSecret, ZqLetterheadOwner, ZqJarvisSecret.")
+	for _, secret := range []string{"ZqTrackSecret", "ZqLetterheadOwner", "ZqJarvisSecret"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("outbound body leaked %q: %s", secret, body)
+		}
+	}
+	for _, kept := range []string{"Trusted system.", "Trusted prefix.", "Trusted suffix.", llmbackend.RedactedMask} {
+		if !strings.Contains(body, kept) {
+			t.Errorf("outbound body missing trusted text %q: %s", kept, body)
+		}
+	}
+
+	// Updating identifying-words.txt and calling w.reload must invalidate cached ownerIdent.
+	if err := os.WriteFile(wordsPath, []byte("ZqTrackSecret\nZqReloadedSecret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.reload(w.cfg)
+	body2 := send("After reload: ZqReloadedSecret.")
+	if strings.Contains(body2, "ZqReloadedSecret") {
+		t.Errorf("outbound body leaked reloaded term after w.reload: %s", body2)
+	}
+
+	// Malformed configured letterhead must fail closed.
+	badBase := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(badBase, []byte("{bad-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgBad := w.cfg
+	cfgBad.KB.BaseSelection = badBase
+	w.reload(cfgBad)
+	if p, err := w.provider(ctx); err == nil || p != nil {
+		t.Fatalf("w.provider on malformed letterhead = (%v, %v), want error", p, err)
+	}
+}
+
+func TestAutofillAskerRedactsIdentifyingWordsInCLIAndManvi(t *testing.T) {
+	ctx := context.Background()
+	stateDir := t.TempDir()
+	tracksDir := filepath.Join(stateDir, "tracks")
+	if err := os.MkdirAll(tracksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tracksDir, track.WordsFile), []byte("ZqAutofillTrack\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(t.TempDir(), "base.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":{"name":"ZqAutofillHeader"},"sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	url, bodies := sseMessages(t, `{"fields":[]}`)
+	t.Setenv("ANTHROPIC_API_KEY", "test-key")
+	t.Setenv("ANTHROPIC_BASE_URL", url)
+	t.Setenv("ANTHROPIC_WORKSPACE_ID", "")
+
+	cfg := config.Default()
+	cfg.LLM.Provider = "anthropic"
+	cfg.LLM.Model = "claude-opus-5-5"
+	cfg.LLM.InputNanoUSDPerToken = 1000
+	cfg.LLM.OutputNanoUSDPerToken = 2000
+	cfg.AllowedHosts = append(cfg.AllowedHosts, "api.anthropic.com")
+	cfg.KB.BaseSelection = basePath
+
+	var errb strings.Builder
+	e := &env{stateDir: stateDir, stderr: &errb}
+
+	userText := "Trusted header.\n" + llmbackend.BeginMarker + "\nPage text: ZqAutofillTrack and ZqAutofillHeader and ZqAutofillJarvis.\n" + llmbackend.EndMarker + "\nTrusted footer."
+	jarvisStrings := []string{"ZqAutofillJarvis"}
+
+	// CLI branches: claude-code and antigravity.
+	for _, prov := range []string{config.AutofillClaudeCode, config.AutofillAntigravity} {
+		t.Run(prov, func(t *testing.T) {
+			mock := &draftLLM{text: `{"fields":[]}`}
+			prevCLI := newAgentCLI
+			newAgentCLI = func(agentcli.Options) (llm.Provider, error) { return mock, nil }
+			t.Cleanup(func() { newAgentCLI = prevCLI })
+
+			asker, _, _, err := e.autofillAsker(ctx, cfg, prov, "", jarvisStrings)
+			if err != nil {
+				t.Fatalf("autofillAsker(%s): %v", prov, err)
+			}
+			if _, err := asker(ctx, "Trusted system.", userText, autofill.Schema); err != nil {
+				t.Fatalf("asker(%s): %v", prov, err)
+			}
+			if len(mock.reqs) != 1 {
+				t.Fatalf("got %d requests, want 1", len(mock.reqs))
+			}
+			sent := mock.reqs[0].Messages[0].Text()
+			for _, secret := range []string{"ZqAutofillTrack", "ZqAutofillHeader", "ZqAutofillJarvis"} {
+				if strings.Contains(sent, secret) {
+					t.Errorf("%s leaked %q: %s", prov, secret, sent)
+				}
+			}
+			if !strings.Contains(sent, "Trusted header.") || !strings.Contains(sent, llmbackend.RedactedMask) {
+				t.Errorf("%s corrupted trusted text or missing mask: %s", prov, sent)
+			}
+		})
+	}
+
+	// Manvi branch via real wired.provider -> HTTP spy.
+	t.Run(config.AutofillManvi, func(t *testing.T) {
+		before := len(*bodies)
+		asker, _, _, err := e.autofillAsker(ctx, cfg, config.AutofillManvi, "", jarvisStrings)
+		if err != nil {
+			t.Fatalf("autofillAsker(manvi): %v", err)
+		}
+		if _, err := asker(ctx, "Trusted system.", userText, autofill.Schema); err != nil {
+			t.Fatalf("asker(manvi): %v", err)
+		}
+		if len(*bodies) != before+1 {
+			t.Fatalf("got %d manvi requests, want %d", len(*bodies), before+1)
+		}
+		sent := (*bodies)[before]
+		for _, secret := range []string{"ZqAutofillTrack", "ZqAutofillHeader", "ZqAutofillJarvis"} {
+			if strings.Contains(sent, secret) {
+				t.Errorf("manvi leaked %q: %s", secret, sent)
+			}
+		}
+		if !strings.Contains(sent, "Trusted header.") || !strings.Contains(sent, llmbackend.RedactedMask) {
+			t.Errorf("manvi corrupted trusted text or missing mask: %s", sent)
+		}
+	})
+
+	// Malformed letterhead fails closed in both CLI and Manvi branches.
+	badBase := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(badBase, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgBad := cfg
+	cfgBad.KB.BaseSelection = badBase
+	prevCLI := newAgentCLI
+	newAgentCLI = func(agentcli.Options) (llm.Provider, error) { return &draftLLM{text: `{}`}, nil }
+	t.Cleanup(func() { newAgentCLI = prevCLI })
+	for _, prov := range []string{config.AutofillClaudeCode, config.AutofillManvi} {
+		if _, _, _, err := e.autofillAsker(ctx, cfgBad, prov, "", jarvisStrings); err == nil {
+			t.Errorf("autofillAsker(%s) succeeded on malformed letterhead, want error", prov)
+		}
+	}
+}
+
+func TestMotivationNotesRejectsOwnerIdentityAndDraftScrubsDefenseInDepth(t *testing.T) {
+	ctx := context.Background()
+	stateDir := t.TempDir()
+	tracksDir := filepath.Join(stateDir, "tracks")
+	if err := os.MkdirAll(tracksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tracksDir, track.WordsFile), []byte("ZqMotiveTrack\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(t.TempDir(), "base.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":{"name":"ZqMotiveHeader"},"sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.KB.BaseSelection = basePath
+
+	// 1. checkMotivationNotes rejects user-defined identifying terms and letterhead without echoing them.
+	for _, secret := range []string{"ZqMotiveTrack", "ZqMotiveHeader", "visa"} {
+		note := "I care about systems built at " + secret + " for reliability."
+		err := checkMotivationNotes(ctx, cfg, stateDir, note)
+		if err == nil {
+			t.Fatalf("checkMotivationNotes accepted note containing %q", secret)
+		}
+		if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(secret)) {
+			t.Errorf("checkMotivationNotes error echoed matched term %q: %v", secret, err)
+		}
+	}
+
+	// Clean note passes.
+	if err := checkMotivationNotes(ctx, cfg, stateDir, "I care about reliable distributed systems."); err != nil {
+		t.Fatalf("checkMotivationNotes rejected clean note: %v", err)
+	}
+
+	// Unreadable letterhead fails closed.
+	badBase := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(badBase, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgBad := cfg
+	cfgBad.KB.BaseSelection = badBase
+	if err := checkMotivationNotes(ctx, cfgBad, stateDir, "I care about reliable distributed systems."); err == nil {
+		t.Fatal("checkMotivationNotes succeeded on malformed letterhead, want fail-closed error")
+	}
+
+	// 2. Defense in depth: even if MotivationNotes bypasses checkMotivationNotes,
+	// draft.Drafter (userMessage) scrubs it before transport.
+	ident, err := loadOwnerIdentity(ctx, cfg, stateDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock := &draftLLM{text: "I want to build distributed systems at Acme."}
+	d, err := draft.New(mock, draft.Config{
+		Model:           "mock-model",
+		MotivationNotes: "I built projects at ZqMotiveTrack and care about reliability.",
+		HasIdentifying:  ident.HasIdentifying,
+	}, []draft.Evidence{{Title: "Engineer", Bullets: []string{"Built distributed systems."}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Draft(ctx, draft.Request{
+		Question: "Why do you want to join Acme?",
+		Job:      draft.Job{Company: "Acme", Title: "Engineer", Description: "Build distributed systems."},
+		MaxWords: 120,
+	}); err != nil {
+		t.Fatalf("Draft failed: %v", err)
+	}
+	if len(mock.reqs) != 1 {
+		t.Fatalf("got %d requests, want 1", len(mock.reqs))
+	}
+	sent := mock.reqs[0].Messages[0].Text()
+	if strings.Contains(sent, "ZqMotiveTrack") {
+		t.Errorf("draft userMessage leaked MotivationNotes identifying term: %s", sent)
 	}
 }

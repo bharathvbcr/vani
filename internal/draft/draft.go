@@ -564,6 +564,9 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 		hi = hasIdent[0]
 	}
 	job := scrubJob(r.Job, hi)
+	if notes != "" && hi != nil && hi(notes) {
+		notes = ""
+	}
 	var b strings.Builder
 	if t := strings.TrimSpace(target); t != "" {
 		fmt.Fprintf(&b, "Target roles (written by the seeker): %s\n\n", t)

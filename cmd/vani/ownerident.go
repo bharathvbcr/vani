@@ -34,6 +34,22 @@ type ownerIdentity struct {
 // letterhead, corrupt/oversized track.WordsFile, or Jarvis read failures
 // return an error so callers can refuse or fail closed.
 func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, cat contacts.Store) (*ownerIdentity, error) {
+	var jterms []string
+	if cat != nil {
+		var err error
+		jterms, err = loadJarvisIdentityValues(ctx, cat)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return loadOwnerIdentityWithJarvisStrings(cfg, stateDir, jterms)
+}
+
+// loadOwnerIdentityWithJarvisStrings builds an ownerIdentity from
+// track.LoadWords, cover.LetterheadLinesStrict, and already-loaded Jarvis
+// contact strings, avoiding a second Jarvis read when a command already
+// loaded contacts.
+func loadOwnerIdentityWithJarvisStrings(cfg config.Config, stateDir string, jarvisTerms []string) (*ownerIdentity, error) {
 	words, err := track.LoadWords(track.Dir(cfg, stateDir))
 	if err != nil {
 		return nil, err
@@ -45,17 +61,27 @@ func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, 
 	var terms []string
 	terms = append(terms, words.OwnerTerms()...)
 	terms = append(terms, letterhead...)
-	if cat != nil {
-		jterms, err := loadJarvisIdentityValues(ctx, cat)
-		if err != nil {
-			return nil, err
-		}
-		terms = append(terms, jterms...)
-	}
+	terms = append(terms, jarvisTerms...)
 	return &ownerIdentity{
 		trackOwner: words.OwnerOnly(),
 		scrubber:   llmbackend.NewScrubber(terms),
 	}, nil
+}
+
+// resolveOwnerIdentityStore selects the Jarvis contact store for ownerIdentity
+// loading. When VANI_JARVIS_* is configured (or replaced in tests via
+// autofillJarvisStore), it uses that store bounded by autofillJarvisTimeout;
+// otherwise it falls back to openCatalog(), which reports Jarvis as not
+// configured when VANI_JARVIS_* is unset.
+func resolveOwnerIdentityStore(ctx context.Context) (context.Context, context.CancelFunc, contacts.Store) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if store, ok := autofillJarvisStore(); ok && store != nil {
+		jctx, cancel := context.WithTimeout(ctx, autofillJarvisTimeout)
+		return jctx, cancel, store
+	}
+	return ctx, func() {}, openCatalog()
 }
 
 // jarvisNotInstalled reports that Jarvis is not configured or its executable/bank
@@ -93,7 +119,7 @@ func loadJarvisIdentityValues(ctx context.Context, cat contacts.Store) ([]string
 	}
 	values := map[string]string{}
 	for _, k := range keys {
-		if _, dup := values[k]; dup || !contacts.Known(k) {
+		if _, dup := values[k]; dup {
 			continue
 		}
 		v, err := cat.Get(jctx, k)

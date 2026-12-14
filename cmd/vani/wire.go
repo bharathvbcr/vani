@@ -166,6 +166,9 @@ func (w *wired) reload(cfg config.Config) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.cfg = cfg
+	w.ownerIdent = nil
+	w.jarvisLoaded = false
+	w.jarvisStrings = nil
 }
 
 // tune keeps the next run's options for its advance phase (App.Tune; dailyJob
@@ -205,9 +208,11 @@ type wired struct {
 	// runOnce started one; empty otherwise.
 	localEndpoint string
 
-	// ownerIdent holds the unified owner identity loaded for this command when
-	// already computed, so fieldRouter reuses it without re-reading Jarvis.
-	ownerIdent *ownerIdentity
+	// ownerIdent holds the unified owner identity loaded for this command or run
+	// (guarded by mu), so every cloud provider and decision backend shares one
+	// load. ownerIdentLoad serialises concurrent first callers.
+	ownerIdentLoad sync.Mutex
+	ownerIdent     *ownerIdentity
 
 	// backendErrs collects the current run's decision-backend errors; runOnce
 	// replaces it at the start of every run. boards and advance are the last
@@ -259,6 +264,54 @@ type wired struct {
 	jarvisStrings []string
 	// live is shared with App. Nil on a wired value a test built by hand.
 	live *liveNote
+}
+
+// ownerIdentity returns the unified owner identity for this wired instance,
+// loading it once on demand and caching it under w.mu until reload. Failures
+// are not cached so every caller fails closed until the underlying files or
+// Jarvis store can be read.
+func (w *wired) ownerIdentity(ctx context.Context) (*ownerIdentity, error) {
+	w.mu.Lock()
+	if w.ownerIdent != nil {
+		ident := w.ownerIdent
+		w.mu.Unlock()
+		return ident, nil
+	}
+	w.mu.Unlock()
+
+	w.ownerIdentLoad.Lock()
+	defer w.ownerIdentLoad.Unlock()
+
+	w.mu.Lock()
+	if w.ownerIdent != nil {
+		ident := w.ownerIdent
+		w.mu.Unlock()
+		return ident, nil
+	}
+	cfg := w.cfg
+	stateDir := w.stateDir
+	jarvisLoaded := w.jarvisLoaded
+	jarvisStrings := slices.Clone(w.jarvisStrings)
+	w.mu.Unlock()
+
+	var (
+		ident *ownerIdentity
+		err   error
+	)
+	if jarvisLoaded {
+		ident, err = loadOwnerIdentityWithJarvisStrings(cfg, stateDir, jarvisStrings)
+	} else {
+		jctx, cancel, store := resolveOwnerIdentityStore(ctx)
+		defer cancel()
+		ident, err = loadOwnerIdentity(jctx, cfg, stateDir, store)
+	}
+	if err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	w.ownerIdent = ident
+	w.mu.Unlock()
+	return ident, nil
 }
 
 // jarvisOwnerStrings returns the Jarvis contact scrubbing strings for this
@@ -415,16 +468,12 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		if err != nil {
 			return nil, fmt.Errorf("openrouter budget: %w", err)
 		}
-		jc, err := w.decisionJev(jev.Config{
+		jb, err := w.decisionBackend(ctx, jev.Config{
 			Descriptions: triageDescriptions(w.cfg.Decide),
 			Instructions: triageInstructions(w.cfg.Decide),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
-		}, "")
-		var jb *jev.Backend
-		if err == nil {
-			jb, err = jev.New(jc, d)
-		}
+		}, "", d)
 		if err != nil {
 			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
 		} else {
