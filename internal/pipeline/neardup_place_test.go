@@ -45,6 +45,9 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"synonymous global remote scopes", "Remote (Anywhere)", "Remote - Worldwide", false, false, placeEqual},
 		{"a country against a city abroad", "United States", "Bangalore, India", false, false, placeConflict},
 		{"the other way round", "Bangalore, India", "United States", false, false, placeConflict},
+		{"colliding ISO foreign city against same-country city", "Halifax, Nova Scotia, CA", "Halifax, Canada", false, false, placeArea},
+		{"colliding ISO foreign city against Remote - US", "Halifax, Nova Scotia, CA", "Remote - US", false, false, placeConflict},
+		{"colliding ISO foreign city against California, USA", "Halifax, Nova Scotia, CA", "California, USA", false, false, placeConflict},
 		{"a region against a country", "Europe", "United States", false, false, placeConflict},
 		{"a town no table knows against a country", "Accra", "United States", false, false, placeConflict},
 		{"a city of one country among several", "Toronto, ON", "Toronto, ON; Austin, TX", false, false, placeSubset},
@@ -121,6 +124,9 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"reordered regional remote scopes", "Remote (Europe, APAC)", "Remote (APAC, Europe)", true, DupMethodShingle},
 		{"one city of several", "Austin, Texas, USA", "Austin, TX; Milpitas, CA", true, DupMethodShingleBoard},
 		{"different city", "Seattle, WA", "Austin, TX", false, ""},
+		{"colliding ISO foreign city folds with same-country city", "Halifax, Nova Scotia, CA", "Halifax, Canada", true, DupMethodShingleBoard},
+		{"colliding ISO foreign city does not fold onto Remote - US", "Halifax, Nova Scotia, CA", "Remote - US", false, ""},
+		{"colliding ISO foreign city does not fold onto California, USA", "Halifax, Nova Scotia, CA", "California, USA", false, ""},
 		{"parser gap (an area-text fit since stage 7)", "United States, Washington, Redmond", "Redmond, Washington, USA", true, DupMethodShingleBoard},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
