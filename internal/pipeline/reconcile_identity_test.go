@@ -985,3 +985,153 @@ func TestMarkWeakTwinsProtectsMarkedRecord(t *testing.T) {
 	wantLive(t, l, markedPG.Key)
 	wantDuplicate(t, l, unmarkedPG.Key, gh.Key)
 }
+
+// Ported from #471.
+// An arriving employer-tier ATS posting folds all open, non-terminal,
+// unprotected job-board records sharing its identityURL (including legacy
+// already-split twins), unless a competing open employer-tier or
+// survivor-retaining record also claims that URL.
+func TestMarkURLTwinsFoldsMultipleJobBoardClaims(t *testing.T) {
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/555"
+
+	seedLive := func(t *testing.T, l ledger.Ledger, p posting.Posting, status posting.Status) {
+		t.Helper()
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0, SeenAt: t0, Key: p.Key, Status: status, Posting: &p,
+			Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "seed",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dcJob := func(t *testing.T, id string) posting.Posting {
+		t.Helper()
+		k, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{
+			Key: k, ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: "https://www.dice.com/job-detail/" + id, ApplyURL: sharedURL, Description: "d",
+		}
+	}
+
+	t.Run("legacy split job-board twins folded by arriving employer posting", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		seedLive(t, l, d1, posting.Live)
+		seedLive(t, l, d2, posting.Live)
+
+		// Existing duplicate child of d2 should be reparented directly onto gh:acme:555.
+		childKey := boardKey(t, "hm", "h1")
+		child := posting.Posting{Key: childKey, ATS: posting.Himalayas, Company: "Acme", Title: "Staff Engineer", Location: "Remote", URL: "https://himalayas.example/h1", ApplyURL: sharedURL, Description: "d"}
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: childKey, Status: posting.Duplicate, Posting: &child,
+			Annotations: map[string]string{DescHashKey: child.DescriptionHash(), DuplicateOfKey: string(d2.Key)},
+			Reason:      "duplicate of " + string(d2.Key) + " (same url)",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 2 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=2", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, d1.Key, emp.Key)
+		wantDuplicate(t, l, d2.Key, emp.Key)
+		wantDuplicate(t, l, childKey, emp.Key)
+	})
+
+	t.Run("competing open employer-tier record blocks demotion", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		lv := lvJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		seedLive(t, l, d1, posting.Live)
+		seedLive(t, l, d2, posting.Live)
+		seedLive(t, l, lv, posting.Live)
+
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, emp.Key, lv.Key, d1.Key, d2.Key)
+	})
+
+	t.Run("protected job-board record blocks demotion", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		seedLive(t, l, d1, posting.Live)
+		seedLive(t, l, d2, posting.Live)
+
+		rc := NewReconciler(l)
+		rc.Protect(func(k posting.Key) bool { return k == d1.Key })
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, emp.Key, d1.Key, d2.Key)
+	})
+
+	t.Run("worked-on Digested job-board record blocks demotion", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		seedLive(t, l, d1, posting.Digested)
+		seedLive(t, l, d2, posting.Live)
+
+		rc := NewReconciler(l)
+		rc.WorkedOn(func(copyKey, _ posting.Key) bool { return copyKey == d1.Key })
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, emp.Key, d2.Key)
+		wantStatus(t, l, d1.Key, posting.Digested)
+	})
+
+	t.Run("unworked Digested job-board record stays Digested while Live twin is demoted", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		seedLive(t, l, d1, posting.Digested)
+		seedLive(t, l, d2, posting.Live)
+
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantStatus(t, l, d1.Key, posting.Digested)
+		wantDuplicate(t, l, d2.Key, emp.Key)
+	})
+
+	t.Run("peer-to-peer urlTwin stays strict when two employer records share URL", func(t *testing.T) {
+		l := openLedger(t)
+		g1 := ghJob(t, "1", "Staff Engineer", "Remote", sharedURL)
+		g2 := ghJob(t, "2", "Staff Engineer", "Remote", sharedURL)
+		seedLive(t, l, g1, posting.Live)
+		seedLive(t, l, g2, posting.Live)
+
+		lv := lvJob(t, "555", "Platform Lead", "Berlin", sharedURL)
+		s := reconcileOne(t, l, lvBoard, t0.Add(time.Hour), lv)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, g1.Key, g2.Key, lv.Key)
+	})
+}

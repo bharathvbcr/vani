@@ -337,30 +337,68 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 }
 
 // markURLTwins is rule 1 from the other side: an employer-tier ATS posting p
-// written live beats a non-terminal, unprotected job-board record that shares
-// its identity link, demoting that job-board record to p's duplicate. Digested
-// job-board records are left untouched here so handoff waits until p is
-// Digested.
+// written live beats every non-terminal, unprotected job-board record that
+// shares one of its identity links, demoting those records to p's duplicates
+// with their children reparented in the same batch. A link that another open
+// employer-tier record (or a job-board record that retains survivor status
+// under policy) also claims identifies no one and demotes nothing, as in
+// urlClaim. Unlike urlClaim, several job-board records claiming one link do
+// not make it ambiguous here: p is the employer's own posting at that link,
+// so each of them is a copy of it (two job-board copies left split by earlier
+// runs are the common case: one listing never sees its own writes). Digested
+// job-board records are left untouched (blocksExactDemotion) so handoff waits
+// until p is Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
-	claim, ok := urlClaim(p, idx)
-	if !ok || tierOfPosting(p.Key, p.SourceHost) >= identityTier(claim, idx.info[claim].status, idx.info[claim].sourceHost, p.Key, policy) {
+	var cands []posting.Key
+	added := map[posting.Key]bool{}
+	for _, u := range urlKeys(p) {
+		var urlCands []posting.Key
+		blocked := false
+		for _, k := range idx.byURL[u] {
+			in := idx.info[k]
+			if k == p.Key || weakKey(k) || closed(in.status) {
+				continue
+			}
+			if identityTier(k, in.status, in.sourceHost, p.Key, policy) <= tierEmployer {
+				blocked = true // another employer-tier claim: the link identifies no one
+				break
+			}
+			urlCands = append(urlCands, k)
+		}
+		if blocked {
+			continue
+		}
+		for _, k := range urlCands {
+			if !added[k] {
+				added[k] = true
+				cands = append(cands, k)
+			}
+		}
+	}
+	var evs, reparents []ledger.Event
+	seen := map[posting.Key]bool{}
+	for _, k := range cands {
+		r, ok := l.Get(k)
+		if !ok || policy.blocksExactDemotion(r, p.Key) {
+			continue
+		}
+		evs = append(evs, ledger.Event{
+			V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
+			Reason:      "duplicate of " + string(p.Key) + " (same url)",
+		})
+		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
+	}
+	if len(evs) == 0 {
 		return 0, nil
 	}
-	r, ok := l.Get(claim)
-	if !ok || policy.blocksExactDemotion(r, p.Key) {
-		return 0, nil
-	}
-	evs := []ledger.Event{{
-		V: ledger.SchemaVersion, At: now, Key: claim, Status: posting.Duplicate,
-		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
-		Reason:      "duplicate of " + string(p.Key) + " (same url)",
-	}}
-	evs = append(evs, reparentEvents(l, idx, claim, p.Key, now, nil)...)
+	demoted := len(evs)
+	evs = append(evs, reparents...)
 	n, err := appendBatched(ctx, l, evs)
-	return min(n, 1), err
+	return min(n, demoted), err
 }
 
 // crossCandidates are the live records under a different ATS with p's tuple
