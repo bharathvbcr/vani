@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, Match } from "../src/types";
-import { type FieldRef, readRefValue, scanForm } from "../src/extract";
+import { type FieldRef, onPutBack, readRefValue, scanForm } from "../src/extract";
 import { KEPT_NOT, beginFill, fillRef, newPromptBudget, undoFill } from "../src/fill";
 import { runRounds } from "../src/rounds";
 import { FDocument, FElement, FEvent, FInput } from "./wddom";
@@ -682,22 +682,22 @@ describe("date verification, select matching, Escape re-check, preflight, and re
     expect(yr.value).toBe("");
   });
 
-  test("static preflight aborts before opening or mutating any combobox part in a mixed split date", async () => {
-    // Case 1: combobox Month + <select> Year missing 2022
+  test("two-phase preflight aborts on structural issues up front and defers post-combobox <select> matching", async () => {
+    // Case 1: pre-combobox <select> Month missing March + combobox Year -> Phase 1 aborts before clicking combobox
     {
       const doc = new FDocument();
-      const mo = reactSelect(doc, "pf-sel-m", "Month", ["March", "April"]);
+      const mo = new FSelect(doc);
+      mo.setAttribute("aria-label", "Month");
+      mo.addOpt("Select", "");
+      mo.addOpt("January", "1");
+      const yr = reactSelect(doc, "pf-sel-y", "Year", ["2021", "2022"]);
       let comboClicked = false;
-      mo.input.addEventListener("click", () => { comboClicked = true; });
-      const yr = new FSelect(doc);
-      yr.setAttribute("aria-label", "Year");
-      yr.addOpt("Select", "");
-      yr.addOpt("2020", "2020");
-      doc.body.append(mo.control, mo.list, yr);
+      yr.input.addEventListener("click", () => { comboClicked = true; });
+      doc.body.append(mo, yr.control, yr.list);
 
       const ref: FieldRef = {
         info: { kind: "date", label: "Start Date", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] },
-        els: [mo.input as unknown as HTMLElement, yr as unknown as HTMLElement],
+        els: [mo as unknown as HTMLElement, yr.input as unknown as HTMLElement],
         widget: "split-date",
         manual: "",
         parts: ["month", "year"],
@@ -706,10 +706,10 @@ describe("date verification, select matching, Escape re-check, preflight, and re
       expect(out.filled).toBe(false);
       expect(out.reason).toBe("no_option");
       expect(comboClicked).toBe(false);
-      expect(mo.single.textContent).toBe("");
+      expect(yr.single.textContent).toBe("");
     }
 
-    // Case 2: combobox Month + tooLong <input maxlength="2"> Year
+    // Case 2: combobox Month + tooLong <input maxlength="2"> Year -> Phase 1 aborts before clicking combobox
     {
       const doc = new FDocument();
       const mo = reactSelect(doc, "pf-len-m", "Month", ["March", "April"]);
@@ -732,7 +732,7 @@ describe("date verification, select matching, Escape re-check, preflight, and re
       expect(mo.single.textContent).toBe("");
     }
 
-    // Case 3: combobox Month + Workday prompt input Year
+    // Case 3: combobox Month + Workday prompt input Year -> Phase 1 aborts before clicking combobox
     {
       const doc = new FDocument();
       const mo = reactSelect(doc, "pf-pr-m", "Month", ["March", "April"]);
@@ -755,6 +755,97 @@ describe("date verification, select matching, Escape re-check, preflight, and re
       expect(out.reason).toBe("manual");
       expect(comboClicked).toBe(false);
       expect(mo.single.textContent).toBe("");
+    }
+
+    // Case 4: combobox Month + post-combobox <select> Year still missing 2022 after deferred wait -> fails and reports putBackDone(ref, false)
+    {
+      const doc = new FDocument();
+      const mo = reactSelect(doc, "pf-def-m", "Month", ["March", "April"]);
+      const yr = new FSelect(doc);
+      yr.setAttribute("aria-label", "Year");
+      yr.addOpt("Select", "");
+      yr.addOpt("2020", "2020");
+      doc.body.append(mo.control, mo.list, yr);
+
+      const ref: FieldRef = {
+        info: { kind: "date", label: "Start Date", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] },
+        els: [mo.input as unknown as HTMLElement, yr as unknown as HTMLElement],
+        widget: "split-date",
+        manual: "",
+        parts: ["month", "year"],
+      };
+      const putBacks: Array<{ ref: FieldRef; settled: boolean }> = [];
+      const unsub = onPutBack((r, settled) => { putBacks.push({ ref: r, settled }); });
+      try {
+        const out = await fillRef(ref, makeMatch("start date", ["2022-03"]));
+        expect(out.filled).toBe(false);
+        expect(out.reason).toBe("no_option");
+        expect(putBacks).toEqual([{ ref, settled: false }]);
+      } finally {
+        unsub();
+      }
+    }
+  });
+
+  test("deferred post-combobox <select> matching succeeds when options populate dynamically, including default option ranges", async () => {
+    // Subcase 1: placeholder-only <select> Year populates asynchronously after Month combobox selection
+    {
+      const doc = new FDocument();
+      const mo = reactSelect(doc, "dyn-ph-m", "Month", ["March", "April"]);
+      const yr = new FSelect(doc);
+      yr.setAttribute("aria-label", "Year");
+      yr.addOpt("Select", "");
+      mo.list.children[0]!.addEventListener("click", () => {
+        setTimeout(() => { yr.addOpt("2022", "2022"); }, 25);
+      });
+      doc.body.append(mo.control, mo.list, yr);
+
+      const ref: FieldRef = {
+        info: { kind: "date", label: "Start Date", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] },
+        els: [mo.input as unknown as HTMLElement, yr as unknown as HTMLElement],
+        widget: "split-date",
+        manual: "",
+        parts: ["month", "year"],
+      };
+      const out = await fillRef(ref, makeMatch("start date", ["2022-03"]));
+      expect(out.filled).toBe(true);
+      expect(mo.single.textContent).toBe("March");
+      expect(yr.value).toBe("2022");
+    }
+
+    // Subcase 2: Day <select> starts with default range 1..28; picking March combobox asynchronously adds 29..31
+    {
+      const doc = new FDocument();
+      const mo = reactSelect(doc, "dyn-day-m", "Month", ["February", "March"]);
+      const day = new FSelect(doc);
+      day.setAttribute("aria-label", "Day");
+      day.addOpt("Day", "");
+      for (let d = 1; d <= 28; d++) day.addOpt(String(d), String(d));
+      const yr = new FSelect(doc);
+      yr.setAttribute("aria-label", "Year");
+      yr.addOpt("Year", "");
+      yr.addOpt("2022", "2022");
+      mo.list.children[1]!.addEventListener("click", () => {
+        setTimeout(() => {
+          day.addOpt("29", "29");
+          day.addOpt("30", "30");
+          day.addOpt("31", "31");
+        }, 25);
+      });
+      doc.body.append(mo.control, mo.list, day, yr);
+
+      const ref: FieldRef = {
+        info: { kind: "date", label: "Start Date", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] },
+        els: [mo.input as unknown as HTMLElement, day as unknown as HTMLElement, yr as unknown as HTMLElement],
+        widget: "split-date",
+        manual: "",
+        parts: ["month", "day", "year"],
+      };
+      const out = await fillRef(ref, makeMatch("start date", ["2022-03-31"]));
+      expect(out.filled).toBe(true);
+      expect(mo.single.textContent).toBe("March");
+      expect(day.value).toBe("31");
+      expect(yr.value).toBe("2022");
     }
   });
 
