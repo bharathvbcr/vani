@@ -114,6 +114,9 @@ func BlendOf(in Inputs, w Weights) Blend {
 		if dfBase, dfOK := w.domainFitValue(in.DomainFit.Value); dfOK {
 			fitSlot = in.DomainFit
 			fitConf = w.conf("domain_fit", in.DomainFit)
+			if in.DomainFit.ShadowAbstained && in.DomainFit.Value == "mismatch_domain" {
+				fitConf = 0
+			}
 			base, ok = dfBase, true
 			usingDomainFit = true
 		}
@@ -127,7 +130,7 @@ func BlendOf(in Inputs, w Weights) Blend {
 		spared = w.sparesLevel(in)
 		fitConf = w.conf("role_fit", in.RoleFit)
 		base, ok = w.fitValue(in.RoleFit.Value)
-		if !ok || spared {
+		if !ok || spared || (in.RoleFit.ShadowAbstained && (in.RoleFit.Value == "mismatch_domain" || in.RoleFit.Value == mismatchSeniority)) {
 			fitConf = 0
 		}
 	}
@@ -141,9 +144,9 @@ func BlendOf(in Inputs, w Weights) Blend {
 	// blend (the gate, not the match, is what no coverage can rescue).
 	mismatch := false
 	if usingDomainFit {
-		mismatch = fitConf > 0 && fitSlot.Value == "mismatch_domain"
+		mismatch = fitConf > 0 && !fitSlot.ShadowAbstained && fitSlot.Value == "mismatch_domain"
 	} else {
-		mismatch = fitConf > 0 && (in.RoleFit.Value == "mismatch_domain" || in.RoleFit.Value == "mismatch_seniority")
+		mismatch = fitConf > 0 && !in.RoleFit.ShadowAbstained && (in.RoleFit.Value == "mismatch_domain" || in.RoleFit.Value == mismatchSeniority)
 	}
 	if mismatch {
 		parts[0].conf = 0
@@ -267,6 +270,9 @@ func BlendOf(in Inputs, w Weights) Blend {
 	// gate below takes the stronger of the two, never their product.
 	level := 1.0
 	for _, p := range in.Penalties {
+		if p.Slot.ShadowAbstained {
+			continue
+		}
 		if mismatch && p.Slot.Value == fitSlot.Value {
 			continue // the same reading, penalised once by the mismatch gate below
 		}

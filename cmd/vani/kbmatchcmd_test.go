@@ -15,7 +15,9 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/semantic"
 	"github.com/bharathvbcr/decide"
@@ -450,3 +452,49 @@ func TestKBMatchCorruptStoreIsNotRemovedWithoutTheLock(t *testing.T) {
 		t.Errorf("a dry run removed the corrupt store: %v", err)
 	}
 }
+
+func TestKBMatchCandidatesIncludesAbstainedMismatch(t *testing.T) {
+	mkRec := func(key, title string, ann map[string]string) ledger.Record {
+		return ledger.Record{
+			Key:         posting.Key(key),
+			Status:      posting.Explained,
+			FirstSeen:   jobsT0.Add(-day),
+			Posting:     posting.Posting{Key: posting.Key(key), ATS: "gh", Company: "Acme", Title: title, Description: longDesc},
+			Annotations: ann,
+		}
+	}
+	abstainedMM := mkRec("gh:a:abstained", "Systems Engineer", map[string]string{
+		"triage.role_fit":                "mismatch_domain",
+		"triage.role_fit.reading":        "answered",
+		"triage.role_fit.p":              "0.30",
+		"triage.role_fit.shadow_backend": jobinsight.ShadowEscalate,
+		"triage.role_fit.shadow_reading": "abstained",
+	})
+	confirmedMM := mkRec("gh:a:confirmed", "Sales Rep", map[string]string{
+		"triage.role_fit":         "mismatch_domain",
+		"triage.role_fit.reading": "answered",
+		"triage.role_fit.p":       "0.90",
+	})
+	outageMM := mkRec("gh:a:outage", "Marketing Lead", map[string]string{
+		"triage.role_fit":                "mismatch_domain",
+		"triage.role_fit.reading":        "answered",
+		"triage.role_fit.p":              "0.30",
+		"triage.role_fit.shadow_backend": jobinsight.ShadowEscalate,
+		"triage.role_fit.shadow_reading": "unavailable",
+	})
+
+	snap := ledger.Snapshot{Records: []ledger.Record{abstainedMM, confirmedMM, outageMM}}
+	in := &insight{rc: jobinsight.RankContext{Now: jobsT0, EscalateBelowP: 0.5}}
+	st, err := kbmatch.OpenStore(filepath.Join(t.TempDir(), kbmatch.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, mismatch, thin, current := kbmatchCandidates(snap, map[posting.Key]marks.Entry{}, in, st, kbmatch.Digest{SHA256: "d"}, "summary", 10)
+	if len(out) != 1 || out[0].rec.Key != abstainedMM.Key {
+		t.Fatalf("candidates = %+v, want only %s", out, abstainedMM.Key)
+	}
+	if mismatch != 2 || thin != 0 || current != 0 {
+		t.Fatalf("counts mismatch=%d thin=%d current=%d, want 2, 0, 0", mismatch, thin, current)
+	}
+}
+

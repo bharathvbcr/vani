@@ -22,14 +22,14 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 
 	fitConf := w.conf("role_fit", in.RoleFit)
 	base, ok := w.fitValue(in.RoleFit.Value)
-	if !ok {
+	if !ok || (in.RoleFit.ShadowAbstained && (in.RoleFit.Value == "mismatch_domain" || in.RoleFit.Value == "mismatch_seniority")) {
 		fitConf = 0
 	}
 	parts[0] = part{"fit", w.Fit, base, fitConf > 0, fitConf}
 	// A confident mismatch is penalised once, by the gate below. Its low fit
 	// value would penalise the same reading a second time, so the part leaves the
 	// blend (the gate, not the match, is what no coverage can rescue).
-	mismatch := fitConf > 0 && (in.RoleFit.Value == "mismatch_domain" || in.RoleFit.Value == "mismatch_seniority")
+	mismatch := fitConf > 0 && !in.RoleFit.ShadowAbstained && (in.RoleFit.Value == "mismatch_domain" || in.RoleFit.Value == "mismatch_seniority")
 	if mismatch {
 		parts[0].conf = 0
 	}
@@ -151,6 +151,9 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	// the stronger of the two applies, written here as a separate pass.
 	var levelPens []float64
 	for _, p := range in.Penalties {
+		if p.Slot.ShadowAbstained {
+			continue
+		}
 		if mismatch && p.Slot.Value == in.RoleFit.Value {
 			continue // the same reading, penalised once by the mismatch gate below
 		}

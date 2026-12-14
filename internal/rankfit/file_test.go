@@ -184,3 +184,57 @@ func TestWriteRefusesAnInvalidFile(t *testing.T) {
 		t.Errorf("a refused write left a file: %v", err)
 	}
 }
+
+func TestAbstainConfRoundTripDefaultAndValidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// Existing weights JSON without abstain_conf loads cleanly and keeps default AbstainConf.
+	legacy := filepath.Join(dir, "legacy.json")
+	legacyJSON := `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","shares":{"fit":0.3,"coverage":0.2,"semantic":0.35,"keyword":0.03,"title":0.1,"employer":0.05,"kb_match":0.15}}`
+	if err := os.WriteFile(legacy, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fLegacy, err := Load(legacy)
+	if err != nil {
+		t.Fatalf("legacy file without abstain_conf refused: %v", err)
+	}
+	if fLegacy.AbstainConf != nil {
+		t.Fatalf("expected nil AbstainConf on legacy file, got %v", *fLegacy.AbstainConf)
+	}
+	base := jobinsight.DefaultWeights()
+	wLegacy := fLegacy.Apply(base)
+	if wLegacy.AbstainConf != base.AbstainConf {
+		t.Fatalf("Apply changed default AbstainConf: got %v, want %v", wLegacy.AbstainConf, base.AbstainConf)
+	}
+
+	// Round-trip explicit AbstainConf values including 0.0, 0.25, and 1.0 (and abstain_conf-only file).
+	for _, want := range []float64{0.0, 0.25, 1.0} {
+		v := want
+		p := filepath.Join(dir, "abstain.json")
+		if err := Write(p, File{V: FileVersion, FittedAt: t0, AbstainConf: &v}); err != nil {
+			t.Fatalf("Write abstain_conf=%v: %v", want, err)
+		}
+		got, err := Load(p)
+		if err != nil {
+			t.Fatalf("Load abstain_conf=%v: %v", want, err)
+		}
+		if got.AbstainConf == nil || *got.AbstainConf != want {
+			t.Fatalf("round-trip abstain_conf: got %v, want %v", got.AbstainConf, want)
+		}
+		w := got.Apply(base)
+		if w.AbstainConf != want {
+			t.Fatalf("Apply abstain_conf: got %v, want %v", w.AbstainConf, want)
+		}
+	}
+
+	// Out-of-range and non-finite AbstainConf values are refused.
+	for _, bad := range []float64{-0.01, 1.01, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		v := bad
+		f := File{V: FileVersion, FittedAt: t0, AbstainConf: &v}
+		if err := f.Validate(); err == nil {
+			t.Errorf("Validate accepted invalid abstain_conf=%v", bad)
+		}
+	}
+}
+

@@ -191,3 +191,142 @@ func TestEscalationReadingIsCalibratableByName(t *testing.T) {
 		t.Fatalf("conf %v, want the calibration's %v", f.Conf, want)
 	}
 }
+
+// When the escalation tier abstains on a low-confidence primary mismatch, the
+// slot is marked ShadowAbstained, the mismatch gate is suppressed (gate == 1),
+// and the fit factor is unknown (Known == false).
+func TestEscalationAbstainedSuppressesMismatchGate(t *testing.T) {
+	w := DefaultWeights()
+	for _, mm := range []string{"mismatch_domain", "mismatch_seniority"} {
+		t.Run(mm, func(t *testing.T) {
+			r := escRec(escAnn("role_fit", mm, 0.30, "", "abstained", ShadowEscalate))
+			slot := escCtx(0.5).SlotFor(r, "role_fit")
+			if !slot.ShadowAbstained {
+				t.Fatalf("slot %+v: want ShadowAbstained true", slot)
+			}
+			if slot.Disagree {
+				t.Fatalf("slot %+v: abstained must stay distinct from Disagree", slot)
+			}
+			res := escCtx(0.5).ScoreWith(r, w)
+			if g := factorOf(t, res, "gate"); g.Value != 1.0 {
+				t.Fatalf("gate %v, want 1.0 when escalation abstained", g.Value)
+			}
+			if f := factorOf(t, res, "fit"); f.Known || f.Conf != 0 {
+				t.Fatalf("fit factor %+v, want Known=false and Conf=0", f)
+			}
+			// Control: without escalation enabled (EscalateBelowP == 0), the primary mismatch gates.
+			if g := factorOf(t, escCtx(0).ScoreWith(r, w), "gate"); g.Value >= 1.0 {
+				t.Fatalf("control: primary mismatch should gate when EscalateBelowP=0, got %v", g.Value)
+			}
+		})
+	}
+
+	// DomainFit path: abstained mismatch_domain suppresses gate and zeroes fitConf.
+	t.Run("domain_fit", func(t *testing.T) {
+		r := escRec(escAnn("domain_fit", "mismatch_domain", 0.30, "", "abstained", ShadowEscalate))
+		wDF := DefaultWeights()
+		wDF.UseDomainFit = true
+		res := escCtx(0.5).ScoreWith(r, wDF)
+		if g := factorOf(t, res, "gate"); g.Value != 1.0 {
+			t.Fatalf("domain_fit gate %v, want 1.0 when escalation abstained", g.Value)
+		}
+		if f := factorOf(t, res, "fit"); f.Known || f.Conf != 0 {
+			t.Fatalf("domain_fit factor %+v, want Known=false and Conf=0", f)
+		}
+	})
+}
+
+// When the escalation tier abstains on a low-confidence primary drop-rule slot,
+// blendInputsFor produces zero penalties and BlendOf also skips any
+// ShadowAbstained penalty passed directly.
+func TestEscalationAbstainedSuppressesDropRulePenalties(t *testing.T) {
+	rules := []DropRule{{Slot: "work_mode", Values: []string{"onsite"}}}
+	w := DefaultWeights()
+	c := escCtx(0.5)
+	c.DropRules = rules
+
+	r := escRec(escAnn("work_mode", "onsite", 0.30, "", "abstained", ShadowEscalate))
+	in := InputsFor(r, c)
+	if len(in.Penalties) != 0 {
+		t.Fatalf("abstained onsite produced penalties: %+v", in.Penalties)
+	}
+	if g := factorOf(t, ScoreWith(in, w), "gate"); g.Value != 1.0 {
+		t.Fatalf("gate %v, want 1.0 for abstained drop-rule slot", g.Value)
+	}
+	// Control: without escalation enabled, onsite is penalised.
+	if inOff := InputsFor(r, RankContext{Now: inT0, DropRules: rules}); len(inOff.Penalties) != 1 {
+		t.Fatalf("control: expected 1 penalty when EscalateBelowP=0, got %+v", inOff.Penalties)
+	}
+	// Direct Inputs with a ShadowAbstained Penalty is also skipped in BlendOf.
+	direct := Inputs{
+		Penalties: []Penalty{{Name: "work_mode", Slot: Slot{Value: "onsite", Answered: true, P: 0.30, HasP: true, ShadowAbstained: true}}},
+	}
+	if res := ScoreWith(direct, w); res.Gate != 1.0 {
+		t.Fatalf("direct ShadowAbstained penalty gated: %v", res.Gate)
+	}
+}
+
+// When the escalation tier abstains on a low-confidence positive primary fit,
+// the fit keeps a dampened additive confidence scaled by Weights.AbstainConf.
+func TestEscalationAbstainedDampensPositiveFit(t *testing.T) {
+	w := DefaultWeights()
+	if w.AbstainConf != 0.50 {
+		t.Fatalf("DefaultWeights().AbstainConf = %v, want 0.50", w.AbstainConf)
+	}
+	r := escRec(escAnn("role_fit", "strong_fit", 0.40, "", "abstained", ShadowEscalate))
+	res := escCtx(0.5).ScoreWith(r, w)
+	f := factorOf(t, res, "fit")
+	wantConf := 0.40 * w.AbstainConf
+	if !f.Known || math.Abs(f.Conf-wantConf) > 1e-12 {
+		t.Fatalf("fit factor %+v, want Known=true and Conf=%v", f, wantConf)
+	}
+	if g := factorOf(t, res, "gate"); g.Value != 1.0 {
+		t.Fatalf("gate %v, want 1.0", g.Value)
+	}
+	// Dampened positive still outranks an unknown posting, and ranks below an un-abstained primary.
+	unknown := ScoreWith(Inputs{}, w)
+	unabstained := escCtx(0).ScoreWith(r, w)
+	if !(res.Score > unknown.Score && res.Score < unabstained.Score) {
+		t.Fatalf("score ordering: unknown=%.2f, abstained=%.2f, unabstained=%.2f", unknown.Score, res.Score, unabstained.Score)
+	}
+	// AbstainConf == 0 zeroes out the fit confidence completely.
+	wZero := w
+	wZero.AbstainConf = 0
+	if f0 := factorOf(t, escCtx(0.5).ScoreWith(r, wZero), "fit"); f0.Known || f0.Conf != 0 {
+		t.Fatalf("AbstainConf=0: fit factor %+v, want Known=false Conf=0", f0)
+	}
+}
+
+// ShadowAbstained is set only for shadow_reading=="abstained" from ShadowEscalate
+// below EscalateBelowP; outages, failures, other shadows, confident primaries,
+// and manual overrides leave ShadowAbstained false.
+func TestShadowAbstainedBoundaryCases(t *testing.T) {
+	cases := map[string]struct {
+		ann    map[string]string
+		belowP float64
+		manual func(ledger.Record, string) (string, bool)
+	}{
+		"unavailable":       {ann: escAnn("role_fit", "mismatch_domain", 0.30, "", "unavailable", ShadowEscalate), belowP: 0.5},
+		"failed":            {ann: escAnn("role_fit", "mismatch_domain", 0.30, "", "failed", ShadowEscalate), belowP: 0.5},
+		"lappi abstained":   {ann: escAnn("role_fit", "mismatch_domain", 0.30, "", "abstained", "lappi"), belowP: 0.5},
+		"p at threshold":    {ann: escAnn("role_fit", "mismatch_domain", 0.50, "", "abstained", ShadowEscalate), belowP: 0.5},
+		"p above threshold": {ann: escAnn("role_fit", "mismatch_domain", 0.80, "", "abstained", ShadowEscalate), belowP: 0.5},
+		"belowP disabled":   {ann: escAnn("role_fit", "mismatch_domain", 0.30, "", "abstained", ShadowEscalate), belowP: 0},
+		"manual override": {
+			ann:    escAnn("role_fit", "mismatch_domain", 0.30, "", "abstained", ShadowEscalate),
+			belowP: 0.5,
+			manual: func(ledger.Record, string) (string, bool) { return "mismatch_domain", true },
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := escCtx(tc.belowP)
+			c.Manual = tc.manual
+			got := c.SlotFor(escRec(tc.ann), "role_fit")
+			if got.ShadowAbstained {
+				t.Fatalf("slot %+v: want ShadowAbstained false", got)
+			}
+		})
+	}
+}
+

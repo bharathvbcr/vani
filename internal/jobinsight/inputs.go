@@ -369,8 +369,15 @@ func (c RankContext) SlotFor(r ledger.Record, slot string) Slot {
 		return s
 	}
 	pre := ledger.AnnTriagePrefix + slot
-	if strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowBackend]) != ShadowEscalate ||
-		strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowReading]) != "answered" {
+	if strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowBackend]) != ShadowEscalate {
+		return s
+	}
+	shadowReading := strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowReading])
+	if shadowReading == "abstained" {
+		s.ShadowAbstained = true
+		return s
+	}
+	if shadowReading != "answered" {
 		return s
 	}
 	v := strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadow])
@@ -446,7 +453,7 @@ func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 			continue
 		}
 		s := c.SlotFor(r, rule.Slot)
-		if !s.Answered {
+		if !s.Answered || s.ShadowAbstained {
 			continue
 		}
 		// A staff reading the posting's own year figures contradict is

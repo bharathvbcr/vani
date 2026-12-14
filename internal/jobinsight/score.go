@@ -33,6 +33,10 @@ type Slot struct {
 	Disagree bool
 	// ShadowBackend names the shadow that was asked ("" when none was).
 	ShadowBackend string
+	// ShadowAbstained is true when the primary answered below EscalateBelowP and
+	// the escalation tier (ShadowEscalate) abstained, leaving the primary's
+	// reading uncorroborated.
+	ShadowAbstained bool
 	// Backend names the backend whose reading Value is, as the ledger recorded
 	// it; Weights.Calibration is keyed by it.
 	Backend string
@@ -298,6 +302,9 @@ type Weights struct {
 	// DisagreeConf multiplies a reading's confidence when the shadow
 	// backend disagreed, unless that shadow was ShadowEscalate.
 	DisagreeConf float64
+	// AbstainConf multiplies a primary reading's confidence when the escalation
+	// tier (ShadowEscalate) abstained on it (Slot.ShadowAbstained).
+	AbstainConf float64 `json:"abstain_conf,omitempty"`
 	// PenaltyStrength is how much a fully confident kept-by drop rule
 	// removes: gate x (1 - PenaltyStrength*conf).
 	PenaltyStrength float64
@@ -446,7 +453,7 @@ func DefaultWeights() Weights {
 		// A judged posting's blend gains the model's read of its work; an unjudged
 		// one is unchanged (the part is left out, not filled with a prior).
 		KBMatch:      0.15,
-		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
+		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50, AbstainConf: 0.50,
 		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
 		FreshFloor: 0.35, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
@@ -494,6 +501,9 @@ func (w Weights) conf(slot string, s Slot) float64 {
 	}
 	if s.Disagree && s.ShadowBackend != ShadowEscalate {
 		c *= clamp01(w.DisagreeConf)
+	}
+	if s.ShadowAbstained {
+		c *= clamp01(w.AbstainConf)
 	}
 	return c
 }

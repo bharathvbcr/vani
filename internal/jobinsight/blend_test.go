@@ -54,7 +54,7 @@ func randFloat(r *rand.Rand, lo, hi float64) float64 {
 
 func randSlot(r *rand.Rand, opts []string) Slot {
 	return Slot{Value: opts[r.IntN(len(opts))], Answered: r.IntN(3) > 0, P: randFloat(r, 0, 1), HasP: r.IntN(2) == 0,
-		Disagree: r.IntN(5) == 0, ShadowBackend: backends[r.IntN(len(backends))], Backend: backends[r.IntN(len(backends))]}
+		Disagree: r.IntN(5) == 0, ShadowBackend: backends[r.IntN(len(backends))], ShadowAbstained: r.IntN(5) == 0, Backend: backends[r.IntN(len(backends))]}
 }
 
 func randInputs(r *rand.Rand) Inputs {
@@ -81,7 +81,7 @@ func randWeights(r *rand.Rand) Weights {
 	}
 	w.Fit, w.Coverage, w.Semantic = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
 	w.Keyword, w.Title, w.Employer, w.KBMatch = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
-	w.UnknownPrior, w.AnsweredConf, w.DisagreeConf = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
+	w.UnknownPrior, w.AnsweredConf, w.DisagreeConf, w.AbstainConf = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
 	w.PenaltyStrength, w.Mismatch, w.ExcludedTitle, w.UnsureGate = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
 	w.FreshFloor, w.HalfLifeDays, w.UnknownAgeDays, w.NeutralFresh = randFloat(r, 0, 1), randFloat(r, 0, 60), randFloat(r, -5, 60), randFloat(r, -0.5, 1.5)
 	w.CompanyMinMarks, w.CompanySmoothing, w.CompanySpan = r.IntN(4), randFloat(r, -2, 20), randFloat(r, -0.5, 1.5)

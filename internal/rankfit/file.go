@@ -101,8 +101,12 @@ type File struct {
 	// NeutralizeSparedFit is jobinsight.Weights.NeutralizeSparedFit: when true
 	// alongside SpareSeniorityMismatch, zeroes the fit part's weight on spared
 	// postings so other signals renormalize without shrinking toward UnknownPrior.
-	NeutralizeSparedFit bool    `json:"neutralize_spared_fit,omitempty"`
-	Report              *Report `json:"report,omitempty"`
+	NeutralizeSparedFit bool `json:"neutralize_spared_fit,omitempty"`
+	// AbstainConf is jobinsight.Weights.AbstainConf: confidence multiplier for
+	// primary readings where the escalation tier abstained (in [0, 1]). nil
+	// leaves DefaultWeights().AbstainConf intact.
+	AbstainConf *float64 `json:"abstain_conf,omitempty"`
+	Report      *Report  `json:"report,omitempty"`
 	// ReportIgnored is what Load ignored of the report: the unknown fields a
 	// newer vani wrote there, which an older one reads past (the report is
 	// provenance, and no part of ranking reads it). It is "" for a clean report
@@ -160,8 +164,14 @@ func (f File) Validate() error {
 	if f.FittedAt.IsZero() {
 		return partErr("file", errors.New("rankfit: file has no fitted_at"))
 	}
-	if f.Shares == nil && !f.HasCalibration() && len(f.SpareSeniorityMismatch) == 0 && !f.UseDomainFit {
+	if f.Shares == nil && !f.HasCalibration() && len(f.SpareSeniorityMismatch) == 0 && !f.UseDomainFit && f.AbstainConf == nil {
 		return partErr("file", errors.New("rankfit: file has no shares, calibration or spared seniority"))
+	}
+	if f.AbstainConf != nil {
+		v := *f.AbstainConf
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+			return partErr("abstain_conf", fmt.Errorf("rankfit: abstain_conf is %v, want 0..1", v))
+		}
 	}
 	if err := checkSpareSeniority(f.SpareSeniorityMismatch); err != nil {
 		return partErr("spare_seniority_mismatch", err)
@@ -266,6 +276,7 @@ type fileWire struct {
 	SpareSeniorityMismatch []string        `json:"spare_seniority_mismatch"`
 	UseDomainFit           bool            `json:"use_domain_fit"`
 	NeutralizeSparedFit    bool            `json:"neutralize_spared_fit"`
+	AbstainConf            *float64        `json:"abstain_conf"`
 	Report                 json.RawMessage `json:"report"`
 }
 
@@ -285,7 +296,7 @@ func decodeFile(path string, b []byte) (File, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return File{}, partErr("file", fmt.Errorf("rankfit: %s has data after the file", path))
 	}
-	f := File{V: w.V, FittedAt: w.FittedAt, SpareSeniorityMismatch: w.SpareSeniorityMismatch, UseDomainFit: w.UseDomainFit, NeutralizeSparedFit: w.NeutralizeSparedFit}
+	f := File{V: w.V, FittedAt: w.FittedAt, SpareSeniorityMismatch: w.SpareSeniorityMismatch, UseDomainFit: w.UseDomainFit, NeutralizeSparedFit: w.NeutralizeSparedFit, AbstainConf: w.AbstainConf}
 	if err := decodePart(path, "shares", w.Shares, &f.Shares, true); err != nil {
 		return File{}, err
 	}
@@ -435,6 +446,9 @@ func (f File) Apply(base jobinsight.Weights) jobinsight.Weights {
 	if f.NeutralizeSparedFit {
 		w.NeutralizeSparedFit = true
 	}
+	if f.AbstainConf != nil {
+		w.AbstainConf = *f.AbstainConf
+	}
 	return w
 }
 
@@ -470,6 +484,7 @@ type fileEnc struct {
 	SpareSeniorityMismatch []string                                     `json:"spare_seniority_mismatch,omitempty"`
 	UseDomainFit           bool                                         `json:"use_domain_fit,omitempty"`
 	NeutralizeSparedFit    bool                                         `json:"neutralize_spared_fit,omitempty"`
+	AbstainConf            *float64                                     `json:"abstain_conf,omitempty"`
 	Report                 json.RawMessage                              `json:"report,omitempty"`
 }
 
@@ -479,7 +494,7 @@ func Write(path string, f File) error {
 		return err
 	}
 	out := fileEnc{V: f.V, FittedAt: f.FittedAt, Shares: f.Shares, Calibration: f.Calibration,
-		SlotCalibration: f.SlotCalibration, SpareSeniorityMismatch: f.SpareSeniorityMismatch, UseDomainFit: f.UseDomainFit, NeutralizeSparedFit: f.NeutralizeSparedFit}
+		SlotCalibration: f.SlotCalibration, SpareSeniorityMismatch: f.SpareSeniorityMismatch, UseDomainFit: f.UseDomainFit, NeutralizeSparedFit: f.NeutralizeSparedFit, AbstainConf: f.AbstainConf}
 	if f.Report != nil {
 		rep, err := json.Marshal(f.Report)
 		if err != nil {

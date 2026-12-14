@@ -286,8 +286,8 @@ func kbmatchCandidates(snap ledger.Snapshot, m map[posting.Key]marks.Entry, in *
 			continue
 		}
 		// The fit the ranking uses (SlotFor), so a mismatch the escalation overturned
-		// is asked about and one it found is not.
-		if strings.HasPrefix(in.rc.SlotFor(r, "role_fit").Value, "mismatch_") {
+		// or abstained on is asked about and one it found is not.
+		if rf := in.rc.SlotFor(r, "role_fit"); !rf.ShadowAbstained && strings.HasPrefix(rf.Value, "mismatch_") {
 			mismatch++
 			continue
 		}

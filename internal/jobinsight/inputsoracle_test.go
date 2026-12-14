@@ -73,7 +73,7 @@ func inputsForOracle(r ledger.Record, c RankContext) Inputs {
 			continue
 		}
 		s := c.SlotFor(r, rule.Slot)
-		if !s.Answered {
+		if !s.Answered || s.ShadowAbstained {
 			continue
 		}
 		if rule.Slot == "seniority" && s.Value == "staff_plus" {
@@ -123,7 +123,7 @@ func randomRankCase(rng *rand.Rand) ([]ledger.Record, RankContext) {
 			ann[pre+ledger.AnnTriageSuffixReading] = pick([]string{"", "answered", "unsure"})
 			ann[pre+ledger.AnnTriageSuffixP] = pick(nums)
 			ann[pre+ledger.AnnTriageSuffixShadow] = pick(fits)
-			ann[pre+ledger.AnnTriageSuffixShadowReading] = pick([]string{"", "answered"})
+			ann[pre+ledger.AnnTriageSuffixShadowReading] = pick([]string{"", "answered", "abstained"})
 			ann[pre+ledger.AnnTriageSuffixShadowBackend] = pick([]string{"", ShadowEscalate, "lappi"})
 		}
 		ann[ledger.AnnRank] = pick(nums)
