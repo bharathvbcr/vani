@@ -216,7 +216,7 @@ func (e *env) cmdEvalDigestGate(args []string) error {
 		Warning: digWarn,
 	}
 
-	// 1. Check digest vs vani jobs parity and digest invariants.
+	// 1. Check digest parity against `vani jobs` and digest invariants.
 	var rankedShown, unrankedShown, topOpenShown []digest.Shown
 	seenUnranked := false
 	for _, sh := range shown {
