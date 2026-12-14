@@ -824,7 +824,7 @@ func BenchmarkVectorCacheSaveUnchanged(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		for j := 0; j < mutations; j++ {
-			mutVecs[j][(i+j)%dim] = float32((i%17)+1)
+			mutVecs[j][(i+j)%dim] = float32((i % 17) + 1)
 			if err := c.Put("bench-model", KindSimilarity, fmt.Sprintf("bench-text-%06d", j), mutVecs[j]); err != nil {
 				b.Fatal(err)
 			}

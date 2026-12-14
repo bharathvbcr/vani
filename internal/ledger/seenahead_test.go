@@ -487,7 +487,6 @@ func TestNewerSighting(t *testing.T) {
 	}
 }
 
-
 // The ledger owns the ClockRepair marker: a caller that sets it on an event it
 // appends must not force an older sighting over a stored LastSeenAt that is not
 // ahead of the clock (newerSighting honours the marker unconditionally), and
@@ -534,7 +533,6 @@ func TestAppendIgnoresCallerClockRepair(t *testing.T) {
 		t.Fatalf("replay: LastSeenAt = %v, want %v", got, t0)
 	}
 }
-
 
 // Ports #482's size-limit test onto #410's marker: stamping ClockRepair
 // re-marshals the line, and the longer line must still meet MaxLineBytes and
