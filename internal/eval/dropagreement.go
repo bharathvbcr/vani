@@ -1,9 +1,10 @@
 package eval
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -152,11 +153,8 @@ func BuildDropAgreement(labels map[posting.Key]Entry, recs []ledger.Record, rule
 	for _, c := range rows {
 		out.Rows = append(out.Rows, *c)
 	}
-	sort.Slice(out.Rows, func(i, j int) bool {
-		if out.Rows[i].Slot != out.Rows[j].Slot {
-			return out.Rows[i].Slot < out.Rows[j].Slot
-		}
-		return out.Rows[i].Shadow < out.Rows[j].Shadow
+	slices.SortFunc(out.Rows, func(a, b AgreementRow) int {
+		return cmp.Or(cmp.Compare(a.Slot, b.Slot), cmp.Compare(a.Shadow, b.Shadow))
 	})
 	return out
 }

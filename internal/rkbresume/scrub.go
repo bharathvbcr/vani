@@ -1,9 +1,10 @@
 package rkbresume
 
 import (
+	"cmp"
 	"encoding/json"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -46,11 +47,8 @@ func newScrubber(strs []string) scrubber {
 	if len(keep) == 0 {
 		return scrubber{}
 	}
-	sort.Slice(keep, func(i, j int) bool {
-		if len(keep[i]) != len(keep[j]) {
-			return len(keep[i]) > len(keep[j])
-		}
-		return keep[i] < keep[j]
+	slices.SortFunc(keep, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b))
 	})
 	parts := make([]string, len(keep))
 	for i, s := range keep {

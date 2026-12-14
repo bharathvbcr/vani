@@ -1,9 +1,10 @@
 package eval
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -232,11 +233,11 @@ func strata(m map[string]*Count, byDecile bool) []StratumRow {
 		out = append(out, StratumRow{Source: s, Count: *c})
 	}
 	n := func(s string) int { v, _ := strconv.Atoi(strings.TrimPrefix(s, "decile:")); return v }
-	sort.Slice(out, func(i, j int) bool {
+	slices.SortFunc(out, func(a, b StratumRow) int {
 		if byDecile {
-			return n(out[i].Source) > n(out[j].Source)
+			return cmp.Compare(n(b.Source), n(a.Source))
 		}
-		return out[i].Source < out[j].Source
+		return cmp.Compare(a.Source, b.Source)
 	})
 	return out
 }
@@ -317,7 +318,7 @@ func backendRows(judged, hit map[posting.Key]bool, recs []ledger.Record, names N
 	for _, r := range rows {
 		out = append(out, *r)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Backend < out[j].Backend })
+	slices.SortFunc(out, func(a, b BackendRow) int { return cmp.Compare(a.Backend, b.Backend) })
 	return out
 }
 

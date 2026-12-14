@@ -1,11 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -302,11 +303,8 @@ func kbmatchCandidates(snap ledger.Snapshot, m map[posting.Key]marks.Entry, in *
 		}
 		out = append(out, kbmatchCandidate{rec: r, priority: in.rc.ScoreOf(r).Score, text: text})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].priority != out[j].priority {
-			return out[i].priority > out[j].priority
-		}
-		return out[i].rec.Key < out[j].rec.Key
+	slices.SortStableFunc(out, func(a, b kbmatchCandidate) int {
+		return cmp.Or(cmp.Compare(b.priority, a.priority), cmp.Compare(a.rec.Key, b.rec.Key))
 	})
 	if len(out) > top {
 		out = out[:top]

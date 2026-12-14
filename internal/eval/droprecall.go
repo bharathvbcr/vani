@@ -1,10 +1,11 @@
 package eval
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -303,11 +304,14 @@ func BuildDropRecall(labels map[posting.Key]Entry, members []RecallMember) DropR
 	for n := range cells {
 		names = append(names, n)
 	}
-	sort.Slice(names, func(i, j int) bool {
-		if (names[i] == CellKept) != (names[j] == CellKept) {
-			return names[i] == CellKept
+	slices.SortFunc(names, func(a, b string) int {
+		if (a == CellKept) != (b == CellKept) {
+			if a == CellKept {
+				return -1
+			}
+			return 1
 		}
-		return names[i] < names[j]
+		return cmp.Compare(a, b)
 	})
 	var short, unknown []string
 	anyDropped := false
@@ -532,7 +536,7 @@ func quantile(xs []float64, q float64) float64 {
 	if len(xs) == 0 {
 		return math.NaN()
 	}
-	sort.Float64s(xs)
+	slices.Sort(xs)
 	i := int(math.Ceil(q*float64(len(xs)))) - 1
 	return xs[max(0, min(i, len(xs)-1))]
 }

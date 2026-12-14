@@ -237,8 +237,8 @@ func compareArms(name string, recs []ledger.Record, done map[posting.Key]eval.En
 			}
 		}
 	}
-	sort.Float64s(basePool)
-	sort.Float64s(varPool)
+	slices.Sort(basePool)
+	slices.Sort(varPool)
 	for i, r := range recs {
 		e, ok := done[r.Key]
 		if !ok {

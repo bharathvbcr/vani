@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -187,7 +186,7 @@ func (b *builder) buildPoolSized(keep func(id string) bool, max int) pool {
 			rest = append(rest, id)
 		}
 	}
-	sort.Strings(rest)
+	slices.Sort(rest)
 	for _, eid := range append(order, rest...) {
 		if !b.placeable(eid) {
 			continue // no section it may go in (an education entry, or a fixed section's)

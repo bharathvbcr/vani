@@ -1,8 +1,9 @@
 package doctor
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -53,7 +54,7 @@ func Tally(r Report, drops []DropCase) []StratumTally {
 	for _, t := range by {
 		out = append(out, *t)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Stratum < out[j].Stratum })
+	slices.SortFunc(out, func(a, b StratumTally) int { return cmp.Compare(a.Stratum, b.Stratum) })
 	return out
 }
 
@@ -75,7 +76,7 @@ func Markdown(r Report, drops []DropCase) string {
 	b.WriteString("\n\n")
 	order := map[string]int{VerdictSilentFailure: 0, VerdictTransientEmpty: 1, VerdictUnclear: 2, VerdictLoudFailure: 3, VerdictTrulyEmpty: 4, VerdictHealthy: 5}
 	finds := append([]BoardFinding(nil), r.BoardFinds...)
-	sort.SliceStable(finds, func(i, j int) bool { return order[finds[i].Verdict] < order[finds[j].Verdict] })
+	slices.SortStableFunc(finds, func(a, b BoardFinding) int { return cmp.Compare(order[a.Verdict], order[b.Verdict]) })
 	if len(finds) > 0 {
 		b.WriteString("| Board | Verdict | Confidence | Evidence | Next step |\n|---|---|---|---|---|\n")
 		for _, f := range finds {

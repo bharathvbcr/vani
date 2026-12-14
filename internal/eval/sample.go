@@ -1,8 +1,8 @@
 package eval
 
 import (
+	"bytes"
 	"slices"
-	"sort"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -11,8 +11,9 @@ import (
 // within-pool order every sampled draw (the weekly audit, the digest's
 // Explore) takes its first members from.
 func OrderMembers(seed string, ks []posting.Key) {
-	sort.Slice(ks, func(i, j int) bool {
-		return lessHash(hashOf(seed, "member", string(ks[i])), hashOf(seed, "member", string(ks[j])))
+	slices.SortFunc(ks, func(a, b posting.Key) int {
+		ha, hb := hashOf(seed, "member", string(a)), hashOf(seed, "member", string(b))
+		return bytes.Compare(ha[:], hb[:])
 	})
 }
 

@@ -1,6 +1,7 @@
 package kbsync
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -167,13 +167,13 @@ func Plan(res Resolved, current DevPrismState, state SyncState, now time.Time) S
 		}
 		plan.Items = append(plan.Items, it)
 	}
-	sort.Slice(plan.Items, func(i, j int) bool { return plan.Items[i].ID < plan.Items[j].ID })
+	slices.SortFunc(plan.Items, func(a, b Item) int { return cmp.Compare(a.ID, b.ID) })
 	for id := range current.Blocks {
 		if !known[id] {
 			plan.Orphaned = append(plan.Orphaned, id)
 		}
 	}
-	sort.Strings(plan.Orphaned)
+	slices.Sort(plan.Orphaned)
 	return plan
 }
 

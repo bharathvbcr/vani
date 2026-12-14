@@ -6,7 +6,7 @@ package pipeline
 
 import (
 	"context"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -306,7 +306,7 @@ func oracleAbsence(ctx context.Context, l ledger.Ledger, existing []ledger.Recor
 			}
 		}
 	}
-	sort.Slice(absent, func(i, j int) bool { return absent[i] < absent[j] })
+	slices.Sort(absent)
 	s.Open, s.Absent = len(open), len(absent)
 	if len(absent) == 0 {
 		return s, nil

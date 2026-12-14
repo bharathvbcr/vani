@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,7 +72,15 @@ func TestRealLedgerComposition(t *testing.T) {
 		for i := range idx {
 			idx[i] = i
 		}
-		sort.SliceStable(idx, func(a, b int) bool { return less(idx[a], idx[b]) })
+		slices.SortStableFunc(idx, func(a, b int) int {
+			if less(a, b) {
+				return -1
+			}
+			if less(b, a) {
+				return 1
+			}
+			return 0
+		})
 		return idx
 	}
 	report := func(name string, idx []int) {
@@ -89,7 +98,7 @@ func TestRealLedgerComposition(t *testing.T) {
 					unknown++
 				}
 			}
-			sort.Ints(ages)
+			slices.Sort(ages)
 			med := "-"
 			if len(ages) > 0 {
 				med = strconv.Itoa(ages[len(ages)/2])

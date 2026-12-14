@@ -3,7 +3,7 @@ package rkbresume
 import (
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +21,7 @@ func TestRedteamRealBankPredecessorsAreStableAcrossSelections(t *testing.T) {
 		t.Skipf("no real bank: %v", err)
 	}
 	files, _ := filepath.Glob(filepath.Join(rtRealSelection, "*.json"))
-	sort.Strings(files)
+	slices.Sort(files)
 	preds := map[string]map[string]bool{} // entry|id -> predecessors seen
 	for _, f := range files {
 		s, err := kbsync.LoadSelection(f)
@@ -57,11 +57,11 @@ func TestRedteamRealBankPredecessorsAreStableAcrossSelections(t *testing.T) {
 			for p := range ps {
 				l = append(l, "<-"+p)
 			}
-			sort.Strings(l)
+			slices.Sort(l)
 			bad = append(bad, k+strings.Join(l, ""))
 		}
 	}
-	sort.Strings(bad)
+	slices.Sort(bad)
 	if len(bad) > 0 {
 		t.Errorf("continuations whose predecessor depends on selection order (%d): %s", len(bad), strings.Join(bad, "; "))
 	}
