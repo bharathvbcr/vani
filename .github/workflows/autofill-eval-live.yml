@@ -1,0 +1,87 @@
+# Scheduled / manual live autofill benchmark on Apple Silicon.
+# Scores real embeddinggemma-2 cosines (internal/semantic with -tags tessl and VANI_EMBED_REQUIRE=1)
+# and live internal/autofill.Run LLM rework proposals against held-out portal fields and held-out
+# embedding vector splits. Never blocks pull requests or requires secrets on untrusted forks.
+name: autofill-eval-live
+
+on:
+  schedule:
+    - cron: "0 8 * * 0"
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "Live rework LLM provider (claude-code or antigravity)"
+        required: false
+        default: "claude-code"
+      model:
+        description: "Optional model override"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autofill-eval-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live-benchmark:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+      VANI_EMBED_REQUIRE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Bootstrap Go workspace siblings
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Run live held-out embedding generalization tests (embeddinggemma-2)
+        env:
+          VANI_TESSL_SNAPSHOT: ${{ vars.VANI_TESSL_SNAPSHOT }}
+        run: |
+          go test -tags tessl -count=1 -v \
+            -run 'TestRealHoldoutLabelPairs|TestRealOptionPicksHoldout' \
+            ./internal/semantic/
+
+      - name: Run live end-to-end autofill evaluation (Chromium + Tessl + live LLM rework)
+        env:
+          VANI_TESSL_SNAPSHOT: ${{ vars.VANI_TESSL_SNAPSHOT }}
+          VANI_EVAL_PROVIDER: ${{ inputs.provider || 'claude-code' }}
+        run: |
+          go run -tags tessl ./cmd/autofill-eval \
+            --mode live \
+            --run-browser \
+            --provider "${VANI_EVAL_PROVIDER}" \
+            --model "${{ inputs.model }}" \
+            --fixtures extension/test/fixtures \
+            --payloads /tmp/autofill-eval-live-payloads \
+            --out /tmp/autofill-eval-live-scorecard.json \
+            --summary-md /tmp/autofill-eval-live-summary.md
+
+      - name: Publish live stage-attribution summary
+        if: always()
+        run: |
+          if [ -f /tmp/autofill-eval-live-summary.md ]; then
+            cat /tmp/autofill-eval-live-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload live scorecard artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: autofill-eval-live-scorecard
+          path: /tmp/autofill-eval-live-scorecard.json
+          if-no-files-found: ignore
+          retention-days: 30

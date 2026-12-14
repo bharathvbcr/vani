@@ -275,3 +275,46 @@ func TestRealSimilarPairsEndToEnd(t *testing.T) {
 		t.Errorf("second pass: %+v %v", rep2, err)
 	}
 }
+
+// TestRealHoldoutLabelPairs evaluates generalization on the dedicated holdout_pairs split
+// in extension/test/vectors/label-pairs.json using the real embeddinggemma-2 model.
+func TestRealHoldoutLabelPairs(t *testing.T) {
+	e := openCalibrationModel(t)
+	holdout := loadHoldoutLabelPairs(t)
+	if len(holdout) == 0 {
+		t.Fatal("label-pairs.json has no holdout_pairs")
+	}
+	var texts []string
+	at := map[string]int{}
+	for _, p := range holdout {
+		for _, s := range []string{p.A, p.B} {
+			if _, ok := at[s]; !ok {
+				at[s] = len(texts)
+				texts = append(texts, s)
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	var rep Report
+	rows, err := embedDistinct(ctx, e, nil, texts, KindSimilarity, &rep)
+	if err != nil {
+		t.Fatalf("embed holdout: %v (%+v)", err, rep)
+	}
+	var tp, fp, pos int
+	for _, p := range holdout {
+		c := dot(rows[at[p.A]], rows[at[p.B]])
+		if p.Same {
+			pos++
+		}
+		if TierPair(p.A, p.B, c) == "likely" {
+			if p.Same {
+				tp++
+			} else {
+				fp++
+				t.Errorf("holdout false merge at LIKELY (%.3f): %q ~ %q (cos=%.4f)", LikelyCos, p.A, p.B, c)
+			}
+		}
+	}
+	t.Logf("holdout_pairs (%d pairs): LIKELY %.3f kept %d/%d same-question pairs, %d false merges", len(holdout), LikelyCos, tp, pos, fp)
+}
