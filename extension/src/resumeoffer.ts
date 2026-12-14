@@ -90,7 +90,7 @@ export function offerTextWithLegacy(r: RecentResume): string {
 }
 
 /** The legacy lookup rejected (the Mac app did not answer): shown, never read as "no legacy resume". */
-const LEGACY_UNCHECKED = Symbol("legacy lookup failed");
+const LEGACY_UNCHECKED = "unchecked" as const;
 export const LEGACY_UNCHECKED_TEXT = "Could not check whether an earlier shared Workday resume is saved for this job.";
 
 export function createResumeOffer(d: OfferDeps) {
