@@ -137,7 +137,7 @@ export function detectPortal(
   // 2. Greenhouse
   if (
     hostKind === "greenhouse" ||
-    q("form#application_form, form#application-form, .application--form, div#app_body, [data-qa='greenhouse-job-board']") !== null ||
+    (hostKind !== "lever" && q("form#application_form, form#application-form, .application--form, div#app_body, [data-qa='greenhouse-job-board']") !== null) ||
     (qa("script") as Array<{ src?: string }>).some(s => s.src?.includes("greenhouse.io"))
   ) {
     return {
