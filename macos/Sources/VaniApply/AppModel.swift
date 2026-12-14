@@ -110,7 +110,7 @@ final class AppModel {
         } else {
             do { self.store = try BankStore.shared() } catch { storeFailure = Self.storeFailure(for: error) }
         }
-        reload()
+        loadInitial()
         refreshChrome()
         refreshSafari()
         agentLeftAlone = !autoRegisterAgent
@@ -509,10 +509,8 @@ final class AppModel {
     private var bankGeneration = 0
     private var tickReading = false
 
-    /// A read the user asked for (launch, Retry, after moving a corrupt bank aside). It waits
-    /// for the lock on the main actor, which is acceptable for a deliberate action; the timer
-    /// goes through `reloadIfChanged()`.
-    func reload() {
+    /// Synchronous initial load during `init` so the launch state is immediately populated.
+    private func loadInitial() {
         guard let store else { return }
         bankGeneration += 1
         refreshDraftSettings()
@@ -527,6 +525,38 @@ final class AppModel {
             if let problem = draftSettingsProblem { actionError = problem }
             Task { await self.refreshActivity(store) }
         } catch {
+            storeFailure = Self.storeFailure(for: error)
+        }
+    }
+
+    /// A read the user asked for (Retry, Home refresh, after moving a corrupt bank aside).
+    /// Runs `readBank(store)` off the main actor via `BlockingWork.run` so an active writer
+    /// holding `bank.lock` never stalls the UI, and discards stale results if a newer edit or
+    /// reload bumped `bankGeneration`.
+    func reload() async {
+        guard let store else { return }
+        bankGeneration += 1
+        let generation = bankGeneration
+        refreshDraftSettings()
+        let stamp = store.bankStamp()
+        let read = readBank
+        let result = await BlockingWork.run { () throws -> (Snapshot, Bool) in
+            let snap = try read(store)
+            let hasBackup = store.hasPreImportBackup()
+            return (snap, hasBackup)
+        }
+        guard generation == bankGeneration else { return }
+        switch result {
+        case let .success((next, hasBackup)):
+            snapshot = next
+            bankStampSeen = stamp
+            activityStamp = nil
+            activity = []
+            storeFailure = nil
+            hasPreImportBackup = hasBackup
+            if let problem = draftSettingsProblem { actionError = problem }
+            await refreshActivity(store)
+        case let .failure(error):
             storeFailure = Self.storeFailure(for: error)
         }
     }
@@ -938,7 +968,7 @@ final class AppModel {
             if let moved = try store.quarantineCorruptBank() {
                 notice = "The unreadable bank was moved to \(moved.lastPathComponent) in the store folder; starting empty."
             }
-            reload()
+            Task { await reload() }
         } catch {
             presentActionError(UserFacingErrorMapper.map(error))
         }

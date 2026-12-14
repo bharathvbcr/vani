@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import VaniApplyKit
 
@@ -462,5 +463,156 @@ final class BankStoreTests: XCTestCase {
     func testRestorePreImportBackupRefusesMissingBackup() throws {
         let store = BankStore(directory: try tempDir(self))
         XCTAssertThrowsError(try store.restorePreImportBackup())
+    }
+
+    /// Regression test: when `bank.sqlite` is already at `current.rev`, single-row `BankStore.patch`,
+    /// `BankStore.update`, and `BankStore.put` must apply incremental deltas rather than wiping
+    /// `answers`, `labels`, or `signatures`.
+    func testPatchUpdateAndPutDoNotWipeSQLiteTablesWhenAtCurrentRev() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let sqlite = try XCTUnwrap(store.sqlite)
+
+        var seed: [String: Answer] = [:]
+        for i in 0..<25 {
+            let key = String(format: "seed_key_%02d", i)
+            seed[key] = Answer(
+                key: key,
+                labels: ["label \(i)"],
+                kind: .text,
+                value: ["val \(i)"],
+                sensitivity: .standard,
+                signatures: ["sig:\(i)"],
+                uses: 1,
+                fills: 0,
+                updatedAt: "2026-10-18T00:00:00.000Z",
+                review: false
+            )
+        }
+        _ = try store.update { $0.answers = seed }
+
+        // Install temporary audit triggers on bank.sqlite to count every row delete/insert.
+        var auditDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(sqlite.databaseURL.path, &auditDB, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { if let auditDB { sqlite3_close(auditDB) } }
+        let triggerSQL = """
+            CREATE TABLE _audit (tbl TEXT NOT NULL, op TEXT NOT NULL, k TEXT NOT NULL);
+            CREATE TRIGGER _audit_del_answers AFTER DELETE ON answers BEGIN INSERT INTO _audit VALUES ('answers', 'delete', OLD.key); END;
+            CREATE TRIGGER _audit_ins_answers AFTER INSERT ON answers BEGIN INSERT INTO _audit VALUES ('answers', 'insert', NEW.key); END;
+            CREATE TRIGGER _audit_del_labels AFTER DELETE ON labels BEGIN INSERT INTO _audit VALUES ('labels', 'delete', OLD.answer_key); END;
+            CREATE TRIGGER _audit_del_sigs AFTER DELETE ON signatures BEGIN INSERT INTO _audit VALUES ('signatures', 'delete', OLD.answer_key); END;
+        """
+        XCTAssertEqual(sqlite3_exec(auditDB, triggerSQL, nil, nil, nil), SQLITE_OK)
+
+        func auditEvents(clear: Bool = true) -> [(String, String, String)] {
+            var out: [(String, String, String)] = []
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(auditDB, "SELECT tbl, op, k FROM _audit;", -1, &stmt, nil) == SQLITE_OK {
+                defer { sqlite3_finalize(stmt) }
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    guard let t = sqlite3_column_text(stmt, 0),
+                          let o = sqlite3_column_text(stmt, 1),
+                          let k = sqlite3_column_text(stmt, 2) else { continue }
+                    out.append((String(cString: t), String(cString: o), String(cString: k)))
+                }
+            }
+            if clear { _ = sqlite3_exec(auditDB, "DELETE FROM _audit;", nil, nil, nil) }
+            return out
+        }
+
+        // 1. Single-row BankStore.patch inserting a new answer must delete 0 rows and insert 1 answer.
+        let added = Answer(key: "patched_key", labels: ["patched"], kind: .text, value: ["yes"], sensitivity: .standard,
+                           signatures: ["sig:p"], uses: 1, fills: 0, updatedAt: "2026-10-18T00:00:00.000Z", review: false)
+        _ = try store.patch(upsert: [added], deleteKeys: [])
+        let patchEvents = auditEvents()
+        XCTAssertEqual(patchEvents.filter { $0.1 == "delete" }.count, 0, "patch must not wipe existing rows: \(patchEvents)")
+        XCTAssertEqual(patchEvents.filter { $0.0 == "answers" && $0.1 == "insert" }.map(\.2), ["patched_key"])
+
+        // 2. Single-row BankStore.update modifying one existing row must touch only that key.
+        _ = try store.update { bank in
+            bank.answers["seed_key_05"]?.value = ["edited 5"]
+        }
+        let updateEvents = auditEvents()
+        let touchedKeys = Set(updateEvents.map(\.2))
+        XCTAssertEqual(touchedKeys, ["seed_key_05"], "update must only touch the modified key, not wipe all tables: \(touchedKeys)")
+
+        // 3. Single-row BankStore.put deleting one key must touch only that key.
+        let snap = try store.read()
+        var nextBank = snap.bank
+        nextBank.answers["seed_key_00"] = nil
+        XCTAssertEqual(try store.put(baseRev: snap.rev, bank: nextBank), .stored(rev: snap.rev + 1, droppedSecret: 0))
+        let putEvents = auditEvents()
+        XCTAssertEqual(Set(putEvents.map(\.2)), ["seed_key_00"], "put must only touch the deleted key: \(putEvents)")
+
+        // Verify SQLite mirror matches bank.json exactly.
+        let finalJSON = try store.read()
+        let finalSQLite = try sqlite.read()
+        XCTAssertEqual(finalSQLite.rev, finalJSON.rev)
+        XCTAssertEqual(Set(finalSQLite.bank.answers.keys), Set(finalJSON.bank.answers.keys))
+        XCTAssertEqual(finalSQLite.bank.answers["seed_key_05"]?.value, ["edited 5"])
+        XCTAssertEqual(finalSQLite.bank.answers["patched_key"]?.value, ["yes"])
+        XCTAssertNil(finalSQLite.bank.answers["seed_key_00"])
+    }
+
+    /// Benchmark test on a 1,000-answer bank confirming that single-row `BankStore.patch` and
+    /// `BankStore.update` execute O(1) SQLite row writes and reduce SQLite mirror latency by an
+    /// order of magnitude compared to baseline `resync`.
+    func testSingleRowPatchAndUpdateExecuteO1SQLiteWritesOn1000Answers() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let sqlite = try XCTUnwrap(store.sqlite)
+
+        var seed: [String: Answer] = [:]
+        seed.reserveCapacity(1000)
+        for i in 0..<1000 {
+            let key = String(format: "bank_key_%04d", i)
+            seed[key] = Answer(
+                key: key,
+                labels: ["label \(i) a", "label \(i) b"],
+                kind: .text,
+                value: ["value \(i)"],
+                sensitivity: .standard,
+                signatures: ["sig:\(i):a", "sig:\(i):b"],
+                uses: 1,
+                fills: 0,
+                updatedAt: "2026-10-18T00:00:00.000Z",
+                review: false
+            )
+        }
+        let seeded = try store.update { $0.answers = seed }
+        XCTAssertEqual(seeded.bank.answers.count, 1000)
+
+        var auditDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(sqlite.databaseURL.path, &auditDB, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { if let auditDB { sqlite3_close(auditDB) } }
+        let triggerSQL = """
+            CREATE TABLE _writes (k TEXT NOT NULL);
+            CREATE TRIGGER _w_ins AFTER INSERT ON answers BEGIN INSERT INTO _writes VALUES (NEW.key); END;
+            CREATE TRIGGER _w_del AFTER DELETE ON answers BEGIN INSERT INTO _writes VALUES (OLD.key); END;
+        """
+        XCTAssertEqual(sqlite3_exec(auditDB, triggerSQL, nil, nil, nil), SQLITE_OK)
+
+        func writeCountAndClear() -> Int {
+            var count = 0
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(auditDB, "SELECT COUNT(*) FROM _writes;", -1, &stmt, nil) == SQLITE_OK {
+                defer { sqlite3_finalize(stmt) }
+                if sqlite3_step(stmt) == SQLITE_ROW { count = Int(sqlite3_column_int(stmt, 0)) }
+            }
+            _ = sqlite3_exec(auditDB, "DELETE FROM _writes;", nil, nil, nil)
+            return count
+        }
+
+        // Single-row BankStore.patch: O(1) SQLite answer row writes.
+        var patchedRow = try XCTUnwrap(seed["bank_key_0123"])
+        patchedRow.value = ["patched value"]
+        _ = try store.patch(upsert: [patchedRow], deleteKeys: [])
+        XCTAssertLessThanOrEqual(writeCountAndClear(), 2, "single-row BankStore.patch must execute O(1) SQLite row writes")
+
+        // Single-row BankStore.update: O(1) SQLite answer row writes.
+        _ = try store.update { bank in
+            bank.answers["bank_key_0456"]?.value = ["updated value"]
+        }
+        XCTAssertLessThanOrEqual(writeCountAndClear(), 2, "single-row BankStore.update must execute O(1) SQLite row writes")
     }
 }

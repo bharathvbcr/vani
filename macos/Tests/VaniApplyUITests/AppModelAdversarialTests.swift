@@ -55,7 +55,7 @@ final class AppModelAdversarialTests: XCTestCase {
         await held.waitEntered()
         _ = try BankStore(directory: dir).update { $0.settings.captureSelfId = true } // rev 3 lands
         held.disarm()
-        m.reload() // user Retry: reads rev 3 now
+        await m.reload() // user Retry: reads rev 3 now
         XCTAssertEqual(m.snapshot.rev, 3)
         held.release()
         await tick.value
@@ -166,7 +166,7 @@ final class AppModelAdversarialTests: XCTestCase {
     }
 
     /// The draft settings file edited by hand with no in-app save: stale until activation, then fresh.
-    func testDraftSettingsEditedExternallyRefreshesOnActivation() throws {
+    func testDraftSettingsEditedExternallyRefreshesOnActivation() async throws {
         let dir = try folder()
         let m = AppModel(store: BankStore(directory: dir), autoRegisterAgent: false, autoStartTimer: false)
         try DraftSettings(vaniConfig: "/tmp/external.json", vaniStateDir: "").save(to: dir)
@@ -182,8 +182,60 @@ final class AppModelAdversarialTests: XCTestCase {
         XCTAssertEqual(m.draftSettings.vaniConfig, "/tmp/fixed.json")
         // A reload() (Retry) refreshes it too.
         try DraftSettings(vaniConfig: "/tmp/third.json", vaniStateDir: "").save(to: dir)
-        m.reload()
+        await m.reload()
         XCTAssertEqual(m.draftSettings.vaniConfig, "/tmp/third.json")
+    }
+
+    /// Manual reload() must wait for bank.lock off @MainActor so the UI never stalls while another
+    /// process holds the lock, and must apply the updated snapshot once the lock is released.
+    func testManualReloadDoesNotBlockMainActorWhileBankLockIsHeld() async throws {
+        let dir = try folder()
+        let store = BankStore(directory: dir, lockWait: 5)
+        _ = try store.update { $0.settings.captureSelfId = true }
+        let m = appModel(store)
+        XCTAssertEqual(m.snapshot.rev, 1)
+        _ = try BankStore(directory: dir).update { $0.settings.captureSelfId = false } // rev 2 on disk
+
+        let fd = try lockBank(dir)
+        defer { flock(fd, LOCK_UN); close(fd) }
+
+        let reloadTask = Task { await m.reload() }
+        let worst = try await worstGap(for: 0.8)
+        XCTAssertEqual(m.snapshot.rev, 1, "reload finished while bank.lock was still held")
+        XCTAssertLessThan(worst, 0.25, "main actor stalled for \(worst) s while reload() waited on bank.lock")
+
+        flock(fd, LOCK_UN)
+        let back = await finished(reloadTask, within: 3)
+        XCTAssertTrue(back, "reload() did not finish after bank.lock was released")
+        XCTAssertEqual(m.snapshot.rev, 2)
+        XCTAssertFalse(m.settings.captureSelfId)
+        XCTAssertNil(m.storeError)
+    }
+
+    /// If a newer edit bumps bankGeneration while manual reload() is in flight, reload() discards
+    /// its stale result instead of overwriting the edit.
+    func testManualReloadDiscardsStaleResultWhenEditBumpsGeneration() async throws {
+        let dir = try folder()
+        let store = BankStore(directory: dir)
+        _ = try store.update { $0.settings.captureSelfId = true } // rev 1
+        let held = HeldRead()
+        let m = AppModel(store: store, autoRegisterAgent: false, autoStartTimer: false, readBank: { try held.read($0) })
+        XCTAssertEqual(m.snapshot.rev, 1)
+
+        held.arm()
+        _ = try BankStore(directory: dir).update { $0.settings.captureSelfId = false } // rev 2 on disk
+        let reloadTask = Task { await m.reload() }
+        await held.waitEntered() // reload() read rev 2 and is parked off MainActor
+
+        await m.setCaptureSelfId(true) // newer edit bumps bankGeneration and writes rev 3
+        XCTAssertEqual(m.snapshot.rev, 3)
+        XCTAssertTrue(m.settings.captureSelfId)
+
+        held.disarm()
+        held.release()
+        await reloadTask.value
+        XCTAssertEqual(m.snapshot.rev, 3, "stale reload() result overwrote a newer edit")
+        XCTAssertTrue(m.settings.captureSelfId)
     }
 
     private func appModel(_ store: BankStore) -> AppModel {

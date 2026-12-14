@@ -186,4 +186,140 @@ final class SQLiteBankStoreTests: XCTestCase {
             XCTAssertEqual(mode, 0o600, "\(path) must be owner-only 0600")
         }
     }
+
+    func testApplyDeltaUpsertsDeletesAndUpdatesSettings() throws {
+        let store = try SQLiteBankStore(directory: try tempDir(self).appendingPathComponent("delta_test"))
+        let a1 = Answer(key: "city", labels: ["city", "location"], kind: .text, value: ["London"], sensitivity: .standard,
+                        signatures: ["s:city"], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00.000Z", review: false)
+        let a2 = Answer(key: "it's_role", labels: ["it's role"], kind: .text, value: ["Engineer"], sensitivity: .standard,
+                        signatures: ["s:role"], uses: 2, fills: 1, updatedAt: "2026-01-01T00:00:00.000Z", review: false)
+
+        XCTAssertEqual(
+            try store.applyDelta(
+                upsert: [a1, a2],
+                deleteKeys: [],
+                settings: Settings(captureSelfId: true, disabledHosts: ["jobs.example"]),
+                expectedBaseRev: 0,
+                targetRev: 1
+            ),
+            .applied
+        )
+        let snap1 = try store.read()
+        XCTAssertEqual(snap1.rev, 1)
+        XCTAssertTrue(snap1.bank.settings.captureSelfId)
+        XCTAssertEqual(snap1.bank.settings.disabledHosts, ["jobs.example"])
+        XCTAssertEqual(snap1.bank.answers["city"]?.labels, ["city", "location"])
+        XCTAssertEqual(snap1.bank.answers["it's_role"]?.value, ["Engineer"])
+
+        let updatedCity = Answer(key: "city", labels: ["town"], kind: .text, value: ["Paris"], sensitivity: .standard,
+                                 signatures: ["s:paris"], uses: 3, fills: 2, updatedAt: "2026-01-02T00:00:00.000Z", review: false)
+        XCTAssertEqual(
+            try store.applyDelta(
+                upsert: [updatedCity],
+                deleteKeys: ["it's_role"],
+                settings: nil,
+                expectedBaseRev: 1,
+                targetRev: 2
+            ),
+            .applied
+        )
+        let snap2 = try store.read()
+        XCTAssertEqual(snap2.rev, 2)
+        XCTAssertEqual(Set(snap2.bank.answers.keys), ["city"])
+        XCTAssertEqual(snap2.bank.answers["city"]?.value, ["Paris"])
+        XCTAssertEqual(snap2.bank.answers["city"]?.labels, ["town"])
+        XCTAssertEqual(snap2.bank.answers["city"]?.signatures, ["s:paris"])
+        XCTAssertTrue(snap2.bank.settings.captureSelfId, "nil settings must leave existing settings intact")
+        XCTAssertEqual(snap2.bank.settings.disabledHosts, ["jobs.example"])
+    }
+
+    func testApplyDeltaReturnsDriftedOnRevisionMismatchWithoutModifyingRows() throws {
+        let store = try SQLiteBankStore(directory: try tempDir(self).appendingPathComponent("delta_drift"))
+        XCTAssertEqual(
+            try store.applyDelta(upsert: [row("keep_me", value: "v1")], deleteKeys: [], expectedBaseRev: 0, targetRev: 1),
+            .applied
+        )
+        XCTAssertEqual(
+            try store.applyDelta(upsert: [row("new_row", value: "v2")], deleteKeys: ["keep_me"], expectedBaseRev: 0, targetRev: 2),
+            .drifted(actualRev: 1)
+        )
+        let snap = try store.read()
+        XCTAssertEqual(snap.rev, 1)
+        XCTAssertEqual(Set(snap.bank.answers.keys), ["keep_me"])
+        XCTAssertEqual(snap.bank.answers["keep_me"]?.value, ["v1"])
+    }
+
+    func testPersistentConnectionReopensLazilyAfterReset() throws {
+        let store = try SQLiteBankStore(directory: try tempDir(self).appendingPathComponent("reopen"))
+        XCTAssertEqual(
+            try store.applyDelta(upsert: [row("first", value: "one")], deleteKeys: [], expectedBaseRev: 0, targetRev: 1),
+            .applied
+        )
+        store.closeConnectionForTesting()
+        XCTAssertEqual(
+            try store.applyDelta(upsert: [row("second", value: "two")], deleteKeys: [], expectedBaseRev: 1, targetRev: 2),
+            .applied
+        )
+        let snap = try store.read()
+        XCTAssertEqual(snap.rev, 2)
+        XCTAssertEqual(Set(snap.bank.answers.keys), ["first", "second"])
+    }
+
+    func testApplyDeltaBenchmarkOn1000AnswersBeatsResyncByOrderOfMagnitude() throws {
+        let store = try SQLiteBankStore(directory: try tempDir(self).appendingPathComponent("bench_1000"))
+        var answers: [String: Answer] = [:]
+        answers.reserveCapacity(1000)
+        for i in 0..<1000 {
+            let key = String(format: "question_%04d", i)
+            answers[key] = Answer(
+                key: key,
+                labels: ["label \(i) a", "label \(i) b"],
+                kind: .text,
+                value: ["answer value \(i)"],
+                sensitivity: .standard,
+                signatures: ["sig:\(i):1", "sig:\(i):2"],
+                uses: i,
+                fills: 0,
+                updatedAt: "2026-01-01T00:00:00.000Z",
+                review: false
+            )
+        }
+        let fullSnap = Snapshot(rev: 1, bank: Bank(answers: answers))
+        try store.resync(fullSnap)
+
+        let resyncIterations = 3
+        let resyncStart = Date()
+        for i in 0..<resyncIterations {
+            try store.resync(Snapshot(rev: 2 + i, bank: fullSnap.bank))
+        }
+        let avgResync = Date().timeIntervalSince(resyncStart) / Double(resyncIterations)
+
+        var modified = try XCTUnwrap(answers["question_0500"])
+        let deltaIterations = 10
+        let baseRev = 1 + resyncIterations
+        let deltaStart = Date()
+        for i in 0..<deltaIterations {
+            modified.value = ["updated answer value 500 (\(i))"]
+            modified.uses += 1
+            let deltaResult = try store.applyDelta(
+                upsert: [modified],
+                deleteKeys: [],
+                settings: nil,
+                expectedBaseRev: baseRev + i,
+                targetRev: baseRev + i + 1
+            )
+            XCTAssertEqual(deltaResult, .applied)
+        }
+        let avgDelta = Date().timeIntervalSince(deltaStart) / Double(deltaIterations)
+
+        XCTAssertLessThan(
+            avgDelta * 10,
+            avgResync,
+            "expected single-row applyDelta (\(avgDelta)s) to be at least 10x faster than 1000-row resync (\(avgResync)s)"
+        )
+        let after = try store.read()
+        XCTAssertEqual(after.rev, baseRev + deltaIterations)
+        XCTAssertEqual(after.bank.answers.count, 1000)
+        XCTAssertEqual(after.bank.answers["question_0500"]?.value, ["updated answer value 500 (\(deltaIterations - 1))"])
+    }
 }

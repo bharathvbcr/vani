@@ -176,8 +176,16 @@ public final class BankStore: @unchecked Sendable {
             let current = try readUnlocked()
             if current.rev != baseRev { return .conflict(current) }
             let rev = current.rev + 1
+            let snap = Snapshot(rev: rev, bank: checked.bank)
             try writeUnlocked(StoredFile(rev: rev, bank: checked.bank))
-            mirror(Snapshot(rev: rev, bank: checked.bank))
+            let delta = Self.diff(from: current.bank, to: checked.bank)
+            mirrorDelta(
+                upsert: delta.upsert,
+                deleteKeys: delta.deleteKeys,
+                settings: delta.settings,
+                expectedBaseRev: current.rev,
+                snapshot: snap
+            )
             return .stored(rev: rev, droppedSecret: checked.droppedSecret)
         }
     }
@@ -195,9 +203,17 @@ public final class BankStore: @unchecked Sendable {
             try change(&bank)
             let checked = try BankValidator.validate(bank)
             let next = StoredFile(rev: current.rev + 1, bank: checked.bank)
+            let snap = Snapshot(rev: next.rev, bank: next.bank)
             try writeUnlocked(next)
-            mirror(Snapshot(rev: next.rev, bank: next.bank))
-            return Snapshot(rev: next.rev, bank: next.bank)
+            let delta = Self.diff(from: current.bank, to: next.bank)
+            mirrorDelta(
+                upsert: delta.upsert,
+                deleteKeys: delta.deleteKeys,
+                settings: delta.settings,
+                expectedBaseRev: current.rev,
+                snapshot: snap
+            )
+            return snap
         }
     }
 
@@ -266,8 +282,61 @@ public final class BankStore: @unchecked Sendable {
             let checked = try BankValidator.validate(bank)
             let next = Snapshot(rev: current.rev + 1, bank: checked.bank)
             try writeUnlocked(StoredFile(rev: next.rev, bank: next.bank))
-            mirror(next)
+            var seenUpsertKeys: Set<String> = []
+            var validatedUpsert: [Answer] = []
+            for a in kept where seenUpsertKeys.insert(a.key).inserted {
+                if let validated = checked.bank.answers[a.key] {
+                    validatedUpsert.append(validated)
+                }
+            }
+            mirrorDelta(
+                upsert: validatedUpsert,
+                deleteKeys: deleteKeys,
+                settings: nil,
+                expectedBaseRev: current.rev,
+                snapshot: next
+            )
             return SQLiteBankStore.PatchResult(rev: next.rev, droppedSecret: droppedSecret)
+        }
+    }
+
+    private static func diff(from previous: Bank, to next: Bank) -> (upsert: [Answer], deleteKeys: [String], settings: Settings?) {
+        var upsert: [Answer] = []
+        var deleteKeys: [String] = []
+        for (key, nextAnswer) in next.answers where previous.answers[key] != nextAnswer {
+            upsert.append(nextAnswer)
+        }
+        for key in previous.answers.keys where next.answers[key] == nil {
+            deleteKeys.append(key)
+        }
+        let settings: Settings? = previous.settings != next.settings ? next.settings : nil
+        return (upsert, deleteKeys, settings)
+    }
+
+    /// Incrementally update the SQLite mirror for the write just committed to bank.json (callers
+    /// hold the lock). Falls back to a full `resync` when the mirror has drifted or had skipped rows.
+    /// A failure leaves bank.json authoritative and is noted on stderr, with no bank content.
+    private func mirrorDelta(
+        upsert: [Answer],
+        deleteKeys: [String],
+        settings: Settings?,
+        expectedBaseRev: Int,
+        snapshot: Snapshot
+    ) {
+        guard let sqlite else { return }
+        do {
+            let result = try sqlite.applyDelta(
+                upsert: upsert,
+                deleteKeys: deleteKeys,
+                settings: settings,
+                expectedBaseRev: expectedBaseRev,
+                targetRev: snapshot.rev
+            )
+            if case .drifted = result {
+                try sqlite.resync(snapshot)
+            }
+        } catch {
+            FileHandle.standardError.write(Data("vani: bank.sqlite mirror not updated (\(error)); bank.json is unaffected\n".utf8))
         }
     }
 

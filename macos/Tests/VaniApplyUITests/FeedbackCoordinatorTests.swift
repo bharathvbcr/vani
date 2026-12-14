@@ -317,7 +317,7 @@ final class FeedbackCoordinatorTests: XCTestCase {
                        "a dropped alert's onDismiss runs so its owner can clear its state")
     }
 
-    func testAppModelReloadWithBadDraftSettingsRaisesOneAlertNotOnePerReload() throws {
+    func testAppModelReloadWithBadDraftSettingsRaisesOneAlertNotOnePerReload() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vani-feedback-dedupe-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
@@ -326,7 +326,7 @@ final class FeedbackCoordinatorTests: XCTestCase {
         XCTAssertNotNil(model.draftSettingsProblem)
         let coordinator = FeedbackCoordinator()
         model.feedback = coordinator
-        for _ in 0..<10 { model.reload() }
+        for _ in 0..<10 { await model.reload() }
         model.actionError = model.actionError // an unchanged assignment raises nothing
         let raised = (coordinator.currentAlert.map { [$0] } ?? []) + coordinator.pendingAlerts
         XCTAssertEqual(raised.count, 1, "reload() re-sets the same draft settings problem; it must not stack alerts: \(raised.map(\.message))")

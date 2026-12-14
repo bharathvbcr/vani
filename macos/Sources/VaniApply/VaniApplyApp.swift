@@ -162,7 +162,7 @@ struct StoreErrorBanner: View {
             }
             Spacer()
             if model.store != nil {
-                Button("Retry") { model.reload() }
+                Button("Retry") { Task { await model.reload() } }
                 Button("Move Aside and Start Empty") {
                     let request = DestructiveActionRequest(
                         title: "Move aside the answer bank and start empty?",

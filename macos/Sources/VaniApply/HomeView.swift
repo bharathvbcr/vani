@@ -92,7 +92,7 @@ struct HomeView: View {
     private func refresh() {
         jobs.reload()
         Task { await pipeline.refresh() }
-        model.reload()
+        Task { await model.reload() }
     }
 
     private func save(_ job: Job) {

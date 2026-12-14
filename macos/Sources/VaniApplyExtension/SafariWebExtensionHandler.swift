@@ -20,6 +20,24 @@ import VaniApplyKit
 
 @objc(SafariWebExtensionHandler)
 final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
+    private final class StoreCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var store: BankStore?
+
+        func get() throws -> BankStore {
+            lock.lock()
+            defer { lock.unlock() }
+            if let store { return store }
+            let created = try BankStore.shared()
+            store = created
+            return created
+        }
+    }
+
+    /// One BankStore per extension process so SQLiteBankStore reuses its persistent connection
+    /// instead of re-running schema init and migration on every incoming message.
+    private static let storeCache = StoreCache()
+
     /// One set of lanes per process: Safari may make a new handler for every request, and the lanes
     /// bound only what shares them.
     /// Late replies hop to main with async. Main only ever waits on the store lane, which never waits on
@@ -34,7 +52,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         },
         prepare: { message in
             do {
-                return NativeProtocol.prepare(message, store: try BankStore.shared(), source: .safari,
+                return NativeProtocol.prepare(message, store: try Self.storeCache.get(), source: .safari,
                                               agent: XPCAgentClient(), canOpenResume: true)
             } catch {
                 return .reply(["error": String(describing: error)])
