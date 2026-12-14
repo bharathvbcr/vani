@@ -337,7 +337,7 @@ describe("attack: rights", () => {
   const bank = JSON.stringify({ version: 1, answers: {}, settings: { captureSelfId: true, disabledHosts: [] } });
   const popupBodies: Record<string, Record<string, unknown>> = {
     setSettings: { type: "setSettings", settings: { captureSelfId: true } }, deleteAnswer: { type: "deleteAnswer", key: "zz" }, editAnswer: { type: "editAnswer", key: "zz", value: ["v"] },
-    replaceBank: { type: "replaceBank", json: bank }, "contacts.put": { type: "contacts", op: "put", key: "email", text: "x" }, "contacts.list": { type: "contacts", op: "list" },
+    replaceBank: { type: "replaceBank", json: bank }, clearBank: { type: "clearBank" }, clearLocal: { type: "clearLocal" }, resetHome: { type: "resetHome" }, "contacts.put": { type: "contacts", op: "put", key: "email", text: "x" }, "contacts.list": { type: "contacts", op: "list" },
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },

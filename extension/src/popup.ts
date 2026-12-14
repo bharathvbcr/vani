@@ -2537,7 +2537,7 @@ $("#export").onclick = async () => {
   const warnEl = $("#export-warning");
   if (warnEl) { warnEl.textContent = ""; warnEl.hidden = true; }
 
-  let exportTarget: Bank = current;
+  let body: string;
   let warning = "";
   if (flag?.copied) {
     if (includeContacts) {
@@ -2564,19 +2564,19 @@ $("#export").onclick = async () => {
           unreachable++;
         }
       }
-      exportTarget = { ...current, answers: mergedAnswers };
+      body = exportBank({ ...current, answers: mergedAnswers });
       if (unreachable > 0) {
         warning = "Warning: Jarvis was unreachable, so migrated contact details could not be included in this export.";
       }
     } else {
-      exportTarget = omitContactAnswers(current);
+      body = exportBank(omitContactAnswers(current));
     }
   } else {
+    body = exportBank(current);
     const out = $("#basic-status");
     if (out) out.textContent = `${NOT_RUN_NOTE}. This export still has contact basics because they were not copied.`;
   }
 
-  const body = exportBank(exportTarget);
   if (warning && warnEl) {
     warnEl.textContent = warning;
     warnEl.hidden = false;
@@ -2594,21 +2594,42 @@ $("#import-btn").onclick = () => {
 $("#clear-bank-btn").onclick = async () => {
   if (!bankReady || !current) return;
   const count = Object.keys(current.answers).length;
-  if (!window.confirm(`Clear all ${count} saved answer${count === 1 ? "" : "s"} from the answer bank? This cannot be undone.`)) return;
+  const ok = await openConfirmModal({
+    title: "Clear Answer Bank?",
+    message: `Clear all ${count} saved answer${count === 1 ? "" : "s"} from the answer bank? This cannot be undone.`,
+    confirmLabel: "Clear Bank",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#clear-bank-btn"),
+  });
+  if (!ok) return;
   const res = await bgMutate({ type: "clearBank" }, "Could not clear the answer bank.");
   if (!res.ok) { toast(res.error.line); return; }
   toast("Answer bank cleared.");
   await refresh({ reloadContacts: false });
 };
 $("#clear-local-btn").onclick = async () => {
-  if (!window.confirm("Clear Vani browser storage (vaniBank, vaniBankMerged, and vaniBankHome) from chrome.storage.local and chrome.storage.session?")) return;
+  const ok = await openConfirmModal({
+    title: "Reset Local Storage?",
+    message: "Clear Vani browser storage (vaniBank, vaniBankMerged, and vaniBankHome) from chrome.storage.local and chrome.storage.session?",
+    confirmLabel: "Reset Local Storage",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#clear-local-btn"),
+  });
+  if (!ok) return;
   const res = await bgMutate({ type: "clearLocal" }, "Could not reset local browser storage.");
   if (!res.ok) { toast(res.error.line); return; }
   toast("Local browser storage cleared.");
   await refresh({ reloadContacts: false });
 };
 $("#reset-home-btn").onclick = async () => {
-  if (!window.confirm("Reset the Mac app storage link (vaniBankHome)? The extension will re-detect whether to use the Mac app or browser storage.")) return;
+  const ok = await openConfirmModal({
+    title: "Reset Mac App Link?",
+    message: "Reset the Mac app storage link (vaniBankHome)? The extension will re-detect whether to use the Mac app or browser storage.",
+    confirmLabel: "Reset Link",
+    destructive: true,
+    trigger: $<HTMLButtonElement>("#reset-home-btn"),
+  });
+  if (!ok) return;
   const res = await bgMutate({ type: "resetHome" }, "Could not reset the Mac app link.");
   if (!res.ok) { toast(res.error.line); return; }
   toast("Mac app link reset.");
