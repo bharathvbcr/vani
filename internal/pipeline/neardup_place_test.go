@@ -61,6 +61,15 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"same city with reordered multi-country remote scopes", "Portland; Remote (US, Canada)", "Portland; Remote (Canada, US)", false, false, placeEqual},
 		{"same city, board remote-scoped vs onsite employer", "Austin, TX; Remote - US", "Austin, TX", false, false, placeRemoteFlag},
 		{"same city, onsite board vs remote-scoped employer", "Austin, TX", "Austin, TX; Remote - US", false, false, placeRemoteFlag},
+		{"multi-country remote scope against single-country city", "Remote (US, Canada)", "Austin, TX", false, false, placeConflict},
+		{"multi-country remote scope against single-country country-only", "Remote (US, Canada)", "United States", false, false, placeConflict},
+		{"multi-country country-only against single-country country-only", "Canada; United States", "United States", false, false, placeConflict},
+		{"multi-country country-only against single-country city", "Canada; United States", "Austin, TX", false, false, placeConflict},
+		{"multi-country cities against country-only survivor", "Austin, TX; Toronto, ON", "United States", false, false, placeConflict},
+		{"city plus extra remote country against same city", "Austin, TX; Remote - Canada", "Austin, TX", false, false, placeConflict},
+		{"single-country city against multi-country remote scope", "Austin, TX", "Remote (US, Canada)", false, false, placeCountry},
+		{"single-country country-only against multi-country country-only", "United States", "Canada; United States", false, false, placeCountry},
+		{"single-country city against same city plus extra remote country", "Austin, TX", "Austin, TX; Remote - Canada", false, false, placeRemoteFlag},
 		{"different city", "Seattle, WA", "Austin, TX", false, false, placeConflict},
 		{"board names a city the employer does not", "Austin, TX; Seattle, WA", "Austin, TX", false, false, placeConflict},
 		// Stage 7: one place written two ways, which the parse does not
@@ -68,6 +77,13 @@ func TestBoardPlaceFit(t *testing.T) {
 		// two were conflicts before).
 		{"parser gap: reversed order", "United States, Washington, Redmond", "Redmond, Washington, USA", false, false, placeArea},
 		{"parser gap: HQ tag", "Mountain View, California (HQ)", "Mountain View, CA", false, false, placeArea},
+		{"cross-country namesake: Dublin CA vs Dublin Ireland + SF", "Dublin, CA", "Dublin, Ireland; San Francisco, CA", false, false, placeConflict},
+		{"cross-country region: Ontario CA vs Toronto Ontario Canada + SF", "Ontario, CA", "Toronto, Ontario, Canada; San Francisco, CA", false, false, placeConflict},
+		{"cross-country namesake: Paris TX vs Paris France + Austin", "Paris, TX", "Paris, France; Austin, TX", false, false, placeConflict},
+		{"cross-country namesake: Cambridge MA vs Cambridge UK + Boston", "Cambridge, MA", "Cambridge, United Kingdom; Boston, MA", false, false, placeConflict},
+		{"cross-country namesake: Vancouver WA vs Vancouver Canada + Seattle", "Vancouver, WA", "Vancouver, BC, Canada; Seattle, WA", false, false, placeConflict},
+		{"cross-country namesake: London Ontario vs London UK + Toronto", "London, Ontario, Canada", "London, United Kingdom; Toronto, Ontario, Canada", false, false, placeConflict},
+		{"multi-location with foreign namesake and local HQ match", "Dublin, CA", "Dublin, Ireland; Dublin, CA (HQ)", false, false, placeArea},
 		{"a region that is not a country", "Ontario", "Toronto, ON, Canada", false, false, placeConflict},
 		{"only punctuation", "!!! ;;; ---", "Austin, TX", false, false, placeUnnamed},
 		{"non-UTF-8", "Aus\xfftin, \xc3TX", "Austin, TX", false, false, placeConflict},
@@ -106,6 +122,12 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"reordered multi-country remote scopes", "Remote (US, Canada)", "Remote (Canada, US)", true, DupMethodShingle},
 		{"same city with reordered multi-country remote scopes", "Portland; Remote (US, Canada)", "Portland; Remote (Canada, US)", true, DupMethodShingle},
 		{"same city, board remote-scoped vs onsite employer", "Austin, TX; Remote - US", "Austin, TX", true, DupMethodShingleBoard},
+		{"multi-country remote scope against single-country city", "Remote (US, Canada)", "Austin, TX", false, ""},
+		{"multi-country country-only against single-country country-only", "Canada; United States", "United States", false, ""},
+		{"multi-country cities against country-only survivor", "Austin, TX; Toronto, ON", "United States", false, ""},
+		{"city plus extra remote country against same city", "Austin, TX; Remote - Canada", "Austin, TX", false, ""},
+		{"single-country city against multi-country remote scope", "Austin, TX", "Remote (US, Canada)", true, DupMethodShingleBoard},
+		{"single-country against multi-country country-only", "United States", "Canada; United States", true, DupMethodShingleBoard},
 		{"regional remote Europe against US city", "Remote - Europe", "Austin, TX", false, ""},
 		{"US city against regional remote Europe", "Austin, TX", "Remote - Europe", false, ""},
 		{"regional remote EMEA against remote US", "Remote - EMEA", "Remote - US", false, ""},
@@ -122,6 +144,12 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"one city of several", "Austin, Texas, USA", "Austin, TX; Milpitas, CA", true, DupMethodShingleBoard},
 		{"different city", "Seattle, WA", "Austin, TX", false, ""},
 		{"parser gap (an area-text fit since stage 7)", "United States, Washington, Redmond", "Redmond, Washington, USA", true, DupMethodShingleBoard},
+		{"cross-country namesake: Dublin CA vs Dublin Ireland + SF", "Dublin, CA", "Dublin, Ireland; San Francisco, CA", false, ""},
+		{"cross-country region: Ontario CA vs Toronto Ontario Canada + SF", "Ontario, CA", "Toronto, Ontario, Canada; San Francisco, CA", false, ""},
+		{"cross-country namesake: Paris TX vs Paris France + Austin", "Paris, TX", "Paris, France; Austin, TX", false, ""},
+		{"cross-country namesake: Cambridge MA vs Cambridge UK + Boston", "Cambridge, MA", "Cambridge, United Kingdom; Boston, MA", false, ""},
+		{"cross-country namesake: Vancouver WA vs Vancouver Canada + Seattle", "Vancouver, WA", "Vancouver, BC, Canada; Seattle, WA", false, ""},
+		{"multi-location with foreign namesake and local HQ match", "Dublin, CA", "Dublin, Ireland; Dublin, CA (HQ)", true, DupMethodShingleBoard},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -218,6 +246,12 @@ func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 		{"state then city with unknown remote region", "hm", "Washington, USA", "dc", "Seattle, WA; Remote - Europe", false, ""},
 		{"state with conflicting remote scope then city", "hm", "Washington, USA; Remote (US, Canada)", "dc", "Seattle, WA; Remote - US", false, ""},
 		{"state plus city survivor then two cities", "hm", "Washington, USA; Austin, TX", "dc", "Seattle, WA; Austin, TX", false, ""},
+		{"single-country city then multi-country remote scope", "dc", "Austin, TX", "hm", "Remote (US, Canada)", false, ""},
+		{"single-country country-only then multi-country country-only", "dc", "United States", "hm", "Canada; United States", false, ""},
+		{"single-country country-only then multi-country cities", "dc", "United States", "hm", "Austin, TX; Toronto, ON", false, ""},
+		{"single-country city then city with extra remote country", "dc", "Austin, TX", "hm", "Austin, TX; Remote - Canada", false, ""},
+		{"multi-country remote scope then single-country city", "hm", "Remote (US, Canada)", "dc", "Austin, TX", true, DupMethodShingleBoard},
+		{"multi-country country-only then single-country", "hm", "Canada; United States", "dc", "United States", true, DupMethodShingleBoard},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
