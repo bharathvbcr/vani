@@ -5,11 +5,11 @@
 // ARIA widgets are driven the way a person would: open, click the option whose
 // text maps to the saved answer, and check the widget now shows it. A widget
 // that cannot be driven is reported "manual", never "filled".
-import type { Answer, Bank, FieldInfo, Match } from "./types";
+import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from "./types";
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
-import { mapChoiceFor, matchField, refusalOf } from "./match";
+import { mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
@@ -205,11 +205,17 @@ const FRAME_MS = 16;
 export const KEPT_NOT = "the page did not keep the value";
 /** A search box that lists nothing until it is typed into, with typing off. */
 /** Jarvis's value for a contact, shaped as the match fillTracked drives a picker with (never saved: no bank answer). */
-function contactMatch(info: FieldInfo, key: string, text: string): Match {
+function contactMatch(info: FieldInfo, key: string, text: string): Match | null {
   const answer: Answer = {
     key, labels: [], kind: info.kind, value: [text], sensitivity: "standard", signatures: [], uses: 0, fills: 0,
     updatedAt: new Date(0).toISOString(), review: false,
   };
+  // A choice control is driven with the option the value maps onto ("United States" onto "United States (+1)"), checked
+  // when the mapping was inferred; a value no option takes is no answer here, and no other source is asked in its place.
+  if (CHOICE_KINDS.has(info.kind) && info.options.length > 0) {
+    const chosen = valueChoice(info, answer);
+    return chosen ? { answer, via: "autocomplete", score: 1, value: chosen.value, review: chosen.inferred } : null;
+  }
   return { answer, via: "autocomplete", score: 1, value: [text], review: false };
 }
 
@@ -2826,9 +2832,11 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
       if (got.status === "value" && got.text) {
         // A dropdown, native select, or non-text control takes the contact through fillTracked (setSelect, setGroup, etc.)
         // like a saved answer; writeSupplied only handles plain single-element native text and textarea inputs.
+        const cm = contactMatch(ref.info, catalog, got.text);
+        if (!cm) return { label: ref.info.label, filled: false, reason: !opts.overwrite && hasValue(ref) ? "has_value" : "no_option", key: catalog };
         const t = isPlainNativeText(ref)
           ? await writeSupplied(ref, got.text, false, catalog, opts.overwrite === true)
-          : await fillTracked(ref, contactMatch(ref.info, catalog, got.text), await fillOptsFor(ref));
+          : await fillTracked(ref, cm, await fillOptsFor(ref));
         if (t.written) written.push(t.written);
         return t.outcome;
       }
