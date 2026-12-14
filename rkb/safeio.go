@@ -29,7 +29,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -324,7 +324,7 @@ func dupKeys(b []byte) ([]string, error) {
 	if tops == 0 {
 		return dups, fmt.Errorf("empty file")
 	}
-	sort.Strings(dups)
+	slices.Sort(dups)
 	return dups, nil
 }
 
@@ -371,7 +371,7 @@ func droppedFields(oldB, newB []byte) []string {
 		}
 	}
 	walk("$", o, n)
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

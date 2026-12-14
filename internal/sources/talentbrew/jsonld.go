@@ -33,45 +33,20 @@ func isJobPosting(t stringList) bool        { return jsonld.IsJobPosting(t) }
 func parseDate(s string) (time.Time, error) { return jsonld.ParseDate(s) }
 func payLine(raw json.RawMessage) string    { return jsonld.PayLine(raw) }
 
-// ldJob is the part of a schema.org JobPosting that this source reads, every
-// field seen on a live page (Intuit and Citi, 2026-10-28) except where payLine
-// says otherwise.
-type ldJob struct {
-	Type           stringList `json:"@type"`
-	Title          string     `json:"title"`
-	Description    string     `json:"description"`
-	DatePosted     string     `json:"datePosted"`
-	EmploymentType stringList `json:"employmentType"`
-	URL            string     `json:"url"`
-	JobLocation    []ldPlace  `json:"jobLocation"`
-	// JobLocationType is "TELECOMMUTE" on a remote job (Intuit).
-	JobLocationType string `json:"jobLocationType"`
-	Hiring          struct {
-		Name string `json:"name"`
-	} `json:"hiringOrganization"`
-	// BaseSalary stays raw: it is the empty template on every page seen, and a
-	// value that is not shaped as payLine expects is no pay, not a failed page.
-	BaseSalary json.RawMessage `json:"baseSalary"`
-}
-
-// findJobPosting returns the first JobPosting block of the page that is for
+// findJobPosting returns the first JobPosting node of the page that is for
 // job id of the tenant's company on host: its url is https on host and ends
 // /{company}/{id}. A block that is not valid JSON, is not a JobPosting, or is
 // for another job (the url a hostile page text could copy is still checked
-// here) is passed over; ok is false when none is left. Raw control characters
-// are read as spaces first (controlToSpace).
-func findJobPosting(page, host, company, id string) (ldJob, bool) {
-	for _, raw := range ldBlocks(page) {
-		var j ldJob
-		if err := jsonld.Decode(raw, &j); err != nil {
-			continue
+// here) is passed over; ok is false when none is left.
+func findJobPosting(page, host, company, id string) (jsonld.JobPosting, bool) {
+	for _, j := range jsonld.Extract(page) {
+		for _, u := range j.URL {
+			if sameJob(u, host, company, id) {
+				return j, true
+			}
 		}
-		if !isJobPosting(j.Type) || !sameJob(j.URL, host, company, id) {
-			continue
-		}
-		return j, true
 	}
-	return ldJob{}, false
+	return jsonld.JobPosting{}, false
 }
 
 // sameJob reports whether raw is the address of job id of company on host.
@@ -84,9 +59,9 @@ func sameJob(raw, host, company, id string) bool {
 	return m != nil && m[3] == company && m[4] == id
 }
 
-// posting builds the job's posting from its page. The URL is the sitemap's
+// toPosting builds the job's posting from its page. The URL is the sitemap's
 // (the page's own url names the same job: sameJob).
-func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
+func toPosting(j jsonld.JobPosting, b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
 	if !strings.HasPrefix(string(key), b.KeyPrefix()) {
 		return posting.Posting{}, fmt.Errorf("key %q is outside %q", key, b.KeyPrefix())
 	}
@@ -98,8 +73,8 @@ func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) 
 	if err != nil {
 		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: %v", ErrShape, err))
 	}
-	loc, remote := places(j.JobLocation)
-	remote = remote || strings.EqualFold(strings.TrimSpace(j.JobLocationType), "TELECOMMUTE")
+	loc, remote := places(j.Locations)
+	remote = remote || j.IsRemote()
 	flags := make([]string, 0, len(j.EmploymentType)+1)
 	for _, e := range j.EmploymentType {
 		flags = append(flags, srcutil.EmploymentType(e))
@@ -111,7 +86,7 @@ func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) 
 	return posting.Posting{
 		Key:         key,
 		ATS:         posting.TalentBrew,
-		Company:     boardCompany(b, j.Hiring.Name),
+		Company:     boardCompany(b, j.HiringOrganization),
 		Title:       title,
 		Location:    loc,
 		Remote:      remote,

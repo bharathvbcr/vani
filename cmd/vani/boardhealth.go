@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -511,7 +512,7 @@ func loadBoardHealthAt(path string, at time.Time) (doc boardHealthDoc, ok bool, 
 	for k := range got.Boards {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		r := got.Boards[k]
 		if k == "" || len(k) > 4*maxBoardNameRunes || r.Fails < 0 {
@@ -654,8 +655,8 @@ func mergeBoardHealthRec(a, b boardHealthRec) boardHealthRec {
 		combined := make([]boardHealthAttempt, 0, len(a.Recent)+len(b.Recent))
 		combined = append(combined, a.Recent...)
 		combined = append(combined, b.Recent...)
-		sort.SliceStable(combined, func(i, j int) bool {
-			return combined[i].At.Before(combined[j].At)
+		slices.SortStableFunc(combined, func(a, b boardHealthAttempt) int {
+			return a.At.Compare(b.At)
 		})
 		if len(combined) > maxBoardHealthRecent {
 			combined = combined[len(combined)-maxBoardHealthRecent:]
@@ -858,11 +859,11 @@ func evaluateBoardHealth(doc boardHealthDoc, watchlist []sources.Board, recs []l
 	}
 
 	sortStale := func(list []staleBoard) ([]staleBoard, int) {
-		sort.Slice(list, func(i, j int) bool {
-			if !list[i].Since.Equal(list[j].Since) {
-				return list[i].Since.Before(list[j].Since)
+		slices.SortFunc(list, func(a, b staleBoard) int {
+			if c := a.Since.Compare(b.Since); c != 0 {
+				return c
 			}
-			return list[i].ATS+":"+list[i].Token < list[j].ATS+":"+list[j].Token
+			return cmp.Compare(a.ATS+":"+a.Token, b.ATS+":"+b.Token)
 		})
 		n := len(list)
 		if len(list) > maxStaleListed {
@@ -916,8 +917,8 @@ func evaluateBoardHealth(doc boardHealthDoc, watchlist []sources.Board, recs []l
 		if len(eval.Empty) > maxStaleListed {
 			eval.Empty = eval.Empty[:maxStaleListed]
 		}
-		sort.SliceStable(eval.ListsNothing, func(i, j int) bool {
-			return eval.ListsNothing[i].ATS+":"+eval.ListsNothing[i].Token < eval.ListsNothing[j].ATS+":"+eval.ListsNothing[j].Token
+		slices.SortStableFunc(eval.ListsNothing, func(a, b zeroBoard) int {
+			return cmp.Compare(a.ATS+":"+a.Token, b.ATS+":"+b.Token)
 		})
 		eval.ListsNothingCount = len(eval.ListsNothing)
 		if len(eval.ListsNothing) > maxStaleListed {

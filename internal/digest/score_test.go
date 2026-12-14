@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -50,5 +51,75 @@ func TestDigestOrdersByScore(t *testing.T) {
 	}
 	if sel := Select(recs, nil); len(sel) != 3 || sel[0].Key != "gh:a:2" {
 		t.Errorf("Select order %v", sel)
+	}
+}
+
+func TestDigestOptionsTargetAndHits(t *testing.T) {
+	baseAnn := func() map[string]string {
+		return map[string]string{
+			ledger.AnnRank: "65", ledger.AnnCoverage: "65",
+			"triage.role_fit": "strong_fit", "triage.role_fit.reading": "answered", "triage.role_fit.p": "0.9",
+		}
+	}
+	a := rec("gh:a:1", posting.Explained, "Generalist Engineer", baseAnn())
+	a.FirstSeen = day.Add(-24 * time.Hour)
+	a.Posting.PostedAt = day.Add(-24 * time.Hour)
+	a.Posting.Description = "Work on internal business workflows."
+
+	b := rec("gh:a:2", posting.Explained, "Go Inference Engineer", baseAnn())
+	b.FirstSeen = day.Add(-24 * time.Hour)
+	b.Posting.PostedAt = day.Add(-24 * time.Hour)
+	b.Posting.Description = "Build LLM inference systems in Go on Kubernetes."
+
+	recs := []ledger.Record{a, b}
+
+	// Zero-value Options keeps keyword unknown (tie breaks by key: gh:a:1 before gh:a:2).
+	_, keysZero, shownZero := RenderShown(recs, nil, day, Counts{}, Options{})
+	if len(keysZero) != 2 || keysZero[0] != "gh:a:1" {
+		t.Fatalf("zero options keys = %v, want [gh:a:1 gh:a:2]", keysZero)
+	}
+	for _, s := range shownZero {
+		for _, f := range s.Result.Factors {
+			if f.Name == "keyword" && f.Known {
+				t.Errorf("%s: zero options keyword factor should be unknown, got %+v", s.Key, f)
+			}
+		}
+	}
+
+	// With Target and Hits wired, b outranks a and both record known keyword factors
+	// (changing KnownMatch shrinkage and RelevanceKnown).
+	tm, err := jobinsight.NewTargetMatcher(nil, "Go Kubernetes LLM inference", recs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, keysKw, shownKw := RenderShown(recs, nil, day, Counts{}, Options{
+		Target: tm.HasTarget(),
+		Hits:   tm.Hits,
+	})
+	if len(keysKw) != 2 || keysKw[0] != "gh:a:2" || keysKw[1] != "gh:a:1" {
+		t.Fatalf("keyword options keys = %v, want [gh:a:2 gh:a:1]", keysKw)
+	}
+	byKeyZero := map[posting.Key]Shown{}
+	for _, s := range shownZero {
+		byKeyZero[s.Key] = s
+	}
+	for _, s := range shownKw {
+		var kwFactor *jobinsight.Factor
+		for i := range s.Result.Factors {
+			if s.Result.Factors[i].Name == "keyword" {
+				kwFactor = &s.Result.Factors[i]
+				break
+			}
+		}
+		if kwFactor == nil || !kwFactor.Known {
+			t.Fatalf("%s: expected known keyword factor, got %+v", s.Key, s.Result.Factors)
+		}
+		if s.Result.RelevanceKnown <= byKeyZero[s.Key].Result.RelevanceKnown {
+			t.Errorf("%s: RelevanceKnown did not increase with Target+Hits: zero=%v kw=%v",
+				s.Key, byKeyZero[s.Key].Result.RelevanceKnown, s.Result.RelevanceKnown)
+		}
+	}
+	if !(shownKw[0].Result.Score > shownKw[1].Result.Score) {
+		t.Errorf("expected keyword-matching role to score higher: %v vs %v", shownKw[0].Result.Score, shownKw[1].Result.Score)
 	}
 }

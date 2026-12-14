@@ -1,11 +1,12 @@
 package greenhouse
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
-	"sort"
+	"slices"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -233,11 +234,8 @@ func (c *payChecks) save() {
 		}
 		rows = append(rows, row{rec: payCheckJSON{K: k, H: m.hash, OK: m.ok}, seq: m.seq})
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].seq != rows[j].seq {
-			return rows[i].seq < rows[j].seq
-		}
-		return rows[i].rec.K < rows[j].rec.K
+	slices.SortFunc(rows, func(a, b row) int {
+		return cmp.Or(cmp.Compare(a.seq, b.seq), cmp.Compare(a.rec.K, b.rec.K))
 	})
 	out := make([]payCheckJSON, len(rows))
 	for i := range rows {

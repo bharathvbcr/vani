@@ -1,9 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ func seedLedger(t *testing.T, stateDir string, m *memLedger) {
 	}
 	defer l.Close()
 	recs := m.All()
-	sort.Slice(recs, func(i, j int) bool { return recs[i].Key < recs[j].Key })
+	slices.SortFunc(recs, func(a, b ledger.Record) int { return cmp.Compare(a.Key, b.Key) })
 	for _, r := range recs {
 		p := r.Posting
 		p.Key = r.Key

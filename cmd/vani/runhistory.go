@@ -1,13 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -227,7 +228,7 @@ func listRunHistory(stateDir string, limit int) (files []historyFile, more int, 
 		}
 		files = append(files, f)
 	}
-	sort.Slice(files, func(i, j int) bool { return idNewer(files[i].ID, files[j].ID) })
+	slices.SortFunc(files, func(a, b historyFile) int { return compareIDNewer(a.ID, b.ID) })
 	if limit > 0 && len(files) > limit {
 		more = len(files) - limit
 		files = files[:limit]
@@ -235,16 +236,21 @@ func listRunHistory(stateDir string, limit int) (files []historyFile, more int, 
 	return files, more, nil
 }
 
-// idNewer orders ids by start time, then pid, newest first.
-func idNewer(a, b string) bool {
+// compareIDNewer orders ids by start time, then pid, newest first.
+func compareIDNewer(a, b string) int {
 	ta, pa, _ := strings.Cut(a, "-")
 	tb, pb, _ := strings.Cut(b, "-")
-	if ta != tb {
-		return ta > tb
+	if c := cmp.Compare(tb, ta); c != 0 {
+		return c
 	}
 	na, _ := strconv.Atoi(pa)
 	nb, _ := strconv.Atoi(pb)
-	return na > nb
+	return cmp.Compare(nb, na)
+}
+
+// idNewer orders ids by start time, then pid, newest first.
+func idNewer(a, b string) bool {
+	return compareIDNewer(a, b) < 0
 }
 
 // pruneRunHistory keeps the newest keep record files whose sizes together stay

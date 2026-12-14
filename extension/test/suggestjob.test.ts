@@ -424,6 +424,16 @@ describe("runJob", () => {
       expect(gaps).toEqual([2000, 4000, 8000, 16000]); // doubles per miss, the first gap is the normal one
     });
 
+    test("busy is transient: a poll refused by the Mac app's jobs lane after its wait is asked again", async () => {
+      let polls = 0;
+      const r = await runJob({
+        ...clock(), start: async () => ({ job: "j" }),
+        poll: async () => (++polls === 1 ? { error: "Vani Apply was busy: this jobs request waited 4 s and did not run; try again", code: "busy" } : { done: true, reply: 3 }),
+      }, 60_000);
+      expect(r).toEqual({ ok: true, reply: 3 });
+      expect(polls).toBe(2);
+    });
+
     test("the shape { ok:false, code } with no text is read as a failure too", async () => {
       let polls = 0;
       const r = await runJob({ ...clock(), start: async () => ({ job: "j" }), poll: async () => (++polls === 1 ? { ok: false, code: "unreachable" } : { done: true, reply: 7 }) }, 60_000);

@@ -11,7 +11,8 @@ import "github.com/bharathvbcr/Vani/internal/posting"
 func LooseCompany(s string) string { return looseCompany(s) }
 
 // RoleTitle is a title reduced only by what never changes the job: case,
-// punctuation, a work-mode tag and requisition numbers (roleTitle).
+// punctuation, a work-mode tag, requisition numbers and exact-synonym
+// abbreviations such as "Sr." (roleTitle).
 func RoleTitle(s string) string { return roleTitle(s) }
 
 // LooseLocation is a posting's places folded the way internal/location

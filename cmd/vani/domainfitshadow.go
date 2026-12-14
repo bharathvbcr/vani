@@ -1,8 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
@@ -165,11 +166,8 @@ func domainFitReaderComparison(done map[posting.Key]eval.Entry, recs []ledger.Re
 	for _, r := range rows {
 		out = append(out, *r)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Kind != out[j].Kind {
-			return out[i].Kind < out[j].Kind
-		}
-		return out[i].Reader < out[j].Reader
+	slices.SortFunc(out, func(a, b domainFitReaderRow) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Reader, b.Reader))
 	})
 	return out
 }

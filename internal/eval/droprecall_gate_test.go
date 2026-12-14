@@ -1,0 +1,589 @@
+package eval_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/decide"
+)
+
+const (
+	goldenFixturePath = "testdata/drop_recall_golden.json"
+	heldOutSplitName  = "d1-vani-jdtriage-2026-10-18"
+)
+
+type dropRecallFixture struct {
+	SchemaVersion  int                  `json:"schema_version"`
+	Description    string               `json:"description"`
+	PrimaryBackend string               `json:"primary_backend"`
+	ShadowBackend  string               `json:"shadow_backend"`
+	Exclude        config.Exclude       `json:"exclude"`
+	TitleSignals   config.TitleSignals  `json:"title_signals"`
+	DropRules      []dropRuleFixture    `json:"drop_rules"`
+	Postings       []goldenPostingEntry `json:"postings"`
+}
+
+type dropRuleFixture struct {
+	Slot              string   `json:"slot"`
+	Values            []string `json:"values"`
+	MinOpenRouterProb float64  `json:"min_openrouter_prob,omitempty"`
+	MinLappiScore     float64  `json:"min_lappi_score,omitempty"`
+}
+
+type goldenPostingEntry struct {
+	Key                             posting.Key                   `json:"key"`
+	Company                         string                        `json:"company"`
+	Title                           string                        `json:"title"`
+	Location                        string                        `json:"location"`
+	Remote                          bool                          `json:"remote,omitempty"`
+	Description                     string                        `json:"description"`
+	WouldApply                      string                        `json:"would_apply"`
+	ExpectedCell                    string                        `json:"expected_cell"`
+	ExpectedStatus                  posting.Status                `json:"expected_status,omitempty"`
+	ExpectedExcludeMatch            bool                          `json:"expected_exclude_match,omitempty"`
+	ExpectedTitleDrop               bool                          `json:"expected_title_drop,omitempty"`
+	ExpectedLocationUnreadable      bool                          `json:"expected_location_unreadable,omitempty"`
+	CheckTitleUnless                bool                          `json:"check_title_unless,omitempty"`
+	CheckStaffTitleDescGuard        bool                          `json:"check_staff_title_desc_guard,omitempty"`
+	CheckStaffEmptyDescGuard        bool                          `json:"check_staff_empty_desc_guard,omitempty"`
+	CheckStaffModelDescGuard        bool                          `json:"check_staff_model_desc_guard,omitempty"`
+	CheckExcludeOverTitlePrecedence bool                          `json:"check_exclude_over_title_precedence,omitempty"`
+	TriageLabels                    map[string]string             `json:"triage_labels,omitempty"`
+	Primary                         map[string]decide.SlotReading `json:"primary,omitempty"`
+	Shadow                          map[string]decide.SlotReading `json:"shadow,omitempty"`
+}
+
+func (g goldenPostingEntry) toPosting(now time.Time) posting.Posting {
+	return posting.Posting{
+		Key:         g.Key,
+		ATS:         posting.Greenhouse,
+		Company:     g.Company,
+		Title:       g.Title,
+		Location:    g.Location,
+		Remote:      g.Remote,
+		URL:         "https://example.invalid/jobs/" + string(g.Key),
+		Description: g.Description,
+		SeenAt:      now,
+	}
+}
+
+func loadGoldenFixture(t *testing.T) (dropRecallFixture, []byte) {
+	t.Helper()
+	raw, err := os.ReadFile(goldenFixturePath)
+	if err != nil {
+		t.Fatalf("read golden fixture %s: %v", goldenFixturePath, err)
+	}
+	var fx dropRecallFixture
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("parse golden fixture %s: %v", goldenFixturePath, err)
+	}
+	if fx.SchemaVersion != 1 {
+		t.Fatalf("schema_version = %d, want 1", fx.SchemaVersion)
+	}
+	if fx.PrimaryBackend == "" || fx.ShadowBackend == "" {
+		t.Fatalf("fixture must set primary_backend and shadow_backend")
+	}
+	if len(fx.Postings) < 40 {
+		t.Fatalf("fixture has %d postings, want at least 40", len(fx.Postings))
+	}
+	if probs := fx.TitleSignals.ReadProblems(); len(probs) > 0 {
+		t.Fatalf("fixture title_signals invalid: %v", probs)
+	}
+	seen := make(map[posting.Key]bool, len(fx.Postings))
+	triageLabeled := 0
+	for i, p := range fx.Postings {
+		if p.Key == "" {
+			t.Fatalf("postings[%d] has empty key", i)
+		}
+		if seen[p.Key] {
+			t.Fatalf("duplicate posting key %q", p.Key)
+		}
+		seen[p.Key] = true
+		if !slices.Contains(eval.WouldApplyOptions, p.WouldApply) {
+			t.Fatalf("posting %s has invalid would_apply %q", p.Key, p.WouldApply)
+		}
+		if p.ExpectedCell == "" {
+			t.Fatalf("posting %s has empty expected_cell", p.Key)
+		}
+		if len(p.TriageLabels) > 0 {
+			triageLabeled++
+		}
+	}
+	if triageLabeled < eval.MinPromotionLabels {
+		t.Fatalf("fixture has %d triage-labeled postings, want at least %d", triageLabeled, eval.MinPromotionLabels)
+	}
+	return fx, raw
+}
+
+func buildPolicies(fx dropRecallFixture) (pipeline.DropPolicy, []eval.DropRule) {
+	pRules := make([]pipeline.DropRule, len(fx.DropRules))
+	eRules := make([]eval.DropRule, len(fx.DropRules))
+	for i, r := range fx.DropRules {
+		pRules[i] = pipeline.DropRule{
+			Slot:              r.Slot,
+			Values:            r.Values,
+			MinOpenRouterProb: r.MinOpenRouterProb,
+			MinLappiScore:     r.MinLappiScore,
+		}
+		eRules[i] = eval.DropRule{
+			Slot:   r.Slot,
+			Values: r.Values,
+		}
+	}
+	policy := pipeline.DropPolicy{
+		Rules:      pRules,
+		OpenRouter: fx.PrimaryBackend,
+		ReadTitle: func(title string) []pipeline.TitleReading {
+			reads := fx.TitleSignals.Reads(title)
+			out := make([]pipeline.TitleReading, len(reads))
+			for i, r := range reads {
+				out[i] = pipeline.TitleReading{Slot: r.Slot, Value: r.Value, Matched: r.Matched}
+			}
+			return out
+		},
+		Exclude:                  fx.Exclude.Match,
+		ExcludeUnreadable:        fx.Exclude.LocationUnreadable,
+		ExcludeReadsDescriptions: fx.Exclude.ReadsDescriptions,
+	}
+	return policy, eRules
+}
+
+type stubTriager struct {
+	backend string
+	byKey   map[posting.Key]decide.Answer
+	calls   map[posting.Key]int
+}
+
+func (s *stubTriager) Triage(_ context.Context, p posting.Posting) (decide.Answer, error) {
+	s.calls[p.Key]++
+	ans, ok := s.byKey[p.Key]
+	if !ok {
+		return decide.Answer{}, fmt.Errorf("stubTriager: unexpected triage call for %s", p.Key)
+	}
+	return ans, nil
+}
+
+func TestDropRecallReplayGate(t *testing.T) {
+	t.Setenv("VANI_NO_KEYCHAIN", "1")
+
+	fx, raw := loadGoldenFixture(t)
+	policy, evalRules := buildPolicies(fx)
+	fixedNow := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("PersonalDataHygiene", func(t *testing.T) {
+		text := string(raw)
+		emailRE := regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+		if m := emailRE.FindString(text); m != "" {
+			t.Errorf("fixture contains email-like string %q", m)
+		}
+		phoneRE := regexp.MustCompile(`(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]\d{3}[\s.\-]\d{4}`)
+		if m := phoneRE.FindString(text); m != "" {
+			t.Errorf("fixture contains phone-like string %q", m)
+		}
+		ssnRE := regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+		if m := ssnRE.FindString(text); m != "" {
+			t.Errorf("fixture contains SSN-like string %q", m)
+		}
+		lower := strings.ToLower(text)
+		forbiddenFields := []string{
+			`"email"`, `"phone"`, `"ssn"`, `"passport"`, `"home_address"`,
+			`"street_address"`, `"full_name"`, `"first_name"`, `"last_name"`,
+			`"applicant_name"`, `"candidate_name"`, `"date_of_birth"`,
+			`"work_authorization_status"`, `"visa_status"`,
+		}
+		for _, field := range forbiddenFields {
+			if strings.Contains(lower, field) {
+				t.Errorf("fixture contains forbidden personal field %s", field)
+			}
+		}
+	})
+
+	t.Run("Tier0ExclusionsAndPrecedence", func(t *testing.T) {
+		var liveRecs []ledger.Record
+		wantDropKeys := map[posting.Key]bool{}
+		wantUnreadKeys := map[posting.Key]bool{}
+		checkedTitleUnless := 0
+		checkedStaffTitleGuard := 0
+		checkedStaffEmptyDescGuard := 0
+		checkedPrecedence := 0
+
+		for _, g := range fx.Postings {
+			p := g.toPosting(fixedNow)
+			liveRecs = append(liveRecs, ledger.Record{Key: g.Key, Status: posting.Live, Posting: p})
+
+			why, excluded := fx.Exclude.Match(p)
+			if excluded != g.ExpectedExcludeMatch {
+				t.Errorf("%s: Exclude.Match = (%q, %v), want %v", g.Key, why, excluded, g.ExpectedExcludeMatch)
+			}
+			if excluded {
+				wantDropKeys[g.Key] = true
+			}
+
+			unreadable := fx.Exclude.LocationUnreadable(p)
+			if unreadable != g.ExpectedLocationUnreadable {
+				t.Errorf("%s: LocationUnreadable = %v, want %v (location=%q, remote=%v)", g.Key, unreadable, g.ExpectedLocationUnreadable, p.Location, p.Remote)
+			}
+			if unreadable && !excluded {
+				wantUnreadKeys[g.Key] = true
+			}
+
+			ans, reason, dropped := policy.EvaluatePosting(p)
+			wantPreDrop := g.ExpectedExcludeMatch || g.ExpectedTitleDrop
+			if dropped != wantPreDrop {
+				t.Errorf("%s: EvaluatePosting dropped=%v (backend=%q, reason=%q), want %v", g.Key, dropped, ans.Backend, reason, wantPreDrop)
+			}
+			if g.ExpectedExcludeMatch && ans.Backend != pipeline.ExcludeBackend {
+				t.Errorf("%s: EvaluatePosting backend=%q, want %q", g.Key, ans.Backend, pipeline.ExcludeBackend)
+			}
+			if g.ExpectedTitleDrop && ans.Backend != pipeline.TitleBackend {
+				t.Errorf("%s: EvaluatePosting backend=%q, want %q", g.Key, ans.Backend, pipeline.TitleBackend)
+			}
+
+			if g.CheckTitleUnless {
+				checkedTitleUnless++
+				if excluded || dropped {
+					t.Errorf("%s: title_unless boundary posting was wrongly dropped (excluded=%v, dropped=%v)", g.Key, excluded, dropped)
+				}
+			}
+			if g.CheckStaffTitleDescGuard {
+				checkedStaffTitleGuard++
+				if dropped {
+					t.Errorf("%s: staff_plus title description guard failed to abstain (reason=%q)", g.Key, reason)
+				}
+			}
+			if g.CheckStaffEmptyDescGuard {
+				checkedStaffEmptyDescGuard++
+				if dropped {
+					t.Errorf("%s: staff_plus empty description guard failed to abstain (reason=%q)", g.Key, reason)
+				}
+			}
+			if g.CheckExcludeOverTitlePrecedence {
+				checkedPrecedence++
+				if len(fx.TitleSignals.Reads(p.Title)) == 0 {
+					t.Errorf("%s: precedence fixture does not trigger TitleSignals.Reads", g.Key)
+				}
+				if !dropped || ans.Backend != pipeline.ExcludeBackend {
+					t.Errorf("%s: Exclude did not take precedence over ReadTitle (dropped=%v, backend=%q)", g.Key, dropped, ans.Backend)
+				}
+			}
+		}
+
+		if checkedTitleUnless == 0 || checkedStaffTitleGuard == 0 || checkedStaffEmptyDescGuard == 0 || checkedPrecedence == 0 {
+			t.Fatalf("missing boundary coverage: title_unless=%d staff_desc=%d staff_empty=%d precedence=%d",
+				checkedTitleUnless, checkedStaffTitleGuard, checkedStaffEmptyDescGuard, checkedPrecedence)
+		}
+
+		ch := pipeline.ExclusionChanges(liveRecs, policy, nil)
+		if len(ch.Drop) != len(wantDropKeys) || len(ch.Reasons) != len(ch.Drop) {
+			t.Fatalf("ExclusionChanges dropped %d (reasons %d), want %d", len(ch.Drop), len(ch.Reasons), len(wantDropKeys))
+		}
+		for _, r := range ch.Drop {
+			if !wantDropKeys[r.Key] {
+				t.Errorf("ExclusionChanges unexpectedly dropped %s", r.Key)
+			}
+		}
+		if len(ch.Unread) != len(wantUnreadKeys) {
+			t.Fatalf("ExclusionChanges unread %d, want %d", len(ch.Unread), len(wantUnreadKeys))
+		}
+		for _, r := range ch.Unread {
+			if !wantUnreadKeys[r.Key] {
+				t.Errorf("ExclusionChanges unexpectedly marked %s unread", r.Key)
+			}
+		}
+		if len(ch.Reopen) != 0 {
+			t.Errorf("ExclusionChanges reopen = %d, want 0 for live records", len(ch.Reopen))
+		}
+	})
+
+	// Replay every posting through pipeline.Runner with a deterministic stub Triager.
+	l, err := ledger.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("ledger.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+
+	stub := &stubTriager{
+		backend: fx.PrimaryBackend,
+		byKey:   make(map[posting.Key]decide.Answer, len(fx.Postings)),
+		calls:   make(map[posting.Key]int, len(fx.Postings)),
+	}
+	ctx := context.Background()
+	for _, g := range fx.Postings {
+		p := g.toPosting(fixedNow)
+		if len(g.Primary) > 0 {
+			stub.byKey[g.Key] = decide.Answer{
+				Backend: fx.PrimaryBackend,
+				Slots:   g.Primary,
+				Shadow:  g.Shadow,
+			}
+		}
+		ev := ledger.Event{
+			V:       ledger.SchemaVersion,
+			At:      fixedNow,
+			SeenAt:  fixedNow,
+			Key:     g.Key,
+			Status:  posting.Live,
+			Posting: &p,
+			Reason:  "synthetic fixture ingest",
+		}
+		if err := l.Append(ctx, ev); err != nil {
+			t.Fatalf("ledger.Append(%s): %v", g.Key, err)
+		}
+	}
+
+	runner := &pipeline.Runner{
+		Ledger:      l,
+		Triager:     stub,
+		Policy:      policy,
+		Now:         func() time.Time { return fixedNow },
+		SkipScoring: true,
+		SkipExplain: true,
+	}
+	for _, g := range fx.Postings {
+		if err := runner.Advance(ctx, g.Key); err != nil {
+			t.Fatalf("runner.Advance(%s): %v", g.Key, err)
+		}
+	}
+
+	recs := l.All()
+	recByKey := make(map[posting.Key]ledger.Record, len(recs))
+	for _, r := range recs {
+		recByKey[r.Key] = r
+	}
+
+	var members []eval.RecallMember
+	auditLabels := make(map[posting.Key]eval.Entry, len(fx.Postings))
+
+	t.Run("RunnerReplayAndDropRecall", func(t *testing.T) {
+		checkedStaffModelGuard := 0
+		for _, g := range fx.Postings {
+			rec, ok := recByKey[g.Key]
+			if !ok {
+				t.Fatalf("missing ledger record for %s", g.Key)
+			}
+			isDropped := rec.Status == posting.Dropped
+			class := eval.DropClass(rec, evalRules)
+			cell := eval.AuditCell(eval.AuditCandidate{
+				Key:     rec.Key,
+				Dropped: isDropped,
+				Class:   class,
+			})
+			if cell != g.ExpectedCell {
+				t.Errorf("%s: AuditCell = %q (status=%s, class=%q, ann=%v), want %q",
+					g.Key, cell, rec.Status, class, rec.Annotations, g.ExpectedCell)
+			}
+			if g.ExpectedStatus == posting.Unsure && rec.Annotations[ledger.AnnTriageUnsure] == "" {
+				t.Errorf("%s: expected unsure annotation on %s, got annotations=%v", g.Key, rec.Key, rec.Annotations)
+			}
+			if (g.ExpectedExcludeMatch || g.ExpectedTitleDrop) && stub.calls[g.Key] != 0 {
+				t.Errorf("%s: Tier 0 dropped posting unexpectedly called Triager (%d times)", g.Key, stub.calls[g.Key])
+			}
+			if g.CheckStaffModelDescGuard {
+				checkedStaffModelGuard++
+				if isDropped {
+					t.Errorf("%s: staff_plus model description guard failed; posting was dropped", g.Key)
+				}
+				if got := rec.Annotations[ledger.AnnTriagePrefix+"seniority"]; got != "staff_plus" {
+					t.Errorf("%s: stored seniority annotation = %q, want staff_plus (Rule 7 must not mutate stored reading)", g.Key, got)
+				}
+			}
+			if (g.WouldApply == "yes" || g.WouldApply == "maybe") && isDropped {
+				t.Errorf("%s: false drop on wanted baseline posting (would_apply=%q, cell=%q)", g.Key, g.WouldApply, cell)
+			}
+
+			members = append(members, eval.RecallMember{Key: g.Key, Cell: cell})
+			src := cell
+			if cell == eval.CellKept {
+				src = "decile:10"
+			}
+			auditLabels[g.Key] = eval.Entry{
+				V:       eval.SchemaVersion,
+				Key:     g.Key,
+				Labels:  map[string]string{eval.WouldApply: g.WouldApply},
+				Source:  src,
+				PSelect: 0.25,
+			}
+		}
+		if checkedStaffModelGuard == 0 {
+			t.Fatal("fixture missing check_staff_model_desc_guard case")
+		}
+
+		dr := eval.BuildDropRecall(auditLabels, members)
+		if dr.Status != eval.RecallEstimated {
+			t.Fatalf("BuildDropRecall status = %q (%s), want %q", dr.Status, dr.Reason, eval.RecallEstimated)
+		}
+		if dr.Missed == nil || dr.MissedYes == nil {
+			t.Fatalf("BuildDropRecall missed shares nil: missed=%v missedYes=%v", dr.Missed, dr.MissedYes)
+		}
+		if dr.Missed.Observed != 0 || dr.MissedYes.Observed != 0 {
+			t.Errorf("observed false-drop share = (wanted=%v, yes=%v), want (0, 0)", dr.Missed.Observed, dr.MissedYes.Observed)
+		}
+		if dr.Moved != 0 || dr.OutOfPool != 0 || dr.Manual != 0 || dr.NotAudit != 0 {
+			t.Errorf("unexpected excluded labels: moved=%d outOfPool=%d manual=%d notAudit=%d",
+				dr.Moved, dr.OutOfPool, dr.Manual, dr.NotAudit)
+		}
+
+		dropClassCount := 0
+		for _, c := range dr.Cells {
+			if !strings.HasPrefix(c.Cell, eval.DroppedPrefix) {
+				continue
+			}
+			dropClassCount++
+			if c.Judged < eval.MinRecallCellJudged {
+				t.Errorf("drop class %s has %d judged, want >= %d", c.Cell, c.Judged, eval.MinRecallCellJudged)
+			}
+			if c.Wanted.K != 0 || c.Yes.K != 0 {
+				t.Errorf("drop class %s has false drops: wanted=%d yes=%d", c.Cell, c.Wanted.K, c.Yes.K)
+			}
+			wantUB := 1 - math.Pow(0.05, 1/float64(c.Judged))
+			if math.Abs(c.UpperBound-wantUB) > 1e-12 {
+				t.Errorf("drop class %s UpperBound = %.15f, want %.15f (n=%d)", c.Cell, c.UpperBound, wantUB, c.Judged)
+			}
+		}
+		if dropClassCount < 10 {
+			t.Errorf("covered %d drop classes, want at least 10", dropClassCount)
+		}
+
+		if again := eval.BuildDropRecall(auditLabels, members); !reflect.DeepEqual(dr, again) {
+			t.Error("BuildDropRecall is not deterministic across repeated calls")
+		}
+
+		// Verify BuildDropRecall returns RecallInsufficient on an under-labeled subset.
+		underLabeled := make(map[posting.Key]eval.Entry, len(auditLabels))
+		droppedFromTitleRoleFit := 0
+		for k, e := range auditLabels {
+			if e.Source == "dropped:title:role_fit" {
+				droppedFromTitleRoleFit++
+				if droppedFromTitleRoleFit > 1 {
+					continue
+				}
+			}
+			underLabeled[k] = e
+		}
+		insuff := eval.BuildDropRecall(underLabeled, members)
+		if insuff.Status != eval.RecallInsufficient {
+			t.Fatalf("under-labeled BuildDropRecall status = %q, want %q", insuff.Status, eval.RecallInsufficient)
+		}
+		if !strings.Contains(insuff.Reason, "dropped:title:role_fit") {
+			t.Errorf("under-labeled reason %q should name dropped:title:role_fit", insuff.Reason)
+		}
+	})
+
+	t.Run("HeldOutPromotionAndRegression", func(t *testing.T) {
+		sp, err := eval.LookupSplit(heldOutSplitName)
+		if err != nil {
+			t.Fatalf("LookupSplit(%q): %v", heldOutSplitName, err)
+		}
+		dir := t.TempDir()
+		store, err := eval.NewStore(filepath.Join(dir, "labels"), filepath.Join(dir, "text"))
+		if err != nil {
+			t.Fatalf("eval.NewStore: %v", err)
+		}
+		store.Now = func() time.Time { return fixedNow }
+
+		triageByKey := make(map[posting.Key]map[string]string, len(fx.Postings))
+		for _, g := range fx.Postings {
+			if len(g.TriageLabels) == 0 {
+				continue
+			}
+			triageByKey[g.Key] = g.TriageLabels
+			entry := eval.Entry{
+				V:          eval.SchemaVersion,
+				Key:        g.Key,
+				Labels:     g.TriageLabels,
+				TextSHA256: eval.HashText(g.Description),
+				LabeledAt:  fixedNow,
+			}
+			if err := store.Put(entry); err != nil {
+				t.Fatalf("store.Put(%s): %v", g.Key, err)
+			}
+		}
+
+		names := eval.Names{OpenRouter: fx.PrimaryBackend}
+		_, heldOut, err := eval.BuildHeldOut(recs, store, names, sp)
+		if err != nil {
+			t.Fatalf("BuildHeldOut baseline: %v", err)
+		}
+		if heldOut.Ranked < eval.MinPromotionLabels {
+			t.Fatalf("heldOut.Ranked = %d, want >= %d", heldOut.Ranked, eval.MinPromotionLabels)
+		}
+		if len(heldOut.HeldOut) != sp.Size {
+			t.Fatalf("len(heldOut.HeldOut) = %d, want %d", len(heldOut.HeldOut), sp.Size)
+		}
+
+		findRoleFitPromo := func(ps []eval.Promotion) (eval.Promotion, bool) {
+			for _, p := range ps {
+				if p.Slot == "role_fit" && p.Shadow == fx.ShadowBackend && p.Primary == fx.PrimaryBackend {
+					return p, true
+				}
+			}
+			return eval.Promotion{}, false
+		}
+
+		basePromo, ok := findRoleFitPromo(heldOut.Promotions)
+		if !ok {
+			t.Fatalf("baseline held-out promotions missing role_fit (%s vs %s): %+v",
+				fx.ShadowBackend, fx.PrimaryBackend, heldOut.Promotions)
+		}
+		if verdict := heldOut.Verdict(basePromo); verdict != "promotable" {
+			t.Fatalf("baseline held-out role_fit verdict = %q (asked=%d paired=%d primaryOnly=%d shadowOnly=%d), want promotable",
+				verdict, basePromo.Asked, basePromo.Paired, basePromo.PrimaryOnly, basePromo.ShadowOnly)
+		}
+
+		// Plant a shadow regression: make the shadow predict the wrong role_fit
+		// option on every held-out posting while keeping the primary intact.
+		regressedRecs := make([]ledger.Record, len(recs))
+		heldSet := make(map[posting.Key]bool, len(heldOut.HeldOut))
+		for _, k := range heldOut.HeldOut {
+			heldSet[k] = true
+		}
+		pre := ledger.AnnTriagePrefix + "role_fit"
+		for i, r := range recs {
+			cp := r
+			cp.Annotations = make(map[string]string, len(r.Annotations))
+			for k, v := range r.Annotations {
+				cp.Annotations[k] = v
+			}
+			if heldSet[r.Key] {
+				if labels, has := triageByKey[r.Key]; has {
+					wrong := "mismatch_domain"
+					if labels["role_fit"] == "mismatch_domain" {
+						wrong = "strong_fit"
+					}
+					cp.Annotations[pre+ledger.AnnTriageSuffixShadow] = wrong
+					cp.Annotations[pre+ledger.AnnTriageSuffixShadowReading] = string(decide.Answered)
+					cp.Annotations[pre+ledger.AnnTriageSuffixShadowBackend] = fx.ShadowBackend
+				}
+			}
+			regressedRecs[i] = cp
+		}
+
+		_, regHeldOut, err := eval.BuildHeldOut(regressedRecs, store, names, sp)
+		if err != nil {
+			t.Fatalf("BuildHeldOut regressed: %v", err)
+		}
+		regPromo, ok := findRoleFitPromo(regHeldOut.Promotions)
+		if !ok {
+			t.Fatalf("regressed held-out promotions missing role_fit: %+v", regHeldOut.Promotions)
+		}
+		if verdict := regHeldOut.Verdict(regPromo); !strings.HasPrefix(verdict, "not promotable") {
+			t.Fatalf("planted shadow regression verdict = %q (primaryOnly=%d shadowOnly=%d), want not promotable",
+				verdict, regPromo.PrimaryOnly, regPromo.ShadowOnly)
+		}
+	})
+}

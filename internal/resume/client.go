@@ -3,6 +3,7 @@ package resume
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,7 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -311,11 +312,12 @@ func (c *Client) handshakeLocked(ctx context.Context) (string, error) {
 // hashTools hashes sorted tool names with their canonicalised input schemas.
 // Descriptions are excluded: wording changes are not interface changes.
 func hashTools(res json.RawMessage) (string, error) {
+	type toolEntry struct {
+		Name        string          `json:"name"`
+		InputSchema json.RawMessage `json:"inputSchema"`
+	}
 	var out struct {
-		Tools []struct {
-			Name        string          `json:"name"`
-			InputSchema json.RawMessage `json:"inputSchema"`
-		} `json:"tools"`
+		Tools []toolEntry `json:"tools"`
 	}
 	if len(res) > maxToolListBytes {
 		return "", fmt.Errorf("%w: tools/list too large", ErrMalformed)
@@ -323,7 +325,7 @@ func hashTools(res json.RawMessage) (string, error) {
 	if err := json.Unmarshal(res, &out); err != nil || len(out.Tools) == 0 {
 		return "", fmt.Errorf("%w: tools/list", ErrMalformed)
 	}
-	sort.Slice(out.Tools, func(i, j int) bool { return out.Tools[i].Name < out.Tools[j].Name })
+	slices.SortFunc(out.Tools, func(a, b toolEntry) int { return cmp.Compare(a.Name, b.Name) })
 	h := sha256.New()
 	for _, t := range out.Tools {
 		var schema any

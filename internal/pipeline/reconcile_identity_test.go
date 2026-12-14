@@ -352,6 +352,19 @@ func TestIdentityURL(t *testing.T) {
 		"https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin/Software-Engineer_JR123":     "https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Software-Engineer_JR123",
 		"https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin-78701/Software-Engineer":     "https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin-78701/Software-Engineer",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/apply":                                      "",
+		// Bare numeric tokens in Workday title slugs (years, 3-digit numbers) are not standalone posting IDs.
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-Intern-2026":       "",
+		"https://acme.wd5.myworkdayjobs.com/en-GB/External/job/London-UK/Software-Engineer-Intern-2026":       "",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Support-Engineer-365/apply":          "",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-US-2026":           "",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-Intern-2026_JR123": "https://acme.wd5.myworkdayjobs.com/External/job/Software-Engineer-Intern-2026_JR123",
+		// Region-suffixed intermediate requisition IDs stay distinct; a 6-digit postal segment (IN-560001) still reads as an ID (FOLLOWUPS, safe direction).
+		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-US/Senior-Engineer-2026":             "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-US/Senior-Engineer-2026",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026":             "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001":     "https://acme.wd5.myworkdayjobs.com/careers/job/IN-560001/Senior-Engineer_JR-1001",
+		"https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Engineer_JR-1001":                 "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001-US":  "https://acme.wd5.myworkdayjobs.com/careers/job/IN-560001/Senior-Engineer_JR-1001-US",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Forward-Deployed_R_00049483": "https://acme.wd5.myworkdayjobs.com/careers/job/Forward-Deployed_R_00049483",
 		// Structured short alphanumeric posting IDs (< 3 digits).
 		"https://apply.workable.com/acme/j/A7BCDEFAFE":                   "https://apply.workable.com/acme/j/A7BCDEFAFE",
 		"https://apply.workable.com/acme/j/AB12CD":                       "https://apply.workable.com/acme/j/AB12CD",
@@ -937,5 +950,312 @@ func TestWeakKeyEmployerURLTwinRespectsJobBoardPrecedence(t *testing.T) {
 		}
 		wantLive(t, l, jb.Key)
 		wantDuplicate(t, l, li.Key, jb.Key)
+	})
+}
+
+// TestMarkWeakTwinsProtectsMarkedRecord verifies that markWeakTwins delegates
+// to survivorPolicy.blocksExactDemotion so a user-protected non-terminal
+// weak-keyed posting (e.g. a marked scraped careers page) is left untouched
+// when the company's ATS posting arrives, while an unprotected weak twin is
+// still demoted.
+func TestMarkWeakTwinsProtectsMarkedRecord(t *testing.T) {
+	ctx := t.Context()
+	t0 := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+	atsBoard := sources.Board{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"}
+	pageBoard := sources.Board{ATS: posting.Page, Token: "careers-acme-com", Company: "Acme"}
+	const sharedURL = "https://careers.acme.com/jobs/12345"
+
+	l := openLedger(t)
+	markedPG := posting.Posting{
+		Key: posting.Key("pg:careers-acme-com:marked"), ATS: posting.Page,
+		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
+		URL: sharedURL, SourceHost: "careers.acme.com", Description: "d",
+	}
+	unmarkedPG := posting.Posting{
+		Key: posting.Key("pg:careers-acme-com:unmarked"), ATS: posting.Page,
+		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
+		URL: sharedURL, SourceHost: "careers.acme.com", Description: "d",
+	}
+	if _, err := NewReconciler(l).Reconcile(ctx, pageBoard, []posting.Posting{markedPG, unmarkedPG}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	rc := NewReconciler(l)
+	rc.Protect(func(k posting.Key) bool { return k == markedPG.Key })
+	gh := posting.Posting{
+		Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
+		URL: sharedURL, Description: "d",
+	}
+	s, err := rc.Reconcile(ctx, atsBoard, []posting.Posting{gh}, t0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.New != 1 || s.Duplicate != 1 {
+		t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+	}
+	wantLive(t, l, gh.Key)
+	wantLive(t, l, markedPG.Key)
+	wantDuplicate(t, l, unmarkedPG.Key, gh.Key)
+}
+
+// Ported from #471.
+// An arriving employer-tier ATS posting folds all open, non-terminal,
+// unprotected job-board records sharing its identityURL (including legacy
+// already-split twins), unless a competing open employer-tier or
+// survivor-retaining record also claims that URL.
+func TestMarkURLTwinsFoldsMultipleJobBoardClaims(t *testing.T) {
+	const sharedURL = "https://boards.greenhouse.io/acme/jobs/555"
+
+	seedLive := func(t *testing.T, l ledger.Ledger, p posting.Posting, status posting.Status) {
+		t.Helper()
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0, SeenAt: t0, Key: p.Key, Status: status, Posting: &p,
+			Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "seed",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dcJob := func(t *testing.T, id string) posting.Posting {
+		t.Helper()
+		k, err := posting.DiceKey("dice", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{
+			Key: k, ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer", Location: "Remote",
+			URL: "https://www.dice.com/job-detail/" + id, ApplyURL: sharedURL, Description: "d",
+		}
+	}
+
+	t.Run("legacy split job-board twins folded by arriving employer posting", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		seedLive(t, l, d1, posting.Live)
+		seedLive(t, l, d2, posting.Live)
+
+		// Existing duplicate child of d2 should be reparented directly onto gh:acme:555.
+		childKey := boardKey(t, "hm", "h1")
+		child := posting.Posting{Key: childKey, ATS: posting.Himalayas, Company: "Acme", Title: "Staff Engineer", Location: "Remote", URL: "https://himalayas.example/h1", ApplyURL: sharedURL, Description: "d"}
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: childKey, Status: posting.Duplicate, Posting: &child,
+			Annotations: map[string]string{DescHashKey: child.DescriptionHash(), DuplicateOfKey: string(d2.Key)},
+			Reason:      "duplicate of " + string(d2.Key) + " (same url)",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 2 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=2", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantDuplicate(t, l, d1.Key, emp.Key)
+		wantDuplicate(t, l, d2.Key, emp.Key)
+		wantDuplicate(t, l, childKey, emp.Key)
+	})
+
+	t.Run("competing open employer-tier record blocks demotion", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		lv := lvJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		seedLive(t, l, d1, posting.Live)
+		seedLive(t, l, d2, posting.Live)
+		seedLive(t, l, lv, posting.Live)
+
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, emp.Key, lv.Key, d1.Key, d2.Key)
+	})
+
+	t.Run("protected job-board record blocks demotion", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		seedLive(t, l, d1, posting.Live)
+		seedLive(t, l, d2, posting.Live)
+
+		rc := NewReconciler(l)
+		rc.Protect(func(k posting.Key) bool { return k == d1.Key })
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, emp.Key, d1.Key, d2.Key)
+	})
+
+	t.Run("worked-on Digested job-board record blocks demotion", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		seedLive(t, l, d1, posting.Digested)
+		seedLive(t, l, d2, posting.Live)
+
+		rc := NewReconciler(l)
+		rc.WorkedOn(func(copyKey, _ posting.Key) bool { return copyKey == d1.Key })
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, emp.Key, d2.Key)
+		wantStatus(t, l, d1.Key, posting.Digested)
+	})
+
+	t.Run("unworked Digested job-board record stays Digested while Live twin is demoted", func(t *testing.T) {
+		l := openLedger(t)
+		d1 := dcJob(t, "101")
+		d2 := dcJob(t, "102")
+		seedLive(t, l, d1, posting.Digested)
+		seedLive(t, l, d2, posting.Live)
+
+		emp := ghJob(t, "555", "Staff Engineer", "Remote", sharedURL)
+		s := reconcileOne(t, l, board, t0.Add(time.Hour), emp)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, emp.Key)
+		wantStatus(t, l, d1.Key, posting.Digested)
+		wantDuplicate(t, l, d2.Key, emp.Key)
+	})
+
+	t.Run("peer-to-peer urlTwin stays strict when two employer records share URL", func(t *testing.T) {
+		l := openLedger(t)
+		g1 := ghJob(t, "1", "Staff Engineer", "Remote", sharedURL)
+		g2 := ghJob(t, "2", "Staff Engineer", "Remote", sharedURL)
+		seedLive(t, l, g1, posting.Live)
+		seedLive(t, l, g2, posting.Live)
+
+		lv := lvJob(t, "555", "Platform Lead", "Berlin", sharedURL)
+		s := reconcileOne(t, l, lvBoard, t0.Add(time.Hour), lv)
+		if s.New != 1 || s.Duplicate != 0 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, g1.Key, g2.Key, lv.Key)
+	})
+}
+
+func TestWorkdayStrictIDsAndRequisitionConflictGuard(t *testing.T) {
+	wdBoardExt := sources.Board{ATS: posting.Workday, Token: "acme/external", Company: "Acme", Host: "acme.wd5.myworkdayjobs.com"}
+	wdBoardCareers := sources.Board{ATS: posting.Workday, Token: "acme/careers", Company: "Acme", Host: "acme.wd5.myworkdayjobs.com"}
+
+	t.Run("cross-country year-suffixed title slugs stay separate Live records", func(t *testing.T) {
+		l := openLedger(t)
+		us := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-US-101"), ATS: posting.Workday,
+			Company: "Acme", Title: "Software Engineer Intern 2026", Location: "Austin, TX",
+			URL: "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-Intern-2026", Description: "d",
+		}
+		uk := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-UK-202"), ATS: posting.Workday,
+			Company: "Acme", Title: "Software Engineer Intern 2026", Location: "London, UK",
+			URL: "https://acme.wd5.myworkdayjobs.com/en-GB/External/job/London-UK/Software-Engineer-Intern-2026", Description: "d",
+		}
+		reconcileOne(t, l, wdBoardExt, t0, us)
+		s := reconcileOne(t, l, wdBoardExt, t0.Add(time.Hour), us, uk)
+		if s.Duplicate != 0 || s.New != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, us.Key, uk.Key)
+	})
+
+	t.Run("region-suffixed intermediate requisition IDs stay separate Live records", func(t *testing.T) {
+		l := openLedger(t)
+		us := posting.Posting{
+			Key: posting.Key("wd:acme:careers:JR-1001-US"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer 2026", Location: "Austin, TX",
+			URL: "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-US/Senior-Engineer-2026", Description: "d",
+		}
+		uk := posting.Posting{
+			Key: posting.Key("wd:acme:careers:JR-1001-UK"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer 2026", Location: "London, UK",
+			URL: "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026", Description: "d",
+		}
+		reconcileOne(t, l, wdBoardCareers, t0, us)
+		s := reconcileOne(t, l, wdBoardCareers, t0.Add(time.Hour), us, uk)
+		if s.Duplicate != 0 || s.New != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, us.Key, uk.Key)
+	})
+
+	t.Run("disjoint requisition IDs block URL folding in urlTwin and markURLTwins", func(t *testing.T) {
+		l := openLedger(t)
+		shared := "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-TX/Senior-Engineer_JR-1001"
+		us := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-US-101"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer", Location: "Austin, TX",
+			URL: shared, Description: "d",
+		}
+		uk := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-UK-202"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer", Location: "London, UK",
+			URL: shared, Description: "d",
+		}
+		reconcileOne(t, l, wdBoardExt, t0, us)
+		s := reconcileOne(t, l, wdBoardExt, t0.Add(time.Hour), us, uk)
+		if s.Duplicate != 0 || s.New != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, us.Key, uk.Key)
+
+		// Also verify markURLTwins does not demote a job-board record carrying a disjoint req_id.
+		l2 := openLedger(t)
+		dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+		jb := posting.Posting{
+			Key: boardKey(t, "dc", "1"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Engineer", Location: "London, UK",
+			URL: "https://dice.example/1?req_id=JR-UK-202", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l2, dcBoard, t0, jb)
+		s2 := reconcileOne(t, l2, wdBoardExt, t0.Add(time.Hour), us)
+		if s2.Duplicate != 0 || s2.New != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s2)
+		}
+		wantLive(t, l2, jb.Key, us.Key)
+	})
+
+	// markURLTwins demotes every job-board copy of an employer link (#471);
+	// one naming another requisition is not a copy and stays Live.
+	t.Run("multi-claim markURLTwins skips only the job-board record with a disjoint requisition", func(t *testing.T) {
+		l := openLedger(t)
+		shared := "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-TX/Senior-Engineer_JR-1001"
+		dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+		other := posting.Posting{
+			Key: boardKey(t, "dc", "1"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Engineer", Location: "London, UK",
+			URL: "https://dice.example/1?req_id=JR-UK-202", ApplyURL: shared, Description: "d",
+		}
+		cp := posting.Posting{
+			Key: boardKey(t, "dc", "2"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Engineer", Location: "Austin, TX",
+			URL: "https://dice.example/2", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l, dcBoard, t0, other, cp)
+		us := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-US-101"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer", Location: "Austin, TX",
+			URL: shared, Description: "d",
+		}
+		s := reconcileOne(t, l, wdBoardExt, t0.Add(time.Hour), us)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, us.Key, other.Key)
+		wantDuplicate(t, l, cp.Key, us.Key)
 	})
 }

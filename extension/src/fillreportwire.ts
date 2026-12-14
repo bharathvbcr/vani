@@ -221,8 +221,8 @@ function row(x: unknown): FillReportRow | null {
     label: cleanText(label, MAX_LABEL), name: cleanIdent(name), automationId: cleanIdent(automationId), autocomplete: cleanIdent(autocomplete),
     required: x.required, options,
   };
-  // A withheld label stays withheld: a self-ID or secret field's question is never kept.
-  if (cls !== "standard" && out.label !== "") return null;
+  // A withheld row stays withheld: a self-ID or secret field's text and attributes are never kept.
+  if (cls !== "standard" && (out.label !== "" || out.name !== "" || out.automationId !== "" || out.autocomplete !== "")) return null;
   if (x.via !== undefined) { const v = oneOf(VIAS, x.via); if (v === null) return null; out.via = v; }
   if (x.band !== undefined) { const v = oneOf(BANDS, x.band); if (v === null) return null; out.band = v; }
   // A detail this reader does not know (a newer build's) costs the row its detail, not the row or the report.

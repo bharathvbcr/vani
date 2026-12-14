@@ -136,8 +136,9 @@ func (s *Store) labelsPath() string { return filepath.Join(s.labelDir, LabelsFil
 
 // slotOptions maps each triage slot to its legal option values.
 func slotOptions() map[string]map[string]bool {
-	out := make(map[string]map[string]bool, len(jdtriage.Slots))
-	for _, sl := range jdtriage.Slots {
+	all := jdtriage.AllSlots()
+	out := make(map[string]map[string]bool, len(all))
+	for _, sl := range all {
 		m := make(map[string]bool, len(sl.Options))
 		for _, o := range sl.Options {
 			m[o.Value] = true

@@ -10,7 +10,9 @@ final class AuditModelTests: XCTestCase {
     private struct Fake {
         var vani: URL
         var log: URL
+        var impressionsIn: URL
         var calls: [String] { ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+        var impressionLines: [String] { ((try? String(contentsOf: impressionsIn, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
     }
 
     /// `answerStatus` 1 makes every answer fail with vani's {"error"} reply;
@@ -19,7 +21,7 @@ final class AuditModelTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vani-audit-model-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        let log = dir.appendingPathComponent("calls.log"), url = dir.appendingPathComponent("vani")
+        let log = dir.appendingPathComponent("calls.log"), impressionsIn = dir.appendingPathComponent("impressions.in"), url = dir.appendingPathComponent("vani")
         let answerReply = answerStatus == 0
             ? #"{"key":"k","verdict":"yes","stratum":"decile:1","p_select":0.5}"# : #"{"error":"refused"}"#
         let drawReply = drawStatus == 0
@@ -31,14 +33,14 @@ final class AuditModelTests: XCTestCase {
         case "$*" in
         "audit answer"*) echo '\(answerReply)'; exit \(answerStatus) ;;
         "audit --json"*) echo '\(drawReply)'; exit \(drawStatus) ;;
-        "impressions log"*) cat >/dev/null; echo '{"logged":1}'; exit 0 ;;
+        "impressions log"*) cat >> '\(impressionsIn.path)'; printf '\\n' >> '\(impressionsIn.path)'; echo '{"logged":1}'; exit 0 ;;
         "jobs show"*) k="${4}"; echo "{\\"key\\":\\"$k\\",\\"company\\":\\"Co\\",\\"title\\":\\"Title $k\\",\\"status\\":\\"live\\"}"; exit 0 ;;
         esac
         exit 2
         """
         try Data(script.utf8).write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
-        return Fake(vani: url, log: log)
+        return Fake(vani: url, log: log, impressionsIn: impressionsIn)
     }
 
     /// A defaults suite of its own, so no test reads a quota another stored.
@@ -195,6 +197,14 @@ final class AuditModelTests: XCTestCase {
         XCTAssertEqual(f.calls, ["audit --json --blind --soft-overlays", "jobs show --json gh:a:1",
                                  "impressions log --json --surface audit --slate 2026-w43 --section decile:1"])
         XCTAssertNil(m.impressionsError)
+        let payload = try XCTUnwrap(f.impressionLines.first)
+        let rows = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])?["rows"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 1)
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row["key"] as? String, "gh:a:1")
+        XCTAssertEqual(row["position"] as? Int, 1)
+        XCTAssertEqual(row["source"] as? String, "decile:1")
+        XCTAssertEqual(try XCTUnwrap(row["p_select"] as? Double), 0.5, accuracy: 1e-12)
     }
 
     func testAnAnswerIsWrittenThenTheNextCardShows() async throws {

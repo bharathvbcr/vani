@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -363,7 +362,7 @@ func (e *env) runsList(args []string) error {
 }
 
 func sortRows(rows []runRow) {
-	sort.SliceStable(rows, func(i, j int) bool { return idNewer(rows[i].ID, rows[j].ID) })
+	slices.SortStableFunc(rows, func(a, b runRow) int { return compareIDNewer(a.ID, b.ID) })
 }
 
 // runShowJSON is `runs show --json`: the whole record, as written.

@@ -68,7 +68,13 @@ class FakeSubmitButton {
   click(): void { this.onClick(); }
 }
 
-function attachNonWorkdayContainer(input: FakeFileInput, hasPreview: boolean) {
+function attachNonWorkdayContainer(
+  input: FakeFileInput,
+  preview: boolean | Array<{ text: string; attrs?: Record<string, string> }>,
+) {
+  const previewSpecs = typeof preview === "boolean"
+    ? (preview ? [{ text: "Attached_File.pdf" }] : [])
+    : preview;
   const container: any = {
     nodeType: 1,
     localName: "div",
@@ -81,9 +87,28 @@ function attachNonWorkdayContainer(input: FakeFileInput, hasPreview: boolean) {
     matches: () => false,
     getClientRects: () => [{}],
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
-    querySelectorAll(sel: string) { return sel === "input[type='file']" ? [input] : []; },
-    querySelector(sel: string) { return hasPreview && sel.includes(".file-name") ? { className: "file-name" } : null; },
+    querySelectorAll(sel: string) {
+      if (sel === "input[type='file']") return [input];
+      if (sel.includes(".file-name")) return previewNodes;
+      return [];
+    },
+    querySelector(sel: string) {
+      if (sel.includes(".file-name")) return previewNodes[0] ?? null;
+      return null;
+    },
   };
+  const previewNodes = previewSpecs.map(spec => {
+    const attrs: Record<string, string> = { class: "file-name", ...(spec.attrs ?? {}) };
+    return {
+      nodeType: 1,
+      localName: "span",
+      ownerDocument: input.ownerDocument,
+      parentElement: container,
+      textContent: spec.text,
+      getAttribute: (k: string) => attrs[k] ?? null,
+      hasAttribute: (k: string) => k in attrs,
+    };
+  });
   input.parentElement = container;
   input.closestFn = (sel: string) => (sel.includes(".file-upload") ? container : null);
   return container;
@@ -374,5 +399,39 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
     const second = await submitPage();
     expect(second.sent).toBe(false);
     expect(second.code).toBe("audit");
+  });
+
+  test("submitThisPage blocks via auditForm, evaluateWrites, and evaluateCoverGate when only a hidden or empty preview exists", async () => {
+    // 1. Audit gate: empty required resume with hidden preview
+    resetUploadedFields();
+    bodyText = "Application form";
+    const hiddenResume = new FakeFileInput(doc, "Resume", "resume", true);
+    attachNonWorkdayContainer(hiddenResume, [{ text: "Resume_Test.pdf", attrs: { hidden: "" } }]);
+    currentElements = [hiddenResume];
+    const auditRes = await submitPage();
+    expect(auditRes.sent).toBe(false);
+    expect(auditRes.code).toBe("audit");
+
+    // 2. Write readback gate: optional resume stamped with data-vani-file and empty placeholder preview
+    resetUploadedFields();
+    bodyText = "Application form";
+    const placeholderResume = new FakeFileInput(doc, "Resume", "resume", false);
+    placeholderResume.setAttribute("data-vani-file", `${RESUME_NAME}\t${PDF.length}`);
+    attachNonWorkdayContainer(placeholderResume, [{ text: "No file chosen" }]);
+    currentElements = [placeholderResume];
+    const readbackRes = await submitPage();
+    expect(readbackRes.sent).toBe(false);
+    expect(readbackRes.code).toBe("readback");
+
+    // 3. Cover gate: required cover letter with tracked upload (passes audit), no data-vani-file (skips readback), and hidden preview
+    resetUploadedFields();
+    bodyText = "Application form";
+    const hiddenCover = new FakeFileInput(doc, "Cover Letter", "cover_letter", true);
+    attachNonWorkdayContainer(hiddenCover, [{ text: COVER_NAME, attrs: { "aria-hidden": "true" } }]);
+    noteVaniAttach(hiddenCover);
+    currentElements = [hiddenCover];
+    const coverRes = await submitPage();
+    expect(coverRes.sent).toBe(false);
+    expect(coverRes.code).toBe("cover");
   });
 });

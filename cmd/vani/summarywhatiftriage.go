@@ -122,7 +122,7 @@ func (c *runSpendCap) Spent() float64 {
 // Tests replace it with an offline decider.
 var openWhatIfTriager = defaultOpenWhatIfTriager
 
-func defaultOpenWhatIfTriager(_ context.Context, cfg config.Config, stateDir string, spend decide.Spend) (decide.Decider, error) {
+func defaultOpenWhatIfTriager(ctx context.Context, cfg config.Config, stateDir string, spend decide.Spend) (decide.Decider, error) {
 	if !cfg.DecisionConfigured() {
 		return nil, errors.New("no decision model is configured (set decide.openrouter_model)")
 	}
@@ -131,16 +131,12 @@ func defaultOpenWhatIfTriager(_ context.Context, cfg config.Config, stateDir str
 	if err != nil {
 		return nil, fmt.Errorf("egress: %w", err)
 	}
-	jc, err := w.decisionJev(jev.Config{
+	jb, err := w.decisionBackend(ctx, jev.Config{
 		Descriptions: jdtriage.Descriptions(),
 		Instructions: triageInstructions(cfg.Decide),
 		Spend:        spend,
 		SpendKey:     openRouterSpendKey,
-	}, "")
-	if err != nil {
-		return nil, err
-	}
-	jb, err := jev.New(jc, d)
+	}, "", d)
 	if err != nil {
 		return nil, err
 	}

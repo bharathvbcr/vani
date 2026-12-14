@@ -541,27 +541,18 @@ const NearDupExcerptBodyShare = 0.50
 
 // NearDupAgencyBodyShare is the minimum fraction of an employer's non-opening
 // body shingles that must appear in an unrelated-company board posting's full
-// text for an agency containment fold to pass.
+// text for an agency match to pass.
 const NearDupAgencyBodyShare = 0.70
 
-// agencyContainment is containment for unrelated-company agency matches: in
-// addition to containment >= NearDupDuplicate, the employer must have a
-// non-opening body and at least NearDupAgencyBodyShare of its body shingles
-// must appear in the board posting's full text so short opening templates
-// cannot hide distinct openings.
-func agencyContainment(board, emp *dupRec) float64 {
-	c := containment(board, emp)
-	if c < NearDupDuplicate {
-		return 0
-	}
+// agencyBodyShareOK reports whether emp has a non-opening body and at least
+// NearDupAgencyBodyShare of its body shingles appear in board's full text so
+// short opening templates cannot hide distinct openings.
+func agencyBodyShareOK(board, emp *dupRec) bool {
 	empBody := emp.bodyShingles()
 	if len(empBody) == 0 {
-		return 0
+		return false
 	}
-	if sortedShareIn(empBody, board.fullText()) < NearDupAgencyBodyShare {
-		return 0
-	}
-	return c
+	return sortedShareIn(empBody, board.fullText()) >= NearDupAgencyBodyShare
 }
 
 // sortedShareIn returns the fraction of sorted unique needles found in sorted
@@ -802,7 +793,7 @@ func normRoleTitle(s string) string {
 		s = modeTail.ReplaceAllString(s+" ", " ")
 	}
 	s = reqID.ReplaceAllString(s, " ")
-	ws := textsim.Words(s, maxLooseTitleBytes)
+	ws := strings.Fields(posting.NormTitle(s))
 	if len(ws) == 0 {
 		return ""
 	}
@@ -1066,8 +1057,9 @@ type agencyPartKey struct {
 }
 
 type agencyPart struct {
-	buckets map[uint64][]int
-	wide    map[uint64]bool
+	buckets   map[uint64][]int
+	ambiguous map[uint64][]int
+	wide      map[uint64]bool
 }
 
 // agencyIndex is a bounded, lazy text-first inverted index of rare 5-word
@@ -1145,13 +1137,30 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 				if part.wide[h] {
 					continue
 				}
+				if abs, ok := part.ambiguous[h]; ok {
+					if len(abs) >= nearDupAgencyMaxBucket {
+						part.wide[h] = true
+						delete(part.ambiguous, h)
+						continue
+					}
+					part.ambiguous[h] = append(abs, j)
+					continue
+				}
 				bs := part.buckets[h]
 				// A shingle shared by more than one distinct employer company in
-				// a (role, country) partition is cross-employer template text and
-				// cannot trigger terminal agency folding, even below the bucket cap.
+				// a (role, country) partition moves to the bounded ambiguous
+				// bucket so employer-identifying evidence can still match it
+				// without allowing staffing-name-only folds.
 				if len(bs) > 0 && (b.company == "" || recs[bs[0]].company != b.company) {
-					part.wide[h] = true
 					delete(part.buckets, h)
+					if len(bs) >= nearDupAgencyMaxBucket {
+						part.wide[h] = true
+						continue
+					}
+					if part.ambiguous == nil {
+						part.ambiguous = map[uint64][]int{}
+					}
+					part.ambiguous[h] = append(bs, j)
 					continue
 				}
 				if len(bs) >= nearDupAgencyMaxBucket {
@@ -1186,7 +1195,7 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // read up to NearDupFullTextMaxBytes of a candidate's text per prefer call, so
 // it asks stop (nil: never) before each call; ok is false when stop ended it,
 // and the caller cuts the comparison as at its own deadline.
-func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec) bool, stop func() bool) (out []dupMatch, ok bool) {
+func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec, bool) bool, stop func() bool) (out []dupMatch, ok bool) {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil, true
 	}
@@ -1214,7 +1223,11 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	if len(fps) == 0 {
 		return nil, true
 	}
-	var hits map[int]int
+	type hitInfo struct {
+		n      int
+		single bool
+	}
+	var hits map[int]hitInfo
 	for _, h := range fps {
 		for _, part := range parts {
 			for _, j := range part.buckets[h] {
@@ -1222,9 +1235,23 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 					continue
 				}
 				if hits == nil {
-					hits = map[int]int{}
+					hits = map[int]hitInfo{}
 				}
-				hits[j]++
+				hi := hits[j]
+				hi.n++
+				hi.single = true
+				hits[j] = hi
+			}
+			for _, j := range part.ambiguous[h] {
+				if j >= i || recs[j].rec.Key == a.rec.Key || skip[j] {
+					continue
+				}
+				if hits == nil {
+					hits = map[int]hitInfo{}
+				}
+				hi := hits[j]
+				hi.n++
+				hits[j] = hi
 			}
 		}
 	}
@@ -1232,10 +1259,11 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		return nil, true
 	}
 	type candHit struct {
-		j, n int
+		j, n   int
+		single bool
 	}
 	list := make([]candHit, 0, len(hits))
-	for j, n := range hits {
+	for j, hi := range hits {
 		// Once per candidate, not per shared shingle.
 		b := recs[j]
 		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
@@ -1244,7 +1272,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		if placeFitOf(pl, b.place()) == placeConflict {
 			continue
 		}
-		list = append(list, candHit{j: j, n: n})
+		list = append(list, candHit{j: j, n: hi.n, single: hi.single})
 	}
 	if len(list) == 0 {
 		return nil, true
@@ -1263,7 +1291,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 			if stop != nil && stop() {
 				return nil, false
 			}
-			if prefer(recs[ch.j]) {
+			if prefer(recs[ch.j], !ch.single) {
 				evidenced = append(evidenced, ch)
 			} else {
 				rest = append(rest, ch)
@@ -1276,7 +1304,7 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	}
 	out = make([]dupMatch, len(list))
 	for k, ch := range list {
-		out[k] = dupMatch{j: ch.j}
+		out[k] = dupMatch{j: ch.j, ambiguous: !ch.single}
 	}
 	return out, true
 }
@@ -1433,16 +1461,20 @@ type atsBoard struct {
 
 // agencyEvidenceCheck lazily evaluates deterministic repost evidence for a
 // job-board posting a against candidate employer postings that already passed
-// the text, role, and place gates. Terminal agency folding is allowed only
-// when at least one positive signal holds:
+// the text, role, body-share, and place gates. Terminal agency folding is
+// allowed only when positive evidence holds:
 //
-//  1. a's company name matches a curated staffing/recruiting agency indicator
-//     (and agencyPart already ensured every matched shingle belongs to a
-//     single employer company in the (role, country) partition);
-//  2. a's ApplyURL or URL targets the matched employer's ATS host and board
-//     token;
-//  3. a's title or description explicitly cites the matched employer company
-//     name, or a and b share a non-generic requisition identifier.
+//  1. Employer-identifying evidence (allowed for both single-employer and
+//     ambiguous-only shingle hits): a's ApplyURL or URL targets the matched
+//     employer's ATS host and board token, or a's title or description
+//     explicitly cites the matched employer company name.
+//  2. Staffing-name evidence (allowed only when at least one single-employer
+//     shingle matched): a's company name matches a curated staffing/recruiting
+//     agency indicator.
+//
+// Shared requisition identifiers alone are not terminal fold evidence; without
+// corroborating employer-identifying or single-employer staffing evidence,
+// matching postings are recorded only as candidate annotations.
 type agencyEvidenceCheck struct {
 	a          *dupRec
 	staffing   bool
@@ -1452,22 +1484,23 @@ type agencyEvidenceCheck struct {
 	titleWords []string
 	descWords  []string
 	wordsReady bool
-	reqs       []string
-	reqsReady  bool
 }
 
 func newAgencyEvidenceCheck(a *dupRec) *agencyEvidenceCheck {
 	return &agencyEvidenceCheck{a: a}
 }
 
-func (e *agencyEvidenceCheck) matches(b *dupRec) bool {
+func (e *agencyEvidenceCheck) isStaffing() bool {
 	if !e.staffReady {
 		e.staffing = isStaffingCompany(e.a.company)
 		e.staffReady = true
 	}
-	if e.staffing {
-		return true
-	}
+	return e.staffing
+}
+
+// matchesEmployer reports whether e.a carries employer-identifying evidence for
+// b (matching ATS board token or explicit employer-name mention).
+func (e *agencyEvidenceCheck) matchesEmployer(b *dupRec) bool {
 	if e.matchesEmployerATS(b) {
 		return true
 	}
@@ -1476,17 +1509,14 @@ func (e *agencyEvidenceCheck) matches(b *dupRec) bool {
 		e.descWords = textsim.Words(e.a.sourceDesc(), NearDupFullTextMaxBytes)
 		e.wordsReady = true
 	}
-	if mentionsEmployerWords(e.titleWords, b.company) || mentionsEmployerWords(e.descWords, b.company) {
+	return mentionsEmployerWords(e.titleWords, b.company) || mentionsEmployerWords(e.descWords, b.company)
+}
+
+func (e *agencyEvidenceCheck) matches(b *dupRec, ambiguousOnly bool) bool {
+	if !ambiguousOnly && e.isStaffing() {
 		return true
 	}
-	if !e.reqsReady {
-		e.reqs = agencyRequisitionIDs(e.a)
-		e.reqsReady = true
-	}
-	if len(e.reqs) > 0 && sharesRequisition(e.reqs, agencyRequisitionIDs(b)) {
-		return true
-	}
-	return false
+	return e.matchesEmployer(b)
 }
 
 func (e *agencyEvidenceCheck) matchesEmployerATS(b *dupRec) bool {
