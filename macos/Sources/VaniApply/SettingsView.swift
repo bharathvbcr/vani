@@ -19,6 +19,19 @@ struct SettingsView: View {
     @State private var savedNotes: MotivationNotes?
     @State private var notesProblem: String?
     @State private var notesBusy = false
+    @State private var watchlist: [WatchlistEntry] = []
+    @State private var watchlistLoading = false
+    @State private var watchlistBusy = false
+    @State private var watchlistProblem: String?
+    @State private var newBoardATS = "gh"
+    @State private var newBoardToken = ""
+    @State private var newBoardCompany = ""
+    @State private var targetSummaryText = ""
+    @State private var savedTargetSummary: TargetSummary?
+    @State private var identifyingWordsDraft = ""
+    @State private var targetSummaryBusy = false
+    @State private var targetSummaryProblem: String?
+    @State private var targetSummaryNotice: String?
     @Environment(ExclusionsEditor.self) private var exclusions
     @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
 
@@ -98,11 +111,14 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
+                    Button("Start guided setup") { model.openOnboardingWizard() }
                     Spacer()
                     Button("Save") {
                         model.saveDraftSettings(editedDraftSettings)
                         jobs.reload()
                         loadNotes()
+                        loadWatchlist()
+                        loadTargetSummary()
                         Task { await exclusions.load() }
                     }
                         .disabled(editedDraftSettings == model.draftSettings)
@@ -112,6 +128,110 @@ struct SettingsView: View {
             }
 
             ModelSettingsSection(client: model.draftSettings.modelSwitchClient(vaniBinary: model.vaniBinary))
+
+            Section("Watchlist boards") {
+                if watchlistLoading && watchlist.isEmpty {
+                    ProgressView().controlSize(.small)
+                } else if watchlist.isEmpty {
+                    HStack {
+                        Text("No boards configured yet.").font(.callout).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Start guided setup") { model.openOnboardingWizard(step: 0) }
+                            .controlSize(.small)
+                    }
+                } else {
+                    ForEach(watchlist) { board in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(board.title).fontWeight(.medium)
+                                Text("\(board.kind) · \(board.token)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Remove") { removeWatchlistBoard(board) }
+                                .disabled(watchlistBusy)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    Picker("ATS", selection: $newBoardATS) {
+                        Text("Greenhouse (gh)").tag("gh")
+                        Text("Lever (lv)").tag("lv")
+                        Text("Ashby (ab)").tag("ab")
+                        Text("SmartRecruiters (sr)").tag("sr")
+                        Text("Rippling (rp)").tag("rp")
+                        Text("Workable (wk)").tag("wk")
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                    TextField("Board token", text: $newBoardToken, prompt: Text("stripe"))
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Company", text: $newBoardCompany, prompt: Text("Stripe"))
+                        .textFieldStyle(.roundedBorder)
+                    Button("Add", action: addWatchlistBoard)
+                        .disabled(watchlistBusy || newBoardToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Reload", action: loadWatchlist)
+                        .disabled(watchlistBusy || watchlistLoading)
+                }
+                if let watchlistProblem {
+                    Text(watchlistProblem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                }
+                Text("Adds boards via `vani watchlist add --allow-host` using the same config as the guided setup wizard.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Target summary & identifying-words guard") {
+                if let savedTargetSummary {
+                    HStack {
+                        Label(savedTargetSummary.identifyingWordsOK ? "identifying-words.txt ready" : "identifying-words.txt needs terms",
+                              systemImage: savedTargetSummary.identifyingWordsOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(savedTargetSummary.identifyingWordsOK ? .green : .orange)
+                        Spacer()
+                        if !savedTargetSummary.identifyingWordsPath.isEmpty {
+                            Text(verbatim: savedTargetSummary.identifyingWordsPath)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                TextEditor(text: $targetSummaryText)
+                    .font(.body)
+                    .frame(minHeight: 72)
+                    .disabled(targetSummaryBusy || savedTargetSummary == nil)
+                HStack {
+                    if let savedTargetSummary {
+                        Text("\(targetSummaryText.utf8.count) of \(savedTargetSummary.maxBytes) bytes")
+                            .font(.caption)
+                            .foregroundStyle(targetSummaryText.utf8.count > savedTargetSummary.maxBytes ? .red : .secondary)
+                    }
+                    Spacer()
+                    Button("Reload", action: loadTargetSummary).disabled(targetSummaryBusy)
+                    Button("Save summary", action: saveTargetSummary)
+                        .disabled(targetSummaryBusy || savedTargetSummary == nil || targetSummaryText.trimmingCharacters(in: .whitespacesAndNewlines) == savedTargetSummary?.text)
+                }
+                Text("Update identifying-words.txt (one term per line; saved with 0600 permissions and never echoed or sent to models):")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $identifyingWordsDraft)
+                    .font(.body)
+                    .frame(minHeight: 54)
+                    .disabled(targetSummaryBusy)
+                HStack {
+                    Spacer()
+                    Button("Save identifying words", action: saveIdentifyingWords)
+                        .disabled(targetSummaryBusy || identifyingWordsDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if let targetSummaryNotice {
+                    Text(targetSummaryNotice).font(.caption).foregroundStyle(.green)
+                }
+                if let targetSummaryProblem {
+                    Text(targetSummaryProblem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                }
+                Text("Saved as target_summary in the Vani config above via `vani config target-summary`, validated against identifying-words.txt before writing.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
 
             Section("What you care about (for \u{201C}Why this company?\u{201D} drafts)") {
                 TextEditor(text: $notes)
@@ -264,6 +384,8 @@ struct SettingsView: View {
         }
         .task {
             loadNotes()
+            loadWatchlist()
+            loadTargetSummary()
             await exclusions.refresh()
             let listed = await model.anthropicAccounts()
             accounts = listed.names
@@ -406,6 +528,144 @@ struct SettingsView: View {
     private func saveNotes() {
         let text = notes
         runNotes { try $0.save(text) }
+    }
+
+    private var targetSummaryClient: TargetSummaryClient {
+        model.draftSettings.targetSummaryClient(vaniBinary: model.vaniBinary)
+    }
+
+    private var jobsClient: JobsClient {
+        model.draftSettings.jobsClient(vaniBinary: model.vaniBinary)
+    }
+
+    @MainActor
+    private func loadWatchlist() {
+        let client = jobsClient
+        watchlistLoading = true
+        Task {
+            let result = await BlockingWork.run { try client.watchlist() }
+            watchlistLoading = false
+            switch result {
+            case let .success(entries):
+                watchlist = entries
+                watchlistProblem = nil
+            case let .failure(err):
+                watchlistProblem = String(describing: err)
+            }
+        }
+    }
+
+    @MainActor
+    private func addWatchlistBoard() {
+        let ats = newBoardATS
+        let token = newBoardToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let company = newBoardCompany.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return }
+        let client = jobsClient
+        watchlistBusy = true
+        watchlistProblem = nil
+        Task {
+            let result = await BlockingWork.run {
+                _ = try client.addBoard(ats: ats, token: token, company: company.isEmpty ? token : company, allowHost: true)
+                return try client.watchlist()
+            }
+            watchlistBusy = false
+            switch result {
+            case let .success(entries):
+                watchlist = entries
+                newBoardToken = ""
+                newBoardCompany = ""
+                watchlistProblem = nil
+            case let .failure(err):
+                watchlistProblem = String(describing: err)
+            }
+        }
+    }
+
+    @MainActor
+    private func removeWatchlistBoard(_ entry: WatchlistEntry) {
+        let client = jobsClient
+        watchlistBusy = true
+        watchlistProblem = nil
+        Task {
+            let result = await BlockingWork.run {
+                try client.removeBoard(ats: entry.ats, token: entry.token)
+                return try client.watchlist()
+            }
+            watchlistBusy = false
+            switch result {
+            case let .success(entries):
+                watchlist = entries
+                watchlistProblem = nil
+            case let .failure(err):
+                watchlistProblem = String(describing: err)
+            }
+        }
+    }
+
+    @MainActor
+    private func loadTargetSummary() {
+        let client = targetSummaryClient
+        targetSummaryBusy = true
+        Task {
+            let result = await BlockingWork.run { try client.load() }
+            targetSummaryBusy = false
+            switch result {
+            case let .success(summary):
+                savedTargetSummary = summary
+                targetSummaryText = summary.text
+                targetSummaryProblem = nil
+            case let .failure(err):
+                targetSummaryProblem = String(describing: err)
+            }
+        }
+    }
+
+    @MainActor
+    private func saveTargetSummary() {
+        let client = targetSummaryClient
+        let text = targetSummaryText
+        targetSummaryBusy = true
+        targetSummaryNotice = nil
+        Task {
+            let result = await BlockingWork.run { try client.save(text) }
+            targetSummaryBusy = false
+            switch result {
+            case let .success(summary):
+                savedTargetSummary = summary
+                targetSummaryText = summary.text
+                targetSummaryProblem = nil
+                targetSummaryNotice = "Saved target summary."
+            case let .failure(err):
+                targetSummaryProblem = String(describing: err)
+            }
+        }
+    }
+
+    @MainActor
+    private func saveIdentifyingWords() {
+        let client = targetSummaryClient
+        let lines = identifyingWordsDraft
+            .split(whereSeparator: { $0 == "," || $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return }
+        let payload = lines.joined(separator: "\n")
+        targetSummaryBusy = true
+        targetSummaryNotice = nil
+        Task {
+            let result = await BlockingWork.run { try client.saveIdentifyingWords(payload) }
+            targetSummaryBusy = false
+            switch result {
+            case let .success(summary):
+                savedTargetSummary = summary
+                identifyingWordsDraft = ""
+                targetSummaryProblem = nil
+                targetSummaryNotice = "Saved identifying-words.txt (0600)."
+            case let .failure(err):
+                targetSummaryProblem = String(describing: err)
+            }
+        }
     }
 
     private func addHost() {

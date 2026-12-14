@@ -146,6 +146,7 @@ struct JobsView: View {
 /// browser extension. Closed until opened; a failed read shows its reason, not an empty list.
 /// A page board's URL came from a browser page, so only an https one gets an Open button.
 private struct SavedSearchesSection: View {
+    @Environment(AppModel.self) private var model
     @Environment(JobsModel.self) private var jobs
 
     var body: some View {
@@ -182,8 +183,13 @@ private struct SavedSearchesSection: View {
         } else if jobs.searchesLoading && jobs.searches.isEmpty {
             ProgressView().controlSize(.small)
         } else if jobs.searches.isEmpty {
-            Text("Nothing saved yet. Save a listing page from the browser extension, or add a board with `vani watchlist add`.")
-                .font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("Nothing saved yet. Add a board in guided setup, save a listing page from the browser extension, or run `vani watchlist add`.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button("Start guided setup") { model.openOnboardingWizard(step: 0) }
+                    .controlSize(.small)
+            }
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {

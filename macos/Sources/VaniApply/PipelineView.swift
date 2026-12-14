@@ -351,7 +351,15 @@ private struct RunNowSheet: View {
         } else if let boardsError {
             Text(boardsError).font(.callout).foregroundStyle(.red).textSelection(.enabled)
         } else if boards.isEmpty {
-            Text("The watchlist has no boards.").foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("The watchlist has no boards.").foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button("Start guided setup") {
+                    dismiss()
+                    model.openOnboardingWizard(step: 0)
+                }
+                .controlSize(.small)
+            }
         } else {
             TextField("Filter", text: $filter, prompt: Text("Company or token"))
             let shown = boards.filter { filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) || $0.token.localizedCaseInsensitiveContains(filter) }

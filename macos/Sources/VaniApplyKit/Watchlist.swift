@@ -80,6 +80,33 @@ extension JobsClient {
         guard list.entries.count <= Self.maxWatchlistEntries else { throw BankError("vani listed more than \(Self.maxWatchlistEntries) boards") }
         return list.entries
     }
+
+    /// `vani watchlist add --json --ats ... --token ... --company ... [--allow-host]`.
+    @discardableResult
+    public func addBoard(ats: String, token: String, company: String, allowHost: Bool = true) throws -> WatchlistEntry {
+        var args = ["watchlist", "add", "--json", "--ats", ats, "--token", token, "--company", company]
+        if allowHost { args.append("--allow-host") }
+        let reply: WatchlistAddReply = try VaniProcess.call(vaniBinary, args, configPath: configPath, stateDir: stateDir,
+                                                            timeout: timeout, maxOutputBytes: 64 << 10,
+                                                            tooOld: "this vani is too old to add watchlist boards; rebuild the app")
+        return reply.board
+    }
+
+    /// `vani watchlist remove --json --ats ... --token ...`.
+    public func removeBoard(ats: String, token: String) throws {
+        let _: WatchlistRemoveReply = try VaniProcess.call(vaniBinary, ["watchlist", "remove", "--json", "--ats", ats, "--token", token],
+                                                           configPath: configPath, stateDir: stateDir,
+                                                           timeout: timeout, maxOutputBytes: 64 << 10,
+                                                           tooOld: "this vani is too old to remove watchlist boards; rebuild the app")
+    }
+}
+
+struct WatchlistAddReply: Decodable {
+    var board: WatchlistEntry
+}
+
+struct WatchlistRemoveReply: Decodable {
+    var removed: Bool?
 }
 
 /// The array vani prints; Go writes an empty list as `null`, which is an empty watchlist, not a failure.

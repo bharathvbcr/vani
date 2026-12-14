@@ -23,7 +23,10 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Header(now: now, jobs: jobsReading, pipeline: pipelineReading, refreshing: jobs.loading || pipeline.loading, refresh: refresh)
-                SetupCard(items: setupItems(pipelineReading)) { go($0) }
+                if showsGuidedSetupBanner(pipelineReading) {
+                    GuidedSetupBanner { model.openOnboardingWizard() }
+                }
+                SetupCard(items: setupItems(pipelineReading), startGuidedSetup: { model.openOnboardingWizard() }) { go($0) }
                 // Four tiles share one full-width row from the 820 pt minimum window up;
                 // pipeline health has its own card below, so it is not repeated as a tile.
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
@@ -64,6 +67,13 @@ struct HomeView: View {
         if let e = pipeline.error { return .failed(e) }
         if let s = pipeline.status { return .ready(s) }
         return .pending
+    }
+
+    private func showsGuidedSetupBanner(_ reading: Reading<PipelineStatus>) -> Bool {
+        guard case let .ready(s) = reading else { return false }
+        let zeroBoards = s.config.ok && (s.config.boards ?? 0) == 0
+        let missingKey = s.decisionKey?.configured == true && s.decisionKey?.ready == false
+        return zeroBoards || missingKey
     }
 
     private func setupItems(_ reading: Reading<PipelineStatus>) -> [HomeOverview.SetupItem] {
@@ -292,8 +302,33 @@ private struct Placeholder: View {
 
 // MARK: - Setup
 
+private struct GuidedSetupBanner: View {
+    let start: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "wand.and.stars")
+                .font(.title2)
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Set up Vani").font(.headline)
+                Text("Add starter boards, configure your target summary and API key, and run a zero-spend test fetch in one guided flow.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            Button("Start guided setup", action: start)
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.25)))
+    }
+}
+
 private struct SetupCard: View {
     let items: [HomeOverview.SetupItem]
+    let startGuidedSetup: () -> Void
     let go: (HomeTarget) -> Void
 
     private var open: [HomeOverview.SetupItem] {
@@ -312,7 +347,11 @@ private struct SetupCard: View {
         let open = self.open
         if !open.isEmpty {
             Card(title: "Needs your attention", symbol: "checklist", trailing: {
-                Text("\(items.count - open.count) of \(items.count) ready").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Text("\(items.count - open.count) of \(items.count) ready").font(.caption).foregroundStyle(.secondary)
+                    Button("Start guided setup", action: startGuidedSetup)
+                        .controlSize(.small)
+                }
             }, content: {
                 VStack(spacing: 0) {
                     ForEach(Array(open.enumerated()), id: \.element.id) { i, item in

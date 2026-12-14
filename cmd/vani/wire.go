@@ -89,13 +89,22 @@ func appleEgressConfig(allowed []string) egress.Config {
 // (the ledger); network clients and child processes start on the first run,
 // so `vani status` never spawns DevPrism or reads an API key.
 func wireApp(cfg config.Config, stateDir string, warn io.Writer) (*App, error) {
+	return wireAppWith(cfg, stateDir, warn, true)
+}
+
+// wireAppWith is wireApp with an explicit checkSummary gate. A --list-only run
+// skips every model-prompt stage (triage, reasons, backfill) and passes false
+// so users can verify board fetching before creating identifying-words.txt.
+func wireAppWith(cfg config.Config, stateDir string, warn io.Writer, checkSummary bool) (*App, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	// Every prompt the run builds carries target_summary: refuse before the
 	// ledger is opened or anything starts (the daemon does not start).
-	if err := checkPromptSummary(cfg, stateDir, false); err != nil {
-		return nil, err
+	if checkSummary {
+		if err := checkPromptSummary(cfg, stateDir, false); err != nil {
+			return nil, err
+		}
 	}
 	led, err := ledger.Open(filepath.Join(stateDir, "ledger"))
 	if err != nil {

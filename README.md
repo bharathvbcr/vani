@@ -4,7 +4,7 @@
 
 # Vani
 
-A personal job-search pipeline, resume studio, and application autofill suite. Vani polls 30 ATS and careers sources, filters and deduplicates postings deterministically, runs calibrated role triage and ranking against your skill knowledge base, and serves results to the **Vani Apply** macOS app and browser extension (Chrome and Safari).
+A personal job-search pipeline, resume studio, and application autofill suite. Vani polls 40 ATS and careers sources, filters and deduplicates postings deterministically, runs calibrated role triage and ranking against your skill knowledge base, and serves results to the **Vani Apply** macOS app and browser extension (Chrome and Safari).
 
 > [!IMPORTANT]
 > **License & Notice:** This repository is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) — personal job-search use is permitted; commercial use is not. See [NOTICE](NOTICE) and [docs/LEGAL.md](docs/LEGAL.md) for source attribution and takedown rules. Credits: [docs/ACKNOWLEDGEMENTS.md](docs/ACKNOWLEDGEMENTS.md).
@@ -14,7 +14,7 @@ A personal job-search pipeline, resume studio, and application autofill suite. V
 ```mermaid
 flowchart LR
   subgraph Fetch["1. Ingest (Deterministic)"]
-    ATS["30 ATS APIs + Careers Pages"] --> Pipe["Fetch, Deduplicate & Liveness"]
+    ATS["40 ATS APIs + Careers Pages"] --> Pipe["Fetch, Deduplicate & Liveness"]
     Ext["Chrome / Safari Extension"] -->|"vani jobs ingest"| Pipe
     Pipe --> Filter["Hard Exclusions & Tracks"]
   end
@@ -106,9 +106,9 @@ Set up Vani (https://github.com/bharathvbcr/vani) on this machine for me.
    identifying-words file myself: one term per line (my name, email, handles and the like), at
    <state dir>/tracks/identifying-words.txt. Tell me that path and format, but do not ask me to
    type those terms into the chat and do not open the file. While target_summary is set and that
-   file is missing or empty, every run (--list-only included) refuses. `config check` does not
-   test this, so confirm with `VANI_NO_KEYCHAIN=1 build/vani status` and another
-   `VANI_NO_KEYCHAIN=1 build/vani run-once --list-only`.
+   file is missing or empty, triage runs and `config check` refuse (while `run-once --list-only`
+   still lists postings without calling a model). Confirm with `VANI_NO_KEYCHAIN=1 build/vani config check`
+   and `VANI_NO_KEYCHAIN=1 build/vani status`.
 7. Put VANI_NO_KEYCHAIN=1 in front of every `build/vani` command you run. Besides the edits above
    (init, watchlist add, the config fields I agree to), run only reads, dry runs and --list-only
    runs: status, config check, watchlist list, jobs list, prefilter, kb sync --dry-run,
@@ -137,7 +137,7 @@ build/vani run-once --advance 25      # a small first triage; spends from decide
 ```
 
 > [!TIP]
-> New to Vani? Start with **[docs/ONBOARDING.md](docs/ONBOARDING.md)** (minimal portable setup & optional layers). For the full setup (manual `go.work`, Keychain, `-tags tessl`, all 30 board flags, `exclude`, `launchd`), follow **[docs/SETUP.md](docs/SETUP.md)**.
+> New to Vani? Start with `build/vani onboard` or **[docs/ONBOARDING.md](docs/ONBOARDING.md)** (minimal portable setup & optional layers). For the full setup (manual `go.work`, Keychain, `-tags tessl`, all 40 board flags, `exclude`, `launchd`), follow **[docs/SETUP.md](docs/SETUP.md)**.
 
 ## Core CLI commands
 
@@ -145,8 +145,8 @@ Run `vani --help` for full usage or `vani --json help` for the structured automa
 
 | Group | Common Commands | Purpose |
 |---|---|---|
-| **Setup & Config** | `init`, `config check`, `config exclude`, `config motivation` | Initialize/validate config, exclusions, motivation notes |
-| **Watchlist** | `watchlist list \| add \| remove \| discover`, `logos refresh` | Manage 30 board types, discover boards via freehire.me, manage tombstones |
+| **Setup & Config** | `onboard`, `init`, `config check`, `config exclude`, `config motivation`, `config target-summary` | Guided onboarding, initialize/validate config, exclusions, motivation notes, target summary |
+| **Watchlist** | `watchlist list \| add \| remove \| discover`, `logos refresh` | Manage 40 board types, discover boards via freehire.me, manage tombstones |
 | **Pipeline** | `run-once`, `run-request`, `daemon`, `digest`, `status`, `runs list\|show\|failures` | Execute scheduled/scoped runs, write digests, inspect failures & spend |
 | **Jobs & Resumes** | `jobs list\|shortlist\|show\|stats\|folders\|gaps\|export\|mark\|note\|retriage\|resume\|cover` | Browse ranked roles, track interview stages, tailor resumes/letters, export `.xlsx` |
 | **Triage & Tuning** | `prefilter`, `retriage`, `rescore`, `kb sync`, `kbmatch`, `semantic warm\|status` | Dry-run exclusions, reopen policy drops, sync DevPrism bullets, warm Metal vectors |
@@ -157,7 +157,7 @@ Run `vani --help` for full usage or `vani --json help` for the structured automa
 | Topic | Guide |
 |---|---|
 | **New-User Onboarding** | [docs/ONBOARDING.md](docs/ONBOARDING.md) — Portable `go.work`, minimal setup, optional layers, no-code board setup (`fd`/`pg`/extension) |
-| **Installation & Configuration** | [docs/SETUP.md](docs/SETUP.md) — Local checkout setup, keys, Metal (`-tags tessl`), all 30 ATS flags, `exclude`, `launchd` |
+| **Installation & Configuration** | [docs/SETUP.md](docs/SETUP.md) — Local checkout setup, keys, Metal (`-tags tessl`), all 40 ATS flags, `exclude`, `launchd` |
 | **Agent Developer Guides** | [docs/ADAPTER_GUIDE.md](docs/ADAPTER_GUIDE.md) (building ATS adapters) & [docs/KNOWLEDGE_BASE_GUIDE.md](docs/KNOWLEDGE_BASE_GUIDE.md) (`bank.json`, selections, `rkb`, `kbsync.Eligible`) |
 | **Runtime & Internals** | [docs/RUNTIME.md](docs/RUNTIME.md) — Config/state pair, Rule 7, KB eligibility, Resume Studio, `doctor`, locks, liveness, cloud shadow, idle warm |
 | **macOS App & Agent** | [macos/README.md](macos/README.md) — Vani Apply SwiftUI app, Resume Studio, schedule agent, Apple Foundation Models (`vani-fm`) |

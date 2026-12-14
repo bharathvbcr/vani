@@ -163,6 +163,38 @@ final class HomeOverviewTests: XCTestCase {
         XCTAssertEqual(st, ["bank": .todo, "config": .done, "ledger": .todo, "run": .todo, "browsers": .todo, "agent": .todo])
     }
 
+    func testSetupZeroBoardsAndMissingDecisionKeyAreTodo() throws {
+        let json = """
+        {"version":1,"generated_at":"\(iso(now))","state_dir":"/s","config":{"ok":true,"boards":0},\
+        "ledger":{"ok":true,"exists":false,"path":"/s","total":0,"by_status":{}},\
+        "last_run":{"ok":true,"state":"none"},\
+        "schedule":{"ok":true,"daily_at":"08:30","timezone":"America/Los_Angeles"},\
+        "backends":{"ok":true,"day":"2026-10-14","items":[]},\
+        "decide":{"ok":true,"local_configured":false,"lappi_configured":false},\
+        "decision_key":{"ok":true,"configured":true,"ready":false,"provider":"openrouter","key_env":"OPENROUTER_API_KEY","reason":"OPENROUTER_API_KEY is not set"}}
+        """
+        let s = try JobsClient.decoder.decode(PipelineStatus.self, from: Data(json.utf8))
+        let st = items(.init(storeError: nil, answerCount: 0, pipeline: .ready(s), browsers: .notConnected, agentEnabled: false))
+        XCTAssertEqual(st["config"], .todo)
+        XCTAssertEqual(st["decision-key"], .todo)
+    }
+
+    func testSetupReadyDecisionKeyIsDone() throws {
+        let json = """
+        {"version":1,"generated_at":"\(iso(now))","state_dir":"/s","config":{"ok":true,"boards":2},\
+        "ledger":{"ok":true,"exists":true,"path":"/s","total":10,"by_status":{}},\
+        "last_run":{"ok":true,"state":"ok"},\
+        "schedule":{"ok":true,"daily_at":"08:30","timezone":"America/Los_Angeles"},\
+        "backends":{"ok":true,"day":"2026-10-14","items":[]},\
+        "decide":{"ok":true,"local_configured":false,"lappi_configured":false},\
+        "decision_key":{"ok":true,"configured":true,"ready":true,"provider":"openrouter","source":"keychain"}}
+        """
+        let s = try JobsClient.decoder.decode(PipelineStatus.self, from: Data(json.utf8))
+        let st = items(.init(storeError: nil, answerCount: 5, pipeline: .ready(s), browsers: .connected, agentEnabled: true))
+        XCTAssertEqual(st["config"], .done)
+        XCTAssertEqual(st["decision-key"], .done)
+    }
+
     func testSetupAnUnreadableSourceIsNeverDone() throws {
         for pipeline in [Reading<PipelineStatus>.pending, .failed("no vani")] {
             let st = items(.init(storeError: nil, answerCount: 3, pipeline: pipeline, browsers: .unknown, agentEnabled: true))

@@ -100,6 +100,22 @@ type statusJSON struct {
 	// JobBoards reports the verification readiness tier (verified, unverified,
 	// quarantined) for multi-employer job board adapters. Additive.
 	JobBoards []sources.BoardReadiness `json:"job_boards,omitempty"`
+	// DecisionKey reports whether the configured decision provider has an API
+	// key available in the environment or login Keychain (honoring VANI_NO_KEYCHAIN).
+	// Never carries a key value. Additive.
+	DecisionKey *decisionKeyFacet `json:"decision_key,omitempty"`
+}
+
+// decisionKeyFacet reports whether the configured decision model has a usable
+// key source (environment variable or login Keychain). It never exposes a key.
+type decisionKeyFacet struct {
+	facet
+	Configured bool   `json:"configured"`
+	Ready      bool   `json:"ready"`
+	Provider   string `json:"provider,omitempty"`
+	KeyEnv     string `json:"key_env,omitempty"`
+	Service    string `json:"service,omitempty"`
+	Source     string `json:"source,omitempty"`
 }
 
 // pathsJSON is config.Resolved for status --json.
@@ -349,6 +365,7 @@ func (e *env) buildStatus(ctx context.Context) statusJSON {
 		out.Schedule = withAwaitingUS(scheduleKeeping(cfg, out.Schedule, out.Daemon, out.LastRun, live, at), out.Ledger.liveUS)
 	}
 	out.Decide = decideOf(cfg, cfgErr)
+	out.DecisionKey = decisionKeyFacetOf(ctx, cfg, cfgErr, out.Daemon)
 	out.TargetSummary = e.targetSummaryFacetOf(cfg, cfgErr)
 	if cfgErr == nil {
 		out.KnowledgeBase = kbFacetOf(cfg, at)
@@ -653,6 +670,60 @@ func decideOf(cfg config.Config, cfgErr error) decideFacet {
 		}
 	}
 	return d
+}
+
+// decisionKeyFacetOf reports decision API key readiness without leaking any key.
+// When VANI_NO_KEYCHAIN is set, Keychain is never accessed.
+func decisionKeyFacetOf(ctx context.Context, cfg config.Config, cfgErr error, d daemonFacet) *decisionKeyFacet {
+	if cfgErr != nil {
+		return &decisionKeyFacet{facet: facet{Reason: "not checked: the config could not be read"}}
+	}
+	if !cfg.DecisionConfigured() {
+		return &decisionKeyFacet{facet: facet{OK: true, Reason: "no decision model configured"}, Configured: false, Ready: false}
+	}
+	envs := cfg.Decide.DecisionKeyEnvs()
+	envLabel := strings.Join(envs, " or ")
+	f := &decisionKeyFacet{
+		facet:      facet{OK: true},
+		Configured: true,
+		Provider:   cfg.Decide.ProviderID(),
+		KeyEnv:     envLabel,
+	}
+	if p, ok := cfg.Decide.DecisionProvider(); ok {
+		f.Service = p.KeychainService
+	}
+	for _, name := range envs {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			f.Ready = true
+			f.Source = keyFromEnvironment
+			return f
+		}
+	}
+	if d.Running && d.Model != nil && d.Model.Enabled {
+		f.Ready = true
+		if d.Model.Source != "" {
+			f.Source = d.Model.Source
+		} else {
+			f.Source = keyFromEnvironment
+		}
+		return f
+	}
+	if os.Getenv(noKeychainEnv) != "" {
+		f.Reason = fmt.Sprintf("%s is not set (%s is set, so Keychain was not checked)", envLabel, noKeychainEnv)
+		return f
+	}
+	if f.Service != "" {
+		k, err := keychainRead(ctx, f.Service)
+		if err == nil && strings.TrimSpace(k) != "" {
+			f.Ready = true
+			f.Source = keyFromKeychain
+			return f
+		}
+		f.Reason = fmt.Sprintf("%s is not set and Keychain item %q is unavailable: %s", envLabel, f.Service, keychainFailure(err))
+		return f
+	}
+	f.Reason = fmt.Sprintf("%s is not set", envLabel)
+	return f
 }
 
 // backendsOf reports each configured paid backend's spend today. The two

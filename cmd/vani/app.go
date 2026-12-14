@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -86,6 +87,13 @@ func (a *App) close() {
 // variable so CLI tests can substitute an App built on a temp ledger.
 var buildApp = wireApp
 
+func buildAppIsDefault() bool {
+	if buildApp == nil {
+		return false
+	}
+	return reflect.ValueOf(buildApp).Pointer() == reflect.ValueOf(wireApp).Pointer()
+}
+
 // dailyJob is what the daemon and run-once execute: run the pipeline, then
 // publish the digest. Each run is written to the run record (runrecord.go) when
 // it starts and again when it ends, however it ends. trigger says who started
@@ -108,7 +116,7 @@ func (e *env) dailyJob(app *App, cfg config.Config, trigger string, opts runOpti
 		// the job then returns nil and the process exits errConfigRestart.
 		// With no cancel (a test, or run-once) the error is returned as-is.
 		// An exclusion-only edit falls through; dailySteps reloads it again.
-		if _, err := e.reloadConfig(app, cfg, opts.Boards); errors.Is(err, errConfigRestart) {
+		if _, err := e.reloadConfigWith(app, cfg, opts.Boards, opts.ListOnly); errors.Is(err, errConfigRestart) {
 			// Recorded before the nil return. A signal that already cancelled
 			// wins the cause, and this nil is not a finished run.
 			noteConfigRestart(e)
@@ -310,7 +318,7 @@ func ledgerBroken(l ledger.Ledger) error {
 // A selection the watchlist no longer satisfies stops the run before it lists
 // anything.
 func (e *env) dailySteps(ctx context.Context, app *App, cfg config.Config, opts runOptions, rec *runRecord) (stage string, err error) {
-	cfg, reloadErr := e.reloadConfig(app, cfg, opts.Boards)
+	cfg, reloadErr := e.reloadConfigWith(app, cfg, opts.Boards, opts.ListOnly)
 	// A restart is not this run. Do not start the pipeline and do not join a
 	// cancelled pipeline error into it; dailyJob drops the running record.
 	if errors.Is(reloadErr, errConfigRestart) {
@@ -325,9 +333,12 @@ func (e *env) dailySteps(ctx context.Context, app *App, cfg config.Config, opts 
 	// added, the file deleted or emptied. The run is refused rather than sent
 	// with the previous summary: it is the model-prompt stages (triage,
 	// reasons, backfill) that carry it, and they are not separable from the
-	// run, so the failure is recorded and the next run re-checks.
-	if err := checkPromptSummary(cfg, e.stateDir, false); err != nil {
-		return stagePipeline, errors.Join(reloadErr, err)
+	// run, so the failure is recorded and the next run re-checks. A --list-only
+	// run skips every model-prompt stage and bypasses this gate.
+	if !opts.ListOnly {
+		if err := checkPromptSummary(cfg, e.stateDir, false); err != nil {
+			return stagePipeline, errors.Join(reloadErr, err)
+		}
 	}
 	stage, err = e.runAndPublish(ctx, app, cfg, opts, rec)
 	return stage, errors.Join(reloadErr, err)
@@ -371,6 +382,10 @@ func (e *env) restoreRecordAfterRestart(prior []byte, priorErr error) {
 // errConfigStale. The watchlist is cut to the boards only names when it names
 // any; the cut is this run's and is never remembered.
 func (e *env) reloadConfig(app *App, cfg config.Config, only []string) (config.Config, error) {
+	return e.reloadConfigWith(app, cfg, only, false)
+}
+
+func (e *env) reloadConfigWith(app *App, cfg config.Config, only []string, skipSummaryCheck bool) (config.Config, error) {
 	prev := e.lastApplied(cfg)
 	e.trimErrLog()
 	// A replaced binary is decided before the file is read: the new binary may
@@ -388,7 +403,7 @@ func (e *env) reloadConfig(app *App, cfg config.Config, only []string) (config.C
 	read := time.Now() // before the read: a removal saved during it is not in what it returns
 	fresh, old, err := config.LoadWithDeprecations(e.configPath)
 	e.warnDeprecatedOnce(old)
-	if err == nil {
+	if err == nil && !skipSummaryCheck {
 		// A summary edited into the config while the daemon runs is held to the
 		// check wireApp made at start: one that fails it is not applied.
 		err = checkPromptSummary(fresh, e.stateDir, false)

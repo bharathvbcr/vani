@@ -11,11 +11,11 @@ submits.** You review and press Submit yourself (Vani plan §9).
 ## Install (Chrome or another Chromium browser)
 
 ```bash
-bun run /Users/bharath/Code/apps/Vani/extension/build.ts
+bun run extension/build.ts
 ```
 
 Then open `chrome://extensions`, turn on Developer mode, choose **Load unpacked**, and pick
-`/Users/bharath/Code/apps/Vani/extension/dist-chrome`. The extension id is fixed by the public key
+`extension/dist-chrome` inside your Vani checkout. The extension id is fixed by the public key
 in `static/chrome-key.json` (`clhaobdmkmapebgnmpcfmakbfakmgfip`), which is the id the Mac app's
 native-messaging manifest allows. `dist-safari/` is the same code with a Safari-style manifest
 (background `scripts`, no `key`) for the Safari web extension in the Mac app.
@@ -703,10 +703,10 @@ flowchart LR
 ## Develop
 
 ```bash
-bun test --cwd /Users/bharath/Code/apps/Vani/extension         # unit, store, and shared vector suites
-bun run /Users/bharath/Code/apps/Vani/extension/build.ts       # builds dist-chrome/, dist-safari/, dist-test/
-bun run /Users/bharath/Code/apps/Vani/extension/test/serve.ts  # local fixture harness at http://127.0.0.1:4789/test/dom.html
-bun run /Users/bharath/Code/apps/Vani/extension/test/live.ts   # headless Chrome integration suite (isolated profile)
+bun test --cwd extension         # unit, store, and shared vector suites
+bun run extension/build.ts       # builds dist-chrome/, dist-safari/, dist-test/
+bun run extension/test/serve.ts  # local fixture harness at http://127.0.0.1:4789/test/dom.html
+bun run extension/test/live.ts   # headless Chrome integration suite (isolated profile)
 ```
 
 `test/live.ts` drives headless Chrome over the DevTools pipe (no `key` or `nativeMessaging`, using `http://127.0.0.1` permission in place of `activeTab`) to verify cross-origin iframe aggregation, frame survival across worker restarts, `test/dom.html`, and real open-shadow-root timing (`< 150 ms` after options render).

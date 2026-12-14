@@ -121,6 +121,9 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .feedbackHost(feedback)
+        .sheet(isPresented: $model.showOnboardingWizard) {
+            OnboardingWizardSheet()
+        }
         .alert("Vani Apply", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {

@@ -307,5 +307,19 @@ describe("popup ARIA and keyboard accessibility", () => {
     expect(saveSrc).toContain("const ok = isCrawlSendOk(reply);");
     expect(saveSrc).toContain('status(ok ? `Vani: ${text}` : text, ok ? "ok" : "error")');
   });
+
+  test("native-host connection callout renders in browser-only mode with setup link and fresh Retry connection button", () => {
+    expect(html).toContain('id="native-host-banner"');
+    expect(html).toContain('id="native-host-retry"');
+    expect(html).toContain('id="native-host-setup-link"');
+    expect(html).toContain('id="storage-connect-actions"');
+    expect(html).toContain('id="storage-retry-connection"');
+    expect(html).toContain('docs/ONBOARDING.md');
+    expect(script).toContain('const browserOnly = mode === "browser";');
+    expect(script).toContain('nativeBanner.hidden = !browserOnly');
+    expect(script).toContain('storageActions.hidden = !browserOnly');
+    expect(script).toContain('await refresh({ fresh: true })');
+    expect(script).toContain('type: "getBank", fresh: true');
+  });
 });
 

@@ -29,6 +29,12 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
     public var lastSkip: Skip?
     /// The last extension-spool poll. Nil when none has been recorded.
     public var inbox: Inbox?
+    /// Whether the configured decision provider has an API key available.
+    /// Nil from a vani that predates the field.
+    public var decisionKey: DecisionKey?
+    /// Whether config.target_summary passes identifying-words checks.
+    /// Nil from a vani that predates the field.
+    public var targetSummary: TargetSummaryStatus?
 
     enum CodingKeys: String, CodingKey {
         case version, config, ledger, schedule, backends, decide, daemon, inbox
@@ -37,6 +43,80 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
         case lastRun = "last_run"
         case runRequest = "run_request"
         case lastSkip = "last_skip"
+        case decisionKey = "decision_key"
+        case targetSummary = "target_summary"
+    }
+
+    /// `decision_key`: whether the configured decision provider has a usable API key.
+    public struct DecisionKey: Decodable, Equatable, Sendable {
+        public var ok: Bool
+        public var reason: String?
+        public var configured: Bool
+        public var ready: Bool
+        public var provider: String?
+        public var keyEnv: String?
+        public var service: String?
+        public var source: String?
+
+        enum CodingKeys: String, CodingKey {
+            case ok, reason, configured, ready, provider, service, source
+            case keyEnv = "key_env"
+        }
+
+        public init(ok: Bool = true, reason: String? = nil, configured: Bool = true, ready: Bool = false,
+                    provider: String? = nil, keyEnv: String? = nil, service: String? = nil, source: String? = nil) {
+            self.ok = ok
+            self.reason = reason
+            self.configured = configured
+            self.ready = ready
+            self.provider = provider
+            self.keyEnv = keyEnv
+            self.service = service
+            self.source = source
+        }
+
+        public init(from decoder: Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+                self.init(ok: false, reason: "vani's decision_key section did not decode", configured: false, ready: false)
+                return
+            }
+            self.init(ok: (try? c.decode(Bool.self, forKey: .ok)) ?? false,
+                      reason: try? c.decodeIfPresent(String.self, forKey: .reason),
+                      configured: (try? c.decodeIfPresent(Bool.self, forKey: .configured)) ?? false,
+                      ready: (try? c.decodeIfPresent(Bool.self, forKey: .ready)) ?? false,
+                      provider: try? c.decodeIfPresent(String.self, forKey: .provider),
+                      keyEnv: try? c.decodeIfPresent(String.self, forKey: .keyEnv),
+                      service: try? c.decodeIfPresent(String.self, forKey: .service),
+                      source: try? c.decodeIfPresent(String.self, forKey: .source))
+        }
+    }
+
+    /// `target_summary`: whether config.target_summary may enter a model prompt.
+    public struct TargetSummaryStatus: Decodable, Equatable, Sendable {
+        public var ok: Bool
+        public var reason: String?
+        public var genericDefault: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case ok, reason
+            case genericDefault = "generic_default"
+        }
+
+        public init(ok: Bool = true, reason: String? = nil, genericDefault: Bool = false) {
+            self.ok = ok
+            self.reason = reason
+            self.genericDefault = genericDefault
+        }
+
+        public init(from decoder: Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+                self.init(ok: false, reason: "vani's target_summary section did not decode")
+                return
+            }
+            self.init(ok: (try? c.decode(Bool.self, forKey: .ok)) ?? false,
+                      reason: try? c.decodeIfPresent(String.self, forKey: .reason),
+                      genericDefault: (try? c.decodeIfPresent(Bool.self, forKey: .genericDefault)) ?? false)
+        }
     }
 
     /// The daemon as daemon.json and the process table show it. A facet that

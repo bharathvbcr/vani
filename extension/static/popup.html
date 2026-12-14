@@ -752,6 +752,55 @@
   #applied[hidden] { display: none; }
   #applied-text { font-weight: 600; font-size: 12px; flex: 1; color: var(--text); }
   .banner-actions { display: flex; gap: 6px; flex: none; }
+  .native-host-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 14px;
+    margin: 0;
+    background: var(--rev-bg);
+    border-bottom: 1px solid var(--rev-border);
+    color: var(--text);
+    font-size: 12px;
+  }
+  .native-host-banner[hidden] { display: none; }
+  .native-host-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s2);
+  }
+  .native-host-title {
+    font-weight: 600;
+    color: var(--rev-text);
+  }
+  .native-host-body {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+  .native-host-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .native-host-link {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-text);
+    text-decoration: none;
+  }
+  .native-host-link:hover { text-decoration: underline; }
+  .storage-connect-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+  .storage-connect-actions[hidden] { display: none; }
   .security-note {
     display: flex;
     align-items: center;
@@ -1327,6 +1376,17 @@
     </button>
   </nav>
 
+  <div id="native-host-banner" class="native-host-banner" role="status" hidden>
+    <div class="native-host-head">
+      <span class="native-host-title">Not connected to Vani Apply Mac app</span>
+      <button type="button" id="native-host-retry" class="sm">Retry connection</button>
+    </div>
+    <p id="native-host-note" class="native-host-body">Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and AI review.</p>
+    <div class="native-host-actions">
+      <a id="native-host-setup-link" class="native-host-link" href="https://github.com/bharathvbcr/vani/blob/main/docs/ONBOARDING.md" target="_blank" rel="noopener noreferrer">Set up Mac app connection</a>
+    </div>
+  </div>
+
   <!-- Home tab. data-view (form | job | idle | disabled | error) is set by popup.ts from home.ts; sections are ordered by CSS. -->
   <main id="tab-page" class="tab-pane active" data-view="idle" role="tabpanel" aria-labelledby="tab-btn-page">
     <div id="status" role="status" aria-live="polite" data-tone="info">Checking this page…</div>
@@ -1749,6 +1809,10 @@
     <div class="section-card">
       <h2 class="section-card-title">Storage & Sync</h2>
       <div class="muted"><span id="storage"></span></div>
+      <div id="storage-connect-actions" class="storage-connect-actions" hidden>
+        <button type="button" id="storage-retry-connection" class="sm">Retry connection</button>
+        <a id="storage-setup-link" class="native-host-link" href="https://github.com/bharathvbcr/vani/blob/main/docs/ONBOARDING.md" target="_blank" rel="noopener noreferrer">Set up Mac app connection</a>
+      </div>
       <div class="quota-container">
         <div class="row-between" style="margin: 4px 0 2px;">
           <span class="muted">Storage Usage</span>

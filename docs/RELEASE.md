@@ -29,7 +29,7 @@ of the app is not cut until this check is deliberately changed.
    pushes or publishes:
 
    ```bash
-   /Users/bharath/Code/apps/Vani/scripts/release.sh v0.1.0 --dry-run
+   ./scripts/release.sh v0.1.0 --dry-run
    ```
 
 3. Publish. This runs `scripts/test.sh --fresh` (Go, Swift, the extension's Bun tests and its type-check,
@@ -38,7 +38,7 @@ of the app is not cut until this check is deliberately changed.
    `gh release create`:
 
    ```bash
-   /Users/bharath/Code/apps/Vani/scripts/release.sh v0.1.0
+   ./scripts/release.sh v0.1.0
    ```
 
 Refusals, each named in the message: `version-format`, `version-mismatch`, `repo-not-private`,

@@ -35,6 +35,7 @@ func keptSetup(t *testing.T, advance, live int) keptFix {
 		t.Fatal(err)
 	}
 	cfg.AdvancePerRun = advance
+	cfg.Schedule.Timezone = "America/Los_Angeles"
 	writeConfig(t, cfgPath, cfg)
 
 	oldNow, oldAlive, oldID := now, pidAlive, daemonIdentity

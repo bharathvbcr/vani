@@ -262,8 +262,23 @@ public enum HomeOverview {
         case let .ready(s):
             if !s.config.ok {
                 add("config", "Vani config", "Could not be read" + (s.config.reason.map { ": " + PipelineStatus.bounded($0, max: 120) } ?? ""), .problem, .settings)
+            } else if (s.config.boards ?? 0) == 0 {
+                add("config", "Vani config", "No boards configured yet. Add at least one board to start fetching roles.", .todo, .settings)
             } else {
                 add("config", "Vani config", s.config.boards.map { "\(count($0)) \($0 == 1 ? "board" : "boards") configured" } ?? "Readable", .done, .settings)
+            }
+            if let dk = s.decisionKey {
+                if !dk.ok {
+                    add("decision-key", "Decision API key", "Could not be checked" + (dk.reason.map { ": " + PipelineStatus.bounded($0, max: 120) } ?? ""), .unknown, .settings)
+                } else if !dk.configured {
+                    add("decision-key", "Decision API key", "No decision model configured", .done, .settings)
+                } else if dk.ready {
+                    let provider = dk.provider.map { $0.isEmpty ? "configured provider" : $0 } ?? "configured provider"
+                    add("decision-key", "Decision API key", "Ready (\(provider))", .done, .settings)
+                } else {
+                    let detail = dk.reason.map { PipelineStatus.bounded($0, max: 120) } ?? "API key not set. Add it in Settings or guided setup."
+                    add("decision-key", "Decision API key", detail, .todo, .settings)
+                }
             }
             if !s.ledger.ok {
                 add("ledger", "Job ledger", "Could not be read" + (s.ledger.reason.map { ": " + PipelineStatus.bounded($0, max: 120) } ?? ""), .problem, .pipeline)

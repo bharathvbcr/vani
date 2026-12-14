@@ -778,13 +778,44 @@ func xdgDir(getenv func(string) string, key, home string, def ...string) string 
 	return filepath.Join(append([]string{home}, def...)...)
 }
 
+// localTimezone returns the host's local IANA timezone name when it can be
+// determined and loaded by time.LoadLocation, falling back to America/Los_Angeles.
+func localTimezone() string {
+	const fallback = "America/Los_Angeles"
+	tryName := func(name string) (string, bool) {
+		name = strings.TrimSpace(name)
+		if name == "" || name == "Local" || strings.HasPrefix(name, ":") {
+			return "", false
+		}
+		if _, err := time.LoadLocation(name); err != nil {
+			return "", false
+		}
+		return name, true
+	}
+	if tz, ok := tryName(os.Getenv("TZ")); ok {
+		return tz
+	}
+	if tz, ok := tryName(time.Local.String()); ok {
+		return tz
+	}
+	// On macOS and Linux, /etc/localtime is commonly a symlink into .../zoneinfo/<IANA>.
+	if target, err := filepath.EvalSymlinks("/etc/localtime"); err == nil {
+		if _, after, ok := strings.Cut(filepath.ToSlash(target), "/zoneinfo/"); ok {
+			if tz, ok := tryName(after); ok {
+				return tz
+			}
+		}
+	}
+	return fallback
+}
+
 // Default returns an example configuration with an empty watchlist.
 func Default() Config {
 	return Config{
 		Version:      Version,
 		Watchlist:    []sources.Board{},
 		AllowedHosts: []string{hostOpenRouter},
-		Schedule:     Schedule{DailyAt: "08:30", Timezone: "America/Los_Angeles"},
+		Schedule:     Schedule{DailyAt: "08:30", Timezone: localTimezone()},
 		Decide: Decide{
 			// Liquid D, the decision model Vani runs (FOLLOWUPS: d1-ultra,
 			// d1.2-ultra from 2026-11-17, d1.3-ultra from 2026-12-01).

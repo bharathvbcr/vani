@@ -18,7 +18,7 @@ Vani is modular. The core pipeline needs git, Go and an OpenRouter API key; [`sc
 | **Knowledge base** | Grounded drafts (`draft`/`suggest`), tailored PDFs (`resume`), resume gap ranking | `rkb` (built from [`rkb/`](../rkb/README.md) by the bootstrap) + your `bank.json` + DevPrism (`--mcp`) + Anthropic/Gemini key via Manvi; PDFs also need Chrome and poppler | Jobs still fetch, triage, filter, and appear in digests (ranked by fit without KB coverage) |
 | **Semantic ordering** | Embedding similarity against your approved bullets | `tessl/go` Metal archive (Rust `cargo`) + Hugging Face `google/embeddinggemma-2` snapshot | Pure-Go build skips embeddings (`-tags tessl` omitted). The `tessl` checkout itself is still needed at build time because [`go.mod`](../go.mod) requires and replaces `tessl/go`; the bootstrap fetches it |
 | **Employer badges** | H-1B LCA history & cap-exempt/non-profit badges | Public DOL OFLC `.xlsx`/CSV, IRS EO BMF, IPEDS `HDyyyy.csv` ([LCA.md](LCA.md), [EMPLOYER.md](EMPLOYER.md)) | Postings omit badges; ranking/dropping unaffected |
-| **Careers-page crawler** | Scrape JS-rendered company career pages (`pg` boards) | `lightpanda` binary (`lightpanda_binary`) ([PHASE0-lightpanda.md](PHASE0-lightpanda.md)) | Use the 28 built-in ATS adapters, XML feeds (`fd`), or the extension's **Crawl all pages → Vani** |
+| **Careers-page crawler** | Scrape JS-rendered company career pages (`pg` boards) | `lightpanda` binary (`lightpanda_binary`) ([PHASE0-lightpanda.md](PHASE0-lightpanda.md)) | Use the 40 built-in ATS and careers adapters, XML feeds (`fd`), or the extension's **Crawl all pages → Vani** |
 
 ---
 
@@ -44,7 +44,14 @@ VANI_NO_KEYCHAIN=1 go -C /abs/path/to/Vani vet ./...
 
 ## 3. Minimal working configuration
 
-Initialize an isolated config/state directory (or omit `VANI_CONFIG`/`VANI_STATE_DIR` to use the OS default under `~/Library/Application Support/Vani/` on macOS):
+Initialize an isolated config/state directory (or omit `VANI_CONFIG`/`VANI_STATE_DIR` to use the OS default under `~/Library/Application Support/Vani/` on macOS). For a guided interactive walkthrough covering init, watchlist boards, `target_summary`, `identifying-words.txt`, `config check`, and a live `--list-only` verification run, run `vani onboard`:
+
+```bash
+VANI_CONFIG=/abs/path/config.json VANI_STATE_DIR=/abs/path/state \
+  /abs/path/to/Vani/build/vani onboard
+```
+
+Or run the underlying steps directly:
 
 ```bash
 VANI_CONFIG=/abs/path/config.json VANI_STATE_DIR=/abs/path/state \
@@ -58,7 +65,7 @@ What `vani init` writes (`config.Default()`, mode `0600`):
 - `decide.openrouter_key_env`: `OPENROUTER_API_KEY`
 - `decide.daily_usd.openrouter`: `0.25` (must be in `(0, 100]` while model is set)
 - `allowed_hosts`: `["openrouter.ai"]`
-- `schedule`: `08:30` `America/Los_Angeles`
+- `schedule`: `08:30` in your detected local IANA timezone (fallback `America/Los_Angeles`)
 - `watchlist`: empty; `llm` and `devprism`: present with empty values (off); `kb`, `semantic`: absent
 
 Provide your OpenRouter API key via login Keychain (recommended on macOS) or env var for a shell test:
@@ -81,7 +88,7 @@ export VANI_NO_KEYCHAIN=1 OPENROUTER_API_KEY=...
 
 Before writing a custom Go adapter, check whether Vani already covers your target company:
 
-1. **28 direct ATS/company adapters** (`gh`, `lv`, `ab`, `wd`, `oc`, `az`, `gg`, `ap`, `ef`, `jb`, `gm`, `sr`, `ib`, `av`, `ds`, `at`, `rp`, `wk`, `rc`, `pp`, `bh`, `ps`, `bz`, `tm`, `hv`, `hb`, `tt`, `tb`):
+1. **40 direct ATS/company adapters** (`gh`, `lv`, `ab`, `wd`, `oc`, `az`, `gg`, `ap`, `ef`, `jb`, `gm`, `sr`, `ib`, `av`, `ds`, `at`, `rp`, `wk`, `rc`, `pp`, `bh`, `ps`, `bz`, `tm`, `hv`, `hb`, `tt`, `tb`, and more — see [SETUP.md](SETUP.md)):
 
    ```bash
    /abs/path/to/Vani/build/vani watchlist add \
