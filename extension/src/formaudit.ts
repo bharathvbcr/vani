@@ -41,6 +41,8 @@ const UPLOAD_CONTAINER_SEL = ".file-upload, [data-automation-id*='file'], [class
 const UPLOAD_PREVIEW_SEL = ".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']";
 const EMPTY_PREVIEW_RE = /^(?:no\s+(?:files?|documents?|attachments?|resumes?|cover\s+letters?)(?:\s+(?:chosen|selected|attached|uploaded|yet))?|none(?:\s+(?:chosen|selected|attached|uploaded))?|empty|n\/a|[-\u2013\u2014.\s]+)$/i;
 const MAX_PREVIEW_ANCESTOR_DEPTH = 128;
+/** Preview candidates read per container: each costs an ancestor walk of computed styles. */
+const MAX_PREVIEW_NODES = 64;
 
 /** Current page origin and pathname for scoping remembered file uploads. */
 function currentPage(el?: Element): string {
@@ -137,8 +139,8 @@ export function snapshotUploadPreviews(el: Element): Map<Element, string> {
   const out = new Map<Element, string>();
   const container = uploadContainer(el);
   if (!container) return out;
-  const nodes = container.querySelectorAll(UPLOAD_PREVIEW_SEL);
-  for (const node of Array.from(nodes)) {
+  const nodes = Array.from(container.querySelectorAll(UPLOAD_PREVIEW_SEL)).slice(0, MAX_PREVIEW_NODES);
+  for (const node of nodes) {
     if (!isPreviewVisible(node)) continue;
     const text = previewText(node);
     if (!text) continue;
@@ -147,11 +149,16 @@ export function snapshotUploadPreviews(el: Element): Map<Element, string> {
   return out;
 }
 
-/** Whether a new visible preview appeared or an existing visible preview changed to new non-empty text since `before`. */
+/**
+ * Whether a visible preview shows text it did not show in `before`: an existing node whose text changed, or a new node whose text
+ * no earlier preview showed. A page that refuses the file and re-renders the old preview as a new node is not proof of an upload.
+ */
 export function hasNewUploadedPreview(el: Element, before: ReadonlyMap<Element, string>): boolean {
   const after = snapshotUploadPreviews(el);
+  const beforeTexts = new Set(before.values());
   for (const [node, text] of after) {
-    if (!before.has(node) || before.get(node) !== text) return true;
+    const old = before.get(node);
+    if (old !== undefined ? old !== text : !beforeTexts.has(text)) return true;
   }
   return false;
 }

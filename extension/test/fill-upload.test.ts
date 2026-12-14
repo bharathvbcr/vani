@@ -275,4 +275,24 @@ describe("putFile non-Workday post-dispatch settle check", () => {
     expect(el.getAttribute("data-vani-file")).toBe(`Resume_Test.pdf\t${PDF.length}`);
     expect(isTrackedUpload(el)).toBe(true);
   });
+  test("returns refused when a cleared input's page re-renders the same pre-existing preview as a new node", async () => {
+    resetUploadedFields();
+    const { el } = makeNonWorkdayFileInput({
+      previewInitially: true,
+      onChange: (target, container) => {
+        target.files = [];
+        container.setPreview(true, "Existing_Resume.pdf");
+      },
+    });
+    const [out] = await fillAll(
+      [fileRef(el, "Resume")],
+      emptyBank(),
+      "boards.greenhouse.io",
+      { resume: resumeOk, overwrite: true },
+    );
+    expect(out?.filled).toBe(false);
+    expect(out?.reason).toBe("refused");
+    expect(el.getAttribute("data-vani-file")).toBeNull();
+    expect(isTrackedUpload(el)).toBe(false);
+  });
 });
