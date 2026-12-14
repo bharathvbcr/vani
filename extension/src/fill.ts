@@ -345,22 +345,46 @@ function selectedText(el: HTMLSelectElement): string {
   return el.options[i]?.text ?? "";
 }
 
+/** Resolve `values` against a native `<select>`'s options via `mapChoiceFor`, returning matched option indices. */
+function resolveSelectOptions(
+  options: readonly HTMLOptionElement[],
+  values: readonly string[],
+  question: string,
+  multiple: boolean,
+): { indices: number[]; missing: number; inferred: boolean } {
+  const texts = options.map(o => o.text);
+  const seen = new Set<number>();
+  const indices: number[] = [];
+  let missing = 0;
+  let inferred = false;
+  for (const v of values) {
+    if (normalizeLabel(v) === "") continue;
+    const hit = mapChoiceFor(v, texts, question);
+    const i = hit === null ? -1 : texts.indexOf(hit.option);
+    if (i >= 0) {
+      if (!seen.has(i)) { seen.add(i); indices.push(i); }
+      if (hit!.inferred) inferred = true;
+      if (!multiple) break;
+    } else {
+      missing++;
+    }
+  }
+  return { indices, missing, inferred };
+}
+
 /**
- * A single select takes the option whose text is the saved value. A multiple
- * select takes every saved value that maps (mapChoice) onto one of its options,
- * and ends with exactly those selected; `partial` says a saved value had no
- * option, so the fill is flagged for review. Nothing is reported unless the
- * control now shows what was chosen. `question` is the field's label (mapChoiceFor).
+ * Both single and multiple native selects resolve saved values through `resolveSelectOptions` (`mapChoiceFor`),
+ * then verify readback by exact option `value` and trimmed option text so punctuation-differentiated options
+ * ("C++" vs "C") never collide. `partial` flags inferred or partially-matched fills for review.
  */
 function setSelect(el: HTMLSelectElement, values: string[], question: string): { ok: boolean; partial: boolean } {
+  const options = Array.from(el.options);
+  const { indices, missing, inferred } = resolveSelectOptions(options, values, question, el.multiple);
+  if (indices.length === 0) return { ok: false, partial: false };
   if (!el.multiple) {
-    const wanted = values.map(normalizeLabel).filter(v => v !== "");
-    if (wanted.length === 0) return { ok: false, partial: false };
-    const want = new Set(wanted);
-    const o = Array.from(el.options).find(x => want.has(normalizeLabel(x.text)));
-    if (!o) return { ok: false, partial: false };
+    const o = options[indices[0]!]!;
     // Captured before the events: a handler can rewrite the option's text and still leave its value.
-    const label = normalizeLabel(o.text);
+    const text = o.text.trim();
     const value = o.value;
     try {
       el.value = value;
@@ -368,24 +392,21 @@ function setSelect(el: HTMLSelectElement, values: string[], question: string): {
     } catch {
       return { ok: false, partial: false };
     }
-    const kept = el.value === value && normalizeLabel(selectedText(el)) === label;
-    return { ok: kept, partial: false };
+    const kept = el.value === value && selectedText(el).trim() === text;
+    return { ok: kept, partial: inferred };
   }
-  const options = Array.from(el.options);
-  const texts = options.map(o => o.text);
-  const chosen = new Set<number>();
-  let missing = 0;
-  let inferred = false;
-  for (const v of values) {
-    if (normalizeLabel(v) === "") continue;
-    const t = mapChoiceFor(v, texts, question);
-    const i = t === null ? -1 : texts.indexOf(t.option);
-    if (i >= 0) { chosen.add(i); if (t!.inferred) inferred = true; } else missing++;
+  const chosen = new Set(indices);
+  const expected = indices.map(i => ({ i, value: options[i]!.value, text: options[i]!.text.trim() }));
+  try {
+    options.forEach((o, i) => { o.selected = chosen.has(i); });
+    fire(el, "input"); fire(el, "change");
+  } catch {
+    return { ok: false, partial: false };
   }
-  if (chosen.size === 0) return { ok: false, partial: false };
-  options.forEach((o, i) => { o.selected = chosen.has(i); });
-  fire(el, "input"); fire(el, "change");
-  const shownAll = [...chosen].every(i => options[i]!.selected);
+  const shownAll = expected.every(({ i, value, text }) => {
+    const o = options[i];
+    return o !== undefined && o.selected && o.value === value && o.text.trim() === text;
+  });
   return { ok: shownAll, partial: missing > 0 || inferred };
 }
 
