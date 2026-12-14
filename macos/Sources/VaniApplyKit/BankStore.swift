@@ -31,20 +31,26 @@ public enum Source: String, Codable, Sendable {
 /// One activity-log line. It never holds answer values or question text.
 public struct ActivityEntry: Codable, Equatable, Sendable {
     public enum Event: String, Codable, CaseIterable, Sendable {
-        case capture, fill, edit, delete, `import`, export, settings, draft, resume, cover
+        case capture, fill, edit, delete, `import`, export, settings, draft, review, resume, cover
     }
     public var at: String
     public var source: Source
     public var event: Event
     public var host: String?
     public var counts: [String: Int]?
+    /// Non-sensitive AI provider name (e.g., "anthropic", "claude-code", "antigravity", "manvi"). Never prompt text.
+    public var provider: String?
+    /// Non-sensitive action kind (e.g., "draft", "suggest", "review", "resume", "cover"). Never prompt text.
+    public var action: String?
 
-    public init(at: String = isoNow(), source: Source, event: Event, host: String? = nil, counts: [String: Int]? = nil) {
+    public init(at: String = isoNow(), source: Source, event: Event, host: String? = nil, counts: [String: Int]? = nil, provider: String? = nil, action: String? = nil) {
         self.at = at
         self.source = source
         self.event = event
         self.host = host
         self.counts = counts
+        self.provider = provider
+        self.action = action
     }
 }
 

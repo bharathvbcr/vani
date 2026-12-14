@@ -9,6 +9,24 @@ import { MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
 import type { FillReport, FillReportMeta } from "./fillreportwire";
+import {
+  VAULT_DEFAULT_ITERATIONS,
+  VaultDecryptionError,
+  VaultLockedError,
+  base64ToBytes,
+  bytesToBase64,
+  decryptBank,
+  deriveVaultKey,
+  encryptBank,
+  exportSessionKey,
+  generateSalt,
+  importSessionKey,
+  isEncryptedBankEnvelope,
+  isSessionKeyRecord,
+  validatePassphrase,
+} from "./vault";
+
+export { VaultDecryptionError, VaultLockedError };
 
 export const NATIVE_HOST = "dev.vbcr.vani_apply";
 const KEY = "vaniBank";
@@ -17,6 +35,10 @@ const MERGED_KEY = "vaniBankMerged";
 /** Set to HOME_MAC once the Mac app has answered a ping: from then on the bank is the Mac app's. See homeIsMacApp(). */
 const HOME_KEY = "vaniBankHome";
 const HOME_MAC = "mac-app";
+/** Unlocked browser vault key cached ONLY in chrome.storage.session (never chrome.storage.local). */
+const VAULT_SESSION_KEY = "vaniVaultSessionKey";
+/** Browser-only user preference: "encrypted" | "os-disk". */
+const VAULT_PREF_KEY = "vaniVaultPref";
 const CALL_TIMEOUT_MS = 5_000;
 /** Deadline for one chrome.storage.session operation: a call that never settles must not hang the ping that records the marker. */
 const SESSION_TIMEOUT_MS = 2_000;
@@ -38,9 +60,19 @@ export interface PatchOutcome {
 const MAX_DROPPED = 1_000_000;
 
 export interface LogEntry {
-  event: "capture" | "fill" | "edit" | "delete" | "import" | "settings";
+  event: "capture" | "fill" | "edit" | "delete" | "import" | "settings" | "draft" | "review" | "resume" | "cover";
   host?: string;
   counts?: Record<string, number>;
+  provider?: string;
+  action?: string;
+}
+
+export interface VaultStatus {
+  mode: StorageMode;
+  encrypted: boolean;
+  locked: boolean;
+  legacyPlaintext: boolean;
+  osDiskAcknowledged: boolean;
 }
 
 /** Sends one JSON request to the native host and resolves with its JSON reply; rejects when the host cannot be reached.
@@ -54,10 +86,11 @@ export interface LocalArea {
   remove(key: string): Promise<void>;
 }
 
-/** The slice of chrome.storage.session the store uses: a second place for the bank-home marker. It outlives a stopped worker, not the browser. */
+/** The slice of chrome.storage.session the store uses: a second place for the bank-home marker and the unlocked browser vault key. It outlives a stopped worker, not the browser. */
 export interface SessionArea {
   get(key: string): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
+  remove?(key: string): Promise<void>;
 }
 
 /**
@@ -136,7 +169,7 @@ export const nativeTransport: Transport = hostIsPerMessage() ? spawnTransport : 
 function chromeSession(): SessionArea | undefined {
   if (typeof chrome === "undefined") return undefined;
   const s = chrome.storage?.session;
-  return s ? { get: k => s.get(k), set: i => s.set(i) } : undefined;
+  return s ? { get: k => s.get(k), set: i => s.set(i), ...(typeof s.remove === "function" ? { remove: k => s.remove(k) } : {}) } : undefined;
 }
 
 const chromeLocal: LocalArea = {
@@ -215,6 +248,8 @@ export interface StoreOptions {
   modeTtlMs?: number;
   /** How long a bank read from the Mac app is served again without asking (default BANK_FRESH_MS). */
   freshMs?: number;
+  /** PBKDF2 iteration count for browser vault encryption (default VAULT_DEFAULT_ITERATIONS). */
+  vaultIterations?: number;
   now?: () => number;
 }
 
@@ -225,6 +260,7 @@ export function createStore(opts: StoreOptions = {}) {
   const timeoutMs = opts.timeoutMs ?? CALL_TIMEOUT_MS;
   const sessionTimeoutMs = opts.sessionTimeoutMs ?? SESSION_TIMEOUT_MS;
   const ttl = opts.modeTtlMs ?? MODE_TTL_MS;
+  const vaultIterations = opts.vaultIterations ?? VAULT_DEFAULT_ITERATIONS;
   const now = opts.now ?? Date.now;
 
   // The Mac app's bank as last read, for loadSnapshot(). Every write below invalidates it (the write's
@@ -240,8 +276,53 @@ export function createStore(opts: StoreOptions = {}) {
   let fillReportsDropped = 0; // fill reports not delivered since the last one that was (a count, never a report)
   let fillReportsUnsupported = false; // the Mac app answered "unknown op": stop for this worker's lifetime
   let migratePromise: Promise<void> | null = null;
+  let vaultKeyMem: { key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null = null;
 
   const serializeWrite = createLock();
+
+  async function loadSessionVaultKey(): Promise<{ key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null> {
+    if (vaultKeyMem) return vaultKeyMem;
+    if (!session) return null;
+    try {
+      const raw = (await bounded(session.get(VAULT_SESSION_KEY), sessionTimeoutMs, "session storage timed out"))[VAULT_SESSION_KEY];
+      if (!isSessionKeyRecord(raw)) return null;
+      const key = await importSessionKey(raw.keyB64);
+      const salt = base64ToBytes(raw.saltB64);
+      vaultKeyMem = { key, salt, iterations: raw.iterations };
+      return vaultKeyMem;
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveSessionVaultKey(key: CryptoKey, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<void> {
+    vaultKeyMem = { key, salt, iterations };
+    if (!session) return;
+    try {
+      const keyB64 = await exportSessionKey(key);
+      await bounded(
+        session.set({ [VAULT_SESSION_KEY]: { keyB64, saltB64: bytesToBase64(salt), iterations } }),
+        sessionTimeoutMs,
+        "session storage timed out",
+      );
+    } catch (e) {
+      console.error(`Vani: could not cache unlocked vault key in session storage: ${msgOf(e)}`);
+    }
+  }
+
+  async function clearSessionVaultKey(): Promise<void> {
+    vaultKeyMem = null;
+    if (!session) return;
+    try {
+      if (typeof session.remove === "function") {
+        await bounded(session.remove(VAULT_SESSION_KEY), sessionTimeoutMs, "session storage timed out");
+      } else {
+        await bounded(session.set({ [VAULT_SESSION_KEY]: null }), sessionTimeoutMs, "session storage timed out");
+      }
+    } catch {
+      /* ignore session cleanup errors */
+    }
+  }
 
   /** One bounded request. Throws TransportError (unreachable) or NativeError (host said no). */
   async function call(msg: object): Promise<Record<string, unknown>> {
@@ -401,15 +482,31 @@ export function createStore(opts: StoreOptions = {}) {
         const raw = (await local.get(KEY))[KEY];
         if (raw === undefined) { migrated = true; return; }
         let localBank: Bank;
-        try {
-          localBank = parseBank(JSON.stringify(raw)).bank;
-        } catch (e) {
-          migrated = true;
-          note = `Answers saved in this browser could not be read and were left in place: ${msgOf(e)}`;
-          console.error(note);
-          return;
+        if (isEncryptedBankEnvelope(raw)) {
+          const active = await loadSessionVaultKey();
+          if (!active) {
+            note = "Answers saved in this browser are encrypted and locked. Unlock your vault in Settings to move them to the Mac app.";
+            console.error(note);
+            return;
+          }
+          try {
+            localBank = await decryptBank(raw, active.key);
+          } catch (e) {
+            note = `Encrypted answers saved in this browser could not be decrypted and were left in place: ${msgOf(e)}`;
+            console.error(note);
+            return;
+          }
+        } else {
+          try {
+            localBank = parseBank(JSON.stringify(raw)).bank;
+          } catch (e) {
+            migrated = true;
+            note = `Answers saved in this browser could not be read and were left in place: ${msgOf(e)}`;
+            console.error(note);
+            return;
+          }
         }
-        const digest = await digestOf(raw);
+        const digest = await digestOf(isEncryptedBankEnvelope(raw) ? localBank : raw);
         if (!(await mergedDigests()).includes(digest)) {
           await commit(b => mergeBanks(b, localBank));
           mergedHere = digest;
@@ -424,6 +521,10 @@ export function createStore(opts: StoreOptions = {}) {
         note = null;
         try {
           await local.remove(KEY); // only after the put succeeded; a failure leaves a copy that is never merged again
+          if (isEncryptedBankEnvelope(raw)) {
+            await local.remove(VAULT_PREF_KEY).catch(() => undefined);
+            await clearSessionVaultKey();
+          }
         } catch (e) {
           console.error(`Vani: answers saved in this browser were moved to the Mac app, but the browser copy could not be removed: ${msgOf(e)}`);
         }
@@ -508,6 +609,13 @@ export function createStore(opts: StoreOptions = {}) {
   async function localLoad(): Promise<Bank> {
     const raw = (await local.get(KEY))[KEY];
     if (raw === undefined) return emptyBank();
+    if (isEncryptedBankEnvelope(raw)) {
+      const active = await loadSessionVaultKey();
+      if (!active) {
+        throw new VaultLockedError("Browser vault is locked. Enter your passphrase in Settings to unlock.");
+      }
+      return decryptBank(raw, active.key);
+    }
     try {
       return parseBank(JSON.stringify(raw)).bank;
     } catch (e) {
@@ -520,8 +628,19 @@ export function createStore(opts: StoreOptions = {}) {
   async function localWrite(bank: Bank): Promise<void> {
     const bytes = bankBytes(bank);
     if (bytes > MAX_BANK_BYTES) throw tooBig(bytes);
-    // New content, so no earlier merge covers it: the marker is cleared in the same write.
-    await local.set({ [KEY]: bank, [MERGED_KEY]: "" });
+    const existing = (await local.get(KEY))[KEY];
+    const pref = (await local.get(VAULT_PREF_KEY))[VAULT_PREF_KEY];
+    if (isEncryptedBankEnvelope(existing) || pref === "encrypted" || vaultKeyMem !== null) {
+      const active = await loadSessionVaultKey();
+      if (!active) {
+        throw new VaultLockedError("Browser vault is locked. Enter your passphrase in Settings before saving.");
+      }
+      const envelope = await encryptBank(bank, active.key, active.salt, active.iterations);
+      await local.set({ [KEY]: envelope, [MERGED_KEY]: "" });
+    } else {
+      // New content, so no earlier merge covers it: the marker is cleared in the same write.
+      await local.set({ [KEY]: bank, [MERGED_KEY]: "" });
+    }
     mergedHere = "";
     // Only a browser-only install writes here: if the Mac app is installed later, move it over at the first contact.
     migrated = false;
@@ -573,6 +692,106 @@ export function createStore(opts: StoreOptions = {}) {
 
     async storageMode(): Promise<StorageMode> {
       return (await useNative()) ? "mac-app" : "browser";
+    },
+
+    /** Current encryption and migration status for browser-only or Mac app storage. */
+    async vaultStatus(): Promise<VaultStatus> {
+      let mode: StorageMode = "browser";
+      try {
+        mode = (await useNative()) ? "mac-app" : "browser";
+      } catch {
+        mode = "mac-app";
+      }
+      const raw = (await local.get(KEY))[KEY];
+      const pref = (await local.get(VAULT_PREF_KEY))[VAULT_PREF_KEY];
+      const encrypted = isEncryptedBankEnvelope(raw) || pref === "encrypted";
+      const active = encrypted ? await loadSessionVaultKey() : null;
+      const legacyPlaintext = raw !== undefined && !isEncryptedBankEnvelope(raw);
+      return {
+        mode,
+        encrypted,
+        locked: encrypted && active === null,
+        legacyPlaintext,
+        osDiskAcknowledged: pref === "os-disk",
+      };
+    },
+
+    /** Enable (or re-key) browser-only AES-GCM encryption, migrating any legacy plaintext bank in place. */
+    async enableVault(passphrase: string): Promise<void> {
+      validatePassphrase(passphrase);
+      return serializeWrite(async () => {
+        const bank = await localLoad();
+        const bytes = bankBytes(bank);
+        if (bytes > MAX_BANK_BYTES) throw tooBig(bytes);
+        const salt = generateSalt();
+        const key = await deriveVaultKey(passphrase, salt, vaultIterations);
+        const envelope = await encryptBank(bank, key, salt, vaultIterations);
+        await local.set({ [KEY]: envelope, [VAULT_PREF_KEY]: "encrypted", [MERGED_KEY]: "" });
+        await saveSessionVaultKey(key, salt, vaultIterations);
+        mergedHere = "";
+        migrated = false;
+      });
+    },
+
+    /** Unlock an encrypted browser vault with the user's passphrase and cache the derived key in chrome.storage.session. */
+    async unlockVault(passphrase: string): Promise<void> {
+      if (typeof passphrase !== "string" || passphrase.length === 0) {
+        throw new VaultDecryptionError("Enter your vault passphrase.");
+      }
+      return serializeWrite(async () => {
+        const raw = (await local.get(KEY))[KEY];
+        if (!isEncryptedBankEnvelope(raw)) {
+          throw new VaultDecryptionError("Browser vault is not encrypted.");
+        }
+        const salt = base64ToBytes(raw.salt);
+        const key = await deriveVaultKey(passphrase, salt, raw.iterations);
+        await decryptBank(raw, key); // verify passphrase before caching
+        await saveSessionVaultKey(key, salt, raw.iterations);
+      });
+    },
+
+    /** Lock the encrypted browser vault by clearing the key from memory and chrome.storage.session. */
+    async lockVault(): Promise<void> {
+      await clearSessionVaultKey();
+    },
+
+    /** Verify passphrase, decrypt the browser bank back to OS-disk-protected plaintext, and clear the session key. */
+    async disableVault(passphrase: string): Promise<void> {
+      if (typeof passphrase !== "string" || passphrase.length === 0) {
+        throw new VaultDecryptionError("Enter your current vault passphrase to disable encryption.");
+      }
+      return serializeWrite(async () => {
+        const raw = (await local.get(KEY))[KEY];
+        if (!isEncryptedBankEnvelope(raw)) {
+          await local.set({ [VAULT_PREF_KEY]: "os-disk" });
+          await clearSessionVaultKey();
+          return;
+        }
+        const salt = base64ToBytes(raw.salt);
+        const key = await deriveVaultKey(passphrase, salt, raw.iterations);
+        const bank = await decryptBank(raw, key);
+        await local.set({ [KEY]: bank, [VAULT_PREF_KEY]: "os-disk", [MERGED_KEY]: "" });
+        await clearSessionVaultKey();
+        mergedHere = "";
+        migrated = false;
+      });
+    },
+
+    /** Dismiss the legacy plaintext migration prompt while keeping OS-level disk protection. */
+    async acknowledgeOsDiskProtection(): Promise<void> {
+      await local.set({ [VAULT_PREF_KEY]: "os-disk" });
+    },
+
+    /** Safe recovery path when a browser-only passphrase is forgotten: wipes the unreadable ciphertext so the user can start fresh or re-import JSON. */
+    async resetEncryptedVault(): Promise<void> {
+      return serializeWrite(async () => {
+        await local.remove(KEY);
+        await local.remove(VAULT_PREF_KEY);
+        await local.set({ [MERGED_KEY]: "" });
+        await clearSessionVaultKey();
+        mergedHere = "";
+        migrated = false;
+      });
     },
 
     /** Set when browser-stored answers could not be moved to (or read for) the Mac app. */
@@ -661,6 +880,13 @@ export const loadSnapshot = store.loadSnapshot;
 export const updateBank = store.updateBank;
 export const replaceBank = store.replaceBank;
 export const storageMode = store.storageMode;
+export const vaultStatus = store.vaultStatus;
+export const enableVault = store.enableVault;
+export const unlockVault = store.unlockVault;
+export const lockVault = store.lockVault;
+export const disableVault = store.disableVault;
+export const acknowledgeOsDiskProtection = store.acknowledgeOsDiskProtection;
+export const resetEncryptedVault = store.resetEncryptedVault;
 export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
 export const logFillReport = store.logFillReport;

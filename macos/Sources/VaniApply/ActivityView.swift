@@ -45,7 +45,8 @@ struct ActivityView: View {
         case .import: "Imported a bank"
         case .export: "Exported the bank"
         case .settings: "Changed settings"
-        case .draft: "Drafted an answer with Claude"
+        case .draft: "Drafted an answer with AI"
+        case .review: "Reviewed a filled form with AI"
         case .resume: "Chose a resume for a job"
         case .cover: "Chose a cover letter for a job"
         }
@@ -54,7 +55,10 @@ struct ActivityView: View {
 
     private func detail(_ e: ActivityEntry) -> String {
         let counts = (e.counts ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }
-        return ([e.source.rawValue.capitalized] + counts).joined(separator: " · ")
+        let parts = [e.source.rawValue.capitalized]
+            + (e.provider.map { ["Provider: \($0)"] } ?? [])
+            + counts
+        return parts.joined(separator: " · ")
     }
 
     /// One parser for every row: building an ISO8601DateFormatter per row on

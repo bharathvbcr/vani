@@ -592,22 +592,24 @@ job-specific.
 
 ## Privacy and security (impact statement)
 
+Full privacy policy and canonical data-flow disclosures: <https://bharath.vbcr.dev/vani/privacy> (source of truth: [`docs/privacy-data-flows.json`](../docs/privacy-data-flows.json)).
+
 ```mermaid
 flowchart LR
     subgraph BrowserEnvironment["Browser Profile (Chrome / Safari)"]
         PAGE["Job Board Web Page\n(Greenhouse, Lever, etc.)"]
         CS["Content Script\n(Read-only form extraction)"]
         POPUP["Extension Popup / Panel\n(User View/Edit/Export)"]
-        BG["Background Service Worker\n(Encryption & Sync Engine)"]
-        LOCAL_STORE[("chrome.storage.local\n(Browser-only installs)")]
+        BG["Background Service Worker\n(Optional Vault Encryption & Sync Engine)"]
+        LOCAL_STORE[("chrome.storage.local\n(Browser-only installs; optional AES-GCM vault)")]
     end
 
     subgraph NativeMac["Native macOS Layer"]
         PIPE["Native Messaging Pipe\n(dev.vbcr.vani_apply / stdio)"]
         HOST["Vani Apply Native Host / Appex\n(Chunked streaming, strict origin)"]
         SAN["Security & Secret Sanitizer\n(Zero network egress, mode 0600)"]
-        APPGROUP[("App Group: bank.json\n(Shared across browsers)")]
-        LOG[("activity.jsonl\n(Event types & counts only)")]
+        APPGROUP[("App Group: bank.json\n(Shared across browsers; OS FileVault)")]
+        LOG[("activity.jsonl\n(Event types, providers & counts only)")]
     end
 
     PAGE <-->|Extract & Fill| CS
@@ -622,12 +624,16 @@ flowchart LR
     SAN --> LOG
 ```
 
-- **Storage:** when the Vani Apply Mac app is installed and connected (native messaging host
-  `dev.vbcr.vani_apply`), it holds the answers in one local file shared by Chrome and Safari. The
+- **Storage & encryption:** when the Vani Apply Mac app is installed and connected (native messaging host
+  `dev.vbcr.vani_apply`), it holds the answers in one local file (`bank.json`, mode `0600`) shared by Chrome and Safari and protected at rest by macOS FileVault. The
   popup says "Stored by the Vani Apply Mac app". Otherwise answers stay in `chrome.storage.local`
-  in this browser profile ("Stored in this browser only"). The first time the app answers, any
+  in this browser profile ("Stored in this browser only"). Browser-only installs can optionally enable
+  the **Encrypted Vault** in Settings to store `vaniBank` as Web Crypto AES-256-GCM ciphertext
+  (PBKDF2-SHA256 derived from a user-chosen passphrase, with the unlocked key held only in
+  `chrome.storage.session`); without the vault enabled, browser-only storage relies on OS-level disk
+  encryption and browser profile isolation. The first time the app answers, any
   answers still in the browser are merged into the app's bank (the newer answer per question
-  wins) and then removed from the browser; if that fails or the browser copy is unreadable it is
+  wins) and then removed from the browser; if that fails or the browser copy is unreadable or locked it is
   left in place. If the app answers with an error, the extension reports it rather than
   silently writing to the browser, which would split the bank. From the first time the app
   answers, the bank is the app's for good: an app that then does not answer (not running, timed
@@ -635,9 +641,12 @@ flowchart LR
   with "Vani could not read your saved answers", and captures and fill reports for the page are
   skipped, since the per-site off switch lives in the bank that could not be read. Large banks are streamed
   in 500 KB chunks so Chrome's 1 MB native-messaging reply limit is never exceeded.
-  Nothing is sent over the network: the extension has no host permission for any server
-  and makes no network requests. The only new channel is the local native-messaging pipe to the
-  Mac app, whose activity log receives event names, the page hostname and counts, never answers
+  The extension itself makes no direct network requests and has no host permission for any remote API
+  server. Outbound transfers occur only when you explicitly arm and click Submit on an employer's
+  application form, or when you invoke opt-in AI drafting, Suggest, or form Review through the local
+  native-messaging pipe to the Mac app (which dispatches to your configured provider such as
+  `claude-code`, `antigravity`, or `manvi`). The local activity log records timestamps, event/action
+  types, provider names, hostnames and counts — never prompt text, question labels, or answer values.
   or labels. Disk protection is the OS's (FileVault). Other extensions cannot read this storage.
 - **Fill reports (since 2026-12-03):** after a Fill, a page step, Submit, Review, Apply, a correction,
   an undo or a save that stored answers, the page sends a report of the fields it could not finish to the Mac app, which appends

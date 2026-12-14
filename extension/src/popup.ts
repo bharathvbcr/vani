@@ -27,6 +27,8 @@ import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
+import type { AiActivityEntry } from "./aiactivity";
+import type { VaultStatus } from "./store";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
@@ -478,6 +480,7 @@ function render(): void {
   renderBasics();
   ($("#selfid") as HTMLInputElement).checked = current.settings.captureSelfId;
   ($("#disabled") as HTMLInputElement).checked = hostDisabled(current, host);
+  void refreshPrivacyInspector();
 }
 
 // --- answer delete mutation -----------------------------------------------------------
@@ -2489,6 +2492,7 @@ if (providerSelect) {
     try {
       await chrome.storage.local.set({ [PROVIDER_KEY]: p });
       toast(`AI review provider: ${providerSelect.selectedOptions[0]?.text ?? "Vani's default"}`);
+      void refreshPrivacyInspector();
     } catch (e) {
       toast(`Could not save the AI review provider: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -2549,6 +2553,242 @@ $("#import-btn").onclick = () => {
   void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
 
+// --- Privacy & Network Activity Inspector + Browser Vault Encryption ------------------
+
+interface PrivacyStatusReply {
+  mode: "mac-app" | "browser";
+  vault: VaultStatus;
+  aiProvider: string;
+  aiActivity: AiActivityEntry[];
+  privacyPolicyUrl: string;
+}
+
+function setVaultError(msg: string | null): void {
+  const box = $("#vault-error");
+  const text = $("#vault-error-text");
+  if (!box || !text) return;
+  if (!msg) {
+    box.hidden = true;
+    text.textContent = "";
+  } else {
+    text.textContent = msg;
+    box.hidden = false;
+  }
+}
+
+function formatAiTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function renderPrivacyInspector(info: PrivacyStatusReply): void {
+  const { vault, aiProvider, aiActivity } = info;
+  const isMac = vault.mode === "mac-app";
+  const storageLoc = $("#privacy-storage-loc");
+  const encState = $("#privacy-encryption-state");
+  const providerEl = $("#privacy-ai-provider");
+  const badge = $("#vault-status-badge");
+  const legacyBanner = $("#vault-legacy-banner");
+  const passRow = $("#vault-passphrase-row");
+  const enableBtn = $("#vault-enable") as HTMLButtonElement | null;
+  const unlockBtn = $("#vault-unlock") as HTMLButtonElement | null;
+  const lockBtn = $("#vault-lock") as HTMLButtonElement | null;
+  const disableBtn = $("#vault-disable") as HTMLButtonElement | null;
+  const resetBtn = $("#vault-reset") as HTMLButtonElement | null;
+  const vaultDesc = $("#vault-desc");
+
+  if (storageLoc) {
+    storageLoc.textContent = isMac
+      ? "Vani Apply Mac app (App Group bank.json, mode 0600)"
+      : "This browser only (chrome.storage.local)";
+  }
+  if (encState) {
+    if (isMac) encState.textContent = "Protected at rest by macOS FileVault";
+    else if (vault.encrypted && vault.locked) encState.textContent = "AES-256-GCM Encrypted (Locked)";
+    else if (vault.encrypted) encState.textContent = "AES-256-GCM Encrypted (Unlocked in session)";
+    else encState.textContent = "Unencrypted (OS disk encryption / browser profile)";
+  }
+  if (providerEl) {
+    const key = parseProvider(aiProvider);
+    providerEl.textContent = PROVIDER_OPTIONS[key] ?? "Vani's default";
+  }
+
+  if (badge) {
+    if (isMac) badge.textContent = "Mac App (FileVault)";
+    else if (vault.encrypted && vault.locked) badge.textContent = "Locked";
+    else if (vault.encrypted) badge.textContent = "AES-GCM Unlocked";
+    else badge.textContent = "OS Disk Only";
+  }
+  if (vaultDesc) {
+    vaultDesc.textContent = isMac
+      ? "Answers are stored by the Vani Apply Mac app (mode 0600, protected by macOS FileVault). Browser vault encryption applies only to browser-only installs."
+      : "Encrypt browser-only saved answers at rest with Web Crypto AES-256-GCM (PBKDF2 key cached in chrome.storage.session only).";
+  }
+  if (legacyBanner) {
+    legacyBanner.style.display = !isMac && vault.legacyPlaintext && !vault.encrypted && !vault.osDiskAcknowledged ? "block" : "none";
+  }
+  if (passRow) {
+    passRow.style.display = isMac ? "none" : "block";
+  }
+  if (enableBtn) enableBtn.hidden = isMac || vault.encrypted;
+  if (unlockBtn) unlockBtn.hidden = isMac || !vault.encrypted || !vault.locked;
+  if (lockBtn) lockBtn.hidden = isMac || !vault.encrypted || vault.locked;
+  if (disableBtn) disableBtn.hidden = isMac || !vault.encrypted;
+  if (resetBtn) resetBtn.hidden = isMac || !vault.encrypted || !vault.locked;
+
+  const list = $("#privacy-ai-activity-list");
+  const empty = $("#privacy-ai-activity-empty");
+  if (list && empty) {
+    list.textContent = "";
+    if (!aiActivity || aiActivity.length === 0) {
+      empty.hidden = false;
+    } else {
+      empty.hidden = true;
+      for (const item of aiActivity.slice(0, 15)) {
+        const li = document.createElement("li");
+        li.style.cssText = "display:flex; justify-content:space-between; gap:8px; padding:3px 0; border-bottom:1px solid var(--border);";
+        const left = document.createElement("span");
+        left.textContent = `${item.action} · ${item.provider}`;
+        const right = document.createElement("span");
+        right.className = "muted";
+        right.textContent = formatAiTimestamp(item.at);
+        li.append(left, right);
+        list.append(li);
+      }
+    }
+  }
+}
+
+async function refreshPrivacyInspector(): Promise<void> {
+  if (!$("#privacy-inspector-card")) return;
+  try {
+    const info = await bg<PrivacyStatusReply>({ type: "privacyStatus" });
+    if (info && typeof info === "object" && info.vault) {
+      renderPrivacyInspector(info);
+    }
+  } catch {
+    /* ignore in minimal test harnesses that stub bg() */
+  }
+}
+
+function wireVaultControls(): void {
+  const passInput = $("#vault-passphrase") as HTMLInputElement | null;
+  const readPass = () => passInput?.value ?? "";
+  const clearPass = () => { if (passInput) passInput.value = ""; };
+
+  const migrateBtn = $("#vault-migrate-enable");
+  if (migrateBtn) {
+    migrateBtn.onclick = () => {
+      passInput?.focus();
+      toast("Enter a passphrase below (at least 8 characters) and click Enable Encryption.");
+    };
+  }
+
+  const keepBtn = $("#vault-keep-os-disk") as HTMLButtonElement | null;
+  if (keepBtn) {
+    keepBtn.onclick = async () => {
+      setVaultError(null);
+      const res = await bgMutate({ type: "vaultKeepOsDisk" }, "Could not save vault preference.");
+      if (!res.ok) { setVaultError(res.error); return; }
+      toast("Kept OS-level disk protection for browser storage.");
+      await refreshPrivacyInspector();
+    };
+  }
+
+  const enableBtn = $("#vault-enable") as HTMLButtonElement | null;
+  if (enableBtn) {
+    enableBtn.onclick = async () => {
+      setVaultError(null);
+      const passphrase = readPass();
+      if (passphrase.length < 8) {
+        setVaultError("Passphrase must be at least 8 characters.");
+        return;
+      }
+      const res = await bgMutate({ type: "vaultEnable", passphrase }, "Could not enable browser vault encryption.");
+      if (!res.ok) { setVaultError(res.error); return; }
+      clearPass();
+      toast("Browser vault encrypted with AES-256-GCM.");
+      await refresh({ reloadContacts: false });
+      await refreshPrivacyInspector();
+    };
+  }
+
+  const unlockBtn = $("#vault-unlock") as HTMLButtonElement | null;
+  if (unlockBtn) {
+    unlockBtn.onclick = async () => {
+      setVaultError(null);
+      const passphrase = readPass();
+      if (!passphrase) { setVaultError("Enter your vault passphrase."); return; }
+      const res = await bgMutate({ type: "vaultUnlock", passphrase }, "Wrong passphrase or locked vault.");
+      if (!res.ok) { setVaultError(res.error); return; }
+      clearPass();
+      toast("Browser vault unlocked for this browser session.");
+      await refresh({ reloadContacts: false });
+      await refreshPrivacyInspector();
+    };
+  }
+
+  const lockBtn = $("#vault-lock") as HTMLButtonElement | null;
+  if (lockBtn) {
+    lockBtn.onclick = async () => {
+      setVaultError(null);
+      const res = await bgMutate({ type: "vaultLock" }, "Could not lock browser vault.");
+      if (!res.ok) { setVaultError(res.error); return; }
+      clearPass();
+      toast("Browser vault locked.");
+      await refreshPrivacyInspector();
+    };
+  }
+
+  const disableBtn = $("#vault-disable") as HTMLButtonElement | null;
+  if (disableBtn) {
+    disableBtn.onclick = async () => {
+      setVaultError(null);
+      const passphrase = readPass();
+      if (!passphrase) { setVaultError("Enter your current passphrase to disable encryption."); return; }
+      const res = await bgMutate({ type: "vaultDisable", passphrase }, "Could not disable vault encryption.");
+      if (!res.ok) { setVaultError(res.error); return; }
+      clearPass();
+      toast("Browser vault encryption disabled (answers kept locally).");
+      await refresh({ reloadContacts: false });
+      await refreshPrivacyInspector();
+    };
+  }
+
+  const resetBtn = $("#vault-reset") as HTMLButtonElement | null;
+  if (resetBtn) {
+    resetBtn.onclick = async () => {
+      setVaultError(null);
+      const ok = await openConfirmModal({
+        title: "Reset Encrypted Vault?",
+        message: "Vani operates no recovery server. Resetting clears the locked encrypted answers in this browser so you can start fresh or re-import a JSON backup.",
+        confirmLabel: "Reset Vault",
+        destructive: true,
+        trigger: resetBtn,
+      });
+      if (!ok) return;
+      const res = await bgMutate({ type: "vaultReset" }, "Could not reset browser vault.");
+      if (!res.ok) { setVaultError(res.error); return; }
+      clearPass();
+      toast("Encrypted vault reset. You can now import a JSON backup or save new answers.");
+      await refresh({ reloadContacts: false });
+      await refreshPrivacyInspector();
+    };
+  }
+
+  const clearLogBtn = $("#privacy-clear-ai-log") as HTMLButtonElement | null;
+  if (clearLogBtn) {
+    clearLogBtn.onclick = async () => {
+      await bgMutate({ type: "clearAiActivity" }, "Could not clear outbound AI log.");
+      toast("Outbound AI activity log cleared.");
+      await refreshPrivacyInspector();
+    };
+  }
+}
+
 buildBasics();
+wireVaultControls();
 syncBankControls();
 void init();
+void refreshPrivacyInspector();

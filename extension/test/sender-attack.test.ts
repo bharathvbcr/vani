@@ -342,6 +342,14 @@ describe("attack: rights", () => {
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
     submitPage: { type: "submitPage", armed: true },
+    privacyStatus: { type: "privacyStatus" },
+    vaultEnable: { type: "vaultEnable", passphrase: "correct horse battery staple" },
+    vaultUnlock: { type: "vaultUnlock", passphrase: "correct horse battery staple" },
+    vaultLock: { type: "vaultLock" },
+    vaultDisable: { type: "vaultDisable", passphrase: "correct horse battery staple" },
+    vaultKeepOsDisk: { type: "vaultKeepOsDisk" },
+    vaultReset: { type: "vaultReset" },
+    clearAiActivity: { type: "clearAiActivity" },
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
     const popupOnly = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].every(s => !isPageKind(s)));
@@ -430,7 +438,7 @@ describe("attack round 2: a sender in no tab is the popup only when it is this e
     const keys = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].includes("popup") && !SENDER_POLICY[k].includes("topFrame"));
     expect(keys.length).toBeGreaterThan(3);
     for (const k of keys) {
-      const r = await ask({ type: k.split(".")[0], op: k.split(".")[1], key: "k", settings: {}, json: "{}", value: [], url: "https://a.example/", set: true, overwrite: true, items: [], text: "t" }, { url: "https://evil.example/" });
+      const r = await ask({ type: k.split(".")[0], op: k.split(".")[1], key: "k", settings: {}, json: "{}", value: [], url: "https://a.example/", set: true, overwrite: true, items: [], text: "t", passphrase: "correct horse battery staple" }, { url: "https://evil.example/" });
       expect([k, (r.replies[0] as { code?: string })?.code]).toEqual([k, "bad_request"]);
       expect(nativeSent.length).toBe(0);
     }

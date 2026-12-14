@@ -199,10 +199,26 @@ public enum NativeProtocol {
                 return ["error": "jobStart needs a request object", "code": "bad_request"]
             }
             let reply = agent.start(kind: kind, request: data)
-            // Only an event and a count reach the log: never a label, a posting or a draft.
+            // Only an event, provider/action metadata, and a count reach the log: never a label, a posting or a draft.
             if reply["job"] != nil {
-                let event: ActivityEntry.Event = jobKind.buildsResume ? .resume : .draft
-                try? store.log(ActivityEntry(source: source, event: event, counts: [jobKind.buildsResume ? "building" : "started": 1]))
+                let event: ActivityEntry.Event
+                let actionName: String
+                let providerName: String
+                if jobKind.buildsResume {
+                    event = .resume
+                    actionName = "resume"
+                    providerName = "anthropic"
+                } else if kind == "autofill" {
+                    event = .review
+                    actionName = "review"
+                    let requested = ((req["request"] as? [String: Any])?["provider"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    providerName = (requested?.isEmpty == false) ? requested! : "default"
+                } else {
+                    event = .draft
+                    actionName = kind
+                    providerName = "anthropic"
+                }
+                try? store.log(ActivityEntry(source: source, event: event, counts: [jobKind.buildsResume ? "building" : "started": 1], provider: providerName, action: actionName))
             }
             return reply
         case "jobResult":
@@ -498,8 +514,9 @@ public enum NativeProtocol {
 
     private static let hostChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789.-")
     private static let countNameChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    private static let tokenChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/- ")
 
-    /// Accept only an event name, a hostname and a few named counts: no free text can reach the log.
+    /// Accept only an event name, a hostname, bounded provider/action tokens, and a few named counts: no free text can reach the log.
     static func activityEntry(_ raw: Any?, source: Source) throws -> ActivityEntry {
         guard let e = raw as? [String: Any], let name = e["event"] as? String,
               let event = ActivityEntry.Event(rawValue: name) else {
@@ -526,6 +543,22 @@ public enum NativeProtocol {
             }
             counts = out
         }
-        return ActivityEntry(source: source, event: event, host: host, counts: counts)
+        var provider: String?
+        if let p = e["provider"] {
+            guard let s = p as? String, !s.isEmpty, s.utf8.count <= 64,
+                  s.unicodeScalars.allSatisfy({ tokenChars.contains($0) }) else {
+                throw BankError("log entry provider is malformed")
+            }
+            provider = s
+        }
+        var action: String?
+        if let a = e["action"] {
+            guard let s = a as? String, !s.isEmpty, s.utf8.count <= 32,
+                  s.unicodeScalars.allSatisfy({ tokenChars.contains($0) }) else {
+                throw BankError("log entry action is malformed")
+            }
+            action = s
+        }
+        return ActivityEntry(source: source, event: event, host: host, counts: counts, provider: provider, action: action)
     }
 }

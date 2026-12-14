@@ -58,6 +58,10 @@ Vani shows these jobs only to the person running it and passes them on to no one
 
 People who run Vani are responsible for the sources they choose and for the law that applies to them.
 
+## Privacy Policy
+
+Vani's standalone Privacy Policy and full data-flow disclosures are published at <https://bharath.vbcr.dev/vani/privacy> and maintained in this repository at [`docs/privacy-data-flows.json`](./privacy-data-flows.json).
+
 ## No warranty
 
 As far as the law allows, the software comes as is, without any warranty, and the author is not liable for damages from these terms or from using the software. The license text controls.

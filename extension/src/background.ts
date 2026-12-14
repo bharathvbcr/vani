@@ -4,6 +4,11 @@ import { createLock } from "./guards";
 import { type Answer, type Bank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
+  VaultLockedError,
+  acknowledgeOsDiskProtection,
+  disableVault,
+  enableVault,
+  lockVault,
   logActivity,
   logFillReport,
   loadBank,
@@ -12,9 +17,14 @@ import {
   currentNativeTransport,
   patchAnswers,
   replaceBank,
+  resetEncryptedVault,
   storageMode,
+  unlockVault,
   updateBank,
+  vaultStatus,
 } from "./store";
+import { PRIVACY_POLICY_URL, clearAiActivity, readAiActivity, recordAiActivity, type AiAction } from "./aiactivity";
+import { PROVIDER_KEY, parseProvider } from "./autofilljob";
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
@@ -1225,9 +1235,16 @@ function jobPageURL(ctx: SenderContext, msg: object): string | { error: string; 
 async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
   switch (msg.type) {
     case "getBank": {
-      const { bank, rev, native } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
-      // native: the time this read spent in the Mac app, only for a read this message asked for (fill report ms.bankNative).
-      return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }), ...(native ? { native } : {}) };
+      try {
+        const { bank, rev, native } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
+        // native: the time this read spent in the Mac app, only for a read this message asked for (fill report ms.bankNative).
+        return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }), ...(native ? { native } : {}) };
+      } catch (e) {
+        if (e instanceof VaultLockedError) {
+          return { error: e.message, code: "vault_locked", locked: true, mode: "browser" };
+        }
+        throw e;
+      }
     }
     case "capture": {
       if (!Array.isArray(msg.fields) || msg.fields.length > 500) return { error: "bad capture" };
@@ -1368,6 +1385,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         typeof msg.attempt === "number" ? msg.attempt : 0,
         held,
         loadedContacts.contacts);
+      void recordAiActivity({ action: "draft", provider: "anthropic", source: "extension" });
+      void logActivity({ event: "draft", provider: "anthropic", action: "draft" });
       // The user sees our explanation; the host's own text is kept only where it adds detail.
       if (!r.ok && r.code !== "provider" && r.code !== "bad_request" && r.code !== "unavailable") return { ...r, error: draftHelp(r) };
       return r;
@@ -1375,6 +1394,19 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
+      const reqRec = msg.request as Record<string, unknown>;
+      const configuredProvider = typeof reqRec.provider === "string" && reqRec.provider.trim() !== ""
+        ? reqRec.provider
+        : await chrome.storage?.local?.get?.(PROVIDER_KEY).then(r => parseProvider(r[PROVIDER_KEY]) || "default").catch(() => "default");
+      const actionMap: Record<"suggest" | "draft" | "resume" | "resumeJob" | "autofill", AiAction> = {
+        suggest: "suggest",
+        draft: "draft",
+        resume: "resume",
+        resumeJob: "resume",
+        autofill: "review",
+      };
+      const aiAction = actionMap[msg.kind];
+      const aiProvider = msg.kind === "autofill" ? configuredProvider : "anthropic";
       if (msg.kind === "draft" || msg.kind === "suggest") {
         let held: Bank;
         try {
@@ -1389,8 +1421,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         const idents = bankIdentifyingWords(held, loadedContacts.contacts);
         const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
         if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
+        void recordAiActivity({ action: aiAction, provider: aiProvider, source: "extension" });
         return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request });
       }
+      void recordAiActivity({ action: aiAction, provider: aiProvider, source: "extension" });
       return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) });
     }
     case "jobPoll":
@@ -1460,6 +1494,48 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const answers = Object.keys(bank.answers).length;
       void logActivity({ event: "import", counts: { answers, droppedSecret } });
       return { ok: true, answers, droppedSecret };
+    }
+    case "privacyStatus": {
+      const vault = await vaultStatus();
+      const aiProvider = await chrome.storage?.local?.get?.(PROVIDER_KEY)
+        .then(r => parseProvider(r[PROVIDER_KEY]))
+        .catch(() => "");
+      const aiActivity = await readAiActivity();
+      return {
+        mode: vault.mode,
+        vault,
+        aiProvider,
+        aiActivity,
+        privacyPolicyUrl: PRIVACY_POLICY_URL,
+      };
+    }
+    case "vaultEnable": {
+      await locked(() => enableVault(msg.passphrase));
+      return { ok: true, vault: await vaultStatus() };
+    }
+    case "vaultUnlock": {
+      await locked(() => unlockVault(msg.passphrase));
+      return { ok: true, vault: await vaultStatus() };
+    }
+    case "vaultLock": {
+      await locked(() => lockVault());
+      return { ok: true, vault: await vaultStatus() };
+    }
+    case "vaultDisable": {
+      await locked(() => disableVault(msg.passphrase));
+      return { ok: true, vault: await vaultStatus() };
+    }
+    case "vaultKeepOsDisk": {
+      await acknowledgeOsDiskProtection();
+      return { ok: true, vault: await vaultStatus() };
+    }
+    case "vaultReset": {
+      await locked(() => resetEncryptedVault());
+      return { ok: true, vault: await vaultStatus() };
+    }
+    case "clearAiActivity": {
+      await clearAiActivity();
+      return { ok: true };
     }
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };

@@ -1,0 +1,117 @@
+{
+  "version": "2026-12-14.1",
+  "productName": "Vani & Vani Apply",
+  "privacyPolicyUrl": "https://bharath.vbcr.dev/vani/privacy",
+  "repositoryUrl": "https://github.com/bharathvbcr/vani",
+  "summary": "Vani is a local-first job-listing reader and application-form autofill suite (CLI daemon, macOS companion app, and Chrome/Safari WebExtension). Vani requires no developer account, collects no analytics or advertising telemetry, and operates no cloud backend or recovery server. Saved answers remain on your device — in the macOS App Group container (bank.json, mode 0600, protected at rest by macOS FileVault) or in browser-only chrome.storage.local (with optional Web Crypto AES-GCM passphrase encryption). Outbound network traffic occurs only when fetching public job listings, when you explicitly arm and click Submit on an employer's application form, or when you invoke opt-in AI drafting, form review, or job triage through your configured provider.",
+  "storageModes": [
+    {
+      "id": "macos_app_group",
+      "name": "Vani Apply macOS Companion App (App Group)",
+      "location": "~/Library/Group Containers/HAUHVD8M37.dev.vbcr.vani/apply/bank.json",
+      "encryption": "Protected at rest by macOS FileVault disk encryption and owner-only file permissions (directory mode 0700, bank and activity log mode 0600).",
+      "sharedAcross": "Vani Apply macOS app, Chrome (via native messaging host dev.vbcr.vani_apply), and Safari (via sandboxed Safari WebExtension appex)."
+    },
+    {
+      "id": "browser_encrypted_vault",
+      "name": "Browser-Only Encrypted Vault (Optional)",
+      "location": "chrome.storage.local (AES-GCM ciphertext envelope under vaniBank)",
+      "encryption": "Native Web Crypto API AES-256-GCM with PBKDF2-SHA256 (310,000 iterations) key derivation from a user-chosen passphrase, random 16-byte salt, and fresh 12-byte IV per write. The derived key is cached only in chrome.storage.session and never persisted to disk.",
+      "recovery": "No recovery server exists. If a passphrase is forgotten, the encrypted vault can be safely reset and restored from a user-exported JSON backup."
+    },
+    {
+      "id": "browser_plaintext",
+      "name": "Browser-Only Storage (Default / Legacy)",
+      "location": "chrome.storage.local (browser profile disk storage)",
+      "encryption": "Protected by OS-level disk encryption (e.g., FileVault / BitLocker) and browser profile isolation. Users may upgrade to the AES-GCM encrypted vault at any time in Settings without losing saved answers."
+    }
+  ],
+  "networkFlows": [
+    {
+      "id": "core_local_autofill",
+      "name": "Local Answer Bank & Form Autofill",
+      "defaultState": "Always local",
+      "destination": "None (on-device browser storage or local stdio/XPC native messaging to Vani Apply Mac app)",
+      "subprocessor": "None (on-device only)",
+      "dataLeavingDevice": "None",
+      "retentionWindow": "Local device only until edited, reset, or deleted by user"
+    },
+    {
+      "id": "job_listing_ingest",
+      "name": "Public Job Listing Fetches (vanid / Extension Ingest)",
+      "defaultState": "User-configured watchlist boards",
+      "destination": "Public employer career sites, ATS APIs (Greenhouse, Lever, Ashby, Workday, etc.), and opt-in job-board search APIs (Himalayas, Remote OK, Dice, ZipRecruiter, Adzuna)",
+      "subprocessor": "Employer / ATS / job-board operator",
+      "dataLeavingDevice": "Read-only HTTP requests identifying as Vani/0.1; no account cookies, passwords, or personal answers",
+      "retentionWindow": "Governed by the employer or board operator; fetched postings are stored locally in your Vani state folder"
+    },
+    {
+      "id": "opt_in_page_submit",
+      "name": "Opt-In Application Form Submission",
+      "defaultState": "Off by default (requires explicitly arming the submit checkbox and clicking Submit in the popup)",
+      "destination": "The active employer ATS web page in your browser tab",
+      "subprocessor": "The employer / ATS operator whose form you are submitting",
+      "dataLeavingDevice": "The form field values you reviewed and chose to submit to that employer",
+      "retentionWindow": "Governed by the employer's privacy policy"
+    },
+    {
+      "id": "opt_in_ai_draft_suggest",
+      "name": "Opt-In AI Drafting, Suggest, Resume & Cover Letter (vani draft / suggest / resume / cover)",
+      "defaultState": "Off until user clicks Draft, Suggest, or Build",
+      "destination": "User-configured LLM provider (Anthropic Claude via anthropic-account or configured Manvi LLM provider)",
+      "subprocessor": "User-configured LLM provider (e.g., Anthropic)",
+      "dataLeavingDevice": "Question labels, job posting text, and user-provided motivation notes; personal identifying data (name, contact info, work authorization), secrets, and self-ID answers are scrubbed before egress",
+      "retentionWindow": "Governed by your configured LLM provider"
+    },
+    {
+      "id": "opt_in_ai_form_review",
+      "name": "Opt-In AI Form Review (vani autofill)",
+      "defaultState": "Off until user clicks Review in the page panel",
+      "destination": "User-selected review provider: claude-code (Anthropic), antigravity, or manvi (user-configured LLM)",
+      "subprocessor": "User-selected AI review provider",
+      "dataLeavingDevice": "Page question labels, non-personal field values, and non-secret saved answers (personal values and secrets are withheld; voluntary self-ID is excluded unless explicitly enabled)",
+      "retentionWindow": "Governed by your selected AI review provider"
+    },
+    {
+      "id": "opt_in_job_triage",
+      "name": "Opt-In Job Triage & Ranking (decide / vani run-once / retriage)",
+      "defaultState": "User-configured model backend",
+      "destination": "Local model (Lappi / DevPrism) or user-configured OpenRouter / Anthropic provider",
+      "subprocessor": "None on local backend, or user-configured model provider (e.g., OpenRouter / Anthropic)",
+      "dataLeavingDevice": "Public job-posting descriptions and non-identifying role criteria only; never personal contact data or saved answers",
+      "retentionWindow": "Governed by your configured model provider"
+    },
+    {
+      "id": "local_audit_activity_log",
+      "name": "Local Activity & Outbound AI Telemetry Log",
+      "defaultState": "Always local",
+      "destination": "None (stored locally in chrome.storage.local vaniAiActivityLog and macOS App Group activity.jsonl)",
+      "subprocessor": "None (on-device only)",
+      "dataLeavingDevice": "None — records only timestamps, event/action types, provider names, hostnames, and counts; never prompt text, question labels, or answer values",
+      "retentionWindow": "Bounded local ring buffer (50 browser AI entries; rotated 512 KB activity.jsonl) until cleared by user"
+    }
+  ],
+  "neverCollected": [
+    "Passwords, passphrases, or authentication tokens",
+    "Social Security numbers, passport numbers, or government IDs",
+    "Credit card or bank account numbers",
+    "Date of birth",
+    "Analytics, crash beacons, or advertising identifiers",
+    "Vault recovery keys (Vani operates no backend or key escrow)"
+  ],
+  "storeCompliance": {
+    "chromeWebStore": {
+      "limitedUse": "Vani Apply complies with the Chrome Web Store User Data Policy, including Limited Use requirements. Data is stored locally in the user's browser or local macOS companion app and is never sold, shared with data brokers, or used for advertising.",
+      "dataCollectedByDeveloper": "None"
+    },
+    "appleAppStore": {
+      "privacyNutritionLabel": "Data Not Collected — the developer does not collect, receive, or retain any user data from Vani Apply or its Safari WebExtension. User-initiated requests to user-configured third-party AI providers or employer job boards go directly from the user's device."
+    }
+  },
+  "forbiddenClaims": [
+    "Never submits;",
+    "Never submits.",
+    "The only network traffic is a draft you ask for",
+    "Background Service Worker\\n(Encryption & Sync Engine)"
+  ]
+}

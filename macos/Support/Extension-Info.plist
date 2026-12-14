@@ -23,7 +23,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSHumanReadableDescription</key>
-	<string>Remembers your job-application answers and fills the next form. Never submits.</string>
+	<string>Remembers your job-application answers and fills the next form. Submits only when you explicitly arm and click Submit; answers stay local on this Mac unless you invoke opt-in AI drafting or review.</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

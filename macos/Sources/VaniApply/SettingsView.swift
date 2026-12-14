@@ -202,6 +202,33 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
+            Section("Privacy & Network Activity") {
+                LabeledContent("Storage location", value: model.store?.directory.path ?? "App Group container (bank.json)")
+                LabeledContent("Encryption at rest", value: "macOS FileVault + mode 0600 file permissions")
+                LabeledContent("Opt-in submission", value: "Off by default (requires explicit armed Submit in extension)")
+                LabeledContent("AI account / provider", value: model.draftSettings.anthropicAccount.isEmpty ? "Vani config default" : model.draftSettings.anthropicAccount)
+                let recentAICalls = model.activity.filter { [.draft, .review, .resume, .cover].contains($0.event) }.prefix(8)
+                if recentAICalls.isEmpty {
+                    Text("No recent outbound AI provider calls recorded.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(recentAICalls.enumerated()), id: \.offset) { _, entry in
+                        HStack {
+                            Text("\(entry.action ?? entry.event.rawValue) · \(entry.provider ?? "default")")
+                                .font(.caption)
+                            Spacer()
+                            Text(entry.at)
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let privacyURL = URL(string: "https://bharath.vbcr.dev/vani/privacy") {
+                    Link("View Vani Privacy Policy", destination: privacyURL)
+                }
+                Text("The local activity log records timestamps, provider names, action types, and counts only — never prompt text, question labels, or saved answers.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section("Bank") {
                 LabeledContent("Answers", value: "\(model.answers.count) · \(model.bankBytes / 1000) KB")
                 LabeledContent("Revision", value: "\(model.snapshot.rev)")

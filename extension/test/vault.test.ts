@@ -1,0 +1,231 @@
+import { describe, expect, test } from "bun:test";
+import { type Answer, type Bank, emptyBank } from "../src/types";
+import {
+  VaultDecryptionError,
+  VaultLockedError,
+  decryptBank,
+  deriveVaultKey,
+  encryptBank,
+  generateSalt,
+  isEncryptedBankEnvelope,
+} from "../src/vault";
+import { type LocalArea, type SessionArea, type Transport, createStore } from "../src/store";
+
+function answer(key: string, value: string): Answer {
+  return {
+    key,
+    labels: [key],
+    kind: "text",
+    value: [value],
+    sensitivity: "standard",
+    signatures: [],
+    uses: 1,
+    fills: 0,
+    updatedAt: "2026-12-14T00:00:00Z",
+    review: false,
+  };
+}
+
+function bankOf(...as: Answer[]): Bank {
+  const b = emptyBank();
+  for (const a of as) b.answers[a.key] = a;
+  return b;
+}
+
+class MemoryLocal implements LocalArea {
+  data: Record<string, unknown> = {};
+  async get(key: string): Promise<Record<string, unknown>> {
+    return key in this.data ? { [key]: structuredClone(this.data[key]) } : {};
+  }
+  async set(items: Record<string, unknown>): Promise<void> {
+    for (const [k, v] of Object.entries(items)) this.data[k] = structuredClone(v);
+  }
+  async remove(key: string): Promise<void> {
+    delete this.data[key];
+  }
+}
+
+class MemorySession implements SessionArea {
+  data: Record<string, unknown> = {};
+  async get(key: string): Promise<Record<string, unknown>> {
+    return key in this.data ? { [key]: structuredClone(this.data[key]) } : {};
+  }
+  async set(items: Record<string, unknown>): Promise<void> {
+    for (const [k, v] of Object.entries(items)) this.data[k] = structuredClone(v);
+  }
+  async remove(key: string): Promise<void> {
+    delete this.data[key];
+  }
+}
+
+const downTransport: Transport = async () => {
+  throw new Error("Specified native messaging host not found.");
+};
+
+describe("vault Web Crypto AES-GCM primitives", () => {
+  test("encryptBank and decryptBank round-trip with PBKDF2-SHA256 and unique IVs", async () => {
+    const bank = bankOf(answer("city", "San Francisco"), answer("salary", "185000"));
+    const salt = generateSalt();
+    const key = await deriveVaultKey("correct-horse-battery-staple", salt, 2_000);
+
+    const env1 = await encryptBank(bank, key, salt, 2_000);
+    const env2 = await encryptBank(bank, key, salt, 2_000);
+
+    expect(isEncryptedBankEnvelope(env1)).toBe(true);
+    expect(env1.v).toBe(1);
+    expect(env1.alg).toBe("AES-GCM");
+    expect(env1.kdf).toBe("PBKDF2-SHA256");
+    expect(env1.iterations).toBe(2_000);
+    expect(env1.iv).not.toBe(env2.iv);
+    expect(JSON.stringify(env1)).not.toContain("San Francisco");
+    expect(JSON.stringify(env1)).not.toContain("185000");
+
+    const decrypted = await decryptBank(env1, key);
+    expect(decrypted.answers.city?.value).toEqual(["San Francisco"]);
+    expect(decrypted.answers.salary?.value).toEqual(["185000"]);
+  });
+
+  test("wrong passphrase and tampered ciphertext are rejected with VaultDecryptionError", async () => {
+    const bank = bankOf(answer("city", "Seattle"));
+    const salt = generateSalt();
+    const rightKey = await deriveVaultKey("right-passphrase-123", salt, 2_000);
+    const wrongKey = await deriveVaultKey("wrong-passphrase-999", salt, 2_000);
+
+    const env = await encryptBank(bank, rightKey, salt, 2_000);
+    await expect(decryptBank(env, wrongKey)).rejects.toBeInstanceOf(VaultDecryptionError);
+
+    const tampered = { ...env, ct: env.ct.slice(0, -2) + (env.ct.endsWith("AA") ? "BB" : "AA") };
+    await expect(decryptBank(tampered, rightKey)).rejects.toBeInstanceOf(VaultDecryptionError);
+  });
+});
+
+describe("store browser-only encrypted vault lifecycle & migration", () => {
+  test("legacy plaintext bank loads seamlessly, migrates to encrypted vault, survives worker restart via session key, locks, rejects wrong passphrase, unlocks, and disables cleanly", async () => {
+    const local = new MemoryLocal();
+    const session = new MemorySession();
+
+    // Seed legacy plaintext vaniBank
+    local.data.vaniBank = bankOf(answer("school", "Stanford University"));
+
+    const store1 = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    const before = await store1.vaultStatus();
+    expect(before.mode).toBe("browser");
+    expect(before.encrypted).toBe(false);
+    expect(before.legacyPlaintext).toBe(true);
+    expect(before.osDiskAcknowledged).toBe(false);
+
+    // Legacy plaintext reads without data loss
+    const loadedLegacy = await store1.loadBank();
+    expect(loadedLegacy.answers.school?.value).toEqual(["Stanford University"]);
+
+    // Short passphrase rejected
+    await expect(store1.enableVault("short")).rejects.toThrow(/at least 8 characters/);
+
+    // Enable encryption: migrates plaintext in place to AES-GCM envelope
+    await store1.enableVault("strong-vault-passphrase");
+
+    expect(isEncryptedBankEnvelope(local.data.vaniBank)).toBe(true);
+    expect(JSON.stringify(local.data.vaniBank)).not.toContain("Stanford University");
+    // Session key is cached ONLY in chrome.storage.session, never in chrome.storage.local
+    expect(session.data.vaniVaultSessionKey).toBeDefined();
+    expect(local.data.vaniVaultSessionKey).toBeUndefined();
+
+    // Write another answer while unlocked -> still stored encrypted
+    await store1.updateBank(b => ({
+      ...b,
+      answers: { ...b.answers, degree: answer("degree", "Master of Science") },
+    }));
+    expect(isEncryptedBankEnvelope(local.data.vaniBank)).toBe(true);
+    expect(JSON.stringify(local.data.vaniBank)).not.toContain("Master of Science");
+
+    // Simulate MV3 service worker restart: new store instance with same local + session areas
+    const store2 = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    const status2 = await store2.vaultStatus();
+    expect(status2.encrypted).toBe(true);
+    expect(status2.locked).toBe(false);
+    const loadedAfterRestart = await store2.loadBank();
+    expect(loadedAfterRestart.answers.school?.value).toEqual(["Stanford University"]);
+    expect(loadedAfterRestart.answers.degree?.value).toEqual(["Master of Science"]);
+
+    // Lock vault -> clears session key and refuses reads with VaultLockedError
+    await store2.lockVault();
+    expect(session.data.vaniVaultSessionKey).toBeUndefined();
+    const lockedStatus = await store2.vaultStatus();
+    expect(lockedStatus.encrypted).toBe(true);
+    expect(lockedStatus.locked).toBe(true);
+    await expect(store2.loadBank()).rejects.toBeInstanceOf(VaultLockedError);
+
+    // Wrong passphrase rejected and stays locked
+    await expect(store2.unlockVault("incorrect-passphrase")).rejects.toBeInstanceOf(VaultDecryptionError);
+    expect((await store2.vaultStatus()).locked).toBe(true);
+
+    // Correct passphrase unlocks and restores data
+    await store2.unlockVault("strong-vault-passphrase");
+    expect((await store2.vaultStatus()).locked).toBe(false);
+    const unlockedBank = await store2.loadBank();
+    expect(unlockedBank.answers.degree?.value).toEqual(["Master of Science"]);
+
+    // Disable encryption restores plaintext without data loss
+    await store2.disableVault("strong-vault-passphrase");
+    expect(isEncryptedBankEnvelope(local.data.vaniBank)).toBe(false);
+    expect(session.data.vaniVaultSessionKey).toBeUndefined();
+    const plainAfterDisable = await store2.loadBank();
+    expect(plainAfterDisable.answers.school?.value).toEqual(["Stanford University"]);
+    expect(plainAfterDisable.answers.degree?.value).toEqual(["Master of Science"]);
+    expect((await store2.vaultStatus()).osDiskAcknowledged).toBe(true);
+  });
+
+  test("passphrase-loss recovery path resets locked vault safely", async () => {
+    const local = new MemoryLocal();
+    const session = new MemorySession();
+    local.data.vaniBank = bankOf(answer("city", "Boston"));
+
+    const store = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    await store.enableVault("forgotten-passphrase");
+    await store.lockVault();
+    await expect(store.loadBank()).rejects.toBeInstanceOf(VaultLockedError);
+
+    await store.resetEncryptedVault();
+    const status = await store.vaultStatus();
+    expect(status.encrypted).toBe(false);
+    expect(status.locked).toBe(false);
+    expect(Object.keys((await store.loadBank()).answers)).toEqual([]);
+  });
+
+  test("Mac app migration decrypts unlocked browser vault and leaves locked vault safely in place", async () => {
+    const local = new MemoryLocal();
+    const session = new MemorySession();
+    local.data.vaniBank = bankOf(answer("city", "Austin"));
+
+    const browserStore = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    await browserStore.enableVault("mac-migrate-pass");
+    await browserStore.lockVault();
+
+    let hostBank = emptyBank();
+    let hostRev = 0;
+    const macTransport: Transport = async msg => {
+      const m = msg as Record<string, unknown>;
+      if (m.op === "ping") return { ok: true, protocol: 1, rev: hostRev };
+      if (m.op === "get") return { rev: hostRev, bank: hostBank };
+      if (m.op === "put") {
+        hostRev++;
+        hostBank = m.bank as Bank;
+        return { rev: hostRev, droppedSecret: 0 };
+      }
+      return { ok: true };
+    };
+
+    // While locked: Mac app connects, leaves encrypted browser copy intact, records migrationNote
+    const lockedMacStore = createStore({ transport: macTransport, local, session, vaultIterations: 2_000 });
+    expect(await lockedMacStore.storageMode()).toBe("mac-app");
+    expect(lockedMacStore.migrationNote()).toContain("encrypted and locked");
+    expect(isEncryptedBankEnvelope(local.data.vaniBank)).toBe(true);
+
+    // After unlocking: next Mac app contact decrypts, merges into Mac app, and cleans browser copy
+    await lockedMacStore.unlockVault("mac-migrate-pass");
+    await lockedMacStore.loadBank({ fresh: true });
+    expect(hostBank.answers.city?.value).toEqual(["Austin"]);
+    expect(local.data.vaniBank).toBeUndefined();
+    expect(session.data.vaniVaultSessionKey).toBeUndefined();
+  });
+});

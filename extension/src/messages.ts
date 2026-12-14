@@ -141,7 +141,17 @@ export type ExtensionToBackground =
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
   /** Explicit Submit this page from the popup, coordinated by the background across redirects. */
-  | { type: "submitPage"; armed: true; tabId?: number };
+  | { type: "submitPage"; armed: true; tabId?: number }
+  /** Live privacy, storage encryption, and outbound AI telemetry summary for the Settings inspector. */
+  | { type: "privacyStatus" }
+  /** Browser-only AES-GCM vault lifecycle controls (extension popup only). */
+  | { type: "vaultEnable"; passphrase: string }
+  | { type: "vaultUnlock"; passphrase: string }
+  | { type: "vaultLock" }
+  | { type: "vaultDisable"; passphrase: string }
+  | { type: "vaultKeepOsDisk" }
+  | { type: "vaultReset" }
+  | { type: "clearAiActivity" };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -262,6 +272,14 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   submitConfirm: () => true,
   submitUnconfirmed: () => true,
   submitClear: m => optBool(m.abort),
+  privacyStatus: () => true,
+  vaultEnable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  vaultUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  vaultLock: () => true,
+  vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  vaultKeepOsDisk: () => true,
+  vaultReset: () => true,
+  clearAiActivity: () => true,
 };
 
 /**
@@ -418,6 +436,14 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,
   submitClear: PAGE,
+  privacyStatus: POPUP,
+  vaultEnable: POPUP,
+  vaultUnlock: POPUP,
+  vaultLock: POPUP,
+  vaultDisable: POPUP,
+  vaultKeepOsDisk: POPUP,
+  vaultReset: POPUP,
+  clearAiActivity: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };

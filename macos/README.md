@@ -575,8 +575,12 @@ compacting back to 448 MiB) and with `-tags tessl` if you use semantic matching.
   `~/Library/Group Containers/HAUHVD8M37.dev.vbcr.vani/apply/bank.json`.
 - **Mitigations.**
   - The store directory is mode 0700 and the bank and log are 0600.
-  - The store, the host and the Safari extension make no network requests. The only network
-    traffic is a draft you ask for, which `vani draft` sends to Anthropic.
+  - The store, the host and the Safari extension make no direct network requests. Outbound network
+    traffic occurs only when you invoke Vani CLI/agent actions: opt-in drafting, suggest, resume,
+    cover letter, or retriage (`vani draft` / `suggest` / `resume` / `cover` / `retriage` via
+    Anthropic or your configured LLM provider), opt-in AI form review (`vani autofill` via
+    `claude-code`, `antigravity`, or `manvi`), and public job-listing fetches (`vanid` / `vani run-once`).
+    Full data-flow disclosures live at <https://bharath.vbcr.dev/vani/privacy> (`docs/privacy-data-flows.json`).
   - Secret-looking answers are refused on every write path: capture, put, import and manual add. They
     cover passwords, government ids, card and bank numbers, and date of birth.
   - The activity log records event names, hostnames and counts only, never question or answer text.

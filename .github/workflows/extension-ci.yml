@@ -9,10 +9,22 @@ on:
     branches: [main]
     paths:
       - "extension/**"
+      - "docs/privacy-data-flows.json"
+      - "docs/LEGAL.md"
+      - "macos/README.md"
+      - "macos/Support/Extension-Info.plist"
+      - "macos/Sources/VaniApply/SettingsView.swift"
+      - "scripts/check-privacy-drift.mjs"
       - ".github/workflows/extension-ci.yml"
   pull_request:
     paths:
       - "extension/**"
+      - "docs/privacy-data-flows.json"
+      - "docs/LEGAL.md"
+      - "macos/README.md"
+      - "macos/Support/Extension-Info.plist"
+      - "macos/Sources/VaniApply/SettingsView.swift"
+      - "scripts/check-privacy-drift.mjs"
       - ".github/workflows/extension-ci.yml"
   workflow_dispatch:
 
@@ -55,6 +67,9 @@ jobs:
           fi
           "$CHROME_BIN" --version
           echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Privacy disclosure drift check
+        run: bun scripts/check-privacy-drift.mjs
 
       - name: Extension typecheck
         run: sh extension/scripts/typecheck.sh
