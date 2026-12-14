@@ -389,10 +389,12 @@
      An idle page is hidden: any https URL has a posting key, so the card would say "none chosen" on every page.
      A site that is switched off, or a scan that failed, still shows the card: View, Choose and Remove manage
      the saved file and do not fill the form. */
-  #tab-page[data-view="job"] > #resume, #tab-page[data-view="job"] > #cover { order: 2; }
-  #tab-page:is([data-view="disabled"], [data-view="error"]) > #resume,
+  #tab-page[data-view="job"] > #resume { order: 2; }
+  #tab-page:is([data-view="disabled"], [data-view="error"]) > #resume { order: 2; }
+  #tab-page[data-view="idle"] > #resume { display: none; }
+  #tab-page[data-view="job"] > #cover { order: 2; }
   #tab-page:is([data-view="disabled"], [data-view="error"]) > #cover { order: 2; }
-  #tab-page[data-view="idle"] > #resume, #tab-page[data-view="idle"] > #cover { display: none; }
+  #tab-page[data-view="idle"] > #cover { display: none; }
 
   .card {
     background: var(--surface-card);
