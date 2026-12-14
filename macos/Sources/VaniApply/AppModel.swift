@@ -98,6 +98,10 @@ final class AppModel {
         didSet { UserDefaults.standard.set(extensionID, forKey: "chromeExtensionID"); refreshChrome() }
     }
 
+    var allowUnpackedChromeExtension: Bool {
+        didSet { UserDefaults.standard.set(allowUnpackedChromeExtension, forKey: "allowUnpackedChromeExtension"); refreshChrome() }
+    }
+
     private var timer: Timer?
     private var activationObserver: NSObjectProtocol?
 
@@ -115,6 +119,7 @@ final class AppModel {
         self.loadDraftSettings = loadDraftSettings
         self.measureBank = measureBank
         extensionID = UserDefaults.standard.string(forKey: "chromeExtensionID") ?? ChromeConnector.defaultExtensionID
+        allowUnpackedChromeExtension = UserDefaults.standard.bool(forKey: "allowUnpackedChromeExtension")
         if let store {
             self.store = store
         } else {
@@ -1087,15 +1092,20 @@ final class AppModel {
 
     // MARK: - Browsers
 
+    var allowedChromeExtensionIDs: [String] {
+        ChromeConnector.resolvedExtensionIDs(primary: extensionID, includeDefault: allowUnpackedChromeExtension)
+    }
+
     func refreshChrome() {
+        let ids = allowedChromeExtensionIDs
         var out: [ChromeConnector.Browser: ChromeConnector.Status] = [:]
-        for b in ChromeConnector.Browser.allCases { out[b] = connector.status(b, extensionID: extensionID) }
+        for b in ChromeConnector.Browser.allCases { out[b] = connector.status(b, extensionIDs: ids) }
         chromeStatus = out
     }
 
     func connect(_ browser: ChromeConnector.Browser) {
         do {
-            try connector.connect(browser, extensionID: extensionID)
+            try connector.connect(browser, extensionIDs: allowedChromeExtensionIDs)
             notice = "\(browser.rawValue) can now reach Vani Apply. Reload the extension in chrome://extensions."
         } catch {
             let mapped = UserFacingErrorMapper.map(error)

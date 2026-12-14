@@ -16,6 +16,7 @@ import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin-host";
 import { scoreWord } from "./jobrow";
+import { deduplicatedSourceNotes, renderSourceAttributionElement, renderSourceAttributionFooter, sourceNoteOf } from "./attribution";
 import type { PortalInfo } from "./portal";
 import type { FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
@@ -28,6 +29,7 @@ import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
+import type { VaultStatus } from "./store";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
@@ -1525,6 +1527,7 @@ async function sendToTopFrame<T>(msg: ToContent, valid?: (x: T) => boolean): Pro
 }
 
 function syncCrawlButtons(active: boolean): void {
+  if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return; // no scraper panel in the store build
   const crawlBtn = $("#scraper-crawl") as HTMLButtonElement | null;
   const stopBtn = $("#scraper-stop") as HTMLButtonElement | null;
   if (crawlBtn) crawlBtn.disabled = active;
@@ -1577,6 +1580,7 @@ function renderPortal(portal?: PortalInfo): void {
 /** "Track in Vani" for the posting on this page: only for an http(s) page with a title, sent as the scraper's Track button sends it. */
 function renderJobActions(job: JobInfo | undefined, pageUrl: string | undefined): void {
   const row = $("#job-actions");
+  if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) { row.hidden = true; return; } // tracking a posting sends it to the vani daemon: not in the store build
   const btn = $("#job-track") as HTMLButtonElement;
   const title = typeof job?.title === "string" ? job.title.trim() : "";
   row.hidden = !title || !pageUrl || !/^https?:\/\//i.test(pageUrl);
@@ -1773,6 +1777,14 @@ function renderRelevance(rel?: RelevanceResult): void {
       dbEl.style.display = "none";
     }
   }
+
+  // A posting read from a job board (Dice, Adzuna) carries that board's required notice: shown, not only on hover.
+  const sourceNoteEl = $("#rel-source-note");
+  if (sourceNoteEl) {
+    const note = sourceNoteOf(rel);
+    sourceNoteEl.textContent = note ?? "";
+    sourceNoteEl.hidden = !note;
+  }
 }
 
 let submitReady = false;
@@ -1920,6 +1932,8 @@ function jobCard(j: ScrapedJob): HTMLElement {
   fit.title = j.relevance.fitLabel;
 
   const parts: HTMLElement[] = [top, meta, fit];
+  const cardSourceNote = sourceNoteOf(j.relevance);
+  if (cardSourceNote) parts.push(renderSourceAttributionElement(document, cardSourceNote, "job-source-note"));
   const snippet = j.snippet.trim();
   if (snippet) {
     const sn = document.createElement("p");
@@ -2031,6 +2045,11 @@ function renderScraper(): void {
 
   // The empty states live outside the list. Clearing the list must not remove them.
   list.replaceChildren();
+  const attrFooterHost = $("#scraper-attribution-footer");
+  if (attrFooterHost) {
+    attrFooterHost.replaceChildren();
+    attrFooterHost.hidden = true;
+  }
   const none = scrapedJobs.length === 0;
   const nomatch = !none && filtered.length === 0;
   const empty = $("#scraper-empty");
@@ -2040,6 +2059,12 @@ function renderScraper(): void {
   if (none || nomatch) return;
 
   for (const j of filtered) list.append(jobCard(j));
+  // One line per distinct board notice under the list (the digest's footer, posting.SourceNotes).
+  const footer = attrFooterHost ? renderSourceAttributionFooter(document, deduplicatedSourceNotes(filtered.map(j => j.relevance))) : null;
+  if (attrFooterHost && footer) {
+    attrFooterHost.append(footer);
+    attrFooterHost.hidden = false;
+  }
 }
 
 /** Fills the empty job-site search boxes from the saved profile; what the user typed is kept. */
@@ -2290,8 +2315,9 @@ function initScraper(): void {
 
 async function init(): Promise<void> {
   initTabs();
-  initScraper();
-  const gotoScraper = $("#btn-goto-scraper");
+  // The store build strips the scraper tab from popup.html (build.ts) and ships none of its code.
+  if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) initScraper();
+  const gotoScraper = (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) ? null : $("#btn-goto-scraper");
   if (gotoScraper) {
     // "Scrape this page": open the scraper and run its own Scrape button (the existing scrapeJobs message).
     gotoScraper.onclick = () => {
@@ -2367,7 +2393,7 @@ async function rescanTab(notify = false): Promise<void> {
     }
     if (tab?.id !== undefined) {
       void appliedRow(tab.id, tab.url, seq);
-      void chrome.tabs
+      if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) void chrome.tabs
         .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
         .then(r => {
           if (closed || seq !== rescanSeq) return;
@@ -2882,6 +2908,88 @@ if (storageRetryBtn) {
   storageRetryBtn.onclick = () => { void retryNativeHostConnection(storageRetryBtn); };
 }
 
+// --- Browser vault encryption (browser-only installs) -------------------------------------
+// The card shows only when answers live in this browser: the Mac app's bank is its own file.
+
+function setVaultError(msg: string | FriendlyError | null): void {
+  const box = $("#vault-error");
+  const text = $("#vault-error-text");
+  if (!box || !text) return;
+  box.hidden = !msg;
+  text.textContent = !msg ? "" : typeof msg === "string" ? msg : msg.line;
+  box.title = msg && typeof msg !== "string" ? msg.detail : "";
+}
+
+function renderVault(vault: VaultStatus): void {
+  const card = $("#vault-card");
+  if (!card) return;
+  const browser = vault.mode === "browser";
+  card.hidden = !browser;
+  if (!browser) return;
+  $("#vault-status-badge").textContent = !vault.encrypted ? "Not encrypted" : vault.locked ? "Locked" : "Unlocked";
+  $("#vault-legacy-banner").hidden = !(vault.legacyPlaintext && !vault.encrypted && !vault.osDiskAcknowledged);
+  $("#vault-passphrase-row").hidden = vault.encrypted && !vault.locked;
+  $("#vault-enable").hidden = vault.encrypted;
+  $("#vault-unlock").hidden = !vault.encrypted || !vault.locked;
+  $("#vault-lock").hidden = !vault.encrypted || vault.locked;
+  // Turning encryption off needs the passphrase, so it is offered while locked too; reset only while locked.
+  $("#vault-disable").hidden = !vault.encrypted;
+  $("#vault-reset").hidden = !vault.encrypted || !vault.locked;
+}
+
+async function refreshVault(): Promise<void> {
+  try {
+    const r = await bg<{ vault?: VaultStatus }>({ type: "vaultStatus" });
+    if (r?.vault) renderVault(r.vault);
+  } catch (e) {
+    setVaultError(`Could not read the vault state: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function wireVaultControls(): void {
+  const pass = $("#vault-passphrase") as HTMLInputElement | null;
+  if (!pass) return;
+  const take = (): string => { const v = pass.value; pass.value = ""; return v; };
+  const run = async (msg: ExtensionToBackground, fallback: string, done: string): Promise<void> => {
+    setVaultError(null);
+    const res = await bgMutate<{ vault?: VaultStatus }>(msg, fallback);
+    if (!res.ok) { setVaultError(res.error); await refreshVault(); return; }
+    if (res.data?.vault) renderVault(res.data.vault);
+    toast(done);
+    await refresh({ reloadContacts: false });
+  };
+  $("#vault-enable").onclick = () => {
+    const passphrase = take();
+    if (passphrase.length < 8) { setVaultError("The passphrase needs at least 8 characters."); return; }
+    void run({ type: "vaultEnable", passphrase }, "Could not encrypt the answers.", "Answers in this browser are encrypted.");
+  };
+  $("#vault-unlock").onclick = () => {
+    const passphrase = take();
+    if (!passphrase) { setVaultError("Enter your vault passphrase."); return; }
+    void run({ type: "vaultUnlock", passphrase }, "Wrong passphrase.", "Unlocked until the browser quits.");
+  };
+  $("#vault-lock").onclick = () => { void run({ type: "vaultLock" }, "Could not lock the vault.", "Vault locked."); };
+  $("#vault-disable").onclick = () => {
+    const passphrase = take();
+    if (!passphrase) { setVaultError("Enter your current passphrase to turn encryption off."); return; }
+    void run({ type: "vaultDisable", passphrase }, "Could not turn encryption off.", "Encryption is off; answers are kept.");
+  };
+  $("#vault-keep-os-disk").onclick = () => { void run({ type: "vaultKeepOsDisk" }, "Could not save the choice.", "Keeping disk protection."); };
+  const reset = $("#vault-reset") as HTMLButtonElement;
+  reset.onclick = async () => {
+    const ok = await openConfirmModal({
+      title: "Reset the encrypted vault?",
+      message: "There is no way to recover a forgotten passphrase. Reset deletes the encrypted answers in this browser; you can then import a JSON backup or save answers again.",
+      confirmLabel: "Delete encrypted answers",
+      destructive: true,
+      trigger: reset,
+    });
+    if (ok) await run({ type: "vaultReset" }, "Could not reset the vault.", "Encrypted answers deleted.");
+  };
+}
+
 buildBasics();
+wireVaultControls();
 syncBankControls();
 void init();
+void refreshVault();

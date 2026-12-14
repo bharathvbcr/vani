@@ -575,8 +575,13 @@ compacting back to 448 MiB) and with `-tags tessl` if you use semantic matching.
   `~/Library/Group Containers/HAUHVD8M37.dev.vbcr.vani/apply/bank.json`.
 - **Mitigations.**
   - The store directory is mode 0700 and the bank and log are 0600.
-  - The store, the host and the Safari extension make no network requests. The only network
-    traffic is a draft you ask for, which `vani draft` sends to Anthropic.
+  - The store and the native host make no network requests. Outbound traffic comes from `vani`
+    CLI/daemon actions and optional AI features you invoke: drafting and re-triage with your
+    configured LLM provider, OpenRouter (Liquid decision model for triage and Suggest), AI form
+    review providers (Claude Code, Antigravity, whose built-in Google web search stays on, and
+    Manvi), read-only job-listing fetches from the boards you configure, and a listing crawl you
+    start in the browser extension (same-origin requests to that job board). See `PRIVACY.md`
+    and `docs/privacy-data-flows.json`.
   - Secret-looking answers are refused on every write path: capture, put, import and manual add. They
     cover passwords, government ids, card and bank numbers, and date of birth.
   - The activity log records event names, hostnames and counts only, never question or answer text.

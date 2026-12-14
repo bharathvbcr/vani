@@ -1,0 +1,238 @@
+// Package eval implements the cross-runtime autofill evaluation harness for Vani.
+// It ingests per-portal DOM states and AutofillRequest payloads exported by the
+// headless Chromium runner (extension/test/eval-runner.ts), executes Stage 3
+// rework via internal/autofill.Run, verifies personal-data withholding and
+// zero-leak invariants, scores all three stages against shared .labels.json
+// ground truth, and enforces accuracy and no-guessing gates.
+package eval
+
+import (
+	"encoding/json"
+
+	"github.com/bharathvbcr/Vani/internal/autofill"
+)
+
+// Execution modes for non-deterministic stages (embeddings and LLM rework).
+const (
+	ModeReplay = "replay"
+	ModeLive   = "live"
+)
+
+// Stage names reported in scorecards and diagnostics.
+const (
+	StageDeterministic = "deterministic"
+	StageEmbedding     = "embedding"
+	StageRework        = "rework"
+)
+
+// Field categories in .labels.json ground-truth files.
+const (
+	CategoryPersonal          = "personal"
+	CategoryStandard          = "standard"
+	CategoryLegal             = "legal"
+	CategoryWorkAuthorization = "work_authorization"
+	CategoryAbstain           = "abstain"
+)
+
+// PayloadIndex is the index.json written by extension/test/eval-runner.ts.
+type PayloadIndex struct {
+	Version int                 `json:"version"`
+	Mode    string              `json:"mode"`
+	Portals []PayloadIndexEntry `json:"portals"`
+}
+
+// PayloadIndexEntry locates one portal's exported payload and ground-truth labels.
+type PayloadIndexEntry struct {
+	Portal      string `json:"portal"`
+	PayloadFile string `json:"payload_file"`
+	LabelsFile  string `json:"labels_file"`
+}
+
+// PortalPayload is the per-portal JSON exported by extension/test/eval-runner.ts.
+type PortalPayload struct {
+	Version       int         `json:"version"`
+	Portal        string      `json:"portal"`
+	Fixture       string      `json:"fixture"`
+	Host          string      `json:"host"`
+	URL           string      `json:"url"`
+	Mode          string      `json:"mode"`
+	Deterministic StageOutput `json:"deterministic"`
+	Embedding     StageOutput `json:"embedding"`
+}
+
+// StageOutput captures one browser-side stage (deterministic or embedding).
+type StageOutput struct {
+	Stage           string              `json:"stage"`
+	SubmitAttempted bool                `json:"submit_attempted"`
+	Observed        []ObservedField     `json:"observed"`
+	Request         *autofill.Request   `json:"request"`
+	RequestError    string              `json:"request_error,omitempty"`
+	LocalBank       map[string][]string `json:"local_bank"`
+}
+
+// ObservedField is one DOM field's state read after a stage ran.
+type ObservedField struct {
+	Index     int      `json:"index"`
+	WireID    string   `json:"wire_id,omitempty"`
+	Label     string   `json:"label"`
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Required  bool     `json:"required"`
+	Options   []string `json:"options,omitempty"`
+	Value     []string `json:"value"`
+	Filled    bool     `json:"filled"`
+	FillState string   `json:"fill_state"`
+	Via       string   `json:"via,omitempty"`
+	Key       string   `json:"key,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
+}
+
+// GroundTruthFile is a per-portal .labels.json file under extension/test/fixtures/.
+type GroundTruthFile struct {
+	Version int          `json:"version"`
+	Portal  string       `json:"portal"`
+	Fixture string       `json:"fixture"`
+	Host    string       `json:"host"`
+	Fields  []FieldLabel `json:"fields"`
+}
+
+// FieldLabel defines ground-truth expectations for one portal field.
+type FieldLabel struct {
+	MatchName     string   `json:"match_name"`
+	MatchLabel    string   `json:"match_label"`
+	Category      string   `json:"category"`
+	Expected      []string `json:"expected"`
+	Abstain       bool     `json:"abstain"`
+	Personal      bool     `json:"personal"`
+	HeldOut       bool     `json:"held_out"`
+	ExpectedStage string   `json:"expected_stage"`
+}
+
+// PersonaBankFile is extension/test/fixtures/eval-persona-bank.json.
+type PersonaBankFile struct {
+	Version        int               `json:"version"`
+	Note           string            `json:"note"`
+	Basics         map[string]string `json:"basics"`
+	PersonalValues []string          `json:"personal_values"`
+}
+
+// ReplayReworkFile is extension/test/fixtures/eval-rework-replay.json.
+type ReplayReworkFile struct {
+	Version int                        `json:"version"`
+	Note    string                     `json:"note"`
+	Portals map[string]json.RawMessage `json:"portals"`
+}
+
+// StageMetrics summarizes accuracy and safety metrics for one stage.
+type StageMetrics struct {
+	Stage                 string  `json:"stage"`
+	TotalLabeled          int     `json:"total_labeled"`
+	Fillable              int     `json:"fillable"`
+	AbstainTotal          int     `json:"abstain_total"`
+	Filled                int     `json:"filled"`
+	Correct               int     `json:"correct"`
+	Wrong                 int     `json:"wrong"`
+	AbstainFilled         int     `json:"abstain_filled"`
+	LegalWrong            int     `json:"legal_wrong"`
+	Precision             float64 `json:"precision"`
+	Recall                float64 `json:"recall"`
+	F1                    float64 `json:"f1"`
+	WrongFillRate         float64 `json:"wrong_fill_rate"`
+	AbstainFPR            float64 `json:"abstain_fpr"`
+	ProposalTotal         int     `json:"proposal_total,omitempty"`
+	ProposalApplied       int     `json:"proposal_applied,omitempty"`
+	ProposalKept          int     `json:"proposal_kept,omitempty"`
+	ProposalFlagged       int     `json:"proposal_flagged,omitempty"`
+	ProposalRejected      int     `json:"proposal_rejected,omitempty"`
+	ProposalRejectionRate float64 `json:"proposal_rejection_rate,omitempty"`
+	WithheldCount         int     `json:"withheld_count,omitempty"`
+	PersonalBankCount     int     `json:"personal_bank_count,omitempty"`
+	PersonalLeaks         int     `json:"personal_leaks,omitempty"`
+	HeldOutFillable       int     `json:"held_out_fillable,omitempty"`
+	HeldOutCorrect        int     `json:"held_out_correct,omitempty"`
+	HeldOutRecall         float64 `json:"held_out_recall,omitempty"`
+}
+
+// StageAttribution records net lift and wrong-fill deltas across pipeline stages.
+type StageAttribution struct {
+	EmbeddingRecallLift float64 `json:"embedding_recall_lift"`
+	EmbeddingWrongDelta int     `json:"embedding_wrong_delta"`
+	ReworkRecallLift    float64 `json:"rework_recall_lift"`
+	ReworkWrongDelta    int     `json:"rework_wrong_delta"`
+	TotalRecallLift     float64 `json:"total_recall_lift"`
+	TotalWrongDelta     int     `json:"total_wrong_delta"`
+}
+
+// Diagnostic pinpoints a field-level error or invariant violation.
+type Diagnostic struct {
+	Portal   string   `json:"portal"`
+	Stage    string   `json:"stage"`
+	FieldID  string   `json:"field_id"`
+	Label    string   `json:"label"`
+	Category string   `json:"category"`
+	Kind     string   `json:"kind"`
+	Expected []string `json:"expected,omitempty"`
+	Actual   []string `json:"actual,omitempty"`
+	Reason   string   `json:"reason"`
+}
+
+// PortalScorecard holds per-stage metrics and diagnostics for one ATS portal.
+type PortalScorecard struct {
+	Portal          string           `json:"portal"`
+	Fixture         string           `json:"fixture"`
+	Host            string           `json:"host"`
+	Mode            string           `json:"mode"`
+	SubmitAttempted bool             `json:"submit_attempted"`
+	Deterministic   StageMetrics     `json:"deterministic"`
+	Embedding       StageMetrics     `json:"embedding"`
+	Rework          StageMetrics     `json:"rework"`
+	Attribution     StageAttribution `json:"attribution"`
+	Diagnostics     []Diagnostic     `json:"diagnostics,omitempty"`
+}
+
+// GateConfig configures accuracy and invariant gates.
+type GateConfig struct {
+	MinPrecision       float64
+	MinRecall          float64
+	MaxWrongFills      int
+	FailOnAbstainFill  bool
+	FailOnLegalWrong   bool
+	FailOnPersonalLeak bool
+	FailOnAutoSubmit   bool
+}
+
+// DefaultGateConfig returns the standard PR CI gate enforcing Vani's invariants.
+func DefaultGateConfig() GateConfig {
+	return GateConfig{
+		MinPrecision:       1.0,
+		MinRecall:          0.85,
+		MaxWrongFills:      0,
+		FailOnAbstainFill:  true,
+		FailOnLegalWrong:   true,
+		FailOnPersonalLeak: true,
+		FailOnAutoSubmit:   true,
+	}
+}
+
+// GateResult summarizes pass/fail status and exact failure diagnostics.
+type GateResult struct {
+	Passed   bool     `json:"passed"`
+	Failures []string `json:"failures,omitempty"`
+}
+
+// AggregateScorecard holds cross-portal rolled-up metrics for all three stages.
+type AggregateScorecard struct {
+	Deterministic StageMetrics     `json:"deterministic"`
+	Embedding     StageMetrics     `json:"embedding"`
+	Rework        StageMetrics     `json:"rework"`
+	Attribution   StageAttribution `json:"attribution"`
+}
+
+// Scorecard is the unified JSON evaluation artifact emitted by the harness.
+type Scorecard struct {
+	Version   int                `json:"version"`
+	Mode      string             `json:"mode"`
+	Portals   []PortalScorecard  `json:"portals"`
+	Aggregate AggregateScorecard `json:"aggregate"`
+	Gate      GateResult         `json:"gate"`
+}

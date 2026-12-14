@@ -43,6 +43,7 @@ import { CRAWLER_LOAD_FAILED, type CrawlerBridge, type CrawlerUiHost, crawlerBoo
 import { detectPortal, type PortalInfo } from "./portal";
 import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "./relevance";
 import { type FindRow, applyVaniRow, scorePillText, scoreTone, withRowError } from "./jobrow";
+import { renderSourceAttributionElement, sourceNoteOf } from "./attribution";
 import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
@@ -881,15 +882,18 @@ function ensurePanel(reopen = false): void {
     onUndo: () => { void undoLastFill(); },
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
-    board: {
-      onScrape: () => {
-        void ensureCrawler().then(c => {
-          if (!c) { toast(CRAWLER_LOAD_FAILED); return; }
-          c.openScrapedDrawer(crawlerHost());
-        });
+    // The store build has no crawler.js: no board card (Scrape, Stop) at all.
+    ...((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) ? {} : {
+      board: {
+        onScrape: () => {
+          void ensureCrawler().then(c => {
+            if (!c) { toast(CRAWLER_LOAD_FAILED); return; }
+            c.openScrapedDrawer(crawlerHost());
+          });
+        },
+        onStop: () => { getCrawlerBridge()?.stopCrawl(); toast("Stopping..."); },
       },
-      onStop: () => { getCrawlerBridge()?.stopCrawl(); toast("Stopping..."); },
-    },
+    }),
   });
   panelH = h;
   h.review.title = reviewTitle("");
@@ -984,6 +988,7 @@ function crawlerHost(): CrawlerUiHost {
 
 /** Inject crawler.js on demand into this frame via the background's scripting permission. */
 async function ensureCrawler(opts?: { auto?: boolean }): Promise<CrawlerBridge | null> {
+  if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return null; // no crawler.js ships in the store build; never ask the background to inject it
   const existing = getCrawlerBridge();
   if (existing) {
     existing.attachUi(crawlerHost());
@@ -2084,7 +2089,12 @@ function showRelevance(rel: RelevanceResult | undefined): void {
   if (rel.matchedSkills.length > 0) line("Skills: " + rel.matchedSkills.slice(0, 5).join(", "));
   if (rel.missingSkills.length > 0) line("JD mentions: " + rel.missingSkills.slice(0, 4).join(", "));
   if (rel.dealbreakers.length > 0) line("Dealbreakers: " + rel.dealbreakers.join("; "), "bad");
-  relEl.replaceChildren(sum, list);
+  const sourceNote = sourceNoteOf(rel);
+  const children: HTMLElement[] = [sum, list];
+  if (sourceNote) {
+    children.push(renderSourceAttributionElement(document, sourceNote, "why"));
+  }
+  relEl.replaceChildren(...children);
   setHidden(relEl, false);
 }
 

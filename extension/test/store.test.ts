@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type Answer, type Bank, emptyBank } from "../src/types";
-import { MAX_ANSWERS, MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "../src/bank";
+import { MAX_ANSWERS, MAX_BANK_BYTES, MAX_LOCAL_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "../src/bank";
 import { ChunkIntegrityError, type LocalArea, type Transport, createStore } from "../src/store";
 import { classify } from "../src/classify";
 import { normalizeLabel } from "../src/normalize";
@@ -434,6 +434,51 @@ describe("store: browser (local) mode", () => {
     const huge = (b: Bank): Bank => ({ ...b, answers: { ...b.answers, big: answer("big", "x".repeat(MAX_BANK_BYTES), "2026-01-01") } });
     await expect(store.updateBank(huge)).rejects.toThrow(/delete some answers/);
     expect(local.events).toEqual([]);
+  });
+
+  test("browser fallback enforces the 10 MB chrome.storage.local quota cap in store builds", async () => {
+    const host = new FakeHost();
+    host.down = true;
+    const local = new FakeLocal();
+    const store = createStore({ transport: host.transport, local, maxLocalBytes: MAX_LOCAL_BANK_BYTES });
+    const overLocal = (b: Bank): Bank => ({ ...b, answers: { ...b.answers, big: answer("big", "x".repeat(MAX_LOCAL_BANK_BYTES), "2026-01-01") } });
+    await expect(store.updateBank(overLocal)).rejects.toThrow(/10000 KB limit/);
+    expect(local.events).toEqual([]);
+  });
+
+  test("an already-oversized browser bank can still be trimmed incrementally", async () => {
+    const host = new FakeHost();
+    host.down = true;
+    const local = new FakeLocal();
+    const oversized = {
+      ...emptyBank(),
+      answers: {
+        city: answer("city", "x".repeat(200), "2026-05-01T00:00:00Z"),
+        phone: answer("phone", "y".repeat(200), "2026-05-01T00:00:00Z"),
+      },
+    };
+    local.data.vaniBank = oversized;
+    // Cap smaller than even one remaining answer: deleting `phone` shrinks the bank and must succeed.
+    const store = createStore({ transport: host.transport, local, maxLocalBytes: 100 });
+    const trimmed = await store.updateBank(b => {
+      const { phone: _removed, ...rest } = b.answers;
+      return { ...b, answers: rest };
+    });
+    expect(Object.keys(trimmed.answers)).toEqual(["city"]);
+  });
+
+  test("a chrome.storage.local quota error surfaces a clear bank-size error while preserving the browser reason", async () => {
+    const host = new FakeHost();
+    host.down = true;
+    const local = new FakeLocal();
+    local.set = async () => { throw new Error("QUOTA_BYTES quota exceeded"); };
+    const store = createStore({ transport: host.transport, local, maxLocalBytes: MAX_LOCAL_BANK_BYTES });
+    await expect(store.updateBank(b => ({ ...b, answers: { a: answer("a", "hi", "2026-05-01T00:00:00Z") } })))
+      .rejects.toThrow(/10000 KB limit.*QUOTA_BYTES quota exceeded/);
+
+    local.set = async () => { throw new Error("QuotaExceededError: storage is read-only"); };
+    await expect(store.updateBank(b => ({ ...b, answers: { a: answer("a", "hi", "2026-05-01T00:00:00Z") } })))
+      .rejects.toThrow(/storage is read-only/);
   });
 
   test("logActivity does nothing in browser mode", async () => {

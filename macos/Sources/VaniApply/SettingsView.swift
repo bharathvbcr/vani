@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 import VaniApplyKit
 
 struct SettingsView: View {
+    /// The policy generated from docs/privacy-data-flows.json (extension/test/privacy-drift.test.ts keeps them in step).
+    static let privacyPolicyURL = URL(string: "https://github.com/bharathvbcr/vani/blob/main/PRIVACY.md")!
     @Environment(AppModel.self) private var model
     @Environment(JobsModel.self) private var jobs
     @State private var newHost = ""
@@ -268,6 +270,16 @@ struct SettingsView: View {
                 }
                 Text("Save Diagnostic Bundle runs `vani support bundle` locally with zero network or model calls. Secrets, home paths, and identifying words are redacted, and if the identifying-words list is missing or has no terms, all free text is withheld. Job-site host and company names are included; answer banks, resumes, cover letters, vault secrets, private notes, and sponsorship readings are excluded.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Privacy & Legal") {
+                LabeledContent("Privacy Policy") {
+                    Link("PRIVACY.md on GitHub", destination: Self.privacyPolicyURL)
+                }
+                LabeledContent("Disclosure version", value: "2026-12-14.1")
+                Text("Saved answers (bank.json), diagnostic fill reports (fill-reports.jsonl) and the activity log (activity.jsonl) stay in this Mac's App Group folder (mode 0600, protected at rest by FileVault). Network traffic comes from the job-listing fetches you configure, from a listing crawl you start in the browser extension, and from AI features you invoke (drafting with your configured LLM provider, OpenRouter decision triage, and Claude Code, Antigravity or Manvi form review). Fill does not submit a form; a page is submitted only when you turn on \u{201C}Allow submit on this page\u{201D} and press Submit this page.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .formStyle(.grouped)
