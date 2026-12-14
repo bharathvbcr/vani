@@ -10,6 +10,7 @@ type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => vo
 const g = globalThis as Record<string, unknown>;
 const saved = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
+let clearFindCache: () => void = () => {};
 /** This extension's own URL root in the fake chrome: a sender on it is an extension page. */
 const EXT = "chrome-extension://testextensionidxxxxxxxxxxxxxxxx/";
 let local: Record<string, unknown> = {};
@@ -83,7 +84,8 @@ beforeAll(async () => {
     scripting: { executeScript: async () => [] },
     commands: { onCommand: on },
   };
-  await import("../src/background");
+  const bg = await import("../src/background");
+  clearFindCache = bg.findCache.clear;
 });
 afterAll(() => { g.chrome = saved.chrome; g.browser = saved.browser; });
 
@@ -1315,6 +1317,7 @@ describe("capture from a page honours disabledHosts", () => {
 // Card ft-8ab8faff3c5f2995adea11dd40bc17a4: the sender context is built once from the browser's sender, and a page message
 // carries no URL or tab id. Every type x kind below runs through the real listener.
 describe("sender context: no page message steers a native call", () => {
+  beforeEach(() => { clearFindCache(); });
   const EVIL = "https://evil.example/steal";
   const A = "https://a.example/jobs/1";
   const B = "https://b.example/search?q=x";
