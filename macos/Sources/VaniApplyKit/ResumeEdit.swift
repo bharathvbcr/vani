@@ -568,15 +568,34 @@ public struct ResumeDraft: Equatable, Sendable {
         for i in sections.indices { sections[i].entries.removeAll { $0.id == id } }
     }
 
+    /// Whether `moveEntry(_:by:)` would move the entry within its section.
+    public func canMoveEntry(_ id: String, by delta: Int) -> Bool {
+        guard delta != 0 else { return false }
+        for section in sections {
+            guard let j = section.entries.firstIndex(where: { $0.id == id }) else { continue }
+            return section.entries.indices.contains(j + delta)
+        }
+        return false
+    }
+
     /// Move an entry one step up or down in its section.
     public mutating func moveEntry(_ id: String, by delta: Int) {
         for i in sections.indices {
             guard let j = sections[i].entries.firstIndex(where: { $0.id == id }) else { continue }
             let k = j + delta
-            guard sections[i].entries.indices.contains(k) else { return }
+            guard delta != 0, sections[i].entries.indices.contains(k) else { return }
             sections[i].entries.swapAt(j, k)
             return
         }
+    }
+
+    /// Whether `moveSection(_:by:among:)` would move the section among the reorderable ones.
+    public func canMoveSection(_ title: String, by delta: Int, among movable: Set<String>) -> Bool {
+        guard delta != 0, movable.contains(title) else { return false }
+        let slots = sections.indices.filter { movable.contains(sections[$0].title) }
+        guard let p = slots.firstIndex(where: { sections[$0].title == title }) else { return false }
+        let q = p + (delta < 0 ? -1 : 1)
+        return slots.indices.contains(q)
     }
 
     /// Move a section past the next reorderable one above or below it.

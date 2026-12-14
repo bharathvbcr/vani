@@ -269,6 +269,52 @@ final class ResumeEditTests: XCTestCase {
         XCTAssertEqual(written, ["Summary", "Experience", "Education", "Projects"], "Open Source was never listed and is empty, so it is not written")
     }
 
+    func testCanMoveEntryAndCanMoveSectionReflectExactBounds() throws {
+        var d = try draft(), p = try pool()
+
+        // Single-entry sections cannot move in either direction.
+        XCTAssertFalse(d.canMoveEntry("job1", by: -1))
+        XCTAssertFalse(d.canMoveEntry("job1", by: 1))
+        XCTAssertFalse(d.canMoveEntry("job1", by: 0))
+        XCTAssertFalse(d.canMoveEntry("missing", by: 1))
+
+        // Two entries in Projects: ["projA", "projB"].
+        XCTAssertNil(d.addEntry("projB", to: "Projects", pool: p))
+        XCTAssertFalse(d.canMoveEntry("projA", by: -1))
+        XCTAssertTrue(d.canMoveEntry("projA", by: 1))
+        XCTAssertTrue(d.canMoveEntry("projB", by: -1))
+        XCTAssertFalse(d.canMoveEntry("projB", by: 1))
+
+        d.moveEntry("projB", by: -1)
+        XCTAssertFalse(d.canMoveEntry("projB", by: -1))
+        XCTAssertTrue(d.canMoveEntry("projB", by: 1))
+        XCTAssertTrue(d.canMoveEntry("projA", by: -1))
+        XCTAssertFalse(d.canMoveEntry("projA", by: 1))
+
+        // Non-reorderable and unknown sections cannot move.
+        XCTAssertFalse(d.canMoveSection("Summary", by: 1, among: p.reorderableSections))
+        XCTAssertFalse(d.canMoveSection("Experience", by: -1, among: p.reorderableSections))
+        XCTAssertFalse(d.canMoveSection("Missing", by: 1, among: p.reorderableSections))
+        XCTAssertFalse(d.canMoveSection("Projects", by: 0, among: p.reorderableSections))
+
+        // Reorderable sections are ["Projects", "Open Source"].
+        XCTAssertFalse(d.canMoveSection("Projects", by: -1, among: p.reorderableSections))
+        XCTAssertTrue(d.canMoveSection("Projects", by: 1, among: p.reorderableSections))
+        XCTAssertTrue(d.canMoveSection("Open Source", by: -1, among: p.reorderableSections))
+        XCTAssertFalse(d.canMoveSection("Open Source", by: 1, among: p.reorderableSections))
+
+        // After swapping, the bounds invert.
+        d.moveSection("Open Source", by: -1, among: p.reorderableSections)
+        XCTAssertFalse(d.canMoveSection("Open Source", by: -1, among: p.reorderableSections))
+        XCTAssertTrue(d.canMoveSection("Open Source", by: 1, among: p.reorderableSections))
+        XCTAssertTrue(d.canMoveSection("Projects", by: -1, among: p.reorderableSections))
+        XCTAssertFalse(d.canMoveSection("Projects", by: 1, among: p.reorderableSections))
+
+        // A single reorderable section cannot move in either direction.
+        XCTAssertFalse(d.canMoveSection("Projects", by: -1, among: ["Projects"]))
+        XCTAssertFalse(d.canMoveSection("Projects", by: 1, among: ["Projects"]))
+    }
+
     func testAddingAnEntryOnlyWhereThePoolSaysItMayGo() throws {
         var d = try draft(), p = try pool()
         XCTAssertNotNil(d.addEntry("job1", to: "Projects", pool: p), "a job goes only in the work history (and it is already there)")
