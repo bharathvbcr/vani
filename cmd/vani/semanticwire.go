@@ -17,6 +17,8 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/digest"
+	"github.com/bharathvbcr/Vani/internal/expyears"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -25,6 +27,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/samecompany"
 	"github.com/bharathvbcr/Vani/internal/semantic"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // Semantic matching only orders and explains postings (Rule 7): nothing here
@@ -1069,14 +1072,65 @@ func semanticRank(m *semantic.Matcher) func(ledger.Record) (float64, bool) {
 	}
 }
 
+// digestTargetHits builds Target and Hits for the digest's RankContext from
+// cfg.TargetSummary, matching `vani jobs` keyword scoring. When TargetSummary
+// is blank or the vocabulary cannot load, Target is false and Hits is nil.
+func digestTargetHits(cfg config.Config) (bool, func(ledger.Record) (title, body int), string) {
+	if track.Blank(cfg.TargetSummary) {
+		return false, nil, ""
+	}
+	v, err := jobinsight.Default()
+	if err != nil {
+		return false, nil, "keyword matching is off: " + oneLine(err.Error(), 200)
+	}
+	target := v.Terms(cfg.TargetSummary)
+	return true, func(r ledger.Record) (title, body int) {
+		inTitle := map[string]bool{}
+		for _, h := range v.Extract(r.Posting.Title) {
+			if target[h.Term] {
+				inTitle[h.Term] = true
+			}
+		}
+		if !r.BodyEvicted && r.Posting.Description != "" {
+			seenBody := map[string]bool{}
+			for _, h := range v.Extract(r.Posting.Description) {
+				if target[h.Term] && !inTitle[h.Term] && !seenBody[h.Term] {
+					seenBody[h.Term] = true
+					body++
+				}
+			}
+		}
+		return len(inTitle), body
+	}, ""
+}
+
+// digestBelowStaff reads a resident posting's stated years for staff-level
+// contradiction checks, returning false when the body is evicted.
+func digestBelowStaff(r ledger.Record) (string, bool) {
+	if r.BodyEvicted {
+		return "", false
+	}
+	return expyears.BelowStaff(r.Posting.Description)
+}
+
 // digestOptions are the digest's ranking inputs for cfg; the warning is for the
 // caller to print.
 func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) {
-	built := newRankContext(cfg, stateDir, nil, nil, rankContextOpts{IncludeSemantic: true})
+	hasTarget, hitsFn, kwWarn := digestTargetHits(cfg)
+	built := newRankContext(cfg, stateDir, nil, nil, rankContextOpts{
+		IncludeSemantic: true,
+		Target:          hasTarget,
+		Hits:            hitsFn,
+		BelowStaff:      digestBelowStaff,
+	})
+	built.addWarning(kwWarn)
 	return digest.Options{
 		Semantic:            built.rc.Semantic,
 		Rules:               built.rc.DropRules,
 		TitleRank:           built.rc.TitleRank,
+		Target:              built.rc.Target,
+		Hits:                built.rc.Hits,
+		BelowStaff:          built.rc.BelowStaff,
 		KBMatch:             built.rc.KBMatch,
 		AgeNeutral:          built.rc.AgeNeutral,
 		HalfLifeDays:        built.rc.HalfLifeDays,

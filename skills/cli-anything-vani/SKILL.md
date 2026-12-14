@@ -101,7 +101,10 @@ and work while a run holds the ledger.
   for agents: run `vani --json jobs list|stats|gaps|show` instead, which reply identically.
 - `vani labels` prints the label vocabularies (fit, status, category, triage).
 - `vani watchlist list` lists the boards. `vani prefilter`, `vani eval` and `vani relevance`
-  report on the filter and the label set. `vani relevance --what-if-summary FILE` measures a
+  report on the filter and the label set. `vani eval export-snapshot` exports judged postings as
+  a text-free, zero-PII feature snapshot JSONL for CI; `vani eval digest-gate` runs the local
+  full-text digest parity, diversity, and relevance gate (failing closed as `insufficient` below
+  statistical floors). `vani relevance --what-if-summary FILE` measures a
   draft target summary locally and writes nothing. Its yes-yield table is raw counts per audit
   stratum and disagreement cell, never a population estimate.
 - `vani audit --list` shows the week's draw. Every overlay is on by default and leaves the random

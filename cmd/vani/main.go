@@ -157,6 +157,10 @@ commands:
                              summary it measures each fit. Draws and labels nothing
   eval [--json] [--labels DIR] [--held-out SPLIT] [--window]
                              per-backend precision and coverage on the labelled set
+  eval export-snapshot [--json] [--out PATH] [--labels DIR]
+                             export judged postings as a text-free, zero-PII feature snapshot JSONL
+  eval digest-gate [--json] [--labels DIR] [--min-judged N] [--seed N]
+                             local full-text digest relevance, jobs parity, and rankfit gate
   audit [--list | --json] [--blind] [--seed S] [--scored N] [--dropped N] [--closed N]
                              weekly stratified would-I-apply sample (deciles + drop classes,
                              and --closed postings the engine closed: dead, or duplicate by fold method);
