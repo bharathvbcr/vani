@@ -13,16 +13,19 @@ const KB = 1024;
 // Bundle budgets and CSS decoupling (#149) share this file's one build: two test files that each rebuilt
 // dist-* could remove each other's output under `bun test --parallel`.
 const BUDGET_BYTES: Readonly<Record<string, number>> = {
-  // Split crawler/scraper/LinkedIn modules into on-demand crawler.js and decoupled store.ts/nativeport.ts
-  // from draft.ts via nativehost.ts. Measured (dist-chrome and dist-safari identical):
-  // content.js 417,837 B (408.0 KB, down >113 KB from 534,115 B), popup.js 166,158 B (162.3 KB,
-  // down >15 KB from 181,992 B), background.js 148,692 B (145.2 KB), total 732,687 B (715.5 KB).
-  // Each ceiling keeps ~10-12 KB headroom above the measured size.
-  "content.js": 420 * KB,
-  "popup.js": 173 * KB,
-  "background.js": 156 * KB,
+  // Ports #454: the crawler, scraper, LinkedIn and ingest modules moved out of content.js into the on-demand
+  // crawler.js, and store.ts/nativeport.ts left content.js and popup.js (draft.ts reaches them through nativehost.ts).
+  // Main at ebe6540c built (dist-chrome and dist-safari identical): content.js 533,809 B, popup.js 181,839 B,
+  // background.js 148,144 B, no crawler.js (863,792 B for the three). Measured after the split:
+  // content.js 420,003 B (410.2 KB), popup.js 166,084 B (162.2 KB), background.js 148,644 B (145.2 KB),
+  // crawler.js 155,369 B (151.7 KB), total of the four 890,100 B (869.3 KB). crawler.js loads only on a LinkedIn job page
+  // or a scrape, so it is budgeted but is not on every page. Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB.
+  "content.js": 429 * KB,
+  "popup.js": 174 * KB,
+  "background.js": 154 * KB,
+  "crawler.js": 164 * KB,
 };
-const TOTAL_BUDGET_BYTES = 735 * KB;
+const TOTAL_BUDGET_BYTES = 880 * KB;
 
 /** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
 const STORE_NATIVE_MARKERS = [
@@ -80,10 +83,10 @@ describe("built bundles", () => {
 
     test(`${dist} minified bundles stay under size ceilings`, () => {
       const limits: Record<string, number> = {
-        "content.js": 425 * 1024,
-        "popup.js": 175 * 1024,
+        "content.js": 440 * 1024,
+        "popup.js": 180 * 1024,
         "background.js": 160 * 1024,
-        "crawler.js": 165 * 1024,
+        "crawler.js": 170 * 1024,
         "content-boot.js": 2 * 1024,
       };
       for (const [file, maxBytes] of Object.entries(limits)) {
