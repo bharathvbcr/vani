@@ -280,3 +280,50 @@ describe("mapChoiceFor and matchField: legal review gates on yes/no questions", 
     expect(mapChoiceFor("No", ["Yes", "No, I do require sponsorship"], q)).toBeNull();
   });
 });
+
+describe("shared negation lexicon, raw-clause polarity, and literal preservation", () => {
+  test("shared refusal/negation lexicon blocks novel refusal wordings in mapChoiceFor and polarityOf", () => {
+    expect(mapChoiceFor("Yes", ["I won't agree"])).toBeNull();
+    expect(mapChoiceFor("Yes", ["I cannot accept"])).toBeNull();
+    expect(mapChoiceFor("Yes", ["I can't agree"])).toBeNull();
+    expect(mapChoiceFor("Yes", ["I will never consent"])).toBeNull();
+    expect(mapChoiceFor("Yes", ["I agree", "I won't agree"])).toEqual({ option: "I agree", inferred: false });
+    expect(polarityOf("Yes, without work authorization")).toBeNull();
+    expect(polarityOf("Yes, unauthorized to work")).toBeNull();
+  });
+
+  test("raw-clause polarity splits on clause punctuation and detects unseen-verb contradictions without false rejections", () => {
+    // Multi-clause answer where an earlier clause is negated but a later clause affirmatively contradicts the question.
+    expect(polarityOf("No, I am not a US citizen, I require sponsorship", "Do you require visa sponsorship?")).toBeNull();
+    expect(polarityOf("No, I am not a US citizen; I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(polarityOf("No, I am not a US citizen. I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(polarityOf("No: I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(polarityOf("No / I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(polarityOf("No, I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(mapChoiceFor("No, I am not a US citizen, I require sponsorship", ["Yes", "No"], "Do you require visa sponsorship?")).toBeNull();
+
+    // Non-contradictory explanations and locally negated clauses keep their polarity.
+    expect(polarityOf("No, I am a US citizen", "Do you require visa sponsorship?"))
+      .toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("No, I am authorized to work in the US", "Will you now or in the future require sponsorship to work in the United States?"))
+      .toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("No, I do not seek sponsorship", "Do you seek sponsorship?"))
+      .toEqual({ polarity: "no", verbose: true });
+  });
+
+  test("matchField preserves exact literal sponsorship option on cross-wording dropdowns", () => {
+    const bank = emptyBank();
+    bank.answers["do you require visa sponsorship"] = answer(
+      "do you require visa sponsorship",
+      ["Yes, H-1B transfer"],
+      ["Do you require visa sponsorship?"],
+    );
+    const f = field({
+      label: "Will you now or in the future require sponsorship for employment visa status?",
+      options: ["Yes, H-1B transfer", "Yes, OPT/CPT", "No"],
+    });
+    const m = matchField(f, bank, "jobs.ashbyhq.com");
+    expect(m?.value).toEqual(["Yes, H-1B transfer"]);
+    expect(m?.via).toBe("intent");
+  });
+});

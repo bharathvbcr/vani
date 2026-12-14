@@ -8,7 +8,8 @@ import { authorizationWording } from "./legal";
 import { canonPlacePart } from "./places";
 import { familyOption } from "./optionfamilies";
 import { canonicalKeyPath, legacyPostingKey } from "./applied";
-import { canonicalYesNo, polarityOf, polarityOfNormalized } from "./polarity";
+import { canonicalYesNo, polarityOf } from "./polarity";
+import { isNegated, isRefusal } from "./negation";
 
 /** Below this a fuzzy label match is not trusted at all. */
 export const MIN_FUZZY = 0.6;
@@ -17,9 +18,8 @@ export const CONFIDENT = 0.85;
 /** An entry of a repeated section read through another wording of its question: just under CONFIDENT, so it is looked at. */
 const BORROWED_ENTRY = 0.84;
 
-/** An acknowledgement option, and the refusals that read like one (on normalized text). */
+/** An acknowledgement option (on normalized text); refusals are checked via negation.ts isRefusal. */
 const ACK = /\b(agree|accept|acknowledge|understand|consent|confirm|will read|have read)\b/;
-const REFUSAL = /\b(not|disagree|decline|dont|refuse|reject)\b/;
 /** Declining to answer, in the wordings self-identification lists use (on normalized text). */
 const DECLINE = /\b(decline[ds]?|prefer not|rather not|choose not|do not wish|dont wish|not wish|(do not|dont) want to (answer|say|disclose|identify|self identify)|not to (answer|say|disclose|identify|self identify))\b/;
 
@@ -33,9 +33,8 @@ function onlyOne(options: string[], hits: number[]): string | null {
   return hits.every(i => sameText(options[i]!, first)) ? first : null;
 }
 
-/** A negation in normalized text. A choice that says "not" is never the same answer as one that does not. */
-const NEGATION = /\b(not|no|non|never|none|neither|nor|dont|doesnt|didnt|isnt|arent|wasnt|wont|cannot|cant|without)\b/;
-const negated = (normalized: string): boolean => NEGATION.test(normalized);
+/** A choice that carries a negation is never the same answer as one that does not. */
+const negated = isNegated;
 
 /**
  * Self-identification questions a saved answer can settle with yes or no even when it is worded as a category
@@ -94,8 +93,8 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   // and ambiguous same-polarity options fail closed.
   const legal = authorizationWording(question);
   const yesNoHits = (polarity: "yes" | "no"): number[] =>
-    norm.flatMap((o, i) => (polarityOfNormalized(o, question)?.polarity === polarity ? [i] : []));
-  const pol = polarityOfNormalized(v, question);
+    options.flatMap((o, i) => (polarityOf(o, question)?.polarity === polarity ? [i] : []));
+  const pol = polarityOf(value, question);
   if (pol) {
     const hits = yesNoHits(pol.polarity);
     const hit = onlyOne(options, hits);
@@ -103,7 +102,7 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     if (hits.length > 0) return null;
     if (!pol.verbose && pol.polarity === "yes") {
       // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
-      const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
+      const acks = norm.flatMap((o, i) => (ACK.test(o) && !isRefusal(o) ? [i] : []));
       if (acks.length === 1) return { option: options[acks[0]!]!, inferred: legal };
     }
   }
@@ -444,7 +443,7 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     let chosen = valueChoice(field, c.a);
     // Cross-wording yes/no intent capture: derive canonical Yes/No polarity at read time from verbose captures
     // when no exact signature/label capture mapped literally. Contradictory or caveated values remain unmapped.
-    if (intent?.answer === "yesno" && c.via === "intent" && c.a.value.length === 1) {
+    if ((!chosen || field.options.length === 0) && intent?.answer === "yesno" && c.via === "intent" && c.a.value.length === 1) {
       const srcPol = polarityOf(c.a.value[0]!, c.a.labels.at(-1) ?? c.a.key);
       const dstPol = srcPol ? polarityOf(c.a.value[0]!, field.label) : null;
       if (srcPol && dstPol && srcPol.verbose) {

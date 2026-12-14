@@ -3,7 +3,8 @@
 //   2. Leading "yes " or "no " prefix on normalized text when the remainder
 //      carries no caveat, uncertainty, or opposite polarity cue (verbose = true).
 // Deterministic, linear-time, and free of backtracking regular expressions.
-import { normalizeLabel } from "./normalize";
+import { normalizeLabel, tokens } from "./normalize";
+import { NEGATION_OR_REFUSAL_WORDS, NEGATION_WORDS } from "./negation";
 
 export type Polarity = "yes" | "no";
 
@@ -17,68 +18,44 @@ export const YES: ReadonlySet<string> = new Set(["yes", "y", "true", "i do", "i 
 export const NO: ReadonlySet<string> = new Set(["no", "n", "false", "i do not", "i am not", "unchecked"]);
 
 /** Single-word caveat, contradiction, or uncertainty markers that disqualify verbose prefix polarity. */
-const CAVEAT_WORDS: ReadonlySet<string> = new Set([
-  "but", "however", "except", "unless", "although", "though", "yet", "instead",
-  "depends", "depending", "conditional",
-  "maybe", "perhaps", "possibly", "probably", "potentially",
-  "unsure", "uncertain", "unknown", "undecided", "unclear",
-  // Conditional or modal wording: "Yes, if relocation is provided", "Yes, I may require sponsorship".
-  "if", "provided", "providing", "assuming", "may", "might", "could", "when", "once", "until", "pending",
-  "decline", "declined", "declines", "na",
-]);
+const CAVEAT_WORDS: ReadonlySet<string> = new Set(
+  "but however except unless although though yet instead depends depending conditional maybe perhaps possibly probably potentially unsure uncertain unknown undecided unclear if provided providing assuming may might could when once until pending decline declined declines na".split(" "),
+);
 
 /** Multi-word caveat, uncertainty, or refusal phrases (matched on space-padded normalized text). */
-const CAVEAT_PHRASES: readonly string[] = [
-  " not sure ",
-  " n a ",
-  " not applicable ",
-  " prefer not ",
-  " rather not ",
-  " choose not ",
-  " do not know ",
-  " dont know ",
-  " not decided ",
-  " do not wish ",
-  " dont wish ",
-  " not wish ",
-  " only if ",
-];
+const CAVEAT_PHRASES: readonly string[] =
+  " not sure | n a | not applicable | prefer not | rather not | choose not | do not know | dont know | not decided | do not wish | dont wish | not wish | only if ".split("|");
 
 /** Opposite-polarity words that contradict a leading "yes " or "no " prefix. */
-const OPPOSITE_FOR_YES: ReadonlySet<string> = new Set([
-  "no", "false", "disagree", "unchecked", "refuse", "reject",
-  // A negated tail contradicts a leading "yes" ("Yes, I do not agree"). A leading "no" may be negated ("No, I will not ...").
-  "not", "never", "dont", "cannot", "cant", "wont", "doesnt", "didnt", "isnt", "arent",
-]);
+const OPPOSITE_FOR_YES: ReadonlySet<string> = new Set([...NEGATION_OR_REFUSAL_WORDS, "false", "unchecked"]);
 const OPPOSITE_FOR_NO: ReadonlySet<string> = new Set(["yes", "true", "agree", "checked"]);
-
-/** Negation markers in a verbose "No, ..." tail that keep the tail aligned with the leading "no". */
-const TAIL_NEGATION: ReadonlySet<string> = new Set([
-  "not", "no", "non", "never", "none", "neither", "nor",
-  "dont", "doesnt", "didnt", "isnt", "arent", "wasnt", "wont",
-  "cannot", "cant", "without",
-]);
 
 /**
  * Core question verbs (normalized to canonical stems) that contradict a leading "no " when repeated
- * affirmatively in the tail without negation (e.g. "No, I do require sponsorship" on "Do you require visa sponsorship?").
+ * affirmatively in a tail clause without local negation (e.g. "No, I do require sponsorship").
  */
-const CORE_QUESTION_VERBS: ReadonlyMap<string, string> = new Map([
-  ["require", "require"], ["requires", "require"], ["required", "require"], ["requiring", "require"],
-  ["need", "require"], ["needs", "require"], ["needed", "require"], ["needing", "require"],
-  ["authorized", "authorized"], ["authorised", "authorized"], ["authorize", "authorized"], ["authorise", "authorized"],
-  ["eligible", "eligible"], ["permitted", "permitted"], ["entitled", "entitled"],
-  ["relocate", "relocate"], ["relocates", "relocate"], ["relocated", "relocate"], ["relocating", "relocate"],
-  ["willing", "willing"], ["open", "open"], ["able", "able"], ["comfortable", "comfortable"], ["commit", "commit"],
-  ["interview", "interview"], ["interviews", "interview"], ["interviewed", "interview"], ["interviewing", "interview"],
-  ["applied", "applied"],
-  ["agree", "agree"], ["agreed", "agree"],
-  ["consent", "consent"], ["consented", "consent"],
-  ["acknowledge", "acknowledge"], ["acknowledged", "acknowledge"],
-  ["certify", "certify"], ["certified", "certify"],
-  ["attest", "attest"], ["confirm", "confirm"], ["accept", "accept"], ["understand", "understand"],
-  ["convicted", "convicted"], ["terminated", "terminated"], ["dismissed", "dismissed"], ["fired", "fired"],
-]);
+const CORE_QUESTION_VERBS: ReadonlyMap<string, string> = (() => {
+  const m = new Map<string, string>();
+  const groups = "require:requires,required,requiring,need,needs,needed,needing authorized:authorised,authorize,authorise relocate:relocates,relocated,relocating interview:interviews,interviewed,interviewing agree:agreed consent:consented acknowledge:acknowledged certify:certified eligible permitted entitled willing open able comfortable commit applied attest confirm accept understand convicted terminated dismissed fired";
+  for (const g of groups.split(" ")) {
+    const [stem, alts] = g.split(":");
+    m.set(stem!, stem!);
+    if (alts) for (const a of alts.split(",")) m.set(a, stem!);
+  }
+  return m;
+})();
+
+/**
+ * Generic/background stems excluded from question-stem contradiction checks so benign explanations
+ * ("No, I am a US citizen", "No, I am authorized to work in the US") are not falsely rejected when
+ * they share contextual words like "work" or "usa" with the question.
+ */
+const CONTEXT_STEMS: ReadonlySet<string> = new Set(
+  "i am was were been had did now future currently present today time year work usa united state country citizen resident legal legally employer company job role position".split(" "),
+);
+
+/** Clause delimiter punctuation split on raw input before normalization (linear-time, no backtracking). */
+const CLAUSE_SPLIT = /[,;.:/]+/;
 
 /** normalizeLabel caps output at 200 chars; reject verbose strings that hit the cap so a trailing caveat cannot be truncated off. */
 const NORMALIZED_CAP = 200;
@@ -88,63 +65,74 @@ export function canonicalYesNo(polarity: Polarity): "Yes" | "No" {
   return polarity === "yes" ? "Yes" : "No";
 }
 
-/**
- * Extract unambiguous yes/no polarity from already-normalized text (`normalizeLabel(raw)`).
- * When `question` is provided, a leading "no " phrase whose tail repeats a core question verb without
- * negation (e.g. "No, I do require sponsorship") is rejected as contradictory.
- * Returns null when the text has no leading polarity or contains a caveat, uncertainty marker, or opposite cue.
- */
-export function polarityOfNormalized(v: string, question?: string): PolarityMatch | null {
+/** True when any non-negated tail clause affirmatively contradicts `question`. */
+function contradictsQuestion(tailClauses: readonly string[], question: string): boolean {
+  const qNorm = normalizeLabel(question);
+  if (!qNorm) return false;
+  const qVerbs = new Set<string>();
+  for (const qw of qNorm.split(" ")) { const s = CORE_QUESTION_VERBS.get(qw); if (s) qVerbs.add(s); }
+  const qStems = new Set([...tokens(question)].filter(s => !CONTEXT_STEMS.has(s)));
+  const need = Math.min(2, qStems.size);
+  for (const clause of tailClauses) {
+    const words = clause.split(" ");
+    if (words.some(w => NEGATION_WORDS.has(w))) continue;
+    if (qVerbs.size > 0 && words.some(w => qVerbs.has(CORE_QUESTION_VERBS.get(w) ?? ""))) return true;
+    if (need > 0 && [...tokens(clause)].filter(s => qStems.has(s)).length >= need) return true;
+  }
+  return false;
+}
+
+/** Shared linear-time polarity analysis given full normalized text and optional raw text for clause splitting. */
+function analyzePolarity(v: string, raw: string | undefined, question?: string): PolarityMatch | null {
   if (!v) return null;
   if (YES.has(v)) return { polarity: "yes", verbose: false };
   if (NO.has(v)) return { polarity: "no", verbose: false };
   if (v.length >= NORMALIZED_CAP) return null;
 
-  let polarity: Polarity | null = null;
-  if (v.startsWith("yes ")) polarity = "yes";
-  else if (v.startsWith("no ")) polarity = "no";
+  const polarity: Polarity | null = v.startsWith("yes ") ? "yes" : v.startsWith("no ") ? "no" : null;
   if (!polarity) return null;
 
   const rest = v.slice(polarity.length + 1);
-  if (!rest) return null;
-
-  const oppositeSet = polarity === "yes" ? NO : YES;
-  if (oppositeSet.has(rest)) return null;
+  if (!rest || (polarity === "yes" ? NO : YES).has(rest)) return null;
 
   const oppositeWords = polarity === "yes" ? OPPOSITE_FOR_YES : OPPOSITE_FOR_NO;
-  const words = rest.split(" ");
-  let tailNegated = false;
-  for (const w of words) {
+  for (const w of rest.split(" ")) {
     if (CAVEAT_WORDS.has(w) || oppositeWords.has(w)) return null;
-    if (TAIL_NEGATION.has(w)) tailNegated = true;
   }
 
   const padded = ` ${rest} `;
-  for (const phrase of CAVEAT_PHRASES) {
-    if (padded.includes(phrase)) return null;
-  }
+  if (CAVEAT_PHRASES.some(p => padded.includes(p))) return null;
 
-  if (polarity === "no" && !tailNegated && question) {
-    const qNorm = normalizeLabel(question);
-    if (qNorm) {
-      const qVerbs = new Set<string>();
-      for (const qw of qNorm.split(" ")) {
-        const stem = CORE_QUESTION_VERBS.get(qw);
-        if (stem) qVerbs.add(stem);
-      }
-      if (qVerbs.size > 0) {
-        for (const w of words) {
-          const stem = CORE_QUESTION_VERBS.get(w);
-          if (stem && qVerbs.has(stem)) return null;
-        }
-      }
+  if (polarity === "no" && question) {
+    let clauses: string[];
+    if (raw !== undefined) {
+      clauses = raw.split(CLAUSE_SPLIT).map(normalizeLabel).filter(Boolean);
+      const first = clauses[0];
+      if (first === "no") clauses.shift();
+      else if (first?.startsWith("no ")) clauses[0] = first.slice(3);
+    } else {
+      clauses = [rest];
     }
+    if (contradictsQuestion(clauses, question)) return null;
   }
 
   return { polarity, verbose: true };
 }
 
-/** Extract unambiguous yes/no polarity from raw text. */
+/**
+ * Extract unambiguous yes/no polarity from already-normalized text (`normalizeLabel(raw)`).
+ * When `question` is provided, a leading "no " phrase whose tail repeats a core question verb or
+ * question content stems without negation is rejected as contradictory.
+ * Returns null when the text has no leading polarity or contains a caveat, uncertainty marker, or opposite cue.
+ */
+export function polarityOfNormalized(v: string, question?: string): PolarityMatch | null {
+  return analyzePolarity(v, undefined, question);
+}
+
+/**
+ * Extract unambiguous yes/no polarity from raw text, splitting on clause punctuation before
+ * normalization so local negation in one clause cannot mask an affirmative contradiction in another.
+ */
 export function polarityOf(raw: string, question?: string): PolarityMatch | null {
-  return polarityOfNormalized(normalizeLabel(raw), question);
+  return analyzePolarity(normalizeLabel(raw), raw, question);
 }

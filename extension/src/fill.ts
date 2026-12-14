@@ -5,11 +5,11 @@
 // ARIA widgets are driven the way a person would: open, click the option whose
 // text maps to the saved answer, and check the widget now shows it. A widget
 // that cannot be driven is reported "manual", never "filled".
-import type { Answer, Bank, FieldInfo, Match } from "./types";
+import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from "./types";
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
-import { mapChoiceFor, matchField, refusalOf } from "./match";
+import { mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
@@ -205,11 +205,16 @@ const FRAME_MS = 16;
 export const KEPT_NOT = "the page did not keep the value";
 /** A search box that lists nothing until it is typed into, with typing off. */
 /** Jarvis's value for a contact, shaped as the match fillTracked drives a picker with (never saved: no bank answer). */
-function contactMatch(info: FieldInfo, key: string, text: string): Match {
+function contactMatch(info: FieldInfo, key: string, text: string): Match | null {
   const answer: Answer = {
     key, labels: [], kind: info.kind, value: [text], sensitivity: "standard", signatures: [], uses: 0, fills: 0,
     updatedAt: new Date(0).toISOString(), review: false,
   };
+  if (CHOICE_KINDS.has(info.kind) && info.options.length > 0) {
+    const chosen = valueChoice(info, answer);
+    if (!chosen) return null;
+    return { answer, via: "autocomplete", score: 1, value: chosen.value, review: chosen.inferred };
+  }
   return { answer, via: "autocomplete", score: 1, value: [text], review: false };
 }
 
@@ -345,22 +350,46 @@ function selectedText(el: HTMLSelectElement): string {
   return el.options[i]?.text ?? "";
 }
 
+/** Resolve `values` against a native `<select>`'s options via `mapChoiceFor`, returning matched option indices. */
+function resolveSelectOptions(
+  options: readonly HTMLOptionElement[],
+  values: readonly string[],
+  question: string,
+  multiple: boolean,
+): { indices: number[]; missing: number; inferred: boolean } {
+  const texts = options.map(o => o.text);
+  const seen = new Set<number>();
+  const indices: number[] = [];
+  let missing = 0;
+  let inferred = false;
+  for (const v of values) {
+    if (normalizeLabel(v) === "") continue;
+    const hit = mapChoiceFor(v, texts, question);
+    const i = hit === null ? -1 : texts.indexOf(hit.option);
+    if (i >= 0) {
+      if (!seen.has(i)) { seen.add(i); indices.push(i); }
+      if (hit!.inferred) inferred = true;
+      if (!multiple) break;
+    } else {
+      missing++;
+    }
+  }
+  return { indices, missing, inferred };
+}
+
 /**
- * A single select takes the option whose text is the saved value. A multiple
- * select takes every saved value that maps (mapChoice) onto one of its options,
- * and ends with exactly those selected; `partial` says a saved value had no
- * option, so the fill is flagged for review. Nothing is reported unless the
- * control now shows what was chosen. `question` is the field's label (mapChoiceFor).
+ * Both single and multiple native selects resolve saved values through `resolveSelectOptions` (`mapChoiceFor`),
+ * then verify readback by exact option `value` and trimmed option text so punctuation-differentiated options
+ * ("C++" vs "C") never collide. `partial` flags inferred or partially-matched fills for review.
  */
 function setSelect(el: HTMLSelectElement, values: string[], question: string): { ok: boolean; partial: boolean } {
+  const options = Array.from(el.options);
+  const { indices, missing, inferred } = resolveSelectOptions(options, values, question, el.multiple);
+  if (indices.length === 0) return { ok: false, partial: false };
   if (!el.multiple) {
-    const wanted = values.map(normalizeLabel).filter(v => v !== "");
-    if (wanted.length === 0) return { ok: false, partial: false };
-    const want = new Set(wanted);
-    const o = Array.from(el.options).find(x => want.has(normalizeLabel(x.text)));
-    if (!o) return { ok: false, partial: false };
+    const o = options[indices[0]!]!;
     // Captured before the events: a handler can rewrite the option's text and still leave its value.
-    const label = normalizeLabel(o.text);
+    const text = o.text.trim();
     const value = o.value;
     try {
       el.value = value;
@@ -368,24 +397,21 @@ function setSelect(el: HTMLSelectElement, values: string[], question: string): {
     } catch {
       return { ok: false, partial: false };
     }
-    const kept = el.value === value && normalizeLabel(selectedText(el)) === label;
-    return { ok: kept, partial: false };
+    const kept = el.value === value && selectedText(el).trim() === text;
+    return { ok: kept, partial: inferred };
   }
-  const options = Array.from(el.options);
-  const texts = options.map(o => o.text);
-  const chosen = new Set<number>();
-  let missing = 0;
-  let inferred = false;
-  for (const v of values) {
-    if (normalizeLabel(v) === "") continue;
-    const t = mapChoiceFor(v, texts, question);
-    const i = t === null ? -1 : texts.indexOf(t.option);
-    if (i >= 0) { chosen.add(i); if (t!.inferred) inferred = true; } else missing++;
+  const chosen = new Set(indices);
+  const expected = indices.map(i => ({ i, value: options[i]!.value, text: options[i]!.text.trim() }));
+  try {
+    options.forEach((o, i) => { o.selected = chosen.has(i); });
+    fire(el, "input"); fire(el, "change");
+  } catch {
+    return { ok: false, partial: false };
   }
-  if (chosen.size === 0) return { ok: false, partial: false };
-  options.forEach((o, i) => { o.selected = chosen.has(i); });
-  fire(el, "input"); fire(el, "change");
-  const shownAll = [...chosen].every(i => options[i]!.selected);
+  const shownAll = expected.every(({ i, value, text }) => {
+    const o = options[i];
+    return o !== undefined && o.selected && o.value === value && o.text.trim() === text;
+  });
   return { ok: shownAll, partial: missing > 0 || inferred };
 }
 
@@ -2804,11 +2830,27 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
       if (got.status === "value" && got.text) {
         // A dropdown, native select, or non-text control takes the contact through fillTracked (setSelect, setGroup, etc.)
         // like a saved answer; writeSupplied only handles plain single-element native text and textarea inputs.
-        const t = isPlainNativeText(ref)
-          ? await writeSupplied(ref, got.text, false, catalog, opts.overwrite === true)
-          : await fillTracked(ref, contactMatch(ref.info, catalog, got.text), await fillOptsFor(ref));
-        if (t.written) written.push(t.written);
-        return t.outcome;
+        if (isPlainNativeText(ref)) {
+          const t = await writeSupplied(ref, got.text, false, catalog, opts.overwrite === true);
+          if (t.written) written.push(t.written);
+          return t.outcome;
+        }
+        const cm = contactMatch(ref.info, catalog, got.text);
+        if (cm) {
+          const t = await fillTracked(ref, cm, await fillOptsFor(ref));
+          if (t.written) written.push(t.written);
+          if (t.outcome.filled || t.outcome.reason !== "no_option" || !CHOICE_KINDS.has(ref.info.kind)) return t.outcome;
+        }
+        // Jarvis contact value could not map onto this choice control's options: fall back to the answer bank
+        // if it holds a mappable option, otherwise report no_option.
+        const fallback = opts.matches?.has(ref) ? opts.matches.get(ref) ?? null : matchField(ref.info, bank, host, Date.now(), opts.pageKey ?? null);
+        if (fallback) {
+          const t = await fillTracked(ref, fallback, await fillOptsFor(ref));
+          if (t.written) written.push(t.written);
+          return t.outcome;
+        }
+        if (!opts.overwrite && hasValue(ref)) return { label: ref.info.label, filled: false, reason: "has_value", key: catalog };
+        return { label: ref.info.label, filled: false, reason: "no_option", key: catalog };
       }
       if (got.status === "not_run") {
         if (got.absent) { jarvisAbsent = true; chooseDown = true; if (budget) { budget.absent = true; budget.down = true; } }

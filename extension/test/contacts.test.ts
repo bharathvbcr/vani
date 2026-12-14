@@ -395,6 +395,76 @@ describe("fill", () => {
     expect(email.value).toBe(secret);
   });
 
+  test("native select contact resolves formatted options and propagates inferred review", async () => {
+    const doc = new Doc();
+    const dialCountry = new SelectBox(doc, [
+      { value: "", text: "Select a country" },
+      { value: "CA", text: "Canada (+1)" },
+      { value: "US", text: "United States (+1)" },
+    ]);
+    const formalCountry = new SelectBox(doc, [
+      { value: "", text: "Select a country" },
+      { value: "CA", text: "Canada" },
+      { value: "US", text: "United States of America" },
+    ]);
+    const inferredCity = new SelectBox(doc, [
+      { value: "", text: "Select a city" },
+      { value: "MO", text: "Springfield, Missouri, United States" },
+      { value: "OR", text: "Springfield, Oregon, United States" },
+    ]);
+    const out = await fillAll(
+      [
+        ref(dialCountry, { label: "Country", kind: "select", autocomplete: "country-name", options: ["Select a country", "Canada (+1)", "United States (+1)"] }),
+        ref(formalCountry, { label: "Country of residence", kind: "select", autocomplete: "country-name", options: ["Select a country", "Canada", "United States of America"] }),
+        ref(inferredCity, { label: "City", kind: "select", autocomplete: "address-level2", options: ["Select a city", "Springfield, Missouri, United States", "Springfield, Oregon, United States"] }),
+      ],
+      emptyBank(),
+      "jobs.example",
+      {
+        contacts: {
+          get: async key => {
+            if (key === "country") return { status: "value", text: "United States" };
+            if (key === "city") return { status: "value", text: "Springfield, Missouri" };
+            return { status: "missing" };
+          },
+          choose: async () => ({ status: "empty" }),
+        },
+      },
+    );
+    expect(out[0]).toMatchObject({ filled: true, review: false, key: "country" });
+    expect(dialCountry.value).toBe("US");
+    expect(out[1]).toMatchObject({ filled: true, review: false, key: "country" });
+    expect(formalCountry.value).toBe("US");
+    expect(out[2]).toMatchObject({ filled: true, review: true, key: "city" });
+    expect(inferredCity.value).toBe("MO");
+  });
+
+  test("unmappable Jarvis contact value on native select falls back to answer bank when mappable", async () => {
+    const doc = new Doc();
+    const country = new SelectBox(doc, [
+      { value: "", text: "Select a country" },
+      { value: "CA", text: "Canada" },
+    ]);
+    const bank = emptyBank();
+    bank.answers.country = {
+      key: "country", labels: ["Country"], kind: "select", value: ["Canada"],
+      sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: new Date().toISOString(), review: false,
+    };
+    const out = await fillAll(
+      [ref(country, { label: "Country", kind: "select", autocomplete: "country-name", options: ["Select a country", "Canada"] })],
+      bank,
+      "jobs.example",
+      {
+        contacts: {
+          get: async key => (key === "country" ? { status: "value", text: "United States" } : { status: "missing" }),
+          choose: async () => ({ status: "empty" }),
+        },
+      },
+    );
+    expect(out[0]).toMatchObject({ filled: true, key: "country" });
+    expect(country.value).toBe("CA");
+  });
+
   test("opts.overwrite controls prefilled native inputs and selects for contacts.get", async () => {
     logs.length = 0;
     const contacts = {
