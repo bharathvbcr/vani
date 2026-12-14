@@ -15,12 +15,30 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     /// Days of age that halve a job's freshness bonus in the Jobs ranking
     /// (`vani jobs --half-life`). nil leaves it to Vani's default (10 days).
     public var jobsHalfLifeDays: Double?
+    /// App-scoped security-scoped bookmark for a user-selected `vaniConfig`
+    /// path in sandboxed Mac App Store builds. Omitted when empty or direct.
+    public var vaniConfigBookmark: Data?
+    /// App-scoped security-scoped bookmark for a user-selected `vaniStateDir`
+    /// path in sandboxed Mac App Store builds. Omitted when empty or direct.
+    public var vaniStateDirBookmark: Data?
 
-    public init(vaniConfig: String = "", vaniStateDir: String = "", anthropicAccount: String = "", jobsHalfLifeDays: Double? = nil) {
+    public init(vaniConfig: String = "", vaniStateDir: String = "", anthropicAccount: String = "",
+                jobsHalfLifeDays: Double? = nil,
+                vaniConfigBookmark: Data? = nil, vaniStateDirBookmark: Data? = nil) {
         self.vaniConfig = vaniConfig
         self.vaniStateDir = vaniStateDir
         self.anthropicAccount = anthropicAccount
         self.jobsHalfLifeDays = jobsHalfLifeDays
+        self.vaniConfigBookmark = vaniConfigBookmark
+        self.vaniStateDirBookmark = vaniStateDirBookmark
+    }
+
+    /// Active security-scoped bookmarks for any custom external paths stored in these settings.
+    public var securityScopedBookmarks: [Data] {
+        var out: [Data] = []
+        if !vaniConfig.isEmpty, let b = vaniConfigBookmark { out.append(b) }
+        if !vaniStateDir.isEmpty, let b = vaniStateDirBookmark { out.append(b) }
+        return out
     }
 
     // Every field may be absent, so a file saved before a field existed still
@@ -33,6 +51,8 @@ public struct DraftSettings: Codable, Equatable, Sendable {
         anthropicAccount = try c.decodeIfPresent(String.self, forKey: .anthropicAccount) ?? ""
         // A half-life that is not a usable number reads as unset rather than failing the whole file.
         jobsHalfLifeDays = (try? c.decodeIfPresent(Double.self, forKey: .jobsHalfLifeDays)).flatMap { $0 }.flatMap(Self.usableHalfLife)
+        vaniConfigBookmark = try? c.decodeIfPresent(Data.self, forKey: .vaniConfigBookmark)
+        vaniStateDirBookmark = try? c.decodeIfPresent(Data.self, forKey: .vaniStateDirBookmark)
     }
 
     /// `days` when `vani jobs --half-life` accepts it (more than 0, at most a year).
@@ -97,6 +117,8 @@ public struct DraftSettings: Codable, Equatable, Sendable {
             }
             out.jobsHalfLifeDays = ok
         }
+        if vaniConfig.isEmpty { out.vaniConfigBookmark = nil }
+        if vaniStateDir.isEmpty { out.vaniStateDirBookmark = nil }
         out.anthropicAccount = anthropicAccount.trimmingCharacters(in: .whitespacesAndNewlines)
         guard out.anthropicAccount.isEmpty || AnthropicAccount.isValidName(out.anthropicAccount) else {
             throw BankError("Anthropic account must be a name from anthropic-account list (letters, digits, . _ -)")

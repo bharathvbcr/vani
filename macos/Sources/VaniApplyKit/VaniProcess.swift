@@ -38,31 +38,65 @@ public enum VaniProcess {
         public var cancelled = false
     }
 
-    /// Vani's own default config file (config.Paths in the Go CLI), used when
-    /// no VANI_CONFIG is set.
-    public static var defaultConfigPath: String {
-        NSHomeDirectory() + "/Library/Application Support/Vani/config.json"
+    /// Vani's default config file for the given distribution channel:
+    /// - `.direct`: `~/Library/Application Support/Vani/config.json` (config.Paths in Go CLI)
+    /// - `.macAppStore`: `<App Group container>/vani/config.json` (shared across app and agents)
+    public static func defaultConfigPath(for channel: DistributionChannel = .current) -> String {
+        switch channel {
+        case .direct:
+            return NSHomeDirectory() + "/Library/Application Support/Vani/config.json"
+        case .macAppStore:
+            return AppGroup.vaniDirectory().appendingPathComponent("config.json").path
+        }
     }
 
-    /// Vani's own default state folder (config.Paths in the Go CLI on macOS), used when
-    /// no VANI_STATE_DIR is set.
+    /// Vani's default state folder for the given distribution channel:
+    /// - `.direct`: `~/Library/Application Support/Vani/state` (config.Paths in Go CLI on macOS)
+    /// - `.macAppStore`: `<App Group container>/vani/state` (shared across app and agents)
+    public static func defaultStateDir(for channel: DistributionChannel = .current) -> String {
+        switch channel {
+        case .direct:
+            return NSHomeDirectory() + "/Library/Application Support/Vani/state"
+        case .macAppStore:
+            return AppGroup.vaniDirectory().appendingPathComponent("state", isDirectory: true).path
+        }
+    }
+
+    /// Vani's own default config file for the current distribution channel.
+    public static var defaultConfigPath: String {
+        defaultConfigPath(for: .current)
+    }
+
+    /// Vani's own default state folder for the current distribution channel.
     public static var defaultStateDir: String {
-        NSHomeDirectory() + "/Library/Application Support/Vani/state"
+        defaultStateDir(for: .current)
     }
 
     /// The environment every `vani` child gets: a fixed PATH, the user's home,
     /// and Vani's config and state locations when set (empty means Vani's default).
+    /// When running inside App Sandbox (or when `channel == .macAppStore`), empty
+    /// paths are pinned to the shared App Group container so the embedded `vani`
+    /// binary shares config and state with the app and login agents.
     /// The Homebrew prefixes (Apple silicon, then Intel) come after the system
     /// folders, so a tool installed there never shadows a system one.
-    public static func environment(configPath: String?, stateDir: String?) -> [String: String] {
+    public static func environment(configPath: String?, stateDir: String?, channel: DistributionChannel? = nil) -> [String: String] {
         var env: [String: String] = [
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
             "HOME": NSHomeDirectory(),
             "USER": NSUserName(),
             "TMPDIR": NSTemporaryDirectory(),
         ]
-        if let configPath, !configPath.isEmpty { env["VANI_CONFIG"] = configPath }
-        if let stateDir, !stateDir.isEmpty { env["VANI_STATE_DIR"] = stateDir }
+        let pinAppGroupDefaults = (channel == .macAppStore) || (channel == nil && DistributionChannel.isSandboxed())
+        if let configPath, !configPath.isEmpty {
+            env["VANI_CONFIG"] = configPath
+        } else if pinAppGroupDefaults {
+            env["VANI_CONFIG"] = defaultConfigPath(for: .macAppStore)
+        }
+        if let stateDir, !stateDir.isEmpty {
+            env["VANI_STATE_DIR"] = stateDir
+        } else if pinAppGroupDefaults {
+            env["VANI_STATE_DIR"] = defaultStateDir(for: .macAppStore)
+        }
         return env
     }
 
@@ -99,7 +133,20 @@ public enum VaniProcess {
     /// a caller can follow a long command's progress; it must return quickly.
     public static func run(_ binary: URL, arguments: [String], environment: [String: String],
                            input: Data? = nil, timeout: TimeInterval, maxOutputBytes: Int,
-                           cancellation: CancelFlag? = nil, onStdout: (@Sendable (Data) -> Void)? = nil) -> Outcome {
+                           cancellation: CancelFlag? = nil,
+                           securityScopedBookmarks: [Data] = [],
+                           onStdout: (@Sendable (Data) -> Void)? = nil) -> Outcome {
+        SecurityScopedBookmarks.withAccess(to: securityScopedBookmarks) {
+            runWithinAccess(binary, arguments: arguments, environment: environment,
+                            input: input, timeout: timeout, maxOutputBytes: maxOutputBytes,
+                            cancellation: cancellation, onStdout: onStdout)
+        }
+    }
+
+    private static func runWithinAccess(_ binary: URL, arguments: [String], environment: [String: String],
+                                        input: Data? = nil, timeout: TimeInterval, maxOutputBytes: Int,
+                                        cancellation: CancelFlag? = nil,
+                                        onStdout: (@Sendable (Data) -> Void)? = nil) -> Outcome {
         guard FileManager.default.isExecutableFile(atPath: binary.path) else {
             return Outcome(status: nil, stdout: Data(), timedOut: false, launchError: "the vani binary is missing at \(binary.path)")
         }

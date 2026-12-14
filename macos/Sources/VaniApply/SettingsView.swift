@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var pendingImport: AppModel.PendingImport?
     @State private var draftConfig = ""
     @State private var draftState = ""
+    @State private var draftConfigBookmark: Data?
+    @State private var draftStateBookmark: Data?
     @State private var draftAccount = ""
     @State private var draftHalfLife = JobsClient.defaultHalfLifeDays
     @State private var accounts: [String] = []
@@ -24,7 +26,9 @@ struct SettingsView: View {
 
     private var editedDraftSettings: DraftSettings {
         DraftSettings(vaniConfig: draftConfig, vaniStateDir: draftState, anthropicAccount: draftAccount,
-                      jobsHalfLifeDays: draftHalfLife == JobsClient.defaultHalfLifeDays ? nil : draftHalfLife)
+                      jobsHalfLifeDays: draftHalfLife == JobsClient.defaultHalfLifeDays ? nil : draftHalfLife,
+                      vaniConfigBookmark: draftConfig.isEmpty ? nil : draftConfigBookmark,
+                      vaniStateDirBookmark: draftState.isEmpty ? nil : draftStateBookmark)
     }
 
     /// The listed accounts, plus a saved one the registry no longer lists, so
@@ -69,8 +73,8 @@ struct SettingsView: View {
             }
 
             Section("Vani (Jobs and Claude drafting)") {
-                PathRow(label: "Vani config", path: $draftConfig, directory: false)
-                PathRow(label: "Vani state folder", path: $draftState, directory: true)
+                PathRow(label: "Vani config", path: $draftConfig, bookmark: $draftConfigBookmark, directory: false)
+                PathRow(label: "Vani state folder", path: $draftState, bookmark: $draftStateBookmark, directory: true)
                 Picker("Anthropic account", selection: $draftAccount) {
                     Text(accounts.first.map { "Default (\($0))" } ?? "Default").tag("")
                     ForEach(accountChoices, id: \.self) { Text($0).tag($0) }
@@ -259,6 +263,8 @@ struct SettingsView: View {
             let s = model.draftSettings
             draftConfig = s.vaniConfig
             draftState = s.vaniStateDir
+            draftConfigBookmark = s.vaniConfigBookmark
+            draftStateBookmark = s.vaniStateDirBookmark
             draftAccount = s.anthropicAccount
             draftHalfLife = s.jobsHalfLifeDays ?? JobsClient.defaultHalfLifeDays
         }
@@ -274,6 +280,7 @@ struct SettingsView: View {
     private struct PathRow: View {
         let label: String
         @Binding var path: String
+        @Binding var bookmark: Data?
         let directory: Bool
 
         var body: some View {
@@ -283,13 +290,19 @@ struct SettingsView: View {
                         .labelsHidden()
                         .font(.body.monospaced())
                         .accessibilityLabel(label)
+                        .onChange(of: path) { _, newValue in
+                            if newValue.isEmpty { bookmark = nil }
+                        }
                     Button("Choose…") {
                         let panel = NSOpenPanel()
                         panel.canChooseFiles = !directory
                         panel.canChooseDirectories = directory
                         panel.allowsMultipleSelection = false
                         if !directory { panel.allowedContentTypes = [.json] }
-                        if panel.runModal() == .OK, let url = panel.url { path = url.path }
+                        if panel.runModal() == .OK, let url = panel.url {
+                            path = url.path
+                            bookmark = try? SecurityScopedBookmarks.create(for: url)
+                        }
                     }
                 }
             }

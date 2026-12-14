@@ -1,0 +1,57 @@
+# Hosted macOS Swift CI for Vani Apply.
+# Builds and runs non-UI Swift tests for both distribution profiles (direct and
+# sandboxed Mac App Store) on macos-latest for every pull request and push to main.
+name: macos-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift-gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [direct, mas]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      VANI_NO_KEYCHAIN: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint macOS plists, entitlements, and release scripts
+        run: |
+          for f in macos/Support/*.plist macos/Support/*.entitlements macos/Support/LaunchAgents/*.plist; do
+            plutil -lint "$f"
+          done
+          bash -n macos/scripts/bundle.sh
+          bash -n scripts/release.sh
+
+      - name: Build Swift targets and tests (${{ matrix.profile }})
+        run: |
+          SWIFT_FLAGS=()
+          if [ "${{ matrix.profile }}" = "mas" ]; then
+            SWIFT_FLAGS+=(-Xswiftc -DMAC_APP_STORE)
+          fi
+          swift build --package-path macos --build-tests ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"}
+
+      - name: Run non-UI Swift tests (${{ matrix.profile }})
+        run: |
+          WINDOW_TESTS='JobsGapsPanelTests|JobsControlsTests|JobsBackToTopTests|JobsTabInvisibleTests|AccessibilityRegressionTests|JobsTabHost'
+          SWIFT_FLAGS=()
+          if [ "${{ matrix.profile }}" = "mas" ]; then
+            SWIFT_FLAGS+=(-Xswiftc -DMAC_APP_STORE)
+          fi
+          swift test --skip-build --package-path macos ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --skip "$WINDOW_TESTS"

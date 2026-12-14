@@ -233,11 +233,11 @@ public enum AgentCopy {
 // team, so another process cannot spend the owner's model budget through it.
 
 public enum AgentConstants {
-    public static let machService = "\(AppGroup.identifier).agent"
+    public static var machService: String { "\(AppGroup.identifier).agent" }
     public static let plistName = "dev.vbcr.vani.apply.agent.plist"
-    /// Every piece of Vani Apply is signed by this team.
-    public static let teamID = "HAUHVD8M37"
-    public static let clientRequirement = "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\""
+    /// Every piece of Vani Apply is signed by this team (parameterized via `VaniTeamID` / `VANI_TEAM_ID`).
+    public static var teamID: String { AppGroup.teamID }
+    public static var clientRequirement: String { "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\"" }
 }
 
 /// The XPC interface. Requests and replies are JSON bytes, so the agent stays

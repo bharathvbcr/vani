@@ -1,27 +1,73 @@
 #!/bin/bash
 # Build, assemble and sign "Vani Apply.app" into macos/build/. Installs nothing.
-#   /Users/bharath/Code/apps/Vani/macos/scripts/bundle.sh
-# VANI_SIGN_IDENTITY overrides the signing identity (default: the Apple
-# Development certificate). Signing order is inside-out: appex, host, app.
-# VANI_BUNDLE_OUT (an absolute folder) puts the app there instead of macos/build/, for a
-# verification run that must not replace the app the installer picks up.
-# VANI_REUSE_EXTENSION=1 packs the extension/dist-* folders as they are instead of
-# rebuilding them (when extension/src is being edited elsewhere); they must exist.
-# VANI_BUILD_INFO_OUT (a file path; scripts/release.sh sets it) receives "tessl=1" when the embedded vani was built
-# with -tags tessl, "tessl=0" when it was built without, and "tessl=unknown" when VANI_CLI_BINARY supplied it.
+#   macos/scripts/bundle.sh
+#
+# Distribution profiles (VANI_DISTRIBUTION):
+#   dev    (default) Apple Development cert, --timestamp=none, unsandboxed app + Chrome host.
+#   direct Developer ID Application cert, --timestamp, unsandboxed app + Chrome host (for notarized GitHub releases).
+#   mas    Apple Distribution cert, --timestamp, -DMAC_APP_STORE, App Sandbox entitlements on app & all helpers,
+#          embedded provisioning profiles (VANI_APP_PROVISIONPROFILE, VANI_EXTENSION_PROVISIONPROFILE), no Chrome host.
+#
+# Parameterization:
+#   VANI_TEAM_ID                    Apple Developer Team ID (default: HAUHVD8M37).
+#   VANI_SIGN_IDENTITY              Overrides the default signing identity for VANI_DISTRIBUTION.
+#   VANI_BUILD_CONFIG               Swift build config (default: release).
+#   VANI_BUNDLE_OUT                 Absolute destination folder (default: macos/build).
+#   VANI_REUSE_EXTENSION=1          Packs existing extension/dist-* folders instead of rebuilding.
+#   VANI_BUILD_INFO_OUT             File path receiving "tessl=1|0|unknown" for scripts/release.sh.
+#   VANI_APP_PROVISIONPROFILE       MAS provisioning profile for dev.vbcr.vani.apply.
+#   VANI_EXTENSION_PROVISIONPROFILE MAS provisioning profile for dev.vbcr.vani.apply.extension.
+#   VANI_ALLOW_UNSIGNED_PROFILES=1  Allow mas dry-runs without provisioning profiles (never for App Store upload).
 set -euo pipefail
 
 MACOS="$(cd "$(dirname "$0")/.." && pwd)"
 VANI="$(dirname "$MACOS")"
-IDENTITY="${VANI_SIGN_IDENTITY:-Apple Development}"
+DISTRIBUTION="${VANI_DISTRIBUTION:-dev}"
+TEAM_ID="${VANI_TEAM_ID:-HAUHVD8M37}"
 CONFIG="${VANI_BUILD_CONFIG:-release}"
 OUT="${VANI_BUNDLE_OUT:-$MACOS/build}"
+
+case "$DISTRIBUTION" in
+  dev)
+    IDENTITY="${VANI_SIGN_IDENTITY:-Apple Development}"
+    TIMESTAMP_FLAG="--timestamp=none"
+    ;;
+  direct)
+    IDENTITY="${VANI_SIGN_IDENTITY:-Developer ID Application}"
+    TIMESTAMP_FLAG="--timestamp"
+    ;;
+  mas)
+    IDENTITY="${VANI_SIGN_IDENTITY:-Apple Distribution}"
+    TIMESTAMP_FLAG="--timestamp"
+    ;;
+  *)
+    echo "bundle.sh: unknown VANI_DISTRIBUTION '$DISTRIBUTION' (expected dev, direct, or mas)" >&2
+    exit 1
+    ;;
+esac
+
+[[ "$TEAM_ID" =~ ^[A-Za-z0-9]+$ ]] || { echo "bundle.sh: invalid VANI_TEAM_ID: $TEAM_ID" >&2; exit 1; }
 case "$OUT" in /*) ;; *) echo "VANI_BUNDLE_OUT must be an absolute path: $OUT" >&2; exit 1 ;; esac
 
-swift build -c "$CONFIG" --package-path "$MACOS"
-BIN="$(swift build -c "$CONFIG" --package-path "$MACOS" --show-bin-path)"
+if [ "$DISTRIBUTION" = "mas" ] && [ "${VANI_ALLOW_UNSIGNED_PROFILES:-0}" != "1" ]; then
+  [ -n "${VANI_APP_PROVISIONPROFILE:-}" ] && [ -f "$VANI_APP_PROVISIONPROFILE" ] \
+    || { echo "bundle.sh: mas build requires VANI_APP_PROVISIONPROFILE pointing to a .provisionprofile file" >&2; exit 1; }
+  [ -n "${VANI_EXTENSION_PROVISIONPROFILE:-}" ] && [ -f "$VANI_EXTENSION_PROVISIONPROFILE" ] \
+    || { echo "bundle.sh: mas build requires VANI_EXTENSION_PROVISIONPROFILE pointing to a .provisionprofile file" >&2; exit 1; }
+fi
+
+SWIFT_FLAGS=()
+if [ "$DISTRIBUTION" = "mas" ]; then
+  SWIFT_FLAGS+=(-Xswiftc -DMAC_APP_STORE)
+fi
+
+swift build -c "$CONFIG" --package-path "$MACOS" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"}
+BIN="$(swift build -c "$CONFIG" --package-path "$MACOS" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)"
 if [ "${VANI_REUSE_EXTENSION:-}" = "1" ]; then
-  [ -d "$VANI/extension/dist-safari" ] && [ -d "$VANI/extension/dist-chrome" ] || { echo "VANI_REUSE_EXTENSION=1 needs extension/dist-safari and dist-chrome; run bun run extension/build.ts" >&2; exit 1; }
+  [ -d "$VANI/extension/dist-safari" ] || { echo "VANI_REUSE_EXTENSION=1 needs extension/dist-safari; run bun run extension/build.ts" >&2; exit 1; }
+  if [ "$DISTRIBUTION" != "mas" ]; then
+    [ -d "$VANI/extension/dist-chrome" ] || { echo "VANI_REUSE_EXTENSION=1 needs extension/dist-chrome; run bun run extension/build.ts" >&2; exit 1; }
+  fi
 else
   bun run "$VANI/extension/build.ts"
 fi
@@ -29,44 +75,57 @@ fi
 # Assemble and sign in a staging folder; the previous app is replaced only once
 # the new one is complete and verified, so a failed step leaves it working.
 FINAL="$OUT/Vani Apply.app"
-# A folder of its own per run: two runs at once must not share one, and Finder
-# may drop a .DS_Store into it.
 mkdir -p "$OUT"
 STAGE="$(mktemp -d "$OUT/.stage.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Vani Apply.app"
 APPEX="$APP/Contents/PlugIns/Vani Apply Extension.appex"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources" "$APPEX/Contents/MacOS" "$APPEX/Contents/Resources"
+ENT="$STAGE/entitlements"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources" "$APPEX/Contents/MacOS" "$APPEX/Contents/Resources" "$ENT"
+
+# Render parameterized entitlements and launchd plist in staging without mutating tracked files.
+render_team() {
+  sed "s/HAUHVD8M37/$TEAM_ID/g" "$1" > "$2"
+}
+render_team "$MACOS/Support/Extension.entitlements" "$ENT/Extension.entitlements"
+render_team "$MACOS/Support/Group.entitlements" "$ENT/Group.entitlements"
+render_team "$MACOS/Support/Group-MAS.entitlements" "$ENT/Group-MAS.entitlements"
+cp "$MACOS/Support/Helper-Inherit.entitlements" "$ENT/Helper-Inherit.entitlements"
+
+PLISTBUDDY="${VANI_PLISTBUDDY:-/usr/libexec/PlistBuddy}"
+
+set_plist_string() {
+  local plist="$1" key="$2" val="$3"
+  "$PLISTBUDDY" -c "Set :$key $val" "$plist" 2>/dev/null \
+    || "$PLISTBUDDY" -c "Add :$key string $val" "$plist"
+}
 
 cp "$MACOS/Support/App-Info.plist" "$APP/Contents/Info.plist"
+set_plist_string "$APP/Contents/Info.plist" "VaniTeamID" "$TEAM_ID"
+set_plist_string "$APP/Contents/Info.plist" "VaniDistributionChannel" "$DISTRIBUTION"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp "$MACOS/Support/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$BIN/VaniApply" "$APP/Contents/MacOS/VaniApply"
 # The on-device (Apple Intelligence) decision helper; vani (internal/decide/fmbackend) runs it per form field.
 cp "$BIN/vani-fm" "$APP/Contents/MacOS/vani-fm"
-cp "$BIN/vani-apply-host" "$APP/Contents/Helpers/vani-apply-host"
-# The login-item agent (SMAppService) that runs vani jobs for Safari and Chrome.
+if [ "$DISTRIBUTION" != "mas" ]; then
+  cp "$BIN/vani-apply-host" "$APP/Contents/Helpers/vani-apply-host"
+fi
+# The login-item agent (SMAppService) that runs vani jobs for Safari (and Chrome on direct builds).
 cp "$BIN/vani-apply-agent" "$APP/Contents/Helpers/vani-apply-agent"
 mkdir -p "$APP/Contents/Library/LaunchAgents"
-cp "$MACOS/Support/LaunchAgents/dev.vbcr.vani.apply.agent.plist" "$APP/Contents/Library/LaunchAgents/"
-# The opt-in login item that keeps `vani daemon` running (Pipeline > Run on schedule). It is
-# only registered when the owner turns that on; shipping its plist installs nothing.
+render_team "$MACOS/Support/LaunchAgents/dev.vbcr.vani.apply.agent.plist" \
+  "$APP/Contents/Library/LaunchAgents/dev.vbcr.vani.apply.agent.plist"
+# The opt-in login item that keeps `vani daemon` running (Pipeline > Run on schedule).
 cp "$BIN/vani-schedule-agent" "$APP/Contents/Helpers/vani-schedule-agent"
 cp "$MACOS/Support/LaunchAgents/dev.vbcr.vani.schedule.agent.plist" "$APP/Contents/Library/LaunchAgents/"
-# Vani's Go CLI, for `vani draft` (Claude answer drafts) from the app and the Chrome host.
-# VANI_CLI_BINARY reuses an already-built vani (an absolute path) when only the
-# Mac or extension side changed and the Go tree is mid-edit elsewhere.
+
+# Vani's Go CLI, for `vani draft` (Claude answer drafts) from the app and helpers.
 if [ -n "${VANI_CLI_BINARY:-}" ]; then
   [ -x "$VANI_CLI_BINARY" ] || { echo "VANI_CLI_BINARY is not an executable: $VANI_CLI_BINARY" >&2; exit 1; }
   cp "$VANI_CLI_BINARY" "$APP/Contents/Helpers/vani"
   [ -z "${VANI_BUILD_INFO_OUT:-}" ] || echo "tessl=unknown" > "$VANI_BUILD_INFO_OUT"
 else
-  # Embedding-based knowledge-base matching (internal/semantic) links the Tessl
-  # engine, so it is built in only on Apple silicon when the engine archive
-  # exists (`make -C go engine` in the tessl repo). Without it vani still
-  # builds and reports "semantic matching not run".
-  # The archive sits where go.mod's tessl/go replace points; TESSL_ARCHIVE
-  # overrides it (a worktree, another checkout).
   TESSL_GO_DIR="$VANI/../../research/tessl/go"
   if [ -z "${TESSL_ARCHIVE:-}" ] && [ "$(uname -s)/$(uname -m)" = "Darwin/arm64" ] && [ ! -f "$TESSL_GO_DIR/engine/target/release/libgusset.a" ] && [ -f "$TESSL_GO_DIR/Makefile" ]; then
     make -C "$TESSL_GO_DIR" engine
@@ -84,27 +143,72 @@ else
     echo "bundle.sh: building vani without -tags tessl (no Apple silicon or no $TESSL_ARCHIVE): semantic matching will report \"not run\"" >&2
   fi
   [ -z "${VANI_BUILD_INFO_OUT:-}" ] || echo "tessl=$TESSL_BUILT" > "$VANI_BUILD_INFO_OUT"
-  # VANI_VERSION (scripts/release.sh) stamps `vani version`; unset, it says "dev".
-  CGO_CFLAGS="${TESSL_CFLAGS:+$TESSL_CFLAGS }${CGO_CFLAGS:-}" go -C "$VANI" build ${GO_TAGS:+-tags "$GO_TAGS"} ${VANI_VERSION:+-ldflags "-X main.version=$VANI_VERSION"} -trimpath -o "$APP/Contents/Helpers/vani" ./cmd/vani
+  GO_LDFLAGS="-X github.com/bharathvbcr/Vani/internal/config.teamID=$TEAM_ID"
+  if [ -n "${VANI_VERSION:-}" ]; then
+    GO_LDFLAGS="-X main.version=$VANI_VERSION $GO_LDFLAGS"
+  fi
+  CGO_CFLAGS="${TESSL_CFLAGS:+$TESSL_CFLAGS }${CGO_CFLAGS:-}" go -C "$VANI" build ${GO_TAGS:+-tags "$GO_TAGS"} -ldflags "$GO_LDFLAGS" -trimpath -o "$APP/Contents/Helpers/vani" ./cmd/vani
 fi
+
 cp "$MACOS/Support/Extension-Info.plist" "$APPEX/Contents/Info.plist"
+set_plist_string "$APPEX/Contents/Info.plist" "VaniTeamID" "$TEAM_ID"
+set_plist_string "$APPEX/Contents/Info.plist" "VaniDistributionChannel" "$DISTRIBUTION"
 cp "$BIN/VaniApplyExtension" "$APPEX/Contents/MacOS/VaniApplyExtension"
 cp -R "$VANI/extension/dist-safari/." "$APPEX/Contents/Resources/"
-# The unpacked Chrome extension, for "Load unpacked" (Browsers > Show Extension Folder).
-cp -R "$VANI/extension/dist-chrome" "$APP/Contents/Resources/chrome-extension"
 
-sign() { codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$@"; }
-sign --entitlements "$MACOS/Support/Extension.entitlements" "$APPEX"
-sign --entitlements "$MACOS/Support/Group.entitlements" --identifier dev.vbcr.vani.apply.host "$APP/Contents/Helpers/vani-apply-host"
-sign --entitlements "$MACOS/Support/Group.entitlements" --identifier dev.vbcr.vani.apply.agent "$APP/Contents/Helpers/vani-apply-agent"
-sign --entitlements "$MACOS/Support/Group.entitlements" --identifier dev.vbcr.vani.schedule.agent "$APP/Contents/Helpers/vani-schedule-agent"
-sign --identifier dev.vbcr.vani.cli "$APP/Contents/Helpers/vani"
-sign --identifier dev.vbcr.vani.fm "$APP/Contents/MacOS/vani-fm"
-sign --entitlements "$MACOS/Support/Group.entitlements" "$APP"
+if [ "$DISTRIBUTION" = "mas" ]; then
+  if [ -n "${VANI_APP_PROVISIONPROFILE:-}" ] && [ -f "$VANI_APP_PROVISIONPROFILE" ]; then
+    cp "$VANI_APP_PROVISIONPROFILE" "$APP/Contents/embedded.provisionprofile"
+  fi
+  if [ -n "${VANI_EXTENSION_PROVISIONPROFILE:-}" ] && [ -f "$VANI_EXTENSION_PROVISIONPROFILE" ]; then
+    cp "$VANI_EXTENSION_PROVISIONPROFILE" "$APPEX/Contents/embedded.provisionprofile"
+  fi
+else
+  # The unpacked Chrome extension, for "Load unpacked" (Browsers > Show Extension Folder).
+  cp -R "$VANI/extension/dist-chrome" "$APP/Contents/Resources/chrome-extension"
+fi
+
+sign() { codesign --force --options runtime "$TIMESTAMP_FLAG" --sign "$IDENTITY" "$@"; }
+
+if [ "$DISTRIBUTION" = "mas" ]; then
+  sign --entitlements "$ENT/Extension.entitlements" "$APPEX"
+  sign --entitlements "$ENT/Group-MAS.entitlements" --identifier dev.vbcr.vani.apply.agent "$APP/Contents/Helpers/vani-apply-agent"
+  sign --entitlements "$ENT/Group-MAS.entitlements" --identifier dev.vbcr.vani.schedule.agent "$APP/Contents/Helpers/vani-schedule-agent"
+  sign --entitlements "$ENT/Helper-Inherit.entitlements" --identifier dev.vbcr.vani.cli "$APP/Contents/Helpers/vani"
+  sign --entitlements "$ENT/Helper-Inherit.entitlements" --identifier dev.vbcr.vani.fm "$APP/Contents/MacOS/vani-fm"
+  sign --entitlements "$ENT/Group-MAS.entitlements" "$APP"
+else
+  sign --entitlements "$ENT/Extension.entitlements" "$APPEX"
+  sign --entitlements "$ENT/Group.entitlements" --identifier dev.vbcr.vani.apply.host "$APP/Contents/Helpers/vani-apply-host"
+  sign --entitlements "$ENT/Group.entitlements" --identifier dev.vbcr.vani.apply.agent "$APP/Contents/Helpers/vani-apply-agent"
+  sign --entitlements "$ENT/Group.entitlements" --identifier dev.vbcr.vani.schedule.agent "$APP/Contents/Helpers/vani-schedule-agent"
+  sign --identifier dev.vbcr.vani.cli "$APP/Contents/Helpers/vani"
+  sign --identifier dev.vbcr.vani.fm "$APP/Contents/MacOS/vani-fm"
+  sign --entitlements "$ENT/Group.entitlements" "$APP"
+fi
+
 codesign --verify --deep --strict "$APP"
+
+if [ "$DISTRIBUTION" = "mas" ]; then
+  for target in \
+    "$APP" \
+    "$APPEX" \
+    "$APP/Contents/Helpers/vani-apply-agent" \
+    "$APP/Contents/Helpers/vani-schedule-agent" \
+    "$APP/Contents/Helpers/vani" \
+    "$APP/Contents/MacOS/vani-fm"
+  do
+    ent_out="$(codesign -d --entitlements :- "$target" 2>/dev/null || true)"
+    if ! printf '%s\n' "$ent_out" | grep -q 'com.apple.security.app-sandbox'; then
+      echo "bundle.sh: mas build missing com.apple.security.app-sandbox entitlement on $target" >&2
+      exit 1
+    fi
+  done
+fi
+
 # vani finds the on-device helper as ../MacOS/vani-fm from the folder it runs in
 # (internal/decide/fmbackend): refuse a bundle where that path is not an executable file.
 [ -f "$APP/Contents/Helpers/../MacOS/vani-fm" ] && [ -x "$APP/Contents/Helpers/../MacOS/vani-fm" ] || { echo "bundle.sh: vani-fm is not at Contents/MacOS/vani-fm" >&2; exit 1; }
 rm -rf "$FINAL"
 mv "$APP" "$FINAL"
-echo "built and signed: $FINAL"
+echo "built and signed ($DISTRIBUTION, team $TEAM_ID): $FINAL"

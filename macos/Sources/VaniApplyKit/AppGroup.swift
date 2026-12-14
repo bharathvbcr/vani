@@ -1,8 +1,42 @@
 import Foundation
 
 public enum AppGroup {
-    /// Team-ID-prefixed, so macOS 15+ grants the container without a provisioning profile.
-    public static let identifier = "HAUHVD8M37.dev.vbcr.vani"
+    /// Default Apple Developer Team ID; overridden at build time via `VaniTeamID`
+    /// in `Info.plist` (stamped by `macos/scripts/bundle.sh` from `VANI_TEAM_ID`)
+    /// or at runtime via `VANI_TEAM_ID`.
+    public static let defaultTeamID = "HAUHVD8M37"
+    public static let groupSuffix = "dev.vbcr.vani"
+
+    /// Resolves the active Apple Developer Team ID for this process.
+    public static func resolveTeamID(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        if let fromPlist = DistributionChannel.infoValue(DistributionChannel.teamIDInfoPlistKey, bundle: bundle) {
+            return fromPlist
+        }
+        if let fromEnv = environment["VANI_TEAM_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines), !fromEnv.isEmpty {
+            return fromEnv
+        }
+        return defaultTeamID
+    }
+
+    public static var teamID: String { resolveTeamID() }
+
+    /// Team-ID-prefixed, so macOS 15+ grants the container without a provisioning profile
+    /// on direct builds and App Sandbox shares it across the app, extension, and agents.
+    public static var identifier: String { "\(teamID).\(groupSuffix)" }
+
+    /// `<group container>/vani`, where sandboxed Mac App Store builds store
+    /// Vani's default `config.json` and `state/` directory so the containing app,
+    /// login agents, and embedded `vani` helper share one writable location.
+    public static func vaniDirectory(for groupID: String = AppGroup.identifier) -> URL {
+        if let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
+            return base.appendingPathComponent("vani", isDirectory: true)
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return home.appendingPathComponent("Library/Group Containers/\(groupID)/vani", isDirectory: true)
+    }
 
     /// `<group container>/apply`, where the bank and the activity log live.
     /// Falls back to ~/Library/Group Containers/<identifier>/apply or Application Support

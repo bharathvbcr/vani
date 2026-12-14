@@ -25,28 +25,37 @@ struct BrowsersView: View {
             }
 
             Section("Chrome") {
-                ForEach(ChromeConnector.Browser.allCases, id: \.self) { b in
-                    ChromeRow(browser: b, status: model.chromeStatus[b] ?? .notConnected)
-                }
-                LabeledContent("Extension ID") {
-                    HStack {
-                        TextField("Chrome Extension ID", text: $idDraft)
-                            .labelsHidden()
-                            .font(.body.monospaced())
-                            .frame(minWidth: 160, maxWidth: 360)
-                            .accessibilityLabel("Chrome Extension ID")
-                        Button("Use") { model.extensionID = idDraft }
-                            .disabled(!ChromeConnector.isValidExtensionID(idDraft) || idDraft == model.extensionID)
-                        Button("Default") { idDraft = ChromeConnector.defaultExtensionID; model.extensionID = idDraft }
-                            .disabled(model.extensionID == ChromeConnector.defaultExtensionID)
+                if ChromeConnector.isSupported {
+                    ForEach(ChromeConnector.Browser.allCases, id: \.self) { b in
+                        ChromeRow(browser: b, status: model.chromeStatus[b] ?? .notConnected)
                     }
-                }
-                Text("1. In chrome://extensions turn on Developer mode, choose Load unpacked and pick the extension folder. 2. Check that the ID Chrome shows matches the one above. 3. Click Connect. Connecting writes one file, \(ChromeConnector.hostName).json, in Chrome's NativeMessagingHosts folder; Disconnect removes it. Until then the extension keeps answers inside Chrome.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Button("Show Extension Folder") { NSWorkspace.shared.activateFileViewerSelecting([model.chromeExtensionFolder]) }
-                        .disabled(!FileManager.default.fileExists(atPath: model.chromeExtensionFolder.path))
-                    Button("Refresh") { model.refreshChrome() }
+                    LabeledContent("Extension ID") {
+                        HStack {
+                            TextField("Chrome Extension ID", text: $idDraft)
+                                .labelsHidden()
+                                .font(.body.monospaced())
+                                .frame(minWidth: 160, maxWidth: 360)
+                                .accessibilityLabel("Chrome Extension ID")
+                            Button("Use") { model.extensionID = idDraft }
+                                .disabled(!ChromeConnector.isValidExtensionID(idDraft) || idDraft == model.extensionID)
+                            Button("Default") { idDraft = ChromeConnector.defaultExtensionID; model.extensionID = idDraft }
+                                .disabled(model.extensionID == ChromeConnector.defaultExtensionID)
+                        }
+                    }
+                    Text("1. In chrome://extensions turn on Developer mode, choose Load unpacked and pick the extension folder. 2. Check that the ID Chrome shows matches the one above. 3. Click Connect. Connecting writes one file, \(ChromeConnector.hostName).json, in Chrome's NativeMessagingHosts folder; Disconnect removes it. Until then the extension keeps answers inside Chrome.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button("Show Extension Folder") { NSWorkspace.shared.activateFileViewerSelecting([model.chromeExtensionFolder]) }
+                            .disabled(!FileManager.default.fileExists(atPath: model.chromeExtensionFolder.path))
+                        Button("Refresh") { model.refreshChrome() }
+                    }
+                } else {
+                    LabeledContent("Status") {
+                        Label("Direct-download release required", systemImage: "lock.shield")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("The Mac App Store edition runs inside macOS App Sandbox and cannot write Chrome's NativeMessagingHosts manifest. Use Safari here, or install the notarized direct-download release from GitHub (bharathvbcr/vani) for Chrome native messaging and standalone CLI workflows.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -77,6 +86,8 @@ private struct ChromeRow: View {
                     Label("Needs reconnecting: \(reason)", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     Button("Reconnect") { model.connect(browser) }
                     Button("Disconnect") { model.disconnect(browser) }
+                case .unsupportedInSandbox:
+                    Text("Unavailable in Mac App Store build").foregroundStyle(.secondary)
                 }
             }
         }

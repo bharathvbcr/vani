@@ -40,6 +40,34 @@ func TestAppSettingsPath(t *testing.T) {
 	}
 }
 
+func TestAppGroupTeamIDOverride(t *testing.T) {
+	t.Setenv("VANI_TEAM_ID", "ABCDE12345")
+	if got := AppGroup(); got != "ABCDE12345.dev.vbcr.vani" {
+		t.Fatalf("AppGroup() = %q, want ABCDE12345.dev.vbcr.vani", got)
+	}
+	want := filepath.FromSlash("/h/Library/Group Containers/ABCDE12345.dev.vbcr.vani/apply/draft-settings.json")
+	if got := AppSettingsPath("/h"); got != want {
+		t.Fatalf("AppSettingsPath = %q, want %q", got, want)
+	}
+
+	home := t.TempDir()
+	customPath := appSettingsPathFor(home, "CUSTOMTEAM.dev.vbcr.vani")
+	if err := os.MkdirAll(filepath.Dir(customPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live := fakepath.Abs("/custom/config.json")
+	if err := os.WriteFile(customPath, []byte(`{"vaniConfig":"`+jsonPath(live)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Resolve(envOf(map[string]string{"VANI_TEAM_ID": "CUSTOMTEAM"}), home, "darwin")
+	if !errors.Is(err, ErrAppPairMismatch) {
+		t.Fatalf("expected ErrAppPairMismatch with custom VANI_TEAM_ID, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "CUSTOMTEAM.dev.vbcr.vani") {
+		t.Fatalf("error %q lacks custom team App Group", err)
+	}
+}
+
 func TestResolveAgainstAppSettings(t *testing.T) {
 	live, liveState := fakepath.Abs("/repo/.state/config.json"), fakepath.Abs("/repo/.state/state")
 	jl, jls := jsonPath(live), jsonPath(liveState)
