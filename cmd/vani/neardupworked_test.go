@@ -406,9 +406,11 @@ func neardupSeedPosting(t *testing.T, led *ledger.File, p posting.Posting, st po
 
 // End-to-end carryover through AnnotateNearDuplicates: a digested job-board
 // copy holding only a current re-triage reading transfers it to its digested
-// employer survivor and folds only when the rendered (Title, Location,
-// Description) TextSHA256 matches exactly; any difference fails closed and
-// keeps the copy unfolded under DigestedBoardKept.
+// employer survivor and folds when the rendered (Title, Location, Description)
+// TextSHA256 matches or when normalized Title, canonical Location (with
+// work-mode signals), and rendered Description prefix are equivalent;
+// substantive differences fail closed and keep the copy unfolded under
+// DigestedBoardKept.
 func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Hour)
@@ -485,12 +487,16 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 
 	t.Run("differing title, location, or description fails closed without carryover", func(t *testing.T) {
 		base := neardupTestJD("")
+		var longExtra strings.Builder
+		for i := range 80 {
+			fmt.Fprintf(&longExtra, "detail%d ", i)
+		}
 		for _, tc := range []struct {
 			name                         string
 			copyTitle, copyLoc, copyDesc string
 			survTitle, survLoc, survDesc string
 		}{
-			{"different description", "Senior ML Engineer", "Remote", base + " Apply via Dice today.", "Senior ML Engineer", "Remote", base},
+			{"excerpt description", "Senior ML Engineer", "Remote", base, "Senior ML Engineer", "Remote", base + longExtra.String()},
 			{"different title", "URGENT: Senior ML Engineer", "Remote", base, "Senior ML Engineer", "Remote", base},
 			{"different location", "Senior ML Engineer", "United States", base, "Senior ML Engineer", "Denver, CO", base},
 		} {
@@ -1586,4 +1592,256 @@ func TestWorkedOnCarryOverGuardUsesSourceHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkedOnCarryOverNormalizedEquivalence(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	provHash := strings.Repeat("a", 64)
+	fixHash := strings.Repeat("b", 64)
+	promptHash := strings.Repeat("c", 64)
+	base := neardupTestJD("core duties")
+
+	t.Run("location suffix Austin TX USA carries over onto Austin TX and tracks staleness", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: base}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX, USA", Description: base}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		orig := manualtriage.Reading{
+			Key:        copyP.Key,
+			Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "onsite"},
+			Model:      rtSonnet,
+			At:         t1,
+			Text:       manualtriage.TextSHA256(copyP),
+			Prompt:     manualtriage.PromptSHA256("test-prompt"),
+			TextSHA256: provHash,
+			FixtureSHA: fixHash,
+			PromptHash: promptHash,
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+			t.Fatal(err)
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
+			t.Fatalf("report %+v, want boardDups=1 carriedOver=1 kept=0", rep)
+		}
+		rec, ok := led.Get(copyP.Key)
+		if !ok || rec.Status != posting.Duplicate || rec.Annotations[pipeline.DuplicateOfKey] != string(surv.Key) {
+			t.Fatalf("copy record = %+v, want Duplicate of %s", rec, surv.Key)
+		}
+
+		got, ok := rtStored(t, state)[surv.Key]
+		if !ok {
+			t.Fatalf("survivor %s has no carried-over reading", surv.Key)
+		}
+		if wantText := manualtriage.TextSHA256(surv); got.Text != wantText {
+			t.Fatalf("got.Text = %q, want survivor TextSHA256 %q", got.Text, wantText)
+		}
+		if got.StateOf(surv, false) != manualtriage.Current {
+			t.Fatalf("got.StateOf(surv, false) = %s, want current", got.StateOf(surv, false))
+		}
+		if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
+			t.Fatalf("expected teacher provenance cleared on normalized carryover, got %+v", got)
+		}
+
+		updatedSurv := surv
+		updatedSurv.Description = surv.Description + " Updated requirements."
+		if got.StateOf(updatedSurv, false) != manualtriage.TextChanged {
+			t.Fatalf("got.StateOf(updatedSurv, false) = %s, want text_changed", got.StateOf(updatedSurv, false))
+		}
+	})
+
+	t.Run("whitespace formatting and benign board wrapper carry over without provenance", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			copyP    posting.Posting
+			survP    posting.Posting
+		}{
+			{
+				name:  "whitespace and casing",
+				copyP: posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior  ML  Engineer", Location: "Austin, Texas", Description: "  " + strings.ReplaceAll(base, " ", "  \n ")},
+				survP: posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: base},
+			},
+			{
+				name:  "benign board wrapper suffix",
+				copyP: posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: base + " Apply via Dice today."},
+				survP: posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: base},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				led, err := ledger.Open(filepath.Join(state, "ledger"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer led.Close()
+
+				neardupSeedPosting(t, led, tc.survP, posting.Digested, t0)
+				neardupSeedPosting(t, led, tc.copyP, posting.Digested, t1)
+				orig := manualtriage.Reading{
+					Key:        tc.copyP.Key,
+					Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+					Model:      rtSonnet,
+					At:         t1,
+					Text:       manualtriage.TextSHA256(tc.copyP),
+					Prompt:     manualtriage.PromptSHA256("test-prompt"),
+					TextSHA256: provHash,
+					FixtureSHA: fixHash,
+					PromptHash: promptHash,
+				}
+				if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+					t.Fatal(err)
+				}
+
+				w := readWorkedOn(state, led.All(), nil)
+				rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+					WorkedOn:  w.protects,
+					CarryOver: w.carryOver,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
+					t.Fatalf("report %+v, want carriedOver=1 kept=0", rep)
+				}
+				got, ok := rtStored(t, state)[tc.survP.Key]
+				if !ok {
+					t.Fatalf("survivor %s missing carried-over reading", tc.survP.Key)
+				}
+				if got.Text != manualtriage.TextSHA256(tc.survP) || got.StateOf(tc.survP, false) != manualtriage.Current {
+					t.Fatalf("carried reading not current for survivor: %+v", got)
+				}
+				if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
+					t.Fatalf("expected provenance cleared, got %+v", got)
+				}
+			})
+		}
+	})
+
+	t.Run("scraped aggregator pg:my-search:1 with SourceHost dice.com carries over and folds", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: base}
+		copyP := posting.Posting{Key: "pg:my-search:1", ATS: posting.Page, SourceHost: "dice.com", Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX, USA", Description: base}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		orig := manualtriage.Reading{
+			Key:    copyP.Key,
+			Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "onsite"},
+			Model:  rtSonnet,
+			At:     t1,
+			Text:   manualtriage.TextSHA256(copyP),
+			Prompt: manualtriage.PromptSHA256("test-prompt"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+			t.Fatal(err)
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 || rep.DigestedBoardDuplicates != 1 {
+			t.Fatalf("report %+v, want carriedOver=1 kept=0 boardDups=1", rep)
+		}
+		rec, ok := led.Get(copyP.Key)
+		if !ok || rec.Status != posting.Duplicate || rec.Annotations[pipeline.DuplicateOfKey] != string(surv.Key) {
+			t.Fatalf("copy record = %+v, want Duplicate of %s", rec, surv.Key)
+		}
+		got, ok := rtStored(t, state)[surv.Key]
+		if !ok || got.StateOf(surv, false) != manualtriage.Current {
+			t.Fatalf("survivor reading = %+v (ok=%v), want Current", got, ok)
+		}
+	})
+
+	t.Run("adversarial normalized mismatches fail closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			copyP posting.Posting
+			survP posting.Posting
+		}{
+			{
+				name:  "excerpt missing sponsorship sentence",
+				copyP: posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: base},
+				survP: posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: base + " We do not sponsor visas for this role."},
+			},
+			{
+				name:  "conflicting remote vs onsite location",
+				copyP: posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX (Remote)", Description: base},
+				survP: posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: base},
+			},
+			{
+				name:  "conflicting hybrid vs unspecified location",
+				copyP: posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Hybrid - Austin, TX", Description: base},
+				survP: posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: base},
+			},
+			{
+				name:  "conflicting hybrid vs onsite location",
+				copyP: posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Hybrid - Austin, TX", Description: base},
+				survP: posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "On-site, Austin, TX", Description: base},
+			},
+			{
+				name:  "conflicting title work mode",
+				copyP: posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer (Remote)", Location: "Austin, TX", Description: base},
+				survP: posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer (Onsite)", Location: "Austin, TX", Description: base},
+			},
+			{
+				name:  "empty description",
+				copyP: posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX, USA", Description: ""},
+				survP: posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Austin, TX", Description: ""},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				rd := manualtriage.Reading{
+					Key:    tc.copyP.Key,
+					Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "onsite"},
+					Model:  rtSonnet,
+					At:     t1,
+					Text:   manualtriage.TextSHA256(tc.copyP),
+					Prompt: manualtriage.PromptSHA256("test-prompt"),
+				}
+				if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+					t.Fatal(err)
+				}
+				recs := []ledger.Record{
+					{Key: tc.survP.Key, Status: posting.Digested, Posting: tc.survP},
+					{Key: tc.copyP.Key, Status: posting.Digested, Posting: tc.copyP},
+				}
+				w := readWorkedOn(state, recs, nil)
+				if w.carryOver(tc.copyP.Key, tc.survP.Key) {
+					t.Fatalf("carryOver unexpectedly returned true for %s", tc.name)
+				}
+				if _, has := rtStored(t, state)[tc.survP.Key]; has {
+					t.Fatalf("survivor unexpectedly received reading for %s", tc.name)
+				}
+			})
+		}
+	})
 }

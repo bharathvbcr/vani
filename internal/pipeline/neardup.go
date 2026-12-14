@@ -1515,7 +1515,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	carriedOver := false
 	if haveDup && !waiting {
 		var demote bool
-		demote, carriedOver = d.policy.canDemote(a.rec.Key, a.rec.Status, d.recs[dup.j].rec.Key)
+		demote, carriedOver = d.policy.canDemote(a.rec.Key, a.rec.Status, a.rec.Posting.SourceHost, d.recs[dup.j].rec.Key)
 		protected = !demote
 	}
 	want := map[string]string{}

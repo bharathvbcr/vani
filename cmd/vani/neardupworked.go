@@ -9,16 +9,22 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/letterstore"
+	"github.com/bharathvbcr/Vani/internal/location"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
+	"github.com/bharathvbcr/Vani/internal/textsim"
 )
 
 // workedOn says which postings the owner has done something with, for the
@@ -422,7 +428,11 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	}
 	copyHash := w.textMemo.TextSHA256(copyRec.Posting)
 	survHash := w.textMemo.TextSHA256(survRec.Posting)
-	if copyHash != rd.Text || survHash != copyHash {
+	if copyHash != rd.Text {
+		return false
+	}
+	exactHash := survHash == copyHash
+	if !exactHash && !carryOverTextEquivalent(copyRec.Posting, survRec.Posting) {
 		return false
 	}
 	transferred := manualtriage.Reading{
@@ -430,13 +440,14 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		Slots:  maps.Clone(rd.Slots),
 		Model:  rd.Model,
 		At:     rd.At,
-		Text:   rd.Text,
+		Text:   survHash,
 		Prompt: rd.Prompt,
 	}
 	// The rendered hash covers only the first jdtriage.MaxContextBytes of the
 	// description, while TextSHA256 is the raw description's hash: teacher
-	// provenance names the survivor's text only when the raw descriptions match.
-	if copyRec.Posting.Description == survRec.Posting.Description {
+	// provenance names the survivor's text only when both the rendered hash and
+	// raw descriptions match.
+	if exactHash && copyRec.Posting.Description == survRec.Posting.Description {
 		transferred.TextSHA256 = rd.TextSHA256
 		transferred.FixtureSHA = rd.FixtureSHA
 		transferred.PromptHash = rd.PromptHash
@@ -456,6 +467,217 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	w.survTriage[survivor] = true
 	w.mu.Unlock()
 	return wrote
+}
+
+const (
+	carryOverMaxTitleBytes = 512
+	carryOverMaxLocBytes   = 4 * location.MaxInputRunes
+	carryOverMinShingles   = pipeline.NearDupMinWords - pipeline.NearDupShingleWords + 1
+)
+
+const (
+	carryOverModeRemote uint8 = 1 << iota
+	carryOverModeHybrid
+	carryOverModeOnsite
+)
+
+var (
+	carryOverH1BForms   = regexp.MustCompile(`\bh-?1-?b\b`)
+	carryOverOnsiteForm = regexp.MustCompile(`\bon-site\b`)
+	carryOverInOffice   = regexp.MustCompile(`\bin[-\s]office\b`)
+	carryOverInPerson   = regexp.MustCompile(`\bin[-\s]person\b`)
+	carryOverNotRemote  = regexp.MustCompile(`\b(?:not|non|no)[-\s]remote\b`)
+)
+
+// carryOverSensitiveStems mirrors pipeline's triage-sensitive vocabulary
+// (sponsorship, work mode, seniority): any added, removed, or altered 5-word
+// shingle containing one of these stems causes normalized carryover to fail
+// closed.
+var carryOverSensitiveStems = func() map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(`
+		visa sponsor sponsorship sponsoring h1b opt cpt clearance cleared citizen
+		citizenship resident residency green card authorized authorization itar
+		export polygraph ts sci
+		remote hybrid onsite office relocate relocation relocating
+		years yrs year senior sr staff principal intern internship graduate grad
+		entry junior jr lead manager director head`) {
+		m[w] = true
+	}
+	return m
+}()
+
+// carryOverTextEquivalent reports whether copyP and survP are deterministically
+// equivalent across normalized Title, canonical Location (including work-mode
+// signals), and the rendered prefix of Description so a manual triage reading
+// on copyP safely applies to survP without truncation or triage-slot drift.
+func carryOverTextEquivalent(copyP, survP posting.Posting) bool {
+	ct, st := carryOverNormTitle(copyP.Title), carryOverNormTitle(survP.Title)
+	if ct == "" || ct != st {
+		return false
+	}
+	if !carryOverLocationsEquivalent(copyP, survP) {
+		return false
+	}
+	return carryOverRenderedDescEquivalent(copyP, survP)
+}
+
+func carryOverNormTitle(s string) string {
+	ws := textsim.Words(textsim.Fold(carryOverTruncateBytes(s, carryOverMaxTitleBytes)), carryOverMaxTitleBytes)
+	return strings.Join(ws, " ")
+}
+
+func carryOverLocationsEquivalent(a, b posting.Posting) bool {
+	la := location.Parse(a.Location, a.Remote)
+	lb := location.Parse(b.Location, b.Remote)
+	if carryOverCanonicalLocation(la, a.Location) != carryOverCanonicalLocation(lb, b.Location) {
+		return false
+	}
+	return carryOverLocationModes(a, la) == carryOverLocationModes(b, lb)
+}
+
+func carryOverCanonicalLocation(loc location.Location, raw string) string {
+	parts := make([]string, 0, len(loc.Places))
+	for _, pl := range loc.Places {
+		parts = append(parts, location.NormArea(pl.Area)+"|"+pl.State+"|"+location.NormArea(pl.Region))
+	}
+	slices.Sort(parts)
+	parts = slices.Compact(parts)
+
+	scope := carryOverRemoteScopeKey(loc.RemoteScope)
+	var out string
+	if len(parts) == 0 {
+		if !loc.Remote || scope == "" {
+			out = "text:" + location.NormArea(raw)
+		}
+	} else {
+		out = strings.Join(parts, ";")
+	}
+	if loc.Remote {
+		if scope != "" {
+			out = "remote(" + scope + "):" + out
+		} else {
+			out = "remote:" + out
+		}
+	}
+	return out
+}
+
+func carryOverRemoteScopeKey(scope string) string {
+	if scope == "" {
+		return ""
+	}
+	var parts []string
+	for _, s := range strings.Split(scope, ",") {
+		if norm := location.NormArea(s); norm != "" {
+			parts = append(parts, norm)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	slices.Sort(parts)
+	return strings.Join(slices.Compact(parts), ",")
+}
+
+func carryOverLocationModes(p posting.Posting, parsed location.Location) uint8 {
+	var modes uint8
+	if parsed.Remote {
+		modes |= carryOverModeRemote
+	}
+	s := textsim.Fold(carryOverTruncateBytes(p.Location, carryOverMaxLocBytes))
+	if s == "" {
+		return modes
+	}
+	if carryOverInOffice.MatchString(s) || carryOverInPerson.MatchString(s) || carryOverNotRemote.MatchString(s) {
+		modes |= carryOverModeOnsite
+	}
+	s = carryOverOnsiteForm.ReplaceAllString(s, "onsite")
+	for _, w := range textsim.Words(s, carryOverMaxLocBytes) {
+		switch w {
+		case "hybrid":
+			modes |= carryOverModeHybrid
+		case "onsite":
+			modes |= carryOverModeOnsite
+		}
+	}
+	return modes
+}
+
+func carryOverRenderedDescEquivalent(copyP, survP posting.Posting) bool {
+	cw := carryOverDescWords(carryOverRenderedDescPrefix(copyP))
+	sw := carryOverDescWords(carryOverRenderedDescPrefix(survP))
+	if len(cw) == 0 || len(sw) == 0 {
+		return false
+	}
+	if slices.Equal(cw, sw) {
+		return true
+	}
+	if len(cw) < pipeline.NearDupMinWords || len(sw) < pipeline.NearDupMinWords {
+		return false
+	}
+	cs := textsim.Shingles(cw, pipeline.NearDupShingleWords)
+	ss := textsim.Shingles(sw, pipeline.NearDupShingleWords)
+	if len(cs) < carryOverMinShingles || len(ss) < carryOverMinShingles {
+		return false
+	}
+	if textsim.Jaccard(cs, ss) < pipeline.EditKeepJaccard {
+		return false
+	}
+	return carryOverSameSet(carryOverSensitiveShingles(cw), carryOverSensitiveShingles(sw))
+}
+
+func carryOverRenderedDescPrefix(p posting.Posting) string {
+	rendered, _ := jdtriage.Render(p.Title, p.Location, p.Description, "")
+	header := "Title: " + p.Title + "\nLocation: " + p.Location + "\n\n"
+	desc, ok := strings.CutPrefix(string(rendered), header)
+	if !ok {
+		return ""
+	}
+	return desc
+}
+
+func carryOverDescWords(s string) []string {
+	s = textsim.Fold(s)
+	s = carryOverH1BForms.ReplaceAllString(s, "h1b")
+	s = carryOverOnsiteForm.ReplaceAllString(s, "onsite")
+	return textsim.Words(s, jdtriage.MaxContextBytes)
+}
+
+func carryOverSensitiveShingles(ws []string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for i := 0; i+pipeline.NearDupShingleWords <= len(ws); i++ {
+		win := ws[i : i+pipeline.NearDupShingleWords]
+		for _, w := range win {
+			if carryOverSensitiveStems[w] {
+				out[strings.Join(win, " ")] = struct{}{}
+				break
+			}
+		}
+	}
+	return out
+}
+
+func carryOverSameSet(a, b map[string]struct{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func carryOverTruncateBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && s[n]&0xC0 == 0x80 {
+		n--
+	}
+	return s[:n]
 }
 
 // probedWork reports whether a resume or letter was built for k, or whether
