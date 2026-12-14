@@ -3,6 +3,7 @@
 import type { Bank } from "./types";
 import type { BadgeTone, NoticeButton } from "./pageui";
 import type { PageToBackground } from "./messages";
+import type { ScrapeResult } from "./scraper";
 
 export interface CrawlerUiHost {
   doc: Document;
@@ -35,6 +36,25 @@ export interface CrawlerBridge {
   isCrawlRunning: () => boolean;
   crawlStatus: () => { running: boolean; status: string };
   attachUi: (host: CrawlerUiHost) => void;
+}
+
+/** Why a scrape or a drawer opens nothing when crawler.js did not load: shown to the person, never worded as an empty page. */
+export const CRAWLER_LOAD_FAILED = "Could not load the scraper on this page.";
+
+/**
+ * The scrape reply when crawler.js did not load. It sets `refused` (the one failure the popup reads), so a load failure
+ * is shown as one and never as "No jobs found on this page": a check that could not run is not a clean empty result.
+ */
+export function scrapeLoadFailure(host: string, pageUrl: string, pageTitle: string): ScrapeResult {
+  return { host, pageUrl, pageTitle, totalFound: 0, jobs: [], unread: 0, refused: CRAWLER_LOAD_FAILED };
+}
+
+/** After a failed load, an automatic caller (a rescan on every DOM change) waits this long before it asks the background again. */
+export const CRAWLER_BOOT_RETRY_MS = 30_000;
+
+/** Whether an automatic caller may ask for crawler.js now: never failed, or the back-off since the last failure has passed (a clock that went back counts as passed). */
+export function crawlerBootDue(failedAt: number | null, now: number): boolean {
+  return failedAt === null || now < failedAt || now - failedAt >= CRAWLER_BOOT_RETRY_MS;
 }
 
 export const CRAWLER_GLOBAL = "__vaniCrawler";

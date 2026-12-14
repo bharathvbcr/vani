@@ -39,7 +39,7 @@ import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { unreadSite } from "./jobsites";
 import { getLinkedInDetailReader, isLinkedInJobPage } from "./linkedin-host";
-import { type CrawlerBridge, type CrawlerUiHost, getCrawlerBridge } from "./crawler-bridge";
+import { CRAWLER_LOAD_FAILED, type CrawlerBridge, type CrawlerUiHost, crawlerBootDue, getCrawlerBridge, scrapeLoadFailure } from "./crawler-bridge";
 import { detectPortal, type PortalInfo } from "./portal";
 import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "./relevance";
 import { type FindRow, applyVaniRow, scorePillText, scoreTone, withRowError } from "./jobrow";
@@ -245,7 +245,7 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastStats = statsOf(s);
   const matches = new Map<FieldRef, Match | null>();
   if (window.top === window && isLinkedInJobPage(document, location.href) && !getLinkedInDetailReader()) {
-    await ensureCrawler();
+    await ensureCrawler({ auto: true });
     jobCache = null;
   }
   const job = jobInfo(opts?.liveInput === true);
@@ -882,7 +882,7 @@ function ensurePanel(reopen = false): void {
     board: {
       onScrape: () => {
         void ensureCrawler().then(c => {
-          if (!c) { toast("Could not load the scraper on this page."); return; }
+          if (!c) { toast(CRAWLER_LOAD_FAILED); return; }
           c.openScrapedDrawer(crawlerHost());
         });
       },
@@ -957,6 +957,8 @@ function renderMissed(audit: FormAuditReport): void {
 }
 
 let crawlerBoot: Promise<CrawlerBridge | null> | null = null;
+/** When the last crawler.js load failed (null after a success); automatic callers back off from it (crawlerBootDue). */
+let crawlerBootFailedAt: number | null = null;
 
 function crawlerHost(): CrawlerUiHost {
   return {
@@ -979,19 +981,22 @@ function crawlerHost(): CrawlerUiHost {
 }
 
 /** Inject crawler.js on demand into this frame via the background's scripting permission. */
-async function ensureCrawler(): Promise<CrawlerBridge | null> {
+async function ensureCrawler(opts?: { auto?: boolean }): Promise<CrawlerBridge | null> {
   const existing = getCrawlerBridge();
   if (existing) {
     existing.attachUi(crawlerHost());
     return existing;
   }
+  // A rescan (every DOM change on a LinkedIn job page) must not ask again and again once a load failed; a person's click always may.
+  if (opts?.auto === true && !crawlerBoot && !crawlerBootDue(crawlerBootFailedAt, Date.now())) return null;
   if (!crawlerBoot) {
     crawlerBoot = send<{ ok?: boolean; error?: string }>({ type: "bootCrawler" })
       .then(() => {
         const bridge = getCrawlerBridge();
+        crawlerBootFailedAt = bridge ? null : Date.now();
         if (bridge) bridge.attachUi(crawlerHost());
         return bridge;
-      }, () => null)
+      }, () => { crawlerBootFailedAt = Date.now(); return null; })
       .finally(() => { crawlerBoot = null; });
   }
   return crawlerBoot;
@@ -2810,7 +2815,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     appliedShow: window.top === window ? () => flow.resume() : null,
     scrapeJobs: async () => {
       const crawler = await ensureCrawler();
-      if (!crawler) return { jobs: [], host: location.hostname, pageUrl: location.href, pageTitle: document.title, error: "Could not load the scraper on this page." };
+      if (!crawler) return scrapeLoadFailure(location.hostname, location.href, document.title);
       return crawler.scrapeJobs(crawlerHost());
     },
     crawlToVani: async (saveSearch, mode, urls) => {
@@ -2830,7 +2835,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     getRelevance: async () => {
       const url = location.href;
       if (window.top === window && isLinkedInJobPage(document, location.href) && !getLinkedInDetailReader()) {
-        await ensureCrawler();
+        await ensureCrawler({ auto: true });
         jobCache = null;
       }
       if (isReadableJob(jobInfo())) await requestVaniRow();

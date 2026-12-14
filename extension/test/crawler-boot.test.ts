@@ -1,7 +1,31 @@
 import { describe, expect, test } from "bun:test";
-import { getCrawlerBridge } from "../src/crawler-bridge";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { CRAWLER_BOOT_RETRY_MS, CRAWLER_LOAD_FAILED, crawlerBootDue, getCrawlerBridge, scrapeLoadFailure } from "../src/crawler-bridge";
 import { getLinkedInDetailReader, isLinkedInJobPage } from "../src/linkedin-host";
 import { SENDER_POLICY, checkSender, checkToBackground } from "../src/messages";
+
+describe("crawler.js failed to load", () => {
+  test("the scrape reply says so in the one field the popup reads, with no jobs", () => {
+    const r = scrapeLoadFailure("example.com", "https://example.com/jobs", "Jobs");
+    expect(r.jobs).toEqual([]);
+    expect(r.refused).toBe(CRAWLER_LOAD_FAILED);
+    expect(r.refused?.length).toBeGreaterThan(0);
+    // content.ts must answer scrapeJobs with it, not with an { error } the popup ignores (that read as "No jobs found").
+    const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+    expect(content).toContain("return scrapeLoadFailure(location.hostname, location.href, document.title);");
+    expect(content).not.toContain('error: "Could not load the scraper on this page."');
+  });
+
+  test("automatic callers back off after a failed load; a first try, an old failure and a clock that went back may ask", () => {
+    expect(crawlerBootDue(null, 1_000)).toBe(true);
+    expect(crawlerBootDue(1_000, 1_000 + CRAWLER_BOOT_RETRY_MS - 1)).toBe(false);
+    expect(crawlerBootDue(1_000, 1_000 + CRAWLER_BOOT_RETRY_MS)).toBe(true);
+    expect(crawlerBootDue(5_000, 1_000)).toBe(true);
+    const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+    expect(content.match(/ensureCrawler\(\{ auto: true \}\)/g)?.length).toBe(2);
+  });
+});
 
 describe("on-demand crawler bundle contract", () => {
   test("bootCrawler message shape and page-frame sender policy", () => {
