@@ -1,6 +1,47 @@
+import AppKit
 import Foundation
 import Observation
 import SwiftUI
+import VaniApplyKit
+
+/// A queued alert or notice presented through `FeedbackCoordinator`'s single host `.alert` modifier.
+struct FeedbackAlertItem: Identifiable {
+    let id = UUID()
+    let title: String
+    let error: UserFacingError?
+    let message: String
+    let retryLabel: String
+    let onRetry: (@MainActor () async -> Void)?
+    let onDismiss: (@MainActor () -> Void)?
+
+    init(
+        title: String = "Vani Apply",
+        error: UserFacingError? = nil,
+        message: String,
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () async -> Void)? = nil,
+        onDismiss: (@MainActor () -> Void)? = nil
+    ) {
+        self.title = title
+        self.error = error
+        self.message = message
+        self.retryLabel = retryLabel
+        self.onRetry = onRetry
+        self.onDismiss = onDismiss
+    }
+
+    /// Whether `other` would show the user the same alert: same title and message.
+    func isSameAlert(as other: FeedbackAlertItem) -> Bool {
+        title == other.title && message == other.message
+    }
+
+    var alertMessage: String {
+        if let hint = error?.recoveryHint, !hint.isEmpty {
+            return "\(message)\n\n\(hint)"
+        }
+        return message
+    }
+}
 
 /// A pending destructive action presented through `FeedbackCoordinator`'s shared confirmation dialog.
 struct DestructiveActionRequest: Identifiable {
@@ -54,10 +95,15 @@ final class FeedbackCoordinator {
     private(set) var currentToast: UndoToastItem?
     /// Additional undo toasts queued behind `currentToast`.
     private(set) var pendingToasts: [UndoToastItem] = []
+    /// Currently presented alert or notice, if any.
+    private(set) var currentAlert: FeedbackAlertItem?
+    /// Additional alerts or notices queued behind `currentAlert`.
+    private(set) var pendingAlerts: [FeedbackAlertItem] = []
 
     @ObservationIgnored private let undoTimeout: Duration
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var lastExecutedConfirmationID: UUID?
+    @ObservationIgnored private var lastRetriedAlertID: UUID?
     @ObservationIgnored private var errorScopes: [ErrorScopeEntry] = []
 
     private struct ErrorScopeEntry {
@@ -221,34 +267,201 @@ final class FeedbackCoordinator {
         top.sink(message)
         return true
     }
+
+    // MARK: - Alert & notice queue
+
+    /// The most alerts that wait behind the one on screen. A burst past it drops the oldest waiting
+    /// alerts (never the one on screen), running their `onDismiss` so their owners clear their state:
+    /// the newest failure is the one that describes the app as it is now.
+    static let maxPendingAlerts = 8
+
+    /// Enqueues an alert or notice in the main window's single presentation queue. An alert with the
+    /// same title and message as the one on screen or one already waiting is not queued again: a
+    /// repeated failure (a reload re-raising the same problem) shows once, not once per repeat.
+    func presentAlert(_ item: FeedbackAlertItem) {
+        if let current = currentAlert, current.isSameAlert(as: item) { return }
+        if pendingAlerts.contains(where: { $0.isSameAlert(as: item) }) { return }
+        guard currentAlert != nil else {
+            currentAlert = item
+            return
+        }
+        pendingAlerts.append(item)
+        while pendingAlerts.count > Self.maxPendingAlerts {
+            let dropped = pendingAlerts.removeFirst()
+            dropped.onDismiss?()
+        }
+    }
+
+    /// Enqueues a user-facing error alert with optional retry and dismiss callbacks.
+    func presentError(
+        _ error: UserFacingError,
+        title: String = "Vani Apply",
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () async -> Void)? = nil,
+        onDismiss: (@MainActor () -> Void)? = nil
+    ) {
+        presentAlert(FeedbackAlertItem(
+            title: title,
+            error: error,
+            message: error.message,
+            retryLabel: retryLabel,
+            onRetry: onRetry,
+            onDismiss: onDismiss
+        ))
+    }
+
+    /// Enqueues an informational notice in the same presentation queue as error alerts,
+    /// so simultaneous notices and errors never drop each other.
+    func presentNotice(
+        _ message: String,
+        title: String = "Vani Apply",
+        onDismiss: (@MainActor () -> Void)? = nil
+    ) {
+        presentAlert(FeedbackAlertItem(
+            title: title,
+            error: nil,
+            message: message,
+            onRetry: nil,
+            onDismiss: onDismiss
+        ))
+    }
+
+    /// Consumes `item` synchronously, advances the alert queue, and invokes `item.onRetry`
+    /// at most once per alert item.
+    @discardableResult
+    func retryAlert(_ item: FeedbackAlertItem) -> Task<Void, Never>? {
+        guard let onRetry = item.onRetry else { return nil }
+        guard lastRetriedAlertID != item.id else { return nil }
+        lastRetriedAlertID = item.id
+        if currentAlert?.id == item.id {
+            currentAlert = nil
+            advanceAlertQueue()
+        }
+        item.onDismiss?()
+        return Task { await onRetry() }
+    }
+
+    /// Consumes and awaits the retry action of `currentAlert` once, advancing the queue.
+    func performRetryCurrentAlert() async {
+        guard let item = currentAlert, let onRetry = item.onRetry else { return }
+        guard lastRetriedAlertID != item.id else {
+            currentAlert = nil
+            advanceAlertQueue()
+            return
+        }
+        lastRetriedAlertID = item.id
+        currentAlert = nil
+        advanceAlertQueue()
+        item.onDismiss?()
+        await onRetry()
+    }
+
+    /// Dismisses the currently presented alert or notice and advances to the next queued item.
+    /// When `id` is provided, ignores the dismissal if `currentAlert` has already advanced to a different item.
+    func dismissAlert(id: UUID? = nil) {
+        if let id, currentAlert?.id != id { return }
+        let dismissed = currentAlert
+        currentAlert = nil
+        dismissed?.onDismiss?()
+        advanceAlertQueue()
+    }
+
+    private func advanceAlertQueue() {
+        guard currentAlert == nil, !pendingAlerts.isEmpty else { return }
+        currentAlert = pendingAlerts.removeFirst()
+    }
 }
 
 // MARK: - Shared UI components & modifiers
 
-/// Inline red error banner with a warning icon, used inside modal sheets.
+/// Inline red error banner with a warning icon, optional Retry and Dismiss actions,
+/// and a collapsible technical details disclosure.
 struct InlineErrorBanner: View {
-    let message: String
+    let error: UserFacingError
+    var onRetry: (() -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
 
+    @State private var showDetails = false
+
+    init(
+        error: UserFacingError,
+        onRetry: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.error = error
+        self.onRetry = onRetry
+        self.onDismiss = onDismiss
+    }
+
+    init(
+        message: String,
+        onRetry: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.error = UserFacingError(message: message, canRetry: onRetry != nil)
+        self.onRetry = onRetry
+        self.onDismiss = onDismiss
+    }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-                .accessibilityHidden(true)
-            Text(message)
-                .font(.callout)
-                .foregroundStyle(.red)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if let onDismiss {
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: error.message)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let hint = error.recoveryHint {
+                        Text(verbatim: hint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss error")
+                Spacer(minLength: 0)
+                if let onRetry {
+                    Button("Retry", action: onRetry)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("feedback.inlineErrorRetry")
+                }
+                if let onDismiss {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss error")
+                    .accessibilityIdentifier("feedback.inlineErrorDismiss")
+                }
+            }
+            if let detail = error.technicalDetail, !detail.isEmpty {
+                DisclosureGroup("Details", isExpanded: $showDetails) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(verbatim: detail)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(detail, forType: .string)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .accessibilityLabel("Copy technical details")
+                    }
+                    .padding(.top, 4)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("feedback.inlineErrorDetails")
             }
         }
         .padding(10)
@@ -318,12 +531,37 @@ struct UndoToastBanner: View {
     }
 }
 
-/// Hosts `FeedbackCoordinator`'s single `.confirmationDialog` and bottom-aligned undo toast overlay.
+/// Hosts `FeedbackCoordinator`'s single `.confirmationDialog`, single queued `.alert`,
+/// and bottom-aligned undo toast overlay.
 struct FeedbackHostModifier: ViewModifier {
     let coordinator: FeedbackCoordinator
 
     func body(content: Content) -> some View {
+        let activeAlertID = coordinator.currentAlert?.id
         content
+            .alert(
+                coordinator.currentAlert?.title ?? "Vani Apply",
+                isPresented: Binding(
+                    get: { coordinator.currentAlert != nil },
+                    set: { if !$0, let activeAlertID { coordinator.dismissAlert(id: activeAlertID) } }
+                ),
+                presenting: coordinator.currentAlert
+            ) { item in
+                if item.onRetry != nil {
+                    Button(item.retryLabel) {
+                        coordinator.retryAlert(item)
+                    }
+                    Button("Dismiss", role: .cancel) {
+                        coordinator.dismissAlert(id: item.id)
+                    }
+                } else {
+                    Button("OK", role: .cancel) {
+                        coordinator.dismissAlert(id: item.id)
+                    }
+                }
+            } message: { item in
+                Text(verbatim: item.alertMessage)
+            }
             .confirmationDialog(
                 coordinator.pendingConfirmation?.title ?? "",
                 isPresented: Binding(

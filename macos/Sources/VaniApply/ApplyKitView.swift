@@ -26,8 +26,11 @@ struct ApplyKitView: View {
     @State private var matched: ResumeStore.Listed?
     @State private var loaded = false
     @State private var resumeError: String?
+    @State private var resumeUserError: UserFacingError?
     @State private var opening = false
     @State private var openError: String?
+    @State private var openUserError: UserFacingError?
+    @State private var lastOpenedItem: ResumeStore.Listed?
     @State private var showingSaved = false
 
     private var answers: Reading<ApplyKit.AnswerCounts> {
@@ -140,8 +143,14 @@ struct ApplyKitView: View {
             case .unknown:
                 Text("Checking saved resumes…").font(.caption).foregroundStyle(.secondary)
             case let .unavailable(why):
-                Text("Saved resumes could not be read: \(why)").font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                InlineErrorBanner(
+                    error: resumeUserError ?? UserFacingError(message: "Saved resumes could not be read: \(why)", canRetry: true),
+                    onRetry: { Task { await reloadResumes() } },
+                    onDismiss: {
+                        resumeError = nil
+                        resumeUserError = nil
+                    }
+                )
             case .none:
                 Text(listed.isEmpty ? "No resume is saved yet." : "No resume is saved for this posting.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -176,9 +185,15 @@ struct ApplyKitView: View {
                     .controlSize(.small)
                     .help("Every resume saved for a job, including ones this posting did not match")
             }
-            if let openError {
-                Text(openError).font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let shownOpenError = openError {
+                InlineErrorBanner(
+                    error: openUserError ?? UserFacingError(message: shownOpenError, canRetry: lastOpenedItem != nil),
+                    onRetry: lastOpenedItem.map { item in { openListed(item) } },
+                    onDismiss: {
+                        openError = nil
+                        openUserError = nil
+                    }
+                )
             }
         case 3:
             if let link = ApplyKit.distinctApplyLink(job) {
@@ -212,11 +227,14 @@ struct ApplyKitView: View {
 
     private func reloadResumes() async {
         openError = nil
+        openUserError = nil
         guard let model, model.storeError == nil, let dir = model.store?.directory else {
             listed = []
             matched = nil
             loaded = true
-            resumeError = model?.storeError ?? "the answer bank is not open in this window"
+            let msg = model?.storeError ?? "the answer bank is not open in this window"
+            resumeError = msg
+            resumeUserError = UserFacingError(message: "Saved resumes could not be read: \(msg)", canRetry: true)
             return
         }
         let urls = [job.url, job.applyURL].compactMap { $0 }
@@ -230,11 +248,19 @@ struct ApplyKitView: View {
             matched = hit
             listed = all
             resumeError = nil
+            resumeUserError = nil
             loaded = true
         case let .failure(error):
             matched = nil
             listed = []
-            resumeError = String(describing: error)
+            let mapped = UserFacingErrorMapper.map(error)
+            resumeError = mapped.message
+            resumeUserError = UserFacingError(
+                message: "Saved resumes could not be read: \(mapped.message)",
+                technicalDetail: mapped.technicalDetail,
+                canRetry: mapped.canRetry,
+                recoveryHint: mapped.recoveryHint
+            )
             loaded = true
         }
     }
@@ -243,6 +269,8 @@ struct ApplyKitView: View {
         guard !opening, let dir = model?.store?.directory else { return }
         opening = true
         openError = nil
+        openUserError = nil
+        lastOpenedItem = item
         let key = item.key
         Task {
             let result = await BlockingWork.run { () throws -> URL in
@@ -258,9 +286,12 @@ struct ApplyKitView: View {
             case let .success(url):
                 if !NSWorkspace.shared.open(url) {
                     openError = "Preview did not open the resume"
+                    openUserError = UserFacingError(message: "Preview did not open the resume.", canRetry: true)
                 }
             case let .failure(error):
-                openError = String(describing: error)
+                let mapped = UserFacingErrorMapper.map(error)
+                openError = mapped.message
+                openUserError = mapped
             }
         }
     }

@@ -107,7 +107,7 @@ struct DuplicatesSheet: View {
     private func clusterRow(_ c: Dedup.Cluster) -> some View {
         let ch = choice(c)
         let result = outcome(c)
-        let blockedReason: String? = { if case let .failure(e) = result { String(describing: e) } else { nil } }()
+        let blockedReason: String? = { if case let .failure(e) = result { UserFacingErrorMapper.map(e).message } else { nil } }()
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 let clusterLabel = "Select duplicate group: \(c.keys.joined(separator: ", "))"
