@@ -66,11 +66,6 @@ public enum ResumePageKey {
         "PK", "UA", "TR", "GR", "HR", "EE", "LT", "SK", "CZ", "TW",
     ]
 
-    private static let workdayGeoPostal6Prefixes: Set<String> = [
-        "IN", "CN", "SG", "RU", "RO", "BY", "KZ", "VN", "NG", "CO", "EC", "UZ",
-        "KG", "TJ", "TM", "TT",
-    ]
-
     /// Whether an intermediate Workday path segment (between /job or /details and
     /// the final slug) carries a requisition or posting identifier, excluding
     /// location tokens (city names, state/country codes, postal codes). Mirrors
@@ -131,10 +126,6 @@ public enum ResumePageKey {
         }
         if prefix.count == 2, sep == 45, d1 == 5, (s2Len == 0 || (sep2 == 45 && s2AllDigits && s2Len == 4)),
            workdayGeoPostalPrefixes.contains(prefix) {
-            return false
-        }
-        if prefix.count == 2, sep == 45, d1 == 6, s2Len == 0,
-           workdayGeoPostal6Prefixes.contains(prefix) {
             return false
         }
         return true

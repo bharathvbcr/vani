@@ -53,10 +53,6 @@ func TestWorkdayPostingPreservesQueryAndIntermediateIDs(t *testing.T) {
 		host + "/careers/job/JR_1001_EU1/Senior-Software-Engineer":                          host + "/careers/job/JR_1001_EU1/Senior-Software-Engineer",
 		host + "/careers/job/JR-100100/Senior-Software-Engineer":                            host + "/careers/job/JR-100100/Senior-Software-Engineer",
 		host + "/careers/job/IT-123456/Senior-Software-Engineer":                            host + "/careers/job/IT-123456/Senior-Software-Engineer",
-		host + "/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001":                       host + "/careers/job/Senior-Engineer_JR-1001",
-		host + "/zh-CN/careers/job/CN-100000/Senior-Engineer_JR-1001":                       host + "/careers/job/Senior-Engineer_JR-1001",
-		host + "/en-SG/careers/job/SG-018956/Senior-Engineer_JR-1001":                       host + "/careers/job/Senior-Engineer_JR-1001",
-		host + "/ru-RU/careers/job/RU-101000/Senior-Engineer_JR-1001":                       host + "/careers/job/Senior-Engineer_JR-1001",
 	} {
 		if got, ok := WorkdayPosting(in); !ok || got != want {
 			t.Errorf("WorkdayPosting(%q) = %q, %v; want %q", in, got, ok, want)

@@ -94,7 +94,6 @@ export function workdaySharedPath(segs: readonly string[]): { tenant: string; si
 const WORKDAY_LOCALE = /^[a-z]{2}-[A-Z]{2}$/;
 
 const WORKDAY_GEO_POSTAL = " AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR US FR IT ES SE FI PL MX BR KR TH MY PK UA TR GR HR EE LT SK CZ TW ";
-const WORKDAY_GEO_POSTAL_6 = " IN CN SG RU RO BY KZ VN NG CO EC UZ KG TJ TM TT ";
 const WORKDAY_UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const WORKDAY_DIGITS = /^[0-9]{6,64}$/;
 const WORKDAY_PREFIX_ID = /^([A-Z]{1,4})(?:([-_])([0-9]{2,})|([0-9]{3,}))(?:([-_])([A-Z0-9]{1,6}))?$/;
@@ -113,9 +112,6 @@ function workdaySegmentIsID(seg: string): boolean {
   if (!m) return false;
   const [, prefix, sep, d1Sep, , sep2, s2] = m;
   if (prefix!.length === 2 && sep === "-" && d1Sep!.length === 5 && (!s2 || (sep2 === "-" && /^[0-9]{4}$/.test(s2))) && WORKDAY_GEO_POSTAL.includes(` ${prefix} `)) {
-    return false;
-  }
-  if (prefix!.length === 2 && sep === "-" && d1Sep!.length === 6 && !s2 && WORKDAY_GEO_POSTAL_6.includes(` ${prefix} `)) {
     return false;
   }
   return true;

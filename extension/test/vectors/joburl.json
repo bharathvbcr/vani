@@ -99,11 +99,7 @@
     { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026" },
     { "in": "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/REQ-42-EMEA/Senior-Software-Engineer/apply", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/REQ-42-EMEA/Senior-Software-Engineer" },
     { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/JR_1001_EU1/Senior-Software-Engineer", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/JR_1001_EU1/Senior-Software-Engineer" },
-    { "in": "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001" },
     { "in": "https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Engineer_JR-1001", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001" },
-    { "in": "https://acme.wd5.myworkdayjobs.com/zh-CN/careers/job/CN-100000/Senior-Engineer_JR-1001", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001" },
-    { "in": "https://acme.wd5.myworkdayjobs.com/en-SG/careers/job/SG-018956/Senior-Engineer_JR-1001", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001" },
-    { "in": "https://acme.wd5.myworkdayjobs.com/ru-RU/careers/job/RU-101000/Senior-Engineer_JR-1001", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001" },
     { "in": "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-Intern-2026", "out": "https://acme.wd5.myworkdayjobs.com/External/job/Software-Engineer-Intern-2026" },
     { "in": "https://acme.wd5.myworkdayjobs.com/en-GB/External/job/London-UK/Software-Engineer-Intern-2026", "out": "https://acme.wd5.myworkdayjobs.com/External/job/Software-Engineer-Intern-2026" }
   ],

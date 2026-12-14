@@ -358,12 +358,12 @@ func TestIdentityURL(t *testing.T) {
 		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Support-Engineer-365/apply":          "",
 		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-US-2026":           "",
 		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-Intern-2026_JR123": "https://acme.wd5.myworkdayjobs.com/External/job/Software-Engineer-Intern-2026_JR123",
-		// Region-suffixed intermediate requisition IDs stay distinct; 6-digit postal segments fold.
+		// Region-suffixed intermediate requisition IDs stay distinct; a 6-digit postal segment (IN-560001) still reads as an ID (FOLLOWUPS, safe direction).
 		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-US/Senior-Engineer-2026":             "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-US/Senior-Engineer-2026",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026":             "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026",
-		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001":     "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001":     "https://acme.wd5.myworkdayjobs.com/careers/job/IN-560001/Senior-Engineer_JR-1001",
 		"https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Engineer_JR-1001":                 "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001",
-		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001-US":  "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001-US",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001-US":  "https://acme.wd5.myworkdayjobs.com/careers/job/IN-560001/Senior-Engineer_JR-1001-US",
 		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Forward-Deployed_R_00049483": "https://acme.wd5.myworkdayjobs.com/careers/job/Forward-Deployed_R_00049483",
 		// Structured short alphanumeric posting IDs (< 3 digits).
 		"https://apply.workable.com/acme/j/A7BCDEFAFE":                   "https://apply.workable.com/acme/j/A7BCDEFAFE",
@@ -995,28 +995,6 @@ func TestWorkdayStrictIDsAndRequisitionConflictGuard(t *testing.T) {
 			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
 		}
 		wantLive(t, l, us.Key, uk.Key)
-	})
-
-	t.Run("6-digit postal route and details route fold to one posting", func(t *testing.T) {
-		l := openLedger(t)
-		dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
-		first := posting.Posting{
-			Key: posting.Key("wd:acme:careers:JR-1001"), ATS: posting.Workday,
-			Company: "Acme", Title: "Senior Engineer", Location: "Bengaluru, IN",
-			URL: "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001", Description: "d",
-		}
-		second := posting.Posting{
-			Key: boardKey(t, "dc", "1"), ATS: posting.Dice,
-			Company: "Acme", Title: "Senior Engineer", Location: "Bengaluru, India",
-			URL: "https://dice.example/1", ApplyURL: "https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Engineer_JR-1001", Description: "d",
-		}
-		reconcileOne(t, l, wdBoardCareers, t0, first)
-		s := reconcileOne(t, l, dcBoard, t0.Add(time.Hour), second)
-		if s.Duplicate != 1 || s.New != 0 {
-			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
-		}
-		wantLive(t, l, first.Key)
-		wantDuplicate(t, l, second.Key, first.Key)
 	})
 
 	t.Run("disjoint requisition IDs block URL folding in urlTwin and markURLTwins", func(t *testing.T) {
