@@ -4,6 +4,7 @@ import { runCrawlToVani } from "../src/crawlrun";
 import { extractDetail } from "../src/detail";
 import { postingKey, readJobInfo } from "../src/jobinfo";
 import { isUnsupportedSaveHost } from "../src/jobsites";
+import { registerLinkedInDetailReader } from "../src/linkedin-host";
 import {
   canonicalLinkedInJobUrl,
   cleanCompanyLogoAlt,
@@ -601,6 +602,7 @@ describe("LinkedIn Jobs Home (/jobs/), Legacy & Standalone views", () => {
 
 describe("jobinfo, detail, and global scraper/crawler hardening", () => {
   test("readJobInfo and postingKey handle LinkedIn SDUI detail pane transitions cleanly", () => {
+    registerLinkedInDetailReader(readLinkedInDetail);
     const pane1 = makeSduiDetailPane({
       id: "4410000001",
       title: "Staff Rust Engineer",

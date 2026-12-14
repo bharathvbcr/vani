@@ -12,13 +12,13 @@ struct AuditView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             if let err = model.impressionsError {
-                Text(verbatim: String(err.prefix(500)))
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
+                InlineErrorBanner(
+                    error: model.impressionsUserError ?? UserFacingError(message: err, canRetry: true),
+                    onRetry: { Task { await model.retryImpressions() } },
+                    onDismiss: { model.dismissImpressionsError() }
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
             }
             if !model.skipped.isEmpty {
                 // What vani could not draw this week, in its own words: a skipped
@@ -73,10 +73,24 @@ struct AuditView: View {
             }
         }
         .task { if model.session == nil, !model.loading { await model.start() } }
-        .alert("Vani Apply", isPresented: Binding(get: { model.answerError != nil }, set: { if !$0 { model.answerError = nil } })) {
-            Button("OK", role: .cancel) {}
+        .alert(
+            "Audit",
+            isPresented: Binding(
+                get: { model.feedback == nil && model.answerError != nil },
+                set: { if !$0 { model.answerError = nil } }
+            )
+        ) {
+            if let retry = model.answerRetry {
+                Button("Retry") {
+                    model.answerError = nil
+                    Task { await retry() }
+                }
+                Button("Dismiss", role: .cancel) { model.answerError = nil }
+            } else {
+                Button("OK", role: .cancel) { model.answerError = nil }
+            }
         } message: {
-            Text(model.answerError ?? "")
+            Text(verbatim: model.answerError ?? "")
         }
     }
 

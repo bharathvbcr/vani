@@ -104,10 +104,13 @@ func TestAtsBoardWorkdayIncludesTheSite(t *testing.T) {
 		e.rec.Posting.URL = "https://acme.wd5.myworkdayjobs.com/" + site + "/job/Austin-TX/Engineer_R999"
 		return e
 	}
-	if !newAgencyEvidenceCheck(board).matches(mkEmp("External")) {
+	if !newAgencyEvidenceCheck(board).matches(mkEmp("External"), false) {
 		t.Error("a link to acme/External is not evidence for an acme/External posting")
 	}
-	if newAgencyEvidenceCheck(board).matches(mkEmp("Students")) {
+	if !newAgencyEvidenceCheck(board).matches(mkEmp("External"), true) {
+		t.Error("a link to acme/External is not employer-identifying evidence for an ambiguous hit")
+	}
+	if newAgencyEvidenceCheck(board).matches(mkEmp("Students"), false) {
 		t.Error("a link to acme/External counted as evidence for an acme/Students posting")
 	}
 }
@@ -178,7 +181,7 @@ func TestAgencyMatchesEvidencePassStopsAtTheDeadline(t *testing.T) {
 		t.Fatal("ensureRole stopped without a stop func")
 	}
 	calls := 0
-	prefer := func(*dupRec) bool { calls++; return false }
+	prefer := func(*dupRec, bool) bool { calls++; return false }
 	const allowed = 3
 	asked := 0
 	stop := func() bool { asked++; return asked > allowed }
@@ -199,5 +202,107 @@ func TestAgencyMatchesEvidencePassStopsAtTheDeadline(t *testing.T) {
 	got, ok = agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, prefer, func() bool { return false })
 	if !ok || len(got) != nearDupAgencyMaxCandidates || calls <= nearDupAgencyMaxCandidates {
 		t.Fatalf("no deadline: %d candidates, ok %v, prefer %d times; want the cap %d, true, more than the cap", len(got), ok, calls, nearDupAgencyMaxCandidates)
+	}
+}
+
+func TestAgencyIndexAmbiguousBucketAndTagging(t *testing.T) {
+	const title = "Senior Software Engineer"
+	shared := words("sharedboiler", 120)
+	unique := words("uniqueseg", 120)
+
+	emp1 := agencyEvidenceRec(boardKey(t, "gh", "1"), "Beta Systems", title, shared)
+	emp2 := agencyEvidenceRec(boardKey(t, "gh", "2"), "Gamma Corp", title, shared)
+	emp3 := agencyEvidenceRec(boardKey(t, "gh", "3"), "Delta Labs", title, unique)
+	board := agencyEvidenceRec(boardKey(t, "dc", "1"), "Apex Staffing Partners", title, shared+" "+unique)
+	board.subj = subjDigestedBoard
+
+	recs := []*dupRec{emp1, emp2, emp3, board}
+	ix := newAgencyIndex(recs)
+	if !ix.ensureRole(board.role, recs, nil) {
+		t.Fatal("ensureRole stopped unexpectedly")
+	}
+
+	part := ix.parts[agencyPartKey{role: board.role, country: board.place().side.countries[0]}]
+	if part == nil {
+		t.Fatal("missing (role, country) partition")
+	}
+	if len(part.ambiguous) == 0 {
+		t.Fatal("expected shared cross-employer shingles in part.ambiguous")
+	}
+	if len(part.wide) != 0 {
+		t.Fatalf("expected no wide shingles with only 2 employers sharing text, got %d", len(part.wide))
+	}
+
+	got, ok := agencyMatches(board, 3, recs, ix, NearDupFullTextMaxBytes, nil, nil, nil)
+	if !ok {
+		t.Fatal("agencyMatches stopped unexpectedly")
+	}
+	var gotEmp1, gotEmp2, gotEmp3 *dupMatch
+	for idx := range got {
+		switch got[idx].j {
+		case 0:
+			gotEmp1 = &got[idx]
+		case 1:
+			gotEmp2 = &got[idx]
+		case 2:
+			gotEmp3 = &got[idx]
+		}
+	}
+	if gotEmp1 == nil || !gotEmp1.ambiguous {
+		t.Fatalf("emp1 match = %+v, want ambiguous=true", gotEmp1)
+	}
+	if gotEmp2 == nil || !gotEmp2.ambiguous {
+		t.Fatalf("emp2 match = %+v, want ambiguous=true", gotEmp2)
+	}
+	if gotEmp3 == nil || gotEmp3.ambiguous {
+		t.Fatalf("emp3 match = %+v, want ambiguous=false (matched unique single-employer shingle)", gotEmp3)
+	}
+
+	// Split evidence: staffing-name alone passes only for non-ambiguous hits;
+	// employer-identifying evidence passes for ambiguous-only hits too.
+	ev := newAgencyEvidenceCheck(board)
+	if ev.matches(emp1, true) {
+		t.Fatal("staffing agency without employer-identifying evidence passed ambiguous-only check")
+	}
+	if !ev.matches(emp3, false) {
+		t.Fatal("staffing agency failed single-employer evidence check")
+	}
+
+	named := agencyEvidenceRec(boardKey(t, "dc", "2"), "Apex Staffing Partners", title, "Role for Beta Systems. "+shared)
+	evNamed := newAgencyEvidenceCheck(named)
+	if !evNamed.matches(emp1, true) {
+		t.Fatal("employer-named repost failed ambiguous-only evidence check")
+	}
+}
+
+func TestAgencyIndexAmbiguousBucketPromotesToWidePastCap(t *testing.T) {
+	const title = "Senior Software Engineer"
+	shared := words("cappedboiler", 120)
+	var recs []*dupRec
+	for i := range nearDupAgencyMaxBucket + 1 {
+		recs = append(recs, agencyEvidenceRec(boardKey(t, "gh", fmt.Sprint(i)), fmt.Sprintf("Employer%d", i), title, shared))
+	}
+	board := agencyEvidenceRec(boardKey(t, "dc", "1"), "Globex Labs", title, "Role for Employer0. "+shared)
+	board.subj = subjDigestedBoard
+	recs = append(recs, board)
+
+	ix := newAgencyIndex(recs)
+	if !ix.ensureRole(board.role, recs, nil) {
+		t.Fatal("ensureRole stopped unexpectedly")
+	}
+	part := ix.parts[agencyPartKey{role: board.role, country: board.place().side.countries[0]}]
+	if part == nil {
+		t.Fatal("missing (role, country) partition")
+	}
+	if len(part.ambiguous) != 0 || len(part.buckets) != 0 {
+		t.Fatalf("expected all shingles promoted to wide past cap %d, got buckets=%d ambiguous=%d wide=%d",
+			nearDupAgencyMaxBucket, len(part.buckets), len(part.ambiguous), len(part.wide))
+	}
+	if len(part.wide) == 0 {
+		t.Fatal("expected shared shingles in part.wide")
+	}
+	got, ok := agencyMatches(board, len(recs)-1, recs, ix, NearDupFullTextMaxBytes, nil, nil, nil)
+	if !ok || len(got) != 0 {
+		t.Fatalf("agencyMatches after wide promotion = %v, ok %v; want empty, true", got, ok)
 	}
 }

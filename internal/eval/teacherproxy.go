@@ -1,8 +1,9 @@
 package eval
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -104,7 +105,7 @@ func BuildTeacherDropProxy(recs []ledger.Record, rules []DropRule, src TeacherSo
 	for _, row := range rows {
 		out.Rows = append(out.Rows, *row)
 	}
-	sort.Slice(out.Rows, func(i, j int) bool { return out.Rows[i].Class < out.Rows[j].Class })
+	slices.SortFunc(out.Rows, func(a, b TeacherDropRow) int { return cmp.Compare(a.Class, b.Class) })
 	return out
 }
 

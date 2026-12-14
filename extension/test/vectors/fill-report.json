@@ -436,8 +436,8 @@
             "widget": "combobox",
             "cls": "self_id",
             "label": "",
-            "name": "source",
-            "automationId": "sourceDropdown",
+            "name": "",
+            "automationId": "",
             "autocomplete": "",
             "required": true,
             "options": 12
@@ -464,14 +464,110 @@
             "widget": "combobox",
             "cls": "self_id",
             "label": "",
-            "name": "source",
-            "automationId": "sourceDropdown",
+            "name": "",
+            "automationId": "",
             "autocomplete": "",
             "required": true,
             "options": 12
           }
         ]
       }
+    },
+    {
+      "name": "self-ID row with a name is refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "self_id",
+            "label": "",
+            "name": "gender",
+            "automationId": "",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ]
+      },
+      "out": null
+    },
+    {
+      "name": "self-ID row with an automationId is refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "self_id",
+            "label": "",
+            "name": "",
+            "automationId": "genderDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ]
+      },
+      "out": null
+    },
+    {
+      "name": "secret row with an autocomplete is refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "untouchable",
+            "kind": "password",
+            "widget": "native",
+            "cls": "secret",
+            "label": "",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "current-password",
+            "required": true,
+            "options": 0
+          }
+        ]
+      },
+      "out": null
     },
     {
       "name": "self-ID row with a label is refused",
@@ -2756,7 +2852,7 @@
             "widget": "",
             "cls": "self_id",
             "label": "",
-            "name": "gender",
+            "name": "",
             "automationId": "",
             "autocomplete": "",
             "required": false,
@@ -2784,7 +2880,7 @@
             "widget": "",
             "cls": "self_id",
             "label": "",
-            "name": "gender",
+            "name": "",
             "automationId": "",
             "autocomplete": "",
             "required": false,

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -365,7 +365,7 @@ func (e *env) printRetriage(reply any) {
 		for n := range v.After.Slots {
 			names = append(names, n)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		for _, n := range names {
 			fmt.Fprintf(e.stdout, "  %-12s %s -> %s\n", n, orDash(v.Before.Slots[n].Value), v.After.Slots[n].Value)
 		}

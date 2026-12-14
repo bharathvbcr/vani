@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -175,7 +175,7 @@ func (k choiceKeep) sweep(now time.Time) {
 	if len(live) <= maxKeptChoices {
 		return
 	}
-	sort.Slice(live, func(i, j int) bool { return live[i].at.Before(live[j].at) })
+	slices.SortFunc(live, func(a, b kept) int { return a.at.Compare(b.at) })
 	for _, e := range live[:len(live)-maxKeptChoices] {
 		_ = os.Remove(e.path)
 	}

@@ -14,10 +14,13 @@ import {
 import { ID_PARAMS, isWorkdaySharedHost, postingKey } from "./applied";
 import { excerpt, isPagerText, isWorkableShortcodePath, sameListing } from "./crawler";
 import { normalizeCapturedLocation } from "./detail";
-import { type JobReadContext, htmlToText, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
+import { type LdBudget, collectJsonLdPostings, formatJsonLdLocation } from "./jsonld";
+import { type JobReadContext, navigationHref, postingIsCurrent } from "./jobinfo";
 import { scorePillText } from "./joblist";
-import { unreadSite, unreadSiteText } from "./jobsites";
-import { canonicalLinkedInJobUrl, cleanCompanyLogoAlt, isLinkedInHost, linkedInJobId, scrapeLinkedInPage } from "./linkedin";
+import { classifyHost, unreadSite, unreadSiteText } from "./jobsites";
+import { canonicalLinkedInJobUrl, cleanCompanyLogoAlt, linkedInJobId, scrapeLinkedInPage } from "./linkedin";
+import { canUseEmbeddedState, extractAssignedJson, resolveDocumentUrl } from "./state";
+import { extractVisibleElement, extractVisibleHtml } from "./visibletext";
 
 const WORKDAY_JOBS_HOST = /(^|\.)myworkdayjobs\.com$/;
 /** A Workday host: tenant-labelled, or the shared wd{N}.myworkdaysite.com. */
@@ -172,56 +175,6 @@ function isJobLink(a: HTMLAnchorElement): boolean {
   const textMatches = /\b(engineer|developer|designer|manager|specialist|lead|analyst|architect|consultant|director|scientist|fellow|intern|counsel|officer|associate|coordinator|head|vp)\b/.test(text);
 
   return pathMatches && (textMatches || text.length > 5);
-}
-
-const MAX_STATE_CHARS = 1_000_000;
-
-/**
- * Extract a JSON object assigned after `marker` (e.g. `window.__appData = {...}` or
- * `window.__remixContext = {...}`) in one bounded linear pass, ignoring braces inside strings.
- */
-function extractAssignedJson(raw: string, marker: string): Record<string, unknown> | null {
-  if (raw.length > MAX_STATE_CHARS) return null;
-  const idx = raw.indexOf(marker);
-  if (idx < 0) return null;
-  const eq = raw.indexOf("=", idx + marker.length);
-  if (eq < 0) return null;
-  const start = raw.indexOf("{", eq + 1);
-  if (start < 0) return null;
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < raw.length; i++) {
-    const ch = raw[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (inString) {
-      if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === "{") {
-      depth++;
-    } else if (ch === "}") {
-      depth--;
-      if (depth === 0) {
-        try {
-          const parsed = JSON.parse(raw.slice(start, i + 1));
-          return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : null;
-        } catch {
-          return null;
-        }
-      }
-    }
-  }
-  return null;
 }
 
 /** Read Ashby's embedded `window.__appData` object from document scripts when present. */
@@ -399,75 +352,13 @@ function roleExcerpt(full: string): { description?: string } {
   return text ? { description: excerpt(text).text } : {};
 }
 
-/** A JSON-LD description as text, bounded before it is parsed. A document that cannot parse markup keeps the text as written, so the posting is still listed. */
+/** A JSON-LD or HTML description as visible text, bounded before it is parsed. */
 function descriptionText(raw: string, doc: Document): string {
-  const bounded = raw.slice(0, MAX_RATED_CHARS * 4);
-  try {
-    return htmlToText(bounded, doc).slice(0, MAX_RATED_CHARS);
-  } catch {
-    return clean(bounded).slice(0, MAX_RATED_CHARS);
-  }
-}
-
-function isJobPostingType(type: unknown): boolean {
-  return type === "JobPosting" || (Array.isArray(type) && type.includes("JobPosting"));
-}
-
-/** Postings collected across a page's JSON-LD blocks: at most MAX_PAGE_JOB_LINKS, the rest counted. */
-interface LdBudget { left: number; over: number }
-
-function collectJsonLdPostings(node: unknown, out: Record<string, unknown>[], budget: LdBudget, depth = 0): void {
-  if (depth > 6 || typeof node !== "object" || node === null) return;
-  if (Array.isArray(node)) {
-    for (const n of node) collectJsonLdPostings(n, out, budget, depth + 1);
-    return;
-  }
-  const o = node as Record<string, unknown>;
-  if (isJobPostingType(o["@type"])) {
-    if (budget.left > 0) { budget.left--; out.push(o); } else budget.over++;
-  }
-  if (o["@type"] === "ItemList" && Array.isArray(o.itemListElement)) {
-    for (const it of o.itemListElement) {
-      if (it && typeof it === "object") {
-        const item = (it as Record<string, unknown>).item ?? it;
-        collectJsonLdPostings(item, out, budget, depth + 1);
-      }
-    }
-  }
-  if (o["@graph"]) collectJsonLdPostings(o["@graph"], out, budget, depth + 1);
-}
-
-function formatSinglePlace(loc: unknown): string {
-  if (typeof loc === "string") return clean(loc);
-  if (typeof loc !== "object" || loc === null) return "";
-  const obj = loc as Record<string, unknown>;
-  if (typeof obj.name === "string" && clean(obj.name)) return clean(obj.name);
-  const addr = obj.address;
-  if (typeof addr === "string") return clean(addr);
-  if (typeof addr === "object" && addr !== null) {
-    const a = addr as Record<string, unknown>;
-    const parts: string[] = [];
-    for (const k of ["addressLocality", "addressRegion", "addressCountry"]) {
-      const v = typeof a[k] === "string" ? clean(a[k] as string) : "";
-      if (v && !parts.includes(v)) parts.push(v);
-    }
-    return parts.join(", ");
-  }
-  return "";
-}
-
-function formatJsonLdLocation(jobLocation: unknown, jobLocationType?: unknown): string {
-  const rawList = Array.isArray(jobLocation) ? jobLocation : [jobLocation];
-  const places: string[] = [];
-  for (const item of rawList) {
-    const formatted = formatSinglePlace(item);
-    if (formatted && !places.includes(formatted)) places.push(formatted);
-  }
-  if (places.length > 0) return places.join("; ");
-  if (typeof jobLocationType === "string" && jobLocationType.trim().toUpperCase() === "TELECOMMUTE") {
-    return "Remote";
-  }
-  return "";
+  return extractVisibleHtml(raw, {
+    doc,
+    maxInputChars: MAX_RATED_CHARS * 4,
+    maxChars: MAX_RATED_CHARS,
+  });
 }
 
 function formatJsonLdSalary(baseSalary: unknown): string | undefined {
@@ -521,7 +412,7 @@ function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undef
       collectJsonLdPostings(parsed, items, budget);
 
       for (const it of items) {
-        if (!it || !isJobPostingType(it["@type"])) continue;
+        if (!it) continue;
         const title = clean(String(it.title ?? ""));
         const org = it.hiringOrganization;
         const company = clean(typeof org === "object" && org !== null ? String((org as Record<string, unknown>).name ?? "") : String(org ?? ""));
@@ -667,11 +558,23 @@ function boardCount(v: unknown): number | undefined {
   return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= MAX_BOARD_TOTAL ? v : undefined;
 }
 
+const ASHBY_HYDRATED_SELECTOR = ".ashby-job-posting-brief, .ashby-job-posting-heading, .ashby-job-posting-description";
+
 /**
  * Scrape structured job listings from modern Greenhouse (job-boards.greenhouse.io) Remix state if present.
  * `boardTotal` is the board's own count (jobPosts.total): a paged board shows 50 a page.
  */
-function scrapeRemixGreenhouse(doc: Document, base: string, profile?: Partial<UserTargetProfile>): { jobs: ScrapedJob[]; boardTotal?: number } {
+function scrapeRemixGreenhouse(
+  doc: Document,
+  base: string,
+  profile: Partial<UserTargetProfile> | undefined,
+  ctx: JobReadContext,
+): { jobs: ScrapedJob[]; boardTotal?: number } {
+  // Only a route change makes the state stale. A hydrated row is no sign of it: Remix boards render their rows on the server,
+  // so a DOM-presence gate here would discard the state (and the board's own total) on every real board.
+  if (!canUseEmbeddedState(doc, ctx)) {
+    return { jobs: [] };
+  }
   const jobs: ScrapedJob[] = [];
   let boardTotal: number | undefined;
   const scripts = Array.from(doc.querySelectorAll("script"));
@@ -741,9 +644,9 @@ function scrapeRemixGreenhouse(doc: Document, base: string, profile?: Partial<Us
           const title = clean(String(singlePost.title ?? ""));
           const postCompany = clean(String(singlePost.company_name ?? company));
           const location = clean(String(singlePost.job_post_location ?? singlePost.location ?? ""));
-          const url = resolveUrl(String(singlePost.public_url ?? (globalThis.location ? globalThis.location.href : base)), base);
-          const rawContent = clean(String(singlePost.content ?? singlePost.introduction ?? "")).slice(0, MAX_RATED_CHARS);
-          const snippet = rawContent.slice(0, SNIPPET_CHARS);
+          const url = resolveDocumentUrl(typeof singlePost.public_url === "string" ? singlePost.public_url : undefined, base);
+          const rawContent = descriptionText(String(singlePost.content ?? singlePost.introduction ?? ""), doc);
+          const snippet = clean(rawContent).slice(0, SNIPPET_CHARS);
 
           if (title && url) {
             const relevance = evaluateRelevance({ title, company: postCompany, description: rawContent, location }, profile);
@@ -803,10 +706,7 @@ function scrapeAshbyAppData(
   profile: Partial<UserTargetProfile> | undefined,
   ctx: JobReadContext,
 ): ScrapedJob[] {
-  if (doc.querySelector(".ashby-job-posting-brief, .ashby-job-posting-heading, .ashby-job-posting-description")) {
-    return [];
-  }
-  if (routeChanged(ctx.href ?? "", ctx.loadedHref)) {
+  if (!canUseEmbeddedState(doc, ctx, ASHBY_HYDRATED_SELECTOR)) {
     return [];
   }
   const appData = readAshbyAppData(doc);
@@ -1018,9 +918,9 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
       const descEl = doc.querySelector(".job__description, [class*='description'], main");
       const title = clean(titleEl?.textContent);
       const location = clean(locEl?.textContent);
-      const full = clean(descEl?.textContent).slice(0, MAX_RATED_CHARS);
-      const snippet = full.slice(0, SNIPPET_CHARS);
-      const url = resolveUrl(doc.querySelector("link[rel='canonical']")?.getAttribute("href") ?? (globalThis.location ? globalThis.location.href : base), base);
+      const full = extractVisibleElement(descEl, doc, { maxChars: MAX_RATED_CHARS, staticRoot: true });
+      const snippet = clean(full).slice(0, SNIPPET_CHARS);
+      const url = resolveDocumentUrl(doc.querySelector("link[rel='canonical']")?.getAttribute("href"), base);
 
       if (title && !/^(open\s+roles|jobs|careers)$/i.test(title)) {
         jobs.push({
@@ -1097,9 +997,9 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
           else if (label === "compensation" && val) salary = val;
         }
       }
-      const full = descriptionText(ashbyDesc.innerHTML || ashbyDesc.textContent || "", doc);
+      const full = extractVisibleElement(ashbyDesc, doc, { maxChars: MAX_RATED_CHARS, staticRoot: true });
       const snippet = clean(full).slice(0, SNIPPET_CHARS);
-      const url = resolveUrl(globalThis.location ? globalThis.location.href : base, base);
+      const url = resolveDocumentUrl(undefined, base);
       if (title && url) {
         jobs.push({
           id: jobId(title, ashbyCompany, url),
@@ -1257,7 +1157,7 @@ function dedupeKey(j: ScrapedJob): string {
   // A Workday or LinkedIn posting has several routes; fold them to one canonical key.
   const host = hostOf(j.url);
   const wd = isWorkdayHost(host) ? postingKey(j.url) : null;
-  const liId = !wd && isLinkedInHost(host) ? linkedInJobId(j.url) : null;
+  const liId = !wd && classifyHost(host) === "linkedin" ? linkedInJobId(j.url) : null;
   const folded = wd ?? (liId ? canonicalLinkedInJobUrl(liId) : null);
   return (folded ?? (j.url ? j.url.replace(/\/$/, "") : `${j.title}|${j.company}`)).toLowerCase();
 }
@@ -1320,7 +1220,7 @@ export function scrapePageJobs(
   unread += jsonLd.unread;
 
   // Try Remix structured state (modern Greenhouse job-boards.greenhouse.io)
-  const remix = scrapeRemixGreenhouse(currentDoc, base, profile);
+  const remix = scrapeRemixGreenhouse(currentDoc, base, profile, ctx);
   jobs.push(...remix.jobs);
 
   // Try Ashby structured state when the board DOM is unhydrated
@@ -1330,21 +1230,20 @@ export function scrapePageJobs(
   }
 
   // Check specific platforms or DOM ATS signatures
-  const onLinkedIn = isLinkedInHost(host);
+  const hostKind = classifyHost(host);
+  const onLinkedIn = hostKind === "linkedin";
   let linkedInTotal: number | undefined;
   if (onLinkedIn) {
     const li = scrapeLinkedInPage(currentDoc, base, profile);
     jobs.push(...li.jobs);
     linkedInTotal = li.boardTotal;
-  } else if (host.includes("indeed.com")) {
+  } else if (hostKind === "indeed") {
     jobs.push(...scrapeIndeed(currentDoc, base, profile));
   } else if (
-    host.includes("greenhouse.io") ||
-    host.includes("lever.co") ||
-    host.includes("ashbyhq.com") ||
-    host.includes("myworkdayjobs.com") ||
-    isWorkdaySharedHost(host) ||
-    host.includes("workday.com") ||
+    hostKind === "greenhouse" ||
+    hostKind === "lever" ||
+    hostKind === "ashby" ||
+    hostKind === "workday" ||
     currentDoc.querySelector(".opening, .posting, .ashby-job-posting-brief, .ashby-job-posting, [class*='ashby-job-posting'], [data-automation-id*='job'], tr.job-post, [class*='job-post']") !== null
   ) {
     // A board reader takes every link in a posting section; one back to this page that names no

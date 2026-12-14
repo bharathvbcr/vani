@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -210,7 +210,7 @@ func wordGrams(text string) []uint64 {
 		joined := strings.Join(words[i:i+DoorNgramN], " ")
 		out = append(out, hasher.u64BE([]byte(joined)))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	n := 0
 	for _, v := range out {
 		if n == 0 || out[n-1] != v {
@@ -356,7 +356,7 @@ func ExportLabelledFingerprints(s *Store, ledgerText func(posting.Key) (string, 
 	for k := range all {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	slices.Sort(keys)
 	var posts []DoorPosting
 	var missing []posting.Key
 	for _, k := range keys {

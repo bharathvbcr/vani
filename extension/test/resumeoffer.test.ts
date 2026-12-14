@@ -1,7 +1,7 @@
 // The build-or-choose offer on a form whose resume box Fill left empty. Fakes for the
 // bar, the agent job, the file picker, the Mac app and the page. Neutral test values only.
 import { describe, expect, test } from "bun:test";
-import { type BuildJob, OFFER_TEXT, type OfferAction, type OfferDeps, createResumeOffer } from "../src/resumeoffer";
+import { type BuildJob, LEGACY_UNCHECKED_TEXT, OFFER_TEXT, type OfferAction, type OfferDeps, createResumeOffer } from "../src/resumeoffer";
 import type { FillOutcome } from "../src/fill";
 import { type ResumeFetch, toBase64 } from "../src/resume";
 
@@ -499,5 +499,81 @@ describe("job pinning and SPA route reset", () => {
     expect(h.saves).toEqual([{ url: JOB_A_URL, name: "Resume_JobA.pdf", pdf: toBase64(PDF) }]);
     expect(h.attached).toEqual([]);
     expect(h.log.at(-1)).toContain("Saved Resume_JobA.pdf for the previous job without touching this page.");
+  });
+
+  test("build() snapshots d.job() before await d.find(startUrl) so SPA navigation mid-lookup builds from Job A without altering Job B", async () => {
+    let current = JOB_A_URL;
+    let currentJob = { company: "Acme A", title: "Staff Engineer A", description: "Build distributed systems for Job A." };
+    const h = harness({
+      currentUrl: () => current,
+      job: () => currentJob,
+      find: async u => {
+        h.foundUrls.push(u);
+        // Simulate SPA navigation to Job B while d.find(startUrl) is in flight.
+        current = JOB_B_URL;
+        currentJob = { company: "Beta B", title: "Product Manager B", description: "Own roadmap for Job B." };
+        return { key: null };
+      },
+    });
+    await h.offer.build();
+    expect(h.foundUrls).toEqual([JOB_A_URL]);
+    expect(h.requests).toEqual([{
+      kind: "resume",
+      request: { job: { company: "Acme A", title: "Staff Engineer A", description: "Build distributed systems for Job A." } },
+    }]);
+    expect(h.saves).toEqual([{ url: JOB_A_URL, name: "Resume_Acme_AI.pdf", pdf: toBase64(PDF) }]);
+    expect(h.attached).toEqual([]);
+    expect(h.log.at(-1)).toContain("Saved Resume_Acme_AI.pdf for the previous job without touching this page.");
+  });
+});
+
+describe("explicit reuse of an ambiguous legacy Workday resume", () => {
+  const settle = () => new Promise<void>(r => setTimeout(r, 0));
+  const legacyMeta = { name: "Resume_Workday_Legacy.pdf", pickedAt: "2026-10-19T12:00:00.000Z" };
+  const legacyFetch: Extract<ResumeFetch, { ok: true }> = { ok: true, name: legacyMeta.name, bytes: PDF, pickedAt: legacyMeta.pickedAt };
+
+  test("surfaces legacy action when a matching legacy Workday resume exists and attaches it yellow on click", async () => {
+    const usedUrls: string[] = [];
+    const h = harness({
+      legacy: async () => legacyMeta,
+      useLegacy: async u => { usedUrls.push(u); return legacyFetch; },
+    });
+    expect(h.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "no_resume" }])).toBe(true);
+    await settle();
+    expect(h.asked.at(-1)).toEqual(["legacy", "build", "choose", "dismiss"]);
+    expect(h.log.at(-1)).toContain("Resume_Workday_Legacy.pdf");
+    expect(h.log.at(-1)).toContain("not attached automatically");
+
+    await h.offer.useLegacy();
+    expect(usedUrls).toEqual([JOB_A_URL]);
+    expect(h.saves).toEqual([]); // already bound onto resumeKey by reuseLegacyResume
+    expect(h.attached.map(a => a.name)).toEqual(["Resume_Workday_Legacy.pdf"]);
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+  });
+
+  test("falls back to recent resume when no legacy Workday resume matches", async () => {
+    const h = harness({
+      legacy: async () => null,
+      recent: async () => ({ name: "Resume_Recent.pdf", pickedAt: "2026-12-01T10:00:00.000Z" }),
+    });
+    expect(h.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "no_resume" }])).toBe(true);
+    await settle();
+    expect(h.asked.at(-1)).toEqual(["recent", "build", "choose", "dismiss"]);
+  });
+
+  test("a legacy lookup that could not run is said so on the bar, never read as 'no legacy resume'", async () => {
+    const h = harness({
+      legacy: async () => { throw new Error("Vani Apply Mac app not reachable"); },
+      recent: async () => null,
+    });
+    expect(h.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "no_resume" }])).toBe(true);
+    await settle();
+    expect(h.log.at(-1)).toContain(LEGACY_UNCHECKED_TEXT);
+    expect(h.asked.at(-1)).toEqual(["build", "choose", "dismiss"]);
+    // and a lookup that ran and found nothing stays quiet
+    const quiet = harness({ legacy: async () => null, recent: async () => null });
+    quiet.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "no_resume" }]);
+    await settle();
+    expect(quiet.log.at(-1)).not.toContain(LEGACY_UNCHECKED_TEXT);
   });
 });

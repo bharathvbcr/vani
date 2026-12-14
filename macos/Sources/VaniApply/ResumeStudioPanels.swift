@@ -329,7 +329,7 @@ private struct VersionRowView: View {
                           : "This page was not shaped by a model; this is what the version it came from was asked with.")
                     .accessibilityIdentifier("studio.version.instruction.\(row.version)")
             }
-            HStack(spacing: 8) {
+            WrapLayout(spacing: 8) {
                 if editor.shownVersion != row.version {
                     Button("Show") { Task { await editor.requestSwitch(to: row.version) } }
                         .disabled(editor.step != nil)
@@ -354,6 +354,7 @@ private struct VersionRowView: View {
                     .accessibilityIdentifier("studio.makeCurrent.\(row.version)")
             }
             .buttonStyle(.borderless)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(10)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
@@ -542,17 +543,18 @@ struct RedraftFormView: View {
 
     private var instruction: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Instruction (optional)").font(.subheadline.weight(.semibold))
-                Spacer()
+            AccessibleLabeledField(
+                "Instruction (optional)",
+                prompt: "One line, e.g. lead with the serving work",
+                text: $editor.redraftForm.instruction,
+                axis: .vertical,
+                fieldIdentifier: "redraft.instruction"
+            ) {
                 Text(ResumeRedraftRules.counter(editor.redraftForm.instruction))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(ResumeRedraftRules.instructionCount(editor.redraftForm.instruction) > ResumeRedraftRules.maxInstruction ? Color.red : Color.secondary)
                     .accessibilityIdentifier("redraft.counter")
             }
-            TextField("One line, e.g. lead with the serving work", text: $editor.redraftForm.instruction)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("redraft.instruction")
             if let p = ResumeRedraftRules.instructionProblem(editor.redraftForm.instruction) {
                 Text(verbatim: p).font(.caption).foregroundStyle(.red)
             }

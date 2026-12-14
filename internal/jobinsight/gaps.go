@@ -1,8 +1,9 @@
 package jobinsight
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -164,7 +165,7 @@ func Gaps(jobs []GapJob, vocab *Vocab, target map[string]bool, opt GapOptions) G
 	report.Roles = len(roles)
 
 	// Sum in key order so float addition does not depend on input order.
-	sort.Slice(roles, func(i, j int) bool { return roles[i].key < roles[j].key })
+	slices.SortFunc(roles, func(a, b *gapRole) int { return cmp.Compare(a.key, b.key) })
 
 	accs := map[string]*gapAcc{}
 	touch := func(term, hitCat string, missing bool) {
@@ -217,17 +218,13 @@ func Gaps(jobs []GapJob, vocab *Vocab, target map[string]bool, opt GapOptions) G
 				mw += r.priority
 			}
 		}
-		sort.Slice(a.roles, func(i, j int) bool {
-			x, y := a.roles[i], a.roles[j]
-			switch {
-			case x.priority != y.priority:
-				return x.priority > y.priority
-			case x.company != y.company:
-				return x.company < y.company
-			case x.title != y.title:
-				return x.title < y.title
-			}
-			return x.key < y.key
+		slices.SortFunc(a.roles, func(x, y *gapRole) int {
+			return cmp.Or(
+				cmp.Compare(y.priority, x.priority),
+				cmp.Compare(x.company, y.company),
+				cmp.Compare(x.title, y.title),
+				cmp.Compare(x.key, y.key),
+			)
 		})
 		ex := make([]GapExample, 0, min(examples, len(a.roles)))
 		for _, r := range a.roles[:min(examples, len(a.roles))] {
@@ -238,19 +235,14 @@ func Gaps(jobs []GapJob, vocab *Vocab, target map[string]bool, opt GapOptions) G
 			Weight: round1(w), MissingWeight: round1(mw), Companies: len(a.companies), Examples: ex,
 		}})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		x, y := out[i], out[j]
-		switch {
-		case x.missed != y.missed:
-			return x.missed > y.missed
-		case x.weight != y.weight:
-			return x.weight > y.weight
-		case x.gap.Roles != y.gap.Roles:
-			return x.gap.Roles > y.gap.Roles
-		case x.gap.Missing != y.gap.Missing:
-			return x.gap.Missing > y.gap.Missing
-		}
-		return x.gap.Term < y.gap.Term
+	slices.SortFunc(out, func(x, y ranked) int {
+		return cmp.Or(
+			cmp.Compare(y.missed, x.missed),
+			cmp.Compare(y.weight, x.weight),
+			cmp.Compare(y.gap.Roles, x.gap.Roles),
+			cmp.Compare(y.gap.Missing, x.gap.Missing),
+			cmp.Compare(x.gap.Term, y.gap.Term),
+		)
 	})
 	report.TotalGaps = len(out)
 	for _, r := range out[:min(limit, len(out))] {

@@ -28,8 +28,11 @@ describe("header and tab bar", () => {
   });
 
   test("no emoji in the header, tab bar or Home markup except the portal's own data-driven icon", () => {
-    // The cards between the portal strip and the dashboard (portal, job, relevance, missed) belong to the job-card work; the rest is checked here.
-    const mine = home.slice(0, home.indexOf('id="portal-card"')) + home.slice(home.indexOf('id="home-empty-card"'));
+    // The portal, missed, and job-area cards belong to the job-card work; the rest of Home is checked here.
+    const mine =
+      home.slice(0, home.indexOf('id="portal-card"')) +
+      home.slice(home.indexOf('id="form-view"'), home.indexOf('id="missed-card"')) +
+      home.slice(home.indexOf('id="form-extra"'));
     expect(mine.match(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu) ?? []).toEqual([]);
   });
 
@@ -53,7 +56,7 @@ describe("Home tab states", () => {
   });
 
   test("the dashboard carries the profile card, quick actions and shortcut hints", () => {
-    const dash = home.slice(home.indexOf('id="home-empty-card"'), home.indexOf('id="form-view"'));
+    const dash = home.slice(home.indexOf('id="home-empty-card"'), home.indexOf('id="missed-card"'));
     for (const id of ["home-profile", "profile-pct", "profile-track", "profile-bar", "profile-text", "profile-meta", "btn-profile-next", "btn-empty-rescan", "btn-goto-scraper", "btn-goto-basics", "btn-goto-answers", "answers-label", "home-title", "home-desc"]) {
       expect(dash).toContain(`id="${id}"`);
     }
@@ -63,7 +66,9 @@ describe("Home tab states", () => {
   });
 
   test("the dashboard and form blocks use classes, not inline style attributes", () => {
-    const mine = home.slice(home.indexOf('id="home-empty-card"'));
+    const mine =
+      home.slice(home.indexOf('id="form-view"'), home.indexOf('id="missed-card"')) +
+      home.slice(home.indexOf('id="form-extra"'));
     expect(mine).not.toContain('style="');
   });
 
@@ -95,11 +100,35 @@ describe("Home tab states", () => {
     }
   });
 
-  test("the resume card stays available when the site is off or the scan failed, and stays hidden on an idle page", () => {
+  test("the resume card stays available when the site is off or the scan failed, stays hidden on an idle page, and #tab-page uses canonical DOM order without CSS order", () => {
     expect(html).toContain('#tab-page[data-view="idle"] > #resume { display: none; }');
-    expect(html).toContain('#tab-page:is([data-view="disabled"], [data-view="error"]) > #resume { order: 2; }');
     expect(html).not.toContain('[data-view="disabled"], [data-view="error"]) > #resume { display: none; }');
     expect(html).not.toContain('[data-view="error"]) > #resume { display: none; }');
+
+    // Zero CSS `order` declarations targeting #tab-page or its children
+    const styleBlock = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
+    const tabPageOrderRules = [...styleBlock.matchAll(/#tab-page[^{]*\{[^}]*\border\s*:/gi)];
+    expect(tabPageOrderRules).toEqual([]);
+
+    // Exact canonical DOM sequence of the nine direct children of #tab-page
+    const expectedIds = [
+      "status",
+      "applied",
+      "portal-card",
+      "form-view",
+      "resume",
+      "home-empty-card",
+      "missed-card",
+      "job-area",
+      "form-extra",
+    ];
+    const tabPageStart = home.indexOf('<section id="tab-page"');
+    expect(tabPageStart).toBeGreaterThan(-1);
+    const positions = expectedIds.map(id => home.indexOf(`id="${id}"`, tabPageStart));
+    for (let i = 0; i < positions.length; i++) {
+      expect(positions[i]).toBeGreaterThan(tabPageStart);
+      if (i > 0) expect(positions[i]!).toBeGreaterThan(positions[i - 1]!);
+    }
   });
 
   test("status is a polite live region with a tone attribute", () => {

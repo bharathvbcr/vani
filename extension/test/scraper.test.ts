@@ -1236,4 +1236,119 @@ describe("multi-office location bounds (PR #384)", () => {
     expect(batch.jobs).toHaveLength(1);
     expect(batch.jobs[0]!.location).toBe(job.location);
   });
+
+  test("scrapeRemixGreenhouse blocks stale SSR state after a route change, not because rows are rendered", () => {
+    const remixState = {
+      state: {
+        loaderData: {
+          root: { boardConfiguration: { name: "Acme" } },
+          "routes/$url_token": {
+            jobPosts: {
+              data: [
+                { title: "Stale SSR Role", location: "Remote", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/111" },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    // Route changed: loaded at /acme, now at /acme/jobs/222
+    const docNavigated = makeDoc([
+      el("script", {}, `window.__remixContext = ${JSON.stringify(remixState)};`),
+    ], "Acme");
+    const navRes = scrapePageJobs(
+      docNavigated,
+      "job-boards.greenhouse.io",
+      undefined,
+      "https://job-boards.greenhouse.io/acme/jobs/222",
+      "https://job-boards.greenhouse.io/acme",
+    );
+    expect(navRes.jobs.some(j => j.title === "Stale SSR Role")).toBe(false);
+
+    // Server-rendered rows beside the state (a real Remix board): the state is still read, so the board's own total survives.
+    const withTotal = JSON.parse(JSON.stringify(remixState)) as typeof remixState;
+    (withTotal.state.loaderData["routes/$url_token"] as { jobPosts: { total?: number } }).jobPosts.total = 120;
+    const docHydrated = makeDoc([
+      el("script", {}, `window.__remixContext = ${JSON.stringify(withTotal)};`),
+      el("table", {}, "", [
+        el("tr", { class: "job-post" }, "", [
+          el("a", { href: "/acme/jobs/333" }, "", [
+            el("p", { class: "body body--medium" }, "Filtered Live Role"),
+            el("p", { class: "body body__secondary body--metadata" }, "Austin, TX"),
+          ]),
+        ]),
+      ]),
+    ], "Acme");
+    const hydRes = scrapePageJobs(docHydrated, "job-boards.greenhouse.io", undefined, "https://job-boards.greenhouse.io/acme");
+    expect(hydRes.boardTotal).toBe(120);
+    expect(hydRes.jobs.map(j => j.title)).toContain("Stale SSR Role");
+  });
+
+  test("single-posting readers resolve URL against base rather than globalThis.location.href", () => {
+    const prevLocation = (globalThis as Record<string, unknown>).location;
+    (globalThis as Record<string, unknown>).location = { href: "https://job-boards.greenhouse.io/acme?tab=listing" };
+    try {
+      // 1. Remix single jobPost without public_url
+      const remixDoc = makeDoc([
+        el("script", {}, `window.__remixContext = ${JSON.stringify({
+          state: {
+            loaderData: {
+              "routes/$url_token.jobs.$id": {
+                jobPost: { title: "Staff Backend Engineer", company_name: "Acme", location: "Remote", content: "Build systems." },
+              },
+            },
+          },
+        })};`),
+      ], "Staff Backend Engineer");
+      const fetchedGh = "https://job-boards.greenhouse.io/acme/jobs/5183044008";
+      const remixRes = scrapePageJobs(remixDoc, "job-boards.greenhouse.io", undefined, fetchedGh);
+      expect(remixRes.jobs).toHaveLength(1);
+      expect(remixRes.jobs[0]!.url).toBe(fetchedGh);
+
+      // 2. Modern Greenhouse single posting without canonical link
+      const ghDoc = makeDoc([
+        el("main", { class: "job-post" }, "", [
+          el("h1", { class: "section-header" }, "Principal Systems Engineer"),
+          el("div", { class: "job__location" }, "San Francisco, CA"),
+          el("div", { class: "job__description" }, "Design reliable distributed storage engines."),
+        ]),
+      ], "Principal Systems Engineer at Acme");
+      const ghRes = scrapePageJobs(ghDoc, "job-boards.greenhouse.io", undefined, fetchedGh);
+      expect(ghRes.jobs).toHaveLength(1);
+      expect(ghRes.jobs[0]!.url).toBe(fetchedGh);
+
+      // 3. Ashby single posting rendered in DOM
+      const fetchedAshby = "https://jobs.ashbyhq.com/acme/5c561bd0-c180-4ee1-b079-647f3c20bdc0";
+      const ashbyDoc = makeDoc([
+        el("h1", { class: "ashby-job-posting-heading" }, "Staff AI Engineer"),
+        el("div", { class: "ashby-job-posting-description" }, "Build agentic workflows at scale."),
+      ], "Staff AI Engineer @ Acme");
+      const ashbyRes = scrapePageJobs(ashbyDoc, "jobs.ashbyhq.com", undefined, fetchedAshby);
+      expect(ashbyRes.jobs).toHaveLength(1);
+      expect(ashbyRes.jobs[0]!.url).toBe(fetchedAshby);
+    } finally {
+      if (prevLocation === undefined) delete (globalThis as Record<string, unknown>).location;
+      else (globalThis as Record<string, unknown>).location = prevLocation;
+    }
+  });
+
+  test("routes regional Indeed hosts to scrapeIndeed and ignores lookalike suffixes", () => {
+    const indeedDoc = makeDoc([
+      el("div", { class: "job_seen_beacon" }, "", [
+        el("h2", { class: "jobTitle" }, "", [
+          el("a", { class: "jcs-JobTitle", href: "/viewjob?jk=abc12345" }, "Senior Go Engineer"),
+        ]),
+        el("span", { "data-testid": "company-name" }, "Bengaluru Labs"),
+        el("div", { "data-testid": "text-location" }, "Bengaluru, KA"),
+      ]),
+    ], "Indeed India");
+    const res = scrapePageJobs(indeedDoc, "indeed.co.in", undefined, "https://indeed.co.in/jobs?q=go");
+    expect(res.jobs).toHaveLength(1);
+    expect(res.jobs[0]!.title).toBe("Senior Go Engineer");
+    expect(res.jobs[0]!.url).toBe("https://indeed.co.in/viewjob?jk=abc12345");
+
+    const spoofRes = scrapePageJobs(indeedDoc, "indeed.co.in.evil.example", undefined, "https://indeed.co.in.evil.example/jobs");
+    expect(spoofRes.jobs.some(j => j.company === "Bengaluru Labs")).toBe(false);
+  });
 });

@@ -29,7 +29,7 @@ func TestW4aAdvNotesDeferredIgnoresHiddenRoles(t *testing.T) {
 	l.recs["gh:a:dead"] = &dead
 
 	e := &env{stateDir: stateDir, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
-	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC), time.UTC, digestOptionsForTest())
+	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC), time.UTC, digestOptionsForTest(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

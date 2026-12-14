@@ -14,11 +14,12 @@
 // Page content is untrusted: it only ever becomes data in an ingest batch, bounded by ingest.ts.
 
 import { ID_PARAMS, isWorkdaySharedHost, workdaySharedPath } from "./applied";
-import { clipBytes, excerpt, extractDetail, normalizeCapturedLocation, plainText } from "./detail";
+import { MAX_DETAIL_DEPTH, MAX_DETAIL_NODES, clipBytes, excerpt, extractDetail, normalizeCapturedLocation, plainText } from "./detail";
 import { isRecord } from "./guards";
 import { type IngestOutcome, type IngestPage, type IngestSource, MAX_INGEST_JOBS, MAX_SNIPPET, buildIngestBatch, describeIngest, isIngestReply, leftOutText, prepareIngest, sendable } from "./ingest";
 import { findLinkedInCardButton, findLinkedInNextButton, findLinkedInScrollContainer, isLinkedInHost, linkedInJobId, readLinkedInDetail } from "./linkedin";
 import { type UserTargetProfile, rankListing } from "./relevance";
+import { type HtmlParser, extractVisibleHtml } from "./visibletext";
 
 export { clipBytes, excerpt, plainText };
 
@@ -89,6 +90,10 @@ export interface CrawlOptions {
   onlyUrls?: ReadonlySet<string>;
   /** The company the jobs belong to; Workday's API does not name it. */
   company?: string;
+  /** Optional inert HTML parser for filtering HTML descriptions (e.g. Workday CXS jobDescription). */
+  parseHtml?: HtmlParser;
+  /** Optional Document providing a defaultView/DOMParser context. */
+  doc?: Document;
   profile?: Partial<UserTargetProfile>;
   onProgress?: (p: CrawlProgress) => void;
 }
@@ -537,7 +542,7 @@ async function walkQuery(ctx: Ctx, b: WorkdayBoard, facets: Record<string, strin
   }
 }
 
-interface Detail { description: string; location: string; posted?: string; url?: string; title?: string }
+interface Detail { description: string; location: string; posted?: string; url?: string; title?: string; cut?: boolean }
 
 /**
  * The leading path of a posting's public page: the site on a tenant host, recruiting/{tenant}/{site}
@@ -567,15 +572,23 @@ function boardJobUrl(raw: unknown, b: WorkdayBoard): string | undefined {
   }
 }
 
-function readDetail(raw: unknown, b: WorkdayBoard): Detail | null {
+function readDetail(raw: unknown, b: WorkdayBoard, parseHtml?: HtmlParser, doc?: Document): Detail | null {
   const info = isRecord(raw) && isRecord(raw.jobPostingInfo) ? raw.jobPostingInfo : null;
   if (!info) return null;
   const places = [clean(info.location), ...(Array.isArray(info.additionalLocations) ? info.additionalLocations.slice(0, 200).map(clean) : [])].filter(Boolean);
   const location = normalizeCapturedLocation(places.join("; "));
   const start = typeof info.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(info.startDate) ? `${info.startDate}T00:00:00Z` : undefined;
-  const text = plainText(typeof info.jobDescription === "string" ? info.jobDescription : "");
+  let cut = false;
+  const text = extractVisibleHtml(typeof info.jobDescription === "string" ? info.jobDescription : "", {
+    doc,
+    parseHtml,
+    maxNodes: MAX_DETAIL_NODES,
+    maxDepth: MAX_DETAIL_DEPTH,
+    onTruncated: () => { cut = true; },
+  });
   return {
     description: hasText(text) ? text : "",
+    ...(cut ? { cut } : {}),
     location,
     posted: start,
     url: boardJobUrl(info.externalUrl, b),
@@ -637,7 +650,12 @@ export async function crawlWorkday(b: WorkdayBoard, options: CrawlOptions = {}, 
       await pool(picked.map((r, i) => ({ r, i })), ctx.concurrency, async ({ r, i }) => {
         let d: Detail | null = null;
         try {
-          d = readDetail(await requestJson(ctx, `${b.origin}/wday/cxs/${b.tenant}/${b.site}${r.path}`, { method: "GET", headers: { Accept: "application/json" } }), b);
+          d = readDetail(
+            await requestJson(ctx, `${b.origin}/wday/cxs/${b.tenant}/${b.site}${r.path}`, { method: "GET", headers: { Accept: "application/json" } }),
+            b,
+            options.parseHtml,
+            options.doc,
+          );
         } catch (e) {
           if (e instanceof Stop) throw e;
           d = null;
@@ -650,7 +668,7 @@ export async function crawlWorkday(b: WorkdayBoard, options: CrawlOptions = {}, 
         }
         failedInRow = 0;
         const ex = excerpt(d.description);
-        if (ex.shortened) shortened++;
+        if (ex.shortened || d.cut) shortened++;
         const job: IngestSource = {
           title: d.title ?? r.title,
           company,
@@ -924,6 +942,41 @@ function deadlineNote(deadlineMs: number): string {
     : `stopped at the crawl's time limit of ${Math.max(1, Math.round(deadlineMs / 1000))} s`;
 }
 
+/** Current browser URL of a live document, falling back to `fallback` when detached or unreadable. */
+export function liveUrl(doc: Document, fallback: string): string {
+  try {
+    return doc.defaultView?.location?.href || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+type PaginationDecision =
+  | { done: true; complete: boolean; note?: string }
+  | { done: false; step: Exclude<NextStep, { kind: "none" }> };
+
+/**
+ * Shared lookahead pagination decision: checks whether a next control exists before applying
+ * `maxPages` so exact-limit boards with no next control are marked complete instead of truncated.
+ */
+function resolveNextOrLimit(
+  step: NextStep,
+  pages: number,
+  maxPages: number,
+  completeOnSinglePageLimit = false,
+): PaginationDecision {
+  if (completeOnSinglePageLimit && maxPages === 1 && pages >= 1) {
+    return { done: true, complete: true };
+  }
+  if (step.kind === "none") {
+    return step.why ? { done: true, complete: false, note: step.why } : { done: true, complete: true };
+  }
+  if (pages >= maxPages) {
+    return { done: true, complete: false, note: `stopped at the limit of ${maxPages} pages` };
+  }
+  return { done: false, step };
+}
+
 /** Every page of the listing on `doc`, walked through its own pagination. */
 export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps, options: CrawlOptions = {}): Promise<CrawlReport> {
   const maxPages = Math.max(1, options.maxPages ?? 50);
@@ -995,13 +1048,13 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
       options.onProgress?.({ phase: "pages", done: pages, jobs: seen.size });
       if (pages > 1 && fresh === 0) { notes.push(`page ${pages} showed no jobs not already seen`); break; }
       if (seen.size >= maxJobs) { notes.push(`stopped at ${maxJobs} jobs`); break; }
-      if (pages >= maxPages) { notes.push(`stopped at the limit of ${maxPages} pages`); break; }
-      const step = findNext(cur, url);
-      if (step.kind === "none") {
-        if (step.why) notes.push(step.why);
-        else complete = true;
+      const next = resolveNextOrLimit(findNext(cur, url), pages, maxPages);
+      if (next.done) {
+        if (next.note) notes.push(next.note);
+        complete = next.complete;
         break;
       }
+      const step = next.step;
       if (budgetHit(true)) break;
       await deps.sleep(delay);
       if (options.signal?.aborted) { notes.push("stopped"); break; }
@@ -1051,7 +1104,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
         await deps.sleep(250);
         if (options.signal?.aborted) break;
         if (budgetHit(false)) break;
-        const now = readScrape(deps.scrape(doc, url)).jobs;
+        const now = readScrape(deps.scrape(doc, liveUrl(doc, url))).jobs;
         const fp = fingerprint(now);
         if (now.length > 0 && fp !== before && fp === last) { changed = true; break; }
         last = now.length > 0 && fp !== before ? fp : "";
@@ -1059,6 +1112,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
       if (options.signal?.aborted) { notes.push("stopped"); break; }
       if (stoppedByBudget) break;
       if (!changed) { notes.push(`page ${pages + 1} did not load within ${Math.round(waitMs / 1000)} s`); break; }
+      url = liveUrl(doc, url);
     }
   } catch (e) {
     notes.push(`the walk failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -1140,7 +1194,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
         continue;
       }
       failedInRow = 0;
-      const detail = extractDetail(detailDoc, item.j.url);
+      const detail = extractDetail(detailDoc, item.j.url, options.parseHtml ? { parseHtml: options.parseHtml } : undefined);
       const updated: PageJob = { ...item.j };
       if (detail.description) {
         updated.snippet = detail.description;
@@ -1225,13 +1279,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
   const deadline = Date.now() + deadlineMs;
   const maxRequests = options.maxRequests !== undefined && Number.isFinite(options.maxRequests) ? Math.max(0, Math.floor(options.maxRequests)) : undefined;
 
-  const liveUrl = (): string => {
-    try {
-      return doc.defaultView?.location?.href || pageUrl;
-    } catch {
-      return pageUrl;
-    }
-  };
+  const curLiveUrl = (): string => liveUrl(doc, pageUrl);
 
   const notes: string[] = [];
   const seen = new Map<string, PageJob>();
@@ -1290,7 +1338,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
       if (options.signal?.aborted) { notes.push("stopped"); break; }
       if (budgetHit(false)) break;
 
-      const url = liveUrl();
+      const url = curLiveUrl();
       const pageMap = new Map<string, PageJob>();
       collectStep(pageMap, url);
 
@@ -1308,7 +1356,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
           await deps.sleep(scrollDelay);
           if (options.signal?.aborted) break;
           if (budgetHit(false)) break;
-          collectStep(pageMap, liveUrl());
+          collectStep(pageMap, curLiveUrl());
           const updatedMaxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
           if (target >= updatedMaxTop) break;
         }
@@ -1361,7 +1409,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
           if (!id) continue;
 
           // Check whether this posting's full JD is already loaded in the right-hand pane.
-          const currentDetail = readLinkedInDetail(doc, liveUrl(), { allowUrlFallback: false });
+          const currentDetail = readLinkedInDetail(doc, curLiveUrl(), { allowUrlFallback: false });
           if (currentDetail && currentDetail.description && currentDetail.jobId === id) {
             const ex = excerpt(currentDetail.description, MAX_SNIPPET);
             if (ex.shortened) shortened++;
@@ -1420,7 +1468,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
           if (options.signal?.aborted) { notes.push("stopped"); break; }
           if (budgetHit(true)) break;
 
-          const prevDesc = readLinkedInDetail(doc, liveUrl(), { allowUrlFallback: false })?.description ?? "";
+          const prevDesc = readLinkedInDetail(doc, curLiveUrl(), { allowUrlFallback: false })?.description ?? "";
           try { btn.scrollIntoView?.({ block: "nearest" }); } catch {}
           ops++;
           btn.click();
@@ -1432,7 +1480,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
             await deps.sleep(pollStep);
             if (options.signal?.aborted) break;
             if (budgetHit(false)) break;
-            const d = readLinkedInDetail(doc, liveUrl(), { allowUrlFallback: false });
+            const d = readLinkedInDetail(doc, curLiveUrl(), { allowUrlFallback: false });
             // An ID-less pane is the clicked card's once its whole description differs from the one shown before the click.
             // linkedInPostingMarker is no gate here: it keys on length and the first 120 characters, so two postings that share
             // an introduction collide on it and the refreshed one would be refused.
@@ -1476,31 +1524,24 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
       if (options.signal?.aborted) { if (!notes.includes("stopped")) notes.push("stopped"); break; }
       if (stoppedByBudget) break;
       if (seen.size >= maxJobs) { notes.push(`stopped at ${maxJobs} jobs`); break; }
-      if (pages >= maxPages) {
-        if (maxPages === 1) complete = true;
-        else notes.push(`stopped at the limit of ${maxPages} pages`);
+
+      const primaryNext = findLinkedInNextButton(doc);
+      const rawStep: NextStep = primaryNext
+        ? { kind: "click", el: primaryNext }
+        : doc.querySelector('button[data-testid="pagination-controls-next-button-visible"], button.artdeco-pagination__button--next')
+          ? { kind: "none" }
+          : findNext(doc, curLiveUrl());
+      const next = resolveNextOrLimit(rawStep, pages, maxPages, true);
+      if (next.done) {
+        if (next.note) notes.push(next.note);
+        complete = next.complete;
         break;
       }
-
-      let nextBtn = findLinkedInNextButton(doc);
-      if (!nextBtn) {
-        const disabledPrimary = doc.querySelector('button[data-testid="pagination-controls-next-button-visible"], button.artdeco-pagination__button--next');
-        if (disabledPrimary) {
-          complete = true;
-          break;
-        }
-        const fallback = findNext(doc, liveUrl());
-        if (fallback.kind === "none") {
-          if (fallback.why) notes.push(fallback.why);
-          else complete = true;
-          break;
-        }
-        if (fallback.kind === "load") {
-          notes.push("LinkedIn next-page link navigates away and was not fetched");
-          break;
-        }
-        nextBtn = fallback.el;
+      if (next.step.kind === "load") {
+        notes.push("LinkedIn next-page link navigates away and was not fetched");
+        break;
       }
+      const nextBtn = next.step.el;
 
       if (budgetHit(true)) break;
       await deps.sleep(delay);
@@ -1520,7 +1561,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
         await deps.sleep(pagePollStep);
         if (options.signal?.aborted) break;
         if (budgetHit(false)) break;
-        const now = readScrape(deps.scrape(doc, liveUrl())).jobs;
+        const now = readScrape(deps.scrape(doc, curLiveUrl())).jobs;
         const nowKeys = now.map(j => jobKey(j.url)).filter(Boolean);
         const fp = nowKeys.join("|");
         const hasNew = nowKeys.length > 0 && fp !== beforeFp && nowKeys.some(k => !beforeSet.has(k));
@@ -1714,7 +1755,7 @@ export async function sendScrape(
 /** The crawl a page calls for: Workday's API on a Workday board, live-DOM crawl on LinkedIn, pagination anywhere else. */
 export async function crawlListing(doc: Document, pageUrl: string, deps: PageDeps, options: CrawlOptions = {}, http?: Http): Promise<CrawlReport> {
   const wd = parseWorkdayBoard(pageUrl);
-  if (wd) return crawlWorkday(wd, options, http);
+  if (wd) return crawlWorkday(wd, { doc, ...options }, http);
   if (isLinkedInHost(hostOfUrl(pageUrl))) return crawlLinkedIn(doc, pageUrl, deps, options);
   return crawlPages(doc, pageUrl, deps, options);
 }
