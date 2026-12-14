@@ -117,18 +117,18 @@ describe("Home tab states", () => {
     }
   });
 
-  test("all 10 section cards use h2 headings without nested buttons", () => {
+  test("all 11 section cards use h2 headings without nested buttons", () => {
     expect(html).toContain(".section-card-title h2 {");
     const h2Titles = [...html.matchAll(/<h2 class="section-card-title"[^>]*>[\s\S]*?<\/h2>/g)];
     const divTitles = [...html.matchAll(/<div class="section-card-title"[^>]*>([\s\S]*?)<\/div>/g)];
-    expect(h2Titles.length).toBe(5);
+    expect(h2Titles.length).toBe(6);
     expect(divTitles.length).toBe(5);
-    expect(h2Titles.length + divTitles.length).toBe(10);
+    expect(h2Titles.length + divTitles.length).toBe(11);
     for (const m of divTitles) {
       expect(m[1]).toMatch(/<h2\b[^>]*>[\s\S]*?<\/h2>/);
     }
     const allH2s = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/g)];
-    expect(allH2s.length).toBeGreaterThanOrEqual(10);
+    expect(allH2s.length).toBeGreaterThanOrEqual(11);
     for (const h2 of allH2s) {
       expect(h2[1]).not.toMatch(/<button\b/i);
     }
