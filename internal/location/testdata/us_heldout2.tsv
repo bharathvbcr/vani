@@ -16,6 +16,11 @@
 #          "Paris" and "Helsinki, Stockholm, Paris, Munich". A bare Paris,
 #          with no state or country, is not judged, alone or as an option of
 #          a list; "Paris, France" stays N. Other rows are as first labelled.)
+#          (Relabelled 2026-12-13, one row U -> M: "San Francisco, California;
+#          Remote; Seattle, Washington". Its standalone unscoped "Remote"
+#          segment is an independent option not bounded to the US, so
+#          exclude.locations ["United States"] keeps it unless "remote" is also
+#          excluded.)
 N	false	London, UK	heldout2	193
 U	false	San Francisco	heldout2	1588
 U	true	New York	heldout2	213
@@ -75,7 +80,7 @@ N	false	Toronto, Ontario, Canada	heldout2	126
 N	false	MARKHAM, Canada	heldout2	126
 U	false	San Jose, CA	heldout2	129
 U	true	San Jose Office (Zanker)	heldout2	10
-U	true	San Francisco, California; Remote; Seattle, Washington	heldout2	5
+M	true	San Francisco, California; Remote; Seattle, Washington	heldout2	5
 U	true	San Mateo	heldout2	70
 N	false	Melbourne	heldout2	73
 N	false	Bengaluru, Karnataka, India	heldout2	189

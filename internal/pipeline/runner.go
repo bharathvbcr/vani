@@ -546,6 +546,8 @@ type DropRule struct {
 // posting's location until its detail endpoint is fetched (mirrors
 // config.ListedLocationCaps so pipeline does not import config).
 type ListedLocationCaps struct {
+	// MissingCountry means the listing row omits country, deferring all
+	// location exclusions until detail arrives.
 	MissingCountry        bool
 	MayHaveExtraLocations bool
 	MayBeRemote           bool

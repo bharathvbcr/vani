@@ -445,15 +445,30 @@ func TestLooseNames(t *testing.T) {
 		"Senior Staff Software Engineer (Backend)": "senior staff software engineer backend",
 		"Senior Staff Software Engineer - Backend": "senior staff software engineer backend",
 		"Research Intern (Summer 2027)":            "research intern summer 2027",
+		"Sr. Software Engineer":                    "senior software engineer",
+		"Sr. SWE":                                  "senior software engineer",
+		"Jr. Eng Mgr":                              "junior engineer manager",
 	} {
 		if got := roleTitle(in); got != want {
 			t.Errorf("roleTitle(%q) = %q, want %q", in, got, want)
 		}
 	}
+	if roleTitle("Senior Software Engineer") != roleTitle("Sr. Software Engineer") {
+		t.Error("Sr. Software Engineer must canonicalize to Senior Software Engineer")
+	}
 	if roleTitle("Staff Engineer") == roleTitle("Senior Staff Engineer") || roleTitle("Architect (Federal)") == roleTitle("Architect (SLED)") {
 		t.Error("a different seniority or qualifier must be a different role")
 	}
 	loc := func(l string, remote bool) string { return looseLocation(posting.Posting{Location: l, Remote: remote}) }
+	if loc("United States - NY New York", false) != loc("New York, NY", false) {
+		t.Errorf("reversed US location %q != %q", loc("United States - NY New York", false), loc("New York, NY", false))
+	}
+	if loc("United States, Washington, Redmond", false) != loc("Redmond, WA", false) {
+		t.Errorf("reversed US comma location %q != %q", loc("United States, Washington, Redmond", false), loc("Redmond, WA", false))
+	}
+	if loc("United States - NY", false) == loc("New York, NY", false) || loc("United States", false) == loc("New York, NY", false) {
+		t.Error("state-only or country-only location must not equal city location")
+	}
 	// A remote role keeps its places: a remote posting in Texas is not one in Georgia,
 	// and a remote role in London is not the onsite one there.
 	if loc("Remote - Texas", false) == loc("Remote - Georgia", false) || loc("London, UK", true) == loc("Madrid, Spain", true) {

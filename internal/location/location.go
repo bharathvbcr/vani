@@ -57,6 +57,12 @@ type Location struct {
 	// RemoteScope is where remote work is allowed when the text says so ("US",
 	// "Canada", "Europe", "Anywhere", ...); empty when unstated or not remote.
 	RemoteScope string
+	// StandaloneRemote is true when the location text has a standalone remote
+	// segment naming neither a place nor a remote scope (such as "Remote" in
+	// "Denver, CO; Remote"). It is false when remote is only flagged by the
+	// board alongside a physical place or when the remote segment names a place
+	// or scope.
+	StandaloneRemote bool
 }
 
 // String renders the location for display: "El Paso, TX; Las Cruces, NM ·
@@ -135,6 +141,9 @@ func Parse(raw string, boardRemote bool) Location {
 			loc.Remote = loc.Remote || remote
 			p, ok, scope := parseSegment(seg, remote)
 			only = append(only, onlyScopes(seg)...)
+			if remote && !ok && scope == "" {
+				loc.StandaloneRemote = true
+			}
 			if remote || !ok || p.Area == "" && p.State == "" {
 				// A scope counts for remote work when the segment says remote, or
 				// when it names nothing but a country ("United States" on a role
@@ -421,10 +430,58 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 		return Place{Region: bounded(strings.Join(region, ", "))}, true, scope
 	}
 
-	// A US state: the last word of a lone part written as a code ("El Paso
-	// TX", "Washington DC"), or the last part ("El Paso, TX", "Austin, Texas").
+	// Leading US country scope: "United States - NY New York",
+	// "United States, Washington, Redmond", "US, CA, Santa Clara",
+	// "United States - New York, NY". Retained in leadRegion so non-state
+	// places ("United States - UnknownPlace") keep their country.
+	var leadRegion []string
+	for usOnly && len(parts) > 1 {
+		s, isScope := scopeOf(parts[0])
+		if !isScope || s != "US" {
+			break
+		}
+		scope = scopeOr(scope, s)
+		leadRegion = append(leadRegion, bounded(parts[0]))
+		parts = parts[1:]
+	}
+
+	// A US state: leading state when preceded by a US scope ("United States -
+	// NY New York", "United States, Washington, Redmond", "US, CA, Santa
+	// Clara"), hyphenated US-state-city ("US-NY-New York"), the last word of a
+	// lone part written as a code ("El Paso TX", "Washington DC"), or the last
+	// part ("El Paso, TX", "Austin, Texas").
 	if usOnly {
+		if len(leadRegion) > 0 {
+			if len(parts) == 1 {
+				if i := strings.IndexByte(parts[0], ' '); i == 2 && i+1 < len(parts[0]) {
+					if code, ok := stateOf(parts[0][:i]); ok {
+						if rest := strings.TrimSpace(parts[0][i+1:]); rest != "" {
+							if _, isSt := stateOf(rest); !isSt || NormArea(rest) == NormArea(stateNames[code]) {
+								return Place{Area: bounded(rest), State: code}, true, scopeOr(scope, "US")
+							}
+						}
+					}
+				}
+			} else if len(parts) == 2 {
+				if code, ok := stateOf(parts[0]); ok {
+					if _, isSt := stateOf(parts[1]); !isSt || NormArea(parts[1]) == NormArea(stateNames[code]) {
+						return Place{Area: bounded(parts[1]), State: code}, true, scopeOr(scope, "US")
+					}
+				}
+			}
+		}
 		if len(parts) == 1 {
+			if hp := strings.SplitN(parts[0], "-", 3); len(hp) == 3 {
+				if s, isScope := scopeOf(hp[0]); isScope && s == "US" {
+					if code, ok := stateOf(hp[1]); ok {
+						if city := strings.TrimSpace(hp[2]); city != "" && !strings.ContainsAny(city, "0123456789") {
+							if _, isSt := stateOf(city); !isSt || NormArea(city) == NormArea(stateNames[code]) {
+								return Place{Area: bounded(city), State: code}, true, scopeOr(scope, "US")
+							}
+						}
+					}
+				}
+			}
 			if i := strings.LastIndexByte(parts[0], ' '); i > 0 && (len(parts[0])-i-1 == 2 || strings.HasPrefix(parts[0][i+1:], "D.C")) {
 				if code, ok := stateOf(parts[0][i+1:]); ok {
 					if scope != "US" && isCountryCity(code, parts[0][i+1:], parts[0][:i]) {
@@ -437,9 +494,10 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 		if code, ok := stateOf(parts[len(parts)-1]); ok {
 			area := strings.Join(parts[:len(parts)-1], ", ")
 			// A country written like the state ("Tbilisi, Georgia", "Berlin, DE",
-			// "Munich, Bavaria, DE"), unless the location also says US
-			// ("Berlin, DE, USA"). The city is the first part.
-			if scope != "US" && len(parts) > 1 && isCountryCity(code, parts[len(parts)-1], parts[0]) {
+			// "Munich, Bavaria, DE", "Halifax, Nova Scotia, CA"), unless the
+			// location also says US ("Berlin, DE, USA", "Halifax, Nova Scotia,
+			// CA, USA"). The city is the first part.
+			if scope != "US" && len(parts) > 1 && isCollidingCountry(code, parts[len(parts)-1], parts[:len(parts)-1]) {
 				rest := append(slices.Clone(parts[1:]), region...)
 				return Place{Area: bounded(parts[0]), Region: bounded(strings.Join(rest, ", "))}, true, scope
 			}
@@ -453,6 +511,7 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 
 	// Elsewhere: the first part is the area and the rest is the region.
 	rest := append(slices.Clone(parts[1:]), region...)
+	rest = append(rest, leadRegion...)
 	return Place{Area: bounded(parts[0]), Region: bounded(strings.Join(rest, ", "))}, true, scope
 }
 
@@ -731,13 +790,57 @@ func set(names ...string) map[string]bool {
 	return m
 }
 
+// isTwoLetterCode reports whether written is a two-letter code (with an
+// optional trailing period), as opposed to a full state name.
+func isTwoLetterCode(written string) bool {
+	return len(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(written), "."))) == 2
+}
+
 // isCountryCity reports whether city, with the state written as written (a
 // name or a two-letter code), is a listed city of the country written that way.
 func isCountryCity(code, written, city string) bool {
-	if len(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(written), "."))) == 2 {
+	if isTwoLetterCode(written) {
 		return countryByCode[code][NormArea(city)]
 	}
 	return countryByName[code][NormArea(city)]
+}
+
+// isCountryRegion reports whether part names a foreign subdivision or Canadian
+// province belonging to canonical country c.
+func isCountryRegion(part, c string) bool {
+	if c == "" {
+		return false
+	}
+	t := strings.TrimSpace(part)
+	if c == "Canada" && canadaProvinces[strings.TrimSuffix(t, ".")] {
+		return true
+	}
+	return foreignRegions[NormArea(t)] == c
+}
+
+// isCollidingCountry reports whether a state code (written as written) is
+// disambiguated as its colliding country by the accompanying parts before it:
+// parts[0] is a listed city of that country, or written is a two-letter
+// colliding code and an intermediate part (parts[1:]) names a foreign region
+// or Canadian province of that country. A region name in parts[0] alone
+// ("Ontario, CA", "Victoria, TX") is never treated as foreign evidence.
+func isCollidingCountry(code, written string, parts []string) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	if isCountryCity(code, written, parts[0]) {
+		return true
+	}
+	c := collidingCountry[code]
+	if c == "" || !isTwoLetterCode(written) {
+		return false
+	}
+	for _, p := range parts[1:] {
+		if isCountryRegion(p, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // scopeOf reads a part as a remote scope or country from the short vocabulary.
