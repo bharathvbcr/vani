@@ -120,6 +120,17 @@ and work while a run holds the ledger.
   `identifying-words.txt` all free text is withheld. Host and company names are included. Review the file before sharing.
 - `vani track list|show`, `vani lca lookup`, `vani employer lookup`, `vani kbmatch status`
   and `vani semantic status` print smaller reports.
+- `vani data export --out PATH [--include-secrets] [--extension-export PATH] [--rkb-root DIR]`
+  exports the personal stores into a `0600` `.tar.gz` with `manifest.json` and SHA-256 checksums
+  (API keys stay excluded unless `--include-secrets` is passed). A file or archive over its size limit
+  fails the export; an rkb failure is a manifest warning. Ask the owner before running it, and never
+  open the archive into a prompt: it holds personal data.
+- `vani data wipe --scope all|bank|activity|jobs|letters|resumes|keychain [--dry-run] [--yes]`
+  previews or deletes those stores under their locks, only in directories that carry Vani's own files
+  (it refuses the home directory or any unmarked one). Run `--dry-run` first and have the owner confirm
+  before `--yes`. It exits non-zero when a Keychain item could not be removed, and
+  `VANI_NO_KEYCHAIN` makes the Keychain items "skipped", not removed. There is no rkb scope: career-repo
+  data is exported and wiped only by `rkb data export` and `rkb data wipe`.
 
 **Record what the owner did.** These write the state dir, never the ledger:
 
