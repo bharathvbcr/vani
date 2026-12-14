@@ -22,6 +22,7 @@ import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { draftStartError, type JobInfo } from "./draft";
 import { UNDRAFTED_NOTE, draftButton, draftEnabled, isDraftOffer } from "./suggest";
 import { formatJobDetails } from "./jobinfo";
+import { coverRow } from "./coverrow";
 import { resumeRow } from "./resumerow";
 import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
@@ -368,6 +369,105 @@ function updateMeter(c: Coverage): void {
   fillBtn.disabled = !formFound || !bankReady || working.has(fillBtn);
 }
 
+interface AnswerRowElements {
+  tr: HTMLTableRowElement;
+  keyCell: HTMLTableCellElement;
+  valCell: HTMLTableCellElement;
+  countCell: HTMLTableCellElement;
+  copyBtn: HTMLButtonElement;
+  editBtn: HTMLButtonElement;
+  delBtn: HTMLButtonElement;
+}
+
+const answerRowParts = new WeakMap<HTMLTableRowElement, AnswerRowElements>();
+
+function updateAnswerRow(parts: AnswerRowElements, a: Answer): void {
+  parts.tr.dataset.answerKey = a.key;
+
+  parts.keyCell.textContent = a.key;
+  parts.keyCell.title = a.labels.join("\n");
+  if (a.labels.length > 1) {
+    const badge = document.createElement("span");
+    badge.className = "badge badge-muted";
+    badge.style.marginLeft = "4px";
+    badge.textContent = `+${a.labels.length - 1}`;
+    badge.title = `${a.labels.length} matching wordings`;
+    parts.keyCell.append(badge);
+  }
+
+  parts.valCell.textContent = preview(a);
+  if (a.review) {
+    parts.valCell.className = "review";
+    const chip = document.createElement("span");
+    chip.className = "badge badge-rev";
+    chip.style.marginLeft = "6px";
+    chip.textContent = "Review";
+    parts.valCell.append(chip);
+  } else {
+    parts.valCell.className = "";
+  }
+
+  parts.countCell.textContent = `${a.fills}`;
+  parts.countCell.title = `${a.uses} times used on page, ${a.fills} times submitted`;
+
+  parts.copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(a.value.join(", "));
+      flashCopied(parts.copyBtn, "✓ Copied");
+      toast("Copied to clipboard!");
+    } catch {
+      toast("Could not copy to clipboard.");
+    }
+  };
+
+  parts.editBtn.dataset.editKey = a.key;
+  parts.editBtn.onclick = () => openEditModal(a);
+
+  parts.delBtn.title = `Forget "${a.key}"`;
+  parts.delBtn.disabled = deletingKeys.has(a.key);
+  parts.delBtn.onclick = async () => {
+    if (!bankReady || parts.delBtn.disabled || deletingKeys.has(a.key)) return;
+    const ok = await openConfirmModal({
+      title: "Forget Saved Answer?",
+      message: `Forget "${a.key}"? Future forms will leave this question blank until you answer it again.`,
+      confirmLabel: "Forget Answer",
+      destructive: true,
+      trigger: parts.delBtn,
+    });
+    if (!ok) return;
+    await runDeleteAnswer(a.key, parts.delBtn);
+  };
+}
+
+function createAnswerRow(a: Answer): AnswerRowElements {
+  const tr = document.createElement("tr");
+  const keyCell = document.createElement("td");
+  const valCell = document.createElement("td");
+  const countCell = document.createElement("td");
+  const act = document.createElement("td");
+
+  const copyBtn = document.createElement("button");
+  copyBtn.className = "sm";
+  copyBtn.textContent = "Copy";
+  copyBtn.title = "Copy answer value to clipboard";
+
+  const editBtn = document.createElement("button");
+  editBtn.className = "sm";
+  editBtn.textContent = "Edit";
+
+  const delBtn = document.createElement("button");
+  delBtn.className = "sm danger";
+  delBtn.textContent = "Del";
+
+  act.append(copyBtn, editBtn, delBtn);
+  tr.append(keyCell, valCell, countCell, act);
+
+  const parts: AnswerRowElements = { tr, keyCell, valCell, countCell, copyBtn, editBtn, delBtn };
+  answerRowParts.set(tr, parts);
+  updateAnswerRow(parts, a);
+  return parts;
+}
+
 function render(): void {
   if (!current) return;
   const q = ($("#filter") as HTMLInputElement).value.toLowerCase();
@@ -388,82 +488,59 @@ function render(): void {
   }
 
   const tbody = $("#answers");
-  tbody.textContent = "";
   const emptyEl = $("#empty-answers");
   if (emptyEl) emptyEl.hidden = rows.length > 0;
 
-  for (const a of rows) {
-    const tr = document.createElement("tr");
-    const k = document.createElement("td");
-    k.textContent = a.key;
-    k.title = a.labels.join("\n");
-    if (a.labels.length > 1) {
-      const badge = document.createElement("span");
-      badge.className = "badge badge-muted";
-      badge.style.marginLeft = "4px";
-      badge.textContent = `+${a.labels.length - 1}`;
-      badge.title = `${a.labels.length} matching wordings`;
-      k.append(badge);
-    }
+  const activeBefore = document.activeElement as HTMLElement | null;
+  const wantedKeys = new Set(rows.map(a => a.key));
+  const existing = new Map<string, HTMLTableRowElement>();
+  let survivingFocused: HTMLElement | null = null;
 
-    const v = document.createElement("td");
-    const valText = preview(a);
-    v.textContent = valText;
-    if (a.review) {
-      v.className = "review";
-      const chip = document.createElement("span");
-      chip.className = "badge badge-rev";
-      chip.style.marginLeft = "6px";
-      chip.textContent = "Review";
-      v.append(chip);
-    }
-
-    const n = document.createElement("td");
-    n.textContent = `${a.fills}`;
-    n.title = `${a.uses} times used on page, ${a.fills} times submitted`;
-
-    const act = document.createElement("td");
-    const copy = document.createElement("button");
-    copy.className = "sm";
-    copy.textContent = "Copy";
-    copy.title = "Copy answer value to clipboard";
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(a.value.join(", "));
-        flashCopied(copy, "✓ Copied");
-        toast("Copied to clipboard!");
-      } catch {
-        toast("Could not copy to clipboard.");
+  for (const child of Array.from(tbody.children)) {
+    const tr = child as HTMLTableRowElement;
+    const key = tr.dataset.answerKey;
+    if (key !== undefined && wantedKeys.has(key) && !existing.has(key)) {
+      existing.set(key, tr);
+      if (activeBefore) {
+        const parts = answerRowParts.get(tr);
+        if (
+          activeBefore === parts?.editBtn ||
+          activeBefore === parts?.delBtn ||
+          activeBefore === parts?.copyBtn ||
+          tr.contains(activeBefore)
+        ) {
+          survivingFocused = activeBefore;
+        }
       }
-    };
+    } else {
+      tr.remove();
+    }
+  }
 
-    const edit = document.createElement("button");
-    edit.className = "sm";
-    edit.textContent = "Edit";
-    edit.dataset.editKey = a.key;
-    edit.onclick = () => openEditModal(a);
+  let cursor: Element | null = tbody.firstElementChild;
+  for (const a of rows) {
+    let tr = existing.get(a.key);
+    let parts = tr ? answerRowParts.get(tr) : undefined;
+    if (!tr || !parts) {
+      parts = createAnswerRow(a);
+      tr = parts.tr;
+    } else {
+      updateAnswerRow(parts, a);
+    }
+    if (tr === cursor) {
+      cursor = cursor.nextElementSibling;
+    } else {
+      tbody.insertBefore(tr, cursor);
+    }
+  }
 
-    const del = document.createElement("button");
-    del.className = "sm danger";
-    del.textContent = "Del";
-    del.title = `Forget "${a.key}"`;
-    del.disabled = deletingKeys.has(a.key);
-    del.onclick = async () => {
-      if (!bankReady || del.disabled || deletingKeys.has(a.key)) return;
-      const ok = await openConfirmModal({
-        title: "Forget Saved Answer?",
-        message: `Forget "${a.key}"? Future forms will leave this question blank until you answer it again.`,
-        confirmLabel: "Forget Answer",
-        destructive: true,
-        trigger: del,
-      });
-      if (!ok) return;
-      await runDeleteAnswer(a.key, del);
-    };
-
-    act.append(copy, edit, del);
-    tr.append(k, v, n, act);
-    tbody.append(tr);
+  if (
+    survivingFocused &&
+    document.activeElement !== survivingFocused &&
+    survivingFocused.isConnected &&
+    !(survivingFocused as HTMLButtonElement).disabled
+  ) {
+    survivingFocused.focus();
   }
 
   $("#count").textContent = `${Object.keys(current.answers).length} saved answers`;
@@ -484,30 +561,88 @@ function render(): void {
 
 const deletingKeys = new Set<string>();
 
+function neighborAnswerKey(tbody: HTMLElement, key: string): string | null {
+  const rows = Array.from(tbody.children) as HTMLTableRowElement[];
+  const idx = rows.findIndex(r => r.dataset.answerKey === key);
+  if (idx === -1) return null;
+  const next = rows[idx + 1]?.dataset.answerKey;
+  if (next !== undefined) return next;
+  const prev = rows[idx - 1]?.dataset.answerKey;
+  return prev !== undefined ? prev : null;
+}
+
+function focusAfterDelete(neighborKey: string | null): void {
+  const tbody = $("#answers");
+  if (tbody && neighborKey !== null) {
+    for (const child of Array.from(tbody.children) as HTMLTableRowElement[]) {
+      if (child.dataset.answerKey === neighborKey) {
+        const parts = answerRowParts.get(child);
+        if (parts && !parts.delBtn.disabled && parts.delBtn.isConnected) {
+          parts.delBtn.focus();
+          return;
+        }
+      }
+    }
+  }
+  if (tbody && tbody.firstElementChild) {
+    const parts = answerRowParts.get(tbody.firstElementChild as HTMLTableRowElement);
+    if (parts && !parts.delBtn.disabled && parts.delBtn.isConnected) {
+      parts.delBtn.focus();
+      return;
+    }
+  }
+  const addBtn = $("#add-btn") as HTMLButtonElement | null;
+  if (addBtn && !addBtn.disabled && addBtn.isConnected) {
+    addBtn.focus();
+    return;
+  }
+  const filterInput = $("#filter") as HTMLInputElement | null;
+  if (filterInput && !filterInput.disabled && filterInput.isConnected) {
+    filterInput.focus();
+  }
+}
+
 async function runDeleteAnswer(key: string, triggerBtn?: HTMLButtonElement | null): Promise<void> {
   if (!bankReady || deletingKeys.has(key)) return;
   deletingKeys.add(key);
   const retryBtn = $("#answers-error-retry") as HTMLButtonElement | null;
   if (triggerBtn) triggerBtn.disabled = true;
   if (retryBtn) retryBtn.disabled = true;
+  let deleted = false;
+  let failed = false;
+  let neighborKey: string | null = null;
   try {
     const res = await bgMutate(
       { type: "deleteAnswer", key },
       `Could not delete "${key}". Try again.`,
     );
     if (!res.ok) {
+      failed = true;
       showBannerError("#answers-error", res.error, () => {
         void runDeleteAnswer(key, $("#answers-error-retry") as HTMLButtonElement | null);
       });
-      return;
+    } else {
+      const tbody = $("#answers");
+      neighborKey = tbody ? neighborAnswerKey(tbody, key) : null;
+      clearBannerError("#answers-error");
+      toast("Answer deleted.");
+      await refresh({ reloadContacts: false });
+      deleted = true;
     }
-    clearBannerError("#answers-error");
-    toast("Answer deleted.");
-    await refresh({ reloadContacts: false });
   } finally {
     deletingKeys.delete(key);
     if (triggerBtn) triggerBtn.disabled = false;
     if (retryBtn) retryBtn.disabled = false;
+  }
+  if (failed) {
+    const retryTarget = $("#answers-error-retry") as HTMLButtonElement | null;
+    if (retryTarget && !retryTarget.hidden && !retryTarget.disabled && retryTarget.isConnected) {
+      retryTarget.focus();
+    } else if (triggerBtn && !triggerBtn.disabled && triggerBtn.isConnected) {
+      triggerBtn.focus();
+    }
+  } else if (deleted) {
+    focusAfterDelete(neighborKey);
   }
 }
 
@@ -2244,6 +2379,15 @@ async function rescanTab(notify = false): Promise<void> {
         const path = buildPickerPath({ mode: "resume", url: target.url, tabId: target.tabId, title: activeJob?.title });
         await chrome.tabs.create({ url: chrome.runtime.getURL(path) });
       },
+    });
+    void coverRow(tab?.url, {
+      row: $("#cover"), name: $("#cover-name"), status: $("#cover-status"),
+      view: $("#cover-view") as HTMLButtonElement,
+    }, bg, async () => {
+      const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
+      return { url: t?.url, tabId: t?.id };
+    }, {
+      isCurrent: () => !closed && seq === rescanSeq,
     });
     // The popup is already drawn: the bank read (up to the store's own 5 s per native call, store.ts CALL_TIMEOUT_MS) runs
     // beside the page scan, and what needs the bank says so until it lands. A rejected read is held and thrown below,
