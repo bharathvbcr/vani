@@ -1,8 +1,9 @@
 # What an outside user gets from a fresh clone: scripts/bootstrap.sh fetches the pinned public siblings
 # (scripts/deps.lock), builds vani and rkb and checks the default config; then vet and the Go gate
 # (root module, plus the nested decide and rkb modules, including the rkb sample knowledge base and the
-# Vani <-> rkb contract test). Go only: the Swift app and the browser extension need the owner's signing
-# identity and stay on scripts/test.sh locally. It calls no model and holds no secret.
+# Vani <-> rkb contract test). Go only: unsigned macOS Swift tests run in .github/workflows/macos-swift-ci.yml
+# (and locally via scripts/test.sh --suite swift), and the browser extension runs in
+# .github/workflows/extension-ci.yml; signed app packaging and --ui tests stay local. It calls no model and holds no secret.
 name: fresh-install
 
 on:
