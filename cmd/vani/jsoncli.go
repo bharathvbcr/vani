@@ -61,7 +61,9 @@ type jsonLeaf struct {
 var jsonLeaves = []jsonLeaf{
 	{"version", jsonFlag, ""},
 	{"init", jsonFlag, ""},
+	{"onboard", jsonFlag, ""},
 	{"config check", jsonFlag, ""},
+	{"config target-summary", jsonAlways, ""},
 	{"config motivation", jsonAlways, ""},
 	{"config exclude", jsonAlways, ""},
 	{"config models", jsonAlways, ""},

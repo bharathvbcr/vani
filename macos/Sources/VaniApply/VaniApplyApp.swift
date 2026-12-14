@@ -164,6 +164,9 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .feedbackHost(feedback)
+        .sheet(isPresented: $model.showOnboardingWizard) {
+            OnboardingWizardSheet()
+        }
     }
 }
 

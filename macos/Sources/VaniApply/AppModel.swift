@@ -79,6 +79,16 @@ final class AppModel {
     /// The sidebar's selection: Home at launch; a notification click sets it to
     /// Jobs.
     var pane: Pane? = .home
+    /// Guided first-run setup sheet (OnboardingWizardSheet): dismissible and resumable.
+    var showOnboardingWizard = false
+    var onboardingStep: Int = UserDefaults.standard.integer(forKey: "onboarding.wizardStep") {
+        didSet { UserDefaults.standard.set(onboardingStep, forKey: "onboarding.wizardStep") }
+    }
+
+    func openOnboardingWizard(step: Int? = nil) {
+        if let step { onboardingStep = step }
+        showOnboardingWizard = true
+    }
 
     private(set) var safariEnabled: Bool?
     private(set) var safariStateError: String?
@@ -152,6 +162,9 @@ final class AppModel {
     /// It reads no key: listing and marking spend nothing. Its views go to the app's one
     /// resident `vani jobs serve` (JobsServeClient), which falls back to the command.
     var jobsClient: JobsClient { draftSettings.jobsClient(vaniBinary: vaniBinary, resident: true) }
+
+    /// `vani config target-summary`, used by OnboardingWizardSheet.
+    var targetSummaryClient: TargetSummaryClient { draftSettings.targetSummaryClient(vaniBinary: vaniBinary) }
 
     /// `vani audit` for the Audit tab: the weekly blind draw and its answers. It reads no key.
     var auditClient: AuditClient { AuditClient(jobs: jobsClient) }

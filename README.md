@@ -106,9 +106,9 @@ Set up Vani (https://github.com/bharathvbcr/vani) on this machine for me.
    identifying-words file myself: one term per line (my name, email, handles and the like), at
    <state dir>/tracks/identifying-words.txt. Tell me that path and format, but do not ask me to
    type those terms into the chat and do not open the file. While target_summary is set and that
-   file is missing or empty, every run (--list-only included) refuses. `config check` does not
-   test this, so confirm with `VANI_NO_KEYCHAIN=1 build/vani status` and another
-   `VANI_NO_KEYCHAIN=1 build/vani run-once --list-only`.
+   file is missing or empty, `config check` and every run that builds a model prompt refuse (a
+   `run-once --list-only` makes no model call and still runs). Confirm with
+   `VANI_NO_KEYCHAIN=1 build/vani config check` and `VANI_NO_KEYCHAIN=1 build/vani status`.
 7. Put VANI_NO_KEYCHAIN=1 in front of every `build/vani` command you run. Besides the edits above
    (init, watchlist add, the config fields I agree to), run only reads, dry runs and --list-only
    runs: status, config check, watchlist list, jobs list, prefilter, kb sync --dry-run,
@@ -137,7 +137,7 @@ build/vani run-once --advance 25      # a small first triage; spends from decide
 ```
 
 > [!TIP]
-> New to Vani? Start with **[docs/ONBOARDING.md](docs/ONBOARDING.md)** (minimal portable setup & optional layers). For the full setup (manual `go.work`, Keychain, `-tags tessl`, all 30 board flags, `exclude`, `launchd`), follow **[docs/SETUP.md](docs/SETUP.md)**.
+> New to Vani? Start with `build/vani onboard` or **[docs/ONBOARDING.md](docs/ONBOARDING.md)** (minimal portable setup & optional layers). For the full setup (manual `go.work`, Keychain, `-tags tessl`, all 30 board flags, `exclude`, `launchd`), follow **[docs/SETUP.md](docs/SETUP.md)**.
 
 ## Core CLI commands
 
@@ -145,7 +145,7 @@ Run `vani --help` for full usage or `vani --json help` for the structured automa
 
 | Group | Common Commands | Purpose |
 |---|---|---|
-| **Setup & Config** | `init`, `config check`, `config exclude`, `config motivation` | Initialize/validate config, exclusions, motivation notes |
+| **Setup & Config** | `onboard`, `init`, `config check`, `config exclude`, `config motivation`, `config target-summary` | Guided first-run setup, initialize/validate config, exclusions, motivation notes, target summary |
 | **Watchlist** | `watchlist list \| add \| remove \| discover`, `logos refresh` | Manage 30 board types, discover boards via freehire.me, manage tombstones |
 | **Pipeline** | `run-once`, `run-request`, `daemon`, `digest`, `status`, `runs list\|show\|failures` | Execute scheduled/scoped runs, write digests, inspect failures & spend |
 | **Jobs & Resumes** | `jobs list\|shortlist\|show\|stats\|folders\|gaps\|export\|mark\|note\|retriage\|resume\|cover` | Browse ranked roles, track interview stages, tailor resumes/letters, export `.xlsx` |
