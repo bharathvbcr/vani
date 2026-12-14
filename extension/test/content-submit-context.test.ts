@@ -68,6 +68,8 @@ beforeAll(async () => {
         if (msg.type === "contacts") return Promise.resolve({ found: false });
         if (msg.type === "jobStart") return Promise.resolve({ error: "down" });
         if (msg.type === "draft") return Promise.resolve({ ok: true, text: "Excited to build Go systems at Acme." });
+        // The background injects the on-demand crawler.js (#454); here its entry module registers the same bridge.
+        if (msg.type === "bootCrawler") return import("../src/crawler-entry").then(() => ({ ok: true }));
         return Promise.resolve({ ok: true });
       },
     },
@@ -373,6 +375,8 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
         const scrapeBtn = page.made.find(e => e.localName === "button" && e.textContent === "Scrape");
         expect(scrapeBtn).toBeDefined();
         for (const fn of scrapeBtn.listeners?.click ?? []) fn({});
+        // The drawer is built once crawler.js has loaded (bootCrawler), not synchronously in the click.
+        await settle();
         const scrapedCheckbox = page.made.find(e => e.localName === "input" && e.type === "checkbox");
         expect(scrapedCheckbox).toBeDefined();
 
