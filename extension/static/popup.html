@@ -380,7 +380,7 @@
   #tab-page > #status { order: 0; }
   #tab-page > #applied { order: 1; }
   #tab-page > #portal-card { order: 2; }
-  #tab-page > #home-empty-card, #tab-page > #form-view, #tab-page > #resume { order: 3; }
+  #tab-page > #home-empty-card, #tab-page > #form-view, #tab-page > #resume, #tab-page > #cover { order: 3; }
   #tab-page > #missed-card { order: 4; }
   #tab-page > #job-area { order: 5; }
   #tab-page > #form-extra { order: 6; }
@@ -389,9 +389,10 @@
      An idle page is hidden: any https URL has a posting key, so the card would say "none chosen" on every page.
      A site that is switched off, or a scan that failed, still shows the card: View, Choose and Remove manage
      the saved file and do not fill the form. */
-  #tab-page[data-view="job"] > #resume { order: 2; }
-  #tab-page:is([data-view="disabled"], [data-view="error"]) > #resume { order: 2; }
-  #tab-page[data-view="idle"] > #resume { display: none; }
+  #tab-page[data-view="job"] > #resume, #tab-page[data-view="job"] > #cover { order: 2; }
+  #tab-page:is([data-view="disabled"], [data-view="error"]) > #resume,
+  #tab-page:is([data-view="disabled"], [data-view="error"]) > #cover { order: 2; }
+  #tab-page[data-view="idle"] > #resume, #tab-page[data-view="idle"] > #cover { display: none; }
 
   .card {
     background: var(--surface-card);
@@ -1527,6 +1528,20 @@
       <div class="resume-file-info">
         <span id="resume-name">none chosen; Fill leaves the resume box empty</span>
         <p id="resume-status" class="resume-status" hidden></p>
+      </div>
+    </div>
+
+    <!-- The cover letter chosen in Vani Apply for this job's page -->
+    <div id="cover" class="card" hidden title="The cover letter Fill attaches to this job's cover letter field. Choose one in Vani Apply.">
+      <div class="card-head">
+        <h2 class="card-title">Cover letter</h2>
+        <div class="card-actions">
+          <button type="button" id="cover-view" class="sm primary" hidden title="Open this job's cover letter PDF in Preview">View</button>
+        </div>
+      </div>
+      <div class="resume-file-info">
+        <span id="cover-name">none chosen; Fill leaves cover letter fields empty</span>
+        <p id="cover-status" class="resume-status" hidden></p>
       </div>
     </div>
 
