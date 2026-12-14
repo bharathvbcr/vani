@@ -54,6 +54,7 @@ func fetchRobots(
 	resp, err := fetchSameHost(
 		ctx,
 		d,
+		nil,
 		robotsURL,
 		domain,
 		"text/plain; charset=utf-8, */*;q=0.1",
