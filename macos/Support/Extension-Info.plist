@@ -23,7 +23,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSHumanReadableDescription</key>
-	<string>Remembers your job-application answers and fills the next form. Never submits.</string>
+	<string>Remembers your job-application answers and fills forms locally. Submits only when you explicitly opt in; optional cloud AI features run only on demand.</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

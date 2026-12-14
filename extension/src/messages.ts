@@ -148,7 +148,15 @@ export type ExtensionToBackground =
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
   /** Explicit Submit this page from the popup, coordinated by the background across redirects. */
-  | { type: "submitPage"; armed: true; tabId?: number };
+  | { type: "submitPage"; armed: true; tabId?: number }
+  /** Browser-only AES-GCM vault status and lifecycle controls (extension popup only). */
+  | { type: "vaultStatus" }
+  | { type: "vaultEnable"; passphrase: string }
+  | { type: "vaultUnlock"; passphrase: string }
+  | { type: "vaultLock" }
+  | { type: "vaultDisable"; passphrase: string }
+  | { type: "vaultKeepOsDisk" }
+  | { type: "vaultReset" };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -285,6 +293,13 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   submitConfirm: m => optAttemptId(m.attemptId),
   submitUnconfirmed: m => optAttemptId(m.attemptId),
   submitClear: m => optBool(m.abort) && optAttemptId(m.attemptId),
+  vaultStatus: () => true,
+  vaultEnable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  vaultUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  vaultLock: () => true,
+  vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  vaultKeepOsDisk: () => true,
+  vaultReset: () => true,
 };
 
 /**
@@ -444,6 +459,13 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,
   submitClear: PAGE,
+  vaultStatus: POPUP,
+  vaultEnable: POPUP,
+  vaultUnlock: POPUP,
+  vaultLock: POPUP,
+  vaultDisable: POPUP,
+  vaultKeepOsDisk: POPUP,
+  vaultReset: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };

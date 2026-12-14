@@ -1592,12 +1592,12 @@
 
       <div id="coverage" class="card" hidden>
         <h2 class="card-title">Detected questions</h2>
-        <p id="coverage-note">Fields on this page with no saved answer. Draft and Regenerate send the question and the posting only, never what you typed. Dashed amber outline means review it before you submit. Vani never submits for you.</p>
+        <p id="coverage-note">Fields on this page with no saved answer. Draft and Regenerate send the question and the posting only, never what you typed. Dashed amber outline means review it before you submit. Fill does not submit; Vani submits a page only when you enable "Allow submit on this page" and click "Submit this page".</p>
         <ul id="unknown" class="item-list"></ul>
       </div>
 
       <p class="security-note">
-        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-lock"/></svg>Vani never submits for you. Solid green outline = match, dashed amber outline = review.
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-lock"/></svg>Submits only if you enable "Allow submit on this page" and click "Submit this page". Solid green outline = match, dashed amber outline = review.
       </p>
     </section>
   </section>
@@ -1815,6 +1815,49 @@
         <div class="quota-bar-track">
           <div id="quota-fill" class="quota-bar-fill"></div>
         </div>
+      </div>
+    </div>
+
+    <div class="section-card" id="vault-card" hidden>
+      <div class="row-between" style="margin-bottom: 6px;">
+        <h2 class="section-card-title" style="margin-bottom: 0;">Browser vault encryption</h2>
+        <span id="vault-status-badge" class="badge">Checking…</span>
+      </div>
+      <div id="vault-desc" class="setting-desc" style="margin-bottom: 8px;">
+        Optional: encrypt the answers kept in this browser with a passphrase (AES-256-GCM, key derived with PBKDF2). The unlocked key is kept only until the browser quits. A forgotten passphrase cannot be recovered.
+      </div>
+      <div id="vault-legacy-banner" hidden style="padding: 8px; border-radius: 6px; border: 1px solid var(--border); margin-bottom: 8px;">
+        <div class="setting-desc" style="margin-bottom: 6px;">
+          Answers in this browser are stored unencrypted (protected by your disk encryption). Encrypt them with a passphrase, or keep disk protection.
+        </div>
+        <div class="row">
+          <button type="button" id="vault-keep-os-disk" class="sm">Keep disk protection</button>
+        </div>
+      </div>
+      <div id="vault-passphrase-row" hidden style="margin-bottom: 8px;">
+        <label for="vault-passphrase" class="setting-title" style="display: block; margin-bottom: 4px;">Vault passphrase</label>
+        <input type="password" id="vault-passphrase" autocomplete="off" placeholder="At least 8 characters" style="width: 100%; box-sizing: border-box;">
+      </div>
+      <div id="vault-actions" class="row" style="flex-wrap: wrap; gap: 6px;">
+        <button type="button" id="vault-enable" class="sm" hidden>Encrypt answers</button>
+        <button type="button" id="vault-unlock" class="sm" hidden>Unlock</button>
+        <button type="button" id="vault-lock" class="sm" hidden>Lock</button>
+        <button type="button" id="vault-disable" class="sm" hidden>Turn off encryption</button>
+        <button type="button" id="vault-reset" class="sm" hidden>Forgot passphrase: reset</button>
+      </div>
+      <div id="vault-error" class="inline-error" role="alert" hidden>
+        <span id="vault-error-text" class="inline-error-text"></span>
+      </div>
+    </div>
+
+    <div class="section-card">
+      <h2 class="section-card-title">Privacy &amp; Legal</h2>
+      <div class="setting-row" style="border-bottom: none;">
+        <div class="setting-info">
+          <div class="setting-title">Privacy Policy</div>
+          <div class="setting-desc">Answers stay on your device (browser storage, optionally encrypted, or the Vani Apply app's <code>bank.json</code>). Optional AI features run only when you ask. Disclosure version <code>2026-12-14.1</code>.</div>
+        </div>
+        <a id="privacy-policy-link" href="https://github.com/bharathvbcr/vani/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer" class="sm" style="white-space: nowrap; text-decoration: none;">Privacy Policy <span aria-hidden="true">↗</span></a>
       </div>
     </div>
 

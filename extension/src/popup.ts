@@ -28,6 +28,7 @@ import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
+import type { VaultStatus } from "./store";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
@@ -2706,6 +2707,88 @@ $("#import-btn").onclick = () => {
   void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
 
+// --- Browser vault encryption (browser-only installs) -------------------------------------
+// The card shows only when answers live in this browser: the Mac app's bank is its own file.
+
+function setVaultError(msg: string | FriendlyError | null): void {
+  const box = $("#vault-error");
+  const text = $("#vault-error-text");
+  if (!box || !text) return;
+  box.hidden = !msg;
+  text.textContent = !msg ? "" : typeof msg === "string" ? msg : msg.line;
+  box.title = msg && typeof msg !== "string" ? msg.detail : "";
+}
+
+function renderVault(vault: VaultStatus): void {
+  const card = $("#vault-card");
+  if (!card) return;
+  const browser = vault.mode === "browser";
+  card.hidden = !browser;
+  if (!browser) return;
+  $("#vault-status-badge").textContent = !vault.encrypted ? "Not encrypted" : vault.locked ? "Locked" : "Unlocked";
+  $("#vault-legacy-banner").hidden = !(vault.legacyPlaintext && !vault.encrypted && !vault.osDiskAcknowledged);
+  $("#vault-passphrase-row").hidden = vault.encrypted && !vault.locked;
+  $("#vault-enable").hidden = vault.encrypted;
+  $("#vault-unlock").hidden = !vault.encrypted || !vault.locked;
+  $("#vault-lock").hidden = !vault.encrypted || vault.locked;
+  // Turning encryption off needs the passphrase, so it is offered while locked too; reset only while locked.
+  $("#vault-disable").hidden = !vault.encrypted;
+  $("#vault-reset").hidden = !vault.encrypted || !vault.locked;
+}
+
+async function refreshVault(): Promise<void> {
+  try {
+    const r = await bg<{ vault?: VaultStatus }>({ type: "vaultStatus" });
+    if (r?.vault) renderVault(r.vault);
+  } catch (e) {
+    setVaultError(`Could not read the vault state: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function wireVaultControls(): void {
+  const pass = $("#vault-passphrase") as HTMLInputElement | null;
+  if (!pass) return;
+  const take = (): string => { const v = pass.value; pass.value = ""; return v; };
+  const run = async (msg: ExtensionToBackground, fallback: string, done: string): Promise<void> => {
+    setVaultError(null);
+    const res = await bgMutate<{ vault?: VaultStatus }>(msg, fallback);
+    if (!res.ok) { setVaultError(res.error); await refreshVault(); return; }
+    if (res.data?.vault) renderVault(res.data.vault);
+    toast(done);
+    await refresh({ reloadContacts: false });
+  };
+  $("#vault-enable").onclick = () => {
+    const passphrase = take();
+    if (passphrase.length < 8) { setVaultError("The passphrase needs at least 8 characters."); return; }
+    void run({ type: "vaultEnable", passphrase }, "Could not encrypt the answers.", "Answers in this browser are encrypted.");
+  };
+  $("#vault-unlock").onclick = () => {
+    const passphrase = take();
+    if (!passphrase) { setVaultError("Enter your vault passphrase."); return; }
+    void run({ type: "vaultUnlock", passphrase }, "Wrong passphrase.", "Unlocked until the browser quits.");
+  };
+  $("#vault-lock").onclick = () => { void run({ type: "vaultLock" }, "Could not lock the vault.", "Vault locked."); };
+  $("#vault-disable").onclick = () => {
+    const passphrase = take();
+    if (!passphrase) { setVaultError("Enter your current passphrase to turn encryption off."); return; }
+    void run({ type: "vaultDisable", passphrase }, "Could not turn encryption off.", "Encryption is off; answers are kept.");
+  };
+  $("#vault-keep-os-disk").onclick = () => { void run({ type: "vaultKeepOsDisk" }, "Could not save the choice.", "Keeping disk protection."); };
+  const reset = $("#vault-reset") as HTMLButtonElement;
+  reset.onclick = async () => {
+    const ok = await openConfirmModal({
+      title: "Reset the encrypted vault?",
+      message: "There is no way to recover a forgotten passphrase. Reset deletes the encrypted answers in this browser; you can then import a JSON backup or save answers again.",
+      confirmLabel: "Delete encrypted answers",
+      destructive: true,
+      trigger: reset,
+    });
+    if (ok) await run({ type: "vaultReset" }, "Could not reset the vault.", "Encrypted answers deleted.");
+  };
+}
+
 buildBasics();
+wireVaultControls();
 syncBankControls();
 void init();
+void refreshVault();
