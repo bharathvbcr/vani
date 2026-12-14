@@ -9,8 +9,8 @@
 // "careers-lmi"), validated by srcutil.CheckTenant so requests never leave
 // {token}.icims.com.
 //
-// robots.txt is checked via page.RobotsAllowsPaths for /sitemap.xml and /jobs/
-// before any listing or detail request; unreadable robots.txt, Crawl-delay > 10s,
+// robots.txt is checked via page.ReadRobotsPolicy for /sitemap.xml, /jobs/,
+// and any child sitemaps before fetching; unreadable robots.txt, Crawl-delay > 10s,
 // or disallowed paths fail the board closed.
 //
 // The sitemap is a standard <urlset> (or bounded <sitemapindex> of up to
@@ -151,17 +151,17 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := pace.Wait(ctx); err != nil {
 		return nil, err
 	}
-	paths := []string{"/sitemap.xml", "/jobs/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	policy, err := page.ReadRobotsPolicy(ctx, s.d, host)
 	if err != nil {
 		return nil, fmt.Errorf("icims %q: %w", b.Token, err)
 	}
-	for i, p := range paths {
-		if !allowed[i] {
+	for _, p := range []string{"/sitemap.xml", "/jobs/"} {
+		if !policy.Allows(p) {
 			return nil, fmt.Errorf("icims %q: robots.txt of %s disallows %s", b.Token, host, p)
 		}
 	}
-	rows, err := s.fetchSitemap(ctx, pace, host)
+	pace.Every = policy.PaceInterval(paceEvery)
+	rows, err := s.fetchSitemap(ctx, pace, host, policy)
 	if err != nil {
 		return nil, fmt.Errorf("icims %q: %w", b.Token, err)
 	}
@@ -179,7 +179,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return out, nil
 }
 
-func (s *source) fetchSitemap(ctx context.Context, pace *srcutil.Pacer, host string) ([]row, error) {
+func (s *source) fetchSitemap(ctx context.Context, pace *srcutil.Pacer, host string, policy page.RobotsPolicy) ([]row, error) {
 	if err := pace.Wait(ctx); err != nil {
 		return nil, err
 	}
@@ -202,6 +202,19 @@ func (s *source) fetchSitemap(ctx context.Context, pace *srcutil.Pacer, host str
 	}
 	if len(childSitemaps) > maxSitemaps {
 		return nil, fmt.Errorf("%w: sitemapindex lists %d child sitemaps, over the %d limit", ErrShape, len(childSitemaps), maxSitemaps)
+	}
+	for _, sm := range childSitemaps {
+		u, err := url.Parse(sm)
+		if err != nil {
+			return nil, fmt.Errorf("%w: child sitemap %q is not a URL", ErrShape, trunc(sm))
+		}
+		childPath := u.EscapedPath()
+		if childPath == "" {
+			childPath = "/"
+		}
+		if !policy.Allows(childPath) {
+			return nil, fmt.Errorf("robots.txt of %s disallows %s", host, childPath)
+		}
 	}
 	seen := map[string]bool{}
 	var all []row

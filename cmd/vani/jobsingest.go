@@ -332,6 +332,8 @@ func pageRefusal(b sources.Board) string {
 	defer cancel()
 	allowed, err := checkPageRobots(ctx, host, path)
 	switch {
+	case errors.Is(err, page.ErrCrawlDelayTooLong):
+		return fmt.Sprintf("%s's robots.txt asks for a Crawl-delay above Vani's %s cap, so Vani cannot fetch this page on a schedule", host, page.MaxInterval)
 	case err != nil:
 		return fmt.Sprintf("could not check %s's robots.txt, so this search was not saved; try again: %v", host, err)
 	case !allowed:
@@ -383,10 +385,10 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 		return fail(searchUnsupported, "%s", aggregatorReason(host))
 	}
 	b, known, err := sources.BoardFromURL(u)
+	if err != nil {
+		return fail(searchInvalid, "%v", err)
+	}
 	if known {
-		if err != nil {
-			return fail(searchInvalid, "%v", err)
-		}
 		if sources.SupportsSavedSearch(b.ATS) {
 			b.Company = company
 			return b, ingestSearchJSON{}

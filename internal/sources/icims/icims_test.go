@@ -13,6 +13,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -164,19 +165,39 @@ func TestTooManyGoneFailsBoard(t *testing.T) {
 }
 
 func TestRobotsEnforcement(t *testing.T) {
-	for name, reply := range map[string]srctest.Reply{
-		"disallows jobs":    okText("User-agent: *\nDisallow: /jobs/\n"),
-		"disallows sitemap": okText("User-agent: *\nDisallow: /sitemap.xml\n"),
-		"crawl delay > 10s": okText("User-agent: *\nCrawl-delay: 20\n"),
-		"unreadable 500":    {Status: 500, Body: []byte("err")},
+	const robotsURL = "https://careers-simventions.icims.com/robots.txt"
+	for name, tc := range map[string]struct {
+		reply   srctest.Reply
+		wantErr error
+	}{
+		"disallows jobs":        {reply: okText("User-agent: *\nDisallow: /jobs/\n")},
+		"disallows sitemap":     {reply: okText("User-agent: *\nDisallow: /sitemap.xml\n")},
+		"crawl delay > 10s":     {reply: okText("User-agent: *\nCrawl-delay: 20\n"), wantErr: page.ErrCrawlDelayTooLong},
+		"malformed crawl delay": {reply: okText("User-agent: *\nCrawl-delay: soon\n")},
+		"unreadable 500":        {reply: srctest.Reply{Status: 500, Body: []byte("err")}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// Populate sitemap and detail replies so the test can only pass by
+			// failing closed at robots.txt, not on an unmocked follow-up URL.
 			d := srctest.New(map[string]srctest.Reply{
-				"https://careers-simventions.icims.com/robots.txt": reply,
+				robotsURL: okText(""),
+				"https://careers-simventions.icims.com/sitemap.xml": okText(sitemap),
+				"https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job?in_iframe=1": okText(
+					detailHTML("Mid-Level DevSecOps Engineer", "<p>Build CI/CD pipelines.</p>", "2026-11-16T05:00:00.000Z", "TELECOMMUTE", "Dahlgren", "VA")),
+				"https://careers-simventions.icims.com/jobs/1767/.net-developer/job?in_iframe=1": okText(
+					detailHTML(".NET Developer", "<p>Write C# services.</p>", "2026-12-07", "", "Fredericksburg", "VA")),
 			})
+			d.Replies[robotsURL] = tc.reply
 			s := &source{d: d, now: time.Now, wait: noWait}
-			if _, err := s.List(context.Background(), board); err == nil {
+			_, err := s.List(srcutil.WithRetryBudget(context.Background(), 0), board)
+			if err == nil {
 				t.Fatalf("%s: expected error, got nil", name)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("%s: err = %v, want %v", name, err, tc.wantErr)
+			}
+			if urls := d.URLs(); len(urls) != 1 || urls[0] != robotsURL {
+				t.Fatalf("%s: requested %v, want only [%s]", name, urls, robotsURL)
 			}
 		})
 	}
@@ -233,6 +254,69 @@ func TestDetailRedirectSameJobAndGone(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Key != "ic:careers-simventions:1" || reported.Gone != 1 || reported.Fetched != 1 {
 		t.Fatalf("got=%+v stats=%+v", got, reported)
+	}
+}
+
+func TestCrawlDelayPacing(t *testing.T) {
+	d := srctest.New(map[string]srctest.Reply{
+		"https://careers-simventions.icims.com/robots.txt":  okText("User-agent: *\nCrawl-delay: 5\n"),
+		"https://careers-simventions.icims.com/sitemap.xml": okText(sitemap),
+		"https://careers-simventions.icims.com/jobs/1670/mid-level-devsecops-engineer/job?in_iframe=1": okText(
+			detailHTML("Mid-Level DevSecOps Engineer", "<p>Build CI/CD pipelines.</p>", "2026-11-16T05:00:00.000Z", "TELECOMMUTE", "Dahlgren", "VA")),
+		"https://careers-simventions.icims.com/jobs/1767/.net-developer/job?in_iframe=1": okText(
+			detailHTML(".NET Developer", "<p>Write C# services.</p>", "2026-12-07", "", "Fredericksburg", "VA")),
+	})
+	var waits []time.Duration
+	s := &source{
+		d:   d,
+		now: time.Now,
+		wait: func(_ context.Context, dur time.Duration) error {
+			waits = append(waits, dur)
+			return nil
+		},
+	}
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got %d postings, err %v", len(got), err)
+	}
+	// 4 requests (robots.txt, sitemap.xml, 2 details) -> 3 waits, each 5s.
+	if len(waits) != 3 {
+		t.Fatalf("got %d waits (%v), want 3", len(waits), waits)
+	}
+	for i, w := range waits {
+		if w != 5*time.Second {
+			t.Errorf("wait[%d] = %s, want 5s", i, w)
+		}
+	}
+}
+
+func TestSitemapIndexDisallowedChildFailsClosed(t *testing.T) {
+	idx := `<?xml version="1.0" encoding="utf-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap><loc>https://careers-simventions.icims.com/private/sitemap-1.xml</loc></sitemap>
+</sitemapindex>`
+	child := `<?xml version="1.0" encoding="utf-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://careers-simventions.icims.com/jobs/100/ml-engineer/job</loc></url>
+</urlset>`
+	d := srctest.New(map[string]srctest.Reply{
+		"https://careers-simventions.icims.com/robots.txt":                           okText("User-agent: *\nDisallow: /private/\n"),
+		"https://careers-simventions.icims.com/sitemap.xml":                          okText(idx),
+		"https://careers-simventions.icims.com/private/sitemap-1.xml":                okText(child),
+		"https://careers-simventions.icims.com/jobs/100/ml-engineer/job?in_iframe=1": okText(detailHTML("ML Engineer", "<p>Train models.</p>", "2026-12-01", "", "Remote", "US")),
+	})
+	s := &source{d: d, now: time.Now, wait: noWait}
+	_, err := s.List(context.Background(), board)
+	if err == nil || !strings.Contains(err.Error(), "disallows /private/sitemap-1.xml") {
+		t.Fatalf("err = %v, want robots disallow for child sitemap", err)
+	}
+	wantURLs := []string{
+		"https://careers-simventions.icims.com/robots.txt",
+		"https://careers-simventions.icims.com/sitemap.xml",
+	}
+	gotURLs := d.URLs()
+	if len(gotURLs) != len(wantURLs) || gotURLs[0] != wantURLs[0] || gotURLs[1] != wantURLs[1] {
+		t.Fatalf("requested %v, want %v (single robots.txt read and no disallowed child fetch)", gotURLs, wantURLs)
 	}
 }
 
