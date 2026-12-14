@@ -76,6 +76,8 @@ const (
 var (
 	// jobPath matches /jobs/{id}/{slug}/job (slug may be percent-encoded UTF-8).
 	jobPath = regexp.MustCompile(`^/jobs/([0-9]{1,20})/([A-Za-z0-9%._~()!'*+,-]{1,1000})/job/?$`)
+	// jobIDPath is a path that names a job id, whether or not it is jobPath.
+	jobIDPath = regexp.MustCompile(`^/jobs/[0-9]+(/|$)`)
 
 	errDetailGone = errors.New("detail is gone (HTTP 404/410, or sent to search/home page)")
 )
@@ -350,6 +352,12 @@ func parseJobLoc(loc, host string) (row, bool, error) {
 		return row{}, false, nil
 	}
 	m := jobPath.FindStringSubmatch(u.EscapedPath())
+	if m == nil && !jobIDPath.MatchString(u.EscapedPath()) {
+		// A portal page under /jobs/ (login, intro, a candidate page) is not a
+		// job page. A /jobs/{digits}/... path that is not one is the job URL
+		// form drifting, which must not quietly drop the job.
+		return row{}, false, nil
+	}
 	if m == nil || len(loc) > maxLocLen || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" ||
 		strings.Trim(m[2], ".") == "" {
 		return row{}, false, fmt.Errorf("%w: job page %q is not https://%s/jobs/{id}/{slug}/job", ErrShape, trunc(loc), host)
@@ -431,7 +439,13 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 		return posting.Posting{}, errDetailGone
 	}
 	if final := tr.Final(); final != nil && !sameAddress(final, host, r.id) {
-		return posting.Posting{}, fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
+		err := fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
+		if sameAddress(final, host, "") {
+			// Sent to another job of this portal (a merged or reposted
+			// requisition): this row's fault, skipped within the bound.
+			return posting.Posting{}, srcutil.MarkBadRow(err)
+		}
+		return posting.Posting{}, err
 	}
 	jp, ok := findJobPosting(string(body))
 	if !ok {
@@ -456,12 +470,14 @@ func sentToSearchOrHome(final *url.URL, host string) bool {
 	return p == "" || p == "/" || p == "/jobs/search" || strings.HasPrefix(p, "/jobs/search/")
 }
 
+// sameAddress reports whether final is job id's page on host; an empty id
+// matches any job page on host.
 func sameAddress(final *url.URL, host, id string) bool {
 	if final == nil || !strings.EqualFold(final.Hostname(), host) || final.Scheme != "https" || final.Port() != "" {
 		return false
 	}
 	m := jobPath.FindStringSubmatch(final.EscapedPath())
-	return m != nil && m[1] == id
+	return m != nil && (id == "" || m[1] == id)
 }
 
 type jobPosting struct {

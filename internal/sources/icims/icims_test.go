@@ -419,11 +419,80 @@ func TestDetailBadRowIsolation(t *testing.T) {
 		s, _ := makeSource(map[int]srctest.Reply{0: okText("<html><body>no jsonld</body></html>")})
 		var reported int
 		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, count int, _ string) { reported += count })
-		if _, err := s.List(ctx, board); !errors.Is(err, ErrShape) {
+		_, err := s.List(ctx, board)
+		if !errors.Is(err, ErrShape) {
 			t.Fatalf("err = %v, want ErrShape", err)
+		}
+		if srcutil.IsBadRow(err) {
+			t.Fatalf("missing JobPosting must not be marked as a bad row: %v", err)
 		}
 		if reported != 0 {
 			t.Fatalf("sink should not fire on missing JobPosting, got %d", reported)
 		}
 	})
+}
+
+// A portal's own pages under /jobs/ (login, intro) are not job pages and do
+// not fail the board; a /jobs/{digits}/... path that is not a job page does.
+func TestSitemapPortalPagesIgnoredJobDriftFails(t *testing.T) {
+	good := "https://careers-simventions.icims.com/jobs/7/role/job"
+	run := func(t *testing.T, extra string) error {
+		sm := `<urlset><url><loc>` + good + `</loc></url>` + extra + `</urlset>`
+		d := srctest.New(map[string]srctest.Reply{
+			"https://careers-simventions.icims.com/robots.txt":  {Status: 404},
+			"https://careers-simventions.icims.com/sitemap.xml": okText(sm),
+			good + "?in_iframe=1":                               okText(detailHTML("Role", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX")),
+		})
+		s := &source{d: d, now: time.Now, wait: noWait}
+		_, err := s.List(context.Background(), board)
+		return err
+	}
+	if err := run(t, `<url><loc>https://careers-simventions.icims.com/jobs/login</loc></url><url><loc>https://careers-simventions.icims.com/jobs/intro?hashed=1</loc></url><url><loc>https://careers-simventions.icims.com/jobs/candidate/profile</loc></url>`); err != nil {
+		t.Errorf("portal pages under /jobs/: err = %v, want nil", err)
+	}
+	if err := run(t, `<url><loc>https://careers-simventions.icims.com/jobs/8/role</loc></url>`); !errors.Is(err, ErrShape) {
+		t.Errorf("drifted job path: err = %v, want ErrShape", err)
+	}
+}
+
+// A detail page redirected to another job on the portal is that one row's
+// fault: with a sink it is skipped within the bound, not the board's failure.
+func TestDetailRedirectToAnotherJobIsBadRow(t *testing.T) {
+	const n = 10
+	var sm strings.Builder
+	sm.WriteString(`<urlset>`)
+	replies := map[string]srctest.Reply{"https://careers-simventions.icims.com/robots.txt": {Status: 404}}
+	for i := 0; i < n; i++ {
+		loc := fmt.Sprintf("https://careers-simventions.icims.com/jobs/%d/role/job", 100+i)
+		fmt.Fprintf(&sm, `<url><loc>%s</loc></url>`, loc)
+		replies[loc+"?in_iframe=1"] = okText(detailHTML(fmt.Sprintf("Role %d", i), "<p>Desc</p>", "2026-12-01", "", "Austin", "TX"))
+	}
+	sm.WriteString(`</urlset>`)
+	replies["https://careers-simventions.icims.com/sitemap.xml"] = okText(sm.String())
+	d := followed{d: srctest.New(replies), to: map[string]string{
+		"https://careers-simventions.icims.com/jobs/100/role/job?in_iframe=1": "https://careers-simventions.icims.com/jobs/999/merged/job?in_iframe=1",
+	}}
+	var reported Stats
+	s, err := NewWith(d, Options{
+		Stored: func(sources.Board) []posting.Posting { return nil },
+		Report: func(_ sources.Board, st Stats) { reported = st },
+		Wait:   noWait,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skipped int
+	ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, c int, _ string) { skipped += c })
+	got, err := s.List(ctx, board)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != n-1 || skipped != 1 || reported.Bad != 1 {
+		t.Fatalf("got %d postings, sink %d, stats %+v; want %d, 1, Bad=1", len(got), skipped, reported, n-1)
+	}
+	// Without a sink the same redirect still fails the board.
+	s2 := &source{d: d, now: time.Now, wait: noWait}
+	if _, err := s2.List(context.Background(), board); !errors.Is(err, ErrShape) {
+		t.Fatalf("without sink: err = %v, want ErrShape", err)
+	}
 }
