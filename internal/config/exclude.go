@@ -51,21 +51,24 @@ type Exclude struct {
 	// Locations drops a posting only when every option it lists matches an
 	// entry, so a role listed in an excluded place and an acceptable one is
 	// kept. The options are its places, and remote work when the location
-	// says where ("Remote (US)") or names no place ("Remote"); "Remote -
-	// India" is remote within India, judged by the place. An entry matches a
-	// place's area or region as whole words ("London" matches "New London,
-	// CT"), a US place's state by code or name ("TX", "Texas"; "Washington"
-	// is the state, not Washington, DC), and "United States", "USA" or "US"
-	// any US place. "remote" matches the remote option; any other entry
-	// matches a remote option whose scope it names. A posting whose location
-	// names nothing is kept.
+	// says where ("Remote (US)"), includes a standalone unscoped remote
+	// segment ("Denver, CO; Remote"), or names no place ("Remote"); "Remote -
+	// India" and a board-flagged remote beside a physical place are remote
+	// within that place, judged by the place. An entry matches a place's area
+	// or region as whole words ("London" matches "New London, CT"), a US
+	// place's state by code or name ("TX", "Texas"; "Washington" is the state,
+	// not Washington, DC), and "United States", "USA" or "US" any US place.
+	// "remote" matches the remote option; any other entry matches a remote
+	// option whose scope it names. A posting whose location names nothing is
+	// kept.
 	Locations []string `json:"locations,omitempty"`
 	// OnlyLocations, when set, keeps a posting only if some option its
 	// location lists matches an entry (entries match as in Locations; a
 	// remote scope of several places needs only one), so ["United States",
 	// "Canada"] drops a role listed only in London. "remote" keeps every role
-	// whose remote option stands on its own. A posting whose location names
-	// nothing, or is remote with no place and no scope, is kept.
+	// whose remote option stands on its own (scoped, standalone unscoped
+	// alongside physical places, or place-less). A posting whose location
+	// names nothing, or is remote with no place and no scope, is kept.
 	OnlyLocations []string `json:"only_locations,omitempty"`
 	// Descriptions drops a posting whose description contains any phrase.
 	// The ledger records only that a description phrase matched, never which:
@@ -187,10 +190,11 @@ func (x Exclude) LocationUnreadable(p posting.Posting) bool {
 
 // locationOptions are the options a posting's location gives: each option of
 // each place (location.PlaceOptions: "Toronto, Austin" is two), and remote
-// work as an option of its own when it says where ("Remote (US)") or the
-// location names no place. "Remote - India" and "Germany · Remote" are remote
-// within the place, which the place entries judge. read is false when the
-// location names nothing Vani can read.
+// work as an option of its own when it says where ("Remote (US)"), has a
+// standalone unscoped remote segment ("Denver, CO; Remote"), or names no
+// place. "Remote - India" and "Germany · Remote" (board-flagged remote with
+// a physical place) are remote within the place, which the place entries
+// judge. read is false when the location names nothing Vani can read.
 type locationOptions struct {
 	opts   []location.Option
 	remote bool   // remote work is an option of its own
@@ -204,7 +208,7 @@ func optionsOf(p posting.Posting) locationOptions {
 	for _, pl := range loc.Places {
 		o.opts = append(o.opts, location.PlaceOptions(pl)...)
 	}
-	if loc.Remote && (loc.RemoteScope != "" || len(loc.Places) == 0) {
+	if loc.Remote && (loc.RemoteScope != "" || loc.StandaloneRemote || len(loc.Places) == 0) {
 		o.remote, o.scope = true, loc.RemoteScope
 	}
 	return o
