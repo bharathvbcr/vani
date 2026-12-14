@@ -137,4 +137,28 @@ final class CoverStoreTests: XCTestCase {
         XCTAssertEqual(full["found"] as? Bool, true)
         XCTAssertEqual(full["body"] as? String, "I want this role at Acme.")
     }
+
+    /// A rebind removes the replaced files, but only ones the store named. An index whose entry names a path
+    /// outside the folder (changed by hand, or damaged) must not turn the rebind into a delete of that path.
+    func testRebindNeverDeletesAFileTheIndexNamesOutsideTheStore() throws {
+        let root = try tempDir(self)
+        let dir = root.appendingPathComponent("letters", isDirectory: true)
+        let letters = CoverStore(directory: dir)
+        _ = try letters.put(key: job, name: "Cover_Letter.pdf", pdf: pdf(), body: "First letter.")
+        let victim = root.appendingPathComponent("victim.txt")
+        try Data("keep me".utf8).write(to: victim)
+        let indexURL = dir.appendingPathComponent("index.json")
+        var raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [String: Any])
+        var entries = try XCTUnwrap(raw["entries"] as? [String: Any])
+        var entry = try XCTUnwrap(entries[job] as? [String: Any])
+        entry["file"] = "../victim.txt"
+        entry["textFile"] = "../victim.txt"
+        entries[job] = entry
+        raw["entries"] = entries
+        try JSONSerialization.data(withJSONObject: raw).write(to: indexURL)
+
+        _ = try letters.put(key: job, name: "Cover_Letter.pdf", pdf: pdf(), body: "Second letter.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.path), "a rebind deleted a file outside the store")
+        XCTAssertEqual(try letters.get(key: job)?.body, "Second letter.")
+    }
 }
