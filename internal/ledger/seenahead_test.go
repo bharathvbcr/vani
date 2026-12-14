@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -531,5 +532,102 @@ func TestAppendIgnoresCallerClockRepair(t *testing.T) {
 	defer g.Close()
 	if got := lastSeen(t, g, key); !got.Equal(t0) {
 		t.Fatalf("replay: LastSeenAt = %v, want %v", got, t0)
+	}
+}
+
+
+// Ports #482's size-limit test onto #410's marker: stamping ClockRepair
+// re-marshals the line, and the longer line must still meet MaxLineBytes and
+// the rebuilt batch MaxBatchBytes before anything is written.
+func TestClockRepairRemarshalEnforcesSizeLimits(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	ahead := t0.Add(72 * time.Hour)
+	fixed := t0.Add(24 * time.Hour)
+	clock := &testClock{t: fixed}
+	f := openAt(t, dir, clock)
+	defer f.Close()
+
+	const key = posting.Key("pg:ext-scrape:oversize-repair")
+	fast := ev(string(key), posting.Live, ahead)
+	fast.SeenAt = ahead
+	if err := f.Append(ctx, fast); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build an event whose serialized line + '\n' is within MaxLineBytes
+	// without ClockRepair, but exceeds MaxLineBytes once
+	// ,"clock_repair":true (20 bytes) is added.
+	probe := ev(string(key), posting.Live, fixed)
+	probe.SeenAt = fixed
+	base, err := json.Marshal(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reserve space for `,"reason":"..."` plus '\n', leaving < 20 bytes of headroom.
+	padLen := MaxLineBytes - (len(base) + len(`,"reason":""`) + 1) - 5
+	oversized := ev(string(key), posting.Live, fixed)
+	oversized.SeenAt = fixed
+	oversized.Reason = strings.Repeat("a", padLen)
+	raw, err := json.Marshal(oversized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw)+1 > MaxLineBytes {
+		t.Fatalf("setup: expected pre-correction line <= MaxLineBytes, got %d", len(raw)+1)
+	}
+
+	if err := f.Append(ctx, oversized); !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("Append: got %v, want ErrLineTooLong", err)
+	}
+	if err := f.AppendBatch(ctx, []Event{oversized}); !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("AppendBatch: got %v, want ErrLineTooLong", err)
+	}
+
+	// Build a batch whose total size is within MaxBatchBytes before
+	// ClockRepair is stamped, but exceeds MaxBatchBytes after re-marshaling
+	// (while each individual line stays well under MaxLineBytes).
+	filler := ev("pg:ext-scrape:filler", posting.Live, fixed)
+	filler.SeenAt = fixed
+	fillerBase, err := json.Marshal(filler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const targetFillerLen = MaxLineBytes - 1024
+	fillerPad := targetFillerLen - (len(fillerBase) + len(`,"reason":""`) + 1)
+	filler.Reason = strings.Repeat("b", fillerPad)
+	fillerRaw, err := json.Marshal(filler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillerLen := len(fillerRaw) + 1
+	nFillers := MaxBatchBytes / fillerLen
+	rem := MaxBatchBytes - nFillers*fillerLen
+	batchRepair := ev(string(key), posting.Live, fixed)
+	batchRepair.SeenAt = fixed
+	batchRepair.Reason = strings.Repeat("c", rem-(len(base)+len(`,"reason":""`)+1)-5)
+	batchRepairRaw, err := json.Marshal(batchRepair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batchRepairRaw)+1+len(`,"clock_repair":true`) > MaxLineBytes {
+		t.Fatalf("setup: expected batchRepair line to stay under MaxLineBytes")
+	}
+	if nFillers*fillerLen+len(batchRepairRaw)+1 > MaxBatchBytes {
+		t.Fatalf("setup: expected pre-correction batch <= MaxBatchBytes")
+	}
+	batch := make([]Event, 0, nFillers+1)
+	for range nFillers {
+		batch = append(batch, filler)
+	}
+	batch = append(batch, batchRepair)
+	if err := f.AppendBatch(ctx, batch); !errors.Is(err, ErrBatchTooLarge) {
+		t.Fatalf("AppendBatch oversized batch: got %v, want ErrBatchTooLarge", err)
+	}
+
+	// Stored record must remain untouched because nothing was written.
+	r, ok := f.Get(key)
+	if !ok || !r.FirstSeen.Equal(ahead) || !r.LastSeenAt.Equal(ahead) {
+		t.Fatalf("record mutated on failed oversized append: %+v", r)
 	}
 }
