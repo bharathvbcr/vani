@@ -1,0 +1,69 @@
+[
+  {
+    "portal": "greenhouse",
+    "url": "https://job-boards.greenhouse.io/anthropic/jobs/4981828008",
+    "host": "job-boards.greenhouse.io",
+    "out": "greenhouse-anthropic-2026-10.html",
+    "waitSelector": "form#application-form",
+    "allowEmails": ["arbdemands@anthropic.com"]
+  },
+  {
+    "portal": "lever",
+    "url": "https://jobs.lever.co/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd/apply",
+    "host": "jobs.lever.co",
+    "out": "lever-palantir-2026-12.html",
+    "waitSelector": "form#application-form"
+  },
+  {
+    "portal": "ashby",
+    "url": "https://jobs.ashbyhq.com/linear/d3bc1ced-3ce4-4086-a050-555055dbb1ff/application",
+    "host": "jobs.ashbyhq.com",
+    "out": "ashby-linear-2026-12.html",
+    "waitSelector": "input#_systemfield_name"
+  },
+  {
+    "portal": "workable",
+    "url": "https://apply.workable.com/huggingface/j/81B46579FE/apply/",
+    "host": "apply.workable.com",
+    "out": "workable-huggingface-2026-12.html",
+    "waitSelector": "[data-ui='application-form'], form"
+  },
+  {
+    "portal": "bamboohr",
+    "url": "https://posthog.bamboohr.com/careers/23",
+    "host": "posthog.bamboohr.com",
+    "out": "bamboohr-posthog-2026-12.html",
+    "clickText": "Apply for This Job",
+    "waitSelector": "input[name='firstName'], input[id*='firstName']"
+  },
+  {
+    "portal": "rippling",
+    "url": "https://ats.rippling.com/rippling/jobs/96601a74-e7b6-469d-8c69-6fdfd1c83bc0/apply",
+    "host": "ats.rippling.com",
+    "out": "rippling-rippling-2026-12.html",
+    "waitSelector": "input[name='first_name'], form"
+  },
+  {
+    "portal": "jobvite",
+    "url": "https://jobs.jobvite.com/tylertech/job/o0qHAfwr/apply",
+    "host": "jobs.jobvite.com",
+    "out": "jobvite-tylertech-2026-12.html",
+    "waitSelector": "form",
+    "allowEmails": ["notification@jobvite.com"]
+  },
+  {
+    "portal": "taleo",
+    "url": "https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/344904/apply/email",
+    "host": "eeho.fa.us2.oraclecloud.com",
+    "out": "taleo-oracle-2026-12.html",
+    "waitSelector": "input.input-row__control",
+    "allowEmails": ["recruiting-events-opt-out_ww@oracle.com"]
+  },
+  {
+    "portal": "workday",
+    "url": "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site/job/India---Hyderabad/Member-of-Technical-Staff--Software-Engineering_JR356805/apply/applyManually",
+    "host": "salesforce.wd12.myworkdayjobs.com",
+    "out": "workday-salesforce-2026-12.html",
+    "waitSelector": "[data-automation-id='applyFlowPage']"
+  }
+]

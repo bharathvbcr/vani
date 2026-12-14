@@ -13,6 +13,8 @@ export type PortalId =
   | "ashby"
   | "taleo"
   | "smartrecruiters"
+  | "workable"
+  | "jobvite"
   | "icims"
   | "bamboohr"
   | "rippling"
@@ -131,7 +133,7 @@ export function detectPortal(
   // 2. Greenhouse
   if (
     host.includes("greenhouse.io") ||
-    q("form#application_form, form#application-form, .application--form, div#app_body, [data-qa='greenhouse-job-board']") !== null ||
+    (!host.includes("lever.co") && q("form#application_form, form#application-form, .application--form, div#app_body, [data-qa='greenhouse-job-board']") !== null) ||
     (qa("script") as Array<{ src?: string }>).some(s => s.src?.includes("greenhouse.io"))
   ) {
     return {
@@ -302,6 +304,50 @@ export function detectPortal(
       tips: [
         "SAP SuccessFactors applications span multiple pages and collapsible sections: click Fill on each step as you advance.",
         "Forms inside embedded frames are detected automatically; review required dropdowns and profile fields before clicking Next.",
+      ],
+    };
+  }
+
+  // 10b. Workable
+  if (
+    host.includes("workable.com") ||
+    q("[data-ui='application-form'], [data-workable]") !== null
+  ) {
+    const hasApplyForm =
+      q("form, [data-ui='application-form'], input[type=file]") !== null ||
+      path.includes("/apply");
+    return {
+      id: "workable",
+      name: "Workable",
+      badge: "Workable",
+      icon: "🛠️",
+      isATS: true,
+      isJobBoard: !hasApplyForm,
+      isMultiStep: false,
+      tips: [
+        "Workable uses clean single-page application forms with custom radio groups and resume upload.",
+      ],
+    };
+  }
+
+  // 10c. Jobvite
+  if (
+    host.includes("jobvite.com") ||
+    q("form.jv-application-form, .jv-page-body, [data-jobvite]") !== null
+  ) {
+    const hasApplyForm =
+      q("form.jv-application-form, form input[type=file], form") !== null ||
+      path.includes("/apply");
+    return {
+      id: "jobvite",
+      name: "Jobvite",
+      badge: "Jobvite",
+      icon: "📌",
+      isATS: true,
+      isJobBoard: !hasApplyForm,
+      isMultiStep: false,
+      tips: [
+        "Jobvite applications may embed inside a career portal frame; Vani fills contact, resume, and custom fields.",
       ],
     };
   }

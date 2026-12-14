@@ -1,0 +1,80 @@
+# Weekly scheduled DOM drift check against public ATS job boards.
+# Runs ONLY on schedule or workflow_dispatch (never on pull_request, keeping extension-ci.yml
+# completely offline). Compares live sanitized captures' scanForm field signatures and structural
+# domFingerprints against committed fixtures in extension/test/fixtures/ and uploads a non-blocking
+# drift report artifact. Authenticated portals (LinkedIn, Indeed) and excluded sites (Glassdoor,
+# Naukri) are never accessed by this workflow.
+name: portal-dom-drift
+
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal-dom-drift
+  cancel-in-progress: true
+
+jobs:
+  portal-dom-drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Locate or install Chromium
+        id: chrome
+        run: |
+          CHROME_BIN=""
+          for candidate in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$candidate" ]; then
+              CHROME_BIN="$candidate"
+              break
+            fi
+          done
+          if [ -z "$CHROME_BIN" ]; then
+            sudo apt-get update
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+            CHROME_BIN="$(command -v chromium-browser || command -v chromium)"
+          fi
+          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
+            echo "No Chromium/Chrome binary available" >&2
+            exit 1
+          fi
+          "$CHROME_BIN" --version
+          echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Run public ATS DOM drift check
+        run: |
+          bun run extension/scripts/capture-fixture.ts \
+            --drift \
+            --seeds extension/test/fixtures/seeds.json \
+            --fixtures-dir extension/test/fixtures \
+            --report /tmp/portal-drift-report.json \
+            --summary /tmp/portal-drift-summary.md \
+            --chrome "${{ steps.chrome.outputs.path }}"
+
+      - name: Publish drift summary
+        if: always()
+        run: |
+          if [ -f /tmp/portal-drift-summary.md ]; then
+            cat /tmp/portal-drift-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload drift diff report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal-dom-drift-report
+          path: |
+            /tmp/portal-drift-report.json
+            /tmp/portal-drift-summary.md
+          if-no-files-found: ignore
+          retention-days: 30

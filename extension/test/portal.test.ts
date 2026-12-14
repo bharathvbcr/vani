@@ -188,6 +188,13 @@ describe("portal detection & adaptation", () => {
     expect(p.id).toBe("lever");
     expect(p.name).toBe("Lever");
     expect(p.isATS).toBe(true);
+
+    // Real Lever apply pages use <form id="application-form">, which must not be misclassified as Greenhouse.
+    const realLever = makeDoc('<form id="application-form"><input type="text" name="name"></form>');
+    const pReal = detectPortal(realLever, "https://jobs.lever.co/palantir/6ed76ce8/apply");
+    expect(pReal.id).toBe("lever");
+    expect(pReal.isATS).toBe(true);
+    expect(pReal.isJobBoard).toBe(false);
   });
 
   test("detects Workday portal and extracts multi-step progress", () => {
@@ -256,6 +263,38 @@ describe("portal detection & adaptation", () => {
 
     const taleo = detectPortal(makeDoc(""), "https://acme.taleo.net/careersection/jobdetail.ftl");
     expect(taleo.id).toBe("taleo");
+  });
+
+  test("detects Workable and Jobvite portals", () => {
+    const workableApply = detectPortal(
+      makeDoc('<form data-ui="application-form"><input type="text" name="firstname"></form>'),
+      "https://apply.workable.com/acme/j/ABC123/apply/",
+    );
+    expect(workableApply.id).toBe("workable");
+    expect(workableApply.isATS).toBe(true);
+    expect(workableApply.isJobBoard).toBe(false);
+
+    const workableBoard = detectPortal(
+      makeDoc('<div class="jobs-list"><a href="/acme/j/ABC123/">Engineer</a></div>'),
+      "https://apply.workable.com/acme/",
+    );
+    expect(workableBoard.id).toBe("workable");
+    expect(workableBoard.isJobBoard).toBe(true);
+
+    const jobviteApply = detectPortal(
+      makeDoc('<form class="jv-application-form"><input type="text" name="firstName"></form>'),
+      "https://jobs.jobvite.com/acme/job/o1234/apply",
+    );
+    expect(jobviteApply.id).toBe("jobvite");
+    expect(jobviteApply.isATS).toBe(true);
+    expect(jobviteApply.isJobBoard).toBe(false);
+
+    const jobviteBoard = detectPortal(
+      makeDoc('<div class="jv-job-list"><a href="/acme/job/o1234">Engineer</a></div>'),
+      "https://jobs.jobvite.com/acme/jobs",
+    );
+    expect(jobviteBoard.id).toBe("jobvite");
+    expect(jobviteBoard.isJobBoard).toBe(true);
   });
 
   test("detects LinkedIn and Indeed job boards", () => {

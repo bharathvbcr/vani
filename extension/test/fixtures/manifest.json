@@ -1,40 +1,131 @@
 {
-  "version": 1,
+  "version": 2,
   "fixtures": [
     {
       "portal": "ashby",
-      "file": "ashby-acme-2026-12.html",
+      "file": "ashby-linear-2026-12.html",
       "host": "jobs.ashbyhq.com",
-      "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/capture-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "f003bc63b15137e7"
+    },
+    {
+      "portal": "bamboohr",
+      "file": "bamboohr-posthog-2026-12.html",
+      "host": "posthog.bamboohr.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/capture-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "372bc52ca51a527b"
     },
     {
       "portal": "greenhouse",
       "file": "greenhouse-anthropic-2026-10.html",
       "host": "job-boards.greenhouse.io",
       "capturedAt": "2026-10-19",
-      "sanitizedBy": "manual"
+      "sanitizedBy": "manual",
+      "sourceKind": "real_capture",
+      "domFingerprint": "6807746c190080f1"
     },
     {
       "portal": "icims",
-      "file": "icims-acme-2026-12.html",
-      "host": "careers-acme.icims.com",
-      "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "file": "icims-portal-2026-12.html",
+      "host": "careers-rivian.icims.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "f6ea765b6eaf995b"
+    },
+    {
+      "portal": "indeed",
+      "file": "indeed-apply-2026-12.html",
+      "host": "smartapply.indeed.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "8a6bd334e9219dad"
+    },
+    {
+      "portal": "jobvite",
+      "file": "jobvite-tylertech-2026-12.html",
+      "host": "jobs.jobvite.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/capture-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "fd170b27a66ba3ec"
     },
     {
       "portal": "lever",
-      "file": "lever-acme-2026-12.html",
+      "file": "lever-palantir-2026-12.html",
       "host": "jobs.lever.co",
-      "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/capture-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "9ffef38ced455568"
+    },
+    {
+      "portal": "linkedin",
+      "file": "linkedin-easyapply-2026-12.html",
+      "host": "www.linkedin.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "14fd1fb07e22b7e2"
+    },
+    {
+      "portal": "rippling",
+      "file": "rippling-rippling-2026-12.html",
+      "host": "ats.rippling.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/capture-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "3cc4483bc74df082"
+    },
+    {
+      "portal": "smartrecruiters",
+      "file": "smartrecruiters-portal-2026-12.html",
+      "host": "jobs.smartrecruiters.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "d4a8b21d4ed1847e"
     },
     {
       "portal": "successfactors",
-      "file": "successfactors-acme-2026-12.html",
+      "file": "successfactors-portal-2026-12.html",
       "host": "career4.successfactors.com",
-      "capturedAt": "2026-12-11",
-      "sanitizedBy": "extension/scripts/sanitize-fixture.ts"
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "41f62d3e8d37c14b"
+    },
+    {
+      "portal": "taleo",
+      "file": "taleo-oracle-2026-12.html",
+      "host": "eeho.fa.us2.oraclecloud.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/capture-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "213db1f5e2f50ac6"
+    },
+    {
+      "portal": "workable",
+      "file": "workable-huggingface-2026-12.html",
+      "host": "apply.workable.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/capture-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "334073362ab7d59c"
+    },
+    {
+      "portal": "workday",
+      "file": "workday-salesforce-2026-12.html",
+      "host": "salesforce.wd12.myworkdayjobs.com",
+      "capturedAt": "2026-12-13",
+      "sanitizedBy": "extension/scripts/capture-fixture.ts",
+      "sourceKind": "real_capture",
+      "domFingerprint": "659373ec5846433e"
     }
   ]
 }

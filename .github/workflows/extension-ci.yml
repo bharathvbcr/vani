@@ -1,7 +1,7 @@
 # Hosted CI browser gate for the Vani Apply browser extension.
 # Runs on ubuntu-latest without macOS signing identities, native messaging, or live network calls
 # to external ATS domains: typecheck, Bun unit/guardrail tests, and headless Chromium fixture tests
-# (extension/test/live.ts) across all six target ATS portals.
+# (extension/test/live.ts) across all 14 supported ATS portals.
 name: extension-ci
 
 on:
@@ -63,7 +63,7 @@ jobs:
         working-directory: extension
         run: bun test --parallel
 
-      - name: Headless Chromium browser fixture gate (all 6 ATS portals)
+      - name: Headless Chromium browser fixture gate (all 14 ATS portals)
         run: |
           set -o pipefail
           bun run extension/test/live.ts --chrome "${{ steps.chrome.outputs.path }}" 2>&1 | tee /tmp/vani-live.log

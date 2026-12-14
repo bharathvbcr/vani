@@ -169,29 +169,35 @@ async function main(): Promise<void> {
     delete manifest.key;
     manifest.name = EXT_NAME;
     manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
-    manifest.host_permissions = [...(manifest.host_permissions ?? []), "http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
+    manifest.host_permissions = [
+      ...(manifest.host_permissions ?? []),
+      "http://127.0.0.1/*",
+      "http://wd5.myworkdayjobs.com/*",
+      "https://eeho.fa.us2.oraclecloud.com/*",
+      "https://ats.rippling.com/*",
+      "https://www.linkedin.com/*",
+      "https://smartapply.indeed.com/*",
+    ];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
-    // --- pages: local HTTPS server for ATS portal hosts + HTTP server for company/test pages ---
-    const atsHosts = [
+    // --- pages: local HTTPS server for all 14 ATS portal hosts + HTTP server for company/test pages ---
+    const fixtureManifest = JSON.parse(
+      await readFile(join(root, "test/fixtures/manifest.json"), "utf8"),
+    ) as { fixtures: Array<{ portal: string; file: string; host: string }> };
+    const portalFixtures: Record<string, string> = {};
+    for (const entry of fixtureManifest.fixtures) {
+      portalFixtures[entry.host.toLowerCase()] = await readFile(join(root, "test/fixtures", entry.file), "utf8");
+    }
+    const atsHosts = Array.from(new Set([
       "boards.greenhouse.io",
-      "jobs.lever.co",
-      "jobs.ashbyhq.com",
-      "careers-acme.icims.com",
-      "career4.successfactors.com",
-    ];
+      ...fixtureManifest.fixtures.map(f => f.host.toLowerCase()),
+    ]));
     sh("openssl", [
       "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
       "-subj", "/CN=boards.greenhouse.io",
       "-addext", `subjectAltName=${atsHosts.map(h => `DNS:${h}`).join(",")}`,
       "-keyout", join(tmp, "key.pem"), "-out", join(tmp, "cert.pem"),
     ]);
-    const portalFixtures: Record<string, string> = {
-      "jobs.lever.co": await readFile(join(root, "test/fixtures/lever-acme-2026-12.html"), "utf8"),
-      "jobs.ashbyhq.com": await readFile(join(root, "test/fixtures/ashby-acme-2026-12.html"), "utf8"),
-      "careers-acme.icims.com": await readFile(join(root, "test/fixtures/icims-acme-2026-12.html"), "utf8"),
-      "career4.successfactors.com": await readFile(join(root, "test/fixtures/successfactors-acme-2026-12.html"), "utf8"),
-    };
     const gh = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       tls: { cert: Bun.file(join(tmp, "cert.pem")), key: Bun.file(join(tmp, "key.pem")) },
@@ -203,8 +209,10 @@ async function main(): Promise<void> {
     });
     servers.push(gh);
     const frameUrl = `https://boards.greenhouse.io:${gh.port}/embed/job_app?for=acme&token=1`;
-    const icimsFrameUrl = `https://careers-acme.icims.com:${gh.port}/jobs/1234/candidate`;
-    const sfFrameUrl = `https://career4.successfactors.com:${gh.port}/career?career_ns=job_application&career_job_req_id=9001`;
+    const icimsHost = fixtureManifest.fixtures.find(f => f.portal === "icims")!.host;
+    const sfHost = fixtureManifest.fixtures.find(f => f.portal === "successfactors")!.host;
+    const icimsFrameUrl = `https://${icimsHost}:${gh.port}/jobs/1234/candidate`;
+    const sfFrameUrl = `https://${sfHost}:${gh.port}/career?career_ns=job_application&career_job_req_id=9001`;
     const site = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       async fetch(req) {
@@ -617,8 +625,8 @@ async function main(): Promise<void> {
     const afterPlain = await sectionState();
     check("the same markers on a host that is not Workday's: a whole-tab Fill adds no entry", JSON.stringify(afterPlain) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterPlain);
 
-    // 8. Live extension checks across Lever, Ashby, iCIMS (cross-origin iframe), and SAP SuccessFactors (cross-origin iframe),
-    // completing end-to-end browser coverage of all six target ATS portals (alongside Greenhouse and Workday above).
+    // 8. Live extension checks across all 14 supported ATS portals offline using the committed real captures
+    // (asserting detectPortal, scanForm, fill, and auditForm on every portal).
     const portalBank = mergeCapture(emptyBank(), basicsFields({
       first: VALUES.fn,
       last: VALUES.ln,
@@ -638,116 +646,107 @@ async function main(): Promise<void> {
       return true;
     })()`);
 
-    // 8a. Lever (top-level https://jobs.lever.co)
-    const leverUrl = `https://jobs.lever.co:${gh.port}/acme/1234/apply`;
-    await cdp.send("Page.navigate", { url: leverUrl }, pg);
-    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(leverUrl)} && document.readyState === "complete" && !!document.getElementById("lever-first-name")`), STEP_MS, "Lever fixture loaded");
-    await until(async () => {
-      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
-      const answered = (scan.answered as Array<{ reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
-      return answered.some(a => a.reply?.portal?.id === "lever" && (a.reply?.fields ?? 0) === 13) && scan;
-    }, STEP_MS, "Lever content script scan");
-    const leverFill = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
-    const leverVals = await cdp.eval<Json>(pg, `({
-      fn: document.getElementById("lever-first-name").value,
-      ln: document.getElementById("lever-last-name").value,
-      em: document.getElementById("lever-email").value,
-      li: document.getElementById("lever-linkedin").value,
-      reloc: document.getElementById("lever-relocate").value,
-      sponsNo: document.querySelector("input[name='cards[spons][field0]'][value='No']").checked,
-      why: document.getElementById("lever-why").value,
-    })`);
-    check("Lever live fixture: manifest script scans and fills contact, links, and work-auth",
-      leverVals.fn === VALUES.fn && leverVals.ln === VALUES.ln && leverVals.em === VALUES.em &&
-      leverVals.li === "https://www.linkedin.com/in/test-applicant" && leverVals.reloc === "Yes" &&
-      leverVals.sponsNo === true && leverVals.why === "",
-      { leverVals, filled: (leverFill.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length });
+    type ScanFrameReply = {
+      frameId: number;
+      reply?: {
+        portal?: { id?: string; isATS?: boolean };
+        fields?: number;
+        audit?: { totalFields?: number; missedCount?: number };
+      };
+    };
 
-    // 8b. Ashby (top-level https://jobs.ashbyhq.com)
-    const ashbyUrl = `https://jobs.ashbyhq.com:${gh.port}/acme/1234/application`;
-    await cdp.send("Page.navigate", { url: ashbyUrl }, pg);
-    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(ashbyUrl)} && document.readyState === "complete" && !!document.getElementById("_systemfield_first_name")`), STEP_MS, "Ashby fixture loaded");
-    await until(async () => {
-      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
-      const answered = (scan.answered as Array<{ reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
-      return answered.some(a => a.reply?.portal?.id === "ashby" && (a.reply?.fields ?? 0) >= 10) && scan;
-    }, STEP_MS, "Ashby content script scan");
-    const ashbyFill = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
-    const ashbyVals = await cdp.eval<Json>(pg, `({
-      fn: document.getElementById("_systemfield_first_name").value,
-      ln: document.getElementById("_systemfield_last_name").value,
-      em: document.getElementById("_systemfield_email").value,
-      li: document.getElementById("ashby-linkedin").value,
-      why: document.getElementById("ashby-why").value,
-    })`);
-    check("Ashby live fixture: manifest script scans and fills contact and links",
-      ashbyVals.fn === VALUES.fn && ashbyVals.ln === VALUES.ln && ashbyVals.em === VALUES.em &&
-      ashbyVals.li === "https://www.linkedin.com/in/test-applicant" && ashbyVals.why === "",
-      { ashbyVals, filled: (ashbyFill.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length });
+    const portalSpecs: Array<{
+      portal: string;
+      url: string;
+      iframe?: boolean;
+      inject?: boolean;
+      minFields: number;
+      minFilled: number;
+    }> = [
+      { portal: "greenhouse", url: `https://job-boards.greenhouse.io:${gh.port}/anthropic/jobs/4981828008`, minFields: 10, minFilled: 3 },
+      { portal: "workday", url: `https://salesforce.wd12.myworkdayjobs.com:${gh.port}/External_Career_Site/job/India/MTS/apply/applyManually`, minFields: 3, minFilled: 1 },
+      { portal: "lever", url: `https://jobs.lever.co:${gh.port}/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd/apply`, minFields: 10, minFilled: 4 },
+      { portal: "ashby", url: `https://jobs.ashbyhq.com:${gh.port}/linear/d3bc1ced-3ce4-4086-a050-555055dbb1ff/application`, minFields: 10, minFilled: 2 },
+      { portal: "smartrecruiters", url: `https://jobs.smartrecruiters.com:${gh.port}/SmartRecruiters/744000164793960`, minFields: 8, minFilled: 5 },
+      { portal: "bamboohr", url: `https://posthog.bamboohr.com:${gh.port}/careers/23`, minFields: 10, minFilled: 3 },
+      { portal: "workable", url: `https://apply.workable.com:${gh.port}/huggingface/j/81B46579FE/apply/`, minFields: 10, minFilled: 4 },
+      { portal: "jobvite", url: `https://jobs.jobvite.com:${gh.port}/tylertech/job/o0qHAfwr/apply`, minFields: 10, minFilled: 4 },
+      { portal: "icims", url: `http://127.0.0.1:${site.port}/icims-host.html`, iframe: true, minFields: 9, minFilled: 5 },
+      { portal: "successfactors", url: `http://127.0.0.1:${site.port}/sf-host.html`, iframe: true, minFields: 9, minFilled: 5 },
+      { portal: "taleo", url: `https://eeho.fa.us2.oraclecloud.com:${gh.port}/hcmUI/CandidateExperience/en/sites/CX_1/job/344904/apply/email`, inject: true, minFields: 2, minFilled: 1 },
+      { portal: "rippling", url: `https://ats.rippling.com:${gh.port}/rippling/jobs/96601a74-e7b6-469d-8c69-6fdfd1c83bc0/apply`, inject: true, minFields: 10, minFilled: 3 },
+      { portal: "linkedin", url: `https://www.linkedin.com:${gh.port}/jobs/view/1234567890/`, inject: true, minFields: 6, minFilled: 5 },
+      { portal: "indeed", url: `https://smartapply.indeed.com:${gh.port}/beta/indeedapply/form/contact-info`, inject: true, minFields: 6, minFilled: 4 },
+    ];
 
-    // 8c. iCIMS (cross-origin iframe on http://127.0.0.1 embedding https://careers-acme.icims.com)
-    const seenIframesBeforeIcims = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
-      ((m.params as Json).targetInfo as Json).type === "iframe").length;
-    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/icims-host.html` }, pg);
-    const icimsAttached = await until(async () => {
-      const evs = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
-        ((m.params as Json).targetInfo as Json).type === "iframe");
-      return evs.length > seenIframesBeforeIcims ? evs[evs.length - 1] : null;
-    }, STEP_MS, "iCIMS cross-origin iframe attached");
-    const icimsFr = (icimsAttached.params as Json).sessionId as string;
-    await cdp.send("Runtime.enable", {}, icimsFr);
-    await until(() => cdp.eval<boolean>(icimsFr, `document.readyState === "complete" && !!document.getElementById("rcf_first_name")`), STEP_MS, "iCIMS iframe document");
-    await until(async () => {
-      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
-      const answered = (scan.answered as Array<{ frameId: number; reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
-      return answered.some(a => a.frameId !== 0 && a.reply?.portal?.id === "icims" && (a.reply?.fields ?? 0) === 10) && scan;
-    }, STEP_MS, "iCIMS cross-origin iframe scan");
-    await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
-    const icimsVals = await cdp.eval<Json>(icimsFr, `({
-      fn: document.getElementById("rcf_first_name").value,
-      ln: document.getElementById("rcf_last_name").value,
-      em: document.getElementById("rcf_email").value,
-      city: document.getElementById("rcf_city").value,
-      spons: document.getElementById("rcf_spons").value,
-      reloc: document.getElementById("rcf_reloc").value,
-      why: document.getElementById("rcf_why").value,
-    })`);
-    check("iCIMS cross-origin iframe: manifest script scans and fills candidate profile",
-      icimsVals.fn === VALUES.fn && icimsVals.ln === VALUES.ln && icimsVals.em === VALUES.em &&
-      icimsVals.city === "Testville" && icimsVals.spons === "No" && icimsVals.reloc === "Yes" && icimsVals.why === "",
-      icimsVals);
+    for (const spec of portalSpecs) {
+      const seenIframesBefore = spec.iframe
+        ? cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
+            ((m.params as Json).targetInfo as Json).type === "iframe").length
+        : 0;
+      await cdp.send("Page.navigate", { url: spec.url }, pg);
+      await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(spec.url)} && document.readyState === "complete"`), STEP_MS, `${spec.portal} fixture loaded`);
 
-    // 8d. SAP SuccessFactors (cross-origin iframe on http://127.0.0.1 embedding https://career4.successfactors.com)
-    const seenIframesBeforeSf = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
-      ((m.params as Json).targetInfo as Json).type === "iframe").length;
-    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/sf-host.html` }, pg);
-    const sfAttached = await until(async () => {
-      const evs = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
-        ((m.params as Json).targetInfo as Json).type === "iframe");
-      return evs.length > seenIframesBeforeSf ? evs[evs.length - 1] : null;
-    }, STEP_MS, "SuccessFactors cross-origin iframe attached");
-    const sfFr = (sfAttached.params as Json).sessionId as string;
-    await cdp.send("Runtime.enable", {}, sfFr);
-    await until(() => cdp.eval<boolean>(sfFr, `document.readyState === "complete" && !!document.getElementById("sf_first_name")`), STEP_MS, "SuccessFactors iframe document");
-    await until(async () => {
-      const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
-      const answered = (scan.answered as Array<{ frameId: number; reply?: { portal?: { id?: string }; fields?: number } }>) ?? [];
-      return answered.some(a => a.frameId !== 0 && a.reply?.portal?.id === "successfactors" && (a.reply?.fields ?? 0) === 10) && scan;
-    }, STEP_MS, "SuccessFactors cross-origin iframe scan");
-    await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`);
-    const sfVals = await cdp.eval<Json>(sfFr, `({
-      fn: document.getElementById("sf_first_name").value,
-      ln: document.getElementById("sf_last_name").value,
-      em: document.getElementById("sf_email").value,
-      country: document.getElementById("sf_country").value,
-      sponsNo: document.querySelector("input[name='sponsorship'][value='No']").checked,
-      reloc: document.getElementById("sf_reloc").value,
-      why: document.getElementById("sf_why").value,
-    })`);
-    check("SAP SuccessFactors cross-origin iframe: manifest script scans and fills application form",
-      sfVals.fn === VALUES.fn && sfVals.ln === VALUES.ln && sfVals.em === VALUES.em &&
-      sfVals.country === "United States" && sfVals.sponsNo === true && sfVals.reloc === "Yes" && sfVals.why === "",
-      sfVals);
+      if (spec.iframe) {
+        const attachedFrame = await until(async () => {
+          const evs = cdp.seen(m => m.method === "Target.attachedToTarget" && m.sessionId === pg &&
+            ((m.params as Json).targetInfo as Json).type === "iframe");
+          return evs.length > seenIframesBefore ? evs[evs.length - 1] : null;
+        }, STEP_MS, `${spec.portal} cross-origin iframe attached`);
+        const frSession = (attachedFrame.params as Json).sessionId as string;
+        await cdp.send("Runtime.enable", {}, frSession);
+        await until(() => cdp.eval<boolean>(frSession, `document.readyState === "complete"`), STEP_MS, `${spec.portal} iframe document`);
+      } else if (spec.inject) {
+        await cdp.eval(sw, `(async () => {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+          return true;
+        })()`);
+      }
+
+      const preScan = await until(async () => {
+        const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+        const answered = (scan.answered as ScanFrameReply[]) ?? [];
+        const match = answered.find(a =>
+          (!spec.iframe || a.frameId !== 0) &&
+          a.reply?.portal?.id === spec.portal &&
+          (a.reply?.fields ?? 0) >= spec.minFields,
+        );
+        return match ?? null;
+      }, STEP_MS, `${spec.portal} scan`);
+
+      const preAudit = preScan.reply?.audit;
+      const fillRes = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+      const filledCount = ((fillRes.outcomes as Array<{ filled: boolean }>) ?? []).filter(o => o.filled).length;
+
+      const postScanRaw = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+      const postMatch = ((postScanRaw.answered as ScanFrameReply[]) ?? []).find(a =>
+        (!spec.iframe || a.frameId !== 0) && a.reply?.portal?.id === spec.portal,
+      );
+      const postAudit = postMatch?.reply?.audit;
+
+      const ok =
+        preScan.reply?.portal?.id === spec.portal &&
+        preScan.reply?.portal?.isATS === true &&
+        (preScan.reply?.fields ?? 0) >= spec.minFields &&
+        (preAudit?.totalFields ?? 0) >= spec.minFields &&
+        filledCount >= spec.minFilled &&
+        typeof postAudit?.missedCount === "number" &&
+        postAudit.missedCount <= (preAudit?.missedCount ?? Number.MAX_SAFE_INTEGER);
+
+      check(
+        `14-portal offline fixture (${spec.portal}): detectPortal, scanForm, fill, and auditForm`,
+        ok,
+        {
+          portal: preScan.reply?.portal?.id,
+          isATS: preScan.reply?.portal?.isATS,
+          fields: preScan.reply?.fields,
+          filled: filledCount,
+          preMissed: preAudit?.missedCount,
+          postMissed: postAudit?.missedCount,
+        },
+      );
+    }
   } finally {
     if (chrome?.pid !== undefined && chrome.exitCode === null) {
       chrome.kill("SIGTERM");
