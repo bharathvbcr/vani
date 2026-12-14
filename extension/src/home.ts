@@ -59,6 +59,39 @@ export function viewSections(v: HomeView): { form: boolean; job: boolean; dashbo
   return { form: v === "form", job: v === "form" || v === "job", dashboard: v !== "form" && v !== "job" };
 }
 
+/** Direct section children of #tab-page whose DOM order is reconciled per HomeView. */
+export type HomeSectionId =
+  | "status"
+  | "applied"
+  | "portal-card"
+  | "home-empty-card"
+  | "form-view"
+  | "resume"
+  | "missed-card"
+  | "job-area"
+  | "form-extra";
+
+const FORM_SECTION_ORDER: readonly HomeSectionId[] = [
+  "status", "applied", "portal-card", "home-empty-card", "form-view", "resume", "missed-card", "job-area", "form-extra",
+];
+const JOB_SECTION_ORDER: readonly HomeSectionId[] = [
+  "status", "applied", "portal-card", "resume", "job-area", "home-empty-card", "form-view", "missed-card", "form-extra",
+];
+const DASHBOARD_SECTION_ORDER: readonly HomeSectionId[] = [
+  "status", "applied", "portal-card", "resume", "home-empty-card", "form-view", "missed-card", "job-area", "form-extra",
+];
+
+/** Ordered section IDs for #tab-page in each HomeView so DOM focus order matches visual order. */
+export function viewSectionOrder(v: HomeView): readonly HomeSectionId[] {
+  switch (v) {
+    case "job": return JOB_SECTION_ORDER;
+    case "disabled":
+    case "error": return DASHBOARD_SECTION_ORDER;
+    case "form":
+    case "idle": return FORM_SECTION_ORDER;
+  }
+}
+
 export function homeHeadline(v: HomeView, host: string): { title: string; desc: string } {
   switch (v) {
     case "disabled":

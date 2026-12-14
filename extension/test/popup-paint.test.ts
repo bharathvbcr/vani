@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type Answer, type Bank, emptyBank } from "../src/types";
 import { type LocalArea, type Transport, createStore } from "../src/store";
+import { viewSectionOrder } from "../src/home";
 import { createFakePage } from "./fakepage";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -43,6 +44,12 @@ interface Env {
   releaseHeld: () => void;
   /** Messages of this type that reached the tab. */
   toTab: (type: string) => number;
+  /** Replace the next scan reply returned to the popup. */
+  setScanReply: (reply: Record<string, unknown>) => void;
+  /** Current child section IDs inside #tab-page in DOM order. */
+  homeOrder: () => string[];
+  /** Number of insertBefore DOM moves performed on #tab-page so far. */
+  homeMoves: () => number;
 }
 
 const settle = async (n = 30): Promise<void> => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 1)); };
@@ -52,12 +59,75 @@ let boots = 0;
 async function boot(onGetBank?: () => Promise<unknown>, found = 2, contacts?: () => Promise<unknown>): Promise<Env> {
   const fakePage = createFakePage(PAGE, [], null);
   const byId = new Map<string, Any>();
+  const docRef: { current: Any } = { current: null };
+  const makeChildAware = (node: Any, id?: string): Any => {
+    if (id) node.id = id;
+    node.parentElement = null;
+    node.contains = (other: Any): boolean => {
+      for (let cur = other; cur; cur = cur.parentElement) if (cur === node) return true;
+      return false;
+    };
+    node.focus = (): void => {
+      if (docRef.current) docRef.current.activeElement = node;
+    };
+    Object.defineProperty(node, "nextElementSibling", {
+      configurable: true,
+      get: () => {
+        const p = node.parentElement;
+        if (!p || !Array.isArray(p.kids)) return null;
+        const idx = p.kids.indexOf(node);
+        return idx >= 0 && idx + 1 < p.kids.length ? p.kids[idx + 1] : null;
+      },
+    });
+    return node;
+  };
   const el = (sel: string): Any => {
     let e = byId.get(sel);
-    if (!e) { e = fakePage.doc.createElement("div"); e.value = ""; e.checked = false; byId.set(sel, e); }
+    if (!e) {
+      e = makeChildAware(fakePage.doc.createElement("div"), sel.startsWith("#") ? sel.slice(1) : undefined);
+      e.value = "";
+      e.checked = false;
+      byId.set(sel, e);
+    }
     return e;
   };
-  g.document = { ...fakePage.doc, querySelector: el, querySelectorAll: () => [], getElementById: el, body: el("body"), documentElement: el("html"), addEventListener() {} };
+  const tabPage = el("#tab-page");
+  let homeMoveCount = 0;
+  tabPage.insertBefore = (node: Any, ref: Any): Any => {
+    homeMoveCount++;
+    const prevIdx = tabPage.kids.indexOf(node);
+    if (prevIdx >= 0) tabPage.kids.splice(prevIdx, 1);
+    const refIdx = ref ? tabPage.kids.indexOf(ref) : -1;
+    if (refIdx >= 0) tabPage.kids.splice(refIdx, 0, node);
+    else tabPage.kids.push(node);
+    node.parentElement = tabPage;
+    // Simulate Chromium resetting activeElement to document.body when moving a subtree containing focus.
+    if (docRef.current && docRef.current.activeElement && node.contains(docRef.current.activeElement)) {
+      docRef.current.activeElement = docRef.current.body;
+    }
+    return node;
+  };
+  // Initial DOM order matches extension/static/popup.html before reconciliation.
+  for (const id of ["status", "portal-card", "applied", "job-area", "missed-card", "home-empty-card", "form-view", "resume", "form-extra"]) {
+    const child = el(`#${id}`);
+    child.parentElement = tabPage;
+    tabPage.kids.push(child);
+  }
+  const resumePick = el("#resume-pick");
+  resumePick.parentElement = el("#resume");
+  el("#resume").kids.push(resumePick);
+  const docObj: Any = {
+    ...fakePage.doc,
+    activeElement: null,
+    querySelector: el,
+    querySelectorAll: () => [],
+    getElementById: (id: string) => el(`#${id}`),
+    body: el("body"),
+    documentElement: el("html"),
+    addEventListener() {},
+  };
+  docRef.current = docObj;
+  g.document = docObj;
   const listeners: Record<string, Array<() => void>> = {};
   g.window = { addEventListener(t: string, fn: () => void) { (listeners[t] ??= []).push(fn); }, location: { href: "chrome-extension://x/popup.html" } };
   g.browser = undefined;
@@ -69,7 +139,7 @@ async function boot(onGetBank?: () => Promise<unknown>, found = 2, contacts?: ()
   const holding = new Set<string>();
   const held: Array<() => void> = [];
   const tabCount: Record<string, number> = {};
-  const scanReply = {
+  let scanReply: Record<string, unknown> = {
     fields: found, matched: 0, host: "jobs.example", disabled: false,
     coverage: { found, known: 0, fillable: 0, unknown: found, manual: 0, skipped: 0, capped: false, unread: 0, unknownLabels: found > 0 ? ["Q one", "Q two"] : [], unknownListed: found > 0 ? 2 : 0, questions: [], manualLabels: [], manualQuestions: [], held: [] },
     portal: { id: "general", name: "General", badge: "", isJobBoard: false },
@@ -124,6 +194,9 @@ async function boot(onGetBank?: () => Promise<unknown>, found = 2, contacts?: ()
     hold: type => { holding.add(type); },
     releaseHeld: () => { holding.clear(); for (const r of held.splice(0)) r(); },
     toTab: type => tabCount[type] ?? 0,
+    setScanReply: reply => { scanReply = reply; },
+    homeOrder: () => tabPage.kids.map((k: Any) => k.id),
+    homeMoves: () => homeMoveCount,
   };
 }
 
@@ -468,5 +541,93 @@ describe("a superseded read that rejects", () => {
     await settle();
     expect(e.el("#tab-page").dataset.view).toBe("error");
     expect(e.el("#status").dataset.tone).toBe("error");
+  });
+});
+
+describe("Home tab DOM order reconciliation", () => {
+  const emptyCoverage = { found: 0, known: 0, fillable: 0, unknown: 0, manual: 0, skipped: 0, capped: false, unread: 0, unknownLabels: [], unknownListed: 0, questions: [], manualLabels: [], manualQuestions: [], held: [] };
+
+  test("reconciles #tab-page children to viewSectionOrder across views and is a no-op when already ordered", async () => {
+    const e = await boot(undefined, 2);
+    e.reads[0]!.resolve({ bank: bankOf("city"), mode: "mac-app" });
+    await settle();
+    expect(e.el("#tab-page").dataset.view).toBe("form");
+    expect(e.homeOrder()).toEqual([...viewSectionOrder("form")]);
+
+    // Re-scanning into the same view performs zero DOM moves.
+    const movesAfterForm = e.homeMoves();
+    e.el("#btn-rescan").onclick();
+    await settle();
+    e.reads[1]!.resolve({ bank: bankOf("city"), mode: "mac-app" });
+    await settle();
+    expect(e.el("#tab-page").dataset.view).toBe("form");
+    expect(e.homeMoves()).toBe(movesAfterForm);
+
+    // Transition to job view moves resume and job-area ahead of home-empty-card.
+    e.setScanReply({
+      fields: 0, matched: 0, host: "jobs.example", disabled: false,
+      coverage: emptyCoverage,
+      portal: { id: "greenhouse", name: "Greenhouse", icon: "🏢", tips: [], isJobBoard: false, isATS: true },
+      job: { title: "Backend Engineer", description: "Build distributed systems in Go and TypeScript for our core platform." },
+    });
+    e.el("#btn-rescan").onclick();
+    await settle();
+    e.reads[2]!.resolve({ bank: bankOf("city"), mode: "mac-app" });
+    await settle();
+    expect(e.el("#tab-page").dataset.view).toBe("job");
+    expect(e.homeOrder()).toEqual([...viewSectionOrder("job")]);
+
+    // Transition to disabled view puts resume above home-empty-card.
+    e.setScanReply({
+      fields: 0, matched: 0, host: "jobs.example", disabled: true,
+      coverage: emptyCoverage,
+      portal: { id: "general", name: "General", badge: "", isJobBoard: false },
+    });
+    e.el("#btn-rescan").onclick();
+    await settle();
+    e.reads[3]!.resolve({ bank: { ...bankOf("city"), settings: { captureSelfId: false, disabledHosts: ["jobs.example"] } }, mode: "mac-app" });
+    await settle();
+    expect(e.el("#tab-page").dataset.view).toBe("disabled");
+    expect(e.homeOrder()).toEqual([...viewSectionOrder("disabled")]);
+  });
+
+  test("preserves keyboard focus on an active descendant when its section moves and stays visible", async () => {
+    const e = await boot(undefined, 2);
+    e.reads[0]!.resolve({ bank: bankOf("city"), mode: "mac-app" });
+    await settle();
+    expect(e.el("#tab-page").dataset.view).toBe("form");
+
+    // Focus #resume-pick inside #resume (visible in both form and job views).
+    e.el("#resume").hidden = false;
+    e.el("#resume-pick").focus();
+    expect((g.document as Any).activeElement).toBe(e.el("#resume-pick"));
+
+    // Transition form -> job moves #resume; focus must be restored to #resume-pick rather than body.
+    e.setScanReply({
+      fields: 0, matched: 0, host: "jobs.example", disabled: false,
+      coverage: emptyCoverage,
+      portal: { id: "greenhouse", name: "Greenhouse", icon: "🏢", tips: [], isJobBoard: false, isATS: true },
+      job: { title: "Backend Engineer", description: "Build distributed systems in Go and TypeScript for our core platform." },
+    });
+    e.el("#btn-rescan").onclick();
+    await settle();
+    e.reads[1]!.resolve({ bank: bankOf("city"), mode: "mac-app" });
+    await settle();
+    expect(e.el("#tab-page").dataset.view).toBe("job");
+    expect(e.homeOrder()).toEqual([...viewSectionOrder("job")]);
+    expect((g.document as Any).activeElement).toBe(e.el("#resume-pick"));
+
+    // Transition job -> idle hides #resume via CSS; focus must not be forced back onto a hidden control.
+    e.setScanReply({
+      fields: 0, matched: 0, host: "jobs.example", disabled: false,
+      coverage: emptyCoverage,
+      portal: { id: "general", name: "General", badge: "", isJobBoard: false },
+    });
+    e.el("#btn-rescan").onclick();
+    await settle();
+    e.reads[2]!.resolve({ bank: bankOf("city"), mode: "mac-app" });
+    await settle();
+    expect(e.el("#tab-page").dataset.view).toBe("idle");
+    expect(e.homeOrder()).toEqual([...viewSectionOrder("idle")]);
   });
 });

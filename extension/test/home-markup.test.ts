@@ -95,11 +95,13 @@ describe("Home tab states", () => {
     }
   });
 
-  test("the resume card stays available when the site is off or the scan failed, and stays hidden on an idle page", () => {
+  test("the resume card stays available when the site is off or the scan failed, stays hidden on an idle page, and #tab-page uses no CSS order rules", () => {
     expect(html).toContain('#tab-page[data-view="idle"] > #resume { display: none; }');
-    expect(html).toContain('#tab-page:is([data-view="disabled"], [data-view="error"]) > #resume { order: 2; }');
     expect(html).not.toContain('[data-view="disabled"], [data-view="error"]) > #resume { display: none; }');
     expect(html).not.toContain('[data-view="error"]) > #resume { display: none; }');
+    const style = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
+    const tabPageOrderRules = [...style.matchAll(/#tab-page[^{]*\{[^}]*\border\s*:/g)];
+    expect(tabPageOrderRules).toEqual([]);
   });
 
   test("status is a polite live region with a tone attribute", () => {

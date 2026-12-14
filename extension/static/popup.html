@@ -374,23 +374,12 @@
     font-weight: 600;
   }
 
-  /* Home tab layout: sections are ordered by view (data-view on #tab-page, set by popup.ts from home.ts) */
+  /* Home tab layout: sections are ordered in the DOM by popup.ts from home.ts (viewSectionOrder). */
   #tab-page.active { display: flex; flex-direction: column; }
   #tab-page > * { flex: none; }
-  #tab-page > #status { order: 0; }
-  #tab-page > #applied { order: 1; }
-  #tab-page > #portal-card { order: 2; }
-  #tab-page > #home-empty-card, #tab-page > #form-view, #tab-page > #resume { order: 3; }
-  #tab-page > #missed-card { order: 4; }
-  #tab-page > #job-area { order: 5; }
-  #tab-page > #form-extra { order: 6; }
-  #tab-page[data-view="job"] > #job-area { order: 3; }
-  /* A resume belongs with a form or a posting. On a posting, put it above the description so View is on screen.
-     An idle page is hidden: any https URL has a posting key, so the card would say "none chosen" on every page.
-     A site that is switched off, or a scan that failed, still shows the card: View, Choose and Remove manage
-     the saved file and do not fill the form. */
-  #tab-page[data-view="job"] > #resume { order: 2; }
-  #tab-page:is([data-view="disabled"], [data-view="error"]) > #resume { order: 2; }
+  /* A resume belongs with a form or a posting. An idle page is hidden: any https URL has a posting key,
+     so the card would say "none chosen" on every page. A site that is switched off, or a scan that failed,
+     still shows the card: View, Choose and Remove manage the saved file and do not fill the form. */
   #tab-page[data-view="idle"] > #resume { display: none; }
 
   .card {
@@ -1327,8 +1316,9 @@
     </button>
   </nav>
 
-  <!-- Home tab. data-view (form | job | idle | disabled | error) is set by popup.ts from home.ts; sections are ordered by CSS. -->
-  <main id="tab-page" class="tab-pane active" data-view="idle" role="tabpanel" aria-labelledby="tab-btn-page">
+  <main>
+  <!-- Home tab. data-view (form | job | idle | disabled | error) is set by popup.ts from home.ts; sections are ordered in the DOM. -->
+  <section id="tab-page" class="tab-pane active" data-view="idle" role="tabpanel" aria-labelledby="tab-btn-page">
     <div id="status" role="status" aria-live="polite" data-tone="info">Checking this page…</div>
 
     <!-- Portal Adaptation Banner -->
@@ -1547,7 +1537,7 @@
         <svg class="ico ico-sm" aria-hidden="true"><use href="#i-lock"/></svg>Vani never submits for you. Solid green outline = match, dashed amber outline = review.
       </p>
     </section>
-  </main>
+  </section>
 
   <!-- TAB: Job Scraper. Empty states sit outside the list so a render cannot throw them away. -->
   <section id="tab-scraper" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-scraper">
@@ -1772,6 +1762,7 @@
       Passwords, Social Security, and card numbers are never saved or sent to any model.
     </div>
   </section>
+  </main>
 
   <!-- Interactive Modal: Edit Answer -->
   <dialog id="modal-edit" class="modal-overlay" aria-modal="true" aria-labelledby="modal-edit-title">

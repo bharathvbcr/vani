@@ -27,7 +27,7 @@ import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
-import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSectionOrder, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
 import { createModalController } from "./modal";
 
@@ -1043,15 +1043,51 @@ async function runCopy(): Promise<void> {
 
 // --- home tab: which blocks show, and the dashboard -------------------------------------
 
-/** Show the blocks the view calls for and hide the rest. home.ts decides the view; this only toggles. */
+function isHomeSectionVisible(section: HTMLElement, view: HomeView): boolean {
+  if (section.hidden || section.style.display === "none") return false;
+  if (view === "idle" && section.id === "resume") return false;
+  return true;
+}
+
+/** Reconcile #tab-page child DOM order with viewSectionOrder(view) using minimal moves and preserving focus. */
+function reconcileHomeOrder(container: HTMLElement, view: HomeView): void {
+  const order = viewSectionOrder(view);
+  const active = document.activeElement;
+  const activeEl = active && typeof (active as HTMLElement).focus === "function" ? (active as HTMLElement) : null;
+  let movedFocusedSection: HTMLElement | null = null;
+  let cursor = container.firstElementChild;
+  for (const id of order) {
+    const el = document.querySelector<HTMLElement>(`#${id}`);
+    if (!el || el.parentElement !== container) continue;
+    if (el === cursor) {
+      cursor = cursor.nextElementSibling;
+      continue;
+    }
+    if (activeEl && el.contains(activeEl)) movedFocusedSection = el;
+    container.insertBefore(el, cursor);
+  }
+  if (
+    movedFocusedSection &&
+    activeEl &&
+    activeEl.isConnected &&
+    isHomeSectionVisible(movedFocusedSection, view) &&
+    document.activeElement !== activeEl
+  ) {
+    activeEl.focus({ preventScroll: true });
+  }
+}
+
+/** Show the blocks the view calls for, reconcile their DOM order, and hide the rest. home.ts decides the view. */
 function setHomeView(view: HomeView): void {
   const s = viewSections(view);
-  $("#tab-page").dataset.view = view;
+  const page = $("#tab-page");
+  page.dataset.view = view;
   $("#form-view").hidden = !s.form;
   $("#form-extra").hidden = !s.form;
   $("#job-area").hidden = !s.job;
   $("#home-empty-card").hidden = !s.dashboard;
   if (!s.form) $("#missed-card").style.display = "none";
+  reconcileHomeOrder(page, view);
   const h = homeHeadline(view, host);
   $("#home-title").textContent = h.title;
   $("#home-desc").textContent = h.desc;

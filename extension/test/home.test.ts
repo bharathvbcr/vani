@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  basicsCompleteness, bankSummary, compactCount, friendlyError, homeHeadline, homeState, looksLikeJob, meterModel, nextStep, viewSections,
+  type HomeView, basicsCompleteness, bankSummary, compactCount, friendlyError, homeHeadline, homeState, looksLikeJob, meterModel, nextStep, viewSectionOrder, viewSections,
 } from "../src/home";
 import { BASICS, basicsFields } from "../src/basics";
 import { BASICS_HOST, mergeCapture } from "../src/bank";
@@ -52,6 +52,39 @@ describe("homeState", () => {
     expect(homeHeadline("disabled", "").desc).toContain("this site");
     expect(homeHeadline("error", "").title.length).toBeGreaterThan(0);
     expect(homeHeadline("idle", "").title).toBe("No application form here");
+  });
+});
+
+describe("viewSectionOrder", () => {
+  const ALL_SECTIONS = ["status", "applied", "portal-card", "home-empty-card", "form-view", "resume", "missed-card", "job-area", "form-extra"];
+
+  test("returns the exact section order for every HomeView state", () => {
+    expect(viewSectionOrder("form")).toEqual([
+      "status", "applied", "portal-card", "home-empty-card", "form-view", "resume", "missed-card", "job-area", "form-extra",
+    ]);
+    expect(viewSectionOrder("idle")).toEqual([
+      "status", "applied", "portal-card", "home-empty-card", "form-view", "resume", "missed-card", "job-area", "form-extra",
+    ]);
+    expect(viewSectionOrder("job")).toEqual([
+      "status", "applied", "portal-card", "resume", "job-area", "home-empty-card", "form-view", "missed-card", "form-extra",
+    ]);
+    expect(viewSectionOrder("disabled")).toEqual([
+      "status", "applied", "portal-card", "resume", "home-empty-card", "form-view", "missed-card", "job-area", "form-extra",
+    ]);
+    expect(viewSectionOrder("error")).toEqual([
+      "status", "applied", "portal-card", "resume", "home-empty-card", "form-view", "missed-card", "job-area", "form-extra",
+    ]);
+  });
+
+  test("every view lists all nine #tab-page sections once with no duplicates or omissions", () => {
+    const views: HomeView[] = ["form", "job", "idle", "disabled", "error"];
+    const expectedSorted = [...ALL_SECTIONS].sort();
+    for (const v of views) {
+      const order = viewSectionOrder(v);
+      expect(order.length).toBe(9);
+      expect(new Set(order).size).toBe(9);
+      expect([...order].sort()).toEqual(expectedSorted);
+    }
   });
 });
 

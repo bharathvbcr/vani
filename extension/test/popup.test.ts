@@ -229,12 +229,28 @@ describe("popup ARIA and keyboard accessibility", () => {
       expect(tag).toContain(`aria-selected="${spec.active ? "true" : "false"}"`);
       expect(tag).toContain(`tabindex="${spec.active ? "0" : "-1"}"`);
 
-      const panelRegex = new RegExp(`<(?:main|section)\\b[^>]*id="${spec.panel}"[^>]*>`);
+      const panelRegex = new RegExp(`<section\\b[^>]*id="${spec.panel}"[^>]*>`);
       const panelMatch = panelRegex.exec(html);
       expect(panelMatch).not.toBeNull();
       const panelTag = panelMatch![0];
       expect(panelTag).toContain('role="tabpanel"');
       expect(panelTag).toContain(`aria-labelledby="${tabId}"`);
+    }
+  });
+
+  test("exactly one <main> landmark with no role attribute wraps all five tabpanel sections", () => {
+    const mainOpenTags = [...html.matchAll(/<main\b[^>]*>/g)];
+    const mainCloseTags = [...html.matchAll(/<\/main>/g)];
+    expect(mainOpenTags.length).toBe(1);
+    expect(mainCloseTags.length).toBe(1);
+    expect(mainOpenTags[0]![0]).not.toMatch(/\brole\s*=/);
+
+    const mainStart = html.indexOf(mainOpenTags[0]![0]);
+    const mainEnd = html.indexOf("</main>", mainStart);
+    expect(mainEnd).toBeGreaterThan(mainStart);
+    const mainInner = html.slice(mainStart, mainEnd);
+    for (const id of ["tab-page", "tab-scraper", "tab-basics", "tab-answers", "tab-settings"]) {
+      expect(mainInner).toMatch(new RegExp(`<section\\b[^>]*id="${id}"[^>]*role="tabpanel"`));
     }
   });
 
