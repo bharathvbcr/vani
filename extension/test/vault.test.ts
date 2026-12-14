@@ -359,3 +359,95 @@ describe("store: browser vault size and quota", () => {
     expect(err?.message).not.toMatch(/KB limit/);
   });
 });
+
+
+/** A session area whose next get of the key record is held after it has read: a status read that has the record in hand. */
+class HeldSession extends MemorySession {
+  private release: (() => void) | null = null;
+  private entered: (() => void) | null = null;
+  armed = false;
+  readonly enteredP: Promise<void>;
+  constructor() {
+    super();
+    this.enteredP = new Promise(r => { this.entered = r; });
+  }
+  override async get(key: string): Promise<Record<string, unknown>> {
+    const out = await super.get(key);
+    if (this.armed && key === "vaniVaultSessionKey") {
+      this.armed = false;
+      const gate = new Promise<void>(r => { this.release = r; });
+      this.entered?.();
+      await gate;
+    }
+    return out;
+  }
+  go(): void { this.release?.(); }
+}
+
+describe("store: a lock that lands while a status read restores the session key", () => {
+  test("the read that started before the lock does not make the cleared key active again", async () => {
+    const local = new MemoryLocal();
+    const session = new HeldSession();
+    local.data.vaniBank = bankOf(answer("city", "Lisbon"));
+    const first = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    await first.enableVault("race-lock-passphrase");
+    expect(session.data.vaniVaultSessionKey).toBeDefined();
+
+    // A restarted worker: no key in memory, the session record still there.
+    const store = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    session.armed = true;
+    const status = store.vaultStatus();
+    await session.enteredP; // the status read holds the record and is about to import it
+    await store.lockVault();
+    expect(session.data.vaniVaultSessionKey).toBeUndefined();
+    session.go();
+    await status;
+
+    await expect(store.loadBank()).rejects.toBeInstanceOf(VaultLockedError);
+    expect((await store.vaultStatus()).locked).toBe(true);
+    // An unlock after the lock still works.
+    await store.unlockVault("race-lock-passphrase");
+    expect((await store.loadBank()).answers.city?.value).toEqual(["Lisbon"]);
+  });
+});
+
+describe("store: forgot-passphrase reset that stopped halfway", () => {
+  test("a reset whose preference removal failed after the ciphertext went can be retried to the end", async () => {
+    const local = new MemoryLocal();
+    const session = new MemorySession();
+    local.data.vaniBank = bankOf(answer("city", "Oslo"));
+    const store = createStore({ transport: downTransport, local, session, vaultIterations: 2_000 });
+    await store.enableVault("half-reset-passphrase");
+    await store.lockVault();
+
+    const remove = local.remove.bind(local);
+    let failPref = true;
+    local.remove = async (key: string) => {
+      if (failPref && key === "vaniVaultPref") throw new Error("storage remove failed");
+      await remove(key);
+    };
+    await expect(store.resetEncryptedVault()).rejects.toThrow(/storage remove failed/);
+    expect(local.data.vaniBank).toBeUndefined(); // the ciphertext is gone...
+    expect(local.data.vaniVaultPref).toBe("encrypted"); // ...and the preference still says encrypted
+
+    failPref = false;
+    await store.resetEncryptedVault();
+    expect(local.data.vaniVaultPref).toBeUndefined();
+    expect((await store.vaultStatus()).encrypted).toBe(false);
+    await store.replaceBank(bankOf(answer("city", "Bergen")));
+    expect((await store.loadBank()).answers.city?.value).toEqual(["Bergen"]);
+  });
+
+  test("the retry path still refuses a plaintext bank, and a store with nothing encrypted has nothing to reset", async () => {
+    const local = new MemoryLocal();
+    local.data.vaniBank = bankOf(answer("city", "Boston"));
+    local.data.vaniVaultPref = "encrypted"; // a stray preference beside readable answers
+    const store = createStore({ transport: downTransport, local, session: new MemorySession(), vaultIterations: 2_000 });
+    await expect(store.resetEncryptedVault()).rejects.toBeInstanceOf(VaultDecryptionError);
+    expect(local.data.vaniBank).toBeDefined();
+
+    const empty = new MemoryLocal();
+    const bare = createStore({ transport: downTransport, local: empty, session: new MemorySession(), vaultIterations: 2_000 });
+    await expect(bare.resetEncryptedVault()).rejects.toBeInstanceOf(VaultDecryptionError);
+  });
+});

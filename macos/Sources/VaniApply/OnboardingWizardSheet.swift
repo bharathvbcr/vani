@@ -361,7 +361,12 @@ struct OnboardingWizardSheet: View {
     private func addBoard(ats: String, token: String, company: String) async {
         boardBusy = true
         problem = nil
-        let client = model.jobsClient
+        let client: JobsClient
+        do { client = try model.boardWriteClient() } catch {
+            boardBusy = false
+            problem = UserFacingErrorMapper.map(error).message
+            return
+        }
         let result = await BlockingWork.run { try client.addBoard(ats: ats, token: token, company: company, allowHost: true) }
         boardBusy = false
         switch result {
@@ -378,7 +383,12 @@ struct OnboardingWizardSheet: View {
     private func removeBoard(_ b: WatchlistEntry) async {
         boardBusy = true
         problem = nil
-        let client = model.jobsClient
+        let client: JobsClient
+        do { client = try model.boardWriteClient() } catch {
+            boardBusy = false
+            problem = UserFacingErrorMapper.map(error).message
+            return
+        }
         let result = await BlockingWork.run { try client.removeBoard(ats: b.ats, token: b.token) }
         boardBusy = false
         switch result {

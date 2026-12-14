@@ -21,7 +21,7 @@ import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
 import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker, flushNotice } from "./tracker";
 import {
-  UNDRAFTED_NOTE, type DraftOffer, askableChoice, choiceMatch, currentText, draftEnabled, draftOffer, newTally, pickOrdinal, postingTooShort, splitUnknown, suggest,
+  UNDRAFTED_NOTE, type DraftOffer, askableChoice, choiceMatch, currentText, draftEnabled, rawText, draftOffer, newTally, pickOrdinal, postingTooShort, splitUnknown, suggest,
   suggestMessage, tallyChoice, tallyInsert,
 } from "./suggest";
 import { isReadableJob, navigationHref, postingHeaderKey, postingKey, readJobInfo } from "./jobinfo";
@@ -49,7 +49,7 @@ import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
   computeTipPosition, fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
+  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
 import { activeIn, hasFocusWithin, patchAttr, patchText, reconcileKeyedChildren, setButtonHandler, stableElementKey } from "./reconcile";
 import { auditForm, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
@@ -986,7 +986,7 @@ function patchCardSummary(card: HTMLDetailsElement, title: string, pillText: str
   if (t) patchText(t, title);
   const b = sum.lastElementChild as HTMLElement | null;
   if (b && b !== t) {
-    patchAttr(b, "class", "badge " + tone);
+    patchAttr(b, "class", badgeClass(tone));
     patchText(b, pillText);
   }
   return sum;
@@ -2094,6 +2094,8 @@ function renderUnknown(c: Coverage): void {
         ["chip", "span", chipClass(o.offer), o.chip],
       ];
       const held = currentText(ref);
+      // A replace confirmation is bound to the raw text: an edit that only changes whitespace still asks again.
+      const heldRaw = rawText(ref);
       if (o.offer === "regenerate" && held) parts.push(["held-snip", "div", "snip", held]);
       const why = c.questions?.find(q => q.ordinal === ordinal)?.why;
       const lines = noteLines({ offer: o.offer, note: o.note, why });
@@ -2149,9 +2151,9 @@ function renderUnknown(c: Coverage): void {
           cls: "f",
           text: "Insert draft",
           title: "Insert the draft Suggest wrote. Your text stays until you confirm a replace.",
-          confirm: { el: el0, fieldVal: held, replacement: note.draft },
+          confirm: { el: el0, fieldVal: heldRaw, replacement: note.draft },
           onClick: useBtn => {
-            const liveVal = currentText(ref);
+            const liveVal = rawText(ref);
             const replace = sameReplace(useBtn, el0, liveVal, note.draft);
             pendingReplace.delete(useBtn);
             const res = insertDraft(ref, note.draft, { overwrite: replace });
@@ -2212,7 +2214,7 @@ function renderUnknown(c: Coverage): void {
           cls: "d",
           text: baseText,
           title: initial.reason ?? (initial.source === "stored" ? "Fill with the saved answer" : "Fill with the grounded draft"),
-          confirm: initial.filled ? { el: el0, fieldVal: held, replacement: initial.text } : undefined,
+          confirm: initial.filled ? { el: el0, fieldVal: heldRaw, replacement: initial.text } : undefined,
           onClick: tb => {
             void (async () => {
               const offer = openAnswer();
@@ -2222,7 +2224,7 @@ function renderUnknown(c: Coverage): void {
                 return;
               }
               const text = offer.text;
-              const liveVal = currentText(ref);
+              const liveVal = rawText(ref);
               const overwrite = sameReplace(tb, el0, liveVal, text);
               pendingReplace.delete(tb);
               const res = insertDraft(ref, text, { overwrite });

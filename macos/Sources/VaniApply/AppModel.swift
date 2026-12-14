@@ -108,14 +108,17 @@ final class AppModel {
     /// The three things a tick or a body evaluation would otherwise do again and again, as
     /// seams a test can count.
     private let readBank: @Sendable (BankStore) throws -> Snapshot
+    private let readActivity: @Sendable (BankStore) throws -> [ActivityEntry]
     private let loadDraftSettings: @Sendable (URL) throws -> DraftSettings
     private let measureBank: @Sendable (Bank) -> Int
 
     init(store: BankStore? = nil, autoRegisterAgent: Bool = true, autoStartTimer: Bool = true,
          readBank: @escaping @Sendable (BankStore) throws -> Snapshot = { try $0.read() },
+         readActivity: @escaping @Sendable (BankStore) throws -> [ActivityEntry] = { try $0.recentActivity() },
          loadDraftSettings: @escaping @Sendable (URL) throws -> DraftSettings = { try DraftSettings.load(from: $0) },
          measureBank: @escaping @Sendable (Bank) -> Int = { (try? $0.encoded().count) ?? 0 }) {
         self.readBank = readBank
+        self.readActivity = readActivity
         self.loadDraftSettings = loadDraftSettings
         self.measureBank = measureBank
         extensionID = UserDefaults.standard.string(forKey: "chromeExtensionID") ?? ChromeConnector.defaultExtensionID
@@ -168,8 +171,28 @@ final class AppModel {
     /// resident `vani jobs serve` (JobsServeClient), which falls back to the command.
     var jobsClient: JobsClient { draftSettings.jobsClient(vaniBinary: vaniBinary, resident: true) }
 
-    /// `vani config target-summary`, used by OnboardingWizardSheet.
-    var targetSummaryClient: TargetSummaryClient { draftSettings.targetSummaryClient(vaniBinary: vaniBinary) }
+    /// `vani config target-summary`, used by OnboardingWizardSheet. It writes the configured config, so it reads the
+    /// saved settings now and refuses every call when they cannot be read, as `draftRunner` does: the displayed
+    /// `draftSettings` are defaults then, and a write through them would land in the default config.
+    var targetSummaryClient: TargetSummaryClient {
+        switch settingsForWrite() {
+        case let .success(s): return s.targetSummaryClient(vaniBinary: vaniBinary)
+        case let .failure(error): return TargetSummaryClient(vaniBinary: vaniBinary, refusal: String(describing: error))
+        }
+    }
+
+    /// The Jobs client for the wizard's board add and remove, which write the configured config: throws, with the
+    /// reason, when the saved settings cannot be read, so no board lands in the default config.
+    func boardWriteClient() throws -> JobsClient {
+        try settingsForWrite().get().jobsClient(vaniBinary: vaniBinary, resident: true)
+    }
+
+    /// The saved draft settings read from disk now (a missing file is the defaults), for a client that writes.
+    private func settingsForWrite() -> Result<DraftSettings, Error> {
+        guard let dir = store?.directory else { return .success(DraftSettings()) }
+        let load = loadDraftSettings
+        return Result { try load(dir) }
+    }
 
     /// `vani audit` for the Audit tab: the weekly blind draw and its answers. It reads no key.
     var auditClient: AuditClient { AuditClient(jobs: jobsClient) }
@@ -588,6 +611,8 @@ final class AppModel {
     /// re-read and re-decode up to 500 lines from both files and republish
     /// them, redrawing the Activity list, though nothing had been appended.
     private var activityStamp: BankStore.ActivityStamp?
+    /// Bumped by Clear: an activity read that started before it is from before the clear and is not applied.
+    private var activityEpoch = 0
 
     /// Re-read the log only when its files changed. The stamp is taken before
     /// the read, so an append landing in between is read again next tick
@@ -595,13 +620,15 @@ final class AppModel {
     /// read that throws leaves the previous activity in place.
     private func refreshActivity(_ store: BankStore) async {
         let generation = bankGeneration
+        let epoch = activityEpoch
         let previous = activityStamp
+        let readActivity = readActivity
         let read = await BlockingWork.value { () -> (stamp: BankStore.ActivityStamp, entries: [ActivityEntry]?) in
             let stamp = store.activityStamp()
             guard stamp != previous else { return (stamp, nil) }
-            return (stamp, try? store.recentActivity())
+            return (stamp, try? readActivity(store))
         }
-        guard generation == bankGeneration else { return }
+        guard generation == bankGeneration, epoch == activityEpoch else { return }
         guard read.stamp != activityStamp, let entries = read.entries else { return }
         activityStamp = read.stamp
         activity = entries
@@ -669,6 +696,7 @@ final class AppModel {
             return false
         }
         let previous = activityStamp
+        let epoch = activityEpoch
         let result = await BlockingWork.run { () throws -> (Snapshot, BankStore.ActivityStamp, [ActivityEntry]?) in
             let snap = try store.update(body)
             try? store.log(ActivityEntry(source: .app, event: event, counts: counts))
@@ -681,7 +709,7 @@ final class AppModel {
             bankGeneration += 1
             if snap.rev >= snapshot.rev {
                 snapshot = snap
-                if stamp != activityStamp, let entries {
+                if stamp != activityStamp, epoch == activityEpoch, let entries {
                     activityStamp = stamp
                     activity = entries
                 }
@@ -839,6 +867,7 @@ final class AppModel {
             return false
         }
         let previous = activityStamp
+        let epoch = activityEpoch
         let result = await BlockingWork.run { () throws -> (ReplaceResult, BankStore.ActivityStamp, [ActivityEntry]?) in
             let replaced = try store.replaceWithBackup(bank: pending.bank, baseRev: pending.baseRev)
             if case .stored = replaced {
@@ -856,7 +885,7 @@ final class AppModel {
             bankGeneration += 1
             if snap.rev >= snapshot.rev {
                 snapshot = snap
-                if stamp != activityStamp, let entries {
+                if stamp != activityStamp, epoch == activityEpoch, let entries {
                     activityStamp = stamp
                     activity = entries
                 }
@@ -889,6 +918,7 @@ final class AppModel {
             return false
         }
         let previous = activityStamp
+        let epoch = activityEpoch
         let result = await BlockingWork.run { () throws -> (Snapshot, BankStore.ActivityStamp, [ActivityEntry]?, String?) in
             // A restore whose backup could not be removed afterwards restored the bank: it is reported, and
             // the backup is still offered (restoring it again is harmless).
@@ -913,7 +943,7 @@ final class AppModel {
             bankGeneration += 1
             if snap.rev >= snapshot.rev {
                 snapshot = snap
-                if stamp != activityStamp, let entries {
+                if stamp != activityStamp, epoch == activityEpoch, let entries {
                     activityStamp = stamp
                     activity = entries
                 }
@@ -981,7 +1011,9 @@ final class AppModel {
         }
         let dir = store.directory
         let runner = draftRunner
-        let baseBank = snapshot.bank
+        // The contacts are Jarvis's now: a contact answer still in the bank (an older import) is stale, so only what
+        // Jarvis returns is exported, and an unavailable contact is left out rather than filled from the bank.
+        let baseBank = snapshot.bank.omittingContactAnswers()
         let fetched = await BlockingWork.value { () -> (contacts: [String: String], warning: String?) in
             guard case let .configured(jarvis) = JarvisLocation.load(from: dir) else {
                 return ([:], "Jarvis is not configured or is unusable; migrated contact details could not be included in this export.")
@@ -1032,6 +1064,7 @@ final class AppModel {
         guard let store else { return }
         bankGeneration += 1
         let previous = activityStamp
+        let epoch = activityEpoch
         let result: Result<(Snapshot, BankStore.ActivityStamp, [ActivityEntry]?, String?), Error> = await BlockingWork.value {
             do {
                 // The answers can be cleared while the pre-import backup (the answers before the last
@@ -1057,7 +1090,7 @@ final class AppModel {
             bankGeneration += 1
             if snap.rev >= snapshot.rev {
                 snapshot = snap
-                if stamp != activityStamp, let entries {
+                if stamp != activityStamp, epoch == activityEpoch, let entries {
                     activityStamp = stamp
                     activity = entries
                 }
@@ -1102,6 +1135,7 @@ final class AppModel {
             actionError = "Could not clear activity log: \(String(describing: error))"
             return
         }
+        activityEpoch += 1
         activityStamp = cleared
         activity = []
         notice = "Cleared the activity log."

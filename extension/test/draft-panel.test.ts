@@ -76,4 +76,19 @@ describe("the draft panel stays in step with the page", () => {
     expect(block).toContain("insertDraft(ref, note.draft, { overwrite: replace })");
     expect(block).toContain("pendingReplace.set(useBtn,");
   });
+
+  // currentText folds whitespace, so an edit that only changed a line break to a space compared equal and the next
+  // click overwrote the edited text without asking again. The confirmation compares the field's raw text.
+  test("replace confirmation binds to the field's raw text, at render and at click, in both insert actions", () => {
+    const row = between(content, 'if (r.kind === "unknown") {', 'key: "suggest-draft",');
+    expect(row).toContain("const heldRaw = rawText(ref)");
+    const draft = between(content, 'key: "suggest-draft",', "if (lastBank && !ref.manual)");
+    expect(draft).toContain("fieldVal: heldRaw");
+    expect(draft).toContain("const liveVal = rawText(ref)");
+    expect(draft).not.toContain("currentText(");
+    const tailor = between(content, 'key: "tailor",', "patchText(tb, baseText)");
+    expect(tailor).toContain("fieldVal: heldRaw");
+    expect(tailor).toContain("const liveVal = rawText(ref)");
+    expect(tailor).not.toContain("currentText(");
+  });
 });

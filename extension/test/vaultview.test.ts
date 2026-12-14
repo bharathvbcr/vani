@@ -25,6 +25,15 @@ describe("vault card visibility", () => {
     expect(vaultView({ ...base, legacyPlaintext: true }).legacyBanner).toBe(true);
     expect(vaultView({ ...base, legacyPlaintext: true, osDiskAcknowledged: true }).legacyBanner).toBe(false);
     expect(vaultView({ ...base, encrypted: true, locked: true })).toMatchObject({ enable: false, unlock: true, lock: false, disable: true, reset: true, passphraseRow: true });
-    expect(vaultView({ ...base, encrypted: true, locked: false })).toMatchObject({ enable: false, unlock: false, lock: true, disable: true, reset: false, passphraseRow: false });
+    expect(vaultView({ ...base, encrypted: true, locked: false })).toMatchObject({ enable: false, unlock: false, lock: true, disable: true, reset: false, passphraseRow: true });
+  });
+
+  // Disable asks for the current passphrase, and the popup empties the field after an enable or unlock: a Disable
+  // shown without the field could only answer "Enter your current passphrase".
+  test("every state that offers Disable also shows the passphrase field", () => {
+    for (const encrypted of [false, true]) for (const locked of [false, true]) for (const mode of ["browser", "mac-app"] as const) for (const migrationPending of [false, true]) {
+      const v = vaultView({ ...base, mode, encrypted, locked, migrationPending });
+      if (v.disable || v.unlock || v.enable) expect(v.passphraseRow).toBe(true);
+    }
   });
 });

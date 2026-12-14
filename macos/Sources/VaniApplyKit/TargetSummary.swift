@@ -50,14 +50,18 @@ public struct TargetSummaryClient: Sendable {
     public let vaniBinary: URL
     public let configPath: String?
     public let stateDir: String?
+    /// Why every call refuses (the saved settings could not be read), or nil: a write never falls back to the
+    /// default config and state.
+    public let refusal: String?
     let timeout: TimeInterval
 
     public init(vaniBinary: URL, configPath: String? = nil, stateDir: String? = nil,
-                timeout: TimeInterval = TargetSummaryClient.timeout) {
+                timeout: TimeInterval = TargetSummaryClient.timeout, refusal: String? = nil) {
         self.vaniBinary = vaniBinary
         self.configPath = configPath
         self.stateDir = stateDir
         self.timeout = timeout
+        self.refusal = refusal
     }
 
     public func load() throws -> TargetSummary {
@@ -77,7 +81,8 @@ public struct TargetSummaryClient: Sendable {
     }
 
     private func call(_ args: [String], input: Data?) throws -> TargetSummary {
-        try VaniProcess.call(vaniBinary, args, configPath: configPath, stateDir: stateDir, input: input,
+        if let refusal { throw BankError(refusal, code: DraftSettings.LoadError.code) }
+        return try VaniProcess.call(vaniBinary, args, configPath: configPath, stateDir: stateDir, input: input,
                              timeout: timeout, maxOutputBytes: Self.maxOutputBytes,
                              tooOld: "this vani is too old for target summary editing; rebuild the app")
     }

@@ -195,9 +195,13 @@ function iconButton(doc: Document, label: string, path: string, onClick?: () => 
 export type BadgeTone = "ok" | "rev" | "ai" | "muted" | "danger";
 const TONES: readonly BadgeTone[] = ["ok", "rev", "ai", "muted", "danger"];
 
+/** The class a badge of `tone` carries (a .badge-<tone> rule in PAGE_CSS); an unknown tone is muted. */
+export function badgeClass(tone: BadgeTone): string {
+  return "badge badge-" + (TONES.includes(tone) ? tone : "muted");
+}
+
 export function badge(doc: Document, text: string, tone: BadgeTone = "muted"): HTMLElement {
-  const t = TONES.includes(tone) ? tone : "muted";
-  return make(doc, "span", "badge badge-" + t, text);
+  return make(doc, "span", badgeClass(tone), text);
 }
 
 // ---- keeping clear of the page's controls ----

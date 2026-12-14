@@ -37,4 +37,12 @@ describe("the keyed panel cards keep what the rebuilt cards had", () => {
     expect(rel).toContain("patchText(noteEl, sourceNote)");
     expect(rel).not.toContain("replaceChildren");
   });
+
+  // A card's badge is created by badge() as "badge badge-<tone>"; the update path used to rewrite it to "badge <tone>",
+  // a class no stylesheet rule matches, so the missed-field count and fit score lost their tone on the first render.
+  test("updating a card keeps the badge's tone class in badge()'s own format", () => {
+    const sum = between(content, "function patchCardSummary(", "function renderMissed(");
+    expect(sum).toContain('patchAttr(b, "class", badgeClass(tone))');
+    expect(sum).not.toContain('"badge " + tone');
+  });
 });

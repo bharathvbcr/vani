@@ -36,6 +36,8 @@ const MERGED_KEY = "vaniBankMerged";
 /** Set to HOME_MAC once the Mac app has answered a ping: from then on the bank is the Mac app's. See homeIsMacApp(). */
 const HOME_KEY = "vaniBankHome";
 const HOME_MAC = "mac-app";
+/** Set by an explicit Reset Link: until the Mac app answers again, MERGED_KEY (kept for migration dedupe) no longer says "the Mac app's". */
+const HOME_RESET_KEY = "vaniBankHomeReset";
 /** Unlocked browser vault key cached ONLY in chrome.storage.session (never chrome.storage.local). */
 const VAULT_SESSION_KEY = "vaniVaultSessionKey";
 /** Browser-only user preference: "encrypted" | "os-disk". */
@@ -283,12 +285,14 @@ export function createStore(opts: StoreOptions = {}) {
   let migratePromise: Promise<void> | null = null;
   let vaultKeyMem: { key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null = null;
   let keyRevoked = false; // a lock could not remove the session record: never restore the key from it (VAULT_REVOKED_KEY)
+  let lockGeneration = 0; // bumped by every clear: a session-key restore that started before it must not make the key active
 
   const serializeWrite = createLock();
 
   async function loadSessionVaultKey(): Promise<{ key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null> {
     if (vaultKeyMem) return vaultKeyMem;
     if (!session || keyRevoked) return null;
+    const generation = lockGeneration;
     try {
       // A failed lock leaves the record behind; the marker it wrote keeps that record from unlocking anything.
       if ((await local.get(VAULT_REVOKED_KEY))[VAULT_REVOKED_KEY] === true) { keyRevoked = true; return null; }
@@ -296,6 +300,8 @@ export function createStore(opts: StoreOptions = {}) {
       if (!isSessionKeyRecord(raw)) return null;
       const key = await importSessionKey(raw.keyB64);
       const salt = base64ToBytes(raw.saltB64);
+      // A lock that ran during the awaits above (vaultStatus reads outside serializeWrite) cleared this key: keep it cleared.
+      if (generation !== lockGeneration) return null;
       vaultKeyMem = { key, salt, iterations: raw.iterations };
       return vaultKeyMem;
     } catch {
@@ -341,6 +347,7 @@ export function createStore(opts: StoreOptions = {}) {
    * caller decides whether it fails its request (lockVault does) or only reports it.
    */
   async function clearSessionVaultKey(): Promise<void> {
+    lockGeneration++;
     vaultKeyMem = null;
     if (!session) return;
     try {
@@ -613,6 +620,7 @@ export function createStore(opts: StoreOptions = {}) {
     if (homeUnstored) return true;
     if ((await local.get(HOME_KEY))[HOME_KEY] === HOME_MAC) return true;
     if (session && (await bounded(session.get(HOME_KEY), sessionTimeoutMs, "session storage timed out"))[HOME_KEY] === HOME_MAC) return true;
+    if ((await local.get(HOME_RESET_KEY))[HOME_RESET_KEY] === true) return false;
     const merged = (await local.get(MERGED_KEY))[MERGED_KEY];
     return typeof merged === "string" && merged !== "";
   }
@@ -770,6 +778,8 @@ export function createStore(opts: StoreOptions = {}) {
     async resetHome(): Promise<void> {
       return serializeWrite(async () => {
         const failed: string[] = [];
+        // Written first: it outranks the migration digest left in MERGED_KEY, which homeIsMacApp would read as the link.
+        await local.set({ [HOME_RESET_KEY]: true }).catch(e => { failed.push(`browser storage: ${msgOf(e)}`); });
         await local.remove(HOME_KEY).catch(e => { failed.push(`browser storage: ${msgOf(e)}`); });
         await sessionClear(HOME_KEY).catch(e => { failed.push(`session storage: ${msgOf(e)}`); });
         nativeUntil = 0;
@@ -880,7 +890,10 @@ export function createStore(opts: StoreOptions = {}) {
     async resetEncryptedVault(): Promise<void> {
       return serializeWrite(async () => {
         // Only an encrypted bank may be wiped here: a plaintext bank is readable and is never thrown away by "forgot passphrase".
-        if (!isEncryptedBankEnvelope((await local.get(KEY))[KEY])) {
+        // A reset that removed the ciphertext but not the preference left no bank and "encrypted": a retry finishes that one.
+        const existing = (await local.get(KEY))[KEY];
+        const unfinished = existing === undefined && (await local.get(VAULT_PREF_KEY))[VAULT_PREF_KEY] === "encrypted";
+        if (!isEncryptedBankEnvelope(existing) && !unfinished) {
           throw new VaultDecryptionError("Browser vault is not encrypted; there is nothing to reset.");
         }
         await local.remove(KEY);

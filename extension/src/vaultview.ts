@@ -29,7 +29,8 @@ export function vaultView(v: VaultStatus): VaultView {
     card: true,
     badge,
     legacyBanner: v.legacyPlaintext && !v.encrypted && !v.osDiskAcknowledged,
-    passphraseRow: !(v.encrypted && !v.locked),
+    // Enable, Unlock and Disable each read the passphrase, and Disable is offered unlocked too.
+    passphraseRow: true,
     enable: !v.encrypted,
     unlock: v.encrypted && v.locked,
     lock: v.encrypted && !v.locked,

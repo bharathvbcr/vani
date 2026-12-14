@@ -5,7 +5,7 @@ import { mergeCapture } from "../src/bank";
 import type { FieldRef } from "../src/extract";
 import { DEFAULT_WORDS, MAX_WORDS, MIN_DRAFT_CHARS, MIN_WORDS, buildDraftRequest, maxWordsFor } from "../src/draft";
 import {
-  MIN_POSTING_CHARS, askableChoice, choiceMatch, draftEnabled, draftOffer, newTally, postingTooShort, splitUnknown, suggestMessage, tallyChoice, tallyInsert,
+  MIN_POSTING_CHARS, askableChoice, currentText, rawText, choiceMatch, draftEnabled, draftOffer, newTally, postingTooShort, splitUnknown, suggestMessage, tallyChoice, tallyInsert,
 } from "../src/suggest";
 import { MAX_CHOICE_OPTIONS } from "../src/suggestjob";
 
@@ -238,5 +238,18 @@ describe("the option Suggest picked", () => {
     expect(t).toMatchObject({ chosen: 1, choiceHeld: 2, choiceWhy: "the field already has text" });
     const msg = suggestMessage({ ...t, inserted: 1 }, splitUnknown([]));
     expect(msg).toContain("1 drafted for review (yellow), 1 options chosen for review (yellow), 2 options not filled (the field already has text)");
+  });
+});
+
+describe("a field's text for previews and for replace confirmation", () => {
+  test("rawText keeps every character the person typed; currentText folds whitespace for previews", () => {
+    const twoLines = ref({ kind: "textarea" }, { text: "first line\nsecond line" });
+    const oneLine = ref({ kind: "textarea" }, { text: "first line second line" });
+    expect(currentText(twoLines)).toBe(currentText(oneLine));
+    expect(rawText(twoLines)).not.toBe(rawText(oneLine));
+    expect(rawText(twoLines)).toBe("first line\nsecond line");
+    expect(rawText(ref({}, { text: "  padded  " }))).toBe("  padded  ");
+    expect(rawText(ref({}, { text: "in a div", widget: "contenteditable" }))).toBe("in a div");
+    expect(rawText({ ...twoLines, els: [] })).toBe("");
   });
 });

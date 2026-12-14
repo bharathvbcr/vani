@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, clampDockPos, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, reconcileDraggedPos, scanBars, scanControls, tooltip, boardCard,
+  badgeClass, boundControls, clampDockPos, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, reconcileDraggedPos, scanBars, scanControls, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 import { DARK_TOKENS, LIGHT_TOKENS, TOKEN_END, TOKEN_START, injectHtmlTokens } from "../src/tokens";
@@ -1814,4 +1814,12 @@ describe("clampDockPos, reconcileDraggedPos, and pointer drag lifecycle", () => 
   });
 });
 
-
+describe("badge tone classes", () => {
+  test("badgeClass names a .badge-<tone> rule for every tone, and an unknown tone falls back to muted", () => {
+    for (const tone of ["ok", "rev", "ai", "muted", "danger"] as const) {
+      expect(badgeClass(tone)).toBe("badge badge-" + tone);
+      expect(PAGE_CSS).toContain(".badge-" + tone + " {");
+    }
+    expect(badgeClass("bogus" as unknown as "ok")).toBe("badge badge-muted");
+  });
+});
