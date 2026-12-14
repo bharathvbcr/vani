@@ -1,12 +1,13 @@
 package jobinsight
 
 import (
+	"cmp"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -125,7 +126,7 @@ func ParseVocab(text string) (*Vocab, error) {
 		return nil, errors.New("jobinsight: vocab is empty")
 	}
 	for k, ps := range v.byFirst {
-		sort.SliceStable(ps, func(i, j int) bool { return len(ps[i].toks) > len(ps[j].toks) })
+		slices.SortStableFunc(ps, func(a, b pattern) int { return cmp.Compare(len(b.toks), len(a.toks)) })
 		v.byFirst[k] = ps
 	}
 	return v, nil
@@ -167,11 +168,8 @@ func (v *Vocab) Extract(text string) []Hit {
 	for idx, c := range counts {
 		hits = append(hits, Hit{Term: v.terms[idx].name, Category: v.terms[idx].category, Count: c})
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Count != hits[j].Count {
-			return hits[i].Count > hits[j].Count
-		}
-		return hits[i].Term < hits[j].Term
+	slices.SortFunc(hits, func(a, b Hit) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Term, b.Term))
 	})
 	return hits
 }
@@ -225,11 +223,8 @@ func Annotate(hits []Hit, target, gap map[string]bool, limit int) []Keyword {
 		}
 		return 2
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if ri, rj := rank(out[i]), rank(out[j]); ri != rj {
-			return ri < rj
-		}
-		return false // Extract's order: count, then term
+	slices.SortStableFunc(out, func(a, b Keyword) int {
+		return cmp.Compare(rank(a), rank(b)) // Extract's order: count, then term
 	})
 	if limit >= 0 && len(out) > limit {
 		out = out[:limit]

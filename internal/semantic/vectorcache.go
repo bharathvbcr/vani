@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,7 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -212,7 +213,7 @@ func (c *VectorCache) Models(prefix string) []string {
 	for m := range seen {
 		out = append(out, m)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -295,12 +296,9 @@ func (c *VectorCache) SaveContext(ctx context.Context) error {
 				mutKeys = append(mutKeys, k)
 			}
 		}
-		sort.Slice(mutKeys, func(i, j int) bool {
-			a, b := c.entries[mutKeys[i]], c.entries[mutKeys[j]]
-			if a.seq != b.seq {
-				return a.seq < b.seq
-			}
-			return mutKeys[i] < mutKeys[j]
+		slices.SortFunc(mutKeys, func(a, b string) int {
+			ea, eb := c.entries[a], c.entries[b]
+			return cmp.Or(cmp.Compare(ea.seq, eb.seq), cmp.Compare(a, b))
 		})
 		for _, k := range mutKeys {
 			e := c.entries[k]
@@ -344,12 +342,9 @@ func evictVectorEntries(entries map[string]*vecEntry, max int) {
 	for k := range entries {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := entries[keys[i]], entries[keys[j]]
-		if a.seq != b.seq {
-			return a.seq < b.seq
-		}
-		return keys[i] < keys[j]
+	slices.SortFunc(keys, func(a, b string) int {
+		ea, eb := entries[a], entries[b]
+		return cmp.Or(cmp.Compare(ea.seq, eb.seq), cmp.Compare(a, b))
 	})
 	for _, k := range keys[:len(keys)-max] {
 		delete(entries, k)

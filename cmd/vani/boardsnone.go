@@ -1,8 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,7 +114,7 @@ const unknownReadsEmptyNoteText = "this API answers an unknown company the same 
 // emptyBoardLines are the lines for a person, bounded by what was kept; count is
 // the exact number.
 func emptyBoardLines(boards []emptyBoard) []string {
-	sort.SliceStable(boards, func(i, j int) bool { return boards[i].ATS+boards[i].Token < boards[j].ATS+boards[j].Token })
+	slices.SortStableFunc(boards, func(a, b emptyBoard) int { return cmp.Compare(a.ATS+a.Token, b.ATS+b.Token) })
 	out := make([]string, 0, len(boards))
 	for _, b := range boards {
 		out = append(out, emptyBoardLine(b))
@@ -156,7 +157,7 @@ func massHeldOf(recs []ledger.Record, watched []sources.Board, lv pipeline.Liven
 		out = append(out, mb)
 		postings += h.Held
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Until.Before(out[j].Until) })
+	slices.SortStableFunc(out, func(a, b massHeldBoard) int { return a.Until.Compare(b.Until) })
 	boards = len(out)
 	if len(out) > maxStaleListed {
 		out = out[:maxStaleListed]

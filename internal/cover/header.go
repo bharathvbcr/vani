@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -128,7 +128,7 @@ func stringsOf(v any) []string {
 				rest = append(rest, k)
 			}
 		}
-		sort.Strings(rest)
+		slices.Sort(rest)
 		ordered = append(ordered, rest...)
 		var out []string
 		for _, k := range ordered {

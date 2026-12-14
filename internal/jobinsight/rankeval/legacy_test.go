@@ -1,8 +1,9 @@
 package rankeval
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
 
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 )
@@ -164,7 +165,15 @@ func legacyRanker(name string, less func(a, b legacyRec) bool) ranker {
 		for i, o := range os {
 			recs[i] = legacyFrom(o)
 		}
-		sort.SliceStable(recs, func(i, j int) bool { return less(recs[i], recs[j]) })
+		slices.SortStableFunc(recs, func(a, b legacyRec) int {
+			if less(a, b) {
+				return -1
+			}
+			if less(b, a) {
+				return 1
+			}
+			return 0
+		})
 		ids := make([]int, len(recs))
 		for i, r := range recs {
 			ids[i] = r.id
@@ -189,11 +198,8 @@ func scoreRankerFunc(os []obs, f func(jobinsight.Inputs) float64) []int {
 	for i, o := range os {
 		xs[i] = sc{o.id, f(o.in)}
 	}
-	sort.SliceStable(xs, func(i, j int) bool {
-		if xs[i].s != xs[j].s {
-			return xs[i].s > xs[j].s
-		}
-		return xs[i].id < xs[j].id
+	slices.SortStableFunc(xs, func(a, b sc) int {
+		return cmp.Or(cmp.Compare(b.s, a.s), cmp.Compare(a.id, b.id))
 	})
 	ids := make([]int, len(xs))
 	for i, x := range xs {
@@ -221,7 +227,7 @@ var referenceRankers = []ranker{
 				xs[i].age = 1 << 20
 			}
 		}
-		sort.SliceStable(xs, func(i, j int) bool { return xs[i].age < xs[j].age })
+		slices.SortStableFunc(xs, func(a, b ag) int { return cmp.Compare(a.age, b.age) })
 		ids := make([]int, len(xs))
 		for i, x := range xs {
 			ids[i] = x.id

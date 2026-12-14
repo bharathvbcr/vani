@@ -1,10 +1,11 @@
 package eval
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -510,11 +511,8 @@ func auditBuckets(cands []AuditCandidate, labeled map[posting.Key]Entry) (decile
 	}
 
 	// Deciles over the whole scored pool, ties broken by key.
-	sort.Slice(scored, func(i, j int) bool {
-		if scored[i].Score != scored[j].Score {
-			return scored[i].Score < scored[j].Score
-		}
-		return scored[i].Key < scored[j].Key
+	slices.SortFunc(scored, func(a, b AuditCandidate) int {
+		return cmp.Or(cmp.Compare(a.Score, b.Score), cmp.Compare(a.Key, b.Key))
 	})
 	deciles, disagree = map[string][]posting.Key{}, map[string][]posting.Key{}
 	for i, c := range scored {
@@ -597,8 +595,9 @@ func WeekStart(seed string) (monday time.Time, ok bool) {
 // stratum from the position.
 func (p AuditPlan) Interleaved(seed string) []AuditPick {
 	out := append([]AuditPick(nil), p.Picks...)
-	sort.Slice(out, func(i, j int) bool {
-		return lessHash(hashOf(seed, "order", string(out[i].Key)), hashOf(seed, "order", string(out[j].Key)))
+	slices.SortFunc(out, func(a, b AuditPick) int {
+		ha, hb := hashOf(seed, "order", string(a.Key)), hashOf(seed, "order", string(b.Key))
+		return bytes.Compare(ha[:], hb[:])
 	})
 	return out
 }
@@ -623,11 +622,12 @@ func drawGroup(plan *AuditPlan, strata map[string][]posting.Key, total int, seed
 	for n := range strata {
 		names = append(names, n)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	// Stratum order for partial rounds, and member order within each stratum.
 	order := append([]string(nil), names...)
-	sort.Slice(order, func(i, j int) bool {
-		return lessHash(hashOf(seed, "stratum", order[i]), hashOf(seed, "stratum", order[j]))
+	slices.SortFunc(order, func(a, b string) int {
+		ha, hb := hashOf(seed, "stratum", a), hashOf(seed, "stratum", b)
+		return bytes.Compare(ha[:], hb[:])
 	})
 	for _, n := range names {
 		OrderMembers(seed, strata[n])

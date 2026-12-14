@@ -21,12 +21,13 @@
 package draft
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -786,7 +787,7 @@ func sortedTerms(s string) []string {
 	for t := range terms(s) {
 		ts = append(ts, t)
 	}
-	sort.Strings(ts)
+	slices.Sort(ts)
 	return ts
 }
 
@@ -855,7 +856,7 @@ func pick(kb []Evidence, maxRunes int, own bool, weight func(string) float64) []
 			}
 		}
 	}
-	sort.SliceStable(all, func(a, b int) bool { return all[a].score > all[b].score })
+	slices.SortStableFunc(all, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
 
 	var taken []map[string]int
 	rewords := func(ts map[string]int) bool {
@@ -905,7 +906,7 @@ func pick(kb []Evidence, maxRunes int, own bool, weight func(string) float64) []
 		if !ok {
 			continue
 		}
-		sort.Ints(bs)
+		slices.Sort(bs)
 		ev := Evidence{Title: e.Title, Org: e.Org, Dates: e.Dates}
 		for _, j := range bs {
 			ev.Bullets = append(ev.Bullets, e.Bullets[j])

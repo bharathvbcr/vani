@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -10,7 +11,7 @@ import (
 	"io"
 	"math"
 	"os"
-	"sort"
+	"slices"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
@@ -248,17 +249,18 @@ func (sf *scoreFile) evict(max int, keep keepRule) (evicted, evictedLive int) {
 		live, r := keep.rank(e.TextHash)
 		cs = append(cs, cand{k, e, live, r})
 	}
-	sort.Slice(cs, func(i, j int) bool {
-		a, b := cs[i], cs[j]
-		switch {
-		case a.live != b.live:
-			return !a.live
-		case a.rank != b.rank:
-			return a.rank < b.rank
-		case a.e.Seq != b.e.Seq:
-			return a.e.Seq < b.e.Seq
+	slices.SortFunc(cs, func(a, b cand) int {
+		if a.live != b.live {
+			if !a.live {
+				return -1
+			}
+			return 1
 		}
-		return a.key < b.key
+		return cmp.Or(
+			cmp.Compare(a.rank, b.rank),
+			cmp.Compare(a.e.Seq, b.e.Seq),
+			cmp.Compare(a.key, b.key),
+		)
 	})
 	for _, c := range cs[:len(cs)-max] {
 		delete(sf.Entries, c.key)

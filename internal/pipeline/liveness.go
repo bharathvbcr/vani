@@ -1,10 +1,12 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -660,6 +662,6 @@ func MassHeld(recs []ledger.Record, lv Liveness, now time.Time) []MassHold {
 	for _, h := range byPrefix {
 		out = append(out, *h)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Prefix < out[j].Prefix })
+	slices.SortFunc(out, func(a, b MassHold) int { return cmp.Compare(a.Prefix, b.Prefix) })
 	return out
 }

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -147,7 +147,7 @@ func BuildHeldoutExport(s *Store, ledgerText func(posting.Key) (string, bool)) (
 	for k := range all {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	slices.Sort(keys)
 	var out HeldoutExport
 	var buf bytes.Buffer
 	for _, k := range keys {

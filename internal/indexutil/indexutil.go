@@ -4,9 +4,10 @@
 package indexutil
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -31,6 +32,6 @@ func SortedBySHA[P any](m map[string]P, sha func(P) string) []P {
 	for _, p := range m {
 		out = append(out, p)
 	}
-	sort.Slice(out, func(i, j int) bool { return sha(out[i]) < sha(out[j]) })
+	slices.SortFunc(out, func(a, b P) int { return cmp.Compare(sha(a), sha(b)) })
 	return out
 }
