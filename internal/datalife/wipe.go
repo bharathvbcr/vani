@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,8 +91,8 @@ func Wipe(ctx context.Context, env Env, opts WipeOptions) (WipeReport, error) {
 		}
 	}
 
-	sort.Strings(report.RemovedPaths)
-	sort.Strings(report.RemovedKeychain)
+	slices.Sort(report.RemovedPaths)
+	slices.Sort(report.RemovedKeychain)
 	return report, nil
 }
 

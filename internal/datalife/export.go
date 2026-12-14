@@ -14,7 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -293,7 +293,7 @@ func (a *archiveWriter) addDir(store, archivePrefix, dirPath string, skip func(r
 	if err != nil {
 		return fmt.Errorf("datalife: walk %s: %w", dirPath, err)
 	}
-	sort.Strings(rels)
+	slices.Sort(rels)
 	for _, rel := range rels {
 		diskPath := filepath.Join(dirPath, filepath.FromSlash(rel))
 		archPath := filepath.ToSlash(filepath.Join(archivePrefix, rel))
