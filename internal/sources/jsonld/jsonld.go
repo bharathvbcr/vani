@@ -1,18 +1,21 @@
 // Package jsonld reads schema.org JobPosting blocks from a career site's job
-// page: the <script type="application/ld+json"> blocks of the page, and the
-// parts of a JobPosting that more than one source reads (its type, places,
-// datePosted and baseSalary). It was TalentBrew's own reader; Meta's job pages
-// carry the same kind of block. What a block must say to be a given site's
-// job (its url, its company) stays with that site's source.
+// page: the <script type="application/ld+json"> blocks of the page, ordered
+// JSON decoding with @graph and array traversal, and the common JobPosting
+// fields shared by every JSON-LD source (page, iCIMS, JazzHR, Meta, and
+// TalentBrew). What a block must say to be a given site's job (its url
+// matching, expiry rules, or adapter-specific formatting) stays with that
+// site's source.
 //
-// The page is untrusted: nothing in it is executed, the scan is bounded
-// (MaxBlocks, MaxTagLen), and a block that is not a JobPosting is passed over.
+// The page is untrusted: nothing in it is executed, the scan and traversal are
+// bounded (MaxBlocks, MaxTagLen, MaxDepth, MaxParseDepth), and blocks that are
+// not readable JobPostings are passed over.
 package jsonld
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -27,6 +30,14 @@ const (
 	// opening tag of a script.
 	MaxBlocks = 8
 	MaxTagLen = 1024
+
+	// MaxDepth bounds the recursive walk looking for JobPosting nodes inside a
+	// parsed JSON-LD value (depth 0 is the root).
+	MaxDepth = 6
+
+	// MaxParseDepth bounds the JSON decoder's recursion. The walk cap is lower:
+	// a chosen node's location tree sits inside the node, so parsing stops later.
+	MaxParseDepth = 64
 )
 
 // Blocks returns the bodies of the <script type="application/ld+json"> blocks
@@ -90,7 +101,12 @@ func (l *StringList) UnmarshalJSON(b []byte) error {
 
 // Place is a schema.org Place of a JobPosting's jobLocation.
 type Place struct {
-	Address struct {
+	// Name is the place's own name when no address object was present.
+	Name string `json:"name,omitempty"`
+	// AddressText is set when the jobLocation entry itself or its address field
+	// was written as a plain string rather than a PostalAddress object.
+	AddressText string `json:"-"`
+	Address     struct {
 		Locality string `json:"addressLocality"`
 		Region   string `json:"addressRegion"`
 		Country  string `json:"addressCountry"`
@@ -158,35 +174,494 @@ func ControlToSpace(s string) string {
 	}, s)
 }
 
+// sanitizeControlInStrings replaces raw control bytes (U+0000..U+001F) inside
+// JSON string literals with spaces while leaving bytes outside strings
+// untouched so invalid leading bytes (such as NUL) are still rejected.
+func sanitizeControlInStrings(s string) string {
+	hasCtrl := false
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 {
+			hasCtrl = true
+			break
+		}
+	}
+	if !hasCtrl {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inStr := false
+	esc := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if esc {
+				esc = false
+				b.WriteByte(c)
+				continue
+			}
+			switch {
+			case c == '\\':
+				esc = true
+				b.WriteByte(c)
+			case c == '"':
+				inStr = false
+				b.WriteByte(c)
+			case c < 0x20:
+				b.WriteByte(' ')
+			default:
+				b.WriteByte(c)
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 // Decode decodes one block into v after ControlToSpace.
 func Decode(block string, v any) error {
 	return json.Unmarshal([]byte(ControlToSpace(strings.TrimSpace(block))), v)
 }
 
+// schemaPrefixes are the forms a schema.org type is written in besides its
+// bare name: "https://schema.org/JobPosting", "schema:JobPosting" and so on.
+var schemaPrefixes = []string{
+	"https://schema.org/",
+	"http://schema.org/",
+	"https://www.schema.org/",
+	"http://www.schema.org/",
+	"schema:",
+}
+
+// HasType reports whether a JSON-LD @type value (string or array of strings)
+// names typ, ignoring common schema.org IRI/CURIE prefixes and ASCII case.
+func HasType(v any, typ string) bool {
+	switch t := v.(type) {
+	case string:
+		t = strings.TrimSpace(t)
+		for _, p := range schemaPrefixes {
+			if len(t) > len(p) && strings.EqualFold(t[:len(p)], p) {
+				t = t[len(p):]
+				break
+			}
+		}
+		return strings.EqualFold(t, typ)
+	case []any:
+		for _, e := range t {
+			if HasType(e, typ) {
+				return true
+			}
+		}
+	case []string:
+		for _, e := range t {
+			if HasType(e, typ) {
+				return true
+			}
+		}
+	case StringList:
+		for _, e := range t {
+			if HasType(e, typ) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // IsJobPosting reports whether an @type names JobPosting.
 func IsJobPosting(t StringList) bool {
-	for _, s := range t {
-		if s == "JobPosting" {
+	return HasType(t, "JobPosting")
+}
+
+// JobPosting is the canonical parsed representation of a schema.org JobPosting
+// node collected from JSON-LD or microdata. Common fields are normalized across
+// Schema.org shapes while Raw preserves the full decoded object for
+// adapter-specific keys.
+type JobPosting struct {
+	Title              string
+	Description        string
+	DatePosted         string
+	ValidThrough       string
+	HiringOrganization string
+	Locations          []Place
+	JobLocationType    []string
+	EmploymentType     []string
+	BaseSalary         json.RawMessage
+	URL                []string
+	SameAs             []string
+	Raw                map[string]any
+}
+
+// IsRemote reports whether JobLocationType contains "TELECOMMUTE"
+// (case-insensitive).
+func (jp JobPosting) IsRemote() bool {
+	for _, t := range jp.JobLocationType {
+		if strings.EqualFold(strings.TrimSpace(t), "TELECOMMUTE") {
 			return true
 		}
 	}
 	return false
 }
 
-// ParseDate reads datePosted: a date ("2026-10-27", taken as midnight UTC) or
-// an RFC 3339 time ("2026-10-01T17:10:09-07:00", Meta); empty is the zero time.
-func ParseDate(s string) (time.Time, error) {
+// String returns the string value of an adapter-specific key in Raw, or "".
+func (jp JobPosting) String(key string) string {
+	if jp.Raw == nil {
+		return ""
+	}
+	s, _ := jp.Raw[key].(string)
+	return s
+}
+
+// Refs returns the non-empty URL and SameAs strings on the posting.
+func (jp JobPosting) Refs() []string {
+	if len(jp.URL) == 0 && len(jp.SameAs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(jp.URL)+len(jp.SameAs))
+	out = append(out, jp.URL...)
+	out = append(out, jp.SameAs...)
+	return out
+}
+
+// Extract scans doc for <script type="application/ld+json"> blocks and returns
+// every JobPosting node found in document order.
+func Extract(doc string) []JobPosting {
+	return ExtractBlocks(Blocks(doc))
+}
+
+// ExtractBlocks parses each JSON-LD block in order and returns every
+// JobPosting node found up to MaxDepth, in document order. Blocks that are
+// invalid JSON or exceed MaxParseDepth are skipped.
+func ExtractBlocks(blocks []string) []JobPosting {
+	var nodes []map[string]any
+	for _, raw := range blocks {
+		v, err := unmarshalOrdered(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		collectJobPostings(v, 0, &nodes)
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]JobPosting, len(nodes))
+	for i, n := range nodes {
+		out[i] = FromMap(n)
+	}
+	return out
+}
+
+// FromMap builds a canonical JobPosting from a plain decoded JSON object map.
+func FromMap(m map[string]any) JobPosting {
+	jp := JobPosting{
+		Title:              strVal(m["title"]),
+		DatePosted:         strVal(m["datePosted"]),
+		ValidThrough:       strVal(m["validThrough"]),
+		HiringOrganization: NameOf(m["hiringOrganization"]),
+		Locations:          parsePlaces(m["jobLocation"]),
+		JobLocationType:    StringListOf(m["jobLocationType"]),
+		EmploymentType:     StringListOf(m["employmentType"]),
+		URL:                appendStringRefs(nil, m["url"]),
+		SameAs:             appendStringRefs(nil, m["sameAs"]),
+		Raw:                m,
+	}
+	if s, ok := m["description"].(string); ok {
+		jp.Description = s
+	}
+	if bs := m["baseSalary"]; bs != nil {
+		if raw, err := json.Marshal(bs); err == nil {
+			jp.BaseSalary = raw
+		}
+	}
+	return jp
+}
+
+// NameOf reads a string or an object's name (Organization, Country, etc.).
+func NameOf(v any) string {
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	if m, ok := v.(map[string]any); ok {
+		return strVal(m["name"])
+	}
+	return ""
+}
+
+// StringListOf reads a JSON string or array of strings into a slice.
+func StringListOf(v any) []string {
+	switch t := v.(type) {
+	case string:
+		return []string{t}
+	case []any:
+		var out []string
+		for _, e := range t {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return append([]string(nil), t...)
+	}
+	return nil
+}
+
+func strVal(v any) string {
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func appendStringRefs(out []string, v any) []string {
+	switch t := v.(type) {
+	case string:
+		if s := strings.TrimSpace(t); s != "" {
+			out = append(out, s)
+		}
+	case []any:
+		for _, e := range t {
+			if s, ok := e.(string); ok {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+	case []string:
+		for _, s := range t {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func parsePlaces(v any) []Place {
+	var rawPlaces []any
+	switch t := v.(type) {
+	case []any:
+		rawPlaces = t
+	case nil:
+		return nil
+	default:
+		rawPlaces = []any{t}
+	}
+	out := make([]Place, 0, len(rawPlaces))
+	for _, p := range rawPlaces {
+		if s, ok := p.(string); ok {
+			out = append(out, Place{AddressText: strings.TrimSpace(s)})
+			continue
+		}
+		m, ok := p.(map[string]any)
+		if !ok {
+			out = append(out, Place{})
+			continue
+		}
+		var pl Place
+		if addr, ok := m["address"].(map[string]any); ok {
+			pl.Address.Locality = NameOf(addr["addressLocality"])
+			pl.Address.Region = NameOf(addr["addressRegion"])
+			pl.Address.Country = NameOf(addr["addressCountry"])
+		} else if s := strVal(m["address"]); s != "" {
+			pl.AddressText = s
+		} else {
+			loc := NameOf(m["addressLocality"])
+			reg := NameOf(m["addressRegion"])
+			cty := NameOf(m["addressCountry"])
+			if loc != "" || reg != "" || cty != "" {
+				pl.Address.Locality = loc
+				pl.Address.Region = reg
+				pl.Address.Country = cty
+			} else {
+				pl.Name = strVal(m["name"])
+			}
+		}
+		out = append(out, pl)
+	}
+	return out
+}
+
+// ordMap is a JSON object whose keys stay in document order. encoding/json's
+// map[string]any does not.
+type ordMap struct {
+	keys []string
+	vals map[string]any
+}
+
+func unmarshalOrdered(raw string) (any, error) {
+	if raw == "" {
+		return nil, errors.New("jsonld: empty")
+	}
+	raw = sanitizeControlInStrings(raw)
+	dec := json.NewDecoder(strings.NewReader(raw))
+	v, err := parseJSONValue(dec, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("jsonld: trailing value")
+		}
+		return nil, err
+	}
+	return v, nil
+}
+
+func parseJSONValue(dec *json.Decoder, depth int) (any, error) {
+	if depth > MaxParseDepth {
+		return nil, errors.New("jsonld: nested too deep")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch d {
+	case '{':
+		return parseJSONObject(dec, depth)
+	case '[':
+		return parseJSONArray(dec, depth)
+	default:
+		return nil, errors.New("jsonld: bad delimiter")
+	}
+}
+
+func parseJSONObject(dec *json.Decoder, depth int) (*ordMap, error) {
+	m := &ordMap{vals: make(map[string]any)}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return nil, errors.New("jsonld: object key")
+		}
+		val, err := parseJSONValue(dec, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		if _, exists := m.vals[key]; !exists {
+			m.keys = append(m.keys, key)
+		}
+		m.vals[key] = val
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok != json.Delim('}') {
+		return nil, errors.New("jsonld: object end")
+	}
+	return m, nil
+}
+
+func parseJSONArray(dec *json.Decoder, depth int) ([]any, error) {
+	var arr []any
+	for dec.More() {
+		val, err := parseJSONValue(dec, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		arr = append(arr, val)
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok != json.Delim(']') {
+		return nil, errors.New("jsonld: array end")
+	}
+	return arr, nil
+}
+
+// collectJobPostings appends every JobPosting no deeper than MaxDepth, in
+// document order. Arrays, @graph, mainEntity and other nested objects are
+// walked; @context is not. Depth 0 is the root, and a node deeper than
+// MaxDepth is unread.
+func collectJobPostings(v any, depth int, out *[]map[string]any) {
+	if depth > MaxDepth || out == nil {
+		return
+	}
+	switch n := v.(type) {
+	case []any:
+		for _, e := range n {
+			collectJobPostings(e, depth+1, out)
+		}
+	case *ordMap:
+		if HasType(n.vals["@type"], "JobPosting") {
+			*out = append(*out, n.plain())
+		}
+		for _, k := range n.keys {
+			if k == "@context" {
+				continue
+			}
+			switch n.vals[k].(type) {
+			case *ordMap, []any:
+				collectJobPostings(n.vals[k], depth+1, out)
+			}
+		}
+	}
+}
+
+func (m *ordMap) plain() map[string]any {
+	out := make(map[string]any, len(m.vals))
+	for k, v := range m.vals {
+		out[k] = plainJSON(v)
+	}
+	return out
+}
+
+func plainJSON(v any) any {
+	switch t := v.(type) {
+	case *ordMap:
+		return t.plain()
+	case []any:
+		arr := make([]any, len(t))
+		for i, e := range t {
+			arr[i] = plainJSON(e)
+		}
+		return arr
+	default:
+		return v
+	}
+}
+
+// ParseDateKind reads a schema.org date: a bare date ("2026-10-27", taken as
+// midnight UTC), an RFC 3339 time ("2026-10-01T17:10:09-07:00"), or a zoneless
+// ISO-8601 date-time ("2026-10-01T17:10:09", taken as UTC). dateOnly reports
+// the bare-date form. An empty string returns the zero time and nil error.
+func ParseDateKind(s string) (t time.Time, dateOnly bool, err error) {
+	s = strings.TrimSpace(s)
 	if s == "" {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 	if t, err := time.Parse(time.DateOnly, s); err == nil {
-		return t, nil
+		return t, true, nil
 	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("datePosted %q is neither a date nor an RFC 3339 time", s)
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC(), false, nil
 	}
-	return t.UTC(), nil
+	if t, err := time.Parse("2006-01-02T15:04:05", s); err == nil {
+		return t.UTC(), false, nil
+	}
+	return time.Time{}, false, fmt.Errorf("datePosted %q is neither a date nor an ISO-8601 time", s)
+}
+
+// ParseDate reads datePosted: a date ("2026-10-27", taken as midnight UTC),
+// an RFC 3339 time ("2026-10-01T17:10:09-07:00"), or a zoneless ISO-8601
+// date-time ("2026-10-01T17:10:09", taken as UTC); empty is the zero time.
+func ParseDate(s string) (time.Time, error) {
+	t, _, err := ParseDateKind(s)
+	return t, err
 }
 
 // amount is a JSON number or a numeric string.

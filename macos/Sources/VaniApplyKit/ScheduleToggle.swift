@@ -129,10 +129,12 @@ public struct ScheduleToggle: Equatable, Sendable {
     /// A ServiceManagement error, classified so a missing job and an already-registered
     /// agent can be handled instead of shown as a failure. Any other domain is a message,
     /// bounded, and is never treated as one of those two.
-    public enum Fault: Error, Equatable, Sendable {
+    public enum Fault: Error, Equatable, Sendable, CustomStringConvertible {
         case jobMissing
         case alreadyRegistered
         case message(String)
+
+        public var description: String { text }
 
         public static func classify(_ error: NSError) -> Fault {
             let text = BoundedText.sentence(error.localizedDescription)

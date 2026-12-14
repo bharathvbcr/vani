@@ -244,20 +244,28 @@ func dot(a, b []float32) float64 {
 // validRow returns a unit-length copy of v, or false when v has the wrong
 // width (dim 0 accepts any width above 0), a NaN or infinite value, or no
 // length.
-func validRow(v []float32, dim int) ([]float32, bool) {
+func validRowNorm(v []float32, dim int) (float64, bool) {
 	if len(v) == 0 || (dim > 0 && len(v) != dim) {
-		return nil, false
+		return 0, false
 	}
 	var sq float64
 	for _, x := range v {
 		f := float64(x)
 		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, false
+			return 0, false
 		}
 		sq += f * f
 	}
 	n := math.Sqrt(sq)
 	if n == 0 || math.IsInf(n, 0) || math.IsNaN(n) {
+		return 0, false
+	}
+	return n, true
+}
+
+func validRow(v []float32, dim int) ([]float32, bool) {
+	n, ok := validRowNorm(v, dim)
+	if !ok {
 		return nil, false
 	}
 	out := make([]float32, len(v))

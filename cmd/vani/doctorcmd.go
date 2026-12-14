@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -660,7 +659,7 @@ func (e *env) doctorDrops(n int, seed string) ([]doctor.DropCase, []doctor.Strat
 	for _, s := range draw.Strata {
 		strata = append(strata, doctor.Stratum{Name: s.Source, Pool: s.Pool, Taken: s.Taken})
 	}
-	sort.Slice(strata, func(i, j int) bool { return strata[i].Name < strata[j].Name })
+	slices.SortFunc(strata, func(a, b doctor.Stratum) int { return cmp.Compare(a.Name, b.Name) })
 	return out, strata, leftOut, nil
 }
 

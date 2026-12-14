@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -38,16 +39,38 @@ var errMotivationNotes = errors.New("config motivation_notes")
 // nonprofit, cap-exempt...) never go to a model. A note that names one is
 // refused, so the owner rewords it; an innocent use of one of those words is
 // refused too, which is the price of one matcher for every text bound for a
-// provider. It only narrows what is sent.
+// provider. It only narrows what is sent. It reads no file and no Jarvis, so
+// every config load can run it; the owner-identity check is
+// checkMotivationNotesOwner (vani config motivation --set) and the drafter's
+// own identity matcher (drafterWithIdentifying).
 func checkMotivationNotes(notes string) error {
 	if track.Blank(notes) {
 		return nil
 	}
-	n := len(track.BuiltinWords().Found(notes))
-	if n == 0 {
-		return nil
+	if n := len(track.BuiltinWords().Found(notes)); n > 0 {
+		return fmt.Errorf("%w: contains %d term(s) from the built-in list (contact handles or links, or work-authorization wording; the terms are not shown); the note is sent to the drafter's model. Reword it without them (vani config motivation --set)", errMotivationNotes, n)
 	}
-	return fmt.Errorf("%w: contains %d term(s) from the built-in list (contact handles or links, or work-authorization wording; the terms are not shown); the note is sent to the drafter's model. Reword it without them (vani config motivation --set)", errMotivationNotes, n)
+	return nil
+}
+
+// checkMotivationNotesOwner is checkMotivationNotes plus the unified owner
+// identity (identifying-words.txt owner terms, the resume letterhead and its
+// name's words, and Jarvis contacts when configured). It fails closed when the
+// identity cannot be read, and never quotes a matched term.
+func checkMotivationNotesOwner(ctx context.Context, cfg config.Config, stateDir, notes string) error {
+	if err := checkMotivationNotes(notes); err != nil || track.Blank(notes) {
+		return err
+	}
+	jctx, cancel, store := resolveOwnerIdentityStore(ctx)
+	defer cancel()
+	ident, err := loadOwnerIdentity(jctx, cfg, stateDir, store)
+	if err != nil {
+		return fmt.Errorf("%w: owner identity cannot be read (%v), so the note cannot be checked; no model prompt is built from it until it can be read", errMotivationNotes, err)
+	}
+	if ident.HasIdentifying(notes) {
+		return fmt.Errorf("%w: contains an owner-identifying term (the term is not shown); the note is sent to the drafter's model. Reword it without them (vani config motivation --set)", errMotivationNotes)
+	}
+	return nil
 }
 
 // checkPromptSummary returns nil when cfg.TargetSummary may enter a model

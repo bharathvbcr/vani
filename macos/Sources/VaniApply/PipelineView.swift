@@ -226,7 +226,7 @@ private struct RunNowSheet: View {
     @State private var digest: Bool
     @State private var usFirst: Bool
     @State private var boards: [WatchlistEntry] = []
-    @State private var boardsError: String?
+    @State private var boardsError: UserFacingError?
     @State private var loadingBoards = true
     @State private var filter = ""
 
@@ -339,7 +339,7 @@ private struct RunNowSheet: View {
             if boardsError != nil { return "The watchlist could not be read, so boards cannot be chosen." }
             if options.boards.isEmpty { return "Choose at least one board, or run every board." }
         }
-        do { _ = try options.arguments() } catch { return String(describing: error) }
+        do { _ = try options.arguments() } catch { return UserFacingErrorMapper.map(error).message }
         return nil
     }
 
@@ -349,7 +349,11 @@ private struct RunNowSheet: View {
         if loadingBoards {
             ProgressView().controlSize(.small)
         } else if let boardsError {
-            Text(boardsError).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+            InlineErrorBanner(
+                error: boardsError,
+                onRetry: { Task { await loadBoards() } },
+                onDismiss: { self.boardsError = nil }
+            )
         } else if boards.isEmpty {
             Text("The watchlist has no boards.").foregroundStyle(.secondary)
         } else {
@@ -375,6 +379,8 @@ private struct RunNowSheet: View {
     }
 
     private func loadBoards() async {
+        loadingBoards = true
+        boardsError = nil
         let client = model.jobsClient
         let result = await BlockingWork.run { try client.watchlist() }
         loadingBoards = false
@@ -387,7 +393,7 @@ private struct RunNowSheet: View {
             let known = Set(boards.map(ref))
             chosen = chosen.filter(known.contains)
         case let .failure(err):
-            boardsError = String(describing: err)
+            boardsError = UserFacingErrorMapper.map(err)
         }
     }
 }

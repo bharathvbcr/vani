@@ -222,12 +222,7 @@ func validateBackendName(name string) error {
 }
 
 func isTriageSlotName(slot string) bool {
-	for _, sl := range jdtriage.Slots {
-		if sl.Name == slot {
-			return true
-		}
-	}
-	return false
+	return jdtriage.IsTriageSlot(slot)
 }
 
 // Load reads and validates a rank weights file. Any defect is an error: the

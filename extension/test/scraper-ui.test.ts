@@ -8,6 +8,7 @@ import { PAGE_CSS } from "../src/pageui";
 const html = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf-8");
 const popup = readFileSync(join(import.meta.dir, "../src/popup.ts"), "utf-8");
 const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf-8");
+const crawlerEntry = readFileSync(join(import.meta.dir, "../src/crawler-entry.ts"), "utf-8");
 const start = html.indexOf('<section id="tab-scraper"');
 const end = html.indexOf('<section id="tab-basics"');
 const pane = html.slice(start, end);
@@ -61,8 +62,9 @@ describe("Jobs tab", () => {
   });
 
   test("the in-page list scrolls the preview and keeps Save on screen", () => {
-    const at = content.indexOf("function renderScrapedDrawer(");
-    const drawer = content.slice(at, content.indexOf("/** The save row's crawl button", at));
+    const at = crawlerEntry.indexOf("function renderScrapedDrawer(");
+    expect(at).toBeGreaterThan(-1);
+    const drawer = crawlerEntry.slice(at, crawlerEntry.indexOf("const bridge: CrawlerBridge", at));
     // The jobs are a list inside a details card; pageui's rule gives that list its height and scroll, and the save row is a sibling after it.
     expect(PAGE_CSS).toContain("details.card > ul { margin: var(--s2) 0 0; padding: var(--s1); list-style: none; max-height: 240px; overflow-y: auto; }");
     expect(drawer).toContain('list.className = "u"');
@@ -71,7 +73,8 @@ describe("Jobs tab", () => {
     expect(drawer).not.toMatch(/saveRow\.append\([^)]*\blist\b/);
     // Only what can be acted on has a pointer: a score badge is plain text, a summary or a button is not.
     expect(PAGE_CSS.split("\n").find(l => l.startsWith(".badge {"))).not.toContain("cursor");
-    expect(drawer).toContain("badge(document, scorePillText(j.relevance)");
+    expect(drawer).toContain("host.makeBadge(scorePillText(j.relevance)");
+    expect(content).toContain("makeBadge: (text, tone) => badge(document, text, tone)");
     expect(drawer).not.toMatch(/scoreBadge|className = `pill/);
     // The panel's own rules (moved from content.ts into pageui's one sheet) start at .extra; the base button rules before it may point.
     const extra = PAGE_CSS.slice(PAGE_CSS.indexOf(".extra {"));

@@ -1,13 +1,14 @@
 package semantic
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -704,7 +705,7 @@ func (m *Matcher) rawScoreN(chunks []Chunk, vecs [][]float32, pd *profileData, d
 		}
 		bs[i] = b
 	}
-	sort.SliceStable(bs, func(i, j int) bool { return bs[i].cos > bs[j].cos })
+	slices.SortStableFunc(bs, func(a, b best) int { return cmp.Compare(b.cos, a.cos) })
 	// Take the best chunks that say something new: a chunk nearly identical
 	// to one already taken (a line repeated, or reworded keyword stuffing)
 	// counts once, so repetition cannot fill the top-m mean.

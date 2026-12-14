@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
@@ -61,6 +64,25 @@ func (w *wired) decisionJev(c jev.Config, endpoint string) (jev.Config, error) {
 	}
 	c.Key = key
 	return c, nil
+}
+
+// decisionBackend builds the configured cloud decision backend (jev.New) and
+// wraps it with the unified owner-identity transport scrubber in ScrubModeAuto.
+// It fails closed when owner identity cannot be loaded.
+func (w *wired) decisionBackend(ctx context.Context, c jev.Config, endpoint string, d egress.Doer) (decide.Backend, error) {
+	ident, err := w.ownerIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	jc, err := w.decisionJev(c, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	jb, err := jev.New(jc, d)
+	if err != nil {
+		return nil, err
+	}
+	return llmbackend.WrapBackendWithScrubber(jb, ident.Scrubber(), llmbackend.ScrubModeAuto), nil
 }
 
 // triageExtraSlots returns the additive slots appended to triage questions via

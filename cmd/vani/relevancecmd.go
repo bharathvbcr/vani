@@ -274,7 +274,7 @@ func (e *env) judgedItems(done map[posting.Key]eval.Entry, snap ledger.Snapshot,
 			delete(targets, k) // passed-over impressions: not the owner's answer
 		}
 	}
-	items, _, _, err := e.rankfitItems(snap, me, targets, base)
+	items, _, _, _, err := e.rankfitItems(snap, me, targets, base, e.dropRules())
 	return items, err
 }
 
@@ -356,8 +356,11 @@ func (e *env) namesAndDropRules() (eval.Names, []eval.DropRuleSpec, error) {
 	if cfg.LLM.Provider != "" {
 		n.LLMModel = cfg.LLM.EffectiveTriageModel()
 	}
-	if live, _, _ := rankWeights(cfg); live != nil && len(live.SpareSeniorityMismatch) > 0 {
-		n.SparedSeniority = slices.Clone(live.SpareSeniorityMismatch)
+	if live, _, _ := rankWeights(cfg); live != nil {
+		if len(live.SpareSeniorityMismatch) > 0 {
+			n.SparedSeniority = slices.Clone(live.SpareSeniorityMismatch)
+		}
+		n.UseDomainFit = live.UseDomainFit
 	}
 	specs := make([]eval.DropRuleSpec, 0, len(cfg.DropRules))
 	for _, r := range cfg.DropRules {

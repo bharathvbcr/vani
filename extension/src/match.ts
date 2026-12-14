@@ -7,8 +7,9 @@ import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./inten
 import { authorizationWording } from "./legal";
 import { canonPlacePart } from "./places";
 import { familyOption } from "./optionfamilies";
-import { canonicalKeyPath, legacyPostingKey } from "./applied";
-import { canonicalYesNo, polarityOf, polarityOfNormalized } from "./polarity";
+import { canonicalKeyPath } from "./applied";
+import { canonicalYesNo, polarityOf } from "./polarity";
+import { isNegated, isRefusal } from "./negation";
 
 /** Below this a fuzzy label match is not trusted at all. */
 export const MIN_FUZZY = 0.6;
@@ -17,9 +18,8 @@ export const CONFIDENT = 0.85;
 /** An entry of a repeated section read through another wording of its question: just under CONFIDENT, so it is looked at. */
 const BORROWED_ENTRY = 0.84;
 
-/** An acknowledgement option, and the refusals that read like one (on normalized text). */
+/** An acknowledgement option (on normalized text); refusals are checked via negation.ts isRefusal. */
 const ACK = /\b(agree|accept|acknowledge|understand|consent|confirm|will read|have read)\b/;
-const REFUSAL = /\b(not|disagree|decline|dont|refuse|reject)\b/;
 /** Declining to answer, in the wordings self-identification lists use (on normalized text). */
 const DECLINE = /\b(decline[ds]?|prefer not|rather not|choose not|do not wish|dont wish|not wish|(do not|dont) want to (answer|say|disclose|identify|self identify)|not to (answer|say|disclose|identify|self identify))\b/;
 
@@ -33,9 +33,8 @@ function onlyOne(options: string[], hits: number[]): string | null {
   return hits.every(i => sameText(options[i]!, first)) ? first : null;
 }
 
-/** A negation in normalized text. A choice that says "not" is never the same answer as one that does not. */
-const NEGATION = /\b(not|no|non|never|none|neither|nor|dont|doesnt|didnt|isnt|arent|wasnt|wont|cannot|cant|without)\b/;
-const negated = (normalized: string): boolean => NEGATION.test(normalized);
+/** A choice that carries a negation is never the same answer as one that does not. */
+const negated = isNegated;
 
 /**
  * Self-identification questions a saved answer can settle with yes or no even when it is worded as a category
@@ -94,8 +93,8 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   // and ambiguous same-polarity options fail closed.
   const legal = authorizationWording(question);
   const yesNoHits = (polarity: "yes" | "no"): number[] =>
-    norm.flatMap((o, i) => (polarityOfNormalized(o, question)?.polarity === polarity ? [i] : []));
-  const pol = polarityOfNormalized(v, question);
+    options.flatMap((o, i) => (polarityOf(o, question)?.polarity === polarity ? [i] : []));
+  const pol = polarityOf(value, question);
   if (pol) {
     const hits = yesNoHits(pol.polarity);
     const hit = onlyOne(options, hits);
@@ -103,7 +102,7 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     if (hits.length > 0) return null;
     if (!pol.verbose && pol.polarity === "yes") {
       // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
-      const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
+      const acks = norm.flatMap((o, i) => (ACK.test(o) && !isRefusal(o) ? [i] : []));
       if (acks.length === 1) return { option: options[acks[0]!]!, inferred: legal };
     }
   }
@@ -229,25 +228,16 @@ interface Refusals {
 }
 
 /**
- * A review answer fills again only on the posting it was saved for. No page key keeps today's fill. An answer
- * saved under main's Workday posting key (applied.ts legacyPostingKey: no ID segments, no query) is on this
- * posting when that is this page's legacy key: it is read as the same posting, as resume.ts reads main's
- * resume bindings, and a new capture rebinds it to the new key (bank.ts mergeCapture). An answer saved under
- * a new key is compared with the new key only, so it never reaches another requisition through main's key.
- * Main kept a segment's escapes as the page wrote them (Engineer%2DII) where the current key has them canonical (Engineer-II),
- * so the saved key is compared with its segments canonical too (applied.ts canonicalKeyPath).
+ * A review answer fills again only on the posting it was saved for. No page key keeps today's fill.
+ * A legacy Workday key saved before ID segments and job-naming queries were kept (applied.ts legacyPostingKey)
+ * is treated as the same posting only when its canonicalized path equals the current posting key (i.e. only
+ * percent-encoding differs, such as Engineer%2DII_JR1001 vs Engineer-II_JR1001, with no stripped requisition
+ * segments or query parameters). Any ambiguous legacy key is held so Fill does not auto-fill across same-title
+ * requisitions, AI autofill excludes it, and the panel offers it as a one-click Use button.
  */
 export function reviewHeld(a: Answer, pageKey: string | null): boolean {
   if (a.review !== true || pageKey === null || pageKey === "" || typeof a.postingKey !== "string" || a.postingKey === "" || a.postingKey === pageKey) return false;
-  const legacy = legacyKeyOf(pageKey);
-  return a.postingKey !== legacy && canonicalKeyPath(a.postingKey) !== legacy;
-}
-
-/** legacyPostingKey of the last page key asked about: the walk asks once per candidate answer, for one page. */
-let legacyMemo: { page: string; legacy: string | null } | null = null;
-function legacyKeyOf(page: string): string | null {
-  if (legacyMemo?.page !== page) legacyMemo = { page, legacy: legacyPostingKey(page) };
-  return legacyMemo.legacy;
+  return canonicalKeyPath(a.postingKey) !== pageKey;
 }
 
 /**

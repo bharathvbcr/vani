@@ -1,4 +1,4 @@
-package page
+package robots
 
 import (
 	"fmt"
@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 )
+
+const testAgent = "vani"
 
 // parityBodies is robots.txt content that exercises the group state machine:
 // grouping, the named-over-star rule, comments, a BOM, CRLF, unknown records,
@@ -42,8 +44,8 @@ var parityBodies = []string{
 
 var parityPaths = []string{"/", "/a", "/a/b", "/b", "/c", "/d/ok", "/d/x", "/x/y", "/p", "/named", "/docs/a.pdf", "/z.pdf", "/crlf", "/bom", "/upper", "/orphan", "/v"}
 
-// parityLine pieces a generated body is drawn from: every key the parser
-// distinguishes plus noise, with agents that do and do not match.
+// parityLines is the set of pieces a generated body is drawn from: every key
+// the parser distinguishes plus noise, with agents that do and do not match.
 var parityLines = []string{
 	"User-agent: *", "User-agent: vani", "User-agent: Vani/9", "User-agent: googlebot", "User-agent:",
 	"Disallow: /", "Disallow: /a", "Disallow:", "Allow: /a/b", "Allow: /a/b$", "Disallow: /*b$", "Disallow: /[x",
@@ -52,8 +54,9 @@ var parityLines = []string{
 }
 
 // The shared group parser replaced the state machine each of parseCrawlDelay
-// and parseAllowed carried; both must answer exactly as the copies they
-// replaced did (robots_oracle_test.go), on hand-written and on generated files.
+// and parseAllowed carried; both Parse and ParseCrawlDelay must answer exactly
+// as the copies they replaced did (robots_oracle_test.go), on hand-written and
+// on generated files.
 func TestRobotsParsersMatchLegacy(t *testing.T) {
 	bodies := append([]string(nil), parityBodies...)
 	rng := rand.New(rand.NewPCG(7, 11))
@@ -71,25 +74,37 @@ func TestRobotsParsersMatchLegacy(t *testing.T) {
 	}
 	for i, body := range bodies {
 		b := []byte(body)
-		if got, want := parityOutcome(b, robotsAgent, parseCrawlDelay), parityOutcome(b, robotsAgent, legacyParseCrawlDelay); got != want {
-			t.Fatalf("body %d %q: parseCrawlDelay = %s, legacy %s", i, body, got, want)
+		pol := Parse(b, testAgent)
+		if got, want := parityOutcome(b, testAgent, ParseCrawlDelay), parityOutcome(b, testAgent, legacyParseCrawlDelay); got != want {
+			t.Fatalf("body %d %q: ParseCrawlDelay = %s, legacy %s", i, body, got, want)
+		}
+		if got, want := delayOutcome(pol.CrawlDelay()), parityOutcome(b, testAgent, legacyParseCrawlDelay); got != want {
+			t.Fatalf("body %d %q: Policy.CrawlDelay = %s, legacy %s", i, body, got, want)
 		}
 		for _, p := range parityPaths {
-			if got, want := parseAllowed(b, robotsAgent, p), legacyParseAllowed(b, robotsAgent, p); got != want {
-				t.Fatalf("body %d %q path %s: parseAllowed = %v, legacy %v", i, body, p, got, want)
+			if got, want := pol.Allowed(p), legacyParseAllowed(b, testAgent, p); got != want {
+				t.Fatalf("body %d %q path %s: Policy.Allowed = %v, legacy %v", i, body, p, got, want)
 			}
 		}
 		// A second agent exercises the named/star choice the other way round.
-		if got, want := parseAllowed(b, "googlebot", "/a"), legacyParseAllowed(b, "googlebot", "/a"); got != want {
-			t.Fatalf("body %d %q googlebot: parseAllowed = %v, legacy %v", i, body, got, want)
+		gpol := Parse(b, "googlebot")
+		if got, want := gpol.Allowed("/a"), legacyParseAllowed(b, "googlebot", "/a"); got != want {
+			t.Fatalf("body %d %q googlebot: Policy.Allowed = %v, legacy %v", i, body, got, want)
 		}
-		if got, want := parityOutcome(b, "googlebot", parseCrawlDelay), parityOutcome(b, "googlebot", legacyParseCrawlDelay); got != want {
-			t.Fatalf("body %d %q googlebot: parseCrawlDelay = %s, legacy %s", i, body, got, want)
+		if got, want := parityOutcome(b, "googlebot", ParseCrawlDelay), parityOutcome(b, "googlebot", legacyParseCrawlDelay); got != want {
+			t.Fatalf("body %d %q googlebot: ParseCrawlDelay = %s, legacy %s", i, body, got, want)
+		}
+		if got, want := delayOutcome(gpol.CrawlDelay()), parityOutcome(b, "googlebot", legacyParseCrawlDelay); got != want {
+			t.Fatalf("body %d %q googlebot: Policy.CrawlDelay = %s, legacy %s", i, body, got, want)
 		}
 	}
 	if len(bodies) < 3000 {
 		t.Fatalf("only %d bodies compared", len(bodies))
 	}
+}
+
+func delayOutcome(secs float64, err error) string {
+	return fmt.Sprintf("%v|%v", secs, err)
 }
 
 func parityOutcome(body []byte, agent string, parse func([]byte, string) (float64, error)) string {
@@ -99,18 +114,21 @@ func parityOutcome(body []byte, agent string, parse func([]byte, string) (float6
 
 // Both consumers read the same groups: a body's applicable rules are the
 // named group's when any group names the agent, else the "*" groups'.
-func TestParseRobotsGroups(t *testing.T) {
-	g := parseRobotsGroups([]byte("User-agent: vani\nUser-agent: *\nAllow: /a\nSitemap: s\nCrawl-delay: 2\nUser-agent: *\nDisallow: /b\n"), "vani")
+func TestParseGroups(t *testing.T) {
+	g := parseGroups([]byte("User-agent: vani\nUser-agent: *\nAllow: /a\nSitemap: s\nCrawl-delay: 2\nUser-agent: *\nDisallow: /b\n"), "vani")
 	if !g.sawNamed || len(g.named) != 2 || len(g.star) != 3 {
 		t.Fatalf("named %v star %v sawNamed %v", g.named, g.star, g.sawNamed)
 	}
 	if got := g.applicable(); len(got) != 2 || got[0].key != "allow" || got[1].key != "crawl-delay" {
 		t.Errorf("applicable = %v, want the named group's allow and crawl-delay", got)
 	}
-	if got := parseRobotsGroups([]byte("User-agent: *\nDisallow: /b\n"), "vani").applicable(); len(got) != 1 || got[0].val != "/b" {
+	if len(g.sitemaps) != 1 || g.sitemaps[0] != "s" {
+		t.Errorf("sitemaps = %v, want [s]", g.sitemaps)
+	}
+	if got := parseGroups([]byte("User-agent: *\nDisallow: /b\n"), "vani").applicable(); len(got) != 1 || got[0].val != "/b" {
 		t.Errorf("star fallback = %v", got)
 	}
-	if got := parseRobotsGroups(nil, "vani").applicable(); len(got) != 0 {
+	if got := parseGroups(nil, "vani").applicable(); len(got) != 0 {
 		t.Errorf("empty body has rules: %v", got)
 	}
 }
