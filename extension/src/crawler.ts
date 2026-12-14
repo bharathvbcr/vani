@@ -542,7 +542,7 @@ async function walkQuery(ctx: Ctx, b: WorkdayBoard, facets: Record<string, strin
   }
 }
 
-interface Detail { description: string; location: string; posted?: string; url?: string; title?: string }
+interface Detail { description: string; location: string; posted?: string; url?: string; title?: string; cut?: boolean }
 
 /**
  * The leading path of a posting's public page: the site on a tenant host, recruiting/{tenant}/{site}
@@ -578,14 +578,17 @@ function readDetail(raw: unknown, b: WorkdayBoard, parseHtml?: HtmlParser, doc?:
   const places = [clean(info.location), ...(Array.isArray(info.additionalLocations) ? info.additionalLocations.slice(0, 200).map(clean) : [])].filter(Boolean);
   const location = normalizeCapturedLocation(places.join("; "));
   const start = typeof info.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(info.startDate) ? `${info.startDate}T00:00:00Z` : undefined;
+  let cut = false;
   const text = extractVisibleHtml(typeof info.jobDescription === "string" ? info.jobDescription : "", {
     doc,
     parseHtml,
     maxNodes: MAX_DETAIL_NODES,
     maxDepth: MAX_DETAIL_DEPTH,
+    onTruncated: () => { cut = true; },
   });
   return {
     description: hasText(text) ? text : "",
+    ...(cut ? { cut } : {}),
     location,
     posted: start,
     url: boardJobUrl(info.externalUrl, b),
@@ -665,7 +668,7 @@ export async function crawlWorkday(b: WorkdayBoard, options: CrawlOptions = {}, 
         }
         failedInRow = 0;
         const ex = excerpt(d.description);
-        if (ex.shortened) shortened++;
+        if (ex.shortened || d.cut) shortened++;
         const job: IngestSource = {
           title: d.title ?? r.title,
           company,

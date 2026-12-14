@@ -1018,7 +1018,7 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
       const descEl = doc.querySelector(".job__description, [class*='description'], main");
       const title = clean(titleEl?.textContent);
       const location = clean(locEl?.textContent);
-      const full = extractVisibleElement(descEl, doc, { maxChars: MAX_RATED_CHARS });
+      const full = extractVisibleElement(descEl, doc, { maxChars: MAX_RATED_CHARS, staticRoot: true });
       const snippet = clean(full).slice(0, SNIPPET_CHARS);
       const url = resolveUrl(doc.querySelector("link[rel='canonical']")?.getAttribute("href") ?? (globalThis.location ? globalThis.location.href : base), base);
 
@@ -1097,7 +1097,7 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
           else if (label === "compensation" && val) salary = val;
         }
       }
-      const full = extractVisibleElement(ashbyDesc, doc, { maxChars: MAX_RATED_CHARS });
+      const full = extractVisibleElement(ashbyDesc, doc, { maxChars: MAX_RATED_CHARS, staticRoot: true });
       const snippet = clean(full).slice(0, SNIPPET_CHARS);
       const url = resolveUrl(globalThis.location ? globalThis.location.href : base, base);
       if (title && url) {

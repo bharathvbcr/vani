@@ -197,17 +197,19 @@ function extractJsonLdDetail(doc: Document, pageUrl: string, parseHtml?: HtmlPar
     }
   }
 
-  const withDesc: Array<{ posting: Record<string, unknown>; text: string }> = [];
+  const withDesc: Array<{ posting: Record<string, unknown>; text: string; cut: boolean }> = [];
   for (const p of postings) {
     if (typeof p.description !== "string" || !p.description.trim()) continue;
+    let cut = false;
     const text = extractVisibleHtml(p.description, {
       doc,
       parseHtml,
       maxInputChars: MAX_RAW_DESC_CHARS,
       maxNodes: MAX_DETAIL_NODES,
       maxDepth: MAX_DETAIL_DEPTH,
+      onTruncated: () => { cut = true; },
     });
-    if (hasText(text)) withDesc.push({ posting: p, text });
+    if (hasText(text)) withDesc.push({ posting: p, text, cut });
   }
   if (withDesc.length === 0) return null;
 
@@ -230,7 +232,8 @@ function extractJsonLdDetail(doc: Document, pageUrl: string, parseHtml?: HtmlPar
     description: ex.text,
     ...(location ? { location } : {}),
     ...(posted ? { posted } : {}),
-    shortened: ex.shortened,
+    // The node/depth caps cut text off before the excerpt sees it: that is a shortened description too.
+    shortened: ex.shortened || chosen.cut,
   };
 }
 

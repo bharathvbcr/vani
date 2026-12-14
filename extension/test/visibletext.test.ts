@@ -267,6 +267,56 @@ describe("visibletext.ts core extraction", () => {
   });
 });
 
+describe("block boundaries, truncation and static roots", () => {
+  test("a block element starts its own line as well as ending one", () => {
+    expect(extractVisibleHtml("Intro<ul><li>Go</li><li>Rust</li></ul>", { parseHtml: inertParseHtml })).toBe("Intro\nGo\nRust");
+    expect(extractVisibleHtml("<div>a<div>b</div></div>", { parseHtml: inertParseHtml })).toBe("a\nb");
+    expect(extractVisibleHtml("<p>One</p>Two<p>Three</p>", { parseHtml: inertParseHtml })).toBe("One\nTwo\nThree");
+  });
+
+  test("onTruncated fires when a node, depth, char or input cap cut text off, and not on a clean read", () => {
+    let cuts = 0;
+    const onTruncated = (): void => { cuts++; };
+    extractVisibleHtml("<p>Item</p>".repeat(200), { parseHtml: inertParseHtml, maxNodes: 20, onTruncated });
+    expect(cuts).toBe(1);
+    extractVisibleHtml("<div>".repeat(80) + "DEEP" + "</div>".repeat(80), { parseHtml: inertParseHtml, maxDepth: 10, onTruncated });
+    expect(cuts).toBe(2);
+    extractVisibleHtml("<p>Hello world from Vani</p>", { parseHtml: inertParseHtml, maxChars: 11, onTruncated });
+    expect(cuts).toBe(3);
+    extractVisibleHtml("<p>Hello world</p>", { parseHtml: inertParseHtml, maxInputChars: 8, onTruncated });
+    expect(cuts).toBe(4);
+    extractVisibleHtml("<p>Hello</p><p>world</p>", { parseHtml: inertParseHtml, onTruncated });
+    expect(cuts).toBe(4);
+  });
+
+  test("a JSON-LD description cut by the node cap comes back shortened", () => {
+    const description = "<p>Item</p>".repeat(9000);
+    const ld = JSON.stringify({ "@type": "JobPosting", title: "Engineer", description });
+    const doc = {
+      querySelectorAll: (s: string) => (s.includes("ld+json") ? [{ textContent: ld }] : []),
+      querySelector: () => null,
+      defaultView: { DOMParser: MockDOMParser },
+    } as unknown as Document;
+    const r = extractDetail(doc, "https://example.com/jobs/1");
+    expect(r.description.length).toBeGreaterThan(0);
+    expect(r.shortened).toBe(true);
+  });
+
+  test("staticRoot keeps a description root that is only hidden live (collapsed panel, mid-fade) while still dropping hidden descendants", () => {
+    const doc = makeDocFromHtml('<div id="root"><p>Real posting text.</p><span class="css-hide">TRAP_COMPUTED</span></div>');
+    const root = doc.querySelector("#root")!;
+    const styles = new Map<unknown, Partial<CSSStyleDeclaration>>([[root, { opacity: "0" }], [root.querySelector(".css-hide")!, { display: "none" }]]);
+    const live = { defaultView: { DOMParser: MockDOMParser, getComputedStyle: (n: unknown) => (styles.get(n) ?? {}) as CSSStyleDeclaration } } as unknown as Document;
+    expect(extractVisibleElement(root, live)).toBe("");
+    const out = extractVisibleElement(root, live, { staticRoot: true });
+    expect(out).toContain("Real posting text.");
+    expect(out).not.toContain("TRAP_COMPUTED");
+    expect(extractVisibleElement(doc.querySelector("#root")!, live, { staticRoot: true })).toBe(out);
+    const hiddenAttr = makeDocFromHtml('<div id="root" hidden><p>Hidden.</p></div>');
+    expect(extractVisibleElement(hiddenAttr.querySelector("#root")!, live, { staticRoot: true })).toBe("");
+  });
+});
+
 describe("regression tests for all four hidden-text bypass paths", () => {
   test("Bypass 1 (detail.ts:L263): extractDetail JSON-LD strips hidden elements before DetailExtract.description", () => {
     const ld = JSON.stringify({

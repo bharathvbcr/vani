@@ -28,6 +28,8 @@ export interface ExtractVisibleHtmlOptions {
   maxChars?: number;
   /** Optional additional element exclusion predicate. */
   shouldSkip?: (el: Element) => boolean;
+  /** Called once when a node, depth, character or input bound cut text off, so a caller can report the result as shortened. */
+  onTruncated?: () => void;
 }
 
 export interface ExtractVisibleElementOptions {
@@ -43,6 +45,15 @@ export interface ExtractVisibleElementOptions {
   shouldSkip?: (el: Element) => boolean;
   /** Whether to apply interactive form/navigation/account-chrome exclusions (default: true). */
   excludeChrome?: boolean;
+  /**
+   * The ROOT is judged hidden from attributes and inline style only, never computed style (default: false); its
+   * descendants are still judged live. For the root of a description a board renders itself (Greenhouse, Ashby):
+   * behind a collapsed panel or mid-fade it is hidden live yet is the posting (#340), so a live check on the root
+   * would read it as empty.
+   */
+  staticRoot?: boolean;
+  /** Called once when a node, depth or character bound cut text off, so a caller can report the result as shortened. */
+  onTruncated?: () => void;
 }
 
 const ELEMENT_NODE = 1;
@@ -203,6 +214,7 @@ interface WalkOptions {
   maxDepth: number;
   maxChars: number;
   isHidden: (el: Element, depth: number) => boolean;
+  onTruncated?: () => void;
   onLeafHtml?: (html: string, maxChars: number) => string;
 }
 
@@ -221,6 +233,7 @@ function walkVisibleRoot(root: Element, opts: WalkOptions): string {
 
   const chunks: string[] = [];
   const budget = { nodes: opts.maxNodes, chars: opts.maxChars * 2 };
+  let cut = false;
 
   const pushBreak = (): void => {
     if (budget.chars <= 0 || chunks.length === 0) return;
@@ -232,7 +245,7 @@ function walkVisibleRoot(root: Element, opts: WalkOptions): string {
   };
 
   const walk = (node: Node, depth: number): void => {
-    if (depth > opts.maxDepth || budget.nodes <= 0 || budget.chars <= 0) return;
+    if (depth > opts.maxDepth || budget.nodes <= 0 || budget.chars <= 0) { cut = true; return; }
     budget.nodes--;
 
     const nt = node.nodeType;
@@ -255,17 +268,19 @@ function walkVisibleRoot(root: Element, opts: WalkOptions): string {
       budget.chars--;
       return;
     }
+    // A block starts on its own line as well as ending one: "Intro<ul><li>Go</li>" is two lines, "<div>a<div>b</div></div>" too.
+    if (depth > 0 && BLOCK_TAGS.has(tag)) pushBreak();
 
     const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
     const children = (el as { children?: ArrayLike<Element> }).children;
     if (childNodes && childNodes.length > 0) {
       for (let i = 0; i < childNodes.length; i++) {
-        if (budget.nodes <= 0 || budget.chars <= 0) break;
+        if (budget.nodes <= 0 || budget.chars <= 0) { cut = true; break; }
         walk(childNodes[i]!, depth + 1);
       }
     } else if (children && children.length > 0) {
       for (let i = 0; i < children.length; i++) {
-        if (budget.nodes <= 0 || budget.chars <= 0) break;
+        if (budget.nodes <= 0 || budget.chars <= 0) { cut = true; break; }
         const before = chunks.length;
         walk(children[i]! as unknown as Node, depth + 1);
         if (chunks.length > before && budget.chars > 0) {
@@ -297,7 +312,9 @@ function walkVisibleRoot(root: Element, opts: WalkOptions): string {
   };
 
   walk(root as unknown as Node, 0);
-  return normalizeVisibleText(chunks.join("")).slice(0, opts.maxChars);
+  const text = normalizeVisibleText(chunks.join(""));
+  if (cut || text.length > opts.maxChars) opts.onTruncated?.();
+  return text.slice(0, opts.maxChars);
 }
 
 /**
@@ -314,6 +331,7 @@ export function extractVisibleHtml(html: string, opts?: ExtractVisibleHtmlOption
   const maxChars = opts?.maxChars ?? DEFAULT_MAX_CHARS;
 
   const bounded = maxInputChars > 0 && html.length > maxInputChars ? html.slice(0, maxInputChars) : html;
+  if (bounded.length < html.length) opts?.onTruncated?.();
   const parse = resolveHtmlParser(opts);
   if (!parse) {
     return plainText(bounded).slice(0, maxChars);
@@ -338,6 +356,7 @@ export function extractVisibleHtml(html: string, opts?: ExtractVisibleHtmlOption
     maxNodes,
     maxDepth,
     maxChars,
+    onTruncated: opts?.onTruncated,
     isHidden: (el) =>
       NON_PROSE_TAGS.has(elementTag(el)) ||
       isHiddenStatic(el) ||
@@ -367,10 +386,11 @@ export function extractVisibleElement(
     maxNodes,
     maxDepth,
     maxChars,
-    isHidden: (el) => {
+    onTruncated: opts?.onTruncated,
+    isHidden: (el, depth) => {
       if (excludeChrome && isExcludedLiveElement(el)) return true;
       if (!excludeChrome && NON_PROSE_TAGS.has(elementTag(el))) return true;
-      if (isHiddenLive(el, view)) return true;
+      if (depth === 0 && opts?.staticRoot ? isHiddenStatic(el) : isHiddenLive(el, view)) return true;
       if (opts?.shouldSkip?.(el)) return true;
       return false;
     },
@@ -383,6 +403,7 @@ export function extractVisibleElement(
         maxDepth,
         maxChars: chars,
         shouldSkip: opts?.shouldSkip,
+        onTruncated: opts?.onTruncated,
       }),
   });
 }
