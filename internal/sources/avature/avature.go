@@ -298,6 +298,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, fmt.Errorf("avature %q: %w", b.Token, err)
 	}
 	st := newSite(host, lp, &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait})
+	if err := st.pace.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("avature %q: %w", b.Token, err)
+	}
 	if err := s.checkRobots(ctx, st); err != nil {
 		return nil, fmt.Errorf("avature %q: %w", b.Token, err)
 	}
@@ -371,22 +374,24 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return srcutil.Postings(res.Slots), nil
 }
 
-// checkRobots reads the host's robots.txt once and refuses a board whose
-// listing or detail path it disallows. A robots.txt that cannot be read fails
-// the board (page.RobotsAllowsPaths). The path is checked without its query:
-// the one rule seen live, "Disallow: /careers/*qtvc=", is a query parameter
-// this source never sends.
+// checkRobots reads the host's robots.txt once, enforces its Crawl-delay on
+// st.pace, and refuses a board whose listing or detail path it disallows. A
+// robots.txt that cannot be read or asks a Crawl-delay above page.MaxInterval
+// fails the board (page.ReadRobotsPolicy). The path is checked without its
+// query: the one rule seen live, "Disallow: /careers/*qtvc=", is a query
+// parameter this source never sends.
 func (s *source) checkRobots(ctx context.Context, st *site) error {
-	paths := []string{st.list.Path + "/", "/" + st.list.Portal + "/JobDetail/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, st.host, paths...)
+	policy, err := page.ReadRobotsPolicy(ctx, s.d, st.host)
 	if err != nil {
 		return err
 	}
-	for i, p := range paths {
-		if !allowed[i] {
+	paths := []string{st.list.Path + "/", "/" + st.list.Portal + "/JobDetail/"}
+	for _, p := range paths {
+		if !policy.Allows(p) {
 			return fmt.Errorf("robots.txt of %s disallows %s", st.host, p)
 		}
 	}
+	st.pace.Every = policy.PaceInterval(paceEvery)
 	return nil
 }
 

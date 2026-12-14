@@ -208,4 +208,127 @@ final class FeedbackCoordinatorTests: XCTestCase {
         XCTAssertNil(sheetError)
         XCTAssertNotNil(model.actionError, "Main-window errors must fall back to model.actionError after sheet closes")
     }
+
+    // MARK: - Alert & notice queue
+
+    func testSimultaneousErrorAndNoticeQueueWithoutDroppingEither() {
+        let coordinator = FeedbackCoordinator()
+        var dismissedError = false
+        var dismissedNotice = false
+
+        coordinator.presentError(
+            UserFacingError(message: "Could not save changes.", canRetry: true),
+            onDismiss: { dismissedError = true }
+        )
+        coordinator.presentNotice(
+            "Chrome can now reach Vani Apply.",
+            onDismiss: { dismissedNotice = true }
+        )
+
+        XCTAssertEqual(coordinator.currentAlert?.message, "Could not save changes.")
+        XCTAssertEqual(coordinator.pendingAlerts.count, 1)
+        XCTAssertEqual(coordinator.pendingAlerts.first?.message, "Chrome can now reach Vani Apply.")
+
+        // Dismissing the error advances cleanly to the queued notice.
+        coordinator.dismissAlert()
+        XCTAssertTrue(dismissedError)
+        XCTAssertFalse(dismissedNotice)
+        XCTAssertEqual(coordinator.currentAlert?.message, "Chrome can now reach Vani Apply.")
+        XCTAssertTrue(coordinator.pendingAlerts.isEmpty)
+
+        // Dismissing the notice empties the queue.
+        coordinator.dismissAlert()
+        XCTAssertTrue(dismissedNotice)
+        XCTAssertNil(coordinator.currentAlert)
+    }
+
+    func testAlertRetryRunsOncePerClickAndAdvancesQueue() async {
+        let coordinator = FeedbackCoordinator()
+        var retryCount = 0
+
+        coordinator.presentError(
+            UserFacingError(message: "Failed to save mark.", canRetry: true),
+            title: "Jobs",
+            onRetry: { retryCount += 1 }
+        )
+        coordinator.presentNotice("Queued notice.")
+
+        guard let item = coordinator.currentAlert else {
+            return XCTFail("Expected currentAlert to be set")
+        }
+
+        let firstTask = coordinator.retryAlert(item)
+        XCTAssertNotNil(firstTask)
+        // A duplicate click on the same alert item must not invoke onRetry a second time.
+        let duplicateTask = coordinator.retryAlert(item)
+        XCTAssertNil(duplicateTask)
+
+        await firstTask?.value
+        XCTAssertEqual(retryCount, 1)
+        XCTAssertEqual(coordinator.currentAlert?.message, "Queued notice.")
+
+        // Simulating SwiftUI's isPresented = false write for the already-dismissed first alert
+        // must not dismiss the newly promoted queued notice.
+        coordinator.dismissAlert(id: item.id)
+        XCTAssertEqual(coordinator.currentAlert?.message, "Queued notice.")
+    }
+
+    // MARK: - Alert queue bounds
+
+    func testIdenticalAlertIsNotQueuedWhileOneIsShowingOrPending() {
+        let coordinator = FeedbackCoordinator()
+        for _ in 0..<5 {
+            coordinator.presentError(UserFacingError(message: "Draft settings are not valid settings JSON."))
+        }
+        XCTAssertEqual(coordinator.currentAlert?.message, "Draft settings are not valid settings JSON.")
+        XCTAssertTrue(coordinator.pendingAlerts.isEmpty, "an identical alert already showing must not queue again")
+
+        coordinator.presentNotice("Chrome can now reach Vani Apply.")
+        coordinator.presentNotice("Chrome can now reach Vani Apply.")
+        XCTAssertEqual(coordinator.pendingAlerts.map(\.message), ["Chrome can now reach Vani Apply."],
+                       "an identical alert already pending must not queue again")
+
+        // Same message under another title is a different alert.
+        coordinator.presentNotice("Chrome can now reach Vani Apply.", title: "Browsers")
+        XCTAssertEqual(coordinator.pendingAlerts.count, 2)
+
+        // Once the shown one is dismissed, the same message may be raised again.
+        coordinator.dismissAlert()
+        coordinator.dismissAlert()
+        coordinator.dismissAlert()
+        XCTAssertNil(coordinator.currentAlert)
+        coordinator.presentError(UserFacingError(message: "Draft settings are not valid settings JSON."))
+        XCTAssertEqual(coordinator.currentAlert?.message, "Draft settings are not valid settings JSON.")
+    }
+
+    func testPendingAlertQueueIsBoundedAndDropsTheOldestWaitingAlert() {
+        let coordinator = FeedbackCoordinator()
+        var dropped: [String] = []
+        coordinator.presentNotice("shown")
+        for i in 0..<20 {
+            let message = "error \(i)"
+            coordinator.presentError(UserFacingError(message: message), onDismiss: { dropped.append(message) })
+        }
+        XCTAssertEqual(coordinator.currentAlert?.message, "shown", "the alert on screen is never dropped")
+        XCTAssertEqual(coordinator.pendingAlerts.count, 8)
+        XCTAssertEqual(coordinator.pendingAlerts.map(\.message), (12..<20).map { "error \($0)" },
+                       "the newest alerts are kept, the oldest waiting ones dropped")
+        XCTAssertEqual(dropped, (0..<12).map { "error \($0)" },
+                       "a dropped alert's onDismiss runs so its owner can clear its state")
+    }
+
+    func testAppModelReloadWithBadDraftSettingsRaisesOneAlertNotOnePerReload() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vani-feedback-dedupe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        try Data("{bad".utf8).write(to: dir.appendingPathComponent("draft-settings.json"))
+        let model = AppModel(store: BankStore(directory: dir), autoRegisterAgent: false, autoStartTimer: false)
+        XCTAssertNotNil(model.draftSettingsProblem)
+        let coordinator = FeedbackCoordinator()
+        model.feedback = coordinator
+        for _ in 0..<10 { model.reload() }
+        model.actionError = model.actionError // an unchanged assignment raises nothing
+        let raised = (coordinator.currentAlert.map { [$0] } ?? []) + coordinator.pendingAlerts
+        XCTAssertEqual(raised.count, 1, "reload() re-sets the same draft settings problem; it must not stack alerts: \(raised.map(\.message))")
+    }
 }

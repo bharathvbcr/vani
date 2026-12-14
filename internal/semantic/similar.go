@@ -1,11 +1,12 @@
 package semantic
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"time"
 	"unicode/utf8"
 )
@@ -219,15 +220,8 @@ func similarPairs(ctx context.Context, e Embedder, c *VectorCache, texts []strin
 			pairs = append(pairs, Pair{A: i, B: j, Cos: cos})
 		}
 	}
-	sort.Slice(pairs, func(x, y int) bool {
-		p, q := pairs[x], pairs[y]
-		switch {
-		case p.Cos != q.Cos:
-			return p.Cos > q.Cos
-		case p.A != q.A:
-			return p.A < q.A
-		}
-		return p.B < q.B
+	slices.SortFunc(pairs, func(p, q Pair) int {
+		return cmp.Or(cmp.Compare(q.Cos, p.Cos), cmp.Compare(p.A, q.A), cmp.Compare(p.B, q.B))
 	})
 	return pairs, rep, nil
 }

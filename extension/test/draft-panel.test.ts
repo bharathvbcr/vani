@@ -63,4 +63,17 @@ describe("the draft panel stays in step with the page", () => {
     expect(block).not.toContain("generateTailoredDraft");
     expect(popup).not.toContain('type: "insertTailored"');
   });
+
+  test("Insert draft hoists its replace confirmation flag outside the click listener", () => {
+    // Declared inside the listener, the flag reset on every click, so the confirming second click asked again and never replaced.
+    const block = between(content, 'const use = btn("f", "Insert draft");', "row.append(use);");
+    const listenerAt = block.indexOf('use.addEventListener("click"');
+    const declAt = block.indexOf("let replace = false;");
+    expect(declAt).toBeGreaterThan(0);
+    expect(listenerAt).toBeGreaterThan(declAt);
+    const inside = block.slice(listenerAt);
+    expect(inside).not.toContain("let replace");
+    expect(inside).toContain("insertDraft(ref, note.draft, { overwrite: replace })");
+    expect(inside).toContain("replace = true;");
+  });
 });

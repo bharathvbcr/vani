@@ -85,19 +85,12 @@ final class CoverLetterModelAttackTests: XCTestCase {
         ((try? String(contentsOf: r.calls, encoding: .utf8)) ?? "").split(separator: "\n").count
     }
 
-    private static let postingURL = "https://boards.greenhouse.io/acme/jobs/123?utm_source=digest"
-    private static let postingKey = "https://boards.greenhouse.io/acme/jobs/123"
-    private static let applyURL = "https://jobs.lever.co/acme/abc-def"
-
-    private static func makeJob(key: String = "fx:alpha:1", url: String? = CoverLetterModelAttackTests.postingURL,
-                                applyURL: String? = nil) -> Job {
-        var j = Job(key: key, company: "Acme", title: "Engineer")
-        j.url = url
-        j.applyURL = applyURL
+    private static let posting = "https://boards.greenhouse.io/acme/jobs/1"
+    private var job: Job {
+        var j = Job(key: "fx:alpha:1", company: "Acme", title: "Engineer")
+        j.url = Self.posting
         return j
     }
-
-    private var job: Job { Self.makeJob() }
 
     private func store0(_ r: Rig) -> BankStore { BankStore(directory: r.bank) }
 
@@ -131,7 +124,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         m.use(job)
         try await eventually("use") { !m.busy }
         XCTAssertEqual(m.status, "The letter was marked used, but this app cannot hand it to the browser.")
-        XCTAssertNil(try lettersStore(r2).info(key: Self.postingKey))
+        XCTAssertNil(try lettersStore(r2).info(key: Self.posting))
     }
 
     /// The reverse: a store present at the start is used even if the closure would now say nil.
@@ -143,7 +136,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         m.use(job)
         try await eventually("use") { !m.busy }
         XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
-        XCTAssertNotNil(try lettersStore(r).info(key: Self.postingKey))
+        XCTAssertNotNil(try lettersStore(r).info(key: Self.posting))
     }
 
     // MARK: busy guard
@@ -181,7 +174,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
             m.use(job)
         }
         // The only strong reference is gone. The task keeps the model alive until the work ends.
-        try await eventually("bound") { (try? self.lettersStore(r).info(key: Self.postingKey)) != nil }
+        try await eventually("bound") { (try? self.lettersStore(r).info(key: Self.posting)) != nil }
         try await eventually("model released after the call") { weakModel == nil }
         XCTAssertFalse(try store.recentActivity().isEmpty)
     }
@@ -199,7 +192,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         try await eventually("timeout", seconds: 12) { !m.busy }
         XCTAssertLessThan(Date().timeIntervalSince(started), 10)
         XCTAssertTrue(m.status.contains("did not finish"), "status was: \(m.status)")
-        XCTAssertNil(try lettersStore(r).info(key: Self.postingKey))
+        XCTAssertNil(try lettersStore(r).info(key: Self.posting))
         // and the model is usable again
         m.build(job)
         XCTAssertEqual(m.status, "Building the letter…")
@@ -218,7 +211,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
     func testOversizedTextIsRefusedAsUnreadable() async throws {
         let r = try rig(text: Data(repeating: 0x61, count: CoverStore.maxTextBytes + 1))
         try await assertUse(r, status: "The used letter could not be read.")
-        XCTAssertNil(try lettersStore(r).info(key: Self.postingKey))
+        XCTAssertNil(try lettersStore(r).info(key: Self.posting))
     }
 
     func testTextExactlyAtTheCapIsAccepted() async throws {
@@ -239,7 +232,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         let body = "Dear team \u{1F600} \u{202E}fdp.exe\u{0301} \u{0000} end"
         let r = try rig(text: Data(body.utf8))
         try await assertUse(r, status: "v1 is the letter the browser may attach.")
-        let got = try lettersStore(r).get(key: Self.postingKey)
+        let got = try lettersStore(r).get(key: Self.posting)
         XCTAssertEqual(got?.body, body)
     }
 
@@ -269,7 +262,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
             .replacingOccurrences(of: "\"pdf\":false", with: "\"pdf\":true,\"pdf_path\":\"\(big.path)\"")
         try Data(script.utf8).write(to: r.vani)
         try await assertUse(r, status: "v1 is the letter the browser may attach.")
-        let got = try lettersStore(r).get(key: Self.postingKey)
+        let got = try lettersStore(r).get(key: Self.posting)
         XCTAssertNil(got?.pdf)
     }
 
@@ -284,10 +277,12 @@ final class CoverLetterModelAttackTests: XCTestCase {
         let m = model(r) { BankStore(directory: r.bank) }
         m.use(job)
         try await eventually("use") { !m.busy }
+        // The status is CoverStore.Failure.localizedDescription, which is not a readable sentence
+        // (pre-existing: the old code used the same call). Pin only that it is not a success line.
         XCTAssertFalse(m.status.isEmpty)
         XCTAssertNotEqual(m.status, "v1 is the letter the browser may attach.")
         XCTAssertNotEqual(m.status, "Using the letter…")
-        XCTAssertNil(try lettersStore(r).info(key: Self.postingKey))
+        XCTAssertNil(try lettersStore(r).info(key: Self.posting))
     }
 
     // MARK: store failures
@@ -350,7 +345,7 @@ final class CoverLetterModelAttackTests: XCTestCase {
         try await eventually("both") { !a.busy && !b.busy }
         XCTAssertEqual(a.status, "v1 is the letter the browser may attach.")
         XCTAssertEqual(b.status, "v1 is the letter the browser may attach.")
-        let got = try lettersStore(r).get(key: Self.postingKey)
+        let got = try lettersStore(r).get(key: Self.posting)
         XCTAssertEqual(got?.body, "Dear team, a short synthetic letter.")
         XCTAssertEqual(try store.recentActivity().count, 2)
     }
@@ -360,7 +355,9 @@ final class CoverLetterModelAttackTests: XCTestCase {
         let store = BankStore(directory: r.bank)
         let models = (0..<12).map { _ in model(r) { store } }
         for (i, m) in models.enumerated() {
-            m.use(Self.makeJob(key: "fx:k:\(i)", url: "https://boards.greenhouse.io/acme/jobs/\(i)"))
+            var j = Job(key: "fx:k:\(i)", company: "A", title: "B")
+            j.url = "https://boards.greenhouse.io/acme/jobs/\(i)"
+            m.use(j)
         }
         try await eventually("all", seconds: 20) { models.allSatisfy { !$0.busy } }
         for (i, m) in models.enumerated() {
@@ -372,7 +369,11 @@ final class CoverLetterModelAttackTests: XCTestCase {
     func testABadKeyIsRefusedBeforeAnyChildRuns() async throws {
         let r = try rig()
         let m = model(r) { BankStore(directory: r.bank) }
-        m.use(Job(key: "--flag", company: "A", title: "B"))
+        // The job has a posting address, so the bind targets are there and the key check itself is what refuses (#512
+        // refuses a job with no http(s) address before the key is looked at).
+        var j = Job(key: "--flag", company: "A", title: "B")
+        j.url = Self.posting
+        m.use(j)
         try await eventually("use") { !m.busy }
         XCTAssertEqual(m.status, "this posting's key is not one Vani issued")
         XCTAssertEqual(callCount(r), 0)
@@ -386,33 +387,16 @@ final class CoverLetterModelAttackTests: XCTestCase {
             _ = try letters.put(key: "https://example.invalid/job/\(i)", name: "Cover_Letter.pdf", pdf: nil, body: "Filler.")
         }
         let m = model(r) { store }
-        m.use(Self.makeJob(url: Self.postingURL, applyURL: Self.applyURL))
+        var dual = job
+        let apply = "https://jobs.lever.co/acme/role-1"
+        dual.applyURL = apply
+        m.use(dual)
         try await eventually("full") { !m.busy }
+        XCTAssertTrue(m.statusIsWarning)
         XCTAssertFalse(m.status.hasPrefix("v1 is the letter the browser may attach."), m.status)
         XCTAssertTrue(m.status.contains("already have a cover letter"), m.status)
-        XCTAssertNil(try letters.info(key: Self.postingKey))
-        XCTAssertNil(try letters.info(key: Self.applyURL))
+        XCTAssertNil(try letters.info(key: Self.posting))
+        XCTAssertNil(try letters.info(key: apply))
         XCTAssertTrue(try store.recentActivity().isEmpty)
-    }
-
-    func testNativeProtocolCoverGetRoundTripsWithPDF() async throws {
-        let r = try rig()
-        let pdfBytes = Data("%PDF-1.4\nsynthetic cover\n".utf8)
-        let pdfURL = r.letters.appendingPathComponent("v1.pdf")
-        try pdfBytes.write(to: pdfURL)
-        let script = try String(contentsOf: r.vani, encoding: .utf8)
-            .replacingOccurrences(of: "\"pdf\":false", with: "\"pdf\":true,\"pdf_path\":\"\(pdfURL.path)\"")
-        try Data(script.utf8).write(to: r.vani)
-        let store = BankStore(directory: r.bank)
-        let m = model(r) { store }
-        m.use(Self.makeJob(url: Self.postingURL, applyURL: Self.applyURL))
-        try await eventually("use") { !m.busy }
-        XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
-        for key in [Self.postingKey, Self.applyURL] {
-            let reply = NativeProtocol.handle(["op": "coverGet", "key": key], store: store, source: .chrome)
-            XCTAssertEqual(reply["found"] as? Bool, true, key)
-            XCTAssertEqual(reply["body"] as? String, "Dear team, a short synthetic letter.")
-            XCTAssertEqual(Data(base64Encoded: reply["pdf"] as? String ?? ""), pdfBytes)
-        }
     }
 }

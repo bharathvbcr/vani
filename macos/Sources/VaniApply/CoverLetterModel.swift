@@ -9,7 +9,14 @@ import VaniApplyKit
 final class CoverLetterModel {
     private let client: (() -> CoverLetterClient)?
     private let bankStore: () -> BankStore?
+    private struct UseStatus: Sendable {
+        let message: String
+        let isWarning: Bool
+    }
+
     var status = ""
+    var statusKey: String?
+    var statusIsWarning = false
     var busy = false
     var available: Bool { client != nil }
 
@@ -21,6 +28,8 @@ final class CoverLetterModel {
     func build(_ job: Job) {
         guard !busy, let make = client else { return }
         busy = true
+        statusKey = job.key
+        statusIsWarning = false
         status = "Building the letter…"
         let key = job.key
         let letter = make()
@@ -29,8 +38,10 @@ final class CoverLetterModel {
             busy = false
             switch result {
             case let .success(saved):
+                statusIsWarning = !saved.pdf
                 status = saved.pdf ? "Saved v\(saved.version)." : "Saved the text of v\(saved.version). The PDF could not be drawn."
             case let .failure(_, message):
+                statusIsWarning = true
                 status = BoundedText.sentence(message)
             }
         }
@@ -41,63 +52,62 @@ final class CoverLetterModel {
     func use(_ job: Job) {
         guard !busy, let make = client else { return }
         busy = true
+        statusKey = job.key
+        statusIsWarning = false
         status = "Using the letter…"
         let key = job.key
-        let targets = ResumeBinding.targets(url: job.url, applyURL: job.applyURL)
+        let targets = CoverBinding.targets(url: job.url, applyURL: job.applyURL)
         let letter = make()
         let store = bankStore()
         Task {
-            let message = await BlockingWork.value {
-                Self.useLetter(key: key, targets: targets, letter: letter, store: store)
-            }
+            let result = await BlockingWork.value { Self.useLetter(key: key, targets: targets, letter: letter, store: store) }
             busy = false
-            status = message
+            status = result.message
+            statusIsWarning = result.isWarning
         }
     }
 
-    /// Runs off the main actor. Returns the status line.
-    private nonisolated static func useLetter(key: String, targets: ResumeBinding.Targets, letter: CoverLetterClient, store: BankStore?) -> String {
+    /// Runs off the main actor. Returns the status line and whether it warns about a refusal, skip, or partial failure.
+    private nonisolated static func useLetter(
+        key: String,
+        targets: ResumeBinding.Targets,
+        letter: CoverLetterClient,
+        store: BankStore?
+    ) -> UseStatus {
+        guard !targets.keys.isEmpty else {
+            let why = targets.skipped.first ?? "This job has no http(s) address a browser cover letter can be saved under."
+            return UseStatus(message: BoundedText.sentence(why), isWarning: true)
+        }
         switch letter.use(key) {
         case let .failure(_, message):
-            return BoundedText.sentence(message)
+            return UseStatus(message: BoundedText.sentence(message), isWarning: true)
         case let .success(used):
             let text = letter.readAllowed(used.textPath, max: CoverStore.maxTextBytes)
             let pdf = used.pdfPath.flatMap { letter.readAllowed($0, max: CoverStore.maxBytes) }
             guard let store else {
-                return "The letter was marked used, but this app cannot hand it to the browser."
+                return UseStatus(message: "The letter was marked used, but this app cannot hand it to the browser.", isWarning: true)
             }
             guard let text, let body = String(data: text, encoding: .utf8), !body.isEmpty else {
-                return "The used letter could not be read."
-            }
-            let skippedNotes = targets.skipped.map { $0.replacingOccurrences(of: "browser resume", with: "cover letter") }
-            guard !targets.keys.isEmpty else {
-                var parts = ["v\(used.version) was marked used, but this job has no address the browser can attach it to."]
-                parts += skippedNotes
-                return parts.joined(separator: " ")
+                return UseStatus(message: "The used letter could not be read.", isWarning: true)
             }
             let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
-            var bound = 0
-            var failures: [String] = []
-            for targetKey in targets.keys {
-                do {
-                    _ = try letters.put(key: targetKey, name: "Cover_Letter.pdf", pdf: pdf, body: body)
-                    bound += 1
-                } catch let failure as CoverStore.Failure {
-                    failures.append(failure.message)
-                } catch {
-                    failures.append(error.localizedDescription)
-                }
+            do {
+                let outcome = try CoverBinding.bindUsed(
+                    name: "Cover_Letter.pdf",
+                    pdf: pdf,
+                    body: body,
+                    targets: targets,
+                    letters: letters,
+                    store: store
+                )
+                let note = CoverBinding.note(for: outcome, targets: targets, version: used.version)
+                let warning = !outcome.failures.isEmpty || !targets.skipped.isEmpty
+                return UseStatus(message: note, isWarning: warning)
+            } catch let f as CoverStore.Failure {
+                return UseStatus(message: BoundedText.sentence(f.message), isWarning: true)
+            } catch {
+                return UseStatus(message: BoundedText.sentence(error.localizedDescription), isWarning: true)
             }
-            guard bound > 0 else {
-                return BoundedText.sentence(failures.first ?? "The cover letter could not be saved.")
-            }
-            try? store.log(ActivityEntry(source: .app, event: .cover, counts: ["chosen": 1]))
-            var parts = ["v\(used.version) is the letter the browser may attach."]
-            for failure in failures {
-                parts.append("One address was not saved: \(BoundedText.sentence(failure))")
-            }
-            parts += skippedNotes
-            return parts.joined(separator: " ")
         }
     }
 }

@@ -833,3 +833,97 @@ func shortJoin(t *testing.T, d time.Duration) {
 	idleEmbedJoin = d
 	t.Cleanup(func() { idleEmbedJoin = old })
 }
+
+// answersServer opens VectorCache once on the first non-private request, reuses
+// that handle on subsequent non-private requests, reloads when another process
+// updates semantic-vectors.json, and never touches VectorCache on private
+// requests.
+func TestAnswersServeReusesVectorCacheAndReloadsOnExternalChange(t *testing.T) {
+	stateDir, emb := similarSetup(t)
+	dir := semanticDir(stateDir)
+	var vcOpens atomic.Int32
+	oldOpen := openVectorCache
+	openVectorCache = func(d string, max int) (*semantic.VectorCache, error) {
+		vcOpens.Add(1)
+		return semantic.OpenVectorCache(d, max)
+	}
+	t.Cleanup(func() { openVectorCache = oldOpen })
+
+	a := startAnswersServe(t, similarDefaultTimeout)
+
+	// 1. Private request first: must never open or create semantic-vectors.json.
+	r := a.ask("priv1", `{"texts":["Secret salary expectation","Another private value"],"private":true}`)
+	if s := simReplyOf(t, r); !s.Available {
+		t.Fatalf("priv1: %+v", s)
+	}
+	if got := vcOpens.Load(); got != 0 {
+		t.Fatalf("private request opened VectorCache %d times, want 0", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "semantic-vectors.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("private request created semantic-vectors.json: %v", err)
+	}
+
+	// 2. Multiple non-private requests: must open VectorCache exactly once and reuse it.
+	for i := range 3 {
+		r := a.ask(fmt.Sprintf("np%d", i), `{"texts":["LinkedIn profile URL","LinkedIn URL"]}`)
+		if s := simReplyOf(t, r); !s.Available {
+			t.Fatalf("np%d: %+v", i, s)
+		}
+	}
+	if got := vcOpens.Load(); got != 1 {
+		t.Fatalf("3 non-private requests opened VectorCache %d times, want 1", got)
+	}
+
+	// 3. External writer updates semantic-vectors.json with a new text vector.
+	extText := "Externally pre-cached question wording"
+	extVecs, err := emb.Embed(context.Background(), []string{extText}, semantic.KindSimilarity)
+	if err != nil || len(extVecs) != 1 {
+		t.Fatalf("embed external text: %v", err)
+	}
+	extVC, err := semantic.OpenVectorCache(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := extVC.Put(emb.Model(), semantic.KindSimilarity, extText, extVecs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := extVC.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ask about the externally cached text + already cached text: ReloadIfChanged
+	// should pick up the new file without calling OpenVectorCache again and with
+	// zero new Embed calls.
+	emb.mu.Lock()
+	callsBefore := emb.calls
+	emb.mu.Unlock()
+	r = a.ask("after-ext", fmt.Sprintf(`{"texts":[%q,"LinkedIn URL"]}`, extText))
+	if s := simReplyOf(t, r); !s.Available {
+		t.Fatalf("after-ext: %+v", s)
+	}
+	if got := vcOpens.Load(); got != 1 {
+		t.Fatalf("request after external write called OpenVectorCache %d times, want 1 (ReloadIfChanged)", got)
+	}
+	emb.mu.Lock()
+	callsDelta := emb.calls - callsBefore
+	emb.mu.Unlock()
+	if callsDelta != 0 {
+		t.Fatalf("request after external write made %d Embed calls, want 0 (should hit reloaded cache)", callsDelta)
+	}
+
+	// 4. Another private request: must not cache its text or open VectorCache.
+	r = a.ask("priv2", `{"texts":["Private answer alpha","Private answer beta"],"private":true}`)
+	if s := simReplyOf(t, r); !s.Available {
+		t.Fatalf("priv2: %+v", s)
+	}
+	if got := vcOpens.Load(); got != 1 {
+		t.Fatalf("second private request opened VectorCache: total=%d, want 1", got)
+	}
+	checkVC, err := semantic.OpenVectorCache(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checkVC.Has(emb.Model(), semantic.KindSimilarity, "Private answer alpha") {
+		t.Fatal("private text leaked into VectorCache on disk")
+	}
+}

@@ -179,7 +179,10 @@ public final class CoverStore: @unchecked Sendable {
     }
 
     private func removeIfUnused(_ file: String, _ index: Index) {
-        guard !file.isEmpty, !index.entries.values.contains(where: { $0.file == file || $0.textFile == file }) else { return }
+        // Only a file this store named (<sha256>.pdf or .txt) is removed: a changed or damaged index must not
+        // point the delete at a path outside the folder (ResumeStore.removeIfUnused has the same guard).
+        guard Self.isHashFile(file, ext: "pdf") || Self.isHashFile(file, ext: "txt"),
+              !index.entries.values.contains(where: { $0.file == file || $0.textFile == file }) else { return }
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(file))
     }
 

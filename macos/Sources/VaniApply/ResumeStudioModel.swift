@@ -263,7 +263,7 @@ final class ResumeStudioModel {
                     } catch let f as ResumeStore.Failure {
                         return .failed(Self.bindFailure(used, f.message))
                     } catch {
-                        return .failed(Self.bindFailure(used, String(describing: error)))
+                        return .failed(Self.bindFailure(used, UserFacingErrorMapper.map(error).message))
                     }
                 }
             }
@@ -378,7 +378,7 @@ final class ResumeStudioModel {
                     let copy = await BlockingWork.run { try ResumeStore.previewCopy(name: name, data: try ResumeBinding.loadPDF(path: path, sha256: sha)) }
                     switch copy {
                     case let .success(url): return .success(url)
-                    case let .failure(error): return .failure(ResumePreviewError(message: (error as? ResumeStore.Failure)?.message ?? String(describing: error)))
+                    case let .failure(error): return .failure(ResumePreviewError(message: UserFacingErrorMapper.map(error).message))
                     }
                 }
                 if shown.versions.contains(where: { $0.version == current }), shown.versionsError == nil {
@@ -411,7 +411,7 @@ final class ResumeStudioModel {
         case let .success(url): return .success(url)
         case let .failure(error):
             if let e = error as? ResumePreviewError { return .failure(e) }
-            return .failure(ResumePreviewError(message: String(describing: error)))
+            return .failure(ResumePreviewError(message: UserFacingErrorMapper.map(error).message))
         }
     }
 

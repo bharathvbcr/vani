@@ -144,3 +144,10 @@ func sharesRequisition(a, b []string) bool {
 	}
 	return false
 }
+
+// conflictingRequisitions reports whether two sorted requisition id lists are
+// both non-empty and disjoint, proving the two records are different
+// requisitions.
+func conflictingRequisitions(a, b []string) bool {
+	return len(a) > 0 && len(b) > 0 && !sharesRequisition(a, b)
+}

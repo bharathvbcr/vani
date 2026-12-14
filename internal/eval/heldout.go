@@ -2,9 +2,10 @@ package eval
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -53,7 +54,7 @@ func SplitNames() []string {
 	for n := range Splits {
 		out = append(out, n)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -85,11 +86,11 @@ func (sp Split) Assign(keys []posting.Key) (heldOut, fit []posting.Key) {
 		seen[k] = true
 		rs = append(rs, ranked{k, sp.Rank(k)})
 	}
-	sort.Slice(rs, func(i, j int) bool {
-		if c := bytes.Compare(rs[i].rank[:], rs[j].rank[:]); c != 0 {
-			return c < 0
+	slices.SortFunc(rs, func(a, b ranked) int {
+		if c := bytes.Compare(a.rank[:], b.rank[:]); c != 0 {
+			return c
 		}
-		return rs[i].key < rs[j].key
+		return cmp.Compare(a.key, b.key)
 	})
 	for i, r := range rs {
 		if i < sp.Size {

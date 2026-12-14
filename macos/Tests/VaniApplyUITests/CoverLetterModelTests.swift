@@ -14,7 +14,14 @@ final class CoverLetterModelTests: XCTestCase {
         let vani: URL
     }
 
-    private func rig(body: String = "Dear team, a short synthetic letter.") throws -> Rig {
+    private final class OpenedURLs: @unchecked Sendable {
+        private let lock = NSLock()
+        private var urls: [URL] = []
+        func append(_ url: URL) { lock.lock(); urls.append(url); lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return urls.count }
+    }
+
+    private func rig(body: String = "Dear team, a short synthetic letter.", pdf: Data? = nil) throws -> Rig {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("vani-apply-cover-\(UUID().uuidString)")
         let bank = root.appendingPathComponent("bank"), state = root.appendingPathComponent("state")
         let letters = state.appendingPathComponent("letters")
@@ -23,12 +30,20 @@ final class CoverLetterModelTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let text = letters.appendingPathComponent("v1.txt")
         try Data(body.utf8).write(to: text)
+        let useJSON: String
+        if let pdf {
+            let pdfURL = letters.appendingPathComponent("v1.pdf")
+            try pdf.write(to: pdfURL)
+            useJSON = "{\"version\":1,\"pdf\":true,\"text_path\":\"\(text.path)\",\"pdf_path\":\"\(pdfURL.path)\"}"
+        } else {
+            useJSON = "{\"version\":1,\"pdf\":false,\"text_path\":\"\(text.path)\"}"
+        }
         let vani = root.appendingPathComponent("vani")
         let script = """
         #!/bin/sh
         case " $* " in
         *" build "*) echo '{"version":1,"pdf":false}' ;;
-        *" use "*) echo '{"version":1,"pdf":false,"text_path":"\(text.path)"}' ;;
+        *" use "*) echo '\(useJSON)' ;;
         esac
         """
         try Data(script.utf8).write(to: vani)
@@ -49,23 +64,17 @@ final class CoverLetterModelTests: XCTestCase {
         }
     }
 
-    private static let postingURL = "https://boards.greenhouse.io/acme/jobs/123?utm_source=digest"
-    private static let postingKey = "https://boards.greenhouse.io/acme/jobs/123"
-    private static let applyURL = "https://jobs.lever.co/acme/abc-def"
+    private static let posting = "https://boards.greenhouse.io/acme/jobs/1"
+    private static let apply = "https://jobs.lever.co/acme/role-1"
 
-    private static func makeJob(key: String = "fx:alpha:1", url: String? = CoverLetterModelTests.postingURL,
-                                applyURL: String? = CoverLetterModelTests.applyURL) -> Job {
+    private func makeJob(key: String = "fx:alpha:1", url: String? = CoverLetterModelTests.posting, applyURL: String? = nil) -> Job {
         var j = Job(key: key, company: "Acme", title: "Engineer")
         j.url = url
         j.applyURL = applyURL
         return j
     }
 
-    private var job: Job { Self.makeJob() }
-
-    private func lettersStore(_ r: Rig) -> CoverStore {
-        CoverStore(directory: r.bank.appendingPathComponent("letters", isDirectory: true))
-    }
+    private var job: Job { makeJob() }
 
     func testUseBindsTheLetterAndLogsIt() async throws {
         let r = try rig()
@@ -76,15 +85,135 @@ final class CoverLetterModelTests: XCTestCase {
         XCTAssertEqual(m.status, "Using the letter…")
         try await eventually("use") { !m.busy }
         XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
-        let coverEvents = try store.recentActivity().filter { $0.event == .cover }
-        XCTAssertEqual(coverEvents.count, 1, "binding multiple URLs for one job logs one cover event")
-        XCTAssertNil(try lettersStore(r).info(key: job.key), "must not bind under job.key")
+        XCTAssertFalse(try store.recentActivity().isEmpty)
+    }
 
-        for key in [Self.postingKey, Self.applyURL] {
-            let reply = NativeProtocol.handle(["op": "coverGet", "key": key], store: store, source: .chrome)
-            XCTAssertEqual(reply["found"] as? Bool, true, "expected coverGet match for \(key)")
-            XCTAssertEqual(reply["body"] as? String, "Dear team, a short synthetic letter.")
+    func testUseBindsPostingAndApplyURLsAndNativeProtocolServesAllCoverOps() async throws {
+        let body = "Dear Acme team, I would love to build with you."
+        let pdfData = Data("%PDF-1.4\ncover-letter\n".utf8)
+        let r = try rig(body: body, pdf: pdfData)
+        let store = BankStore(directory: r.bank, lockWait: 5)
+        let m = model(r, store: store)
+
+        let dual = makeJob(
+            url: "https://job-boards.greenhouse.io/acme/jobs/42?utm_source=vani",
+            applyURL: "https://jobs.lever.co/acme/role-42?ref=careers"
+        )
+        let expectedPosting = try XCTUnwrap(ResumePageKey.postingKey(try XCTUnwrap(dual.url)))
+        let expectedApply = try XCTUnwrap(ResumePageKey.postingKey(try XCTUnwrap(dual.applyURL)))
+        XCTAssertEqual(expectedPosting, "https://boards.greenhouse.io/acme/jobs/42")
+        XCTAssertEqual(expectedApply, "https://jobs.lever.co/acme/role-42")
+
+        m.use(dual)
+        try await eventually("use") { !m.busy }
+        XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
+
+        let lettersDir = r.bank.appendingPathComponent("letters", isDirectory: true)
+        let letters = CoverStore(directory: lettersDir)
+        XCTAssertNil(try letters.info(key: dual.key), "internal job key must not be written")
+        let postingEntry = try XCTUnwrap(try letters.info(key: expectedPosting))
+        let applyEntry = try XCTUnwrap(try letters.info(key: expectedApply))
+        XCTAssertEqual(postingEntry.textFile, applyEntry.textFile)
+        XCTAssertEqual(postingEntry.file, applyEntry.file)
+
+        let files = try FileManager.default.contentsOfDirectory(atPath: lettersDir.path)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".txt") }.count, 1)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".pdf") }.count, 1)
+
+        let coverEvents = try store.recentActivity().filter { $0.event == .cover }
+        XCTAssertEqual(coverEvents.count, 1, "binding two URLs must record one cover activity event")
+        XCTAssertEqual(coverEvents.first?.counts, ["chosen": 1])
+
+        for urlKey in [expectedPosting, expectedApply] {
+            let info = NativeProtocol.handle(["op": "coverInfo", "key": urlKey], store: store, source: .chrome)
+            XCTAssertEqual(info["found"] as? Bool, true, urlKey)
+            XCTAssertEqual(info["name"] as? String, "Cover_Letter.pdf")
+            XCTAssertEqual(info["bytes"] as? Int, pdfData.count)
+            XCTAssertEqual(info["textBytes"] as? Int, body.utf8.count)
+            XCTAssertNil(info["body"])
+            XCTAssertNil(info["pdf"])
+
+            let full = NativeProtocol.handle(["op": "coverGet", "key": urlKey], store: store, source: .chrome)
+            XCTAssertEqual(full["found"] as? Bool, true, urlKey)
+            XCTAssertEqual(full["body"] as? String, body)
+            XCTAssertEqual(Data(base64Encoded: full["pdf"] as? String ?? ""), pdfData)
+
+            let opened = OpenedURLs()
+            let openReply = NativeProtocol.handle(["op": "coverOpen", "key": urlKey], store: store, source: .app, openResume: { url in
+                opened.append(url)
+                return true
+            })
+            XCTAssertEqual(openReply["ok"] as? Bool, true, urlKey)
+            XCTAssertEqual(opened.count, 1)
         }
+    }
+
+    func testUseDeduplicatesIdenticalNormalizedURLs() async throws {
+        let r = try rig()
+        let store = BankStore(directory: r.bank, lockWait: 5)
+        let m = model(r, store: store)
+        let sameTarget = makeJob(
+            url: "https://job-boards.greenhouse.io/acme/jobs/77?utm_source=a",
+            applyURL: "https://boards.greenhouse.io/acme/jobs/77?utm_source=b"
+        )
+        m.use(sameTarget)
+        try await eventually("use") { !m.busy }
+        XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
+        let full = NativeProtocol.handle(["op": "coverGet", "key": "https://boards.greenhouse.io/acme/jobs/77"], store: store, source: .chrome)
+        XCTAssertEqual(full["found"] as? Bool, true)
+        XCTAssertEqual(try store.recentActivity().filter { $0.event == .cover }.count, 1)
+    }
+
+    /// A job with no http(s) address is refused before vani marks a version used: the browser could never
+    /// fetch it, and nothing is written or logged.
+    func testUseWithoutValidURLIsRefusedBeforeBinding() async throws {
+        let r = try rig()
+        let store = BankStore(directory: r.bank, lockWait: 5)
+        let m = model(r, store: store)
+
+        m.use(makeJob(url: nil, applyURL: nil))
+        try await eventually("no url") { !m.busy }
+        XCTAssertTrue(m.status.contains("no http(s) address a browser cover letter can be saved under"), m.status)
+        XCTAssertTrue(m.statusIsWarning)
+
+        m.use(makeJob(url: "mailto:jobs@example.invalid", applyURL: "not-a-url"))
+        try await eventually("invalid urls") { !m.busy }
+        XCTAssertTrue(m.status.contains("posting page has no address a browser cover letter can be saved under"), m.status)
+
+        let letters = CoverStore(directory: r.bank.appendingPathComponent("letters", isDirectory: true))
+        XCTAssertNil(try letters.info(key: "fx:alpha:1"))
+        XCTAssertTrue(try store.recentActivity().isEmpty)
+    }
+
+    func testUseWithOneInvalidURLBindsValidOneAndReportsSkipped() async throws {
+        let r = try rig()
+        let store = BankStore(directory: r.bank, lockWait: 5)
+        let m = model(r, store: store)
+        m.use(makeJob(url: Self.posting, applyURL: "mailto:jobs@example.invalid"))
+        try await eventually("partial skip") { !m.busy }
+        XCTAssertTrue(m.status.contains("1 address"), m.status)
+        XCTAssertTrue(m.status.contains("application page"), m.status)
+        XCTAssertTrue(m.status.contains("browser cover letter"), m.status)
+        let full = NativeProtocol.handle(["op": "coverGet", "key": Self.posting], store: store, source: .chrome)
+        XCTAssertEqual(full["found"] as? Bool, true)
+        XCTAssertEqual(try store.recentActivity().filter { $0.event == .cover }.count, 1)
+    }
+
+    func testUseWhenStoreFillsAfterFirstURLReportsPartialFailureAndLogsOnce() async throws {
+        let r = try rig()
+        let store = BankStore(directory: r.bank, lockWait: 5)
+        let letters = CoverStore(directory: r.bank.appendingPathComponent("letters", isDirectory: true))
+        for i in 0..<(CoverStore.maxEntries - 1) {
+            _ = try letters.put(key: "https://example.invalid/job/\(i)", name: "Cover_Letter.pdf", pdf: nil, body: "filler")
+        }
+        let m = model(r, store: store)
+        m.use(makeJob(url: Self.posting, applyURL: Self.apply))
+        try await eventually("partial fill") { !m.busy }
+        XCTAssertTrue(m.status.contains("1 address"), m.status)
+        XCTAssertTrue(m.status.contains("One address was not saved"), m.status)
+        XCTAssertEqual(NativeProtocol.handle(["op": "coverGet", "key": Self.posting], store: store, source: .chrome)["found"] as? Bool, true)
+        XCTAssertEqual(NativeProtocol.handle(["op": "coverGet", "key": Self.apply], store: store, source: .chrome)["found"] as? Bool, false)
+        XCTAssertEqual(try store.recentActivity().filter { $0.event == .cover }.count, 1)
     }
 
     func testBuildReportsTheSavedVersion() async throws {
@@ -108,56 +237,6 @@ final class CoverLetterModelTests: XCTestCase {
         n.use(job)
         try await eventually("no store") { !n.busy }
         XCTAssertEqual(n.status, "The letter was marked used, but this app cannot hand it to the browser.")
-    }
-
-    func testJobWithoutHTTPURLsIsNotBoundAndNotLogged() async throws {
-        let r = try rig()
-        let store = BankStore(directory: r.bank, lockWait: 5)
-        let m = model(r, store: store)
-        let noURLJob = Self.makeJob(url: nil, applyURL: nil)
-        m.use(noURLJob)
-        try await eventually("no url") { !m.busy }
-        XCTAssertEqual(m.status, "v1 was marked used, but this job has no address the browser can attach it to.")
-        XCTAssertNil(try lettersStore(r).info(key: noURLJob.key))
-        XCTAssertTrue(try store.recentActivity().isEmpty)
-
-        let mailtoJob = Self.makeJob(url: "mailto:jobs@example.invalid", applyURL: nil)
-        m.use(mailtoJob)
-        try await eventually("mailto url") { !m.busy }
-        XCTAssertTrue(m.status.contains("has no address the browser can attach it to"), m.status)
-        XCTAssertTrue(m.status.contains("posting page"), m.status)
-        XCTAssertTrue(try store.recentActivity().isEmpty)
-    }
-
-    func testJobWithOneValidAndOneSkippedURLBindsValidAndReportsSkipped() async throws {
-        let r = try rig()
-        let store = BankStore(directory: r.bank, lockWait: 5)
-        let m = model(r, store: store)
-        let partialJob = Self.makeJob(url: Self.postingURL, applyURL: "mailto:jobs@example.invalid")
-        m.use(partialJob)
-        try await eventually("partial skipped") { !m.busy }
-        XCTAssertTrue(m.status.hasPrefix("v1 is the letter the browser may attach."), m.status)
-        XCTAssertTrue(m.status.contains("application page"), m.status)
-        let reply = NativeProtocol.handle(["op": "coverGet", "key": Self.postingKey], store: store, source: .chrome)
-        XCTAssertEqual(reply["found"] as? Bool, true)
-        XCTAssertEqual(try store.recentActivity().filter { $0.event == .cover }.count, 1)
-    }
-
-    func testPartialBindFailureWhenCoverStoreFillsReportsFailedAddressAndLogsOnce() async throws {
-        let r = try rig()
-        let store = BankStore(directory: r.bank, lockWait: 5)
-        let letters = lettersStore(r)
-        for i in 0..<(CoverStore.maxEntries - 1) {
-            _ = try letters.put(key: "https://example.invalid/job/\(i)", name: "Cover_Letter.pdf", pdf: nil, body: "Filler.")
-        }
-        let m = model(r, store: store)
-        m.use(job)
-        try await eventually("partial full") { !m.busy }
-        XCTAssertTrue(m.status.hasPrefix("v1 is the letter the browser may attach."), m.status)
-        XCTAssertTrue(m.status.contains("One address was not saved:"), m.status)
-        XCTAssertEqual(NativeProtocol.handle(["op": "coverGet", "key": Self.postingKey], store: store, source: .chrome)["found"] as? Bool, true)
-        XCTAssertEqual(NativeProtocol.handle(["op": "coverGet", "key": Self.applyURL], store: store, source: .chrome)["found"] as? Bool, false)
-        XCTAssertEqual(try store.recentActivity().filter { $0.event == .cover }.count, 1)
     }
 
     func testASecondActionWhileBusyIsRefused() async throws {

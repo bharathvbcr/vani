@@ -27,8 +27,17 @@ export interface FakePage {
 
 /** A stand-in element: the members the panel kit uses are real, anything else is a no-op. */
 function fake(page: { texts: string[]; made: Any[] }, tag: string): Any {
+  const detach = (node: Any): void => {
+    if (!node || typeof node !== "object") return;
+    const parent = node.parentNode;
+    if (parent && Array.isArray(parent.kids)) {
+      const idx = parent.kids.indexOf(node);
+      if (idx >= 0) parent.kids.splice(idx, 1);
+    }
+    node.parentNode = null;
+  };
   const t: Any = {
-    nodeType: 1, localName: tag, isConnected: true, attrs: {} as Record<string, string>, listeners: {} as Record<string, Array<(e: unknown) => void>>,
+    nodeType: 1, localName: tag, isConnected: true, parentNode: null as Any, attrs: {} as Record<string, string>, listeners: {} as Record<string, Array<(e: unknown) => void>>,
     kids: [] as Any[], style: {}, dataset: {}, hidden: false, className: "", open: false, disabled: false, title: "",
     classList: { add() {}, remove() {}, toggle: () => false, contains: () => false },
     setAttribute(n: string, v: string) { t.attrs[n] = String(v); },
@@ -37,27 +46,78 @@ function fake(page: { texts: string[]; made: Any[] }, tag: string): Any {
     removeAttribute(n: string) { delete t.attrs[n]; },
     addEventListener(type: string, fn: (e: unknown) => void) { (t.listeners[type] ??= []).push(fn); },
     removeEventListener() {},
-    append(...k: Any[]) { t.kids.push(...k); },
-    prepend(...k: Any[]) { t.kids.unshift(...k); },
-    appendChild(k: Any) { t.kids.push(k); return k; },
-    replaceChildren(...k: Any[]) { t.kids = k; },
-    remove() { t.isConnected = false; },
+    append(...k: Any[]) {
+      for (const node of k) {
+        if (node && typeof node === "object") { detach(node); node.parentNode = proxy; node.isConnected = true; }
+        t.kids.push(node);
+      }
+    },
+    prepend(...k: Any[]) {
+      for (let i = k.length - 1; i >= 0; i--) {
+        const node = k[i];
+        if (node && typeof node === "object") { detach(node); node.parentNode = proxy; node.isConnected = true; }
+        t.kids.unshift(node);
+      }
+    },
+    appendChild(k: Any) {
+      if (k && typeof k === "object") { detach(k); k.parentNode = proxy; k.isConnected = true; }
+      t.kids.push(k);
+      return k;
+    },
+    insertBefore(k: Any, ref: Any) {
+      if (k && typeof k === "object") { detach(k); k.parentNode = proxy; k.isConnected = true; }
+      const idx = ref ? t.kids.indexOf(ref) : -1;
+      if (idx >= 0) t.kids.splice(idx, 0, k);
+      else t.kids.push(k);
+      return k;
+    },
+    replaceChildren(...k: Any[]) {
+      for (const old of t.kids) { if (old && typeof old === "object") { old.parentNode = null; old.isConnected = false; } }
+      t.kids = [];
+      t.append(...k);
+    },
+    remove() { detach(proxy); t.isConnected = false; },
     attachShadow: () => fake(page, "shadow"),
     querySelector: () => null,
     querySelectorAll: () => [],
     getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 }),
-    contains: () => false,
+    contains(other: Any) {
+      let cur = other;
+      while (cur) {
+        if (cur === proxy || cur === t) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
   };
   let text = "";
   let html = "";
-  Object.defineProperty(t, "textContent", { get: () => text, set: (v: string) => { text = String(v); page.texts.push(text); t.kids = []; } });
+  Object.defineProperty(t, "textContent", {
+    get: () => text,
+    set: (v: string) => {
+      text = String(v);
+      page.texts.push(text);
+      for (const old of t.kids) { if (old && typeof old === "object") { old.parentNode = null; old.isConnected = false; } }
+      t.kids = [];
+    },
+  });
   Object.defineProperty(t, "innerHTML", { get: () => html, set: (v: string) => { html = String(v); } });
   Object.defineProperty(t, "content", { get: () => ({ textContent: html }) });
+  Object.defineProperty(t, "children", { get: () => t.kids });
   Object.defineProperty(t, "childElementCount", { get: () => t.kids.length });
   Object.defineProperty(t, "firstElementChild", { get: () => t.kids[0] ?? null });
   Object.defineProperty(t, "lastElementChild", { get: () => t.kids.at(-1) ?? null });
+  Object.defineProperty(t, "nextElementSibling", {
+    get: () => {
+      const parent = t.parentNode;
+      if (!parent || !Array.isArray(parent.kids)) return null;
+      const idx = parent.kids.indexOf(proxy);
+      return idx >= 0 ? (parent.kids[idx + 1] ?? null) : null;
+    },
+  });
   page.made.push(t);
-  return new Proxy(t, { get: (o, p) => (p in o ? o[p as string] : typeof p === "string" ? () => undefined : undefined) });
+  const proxy: Any = new Proxy(t, { get: (o, p) => (p in o ? o[p as string] : typeof p === "string" ? () => undefined : undefined) });
+  return proxy;
 }
 
 class InputEl {

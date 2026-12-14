@@ -2,12 +2,12 @@ package doctor
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -265,7 +265,7 @@ func request(cfg Config, system, user string) llm.Request {
 // signals first, so a cap leaves out the least informative.
 func sentBoards(all []BoardSignal) []BoardSignal {
 	c := slices.Clone(all)
-	sort.SliceStable(c, func(i, j int) bool { return signalWeight(c[i]) > signalWeight(c[j]) })
+	slices.SortStableFunc(c, func(a, b BoardSignal) int { return cmp.Compare(signalWeight(b), signalWeight(a)) })
 	if len(c) > MaxBoards {
 		c = c[:MaxBoards]
 	}
@@ -515,7 +515,7 @@ func notExaminedBoards(all []BoardSignal, got []BoardFinding) []string {
 			out = append(out, b.Board)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -530,7 +530,7 @@ func notExaminedDrops(all []DropCase, got []DropFinding) []string {
 			out = append(out, d.Key)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -592,7 +592,7 @@ func parseBoards(text string, sent map[string]bool) ([]BoardFinding, []Pattern, 
 	if err != nil {
 		return nil, nil, err
 	}
-	sort.Slice(r.Boards, func(i, j int) bool { return r.Boards[i].Board < r.Boards[j].Board })
+	slices.SortFunc(r.Boards, func(a, b BoardFinding) int { return cmp.Compare(a.Board, b.Board) })
 	return r.Boards, ps, nil
 }
 
@@ -629,7 +629,7 @@ func parseDrops(text string, sent map[string]bool) ([]DropFinding, []Pattern, er
 	if err != nil {
 		return nil, nil, err
 	}
-	sort.Slice(r.Drops, func(i, j int) bool { return r.Drops[i].Key < r.Drops[j].Key })
+	slices.SortFunc(r.Drops, func(a, b DropFinding) int { return cmp.Compare(a.Key, b.Key) })
 	return r.Drops, ps, nil
 }
 

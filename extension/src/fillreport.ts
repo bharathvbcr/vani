@@ -2,9 +2,9 @@
 // the personal-value scrub, the error summary and the report builder. Nothing here reads a value from a page: a row
 // holds the field's own page text, its kind and widget, and why it was left. No DOM global is touched.
 import { classify } from "./classify";
-import { camelWords, holdsIdentifying, residenceWording } from "./autofilljob";
+import { bankIdentifyingWords, camelWords, holdsIdentifying, residenceWording } from "./privacy";
 import { personalShape, personalWording } from "./legal";
-import { basicsValues, BASICS } from "./basics";
+import { autocompleteKey } from "./normalize";
 import { NOT_RUN_NOTE } from "./contacts";
 import type { FieldRef } from "./extract";
 import { KEPT_NOT, NO_COVER_CHOSEN, NO_PDF, NO_TEXT, PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, type FillCalls, type FillOutcome } from "./fill";
@@ -52,6 +52,7 @@ const MAX_ANSWER_VALUES = 1000;
 
 /** scrubPersonal with its own token and bound: each value (3 to 200 characters, trimmed, at most `max` of them) found as a whole word becomes `token`. */
 function scrubValues(text: string, values: readonly string[], token: string, max: number): string {
+  if (values.includes(IDENT_OVERFLOW)) return "";
   const seen = new Set<string>();
   const kept: string[] = [];
   for (const v of values.slice(0, max)) {
@@ -84,40 +85,20 @@ export function bankAnswerValues(bank: Bank | null): string[] {
   return out;
 }
 
-const NAME_PARTS = new Set(["first", "last"]);
-
 /**
- * Values that must never stay in a kept label: the bank's contact answers (name, email, phone, city, links), each
- * contact text the page fetched during this fill, and the words of the names among them. At most 200.
+ * Identifying words that must never stay in a kept label or attribute: every identifying answer from the bank
+ * (via bankIdentifyingWords) plus each contact text the page fetched during this fill. Preserves IDENT_OVERFLOW
+ * so holdsIdentifying fails closed when the identifying-word bound is exceeded.
  */
 export function personalValues(input: { bank: Bank | null; contacts: readonly string[] }): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const add = (v: unknown): void => {
-    if (typeof v !== "string" || out.length >= MAX_PERSONAL) return;
-    const t = v.trim();
-    if (t.length < MIN_PERSONAL_CHARS || t.length > MAX_PERSONAL_CHARS || seen.has(t.toLowerCase())) return;
-    seen.add(t.toLowerCase());
-    out.push(t);
-  };
-  const parts = (v: string): void => {
-    if (v.length > 60) return;
-    for (const p of v.split(/\s+/)) if (/^\p{L}{3,}$/u.test(p)) add(p);
-  };
-  const basics = input.bank ? basicsValues(input.bank) : {};
-  for (const b of BASICS) {
-    if (b.group !== "contact") continue;
-    const v = basics[b.id];
-    if (typeof v !== "string" || v === "") continue;
-    add(v);
-    if (NAME_PARTS.has(b.id)) parts(v);
+  const contactMap: Record<string, string> = {};
+  let n = 0;
+  for (const c of input.contacts) {
+    if (typeof c !== "string" || c.trim() === "") continue;
+    if (n >= MAX_PERSONAL) break;
+    contactMap[`full name ${n++}`] = c;
   }
-  for (const c of input.contacts.slice(0, MAX_PERSONAL)) {
-    if (typeof c !== "string") continue;
-    add(c);
-    parts(c);
-  }
-  return out;
+  return bankIdentifyingWords(input.bank, n > 0 ? contactMap : undefined);
 }
 
 export interface RowExtra { label?: string; via?: MatchVia; score?: number; detail?: string; /** A Detail already named by the driver (a Workday prompt's), which the free text cannot be matched to. */ code?: Detail; /** How many options a combobox showed while it was filled (the page had none to scan). */ options?: number; round?: number; ms?: number }
@@ -129,14 +110,15 @@ const clampInt = (x: unknown, min: number, max: number): number => {
 };
 const KIND = /^[a-z-]{0,32}$/;
 const MAX_PERSONAL_CHECK_CHARS = 1000;
+const MAX_IDENT_WORDS = 2000;
 const IDENT_OVERFLOW = "\u0000overflow";
 
 /** Normalize personal values into whole-word tokens for holdsIdentifying, preserving the overflow sentinel. */
 function identWordsFor(personal: readonly string[]): string[] {
-  if (personal.length === 1 && personal[0] === IDENT_OVERFLOW) return [IDENT_OVERFLOW];
+  if (personal.includes(IDENT_OVERFLOW)) return [IDENT_OVERFLOW];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const v of personal.slice(0, MAX_PERSONAL)) {
+  for (const v of personal.slice(0, MAX_IDENT_WORDS)) {
     if (typeof v !== "string") continue;
     const w = v.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (w.length < MIN_PERSONAL_CHARS || w.length > MAX_PERSONAL_CHARS || seen.has(w)) continue;
@@ -152,7 +134,7 @@ function personalSignal(text: string, idents: readonly string[]): boolean {
   return personalWording(text) || residenceWording(text) || personalShape(text) || holdsIdentifying(text, idents);
 }
 
-/** One row for a field Fill, the audit or a later step could not finish. Never a value; label, name and automationId are withheld on any non-standard or personal signal. */
+/** One row for a field Fill, the audit or a later step could not finish. Never a value; label, name, automationId and autocomplete are withheld on any non-standard or personal signal. */
 export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, reason: RowReason, extra: RowExtra, personal: readonly string[]): FillReportRow {
   const info = ref?.info;
   const kindRaw = typeof info?.kind === "string" ? info.kind : "";
@@ -164,13 +146,16 @@ export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, rea
   const widget: WidgetName = ref?.widget !== undefined && (WIDGETS as readonly string[]).includes(ref.widget) ? ref.widget as WidgetName : "";
   const idents = identWordsFor(personal);
   const labelCheck = labelRaw.slice(0, MAX_PERSONAL_CHECK_CHARS);
+  const acMeaning = autocomplete !== "" ? autocompleteKey(autocomplete) : "";
   const withheld = cls !== "standard"
     || personalSignal(labelCheck, idents)
     || personalSignal(name, idents)
     || personalSignal(camelWords(name), idents)
     || personalSignal(automationIdRaw, idents)
     || personalSignal(camelWords(automationIdRaw), idents)
-    || personalSignal(autocomplete, idents);
+    || personalSignal(autocomplete, idents)
+    || personalSignal(camelWords(autocomplete), idents)
+    || (acMeaning !== "" && personalSignal(acMeaning, idents));
   const label = withheld
     ? ""
     : cleanText(scrubPersonal(cleanText(labelRaw, SCRUB_INPUT), personal), MAX_LABEL);
@@ -182,7 +167,7 @@ export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, rea
     label,
     name: withheld ? "" : cleanIdent(name),
     automationId: withheld ? "" : cleanIdent(automationIdRaw),
-    autocomplete: cleanIdent(autocomplete),
+    autocomplete: withheld ? "" : cleanIdent(autocomplete),
     required: info?.required === true,
     options: clampInt(Math.max(Array.isArray(info?.options) ? info.options.length : 0, extra.options ?? 0), 0, 10_000),
   };

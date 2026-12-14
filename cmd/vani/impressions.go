@@ -81,12 +81,15 @@ func appendImpressionRows(ctx context.Context, stateDir string, rows []feedback.
 }
 
 // impressionsRequest is `vani impressions log`'s stdin: the rows a screen
-// shows, by key and 1-based position. Nothing else about a posting is sent or
-// kept.
+// shows, by key and 1-based position, plus optional stratum and inclusion
+// probability for sampled rows such as audit cards. Nothing else about a
+// posting is sent or kept.
 type impressionsRequest struct {
 	Rows []struct {
 		Key      posting.Key `json:"key"`
 		Position int         `json:"position"`
+		Source   string      `json:"source,omitempty"`
+		PSelect  float64     `json:"p_select,omitempty"`
 	} `json:"rows"`
 }
 
@@ -141,7 +144,24 @@ func (e *env) logImpressions(surface, slate, section string) (int, error) {
 	at := now()
 	rows := make([]feedback.Impression, 0, len(req.Rows))
 	for _, r := range req.Rows {
-		rows = append(rows, feedback.Impression{At: at, SlateID: slate, Surface: surface, Section: section, Key: r.Key, Position: r.Position})
+		hasSource := r.Source != ""
+		hasPSelect := r.PSelect != 0
+		if hasSource != hasPSelect {
+			return 0, fmt.Errorf("impressions log: row %s must set both source and p_select or neither", r.Key)
+		}
+		var src string
+		var pSelect float64
+		if hasSource {
+			if !(r.PSelect >= eval.MinInclusionProbability && r.PSelect <= 1) {
+				return 0, fmt.Errorf("impressions log: row %s p_select %v must be within [%g, 1]", r.Key, r.PSelect, eval.MinInclusionProbability)
+			}
+			src = slateToken(r.Source)
+			pSelect = r.PSelect
+		}
+		rows = append(rows, feedback.Impression{
+			At: at, SlateID: slate, Surface: surface, Section: section,
+			Key: r.Key, Position: r.Position, Source: src, PSelect: pSelect,
+		})
 	}
 	return feedback.AppendImpressions(context.Background(), e.stateDir, rows)
 }
