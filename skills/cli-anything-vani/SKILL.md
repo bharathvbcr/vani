@@ -74,9 +74,9 @@ whether a binary has them.
   `vani help` is the full usage text, and `vani <command> -h` lists one command's flags.
 - **Progress text:** a command that prints as it goes (`run-once`, `digest`, `kb sync`,
   `kbmatch run`, `teacher`) sends that text to stderr under `--json`.
-- **No JSON form by design:** `daemon` (it runs in the foreground until stopped), `label` (it
-  asks the owner on the terminal) and `launchd plist` (its output is a plist to install).
-  Under the global flag they are refused with `unsupported` and do not run.
+- **No JSON form by design:** `daemon` (it runs in the foreground until stopped), `label` and
+  `dedup-eval label` (they ask the owner on the terminal) and `launchd plist` (its output is a
+  plist to install). Under the global flag they are refused with `unsupported` and do not run.
 
 ## Command groups
 
@@ -100,8 +100,12 @@ and work while a run holds the ledger.
 - `vani jobs serve` is the Mac app's long-lived Jobs reader (NDJSON on stdin/stdout). It is not
   for agents: run `vani --json jobs list|stats|gaps|show` instead, which reply identically.
 - `vani labels` prints the label vocabularies (fit, status, category, triage).
-- `vani watchlist list` lists the boards. `vani prefilter`, `vani eval` and `vani relevance`
-  report on the filter and the label set. `vani relevance --what-if-summary FILE` measures a
+- `vani watchlist list` lists the boards. `vani prefilter`, `vani eval`, `vani dedup-eval` and
+  `vani relevance` report on the filter, deduplication pair benchmark, and label set (`vani
+  dedup-eval draw` samples stratified pairs from a read-only ledger snapshot into local state,
+  `vani dedup-eval label` records hash-only verdicts interactively, and `vani dedup-eval score`
+  replays labeled pairs in an isolated in-memory ledger with optional `--sweep` threshold grids).
+  `vani relevance --what-if-summary FILE` measures a
   draft target summary locally and writes nothing. Its yes-yield table is raw counts per audit
   stratum and disagreement cell, never a population estimate.
 - `vani audit --list` shows the week's draw. Every overlay is on by default and leaves the random

@@ -157,6 +157,17 @@ commands:
                              summary it measures each fit. Draws and labels nothing
   eval [--json] [--labels DIR] [--held-out SPLIT] [--window]
                              per-backend precision and coverage on the labelled set
+  dedup-eval draw [--json] [-n N] [--labels DIR] [--seed S]
+                             sample stratified posting pairs from a read-only ledger snapshot;
+                             writes local posting snapshots under <state dir>/eval/dedup_text
+  dedup-eval label [-n N] [--labels DIR]
+                             interactively label drawn posting pairs (duplicate, distinct,
+                             sibling, skip); persists only hash-keyed verdicts
+  dedup-eval score [--json] [--labels DIR] [--resamples N] [--seed S] [--sweep]
+                             [--sweep-duplicate LIST] [--sweep-agency-body-share LIST]
+                             [--sweep-candidate LIST] [--sweep-title-min LIST]
+                             replay labeled pairs in an isolated in-memory ledger and report
+                             precision, recall, F1, false-merge/split rates, and 95% bootstrap CIs
   audit [--list | --json] [--blind] [--seed S] [--scored N] [--dropped N] [--closed N]
                              weekly stratified would-I-apply sample (deciles + drop classes,
                              and --closed postings the engine closed: dead, or duplicate by fold method);
@@ -718,6 +729,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdExport(args[1:])
 	case "eval":
 		cmdErr = e.cmdEval(args[1:])
+	case "dedup-eval":
+		cmdErr = e.cmdDedupEval(args[1:])
 	case "rankfit":
 		cmdErr = e.cmdRankfit(args[1:])
 	case "kb":

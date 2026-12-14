@@ -170,6 +170,62 @@ type NearDupOptions struct {
 	// AnnotateNearDuplicates. Set this when the caller already ran
 	// RepairWrongWayFolds before reading owner-work state.
 	SkipRepair bool
+	// Thresholds optionally overrides the default folding and matching
+	// thresholds (for offline evaluation sweeps). Nil uses the package defaults.
+	Thresholds *NearDupThresholds
+}
+
+// NearDupThresholds overrides the default near-duplicate thresholds. Any zero
+// field uses the corresponding package default constant.
+type NearDupThresholds struct {
+	Duplicate        float64 // default NearDupDuplicate (0.90)
+	Candidate        float64 // default NearDupCandidate (0.60)
+	TitleMin         float64 // default NearDupTitleMin (0.80)
+	AgencyBodyShare  float64 // default NearDupAgencyBodyShare (0.70)
+	ExcerptBodyShare float64 // default NearDupExcerptBodyShare (0.50)
+	ContainMinRatio  float64 // default NearDupContainMinRatio (0.40)
+}
+
+type nearDupThresholds struct {
+	duplicate        float64
+	candidate        float64
+	titleMin         float64
+	agencyBodyShare  float64
+	excerptBodyShare float64
+	containMinRatio  float64
+}
+
+func (o NearDupOptions) thresholds() nearDupThresholds {
+	th := nearDupThresholds{
+		duplicate:        NearDupDuplicate,
+		candidate:        NearDupCandidate,
+		titleMin:         NearDupTitleMin,
+		agencyBodyShare:  NearDupAgencyBodyShare,
+		excerptBodyShare: NearDupExcerptBodyShare,
+		containMinRatio:  NearDupContainMinRatio,
+	}
+	if o.Thresholds == nil {
+		return th
+	}
+	if o.Thresholds.Duplicate > 0 {
+		th.duplicate = o.Thresholds.Duplicate
+	}
+	if o.Thresholds.Candidate > 0 {
+		th.candidate = o.Thresholds.Candidate
+	}
+	if o.Thresholds.TitleMin > 0 {
+		th.titleMin = o.Thresholds.TitleMin
+	}
+	if o.Thresholds.AgencyBodyShare > 0 {
+		th.agencyBodyShare = o.Thresholds.AgencyBodyShare
+	}
+	if o.Thresholds.ExcerptBodyShare > 0 {
+		th.excerptBodyShare = o.Thresholds.ExcerptBodyShare
+	}
+	if o.Thresholds.ContainMinRatio > 0 {
+		th.containMinRatio = o.Thresholds.ContainMinRatio
+	}
+	return th
 }
 
 // NearDupReport says what one stage did, and how much of the ledger it read.
@@ -571,6 +627,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	if deadline == 0 {
 		deadline = NearDupDeadline
 	}
+	th := opt.thresholds()
 	// The ledger read and the preparation below are linear in the ledger and
 	// not charged to the deadline, as the writes are not: on a loaded machine
 	// copying a large ledger alone took a second of the two.
@@ -740,7 +797,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 							continue
 						}
 						preStop := func() bool { return wctx.Err() != nil }
-						cands, capped, ok := titleMatchesBounded(a, i, recs, index, roleIndex, normRoleIndex, preStop)
+						cands, capped, ok := titleMatchesBoundedWith(a, i, recs, index, roleIndex, normRoleIndex, preStop, th.titleMin)
 						if !ok {
 							return
 						}
@@ -774,7 +831,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// job-board ones (decideOrder). A deadline then costs the oldest postings,
 	// whose pairs have had the most runs to be annotated. The outcomes are the
 	// ones a pass in rank order would reach.
-	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, relIndex: relIndex, agencyIndex: agIndex, opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
+	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, relIndex: relIndex, agencyIndex: agIndex, opt: opt, th: th, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare),
 		openPhase: true,
@@ -939,6 +996,7 @@ type nearDup struct {
 	relIndex      relIndex
 	agencyIndex   *agencyIndex
 	opt           NearDupOptions
+	th            nearDupThresholds
 	policy        survivorPolicy
 	now           time.Time
 	sctx          context.Context
@@ -1308,8 +1366,8 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				}
 				m.widen |= widenCompany
 				markPlace(&m)
-				if m.score < NearDupDuplicate {
-					if m.contain = containment(a, b); m.contain < NearDupDuplicate {
+				if m.score < d.th.duplicate {
+					if m.contain = containmentWith(a, b, d.th.containMinRatio); m.contain < d.th.duplicate {
 						continue
 					}
 					m.widen |= widenText
@@ -1326,11 +1384,11 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				continue
 			}
 			switch {
-			case m.score >= NearDupDuplicate && sameRole && placeFits():
+			case m.score >= d.th.duplicate && sameRole && placeFits():
 				markPlace(&m)
 				addDup(m)
 				rolePass = rolePass || widenPair
-			case m.score >= NearDupDuplicate && sameRole:
+			case m.score >= d.th.duplicate && sameRole:
 				if better(m, sib, haveSib) {
 					sib, haveSib = m, true
 				}
@@ -1346,17 +1404,17 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				if (onto && (sameRole || normRole || cutTitleOf(a, b)) || crossBoard && (sameRole || cutTitleOf(a, b))) && placeFits() {
 					w := m
 					markPlace(&w)
-					pass := w.score >= NearDupDuplicate
+					pass := w.score >= d.th.duplicate
 					if !pass {
 						if onto {
-							w.contain = containment(a, b)
+							w.contain = containmentWith(a, b, d.th.containMinRatio)
 						} else {
-							w.contain = crossBoardContainment(a, b)
+							w.contain = crossBoardContainmentWith(a, b, d.th.containMinRatio)
 						}
-						if pass = w.contain >= NearDupDuplicate; pass {
+						if pass = w.contain >= d.th.duplicate; pass {
 							w.widen |= widenText
 						} else if onto && sameRole && samePlace {
-							if w.contain = excerptContainment(a, b); w.contain >= NearDupDuplicate {
+							if w.contain = excerptContainmentWith(a, b, d.th.duplicate, d.th.excerptBodyShare); w.contain >= d.th.duplicate {
 								pass = true
 								w.widen |= widenText
 								w.excerpt = true
@@ -1376,7 +1434,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						cutPass = append(cutPass, w)
 					}
 				}
-				if m.score >= NearDupCandidate && better(m, cand, haveCand) {
+				if m.score >= d.th.candidate && better(m, cand, haveCand) {
 					cand, haveCand = m, true
 				}
 			}
@@ -1443,11 +1501,11 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						m.widen |= widenPlace
 					}
 				}
-				if m.score < NearDupDuplicate {
+				if m.score < d.th.duplicate {
 					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
 						continue
 					}
-					if m.contain = agencyContainment(a, b); m.contain < NearDupDuplicate {
+					if m.contain = agencyContainmentWith(a, b, d.th.duplicate, d.th.agencyBodyShare, d.th.containMinRatio); m.contain < d.th.duplicate {
 						continue
 					}
 					m.widen |= widenText
@@ -1677,7 +1735,7 @@ func (d *nearDup) candidates(i int, stop func() bool) (cands []dupMatch, capped,
 	if a.candsReady {
 		return a.cands, a.capped, true
 	}
-	return titleMatchesBounded(a, i, d.recs, d.index, d.roleIndex, d.normRoleIndex, stop)
+	return titleMatchesBoundedWith(a, i, d.recs, d.index, d.roleIndex, d.normRoleIndex, stop, d.th.titleMin)
 }
 
 // related is posting i's employer postings under a related company name
@@ -2223,6 +2281,10 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, 
 // true, scanning aborts immediately and ok is false so callers do not decide
 // from a partial candidate scan.
 func titleMatchesBounded(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, roleIndex, normRoleIndex map[roleKey][]int, stop func() bool) (out []dupMatch, capped, ok bool) {
+	return titleMatchesBoundedWith(a, i, recs, index, roleIndex, normRoleIndex, stop, NearDupTitleMin)
+}
+
+func titleMatchesBoundedWith(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, roleIndex, normRoleIndex map[roleKey][]int, stop func() bool, titleMin float64) (out []dupMatch, capped, ok bool) {
 	count := func(words textsim.Set) (map[int]int, bool) {
 		shared := map[int]int{}
 		for h := range words {
@@ -2278,7 +2340,7 @@ func titleMatchesBounded(a *dupRec, i int, recs []*dupRec, index map[titleToken]
 				sim = max(sim, float64(cn)/float64(len(a.cutTitle)+len(recs[j].title)-cn))
 			}
 		}
-		if sim >= NearDupTitleMin {
+		if sim >= titleMin {
 			if !col.add(dupMatch{j: j, score: sim}) {
 				return nil, false, false
 			}
