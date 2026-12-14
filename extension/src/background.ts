@@ -1574,7 +1574,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "resumeUseLegacy": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      const nativeOp = (op: object): Promise<unknown> => native(op, JOB_CALL_MS);
+      const nativeOp = (op: object): Promise<unknown> => native(op, NATIVE_OP_BUDGET_MS.default);
       const r = await reuseLegacyResume(url, nativeOp);
       // PDF bytes go only to a page content script so it can attach immediately; the popup never receives the file.
       return isPageKind(ctx.kind) ? r : withoutResumeBytes(r);
