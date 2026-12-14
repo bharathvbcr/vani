@@ -266,7 +266,9 @@ final class AppModel {
             if let agentError, !agentError.isEmpty {
                 return "Registered, but \(BoundedText.sentence(agentError))"
             }
-            return "Running on demand: Safari and Chrome can ask for drafts and suggestions."
+            return ChromeConnector.isSupported
+                ? "Running on demand: Safari and Chrome can ask for drafts and suggestions."
+                : "Running on demand: Safari can ask for drafts and suggestions."
         case .requiresApproval: return "Waiting for approval in System Settings > General > Login Items."
         case .notFound:
             let relative = "Contents/Library/LaunchAgents/\(AgentConstants.plistName)"
@@ -427,19 +429,24 @@ final class AppModel {
     /// on a save, when the app comes forward, when Settings appears), not on every access: the
     /// views ask for it on every body evaluation.
     private(set) var draftSettings = DraftSettings()
+    @ObservationIgnored private let activeBookmarkScopes = SecurityScopedBookmarks.ActiveScopes()
 
     func refreshDraftSettings() {
         guard let dir = store?.directory else {
             draftSettings = DraftSettings()
             draftSettingsProblem = nil
+            activeBookmarkScopes.stopAll()
             return
         }
         do {
-            draftSettings = try loadDraftSettings(dir)
+            let loaded = try loadDraftSettings(dir)
+            draftSettings = loaded
             draftSettingsProblem = nil
+            activeBookmarkScopes.replace(with: loaded.securityScopedBookmarks)
         } catch {
             draftSettings = DraftSettings()
             draftSettingsProblem = UserFacingErrorMapper.map(error).message
+            activeBookmarkScopes.stopAll()
         }
     }
 
