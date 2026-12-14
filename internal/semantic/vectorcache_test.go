@@ -521,3 +521,440 @@ func TestVectorCacheGetReadOnly(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestVectorCacheJournalRoundTripParity(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "semantic")
+	snapPath := filepath.Join(dir, vectorsFileName)
+	journalPath := filepath.Join(dir, vectorsJournalFileName)
+
+	// 1. Seed initial baseline snapshot.
+	c := openVC(t, dir, 0)
+	baseVec := []float32{0.1234567, -0.7654321, 0.33333334, 0.5432109}
+	if err := c.Put("m", KindSimilarity, "baseline", baseVec); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	baseStored, ok := c.Get("m", KindSimilarity, "baseline")
+	if !ok {
+		t.Fatal("baseline missing after initial Save")
+	}
+	snapBefore, err := os.Stat(snapPath)
+	if err != nil {
+		t.Fatalf("stat snapshot: %v", err)
+	}
+
+	// 2. Append incremental vectors to the binary journal without rewriting the JSON snapshot.
+	incInputs := map[string][]float32{
+		"journal-a": {0.25, -0.5, 0.75, -0.125, 0.0625, 0.875, -0.3125, 0.4375},
+		"journal-b": {-1.5, 2.25, -3.75, 4.125, 0.00012207031, -0.99999994, 0.5, 0.25},
+		"journal-c": {1e-7, -1e-7, 1.0, -0.5, 0.25, -0.125, 0.0625, -0.03125},
+	}
+	expected := map[string][]float32{"baseline": baseStored}
+	for k, v := range incInputs {
+		if err := c.Put("m", KindSimilarity, k, v); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := c.Get("m", KindSimilarity, k)
+		if !ok {
+			t.Fatalf("%s missing after Put", k)
+		}
+		expected[k] = got
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Snapshot file must be untouched; journal file must have grown past the header.
+	snapAfterInc, err := os.Stat(snapPath)
+	if err != nil {
+		t.Fatalf("stat snapshot after incremental save: %v", err)
+	}
+	if !os.SameFile(snapBefore, snapAfterInc) || snapBefore.Size() != snapAfterInc.Size() {
+		t.Fatalf("incremental save rewrote semantic-vectors.json (size %d -> %d)", snapBefore.Size(), snapAfterInc.Size())
+	}
+	jAfterInc, err := os.Stat(journalPath)
+	if err != nil || jAfterInc.Size() <= vecJournalHdrSize {
+		t.Fatalf("expected non-empty journal after incremental save, stat=%v err=%v", jAfterInc, err)
+	}
+
+	// Reopen from snapshot + journal and verify bit-for-bit float32 parity.
+	assertBitParity := func(label string, vc *VectorCache) {
+		t.Helper()
+		for k, want := range expected {
+			got, ok := vc.Get("m", KindSimilarity, k)
+			if !ok {
+				t.Fatalf("%s: key %q missing", label, k)
+			}
+			if len(got) != len(want) {
+				t.Fatalf("%s: key %q len=%d, want %d", label, k, len(got), len(want))
+			}
+			for i := range want {
+				if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+					t.Fatalf("%s: key %q[%d] bits=%#08x, want %#08x", label, k, i, math.Float32bits(got[i]), math.Float32bits(want[i]))
+				}
+			}
+		}
+	}
+	reopenedJournal := openVC(t, dir, 0)
+	assertBitParity("journal replay", reopenedJournal)
+
+	// 3. Trigger compaction and verify bit-for-bit parity from compacted JSON snapshot.
+	oldMaxRecs := vectorJournalMaxRecords
+	vectorJournalMaxRecords = 2
+	t.Cleanup(func() { vectorJournalMaxRecords = oldMaxRecs })
+
+	compactVec := []float32{0.6, -0.8, 0.1, -0.2, 0.3, -0.4, 0.5, -0.7}
+	if err := reopenedJournal.Put("m", KindSimilarity, "compact-trigger", compactVec); err != nil {
+		t.Fatal(err)
+	}
+	expected["compact-trigger"], _ = reopenedJournal.Get("m", KindSimilarity, "compact-trigger")
+	if err := reopenedJournal.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	snapAfterCompact, err := os.Stat(snapPath)
+	if err != nil {
+		t.Fatalf("stat snapshot after compaction: %v", err)
+	}
+	if os.SameFile(snapBefore, snapAfterCompact) {
+		t.Fatal("compaction did not replace semantic-vectors.json")
+	}
+	jAfterCompact, err := os.Stat(journalPath)
+	if err != nil || jAfterCompact.Size() != vecJournalHdrSize {
+		t.Fatalf("expected reset empty journal (%d bytes) after compaction, got %v err=%v", vecJournalHdrSize, jAfterCompact, err)
+	}
+
+	reopenedCompact := openVC(t, dir, 0)
+	assertBitParity("compacted snapshot", reopenedCompact)
+}
+
+func TestVectorCacheJournalTornTail(t *testing.T) {
+	seedWithJournal := func(t *testing.T) (dir, journalPath string, validOff int64) {
+		t.Helper()
+		dir = filepath.Join(t.TempDir(), "semantic")
+		journalPath = filepath.Join(dir, vectorsJournalFileName)
+		c := openVC(t, dir, 0)
+		if err := c.Put("m", KindSimilarity, "base", hotVec(8, 0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Put("m", KindSimilarity, "good-1", hotVec(8, 1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Put("m", KindSimilarity, "good-2", hotVec(8, 2)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Save(); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(journalPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		validOff = fi.Size()
+
+		if err := c.Put("m", KindSimilarity, "tail-victim", hotVec(8, 3)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Save(); err != nil {
+			t.Fatal(err)
+		}
+		return dir, journalPath, validOff
+	}
+
+	t.Run("truncated final bytes", func(t *testing.T) {
+		dir, journalPath, _ := seedWithJournal(t)
+		raw, err := os.ReadFile(journalPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Truncate 7 bytes off the end of the last record.
+		if err := os.WriteFile(journalPath, raw[:len(raw)-7], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := OpenVectorCache(dir, 0)
+		if err != nil {
+			t.Fatalf("OpenVectorCache on truncated tail returned error: %v", err)
+		}
+		for _, k := range []string{"base", "good-1", "good-2"} {
+			if !c.Has("m", KindSimilarity, k) {
+				t.Errorf("valid key %q lost after torn tail recovery", k)
+			}
+		}
+		if c.Has("m", KindSimilarity, "tail-victim") {
+			t.Error("truncated tail record should not have been replayed")
+		}
+		// Subsequent SaveContext must truncate the torn tail and persist cleanly.
+		if err := c.Put("m", KindSimilarity, "after-recovery", hotVec(8, 4)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Save(); err != nil {
+			t.Fatalf("Save after torn tail failed: %v", err)
+		}
+		c2 := openVC(t, dir, 0)
+		for _, k := range []string{"base", "good-1", "good-2", "after-recovery"} {
+			if !c2.Has("m", KindSimilarity, k) {
+				t.Errorf("key %q missing after recovery Save", k)
+			}
+		}
+	})
+
+	t.Run("corrupted trailing crc32", func(t *testing.T) {
+		dir, journalPath, _ := seedWithJournal(t)
+		raw, err := os.ReadFile(journalPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Flip bits in the trailing CRC32 of the last record.
+		raw[len(raw)-1] ^= 0xff
+		if err := os.WriteFile(journalPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := OpenVectorCache(dir, 0)
+		if err != nil {
+			t.Fatalf("OpenVectorCache on corrupted trailing CRC32 returned error: %v", err)
+		}
+		for _, k := range []string{"base", "good-1", "good-2"} {
+			if !c.Has("m", KindSimilarity, k) {
+				t.Errorf("valid key %q lost after bad trailing CRC32", k)
+			}
+		}
+		if c.Has("m", KindSimilarity, "tail-victim") {
+			t.Error("record with corrupted trailing CRC32 should not have been replayed")
+		}
+		if err := c.Put("m", KindSimilarity, "after-crc-recovery", hotVec(8, 5)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Save(); err != nil {
+			t.Fatalf("Save after corrupted trailing CRC32 failed: %v", err)
+		}
+		c2 := openVC(t, dir, 0)
+		for _, k := range []string{"base", "good-1", "good-2", "after-crc-recovery"} {
+			if !c2.Has("m", KindSimilarity, k) {
+				t.Errorf("key %q missing after CRC recovery Save", k)
+			}
+		}
+	})
+
+	t.Run("mid-journal corruption fails closed", func(t *testing.T) {
+		dir, journalPath, validOff := seedWithJournal(t)
+		raw, err := os.ReadFile(journalPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Flip a byte inside an earlier record (before tail-victim).
+		raw[validOff-2] ^= 0xff
+		if err := os.WriteFile(journalPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenVectorCache(dir, 0); !errors.Is(err, ErrCache) {
+			t.Fatalf("mid-journal corruption got %v, want ErrCache", err)
+		}
+	})
+
+	t.Run("torn journal header recovers cleanly", func(t *testing.T) {
+		dir, journalPath, _ := seedWithJournal(t)
+		// Leave only the first 6 bytes of the magic header.
+		if err := os.WriteFile(journalPath, []byte(vecJournalMagic[:6]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := OpenVectorCache(dir, 0)
+		if err != nil {
+			t.Fatalf("OpenVectorCache on torn header returned error: %v", err)
+		}
+		if !c.Has("m", KindSimilarity, "base") {
+			t.Fatal("baseline entry missing after torn journal header")
+		}
+		if err := c.Put("m", KindSimilarity, "fresh-after-torn-hdr", hotVec(8, 6)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Save(); err != nil {
+			t.Fatalf("Save after torn header failed: %v", err)
+		}
+		c2 := openVC(t, dir, 0)
+		if !c2.Has("m", KindSimilarity, "base") || !c2.Has("m", KindSimilarity, "fresh-after-torn-hdr") {
+			t.Fatal("entries missing after torn header recovery Save")
+		}
+	})
+}
+
+func TestVectorCacheJournalConcurrentWriters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "semantic")
+	oldMaxRecs := vectorJournalMaxRecords
+	vectorJournalMaxRecords = 5 // force frequent generation-bumping compactions
+	t.Cleanup(func() { vectorJournalMaxRecords = oldMaxRecs })
+
+	// Seed baseline snapshot.
+	seed := openVC(t, dir, 0)
+	if err := seed.Put("m", KindSimilarity, "seed", hotVec(8, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two handles interleave incremental appends and a generation-bumping compaction.
+	h1 := openVC(t, dir, 0)
+	h2 := openVC(t, dir, 0)
+
+	// Incremental appends from h1 and h2.
+	for i := range 3 {
+		if err := h1.Put("m", KindSimilarity, fmt.Sprintf("h1-inc-%d", i), hotVec(8, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h1.Save(); err != nil {
+		t.Fatalf("h1 incremental save: %v", err)
+	}
+
+	for i := range 2 {
+		if err := h2.Put("m", KindSimilarity, fmt.Sprintf("h2-inc-%d", i), hotVec(8, i+3)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h2.Save(); err != nil {
+		t.Fatalf("h2 incremental save: %v", err)
+	}
+
+	// h1 triggers compaction (journal already at 5 records).
+	if err := h1.Put("m", KindSimilarity, "h1-compact-trigger", hotVec(8, 6)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h1.Save(); err != nil {
+		t.Fatalf("h1 compact save: %v", err)
+	}
+
+	// h2 (still holding stale generation) saves another mutation after h1 compacted.
+	if err := h2.Put("m", KindSimilarity, "h2-after-compact", hotVec(8, 7)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h2.Save(); err != nil {
+		t.Fatalf("h2 save after compaction: %v", err)
+	}
+
+	// Now stress parallel goroutines across multiple compactions.
+	const workers = 4
+	const rounds = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*rounds)
+	for w := range workers {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			h, err := OpenVectorCache(dir, 0)
+			if err != nil {
+				errs <- err
+				return
+			}
+			for r := range rounds {
+				k := fmt.Sprintf("par-w%d-r%d", w, r)
+				if err := h.Put("m", KindSimilarity, k, hotVec(8, w+r)); err != nil {
+					errs <- err
+					return
+				}
+				if err := h.Save(); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("parallel writer failed: %v", err)
+	}
+
+	final := openVC(t, dir, 0)
+	wantKeys := []string{
+		"seed", "h1-inc-0", "h1-inc-1", "h1-inc-2",
+		"h2-inc-0", "h2-inc-1", "h1-compact-trigger", "h2-after-compact",
+	}
+	for w := range workers {
+		for r := range rounds {
+			wantKeys = append(wantKeys, fmt.Sprintf("par-w%d-r%d", w, r))
+		}
+	}
+	if final.Len() != len(wantKeys) {
+		t.Fatalf("final Len() = %d, want %d", final.Len(), len(wantKeys))
+	}
+	for _, k := range wantKeys {
+		if !final.Has("m", KindSimilarity, k) {
+			t.Errorf("key %q lost across concurrent appends and compactions", k)
+		}
+	}
+}
+
+func TestVectorCacheJournalRefreshAndLegacyV1(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "semantic")
+	snapPath := filepath.Join(dir, vectorsFileName)
+	journalPath := filepath.Join(dir, vectorsJournalFileName)
+
+	// 1. Write a legacy v1 semantic-vectors.json with no "generation" field and no journal.
+	k0, _ := vectorKey("m", KindSimilarity, "legacy-0")
+	legacyJSON := fmt.Sprintf(`{"version":1,"next_seq":1,"entries":{%q:{"v":%q,"s":0}}}`, k0, encodeVec([]float32{1, 0}))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(snapPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reader := openVC(t, dir, 0)
+	if !reader.Has("m", KindSimilarity, "legacy-0") {
+		t.Fatal("failed to read legacy v1 semantic-vectors.json")
+	}
+
+	// 2. Writer appends to journal on top of legacy v1 snapshot; reader tails via Refresh().
+	writer := openVC(t, dir, 0)
+	if err := writer.Put("m", KindSimilarity, "inc-1", []float32{0, 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Refresh(); err != nil {
+		t.Fatalf("reader.Refresh after journal append: %v", err)
+	}
+	if !reader.Has("m", KindSimilarity, "inc-1") {
+		t.Fatal("reader.Refresh did not tail newly appended journal record")
+	}
+
+	// 3. Writer compacts; reader picks up new generation via Refresh() while keeping unsaved local Put.
+	oldMaxRecs := vectorJournalMaxRecords
+	vectorJournalMaxRecords = 1
+	t.Cleanup(func() { vectorJournalMaxRecords = oldMaxRecs })
+
+	if err := reader.Put("m", KindSimilarity, "reader-unsaved", []float32{0.6, 0.8}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Put("m", KindSimilarity, "compacted-2", []float32{1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Refresh(); err != nil {
+		t.Fatalf("reader.Refresh after compaction: %v", err)
+	}
+	for _, k := range []string{"legacy-0", "inc-1", "compacted-2", "reader-unsaved"} {
+		if !reader.Has("m", KindSimilarity, k) {
+			t.Errorf("key %q missing after Refresh across compaction", k)
+		}
+	}
+
+	// 4. ResetVectorCache removes both snapshot and journal.
+	if err := ResetVectorCache(dir); err != nil {
+		t.Fatalf("ResetVectorCache: %v", err)
+	}
+	if _, err := os.Stat(snapPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("semantic-vectors.json still exists after ResetVectorCache: %v", err)
+	}
+	if _, err := os.Stat(journalPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("semantic-vectors.journal still exists after ResetVectorCache: %v", err)
+	}
+}

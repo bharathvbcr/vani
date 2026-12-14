@@ -153,7 +153,8 @@ type answersServer struct {
 	emb      semantic.Embedder
 	closeEmb func() error
 	snapshot string
-	closed   bool // the model is closed for good; a model opened after this is closed at once
+	vc       *semantic.VectorCache // reused across non-private requests via Refresh()
+	closed   bool                  // the model is closed for good; a model opened after this is closed at once
 }
 
 func newAnswersServer(e *env, timeout time.Duration, out io.Writer) *answersServer {
@@ -328,7 +329,7 @@ func (s *answersServer) similar(ctx context.Context, id string, params json.RawM
 		d.restart = true
 		return d
 	}
-	reply, outcome := s.base.embedSimilar(ctx, s.timeout, emb, job)
+	reply, outcome := s.base.embedSimilarWithCache(ctx, s.timeout, emb, job, s.similarCache)
 	d.resp = s.similarResult(id, reply, warm)
 	d.restart = outcome != similarFinished
 	if outcome == similarModelFailed {
@@ -393,11 +394,53 @@ func (s *answersServer) isWarm() bool {
 func (s *answersServer) closeModel() {
 	s.mu.Lock()
 	closeEmb := s.closeEmb
-	s.closed, s.emb, s.closeEmb = true, nil, nil
+	s.closed, s.emb, s.closeEmb, s.vc = true, nil, nil, nil
 	s.mu.Unlock()
 	if closeEmb != nil {
 		s.reportClose(closeEmb())
 	}
+}
+
+// similarCache returns the server's reusable VectorCache handle, tailing only
+// newly appended journal offsets between requests without reopening the full
+// snapshot. An unreadable cache is reset and reopened, matching env.similarCache.
+func (s *answersServer) similarCache() (*semantic.VectorCache, string) {
+	s.mu.Lock()
+	vc := s.vc
+	s.mu.Unlock()
+
+	if vc != nil {
+		err := vc.Refresh()
+		if err == nil {
+			return vc, ""
+		}
+		dir := semanticDir(s.base.stateDir)
+		note := ""
+		if errors.Is(err, semantic.ErrCache) {
+			if rerr := semantic.ResetVectorCache(dir); rerr == nil {
+				vc, err = semantic.OpenVectorCache(dir, 0)
+				note = "the vector cache was unreadable and was started again"
+			}
+		}
+		if err != nil {
+			vc = nil
+			note = "the vector cache could not be opened, so nothing is cached: " + oneLine(err.Error(), 120)
+		}
+		s.mu.Lock()
+		if !s.closed {
+			s.vc = vc
+		}
+		s.mu.Unlock()
+		return vc, note
+	}
+
+	vc, note := s.base.similarCache()
+	s.mu.Lock()
+	if !s.closed {
+		s.vc = vc
+	}
+	s.mu.Unlock()
+	return vc, note
 }
 
 // reportClose writes a failed close as one line; it carries the model's error only, never a request's text.

@@ -255,10 +255,14 @@ const (
 // count wordings kept for the next run: none are. The outcome says how the pass ended, for a process that keeps the
 // model (answers serve), which uses it again only after similarFinished.
 func (e *env) embedSimilar(ctx context.Context, timeout time.Duration, emb semantic.Embedder, job similarJob) (reply similarReply, outcome similarOutcome) {
+	return e.embedSimilarWithCache(ctx, timeout, emb, job, e.similarCache)
+}
+
+func (e *env) embedSimilarWithCache(ctx context.Context, timeout time.Duration, emb semantic.Embedder, job similarJob, openCache func() (*semantic.VectorCache, string)) (reply similarReply, outcome similarOutcome) {
 	var note string
 	var cache *semantic.VectorCache
 	if !job.private {
-		cache, note = e.similarCache()
+		cache, note = openCache()
 	}
 
 	var pairs []semantic.Pair

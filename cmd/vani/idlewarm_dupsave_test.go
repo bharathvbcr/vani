@@ -29,20 +29,34 @@ func dupOnlyFixture(t *testing.T, n int) *idleFixture {
 	return f
 }
 
-// vectorFileVersions counts how many times semantic-vectors.json was replaced,
-// as seen once per duplicate-vector embed call (before that chunk's own save,
-// so it sees every save of the chunks before it).
+// vectorFileVersions counts how many times the vector cache on disk
+// (semantic-vectors.json or semantic-vectors.journal) was updated, as seen once
+// per duplicate-vector embed call (before that chunk's own save, so it sees
+// every save of the chunks before it).
 func vectorFileVersions(f *idleFixture, versions *atomic.Int32, onChunk func(chunk int32)) {
-	path := filepath.Join(semanticDir(f.state), "semantic-vectors.json")
-	var last os.FileInfo
+	snapPath := filepath.Join(semanticDir(f.state), "semantic-vectors.json")
+	journalPath := filepath.Join(semanticDir(f.state), "semantic-vectors.journal")
+	var lastSnap, lastJournal os.FileInfo
 	var chunks atomic.Int32
+	changed := func(prev, cur os.FileInfo) bool {
+		if cur == nil {
+			return false
+		}
+		if prev == nil {
+			return true
+		}
+		return !os.SameFile(prev, cur) || cur.Size() != prev.Size() || !cur.ModTime().Equal(prev.ModTime())
+	}
 	f.emb.hook = func(_ context.Context, texts []string) ([][]float32, error, bool) {
 		for _, tx := range texts {
 			if !strings.Contains(tx, "vector save test") {
 				continue
 			}
-			if fi, err := os.Stat(path); err == nil && (last == nil || !os.SameFile(last, fi) || !fi.ModTime().Equal(last.ModTime())) {
-				last = fi
+			snapFI, _ := os.Stat(snapPath)
+			journalFI, _ := os.Stat(journalPath)
+			if changed(lastSnap, snapFI) || changed(lastJournal, journalFI) {
+				lastSnap = snapFI
+				lastJournal = journalFI
 				versions.Add(1)
 			}
 			if onChunk != nil {

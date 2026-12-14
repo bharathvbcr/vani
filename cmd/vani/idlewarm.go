@@ -427,6 +427,8 @@ type idleWarmer struct {
 	// lastDupBeyond is the last count of duplicate texts said to be past the
 	// working set, so it is said once per change.
 	lastDupBeyond int
+	vc            *semantic.VectorCache
+	vcMax         int
 }
 
 // idleWarmLoop runs until ctx ends: look at the backlog, warm it if there is
@@ -606,6 +608,31 @@ func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]sema
 	return out, err
 }
 
+// vectorCache returns idleWarmer's reusable VectorCache handle, tailing only
+// newly appended journal offsets between backlog checks and warm windows
+// without reopening the full snapshot.
+func (w *idleWarmer) vectorCache(resetOnErr bool) (*semantic.VectorCache, error) {
+	dir := semanticDir(w.stateDir)
+	if w.vc != nil && w.vcMax == idleVectorEntries {
+		if err := w.vc.Refresh(); err == nil {
+			return w.vc, nil
+		}
+		w.vc = nil
+	}
+	vc, err := semantic.OpenVectorCache(dir, idleVectorEntries)
+	if resetOnErr && errors.Is(err, semantic.ErrCache) {
+		if rerr := semantic.ResetVectorCache(dir); rerr == nil {
+			vc, err = semantic.OpenVectorCache(dir, idleVectorEntries)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	w.vc = vc
+	w.vcMax = idleVectorEntries
+	return vc, nil
+}
+
 // dupWorkingSet is dupBacklog's selection, with the count of distinct texts
 // left past the working set.
 func (w *idleWarmer) dupWorkingSet(cfg config.Config, recs []ledger.Record) (out []semantic.Doc, beyond int, err error) {
@@ -613,7 +640,7 @@ func (w *idleWarmer) dupWorkingSet(cfg config.Config, recs []ledger.Record) (out
 	if len(candidates) == 0 {
 		return nil, 0, nil
 	}
-	vc, err := semantic.OpenVectorCache(semanticDir(w.stateDir), idleVectorEntries)
+	vc, err := w.vectorCache(false)
 	if errors.Is(err, semantic.ErrCache) {
 		vc = nil // unreadable cache is rebuilt when the window runs
 	} else if err != nil {
@@ -801,13 +828,7 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 	}
 
 	if wctx.Err() == nil && len(dupDocs) > 0 {
-		dir := semanticDir(w.stateDir)
-		vc, vcErr := semantic.OpenVectorCache(dir, idleVectorEntries)
-		if errors.Is(vcErr, semantic.ErrCache) {
-			if rerr := semantic.ResetVectorCache(dir); rerr == nil {
-				vc, vcErr = semantic.OpenVectorCache(dir, idleVectorEntries)
-			}
-		}
+		vc, vcErr := w.vectorCache(true)
 		if vcErr != nil {
 			commit()
 			return w.stopped(ctx, wctx, st, "the vector cache could not be opened: "+oneLine(vcErr.Error(), 200))

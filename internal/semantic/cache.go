@@ -68,17 +68,45 @@ func decodeVec(s string, dim int) ([]float32, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(b) != 4*dim {
+	return decodeVecBytes(b, dim)
+}
+
+// decodeVecBytes decodes little-endian float32 bytes of width dim and verifies
+// validRow invariants (finite values and non-zero L2 norm) without renormalizing
+// or allocating a throwaway normalized slice.
+func decodeVecBytes(b []byte, dim int) ([]float32, error) {
+	if dim <= 0 || len(b) != 4*dim {
 		return nil, fmt.Errorf("vector has %d bytes, want %d", len(b), 4*dim)
 	}
 	v := make([]float32, dim)
-	for i := range v {
-		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[4*i:]))
-	}
-	if _, ok := validRow(v, dim); !ok {
-		return nil, errors.New("vector is non-finite or zero")
+	if err := decodeVecBytesInto(b, v); err != nil {
+		return nil, err
 	}
 	return v, nil
+}
+
+// decodeVecBytesInto decodes little-endian float32 bytes into dst (whose length
+// must be len(b)/4) and verifies validRow invariants without renormalizing.
+func decodeVecBytesInto(b []byte, dst []float32) error {
+	dim := len(dst)
+	if dim <= 0 || len(b) != 4*dim {
+		return fmt.Errorf("vector has %d bytes, want %d", len(b), 4*dim)
+	}
+	var sq float64
+	for i := range dst {
+		x := math.Float32frombits(binary.LittleEndian.Uint32(b[4*i:]))
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return errors.New("vector is non-finite or zero")
+		}
+		sq += f * f
+		dst[i] = x
+	}
+	n := math.Sqrt(sq)
+	if n == 0 || math.IsInf(n, 0) || math.IsNaN(n) {
+		return errors.New("vector is non-finite or zero")
+	}
+	return nil
 }
 
 func finite(xs ...float64) bool {
