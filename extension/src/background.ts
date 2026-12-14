@@ -23,9 +23,9 @@ import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
-import { type FindRow, parseFindRow } from "./jobrow";
+import { parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
-import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
+import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
 import { askWithin, budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
@@ -90,24 +90,39 @@ async function update(fn: (b: Bank) => Bank): Promise<Bank> {
   return locked(() => updateBank(fn));
 }
 
-/** jobStart and jobResult are one hop: the agent queues the job and returns. A cold host can answer
- *  after the port's 5s short-op clamp, so these go per message and keep this 10s budget. */
-const JOB_CALL_MS = 10_000;
-/** jobsIngest runs `vani jobs ingest`, which the host bounds at 30 s (35 s over the agent's XPC); this
- *  outlasts both, so the host's own timeout answer arrives instead of a false "unreachable". */
-const INGEST_CALL_MS = 40_000;
+export type NativeOpBudgetKey =
+  | "default"
+  | "jobStart"
+  | "jobResult"
+  | "jobsIngest"
+  | "similar"
+  | "contactsShort"
+  | "contactsChoose";
 
-/** similar runs `vani answers similar` (Tessl embeddings, 1 to 4 s typical); the host stops it at 7 s and Safari's agent
- *  hop at 9 s, so this outlasts both and the host's own "did not run" reply arrives instead of a false "unreachable". */
-export const SIMILAR_MS = 10_000;
+/**
+ * Extension-side native-call deadline budgets (ms). Each budget leaves headroom above the
+ * corresponding Swift XPC / host timeout so the Mac app's own coded error (such as `code: "agent"`
+ * or `"timeout"`) arrives before the extension timer fires and masks it as `"unreachable"`:
+ *  - default (jobFind, jobMark, resume/cover ops): 10_000 ms (XPCAgentClient.callTimeout = 5 s; Chrome host JobsClient = 8 s)
+ *  - jobStart / jobResult:                         15_000 ms (XPCAgentClient.jobCallTimeout = 10 s + NativeLanes.defaultMaxWaits[.jobs] = 4 s)
+ *  - jobsIngest:                                   40_000 ms (XPCAgentClient.ingestCallTimeout = 35 s; JobsClient.ingestTimeout = 30 s)
+ *  - similar:                                      10_000 ms (SimilarOp.xpcCallSeconds = 9 s; SimilarOp.processSeconds = 7 s)
+ *  - contactsShort (get, put, list, import):       15_000 ms (ContactsOp.shortXPCSeconds = 13 s; ContactsOp.shortTimeout = 8 s)
+ *  - contactsChoose (choose):                      55_000 ms (ContactsOp.chooseXPCSeconds = 50 s; ContactsOp.chooseTimeout = 45 s)
+ */
+export const NATIVE_OP_BUDGET_MS: Readonly<Record<NativeOpBudgetKey, number>> = {
+  default: 10_000,
+  jobStart: 15_000,
+  jobResult: 15_000,
+  jobsIngest: 40_000,
+  similar: 10_000,
+  contactsShort: 15_000,
+  contactsChoose: 55_000,
+};
 
-/** contacts short ops (get, put, list, import) run `vani contacts` (8 s host, 13 s over Safari XPC);
- *  this outlasts both so the host's own timeout reply arrives instead of a false "unreachable". */
-export const CONTACTS_SHORT_MS = 15_000;
-
-/** contacts choose runs `vani contacts` with the decision model (45 s host, 50 s over Safari XPC);
- *  this outlasts both so the host's own timeout reply arrives instead of a false "unreachable". */
-export const CONTACTS_CHOOSE_MS = 55_000;
+export const SIMILAR_MS = NATIVE_OP_BUDGET_MS.similar;
+export const CONTACTS_SHORT_MS = NATIVE_OP_BUDGET_MS.contactsShort;
+export const CONTACTS_CHOOSE_MS = NATIVE_OP_BUDGET_MS.contactsChoose;
 
 const SIMILAR_KEY = "vani.similarCache";
 /** Replies of the meaning check, kept in memory only (simcache.ts). Exported for the tests to clear. */
@@ -143,7 +158,7 @@ async function loadBackgroundContacts(): Promise<{ ok: true; contacts: Record<st
   })));
 }
 
-export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
+export async function native(msg: object, ms = NATIVE_OP_BUDGET_MS.default): Promise<unknown> {
   try {
     return await currentNativeTransport()(msg, ms);
   } catch {
@@ -286,11 +301,32 @@ async function pdfBadge(tabId: number): Promise<void> {
   }, BADGE_MS);
 }
 
-/** The popup's resume row. `tabId` is re-read with chrome.tabs.get. A key is opened only when it is that page, or one frame of that tab. */
-async function popupResumeInfo(tabId: number): Promise<unknown> {
+/**
+ * The popup's (and picker's) resume row. `tabId` is re-read with chrome.tabs.get. A key is opened only when it is
+ * that page, or one frame of that tab. When `expectedUrl` is given (a picker pinned to one job), the live tab must
+ * still host `resumeKey(expectedUrl)`, as its top URL or as a registered frame, before the tab's frames are probed;
+ * a tab that moved on, or is gone, is not probed and only `expectedUrl` itself is looked up.
+ */
+async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unknown> {
+  const expectedKey = expectedUrl !== undefined ? resumeKey(expectedUrl) : null;
+  const pinned = async (): Promise<unknown> => {
+    if (expectedUrl === undefined) return { found: false };
+    const info = await runResume({ type: "resumeInfo", url: expectedUrl }, native);
+    return expectedKey && isFoundResume(info) ? withResumeKey(info, expectedKey) : withoutResumeBytes(info);
+  };
   const tab = await namedTab(tabId);
-  if (!tab) return { found: false };
+  if (!tab) return pinned();
   const topKey = resumeKey(tab.url);
+  if (expectedUrl !== undefined) {
+    if (!expectedKey) return pinned();
+    let verified = topKey === expectedKey;
+    if (!verified) {
+      let pages: string[] = [];
+      try { pages = await frameRegistry.pages(tab.id); } catch { pages = []; }
+      verified = pages.some(u => resumeKey(u) === expectedKey);
+    }
+    if (!verified) return pinned();
+  }
   if (topKey) {
     const info = await runResume({ type: "resumeInfo", url: tab.url }, native);
     if (isFoundResume(info)) return withResumeKey(info, topKey);
@@ -360,20 +396,24 @@ function chromeSessionBacking<T>(key: string): SessionMapBacking<T> | undefined 
   };
 }
 
-// Per-tab resolved jobRow context kept in chrome.storage.session so multi-step /apply
-// navigations without a posting ID retain repeat-apply and form-note visibility.
+// Per-tab resolved jobFind reply kept in chrome.storage.session so multi-step /apply
+// navigations without a posting ID retain repeat-apply, form-note, and posting-key visibility
+// for both scored and unscored tracked jobs.
 const TAB_JOB_KEY = "vani.tabJobContext";
 const TAB_JOB_TTL_MS = 30 * 60_000;
 const MAX_TAB_JOBS = 64;
-/** Maximum fallback jobFind probes per tab on a jobRow miss (caps native process spawns). */
+/** Maximum fallback jobFind probes per tab on a primary miss (caps native process spawns). */
 const MAX_JOB_ROW_PROBES = 4;
 
-type TabJobResult = FindRow | { error: string };
+type TabJobResult = Record<string, unknown>;
 
 const tabJobStore = createSessionMapStore<TabJobEntry<TabJobResult>>({
   store: chromeSessionBacking<TabJobEntry<TabJobResult>>(TAB_JOB_KEY),
   maxEntries: MAX_TAB_JOBS,
-  sanitize: raw => sanitizeTabJobEntry<TabJobResult>(raw, Date.now()),
+  sanitize: raw => {
+    const entry = sanitizeTabJobEntry<TabJobResult>(raw, Date.now());
+    return entry && isFoundJobReply(entry.result) ? entry : null;
+  },
   sortKey: e => e.expires,
 });
 
@@ -430,24 +470,24 @@ export const findCache = {
   },
 };
 
-function isFoundJobReply(reply: unknown): boolean {
+function isFoundJobReply(reply: unknown): reply is Record<string, unknown> {
   const r = replyRecord(reply);
   return r !== null && r.found === true && typeof r.job === "object" && r.job !== null;
 }
 
 /**
- * Resolve a tab's jobRow: try the sender's browser-verified URL first, then fall back to
- * `ctx.tabURL` and registered frame URLs (capped and deduplicated via findCache), and finally
- * the tab's cached posting context for multi-step /apply flows.
+ * Resolve a tab's jobFind reply: try the sender's browser-verified URL first, then fall back to
+ * `ctx.tabURL` and cross-origin registered frame URLs (capped and deduplicated via findCache),
+ * and finally the tab's cached posting context for multi-step /apply flows.
+ * Shared by both `jobRow` and `jobKey` so scored and unscored tracked jobs resolve identically.
  */
-async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise<FindRow | { error: string }> {
+async function resolveTabJobFind(ctx: SenderContext, primaryUrl: string): Promise<unknown> {
   const first = await findCache.find(primaryUrl);
   if (isFoundJobReply(first)) {
-    const parsed = parseFindRow(first);
-    await saveTabJobContext(ctx.tabId, primaryUrl, ctx.tabURL, parsed);
-    return parsed;
+    await saveTabJobContext(ctx.tabId, primaryUrl, ctx.tabURL, first);
+    return first;
   }
-  if (isFindFailure(first)) return parseFindRow(first);
+  if (isFindFailure(first) || replyRecord(first)?.ambiguous === true) return first;
 
   if (ctx.tabId !== undefined) {
     const seen = new Set<string>([pageKey(primaryUrl) ?? primaryUrl]);
@@ -474,9 +514,8 @@ async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise
     for (const candidate of candidates) {
       const reply = await findCache.find(candidate);
       if (isFoundJobReply(reply)) {
-        const parsed = parseFindRow(reply);
-        await saveTabJobContext(ctx.tabId, candidate, ctx.tabURL, parsed);
-        return parsed;
+        await saveTabJobContext(ctx.tabId, candidate, ctx.tabURL, reply);
+        return reply;
       }
       if (isFindFailure(reply)) break;
     }
@@ -485,7 +524,7 @@ async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise
     if (cached) return cached;
   }
 
-  return parseFindRow(first);
+  return first;
 }
 
 // Pending/unconfirmed explicit submit records per tab in chrome.storage.session so full-page
@@ -1433,13 +1472,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         const idents = bankIdentifyingWords(held, loadedContacts.contacts);
         const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
         if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
-        return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request });
+        return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request }, NATIVE_OP_BUDGET_MS.jobStart);
       }
-      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) });
+      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) }, NATIVE_OP_BUDGET_MS.jobStart);
     }
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };
-      return native({ op: "jobResult", job: msg.job });
+      return native({ op: "jobResult", job: msg.job }, NATIVE_OP_BUDGET_MS.jobResult);
     case "similar": {
       // The texts, the split, the privacy and the floor go to the host and nothing else, whatever else the message carried.
       if (!similarMessage(msg as unknown as Record<string, unknown>)) return { error: "bad similar request", code: "bad_request" };
@@ -1477,13 +1516,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobRow": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
-      return resolveTabJobRow(ctx, url);
+      return parseFindRow(await resolveTabJobFind(ctx, url));
     }
     case "jobKey": {
-      // The same jobFind as jobRow, read for the posting's key (which every tracked job has, scored or not).
+      // The same tab-level jobFind resolution as jobRow, read for the posting's key (scored or not).
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
-      const f = parseFindKey(await findCache.find(url));
+      const f = parseFindKey(await resolveTabJobFind(ctx, url));
       return f.ok ? (f.ambiguous ? { key: null, ambiguous: true } : { key: f.key }) : { error: f.error, code: f.code };
     }
     case "appliedMark": {
@@ -1521,6 +1560,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["content.js"] });
       return { ok: true, injected: true };
     }
+    case "bootCrawler": {
+      if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["crawler.js"] });
+      return { ok: true, injected: true };
+    }
     case "frameReady": {
       // Only a content script is in a frame; the popup has no tab and no frameId.
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).
@@ -1554,14 +1598,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.snippet,
           ...(j.posted === undefined ? {} : { posted: j.posted }),
         })),
-      }, INGEST_CALL_MS));
+      }, NATIVE_OP_BUDGET_MS.jobsIngest));
     case "coverGet":
     case "coverInfo":
     case "coverOpen": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
       const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
-      const nativeOp = (op: object): Promise<unknown> => call(op, JOB_CALL_MS);
+      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
       const r = await runCover({ type: msg.type, url }, nativeOp);
       if (msg.type === "coverGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && coverKey(ctx.tabURL)) {
         return runCover({ type: "coverGet", url: ctx.tabURL }, nativeOp);
@@ -1571,6 +1615,19 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "resumeRecent":
       // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
       return runResume({ type: "resumeRecent" }, native);
+    case "resumeLegacyInfo": {
+      const url = pageURL(ctx, msg);
+      if (url === undefined) return { error: "no page URL", code: "bad_request" };
+      return withoutResumeBytes(await legacyResumeInfo(url, native));
+    }
+    case "resumeUseLegacy": {
+      const url = pageURL(ctx, msg);
+      if (url === undefined) return { error: "no page URL", code: "bad_request" };
+      const nativeOp = (op: object): Promise<unknown> => native(op, NATIVE_OP_BUDGET_MS.default);
+      const r = await reuseLegacyResume(url, nativeOp);
+      // PDF bytes go only to a page content script so it can attach immediately; the popup never receives the file.
+      return isPageKind(ctx.kind) ? r : withoutResumeBytes(r);
+    }
     case "resumeGet":
     case "resumeUseRecent":
     case "resumePut":
@@ -1583,7 +1640,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
       // A Fill's resumeGet carries the time the Fill has left: its legacy-key lookup and the tab's lookup below draw on the same budget.
       const call = budgeted(native, msg.type === "resumeGet" ? msg.budgetMs : undefined);
-      const nativeOp = (op: object): Promise<unknown> => call(op, JOB_CALL_MS);
+      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
       const r = await runResume({ ...msg, url }, nativeOp);
       // A form in a frame has a URL of its own; the resume may be bound to the page around it (as for appliedSignal).
       if (msg.type === "resumeGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && resumeKey(ctx.tabURL)) {
@@ -1592,10 +1649,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return r;
     }
     case "resumeInfo": {
-      // A tab id means the popup asked about that tab. The background reads the tab. The message's URL
-      // is not the page that is looked up, so a stale URL cannot show another job's file. With no tab
-      // id the popup still names the page, which is how the row worked before frames were recorded.
-      if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId);
+      // A tab id means the popup or picker asked about that tab. The background reads the tab. For the popup the
+      // message's URL is not the page that is looked up, so a stale URL cannot show another job's file. A picker is
+      // pinned to one job: its URL is only a claim that popupResumeInfo checks against the live tab before probing
+      // frames. With no tab id the popup still names the page, which is how the row worked before frames were recorded.
+      if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId, ctx.kind === "extensionTab" ? msg.url : undefined);
       return runResume({ type: "resumeInfo", url: msg.url }, native);
     }
     case "resumePreview": {

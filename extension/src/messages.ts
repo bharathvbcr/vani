@@ -69,6 +69,8 @@ export type PageToBackground =
   | { type: "jobKey"; url?: string }
   /** A minimal frame bootstrap asks the background to inject content.js into the sender's own frame. */
   | { type: "bootContent" }
+  /** A top-frame content script asks the background to inject crawler.js on demand. */
+  | { type: "bootCrawler" }
   /** A content script started in the sender's frame (frames.ts): the frame is listed for the popup to ask. */
   | { type: "frameReady" }
   /** The registered frames of the sender's own tab. */
@@ -83,6 +85,9 @@ export type PageToBackground =
   // The newest resume bound for any job (name and date only), and binding it to the sender's page: the one-click offer.
   | { type: "resumeRecent" }
   | { type: "resumeUseRecent"; url?: string }
+  // Explicit opt-in reuse of a pre-#366 shared Workday legacy resume (mainEraResumeKey), never auto-attached.
+  | { type: "resumeLegacyInfo"; url?: string }
+  | { type: "resumeUseLegacy"; url?: string }
   | { type: "resumePut"; name: string; pdf: string; url?: string }
   | { type: "resumePreview"; url?: string }
   | { type: "resumeShow"; name: string; pdf: string }
@@ -132,6 +137,8 @@ export type ExtensionToBackground =
   | { type: "coverInfo"; url: string }
   | { type: "coverOpen"; url: string }
   | { type: "resumeInfo"; url: string; tabId?: number }
+  | { type: "resumeLegacyInfo"; url: string }
+  | { type: "resumeUseLegacy"; url: string }
   | { type: "resumePut"; url: string; name: string; pdf: string }
   | { type: "resumeDelete"; url: string }
   | { type: "resumePreview"; key?: string; tabId?: number }
@@ -253,6 +260,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   appliedMark: optTabId,
   appliedDismiss: optTabId,
   bootContent: () => true,
+  bootCrawler: () => true,
   frameReady: () => true,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
@@ -262,6 +270,8 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumeGet: m => optBudget(m.budgetMs),
   resumeRecent: () => true,
   resumeUseRecent: () => true,
+  resumeLegacyInfo: m => m.url === undefined || typeof m.url === "string",
+  resumeUseLegacy: m => m.url === undefined || typeof m.url === "string",
   resumeInfo: m => typeof m.url === "string" && optTabId(m),
   resumePut: m => typeof m.name === "string" && typeof m.pdf === "string",
   resumeDelete: m => typeof m.url === "string",
@@ -343,7 +353,7 @@ export const MAX_JOB_URL = 2048;
 /** The only page messages that may carry a `url`: the page being viewed, which the browser's sender.url misses after history.pushState. */
 export const PAGE_URL_TYPES: ReadonlySet<string> = new Set([
   "appliedSignal", "jobRow", "jobKey",
-  "coverGet", "resumeGet", "resumePut", "resumeUseRecent", "resumePreview",
+  "coverGet", "resumeGet", "resumePut", "resumeUseRecent", "resumeLegacyInfo", "resumeUseLegacy", "resumePreview",
   "submitBegin", "submitConfirm",
 ]);
 
@@ -408,6 +418,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   appliedMark: ANY,
   appliedDismiss: ANY,
   bootContent: PAGE,
+  bootCrawler: PAGE,
   frameReady: PAGE,
   frames: ANY,
   ingestJobs: ANY,
@@ -417,6 +428,8 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   resumeGet: PAGE,
   resumeRecent: PAGE,
   resumeUseRecent: PAGE,
+  resumeLegacyInfo: ANY,
+  resumeUseLegacy: ANY,
   resumeInfo: POPUP,
   resumePut: ANY,
   resumeDelete: POPUP,
@@ -457,6 +470,11 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
       return refuse("bootContent requires a valid tab and frame");
     }
   }
+  if (msg.type === "bootCrawler") {
+    if (ctx.tabId === undefined || !Number.isInteger(ctx.tabId) || ctx.tabId < 0 || ctx.frameId === undefined || !Number.isInteger(ctx.frameId) || ctx.frameId < 0) {
+      return refuse("bootCrawler requires a valid tab and frame");
+    }
+  }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
   if (msg.type === "ingestJobs") {
@@ -480,7 +498,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   scrapeJobs: () => true,
   crawlToVani: m => typeof m.saveSearch === "boolean" &&
     (m.mode === "page" || m.mode === "all" || m.mode === "stop" || m.mode === "status") &&
-    (m.urls === undefined || (Array.isArray(m.urls) && m.urls.length <= 200 && m.urls.every(u => typeof u === "string" && u.length <= 2048))),
+    (m.urls === undefined || (Array.isArray(m.urls) && m.urls.length <= MAX_CRAWL_URLS && m.urls.every(u => typeof u === "string" && u.length <= 2048))),
   getRelevance: () => true,
   jumpToMissed: m => typeof m.index === "number",
   insertTailored: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.text === "string" && optOrdinal(m.ordinal) && optBool(m.overwrite),
@@ -528,6 +546,9 @@ export type FillExit = (typeof FILL_EXITS)[number];
 /** `fields`: how many form fields the frame found (never less than its outcomes). */
 export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: number }
 /** `unchanged` counts answers the bank already held, which a repeat save skips. */
+/** Most URLs one crawlToVani message may carry; the popup's chunked LinkedIn save (crawlrun.ts) sends exactly this many a message. */
+export const MAX_CRAWL_URLS = 200;
+
 /** `refused`: why a save was turned away (capture off for the site, bank unreadable), shown instead of a count of 0. */
 export type CaptureReply = Omit<CaptureResult, "bank"> & { unchanged?: number; refused?: string };
 /** `rev` is the Mac app's revision of `bank`; absent when the bank is kept in the browser (which has none). */

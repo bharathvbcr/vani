@@ -352,6 +352,19 @@ func TestIdentityURL(t *testing.T) {
 		"https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin/Software-Engineer_JR123":     "https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Software-Engineer_JR123",
 		"https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin-78701/Software-Engineer":     "https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin-78701/Software-Engineer",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/apply":                                      "",
+		// Bare numeric tokens in Workday title slugs (years, 3-digit numbers) are not standalone posting IDs.
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-Intern-2026":       "",
+		"https://acme.wd5.myworkdayjobs.com/en-GB/External/job/London-UK/Software-Engineer-Intern-2026":       "",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Support-Engineer-365/apply":          "",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-US-2026":           "",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-Intern-2026_JR123": "https://acme.wd5.myworkdayjobs.com/External/job/Software-Engineer-Intern-2026_JR123",
+		// Region-suffixed intermediate requisition IDs stay distinct; a 6-digit postal segment (IN-560001) still reads as an ID (FOLLOWUPS, safe direction).
+		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-US/Senior-Engineer-2026":             "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-US/Senior-Engineer-2026",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026":             "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001":     "https://acme.wd5.myworkdayjobs.com/careers/job/IN-560001/Senior-Engineer_JR-1001",
+		"https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Engineer_JR-1001":                 "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Engineer_JR-1001",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/IN-560001/Senior-Engineer_JR-1001-US":  "https://acme.wd5.myworkdayjobs.com/careers/job/IN-560001/Senior-Engineer_JR-1001-US",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Forward-Deployed_R_00049483": "https://acme.wd5.myworkdayjobs.com/careers/job/Forward-Deployed_R_00049483",
 		// Structured short alphanumeric posting IDs (< 3 digits).
 		"https://apply.workable.com/acme/j/A7BCDEFAFE":                   "https://apply.workable.com/acme/j/A7BCDEFAFE",
 		"https://apply.workable.com/acme/j/AB12CD":                       "https://apply.workable.com/acme/j/AB12CD",
@@ -1133,5 +1146,86 @@ func TestMarkURLTwinsFoldsMultipleJobBoardClaims(t *testing.T) {
 			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
 		}
 		wantLive(t, l, g1.Key, g2.Key, lv.Key)
+	})
+}
+
+func TestWorkdayStrictIDsAndRequisitionConflictGuard(t *testing.T) {
+	wdBoardExt := sources.Board{ATS: posting.Workday, Token: "acme/external", Company: "Acme", Host: "acme.wd5.myworkdayjobs.com"}
+	wdBoardCareers := sources.Board{ATS: posting.Workday, Token: "acme/careers", Company: "Acme", Host: "acme.wd5.myworkdayjobs.com"}
+
+	t.Run("cross-country year-suffixed title slugs stay separate Live records", func(t *testing.T) {
+		l := openLedger(t)
+		us := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-US-101"), ATS: posting.Workday,
+			Company: "Acme", Title: "Software Engineer Intern 2026", Location: "Austin, TX",
+			URL: "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Engineer-Intern-2026", Description: "d",
+		}
+		uk := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-UK-202"), ATS: posting.Workday,
+			Company: "Acme", Title: "Software Engineer Intern 2026", Location: "London, UK",
+			URL: "https://acme.wd5.myworkdayjobs.com/en-GB/External/job/London-UK/Software-Engineer-Intern-2026", Description: "d",
+		}
+		reconcileOne(t, l, wdBoardExt, t0, us)
+		s := reconcileOne(t, l, wdBoardExt, t0.Add(time.Hour), us, uk)
+		if s.Duplicate != 0 || s.New != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, us.Key, uk.Key)
+	})
+
+	t.Run("region-suffixed intermediate requisition IDs stay separate Live records", func(t *testing.T) {
+		l := openLedger(t)
+		us := posting.Posting{
+			Key: posting.Key("wd:acme:careers:JR-1001-US"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer 2026", Location: "Austin, TX",
+			URL: "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-US/Senior-Engineer-2026", Description: "d",
+		}
+		uk := posting.Posting{
+			Key: posting.Key("wd:acme:careers:JR-1001-UK"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer 2026", Location: "London, UK",
+			URL: "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001-UK/Senior-Engineer-2026", Description: "d",
+		}
+		reconcileOne(t, l, wdBoardCareers, t0, us)
+		s := reconcileOne(t, l, wdBoardCareers, t0.Add(time.Hour), us, uk)
+		if s.Duplicate != 0 || s.New != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, us.Key, uk.Key)
+	})
+
+	t.Run("disjoint requisition IDs block URL folding in urlTwin and markURLTwins", func(t *testing.T) {
+		l := openLedger(t)
+		shared := "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-TX/Senior-Engineer_JR-1001"
+		us := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-US-101"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer", Location: "Austin, TX",
+			URL: shared, Description: "d",
+		}
+		uk := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-UK-202"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer", Location: "London, UK",
+			URL: shared, Description: "d",
+		}
+		reconcileOne(t, l, wdBoardExt, t0, us)
+		s := reconcileOne(t, l, wdBoardExt, t0.Add(time.Hour), us, uk)
+		if s.Duplicate != 0 || s.New != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		}
+		wantLive(t, l, us.Key, uk.Key)
+
+		// Also verify markURLTwins does not demote a job-board record carrying a disjoint req_id.
+		l2 := openLedger(t)
+		dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+		jb := posting.Posting{
+			Key: boardKey(t, "dc", "1"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Engineer", Location: "London, UK",
+			URL: "https://dice.example/1?req_id=JR-UK-202", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l2, dcBoard, t0, jb)
+		s2 := reconcileOne(t, l2, wdBoardExt, t0.Add(time.Hour), us)
+		if s2.Duplicate != 0 || s2.New != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=0", s2)
+		}
+		wantLive(t, l2, jb.Key, us.Key)
 	})
 }

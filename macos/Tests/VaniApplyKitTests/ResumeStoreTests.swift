@@ -314,36 +314,66 @@ final class ResumeStoreTests: XCTestCase {
         XCTAssertNil(ResumeStore.match(urls: [], listed: listed))
     }
 
-    /// A resume saved before Workday ID segments were kept in the posting key is bound under main's key
-    /// (no ID segment); the job's new URL still finds it, and a different title does not.
+    /// A resume saved before Workday ID segments were kept in the posting key is bound under main's shared
+    /// title key (no ID segment); same-title requisitions must NOT auto-match it. Instead,
+    /// `ambiguousLegacyMatches` surfaces it separately for opt-in reuse, and deleting a current binding
+    /// leaves the shared legacy binding intact.
     func testMatchReadsThePostingKeyBeforeWorkdayIDSegments() throws {
         let store = BankStore(directory: try tempDir(self))
         let w = "https://acme.wd5.myworkdayjobs.com"
-        _ = try put("\(w)/careers/job/Engineer", pdf(), name: "Resume_Old.pdf", store)
+        let legacyKey = "\(w)/careers/job/Engineer"
+        let req1URL = "\(w)/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply"
+        let req2URL = "\(w)/en-US/careers/job/Seattle-WA/JR-2002/Engineer/apply"
+        _ = try put(legacyKey, pdf(), name: "Resume_Old.pdf", store)
         let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes"))
         let listed = try resumes.catalog()
-        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply"], listed: listed)?.name, "Resume_Old.pdf")
+
+        // Neither same-title requisition auto-matches the ambiguous legacy key.
+        XCTAssertNil(ResumeStore.match(urls: [req1URL], listed: listed))
+        XCTAssertNil(ResumeStore.match(urls: [req2URL], listed: listed))
         XCTAssertNil(ResumeStore.match(urls: ["\(w)/careers/job/JR-2002/Designer"], listed: listed))
+
+        // Both see it separately as an opt-in reuse candidate.
+        XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: [req1URL], listed: listed).map(\.name), ["Resume_Old.pdf"])
+        XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: [req2URL], listed: listed).map(\.name), ["Resume_Old.pdf"])
+        XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: ["\(w)/careers/job/JR-2002/Designer"], listed: listed), [])
+
+        // Explicit reuse onto JR-1001 binds the current key without touching the shared legacy entry.
         _ = try put("\(w)/careers/job/JR-1001/Engineer", pdf(fill: 0x43), name: "Resume_New.pdf", store)
         let both = try resumes.catalog()
-        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer"], listed: both)?.name, "Resume_New.pdf")
+        XCTAssertEqual(ResumeStore.match(urls: [req1URL], listed: both)?.name, "Resume_New.pdf")
+        XCTAssertNil(ResumeStore.match(urls: [req2URL], listed: both))
+
+        // Removing JR-1001's binding leaves the shared legacy binding intact for JR-2002.
+        XCTAssertTrue(try resumes.delete(key: "\(w)/careers/job/JR-1001/Engineer"))
+        let afterDelete = try resumes.catalog()
+        XCTAssertNil(ResumeStore.match(urls: [req1URL], listed: afterDelete))
+        XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: [req2URL], listed: afterDelete).map(\.name), ["Resume_Old.pdf"])
     }
 
-    /// PR #383 review: the Mac app before 44a2e9fb percent-decoded every path escape, so a resume it bound for
-    /// .../JR-1001/Engineer%2DII sits under .../job/Engineer-II, which neither the current posting key nor main's
-    /// extension key (it keeps %2D) reads. The old spelling is read as a fallback, so the job still finds it.
+    /// PR #383 review: percent-escape-only differences (where no Workday requisition ID segment or query
+    /// parameter was stripped) are unambiguous and continue to match automatically, whereas stripped-ID
+    /// `oldSwiftPostingKey` bindings are ambiguous and surfaced only via `ambiguousLegacyMatches`.
     func testMatchReadsKeysTheOldSwiftNormalizerWrote() throws {
         let store = BankStore(directory: try tempDir(self))
         let w = "https://acme.wd5.myworkdayjobs.com"
-        _ = try put("\(w)/careers/job/Engineer-II", pdf(), name: "Resume_Workday.pdf", store)
+        _ = try put("\(w)/careers/job/Engineer-II", pdf(), name: "Resume_Ambiguous.pdf", store)
+        _ = try put("\(w)/careers/job/Engineer%2DII_JR1001", pdf(fill: 0x42), name: "Resume_EscapeOnly.pdf", store)
         _ = try put("https://jobs.example.com/a-b", pdf(fill: 0x43), name: "Resume_Board.pdf", store)
         let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes"))
         let listed = try resumes.catalog()
-        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer%2DII"], listed: listed)?.name, "Resume_Workday.pdf")
-        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/en-US/careers/job/Austin-TX/JR-1001/Engineer%2dII/apply"], listed: listed)?.name, "Resume_Workday.pdf")
+
+        // Stripped requisition ID (JR-1001) is ambiguous: never auto-matched, surfaced as opt-in candidate.
+        XCTAssertNil(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer%2DII"], listed: listed))
+        XCTAssertNil(ResumeStore.match(urls: ["\(w)/en-US/careers/job/Austin-TX/JR-1001/Engineer%2dII/apply"], listed: listed))
+        XCTAssertEqual(ResumeStore.ambiguousLegacyMatches(urls: ["\(w)/careers/job/JR-1001/Engineer%2DII"], listed: listed).map(\.name), ["Resume_Ambiguous.pdf"])
+
+        // Unambiguous percent-escape-only keys (ID in slug, or non-Workday board) still auto-match.
+        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/en-US/careers/job/Austin-TX/Engineer%2DII_JR1001/apply"], listed: listed)?.name, "Resume_EscapeOnly.pdf")
         XCTAssertEqual(ResumeStore.match(urls: ["https://jobs.example.com/a%2Db"], listed: listed)?.name, "Resume_Board.pdf")
         XCTAssertNil(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer%2DIII"], listed: listed))
         XCTAssertNil(ResumeStore.match(urls: ["https://jobs.example.com/a%2Dc"], listed: listed))
+
         // A binding under the current key still comes first.
         _ = try put("\(w)/careers/job/JR-1001/Engineer-II", pdf(fill: 0x44), name: "Resume_New.pdf", store)
         XCTAssertEqual(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer%2DII"], listed: try resumes.catalog())?.name, "Resume_New.pdf")

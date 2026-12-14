@@ -11,10 +11,10 @@ import { intentOf } from "./intents";
 import { boardTotalText, exportJobsAsCSV, exportJobsAsJSON, scrubPageUrl, type ScrapedJob, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { type IngestSource, sendable } from "./ingest";
 import { sendScrape } from "./crawler";
-import { type CrawlSendStatus, isCrawlSendOk } from "./crawlrun";
+import { type CrawlSendStatus, isCrawlSendOk, sendCrawlUrlChunks } from "./crawlrun";
 import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
-import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
+import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin-host";
 import { scoreWord } from "./jobrow";
 import type { PortalInfo } from "./portal";
 import type { FormAuditReport } from "./formaudit";
@@ -1988,19 +1988,31 @@ function initScraper(): void {
       try {
         const again = ($("#scraper-save-search") as HTMLInputElement | null)?.checked ?? false;
         if (isLinkedInHost(scrapedHost || host) && jobs.some(j => !j.description)) {
-          if (out) out.textContent = `Reading full JDs for ${jobs.length} LinkedIn job${jobs.length === 1 ? "" : "s"}… (keeps running even if popup closes)`;
+          // TO_CONTENT.crawlToVani caps each message at 200 URLs (messages.ts), so saves above 200 jobs
+          // run in sequential 200-URL chunks driven by the popup. UX tradeoff: closing the popup during a
+          // multi-chunk save stops remaining chunks after the active 200-URL batch completes.
           syncCrawlButtons(true);
           try {
-            const reply = await sendToTopFrame<{ ok?: boolean; sendStatus?: CrawlSendStatus; sentCount?: number; text?: string; error?: string; jobs?: IngestSource[] }>({
-              type: "crawlToVani",
-              saveSearch: again,
-              mode: "page",
-              urls: jobs.map(j => j.url),
-            });
+            const reply = await sendCrawlUrlChunks(
+              jobs.map(j => j.url),
+              again,
+              msg => sendToTopFrame<{ ok?: boolean; sendStatus?: CrawlSendStatus; sentCount?: number; text?: string; error?: string; jobs?: IngestSource[] }>(msg),
+              {
+                shouldContinue: () => gen === scrapeGen,
+                onChunk: ({ totalChunks, from, to, totalUrls }) => {
+                  if (!out || gen !== scrapeGen) return;
+                  out.textContent = totalChunks > 1
+                    ? `Reading full JDs for ${from}-${to} of ${totalUrls} LinkedIn jobs... keep this popup open until it finishes.`
+                    : `Reading full JDs for ${totalUrls} LinkedIn job${totalUrls === 1 ? "" : "s"}... (keeps running even if popup closes)`;
+                },
+                onJobs: chunkJobs => {
+                  if (gen === scrapeGen) mergeScrapedDescriptions(scrapedJobs, chunkJobs);
+                },
+              },
+            );
             if (gen !== scrapeGen) return;
             const ok = isCrawlSendOk(reply);
             const text = reply?.text ?? reply?.error ?? "This page did not answer. Reload it, then try again.";
-            if (Array.isArray(reply?.jobs)) mergeScrapedDescriptions(scrapedJobs, reply.jobs);
             if (out) out.textContent = text;
             status(ok ? `Vani: ${text}` : text, ok ? "ok" : "error");
           } finally {
@@ -2222,6 +2234,7 @@ async function rescanTab(notify = false): Promise<void> {
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),
       pick: $("#resume-pick") as HTMLButtonElement, view: $("#resume-view") as HTMLButtonElement, remove: $("#resume-remove") as HTMLButtonElement,
+      useLegacy: ($("#resume-use-legacy") as HTMLButtonElement | null) ?? undefined,
     }, bg, async () => {
       const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { url: t?.url, tabId: t?.id };

@@ -260,6 +260,76 @@ describe("jobRow fallback and tab job context cache", () => {
       sessionApi.set = origSet;
     }
   });
+
+  test("jobKey resolves via ctx.tabURL for a cross-origin ATS iframe (unscored tracked job) and caches tabJobContext", async () => {
+    nativeReply = m => (m.op === "jobFind" && m.url === PARENT ? TRACKED : { found: false });
+    const iframeSender = { tab: { id: 7, url: PARENT }, frameId: 4, url: IFRAME, origin: "https://embed.ats.example" };
+    const r = await ask({ type: "jobKey", url: IFRAME }, iframeSender);
+    expect(r).toEqual({ key: "gh:acme:42" });
+    expect(jobFinds().map(m => m.url)).toEqual([IFRAME, PARENT]);
+
+    // Subsequent jobRow on the same tab/iframe reuses cached jobFind reply with zero extra native lookups.
+    const row = await ask({ type: "jobRow", url: IFRAME }, iframeSender) as { repeatApply?: { count: number }; formNote?: string };
+    expect(row.repeatApply?.count).toBe(2);
+    expect(row.formNote).toBe("Requires US citizenship.");
+    expect(jobFinds().length).toBe(2);
+  });
+
+  test("jobKey resolves via cross-origin frameRegistry and multi-step /apply tabJobContext for both scored and unscored jobs", async () => {
+    const TAB_URL = "https://portal.example/start";
+    const FRAME_HIT = "https://embed.ats.example/job/77";
+    const SCORED_TRACKED = {
+      ...TRACKED,
+      url: FRAME_HIT,
+      job: {
+        ...TRACKED.job,
+        key: "ashby:acme:77",
+        row: {
+          v: 1,
+          key: "ashby:acme:77",
+          title: "Staff Engineer",
+          company: "Acme",
+          status: "digested",
+          status_label: "Digested",
+          relevance: 92,
+          priority: 88,
+          similar: 0,
+        },
+      },
+    };
+    await ask({ type: "frameReady" }, { tab: { id: 8, url: TAB_URL }, frameId: 2, url: FRAME_HIT, origin: "https://embed.ats.example" });
+    nativeReply = m => (m.op === "jobFind" && m.url === FRAME_HIT ? SCORED_TRACKED : { found: false });
+
+    const topSender = { tab: { id: 8, url: TAB_URL }, frameId: 0, url: TAB_URL, origin: "https://portal.example" };
+    expect(await ask({ type: "jobKey", url: TAB_URL }, topSender)).toEqual({ key: "ashby:acme:77" });
+
+    // Multi-step /apply continuation on an unscored tracked posting uses tabJobContext for jobKey.
+    nativeReply = m => (m.op === "jobFind" && m.url === PARENT ? TRACKED : { found: false });
+    const step1 = { tab: { id: 7, url: PARENT }, frameId: 0, url: PARENT, origin: "https://careers.acme.com" };
+    expect(await ask({ type: "jobKey", url: PARENT }, step1)).toEqual({ key: "gh:acme:42" });
+
+    const STEP2 = "https://careers.acme.com/apply/questions";
+    const step2 = { tab: { id: 7, url: STEP2 }, frameId: 0, url: STEP2, origin: "https://careers.acme.com" };
+    expect(await ask({ type: "jobKey", url: STEP2 }, step2)).toEqual({ key: "gh:acme:42" });
+
+    // Navigating to an unrelated origin must not leak the tracked posting key.
+    const OTHER = "https://other.example/apply";
+    const otherSender = { tab: { id: 7, url: OTHER }, frameId: 0, url: OTHER, origin: "https://other.example" };
+    expect(await ask({ type: "jobKey", url: OTHER }, otherSender)).toEqual({ key: null });
+  });
+
+  test("jobKey refuses spoofed cross-origin url and never guesses when primaryUrl is ambiguous", async () => {
+    const sender = { tab: { id: 7, url: PARENT }, frameId: 0, url: PARENT, origin: "https://careers.acme.com" };
+    const spoofed = await ask({ type: "jobKey", url: "https://evil.example/jobs/1" }, sender) as { code?: string };
+    expect(spoofed.code).toBe("bad_request");
+    expect(jobFinds().length).toBe(0);
+
+    // Seed tabJobContext on tab 7, then return ambiguous for an embedded frame URL: must not fall back.
+    nativeReply = m => (m.op === "jobFind" && m.url === PARENT ? TRACKED : { found: false, matches: 2, ambiguous: true });
+    expect(await ask({ type: "jobKey", url: PARENT }, sender)).toEqual({ key: "gh:acme:42" });
+    const iframeSender = { tab: { id: 7, url: PARENT }, frameId: 4, url: IFRAME, origin: "https://embed.ats.example" };
+    expect(await ask({ type: "jobKey", url: IFRAME }, iframeSender)).toEqual({ key: null, ambiguous: true });
+  });
 });
 
 describe("redirect-aware submit tracking", () => {

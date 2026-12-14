@@ -3,8 +3,10 @@
 // content script, where the board's own API is same-origin, and keeps going if the popup closes.
 
 import { type CrawlProgress, type CrawlReport, type Http, type PageDeps, type PageScrape, crawlListing, describeCrawl, describeSend, readBody, sendCrawl } from "./crawler";
+import type { IngestSource } from "./ingest";
 import type { UserTargetProfile } from "./relevance";
 import { unreadSite, unreadSiteText } from "./jobsites";
+import { MAX_CRAWL_URLS } from "./messages";
 import { scrapePageJobs, scrubPageUrl, workdayCompany } from "./scraper";
 
 const MAX_PAGE_TITLE_BYTES = 300;
@@ -38,11 +40,71 @@ export interface CrawlRunOutcome {
   report: CrawlReport;
 }
 
+// One constant with messages.ts' validator: a chunk the sender builds is exactly what the receiver accepts.
+export { MAX_CRAWL_URLS };
+
+export interface CrawlChunkReply {
+  ok?: boolean;
+  sendStatus?: CrawlSendStatus;
+  sentCount?: number;
+  text?: string;
+  error?: string;
+  jobs?: IngestSource[];
+}
+
 /** True only when a crawl reply represents a full send success; tolerates legacy `{ ok }` payloads without `sendStatus`. */
 export function isCrawlSendOk(reply: { ok?: boolean; sendStatus?: CrawlSendStatus } | null | undefined): boolean {
   if (!reply) return false;
   if (reply.sendStatus !== undefined) return reply.ok === true && reply.sendStatus === "sent";
   return reply.ok === true;
+}
+
+/**
+ * Send `urls` as sequential `crawlToVani` chunks capped at `MAX_CRAWL_URLS` (200) per message,
+ * aggregating sent counts and forwarding returned jobs from every chunk.
+ */
+export async function sendCrawlUrlChunks(
+  urls: readonly string[],
+  saveSearch: boolean,
+  sendChunk: (msg: { type: "crawlToVani"; saveSearch: boolean; mode: "page"; urls: string[] }) => Promise<CrawlChunkReply | null | undefined>,
+  opts?: {
+    chunkSize?: number;
+    onChunk?: (info: { index: number; totalChunks: number; from: number; to: number; totalUrls: number }) => void;
+    onJobs?: (jobs: readonly IngestSource[]) => void;
+    shouldContinue?: () => boolean;
+  },
+): Promise<CrawlChunkReply> {
+  if (urls.length === 0) return { ok: false, sendStatus: "skipped", sentCount: 0, text: "Nothing to send.", jobs: [] };
+  const size = Math.max(1, Math.min(MAX_CRAWL_URLS, Math.floor(opts?.chunkSize ?? MAX_CRAWL_URLS)));
+  const totalChunks = Math.ceil(urls.length / size);
+  const allJobs: IngestSource[] = [];
+  let totalSent = 0;
+  const noun = (n: number) => `${n} job${n === 1 ? "" : "s"}`;
+  const stop = (): CrawlChunkReply => ({ ok: false, sendStatus: totalSent > 0 ? "partial" : "skipped", sentCount: totalSent, text: "Cancelled.", jobs: allJobs });
+
+  for (let i = 0; i < totalChunks; i++) {
+    if (opts?.shouldContinue && !opts.shouldContinue()) return stop();
+    const start = i * size;
+    const chunk = urls.slice(start, start + size);
+    opts?.onChunk?.({ index: i, totalChunks, from: start + 1, to: start + chunk.length, totalUrls: urls.length });
+    const reply = await sendChunk({ type: "crawlToVani", saveSearch: saveSearch && i === 0, mode: "page", urls: chunk });
+    if (opts?.shouldContinue && !opts.shouldContinue()) return stop();
+    if (Array.isArray(reply?.jobs) && reply.jobs.length > 0) {
+      allJobs.push(...reply.jobs);
+      opts?.onJobs?.(reply.jobs);
+    }
+    const n = reply?.sentCount;
+    if (typeof n === "number" && Number.isFinite(n) && n > 0) totalSent += Math.trunc(n);
+    if (!isCrawlSendOk(reply)) {
+      const err = reply?.text ?? reply?.error ?? "This page did not answer. Reload it, then try again.";
+      const text = totalChunks > 1 && totalSent > 0 ? `Sent ${noun(totalSent)} before batch ${i + 1}/${totalChunks} failed: ${err}` : err;
+      return { ok: false, sendStatus: totalSent > 0 ? "partial" : (reply?.sendStatus ?? "failed"), sentCount: totalSent, text, jobs: allJobs };
+    }
+    if (totalChunks === 1) {
+      return { ok: true, sendStatus: reply?.sendStatus ?? "sent", sentCount: totalSent, text: reply?.text ?? `Sent ${noun(totalSent)}.`, jobs: allJobs };
+    }
+  }
+  return { ok: true, sendStatus: "sent", sentCount: totalSent, text: `Sent ${noun(totalSent)} across ${totalChunks} batches.`, jobs: allJobs };
 }
 
 /** Progress in words. */
@@ -121,6 +183,7 @@ export async function runCrawlToVani(
     signal,
     profile: deps.profile,
     company: company || undefined,
+    ...(deps.parseHtml ? { parseHtml: deps.parseHtml } : {}),
     ...(opts?.maxPages !== undefined ? { maxPages: opts.maxPages } : {}),
     ...(opts?.onlyUrls ? { onlyUrls: new Set(opts.onlyUrls) } : {}),
     onProgress: p => onStatus(progressText(p)),

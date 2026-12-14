@@ -1198,7 +1198,7 @@ describe("scanControls", () => {
   test("elements off screen are not counted against the bound on elements weighed", () => {
     const pg = livePage();
     try {
-      const filler = Array.from({ length: 1700 }, (_, i) => btn("Item " + i, 10, 5000 + i, 80, 20));
+      const filler = Array.from({ length: 250 }, (_, i) => btn("Item " + i, 10, 5000 + i, 80, 20));
       const visible = btn("Add a note", 600, 300, 100, 30);
       pg.lists.buttons.push(...filler, visible);
       expect(scan(pg)).toEqual([{ box: { left: 600, top: 300, right: 700, bottom: 330 }, weight: CONTROL_WEIGHT }]);

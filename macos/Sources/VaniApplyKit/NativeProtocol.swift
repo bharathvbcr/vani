@@ -85,21 +85,88 @@ import Foundation
 public enum NativeProtocol {
     public static let version = 1
 
+    /// A prepared Preview open: file lookup and temp-copy creation have already completed on the
+    /// store lane, leaving only the external Preview launch and reply construction.
+    public struct PreparedOpen: Sendable {
+        public let url: URL
+        public let name: String
+        public let bytes: Int
+        public let failureMessage: String
+
+        public init(url: URL, name: String, bytes: Int, failureMessage: String) {
+            self.url = url
+            self.name = name
+            self.bytes = bytes
+            self.failureMessage = failureMessage
+        }
+
+        public var successReply: [String: Any] {
+            ["ok": true, "name": name, "bytes": bytes]
+        }
+
+        public var failureReply: [String: Any] {
+            ["error": failureMessage, "code": "io"]
+        }
+
+        public func reply(opened: Bool) -> [String: Any] {
+            opened ? successReply : failureReply
+        }
+    }
+
+    /// Outcome of preparing a request when Preview launches may run asynchronously off `.store`.
+    public enum HandleOutcome {
+        /// Request completed synchronously; send this reply immediately.
+        case reply([String: Any])
+        /// Store lookup and temp-copy creation succeeded; launch Preview asynchronously for `url`.
+        case deferredOpen(PreparedOpen)
+    }
+
     public static func handle(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner? = nil,
                               agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                               openResume: (@Sendable (URL) -> Bool)? = nil,
                               similar: SimilarBackend? = nil,
                               contacts: ContactsRunning? = nil) -> [String: Any] {
+        switch prepare(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
+                       canOpenResume: openResume != nil, similar: similar, contacts: contacts) {
+        case .reply(let reply):
+            return reply
+        case .deferredOpen(let prepared):
+            guard let openResume else { return prepared.failureReply }
+            return prepared.reply(opened: openResume(prepared.url))
+        }
+    }
+
+    /// Like `handle`, but separates file lookup and temp-copy creation from Preview launch for
+    /// `resumeOpen`, `resumeOpenData`, and `coverOpen`. Callers such as Safari run `prepare` on the
+    /// `.store` lane to preserve ordering with `resumePut`/`resumeDelete`, then launch Preview
+    /// asynchronously without blocking `.store`.
+    public static func prepare(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner? = nil,
+                               agent: AgentClient? = nil, jobs: JobsBackend? = nil,
+                               canOpenResume: Bool = false,
+                               similar: SimilarBackend? = nil,
+                               contacts: ContactsRunning? = nil) -> HandleOutcome {
+        if let req = request as? [String: Any], let op = req["op"] as? String {
+            switch op {
+            case "coverOpen":
+                return prepareCoverOpen(req, store: store, canOpenResume: canOpenResume)
+            case "resumeOpen":
+                return prepareResumeOpen(req, store: store, canOpenResume: canOpenResume)
+            case "resumeOpenData":
+                return prepareResumeOpenData(req, canOpenResume: canOpenResume)
+            default:
+                break
+            }
+        }
         do {
-            return try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                                openResume: openResume, similar: similar, contacts: contacts)
+            return .reply(try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
+                                       similar: similar, contacts: contacts))
         } catch {
-            return ["error": String(describing: error)]
+            return .reply(["error": String(describing: error)])
         }
     }
 
     private static func dispatch(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner?,
-                                 agent: AgentClient?, jobs: JobsBackend?, openResume: (@Sendable (URL) -> Bool)?,
+                                 agent: AgentClient?, jobs: JobsBackend?,
                                  similar: SimilarBackend?, contacts: ContactsRunning?) throws -> [String: Any] {
         guard let req = request as? [String: Any], let op = req["op"] as? String else {
             throw BankError("request is not an object with an op")
@@ -253,12 +320,10 @@ public enum NativeProtocol {
             // texts, and not a count per request, which would churn the activity log on every Fill.
             guard let backend = similar ?? (agent as? SimilarBackend) else { return SimilarOp.unavailable("unsupported") }
             return backend.similar(request)
-        case "coverGet", "coverInfo", "coverOpen":
-            return coverOp(op, req, store: store, openResume: openResume)
-        case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeOpen", "resumeRecent", "resumeUseRecent":
-            return resumeOp(op, req, store: store, source: source, openResume: openResume)
-        case "resumeOpenData":
-            return resumeOpenData(req, openResume: openResume)
+        case "coverGet", "coverInfo":
+            return coverOp(op, req, store: store)
+        case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeRecent", "resumeUseRecent":
+            return resumeOp(op, req, store: store, source: source)
         case "contacts":
             guard let body = req["request"] as? [String: Any], let op = body["op"] as? String, !op.isEmpty else {
                 return ["error": "contacts needs a request", "code": "E_BAD_REQUEST"]
@@ -349,7 +414,7 @@ public enum NativeProtocol {
         return n
     }
 
-    private static func coverOp(_ op: String, _ req: [String: Any], store: BankStore, openResume: (@Sendable (URL) -> Bool)?) -> [String: Any] {
+    private static func coverOp(_ op: String, _ req: [String: Any], store: BankStore) -> [String: Any] {
         let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
         guard let key = JobLinks.checkedURL(req["key"]) else {
             return ["error": "\(op) needs the job page's http(s) key", "code": "bad_request"]
@@ -363,16 +428,9 @@ public enum NativeProtocol {
                                           "pickedAt": got.entry.pickedAt, "body": got.body]
                 if let pdf = got.pdf { out["pdf"] = pdf.base64EncodedString(); out["bytes"] = pdf.count }
                 return out
-            case "coverInfo":
+            default: // coverInfo
                 guard let e = try letters.info(key: key) else { return ["found": false] }
                 return ["found": true, "name": e.name, "bytes": e.bytes, "textBytes": e.textBytes, "pickedAt": e.pickedAt]
-            default:
-                guard let openResume else { return ["error": "opening a cover letter is not available here", "code": "unsupported"] }
-                guard let got = try letters.get(key: key) else { return ["found": false] }
-                guard let pdf = got.pdf else { return ["error": "this letter has no PDF", "code": "render"] }
-                let url = try ResumeStore.previewCopy(name: got.entry.name, data: pdf)
-                guard openResume(url) else { return ["error": "Preview did not open the cover letter", "code": "io"] }
-                return ["ok": true, "name": got.entry.name, "bytes": pdf.count]
             }
         } catch let f as CoverStore.Failure {
             return ["error": f.message, "code": f.code]
@@ -381,11 +439,35 @@ public enum NativeProtocol {
         }
     }
 
+    private static func prepareCoverOpen(_ req: [String: Any], store: BankStore, canOpenResume: Bool) -> HandleOutcome {
+        let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
+        guard let key = JobLinks.checkedURL(req["key"]) else {
+            return .reply(["error": "coverOpen needs the job page's http(s) key", "code": "bad_request"])
+        }
+        guard canOpenResume else {
+            return .reply(["error": "opening a cover letter is not available here", "code": "unsupported"])
+        }
+        do {
+            guard let got = try letters.get(key: key) else { return .reply(["found": false]) }
+            guard let pdf = got.pdf else { return .reply(["error": "this letter has no PDF", "code": "render"]) }
+            let url = try ResumeStore.previewCopy(name: got.entry.name, data: pdf)
+            return .deferredOpen(PreparedOpen(
+                url: url,
+                name: got.entry.name,
+                bytes: pdf.count,
+                failureMessage: "Preview did not open the cover letter"
+            ))
+        } catch let f as CoverStore.Failure {
+            return .reply(["error": f.message, "code": f.code])
+        } catch {
+            return .reply(["error": String(describing: error), "code": "io"])
+        }
+    }
+
     /// base64 of ResumeStore.maxBytes plus padding slack: a longer string is refused before it is decoded.
     private static let maxResumeBase64 = (ResumeStore.maxBytes + 2) / 3 * 4 + 8
 
-    private static func resumeOp(_ op: String, _ req: [String: Any], store: BankStore, source: Source,
-                                 openResume: (@Sendable (URL) -> Bool)?) -> [String: Any] {
+    private static func resumeOp(_ op: String, _ req: [String: Any], store: BankStore, source: Source) -> [String: Any] {
         let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
         if op == "resumeRecent" {
             // Names the newest binding and nothing else: not its key (another job's address), not its bytes or hash.
@@ -440,15 +522,6 @@ public enum NativeProtocol {
                 var out = described(entry)
                 out["pdf"] = data.base64EncodedString()
                 return out
-            case "resumeOpen":
-                // No opener: refuse before a copy is written. A read is not logged, and the reply has no PDF.
-                guard let openResume else {
-                    return ["error": "opening a resume is not available here", "code": "unsupported"]
-                }
-                guard let (e, data) = try resumes.get(key: key) else { return ["found": false] }
-                let url = try ResumeStore.previewCopy(name: e.name, data: data)
-                guard openResume(url) else { return ["error": "Preview did not open the resume", "code": "io"] }
-                return ["ok": true, "name": e.name, "bytes": e.bytes]
             default: // resumeDelete
                 let removed = try resumes.delete(key: key)
                 if removed { try? store.log(ActivityEntry(source: source, event: .resume, counts: ["removed": 1])) }
@@ -461,36 +534,66 @@ public enum NativeProtocol {
         }
     }
 
-    /// Open a PDF the page already holds (a resume just built or chosen). It is checked again
-    /// and not stored. The reply names the file and its size; it does not echo the PDF.
-    private static func resumeOpenData(_ req: [String: Any], openResume: (@Sendable (URL) -> Bool)?) -> [String: Any] {
-        guard let openResume else {
-            return ["error": "opening a resume is not available here", "code": "unsupported"]
+    /// Look up the bound resume and write its temporary Preview copy without launching Preview yet.
+    private static func prepareResumeOpen(_ req: [String: Any], store: BankStore, canOpenResume: Bool) -> HandleOutcome {
+        let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+        guard let key = JobLinks.checkedURL(req["key"]) else {
+            return .reply(["error": "resumeOpen needs the job page's http(s) key", "code": "bad_request"])
+        }
+        // No opener: refuse before a copy is written. A read is not logged, and the reply has no PDF.
+        guard canOpenResume else {
+            return .reply(["error": "opening a resume is not available here", "code": "unsupported"])
+        }
+        do {
+            guard let (e, data) = try resumes.get(key: key) else { return .reply(["found": false]) }
+            let url = try ResumeStore.previewCopy(name: e.name, data: data)
+            return .deferredOpen(PreparedOpen(
+                url: url,
+                name: e.name,
+                bytes: e.bytes,
+                failureMessage: "Preview did not open the resume"
+            ))
+        } catch let f as ResumeStore.Failure {
+            return .reply(["error": f.message, "code": f.code])
+        } catch {
+            return .reply(["error": String(describing: error), "code": "io"])
+        }
+    }
+
+    /// Validate a PDF the page already holds and write its temporary Preview copy without launching Preview yet.
+    /// It is not stored, and the reply names the file and its size without echoing the PDF.
+    private static func prepareResumeOpenData(_ req: [String: Any], canOpenResume: Bool) -> HandleOutcome {
+        guard canOpenResume else {
+            return .reply(["error": "opening a resume is not available here", "code": "unsupported"])
         }
         guard let name = ResumeStore.checkedName(req["name"]) else {
-            return ["error": "resumeOpenData needs a file name ending in .pdf, at most \(ResumeStore.maxNameChars) characters", "code": "bad_request"]
+            return .reply(["error": "resumeOpenData needs a file name ending in .pdf, at most \(ResumeStore.maxNameChars) characters", "code": "bad_request"])
         }
-        guard let b64 = req["pdf"] as? String else { return ["error": "resumeOpenData needs the PDF", "code": "bad_request"] }
+        guard let b64 = req["pdf"] as? String else { return .reply(["error": "resumeOpenData needs the PDF", "code": "bad_request"]) }
         if b64.utf8.count > maxResumeBase64 {
-            return ["error": "the resume is over \(ResumeStore.maxBytes / 1024) KB", "code": "too_large"]
+            return .reply(["error": "the resume is over \(ResumeStore.maxBytes / 1024) KB", "code": "too_large"])
         }
         guard let data = Data(base64Encoded: b64), !data.isEmpty else {
-            return ["error": "the resume is not a PDF", "code": "bad_request"]
+            return .reply(["error": "the resume is not a PDF", "code": "bad_request"])
         }
         if data.count > ResumeStore.maxBytes {
-            return ["error": "the resume is over \(ResumeStore.maxBytes / 1024) KB", "code": "too_large"]
+            return .reply(["error": "the resume is over \(ResumeStore.maxBytes / 1024) KB", "code": "too_large"])
         }
         guard ResumeStore.isPDF(data) else {
-            return ["error": "the resume is not a PDF", "code": "bad_request"]
+            return .reply(["error": "the resume is not a PDF", "code": "bad_request"])
         }
         do {
             let url = try ResumeStore.previewCopy(name: name, data: data)
-            guard openResume(url) else { return ["error": "Preview did not open the resume", "code": "io"] }
-            return ["ok": true, "name": name, "bytes": data.count]
+            return .deferredOpen(PreparedOpen(
+                url: url,
+                name: name,
+                bytes: data.count,
+                failureMessage: "Preview did not open the resume"
+            ))
         } catch let f as ResumeStore.Failure {
-            return ["error": f.message, "code": f.code]
+            return .reply(["error": f.message, "code": f.code])
         } catch {
-            return ["error": String(describing: error), "code": "io"]
+            return .reply(["error": String(describing: error), "code": "io"])
         }
     }
 

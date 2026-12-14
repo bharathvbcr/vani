@@ -423,6 +423,7 @@ export function detectDealbreakers(text: string, profile: UserTargetProfile): st
 
 // Titles whose role noun is not engineering work, whatever engineering words surround it.
 // ("product" alone is weaker: "Software Engineer, Product" is an engineer, so it is judged last.)
+const TITLE_STOP_WORD = /^(?:a|an|the|of|in|at|to|for|and|or|on|by|as|with|from)$/;
 const NON_ENGINEERING_ROLE = /\b(manager|recruiter|recruiting|director|sales|marketing|account|designer)\b/;
 
 /** Evaluate real-time relevance of a job posting or scraped card. */
@@ -447,7 +448,8 @@ export function evaluateRelevance(
 
   const jobWords = titleWords(titleLower);
   const matchesTarget = (target: string): boolean => {
-    const targetWords = [...titleWords(target)].filter(w => w.length > 2);
+    // A two-letter word is a word ("ml", "qa", "ui", "ai"); only a stop word ("of", "in") is dropped, so the target "ml engineer" no longer matches every engineer.
+    const targetWords = [...titleWords(target)].filter(w => w.length >= 2 && !TITLE_STOP_WORD.test(w));
     return targetWords.length > 0 && targetWords.every(w => jobWords.has(w));
   };
 
