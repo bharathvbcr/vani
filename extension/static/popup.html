@@ -1539,12 +1539,12 @@
 
       <div id="coverage" class="card" hidden>
         <h2 class="card-title">Detected questions</h2>
-        <p id="coverage-note">Fields on this page with no saved answer. Draft and Regenerate send the question and the posting only, never what you typed. Dashed amber outline means review it before you submit. Vani never submits for you.</p>
+        <p id="coverage-note">Fields on this page with no saved answer. Draft and Regenerate send the question and the posting only, never what you typed. Dashed amber outline means review it before you submit. Fill does not submit; Vani submits a page only when you enable "Allow submit on this page" and click "Submit this page".</p>
         <ul id="unknown" class="item-list"></ul>
       </div>
 
       <p class="security-note">
-        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-lock"/></svg>Vani never submits for you. Solid green outline = match, dashed amber outline = review.
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-lock"/></svg>Submits only if you enable "Allow submit on this page" and click "Submit this page". Solid green outline = match, dashed amber outline = review.
       </p>
     </section>
   </main>
@@ -1765,6 +1765,17 @@
       <div class="row">
         <button type="button" id="export">Export answers (JSON)</button>
         <button type="button" id="import-btn">Import answers (JSON)</button>
+      </div>
+    </div>
+
+    <div class="section-card">
+      <h2 class="section-card-title">Privacy & Legal</h2>
+      <div class="setting-row" style="border-bottom: none;">
+        <div class="setting-info">
+          <div class="setting-title">Privacy Policy</div>
+          <div class="setting-desc">Answers stay on your device (plaintext JSON in browser storage or App Group <code>bank.json</code>, protected by OS disk encryption). Optional AI features run only on demand. Disclosure version <code>2026-12-14.1</code>.</div>
+        </div>
+        <a id="privacy-policy-link" href="https://bharath.vbcr.dev/vani/privacy" target="_blank" rel="noopener noreferrer" class="sm" style="white-space: nowrap; text-decoration: none;">Privacy Policy ↗</a>
       </div>
     </div>
 

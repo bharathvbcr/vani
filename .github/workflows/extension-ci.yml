@@ -9,10 +9,28 @@ on:
     branches: [main]
     paths:
       - "extension/**"
+      - "docs/privacy-data-flows.json"
+      - "PRIVACY.md"
+      - "scripts/sync-privacy-manifest.mjs"
+      - "cmd/vani/autofillcmd.go"
+      - "internal/config/autofill.go"
+      - "internal/posting/posting.go"
+      - "macos/README.md"
+      - "macos/Support/Extension-Info.plist"
+      - "macos/Sources/VaniApply/SettingsView.swift"
       - ".github/workflows/extension-ci.yml"
   pull_request:
     paths:
       - "extension/**"
+      - "docs/privacy-data-flows.json"
+      - "PRIVACY.md"
+      - "scripts/sync-privacy-manifest.mjs"
+      - "cmd/vani/autofillcmd.go"
+      - "internal/config/autofill.go"
+      - "internal/posting/posting.go"
+      - "macos/README.md"
+      - "macos/Support/Extension-Info.plist"
+      - "macos/Sources/VaniApply/SettingsView.swift"
       - ".github/workflows/extension-ci.yml"
   workflow_dispatch:
 

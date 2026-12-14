@@ -148,7 +148,13 @@ run_specs() {
 
 run_bun() {
   local t0 log="$RUN_DIR/bun.log" ext="$ROOT/extension"; t0=$(now)
-  bun test --parallel --cwd "$ext" > "$log" 2>&1
+  bun test --cwd "$ext" test/privacy-drift.test.ts > "$log" 2>&1
+  local drift_rc=$?
+  if [ $drift_rc -ne 0 ]; then
+    finish bun "FAIL (privacy drift check failed; see bun.log)" 1 "$t0"
+    return
+  fi
+  bun test --parallel --cwd "$ext" >> "$log" 2>&1
   local rc=$?
   if [ $rc -ne 0 ]; then
     # Files that failed under N workers get one serial re-run: a failure there is real, one that vanishes is

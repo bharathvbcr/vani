@@ -1,0 +1,145 @@
+<!-- AUTO-GENERATED from docs/privacy-data-flows.json -->
+<!-- Do not edit manually. Run `node scripts/sync-privacy-manifest.mjs` to update. -->
+
+# Vani Privacy Policy
+
+> **Manifest version:** `2026-12-14.1`  
+> **Canonical hosted URL:** <https://bharath.vbcr.dev/vani/privacy>  
+> **License & source notices:** [docs/LEGAL.md](docs/LEGAL.md)
+
+## Summary
+
+Vani is a local-first job-listing reader and form-filling assistant across macOS (Vani Apply), a Go daemon (vanid), and a Chrome/Safari WebExtension. Saved answers, fill reports, and activity logs stay on your device; the browser extension itself makes no network requests and requires no account. Network traffic occurs only when you fetch job listings from configured ATS/job-board sources or invoke optional AI features (Anthropic drafting, OpenRouter Liquid decision triage, or AI form review via Claude Code, Antigravity, or Manvi). Vani does not submit forms automatically during Fill; a page is submitted only when you explicitly enable 'Allow submit on this page' and click 'Submit this page'.
+
+## Data Categories
+
+| Category | Description | Local Storage | External Sharing |
+| --- | --- | --- | --- |
+| **Job-Application Answers Bank** | Reusable answers to job-application questions (work history, education, work authorization, links, custom free-text drafts) plus per-site disable flags. | App Group bank.json (when Vani Apply Mac app is connected) or chrome.storage.local key vaniBank (browser-only installs) | Only when you explicitly press Review (personal contact/name/work-authorization values and secrets are withheld; self-ID is included only when opted in). |
+| **Voluntary Self-Identification Answers (Opt-In)** | Demographic questions (gender, race/ethnicity, veteran status, disability, sexual orientation). Off by default and masked in the UI. | Same local answers bank (bank.json or chrome.storage.local vaniBank), only when the user enables 'Voluntary Self-ID answers'. | Never sent to Draft or Suggest; included in AI Review only if the user explicitly enabled Voluntary Self-ID. |
+| **Diagnostic Fill Reports** | Field labels, widget kinds, match routes, score bands, and timings for fields Fill could not finish, plus learned-label rows on save. Never stores answer values, page values, or secret/self-ID labels. Contact details, emails, and 7+ digit runs are scrubbed best-effort. | App Group fill-reports.jsonl (and one rotated copy fill-reports.1.jsonl) | Never sent off-device. |
+| **Local Activity Log** | Event names, page hostnames, and field counts only. Never records question labels or answer values. | App Group activity.jsonl | Never sent off-device. |
+| **Job Postings, Marks, Motivation Notes & Resumes** | Fetched public job postings, user-entered saved/applied/hidden marks, motivation notes for 'Why this company?' drafts, and per-job resume PDFs. | Local Vani state directory (~/Library/Application Support/Vani/state) and config (~/Library/Application Support/Vani/config.json) | Job descriptions and motivation notes are sent only to the configured AI provider when you run triage, Draft, or Suggest. |
+
+## Local Storage Paths & Disk Protection
+
+| Surface | Path | Format & Protection | Retention |
+| --- | --- | --- | --- |
+| **Browser extension (browser-only installs)** | `chrome.storage.local (keys: vaniBank, vaniBankMerged)` | Plaintext JSON (no client-side encryption); protected at rest by OS disk encryption (e.g. FileVault) and isolated from other browser extensions. | Stored locally in the browser profile until cleared by the user or migrated to the Vani Apply Mac app (upon first successful native-host contact, answers merge into bank.json and are removed from chrome.storage.local). |
+| **Vani Apply macOS app & connected Chrome/Safari extensions** | `~/Library/Group Containers/HAUHVD8M37.dev.vbcr.vani/apply/bank.json` | Plaintext JSON in mode 0700 directory, file mode 0600; protected at rest by macOS FileVault. | Stored locally until edited, replaced via Import, or deleted by the user. |
+| **Vani Apply macOS app** | `~/Library/Group Containers/HAUHVD8M37.dev.vbcr.vani/apply/fill-reports.jsonl (and fill-reports.1.jsonl)` | Append-only JSONL, mode 0600, capped at 2 MiB with one rotated backup. | Bounded by 2 MiB rotation (max two files); delete both files at any time to clear. |
+| **Vani Apply macOS app** | `~/Library/Group Containers/HAUHVD8M37.dev.vbcr.vani/apply/activity.jsonl` | Append-only JSONL, mode 0600 (event names, hostnames, and counts only). | Stored locally until deleted by the user. |
+| **Go CLI / Daemon (vanid)** | `~/Library/Application Support/Vani/{config.json, state/}` | Local JSON/JSONL ledger, marks, and autofill outcome counts (<state>/autofill/outcomes.jsonl, capped at 4 MiB). | Stored locally until deleted by the user; outcomes.jsonl stops growing at 4 MiB. |
+
+## Opt-In Form Submission
+
+- **Default behavior:** Fill, Suggest, and Review never click a form's Submit button automatically.
+- **Opt-in mechanism:** Vani submits a page only when the user explicitly enables the 'Allow submit on this page' checkbox (#submit-arm) and clicks the 'Submit this page' button (#submit-page) in the extension popup.
+- **Safeguards:** The submit button remains disabled while '#submit-arm' is unchecked or while required fields are still missing. Submitting a page does not automatically mark the job as Applied.
+
+## Secret Exclusions & Personal Data Protection
+
+- Passwords and password-typed inputs are never captured, imported, saved, filled, or sent to any model.
+- Payment card numbers, CVV/CVC codes, expiry dates, bank account numbers, routing numbers, and IBANs are refused on every write path (capture, put, import, manual add).
+- Government IDs (Social Security Numbers, tax IDs, passport numbers, driver's license numbers) and dates of birth are refused on every write path.
+- Security questions, one-time passcodes (OTP/2FA), and CAPTCHAs are never stored or filled.
+- Personal data (name, contact details, work authorization) is withheld from AI Review prompts by shape and value scrubbing in both the extension and Go backend (see docs/RUNTIME.md for best-effort scrubber limits).
+- Voluntary self-identification questions (gender, race/ethnicity, veteran, disability, orientation) are off by default, masked in the UI, and never sent to Draft or Suggest.
+
+## External Network Traffic & Third-Party Destinations
+
+The browser extension itself makes no network requests and requires no account. Network traffic occurs only through the local `vani` CLI/daemon or user-initiated AI actions routed through the Vani Apply macOS app:
+
+| Feature / Flow | Category | When It Runs | Destination | Data Leaving Device | Retention |
+| --- | --- | --- | --- | --- | --- |
+| **Anthropic (vani draft & re-triage)** | Cloud AI | On demand (when you click Draft, Suggest essay drafting, or Re-triage) | api.anthropic.com (via anthropic-account / configured LLM key) | Question label, public job-posting text, and optional user-authored motivation notes. Never receives saved personal answers, secrets, or self-ID. | Governed by your Anthropic API account terms |
+| **OpenRouter (Liquid decision model)** | Cloud AI | When running vanid triage or browser Suggest question classification (when OpenRouter key is configured) | openrouter.ai (liquid/d1.3-ultra decision model) | Public job-posting text (for triage) or free-text question labels only (for Suggest). Never receives saved personal answers, secrets, or self-ID. | Governed by your OpenRouter account terms |
+| **Claude Code (AI form review provider: claude-code)** | Cloud AI Review | On demand (only when you press Review with provider 'claude-code') | Anthropic via local 'claude -p' CLI using your own Claude Code login | Page question labels, field options, non-personal current form values, and non-personal saved answers (secrets and personal name/contact/work-auth values withheld; self-ID only if enabled). Runs with tools, MCP, and session persistence disabled. | Governed by your Claude Code plan; --no-session-persistence is passed on every run |
+| **Antigravity (AI form review provider: antigravity)** | Cloud AI Review | On demand (only when you press Review with provider 'antigravity') | Antigravity backend via local 'agy --print' CLI using your Antigravity login, plus ungated Google web search (agy's built-in web search is not permission-gated and remains enabled, sending queries to Google as noted in docs/RUNTIME.md) | Page question labels, field options, non-personal current form values, and non-personal saved answers (secrets and personal name/contact/work-auth values withheld; self-ID only if enabled). Shell, file I/O, URL fetches, subagents, workflows, and MCP are denied via session settings, but built-in Google web search remains enabled. | Governed by your Antigravity plan; Vani deletes each local print-mode conversation immediately after the run via 'agy conversations clean --yes <id>' |
+| **Manvi (AI form review provider: manvi)** | Cloud AI Review | On demand (only when you press Review with provider 'manvi') | Your configured llm.provider / llm.model via Manvi (metered by your daily LLM cap) | Page question labels, field options, non-personal current form values, and non-personal saved answers (secrets and personal name/contact/work-auth values withheld; self-ID only if enabled). | Governed by your configured LLM provider terms |
+| **38 Built-in ATS & Job-Board Platforms** | Job Ingestion | When vanid runs scheduled or manual job-listing ingestion for boards you configure | Public career pages, ATS JSON APIs, and job-search APIs/MCP servers across the 38 built-in platforms listed below (plus optional user-configured XML feeds, career pages, and freehire.me board suggestions) | Read-only HTTP requests identifying as 'Vani/0.1 (+personal job-listing reader)' and search parameters (no user profile, resume, cookies, or account logins; Adzuna uses your own free API key when configured). | Stateless read-only HTTP fetches; governed by each board operator's server logs |
+
+## Supported ATS & Job-Board Platforms (38)
+
+When you configure boards for `vanid` ingestion, Vani sends read-only HTTP requests to public career pages, ATS APIs, or job-search endpoints across these built-in platforms:
+
+| Code | Platform | Endpoint / Host Pattern |
+| --- | --- | --- |
+| `gh` | Greenhouse | `boards-api.greenhouse.io / boards.greenhouse.io` |
+| `lv` | Lever | `api.lever.co / api.eu.lever.co` |
+| `ab` | Ashby | `api.ashbyhq.com / jobs.ashbyhq.com` |
+| `wd` | Workday | `*.myworkdayjobs.com / *.myworkdaysite.com` |
+| `az` | Amazon | `amazon.jobs` |
+| `gg` | Google | `google.com/about/careers` |
+| `ap` | Apple | `jobs.apple.com` |
+| `ef` | Eightfold | `*.eightfold.ai / employer PCSX career sites` |
+| `jb` | Jibe | `iCIMS Jibe career sites` |
+| `gm` | Gem | `api.gem.com/job_board/v0 / jobs.gem.com` |
+| `sr` | SmartRecruiters | `api.smartrecruiters.com / jobs.smartrecruiters.com` |
+| `ib` | IBM | `careers.ibm.com` |
+| `av` | Avature | `*.avature.net / employer Avature portals` |
+| `ds` | D. E. Shaw | `deshaw.com/careers` |
+| `at` | Atlassian | `atlassian.com/careers` |
+| `mt` | Meta | `www.metacareers.com` |
+| `jv` | Jobvite | `jobs.jobvite.com` |
+| `oc` | Oracle HCM | `Oracle Recruiting Cloud candidate-experience sites` |
+| `rp` | Rippling | `api.rippling.com` |
+| `wk` | Workable | `apply.workable.com` |
+| `rc` | Recruitee | `*.recruitee.com` |
+| `pp` | Pinpoint | `*.pinpointhq.com` |
+| `bh` | BambooHR | `*.bamboohr.com/careers` |
+| `ps` | Personio | `*.jobs.personio.com` |
+| `bz` | Breezy HR | `*.breezy.hr` |
+| `tm` | Teamtailor | `*.teamtailor.com` |
+| `hv` | HireHive | `*.hirehive.com` |
+| `hb` | HiBob | `*.careers.hibob.com` |
+| `mn` | Manatal | `api.manatal.com / www.careers-page.com` |
+| `jz` | JazzHR | `*.applytojob.com` |
+| `ic` | iCIMS | `*.icims.com` |
+| `tt` | TikTok | `lifeattiktok.com` |
+| `tb` | TalentBrew | `Radancy TalentBrew career sites` |
+| `hm` | Himalayas | `himalayas.app/jobs/api/search` |
+| `ro` | Remote OK | `remoteok.com/api` |
+| `zr` | ZipRecruiter | `api.ziprecruiter.com/mcp` |
+| `dc` | Dice | `mcp.dice.com/mcp` |
+| `ad` | Adzuna | `api.adzuna.com` |
+
+## Browser Extension Host Permissions (18)
+
+The Chrome and Safari WebExtension requests content-script access only for the following ATS host patterns (plus `activeTab` when you invoke it on another page):
+
+- `https://boards.greenhouse.io/*`
+- `https://job-boards.greenhouse.io/*`
+- `https://boards.eu.greenhouse.io/*`
+- `https://job-boards.eu.greenhouse.io/*`
+- `https://jobs.lever.co/*`
+- `https://jobs.eu.lever.co/*`
+- `https://jobs.ashbyhq.com/*`
+- `https://*.myworkdayjobs.com/*`
+- `https://*.myworkdaysite.com/*`
+- `https://jobs.smartrecruiters.com/*`
+- `https://apply.workable.com/*`
+- `https://*.icims.com/*`
+- `https://*.bamboohr.com/*`
+- `https://jobs.jobvite.com/*`
+- `https://*.successfactors.com/*`
+- `https://*.successfactors.eu/*`
+- `https://*.sapsf.com/*`
+- `https://*.sapsf.eu/*`
+
+## Retention Windows
+
+| Scope | Retention Window |
+| --- | --- |
+| **Local answer bank (vaniBank / bank.json)** | Retained on your device until you edit, delete, or clear extension/app data. |
+| **Diagnostic fill reports (fill-reports.jsonl)** | Capped at 2 MiB with one rotated file (fill-reports.1.jsonl); delete manually to clear immediately. |
+| **Autofill outcome telemetry (<state>/autofill/outcomes.jsonl)** | Counts and timings only (no labels or values); stops growing at 4 MiB. |
+| **Third-party AI providers (Anthropic, OpenRouter, Claude Code, Antigravity, Manvi)** | Governed by your own account/API plan with each provider. For Antigravity, Vani runs 'agy conversations clean --yes <id>' after every print-mode review to delete local conversation history. |
+| **ATS and job-board platforms** | Public listing fetches are read-only; when you submit an application, retention is governed by that employer or ATS. |
+
+## Contact & Takedown Requests
+
+- **Maintainer:** Bharath Chandra Vaddaram
+- **GitHub Issues:** <https://github.com/bharathvbcr/vani/issues>
+- **Email:** <mailto:bharath@vbcr.dev>
+- **Notes:** For privacy questions, source inclusion/exclusion requests, or data-handling inquiries, open an issue on GitHub or email the maintainer.

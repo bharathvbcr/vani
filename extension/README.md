@@ -5,8 +5,9 @@
 # Vani Apply (browser extension)
 
 Remembers your job-application answers and fills the next form. Apply once by hand. Each later
-form on any common ATS fills the questions it recognises and marks what to check. **It never
-submits.** You review and press Submit yourself (Vani plan §9).
+form on any common ATS fills the questions it recognises and marks what to check. **Fill does not
+submit automatically.** You review and press Submit yourself, or opt in per page by enabling
+"Allow submit on this page" and clicking "Submit this page" in the popup.
 
 ## Install (Chrome or another Chromium browser)
 
@@ -490,7 +491,7 @@ flowchart TD
         DRAFT_YELLOW --> FILL_YELLOW["Fill Draft + Yellow Outline\n(Review required)"]
         UNKNOWN --> NO_FILL["Unfilled Input\n(User types by hand)"]
 
-        FILL_GREEN & FILL_YELLOW & NO_FILL --> MANUAL_SUBMIT["User Reviews Form\n(Extension NEVER submits automatically)"]
+        FILL_GREEN & FILL_YELLOW & NO_FILL --> MANUAL_SUBMIT["User Reviews Form\n(Fill does not submit; opt-in via popup)"]
     end
 ```
 
@@ -598,8 +599,8 @@ flowchart LR
         PAGE["Job Board Web Page\n(Greenhouse, Lever, etc.)"]
         CS["Content Script\n(Read-only form extraction)"]
         POPUP["Extension Popup / Panel\n(User View/Edit/Export)"]
-        BG["Background Service Worker\n(Encryption & Sync Engine)"]
-        LOCAL_STORE[("chrome.storage.local\n(Browser-only installs)")]
+        BG["Background Service Worker\n(Storage & Native Sync Worker)"]
+        LOCAL_STORE[("chrome.storage.local\n(Plaintext JSON, browser-only)")]
     end
 
     subgraph NativeMac["Native macOS Layer"]
@@ -624,8 +625,10 @@ flowchart LR
 
 - **Storage:** when the Vani Apply Mac app is installed and connected (native messaging host
   `dev.vbcr.vani_apply`), it holds the answers in one local file shared by Chrome and Safari. The
-  popup says "Stored by the Vani Apply Mac app". Otherwise answers stay in `chrome.storage.local`
-  in this browser profile ("Stored in this browser only"). The first time the app answers, any
+  popup says "Stored by the Vani Apply Mac app". Otherwise answers stay as plaintext JSON
+  (`vaniBank`) in `chrome.storage.local` in this browser profile ("Stored in this browser only"),
+  without client-side encryption — protection at rest comes from your OS disk encryption (such as
+  FileVault). The first time the app answers, any
   answers still in the browser are merged into the app's bank (the newer answer per question
   wins) and then removed from the browser; if that fails or the browser copy is unreadable it is
   left in place. If the app answers with an error, the extension reports it rather than
@@ -682,7 +685,7 @@ flowchart LR
 - **Opt-in:** voluntary self-identification (gender, race/ethnicity, veteran, disability,
   orientation) is saved and filled only if you turn it on in the popup. It's shown masked in the
   list.
-- **Never touched:** file uploads other than the job's resume and cover letter (the Workday Resume/CV box is covered above), and the Submit button.
+- **Opt-in submission & untouched uploads:** file uploads other than the job's resume and cover letter (the Workday Resume/CV box is covered above) are never touched. Fill never clicks the Submit button; Vani submits a page only when you explicitly enable "Allow submit on this page" (`#submit-arm`) and click "Submit this page" (`#submit-page`) in the popup.
 - **Permissions:** `storage`, `activeTab`, `scripting` (to run on a non-ATS page when you ask) and
   `nativeMessaging` (to talk to the Vani Apply Mac app only), plus content-script access to the ATS
   hosts above. Only the background script and popup call the native host, never page content
