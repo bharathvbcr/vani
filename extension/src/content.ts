@@ -2815,7 +2815,6 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     // Observe only post-click mutation deltas on the clicked submit control's document and its ancestors
     // (plus SPA route transitions), bounded by CONFIRM_WAIT_MS so the background's submitPage wait outlasts it.
     const confirmed = await observer.wait();
-    const key = applicationKey(location.href);
     if (confirmed) {
       clearSubmitUnconfirmed();
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
@@ -2824,7 +2823,6 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
           type: "submitConfirm",
           url: location.href,
           ...(attemptId ? { attemptId } : {}),
-          ...(key ? { appKey: key } : {}),
         });
       } catch { /* ignore */ }
       if (window.top === window) void applied?.resume();
@@ -2834,7 +2832,6 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     void send({
       type: "submitUnconfirmed",
       ...(attemptId ? { attemptId } : {}),
-      ...(key ? { appKey: key } : {}),
     }).catch(() => undefined);
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } finally {

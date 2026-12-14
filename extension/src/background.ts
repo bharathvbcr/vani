@@ -525,8 +525,6 @@ const buildCheckConfirmMsg = (rec: SubmitRecord, expectedOrigin?: string): ToCon
   type: "checkConfirm",
   ...(rec.attemptId ? { attemptId: rec.attemptId } : {}),
   ...(expectedOrigin ? { expectedOrigin } : {}),
-  ...(rec.appKey ? { appKey: rec.appKey } : {}),
-  ...(rec.url ? { startUrl: rec.url } : {}),
 });
 
 const replyConfirmsAttempt = (r: CheckConfirmReply, id: string | undefined): boolean =>
@@ -640,7 +638,12 @@ async function runPostRedirectConfirm(tabId: number, rec: SubmitRecord): Promise
 
   if (confirmed) {
     const done = await submitTracker.confirm(tabId, { attemptId: rec.attemptId });
-    if (!done) return null;
+    if (!done) {
+      // This attempt's record is gone (expired, or confirmed by its own frame). The page shows confirmation for it,
+      // so report it sent rather than inviting a second submit; only a newer attempt's live record is left alone.
+      const live = await submitTracker.get(tabId);
+      return live !== null && live.attemptId !== rec.attemptId ? null : { sent: true };
+    }
     const tab = await namedTab(tabId);
     await notifyAppliedAfterConfirm(tabId, [done.url, done.tabURL, tab?.url]);
     return { sent: true };

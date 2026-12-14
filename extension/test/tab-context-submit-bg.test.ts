@@ -309,6 +309,60 @@ describe("redirect-aware submit tracking", () => {
     expect(pending.offer?.key).toBe("gh:acme:42");
   });
 
+  test("a post-redirect confirmation whose record expired during the check still reports sent, not an error", async () => {
+    tabsById = [{ id: 7, url: CONFIRM_URL }];
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") {
+        clock += SUBMIT_PENDING_TTL_MS + 1; // the record expires while the landed page is read
+        return { confirmed: true };
+      }
+      return undefined;
+    };
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_URL });
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+    expect(await submitPromise).toEqual({ sent: true });
+  });
+
+  test("a post-redirect confirmation for an expired attempt leaves a newer attempt pending", async () => {
+    tabsById = [{ id: 7, url: CONFIRM_URL }];
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+    let second: { ok?: boolean; attemptId?: string } | undefined;
+    tabReply = async (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") {
+        clock += SUBMIT_PENDING_TTL_MS + 1;
+        second = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok?: boolean; attemptId?: string };
+        return { confirmed: true };
+      }
+      return undefined;
+    };
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_URL });
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+    const res = await submitPromise as { sent: boolean };
+    expect(res.sent).toBe(false);
+    expect(second?.ok).toBe(true);
+    const again = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; code?: string };
+    expect(again).toMatchObject({ ok: false, code: "pending" });
+  });
+
   test("unconfirmed submit blocks duplicate clicks until cleared by edit, navigation, or TTL expiry", async () => {
     const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
     await ask({ type: "frameReady" }, frameSender);

@@ -452,8 +452,6 @@ export function notAnswered(r: FanOut<unknown>): string {
 export interface CheckConfirmMeta {
   attemptId?: string;
   expectedOrigin?: string;
-  appKey?: string;
-  startUrl?: string;
 }
 
 export interface CheckConfirmReply {

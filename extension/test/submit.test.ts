@@ -341,8 +341,8 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(await t.get(15)).toBeNull();
   });
 
-  test("submit and checkConfirm message schemas reject malformed attemptId, expectedOrigin, appKey, and startUrl", () => {
-    expect("msg" in checkToBackground({ type: "submitConfirm", attemptId: "abc-123_XYZ", appKey: "https://a.example/jobs/1" })).toBe(true);
+  test("submit and checkConfirm message schemas reject malformed attemptId and expectedOrigin", () => {
+    expect("msg" in checkToBackground({ type: "submitConfirm", attemptId: "abc-123_XYZ" })).toBe(true);
     expect("error" in checkToBackground({ type: "submitConfirm", attemptId: "" })).toBe(true);
     expect("error" in checkToBackground({ type: "submitConfirm", attemptId: "a".repeat(65) })).toBe(true);
     expect("error" in checkToBackground({ type: "submitConfirm", attemptId: "bad id!" })).toBe(true);
@@ -353,14 +353,10 @@ describe("createSubmitTracker review fixes (#195)", () => {
       type: "checkConfirm",
       attemptId: "tok-1",
       expectedOrigin: "https://boards.greenhouse.io",
-      appKey: "https://boards.greenhouse.io/acme/jobs/1",
-      startUrl: "https://boards.greenhouse.io/acme/jobs/1",
     })).toBe(true);
     expect("error" in checkToContent({ type: "checkConfirm", attemptId: "bad space" })).toBe(true);
     expect("error" in checkToContent({ type: "checkConfirm", expectedOrigin: "javascript:alert(1)" })).toBe(true);
     expect("error" in checkToContent({ type: "checkConfirm", expectedOrigin: "https://a.example/with-path" })).toBe(true);
-    expect("error" in checkToContent({ type: "checkConfirm", appKey: "x".repeat(2049) })).toBe(true);
-    expect("error" in checkToContent({ type: "checkConfirm", startUrl: "" })).toBe(true);
   });
 });
 
