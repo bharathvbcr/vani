@@ -53,7 +53,11 @@ const usageTemplate = `usage: vani <command> [flags]
 commands:
   version [--json]           print the product version ("dev" unless built by scripts/release.sh)
   init [--json]              write a default config (refuses to overwrite)
-  config check [--json]      validate the config
+  onboard [--json] [--ats CODE --token T --company C | --skip-board] [--target-summary TEXT] [--skip-fetch]
+                             guided first-run setup: init, starter board, target_summary, identifying-words.txt (asked for on a terminal), config check, and --list-only verification
+  config check [--json]      validate the config (including target_summary and identifying-words.txt)
+  config target-summary [--set | --set-words [--replace]]
+                             print target_summary and identifying-words status as JSON; --set replaces target_summary with stdin; --set-words merges stdin terms into identifying-words.txt (0600), --replace overwrites it
   config motivation [--set]  print motivation_notes as JSON; --set replaces them with stdin
   config models [--set [--decision P] [--llm P --model M [--triage-model M]]]
                              print the decision model and llm choices as JSON; --set switches
@@ -684,6 +688,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdVersion(args[1:])
 	case "init":
 		cmdErr = e.cmdInit(args[1:])
+	case "onboard":
+		cmdErr = e.cmdOnboard(args[1:])
 	case "config":
 		cmdErr = e.cmdConfig(args[1:])
 	case "watchlist":
@@ -921,6 +927,9 @@ func (e *env) cmdInit(args []string) error {
 }
 
 func (e *env) cmdConfig(args []string) error {
+	if len(args) > 0 && args[0] == "target-summary" {
+		return e.cmdConfigTargetSummary(args[1:])
+	}
 	if len(args) > 0 && args[0] == "motivation" {
 		return e.cmdConfigMotivation(args[1:])
 	}
@@ -931,7 +940,7 @@ func (e *env) cmdConfig(args []string) error {
 		return e.cmdConfigModels(args[1:])
 	}
 	if len(args) == 0 || args[0] != "check" {
-		return usagef("config: expected subcommand \"check\", \"motivation\", \"exclude\" or \"models\"")
+		return usagef("config: expected subcommand \"check\", \"target-summary\", \"motivation\", \"exclude\" or \"models\"")
 	}
 	fs := e.newFlags("config check")
 	asJSON := e.jsonFlag(fs, `{"config","boards","allowed_hosts"} on stdout`)
@@ -939,6 +948,9 @@ func (e *env) cmdConfig(args []string) error {
 		return err
 	}
 	cfg, err := e.loadConfig()
+	if err == nil {
+		err = checkPromptSummary(cfg, e.stateDir, false)
+	}
 	var readiness []sources.BoardReadiness
 	if err == nil {
 		if note := adzunaKeyNote(cfg.Watchlist, os.Getenv); note != "" {
@@ -1234,7 +1246,15 @@ func (e *env) cmdRunOnce(args []string) error {
 	}
 	e.installRunTee()
 	e.useRunLog()
-	app, err := buildApp(cfg, e.stateDir, e.stderr)
+	// A --list-only run makes no model call (runoptions.go), so it does not need
+	// the identifying-words list that wireApp checks target_summary against: the
+	// app is built without the summary, and dailySteps reloads the config file
+	// (reloadConfigWith skips the summary check for a list-only run).
+	buildCfg := cfg
+	if opts.ListOnly {
+		buildCfg.TargetSummary = ""
+	}
+	app, err := buildApp(buildCfg, e.stateDir, e.stderr)
 	if errors.Is(err, ledger.ErrLocked) {
 		hint := "the daemon, or a run-once, rescore or retriage still going; try again when it is done"
 		if _, derr := liveDaemon(e.stateDir); derr == nil {

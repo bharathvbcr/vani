@@ -29,6 +29,8 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
     public var lastSkip: Skip?
     /// The last extension-spool poll. Nil when none has been recorded.
     public var inbox: Inbox?
+    /// Whether config.target_summary may enter a model prompt. Nil from a vani that predates the field.
+    public var targetSummary: TargetSummaryStatus?
 
     enum CodingKeys: String, CodingKey {
         case version, config, ledger, schedule, backends, decide, daemon, inbox
@@ -37,6 +39,35 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
         case lastRun = "last_run"
         case runRequest = "run_request"
         case lastSkip = "last_skip"
+        case targetSummary = "target_summary"
+    }
+
+    /// `target_summary`: whether config.target_summary may enter a model prompt.
+    public struct TargetSummaryStatus: Decodable, Equatable, Sendable {
+        public var ok: Bool
+        public var reason: String?
+        public var genericDefault: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case ok, reason
+            case genericDefault = "generic_default"
+        }
+
+        public init(ok: Bool = true, reason: String? = nil, genericDefault: Bool = false) {
+            self.ok = ok
+            self.reason = reason
+            self.genericDefault = genericDefault
+        }
+
+        public init(from decoder: Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+                self.init(ok: false, reason: "vani's target_summary section did not decode")
+                return
+            }
+            self.init(ok: (try? c.decode(Bool.self, forKey: .ok)) ?? false,
+                      reason: try? c.decodeIfPresent(String.self, forKey: .reason),
+                      genericDefault: (try? c.decodeIfPresent(Bool.self, forKey: .genericDefault)) ?? false)
+        }
     }
 
     /// The daemon as daemon.json and the process table show it. A facet that

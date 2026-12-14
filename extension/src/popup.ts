@@ -545,6 +545,16 @@ function render(): void {
 
   $("#count").textContent = `${Object.keys(current.answers).length} saved answers`;
   $("#storage").textContent = (mode === "mac-app" ? "Stored by the Vani Apply Mac app." : "Stored in this browser only.") + (note ? ` ${note}` : "");
+  const browserOnly = mode === "browser";
+  const nativeBanner = $("#native-host-banner");
+  if (nativeBanner) nativeBanner.hidden = !browserOnly;
+  const nativeNote = $("#native-host-note");
+  if (nativeNote) {
+    const baseNote = "Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and tailored review.";
+    nativeNote.textContent = note ? `${baseNote} ${note}` : baseNote;
+  }
+  const storageActions = $("#storage-connect-actions");
+  if (storageActions) storageActions.hidden = !browserOnly;
   const bytes = bankBytes(current);
   $("#size").textContent = `${Math.round(bytes / 1000)} KB`;
   const quotaFill = $("#quota-fill");
@@ -1050,13 +1060,15 @@ type ContactsLoadResult =
   | { ok: true; overlay: Record<string, string> }
   | { ok: false; errorMsg?: string };
 
-async function refresh(opts: { reloadContacts?: boolean } = {}): Promise<void> {
+async function refresh(opts: { reloadContacts?: boolean; fresh?: boolean } = {}): Promise<void> {
   const mine = ++refreshSeq;
   let aborted = false;
   // An older read that settles after a newer one started, or after the popup went away, draws nothing.
   const stale = (): boolean => closed || aborted || mine !== refreshSeq;
   const shouldLoadContacts = opts.reloadContacts !== false;
-  const bankPromise = bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+  const bankPromise = bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>(
+    opts.fresh ? { type: "getBank", fresh: true } : { type: "getBank" },
+  );
   const contactsPromise: Promise<ContactsLoadResult | null> = shouldLoadContacts ? loadContacts(stale) : Promise.resolve(null);
   let r: { bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string };
   try {
@@ -2705,6 +2717,47 @@ $("#import-btn").onclick = () => {
   if (!bankReady) return;
   void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
+
+let retryingNativeHost = false;
+async function retryNativeHostConnection(triggerBtn?: HTMLButtonElement | null): Promise<void> {
+  if (retryingNativeHost) return;
+  retryingNativeHost = true;
+  const btns = [
+    $("#native-host-retry") as HTMLButtonElement | null,
+    $("#storage-retry-connection") as HTMLButtonElement | null,
+  ].filter((b): b is HTMLButtonElement => b !== null);
+  const orig = new Map<HTMLButtonElement, string>();
+  for (const b of btns) {
+    orig.set(b, b.textContent ?? "Retry connection");
+    b.disabled = true;
+  }
+  if (triggerBtn) triggerBtn.textContent = "Checking...";
+  try {
+    await refresh({ fresh: true });
+    if (mode === "mac-app") {
+      toast("Connected to Vani Apply Mac app.");
+    } else {
+      toast("Still in browser-only mode. Open Vani Apply or check the setup guide.");
+    }
+  } catch (e) {
+    statusError(e, "Connection check failed");
+  } finally {
+    retryingNativeHost = false;
+    for (const b of btns) {
+      b.disabled = false;
+      b.textContent = orig.get(b) ?? "Retry connection";
+    }
+  }
+}
+
+const nativeHostRetryBtn = $("#native-host-retry") as HTMLButtonElement | null;
+if (nativeHostRetryBtn) {
+  nativeHostRetryBtn.onclick = () => { void retryNativeHostConnection(nativeHostRetryBtn); };
+}
+const storageRetryBtn = $("#storage-retry-connection") as HTMLButtonElement | null;
+if (storageRetryBtn) {
+  storageRetryBtn.onclick = () => { void retryNativeHostConnection(storageRetryBtn); };
+}
 
 buildBasics();
 syncBankControls();

@@ -127,11 +127,12 @@ and work while a run holds the ledger.
 **Change setup:**
 
 - `vani init` writes a config and refuses to overwrite one.
+- `vani onboard` walks through first-run setup (init with the host timezone, a starter board with `--allow-host`, `target_summary` checked against `identifying-words.txt` before it is saved, `config check`, and a zero-spend `run-once --list-only`). Identifying terms are asked for on a terminal only, never taken from argv; non-TTY callers pass `--ats`, `--token`, `--company`, `--target-summary`, `--skip-board`, `--skip-fetch`.
 - `vani watchlist add|remove|domain|icon` edits the boards (job boards too: `hm`, `ro`, `zr`, `dc`, and `ad` with the owner's Adzuna key; Indeed has no board, see `skills/indeed-to-vani`) (`watchlist remove` writes a tombstone so the next run closes open postings unless `--keep-postings` is passed; `--close-postings` closes postings for an already-removed board).
 - `vani source verify <hm|dc|ad|zr>` runs a bounded, read-only live probe through `egress.Doer` against a multi-employer job board adapter (checking payload shape, paging, link stability, and Adzuna's four live assumptions) and updates its persisted readiness tier (`verified`, `unverified`, `quarantined`) in `<state dir>/sources/readiness.json`.
 - `vani watchlist discover` reads a third-party site and never edits the watchlist, except
   `--profile --add N`, which adds the top N corroborated new boards (ask the owner first).
-- `vani config motivation|exclude [--set]` reads or replaces those config fields. For `exclude`, prefer
+- `vani config target-summary [--set | --set-words [--replace]]` prints `target_summary` and the identifying-words status as JSON (never the terms); `--set` replaces the summary from stdin if it passes the identifying-words check; `--set-words` merges stdin terms into `identifying-words.txt` (mode 0600, deduplicated, case-insensitive), `--replace` overwrites it. `vani config motivation|exclude [--set]` reads or replaces those config fields. For `exclude`, prefer
   `--patch` (stdin `{"add":{...},"remove":{...}}`, applied to what is saved now) or
   `--set --revision R` (R from a read; a changed config is refused with code `stale`); `--set` alone
   is last writer wins.
