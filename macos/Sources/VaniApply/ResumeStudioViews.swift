@@ -304,6 +304,7 @@ struct ResumeStudioStatus: View {
 // MARK: - Outline
 
 struct ResumeOutline: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let editor: ResumeStudioEditor
     /// No scroll view (the view smoke test: `ImageRenderer` draws nothing inside one).
     var flat = false
@@ -316,7 +317,11 @@ struct ResumeOutline: View {
                 ScrollView { content }
                     // A coverage hit was clicked: bring that bullet's row into view.
                     .onChange(of: editor.selectionTick) { _, _ in
-                        if let id = editor.selectedBullet { withAnimation { proxy.scrollTo("bullet-\(id)", anchor: .center) } }
+                        if let id = editor.selectedBullet {
+                            withMotionSafeAnimation(reduceMotion: reduceMotion) {
+                                proxy.scrollTo("bullet-\(id)", anchor: .center)
+                            }
+                        }
                     }
             }
         }
@@ -354,24 +359,18 @@ private struct ResumeSectionBlock: View {
                 if section.isEmpty { Text("not on the page").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 if editor.reorderable.contains(section.title) {
-                    AccessibleIconButton(
-                        "Move \(section.title) section up",
-                        systemImage: "chevron.up",
-                        help: "Move this section up among the project sections."
-                    ) {
-                        editor.moveSection(section.title, by: -1)
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!editor.canEdit)
-                    AccessibleIconButton(
-                        "Move \(section.title) section down",
-                        systemImage: "chevron.down",
-                        help: "Move this section down among the project sections."
-                    ) {
-                        editor.moveSection(section.title, by: 1)
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!editor.canEdit)
+                    let canUp = editor.canMoveSection(section.title, by: -1)
+                    let canDown = editor.canMoveSection(section.title, by: 1)
+                    ReorderControlPair(
+                        itemName: "\(section.title) section",
+                        canMoveUp: canUp,
+                        canMoveDown: canDown,
+                        isEnabled: editor.canEdit,
+                        moveUpHelp: canUp ? "Move this section up among the project sections." : "This section is already first among the reorderable sections.",
+                        moveDownHelp: canDown ? "Move this section down among the project sections." : "This section is already last among the reorderable sections.",
+                        onMoveUp: { editor.moveSection(section.title, by: -1) },
+                        onMoveDown: { editor.moveSection(section.title, by: 1) }
+                    )
                 }
                 if section.kind == .entries { addEntryMenu }
                 if section.kind == .bullets { SwapButton(editor: editor, place: .summary(section.title), title: "Add bullet") }
@@ -428,25 +427,28 @@ private struct ResumeEntryBlock: View {
                 }
                 Spacer()
                 SwapButton(editor: editor, place: .entry(entry.id), title: "Swap")
-                AccessibleIconButton(
+                AccessibleDisclosureButton(
                     "Override \(entryTitle) fields",
                     systemImage: "slider.horizontal.3",
-                    help: "Override this entry's title, organization, stack, lead line or dates for this resume."
+                    help: "Override this entry's title, organization, stack, lead line or dates for this resume.",
+                    isExpanded: showOverrides || !entry.overrides.isEmpty
                 ) {
                     showOverrides.toggle()
                 }
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("studio.overrides.\(entry.id)")
-                AccessibleIconButton("Move \(entryTitle) up", systemImage: "chevron.up", help: "Move this entry up.") {
-                    editor.moveEntry(entry.id, by: -1)
-                }
-                .buttonStyle(.borderless)
-                .disabled(!editor.canEdit)
-                AccessibleIconButton("Move \(entryTitle) down", systemImage: "chevron.down", help: "Move this entry down.") {
-                    editor.moveEntry(entry.id, by: 1)
-                }
-                .buttonStyle(.borderless)
-                .disabled(!editor.canEdit)
+                let canUp = editor.canMoveEntry(entry.id, by: -1)
+                let canDown = editor.canMoveEntry(entry.id, by: 1)
+                ReorderControlPair(
+                    itemName: entryTitle,
+                    canMoveUp: canUp,
+                    canMoveDown: canDown,
+                    isEnabled: editor.canEdit,
+                    moveUpHelp: canUp ? "Move this entry up." : "This entry is already first in this section.",
+                    moveDownHelp: canDown ? "Move this entry down." : "This entry is already last in this section.",
+                    onMoveUp: { editor.moveEntry(entry.id, by: -1) },
+                    onMoveDown: { editor.moveEntry(entry.id, by: 1) }
+                )
                 AccessibleIconButton("Remove \(entryTitle)", systemImage: "xmark.circle", help: "Take this entry off the page.") {
                     editor.removeEntry(entry.id)
                 }
@@ -466,13 +468,14 @@ private struct ResumeEntryBlock: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(ResumeOverrideField.allCases, id: \.self) { field in
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack {
-                        Text(field.label).font(.caption).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
-                        TextField(placeholder(field), text: Binding(get: { entry.overrides[field] }, set: { editor.setOverride(field, $0, entry: entry.id) }))
-                            .textFieldStyle(.roundedBorder)
-                            .disabled(!editor.canEdit)
-                            .accessibilityIdentifier("studio.override.\(entry.id).\(field.rawValue)")
-                    }
+                    AccessibleLabeledField(
+                        field.label,
+                        prompt: placeholder(field),
+                        text: Binding(get: { entry.overrides[field] }, set: { editor.setOverride(field, $0, entry: entry.id) }),
+                        axis: .horizontal(labelWidth: 90),
+                        fieldIdentifier: "studio.override.\(entry.id).\(field.rawValue)"
+                    )
+                    .disabled(!editor.canEdit)
                     ForEach(editor.issues(for: .override(entry: entry.id, field: field))) { IssueText(issue: $0) }
                 }
             }
@@ -775,7 +778,7 @@ struct ResumeStudioFileBar: View {
     @State private var working = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        WrapLayout(spacing: 10) {
             Button { Task { await saveAs() } } label: { Label("Save PDF As…", systemImage: "square.and.arrow.down") }
                 .disabled(!editor.hasPDF || working)
                 .help(editor.hasPDF ? "Save a copy of this version's PDF where you choose." : "This version has no PDF: Fit it first.")
@@ -789,8 +792,8 @@ struct ResumeStudioFileBar: View {
                 .help(editor.hasPDF ? "Open a copy of this version's PDF in Preview." : "This version has no PDF: Fit it first.")
                 .accessibilityIdentifier("studio.openPreview")
             if let message { Text(verbatim: message).font(.caption).foregroundStyle(.orange).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
-            Spacer()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }

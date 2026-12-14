@@ -49,7 +49,7 @@ jobs:
 
       - name: Run non-UI Swift tests (${{ matrix.profile }})
         run: |
-          WINDOW_TESTS='JobsGapsPanelTests|JobsControlsTests|JobsBackToTopTests|JobsTabInvisibleTests|AccessibilityRegressionTests|JobsTabHost'
+          WINDOW_TESTS='JobsGapsPanelTests|JobsControlsTests|JobsBackToTopTests|JobsTabInvisibleTests|AccessibilityRegressionTests|JobsTabHost|ResumeStudioHost'
           SWIFT_FLAGS=()
           if [ "${{ matrix.profile }}" = "mas" ]; then
             SWIFT_FLAGS+=(-Xswiftc -DMAC_APP_STORE)

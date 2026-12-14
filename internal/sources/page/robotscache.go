@@ -24,9 +24,18 @@ const (
 type robotsCacheKey struct{}
 
 // WithRobotsCache returns ctx carrying c so RobotsAllows, RobotsAllowsPaths,
-// and Paced share cached robots.txt reads per host for the run.
+// CheckRobots, and Paced share cached robots.txt reads per host for the run.
 func WithRobotsCache(ctx context.Context, c *RobotsCache) context.Context {
 	return context.WithValue(ctx, robotsCacheKey{}, c)
+}
+
+// EnsureRobotsCache returns ctx unchanged when it already carries a
+// RobotsCache, or attaches a new default-bounded cache otherwise.
+func EnsureRobotsCache(ctx context.Context) context.Context {
+	if robotsCacheFrom(ctx) != nil {
+		return ctx
+	}
+	return WithRobotsCache(ctx, NewRobotsCache(DefaultMaxRobotsCacheHosts, DefaultMaxRobotsCacheBytes))
 }
 
 func robotsCacheFrom(ctx context.Context) *RobotsCache {

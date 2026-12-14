@@ -14,7 +14,6 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm/gemini"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/cover"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 )
 
@@ -81,20 +80,11 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm budget: %w", err)
 	}
-	var scrubbed *llmbackend.ScrubbingProvider
-	if w.ownerIdent != nil {
-		scrubbed = llmbackend.WrapScrubbingWithScrubber(newPricedProvider(inner, w.cfg.LLM.Model, in, out), w.ownerIdent.Scrubber())
-	} else {
-		// No owner identity was loaded for this command: the Jarvis contact
-		// strings (read once per command, failing closed) go ahead of the
-		// letterhead lines.
-		jarvisStrings, err := w.jarvisOwnerStrings(ctx)
-		if err != nil {
-			return nil, err
-		}
-		ownerHeaders := combineOwnerStrings(jarvisStrings, cover.LetterheadLines(w.cfg.KB.BaseSelection, w.cfg.KB.Bank))
-		scrubbed = llmbackend.WrapScrubbing(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ownerHeaders)
+	ident, err := w.ownerIdentity(ctx)
+	if err != nil {
+		return nil, err
 	}
+	scrubbed := llmbackend.WrapScrubbingWithScrubber(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ident.Scrubber())
 	return &budget.Provider{Inner: scrubbed, Ledger: l}, nil
 }
 

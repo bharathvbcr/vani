@@ -1,9 +1,10 @@
 package eval
 
 import (
+	"cmp"
 	"math/rand"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -52,6 +53,18 @@ func LegacyDropCell(r ledger.Record, rules []DropRule) string {
 		return ""
 	}
 	return was
+}
+
+// ResolveAuditCell maps a historical label's audit source to its posting's
+// canonical currentCell when the posting's drop class was renamed from
+// legacyCell. It returns (currentCell, true) when legacyCell is non-empty,
+// differs from currentCell, and equals source; otherwise it returns
+// (source, false).
+func ResolveAuditCell(source, currentCell, legacyCell string) (cell string, renamed bool) {
+	if legacyCell != "" && currentCell != "" && legacyCell != currentCell && source == legacyCell {
+		return currentCell, true
+	}
+	return source, false
 }
 
 func dropClass(r ledger.Record, rules []DropRule, exclusions bool) string {
@@ -274,7 +287,7 @@ func QueueWith(recs []ledger.Record, s *Store, n int, rng *rand.Rand, rules []Dr
 		}
 	}
 	shuffle := func(tier []ledger.Record) {
-		sort.Slice(tier, func(i, j int) bool { return tier[i].Key < tier[j].Key })
+		slices.SortFunc(tier, func(a, b ledger.Record) int { return cmp.Compare(a.Key, b.Key) })
 		if rng != nil {
 			rng.Shuffle(len(tier), func(i, j int) { tier[i], tier[j] = tier[j], tier[i] })
 		}
@@ -310,7 +323,7 @@ func byClass(drops []ledger.Record, n int, rules []DropRule, shuffle func([]ledg
 		}
 		classes[c] = append(classes[c], r)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, c := range names {
 		shuffle(classes[c])
 	}

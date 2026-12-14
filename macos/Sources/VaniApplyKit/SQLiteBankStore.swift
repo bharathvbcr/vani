@@ -36,13 +36,32 @@ public final class SQLiteBankStore: @unchecked Sendable {
     public init(directory: URL) throws {
         self.directory = directory
         self.databaseURL = directory.appendingPathComponent("bank.sqlite")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensureDirectory()
         try initSchemaAndMigrate()
+        tightenFilePermissions()
+    }
+
+    private func ensureDirectory() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        _ = chmod(directory.path, 0o700)
+    }
+
+    private func tightenFilePermissions() {
+        for path in [databaseURL.path, databaseURL.path + "-wal", databaseURL.path + "-shm"] {
+            _ = chmod(path, 0o600)
+        }
     }
 
     // MARK: - SQLite Connection Helpers
 
     private func openConnection() throws -> OpaquePointer {
+        try ensureDirectory()
+        let fd = open(databaseURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        if fd >= 0 {
+            _ = fchmod(fd, 0o600)
+            close(fd)
+        }
         var db: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         if sqlite3_open_v2(databaseURL.path, &db, flags, nil) != SQLITE_OK {
@@ -52,6 +71,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
         }
         guard let db else { throw StoreError.openFailed("nil database handle") }
         sqlite3_busy_timeout(db, busyTimeoutMs)
+        tightenFilePermissions()
         return db
     }
 
@@ -68,7 +88,10 @@ public final class SQLiteBankStore: @unchecked Sendable {
 
     private func initSchemaAndMigrate() throws {
         let db = try openConnection()
-        defer { sqlite3_close(db) }
+        defer {
+            tightenFilePermissions()
+            sqlite3_close(db)
+        }
 
         try execute("""
             PRAGMA journal_mode = WAL;
@@ -445,6 +468,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
 
             let nextRev = try bumpRevision(db: db)
             try execute("COMMIT;", db: db)
+            tightenFilePermissions()
             return .stored(rev: nextRev, droppedSecret: checked.droppedSecret)
         } catch {
             try? execute("ROLLBACK;", db: db)
@@ -478,6 +502,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
                 throw StoreError.executeFailed("resync revision failed: \(String(cString: sqlite3_errmsg(db)))")
             }
             try execute("COMMIT;", db: db)
+            tightenFilePermissions()
         } catch {
             try? execute("ROLLBACK;", db: db)
             throw error
@@ -532,6 +557,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
 
             let nextRev = try bumpRevision(db: db)
             try execute("COMMIT;", db: db)
+            tightenFilePermissions()
             return PatchResult(rev: nextRev, droppedSecret: droppedSecret)
         } catch {
             try? execute("ROLLBACK;", db: db)

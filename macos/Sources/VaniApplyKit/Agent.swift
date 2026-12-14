@@ -472,7 +472,7 @@ public protocol AgentClient: Sendable {
 public struct XPCAgentClient: AgentClient {
     public static let callTimeout: TimeInterval = 5
     /// `start` and `result` only. A cold launchd hop can answer after `callTimeout` and still
-    /// inside the extension's 10s job budget. The model does not run on this hop.
+    /// inside the extension's 15s job budget (leaving 4s Safari lane wait plus headroom). The model does not run on this hop.
     public static let jobCallTimeout: TimeInterval = 10
     /// Room for `vani jobs ingest` (JobsClient.ingestTimeout) plus the hop.
     public static let ingestCallTimeout: TimeInterval = JobsClient.ingestTimeout + 5

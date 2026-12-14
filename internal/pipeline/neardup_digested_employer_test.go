@@ -98,6 +98,62 @@ func TestNearDupDigestedEmployerUsesStrictRulesOnly(t *testing.T) {
 	}
 }
 
+// Same-employer reposts (gh:acme:200 onto gh:acme:100) whose title differs
+// only by an abbreviation or whose US place is written country-state-city fold
+// under the strict rule, live and digested, and a rerun writes zero events.
+// Ports #467's test without its hiring-banner case: employer pairs stay strict.
+func TestNearDupEmployerRepostsFoldAcrossLiveAndDigested(t *testing.T) {
+	jd := words("duty", 120)
+	k100, err := posting.GreenhouseKey("acme", "100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k200, err := posting.GreenhouseKey("acme", "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name              string
+		title1, loc1, jd1 string
+		title2, loc2, jd2 string
+		wantContainment   bool
+	}{
+		{"abbreviated title", "Senior Software Engineer", "New York, NY", jd, "Sr. Software Engineer", "New York, NY", jd, false},
+		{"reformatted US location", "Senior Software Engineer", "New York, NY", jd, "Senior Software Engineer", "United States - NY New York", jd, false},
+	} {
+		for _, status := range []posting.Status{posting.Live, posting.Digested} {
+			t.Run(tc.name+"/"+string(status), func(t *testing.T) {
+				l := openLedger(t)
+				ndPut(t, l, k100, "Acme", tc.title1, tc.loc1, tc.jd1, t0, status)
+				ndPut(t, l, k200, "Acme", tc.title2, tc.loc2, tc.jd2, t1, status)
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 1 || rep.Written != 1 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantDuplicate(t, l, k200, k100)
+				r := rec(t, l, k200)
+				if tc.wantContainment {
+					if r.Annotations[AnnDupWidened] != "text" || r.Annotations[AnnDupContainment] == "" {
+						t.Fatalf("want text containment annotations, got %v", r.Annotations)
+					}
+				} else {
+					if r.Annotations[AnnDupMethod] != DupMethodShingle || r.Annotations[AnnDupWidened] != "" {
+						t.Fatalf("want strict shingle annotations, got %v", r.Annotations)
+					}
+				}
+				if status == posting.Digested && r.Annotations[DuplicateFromKey] != string(posting.Digested) {
+					t.Fatalf("missing duplicate_from=digested: %v", r.Annotations)
+				}
+				wantStatus(t, l, k100, status)
+				after := l.All()
+				if again := annotate(t, l, t1.Add(time.Hour), NearDupOptions{}); again.Written != 0 || !reflect.DeepEqual(l.All(), after) {
+					t.Fatalf("rerun wrote %d events: %+v", again.Written, again)
+				}
+			})
+		}
+	}
+}
+
 // Digested employer postings are fold-only: non-duplicate matches (candidates
 // and siblings) write zero events, never append dup.candidate_of or
 // dup.sibling_of, never clear pre-existing annotations on non-folded records,

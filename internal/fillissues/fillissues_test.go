@@ -764,3 +764,30 @@ func TestUnknownDetailGuardKeepsTheRow(t *testing.T) {
 		t.Fatalf("the row must survive with its detail: count %d, details %+v", is.Count, is.Details)
 	}
 }
+
+func TestSensitiveRowAttributesDefensivelyBlanked(t *testing.T) {
+	line := variant(t, "2026-12-04T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
+		rep["rows"] = []any{
+			map[string]any{"reason": "manual", "kind": "select", "widget": "combobox", "cls": "self_id", "label": "Gender", "name": "gender_field", "automationId": "genderDD", "autocomplete": "sex", "required": false, "options": 3},
+			map[string]any{"reason": "untouchable", "kind": "password", "widget": "native", "cls": "secret", "label": "Password", "name": "pw_field", "automationId": "pwInput", "autocomplete": "current-password", "required": true, "options": 0},
+		}
+	})
+	l, err := Read([]string{writeLog(t, "s.jsonl", line)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range l.Lines[0].Report.Rows {
+		if row.Label != "" || row.Name != "" || row.AutomationID != "" || row.Autocomplete != "" {
+			t.Errorf("Read must blank sensitive row fields, got %+v", row)
+		}
+	}
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	if len(h.Issues) != 2 {
+		t.Fatalf("want 2 issues, got %+v", h.Issues)
+	}
+	for _, is := range h.Issues {
+		if is.Label != "" || is.Name != "" || is.AutomationID != "" {
+			t.Errorf("Aggregate must blank sensitive issue fields, got %+v", is)
+		}
+	}
+}

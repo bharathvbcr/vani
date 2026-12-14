@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -120,7 +120,7 @@ func shrinkError(fy int, dropped []Partial, p Partial) error {
 	if len(years) == 0 {
 		return nil
 	}
-	sort.Ints(years)
+	slices.Sort(years)
 	return fmt.Errorf("%w: fiscal year %d would be replaced: %s hold %d counted cases, %s holds %d (fiscal years short: %v)",
 		ErrShrinks, fy, strings.Join(names, ", "), droppedAll, p.Source.Name, newAll, years)
 }
@@ -226,7 +226,7 @@ func (x *Index) rebuild() {
 	for k := range merged {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	x.merged, x.keys, x.coverage = merged, keys, sortedKeys(fys)
 }
 

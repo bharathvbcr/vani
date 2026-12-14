@@ -3,7 +3,7 @@ package eval
 import (
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,7 +203,7 @@ func TestAuditSamplePSelectIsTheInclusionProbability(t *testing.T) {
 	for k := range psel {
 		keys = append(keys, string(k))
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		got := float64(freq[posting.Key(k)]) / seeds
 		want := psel[posting.Key(k)]

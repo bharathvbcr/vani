@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -103,7 +103,7 @@ func cmdDoctor(a *args) {
 	for k := range cfg.Repos {
 		names = append(names, k)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	missing := 0
 	for _, k := range names {
 		d, why := repoDirWhy(k)
@@ -134,7 +134,7 @@ func cmdDoctor(a *args) {
 		say("OK", "bank", "%d bullets, %d resume(s) compose", r.Bullets, r.Resumes)
 		// CAUTION figures in use
 		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
-		sort.Strings(files)
+		slices.Sort(files)
 		for _, f := range files {
 			if strings.HasSuffix(f, ".composed.json") {
 				continue

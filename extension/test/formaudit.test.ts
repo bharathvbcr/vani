@@ -504,25 +504,104 @@ describe("an upload the page took and then cleared", () => {
   test("hasUploadedPreview detects single-input container previews and ignores multi-input containers", () => {
     const singleContainer = document.createElement("div");
     const singleInput = emptied("single-resume");
-    singleContainer.querySelectorAll = ((sel: string) => sel.includes("file") ? [singleInput] : []) as any;
-    singleContainer.querySelector = ((sel: string) => sel.includes("file-name") ? document.createElement("span") : null) as any;
+    const visiblePill = document.createElement("span");
+    visiblePill.textContent = "Resume_Test.pdf";
+    singleContainer.querySelectorAll = ((sel: string) =>
+      sel === "input[type='file']" ? [singleInput] : sel.includes("file-name") ? [visiblePill] : []
+    ) as any;
     singleInput.closest = () => singleContainer;
     expect(hasUploadedPreview(singleInput)).toBe(true);
 
     const emptyContainer = document.createElement("div");
     const emptyInput = emptied("empty-resume");
-    emptyContainer.querySelectorAll = ((sel: string) => sel.includes("file") ? [emptyInput] : []) as any;
-    emptyContainer.querySelector = () => null;
+    emptyContainer.querySelectorAll = ((sel: string) => (sel === "input[type='file']" ? [emptyInput] : [])) as any;
     emptyInput.closest = () => emptyContainer;
     expect(hasUploadedPreview(emptyInput)).toBe(false);
 
     const sharedContainer = document.createElement("div");
     const a = emptied("shared-a");
     const b = emptied("shared-b");
-    sharedContainer.querySelectorAll = ((sel: string) => sel.includes("file") ? [a, b] : []) as any;
-    sharedContainer.querySelector = ((sel: string) => sel.includes("file-name") ? document.createElement("span") : null) as any;
+    sharedContainer.querySelectorAll = ((sel: string) =>
+      sel === "input[type='file']" ? [a, b] : sel.includes("file-name") ? [visiblePill] : []
+    ) as any;
     a.closest = () => sharedContainer;
     expect(hasUploadedPreview(a)).toBe(false);
+  });
+
+  test("hasUploadedPreview rejects hidden, empty, placeholder, and hidden-ancestor previews, and falls back to static checks without defaultView", () => {
+    const makeContainerWith = (previews: any[], opts?: { computedVisibility?: string; omitView?: boolean }) => {
+      const view = opts?.omitView ? undefined : {
+        getComputedStyle: (el: any) => ({
+          display: el._computedDisplay ?? "block",
+          visibility: el._computedVisibility ?? opts?.computedVisibility ?? "visible",
+          opacity: "1",
+        }),
+      };
+      const ownerDocument = { defaultView: view };
+      const container: any = document.createElement("div");
+      container.ownerDocument = ownerDocument;
+      const input = emptied("preview-check");
+      input.ownerDocument = ownerDocument;
+      for (const p of previews) {
+        p.ownerDocument = ownerDocument;
+        if (!p.parentElement) p.parentElement = container;
+      }
+      container.querySelectorAll = ((sel: string) =>
+        sel === "input[type='file']" ? [input] : sel.includes("file-name") ? previews : []
+      ) as any;
+      input.closest = () => container;
+      return { input, container };
+    };
+
+    const previewWith = (text: string, attrs: Record<string, string> = {}, extra: Record<string, unknown> = {}) => {
+      const el: any = document.createElement("span");
+      el.textContent = text;
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      Object.assign(el, extra);
+      return el;
+    };
+
+    // Static hidden attributes, classes, inline display:none
+    expect(hasUploadedPreview(makeContainerWith([previewWith("Resume.pdf", { hidden: "" })]).input)).toBe(false);
+    expect(hasUploadedPreview(makeContainerWith([previewWith("Resume.pdf", { "aria-hidden": "true" })]).input)).toBe(false);
+    expect(hasUploadedPreview(makeContainerWith([previewWith("Resume.pdf", { inert: "" })]).input)).toBe(false);
+    expect(hasUploadedPreview(makeContainerWith([previewWith("Resume.pdf", { class: "file-name sr-only" })]).input)).toBe(false);
+    expect(hasUploadedPreview(makeContainerWith([previewWith("Resume.pdf", { style: "display: none" })]).input)).toBe(false);
+
+    // Computed visibility: hidden via defaultView.getComputedStyle
+    expect(hasUploadedPreview(makeContainerWith([previewWith("Resume.pdf")], { computedVisibility: "hidden" }).input)).toBe(false);
+
+    // Hidden ancestor above preview node
+    const hiddenAncestor: any = document.createElement("div");
+    hiddenAncestor.setAttribute("hidden", "");
+    const childPreview = previewWith("Resume.pdf");
+    childPreview.parentElement = hiddenAncestor;
+    expect(hasUploadedPreview(makeContainerWith([childPreview]).input)).toBe(false);
+
+    // Fallback to isHiddenStatic when ownerDocument.defaultView is absent
+    expect(hasUploadedPreview(makeContainerWith([previewWith("Resume.pdf", { hidden: "" })], { omitView: true }).input)).toBe(false);
+    expect(hasUploadedPreview(makeContainerWith([previewWith("Resume.pdf")], { omitView: true }).input)).toBe(true);
+
+    // Empty text and empty-state placeholders
+    for (const placeholder of ["", "   ", "No file chosen", "No file selected", "None", "N/A", "---"]) {
+      expect(hasUploadedPreview(makeContainerWith([previewWith(placeholder)]).input)).toBe(false);
+    }
+
+    // Non-empty aria-label or title when textContent is empty
+    expect(hasUploadedPreview(makeContainerWith([previewWith("", { "aria-label": "Resume_Test.pdf" })]).input)).toBe(true);
+    expect(hasUploadedPreview(makeContainerWith([previewWith("", { title: "Cover_Letter.pdf" })]).input)).toBe(true);
+    expect(hasUploadedPreview(makeContainerWith([previewWith("", { "aria-label": "No file chosen" })]).input)).toBe(false);
+
+    // Earlier hidden sibling does not mask a later visible sibling with non-empty file text
+    const hiddenFirst = previewWith("Stale.pdf", { hidden: "" });
+    const emptySecond = previewWith("No file chosen");
+    const visibleThird = previewWith("Resume_Final.pdf");
+    expect(hasUploadedPreview(makeContainerWith([hiddenFirst, emptySecond, visibleThird]).input)).toBe(true);
+
+    // hasValue and auditForm treat hidden/empty previews as unattached
+    const hiddenCase = makeContainerWith([previewWith("Resume.pdf", { hidden: "" })]).input;
+    expect(hasValue(required(hiddenCase))).toBe(false);
+    expect(auditForm([required(hiddenCase)]).missed.map(m => m.reason)).toEqual(["unattached_file"]);
   });
 });
 

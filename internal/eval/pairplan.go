@@ -3,7 +3,6 @@ package eval
 import (
 	"bytes"
 	"slices"
-	"sort"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -82,8 +81,8 @@ func PlanPairs(cands []PairCandidate, o PairPlanOpts, pending func(PlannedAsk) b
 			return hashLess(hashOf(o.Seed, "pairmember", string(a)), hashOf(o.Seed, "pairmember", string(b)))
 		})
 	}
-	sort.Slice(names, func(i, j int) bool {
-		return hashLess(hashOf(o.Seed, "pairstratum", names[i]), hashOf(o.Seed, "pairstratum", names[j])) < 0
+	slices.SortFunc(names, func(a, b string) int {
+		return hashLess(hashOf(o.Seed, "pairstratum", a), hashOf(o.Seed, "pairstratum", b))
 	})
 	st.Strata = len(names)
 

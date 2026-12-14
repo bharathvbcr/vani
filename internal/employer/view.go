@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -96,7 +97,7 @@ func buildView(sources map[string]Partial) (*View, error) {
 		keys = append(keys, k)
 		names += len(k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	n := len(keys)
 	size := 4*(n+1) + n + names
 	if size > maxIndexFileBytes {

@@ -158,19 +158,27 @@ func looksLikeShell(doc string) bool {
 	return inspectShell(doc).isShell()
 }
 
-// looksLikeBotWall reports whether doc resembles an HTTP 200 bot wall or WAF
+// LooksLikeBotWall reports whether doc resembles an HTTP 200 bot wall or WAF
 // interstitial based on visible non-chrome body text and <title>, bounded by
 // botWallMaxBytes so long job descriptions mentioning challenge terms pass.
 // Work is linear in len(doc) and safe against truncated or hostile HTML.
-func looksLikeBotWall(doc string) bool {
+func LooksLikeBotWall(doc string) bool {
 	return inspectShell(doc).isBotWall()
 }
 
-// looksLikePlaceholderShell reports whether doc is an unresolved loading
+func looksLikeBotWall(doc string) bool {
+	return LooksLikeBotWall(doc)
+}
+
+// LooksLikePlaceholderShell reports whether doc is an unresolved loading
 // placeholder shell (rather than a valid short job description). Work is
 // linear in len(doc) and safe against truncated or hostile HTML.
-func looksLikePlaceholderShell(doc string) bool {
+func LooksLikePlaceholderShell(doc string) bool {
 	return inspectShell(doc).isPlaceholderShell()
+}
+
+func looksLikePlaceholderShell(doc string) bool {
+	return LooksLikePlaceholderShell(doc)
 }
 
 func inspectShell(doc string) shellMetrics {

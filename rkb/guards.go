@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -176,7 +176,7 @@ func checkPoints(c *Composed, cf *ClaimsFile, R *lintResult) {
 	for k := range at {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		if ids := at[k]; len(ids) > 1 {
 			R.err("%s make the same point (%s); keep the strongest and give the other spot a different point (set \"point\" on a bullet only if the detection is wrong)", strings.Join(ids, ", "), k)
