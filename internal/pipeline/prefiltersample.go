@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -305,7 +307,7 @@ func (s *PrefilterSample) Week(week string) (rows []PrefilterRow, seen int) {
 		return nil, 0
 	}
 	rows = append([]PrefilterRow(nil), w.Rows...)
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
+	slices.SortFunc(rows, func(a, b PrefilterRow) int { return cmp.Compare(a.Key, b.Key) })
 	return rows, w.Seen
 }
 
@@ -326,7 +328,7 @@ func (s *PrefilterSample) Rows() []PrefilterRow {
 	var out []PrefilterRow
 	for _, n := range names {
 		rows := append([]PrefilterRow(nil), s.weeks[n].Rows...)
-		sort.Slice(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
+		slices.SortFunc(rows, func(a, b PrefilterRow) int { return cmp.Compare(a.Key, b.Key) })
 		for _, r := range rows {
 			if !seen[r.Key] {
 				seen[r.Key] = true
@@ -422,13 +424,16 @@ func (s *PrefilterSample) Save(path string, now time.Time) error {
 	}
 	for n, w := range s.weeks {
 		if len(w.Rows) > s.perWeek {
-			sort.Slice(w.Rows, func(i, j int) bool { return lessWeekHash(w.hash[w.Rows[i].Key], w.hash[w.Rows[j].Key]) })
+			slices.SortFunc(w.Rows, func(a, b PrefilterRow) int {
+				ha, hb := w.hash[a.Key], w.hash[b.Key]
+				return bytes.Compare(ha[:], hb[:])
+			})
 			for _, r := range w.Rows[s.perWeek:] {
 				delete(w.hash, r.Key)
 			}
 			w.Rows = w.Rows[:s.perWeek]
 		}
-		sort.Slice(w.Rows, func(i, j int) bool { return w.Rows[i].Key < w.Rows[j].Key })
+		slices.SortFunc(w.Rows, func(a, b PrefilterRow) int { return cmp.Compare(a.Key, b.Key) })
 		s.weeks[n] = w
 	}
 	b, err := json.MarshalIndent(prefilterSampleFile{V: prefilterSampleVersion, Updated: now.UTC(), PerWeek: s.perWeek, Weeks: s.weeks}, "", " ")

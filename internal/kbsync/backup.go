@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -186,7 +186,7 @@ func pruneBackups(dir string, keep int) (int, error) {
 			names = append(names, e.Name())
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	n := 0
 	for ; n < len(names)-keep; n++ {
 		if err := os.Remove(filepath.Join(dir, names[n])); err != nil {
@@ -218,8 +218,8 @@ func CheckBackupMatches(info BackupInfo, current DevPrismState) error {
 	if len(missing)+len(extra) == 0 {
 		return nil
 	}
-	sort.Strings(missing)
-	sort.Strings(extra)
+	slices.Sort(missing)
+	slices.Sort(extra)
 	return fmt.Errorf("%w: %s holds %d blocks and DevPrism lists %d now (%d in DevPrism but not in the backup, %d the other way); career.db changed while the run started, nothing was changed, run it again",
 		ErrBackup, info.Path, len(info.BlockIDs), len(current.Blocks), len(missing), len(extra))
 }

@@ -11,7 +11,7 @@
 import { isRecord } from "./guards";
 import type { FieldInfo } from "./types";
 import type { JobInfo } from "./draft";
-import { legacyPostingKey, pageKey, postingKey } from "./applied";
+import { canonicalKeyPath, legacyPostingKey, pageKey, postingKey } from "./applied";
 import { JOB_HELP } from "./suggestjob";
 
 /**
@@ -89,12 +89,23 @@ export function legacyResumeKey(url: unknown): string | null {
 
 /**
  * The key main bound a Workday resume under before ID segments were kept in the posting key (applied.ts
- * legacyPostingKey), when it differs from resumeKey and legacyResumeKey; else null. Read and removed, never
- * written: same-title requisitions shared it, so a save goes to resumeKey and leaves this binding alone.
+ * legacyPostingKey), when it differs from resumeKey and legacyResumeKey; else null. Never read or deleted
+ * automatically (same-title requisitions shared it); surfaced only as an explicit opt-in reuse candidate.
  */
 export function mainEraResumeKey(url: unknown): string | null {
   const old = legacyPostingKey(url);
   return old !== null && old !== resumeKey(url) && old !== legacyResumeKey(url) ? old : null;
+}
+
+/**
+ * mainEraResumeKey when it is verifiably the same posting as resumeKey: it differs only in the percent-escapes a
+ * segment kept (Engineer%2DII_JR1001 against Engineer-II_JR1001), so no requisition segment or query was stripped.
+ * Those bindings are read and removed with the posting like its own route key; the others stay opt-in.
+ */
+export function sameIdentityMainEraKey(url: unknown): string | null {
+  const old = mainEraResumeKey(url);
+  const key = resumeKey(url);
+  return old !== null && key !== null && canonicalKeyPath(old) === key ? old : null;
 }
 
 export function isPdf(b: Uint8Array): boolean {
@@ -216,21 +227,23 @@ export function checkResumeFile(rawName: unknown, pdf: unknown): { name: string;
 const isError = (r: unknown): boolean => isRecord(r) && typeof r.error === "string";
 
 /**
- * One resume message end to end: the native call under the posting's key and, for a page whose key
- * changed (Workday), the keys it used to have: main's posting key (mainEraResumeKey), then this page's
- * own (legacyResumeKey), in the order main read them.
- *  - get / info / open: not found under the new key is looked up under the old ones in turn; a failed
- *    lookup is returned as the failure, never as "not found".
- *  - delete: removes all of them, or an old binding would answer the next lookup.
- *  - put / useRecent: binds the new key, then retires this page's own old binding so one job holds one
- *    slot. Main's posting key is left alone: other same-title requisitions may still read it.
+ * One resume message end to end: the native call under the posting's key (`resumeKey`) and, for a page
+ * whose route-specific key differs (Workday), this page's own exact-route key (`legacyResumeKey`), which
+ * keeps the full requisition path and query parameters, and a `mainEraResumeKey` only when it is verifiably the
+ * same posting (`sameIdentityMainEraKey`: percent-escapes differ, nothing else). Other `mainEraResumeKey`
+ * bindings are never read or deleted here; they are offered only via explicit reuse (`legacyResumeInfo` / `reuseLegacyResume`).
+ *  - get / info / open: not found under `resumeKey` falls back to `legacyResumeKey`; a failed lookup is
+ *    returned as the failure, never as "not found".
+ *  - delete: removes `resumeKey`, `legacyResumeKey` and a same-identity main-era key, never an ambiguous `mainEraResumeKey`.
+ *  - put / useRecent: binds `resumeKey`, then retires `legacyResumeKey` so one job holds one slot.
  *  - recent: no job, one call.
  */
 export async function runResume(m: ResumeMessage, native: (op: object) => Promise<unknown>): Promise<unknown> {
   const op = resumeOp(m);
   if ("error" in op) return op;
   if (m.type === "resumeRecent") return native(op);
-  const olds = [mainEraResumeKey(m.url), legacyResumeKey(m.url)].filter((k): k is string => k !== null);
+  const olds = [sameIdentityMainEraKey(m.url), legacyResumeKey(m.url)].filter((k): k is string => k !== null);
+  const own = legacyResumeKey(m.url);
   const r = await native(op);
   if (olds.length === 0 || isError(r)) return r;
   switch (m.type) {
@@ -254,12 +267,40 @@ export async function runResume(m: ResumeMessage, native: (op: object) => Promis
       return isRecord(r) && removed ? { ...r, removed: true } : r;
     }
     default: {
-      const own = legacyResumeKey(m.url);
       // The new binding stands even if the old one cannot be retired.
       if (own !== null) await native({ op: "resumeDelete", key: own }).catch(() => undefined);
       return r;
     }
   }
+}
+
+/**
+ * Look up metadata for an ambiguous pre-#366 Workday legacy resume (`mainEraResumeKey`), without
+ * fetching PDF bytes. Returns `{ found: false }` when the URL has no distinct `mainEraResumeKey`.
+ */
+export async function legacyResumeInfo(url: unknown, native: (op: object) => Promise<unknown>): Promise<unknown> {
+  const legacy = mainEraResumeKey(url);
+  if (!legacy) return { found: false };
+  return native({ op: "resumeInfo", key: legacy });
+}
+
+/**
+ * Explicit opt-in reuse of a `mainEraResumeKey` resume: reads the PDF from `mainEraResumeKey`,
+ * validates it, and binds a copy onto the current posting's `resumeKey` via `resumePut`, leaving
+ * the `mainEraResumeKey` entry untouched for other same-title requisitions.
+ */
+export async function reuseLegacyResume(url: string, native: (op: object) => Promise<unknown>): Promise<unknown> {
+  if (!resumeKey(url)) return { error: "this page has no job address a resume can be chosen for", code: "bad_request" };
+  const legacy = mainEraResumeKey(url);
+  if (!legacy) return { found: false };
+  const got = await native({ op: "resumeGet", key: legacy });
+  if (isError(got) || !isRecord(got) || got.found !== true) return got;
+  const file = checkResumeFile(got.name, got.pdf);
+  if ("error" in file) return file;
+  const put = await runResume({ type: "resumePut", url, name: file.name, pdf: got.pdf as string }, native);
+  if (isError(put)) return put;
+  const pickedAt = (isRecord(put) && typeof put.pickedAt === "string" ? put.pickedAt : typeof got.pickedAt === "string" ? got.pickedAt : "");
+  return { found: true, name: file.name, bytes: file.bytes.length, pickedAt, pdf: got.pdf };
 }
 
 // --- building one (the offer on a form with no resume chosen) ---------------------------

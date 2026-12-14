@@ -280,3 +280,41 @@ describe("mapChoiceFor and matchField: legal review gates on yes/no questions", 
     expect(mapChoiceFor("No", ["Yes", "No, I do require sponsorship"], q)).toBeNull();
   });
 });
+
+describe("per-clause contradiction and shared refusal words", () => {
+  test("shared refusal/negation words stop an acknowledgement mapping onto a refusal wording", () => {
+    expect(mapChoiceFor("Yes", ["I won't agree"])).toBeNull();
+    expect(mapChoiceFor("Yes", ["I cannot accept"])).toBeNull();
+    expect(mapChoiceFor("Yes", ["I can't agree"])).toBeNull();
+    expect(mapChoiceFor("Yes", ["I will never consent"])).toBeNull();
+    expect(mapChoiceFor("Yes", ["I agree", "I won't agree"])).toEqual({ option: "I agree", inferred: false });
+  });
+
+  test("polarityOf splits on clause punctuation so a negated clause cannot mask an affirmative contradiction in another", () => {
+    expect(polarityOf("No, I am not a US citizen, I require sponsorship", "Do you require visa sponsorship?")).toBeNull();
+    expect(polarityOf("No, I am not a US citizen; I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(polarityOf("No, I am not a US citizen. I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(polarityOf("No: I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(polarityOf("No / I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(polarityOf("No, I seek sponsorship", "Do you seek sponsorship?")).toBeNull();
+    expect(mapChoiceFor("No, I am not a US citizen, I require sponsorship", ["Yes", "No"], "Do you require visa sponsorship?")).toBeNull();
+    // Explanations that do not contradict the question, and locally negated clauses, keep their polarity.
+    expect(polarityOf("No, I am a US citizen", "Do you require visa sponsorship?")).toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("No, I am authorized to work in the US", "Will you now or in the future require sponsorship to work in the United States?"))
+      .toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("No, I do not seek sponsorship", "Do you seek sponsorship?")).toEqual({ polarity: "no", verbose: true });
+  });
+
+  test("a saved Yes on an authorization question does not pick \"Yes, with sponsorship\" among several Yes wordings", () => {
+    const q = "Are you authorized to work in the US?";
+    expect(mapChoiceFor("Yes", ["Yes, without sponsorship", "Yes, with sponsorship", "No"], q)).toBeNull();
+  });
+
+  test("a plain No on a legal question maps onto \"No, I will not ...\" and is marked for review (FOLLOWUPS: #232)", () => {
+    const q = "Are you legally authorized to work in the United States?";
+    const m = mapChoiceFor("No", ["Yes", "No, I will not work in the United States"], q);
+    expect(m?.option).toBe("No, I will not work in the United States");
+    expect(m?.inferred).toBe(true);
+  });
+});
+

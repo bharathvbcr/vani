@@ -31,6 +31,10 @@ var similarTiers = semantic.TierPairs
 // answersInput is where `vani answers similar` reads its request. Tests replace it.
 var answersInput io.Reader = os.Stdin
 
+// openVectorCache opens the shared semantic vector cache. Tests replace it to
+// count opens.
+var openVectorCache = semantic.OpenVectorCache
+
 // cmdAnswers is `vani answers similar` and `vani answers serve` (answersserve.go).
 func (e *env) cmdAnswers(args []string) error {
 	if len(args) == 0 {
@@ -158,7 +162,12 @@ func (e *env) similarOnce(timeout time.Duration) (similarReply, error) {
 			fmt.Fprintf(e.stderr, "vani: answers similar: %s\n", closeNote(err))
 		}
 	}()
-	reply, _ := e.embedSimilar(ctx, timeout, emb, job) // a one-shot opens a fresh model every run
+	var cache *semantic.VectorCache
+	var cacheNote string
+	if !job.private {
+		cache, cacheNote = e.similarCache()
+	}
+	reply, _ := e.embedSimilar(ctx, timeout, emb, cache, cacheNote, job) // a one-shot opens a fresh model every run
 	return reply, nil
 }
 
@@ -254,11 +263,11 @@ const (
 // reason when it runs out). A private request neither reads nor writes the vector cache, and its reason does not
 // count wordings kept for the next run: none are. The outcome says how the pass ended, for a process that keeps the
 // model (answers serve), which uses it again only after similarFinished.
-func (e *env) embedSimilar(ctx context.Context, timeout time.Duration, emb semantic.Embedder, job similarJob) (reply similarReply, outcome similarOutcome) {
-	var note string
-	var cache *semantic.VectorCache
-	if !job.private {
-		cache, note = e.similarCache()
+func (e *env) embedSimilar(ctx context.Context, timeout time.Duration, emb semantic.Embedder, cache *semantic.VectorCache, cacheNote string, job similarJob) (reply similarReply, outcome similarOutcome) {
+	note := cacheNote
+	if job.private {
+		cache = nil
+		note = ""
 	}
 
 	var pairs []semantic.Pair
@@ -313,12 +322,12 @@ func (e *env) embedSimilar(ctx context.Context, timeout time.Duration, emb seman
 // is no cache (nil), and the note says so: the pass still runs, it only embeds everything.
 func (e *env) similarCache() (*semantic.VectorCache, string) {
 	dir := semanticDir(e.stateDir)
-	cache, err := semantic.OpenVectorCache(dir, 0)
+	cache, err := openVectorCache(dir, 0)
 	note := ""
 	if errors.Is(err, semantic.ErrCache) {
 		// A cache holds nothing the model cannot recompute: start it again, and say so.
 		if rerr := semantic.ResetVectorCache(dir); rerr == nil {
-			cache, err = semantic.OpenVectorCache(dir, 0)
+			cache, err = openVectorCache(dir, 0)
 			note = "the vector cache was unreadable and was started again"
 		}
 	}

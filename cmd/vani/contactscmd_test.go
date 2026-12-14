@@ -222,3 +222,46 @@ func TestContactsEmptyCatalogDoesNotStartAModel(t *testing.T) {
 		t.Fatalf("code %d models %d out %s", code, models, out)
 	}
 }
+
+func TestContactsChooseBlocksJarvisNameHandleCityAndCountry(t *testing.T) {
+	cat := &fakeCatalog{
+		keys: []string{"given_name", "family_name", "github", "city", "country"},
+		text: map[string]string{
+			"given_name":  "Zqjarvisgiven",
+			"family_name": "Zqjarvisfamily",
+			"github":      "https://github.com/zqjarvishandle",
+			"city":        "Zqportland",
+			"country":     "Zqcanada",
+		},
+	}
+	prevCat := openCatalog
+	openCatalog = func() catalog { return cat }
+	models := 0
+	prevModels := contactModels
+	contactModels = func(context.Context, *env) (contacts.Asker, contacts.Asker, error) {
+		models++
+		return &scriptAsk{rd: decide.SlotReading{Reading: decide.Answered, Value: "city"}}, nil, nil
+	}
+	t.Cleanup(func() {
+		openCatalog = prevCat
+		contactModels = prevModels
+	})
+
+	for _, label := range []string{
+		"Applicant Zqjarvisgiven",
+		"Family Zqjarvisfamily",
+		"Profile github.com/zqjarvishandle",
+		"Relocate from Zqportland?",
+		"Work in Zqcanada?",
+	} {
+		code, out, errb := runContacts(t, `{"op":"choose","label":"`+label+`","kind":"text"}`)
+		if code != 0 || models != 0 || !strings.Contains(out, `"skipped"`) {
+			t.Fatalf("label %q: code %d models %d out %s err %s", label, code, models, out, errb)
+		}
+		for _, secret := range []string{"Zqjarvisgiven", "Zqjarvisfamily", "zqjarvishandle", "Zqportland", "Zqcanada"} {
+			if strings.Contains(out, secret) || strings.Contains(errb, secret) {
+				t.Errorf("label %q leaked Jarvis value %q", label, secret)
+			}
+		}
+	}
+}

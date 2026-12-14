@@ -10,7 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 )
@@ -117,7 +117,7 @@ func (d *DailyCap) save(s spendFile) error {
 		for day := range s.Days {
 			days = append(days, day)
 		}
-		sort.Strings(days)
+		slices.Sort(days)
 		for _, day := range days[:len(days)-spendKeepDays] {
 			delete(s.Days, day)
 		}

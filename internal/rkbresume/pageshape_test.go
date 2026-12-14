@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 )
 
@@ -297,16 +299,55 @@ func TestWithoutKeepsAHeadingOnlyWhereTheEntryIsMarked(t *testing.T) {
 // ---- hardening: rkb's words never carry the header out
 
 func TestScrubberMasksEveryHeaderStringIgnoringCaseAndSkipsShortOnes(t *testing.T) {
-	sc := newScrubber([]string{"Zed Q. Owner", "zed.owner@example.invalid", "US", "  ", "Springfield, IL"})
-	got := sc.clean("ERROR: ZED Q. OWNER <zed.owner@example.invalid> of Springfield, IL in the US")
+	sc := llmbackend.NewScrubber([]string{"Zed Q. Owner", "zed.owner@example.invalid", "US", "  ", "Springfield, IL"})
+	got := sc.Scrub("ERROR: ZED Q. OWNER <zed.owner@example.invalid> of Springfield, IL in the US")
 	if strings.Contains(strings.ToLower(got), "zed") || strings.Contains(got, "Springfield") {
 		t.Errorf("header strings survive: %q", got)
 	}
 	if !strings.Contains(got, "in the US") {
 		t.Errorf("a two-letter value was masked, mangling ordinary text: %q", got)
 	}
-	if (scrubber{}).clean("anything") != "anything" {
-		t.Error("the zero scrubber changes text")
+	if ((*llmbackend.Scrubber)(nil)).Scrub("anything") != "anything" {
+		t.Error("the nil scrubber changes ordinary text")
+	}
+}
+
+// llmbackend's word-edge pass leaves an owner term glued to letters alone (on
+// purpose: "Ada" inside "Canada"). rkb quotes text without spaces, so a whole
+// header line glued to other letters is still masked by the glued pass, as the
+// rkbresume scrubber did before it was unified.
+func TestOwnerScrubMasksAWholeHeaderLineGluedToLetters(t *testing.T) {
+	lines := []string{"Zed Q. Owner", "zed.owner@example.invalid"}
+	glued, err := newGluedScrubber(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := ownerScrub{words: llmbackend.NewScrubber(append(lines, "Zed", "Owner")), glued: glued}
+	for _, in := range []string{"idZed Q. Ownerx", "XZED Q. OWNERx failed", "mailto:zed.owner@example.invalidX", "Zed and Owner"} {
+		got := o.Scrub(in)
+		if strings.Contains(strings.ToLower(got), "zed") || strings.Contains(strings.ToLower(got), "owner") {
+			t.Errorf("Scrub(%q) = %q: owner text survives", in, got)
+		}
+	}
+	// A name word inside an ordinary word is not the owner.
+	if got := o.Scrub("Zedonia Ownership"); got != "Zedonia Ownership" {
+		t.Errorf("Scrub mangled ordinary words: %q", got)
+	}
+	if (ownerScrub{}).Scrub("anything") != "anything" {
+		t.Error("the zero ownerScrub changes text")
+	}
+}
+
+func TestGluedScrubberFailsClosedPastItsBound(t *testing.T) {
+	many := make([]string, maxGluedLines+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("owner line %05d", i)
+	}
+	if _, err := newGluedScrubber(many); err == nil {
+		t.Fatal("newGluedScrubber accepted more lines than its bound")
+	}
+	if _, err := newGluedScrubber(many[:maxGluedLines]); err != nil {
+		t.Fatalf("newGluedScrubber refused %d lines: %v", maxGluedLines, err)
 	}
 }
 

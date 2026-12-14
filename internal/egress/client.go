@@ -65,6 +65,9 @@ type Config struct {
 	UserAgent string
 	// PerHostInterval is the minimum spacing between requests to one host.
 	PerHostInterval time.Duration
+	// NoRedirects disables automatic redirect following, returning the 3xx
+	// response to the caller so it can inspect or enforce per-hop rules.
+	NoRedirects bool
 }
 
 // Client is the Doer that enforces the egress rules.
@@ -157,11 +160,15 @@ func New(cfg Config) (*Client, error) {
 		// somewhere this never vetted.
 		Proxy: nil,
 	}
+	checkRedirect := c.checkRedirect
+	if cfg.NoRedirects {
+		checkRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	c.http = &http.Client{
 		Transport:     c.transp,
 		Timeout:       cfg.Timeout,
 		Jar:           nil, // no cookies, ever
-		CheckRedirect: c.checkRedirect,
+		CheckRedirect: checkRedirect,
 	}
 	return c, nil
 }

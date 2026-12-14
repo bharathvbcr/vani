@@ -54,8 +54,8 @@ public final class NativeLanes: @unchecked Sendable {
     /// waited past maxWaits is refused when its turn comes, so a cap only has to cover a burst.
     ///   lookup         4: a page and its frames each ask once (content.ts asks one at a time per frame), and
     ///                  a find is about 1 s; under load a hop takes up to 5 s and the 10 s wait refuses the rest.
-    ///   jobs           16: the hop is milliseconds once the agent is up (10 s cold), and a "busy" poll ends the
-    ///                  job for the page, so this lane refuses only a runaway.
+    ///   jobs           16: the hop is milliseconds once the agent is up (10 s cold); a "busy" poll is asked
+    ///                  again with backoff (suggestjob.ts TRANSIENT_POLL), and this lane refuses only a runaway.
     ///   similar        2: 10 s against up to 9 s, but 1 to 4 s is usual; a refusal reads as "did not run".
     ///   ingest         2: a crawl sends one batch at a time and waits for it.
     ///   contacts       16: a Fill asks several known keys; refuses only a runaway.
@@ -65,11 +65,12 @@ public final class NativeLanes: @unchecked Sendable {
         .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16, .contactsChoose: 16,
     ]
 
-    /// How long a request may wait in its lane before it starts: the extension's deadline for the op
-    /// (background.ts: JOB_CALL_MS 10 s for the Jobs and job ops, SIMILAR_MS 10 s, INGEST_CALL_MS 40 s,
-    /// contacts short ops 15 s, contacts choose 45 s). The store lane runs inline and never waits in a queue of its own.
+    /// How long a request may wait in its lane before it starts: bounded by the extension's deadline
+    /// for each op (background.ts NATIVE_OP_BUDGET_MS: lookup 10 s, jobs 4 s queue wait + 10 s XPC < 15 s,
+    /// similar 10 s, ingest 40 s, contacts short 15 s, contacts choose 45 s). The store lane runs inline
+    /// and never waits in a queue of its own.
     public static let defaultMaxWaits: [Lane: TimeInterval] = [
-        .lookup: 10, .jobs: 10, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 45,
+        .lookup: 10, .jobs: 4, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 45,
     ]
 
     private final class Queue: @unchecked Sendable {
@@ -107,24 +108,66 @@ public final class NativeLanes: @unchecked Sendable {
         let reply: [String: Any]
     }
 
+    /// Asynchronous Preview launcher used when `prepare` returns `.deferredOpen`. Invokes its
+    /// completion callback with `true` if Preview opened the URL, or `false` on error.
+    public typealias AsyncOpen = @Sendable (URL, @escaping @Sendable (Bool) -> Void) -> Void
+
+    /// Ensures a deferred async reply is delivered at most once, hopping to `replyQueue` when set.
+    private final class OnceReply: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sent = false
+        private let replyQueue: DispatchQueue?
+        private let reply: @Sendable ([String: Any]) -> Void
+
+        init(replyQueue: DispatchQueue?, reply: @escaping @Sendable ([String: Any]) -> Void) {
+            self.replyQueue = replyQueue
+            self.reply = reply
+        }
+
+        func send(_ payload: [String: Any]) {
+            let shouldSend = lock.withLock { () -> Bool in
+                guard !sent else { return false }
+                sent = true
+                return true
+            }
+            guard shouldSend else { return }
+            let answer = Answer(reply: payload)
+            let deliver: @Sendable () -> Void = { self.reply(answer.reply) }
+            if let replyQueue { replyQueue.async(execute: deliver) } else { deliver() }
+        }
+    }
+
     private let queues: [Lane: Queue]
-    private let handle: @Sendable (Any) -> [String: Any]
+    private let prepare: @Sendable (Any) -> NativeProtocol.HandleOutcome
+    private let asyncOpen: AsyncOpen?
     private let replyQueue: DispatchQueue?
 
-    /// `handle` answers one request (NativeProtocol.handle in production). It is called for a store
-    /// request on the store queue and for any other on its lane's queue, never for a refused one.
+    /// `handle` answers one request synchronously (e.g. `NativeProtocol.handle`). It is called for a
+    /// store request on the store queue and for any other on its lane's queue, never for a refused one.
     /// `limits` and `maxWaits` replace the defaults lane by lane. `replyQueue` is where a reply from a lane
     /// other than store is delivered, always with async: no lane queue ever waits on it, so a caller that
     /// waits on the store lane from that queue cannot deadlock with it.
+    public convenience init(limits: [Lane: Int] = [:], maxWaits: [Lane: TimeInterval] = [:], replyQueue: DispatchQueue? = nil,
+                            handle: @escaping @Sendable (Any) -> [String: Any]) {
+        self.init(limits: limits, maxWaits: maxWaits, replyQueue: replyQueue, openResume: nil) { request in
+            .reply(handle(request))
+        }
+    }
+
+    /// `prepare` answers one request with `NativeProtocol.HandleOutcome`. When `.deferredOpen` is
+    /// returned on `.store`, the store lane releases immediately after the file lookup and temp copy
+    /// finish, and `openResume` runs asynchronously with its single reply delivered on `replyQueue`.
     public init(limits: [Lane: Int] = [:], maxWaits: [Lane: TimeInterval] = [:], replyQueue: DispatchQueue? = nil,
-                handle: @escaping @Sendable (Any) -> [String: Any]) {
+                openResume: AsyncOpen?,
+                prepare: @escaping @Sendable (Any) -> NativeProtocol.HandleOutcome) {
         var queues: [Lane: Queue] = [:]
         for lane in Lane.allCases {
             queues[lane] = Queue(lane, limit: limits[lane] ?? Self.defaultLimits[lane] ?? 1,
                                  maxWait: maxWaits[lane] ?? Self.defaultMaxWaits[lane])
         }
         self.queues = queues
-        self.handle = handle
+        self.prepare = prepare
+        self.asyncOpen = openResume
         self.replyQueue = replyQueue
     }
 
@@ -147,26 +190,52 @@ public final class NativeLanes: @unchecked Sendable {
         guard let q = queues[lane] else { return reply(["error": "no lane for this request"]) }
         guard q.admit() else { return reply(Self.busy(lane, limit: q.limit)) }
         let carried = Carried(request: request)
-        let handle = self.handle
+        let prepare = self.prepare
+        let asyncOpen = self.asyncOpen
+        let replyQueue = self.replyQueue
         if lane == .store {
-            let answer = q.queue.sync { handle(carried.request) }
+            let outcome = q.queue.sync { prepare(carried.request) }
             q.leave()
-            reply(answer)
+            switch outcome {
+            case .reply(let answer):
+                reply(answer)
+            case .deferredOpen(let prepared):
+                guard let asyncOpen else {
+                    reply(prepared.failureReply)
+                    return
+                }
+                let once = OnceReply(replyQueue: replyQueue, reply: reply)
+                asyncOpen(prepared.url) { opened in
+                    once.send(prepared.reply(opened: opened))
+                }
+            }
             return
         }
         let admitted = DispatchTime.now().uptimeNanoseconds
-        let replyQueue = self.replyQueue
         q.queue.async {
             let waited = TimeInterval(DispatchTime.now().uptimeNanoseconds - admitted) / 1e9
-            let answer: Answer
+            let outcome: NativeProtocol.HandleOutcome
             if let maxWait = q.maxWait, waited > maxWait {
-                answer = Answer(reply: Self.stale(lane, waited: waited))
+                outcome = .reply(Self.stale(lane, waited: waited))
             } else {
-                answer = Answer(reply: handle(carried.request))
+                outcome = prepare(carried.request)
             }
             q.leave()
-            let send = { reply(answer.reply) }
-            if let replyQueue { replyQueue.async(execute: send) } else { send() }
+            switch outcome {
+            case .reply(let payload):
+                let answer = Answer(reply: payload)
+                let send = { reply(answer.reply) }
+                if let replyQueue { replyQueue.async(execute: send) } else { send() }
+            case .deferredOpen(let prepared):
+                let once = OnceReply(replyQueue: replyQueue, reply: reply)
+                guard let asyncOpen else {
+                    once.send(prepared.failureReply)
+                    return
+                }
+                asyncOpen(prepared.url) { opened in
+                    once.send(prepared.reply(opened: opened))
+                }
+            }
         }
     }
 }

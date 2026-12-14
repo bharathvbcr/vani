@@ -12,7 +12,6 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -693,7 +692,7 @@ func countsLine(m map[string]int) string {
 	for k, v := range m {
 		xs = append(xs, kv{k, v})
 	}
-	sort.Slice(xs, func(i, j int) bool { return xs[i].v > xs[j].v || xs[i].v == xs[j].v && xs[i].k < xs[j].k })
+	slices.SortFunc(xs, func(a, b kv) int { return cmp.Or(cmp.Compare(b.v, a.v), cmp.Compare(a.k, b.k)) })
 	var parts []string
 	for _, x := range xs {
 		parts = append(parts, fmt.Sprintf("%s %d", x.k, x.v))

@@ -10,7 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -111,7 +111,7 @@ func (c *PairCap) save(s pairCapFile) error {
 		for d := range s.SpentNano {
 			days = append(days, d)
 		}
-		sort.Strings(days)
+		slices.Sort(days)
 		for _, d := range days[:len(days)-pairCapKeepDays] {
 			delete(s.SpentNano, d)
 		}

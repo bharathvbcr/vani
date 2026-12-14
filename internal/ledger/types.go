@@ -27,6 +27,13 @@ type Event struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 	// Reason says why the status changed, for the digest and for audit.
 	Reason string `json:"reason,omitempty"`
+	// ClockRepair is set by File when this sighting event repairs a stored
+	// FirstSeen or LastSeenAt that sat more than MaxSeenAhead past the writer's
+	// clock. Persisting it lets replay (File.Open, ReadSnapshot, Reader) fold
+	// the same timestamps even after real time passes the fast-clock stamp.
+	// Only the ledger sets it: Append and AppendBatch clear a caller's value
+	// before deciding, since a repair marker makes any sighting win.
+	ClockRepair bool `json:"clock_repair,omitempty"`
 }
 
 // Record is the folded current state of one posting.

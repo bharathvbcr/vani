@@ -294,3 +294,84 @@ func TestMissJustBeforeAnAheadSightingReads(t *testing.T) {
 		t.Fatalf("the miss stamped half an hour before its ahead sighting restarted instead of dying: %+v", s)
 	}
 }
+
+// A watched-board posting first seen under a fast clock and re-sighted under a
+// corrected clock repairs FirstSeen durably, so its absence episode stays
+// intact in readStamp even after real time passes the original fast-clock
+// timestamp.
+func TestFastFirstWatchedBoardKeepsAbsenceEpisodeAfterAheadPasses(t *testing.T) {
+	dir := t.TempDir()
+	l, err := ledger.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if l != nil {
+			l.Close()
+		}
+	}()
+	b := probeBoard("fastfirst")
+	fixed := time.Now().UTC()
+	ahead := fixed.Add(3 * 24 * time.Hour)
+
+	// Baseline board postings 1..19 seen under a normal clock.
+	reviewRead(t, l, b, fixed.Add(-time.Hour), idRange(1, 20))
+
+	// Posting 0 is first seen during a run whose clock was 3 days fast.
+	reviewRead(t, l, b, ahead, idRange(0, 20))
+	k0 := probeKey(t, b, 0)
+	if r := rec(t, l, k0); !r.FirstSeen.Equal(ahead) {
+		t.Fatalf("setup: FirstSeen = %v, want %v", r.FirstSeen, ahead)
+	}
+
+	// Clock is corrected; posting 0 is re-sighted with an updated description,
+	// repairing both FirstSeen and LastSeenAt to fixed (and persisting ClockRepair).
+	var updated []posting.Posting
+	for _, id := range idRange(0, 20) {
+		p := probePost(t, b, id)
+		if id == 0 {
+			p.Description += "\nUpdated team details."
+		}
+		updated = append(updated, p)
+	}
+	if _, err := NewReconciler(l).Reconcile(ctx, b, updated, fixed); err != nil {
+		t.Fatal(err)
+	}
+	if r := rec(t, l, k0); !r.FirstSeen.Equal(fixed) || !r.LastSeenAt.Equal(fixed) {
+		t.Fatalf("after corrected re-sighting: FirstSeen=%v LastSeenAt=%v, want both %v", r.FirstSeen, r.LastSeenAt, fixed)
+	}
+
+	// Posting 0 goes absent at fixed+1h.
+	missAt := fixed.Add(time.Hour)
+	reviewRead(t, l, b, missAt, idRange(1, 20))
+	r := rec(t, l, k0)
+	if r.MissedRuns != 1 || r.Annotations[MissedSinceKey] != stampOf(missAt) {
+		t.Fatalf("setup miss: MissedRuns=%d MissedSince=%q, want 1 and %q", r.MissedRuns, r.Annotations[MissedSinceKey], stampOf(missAt))
+	}
+
+	// Once real time passes the original fast-clock timestamp, readStamp still
+	// accepts the absence stamp instead of rejecting it as pre-FirstSeen.
+	later := ahead.Add(2 * ledger.MaxSeenAhead)
+	got, ok := readStamp(r, MissedSinceKey, later)
+	if !ok || !got.Equal(missAt) {
+		t.Fatalf("readStamp after fast-clock timestamp passed = %v, %v; want %v, true", got, ok, missAt)
+	}
+
+	// Verify the repaired FirstSeen survives close + reopen.
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	l = nil
+	reopened, err := ledger.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	rr := rec(t, reopened, k0)
+	if !rr.FirstSeen.Equal(fixed) {
+		t.Fatalf("reopened FirstSeen = %v, want %v", rr.FirstSeen, fixed)
+	}
+	if got, ok := readStamp(rr, MissedSinceKey, later); !ok || !got.Equal(missAt) {
+		t.Fatalf("reopened readStamp after fast-clock timestamp passed = %v, %v; want %v, true", got, ok, missAt)
+	}
+}

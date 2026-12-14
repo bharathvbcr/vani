@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bufio"
+	"cmp"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -17,7 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -370,7 +371,7 @@ func buildGoProxy(out string, sums []string) error {
 	for k := range need {
 		keysSorted = append(keysSorted, k)
 	}
-	sort.Slice(keysSorted, func(i, j int) bool { return keysSorted[i][0]+keysSorted[i][1] < keysSorted[j][0]+keysSorted[j][1] })
+	slices.SortFunc(keysSorted, func(a, b [2]string) int { return cmp.Compare(a[0]+a[1], b[0]+b[1]) })
 	for _, k := range keysSorted {
 		mod, ver, full := k[0], k[1], need[k]
 		ext := ".mod"
@@ -456,7 +457,7 @@ func writeProxyModule(out, mod, ver, src string, full bool) error {
 	for v := range have {
 		vs = append(vs, v)
 	}
-	sort.Strings(vs)
+	slices.Sort(vs)
 	return os.WriteFile(lst, []byte(strings.Join(vs, "\n")+"\n"), 0o644)
 }
 
@@ -483,7 +484,7 @@ func writeModuleZip(path, mod, ver, src string) (err error) {
 	}); err != nil {
 		return fmt.Errorf("walk %s: %w", src, err)
 	}
-	sort.Strings(files)
+	slices.Sort(files)
 	zf, err := os.Create(path)
 	if err != nil {
 		return err

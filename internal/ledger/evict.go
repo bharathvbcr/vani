@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"io"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -219,9 +220,8 @@ func (f *File) prepare(evs []Event) (map[posting.Key]string, error) {
 // could have caught: bodies it needs were read by prepare or are in evs. If the
 // file changes underneath it anyway, the record stays evicted and the ledger is
 // marked broken, since the file is no longer the one Open replayed.
-func (f *File) commit(evs []Event, offs []int64, lens []int, pre map[posting.Key]string) {
+func (f *File) commit(evs []Event, offs []int64, lens []int, pre map[posting.Key]string, now time.Time) {
 	stash := map[posting.Key]string{}
-	now := f.now()
 	for i, e := range evs {
 		s := slotFor(f.recs, e)
 		fold(&s.Record, e, nil, now)

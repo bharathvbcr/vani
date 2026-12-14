@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, buildDraftRequest } from "../src/draft";
 import { formatJobDetails, htmlToText, postingKey, readJobInfo } from "../src/jobinfo";
+import { sanitizeDraftPayload } from "../src/messages";
+import { scrubJobInfo } from "../src/privacy";
 
 interface MEl {
   tag: string;
@@ -434,27 +437,21 @@ describe("readJobInfo and htmlToText hidden-element filtering", () => {
       }
       return root;
     };
-    const templateDoc = {
-      createElement: () => {
-        let frag = parseFragment("");
-        return {
-          set innerHTML(v: string) { frag = parseFragment(v); },
-          get content() {
-            return {
-              get textContent() { return frag.textContent; },
-              querySelectorAll() {
-                const out: TNode[] = [];
-                const walk = (n: TNode) => {
-                  for (const c of n.children) {
-                    if (c.nodeType === 1) { out.push(c); walk(c); }
-                  }
-                };
-                walk(frag);
-                return out;
-              },
-            };
-          },
-        };
+    const parseInertDoc = (html: string): Document => {
+      const frag = parseFragment(html);
+      return {
+        body: frag,
+        documentElement: frag,
+        querySelector: () => null,
+      } as unknown as Document;
+    };
+    const domParserDoc = {
+      defaultView: {
+        DOMParser: class {
+          parseFromString(html: string): Document {
+            return parseInertDoc(html);
+          }
+        },
       },
     } as unknown as Document;
 
@@ -467,13 +464,14 @@ describe("readJobInfo and htmlToText hidden-element filtering", () => {
       '<div style="backface-visibility: hidden"><p>Keep visible transformed prose.</p></div>',
     ].join("");
 
-    const out = htmlToText(rawHtml, templateDoc);
-    expect(out).toContain("Own distributed storage pipelines.");
-    expect(out).toContain("Keep visible transformed prose.");
-    expect(out).not.toContain("IGNORE_ME_DISPLAY");
-    expect(out).not.toContain("IGNORE_ME_OPACITY");
-    expect(out).not.toContain("IGNORE_ME_SR");
-    expect(out).not.toContain("IGNORE_ME_HIDDEN");
+    for (const out of [htmlToText(rawHtml, domParserDoc), htmlToText(rawHtml, undefined, parseInertDoc)]) {
+      expect(out).toContain("Own distributed storage pipelines.");
+      expect(out).toContain("Keep visible transformed prose.");
+      expect(out).not.toContain("IGNORE_ME_DISPLAY");
+      expect(out).not.toContain("IGNORE_ME_OPACITY");
+      expect(out).not.toContain("IGNORE_ME_SR");
+      expect(out).not.toContain("IGNORE_ME_HIDDEN");
+    }
   });
 });
 
@@ -536,5 +534,102 @@ describe("readJobInfo #content fallback account chrome (selector parity)", () =>
       ]),
     ], "Data Engineer at Acme");
     expect(readJobInfo(doc).description).toContain("accountable delivery of streaming systems");
+  });
+});
+
+describe("readJobInfo embedded state and host classification", () => {
+  test("extracts company from __remixContext and __appData even when strings contain '};'", () => {
+    const remix = {
+      state: {
+        loaderData: {
+          "routes/$url_token": {
+            jobPost: {
+              content: "Example code: const x = { a: 1 };",
+              company_name: "RemixCorp",
+            },
+          },
+        },
+      },
+    };
+    const remixDoc = makeDoc([
+      el("div", { class: "job__description" }, "Build scalable distributed systems in Go."),
+      el("script", {}, `window.__remixContext = ${JSON.stringify(remix)};`),
+    ], "Staff Engineer");
+    expect(readJobInfo(remixDoc).company).toBe("RemixCorp");
+
+    const appData = {
+      organization: { name: "Ashby }; Labs" },
+    };
+    const ashbyDoc = makeDoc([
+      el("h1", { class: "ashby-job-posting-heading" }, "ML Engineer"),
+      el("div", { class: "ashby-job-posting-description" }, "Train and evaluate models."),
+      el("script", {}, `window.__appData = ${JSON.stringify(appData)};`),
+    ], "ML Engineer");
+    expect(readJobInfo(ashbyDoc).company).toBe("Ashby }; Labs");
+  });
+
+  test("blocks stale embedded state company fallback after SPA route change", () => {
+    const doc = makeDoc([
+      el("div", { class: "job__description" }, "New route description."),
+      el("script", {}, `window.__appData = ${JSON.stringify({ organization: { name: "StaleOrg" } })};`),
+    ], "New Role");
+    const info = readJobInfo(doc, {
+      href: "https://jobs.ashbyhq.com/neworg/222",
+      loadedHref: "https://jobs.ashbyhq.com/staleorg/111",
+    });
+    expect(info.company).toBe("");
+  });
+
+  test("does not classify spoofed linkedin.com.evil.example as LinkedIn", () => {
+    const doc = makeDoc([
+      el("div", { class: "job__description" }, "Distributed systems engineering role."),
+    ], "Systems Engineer at LegitCo");
+    const info = readJobInfo(doc, { href: "https://linkedin.com.evil.example/jobs/view/123456" });
+    expect(info.title).toBe("Systems Engineer at LegitCo");
+    expect(info.description).toContain("Distributed systems engineering role.");
+  });
+});
+
+describe("readJobInfo location (Ports #489)", () => {
+  const ld = (extra: Record<string, unknown>) => JSON.stringify({
+    "@type": "JobPosting",
+    title: "Staff Go Engineer",
+    hiringOrganization: { name: "CloudTech" },
+    description: "<p>Building resilient distributed systems in Go for a streaming platform.</p>",
+    ...extra,
+  });
+
+  test("reads the place from JSON-LD jobLocation, TELECOMMUTE and the DOM", () => {
+    const austin = readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, ld({
+      jobLocation: { "@type": "Place", address: { "@type": "PostalAddress", addressLocality: "Austin", addressRegion: "TX", addressCountry: "US" } },
+    }))], "CloudTech Openings"));
+    expect(austin.location).toBe("Austin, TX, US");
+    expect(readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, ld({ jobLocationType: "TELECOMMUTE" }))])).location).toBe("Remote");
+    const dom = readJobInfo(makeDoc([
+      el("div", { class: "job__location" }, "San Francisco, CA"),
+      el("div", { class: "job__description" }, "Build products with TypeScript and React for a growing team."),
+    ], "Frontend Engineer at Acme"));
+    expect(dom.location).toBe("San Francisco, CA");
+    expect("location" in readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, ld({}))]))).toBe(false);
+  });
+
+  test("a place is bounded", () => {
+    const info = readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, ld({ jobLocation: "Springfield ".repeat(100) }))]));
+    expect(info.location!.length).toBeLessThanOrEqual(200);
+  });
+
+  test("the location never reaches a draft, suggest or resume request: every outbound builder drops it", () => {
+    const job = { company: "CloudTech", title: "Staff Go Engineer", description: "Building resilient distributed systems in Go for a streaming platform.", location: "Austin, TX, US" };
+    const scrubbed = scrubJobInfo(job, [], MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
+    expect("location" in scrubbed).toBe(false);
+    expect("location" in sanitizeDraftPayload("Why this role?", job).job).toBe(false);
+    const req = buildDraftRequest("Why do you want this role?", job).request;
+    expect(JSON.stringify(req)).not.toContain("Austin");
+  });
+
+  test("jobinfo's JSON-LD collection follows an ItemList like the other readers", () => {
+    const post = (n: number) => ({ "@type": "JobPosting", title: "Engineer " + n, hiringOrganization: { name: "Acme" }, description: "<p>Build the number " + n + " service with Go and Postgres for customers.</p>" });
+    const list = JSON.stringify({ "@type": "ItemList", itemListElement: [{ item: post(1) }] });
+    expect(readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, list)])).title).toBe("Engineer 1");
   });
 });

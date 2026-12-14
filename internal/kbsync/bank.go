@@ -24,7 +24,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -177,7 +177,7 @@ func (b Bank) EntryIDs() []string {
 	for id := range b.Entries {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 

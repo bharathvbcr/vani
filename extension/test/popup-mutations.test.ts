@@ -34,12 +34,40 @@ interface Env {
 async function boot(initialBank: Bank): Promise<Env> {
   const fakePage = createFakePage(PAGE, [], null);
   const byId = new Map<string, Any>();
+  const origCreate = fakePage.doc.createElement.bind(fakePage.doc);
+  const docCreate = (tag: string): Any => {
+    const node = origCreate(tag);
+    node.focus = function (this: Any) { (g.document as Any).activeElement = this; };
+    node.getRootNode = () => g.document;
+    const origInsertBefore = node.insertBefore.bind(node);
+    node.insertBefore = (k: Any, ref: Any) => {
+      const doc = g.document as Any;
+      const active = doc?.activeElement;
+      const movedConnected = k && typeof k === "object" && k.parentNode === node;
+      const res = origInsertBefore(k, ref);
+      // Simulate real browser behavior: moving an existing node containing activeElement blurs to document.body.
+      if (movedConnected && active && typeof k.contains === "function" && k.contains(active)) {
+        doc.activeElement = doc.body;
+      }
+      return res;
+    };
+    return node;
+  };
   const el = (sel: string): Any => {
     let e = byId.get(sel);
-    if (!e) { e = fakePage.doc.createElement("div"); e.value = ""; e.checked = false; e.hidden = true; e.open = false; e.showModal = function (this: Any) { this.open = true; }; e.close = function (this: Any) { this.open = false; }; e.focus = function (this: Any) { (g.document as Any).activeElement = this; }; byId.set(sel, e); }
+    if (!e) {
+      e = docCreate("div");
+      e.value = "";
+      e.checked = false;
+      e.hidden = sel.endsWith("-error") || sel.startsWith("#modal-") || sel === "#empty-answers";
+      e.open = false;
+      e.showModal = function (this: Any) { this.open = true; this.hidden = false; };
+      e.close = function (this: Any) { this.open = false; this.hidden = true; };
+      byId.set(sel, e);
+    }
     return e;
   };
-  g.document = { ...fakePage.doc, querySelector: el, querySelectorAll: () => [], getElementById: el, body: el("body"), documentElement: el("html"), addEventListener() {} };
+  g.document = { ...fakePage.doc, createElement: docCreate, querySelector: el, querySelectorAll: () => [], getElementById: el, body: el("body"), documentElement: el("html"), addEventListener() {} };
   g.window = { addEventListener() {}, location: { href: "chrome-extension://x/popup.html" } };
   g.browser = undefined;
   g.confirm = () => true;
@@ -110,6 +138,20 @@ describe("popup.html inline error banner markup", () => {
     const settingsErrPos = html.indexOf('id="settings-error"');
     expect(settingsErrPos).toBeGreaterThan(privacyStart);
     expect(settingsErrPos).toBeLessThan(aiReviewStart);
+  });
+
+  test("caps .modal-card height to the viewport with vertical scroll and bounds .modal-field textarea height", () => {
+    const modalCardMatch = html.match(/\.modal-card\s*\{[^}]*\}/);
+    expect(modalCardMatch).not.toBeNull();
+    const modalCardCss = modalCardMatch![0];
+    expect(modalCardCss).toMatch(/max-height:\s*calc\(100vh\s*-\s*\d+px\)/);
+    expect(modalCardCss).toMatch(/overflow-y:\s*auto/);
+
+    const textareaMatch = html.match(/\.modal-field\s+textarea\s*\{[^}]*\}/);
+    expect(textareaMatch).not.toBeNull();
+    const textareaCss = textareaMatch![0];
+    expect(textareaCss).toMatch(/resize:\s*vertical/);
+    expect(textareaCss).toMatch(/max-height:\s*\d+px/);
   });
 });
 
@@ -194,6 +236,82 @@ describe("edit modal mutation error handling", () => {
     expect(e.sent.filter(m => m.type === "editAnswer").length).toBe(0);
     expect((g.document as Any).activeElement).toBe(e.el("#edit-value"));
   });
+
+  test("preserves the row Edit button node and keeps activeElement on it after refresh() without DOM churn", async () => {
+    const alpha: Answer = { ...makeAnswer("alpha", "One", false), updatedAt: "2026-05-02T00:00:00Z" };
+    const beta: Answer = { ...makeAnswer("beta", "Two", false), updatedAt: "2026-05-01T00:00:00Z" };
+    const e = await boot(makeBank([alpha, beta]));
+
+    const firstRowBefore = e.el("#answers").kids[0];
+    const secondRowBefore = e.el("#answers").kids[1];
+    const { edit: alphaEdit } = rowButtons(e, 0);
+    const { edit: betaEdit, del: betaDel } = rowButtons(e, 1);
+
+    alphaEdit.focus();
+    alphaEdit.onclick();
+    expect(e.el("#modal-edit").open).toBe(true);
+    expect((g.document as Any).activeElement).toBe(e.el("#edit-value"));
+
+    e.el("#edit-value").value = "One updated";
+    e.el("#edit-review").checked = true;
+    e.setHandler("editAnswer", async () => {
+      e.setBank(makeBank([
+        { ...alpha, labels: ["alpha", "Primary alpha"], value: ["One updated"], review: true, fills: 3, updatedAt: "2026-05-03T00:00:00Z" },
+        beta,
+      ]));
+      return { ok: true };
+    });
+
+    await e.el("#modal-edit-save").onclick();
+    await settle();
+
+    expect(e.el("#modal-edit").open).toBe(false);
+    expect(e.el("#answers").kids[0]).toBe(firstRowBefore);
+    expect(e.el("#answers").kids[1]).toBe(secondRowBefore);
+    expect(rowButtons(e, 0).edit).toBe(alphaEdit);
+    expect(rowButtons(e, 1).edit).toBe(betaEdit);
+    expect(rowButtons(e, 1).del).toBe(betaDel);
+    expect(firstRowBefore.dataset.answerKey).toBe("alpha");
+    expect(firstRowBefore.kids[0].kids.length).toBe(1); // +1 label badge added in place
+    expect(firstRowBefore.kids[1].textContent).toBe("One updated");
+    expect(firstRowBefore.kids[1].className).toBe("review");
+    expect(firstRowBefore.kids[2].textContent).toBe("3");
+    expect((g.document as Any).activeElement).toBe(alphaEdit);
+  });
+
+  test("preserves the row Edit button node and restores activeElement when activeSort reorders rows after save", async () => {
+    const newer: Answer = { ...makeAnswer("newer", "First", false), updatedAt: "2026-05-02T00:00:00Z" };
+    const older: Answer = { ...makeAnswer("older", "Second", true), updatedAt: "2026-05-01T00:00:00Z" };
+    const e = await boot(makeBank([newer, older]));
+
+    // Default activeSort is "recent": newer is index 0, older is index 1.
+    const olderRowBefore = e.el("#answers").kids[1];
+    const { edit: olderEdit } = rowButtons(e, 1);
+
+    olderEdit.focus();
+    olderEdit.onclick();
+    expect(e.el("#modal-edit").open).toBe(true);
+
+    e.el("#edit-value").value = "Second updated";
+    e.el("#edit-review").checked = false;
+    e.setHandler("editAnswer", async () => {
+      // Editing bumps older.updatedAt so "recent" sort moves older ahead of newer.
+      e.setBank(makeBank([
+        newer,
+        { ...older, value: ["Second updated"], review: false, updatedAt: "2026-05-05T00:00:00Z" },
+      ]));
+      return { ok: true };
+    });
+
+    await e.el("#modal-edit-save").onclick();
+    await settle();
+
+    expect(e.el("#answers").kids[0]).toBe(olderRowBefore);
+    expect(rowButtons(e, 0).edit).toBe(olderEdit);
+    expect(olderRowBefore.kids[1].textContent).toBe("Second updated");
+    expect(olderRowBefore.kids[1].className).toBe("");
+    expect((g.document as Any).activeElement).toBe(olderEdit);
+  });
 });
 
 /** Del asks first (#modal-confirm); accept it and let the delete run. */
@@ -244,6 +362,56 @@ describe("delete answer mutation error handling", () => {
     expect(e.el("#answers-error").hidden).toBe(false);
     e.el("#answers-error-dismiss").onclick();
     expect(e.el("#answers-error").hidden).toBe(true);
+  });
+
+  test("moves focus to neighboring row Del button after delete, or #add-btn when no rows remain, and focuses #answers-error-retry on failure", async () => {
+    const a1: Answer = { ...makeAnswer("first", "1"), updatedAt: "2026-05-03T00:00:00Z" };
+    const a2: Answer = { ...makeAnswer("second", "2"), updatedAt: "2026-05-02T00:00:00Z" };
+    const a3: Answer = { ...makeAnswer("third", "3"), updatedAt: "2026-05-01T00:00:00Z" };
+    const e = await boot(makeBank([a1, a2, a3]));
+
+    const thirdRow = e.el("#answers").kids[2];
+    const { del: firstDel } = rowButtons(e, 0);
+    const { del: secondDel } = rowButtons(e, 1);
+    const { del: thirdDel } = rowButtons(e, 2);
+
+    // 1. Delete failure focuses #answers-error-retry.
+    e.setHandler("deleteAnswer", async () => ({ error: "disk busy" }));
+    secondDel.focus();
+    await confirmDelete(e, secondDel);
+    expect(e.el("#answers-error").hidden).toBe(false);
+    expect((g.document as Any).activeElement).toBe(e.el("#answers-error-retry"));
+
+    // 2. Deleting middle row ("second") removes only that row and focuses next surviving row's Del ("third").
+    e.setHandler("deleteAnswer", async () => {
+      e.setBank(makeBank([a1, a3]));
+      return { ok: true };
+    });
+    secondDel.focus();
+    await confirmDelete(e, secondDel);
+    expect(e.el("#answers").kids.length).toBe(2);
+    expect(e.el("#answers").kids[1]).toBe(thirdRow);
+    expect((g.document as Any).activeElement).toBe(thirdDel);
+
+    // 3. Deleting last row ("third") focuses previous surviving row's Del ("first").
+    e.setHandler("deleteAnswer", async () => {
+      e.setBank(makeBank([a1]));
+      return { ok: true };
+    });
+    thirdDel.focus();
+    await confirmDelete(e, thirdDel);
+    expect(e.el("#answers").kids.length).toBe(1);
+    expect((g.document as Any).activeElement).toBe(firstDel);
+
+    // 4. Deleting the final remaining row ("first") falls back to #add-btn.
+    e.setHandler("deleteAnswer", async () => {
+      e.setBank(makeBank([]));
+      return { ok: true };
+    });
+    firstDel.focus();
+    await confirmDelete(e, firstDel);
+    expect(e.el("#answers").kids.length).toBe(0);
+    expect((g.document as Any).activeElement).toBe(e.el("#add-btn"));
   });
 });
 

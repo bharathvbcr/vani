@@ -472,14 +472,9 @@ const undatedBoardHalfLives = 0.75
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// isTriageSlot reports whether slot is one of jdtriage.Slots.
+// isTriageSlot reports whether slot is a known triage slot (jdtriage.AllSlots).
 func isTriageSlot(slot string) bool {
-	for _, sl := range jdtriage.Slots {
-		if sl.Name == slot {
-			return true
-		}
-	}
-	return false
+	return jdtriage.IsTriageSlot(slot)
 }
 
 // conf is how far a slot's reading is trusted, in [0,1].
@@ -500,8 +495,8 @@ func (w Weights) conf(slot string, s Slot) float64 {
 
 // calibrated is s's confidence under its (backend, slot) Calibration, falling
 // back to the backend-level triage Calibration only for known triage slots
-// (jdtriage.Slots). At most two map lookups run on the scoring path; KBMatch
-// and other non-triage slots never read triage calibration.
+// (jdtriage.IsTriageSlot). At most two map lookups run on the scoring path;
+// KBMatch and other non-triage slots never read triage calibration.
 func (w Weights) calibrated(slot string, s Slot) (float64, bool) {
 	if !s.Answered || s.Backend == "" || !isTriageSlot(slot) {
 		return 0, false

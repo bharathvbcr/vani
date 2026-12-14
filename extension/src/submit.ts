@@ -1,7 +1,7 @@
 // Submit this page is a separate action from Fill. It is off until the owner
 // turns it on, and it clicks at most one final-submit control. It does not
 // type a password, a captcha, or an agreement.
-import { isFinalSubmit } from "./applied";
+import { isFinalSubmit, postingKey } from "./applied";
 import { createSessionMapStore } from "./sessionstore";
 import { collectSameOriginDocuments, visibleText } from "./iframes";
 
@@ -20,6 +20,8 @@ export type SubmitStatus = "pending" | "unconfirmed";
 
 export interface SubmitRecord {
   status: SubmitStatus;
+  /** Unique token identifying this submit attempt (undefined only on legacy session records). */
+  attemptId?: string;
   /** The frame or page URL where the submit click was initiated. */
   url: string;
   /** The tab's top-level URL when the submit click was initiated, if known. */
@@ -28,6 +30,8 @@ export interface SubmitRecord {
   frameId?: number;
   /** The submitting frame's origin, if known. */
   origin?: string;
+  /** Normalized application identity (postingKey or pageKey) for scoping confirmation checks. */
+  appKey?: string;
   /** Epoch ms when the redirect wait window ends (strictly before `expires` so slow redirects still transition to `unconfirmed`). */
   waitUntil?: number;
   /** Epoch ms when this record expires so a restarted MV3 worker never leaves a tab locked. */
@@ -47,13 +51,29 @@ export interface SubmitTrackerDeps {
 }
 
 export type SubmitBeginReply =
-  | { ok: true }
+  | { ok: true; attemptId: string }
   | { ok: false; code: "pending" | "unconfirmed"; detail: string; expires: number }
   | { ok: false; code: "bad_request"; detail: string };
 
 export interface SubmitBeginMeta {
   frameId?: number;
   origin?: string;
+  appKey?: string;
+}
+
+export interface SubmitCasOpts {
+  attemptId?: string;
+  frameId?: number;
+}
+
+export interface SubmitUnconfirmedOpts extends SubmitCasOpts {
+  url?: string;
+  tabURL?: string;
+}
+
+export interface SubmitClearOpts extends SubmitCasOpts {
+  onlyUnconfirmed?: boolean;
+  abort?: boolean;
 }
 
 export interface SubmitTracker {
@@ -61,13 +81,25 @@ export interface SubmitTracker {
   begin(tabId: number | undefined, url: string, tabURL?: string, meta?: SubmitBeginMeta | number): Promise<SubmitBeginReply>;
   /** Current live record for `tabId`, or null when absent or expired. */
   get(tabId: number | undefined): Promise<SubmitRecord | null>;
-  /** Transition the tab's record to unconfirmed with a bounded TTL so duplicate clicks remain blocked until cleared or expired. */
-  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string, frameId?: number): Promise<void>;
-  /** Atomically clear and return the tab's live record once confirmation is detected. */
-  confirm(tabId: number | undefined): Promise<SubmitRecord | null>;
-  /** Clear any record for `tabId` (navigated to another posting, or closed the tab). With `onlyUnconfirmed`
-   *  (a field edit), a pending record is kept: an edit in one frame must not lift another frame's in-flight lock. */
-  clear(tabId: number | undefined, opts?: { onlyUnconfirmed?: boolean }): Promise<void>;
+  /** Transition a matching pending record to unconfirmed with a bounded TTL; never creates a record when absent or mismatched. */
+  markUnconfirmed(tabId: number | undefined, opts?: SubmitUnconfirmedOpts): Promise<boolean>;
+  /** Atomically clear and return the tab's live record once confirmation is detected and CAS checks pass. */
+  confirm(tabId: number | undefined, opts?: SubmitCasOpts): Promise<SubmitRecord | null>;
+  /** Clear a record for `tabId`. With `onlyUnconfirmed`, pending records are kept; with `abort`, requires matching pending attemptId and frameId. */
+  clear(tabId: number | undefined, opts?: SubmitClearOpts): Promise<boolean>;
+}
+
+let attemptSeq = 0;
+
+function generateAttemptId(t: number): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `a${t.toString(36)}-${(++attemptSeq >>> 0).toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizedAppKey(url?: string, tabURL?: string, explicit?: string): string | undefined {
+  if (typeof explicit === "string" && explicit.length > 0 && explicit.length <= 2048) return explicit;
+  return (url && postingKey(url)) || (tabURL && postingKey(tabURL)) || undefined;
 }
 
 /**
@@ -91,7 +123,9 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
         (e.status === "pending" || e.status === "unconfirmed") &&
         typeof e.url === "string" &&
         typeof e.expires === "number" &&
-        e.expires > now()
+        e.expires > now() &&
+        (e.attemptId === undefined || (typeof e.attemptId === "string" && e.attemptId.length > 0 && e.attemptId.length <= 64)) &&
+        (e.appKey === undefined || (typeof e.appKey === "string" && e.appKey.length > 0 && e.appKey.length <= 2048))
       ) {
         return e as SubmitRecord;
       }
@@ -106,6 +140,15 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
     tabId === undefined || !Number.isInteger(tabId) || tabId < 0 ? null : String(tabId);
   const validFrameId = (frameId: number | undefined): number | undefined =>
     frameId !== undefined && Number.isInteger(frameId) && frameId >= 0 ? frameId : undefined;
+  const attemptMatches = (prev: SubmitRecord, attemptId: string | undefined): boolean =>
+    prev.attemptId !== undefined ? attemptId === prev.attemptId : attemptId === undefined;
+  const frameMatches = (prev: SubmitRecord, frameId: number | undefined, strictFrame = false): boolean => {
+    const prevFid = validFrameId(prev.frameId);
+    if (prevFid === undefined) return true;
+    const reqFid = validFrameId(frameId);
+    if (reqFid === undefined) return !strictFrame;
+    return reqFid === prevFid;
+  };
 
   return {
     async begin(tabId, url, tabURL, meta) {
@@ -116,6 +159,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       const origin = typeof meta === "object" && meta !== null && typeof meta.origin === "string" && meta.origin.length > 0
         ? meta.origin
         : undefined;
+      const appKey = normalizedAppKey(url, tabURL, typeof meta === "object" && meta !== null ? meta.appKey : undefined);
       return table.withLock(async ({ read, write }) => {
         const m = await read();
         const existing = m[k];
@@ -130,17 +174,20 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
           };
         }
         const t = now();
+        const attemptId = generateAttemptId(t);
         m[k] = {
           status: "pending",
+          attemptId,
           url,
           ...(tabURL ? { tabURL } : {}),
           ...(fid !== undefined ? { frameId: fid } : {}),
           ...(origin ? { origin } : {}),
+          ...(appKey ? { appKey } : {}),
           waitUntil: t + waitMs,
           expires: t + ttlMs,
         };
         await write(m);
-        return { ok: true as const };
+        return { ok: true as const, attemptId };
       });
     },
     async get(tabId) {
@@ -148,46 +195,67 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       if (k === null) return null;
       return table.get(k);
     },
-    async markUnconfirmed(tabId, url, tabURL, frameId) {
+    async markUnconfirmed(tabId, opts) {
       const k = slot(tabId);
-      if (k === null) return;
-      await table.withLock(async ({ read, write }) => {
+      if (k === null) return false;
+      return table.withLock(async ({ read, write }) => {
         const m = await read();
         const prev = m[k];
-        const fid = validFrameId(frameId) ?? validFrameId(prev?.frameId);
+        if (!prev || prev.status !== "pending") return false;
+        if (!attemptMatches(prev, opts?.attemptId)) return false;
+        if (!frameMatches(prev, opts?.frameId)) return false;
+        const fid = validFrameId(opts?.frameId) ?? validFrameId(prev.frameId);
+        const nextUrl = opts?.url ?? prev.url;
+        const nextTabUrl = opts?.tabURL ?? prev.tabURL;
+        const appKey = prev.appKey ?? normalizedAppKey(nextUrl, nextTabUrl);
         m[k] = {
           status: "unconfirmed",
-          url: url ?? prev?.url ?? "",
-          ...(tabURL ?? prev?.tabURL ? { tabURL: tabURL ?? prev?.tabURL } : {}),
+          ...(prev.attemptId ? { attemptId: prev.attemptId } : {}),
+          url: nextUrl,
+          ...(nextTabUrl ? { tabURL: nextTabUrl } : {}),
           ...(fid !== undefined ? { frameId: fid } : {}),
-          ...(prev?.origin ? { origin: prev.origin } : {}),
+          ...(prev.origin ? { origin: prev.origin } : {}),
+          ...(appKey ? { appKey } : {}),
           expires: now() + ttlMs,
         };
         await write(m);
+        return true;
       });
     },
-    async confirm(tabId) {
+    async confirm(tabId, opts) {
       const k = slot(tabId);
       if (k === null) return null;
       return table.withLock(async ({ read, write }) => {
         const m = await read();
         const prev = m[k] ?? null;
-        if (prev) {
-          delete m[k];
-          await write(m);
-        }
+        if (!prev) return null;
+        if (!attemptMatches(prev, opts?.attemptId)) return null;
+        if (!frameMatches(prev, opts?.frameId)) return null;
+        delete m[k];
+        await write(m);
         return prev;
       });
     },
     async clear(tabId, opts) {
       const k = slot(tabId);
-      if (k === null) return;
-      await table.withLock(async ({ read, write }) => {
+      if (k === null) return false;
+      return table.withLock(async ({ read, write }) => {
         const m = await read();
-        if (k in m && !(opts?.onlyUnconfirmed && m[k]!.status === "pending")) {
+        const prev = m[k];
+        if (!prev) return false;
+        if (opts?.abort === true) {
+          if (prev.status !== "pending") return false;
+          if (!opts.attemptId || !attemptMatches(prev, opts.attemptId)) return false;
+          if (!frameMatches(prev, opts.frameId, true)) return false;
           delete m[k];
           await write(m);
+          return true;
         }
+        if (opts?.onlyUnconfirmed && prev.status === "pending") return false;
+        if (opts?.attemptId !== undefined && prev.attemptId !== opts.attemptId) return false;
+        delete m[k];
+        await write(m);
+        return true;
       });
     },
   };
@@ -214,10 +282,12 @@ export function waitForConfirmation(
     let settled = false;
     let observer: MutationObserver | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
+    let coalesce: ReturnType<typeof setTimeout> | undefined;
     const finish = (confirmed: boolean): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(coalesce);
       if (poll !== undefined) clearInterval(poll);
       try { observer?.disconnect(); } catch { /* ignore */ }
       resolve(confirmed);
@@ -225,11 +295,18 @@ export function waitForConfirmation(
     const check = (): void => {
       if (isConfirmedNow()) finish(true);
     };
+    const scheduleCheck = (): void => {
+      if (settled || coalesce !== undefined) return;
+      coalesce = setTimeout(() => {
+        coalesce = undefined;
+        if (!settled) check();
+      }, MUTATION_COALESCE_MS);
+    };
     const timer = setTimeout(() => { check(); finish(false); }, timeoutMs);
     const root = doc.documentElement ?? doc.body;
     if (typeof MutationObserver === "function" && root) {
       try {
-        observer = new MutationObserver(check);
+        observer = new MutationObserver(scheduleCheck);
         observer.observe(root, {
           childList: true,
           subtree: true,
@@ -285,16 +362,18 @@ export function decideSubmit(g: SubmitGate): SubmitDecision {
 /** Bounded wait for async ATS confirmation after clicking Submit (well below frames.ts FRAME_REPLY_MS). */
 export const SUBMIT_CONFIRM_TIMEOUT_MS = 8_000;
 const SUBMIT_CONFIRM_POLL_MS = 200;
+const MUTATION_COALESCE_MS = 32;
 const CONFIRM_ATTR_FILTER = ["hidden", "aria-hidden", "style", "class", "role", "aria-live"];
 const CONFIRM_ATTR_SET = new Set(CONFIRM_ATTR_FILTER);
 const MAX_RENDERED_NODES = 10_000;
 /** The confirmation phrases looksConfirmed matches; renderedConfirmationPhrases counts the same ones. */
 const CONFIRMED_SOURCE = "thank you for (?:your |the )?application|application (?:has been |was )?(?:submitted|received)|we(?:'ve| have) received your application|your application (?:has been |was )?submitted";
+const CONFIRMED_RE = new RegExp(CONFIRMED_SOURCE, "i");
 const CONFIRMED_ROUTE_RE = /(?:^|[\/_-])(confirmation|confirmed|thank-?you|thanks|submitted|application-?(?:received|submitted|complete|completed))(?:$|[\/_.-])/;
 
 /** Visible confirmation text. A page that does not say this is unconfirmed, not sent. */
 export function looksConfirmed(text: string): boolean {
-  return new RegExp(CONFIRMED_SOURCE, "i").test(text);
+  return CONFIRMED_RE.test(text);
 }
 
 /** A URL pathname or SPA hash route (`#/` or `#!/`) that names a post-submit confirmation route. */
@@ -318,64 +397,82 @@ export function looksConfirmedUrl(href: string): boolean {
   }
 }
 
-/** Whether an element and its ancestors are rendered: not a non-rendered tag, no hidden/aria-hidden, no display:none or visibility:hidden. */
-function rendered(el: Element): boolean {
-  const view = el.ownerDocument?.defaultView;
-  for (let n: Element | null = el; n; n = n.parentElement ?? null) {
-    const tag = typeof n.tagName === "string" ? n.tagName.toUpperCase() : "";
-    if (tag === "TEMPLATE" || tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return false;
-    if (typeof n.hasAttribute === "function" && n.hasAttribute("hidden")) return false;
-    if (typeof n.getAttribute === "function" && n.getAttribute("aria-hidden") === "true") return false;
-    const cs = view?.getComputedStyle?.(n);
-    if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) return false;
-    if (!cs) {
-      const inlineStyle = (n as HTMLElement).style;
-      if (inlineStyle && (inlineStyle.display === "none" || inlineStyle.visibility === "hidden" || inlineStyle.visibility === "collapse")) {
+/** Whether a single element is rendered: not a non-rendered tag, no hidden/aria-hidden, no display:none or visibility:hidden. */
+function elementRendered(n: Element, view: Window | null | undefined): boolean {
+  const tag = typeof n.tagName === "string" ? n.tagName.toUpperCase() : "";
+  if (tag === "TEMPLATE" || tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return false;
+  if (typeof n.hasAttribute === "function" && n.hasAttribute("hidden")) return false;
+  if (typeof n.getAttribute === "function" && n.getAttribute("aria-hidden") === "true") return false;
+  const cs = view?.getComputedStyle?.(n);
+  if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) return false;
+  if (!cs) {
+    const inlineStyle = (n as HTMLElement).style;
+    if (inlineStyle && (inlineStyle.display === "none" || inlineStyle.visibility === "hidden" || inlineStyle.visibility === "collapse")) {
+      return false;
+    }
+    if (!inlineStyle && typeof n.getAttribute === "function") {
+      const styleAttr = n.getAttribute("style");
+      if (styleAttr && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b/i.test(styleAttr)) {
         return false;
-      }
-      if (!inlineStyle && typeof n.getAttribute === "function") {
-        const styleAttr = n.getAttribute("style");
-        if (styleAttr && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b/i.test(styleAttr)) {
-          return false;
-        }
       }
     }
   }
   return true;
 }
 
-/** Collect visible text from rendered descendants of `root`, skipping hidden/unrendered subtrees. */
-function renderedText(root: Node): string {
+/** Whether an element and its ancestors are rendered. */
+function rendered(el: Element): boolean {
+  const rootView = el.ownerDocument?.defaultView;
+  for (let n: Element | null = el; n; n = n.parentElement ?? null) {
+    if (!elementRendered(n, n.ownerDocument?.defaultView ?? rootView)) return false;
+  }
+  return true;
+}
+
+/** Collect visible text from rendered descendants of `root`, pruning hidden subtrees top-down and reporting node-cap hits. */
+function collectRenderedText(root: Node): { text: string; capped: boolean } {
   const out: string[] = [];
   let visited = 0;
-  const walk = (node: Node): void => {
-    if (visited >= MAX_RENDERED_NODES) return;
+  let capped = false;
+  const rootView = (root as Element).ownerDocument?.defaultView;
+  const walk = (node: Node, isRoot: boolean): void => {
+    if (visited >= MAX_RENDERED_NODES) {
+      capped = true;
+      return;
+    }
     visited++;
     if (node.nodeType === 3) {
-      const parent = node.parentElement ?? (node.parentNode?.nodeType === 1 ? node.parentNode as Element : null);
-      if (parent && !rendered(parent)) return;
+      if (isRoot) {
+        const parent = node.parentElement ?? (node.parentNode?.nodeType === 1 ? node.parentNode as Element : null);
+        if (parent && !rendered(parent)) return;
+      }
       const text = node.textContent;
       if (text) out.push(text);
       return;
     }
     if (node.nodeType === 1 || node.nodeType === undefined) {
-      if (!rendered(node as Element)) return;
+      const el = node as Element;
+      if (isRoot ? !rendered(el) : !elementRendered(el, el.ownerDocument?.defaultView ?? rootView)) return;
       const withChildren = node as { childNodes?: ArrayLike<Node>; children?: ArrayLike<Node> };
       const children = withChildren.childNodes ?? withChildren.children;
       if (children && children.length > 0) {
         for (let i = 0; i < children.length; i++) {
           const child = children[i];
-          if (child) walk(child);
+          if (child) walk(child, false);
         }
         return;
       }
-      const el = node as HTMLElement;
-      const text = visibleText(el);
+      const text = visibleText(node as HTMLElement);
       if (text) out.push(text);
     }
   };
-  walk(root);
-  return out.join(" ").replace(/\s+/g, " ").trim();
+  walk(root, true);
+  return { text: out.join(" ").replace(/\s+/g, " ").trim(), capped };
+}
+
+/** Collect visible text from rendered descendants of `root`, skipping hidden/unrendered subtrees. */
+function renderedText(root: Node): string {
+  return collectRenderedText(root).text;
 }
 
 /**
@@ -420,34 +517,47 @@ export function confirmationFromMutations(records: readonly MutationRecord[]): b
 
 const CONFIRMED_COUNT_RE = new RegExp(CONFIRMED_SOURCE, "gi");
 
-/**
- * The confirmation phrases the document's rendered body text shows, by phrase (lowercased, whitespace folded) with how many
- * times each appears (bounded by renderedText's node cap).
- */
-function renderedConfirmationPhrases(doc: Document): Map<string, number> {
+/** Count confirmation phrases in already collected text (lowercased, whitespace folded). */
+function countConfirmationPhrases(text: string): Map<string, number> {
   const out = new Map<string, number>();
-  const body = doc.body;
-  if (!body) return out;
-  for (const m of renderedText(body).match(CONFIRMED_COUNT_RE) ?? []) {
+  for (const m of text.match(CONFIRMED_COUNT_RE) ?? []) {
     const k = m.toLowerCase().replace(/\s+/g, " ");
     out.set(k, (out.get(k) ?? 0) + 1);
   }
   return out;
 }
 
-/** Checks rendered document text and rendered ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
-export function hasConfirmationInDom(doc: Document): boolean {
-  if (doc.body && looksConfirmed(renderedText(doc.body))) return true;
+/**
+ * The confirmation phrases the document's rendered body text shows, by phrase (lowercased, whitespace folded) with how many
+ * times each appears (bounded by renderedText's node cap).
+ */
+function renderedConfirmationPhrases(doc: Document): Map<string, number> {
+  return doc.body ? countConfirmationPhrases(renderedText(doc.body)) : new Map();
+}
+
+function hasConfirmationInLiveRegions(doc: Document, bodyCapped: boolean): boolean {
   const live = doc.querySelectorAll?.('[role="status"], [role="alert"]');
-  if (live) {
-    for (const el of live) {
-      // A hidden success template ("<div role=status hidden>Thank you…") is not a confirmation: innerText of an
-      // unrendered element still returns its text, so the region's rendered state is checked first.
-      if (!rendered(el)) continue;
-      if (looksConfirmed(renderedText(el))) return true;
-    }
+  if (!live) return false;
+  const skipInBody = !bodyCapped && typeof doc.body?.contains === "function";
+  for (const el of live) {
+    if (skipInBody && doc.body!.contains(el)) continue;
+    // A hidden success template ("<div role=status hidden>Thank you...") is not a confirmation: innerText of an
+    // unrendered element still returns its text, so the region's rendered state is checked first.
+    if (!rendered(el)) continue;
+    if (looksConfirmed(renderedText(el))) return true;
   }
   return false;
+}
+
+/** Checks rendered document text and rendered ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
+export function hasConfirmationInDom(doc: Document): boolean {
+  let bodyCapped = false;
+  if (doc.body) {
+    const { text, capped } = collectRenderedText(doc.body);
+    if (looksConfirmed(text)) return true;
+    bodyCapped = capped;
+  }
+  return hasConfirmationInLiveRegions(doc, bodyCapped);
 }
 
 export interface ObserveSubmitConfirmationOptions {
@@ -493,7 +603,6 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   // root (a class on <html>, a stylesheet rule, a CSSOM change), so the observers alone can miss it. The poll counts only
   // a rise over the pre-click baseline (isNew), so it is a delta check like the observers.
   const polledDocs: Document[] = [];
-  const domConfirmed = (): boolean => polledDocs.some(d => hasConfirmationInDom(d) && isNew(d));
   const cleanups: Array<() => void> = [];
   // Rendered confirmation phrases each document already shows before the click. A page that says "once your
   // application has been submitted" on the form itself must not confirm when a click re-renders or restyles that
@@ -502,12 +611,31 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   // application has been submitted" giving way to "thank you for your application") counts as new.
   const baselines = new Map<Document, Map<string, number>>();
   for (const doc of opts.docs) if (doc && !baselines.has(doc)) baselines.set(doc, renderedConfirmationPhrases(doc));
+  const isNewText = (doc: Document, bodyText: string): boolean => {
+    const before = baselines.get(doc);
+    if (!before || before.size === 0) return true;
+    for (const [phrase, n] of countConfirmationPhrases(bodyText)) if (n > (before.get(phrase) ?? 0)) return true;
+    return false;
+  };
   const isNew = (doc: Document): boolean => {
     const before = baselines.get(doc);
     if (!before || before.size === 0) return true;
-    for (const [phrase, n] of renderedConfirmationPhrases(doc)) if (n > (before.get(phrase) ?? 0)) return true;
-    return false;
+    return isNewText(doc, doc.body ? renderedText(doc.body) : "");
   };
+  const hasNewConfirmationInDom = (doc: Document): boolean => {
+    let bodyText = "";
+    let bodyCapped = false;
+    let confirmedInBody = false;
+    if (doc.body) {
+      const res = collectRenderedText(doc.body);
+      bodyText = res.text;
+      bodyCapped = res.capped;
+      confirmedInBody = looksConfirmed(bodyText);
+    }
+    if (!confirmedInBody && !hasConfirmationInLiveRegions(doc, bodyCapped)) return false;
+    return isNewText(doc, bodyText);
+  };
+  const domConfirmed = (): boolean => polledDocs.some(hasNewConfirmationInDom);
 
   const stop = (): void => {
     if (stopped) return;
@@ -567,7 +695,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
           if (stopped) return;
           if (Array.isArray(records) && records.length > 0) {
             if (confirmationFromMutations(records) && isNew(doc)) resolveConfirmed();
-          } else if ((hasConfirmationInDom(doc) && isNew(doc)) || checkUrl()) {
+          } else if (hasNewConfirmationInDom(doc) || checkUrl()) {
             // Compatibility fallback for fake MutationObserver harnesses that omit MutationRecord arrays.
             resolveConfirmed();
           }
@@ -657,7 +785,7 @@ export interface WaitConfirmationOptions {
 export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promise<boolean> {
   if (opts.startHref !== undefined) {
     return observeSubmitConfirmation({
-      docs: opts.roots ? collectSameOriginDocuments(opts.doc, opts.roots) : [opts.doc],
+      docs: opts.roots ? collectSameOriginDocuments(opts.doc, opts.roots, opts.win) : [opts.doc],
       win: opts.win,
       startHref: opts.startHref,
       href: opts.href,
@@ -672,7 +800,7 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
   const getHref = opts.href ?? (() => opts.win?.location?.href ?? (typeof location !== "undefined" ? location.href : ""));
 
   const check = (): boolean => {
-    const docs = collectSameOriginDocuments(opts.doc, opts.roots);
+    const docs = collectSameOriginDocuments(opts.doc, opts.roots, opts.win);
     for (const d of docs) {
       if (hasConfirmationInDom(d)) return true;
       if (d !== opts.doc) {
@@ -693,6 +821,7 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
+    let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
     const observers: MutationObserver[] = [];
     const cleanups: Array<() => void> = [];
 
@@ -700,6 +829,7 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(coalesceTimer);
       clearInterval(pollTimer);
       for (const observer of observers) {
         try { observer.disconnect(); } catch { /* ignore */ }
@@ -712,16 +842,24 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
       if (check()) finish(true);
     };
 
+    const scheduleUpdate = (): void => {
+      if (settled || coalesceTimer !== undefined) return;
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = undefined;
+        if (!settled) onUpdate();
+      }, MUTATION_COALESCE_MS);
+    };
+
     const win = opts.win ?? (typeof window !== "undefined" ? window : undefined);
     const MO = opts.MutationObserver
       ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
       ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
     if (MO) {
-      for (const d of collectSameOriginDocuments(opts.doc, opts.roots)) {
+      for (const d of collectSameOriginDocuments(opts.doc, opts.roots, win)) {
         const root = d.body ?? d.documentElement ?? d;
         if (!root) continue;
         try {
-          const observer = new MO(() => onUpdate());
+          const observer = new MO(scheduleUpdate);
           observer.observe(root, {
             childList: true,
             subtree: true,

@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import VaniApplyKit
 
@@ -157,5 +158,32 @@ final class SQLiteBankStoreTests: XCTestCase {
         XCTAssertEqual(again.bank.answers["overflow row"]?.value, ["now-kept"])
         XCTAssertEqual(again.bank.answers["overflow row"]?.fills, 3)
         XCTAssertEqual(again.bank.answers["kept row"]?.uses, 1)
+    }
+
+    func testDirectoryAndDatabaseFilePermissions() throws {
+        let fm = FileManager.default
+        let dir = try tempDir(self).appendingPathComponent("perms_test")
+        let store = try SQLiteBankStore(directory: dir)
+
+        let dirMode = try fm.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int
+        XCTAssertEqual(dirMode, 0o700, "bank directory must be owner-only 0700")
+
+        let dbMode = try fm.attributesOfItem(atPath: store.databaseURL.path)[.posixPermissions] as? Int
+        XCTAssertEqual(dbMode, 0o600, "bank.sqlite must be owner-only 0600 after init")
+
+        // Keep a second reader handle open during a write so SQLite keeps the
+        // -wal and -shm sidecar files on disk after patch() closes its handle.
+        var reader: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(store.databaseURL.path, &reader, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let reader { sqlite3_close(reader) } }
+
+        _ = try store.patch(upsert: [row("city", labels: ["location"], value: "London")], deleteKeys: [])
+
+        for suffix in ["", "-wal", "-shm"] {
+            let path = store.databaseURL.path + suffix
+            XCTAssertTrue(fm.fileExists(atPath: path), "expected \(path) to exist during active WAL session")
+            let mode = try fm.attributesOfItem(atPath: path)[.posixPermissions] as? Int
+            XCTAssertEqual(mode, 0o600, "\(path) must be owner-only 0600")
+        }
     }
 }

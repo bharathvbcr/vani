@@ -751,3 +751,19 @@ describe("on-site dealbreakers reuse workplace negation stripping", () => {
     expect(withLocation.fit).toBe("strong_fit");
   });
 });
+
+describe("two-letter words in a target title", () => {
+  const job = (title: string) => ({ title, company: "Acme", description: "Build and ship software with a small team." });
+  test("the target 'ml engineer' matches an ML Engineer and not every engineer", () => {
+    const profile = { targetTitles: ["ml engineer"] };
+    expect(evaluateRelevance(job("ML Engineer"), profile).highlights.some(h => h.startsWith("Role title matches"))).toBe(true);
+    expect(evaluateRelevance(job("Software Engineer"), profile).highlights.some(h => h.startsWith("Role title matches"))).toBe(false);
+  });
+
+  test("a stop word in a target ('head of data') is not required in the title, a short word is", () => {
+    const profile = { targetTitles: ["qa engineer"] };
+    expect(evaluateRelevance(job("QA Engineer"), profile).highlights.some(h => h.startsWith("Role title matches"))).toBe(true);
+    expect(evaluateRelevance(job("Data Engineer"), profile).highlights.some(h => h.startsWith("Role title matches"))).toBe(false);
+    expect(evaluateRelevance(job("Data Platform Engineer"), { targetTitles: ["engineer of data"] }).highlights.some(h => h.startsWith("Role title matches"))).toBe(true);
+  });
+});

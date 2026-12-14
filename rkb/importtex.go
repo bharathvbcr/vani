@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -301,7 +301,7 @@ func cmdImportTex(a *args) {
 	if len(docs) == 0 { // with --force, importing nothing would replace the bank with an empty one
 		die("no .tex files in %s: nothing to import, the bank is left as it is", cv)
 	}
-	sort.Strings(docs)
+	slices.Sort(docs)
 	bank := &Bank{guard: guard, About: "Single source for every resume and the CV. Edit a bullet here once; resumes/*.json choose and order them. Imported from the LaTeX sources by `rkb bank import-tex`; generated LaTeX lives in generated/.",
 		Headers: map[string]Header{}, Entries: map[string]*BankEntry{}, Bullets: map[string]*Bullet{}, Lines: map[string][]Line{}, path: bp}
 	// The header starts blank: the name and contact lines are the user's own,
@@ -342,7 +342,7 @@ func cmdImportTex(a *args) {
 			// The full CV's last PDF, whatever name prefix it was built with.
 			cvPDF := ""
 			if m, _ := filepath.Glob(filepath.Join(cv, "output", "pdf", "*Master_CV.pdf")); len(m) > 0 {
-				sort.Strings(m)
+				slices.Sort(m)
 				cvPDF = m[0]
 			}
 			pages = pdfPagesOr(cvPDF, 4)

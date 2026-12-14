@@ -1,8 +1,9 @@
 package draft
 
 import (
+	"cmp"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -166,7 +167,7 @@ func credentialsIn(s string) []credentialHit {
 	for _, loc := range azureExamRE.FindAllStringIndex(folded, -1) {
 		record("cert:azure", loc)
 	}
-	sort.SliceStable(found, func(i, j int) bool { return found[i].pos < found[j].pos })
+	slices.SortStableFunc(found, func(a, b at) int { return cmp.Compare(a.pos, b.pos) })
 	seen := map[string]bool{}
 	var out []credentialHit
 	for _, f := range found {
