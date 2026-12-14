@@ -191,3 +191,155 @@ func TestEscalationReadingIsCalibratableByName(t *testing.T) {
 		t.Fatalf("conf %v, want the calibration's %v", f.Conf, want)
 	}
 }
+
+// When the escalation model abstains on a low-confidence primary role_fit
+// mismatch, SlotFor neutralizes the slot so BlendOf applies no mismatch gate,
+// marks fit unknown, leaves Backend/Reading empty, and falls back to UnknownPrior.
+func TestAbstainedEscalationNeutralizesRoleFitMismatch(t *testing.T) {
+	w := DefaultWeights()
+	r := escRec(escAnn("role_fit", "mismatch_domain", 0.30, "", "abstained", ShadowEscalate))
+	c := escCtx(0.5)
+
+	got := c.SlotFor(r, "role_fit")
+	want := Slot{ShadowBackend: ShadowEscalate}
+	if got != want {
+		t.Fatalf("SlotFor = %+v, want %+v", got, want)
+	}
+
+	res := c.ScoreWith(r, w)
+	if g := factorOf(t, res, "gate"); g.Value != 1 {
+		t.Fatalf("abstained mismatch still gates: %+v", g)
+	}
+	f := factorOf(t, res, "fit")
+	if f.Known || f.Conf != 0 || f.Backend != "" || f.Reading != "" {
+		t.Fatalf("fit factor %+v, want unknown with empty Backend/Reading", f)
+	}
+	// With no other known signals, the unconfident fit share falls back to UnknownPrior.
+	if b := c.BlendFor(r); b.fitBackend != "" || b.fitReading != "" {
+		t.Fatalf("Blend.FitReading = (%q, %q), want empty", b.fitBackend, b.fitReading)
+	}
+	// Compare against a posting with no role_fit reading at all: identical score and match.
+	unanswered := escRec(nil)
+	wantRes := c.ScoreWith(unanswered, w)
+	if math.Abs(res.Match-wantRes.Match) > 1e-9 || res.Score != wantRes.Score {
+		t.Fatalf("abstained match/score = (%v, %v), want unanswered (%v, %v)", res.Match, res.Score, wantRes.Match, wantRes.Score)
+	}
+	// Control: with escalation off, the primary mismatch still gates.
+	if g := factorOf(t, escCtx(0).ScoreWith(r, w), "gate"); g.Value >= 1 {
+		t.Fatalf("control: primary mismatch should gate when escalation is off, got %v", g.Value)
+	}
+}
+
+// When the escalation model abstains on a low-confidence drop-rule slot,
+// blendInputsFor skips the penalty because SlotFor returns Answered: false.
+func TestAbstainedEscalationSkipsDropRulePenalty(t *testing.T) {
+	rules := []DropRule{{Slot: "work_mode", Values: []string{"onsite"}}}
+	w := DefaultWeights()
+	c := escCtx(0.5)
+	c.DropRules = rules
+
+	r := escRec(escAnn("work_mode", "onsite", 0.30, "", "abstained", ShadowEscalate))
+	in := InputsFor(r, c)
+	if len(in.Penalties) != 0 {
+		t.Fatalf("abstained drop-rule slot produced penalties: %+v", in.Penalties)
+	}
+	if g := factorOf(t, ScoreWith(in, w), "gate"); g.Value != 1 {
+		t.Fatalf("abstained drop-rule slot still gates: %+v", g)
+	}
+	// Control: with escalation off, the primary onsite is still penalised.
+	if ctrl := InputsFor(r, RankContext{Now: inT0, DropRules: rules}); len(ctrl.Penalties) != 1 {
+		t.Fatalf("control: primary onsite should be penalised when escalation is off, got %+v", ctrl.Penalties)
+	}
+}
+
+// Neutralization is symmetric: an abstained escalation on a low-confidence
+// positive primary reading also becomes unanswered and falls back to UnknownPrior.
+func TestAbstainedEscalationNeutralizesPositivePrimary(t *testing.T) {
+	w := DefaultWeights()
+	r := escRec(escAnn("role_fit", "strong_fit", 0.30, "", "abstained", ShadowEscalate))
+	c := escCtx(0.5)
+
+	got := c.SlotFor(r, "role_fit")
+	want := Slot{ShadowBackend: ShadowEscalate}
+	if got != want {
+		t.Fatalf("SlotFor = %+v, want %+v", got, want)
+	}
+
+	res := c.ScoreWith(r, w)
+	f := factorOf(t, res, "fit")
+	if f.Known || f.Conf != 0 || f.Backend != "" || f.Reading != "" {
+		t.Fatalf("fit factor %+v, want unknown with empty Backend/Reading", f)
+	}
+	wantRes := c.ScoreWith(escRec(nil), w)
+	if math.Abs(res.Match-wantRes.Match) > 1e-9 || res.Score != wantRes.Score {
+		t.Fatalf("abstained strong_fit match/score = (%v, %v), want unanswered (%v, %v)", res.Match, res.Score, wantRes.Match, wantRes.Score)
+	}
+}
+
+// A manual override takes precedence over an abstained escalation slot.
+func TestManualOverridePrecedesAbstainedEscalation(t *testing.T) {
+	r := escRec(escAnn("role_fit", "mismatch_domain", 0.30, "", "abstained", ShadowEscalate))
+	c := escCtx(0.5)
+	c.Manual = manualOf(map[string]string{"role_fit": "strong_fit"})
+
+	got := c.SlotFor(r, "role_fit")
+	want := Slot{Value: "strong_fit", Answered: true, Backend: BackendManual}
+	if got != want {
+		t.Fatalf("SlotFor = %+v, want manual override %+v", got, want)
+	}
+}
+
+// Boundary and guard checks for abstained escalations: s.P >= EscalateBelowP,
+// out-of-range EscalateBelowP, and non-escalate shadow backends keep the primary.
+func TestAbstainedEscalationBoundariesAndGuards(t *testing.T) {
+	// Primary at or above EscalateBelowP keeps the primary reading.
+	for _, p := range []float64{0.5, 0.51, 0.95, 1.0} {
+		r := escRec(escAnn("role_fit", "mismatch_domain", p, "", "abstained", ShadowEscalate))
+		got := escCtx(0.5).SlotFor(r, "role_fit")
+		if !got.Answered || got.Value != "mismatch_domain" || got.Backend != "d1-ultra" || !got.HasP || got.P != p {
+			t.Errorf("p=%v: SlotFor = %+v, want primary reading", p, got)
+		}
+	}
+
+	// EscalateBelowP outside (0, 1] keeps the primary reading.
+	r := escRec(escAnn("role_fit", "mismatch_domain", 0.30, "", "abstained", ShadowEscalate))
+	for _, b := range []float64{0, -0.5, 1.01, math.NaN(), math.Inf(-1), math.Inf(1)} {
+		got := escCtx(b).SlotFor(r, "role_fit")
+		if !got.Answered || got.Value != "mismatch_domain" || got.Backend != "d1-ultra" {
+			t.Errorf("below_p=%v: SlotFor = %+v, want primary reading", b, got)
+		}
+	}
+
+	// Non-escalate shadow backend with abstained keeps the primary reading.
+	for _, sb := range []string{"lappi", "local", ""} {
+		nonEsc := escRec(escAnn("role_fit", "mismatch_domain", 0.30, "", "abstained", sb))
+		got := escCtx(0.5).SlotFor(nonEsc, "role_fit")
+		if !got.Answered || got.Value != "mismatch_domain" || got.Backend != "d1-ultra" {
+			t.Errorf("shadow_backend=%q: SlotFor = %+v, want primary reading", sb, got)
+		}
+	}
+}
+
+// An abstained escalation must not resolve a posting already marked triage.unsure.
+func TestAbstainedEscalationDoesNotResolveUnsure(t *testing.T) {
+	ann := map[string]string{
+		ledger.AnnTriageUnsure: "low confidence",
+	}
+	for k, v := range escAnn("role_fit", "mismatch_domain", 0.30, "", "abstained", ShadowEscalate) {
+		ann[k] = v
+	}
+	for k, v := range escAnn("seniority", "staff_plus", 0.90, "", "", "") {
+		ann[k] = v
+	}
+	for k, v := range escAnn("work_mode", "remote", 0.90, "", "", "") {
+		ann[k] = v
+	}
+	for k, v := range escAnn("sponsorship", "sponsors", 0.90, "", "", "") {
+		ann[k] = v
+	}
+	r := escRec(ann)
+	c := escCtx(0.5)
+	if !c.IsUnsure(r) {
+		t.Fatalf("IsUnsure = false, want true when an escalation slot abstained")
+	}
+}
