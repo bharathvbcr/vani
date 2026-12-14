@@ -28,12 +28,15 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // tab job context and the shared session map store, #354 port and contacts-lane budgets, #279 live contacts, #296
   // pinned resume preview). Measured together (dist-chrome and dist-safari identical): content.js 529,004 B
   // (516.6 KB), popup.js 180,013 B (175.8 KB), background.js 146,583 B (143.1 KB), total 855,600 B (835.6 KB).
-  // Each ceiling below is the measurement plus ~10 KB, rounded up to a whole KB.
-  "content.js": 527 * KB,
-  "popup.js": 186 * KB,
-  "background.js": 154 * KB,
+  // The privacy & encrypted browser vault PR (#536) adds Web Crypto AES-256-GCM vault encryption (vault.ts),
+  // outbound AI activity logging (aiactivity.ts), store vault lifecycle, and Settings vault/privacy inspector UI:
+  // measured content.js 539,886 B (527.2 KB), popup.js 192,800 B (188.3 KB), background.js 157,309 B (153.6 KB),
+  // total 889,995 B (869.1 KB). Each ceiling below is the measurement plus ~10 KB, rounded up to a whole KB.
+  "content.js": 538 * KB,
+  "popup.js": 199 * KB,
+  "background.js": 164 * KB,
 };
-const TOTAL_BUDGET_BYTES = 846 * KB;
+const TOTAL_BUDGET_BYTES = 880 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [
@@ -78,7 +81,7 @@ describe("built bundles", () => {
       const limits: Record<string, number> = {
         // content.js measured 529,004 B with the second Stitch batch (see BUDGET_BYTES): 520 KB left 3.4 KB, below
         // the 527 KB budget, so this coarse ceiling moves to the next round 10 KB.
-        "content.js": 530 * 1024,
+        "content.js": 540 * 1024,
         "popup.js": 370 * 1024,
         "background.js": 170 * 1024,
         "content-boot.js": 2 * 1024,

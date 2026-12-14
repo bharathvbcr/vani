@@ -2563,15 +2563,17 @@ interface PrivacyStatusReply {
   privacyPolicyUrl: string;
 }
 
-function setVaultError(msg: string | null): void {
+function setVaultError(msg: string | FriendlyError | null): void {
   const box = $("#vault-error");
   const text = $("#vault-error-text");
   if (!box || !text) return;
   if (!msg) {
     box.hidden = true;
+    box.title = "";
     text.textContent = "";
   } else {
-    text.textContent = msg;
+    text.textContent = typeof msg === "string" ? msg : msg.line;
+    box.title = typeof msg === "string" ? "" : msg.detail;
     box.hidden = false;
   }
 }
