@@ -274,9 +274,17 @@ struct RetriageBatchConfirmSheet: View {
     private func content(_ plan: RetriageBatchPlan) -> some View {
         @Bindable var batch = jobs.batch
         let c = RetriageBatchPresentation.confirmation(for: plan, skipRead: batch.skipRead)
-        return VStack(alignment: .leading, spacing: 12) {
+        return AdaptiveModalSheet(
+            minWidth: 440,
+            idealWidth: 480,
+            minHeight: 300,
+            idealHeight: 400,
+            dismissLabel: "Cancel",
+            dismissAccessibilityIdentifier: "batch.sheetCancel",
+            onDismiss: { batch.cancel() }
+        ) {
             Text(verbatim: c.title).font(.headline)
-            Divider()
+        } content: {
             Text(verbatim: c.costText)
                 .font(.body.monospacedDigit())
                 .fixedSize(horizontal: false, vertical: true)
@@ -312,18 +320,11 @@ struct RetriageBatchConfirmSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("batch.blocked")
             }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { batch.cancel() }
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("batch.sheetCancel")
-                Button("Ask Sonnet") { batch.confirm() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!c.canConfirm)
-                    .accessibilityIdentifier("batch.confirm")
-            }
+        } primaryAction: {
+            Button("Ask Sonnet") { batch.confirm() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!c.canConfirm)
+                .accessibilityIdentifier("batch.confirm")
         }
-        .padding(20)
-        .frame(width: 480)
     }
 }

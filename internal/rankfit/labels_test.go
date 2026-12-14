@@ -2,9 +2,12 @@ package rankfit
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -89,5 +92,64 @@ func TestPlattSamplesExcludesInheritedAndPartitionsSlots(t *testing.T) {
 	}
 	if len(got.BySlot["d1-ultra"]["role_fit"]) != 1 || len(got.BySlot["d1-ultra"]["sponsorship"]) != 1 || len(got.BySlot["d1-ultra"]["work_mode"]) != 0 {
 		t.Fatalf("slot partition %+v", got.BySlot["d1-ultra"])
+	}
+}
+
+// Historical Mac audit impressions logged the stratum only in Section with an
+// empty Source. Targets must fall back to Section on feedback.SurfaceAudit rows
+// so unanswered closed and overlay cards still trigger exclusions.
+func TestTargetsAuditSectionFallbackExcludesHistoricalMacImpressions(t *testing.T) {
+	t.Parallel()
+	day := func(d, h int) time.Time { return time.Date(2026, 11, d, h, 0, 0, 0, time.UTC) }
+
+	shown := []feedback.Impression{
+		// Historical Mac audit cards (empty Source, stratum in Section).
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Section: eval.ClosedPrefix + "dead", Key: "gh:a:closed_dead", Position: 1},
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Section: eval.ClosedPrefix + "duplicate", Key: "gh:a:closed_dup", Position: 2},
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Section: eval.CellTeacherWants, Key: "gh:a:disagree_post", Position: 3},
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Section: eval.CellYesNeighbour, Key: "gh:a:neighbour_pre", Position: 4},
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Section: eval.EngineeringKept, Key: "gh:a:eng_post", Position: 5},
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Section: "decile:2", Key: "gh:a:rand_passed", Position: 6},
+		// Explicit Source takes precedence over Section when populated.
+		{At: day(5, 10), Surface: feedback.SurfaceAudit, Section: eval.ClosedPrefix + "dead", Source: "decile:1", PSelect: 0.5, Key: "gh:a:src_wins", Position: 7},
+		// Digest impressions so any unexcluded key would become a passed negative.
+		{At: day(1, 8), Surface: feedback.SurfaceDigest, Key: "gh:a:closed_dead", Position: 1},
+		{At: day(1, 8), Surface: feedback.SurfaceDigest, Key: "gh:a:closed_dup", Position: 2},
+		{At: day(1, 8), Surface: feedback.SurfaceDigest, Key: "gh:a:disagree_post", Position: 3},
+		{At: day(1, 8), Surface: feedback.SurfaceDigest, Key: "gh:a:eng_post", Position: 4},
+		{At: day(1, 8), Surface: feedback.SurfaceDigest, Key: "gh:a:rand_passed", Position: 5},
+		{At: day(1, 8), Surface: feedback.SurfaceDigest, Key: "gh:a:src_wins", Position: 6},
+	}
+
+	m := map[posting.Key]marks.Entry{
+		// Pre-audit mark on closed stratum: still unconditionally excluded.
+		"gh:a:closed_dead": {Mark: marks.Saved, MarkedAt: day(1, 9)},
+		// Post-audit marks on overlay strata: excluded.
+		"gh:a:disagree_post": {Mark: marks.Saved, MarkedAt: day(5, 11)},
+		"gh:a:eng_post":      {Mark: marks.Hidden, MarkedAt: day(5, 11)},
+		// Pre-audit mark on overlay stratum: retained.
+		"gh:a:neighbour_pre": {Mark: marks.Saved, MarkedAt: day(2, 9)},
+	}
+
+	got, c, err := Targets(nil, shown, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []posting.Key{"gh:a:closed_dead", "gh:a:closed_dup", "gh:a:disagree_post", "gh:a:eng_post"} {
+		if tg, ok := got[k]; ok {
+			t.Errorf("%s should be excluded via Section fallback, got %+v", k, tg)
+		}
+	}
+	if tg, ok := got["gh:a:neighbour_pre"]; !ok || tg.Grade != GradeYes || tg.Signal != SignalMark {
+		t.Errorf("pre-audit mark on overlay: got %+v, %v; want GradeYes mark", tg, ok)
+	}
+	if tg, ok := got["gh:a:rand_passed"]; !ok || tg.Grade != GradeNo || tg.Signal != SignalPassed {
+		t.Errorf("unexcluded random audit card with digest impression: got %+v, %v; want passed GradeNo", tg, ok)
+	}
+	if tg, ok := got["gh:a:src_wins"]; !ok || tg.Grade != GradeNo || tg.Signal != SignalPassed {
+		t.Errorf("explicit Source must take precedence over Section: got %+v, %v; want passed GradeNo", tg, ok)
+	}
+	if c.Saved != 1 || c.Passed != 2 || c.Hidden != 0 {
+		t.Errorf("counts %+v; want 1 saved, 2 passed, 0 hidden", c)
 	}
 }

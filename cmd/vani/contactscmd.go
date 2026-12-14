@@ -260,11 +260,10 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 		return nil, nil, err
 	}
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
-	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	ident, err := w.ownerIdentity(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	w.ownerIdent = ident
 	sc := ident.Scrubber()
 	desc := map[string]map[string]string{contacts.Slot: contacts.Descriptions}
 	var backends []decide.Backend
@@ -280,19 +279,15 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 			if err != nil {
 				return nil, nil, err
 			}
-			jc, err := w.decisionJev(jev.Config{
+			jb, err := w.decisionBackend(ctx, jev.Config{
 				Descriptions: desc,
 				Spend:        spend,
 				SpendKey:     openRouterSpendKey,
-			}, contactsDecisionEndpoint)
-			var jb *jev.Backend
-			if err == nil {
-				jb, err = jev.New(jc, d)
-			}
+			}, contactsDecisionEndpoint, d)
 			if err != nil {
 				w.warnf("contacts: %s disabled: %v", w.cfg.Decide.ProviderID(), err)
 			} else {
-				backends = append(backends, llmbackend.WrapBackendWithScrubber(jb, sc, llmbackend.ScrubModeAuto))
+				backends = append(backends, jb)
 			}
 		}
 	}

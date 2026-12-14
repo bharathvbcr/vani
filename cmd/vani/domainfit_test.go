@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/rankfit"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -185,5 +189,141 @@ func TestBuildDomainFitShadowMeasuresSensitivityAndEngFitAUCLift(t *testing.T) {
 	hold := buildDomainFitShadow(done, noDFSetup, nil, nil, eval.Names{})
 	if hold.Promotable {
 		t.Fatalf("shadow with no domain_fit readings must not be promotable: %+v", hold)
+	}
+}
+
+func TestCmdRankfitFitsDomainFitSlotCalibration(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	lg, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	// Seed 120 postings with systematically overconfident domain_fit probabilities
+	// (raw p = 0.95 when true accuracy is 50%) so Platt calibration beats raw p.
+	for i := 0; i < 120; i++ {
+		key := posting.Key(fmt.Sprintf("gh:acme:df-%03d", i))
+		p := posting.Posting{Key: key, Title: "ML Engineer", Company: "Acme", Description: "Inference."}
+		if err := lg.Append(context.Background(), ledger.Event{
+			V: 1, At: t0, Key: key, Status: posting.Triaged, Posting: &p,
+			Annotations: map[string]string{
+				"triage.domain_fit":         "strong_fit",
+				"triage.domain_fit.reading": "answered",
+				"triage.domain_fit.backend": "d1.3-ultra",
+				"triage.domain_fit.p":       "0.95",
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		want := "strong_fit"
+		if i%2 == 1 {
+			want = "mismatch_domain"
+		}
+		if err := es.Put(eval.Entry{
+			Key:    key,
+			Labels: map[string]string{jdtriage.SlotDomainFit: want},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lg.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut := mustCode(t, 0, "rankfit", "--part", "platt")
+	if !strings.Contains(out, "d1.3-ultra/domain_fit") {
+		t.Fatalf("rankfit output missing d1.3-ultra/domain_fit:\nstdout:\n%s\nstderr:\n%s", out, errOut)
+	}
+	wf, err := rankfit.Load(weightsPath(stateDir))
+	if err != nil {
+		t.Fatalf("rankfit.Load failed: %v", err)
+	}
+	cal, ok := wf.SlotCalibration["d1.3-ultra"][jdtriage.SlotDomainFit]
+	if !ok || !cal.Valid() {
+		t.Fatalf("weights file missing valid domain_fit SlotCalibration: %+v", wf.SlotCalibration)
+	}
+}
+
+func TestNamesAndDropRulesAndTeacherViewsGateDomainFit(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	e := &env{configPath: cfgPath, stateDir: stateDir}
+	// Default config has UseDomainFit=false.
+	namesOff, _, err := e.namesAndDropRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if namesOff.UseDomainFit {
+		t.Fatalf("default namesAndDropRules().UseDomainFit = true, want false")
+	}
+	evalOff, err := e.evalNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evalOff.UseDomainFit {
+		t.Fatalf("default evalNames().UseDomainFit = true, want false")
+	}
+
+	// Enabling decide.use_domain_fit in config propagates UseDomainFit=true.
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Decide.UseDomainFit = true
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	namesOn, _, err := e.namesAndDropRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !namesOn.UseDomainFit {
+		t.Fatalf("Decide.UseDomainFit=true: namesAndDropRules().UseDomainFit = false, want true")
+	}
+	evalOn, err := e.evalNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !evalOn.UseDomainFit {
+		t.Fatalf("Decide.UseDomainFit=true: evalNames().UseDomainFit = false, want true")
+	}
+
+	// teacherViews respects useDomainFit flag.
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := eval.OpenTeacherStore(filepath.Join(stateDir, eval.TeacherFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Append(eval.TeacherRow{
+		V: eval.TeacherSchema, Key: "gh:a:1", TextSHA256: "t", Model: "claude-sonnet",
+		FixtureSHA: eval.FixtureSHA(), PromptHash: "p1", At: time.Now().UTC(),
+		Slots: map[string]eval.TeacherSlot{
+			"role_fit":   {Reading: string(decide.Answered), Value: "mismatch_seniority"},
+			"domain_fit": {Reading: string(decide.Answered), Value: "strong_fit"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cands := []eval.AuditCandidate{{Key: "gh:a:1", Score: 1}}
+	if err := e.teacherViews(cands, "claude-sonnet", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if cands[0].Teacher != eval.TeacherRejects {
+		t.Fatalf("teacherViews(useDomainFit=false) = %v, want TeacherRejects", cands[0].Teacher)
+	}
+	if err := e.teacherViews(cands, "claude-sonnet", true, true); err != nil {
+		t.Fatal(err)
+	}
+	if cands[0].Teacher != eval.TeacherWants {
+		t.Fatalf("teacherViews(useDomainFit=true) = %v, want TeacherWants", cands[0].Teacher)
 	}
 }

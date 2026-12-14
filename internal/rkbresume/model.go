@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -187,7 +186,7 @@ func (b *builder) buildPoolSized(keep func(id string) bool, max int) pool {
 			rest = append(rest, id)
 		}
 	}
-	sort.Strings(rest)
+	slices.Sort(rest)
 	for _, eid := range append(order, rest...) {
 		if !b.placeable(eid) {
 			continue // no section it may go in (an education entry, or a fixed section's)
@@ -352,7 +351,7 @@ func (b *builder) prompt(p pool, req Request, baseBullets int) string {
 		fmt.Fprintf(&s, "(%d more bullets were left out to keep this short.)\n", p.omitted)
 	}
 	s.WriteString("\n" + llmbackend.BeginMarker + "\n")
-	s.WriteString(llmbackend.Unmark(scrubJobText(req, b.frameScrub)))
+	s.WriteString(llmbackend.Unmark(scrubJobText(req, b.scrub)))
 	s.WriteString("\n" + llmbackend.EndMarker + "\n")
 	return s.String()
 }

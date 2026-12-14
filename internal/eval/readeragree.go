@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
@@ -111,6 +112,7 @@ type ReaderAgreement struct {
 // readerTally builds one reader's tables.
 type readerTally struct {
 	row      ReaderRow
+	fitSlot  string
 	read     map[posting.Key]bool
 	prompts  map[string]bool
 	cells    map[string]map[string]*ReaderCell // slot -> value -> cell
@@ -121,11 +123,11 @@ type readerTally struct {
 	scored map[posting.Key]bool
 }
 
-func newTally(reader, kind string, scored map[posting.Key]bool) *readerTally {
-	t := &readerTally{row: ReaderRow{Reader: reader, Kind: kind}, read: map[posting.Key]bool{}, prompts: map[string]bool{},
+func newTally(reader, kind, fitSlot string, readSlots []string, scored map[posting.Key]bool) *readerTally {
+	t := &readerTally{row: ReaderRow{Reader: reader, Kind: kind}, fitSlot: fitSlot, read: map[posting.Key]bool{}, prompts: map[string]bool{},
 		cells: map[string]map[string]*ReaderCell{}, slotRead: map[string]map[posting.Key]bool{},
 		values: map[string]map[posting.Key]string{}, scored: scored}
-	for _, s := range ReaderSlots {
+	for _, s := range readSlots {
 		t.cells[s], t.slotRead[s], t.values[s] = map[string]*ReaderCell{}, map[posting.Key]bool{}, map[posting.Key]string{}
 	}
 	return t
@@ -176,7 +178,7 @@ func (t *readerTally) note(k posting.Key, slot, value, v string) {
 		t.cells[slot][value] = c
 	}
 	c.add(v)
-	if slot != "role_fit" {
+	if slot != t.fitSlot {
 		return
 	}
 	pos := PositiveReadings[value]
@@ -202,7 +204,11 @@ func (t *readerTally) note(k posting.Key, slot, value, v string) {
 // finish fills the NoReading rows and bounds each table.
 func (t *readerTally) finish(owner map[posting.Key]string, sparedLevels []string) ReaderRow {
 	t.row.Read, t.row.Prompts = len(t.read), len(t.prompts)
-	for _, slot := range ReaderSlots {
+	displaySlots := ReaderSlots
+	if t.fitSlot == jdtriage.SlotDomainFit && len(t.slotRead[jdtriage.SlotDomainFit]) > 0 {
+		displaySlots = append(slices.Clone(ReaderSlots), jdtriage.SlotDomainFit)
+	}
+	for _, slot := range displaySlots {
 		none := ReaderCell{Value: NoReading}
 		for k, v := range owner {
 			if !t.slotRead[slot][k] {
@@ -220,7 +226,7 @@ func (t *readerTally) finish(owner map[posting.Key]string, sparedLevels []string
 	sparedCell.Value = "spared_mismatch_seniority"
 	unsparedCell.Value = "unspared_mismatch_seniority"
 	domainCell.Value = "mismatch_domain"
-	for k, v := range t.values["role_fit"] {
+	for k, v := range t.values[t.fitSlot] {
 		switch v {
 		case "mismatch_seniority":
 			s, ok := t.values["seniority"][k]
@@ -305,12 +311,18 @@ func BuildReaderAgreement(labels map[posting.Key]Entry, recs []ledger.Record, te
 	if len(owner) == 0 {
 		return out
 	}
+	fitSlot := "role_fit"
+	readSlots := ReaderSlots
+	if names.UseDomainFit {
+		fitSlot = jdtriage.SlotDomainFit
+		readSlots = append(slices.Clone(ReaderSlots), jdtriage.SlotDomainFit)
+	}
 	tallies := map[string]*readerTally{}
 	get := func(reader, kind string) *readerTally {
 		id := kind + "\x00" + reader
 		t := tallies[id]
 		if t == nil {
-			t = newTally(reader, kind, scored)
+			t = newTally(reader, kind, fitSlot, readSlots, scored)
 			tallies[id] = t
 		}
 		return t
@@ -325,10 +337,13 @@ func BuildReaderAgreement(labels map[posting.Key]Entry, recs []ledger.Record, te
 		if r.Annotations[ledger.AnnTriageInheritedFrom] != "" {
 			continue
 		}
-		for _, slot := range ReaderSlots {
+		for _, slot := range readSlots {
 			pre := ledger.AnnTriagePrefix + slot
 			value := r.Annotations[pre]
 			if r.Annotations[pre+ledger.AnnTriageSuffixReading] != string(decide.Answered) || value == "" {
+				continue
+			}
+			if slot == jdtriage.SlotDomainFit && !jdtriage.ValidDomainFit(value) {
 				continue
 			}
 			backend, _ := names.primary(r.Annotations[pre+ledger.AnnTriageSuffixBackend])
@@ -343,9 +358,12 @@ func BuildReaderAgreement(labels map[posting.Key]Entry, recs []ledger.Record, te
 			for model, row := range teacher.LatestByModel("", k) {
 				t := get(model, ReaderTeacher)
 				answered := false
-				for _, slot := range ReaderSlots {
+				for _, slot := range readSlots {
 					sl, ok := row.Slots[slot]
 					if !ok || sl.Reading != string(decide.Answered) || sl.Value == "" {
+						continue
+					}
+					if slot == jdtriage.SlotDomainFit && !jdtriage.ValidDomainFit(sl.Value) {
 						continue
 					}
 					t.note(k, slot, sl.Value, owner[k])

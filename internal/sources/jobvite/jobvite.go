@@ -160,16 +160,16 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := pace.Wait(ctx); err != nil {
 		return nil, err
 	}
-	paths := []string{"/" + b.Token + "/jobs", "/" + b.Token + "/job/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, Host, paths...)
+	policy, err := page.ReadRobotsPolicy(ctx, s.d, Host)
 	if err != nil {
 		return nil, fmt.Errorf("jobvite %q: %w", b.Token, err)
 	}
-	for i, p := range paths {
-		if !allowed[i] {
+	for _, p := range []string{"/" + b.Token + "/jobs", "/" + b.Token + "/job/"} {
+		if !policy.Allows(p) {
 			return nil, fmt.Errorf("jobvite %q: robots.txt of %s disallows %s", b.Token, Host, p)
 		}
 	}
+	pace.Every = policy.PaceInterval(paceEvery)
 	if err := pace.Wait(ctx); err != nil {
 		return nil, err
 	}

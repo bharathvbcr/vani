@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,7 +62,11 @@ func (e *env) motivationNotes(set bool) (string, error) {
 		return "", fmt.Errorf("config motivation: input larger than %d bytes", maxNotesInput)
 	}
 	notes := strings.TrimSpace(string(raw))
-	if err := checkMotivationNotes(notes); err != nil {
+	cfg, err := e.loadConfigUnchecked()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err := checkMotivationNotesOwner(context.Background(), cfg, e.stateDir, notes); err != nil {
 		return "", err
 	}
 	if err := e.updateConfig(func(c *config.Config) error {

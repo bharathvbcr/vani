@@ -1,12 +1,13 @@
 package srcutil
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -152,12 +153,9 @@ func pruneCooldowns(m map[string]HostCooldown) int {
 	for h := range m {
 		hosts = append(hosts, h)
 	}
-	sort.Slice(hosts, func(i, j int) bool {
-		a, b := m[hosts[i]], m[hosts[j]]
-		if !a.Last.Equal(b.Last) {
-			return a.Last.After(b.Last)
-		}
-		return hosts[i] < hosts[j]
+	slices.SortFunc(hosts, func(a, b string) int {
+		ea, eb := m[a], m[b]
+		return cmp.Or(eb.Last.Compare(ea.Last), cmp.Compare(a, b))
 	})
 	for _, h := range hosts[maxThrottleHosts:] {
 		delete(m, h)

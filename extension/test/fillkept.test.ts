@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, FieldInfo, Match } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { KEPT_NOT, MAX_PEEKS, PEEK_BUDGET_MS, TYPE_TO_SEARCH, fillAll, fillRef, peekLazyOptions, peekOptions } from "../src/fill";
+import { KEPT_NOT, MAX_PEEKS, PEEK_BUDGET_MS, TYPE_TO_SEARCH, beginFill, fillAll, fillRef, peekLazyOptions, peekOptions, undoCount } from "../src/fill";
 import { emptyBank } from "../src/types";
 import { createSearchMemo } from "../src/searchmemo";
 
@@ -1414,14 +1414,16 @@ describe("split phone disambiguates shared codes and verifies text writes", () =
     expect(s1.num.value).toBe("5550100");
     expect(numWrites).toEqual([undefined, "insertText"]);
 
-    // Code write succeeds, but national number permanently reverts -> manual with KEPT_NOT.
+    // Code write succeeds, but national number permanently reverts -> rolls back calling code, skips undo, manual KEPT_NOT.
     const doc2 = new FakeDoc();
     const s2 = splitText(doc2);
     s2.num.on("input", () => { setTimeout(() => { s2.num.value = ""; }, 5); });
+    beginFill();
     const lostNum = await fillRef(s2.ref, match("phone", ["+1 5550100"]));
     expect(lostNum).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
-    expect(s2.code.value).toBe("+1");
+    expect(s2.code.value).toBe("");
     expect(s2.num.value).toBe("");
+    expect(undoCount()).toBe(0);
 
     // Text code permanently reverts -> manual with KEPT_NOT, and national number is never written.
     const doc3 = new FakeDoc();
@@ -1441,19 +1443,89 @@ describe("split phone disambiguates shared codes and verifies text writes", () =
     expect(s4.num.value).toBe("555-0100");
   });
 
-  test("hidden-tab confirmLate catches delayed reverts on either text code or national number input", async () => {
+  test("select calling-code revert, national-number failure rollback, and cross-part reset detection", async () => {
+    // Select calling code succeeds, but national number permanently reverts -> rolls back select calling code and skips undo.
+    const doc1 = new FakeDoc();
+    const s1 = splitSelect(doc1, ["", ...nanp]);
+    s1.sel.value = "";
+    s1.num.on("input", () => { setTimeout(() => { s1.num.value = ""; }, 5); });
+    beginFill();
+    const lostNum = await fillRef(s1.ref, match("phone", ["+44 20 7946 0958"]));
+    expect(lostNum).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+    expect(s1.sel.value).toBe("");
+    expect(s1.num.value).toBe("");
+    expect(undoCount()).toBe(0);
+
+    // Select calling code reverts after settle -> manual KEPT_NOT, and national number is never written.
+    const doc2 = new FakeDoc();
+    const s2 = splitSelect(doc2, ["", ...nanp]);
+    s2.sel.value = "";
+    s2.sel.on("change", () => { setTimeout(() => { s2.sel.value = ""; }, 5); });
+    let numTouched = false;
+    s2.num.on("input", () => { numTouched = true; });
+    const lostCode = await fillRef(s2.ref, match("phone", ["+44 20 7946 0958"]));
+    expect(lostCode).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+    expect(s2.sel.value).toBe("");
+    expect(s2.num.value).toBe("");
+    expect(numTouched).toBe(false);
+
+    // Cross-part reset: writing national number resets select calling code -> post-loop verification catches it and rolls back both parts.
+    const doc3 = new FakeDoc();
+    const s3 = splitSelect(doc3, ["", ...nanp]);
+    s3.sel.value = "";
+    s3.num.on("input", () => { s3.sel.value = ""; });
+    beginFill();
+    const crossSel = await fillRef(s3.ref, match("phone", ["+44 20 7946 0958"]));
+    expect(crossSel).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+    expect(s3.sel.value).toBe("");
+    expect(s3.num.value).toBe("");
+    expect(undoCount()).toBe(0);
+
+    // Cross-part reset on text calling code: writing national number clears calling code -> rolls back national number too.
+    const doc4 = new FakeDoc();
+    const s4 = splitText(doc4);
+    s4.num.on("input", () => { s4.code.value = ""; });
+    beginFill();
+    const crossText = await fillRef(s4.ref, match("phone", ["+1 5550100"]));
+    expect(crossText).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+    expect(s4.code.value).toBe("");
+    expect(s4.num.value).toBe("");
+    expect(undoCount()).toBe(0);
+  });
+
+  test("hidden-tab confirmLate catches delayed reverts on split phone and restores all parts", async () => {
     const doc1 = new FakeDoc();
     doc1.hidden = true;
     const s1 = splitText(doc1);
     s1.code.on("input", () => { setTimeout(() => { s1.code.value = ""; }, 20); });
+    beginFill();
     const codeLate = await fillRef(s1.ref, match("phone", ["+1 5550100"]));
     expect(codeLate).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+    expect(s1.code.value).toBe("");
+    expect(s1.num.value).toBe("");
+    expect(undoCount()).toBe(0);
 
     const doc2 = new FakeDoc();
     doc2.hidden = true;
     const s2 = splitText(doc2);
     s2.num.on("input", () => { setTimeout(() => { s2.num.value = ""; }, 20); });
+    beginFill();
     const numLate = await fillRef(s2.ref, match("phone", ["+1 5550100"]));
     expect(numLate).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+    expect(s2.code.value).toBe("");
+    expect(s2.num.value).toBe("");
+    expect(undoCount()).toBe(0);
+
+    const doc3 = new FakeDoc();
+    doc3.hidden = true;
+    const s3 = splitSelect(doc3, ["", ...nanp]);
+    s3.sel.value = "";
+    s3.num.on("input", () => { setTimeout(() => { s3.num.value = ""; }, 20); });
+    beginFill();
+    const selLate = await fillRef(s3.ref, match("phone", ["+44 20 7946 0958"]));
+    expect(selLate).toMatchObject({ filled: false, reason: "manual", detail: KEPT_NOT });
+    expect(s3.sel.value).toBe("");
+    expect(s3.num.value).toBe("");
+    expect(undoCount()).toBe(0);
   });
 });

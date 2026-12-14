@@ -2,13 +2,14 @@ package workday
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -303,14 +304,14 @@ func chooseSplit(facets []facetChoice, applied map[string][]string) (facetChoice
 		r[3] = len(f.values)
 		return r
 	}
-	sort.SliceStable(open, func(i, j int) bool {
-		ri, rj := rank(open[i]), rank(open[j])
-		for k := range ri {
-			if ri[k] != rj[k] {
-				return ri[k] < rj[k]
+	slices.SortStableFunc(open, func(a, b facetChoice) int {
+		ra, rb := rank(a), rank(b)
+		for k := range ra {
+			if c := cmp.Compare(ra[k], rb[k]); c != 0 {
+				return c
 			}
 		}
-		return false
+		return 0
 	})
 	return open[0], true
 }

@@ -94,13 +94,13 @@ func PlaceOptions(p Place) []Option {
 		// York" is Canada, or Mexico, NY).
 		ps = append(ps, classifyPart(r, i == 0, p.State != "" && i == len(raw)-1))
 	}
+	resolveCollisions(ps)
 	if p.State != "" && !slicesContainsState(ps, p.State) {
 		// Parse's state qualifies the last city like a code would: "Ottawa,
 		// IL" and "Berlin, NH" are US places, and "Toronto, Montreal, New
 		// York" (Parse: Toronto, Montreal; NY) is Toronto or Montreal, NY.
 		ps = append(ps, part{text: p.State, kind: kindState, state: p.State})
 	}
-	resolveCollisions(ps)
 	washingtonDC(ps)
 
 	var opts []*optBuild
@@ -630,7 +630,7 @@ func usWide(ws []string) bool {
 // ledCountry reports whether a part led by a code that is also country c's
 // ("DE", "IN", "CA") goes on to name that country: one of its hyphen pieces
 // (or, without a hyphen, the words after the code) is a city of c's list,
-// names c, or is one of c's regions.
+// names c, or is one of c's regions or Canadian provinces.
 func ledCountry(code, c, t string) bool {
 	pieces := strings.Split(t, "-")
 	if len(pieces) < 2 {
@@ -640,7 +640,7 @@ func ledCountry(code, c, t string) bool {
 	}
 	for _, p := range pieces[1:] {
 		p = strings.TrimSpace(p)
-		if isCountryCity(code, code, p) || foreignCities[NormArea(p)] == c || foreignRegions[NormArea(p)] == c {
+		if isCountryCity(code, code, p) || foreignCities[NormArea(p)] == c || isCountryRegion(p, c) {
 			return true
 		}
 		if n, ok := namedCountry(p); ok && n == c {
@@ -730,9 +730,12 @@ func classifyScope(q *part, s string) {
 	}
 }
 
-// resolveCollisions turns a state written like a country ("IN", "DE",
-// "Georgia") into that country when another part is one of its cities:
-// "Pune, MH, IN", "Berlin, DE", "Tbilisi, Georgia".
+// resolveCollisions turns a state written like a country ("IN", "DE", "CA",
+// "Georgia") into that country when another part disambiguates it: a listed
+// city ("Pune, MH, IN", "Berlin, DE", "Tbilisi, Georgia"), the word "country"
+// ("Georgia (Country)"), or—for a two-letter colliding code—a non-first part
+// that is a foreign region, Canadian province, or non-note country part for
+// the same country ("Halifax, Nova Scotia, CA", "Halifax, NS, CA (HQ)").
 func resolveCollisions(ps []part) {
 	for i := range ps {
 		if ps[i].kind != kindState {
@@ -742,9 +745,18 @@ func resolveCollisions(ps []part) {
 		if c == "" {
 			continue
 		}
+		code := isTwoLetterCode(ps[i].text)
+		afterUSCity := i > 0 && ps[i-1].kind == kindHead && ps[i-1].head == headUS
 		for j := range ps {
+			if j == i {
+				continue
+			}
 			// "Georgia (Country)": the board says which.
-			if j != i && (isCountryCity(ps[i].state, ps[i].text, ps[j].text) || ps[i].strong && NormArea(ps[j].text) == "country") {
+			if isCountryCity(ps[i].state, ps[i].text, ps[j].text) || ps[i].strong && NormArea(ps[j].text) == "country" {
+				ps[i].kind, ps[i].country, ps[i].state = kindCountry, c, ""
+				break
+			}
+			if code && j > 0 && !afterUSCity && (isCountryRegion(ps[j].text, c) || ps[j].kind == kindCountry && ps[j].country == c && !ps[j].note) {
 				ps[i].kind, ps[i].country, ps[i].state = kindCountry, c, ""
 				break
 			}

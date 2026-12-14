@@ -508,7 +508,7 @@ func (w *idleWarmer) step(ctx context.Context) time.Duration {
 		w.record(&st, idleCheckFailed, "backlog could not be counted: "+oneLine(err.Error(), 200))
 		return idleCheckInterval
 	}
-	dupDocs, err := w.dupBacklog(cfg, w.led.All())
+	dupDocs, dupVC, err := w.dupBacklog(cfg, w.led.All())
 	if ctx.Err() != nil {
 		return idleCheckInterval
 	}
@@ -528,7 +528,7 @@ func (w *idleWarmer) step(ctx context.Context) time.Duration {
 		w.record(&st, kind, reason)
 		return idleCheckInterval
 	}
-	return w.window(ctx, cfg, prof, docs, dupDocs, ranks, &st)
+	return w.window(ctx, cfg, prof, docs, dupDocs, dupVC, ranks, &st)
 }
 
 // idlePower reads the power source: ok when on AC power. Otherwise it says which
@@ -595,29 +595,29 @@ func idleDupWorkingSet() int { return max(1, idleVectorEntries*4/5) }
 // first, stable while the ledger is unchanged); the distinct texts past that
 // set are not warmed, and dupBacklog says how many once each time the number
 // changes. It loads no model.
-func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]semantic.Doc, error) {
-	out, beyond, err := w.dupWorkingSet(cfg, recs)
+func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]semantic.Doc, *semantic.VectorCache, error) {
+	out, beyond, vc, err := w.dupWorkingSet(cfg, recs)
 	if err == nil && beyond != w.lastDupBeyond {
 		if beyond > 0 {
 			fmt.Fprintf(w.stderr, "vani: idle warm: %d distinct posting text(s) past the newest %d are not warmed: the vector cache keeps %d\n", beyond, idleDupWorkingSet(), idleVectorEntries)
 		}
 		w.lastDupBeyond = beyond
 	}
-	return out, err
+	return out, vc, err
 }
 
 // dupWorkingSet is dupBacklog's selection, with the count of distinct texts
-// left past the working set.
-func (w *idleWarmer) dupWorkingSet(cfg config.Config, recs []ledger.Record) (out []semantic.Doc, beyond int, err error) {
+// left past the working set and the opened VectorCache handle for reuse.
+func (w *idleWarmer) dupWorkingSet(cfg config.Config, recs []ledger.Record) (out []semantic.Doc, beyond int, vc *semantic.VectorCache, err error) {
 	candidates := dupWarmDocs(recs)
 	if len(candidates) == 0 {
-		return nil, 0, nil
+		return nil, 0, nil, nil
 	}
-	vc, err := semantic.OpenVectorCache(semanticDir(w.stateDir), idleVectorEntries)
+	vc, err = openVectorCache(semanticDir(w.stateDir), idleVectorEntries)
 	if errors.Is(err, semantic.ErrCache) {
 		vc = nil // unreadable cache is rebuilt when the window runs
 	} else if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	var models []string
 	if vc != nil {
@@ -649,7 +649,7 @@ func (w *idleWarmer) dupWorkingSet(cfg config.Config, recs []ledger.Record) (out
 			out = append(out, d)
 		}
 	}
-	return out, beyond, nil
+	return out, beyond, vc, nil
 }
 
 // window loads the model once and warms docs and dupDocs in chunks until they
@@ -659,7 +659,7 @@ func (w *idleWarmer) dupWorkingSet(cfg config.Config, recs []ledger.Record) (out
 // window, so a run that paused the gate finds the model and the lock both free.
 // If that Embed is still inside when the wait expires, Close is deferred until
 // it returns and the window still ends, so Pause cannot hang past idleYieldWait.
-func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semantic.Profile, docs, dupDocs []semantic.Doc, ranks map[string]float64, st *idleState) time.Duration {
+func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semantic.Profile, docs, dupDocs []semantic.Doc, dupVC *semantic.VectorCache, ranks map[string]float64, st *idleState) time.Duration {
 	wctx, end, ok := w.gate.open(ctx)
 	if !ok {
 		if ctx.Err() == nil {
@@ -801,16 +801,25 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 	}
 
 	if wctx.Err() == nil && len(dupDocs) > 0 {
-		dir := semanticDir(w.stateDir)
-		vc, vcErr := semantic.OpenVectorCache(dir, idleVectorEntries)
-		if errors.Is(vcErr, semantic.ErrCache) {
-			if rerr := semantic.ResetVectorCache(dir); rerr == nil {
-				vc, vcErr = semantic.OpenVectorCache(dir, idleVectorEntries)
+		vc := dupVC
+		if vc != nil {
+			if rerr := vc.ReloadIfChanged(); rerr != nil {
+				vc = nil
 			}
 		}
-		if vcErr != nil {
-			commit()
-			return w.stopped(ctx, wctx, st, "the vector cache could not be opened: "+oneLine(vcErr.Error(), 200))
+		if vc == nil {
+			dir := semanticDir(w.stateDir)
+			var vcErr error
+			vc, vcErr = openVectorCache(dir, idleVectorEntries)
+			if errors.Is(vcErr, semantic.ErrCache) {
+				if rerr := semantic.ResetVectorCache(dir); rerr == nil {
+					vc, vcErr = openVectorCache(dir, idleVectorEntries)
+				}
+			}
+			if vcErr != nil {
+				commit()
+				return w.stopped(ctx, wctx, st, "the vector cache could not be opened: "+oneLine(vcErr.Error(), 200))
+			}
 		}
 		fmt.Fprintf(w.stderr, "vani: idle warm: %d posting(s) without a duplicate vector; warming in chunks of %d\n", len(dupDocs), idleChunkDocs)
 		// The chunks below leave their vectors in vc's memory (DeferSave): a save

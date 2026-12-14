@@ -1,9 +1,10 @@
 package semantic
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -69,7 +70,7 @@ func (m *Matcher) Nearest(ctx context.Context, d Doc, k int) ([]Neighbor, error)
 		}
 		all = append(all, scored{j, best})
 	}
-	sort.SliceStable(all, func(a, b int) bool { return all[a].cos > all[b].cos })
+	slices.SortStableFunc(all, func(a, b scored) int { return cmp.Compare(b.cos, a.cos) })
 	var out []Neighbor
 	var taken []int
 	for _, s := range all {

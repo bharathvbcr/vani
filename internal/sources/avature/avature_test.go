@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -901,11 +902,66 @@ func TestRequestsArePaced(t *testing.T) {
 	if err != nil || len(ps) != 12 {
 		t.Fatalf("%d, %v", len(ps), err)
 	}
-	// 12 jobs: list pages at offsets 0, 10 and 12 (the marker), plus 12 details.
-	want := len(f.listOffsets()) + f.detailCount() - 1
+	// 12 jobs: robots.txt, list pages at offsets 0, 10 and 12 (the marker), plus 12 details.
+	want := len(f.listOffsets()) + f.detailCount()
 	if waits != want {
 		t.Errorf("%d waits for %d paced requests", waits, want+1)
 	}
+}
+
+func TestRobotsCrawlDelay(t *testing.T) {
+	t.Run("crawl delay > 10s fails closed before listing", func(t *testing.T) {
+		f := newFake(t, 2)
+		f.robots = "User-agent: *\nCrawl-delay: 20\n"
+		d := srctest.NewFunc(f.handle)
+		s := NewWith(d, Options{Wait: noWait})
+		got, err := s.List(context.Background(), board())
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) || got != nil {
+			t.Fatalf("got %d postings, err %v; want ErrCrawlDelayTooLong", len(got), err)
+		}
+		if urls := d.URLs(); len(urls) != 1 || urls[0] != "https://"+host+"/robots.txt" {
+			t.Errorf("requested %v, want only robots.txt", urls)
+		}
+	})
+
+	t.Run("malformed crawl delay fails closed before listing", func(t *testing.T) {
+		f := newFake(t, 2)
+		f.robots = "User-agent: *\nCrawl-delay: nope\n"
+		d := srctest.NewFunc(f.handle)
+		s := NewWith(d, Options{Wait: noWait})
+		got, err := s.List(context.Background(), board())
+		if err == nil || got != nil {
+			t.Fatalf("got %d postings, err %v; want error", len(got), err)
+		}
+		if urls := d.URLs(); len(urls) != 1 || urls[0] != "https://"+host+"/robots.txt" {
+			t.Errorf("requested %v, want only robots.txt", urls)
+		}
+	})
+
+	t.Run("valid crawl delay paces listing and detail requests after robots.txt", func(t *testing.T) {
+		f := newFake(t, 2)
+		f.robots = "User-agent: *\nCrawl-delay: 5\n"
+		d := srctest.NewFunc(f.handle)
+		var waits []time.Duration
+		s := NewWith(d, Options{Wait: func(_ context.Context, dur time.Duration) error {
+			waits = append(waits, dur)
+			return nil
+		}})
+		got, err := s.List(context.Background(), board())
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got %d postings, err %v", len(got), err)
+		}
+		// robots.txt + 2 list pages (offset 0 and marker) + 2 details = 5 requests -> 4 waits.
+		wantWaits := len(f.listOffsets()) + f.detailCount()
+		if len(waits) != wantWaits {
+			t.Fatalf("got %d waits (%v), want %d", len(waits), waits, wantWaits)
+		}
+		for i, w := range waits {
+			if w != 5*time.Second {
+				t.Errorf("wait[%d] = %s, want 5s", i, w)
+			}
+		}
+	})
 }
 
 // The pace budget must hold a board at its posting cap, or the largest board

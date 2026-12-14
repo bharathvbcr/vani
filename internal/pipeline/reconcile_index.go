@@ -319,9 +319,9 @@ type Reconciler struct {
 func (r *Reconciler) ReopenOnSighting(s *SightingReopen) { r.reopen = s }
 
 // Protect sets the records Reconcile never demotes to Duplicate once they
-// exist: markURLTwins and markCrossTwins skip them, and protected job-board
-// records retain survivor status. A new posting is never protected, having
-// no mark yet.
+// exist: markWeakTwins, markURLTwins and markCrossTwins skip them, and
+// protected job-board records retain survivor status. A new posting is never
+// protected, having no mark yet.
 func (r *Reconciler) Protect(f func(posting.Key) bool) { r.protected = f }
 
 // WorkedOn sets the owner-work check Reconcile consults for Digested job-board

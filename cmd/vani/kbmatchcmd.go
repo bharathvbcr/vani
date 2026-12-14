@@ -1,11 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,16 +95,12 @@ var (
 			if err != nil {
 				return nil, err
 			}
-			jc, err := w.decisionJev(jev.Config{
+			jb, err := w.decisionBackend(ctx, jev.Config{
 				Descriptions: kbmatch.Descriptions(),
 				Instructions: kbmatch.Instructions(),
 				Spend:        spend,
 				SpendKey:     openRouterSpendKey,
-			}, kbmatchEndpoint)
-			var jb *jev.Backend
-			if err == nil {
-				jb, err = jev.New(jc, d)
-			}
+			}, kbmatchEndpoint, d)
 			if err != nil {
 				return nil, fmt.Errorf("decision model: %w", err)
 			}
@@ -302,11 +299,8 @@ func kbmatchCandidates(snap ledger.Snapshot, m map[posting.Key]marks.Entry, in *
 		}
 		out = append(out, kbmatchCandidate{rec: r, priority: in.rc.ScoreOf(r).Score, text: text})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].priority != out[j].priority {
-			return out[i].priority > out[j].priority
-		}
-		return out[i].rec.Key < out[j].rec.Key
+	slices.SortStableFunc(out, func(a, b kbmatchCandidate) int {
+		return cmp.Or(cmp.Compare(b.priority, a.priority), cmp.Compare(a.rec.Key, b.rec.Key))
 	})
 	if len(out) > top {
 		out = out[:top]

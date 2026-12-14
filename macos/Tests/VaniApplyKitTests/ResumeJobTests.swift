@@ -389,4 +389,40 @@ final class ResumeJobTests: XCTestCase {
         XCTAssertFalse(raw.contains("acme"), "the posting key must not reach the log")
         XCTAssertFalse(raw.contains("\"started\""), "it is counted as a resume build, not as a draft")
     }
+
+    func testResumeJobBuildForwardsJarvisEnvironmentAndFailsClosedWhenBroken() throws {
+        let pdf = Self.pdf()
+        let f = try fixture(pdf: pdf)
+        let envLog = f.dir.appendingPathComponent("jarvis-env.log")
+        try install(f, build: built(f), use: used(f, pdf: pdf))
+        let script = """
+        #!/bin/sh
+        echo "$@" >> '\(f.log.path)'
+        printf '%s|%s|%s|%s\\n' "$3" "$VANI_JARVIS_BINARY" "$VANI_JARVIS_ROOT" "$VANI_JARVIS_BANK" >> '\(envLog.path)'
+        case "$3" in
+          build) cat '\(f.dir.appendingPathComponent("build.json").path)' ;;
+          use) cat '\(f.dir.appendingPathComponent("use.json").path)' ;;
+          *) echo '{"error":"wrong step","code":"bad_request"}'; exit 1 ;;
+        esac
+        """
+        try Data(script.utf8).write(to: f.vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f.vani.path)
+
+        let jarvis = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis", bank: "/opt/jarvis/build/jarvis-bank")
+        let configured = DraftRunner(vaniBinary: f.vani, stateDir: f.state.path, keys: .noKey, jarvis: .configured(jarvis))
+        let ok = try run(configured)
+        XCTAssertNil(ok["error"], "\(ok)")
+        let lines = try String(contentsOf: envLog, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines, [
+            "build|\(jarvis.binary)|\(jarvis.root)|\(jarvis.bank)",
+            "use|||",
+        ])
+
+        let g = try fixture(pdf: pdf)
+        try install(g, build: built(g), use: used(g, pdf: pdf))
+        let broken = DraftRunner(vaniBinary: g.vani, stateDir: g.state.path, keys: .noKey, jarvis: .broken("jarvis executable is missing"))
+        let refused = try run(broken)
+        XCTAssertEqual(refused["code"] as? String, "unavailable")
+        XCTAssertTrue(g.argv.isEmpty, "broken Jarvis must refuse before spawning vani jobs resume build")
+    }
 }

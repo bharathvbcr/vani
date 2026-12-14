@@ -15,7 +15,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/agentcli"
 	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/cover"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
@@ -152,6 +151,7 @@ func autofillCode(err error) string {
 // It returns the model the call runs on ("" when the CLI chooses).
 func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model string, jarvisStrings []string) (autofill.Asker, string, string, error) {
 	home, _ := autofillHome()
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: jarvisStrings != nil, jarvisStrings: jarvisStrings}
 	switch name {
 	case config.AutofillClaudeCode, config.AutofillAntigravity:
 		opt := agentcli.Options{
@@ -174,8 +174,11 @@ func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model 
 		if err != nil {
 			return nil, model, agentcli.CodeOf(err), err
 		}
-		ownerStrings := combineOwnerStrings(jarvisStrings, cover.LetterheadLines(cfg.KB.BaseSelection, cfg.KB.Bank))
-		p = llmbackend.WrapScrubbing(p, ownerStrings)
+		ident, err := w.ownerIdentity(ctx)
+		if err != nil {
+			return nil, model, codeConfig, err
+		}
+		p = llmbackend.WrapScrubbingWithScrubber(p, ident.Scrubber())
 		return turnAsker(p, model, func(ctx context.Context) context.Context { return ctx }), model, "", nil
 	case config.AutofillManvi:
 		if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
@@ -184,7 +187,9 @@ func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model 
 		if model == "" {
 			model = cfg.LLM.Model
 		}
-		w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisStrings}
+		if _, err := w.ownerIdentity(ctx); err != nil {
+			return nil, model, codeConfig, err
+		}
 		p, err := autofillManviProvider(ctx, w)
 		if err != nil {
 			return nil, model, codeConfig, err

@@ -54,9 +54,18 @@ public enum NativeMessaging {
         return ranges
     }
 
-    public enum ReadError: Error, Equatable {
+    public enum ReadError: Error, Equatable, Sendable, CustomStringConvertible {
         case truncated
         case tooLarge(Int)
+
+        public var description: String {
+            switch self {
+            case .truncated:
+                return "The browser connection closed before the message finished."
+            case let .tooLarge(bytes):
+                return "The browser sent a message larger than the limit (\(bytes) bytes)."
+            }
+        }
     }
 
     /// Read one framed message; nil at a clean end of input.

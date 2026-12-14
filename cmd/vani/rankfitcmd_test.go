@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -205,7 +206,7 @@ func TestRankfitWeightsScoresUnrecordedLabelsNow(t *testing.T) {
 	}
 	var out bytes.Buffer
 	e := &env{configPath: cfgPath, stateDir: stateDir, stdout: &out, stderr: &out}
-	res, err := e.rankfitWeights(ledger.Snapshot{Records: recs}, nil, targets, jobinsight.DefaultWeights(), rankfit.Options{Seed: 1}, &out)
+	res, _, err := e.rankfitWeights(ledger.Snapshot{Records: recs}, nil, targets, jobinsight.DefaultWeights(), nil, rankfit.Options{Seed: 1}, &out)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -616,5 +617,264 @@ func TestRankfitAllWritesSharesWhenCalibrationRefused(t *testing.T) {
 	}
 	if f.HasCalibration() {
 		t.Errorf("a calibration that failed its gate was written: %+v %+v", f.Calibration, f.SlotCalibration)
+	}
+}
+
+// Historical exclusion-drop labels drawn under pre-rename sources
+// (dropped:model:other and dropped:model:role_fit), both with recorded scores
+// and without, are canonicalized to their posting's current eval.AuditCell so
+// ZeroPoolSkipped stays 0 and they contribute to TrainNEff, HeldOutNEff, and
+// HeldOutPairs without mutating labels.jsonl.
+func TestRankfitCanonicalizesLegacyExclusionDropCells(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DropRules = []config.DropRule{
+		{Slot: "role_fit", Values: []string{"mismatch_domain"}},
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fits := []string{"strong_fit", "partial_fit", "adjacent"}
+	var rows []feedback.Impression
+	wantRenamed := 0
+	for i := range 360 {
+		cov := (i * 37) % 101
+		fit := fits[(i*7)%3]
+		v := "no"
+		switch {
+		case cov >= 66:
+			v = "yes"
+		case cov >= 33:
+			v = "maybe"
+		}
+		k := posting.Key(fmt.Sprintf("gh:leg:%04d", i))
+		p := posting.Posting{
+			Key: k, ATS: "gh", Company: fmt.Sprintf("Co%d", i%30),
+			Title: "Engineer", Description: "Build things.",
+			PostedAt: jobsT0.Add(-time.Duration(i%20) * 24 * time.Hour),
+		}
+		ann := map[string]string{
+			ledger.AnnCoverage:        fmt.Sprint(cov),
+			ledger.AnnRank:            fmt.Sprint(cov),
+			"triage.role_fit":         fit,
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.backend": "d1-ultra",
+			"triage.role_fit.p":       "0.7",
+		}
+		var status posting.Status
+		var src string
+		var pSel float64
+		recordScores := true
+		switch i % 3 {
+		case 0:
+			// Kept posting sampled from a score decile.
+			status = posting.Explained
+			src, pSel = "decile:5", 0.25
+		case 1:
+			// Exclusion drop at triage: legacy cell dropped:model:other -> dropped:exclude:company.
+			status = posting.Dropped
+			ann["triage.backend"] = eval.ExcludeBackend
+			ann[eval.AnnExcludeMatched] = `company is "Initech"`
+			src, pSel = "dropped:model:other", 0.5
+			wantRenamed++
+			// Half of these have recorded scores, half do not (scored now from ledger).
+			recordScores = i%2 == 0
+		case 2:
+			// Exclusion applied over a model drop reading: legacy cell dropped:model:role_fit -> dropped:exclude:title.
+			status = posting.Dropped
+			ann["triage.backend"] = "d1-ultra"
+			ann["triage.role_fit"] = "mismatch_domain"
+			ann["triage.role_fit.backend"] = "d1-ultra"
+			ann[eval.AnnExcludeMatched] = `excluded: title matches "sales"`
+			src, pSel = "dropped:model:role_fit", 0.5
+			wantRenamed++
+			recordScores = i%2 == 0
+		}
+		if err := l.Append(context.Background(), ledger.Event{
+			V: 1, At: jobsT0.Add(-48 * time.Hour), Key: k, Status: status, Posting: &p, Annotations: ann,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{
+			Key: k, Labels: map[string]string{eval.WouldApply: v}, Source: src, PSelect: pSel,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if recordScores {
+			in := jobinsight.Inputs{
+				RoleFit:     jobinsight.Slot{Value: fit, Answered: true, HasP: true, P: 0.7},
+				Coverage:    float64(cov),
+				HasCoverage: true,
+				AgeKnown:    true,
+				AgeDays:     i % 20,
+			}
+			rows = append(rows, feedback.Impression{
+				At: jobsT0, SlateID: "audit-seed", Surface: feedback.SurfaceAudit, Key: k, Position: i + 1,
+				Source: src, PSelect: pSel, Scores: feedback.ScoresOf(jobinsight.Score(in)),
+			})
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for len(rows) > 0 {
+		m := min(len(rows), feedback.MaxAppend)
+		if _, err := feedback.AppendImpressions(context.Background(), stateDir, rows[:m]); err != nil {
+			t.Fatal(err)
+		}
+		rows = rows[m:]
+	}
+
+	labelsPath := filepath.Join(stateDir, "eval", "labels", "labels.jsonl")
+	beforeLabels, err := os.ReadFile(labelsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify JSON mode reports Renamed and ZeroPoolSkipped == 0 with dropped pairs included.
+	outJSON, _ := mustCode(t, 0, "--json", "rankfit", "--part", "weights")
+	var jr rankfitReply
+	decodeOne(t, outJSON, &jr)
+	if jr.Renamed != wantRenamed {
+		t.Errorf("jr.Renamed = %d, want %d", jr.Renamed, wantRenamed)
+	}
+	if jr.Report == nil || jr.Report.Weights == nil {
+		t.Fatalf("missing weights report: %+v", jr)
+	}
+	wres := jr.Report.Weights
+	if wres.ZeroPoolSkipped != 0 {
+		t.Errorf("ZeroPoolSkipped = %d, want 0", wres.ZeroPoolSkipped)
+	}
+	if !(wres.TrainNEff > 1 && wres.HeldOutNEff > 1) {
+		t.Errorf("unexpected n_eff: train=%v held=%v", wres.TrainNEff, wres.HeldOutNEff)
+	}
+	if wres.HeldOutPairs <= wres.ScoredPairs {
+		t.Errorf("legacy exclusion-drop labels missing from held-out pairs: total=%d scored=%d", wres.HeldOutPairs, wres.ScoredPairs)
+	}
+
+	// Verify text mode reports canonicalized count and does not leak "dropped:".
+	outText, errText := mustCode(t, 0, "rankfit", "--part", "weights")
+	wantLine := fmt.Sprintf("weight fit: %d audit labels canonicalized from renamed drop classes", wantRenamed)
+	if !strings.Contains(outText, wantLine) {
+		t.Errorf("text output lacks %q:\n%s", wantLine, outText)
+	}
+	if strings.Contains(outText+errText, "dropped:") {
+		t.Errorf("drop class name leaked into output:\n%s\n%s", outText, errText)
+	}
+
+	// Historical labels.jsonl must not be mutated.
+	afterLabels, err := os.ReadFile(labelsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeLabels, afterLabels) {
+		t.Errorf("labels.jsonl was mutated by rankfit")
+	}
+}
+
+// A mixed pool containing both non-exclusion dropped:model:other records and
+// exclusion-dropped records (legacy dropped:model:other -> dropped:exclude:company)
+// assigns each label to its own current cell without cross-cell dilution, and
+// reopened, moved, or absent postings keep their original CellOf(Source) behavior.
+func TestRankfitMixedPoolLegacyAndNonExclusionDrops(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	fixedNow(t)
+	if err := config.Save(cfgPath, config.Default()); err != nil {
+		t.Fatal(err)
+	}
+
+	in := jobinsight.Inputs{
+		RoleFit:     jobinsight.Slot{Value: "strong_fit", Answered: true, HasP: true, P: 0.7},
+		Coverage:    60,
+		HasCoverage: true,
+		AgeKnown:    true,
+		AgeDays:     2,
+	}
+	recScores := feedback.ScoresOf(jobinsight.Score(in))
+	base := jobinsight.DefaultWeights()
+	rules := []eval.DropRule{{Slot: "role_fit", Values: []string{"mismatch_domain"}}}
+
+	recs := []ledger.Record{
+		// 1. Non-exclusion dropped:model:other record.
+		{
+			Key: "gh:mix:model_other", Status: posting.Dropped, FirstSeen: jobsT0.Add(-24 * time.Hour),
+			Posting:     posting.Posting{Key: "gh:mix:model_other", ATS: "gh", Company: "Alpha", Title: "Engineer", Description: "Build."},
+			Annotations: map[string]string{"triage.backend": "d1-ultra"},
+		},
+		// 2. Exclusion-dropped record (legacy dropped:model:other -> dropped:exclude:company).
+		{
+			Key: "gh:mix:excl_company", Status: posting.Dropped, FirstSeen: jobsT0.Add(-24 * time.Hour),
+			Posting:     posting.Posting{Key: "gh:mix:excl_company", ATS: "gh", Company: "Initech", Title: "Engineer", Description: "Build."},
+			Annotations: map[string]string{"triage.backend": eval.ExcludeBackend, eval.AnnExcludeMatched: `company is "Initech"`},
+		},
+		// 3. Reopened posting (was dropped:model:other, now Explained).
+		{
+			Key: "gh:mix:reopened", Status: posting.Explained, FirstSeen: jobsT0.Add(-24 * time.Hour),
+			Posting:     posting.Posting{Key: "gh:mix:reopened", ATS: "gh", Company: "Beta", Title: "Engineer", Description: "Build."},
+			Annotations: map[string]string{"triage.backend": "d1-ultra"},
+		},
+		// 4. Moved posting (was decile:5, now exclusion-dropped).
+		{
+			Key: "gh:mix:moved", Status: posting.Dropped, FirstSeen: jobsT0.Add(-24 * time.Hour),
+			Posting:     posting.Posting{Key: "gh:mix:moved", ATS: "gh", Company: "Initech", Title: "Engineer", Description: "Build."},
+			Annotations: map[string]string{"triage.backend": eval.ExcludeBackend, eval.AnnExcludeMatched: `company is "Initech"`},
+		},
+	}
+
+	// Verify pool counts count each ledger posting once under its current AuditCell.
+	pools := rankfitPoolCounts(recs, rules)
+	if pools[eval.CellKept] != 1 || pools["dropped:model:other"] != 1 || pools["dropped:exclude:company"] != 2 {
+		t.Fatalf("unexpected pool counts: %v", pools)
+	}
+
+	targets := map[posting.Key]rankfit.Target{
+		"gh:mix:model_other":  {Grade: rankfit.GradeNo, Judged: true, Signal: rankfit.SignalJudged, Source: "dropped:model:other", PSelect: 0.5, Scores: &recScores},
+		"gh:mix:excl_company": {Grade: rankfit.GradeNo, Judged: true, Signal: rankfit.SignalJudged, Source: "dropped:model:other", PSelect: 0.5, Scores: &recScores},
+		"gh:mix:reopened":     {Grade: rankfit.GradeYes, Judged: true, Signal: rankfit.SignalJudged, Source: "dropped:model:other", PSelect: 0.5, Scores: &recScores},
+		"gh:mix:moved":        {Grade: rankfit.GradeNo, Judged: true, Signal: rankfit.SignalJudged, Source: "decile:5", PSelect: 0.25, Scores: &recScores},
+		"gh:mix:absent":       {Grade: rankfit.GradeNo, Judged: true, Signal: rankfit.SignalJudged, Source: "dropped:model:other", PSelect: 0.5, Scores: &recScores},
+	}
+
+	e := &env{configPath: cfgPath, stateDir: stateDir, stdout: io.Discard, stderr: io.Discard}
+	items, recorded, absent, renamed, err := e.rankfitItems(ledger.Snapshot{Records: recs}, nil, targets, base, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded != 5 || absent != 0 || renamed != 1 {
+		t.Fatalf("recorded=%d absent=%d renamed=%d, want 5/0/1", recorded, absent, renamed)
+	}
+	byKey := map[string]rankfit.Item{}
+	for _, it := range items {
+		byKey[it.Key] = it
+	}
+	// Exclusion-dropped record gets canonical Cell while preserving legacy Source.
+	if it := byKey["gh:mix:excl_company"]; it.Cell != "dropped:exclude:company" || it.Source != "dropped:model:other" {
+		t.Errorf("excl_company: Cell=%q Source=%q, want dropped:exclude:company / dropped:model:other", it.Cell, it.Source)
+	}
+	// Non-exclusion dropped:model:other stays in its own cell without cross-cell dilution.
+	if it := byKey["gh:mix:model_other"]; it.Cell != "" || it.Source != "dropped:model:other" {
+		t.Errorf("model_other: Cell=%q Source=%q, want empty / dropped:model:other", it.Cell, it.Source)
+	}
+	// Reopened, moved, and absent postings keep Cell empty (original CellOf(Source) behavior).
+	for _, k := range []string{"gh:mix:reopened", "gh:mix:moved", "gh:mix:absent"} {
+		if it := byKey[k]; it.Cell != "" {
+			t.Errorf("%s: Cell=%q, want empty", k, it.Cell)
+		}
 	}
 }

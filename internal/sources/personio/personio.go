@@ -168,7 +168,9 @@ func boardHost(token, region string) (string, error) {
 	return token + suffix, nil
 }
 
-func feedURL(h string) string        { return "https://" + h + "/xml?language=en" }
+func feedURL(h string) string { return "https://" + h + "/xml?language=en" }
+
+// defaultFeedURL is the feed in the site's default language.
 func defaultFeedURL(h string) string { return "https://" + h + "/xml" }
 func searchURL(h string) string      { return "https://" + h + "/search.json" }
 
@@ -249,12 +251,14 @@ func (s *source) listXML(ctx context.Context, b sources.Board, h string, raw []b
 	// Merge default-locale XML bodies for any positions missing English bodies.
 	if defRaw, err := srcutil.GetBodyLimit(ctx, s.d, defaultFeedURL(h), feedAccept, maxFeedBody); err == nil {
 		var defDoc feedDoc
-		if xml.Unmarshal(defRaw, &defDoc) == nil {
+		if xml.Unmarshal(defRaw, &defDoc) == nil && srcutil.CheckCount(len(defDoc.Positions)) == nil {
 			byID := make(map[string][]description, len(defDoc.Positions))
 			for _, dp := range defDoc.Positions {
-				if dp.hasBody() {
-					byID[strings.TrimSpace(dp.ID)] = dp.Descriptions
+				id := strings.TrimSpace(dp.ID)
+				if _, taken := byID[id]; taken || id == "" || !dp.hasBody() {
+					continue
 				}
+				byID[id] = dp.Descriptions
 			}
 			for i := range parsed {
 				if !parsed[i].pos.hasBody() {
@@ -265,8 +269,11 @@ func (s *source) listXML(ctx context.Context, b sources.Board, h string, raw []b
 				}
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("personio %q: %w", b.Token, err)
+		}
 	} else if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, fmt.Errorf("personio %q: %w", b.Token, ctx.Err())
 	}
 
 	var needIdx []int
@@ -421,6 +428,8 @@ func (s *source) runDetailStep(ctx context.Context, b sources.Board, h string, c
 	return res.Slots, nil
 }
 
+// hasBody reports whether any of the position's parts has text once its
+// markup is dropped.
 func (pos position) hasBody() bool {
 	for _, d := range pos.Descriptions {
 		if strings.TrimSpace(htmltext.Text(d.Value, 256)) != "" {

@@ -1,10 +1,12 @@
 package llmbackend
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -125,11 +127,8 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 	if len(keep) == 0 {
 		return &Scrubber{}
 	}
-	sort.Slice(keep, func(i, j int) bool {
-		if len(keep[i]) != len(keep[j]) {
-			return len(keep[i]) > len(keep[j])
-		}
-		return keep[i] < keep[j]
+	slices.SortFunc(keep, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b))
 	})
 	parts := make([]string, len(keep))
 	for i, s := range keep {

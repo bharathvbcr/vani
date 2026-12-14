@@ -1,15 +1,19 @@
 package jobinsight
 
 import (
+	"cmp"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 //go:embed vocab.txt
@@ -125,7 +129,7 @@ func ParseVocab(text string) (*Vocab, error) {
 		return nil, errors.New("jobinsight: vocab is empty")
 	}
 	for k, ps := range v.byFirst {
-		sort.SliceStable(ps, func(i, j int) bool { return len(ps[i].toks) > len(ps[j].toks) })
+		slices.SortStableFunc(ps, func(a, b pattern) int { return cmp.Compare(len(b.toks), len(a.toks)) })
 		v.byFirst[k] = ps
 	}
 	return v, nil
@@ -167,11 +171,8 @@ func (v *Vocab) Extract(text string) []Hit {
 	for idx, c := range counts {
 		hits = append(hits, Hit{Term: v.terms[idx].name, Category: v.terms[idx].category, Count: c})
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Count != hits[j].Count {
-			return hits[i].Count > hits[j].Count
-		}
-		return hits[i].Term < hits[j].Term
+	slices.SortFunc(hits, func(a, b Hit) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Term, b.Term))
 	})
 	return hits
 }
@@ -225,11 +226,8 @@ func Annotate(hits []Hit, target, gap map[string]bool, limit int) []Keyword {
 		}
 		return 2
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if ri, rj := rank(out[i]), rank(out[j]); ri != rj {
-			return ri < rj
-		}
-		return false // Extract's order: count, then term
+	slices.SortStableFunc(out, func(a, b Keyword) int {
+		return cmp.Compare(rank(a), rank(b)) // Extract's order: count, then term
 	})
 	if limit >= 0 && len(out) > limit {
 		out = out[:limit]
@@ -302,6 +300,96 @@ func TargetHits(hits []Hit, target map[string]bool) int {
 		}
 	}
 	return n
+}
+
+// CountTargetHits splits the distinct target terms a posting names into those
+// its title names and those only the rest of it names (a term in both counts
+// once, as a title term), with boiler terms left out.
+func CountTargetHits(titleHits, wholeHits []Hit, target, boiler map[string]bool) (title, body int) {
+	if len(target) == 0 {
+		return 0, 0
+	}
+	inTitle := map[string]bool{}
+	for _, h := range Without(titleHits, boiler) {
+		if target[h.Term] {
+			inTitle[h.Term] = true
+		}
+	}
+	for _, h := range Without(wholeHits, boiler) {
+		if target[h.Term] && !inTitle[h.Term] {
+			body++
+		}
+	}
+	return len(inTitle), body
+}
+
+// TargetMatcher counts boilerplate-stripped target keyword hits for postings,
+// matching `vani jobs`: target terms come from Vocab.Terms(targetSummary),
+// per-company blurbs are learned via Boilerplate over the included records, and
+// Hits returns distinct (title, further-body) counts with the company's blurb
+// stripped.
+type TargetMatcher struct {
+	vocab  *Vocab
+	target map[string]bool
+	hits   map[posting.Key][]Hit
+	boiler map[string]map[string]bool
+}
+
+// NewTargetMatcher builds a TargetMatcher for targetSummary over recs. A blank
+// targetSummary returns a matcher with HasTarget() == false without scanning
+// recs. When include is non-nil, only records for which include(r) is true are
+// cached and contribute to per-company boilerplate learning. If v is nil,
+// Default() is used.
+func NewTargetMatcher(v *Vocab, targetSummary string, recs []ledger.Record, include func(ledger.Record) bool) (*TargetMatcher, error) {
+	if strings.TrimSpace(targetSummary) == "" {
+		return &TargetMatcher{vocab: v}, nil
+	}
+	if v == nil {
+		var err error
+		v, err = Default()
+		if err != nil {
+			return nil, err
+		}
+	}
+	m := &TargetMatcher{
+		vocab:  v,
+		target: v.Terms(targetSummary),
+		hits:   map[posting.Key][]Hit{},
+	}
+	var companies []string
+	var all [][]Hit
+	for _, r := range recs {
+		if include != nil && !include(r) {
+			continue
+		}
+		h := v.Extract(r.Posting.Title + "\n" + r.Posting.Description)
+		m.hits[r.Key] = h
+		companies = append(companies, r.Posting.Company)
+		all = append(all, h)
+	}
+	m.boiler = Boilerplate(companies, all)
+	return m, nil
+}
+
+// HasTarget reports whether m was constructed with a non-blank target summary.
+func (m *TargetMatcher) HasTarget() bool {
+	return m != nil && m.target != nil
+}
+
+// Hits returns the distinct target terms r's title names and the distinct
+// further target terms the rest of r names, with r's company's learned
+// boilerplate stripped. When r.Key is absent from the learned map (for example
+// a dropped Explore pick hydrated later), Hits extracts from r's title and
+// description while still stripping that company's learned boilerplate.
+func (m *TargetMatcher) Hits(r ledger.Record) (title, body int) {
+	if !m.HasTarget() || m.vocab == nil {
+		return 0, 0
+	}
+	whole, ok := m.hits[r.Key]
+	if !ok {
+		whole = m.vocab.Extract(r.Posting.Title + "\n" + r.Posting.Description)
+	}
+	return CountTargetHits(m.vocab.Extract(r.Posting.Title), whole, m.target, m.boiler[companyKey(r.Posting.Company)])
 }
 
 type token struct {
