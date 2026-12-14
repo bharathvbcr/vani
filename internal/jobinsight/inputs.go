@@ -346,13 +346,22 @@ var listedValues = func() map[string][]string {
 //     p (Lappi, the LLM itself) or none at all keeps its reading.
 //
 //   - the shadow reading recorded by the escalation tier (shadow_backend
-//     "escalate", not a Lappi or local shadow), with reading "answered".
+//     "escalate", not a Lappi or local shadow), with reading "answered" or
+//     "abstained".
 //
-//   - its value one of the slot's listed options.
+//   - when "answered", its value is one of the slot's listed options: the slot
+//     then takes the escalation's value under Backend ShadowEscalate, with no p
+//     (Weights.conf gives it AnsweredConf, or the Calibration named
+//     ShadowEscalate).
 //
-// The slot then takes the escalation's value under Backend ShadowEscalate, with
-// no p: Weights.conf gives it AnsweredConf, or the Calibration named
-// ShadowEscalate. Anything short of that is the primary's reading, as before.
+//   - when "abstained", the escalation model could not confirm the unsure
+//     primary reading: the slot is neutralized to an unanswered slot
+//     (Answered: false, empty Value and Backend, ShadowBackend: ShadowEscalate)
+//     so the ranking falls back to UnknownPrior and applies no mismatch or
+//     drop-rule penalty gate.
+//
+// Anything short of that ("unavailable", "failed", missing, or an unlisted
+// value) keeps the primary's reading, as before.
 //
 // This only orders (Rule 7). Drops are decided at triage by pipeline.DropPolicy
 // on the primary's calibrated reading and never read this: a manual reading
@@ -369,15 +378,21 @@ func (c RankContext) SlotFor(r ledger.Record, slot string) Slot {
 		return s
 	}
 	pre := ledger.AnnTriagePrefix + slot
-	if strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowBackend]) != ShadowEscalate ||
-		strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowReading]) != "answered" {
+	if strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowBackend]) != ShadowEscalate {
 		return s
 	}
-	v := strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadow])
-	if !slices.Contains(listedValues[slot], v) {
+	switch strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowReading]) {
+	case "abstained":
+		return Slot{ShadowBackend: ShadowEscalate}
+	case "answered":
+		v := strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadow])
+		if !slices.Contains(listedValues[slot], v) {
+			return s
+		}
+		return Slot{Value: v, Answered: true, Backend: ShadowEscalate, ShadowBackend: ShadowEscalate}
+	default:
 		return s
 	}
-	return Slot{Value: v, Answered: true, Backend: ShadowEscalate, ShadowBackend: ShadowEscalate}
 }
 
 // employerBoostSlack absorbs binary rounding in rank - coverage.
