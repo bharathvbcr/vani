@@ -794,3 +794,20 @@ func TestIngestRefusesAPageBoardWithLongCrawlDelay(t *testing.T) {
 		t.Error("a page with Crawl-delay > 10s was saved to the watchlist")
 	}
 }
+
+// A careers-page URL that names a port, carries userinfo or an oversized path
+// is refused, not saved as a page board (sources.ErrInvalidBoardURL; FOLLOWUPS
+// #322). Before, BoardFromURL answered "unknown" and the URL fell through to a
+// pg board.
+func TestDeriveBoardRefusesMalformedPageURL(t *testing.T) {
+	for _, u := range []string{
+		"https://careers.example.com:8443/jobs",
+		"https://user:pw@careers.example.com/jobs",
+		"https://careers.example.com/" + strings.Repeat("a", sources.MaxBoardPathLen),
+	} {
+		b, res := deriveBoard(u, nil, "Co", nil)
+		if res.Status != searchInvalid || b.ATS != "" {
+			t.Errorf("%.60s: board %+v, status %q; want invalid and no board", u, b, res.Status)
+		}
+	}
+}
