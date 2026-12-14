@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,7 +45,7 @@ func codeDecls(t *testing.T, path string) []string {
 		}
 		imports = append(imports, s)
 	}
-	sort.Strings(imports)
+	slices.Sort(imports)
 	out := []string{"imports: " + strings.Join(imports, ", ")}
 	for _, d := range f.Decls {
 		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {

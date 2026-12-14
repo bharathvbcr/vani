@@ -66,7 +66,7 @@ func (e *env) motivationNotes(set bool) (string, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if err := checkMotivationNotes(context.Background(), cfg, e.stateDir, notes); err != nil {
+	if err := checkMotivationNotesOwner(context.Background(), cfg, e.stateDir, notes); err != nil {
 		return "", err
 	}
 	if err := e.updateConfig(func(c *config.Config) error {

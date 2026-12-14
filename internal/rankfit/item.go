@@ -33,7 +33,7 @@ type Item struct {
 	// with the employer only when preferred.
 	Known [NumParts]bool
 	// Present marks the parts that take a share at all: every part but an
-	// unasked kb_match.
+	// unasked kb_match or a neutralized part (zero weight in the blend).
 	Present [NumParts]bool
 	// Conf is how far each part's reading is trusted: ScoreWith weighs a part
 	// by share x Conf and gives the rest of its share to the prior. An unknown
@@ -49,24 +49,33 @@ type Item struct {
 	Judged bool
 	Signal SignalKind
 	// Source and PSelect are the audit stratum and inclusion probability of a
-	// judgment (Target). Fit post-stratifies sampled items by CellOf(Source)
-	// and normalizes their mean weight to 1.0; PSelect is still validated at
-	// the boundary by checkInclusion.
+	// judgment (Target). Fit post-stratifies sampled items by cell() (Cell if
+	// set, else CellOf(Source)) and normalizes their mean weight to 1.0;
+	// PSelect is still validated at the boundary by checkInclusion.
 	Source  string
 	PSelect float64
+	// Cell optionally overrides CellOf(Source) for post-stratification when a
+	// sampled audit label's drop class was renamed after the label was drawn.
+	// Empty falls back to CellOf(Source). Must be empty on unsampled items.
+	Cell string
 }
 
 // stratum is the item's audit stratum, "" when it has none.
 func (it *Item) stratum() string { return StratumOf(it.Source) }
 
 // cell is the item's post-stratification cell, "" when unsampled.
-func (it *Item) cell() string { return CellOf(it.Source) }
+func (it *Item) cell() string {
+	if it.Cell != "" {
+		return it.Cell
+	}
+	return CellOf(it.Source)
+}
 
 // ItemFrom reads an Item from r, which must be ScoreWith's answer for the
 // posting: its Factors hold every part the fit needs, unknown ones included,
 // so the Item is exactly what ScoreWith ranked.
 func ItemFrom(key string, r jobinsight.Result, t Target) (Item, error) {
-	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Signal: t.Signal, Source: t.Source, PSelect: t.PSelect, Gate: math.NaN(), Fresh: math.NaN()}
+	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Signal: t.Signal, Source: t.Source, PSelect: t.PSelect, Cell: t.Cell, Gate: math.NaN(), Fresh: math.NaN()}
 	index := map[string]int{}
 	for i, n := range PartNames {
 		index[n] = i
@@ -90,7 +99,7 @@ func ItemFrom(key string, r jobinsight.Result, t Target) (Item, error) {
 			if !ok {
 				continue // company, and any factor the fit does not weigh
 			}
-			it.Value[i], it.Present[i], seen[i] = f.Value, true, true
+			it.Value[i], it.Present[i], seen[i] = f.Value, f.Weight > 0, true
 			// ScoreWith's employer part is always known, but only a preferred
 			// employer (value 1) counts as evidence.
 			it.Known[i] = f.Known && (i != PartEmployer || f.Value == 1)
@@ -118,7 +127,7 @@ func ItemFrom(key string, r jobinsight.Result, t Target) (Item, error) {
 // reads each known part's as 1.
 func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Target) (Item, error) {
 	prior := blendOf(base).prior
-	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Signal: t.Signal, Source: t.Source, PSelect: t.PSelect}
+	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Signal: t.Signal, Source: t.Source, PSelect: t.PSelect, Cell: t.Cell}
 	for i, n := range PartNames {
 		v, ok := s.Factors[n]
 		c, hasConf := s.Factors[n+feedback.ConfSuffix]
@@ -134,6 +143,7 @@ func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Ta
 			it.Value[i], it.Present[i], it.Conf[i] = v, true, c
 			it.Known[i] = i != PartEmployer || v == 1
 		case i == PartKBMatch:
+		case i == PartFit && s.Factors[n+feedback.NeutralSuffix] > 0: // neutralized spared fit: no share
 		case i == PartEmployer: // always known to ScoreWith; recorded as 0 when absent
 			it.Present[i], it.Conf[i] = true, 1
 		default:

@@ -1,11 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/jobview"
@@ -161,12 +161,8 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 	for loc, n := range places {
 		rep.UnrecognisedPlaces = append(rep.UnrecognisedPlaces, unrecognisedLoc{Location: loc, Postings: n})
 	}
-	sort.Slice(rep.UnrecognisedPlaces, func(i, j int) bool {
-		a, b := rep.UnrecognisedPlaces[i], rep.UnrecognisedPlaces[j]
-		if a.Postings != b.Postings {
-			return a.Postings > b.Postings
-		}
-		return a.Location < b.Location
+	slices.SortFunc(rep.UnrecognisedPlaces, func(a, b unrecognisedLoc) int {
+		return cmp.Or(cmp.Compare(b.Postings, a.Postings), cmp.Compare(a.Location, b.Location))
 	})
 	if len(rep.UnrecognisedPlaces) > maxUnrecognisedPlaces {
 		rep.UnrecognisedPlaces = rep.UnrecognisedPlaces[:maxUnrecognisedPlaces]
@@ -234,11 +230,8 @@ func writePrefilter(w io.Writer, rep prefilterReport, total int, list bool) {
 	for r := range rep.ByReason {
 		reasons = append(reasons, r)
 	}
-	sort.Slice(reasons, func(i, j int) bool {
-		if rep.ByReason[reasons[i]] != rep.ByReason[reasons[j]] {
-			return rep.ByReason[reasons[i]] > rep.ByReason[reasons[j]]
-		}
-		return reasons[i] < reasons[j]
+	slices.SortFunc(reasons, func(a, b string) int {
+		return cmp.Or(cmp.Compare(rep.ByReason[b], rep.ByReason[a]), cmp.Compare(a, b))
 	})
 	for _, r := range reasons {
 		fmt.Fprintf(w, "  %5d  %s\n", rep.ByReason[r], r)

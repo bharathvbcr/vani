@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"sync"
 	"testing"
 
@@ -309,7 +309,7 @@ func TestRealQuantizedVectorParity(t *testing.T) {
 			postingsWithFlip++
 		}
 	}
-	sort.Float64s(diffs)
+	slices.Sort(diffs)
 	n := len(res)
 	maxDiff := diffs[n-1]
 	tau := kendallTauB(s32, s8)

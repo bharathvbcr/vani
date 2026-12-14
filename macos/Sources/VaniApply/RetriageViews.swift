@@ -278,14 +278,22 @@ struct RetriageConfirmSheet: View {
     private func content(key: String, dry: RetriageDryRun) -> some View {
         let confirmation = RetriagePresentation.confirmation(for: dry)
         let job = jobs.jobs.first { $0.key == key }
-        return VStack(alignment: .leading, spacing: 12) {
+        return AdaptiveModalSheet(
+            minWidth: 420,
+            idealWidth: 460,
+            minHeight: 280,
+            idealHeight: 360,
+            dismissLabel: "Cancel",
+            dismissAccessibilityIdentifier: "retriage.sheetCancel",
+            onDismiss: { jobs.retriage.cancel() }
+        ) {
             Text("Re-triage with Sonnet").font(.headline)
             if let job {
                 Text(verbatim: [job.title, job.company].filter { !$0.isEmpty }.joined(separator: " · "))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            Divider()
+        } content: {
             Text(verbatim: confirmation.costText)
                 .font(.body.monospacedDigit())
                 .fixedSize(horizontal: false, vertical: true)
@@ -306,18 +314,11 @@ struct RetriageConfirmSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("retriage.blocked")
             }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { jobs.retriage.cancel() }
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("retriage.sheetCancel")
-                Button("Ask Sonnet") { jobs.retriage.confirm() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!confirmation.canConfirm)
-                    .accessibilityIdentifier("retriage.confirm")
-            }
+        } primaryAction: {
+            Button("Ask Sonnet") { jobs.retriage.confirm() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!confirmation.canConfirm)
+                .accessibilityIdentifier("retriage.confirm")
         }
-        .padding(20)
-        .frame(width: 460)
     }
 }

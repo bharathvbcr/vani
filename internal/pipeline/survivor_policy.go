@@ -1,6 +1,9 @@
 package pipeline
 
-import "github.com/bharathvbcr/Vani/internal/posting"
+import (
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/posting"
+)
 
 // survivorPolicy is the shared survivor and owner-work protection policy used
 // across Reconcile (reconcile_identity.go), wrong-way fold repair
@@ -61,16 +64,25 @@ func (p survivorPolicy) identityTier(k posting.Key, status posting.Status, sourc
 	return tierEmployer
 }
 
-// canDemote evaluates whether copyKey (with copyStatus) may be demoted onto
-// survivorKey during AnnotateNearDuplicates. When Protected or WorkedOn guards
-// the copy, CarryOver is attempted only for non-Protected Digested copies;
+// blocksExactDemotion reports whether an existing record r must not be demoted
+// to Duplicate by an arriving rival during exact-identity reconciliation
+// (markWeakTwins, markURLTwins, markCrossTwins): terminal records, explicitly
+// Protected records, and job-board records retaining survivor status under
+// owner-work protections are left untouched.
+func (p survivorPolicy) blocksExactDemotion(r ledger.Record, rival posting.Key) bool {
+	return r.Status.Terminal() || p.isProtected(r.Key) || p.jobBoardRetainsSurvivor(r.Key, r.Status, r.Posting.SourceHost, rival)
+}
+
+// canDemote evaluates whether copyRec may be demoted onto survivorKey during
+// AnnotateNearDuplicates. When Protected or WorkedOn guards the copy,
+// CarryOver is attempted only for non-Protected Digested job-board copies;
 // failing or absent CarryOver keeps the copy fail-closed.
-func (p survivorPolicy) canDemote(copyKey posting.Key, copyStatus posting.Status, survivorKey posting.Key) (demote, carriedOver bool) {
-	if p.isProtected(copyKey) {
+func (p survivorPolicy) canDemote(copyRec ledger.Record, survivorKey posting.Key) (demote, carriedOver bool) {
+	if p.isProtected(copyRec.Key) {
 		return false, false
 	}
-	if copyStatus == posting.Digested && p.WorkedOn != nil && p.WorkedOn(copyKey, survivorKey) {
-		if tierOf(copyKey) == tierJobBoard && p.CarryOver != nil && p.CarryOver(copyKey, survivorKey) {
+	if copyRec.Status == posting.Digested && p.WorkedOn != nil && p.WorkedOn(copyRec.Key, survivorKey) {
+		if tierOfPosting(copyRec.Key, copyRec.Posting.SourceHost) == tierJobBoard && p.CarryOver != nil && p.CarryOver(copyRec.Key, survivorKey) {
 			return true, true
 		}
 		return false, false

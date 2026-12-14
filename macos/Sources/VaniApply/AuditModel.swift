@@ -18,8 +18,11 @@ final class AuditModel {
     private(set) var cardError: String?
     private(set) var loading = false
     private(set) var saving = false
-    /// The last failed answer, shown as an alert.
+    /// The last failed answer, shown through `FeedbackCoordinator` (or fallback alert).
     var answerError: String?
+    private(set) var answerUserError: UserFacingError?
+    @ObservationIgnored var answerRetry: (@MainActor () async -> Void)?
+    @ObservationIgnored var feedback: FeedbackCoordinator?
 
     /// Picks from the "teacher wants" disagreement cell, added to the next draw.
     /// Every overlay is on by default: until the owner sets a stepper it shows
@@ -134,7 +137,7 @@ final class AuditModel {
             session = nil
             card = nil
             skipped = []
-            loadError = String(describing: err)
+            loadError = UserFacingErrorMapper.map(err).message
         }
     }
 
@@ -144,6 +147,9 @@ final class AuditModel {
         let gen = cardGeneration
         card = nil
         cardError = nil
+        impressionsError = nil
+        impressionsUserError = nil
+        lastImpressionPick = nil
         guard let pick = session?.current else { return }
         let c = client()
         let result = await BlockingWork.run { try c.card(pick) }
@@ -151,27 +157,63 @@ final class AuditModel {
         switch result {
         case let .success(card):
             self.card = card
-            await reportImpression(of: pick)
-        case let .failure(err): cardError = String(describing: err)
+            await reportImpression(of: pick, generation: gen)
+        case let .failure(err): cardError = UserFacingErrorMapper.map(err).message
         }
     }
 
     /// Why the card on screen could not be reported to `vani impressions log`;
     /// nil when it was. Measurement only: it never blocks the card.
     private(set) var impressionsError: String?
+    private(set) var impressionsUserError: UserFacingError?
+    private var lastImpressionPick: (pick: AuditPick, generation: Int)?
+    private var retryingImpressions = false
 
-    /// Tells vani this card is on screen (key and position only), one slate per
-    /// draw, so the audit's cards count as seen. A card shown again is not
-    /// logged twice.
-    private func reportImpression(of pick: AuditPick) async {
+    /// Retries logging the impression for the current card if it is still the active generation.
+    func retryImpressions() async {
+        guard !retryingImpressions else { return }
+        guard let last = lastImpressionPick, last.generation == cardGeneration else {
+            dismissImpressionsError()
+            return
+        }
+        retryingImpressions = true
+        defer { retryingImpressions = false }
+        await reportImpression(of: last.pick, generation: last.generation)
+    }
+
+    /// Clears the impressions error banner.
+    func dismissImpressionsError() {
+        impressionsError = nil
+        impressionsUserError = nil
+    }
+
+    /// Tells vani this card is on screen (key, position, stratum and inclusion
+    /// probability), one slate per draw, so the audit's cards count as seen.
+    /// A card shown again is not logged twice.
+    private func reportImpression(of pick: AuditPick, generation gen: Int) async {
         guard let seed, let index = session?.index else { return }
+        lastImpressionPick = (pick, gen)
         let jobs = client().jobs, section = pick.stratum
         let result = await BlockingWork.run {
-            try jobs.logImpressions(surface: .audit, slate: seed, section: section, keys: [pick.key], firstPosition: index + 1)
+            try jobs.logImpressions(
+                surface: .audit,
+                slate: seed,
+                section: section,
+                keys: [pick.key],
+                firstPosition: index + 1,
+                source: pick.stratum,
+                pSelect: pick.pSelect
+            )
         }
+        guard gen == cardGeneration else { return }
         switch result {
-        case .success: impressionsError = nil
-        case let .failure(err): impressionsError = String(describing: err)
+        case .success:
+            impressionsError = nil
+            impressionsUserError = nil
+        case let .failure(err):
+            let mapped = UserFacingErrorMapper.map(err)
+            impressionsError = mapped.message
+            impressionsUserError = mapped
         }
     }
 
@@ -200,7 +242,12 @@ final class AuditModel {
     /// Answers the card on screen. Ignored while another answer is being
     /// written and while there is no card to judge.
     func answer(_ verdict: AuditVerdict, reason: AuditReason? = nil) async {
+        await performAnswer(verdict, reason: reason, isRetry: false)
+    }
+
+    private func performAnswer(_ verdict: AuditVerdict, reason: AuditReason?, isRetry: Bool) async {
         guard !saving, card != nil, let pick = session?.current, card?.key == pick.key else { return }
+        let gen = cardGeneration
         saving = true
         let c = client()
         let result = await BlockingWork.run { try c.answer(pick, verdict, reason: reason) }
@@ -208,10 +255,48 @@ final class AuditModel {
         switch result {
         case .success:
             pendingVerdict = nil
+            answerError = nil
+            answerUserError = nil
+            answerRetry = nil
             session?.record(verdict)
             await loadCard()
         case let .failure(err):
-            answerError = String(describing: err)
+            if isRetry && AuditClient.isAlreadyAnswered(err) {
+                pendingVerdict = nil
+                answerError = nil
+                answerUserError = nil
+                answerRetry = nil
+                session?.record(verdict)
+                await loadCard()
+                return
+            }
+            let mapped = UserFacingErrorMapper.map(err)
+            var retryClosure: (@MainActor () async -> Void)?
+            if mapped.canRetry {
+                retryClosure = { [weak self] in
+                    await self?.retryAnswer(pickKey: pick.key, verdict: verdict, reason: reason, generation: gen)
+                }
+            }
+            answerError = mapped.message
+            answerUserError = mapped
+            answerRetry = retryClosure
+            feedback?.presentError(
+                mapped,
+                title: "Audit",
+                onRetry: retryClosure,
+                onDismiss: { [weak self] in
+                    if self?.answerError == mapped.message {
+                        self?.answerError = nil
+                        self?.answerUserError = nil
+                        self?.answerRetry = nil
+                    }
+                }
+            )
         }
+    }
+
+    private func retryAnswer(pickKey: String, verdict: AuditVerdict, reason: AuditReason?, generation gen: Int) async {
+        guard gen == cardGeneration, session?.current?.key == pickKey else { return }
+        await performAnswer(verdict, reason: reason, isRetry: true)
     }
 }

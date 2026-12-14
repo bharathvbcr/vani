@@ -33,6 +33,7 @@ import {
   fileAttached,
   noteDraftUserEdit,
 } from "../src/readback";
+import { checkToBackground, checkToContent } from "../src/messages";
 import { draftOffer } from "../src/suggest";
 import { emptyBank, type FieldInfo } from "../src/types";
 import { createFakePage } from "./fakepage";
@@ -110,7 +111,10 @@ describe("createSubmitTracker", () => {
     };
     const t1 = createSubmitTracker({ now: () => clock, store });
 
-    expect(await t1.begin(5, "https://a.example/apply", "https://a.example/job/1")).toEqual({ ok: true });
+    const b1 = await t1.begin(5, "https://a.example/apply", "https://a.example/job/1");
+    expect(b1.ok).toBe(true);
+    const id1 = b1.ok ? b1.attemptId : "";
+    expect(id1.length).toBeGreaterThan(0);
     // Duplicate click while pending is blocked with code "pending" and its expiry timestamp.
     const dup = await t1.begin(5, "https://a.example/apply");
     expect(dup.ok).toBe(false);
@@ -123,16 +127,21 @@ describe("createSubmitTracker", () => {
     const t2 = createSubmitTracker({ now: () => clock, store });
     const rec = await t2.get(5);
     expect(rec?.status).toBe("pending");
+    expect(rec?.attemptId).toBe(id1);
     expect(rec?.url).toBe("https://a.example/apply");
+    expect(rec?.appKey).toBe("https://a.example/apply");
 
-    // Confirmation atomically clears and returns the record.
-    const confirmed = await t2.confirm(5);
+    // Confirmation atomically clears and returns the record when attemptId matches.
+    const confirmed = await t2.confirm(5, { attemptId: id1 });
     expect(confirmed?.url).toBe("https://a.example/apply");
     expect(await t2.get(5)).toBeNull();
 
     // Unconfirmed blocks duplicate clicks with code "unconfirmed" and expires until cleared or TTL expires.
-    expect(await t2.begin(5, "https://a.example/apply")).toEqual({ ok: true });
-    await t2.markUnconfirmed(5);
+    const b2 = await t2.begin(5, "https://a.example/apply");
+    expect(b2.ok).toBe(true);
+    const id2 = b2.ok ? b2.attemptId : "";
+    expect(id2).not.toBe(id1);
+    expect(await t2.markUnconfirmed(5, { attemptId: id2 })).toBe(true);
     const unconf = await t2.begin(5, "https://a.example/apply");
     expect(unconf.ok).toBe(false);
     if (!unconf.ok && unconf.code !== "bad_request") {
@@ -144,7 +153,7 @@ describe("createSubmitTracker", () => {
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const t3 = createSubmitTracker({ now: () => clock, store });
     expect(await t3.get(5)).toBeNull();
-    expect(await t3.begin(5, "https://a.example/apply")).toEqual({ ok: true });
+    expect((await t3.begin(5, "https://a.example/apply")).ok).toBe(true);
     await t3.clear(5);
     expect(await t3.get(5)).toBeNull();
   });
@@ -166,9 +175,11 @@ describe("createSubmitTracker", () => {
   test("writing 32 newer unconfirmed records does not evict an active pending record", async () => {
     let clock = 10_000;
     const t = createSubmitTracker({ now: () => ++clock });
-    expect(await t.begin(1, "https://a.example/pending")).toEqual({ ok: true });
+    expect((await t.begin(1, "https://a.example/pending")).ok).toBe(true);
     for (let i = 2; i <= MAX_SUBMIT_RECORDS + 1; i++) {
-      await t.markUnconfirmed(i, `https://a.example/u/${i}`);
+      const b = await t.begin(i, `https://a.example/u/${i}`);
+      expect(b.ok).toBe(true);
+      expect(await t.markUnconfirmed(i, { attemptId: b.ok ? b.attemptId : undefined })).toBe(true);
     }
     const pendingRec = await t.get(1);
     expect(pendingRec?.status).toBe("pending");
@@ -183,16 +194,17 @@ describe("createSubmitTracker review fixes (#195)", () => {
   test("a field-edit clear keeps a pending record but lifts an unconfirmed one", async () => {
     let clock = 1000;
     const t = createSubmitTracker({ now: () => clock });
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    const b1 = await t.begin(7, "https://a.example/apply");
+    expect(b1.ok).toBe(true);
     await t.clear(7, { onlyUnconfirmed: true });
     expect((await t.get(7))?.status).toBe("pending");
     expect((await t.begin(7, "https://a.example/apply")).ok).toBe(false);
-    await t.markUnconfirmed(7);
+    expect(await t.markUnconfirmed(7, { attemptId: b1.ok ? b1.attemptId : undefined })).toBe(true);
     await t.clear(7, { onlyUnconfirmed: true });
     expect(await t.get(7)).toBeNull();
     clock += 1;
     // A navigation or tab close still clears a pending record.
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    expect((await t.begin(7, "https://a.example/apply")).ok).toBe(true);
     await t.clear(7);
     expect(await t.get(7)).toBeNull();
   });
@@ -205,18 +217,19 @@ describe("createSubmitTracker review fixes (#195)", () => {
       save: async v => { if (failSave) throw new Error("quota"); persisted = structuredClone(v); },
     };
     const t = createSubmitTracker({ now: () => 1000, store });
-    expect(await t.begin(3, "https://a.example/apply")).toEqual({ ok: true });
+    const b = await t.begin(3, "https://a.example/apply");
+    expect(b.ok).toBe(true);
     // The store never saw the record, but the worker must not admit a second submit.
     expect((await t.begin(3, "https://a.example/apply")).ok).toBe(false);
     failSave = false;
-    await t.markUnconfirmed(3);
+    expect(await t.markUnconfirmed(3, { attemptId: b.ok ? b.attemptId : undefined })).toBe(true);
     expect(persisted["3"]?.status).toBe("unconfirmed");
   });
 
   test("stores optional frameId and origin and reads legacy SubmitRecords without them", async () => {
     const clock = 10_000;
     let persisted: Record<string, SubmitRecord> = {
-      // Legacy session record written before frameId/origin existed.
+      // Legacy session record written before frameId/origin/attemptId existed.
       "11": {
         status: "pending",
         url: "https://legacy.example/apply",
@@ -237,29 +250,38 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(legacy?.frameId).toBeUndefined();
     expect(legacy?.origin).toBeUndefined();
 
-    // New record stores frameId and origin and preserves them across markUnconfirmed.
-    expect(await t.begin(12, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", {
+    // New record stores attemptId, frameId, origin, and appKey and preserves them across markUnconfirmed.
+    const b12 = await t.begin(12, "https://embed.ats.example/apply", "https://careers.acme.com/job/1", {
       frameId: 4,
       origin: "https://embed.ats.example",
-    })).toEqual({ ok: true });
+    });
+    expect(b12.ok).toBe(true);
+    const id12 = b12.ok ? b12.attemptId : "";
     const live = await t.get(12);
+    expect(live?.attemptId).toBe(id12);
     expect(live?.frameId).toBe(4);
     expect(live?.origin).toBe("https://embed.ats.example");
+    expect(live?.appKey).toBe("https://embed.ats.example/apply");
 
-    await t.markUnconfirmed(12);
+    expect(await t.markUnconfirmed(12, { attemptId: id12, frameId: 4 })).toBe(true);
     const unconfirmed = await t.get(12);
     expect(unconfirmed?.status).toBe("unconfirmed");
+    expect(unconfirmed?.attemptId).toBe(id12);
     expect(unconfirmed?.frameId).toBe(4);
     expect(unconfirmed?.origin).toBe("https://embed.ats.example");
+    expect(unconfirmed?.appKey).toBe("https://embed.ats.example/apply");
   });
 
   test("separates redirect waitUntil from lock expires and records submitting frameId", async () => {
     let clock = 50_000;
     const t = createSubmitTracker({ now: () => clock });
     expect(SUBMIT_REDIRECT_WAIT_MS).toBeLessThan(SUBMIT_PENDING_TTL_MS);
-    expect(await t.begin(9, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", 4)).toEqual({ ok: true });
+    const b9 = await t.begin(9, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", 4);
+    expect(b9.ok).toBe(true);
+    const id9 = b9.ok ? b9.attemptId : "";
     const rec = await t.get(9);
     expect(rec?.status).toBe("pending");
+    expect(rec?.attemptId).toBe(id9);
     expect(rec?.frameId).toBe(4);
     expect(rec?.waitUntil).toBe(clock + SUBMIT_REDIRECT_WAIT_MS);
     expect(rec?.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
@@ -271,12 +293,70 @@ describe("createSubmitTracker review fixes (#195)", () => {
     expect(stillLive?.frameId).toBe(4);
 
     // Transitioning to unconfirmed grants a fresh lock TTL and preserves frameId.
-    await t.markUnconfirmed(9);
+    expect(await t.markUnconfirmed(9, { attemptId: id9, frameId: 4 })).toBe(true);
     const unconfirmed = await t.get(9);
     expect(unconfirmed?.status).toBe("unconfirmed");
     expect(unconfirmed?.frameId).toBe(4);
     expect(unconfirmed?.waitUntil).toBeUndefined();
     expect(unconfirmed?.expires).toBe(clock + SUBMIT_PENDING_TTL_MS);
+  });
+
+  test("CAS enforces attemptId and frameId on confirm, markUnconfirmed, and abort clear; markUnconfirmed never recreates cleared locks", async () => {
+    let clock = 20_000;
+    const t = createSubmitTracker({ now: () => clock });
+
+    // markUnconfirmed on an empty slot is a no-op and never creates a 15 s lock.
+    expect(await t.markUnconfirmed(15, { attemptId: "stale-id" })).toBe(false);
+    expect(await t.get(15)).toBeNull();
+
+    const b1 = await t.begin(15, "https://acme.wd1.myworkdayjobs.com/en-US/careers/job/NY/Eng_R1/apply", "https://acme.wd1.myworkdayjobs.com/en-US/careers/job/NY/Eng_R1", {
+      frameId: 4,
+      origin: "https://acme.wd1.myworkdayjobs.com",
+    });
+    expect(b1.ok).toBe(true);
+    const id1 = b1.ok ? b1.attemptId : "";
+    expect((await t.get(15))?.appKey).toBe("https://acme.wd1.myworkdayjobs.com/careers/job/Eng_R1");
+
+    // Wrong attemptId or wrong frameId cannot abort, confirm, or markUnconfirmed.
+    expect(await t.clear(15, { abort: true })).toBe(false);
+    expect(await t.clear(15, { abort: true, attemptId: "wrong", frameId: 4 })).toBe(false);
+    expect(await t.clear(15, { abort: true, attemptId: id1, frameId: 9 })).toBe(false);
+    expect(await t.confirm(15, { attemptId: "wrong", frameId: 4 })).toBeNull();
+    expect(await t.confirm(15, { attemptId: id1, frameId: 9 })).toBeNull();
+    expect(await t.markUnconfirmed(15, { attemptId: "wrong", frameId: 4 })).toBe(false);
+    expect(await t.markUnconfirmed(15, { attemptId: id1, frameId: 9 })).toBe(false);
+    expect((await t.get(15))?.status).toBe("pending");
+
+    // Confirm with matching attemptId clears the lock, and a late markUnconfirmed is a no-op.
+    expect((await t.confirm(15, { attemptId: id1, frameId: 4 }))?.attemptId).toBe(id1);
+    expect(await t.get(15)).toBeNull();
+    expect(await t.markUnconfirmed(15, { attemptId: id1, frameId: 4 })).toBe(false);
+    expect(await t.get(15)).toBeNull();
+
+    // Matching abort clear releases the pending lock.
+    const b2 = await t.begin(15, "https://a.example/apply", undefined, { frameId: 4 });
+    expect(b2.ok).toBe(true);
+    const id2 = b2.ok ? b2.attemptId : "";
+    expect(await t.clear(15, { abort: true, attemptId: id2, frameId: 4 })).toBe(true);
+    expect(await t.get(15)).toBeNull();
+  });
+
+  test("submit and checkConfirm message schemas reject malformed attemptId and expectedOrigin", () => {
+    expect("msg" in checkToBackground({ type: "submitConfirm", attemptId: "abc-123_XYZ" })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitConfirm", attemptId: "" })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitConfirm", attemptId: "a".repeat(65) })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitConfirm", attemptId: "bad id!" })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitUnconfirmed", attemptId: 42 })).toBe(true);
+    expect("error" in checkToBackground({ type: "submitClear", abort: true, attemptId: "bad/id" })).toBe(true);
+
+    expect("msg" in checkToContent({
+      type: "checkConfirm",
+      attemptId: "tok-1",
+      expectedOrigin: "https://boards.greenhouse.io",
+    })).toBe(true);
+    expect("error" in checkToContent({ type: "checkConfirm", attemptId: "bad space" })).toBe(true);
+    expect("error" in checkToContent({ type: "checkConfirm", expectedOrigin: "javascript:alert(1)" })).toBe(true);
+    expect("error" in checkToContent({ type: "checkConfirm", expectedOrigin: "https://a.example/with-path" })).toBe(true);
   });
 });
 
@@ -464,6 +544,63 @@ describe("async submit confirmation observer", () => {
     expect(await waitForSubmitConfirmation({
       doc: blankDoc,
       href: () => "https://boards.greenhouse.io/acme/jobs/123/confirmation",
+      timeoutMs: 0,
+    })).toBe(true);
+  });
+
+  test("waitForSubmitConfirmation ignores hidden same-origin child iframes with confirmation URLs or text", async () => {
+    const confirmedChildDoc = {
+      nodeType: 9,
+      location: { href: "https://company.example/application/confirmation" },
+      body: { innerText: "Thank you for your application!" },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const makeEl = (attrs: Record<string, string | null>, computed: Record<string, string> = {}, parentElement: unknown = null) => {
+      const view = { getComputedStyle: () => computed };
+      return {
+        nodeType: 1,
+        tagName: "IFRAME",
+        parentElement,
+        contentDocument: confirmedChildDoc,
+        ownerDocument: { defaultView: view },
+        hasAttribute: (k: string) => Object.hasOwn(attrs, k) && attrs[k] !== null,
+        getAttribute: (k: string) => attrs[k] ?? null,
+      };
+    };
+
+    const hiddenCases = [
+      makeEl({ hidden: "" }),
+      makeEl({ style: "display: none" }),
+      makeEl({}, { display: "none" }),
+      makeEl({}, { visibility: "hidden" }),
+      makeEl({}, { opacity: "0" }),
+      makeEl({}, {}, makeEl({ style: "display: none" })),
+    ];
+
+    for (const frame of hiddenCases) {
+      const topDoc = {
+        nodeType: 9,
+        body: { innerText: "Application form" },
+        querySelectorAll: (sel: string) => (sel.includes("iframe") ? [frame] : []),
+      } as unknown as Document;
+      expect(await waitForSubmitConfirmation({
+        doc: topDoc,
+        href: () => "https://company.example/careers/apply",
+        timeoutMs: 0,
+      })).toBe(false);
+    }
+
+    // A visible same-origin child iframe with confirmation URL/text still confirms.
+    const visibleFrame = makeEl({}, { display: "block", visibility: "visible", opacity: "1" });
+    const visibleTopDoc = {
+      nodeType: 9,
+      body: { innerText: "Application form" },
+      querySelectorAll: (sel: string) => (sel.includes("iframe") ? [visibleFrame] : []),
+    } as unknown as Document;
+    expect(await waitForSubmitConfirmation({
+      doc: visibleTopDoc,
+      href: () => "https://company.example/careers/apply",
       timeoutMs: 0,
     })).toBe(true);
   });
@@ -1195,6 +1332,64 @@ describe("shared readback verifier (readback.ts)", () => {
     expect(evaluateCoverGate([wrongRef], expected)).toBe("missing");
   });
 
+  test("non-Workday fileAttached, evaluateWrites, and evaluateCoverGate reject hidden or empty previews and accept visible non-empty previews", () => {
+    const expected = { name: "Cover_Letter.pdf", size: 2048 };
+    const makeNonWorkdayRef = (previews: Array<{ text: string; attrs?: Record<string, string> }>): FieldRef => {
+      const container: Record<string, unknown> = {
+        nodeType: 1,
+        localName: "div",
+        parentElement: null,
+        getAttribute: () => null,
+        querySelectorAll(sel: string) {
+          if (sel === "input[type='file']") return [el];
+          if (sel.includes(".file-name")) return nodes;
+          return [];
+        },
+      };
+      const nodes = previews.map(spec => {
+        const attrs: Record<string, string> = { class: "file-name", ...(spec.attrs ?? {}) };
+        return {
+          nodeType: 1,
+          localName: "span",
+          parentElement: container,
+          textContent: spec.text,
+          getAttribute: (k: string) => attrs[k] ?? null,
+        };
+      });
+      const el = makeEl("input", {
+        type: "file",
+        files: [],
+        parentElement: container,
+        closest: (sel: string) => (sel.includes(".file-upload") ? container : null),
+      });
+      el.setAttribute("data-vani-file", "Cover_Letter.pdf\t2048");
+      return {
+        info: baseInfo({ kind: "file", label: "Cover Letter", required: true }),
+        els: [el],
+        widget: "native",
+        manual: "",
+      };
+    };
+
+    const hiddenRef = makeNonWorkdayRef([{ text: "Cover_Letter.pdf", attrs: { hidden: "" } }]);
+    expect(fileAttached(hiddenRef.els[0]!, expected)).toBe(false);
+    expect(evaluateWrites([hiddenRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: false }]);
+    expect(evaluateCoverGate([hiddenRef], expected)).toBe("missing");
+
+    const placeholderRef = makeNonWorkdayRef([{ text: "No file chosen" }]);
+    expect(fileAttached(placeholderRef.els[0]!, expected)).toBe(false);
+    expect(evaluateWrites([placeholderRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: false }]);
+    expect(evaluateCoverGate([placeholderRef], expected)).toBe("missing");
+
+    const visibleAfterHiddenRef = makeNonWorkdayRef([
+      { text: "Stale.pdf", attrs: { style: "display: none" } },
+      { text: "Cover_Letter.pdf" },
+    ]);
+    expect(fileAttached(visibleAfterHiddenRef.els[0]!, expected)).toBe(true);
+    expect(evaluateWrites([visibleAfterHiddenRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: true }]);
+    expect(evaluateCoverGate([visibleAfterHiddenRef], expected)).toBe("attached");
+  });
+
   test("drafted select, radio group, and ARIA choice fields use readRefValue and detect silent page resets", () => {
     // 1. Native <select>
     let selectedIndex = 1;
@@ -1378,5 +1573,374 @@ describe("observeSubmitConfirmation polls every scoped document against its base
     const bare = { body: null, querySelectorAll: () => [] } as unknown as Document;
     expect(await observeSubmitConfirmation(opts(bare, 40)).wait()).toBe(false);
     expect(await observeSubmitConfirmation(opts(docWith(() => ""), 40)).wait()).toBe(false);
+  });
+});
+
+describe("confirmation traversal pruning and coalescing", () => {
+  interface BenchNode {
+    nodeType: number;
+    tagName?: string;
+    textContent: string;
+    childNodes: BenchNode[];
+    parentElement: BenchNode | null;
+    parentNode: BenchNode | null;
+    ownerDocument: { defaultView: { getComputedStyle: (el: BenchNode) => Record<string, string> } };
+    hasAttribute: (k: string) => boolean;
+    getAttribute: (k: string) => string | null;
+    contains?: (other: BenchNode) => boolean;
+  }
+
+  function makeTreeHarness() {
+    const queried = new Map<BenchNode, number>();
+    let totalStyleCalls = 0;
+    const styles = new Map<BenchNode, Record<string, string>>();
+    const view = {
+      getComputedStyle(el: BenchNode) {
+        totalStyleCalls++;
+        queried.set(el, (queried.get(el) ?? 0) + 1);
+        return styles.get(el) ?? { display: "block", visibility: "visible" };
+      },
+    };
+    const ownerDocument = { defaultView: view };
+    const makeEl = (
+      tagName: string,
+      parent: BenchNode | null,
+      opts: { attrs?: Record<string, string>; style?: Record<string, string> } = {},
+    ): BenchNode => {
+      const attrs = opts.attrs ?? {};
+      const node: BenchNode = {
+        nodeType: 1,
+        tagName,
+        textContent: "",
+        childNodes: [],
+        parentElement: parent,
+        parentNode: parent,
+        ownerDocument,
+        hasAttribute: (k: string) => k in attrs,
+        getAttribute: (k: string) => attrs[k] ?? null,
+      };
+      if (opts.style) styles.set(node, opts.style);
+      if (parent) parent.childNodes.push(node);
+      return node;
+    };
+    const makeText = (text: string, parent: BenchNode): BenchNode => {
+      const node: BenchNode = {
+        nodeType: 3,
+        textContent: text,
+        childNodes: [],
+        parentElement: parent,
+        parentNode: parent,
+        ownerDocument,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+      };
+      parent.childNodes.push(node);
+      return node;
+    };
+    const attachContains = (root: BenchNode): void => {
+      const set = new Set<BenchNode>();
+      const add = (n: BenchNode): void => {
+        set.add(n);
+        for (const c of n.childNodes) add(c);
+      };
+      add(root);
+      root.contains = (other: BenchNode) => set.has(other);
+    };
+    return {
+      view,
+      queried,
+      getTotalStyleCalls: () => totalStyleCalls,
+      resetCounts: () => { totalStyleCalls = 0; queried.clear(); },
+      makeEl,
+      makeText,
+      attachContains,
+    };
+  }
+
+  test("hasConfirmationInDom calls getComputedStyle at most once per visited element on nested trees", () => {
+    const h = makeTreeHarness();
+    const html = h.makeEl("HTML", null);
+    const body = h.makeEl("BODY", html);
+    const elements: BenchNode[] = [html, body];
+    let cur = body;
+    for (let depth = 0; depth < 20; depth++) {
+      const next = h.makeEl("DIV", cur);
+      elements.push(next);
+      h.makeText(`level ${depth}`, next);
+      cur = next;
+    }
+    h.attachContains(body);
+    const doc = { body, documentElement: html, defaultView: h.view, querySelectorAll: () => [] } as unknown as Document;
+
+    expect(hasConfirmationInDom(doc)).toBe(false);
+    expect(h.getTotalStyleCalls()).toBe(elements.length);
+    for (const el of elements) {
+      expect(h.queried.get(el)).toBe(1);
+    }
+  });
+
+  test("hasConfirmationInDom prunes hidden subtrees without querying descendants", () => {
+    const h = makeTreeHarness();
+    const html = h.makeEl("HTML", null);
+    const body = h.makeEl("BODY", html);
+
+    const hiddenByDisplay = h.makeEl("DIV", body, { style: { display: "none" } });
+    const deepA = h.makeEl("DIV", hiddenByDisplay);
+    const deepB = h.makeEl("SPAN", deepA);
+    h.makeText("Thank you for your application!", deepB);
+
+    const hiddenByAttr = h.makeEl("DIV", body, { attrs: { hidden: "" } });
+    const deepC = h.makeEl("P", hiddenByAttr);
+    h.makeText("Your application has been submitted.", deepC);
+
+    const visible = h.makeEl("P", body);
+    h.makeText("Still editing the form.", visible);
+
+    h.attachContains(body);
+    const doc = { body, documentElement: html, defaultView: h.view, querySelectorAll: () => [] } as unknown as Document;
+
+    expect(hasConfirmationInDom(doc)).toBe(false);
+    expect(h.queried.get(hiddenByDisplay)).toBe(1);
+    expect(h.queried.get(deepA)).toBeUndefined();
+    expect(h.queried.get(deepB)).toBeUndefined();
+    expect(h.queried.get(deepC)).toBeUndefined();
+    expect(h.queried.get(visible)).toBe(1);
+  });
+
+  test("hasConfirmationInDom skips redundant live-region walks inside doc.body when uncapped, but still checks outside or capped regions", () => {
+    const h = makeTreeHarness();
+    const html = h.makeEl("HTML", null);
+    const body = h.makeEl("BODY", html);
+    const inBodyLive = h.makeEl("DIV", body, { attrs: { role: "status" } });
+    const inBodyChild = h.makeEl("SPAN", inBodyLive);
+    h.makeText("Saving draft...", inBodyChild);
+    h.attachContains(body);
+
+    const doc = {
+      body,
+      documentElement: html,
+      defaultView: h.view,
+      querySelectorAll: (sel: string) => (sel.includes('role="status"') ? [inBodyLive] : []),
+    } as unknown as Document;
+
+    expect(hasConfirmationInDom(doc)).toBe(false);
+    // Live region inside doc.body was visited once during body walk and NOT re-walked.
+    expect(h.queried.get(inBodyLive)).toBe(1);
+    expect(h.queried.get(inBodyChild)).toBe(1);
+
+    // Live region outside doc.body (sibling under <html>) is still inspected and confirms.
+    const outsideLive = h.makeEl("DIV", html, { attrs: { role: "alert" } });
+    h.makeText("Thank you for your application!", outsideLive);
+    const docWithOutside = {
+      body,
+      documentElement: html,
+      defaultView: h.view,
+      querySelectorAll: (sel: string) => (sel.includes('role="alert"') ? [inBodyLive, outsideLive] : []),
+    } as unknown as Document;
+    expect(hasConfirmationInDom(docWithOutside)).toBe(true);
+
+    // When doc.body exceeds MAX_RENDERED_NODES (10,000), a live region past the cap is still checked.
+    const hCap = makeTreeHarness();
+    const capHtml = hCap.makeEl("HTML", null);
+    const capBody = hCap.makeEl("BODY", capHtml);
+    for (let i = 0; i < 10_005; i++) {
+      hCap.makeEl("SPAN", capBody);
+    }
+    const lateLive = hCap.makeEl("DIV", capBody, { attrs: { role: "status" } });
+    hCap.makeText("Your application has been submitted.", lateLive);
+    hCap.attachContains(capBody);
+    const cappedDoc = {
+      body: capBody,
+      documentElement: capHtml,
+      defaultView: hCap.view,
+      querySelectorAll: (sel: string) => (sel.includes('role="status"') ? [lateLive] : []),
+    } as unknown as Document;
+    expect(hasConfirmationInDom(cappedDoc)).toBe(true);
+  });
+
+  test("observeSubmitConfirmation scans doc.body once per poll tick when a baseline exists", async () => {
+    const h = makeTreeHarness();
+    const html = h.makeEl("HTML", null);
+    const body = h.makeEl("BODY", html);
+    const note = h.makeEl("P", body);
+    h.makeText("Once your application has been submitted we will email you.", note);
+    h.attachContains(body);
+    const doc = { body, documentElement: html, defaultView: h.view, querySelectorAll: () => [] } as unknown as Document;
+
+    class NoopMO {
+      observe(): void {}
+      disconnect(): void {}
+    }
+
+    const obs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 75,
+      pollMs: 30,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    // Baseline scan touched html, body, note once each (3 calls).
+    expect(h.getTotalStyleCalls()).toBe(3);
+    h.resetCounts();
+
+    expect(await obs.wait()).toBe(false);
+    // Initial check + 2 poll ticks + final timeout check = 4 scans max (<= 4 * 3 = 12 calls),
+    // never doubled by a second body walk inside isNew().
+    expect(h.getTotalStyleCalls()).toBeLessThanOrEqual(15);
+    expect(h.getTotalStyleCalls() % 3).toBe(0);
+  });
+
+  test("waitForConfirmation and post-redirect waitForSubmitConfirmation coalesce burst MutationObserver deliveries", async () => {
+    // 1. waitForConfirmation coalescing + final timeout check
+    let wfcCb: (() => void) | undefined;
+    let wfcScans = 0;
+    let wfcText = "Submitting...";
+    const g = globalThis as Record<string, unknown>;
+    const savedMO = g.MutationObserver;
+    g.MutationObserver = class {
+      constructor(fn: () => void) { wfcCb = fn; }
+      observe() {}
+      disconnect() {}
+    };
+    try {
+      const body = {
+        get innerText() { return wfcText; },
+      };
+      const doc = {
+        body,
+        documentElement: body,
+        querySelectorAll: () => { wfcScans++; return []; },
+      } as unknown as Document;
+      const p = waitForConfirmation(doc, 250);
+      expect(wfcScans).toBe(1); // initial synchronous check
+
+      // Fire 20 synchronous mutation bursts; they must coalesce into a single scan.
+      for (let i = 0; i < 20; i++) wfcCb?.();
+      expect(wfcScans).toBe(1);
+
+      await new Promise(r => setTimeout(r, 55));
+      expect(wfcScans).toBe(2); // exactly one coalesced scan ran
+
+      // Confirm on next coalesced delivery (body confirms before live-region query).
+      wfcText = "Thank you for your application!";
+      for (let i = 0; i < 10; i++) wfcCb?.();
+      expect(await p).toBe(true);
+      expect(wfcScans).toBe(2);
+    } finally {
+      g.MutationObserver = savedMO;
+    }
+
+    // 2. Post-redirect waitForSubmitConfirmation coalescing + late mutation before timeout
+    let postCb: (() => void) | undefined;
+    let postScans = 0;
+    let postText = "Loading confirmation...";
+    class BurstMO {
+      constructor(fn: () => void) { postCb = fn; }
+      observe() {}
+      disconnect() {}
+    }
+    const postDoc = {
+      body: {
+        get innerText() { return postText; },
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('role="status"')) postScans++;
+        return [];
+      },
+    } as unknown as Document;
+
+    const pending = waitForSubmitConfirmation({
+      doc: postDoc,
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 90,
+      pollMs: 0,
+      MutationObserver: BurstMO as unknown as typeof MutationObserver,
+    });
+    expect(postScans).toBe(1);
+
+    // Burst 15 callbacks synchronously -> 1 coalesced scan after ~32ms.
+    for (let i = 0; i < 15; i++) postCb?.();
+    expect(postScans).toBe(1);
+    await new Promise(r => setTimeout(r, 55));
+    expect(postScans).toBe(2);
+
+    // Late mutation arrives inside the remaining <35ms before timeout -> final synchronous check confirms.
+    postText = "Application received";
+    postCb?.();
+    expect(await pending).toBe(true);
+  });
+});
+
+describe("confirmation traversal parity with an ancestor-walk oracle", () => {
+  // Oracle: main's pre-#500 rule, written plainly. A text node counts when every element from its parent up to the
+  // root is rendered; body text is joined with spaces; a live region counts when it and its ancestors are rendered.
+  interface N { nodeType: number; tagName?: string; textContent: string; childNodes: N[]; parentElement: N | null; parentNode: N | null; ownerDocument: unknown; hasAttribute(k: string): boolean; getAttribute(k: string): string | null; contains?(o: N): boolean; hide?: "display" | "hidden" | "aria" | "template" }
+  function seeded(seed: number): () => number {
+    let s = seed >>> 0;
+    return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; };
+  }
+  function build(seed: number) {
+    const rnd = seeded(seed);
+    const style = (el: N) => ({ display: el.hide === "display" ? "none" : "block", visibility: el.hide === "hidden" ? "hidden" : "visible" });
+    const view = { getComputedStyle: (el: N) => style(el) };
+    const ownerDocument = { defaultView: view };
+    const mk = (tag: string, parent: N | null): N => {
+      const n: N = { nodeType: 1, tagName: tag, textContent: "", childNodes: [], parentElement: parent, parentNode: parent, ownerDocument,
+        hasAttribute: k => k === "hidden" && n.hide === "hidden-attr" as never, getAttribute: k => (k === "aria-hidden" && n.hide === "aria" ? "true" : k === "role" ? (n as { role?: string }).role ?? null : null) };
+      if (parent) parent.childNodes.push(n);
+      return n;
+    };
+    const html = mk("HTML", null);
+    const body = mk("BODY", html);
+    const all: N[] = [body];
+    const live: N[] = [];
+    const phrases = ["Thank you for your application", "Your application has been submitted", "Saving draft", "Next step"];
+    for (let i = 0; i < 120; i++) {
+      const parent = all[Math.floor(rnd() * all.length)]!;
+      const el = mk(rnd() < 0.05 ? "TEMPLATE" : "DIV", parent);
+      const r = rnd();
+      el.hide = r < 0.08 ? "display" : r < 0.14 ? "hidden" : r < 0.18 ? "aria" : undefined;
+      if (rnd() < 0.08) { (el as { role?: string }).role = "status"; live.push(el); }
+      all.push(el);
+      if (rnd() < 0.15) {
+        const t: N = { nodeType: 3, textContent: phrases[Math.floor(rnd() * phrases.length)]!, childNodes: [], parentElement: el, parentNode: el, ownerDocument, hasAttribute: () => false, getAttribute: () => null };
+        el.childNodes.push(t);
+      }
+    }
+    if (rnd() < 0.3) { const out = mk("DIV", html); (out as { role?: string }).role = "status"; live.push(out); out.childNodes.push({ nodeType: 3, textContent: "Thank you for your application", childNodes: [], parentElement: out, parentNode: out, ownerDocument, hasAttribute: () => false, getAttribute: () => null }); }
+    const inBody = new Set<N>();
+    const addAll = (n: N): void => { inBody.add(n); for (const c of n.childNodes) addAll(c); };
+    addAll(body);
+    body.contains = o => inBody.has(o);
+    const doc = { body, documentElement: html, defaultView: view, querySelectorAll: () => live } as unknown as Document;
+    const shown = (el: N | null): boolean => {
+      for (let n = el; n; n = n.parentElement) {
+        if (n.tagName === "TEMPLATE" || n.hide === "aria") return false;
+        const cs = style(n);
+        if (cs.display === "none" || cs.visibility === "hidden") return false;
+      }
+      return true;
+    };
+    const textOf = (root: N): string => {
+      const out: string[] = [];
+      const walk = (n: N): void => { if (n.nodeType === 3) { if (shown(n.parentElement)) out.push(n.textContent); return; } if (!shown(n)) return; for (const c of n.childNodes) walk(c); };
+      walk(root);
+      return out.join(" ").replace(/\s+/g, " ").trim();
+    };
+    const oracle = looksConfirmed(textOf(body)) || live.some(r => shown(r) && looksConfirmed(textOf(r)));
+    return { doc, oracle };
+  }
+
+  test("hasConfirmationInDom agrees with the oracle on 400 random trees with hidden subtrees and live regions", () => {
+    let positives = 0;
+    for (let seed = 1; seed <= 400; seed++) {
+      const { doc, oracle } = build(seed);
+      if (oracle) positives++;
+      expect([seed, hasConfirmationInDom(doc)]).toEqual([seed, oracle]);
+    }
+    // Both outcomes are exercised, so agreement is not a constant.
+    expect(positives).toBeGreaterThan(20);
+    expect(positives).toBeLessThan(380);
   });
 });

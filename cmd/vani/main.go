@@ -839,13 +839,7 @@ func parse(fs *flag.FlagSet, args []string) error {
 func (e *env) loadConfig() (config.Config, error) {
 	cfg, old, err := readConfig(e.configPath)
 	e.warnDeprecated(old)
-	if err != nil {
-		return cfg, err
-	}
-	if err := checkMotivationNotes(context.Background(), cfg, e.stateDir, cfg.MotivationNotes); err != nil {
-		return config.Config{}, err
-	}
-	return cfg, nil
+	return cfg, err
 }
 
 // readConfig is loadConfig without its warnings: the config at path, read
@@ -876,7 +870,7 @@ func checkedConfig(cfg config.Config, old []string, err error) (config.Config, [
 	// motivation_notes goes to the drafter's model: a note naming a contact
 	// handle or work-authorization wording is refused with the rest of the
 	// config (config.Validate cannot see the matcher: internal/track imports it).
-	if err := checkMotivationNotes(context.Background(), cfg, "", cfg.MotivationNotes); err != nil {
+	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
 		return config.Config{}, old, err
 	}
 	return cfg, old, nil

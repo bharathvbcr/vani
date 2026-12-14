@@ -280,4 +280,39 @@ describe("portal detection & adaptation", () => {
     expect(p.id).toBe("job_board");
     expect(p.isJobBoard).toBe(true);
   });
+
+  test("detects regional Indeed domains and rejects lookalike suffixes", () => {
+    for (const url of [
+      "https://in.indeed.com/jobs?q=engineer",
+      "https://indeed.co.in/jobs?q=engineer",
+      "https://uk.indeed.co.uk/viewjob?jk=123",
+      "https://indeed.co.jp/jobs?q=go",
+    ]) {
+      const p = detectPortal(makeDoc(""), url);
+      expect(p.id).toBe("indeed");
+      expect(p.isJobBoard).toBe(true);
+    }
+
+    for (const spoof of [
+      "https://linkedin.com.evil.example/jobs/search/",
+      "https://indeed.com.evil.example/jobs",
+      "https://indeed.co.in.evil.example/jobs",
+      "https://greenhouse.io.evil.example/acme",
+      "https://lever.co.evil.example/acme",
+      "https://ashbyhq.com.evil.example/acme",
+      "https://myworkdayjobs.com.evil.example/en-US/Careers",
+      "https://smartrecruiters.com.evil.example/acme",
+      "https://successfactors.com.evil.example/career",
+    ]) {
+      const p = detectPortal(makeDoc(""), spoof);
+      expect(p.id).not.toBe("linkedin");
+      expect(p.id).not.toBe("indeed");
+      expect(p.id).not.toBe("greenhouse");
+      expect(p.id).not.toBe("lever");
+      expect(p.id).not.toBe("ashby");
+      expect(p.id).not.toBe("workday");
+      expect(p.id).not.toBe("smartrecruiters");
+      expect(p.id).not.toBe("successfactors");
+    }
+  });
 });

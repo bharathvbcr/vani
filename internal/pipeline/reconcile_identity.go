@@ -57,11 +57,14 @@ func identityURL(raw string) (string, bool) {
 
 // workdayIdentity is identityURL for a recognised Workday posting route: n is
 // the normalised link, wd its WorkdayPosting fold. When wd keeps a job-naming
-// query parameter or any posting segment after /job/ carries an id, the folded
-// URL is returned. Otherwise n keeps its literal form only when one of its
-// posting segments (those after the job or details segment that follows the
-// site) carries an id; the locale, tenant and site segments never do, since
-// every posting on the board shares them.
+// query parameter, a kept intermediate ID segment, or a final slug carrying a
+// structured requisition suffix, the folded URL is returned. Otherwise n keeps
+// its literal form only when an intermediate posting segment (between job/ or
+// details/ and the final slug) carries an id or the final slug carries a
+// structured requisition suffix; bare numeric tokens in a title slug (such as
+// "-2026" or "-365") never count as standalone posting ids, and the locale,
+// tenant and site segments never do, since every posting on the board shares
+// them.
 func workdayIdentity(n, wd string) (string, bool) {
 	rest, query, _ := strings.Cut(wd, "?")
 	if query != "" {
@@ -87,10 +90,11 @@ func workdayIdentity(n, wd string) (string, bool) {
 	if len(wdSegs) < siteLen+2 || wdSegs[siteLen] != "job" {
 		return "", false
 	}
-	for _, seg := range wdSegs[siteLen+1:] {
-		if segmentID(seg, true) {
-			return wd, true
-		}
+	wdPosting := wdSegs[siteLen+1:]
+	// WorkdayPosting keeps only intermediate segments that passed
+	// joburl.WorkdaySegmentIsID, followed by the final slug.
+	if len(wdPosting) > 1 || workdaySlugHasID(wdPosting[len(wdPosting)-1]) {
+		return wd, true
 	}
 	// wdSegs[:siteLen] is the site path; n holds the same site path, possibly
 	// after a locale segment, followed by job/ or details/.
@@ -106,14 +110,46 @@ func workdayIdentity(n, wd string) (string, bool) {
 		if route := segs[i+siteLen]; route != "job" && route != "details" {
 			continue
 		}
-		for _, seg := range segs[i+siteLen+1:] {
+		postingSegs := segs[i+siteLen+1:]
+		for j, seg := range postingSegs {
+			if strings.EqualFold(seg, "apply") {
+				postingSegs = postingSegs[:j]
+				break
+			}
+		}
+		if len(postingSegs) == 0 {
+			return "", false
+		}
+		for _, seg := range postingSegs[:len(postingSegs)-1] {
 			if segmentID(seg, true) {
 				return n, true
 			}
 		}
+		if workdaySlugHasID(postingSegs[len(postingSegs)-1]) {
+			return n, true
+		}
 		return "", false
 	}
 	return "", false
+}
+
+// workdaySlugHasID reports whether a Workday final title slug carries a
+// structured requisition or posting identifier (as the whole slug, after an "_"
+// separator, or as the final "-" token), while rejecting bare numeric title
+// tokens such as four-digit years ("-2026") or three-digit numbers ("-365").
+func workdaySlugHasID(slug string) bool {
+	if joburl.WorkdaySegmentIsID(slug) {
+		return true
+	}
+	for i := range len(slug) {
+		if slug[i] == '_' && joburl.WorkdaySegmentIsID(slug[i+1:]) {
+			return true
+		}
+	}
+	if i := strings.LastIndexByte(slug, '-'); i >= 0 && joburl.WorkdaySegmentIsID(slug[i+1:]) {
+		return true
+	}
+	return false
 }
 
 // carriesID reports whether a normalised link names one posting.
@@ -294,7 +330,8 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 }
 
 // urlClaim finds the unique live ATS-keyed record claiming p's identity links.
-// Two of p's links naming different records name none.
+// Two of p's links naming different records name none, and two records carrying
+// non-empty, disjoint requisition id sets never claim each other by URL.
 func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
 	var found posting.Key
 	for _, u := range urlKeys(p) {
@@ -315,7 +352,13 @@ func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
 			return "", false
 		}
 	}
-	return found, found != ""
+	if found == "" {
+		return "", false
+	}
+	if conflictingRequisitions(requisitionIDs(p.Key, p), idx.info[found].reqs) {
+		return "", false
+	}
+	return found, true
 }
 
 // urlTwin is rule 1. Two of p's links naming different records name none.
@@ -337,30 +380,75 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 }
 
 // markURLTwins is rule 1 from the other side: an employer-tier ATS posting p
-// written live beats a non-terminal, unprotected job-board record that shares
-// its identity link, demoting that job-board record to p's duplicate. Digested
-// job-board records are left untouched here so handoff waits until p is
-// Digested.
+// written live beats every non-terminal, unprotected job-board record that
+// shares one of its identity links, demoting those records to p's duplicates
+// with their children reparented in the same batch. A link that another open
+// employer-tier record (or a job-board record that retains survivor status
+// under policy) also claims identifies no one and demotes nothing, as in
+// urlClaim. Unlike urlClaim, several job-board records claiming one link do
+// not make it ambiguous here: p is the employer's own posting at that link,
+// so each of them is a copy of it, unless its requisition ids and p's are
+// both non-empty and disjoint (conflictingRequisitions), which names another job (two job-board copies left split by earlier
+// runs are the common case: one listing never sees its own writes). Digested
+// job-board records are left untouched (blocksExactDemotion) so handoff waits
+// until p is Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
-	claim, ok := urlClaim(p, idx)
-	if !ok || tierOfPosting(p.Key, p.SourceHost) >= identityTier(claim, idx.info[claim].status, idx.info[claim].sourceHost, p.Key, policy) {
+	var cands []posting.Key
+	added := map[posting.Key]bool{}
+	pReqs := requisitionIDs(p.Key, p)
+	for _, u := range urlKeys(p) {
+		var urlCands []posting.Key
+		blocked := false
+		for _, k := range idx.byURL[u] {
+			in := idx.info[k]
+			if k == p.Key || weakKey(k) || closed(in.status) {
+				continue
+			}
+			if identityTier(k, in.status, in.sourceHost, p.Key, policy) <= tierEmployer {
+				blocked = true // another employer-tier claim: the link identifies no one
+				break
+			}
+			// A job-board record naming a different requisition is another job at
+			// the same link, as in urlClaim: it is never p's copy.
+			if conflictingRequisitions(pReqs, in.reqs) {
+				continue
+			}
+			urlCands = append(urlCands, k)
+		}
+		if blocked {
+			continue
+		}
+		for _, k := range urlCands {
+			if !added[k] {
+				added[k] = true
+				cands = append(cands, k)
+			}
+		}
+	}
+	var evs, reparents []ledger.Event
+	seen := map[posting.Key]bool{}
+	for _, k := range cands {
+		r, ok := l.Get(k)
+		if !ok || policy.blocksExactDemotion(r, p.Key) {
+			continue
+		}
+		evs = append(evs, ledger.Event{
+			V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
+			Reason:      "duplicate of " + string(p.Key) + " (same url)",
+		})
+		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
+	}
+	if len(evs) == 0 {
 		return 0, nil
 	}
-	r, ok := l.Get(claim)
-	if !ok || r.Status.Terminal() || policy.isProtected(claim) || policy.jobBoardRetainsSurvivor(claim, r.Status, r.Posting.SourceHost, p.Key) {
-		return 0, nil
-	}
-	evs := []ledger.Event{{
-		V: ledger.SchemaVersion, At: now, Key: claim, Status: posting.Duplicate,
-		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
-		Reason:      "duplicate of " + string(p.Key) + " (same url)",
-	}}
-	evs = append(evs, reparentEvents(l, idx, claim, p.Key, now, nil)...)
+	demoted := len(evs)
+	evs = append(evs, reparents...)
 	n, err := appendBatched(ctx, l, evs)
-	return min(n, 1), err
+	return min(n, demoted), err
 }
 
 // crossCandidates are the live records under a different ATS with p's tuple
@@ -422,7 +510,7 @@ func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, ran
 	seen := map[posting.Key]bool{}
 	for _, k := range crossCandidates(p, idx) {
 		r, ok := l.Get(k)
-		if !ok || r.Status.Terminal() || policy.isProtected(k) || policy.jobBoardRetainsSurvivor(k, r.Status, r.Posting.SourceHost, p.Key) {
+		if !ok || policy.blocksExactDemotion(r, p.Key) {
 			continue
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,

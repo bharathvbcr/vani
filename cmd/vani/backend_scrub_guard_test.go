@@ -357,11 +357,25 @@ func TestOwnerIdentityFailsClosedOnJarvisAndLetterheadErrors(t *testing.T) {
 	cfg := config.Default()
 	stateDir := t.TempDir()
 
-	// Missing Jarvis executable is not an error (Jarvis not installed).
+	// Unconfigured Jarvis (no VANI_JARVIS_* set) is not an error.
 	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, &failingGetCatalog{
-		listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis executable is missing"},
+		listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis serve is not configured"},
 	}); err != nil {
-		t.Fatalf("missing jarvis executable should not fail: %v", err)
+		t.Fatalf("unconfigured jarvis should not fail: %v", err)
+	}
+	if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, jarvisio.Client{}); err != nil {
+		t.Fatalf("empty jarvis client should not fail: %v", err)
+	}
+
+	// Missing Jarvis executable, relative paths, and missing bank must fail closed.
+	for _, listErr := range []error{
+		&jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis executable is missing"},
+		&jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis binary and root must be absolute paths"},
+		&jarvisio.Error{Code: jarvisio.CodeJarvis, Message: "inputs read failed: bank executable is missing"},
+	} {
+		if _, err := loadOwnerIdentity(context.Background(), cfg, stateDir, &failingGetCatalog{listErr: listErr}); err == nil {
+			t.Fatalf("expected %v to fail closed", listErr)
+		}
 	}
 
 	// Jarvis serve timeout / did-not-answer must fail closed.
@@ -480,6 +494,49 @@ func TestFieldRouterLLMFallbackAndDraftUseUnifiedIdentity(t *testing.T) {
 		if strings.Contains(msg, "JarvisOnlyOwner") {
 			t.Errorf("draft request leaked Jarvis-only owner name: %q", msg)
 		}
+	}
+}
+
+func TestOwnerIdentityRedactsStandaloneLetterheadNamesWithoutJarvisAndFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	basePath := filepath.Join(dir, "base.json")
+	bankPath := filepath.Join(dir, "bank.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":"primary","sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bankPath, []byte(`{"headers":{"primary":{"name":"Ada Q. Lovelace","location":"New York, NY"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.KB.BaseSelection = basePath
+	cfg.KB.Bank = bankPath
+
+	// Jarvis is absent (nil catalog).
+	ident, err := loadOwnerIdentity(context.Background(), cfg, stateDir, nil)
+	if err != nil {
+		t.Fatalf("loadOwnerIdentity failed: %v", err)
+	}
+	for _, text := range []string{"Welcome Ada", "Reference for Lovelace", "Ada Q. Lovelace"} {
+		if !ident.HasIdentifying(text) {
+			t.Errorf("HasIdentifying(%q) = false, want true", text)
+		}
+		if got := ident.Scrubber().Scrub(text); strings.Contains(got, "Ada") || strings.Contains(got, "Lovelace") {
+			t.Errorf("Scrub(%q) = %q, leaked standalone letterhead name", text, got)
+		}
+	}
+	// Non-name location words must not be split into standalone terms.
+	if ident.HasIdentifying("Build new distributed systems") {
+		t.Error("HasIdentifying matched ordinary word 'new' from location")
+	}
+
+	// Unreadable/missing bank for a named header must fail closed.
+	cfgMissingBank := config.Default()
+	cfgMissingBank.KB.BaseSelection = basePath
+	cfgMissingBank.KB.Bank = filepath.Join(dir, "missing-bank.json")
+	if _, err := loadOwnerIdentity(context.Background(), cfgMissingBank, stateDir, nil); err == nil {
+		t.Fatal("expected loadOwnerIdentity to fail closed when configured bank header is unreadable")
 	}
 }
 

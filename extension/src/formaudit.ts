@@ -4,6 +4,8 @@ import type { FieldRef } from "./extract";
 import type { FieldInfo } from "./types";
 import { LIGHT_TOKENS } from "./tokens";
 import { overLimit } from "./guards";
+import { visibleText } from "./iframes";
+import { isHiddenLive, isHiddenStatic } from "./visibility";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -37,6 +39,10 @@ const watchedDocs = new WeakSet<Document>();
 
 const UPLOAD_CONTAINER_SEL = ".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']";
 const UPLOAD_PREVIEW_SEL = ".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']";
+const EMPTY_PREVIEW_RE = /^(?:no\s+(?:files?|documents?|attachments?|resumes?|cover\s+letters?)(?:\s+(?:chosen|selected|attached|uploaded|yet))?|none(?:\s+(?:chosen|selected|attached|uploaded))?|empty|n\/a|[-\u2013\u2014.\s]+)$/i;
+const MAX_PREVIEW_ANCESTOR_DEPTH = 128;
+/** Preview candidates read per container: each costs an ancestor walk of computed styles. */
+const MAX_PREVIEW_NODES = 64;
 
 /** Current page origin and pathname for scoping remembered file uploads. */
 function currentPage(el?: Element): string {
@@ -86,15 +92,80 @@ export function isTrackedUpload(el: Element, info?: Pick<FieldInfo, "name" | "au
   return id !== null && uploadedFields.has(pageFieldKey(el, id));
 }
 
-/** Whether the file input's immediate upload container renders an uploaded-file indicator or preview. */
-export function hasUploadedPreview(el: Element): boolean {
+function uploadContainer(el: Element): Element | null {
   const container = typeof el.closest === "function"
     ? (el.closest(UPLOAD_CONTAINER_SEL) ?? el.parentElement)
     : el.parentElement;
-  if (!container) return false;
-  if (typeof container.querySelectorAll !== "function" || typeof container.querySelector !== "function") return false;
+  if (!container || typeof container.querySelectorAll !== "function") return null;
   const otherInputs = container.querySelectorAll("input[type='file']");
-  return otherInputs.length <= 1 && Boolean(container.querySelector(UPLOAD_PREVIEW_SEL));
+  if (otherInputs.length > 1) return null;
+  return container;
+}
+
+function nextAncestor(el: Element): Element | null {
+  if (el.parentElement) return el.parentElement;
+  const parent = el.parentNode as { nodeType?: number; host?: Element } | null | undefined;
+  if (parent && parent.nodeType === 11 && parent.host) return parent.host;
+  return null;
+}
+
+function isPreviewVisible(node: Element): boolean {
+  const view = node.ownerDocument?.defaultView ?? null;
+  let cur: Element | null = node;
+  let depth = 0;
+  while (cur && depth < MAX_PREVIEW_ANCESTOR_DEPTH) {
+    if (view ? isHiddenLive(cur, view) : isHiddenStatic(cur)) return false;
+    cur = nextAncestor(cur);
+    depth++;
+  }
+  return true;
+}
+
+function normalizePreviewText(raw: string): string {
+  return raw.replace(/\s+/g, " ").trim();
+}
+
+function previewText(node: Element): string {
+  const raw =
+    normalizePreviewText(visibleText(node as { innerText?: unknown; textContent?: unknown })) ||
+    normalizePreviewText(typeof node.getAttribute === "function" ? (node.getAttribute("aria-label") ?? "") : "") ||
+    normalizePreviewText(typeof node.getAttribute === "function" ? (node.getAttribute("title") ?? "") : "");
+  if (!raw || EMPTY_PREVIEW_RE.test(raw)) return "";
+  return raw;
+}
+
+/** Snapshot visible, non-empty upload preview nodes and their normalized text in `el`'s single-input upload container. */
+export function snapshotUploadPreviews(el: Element): Map<Element, string> {
+  const out = new Map<Element, string>();
+  const container = uploadContainer(el);
+  if (!container) return out;
+  const nodes = Array.from(container.querySelectorAll(UPLOAD_PREVIEW_SEL)).slice(0, MAX_PREVIEW_NODES);
+  for (const node of nodes) {
+    if (!isPreviewVisible(node)) continue;
+    const text = previewText(node);
+    if (!text) continue;
+    out.set(node, text);
+  }
+  return out;
+}
+
+/**
+ * Whether a visible preview shows text it did not show in `before`: an existing node whose text changed, or a new node whose text
+ * no earlier preview showed. A page that refuses the file and re-renders the old preview as a new node is not proof of an upload.
+ */
+export function hasNewUploadedPreview(el: Element, before: ReadonlyMap<Element, string>): boolean {
+  const after = snapshotUploadPreviews(el);
+  const beforeTexts = new Set(before.values());
+  for (const [node, text] of after) {
+    const old = before.get(node);
+    if (old !== undefined ? old !== text : !beforeTexts.has(text)) return true;
+  }
+  return false;
+}
+
+/** Whether the file input's immediate upload container renders a visible, non-empty uploaded-file indicator or preview. */
+export function hasUploadedPreview(el: Element): boolean {
+  return snapshotUploadPreviews(el).size > 0;
 }
 
 /** A 'change' on a file input: counts only when the owner made it (isTrusted) and the input holds a file at that moment. */

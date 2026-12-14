@@ -58,8 +58,8 @@ func TestNormTitle(t *testing.T) {
 		"Ingénieur C++ Senior":      "ingénieur c++ senior",
 		"SENIOR   c++   ENGINEER  ": "senior c++ engineer",
 	} {
-		if got := normTitle(in); got != want {
-			t.Errorf("normTitle(%q) = %q, want %q", in, got, want)
+		if got := NormTitle(in); got != want {
+			t.Errorf("NormTitle(%q) = %q, want %q", in, got, want)
 		}
 	}
 	// Spacing and case still never matter.
@@ -98,7 +98,7 @@ func oldNorm(s string) string {
 	return b.String()
 }
 
-// changesTitle reports whether s holds what normTitle keeps: "++" right after
+// changesTitle reports whether s holds what NormTitle keeps: "++" right after
 // a letter or digit, "#" right after a one-character word, or a "." starting a
 // word before a letter. It is written independently of fold.
 func changesTitle(s string) bool {
@@ -138,8 +138,8 @@ func TestNormTitleMatchesOldNormElsewhere(t *testing.T) {
 			continue
 		}
 		checked++
-		if got := normTitle(s); got != oldN(s) {
-			t.Fatalf("normTitle(%q) = %q, old fold %q", s, got, oldN(s))
+		if got := NormTitle(s); got != oldN(s) {
+			t.Fatalf("NormTitle(%q) = %q, old fold %q", s, got, oldN(s))
 		}
 	}
 	if checked < 50000 {

@@ -590,7 +590,7 @@ func TestPublishDigestMarksInBatches(t *testing.T) {
 	l := &countingLedger{memLedger: bigLedger(2000)}
 	e := &env{stateDir: stateDir, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 	loc := time.UTC
-	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, loc), loc, digestOptionsForTest())
+	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, loc), loc, digestOptionsForTest(), "")
 	if err != nil || pub.roles == nil {
 		t.Fatalf("publish: %v, roles %v", err, pub.roles)
 	}
@@ -618,7 +618,7 @@ func TestPublishDigestOnAPoisonedLedgerReturnsOneError(t *testing.T) {
 	l := &countingLedger{memLedger: m}
 	e := &env{stateDir: stateDir, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 	loc := time.UTC
-	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, loc), loc, digestOptionsForTest())
+	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, loc), loc, digestOptionsForTest(), "")
 	if err == nil {
 		t.Fatal("no error from a ledger that refuses every write")
 	}

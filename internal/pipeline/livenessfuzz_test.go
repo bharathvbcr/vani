@@ -394,7 +394,11 @@ func fuzzOne(t *testing.T, base string, seed int, tally *fuzzTally) {
 				continue
 			}
 			if p.misses > 0 || p.dead() {
-				*p = fuzzPost{board: p.board, firstSeen: p.firstSeen, firstSeenOff: p.firstSeenOff, seenPast: p.seenPast, last: clock, lastOff: r.off}
+				firstSeen, firstSeenOff, seenPast := p.firstSeen, p.firstSeenOff, p.seenPast
+				if firstSeen.After(clock) && firstSeen.After(time.Now().Add(ledger.MaxSeenAhead)) {
+					firstSeen, firstSeenOff, seenPast = clock, r.off, false
+				}
+				*p = fuzzPost{board: p.board, firstSeen: firstSeen, firstSeenOff: firstSeenOff, seenPast: seenPast, last: clock, lastOff: r.off}
 			}
 		}
 		if r.partial {

@@ -23,6 +23,8 @@ export interface RoundOutcome {
   filled: boolean;
   reason?: string;
   retryable?: boolean;
+  /** True when the field was not claimed as filled, yet a write or takeover during the pass may have changed the page. */
+  mutated?: boolean;
 }
 
 /**
@@ -64,7 +66,7 @@ export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {
 
 /**
  * Why the rounds ended: max_rounds (the round limit), budget (no time left to settle and scan again),
- * quiet (the round filled nothing, so the page cannot have changed), nothing_new (the rescan found no field not yet tried).
+ * quiet (the round neither filled nor mutated anything, so the page cannot have changed), nothing_new (the rescan found no field not yet tried).
  */
 export type RoundStop = "max_rounds" | "budget" | "quiet" | "nothing_new";
 
@@ -117,11 +119,12 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
     recordAttempts(attempted, todo, outcomes);
     all.push(...outcomes);
     const filled = outcomes.filter(o => o.filled).length;
+    const mutated = outcomes.some(o => o.mutated === true);
     let settleMs = 0;
     const end = (stop: RoundStop): O[] => { deps.onRound?.({ round, fillMs, settleMs, filled, stop }); return all; };
-    // A round that filled nothing changed nothing on the page, so nothing new can have appeared.
+    // A round that neither filled anything nor mutated the page changed nothing, so nothing new can have appeared.
     if (round >= maxRounds) return end("max_rounds");
-    if (filled === 0) return end("quiet");
+    if (filled === 0 && !mutated) return end("quiet");
     const left = budgetMs - (deps.now() - started);
     if (left <= 0 || deps.pastDeadline?.()) return end("budget");
     const settleStart = deps.now();

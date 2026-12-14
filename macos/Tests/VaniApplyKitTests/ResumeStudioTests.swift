@@ -438,6 +438,60 @@ final class ResumeStudioClientTests: XCTestCase {
         XCTAssertEqual(ResumeStudioClient(runner: runner(fake)).build(key).failureCode, "too_large", "build and use replies are small")
         XCTAssertEqual(ResumeStudioClient(runner: runner(fake)).show(key).failureCode, "unreadable_reply", "show has room for the pool; this is just not a show reply")
     }
+
+    func testResumeStudioBuildForwardsJarvisAndFailsClosedWhenBrokenWhileShowStillRuns() throws {
+        let dir = try tempDir(self)
+        let vani = dir.appendingPathComponent("vani")
+        let envLog = dir.appendingPathComponent("jarvis.log")
+        let replyFile = dir.appendingPathComponent("reply.json")
+        let script = """
+        #!/bin/sh
+        printf '%s|%s|%s|%s\\n' "$3" "$VANI_JARVIS_BINARY" "$VANI_JARVIS_ROOT" "$VANI_JARVIS_BANK" >> '\(envLog.path)'
+        cat '\(replyFile.path)'
+        """
+        try Data(script.utf8).write(to: vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: vani.path)
+        try Data(savedJSON.utf8).write(to: replyFile)
+
+        let jarvis = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis", bank: "/opt/jarvis/build/jarvis-bank")
+        let configuredClient = ResumeStudioClient(runner: DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: .configured(jarvis)))
+        switch configuredClient.build(key, allowBase: false) {
+        case .success:
+            break
+        case let .failure(f):
+            XCTFail("expected configured build to succeed, got \(f)")
+        case .cancelled:
+            XCTFail("unexpected cancellation")
+        }
+        let configuredLog = try String(contentsOf: envLog, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(configuredLog, "build|\(jarvis.binary)|\(jarvis.root)|\(jarvis.bank)")
+
+        try Data().write(to: envLog)
+        let brokenClient = ResumeStudioClient(runner: DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: .broken("jarvis executable is missing")))
+        switch brokenClient.build(key, allowBase: false) {
+        case let .failure(f):
+            XCTAssertEqual(f.code, "unavailable")
+        case .success:
+            XCTFail("broken Jarvis must refuse ResumeStudio build")
+        case .cancelled:
+            XCTFail("unexpected cancellation")
+        }
+        let afterBrokenBuild = try String(contentsOf: envLog, encoding: .utf8)
+        XCTAssertTrue(afterBrokenBuild.isEmpty, "broken Jarvis must refuse before spawning vani")
+
+        // Non-model ResumeStudio call (show) still runs even when Jarvis is broken.
+        try Data(shownJSON.utf8).write(to: replyFile)
+        switch brokenClient.show(key) {
+        case .success:
+            break
+        case let .failure(f):
+            XCTFail("non-model show should not fail on broken Jarvis: \(f)")
+        case .cancelled:
+            XCTFail("unexpected cancellation")
+        }
+        let afterShow = try String(contentsOf: envLog, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(afterShow, "show|||")
+    }
 }
 
 extension ResumeOutcome {

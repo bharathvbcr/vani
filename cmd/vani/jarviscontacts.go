@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -28,21 +27,36 @@ const (
 // job past its ceiling. Tests replace it.
 var autofillJarvisTimeout = 15 * time.Second
 
+// jarvisClientConfigured reports whether a jarvisio.Client has any path set.
+func jarvisClientConfigured(c jarvisio.Client) bool {
+	return c.Binary != "" || c.Root != "" || c.Bank != ""
+}
+
+// jarvisStoreConfigured reports whether cat represents a configured Jarvis
+// store. A nil store or an unconfigured jarvisio.Client (all paths empty) is
+// treated as absent; any partially or fully populated Client (or non-Client
+// test double) is treated as configured and must fail closed on read errors.
+func jarvisStoreConfigured(cat contacts.Store) bool {
+	switch c := cat.(type) {
+	case nil:
+		return false
+	case jarvisio.Client:
+		return jarvisClientConfigured(c)
+	case *jarvisio.Client:
+		return c != nil && jarvisClientConfigured(*c)
+	default:
+		return true
+	}
+}
+
 // autofillJarvisStore returns the Jarvis contact store when any VANI_JARVIS_*
 // environment variable is set. Tests replace it with a fake store.
 var autofillJarvisStore = func() (contacts.Store, bool) {
-	bin := os.Getenv("VANI_JARVIS_BINARY")
-	root := os.Getenv("VANI_JARVIS_ROOT")
-	bank := os.Getenv("VANI_JARVIS_BANK")
-	if bin == "" && root == "" && bank == "" {
+	c := jarvisFromEnv()
+	if !jarvisClientConfigured(c) {
 		return nil, false
 	}
-	return jarvisio.Client{
-		Binary:  bin,
-		Root:    root,
-		Bank:    bank,
-		Timeout: 8 * time.Second,
-	}, true
+	return c, true
 }
 
 // loadJarvisContactMap reads stored Jarvis contact values for local PII

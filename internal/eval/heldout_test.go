@@ -2,6 +2,7 @@ package eval
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -9,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,7 +69,7 @@ func TestSplitAssignOrderAndDuplicates(t *testing.T) {
 		sum := sha256.Sum256(append(append([]byte("salt"), 0), k...))
 		want = append(want, kv{hex.EncodeToString(sum[:]), k})
 	}
-	sort.Slice(want, func(i, j int) bool { return want[i].hex < want[j].hex })
+	slices.SortFunc(want, func(a, b kv) int { return cmp.Compare(a.hex, b.hex) })
 	var wantHeld, wantFit []posting.Key
 	for i, w := range want {
 		if i < 3 {

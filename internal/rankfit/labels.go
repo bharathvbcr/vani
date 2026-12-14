@@ -54,6 +54,10 @@ type Target struct {
 	// both; a manual one, a mark and an impression have neither.
 	Source  string
 	PSelect float64
+	// Cell optionally overrides CellOf(Source) for post-stratification when a
+	// sampled audit label's drop class was renamed after the label was drawn.
+	// Empty falls back to CellOf(Source). Must be empty on unsampled targets.
+	Cell string
 }
 
 // Sampled reports whether source names an audit stratum, so the label carries
@@ -210,10 +214,15 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 		}
 		if im.Surface == feedback.SurfaceAudit {
 			recordExposure(im.Key, im.At)
+			src := im.Source
+			if src == "" {
+				// Older Mac audit impressions logged the stratum only in Section.
+				src = im.Section
+			}
 			switch {
-			case strings.HasPrefix(im.Source, eval.ClosedPrefix):
+			case strings.HasPrefix(src, eval.ClosedPrefix):
 				closedExcluded[im.Key] = true
-			case eval.SelectedOnReading(im.Source), eval.EngineeringStratum(im.Source):
+			case eval.SelectedOnReading(src), eval.EngineeringStratum(src):
 				overlayExcluded[im.Key] = true
 			}
 		} else {
@@ -368,7 +377,7 @@ func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) Platt
 			out.Inherited++
 			continue
 		}
-		for _, sl := range jdtriage.Slots {
+		for _, sl := range jdtriage.AllSlots() {
 			want := e.Labels[sl.Name]
 			if want == "" || want == eval.Skip {
 				continue

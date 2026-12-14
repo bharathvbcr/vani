@@ -24,10 +24,15 @@ struct ApplyKitView: View {
     @State private var marking = false
     @State private var listed: [ResumeStore.Listed] = []
     @State private var matched: ResumeStore.Listed?
+    @State private var legacyCandidates: [ResumeStore.Listed] = []
     @State private var loaded = false
     @State private var resumeError: String?
+    @State private var resumeUserError: UserFacingError?
     @State private var opening = false
+    @State private var reusingLegacy = false
     @State private var openError: String?
+    @State private var openUserError: UserFacingError?
+    @State private var lastOpenedItem: ResumeStore.Listed?
     @State private var showingSaved = false
 
     private var answers: Reading<ApplyKit.AnswerCounts> {
@@ -60,7 +65,7 @@ struct ApplyKitView: View {
             DraftSheet(company: p.company, title: p.title, posting: p.posting)
         }
         .sheet(isPresented: $showingSaved) {
-            SavedResumesSheet(items: listed, opening: opening, error: openError, open: openListed)
+            SavedResumesSheet(items: listed, opening: opening, error: $openError, open: openListed)
         }
         .task(id: resumeTaskID) { await reloadResumes() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -140,11 +145,40 @@ struct ApplyKitView: View {
             case .unknown:
                 Text("Checking saved resumes…").font(.caption).foregroundStyle(.secondary)
             case let .unavailable(why):
-                Text("Saved resumes could not be read: \(why)").font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                InlineErrorBanner(
+                    error: resumeUserError ?? UserFacingError(message: "Saved resumes could not be read: \(why)", canRetry: true),
+                    onRetry: { Task { await reloadResumes() } },
+                    onDismiss: {
+                        resumeError = nil
+                        resumeUserError = nil
+                    }
+                )
             case .none:
                 Text(listed.isEmpty ? "No resume is saved yet." : "No resume is saved for this posting.")
                     .font(.caption).foregroundStyle(.secondary)
+                if !legacyCandidates.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Earlier shared Workday resume (not auto-matched — may belong to another same-title opening):")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(legacyCandidates, id: \.key) { item in
+                            Text(verbatim: ApplyKit.resumeDetail(name: item.name, bytes: item.bytes, pickedAt: item.pickedAt))
+                                .font(.caption)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 8) {
+                                Button(reusingLegacy ? "Copying…" : "Use for this job") { reuseLegacy(item) }
+                                    .controlSize(.small)
+                                    .disabled(reusingLegacy || opening)
+                                    .help("Copy this legacy resume onto this job's posting key without altering the older shared binding")
+                                Button(opening ? "Opening…" : "View") { openListed(item) }
+                                    .controlSize(.small)
+                                    .disabled(opening || reusingLegacy)
+                                    .help("Open this legacy resume in Preview")
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("applykit.legacyResumes")
+                }
             case .saved:
                 if let matched {
                     Text(verbatim: ApplyKit.resumeDetail(name: matched.name, bytes: matched.bytes, pickedAt: matched.pickedAt))
@@ -176,9 +210,15 @@ struct ApplyKitView: View {
                     .controlSize(.small)
                     .help("Every resume saved for a job, including ones this posting did not match")
             }
-            if let openError {
-                Text(openError).font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let shownOpenError = openError {
+                InlineErrorBanner(
+                    error: openUserError ?? UserFacingError(message: shownOpenError, canRetry: lastOpenedItem != nil),
+                    onRetry: lastOpenedItem.map { item in { openListed(item) } },
+                    onDismiss: {
+                        openError = nil
+                        openUserError = nil
+                    }
+                )
             }
         case 3:
             if let link = ApplyKit.distinctApplyLink(job) {
@@ -212,30 +252,74 @@ struct ApplyKitView: View {
 
     private func reloadResumes() async {
         openError = nil
+        openUserError = nil
         guard let model, model.storeError == nil, let dir = model.store?.directory else {
             listed = []
             matched = nil
+            legacyCandidates = []
             loaded = true
-            resumeError = model?.storeError ?? "the answer bank is not open in this window"
+            let msg = model?.storeError ?? "the answer bank is not open in this window"
+            resumeError = msg
+            resumeUserError = UserFacingError(message: "Saved resumes could not be read: \(msg)", canRetry: true)
             return
         }
         let urls = [job.url, job.applyURL].compactMap { $0 }
-        let result = await BlockingWork.run { () throws -> (ResumeStore.Listed?, [ResumeStore.Listed]) in
+        let result = await BlockingWork.run { () throws -> (ResumeStore.Listed?, [ResumeStore.Listed], [ResumeStore.Listed]) in
             let resumes = ResumeStore(directory: dir.appendingPathComponent("resumes", isDirectory: true))
             let all = try resumes.catalog()
-            return (ResumeStore.match(urls: urls, listed: all), all)
+            let hit = ResumeStore.match(urls: urls, listed: all)
+            let legacy = hit == nil ? ResumeStore.ambiguousLegacyMatches(urls: urls, listed: all) : []
+            return (hit, legacy, all)
         }
         switch result {
-        case let .success((hit, all)):
+        case let .success((hit, legacy, all)):
             matched = hit
+            legacyCandidates = legacy
             listed = all
             resumeError = nil
+            resumeUserError = nil
             loaded = true
         case let .failure(error):
             matched = nil
+            legacyCandidates = []
             listed = []
-            resumeError = String(describing: error)
+            let mapped = UserFacingErrorMapper.map(error)
+            resumeError = mapped.message
+            resumeUserError = UserFacingError(
+                message: "Saved resumes could not be read: \(mapped.message)",
+                technicalDetail: mapped.technicalDetail,
+                canRetry: mapped.canRetry,
+                recoveryHint: mapped.recoveryHint
+            )
             loaded = true
+        }
+    }
+
+    private func reuseLegacy(_ item: ResumeStore.Listed) {
+        guard !reusingLegacy, let store = model?.store else { return }
+        let targets = ResumeBinding.targets(url: job.url, applyURL: job.applyURL)
+        guard !targets.keys.isEmpty else {
+            openError = targets.skipped.first ?? "this job has no address a browser resume can be saved under"
+            return
+        }
+        reusingLegacy = true
+        openError = nil
+        let key = item.key
+        Task {
+            let result = await BlockingWork.run { () throws -> Void in
+                let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+                guard let got = try resumes.get(key: key) else {
+                    throw OpenFailure(message: "that resume is no longer saved")
+                }
+                _ = try ResumeBinding.bind(data: got.data, name: got.entry.name, keys: targets.keys, resumes: resumes, store: store, source: .app)
+            }
+            reusingLegacy = false
+            switch result {
+            case .success:
+                await reloadResumes()
+            case let .failure(error):
+                openError = String(describing: error)
+            }
         }
     }
 
@@ -243,6 +327,8 @@ struct ApplyKitView: View {
         guard !opening, let dir = model?.store?.directory else { return }
         opening = true
         openError = nil
+        openUserError = nil
+        lastOpenedItem = item
         let key = item.key
         Task {
             let result = await BlockingWork.run { () throws -> URL in
@@ -258,9 +344,12 @@ struct ApplyKitView: View {
             case let .success(url):
                 if !NSWorkspace.shared.open(url) {
                     openError = "Preview did not open the resume"
+                    openUserError = UserFacingError(message: "Preview did not open the resume.", canRetry: true)
                 }
             case let .failure(error):
-                openError = String(describing: error)
+                let mapped = UserFacingErrorMapper.map(error)
+                openError = mapped.message
+                openUserError = mapped
             }
         }
     }
@@ -276,42 +365,42 @@ private struct OpenFailure: Error, CustomStringConvertible {
 private struct SavedResumesSheet: View {
     let items: [ResumeStore.Listed]
     let opening: Bool
-    let error: String?
+    @Binding var error: String?
     let open: (ResumeStore.Listed) -> Void
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        AdaptiveModalSheet(
+            minWidth: 420,
+            idealWidth: 520,
+            minHeight: 280,
+            idealHeight: 400,
+            dismissLabel: "Done"
+        ) {
             Text("Saved resumes").font(.headline)
             Text("Each file is the resume chosen for one job. Open it in Preview and check it before you submit.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let error {
-                Text(error).font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+        } content: {
+            // Shown here, but no error scope: this sheet never captured AppModel errors.
+            if let message = error {
+                InlineErrorBanner(message: message) { error = nil }
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(items, id: \.key) { item in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(verbatim: ApplyKit.resumeDetail(name: item.name, bytes: item.bytes, pickedAt: item.pickedAt))
-                                .font(.callout)
-                                .lineLimit(2)
-                            Spacer(minLength: 8)
-                            Button("View") { open(item) }
-                                .controlSize(.small)
-                                .disabled(opening)
-                        }
-                    }
+            ForEach(items, id: \.key) { item in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(verbatim: ApplyKit.resumeDetail(name: item.name, bytes: item.bytes, pickedAt: item.pickedAt))
+                        .font(.callout)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    Button("View") { open(item) }
+                        .controlSize(.small)
+                        .disabled(opening)
                 }
             }
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
-            }
+        } footerLeading: {
+            Text("Esc to close")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        .padding(16)
-        .frame(minWidth: 420, minHeight: 280)
     }
 }

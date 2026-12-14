@@ -1,10 +1,11 @@
 package eval
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -76,17 +77,34 @@ const (
 	TeacherRejects
 )
 
-// TeacherViewOf is how the disagreement cells read one teacher row's fit slot:
-// domain_fit when answered with a valid domain_fit option, otherwise role_fit.
-// It returns TeacherWants for an answered reading among PositiveReadings,
-// TeacherRejects for any other answered reading but adjacent (a near miss is
-// no disagreement), and TeacherUnread for a row without the slot, an unanswered
-// reading or an empty value.
-func TeacherViewOf(row TeacherRow) TeacherView {
-	if sl, ok := row.Slots[jdtriage.SlotDomainFit]; ok && sl.Reading == string(decide.Answered) && jdtriage.ValidDomainFit(sl.Value) {
-		return TeacherViewOfSlot(row, jdtriage.SlotDomainFit)
+// teacherFitSlot selects the active fit slot for row according to useDomainFit:
+// when useDomainFit is true and domain_fit is answered with a valid option it
+// returns domain_fit; otherwise it reads role_fit.
+func teacherFitSlot(row TeacherRow, useDomainFit bool) (slot, val string, view TeacherView) {
+	if useDomainFit {
+		if sl, ok := row.Slots[jdtriage.SlotDomainFit]; ok && sl.Reading == string(decide.Answered) && jdtriage.ValidDomainFit(sl.Value) {
+			return jdtriage.SlotDomainFit, sl.Value, TeacherViewOfSlot(row, jdtriage.SlotDomainFit)
+		}
 	}
-	return TeacherViewOfSlot(row, "role_fit")
+	return "role_fit", row.Slots["role_fit"].Value, TeacherViewOfSlot(row, "role_fit")
+}
+
+// TeacherViewFor is how the disagreement cells read one teacher row's active
+// fit slot. When useDomainFit is false it reads only role_fit, ignoring any
+// domain_fit annotation. When useDomainFit is true it prefers an answered,
+// valid domain_fit reading and falls back to role_fit.
+func TeacherViewFor(row TeacherRow, useDomainFit bool) TeacherView {
+	_, _, view := teacherFitSlot(row, useDomainFit)
+	return view
+}
+
+// TeacherViewOf reads row's role_fit slot as a TeacherView (equivalent to
+// TeacherViewFor(row, false)). It returns TeacherWants for an answered reading
+// among PositiveReadings, TeacherRejects for any other answered reading but
+// adjacent (a near miss is no disagreement), and TeacherUnread for a row
+// without the slot, an unanswered reading or an empty value.
+func TeacherViewOf(row TeacherRow) TeacherView {
+	return TeacherViewFor(row, false)
 }
 
 // TeacherViewOfSlot reads a specific fit slot ("domain_fit" or "role_fit") from
@@ -125,7 +143,7 @@ func TeacherSparedSeniority(row TeacherRow, sparedLevels []string) bool {
 	return sparedLevel(sparedLevels, sen.Value)
 }
 
-// TeacherViewSummary separates teacher role_fit readings into PositiveReadings
+// TeacherViewSummary separates teacher fit readings into PositiveReadings
 // (Wants), spared mismatch_seniority, mismatch_domain, other rejections, and
 // unread rows so CellTeacherWants starvation is visible without inflating
 // PositiveReadings.
@@ -137,22 +155,31 @@ type TeacherViewSummary struct {
 	Unread          int `json:"unread"`
 }
 
-// SummarizeTeacherViews counts rows by teacher role_fit category while keeping
-// spared mismatch_seniority separate from Wants (PositiveReadings) and
-// mismatch_domain.
-func SummarizeTeacherViews(rows []TeacherRow, sparedLevels []string) TeacherViewSummary {
+// SummarizeTeacherViewsFor counts rows by the active fit slot's category
+// (matching TeacherViewFor). When useDomainFit is false it reads only role_fit;
+// when true it prefers answered valid domain_fit and inspects the same slot
+// that produced TeacherRejects so domain_fit == "mismatch_domain" always
+// increments MismatchDomain and never counts as SparedSeniority or OtherRejects.
+func SummarizeTeacherViewsFor(rows []TeacherRow, sparedLevels []string, useDomainFit bool) TeacherViewSummary {
 	var s TeacherViewSummary
 	for _, row := range rows {
-		switch TeacherViewOf(row) {
+		slot, val, view := teacherFitSlot(row, useDomainFit)
+		switch view {
 		case TeacherWants:
 			s.Wants++
 		case TeacherUnread:
 			s.Unread++
 		case TeacherRejects:
 			switch {
+			case slot == jdtriage.SlotDomainFit:
+				if val == "mismatch_domain" {
+					s.MismatchDomain++
+				} else {
+					s.OtherRejects++
+				}
 			case TeacherSparedSeniority(row, sparedLevels):
 				s.SparedSeniority++
-			case row.Slots["role_fit"].Value == "mismatch_domain":
+			case val == "mismatch_domain":
 				s.MismatchDomain++
 			default:
 				s.OtherRejects++
@@ -160,6 +187,13 @@ func SummarizeTeacherViews(rows []TeacherRow, sparedLevels []string) TeacherView
 		}
 	}
 	return s
+}
+
+// SummarizeTeacherViews counts rows by teacher role_fit category while keeping
+// spared mismatch_seniority separate from Wants (PositiveReadings) and
+// mismatch_domain (equivalent to SummarizeTeacherViewsFor(rows, sparedLevels, false)).
+func SummarizeTeacherViews(rows []TeacherRow, sparedLevels []string) TeacherViewSummary {
+	return SummarizeTeacherViewsFor(rows, sparedLevels, false)
 }
 
 // AuditCandidate is a posting the weekly audit may draw: a kept one with its
@@ -510,11 +544,8 @@ func auditBuckets(cands []AuditCandidate, labeled map[posting.Key]Entry) (decile
 	}
 
 	// Deciles over the whole scored pool, ties broken by key.
-	sort.Slice(scored, func(i, j int) bool {
-		if scored[i].Score != scored[j].Score {
-			return scored[i].Score < scored[j].Score
-		}
-		return scored[i].Key < scored[j].Key
+	slices.SortFunc(scored, func(a, b AuditCandidate) int {
+		return cmp.Or(cmp.Compare(a.Score, b.Score), cmp.Compare(a.Key, b.Key))
 	})
 	deciles, disagree = map[string][]posting.Key{}, map[string][]posting.Key{}
 	for i, c := range scored {
@@ -597,23 +628,15 @@ func WeekStart(seed string) (monday time.Time, ok bool) {
 // stratum from the position.
 func (p AuditPlan) Interleaved(seed string) []AuditPick {
 	out := append([]AuditPick(nil), p.Picks...)
-	sort.Slice(out, func(i, j int) bool {
-		return lessHash(hashOf(seed, "order", string(out[i].Key)), hashOf(seed, "order", string(out[j].Key)))
+	slices.SortFunc(out, func(a, b AuditPick) int {
+		ha, hb := hashOf(seed, "order", string(a.Key)), hashOf(seed, "order", string(b.Key))
+		return bytes.Compare(ha[:], hb[:])
 	})
 	return out
 }
 
 func hashOf(seed, purpose, name string) [sha256.Size]byte {
 	return sha256.Sum256([]byte(seed + "\x00" + purpose + "\x00" + name))
-}
-
-func lessHash(a, b [sha256.Size]byte) bool {
-	for i := range a {
-		if a[i] != b[i] {
-			return a[i] < b[i]
-		}
-	}
-	return false
 }
 
 // drawGroup spends total places over the non-empty strata of one group and
@@ -623,11 +646,12 @@ func drawGroup(plan *AuditPlan, strata map[string][]posting.Key, total int, seed
 	for n := range strata {
 		names = append(names, n)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	// Stratum order for partial rounds, and member order within each stratum.
 	order := append([]string(nil), names...)
-	sort.Slice(order, func(i, j int) bool {
-		return lessHash(hashOf(seed, "stratum", order[i]), hashOf(seed, "stratum", order[j]))
+	slices.SortFunc(order, func(a, b string) int {
+		ha, hb := hashOf(seed, "stratum", a), hashOf(seed, "stratum", b)
+		return bytes.Compare(ha[:], hb[:])
 	})
 	for _, n := range names {
 		OrderMembers(seed, strata[n])

@@ -2,6 +2,7 @@ package kbmatch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -210,17 +210,16 @@ func (s *Store) evictOldestExcept(n int, keep string) {
 			keys = append(keys, k)
 		}
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		_, fi := s.fresh[keys[i]]
-		_, fj := s.fresh[keys[j]]
-		if fi != fj {
-			return fj
+	slices.SortFunc(keys, func(a, b string) int {
+		_, fa := s.fresh[a]
+		_, fb := s.fresh[b]
+		if fa != fb {
+			if !fa {
+				return -1
+			}
+			return 1
 		}
-		a, b := s.f.Entries[keys[i]].At, s.f.Entries[keys[j]].At
-		if !a.Equal(b) {
-			return a.Before(b)
-		}
-		return keys[i] < keys[j]
+		return cmp.Or(s.f.Entries[a].At.Compare(s.f.Entries[b].At), cmp.Compare(a, b))
 	})
 	for _, k := range keys[:min(n, len(keys))] {
 		delete(s.f.Entries, k)

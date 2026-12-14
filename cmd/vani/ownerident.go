@@ -19,7 +19,7 @@ import (
 const jarvisIdentityTimeout = 5 * time.Second
 
 // ownerIdentity unifies owner-identifying terms across track.WordsFile,
-// resume letterhead lines (cover.LetterheadLines), and Jarvis catalog values.
+// resume letterhead terms (cover.LetterheadScrubTermsStrict), and Jarvis catalog values.
 // Raw values collected here must never be logged, printed, or persisted.
 type ownerIdentity struct {
 	trackOwner track.Words
@@ -28,7 +28,7 @@ type ownerIdentity struct {
 }
 
 // loadOwnerIdentity collects owner terms from track.LoadWords,
-// cover.LetterheadLinesStrict, and Jarvis catalog values when Jarvis is
+// cover.LetterheadScrubTermsStrict, and Jarvis catalog values when Jarvis is
 // installed. A missing track.WordsFile, unconfigured letterhead, or absent
 // Jarvis installation is not an error; unreadable/malformed configured
 // letterhead, corrupt/oversized track.WordsFile, or Jarvis read failures
@@ -46,7 +46,7 @@ func loadOwnerIdentity(ctx context.Context, cfg config.Config, stateDir string, 
 }
 
 // loadOwnerIdentityWithJarvisStrings builds an ownerIdentity from
-// track.LoadWords, cover.LetterheadLinesStrict, and already-loaded Jarvis
+// track.LoadWords, cover.LetterheadScrubTermsStrict, and already-loaded Jarvis
 // contact strings, avoiding a second Jarvis read when a command already
 // loaded contacts.
 func loadOwnerIdentityWithJarvisStrings(cfg config.Config, stateDir string, jarvisTerms []string) (*ownerIdentity, error) {
@@ -54,7 +54,7 @@ func loadOwnerIdentityWithJarvisStrings(cfg config.Config, stateDir string, jarv
 	if err != nil {
 		return nil, err
 	}
-	letterhead, err := cover.LetterheadLinesStrict(cfg.KB.BaseSelection, cfg.KB.Bank)
+	letterhead, err := cover.LetterheadScrubTermsStrict(cfg.KB.BaseSelection, cfg.KB.Bank)
 	if err != nil {
 		return nil, err
 	}
@@ -84,20 +84,20 @@ func resolveOwnerIdentityStore(ctx context.Context) (context.Context, context.Ca
 	return ctx, func() {}, openCatalog()
 }
 
-// jarvisNotInstalled reports that Jarvis is not configured or its executable/bank
-// is absent, so there are no stored Jarvis values that could be omitted.
+// jarvisNotInstalled reports that Jarvis is unconfigured (no VANI_JARVIS_*
+// paths set), so there are no stored Jarvis values that could be omitted.
+// Missing executables, non-absolute paths, and missing banks all fail closed.
 func jarvisNotInstalled(err error) bool {
-	if jarvisio.BankMissing(err) {
-		return true
-	}
 	var je *jarvisio.Error
 	if !errors.As(err, &je) || je.Code != jarvisio.CodeUnavailable {
 		return false
 	}
-	switch je.Message {
-	case "jarvis serve is not configured",
-		"jarvis binary and root must be absolute paths",
-		"jarvis executable is missing":
+	return je.Message == "jarvis serve is not configured"
+}
+
+func isJarvisClient(cat contacts.Store) bool {
+	switch cat.(type) {
+	case jarvisio.Client, *jarvisio.Client:
 		return true
 	default:
 		return false
@@ -105,6 +105,9 @@ func jarvisNotInstalled(err error) bool {
 }
 
 func loadJarvisIdentityValues(ctx context.Context, cat contacts.Store) ([]string, error) {
+	if !jarvisStoreConfigured(cat) {
+		return nil, nil
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -112,7 +115,10 @@ func loadJarvisIdentityValues(ctx context.Context, cat contacts.Store) ([]string
 	defer cancel()
 	keys, err := cat.List(jctx)
 	if err != nil {
-		if jarvisNotInstalled(err) {
+		// A configured jarvisio.Client (any VANI_JARVIS_* set, even partially)
+		// always fails closed, matching loadJarvisContactMap. Non-Client test
+		// doubles may still signal an unconfigured store via jarvisNotInstalled.
+		if !isJarvisClient(cat) && jarvisNotInstalled(err) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("owner identity: jarvis list failed: %w", err)

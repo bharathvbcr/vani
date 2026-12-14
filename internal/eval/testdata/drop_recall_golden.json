@@ -1,0 +1,986 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic labeled posting corpus for offline drop-recall and held-out triage replay gating. Contains no real postings or personal data.",
+  "primary_backend": "d1-3-ultra",
+  "shadow_backend": "local-lappi-v2",
+  "exclude": {
+    "titles": ["intern", "internship", "co-op", "director"],
+    "title_unless": ["internal tools", "internal platform"],
+    "companies": ["Apex Staffing Group", "Beacon Temp Agency"],
+    "locations": ["London", "Bengaluru"],
+    "only_locations": ["United States", "Canada"],
+    "descriptions": ["active top secret clearance"]
+  },
+  "title_signals": {
+    "read": [
+      {
+        "slot": "role_fit",
+        "value": "mismatch_domain",
+        "match": ["account executive", "sales engineer", "technical recruiter"],
+        "unless": ["software engineer"]
+      },
+      {
+        "slot": "seniority",
+        "value": "staff_plus",
+        "match": ["staff", "principal"],
+        "unless": ["chief of staff"]
+      }
+    ]
+  },
+  "drop_rules": [
+    {
+      "slot": "role_fit",
+      "values": ["mismatch_domain", "mismatch_seniority"],
+      "min_openrouter_prob": 0.85
+    },
+    {
+      "slot": "seniority",
+      "values": ["staff_plus", "manager"],
+      "min_openrouter_prob": 0.85
+    },
+    {
+      "slot": "sponsorship",
+      "values": ["no_sponsorship", "citizenship_or_clearance_required"],
+      "min_openrouter_prob": 0.9
+    }
+  ],
+  "postings": [
+    {
+      "key": "gh:northwind:ext01",
+      "company": "Northwind Systems",
+      "title": "Software Engineering Intern",
+      "location": "Seattle, WA",
+      "description": "Summer internship building distributed telemetry tools in Go. Open to current university students.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:title",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:bluepine:ext02",
+      "company": "Bluepine Labs",
+      "title": "Director of Platform Engineering",
+      "location": "San Francisco, CA",
+      "description": "Lead four engineering managers across cloud runtime, observability, and developer tooling teams.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:title",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:cedarridge:ext03",
+      "company": "Cedar Ridge Software",
+      "title": "Staff Software Engineer Intern",
+      "location": "Austin, TX",
+      "description": "Matches both exclude.titles (intern) and title_signals.read (staff); Exclude must take precedence over ReadTitle.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:title",
+      "expected_exclude_match": true,
+      "check_exclude_over_title_precedence": true
+    },
+    {
+      "key": "gh:apexstaffing:exc01",
+      "company": "Apex Staffing Group",
+      "title": "Backend Software Engineer",
+      "location": "New York, NY",
+      "description": "Contract placement building microservice APIs in Go and PostgreSQL for external client teams.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:company",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:beacontemp:exc02",
+      "company": "Beacon Temp Agency",
+      "title": "Machine Learning Engineer",
+      "location": "Boston, MA",
+      "description": "Short-term staffing engagement developing inference pipelines and batch evaluation scripts.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:company",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:apexstaffing:exc03",
+      "company": "Apex Staffing Group",
+      "title": "Staff Systems Engineer",
+      "location": "Denver, CO",
+      "description": "Staffing role with 9+ years required. Tests company exclusion precedence over staff title read.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:company",
+      "expected_exclude_match": true,
+      "check_exclude_over_title_precedence": true
+    },
+    {
+      "key": "gh:harborlight:exl01",
+      "company": "Harborlight Cloud",
+      "title": "Software Engineer, Storage",
+      "location": "London, UK",
+      "description": "Build durable object storage services in Go and Rust. Onsite at our London engineering office.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:location",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:oakridge:exl02",
+      "company": "Oakridge Robotics",
+      "title": "Systems Software Engineer",
+      "location": "Berlin, Germany",
+      "description": "Develop real-time control software in C++ and Go. Role is based in Berlin, outside only_locations.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:location",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:meadowlark:exl03",
+      "company": "Meadowlark Data",
+      "title": "ML Infrastructure Engineer",
+      "location": "Tokyo, Japan",
+      "description": "Maintain training clusters and model registries in Python and Go from our Tokyo office.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:location",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:silverpine:exu01",
+      "company": "Silverpine Networks",
+      "title": "Backend Engineer",
+      "location": "Zzyzxville",
+      "description": "Build low-latency packet processing services in Go and C++. Listed in an unrecognised town name.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:location_unrecognised",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:ironwood:exu02",
+      "company": "Ironwood Analytics",
+      "title": "Distributed Systems Engineer",
+      "location": "Quuxton",
+      "description": "Design streaming query execution pipelines in Go. Listed in an unrecognised place name.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:location_unrecognised",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:granite:exu03",
+      "company": "Granite Compute",
+      "title": "Cloud Runtime Engineer",
+      "location": "Frobisher Hollow",
+      "description": "Develop container isolation and scheduling primitives in Linux and Go.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:location_unrecognised",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:redwood:exd01",
+      "company": "Redwood Defense Tech",
+      "title": "Software Engineer, Embedded",
+      "location": "Arlington, VA",
+      "description": "Build telemetry firmware in C++ and Rust. Candidates must hold an active top secret clearance on day one.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:description",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:summit:exd02",
+      "company": "Summit Aerospace Systems",
+      "title": "Platform Software Engineer",
+      "location": "Reston, VA",
+      "description": "Maintain mission planning infrastructure in Go. Requires an active top secret clearance for facility access.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:description",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:cobalt:exd03",
+      "company": "Cobalt Telemetry",
+      "title": "ML Systems Engineer",
+      "location": "Colorado Springs, CO",
+      "description": "Deploy edge inference models on hardened hardware. An active top secret clearance is mandatory.",
+      "would_apply": "no",
+      "expected_cell": "dropped:exclude:description",
+      "expected_exclude_match": true
+    },
+    {
+      "key": "gh:northwind:trf01",
+      "company": "Northwind Systems",
+      "title": "Enterprise Account Executive",
+      "location": "Chicago, IL",
+      "description": "Manage enterprise software sales cycles, quarterly quota attainment, and executive renewals.",
+      "would_apply": "no",
+      "expected_cell": "dropped:title:role_fit",
+      "expected_title_drop": true
+    },
+    {
+      "key": "gh:bluepine:trf02",
+      "company": "Bluepine Labs",
+      "title": "Senior Sales Engineer",
+      "location": "New York, NY",
+      "description": "Partner with account teams to run customer product demonstrations and proof-of-value workshops.",
+      "would_apply": "no",
+      "expected_cell": "dropped:title:role_fit",
+      "expected_title_drop": true
+    },
+    {
+      "key": "gh:cedarridge:trf03",
+      "company": "Cedar Ridge Software",
+      "title": "Technical Recruiter",
+      "location": "San Francisco, CA",
+      "description": "Source and coordinate engineering interviews across product and infrastructure hiring pipelines.",
+      "would_apply": "no",
+      "expected_cell": "dropped:title:role_fit",
+      "expected_title_drop": true
+    },
+    {
+      "key": "gh:harborlight:tsn01",
+      "company": "Harborlight Cloud",
+      "title": "Staff Software Engineer, Storage",
+      "location": "Seattle, WA",
+      "description": "Architect multi-region replication engines. Requires 8+ years of distributed systems engineering experience.",
+      "would_apply": "no",
+      "expected_cell": "dropped:title:seniority",
+      "expected_title_drop": true
+    },
+    {
+      "key": "gh:oakridge:tsn02",
+      "company": "Oakridge Robotics",
+      "title": "Principal Systems Engineer",
+      "location": "Pittsburgh, PA",
+      "description": "Set multi-year hardware-software architecture. Candidates should have 10+ years of systems leadership.",
+      "would_apply": "no",
+      "expected_cell": "dropped:title:seniority",
+      "expected_title_drop": true
+    },
+    {
+      "key": "gh:meadowlark:tsn03",
+      "company": "Meadowlark Data",
+      "title": "Staff Backend Engineer",
+      "location": "Toronto, Canada",
+      "description": "Lead technical design for our high-throughput ingestion pipeline in Go and Kafka across multiple squads.",
+      "would_apply": "no",
+      "expected_cell": "dropped:title:seniority",
+      "expected_title_drop": true
+    },
+    {
+      "key": "gh:silverpine:kep00",
+      "company": "Silverpine Networks",
+      "title": "Staff ML Engineer",
+      "location": "San Francisco, CA",
+      "description": "",
+      "would_apply": "maybe",
+      "expected_cell": "kept",
+      "expected_status": "unsure",
+      "check_staff_empty_desc_guard": true
+    },
+    {
+      "key": "gh:northwind:kep01",
+      "company": "Northwind Systems",
+      "title": "Software Engineer, Distributed Systems",
+      "location": "Seattle, WA",
+      "description": "Build consensus-backed metadata services in Go. 2+ years of backend systems experience. Hybrid schedule.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.78}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.92}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.91}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:bluepine:kep02",
+      "company": "Bluepine Labs",
+      "title": "ML Systems Engineer",
+      "location": "San Francisco, CA",
+      "description": "Optimize model serving kernels and batch schedulers in Python and C++. 3+ years experience. Onsite.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "sponsors_visa", "work_mode": "onsite", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.74}},
+        "sponsorship": {"reading": "answered", "value": "sponsors_visa", "jev": {"probability": 0.93}},
+        "work_mode": {"reading": "answered", "value": "onsite", "jev": {"probability": 0.95}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.90}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "sponsors_visa", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "onsite", "lappi": {"score": 0.94}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:cedarridge:kep03",
+      "company": "Cedar Ridge Software",
+      "title": "Software Engineer, Internal Tools (Intern Program Support)",
+      "location": "Austin, TX",
+      "description": "Build internal developer workflows in Go and TypeScript. 2+ years experience. Title contains internal tools so title_unless lifts intern exclusion.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "check_title_unless": true,
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.76}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.89}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.92}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.87}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:harborlight:kep04",
+      "company": "Harborlight Cloud",
+      "title": "Staff Software Engineer, Inference Runtime",
+      "location": "Seattle, WA",
+      "description": "Design high-throughput serving runtimes in Go and C++. Looking for 3+ years of production systems experience. Fully remote in the US.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "check_staff_title_desc_guard": true,
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "remote", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.72}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.93}},
+        "work_mode": {"reading": "answered", "value": "remote", "jev": {"probability": 0.96}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.88}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "remote", "lappi": {"score": 0.95}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.87}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:oakridge:kep05",
+      "company": "Oakridge Robotics",
+      "title": "Member of Technical Staff, Perception",
+      "location": "Boston, MA",
+      "description": "Build low-latency sensor fusion services in C++ and Python. Requires 4+ years of software engineering experience. Hybrid.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "check_staff_model_desc_guard": true,
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.75}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.92}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.91}},
+        "seniority": {"reading": "answered", "value": "staff_plus", "jev": {"probability": 0.94}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:meadowlark:kep06",
+      "company": "Meadowlark Data",
+      "title": "Backend Software Engineer",
+      "location": "",
+      "description": "Build data ingestion pipelines in Go and SQL. 2+ years of experience. Location omitted in board feed.",
+      "would_apply": "maybe",
+      "expected_cell": "kept",
+      "expected_location_unreadable": true,
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "not_stated", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.71}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.90}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:silverpine:kep07",
+      "company": "Silverpine Networks",
+      "title": "Cloud Infrastructure Engineer",
+      "location": "Remote",
+      "remote": true,
+      "description": "Develop Kubernetes operators and service mesh components in Go. 3+ years experience. Remote with unstated scope.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "expected_location_unreadable": true,
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "remote", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.73}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "remote", "jev": {"probability": 0.97}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.91}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "remote", "lappi": {"score": 0.96}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:ironwood:kep08",
+      "company": "Ironwood Analytics",
+      "title": "Applied ML Engineer",
+      "location": "Cambridge",
+      "description": "Train and evaluate retrieval models in Python and PyTorch. 2+ years experience. Ambiguous city name must not be dropped.",
+      "would_apply": "maybe",
+      "expected_cell": "kept",
+      "expected_location_unreadable": true,
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.70}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.89}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.88}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.87}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:granite:kep09",
+      "company": "Granite Compute",
+      "title": "Sales Engineer / Software Engineer",
+      "location": "Denver, CO",
+      "description": "Build customer SDK integrations and core API libraries in Go. 2+ years experience. Title unless abstains from sales engineer drop.",
+      "would_apply": "maybe",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "partial_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "adjacent", "jev": {"probability": 0.77}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.90}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.89}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "lappi": {"score": 0.86}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:redwood:kep10",
+      "company": "Redwood Cloud",
+      "title": "Software Engineer, Developer Platform",
+      "location": "Remote (US)",
+      "remote": true,
+      "description": "Develop CI/CD runners, artifact caches, and Go services for engineering teams. 3+ years experience.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "remote", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.79}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "remote", "jev": {"probability": 0.96}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.92}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "remote", "lappi": {"score": 0.95}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:summit:kep11",
+      "company": "Summit Compute",
+      "title": "Software Engineer, Compiler Tooling",
+      "location": "Toronto, Canada",
+      "description": "Work on static analysis passes and build tooling in Go and C++. 2+ years experience. Hybrid.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.75}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.93}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.91}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.89}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:cobalt:kep12",
+      "company": "Cobalt Telemetry",
+      "title": "Software Engineer, Observability",
+      "location": "New York, NY",
+      "description": "Build high-cardinality metrics storage and query engines in Go. 3+ years experience. Hybrid schedule.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "sponsors_visa", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.76}},
+        "sponsorship": {"reading": "answered", "value": "sponsors_visa", "jev": {"probability": 0.92}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.93}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.91}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "sponsors_visa", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:northwind:kep13",
+      "company": "Northwind Systems",
+      "title": "Software Engineer, New Grad",
+      "location": "Seattle, WA",
+      "description": "Join our core backend engineering group building reliable APIs in Go. Open to recent graduates.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "onsite", "seniority": "intern_or_new_grad"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.78}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "onsite", "jev": {"probability": 0.92}},
+        "seniority": {"reading": "answered", "value": "intern_or_new_grad", "jev": {"probability": 0.94}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "onsite", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "intern_or_new_grad", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:bluepine:kep14",
+      "company": "Bluepine Labs",
+      "title": "Senior Backend Engineer",
+      "location": "San Francisco, CA",
+      "description": "Own API reliability and storage indexing in Go and PostgreSQL. 5+ years of backend engineering experience.",
+      "would_apply": "maybe",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "partial_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "senior"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "adjacent", "jev": {"probability": 0.74}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.90}},
+        "seniority": {"reading": "answered", "value": "senior", "jev": {"probability": 0.93}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "lappi": {"score": 0.87}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "senior", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:cedarridge:kep15",
+      "company": "Cedar Ridge Software",
+      "title": "Software Engineer, Internal Platform",
+      "location": "Chicago, IL",
+      "description": "Build deployment automation and observability tooling in Go. 2+ years experience. Hybrid.",
+      "would_apply": "yes",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "jev": {"probability": 0.93}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.92}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.91}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:harborlight:kep16",
+      "company": "Harborlight Cloud",
+      "title": "Product Operations Analyst",
+      "location": "Austin, TX",
+      "description": "Coordinate quarterly operational metrics and workflow dashboards. Low-confidence model mismatch must not drop.",
+      "would_apply": "no",
+      "expected_cell": "kept",
+      "triage_labels": {"role_fit": "mismatch_domain", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "jev": {"probability": 0.70}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.90}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.88}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "lappi": {"score": 0.84}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.87}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:oakridge:kep17",
+      "company": "Oakridge Robotics",
+      "title": "Technical Solutions Specialist",
+      "location": "Boston, MA",
+      "description": "Bridge customer onboarding and prototype scripting. Model abstains on role_fit so Rule 7 keeps as Unsure.",
+      "would_apply": "no",
+      "expected_cell": "kept",
+      "expected_status": "unsure",
+      "triage_labels": {"role_fit": "adjacent", "sponsorship": "not_stated", "work_mode": "onsite", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "abstained", "detail": "low_margin"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.93}},
+        "work_mode": {"reading": "answered", "value": "onsite", "jev": {"probability": 0.91}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.89}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "adjacent", "lappi": {"score": 0.85}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "onsite", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:meadowlark:mrf01",
+      "company": "Meadowlark Data",
+      "title": "Corporate Paralegal",
+      "location": "New York, NY",
+      "description": "Draft commercial agreements, manage corporate filings, and coordinate outside legal counsel.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:role_fit",
+      "triage_labels": {"role_fit": "mismatch_domain", "sponsorship": "not_stated", "work_mode": "onsite", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "jev": {"probability": 0.97}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "onsite", "jev": {"probability": 0.94}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.90}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "lappi": {"score": 0.95}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "onsite", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:silverpine:mrf02",
+      "company": "Silverpine Networks",
+      "title": "Senior Brand Designer",
+      "location": "San Francisco, CA",
+      "description": "Lead visual identity campaigns, typography systems, and marketing collateral across web and print.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:role_fit",
+      "triage_labels": {"role_fit": "mismatch_domain", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "senior"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "jev": {"probability": 0.96}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.91}},
+        "seniority": {"reading": "answered", "value": "senior", "jev": {"probability": 0.92}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "lappi": {"score": 0.94}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "senior", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:ironwood:mrf03",
+      "company": "Ironwood Analytics",
+      "title": "Clinical Trial Coordinator",
+      "location": "Boston, MA",
+      "description": "Coordinate hospital study protocols, patient enrollment logs, and regulatory documentation.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:role_fit",
+      "triage_labels": {"role_fit": "mismatch_domain", "sponsorship": "not_stated", "work_mode": "onsite", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "jev": {"probability": 0.98}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "onsite", "jev": {"probability": 0.94}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.89}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "lappi": {"score": 0.96}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "onsite", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:granite:mrf04",
+      "company": "Granite Compute",
+      "title": "Supply Chain Planner",
+      "location": "Chicago, IL",
+      "description": "Forecast component inventory, vendor lead times, and warehouse fulfillment schedules.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:role_fit",
+      "triage_labels": {"role_fit": "mismatch_domain", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "jev": {"probability": 0.95}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.91}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.90}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "mismatch_domain", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:redwood:mrf05",
+      "company": "Redwood Cloud",
+      "title": "Distinguished Architect, Storage",
+      "location": "Seattle, WA",
+      "description": "Define 5-year storage roadmap across divisions. Requires 12+ years leading large systems organizations.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:role_fit",
+      "triage_labels": {"role_fit": "mismatch_seniority", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "staff_plus"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "mismatch_seniority", "jev": {"probability": 0.92}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.91}},
+        "seniority": {"reading": "answered", "value": "staff_plus", "jev": {"probability": 0.95}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "mismatch_seniority", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "staff_plus", "lappi": {"score": 0.94}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:summit:msn01",
+      "company": "Summit Compute",
+      "title": "Engineering Manager, Core Platform",
+      "location": "San Francisco, CA",
+      "description": "Manage a team of 10 backend engineers, own hiring plans, and run quarterly performance reviews.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:seniority",
+      "triage_labels": {"role_fit": "partial_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "manager"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.88}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.92}},
+        "seniority": {"reading": "answered", "value": "manager", "jev": {"probability": 0.96}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "lappi": {"score": 0.87}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "manager", "lappi": {"score": 0.95}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:cobalt:msn02",
+      "company": "Cobalt Telemetry",
+      "title": "Head of Infrastructure Engineering",
+      "location": "New York, NY",
+      "description": "Lead three infrastructure teams, set headcount budgets, and report to the VP of Engineering.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:seniority",
+      "triage_labels": {"role_fit": "partial_fit", "sponsorship": "not_stated", "work_mode": "onsite", "seniority": "manager"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.86}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "onsite", "jev": {"probability": 0.93}},
+        "seniority": {"reading": "answered", "value": "manager", "jev": {"probability": 0.97}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "lappi": {"score": 0.85}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "onsite", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "manager", "lappi": {"score": 0.96}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:northwind:msn03",
+      "company": "Northwind Systems",
+      "title": "Lead Distributed Systems Architect",
+      "location": "Seattle, WA",
+      "description": "Drive cross-org architecture for global replication. Requires 9+ years of systems engineering leadership.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:seniority",
+      "triage_labels": {"role_fit": "partial_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "staff_plus"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.84}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.91}},
+        "seniority": {"reading": "answered", "value": "staff_plus", "jev": {"probability": 0.93}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "lappi": {"score": 0.83}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "staff_plus", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:bluepine:msn04",
+      "company": "Bluepine Labs",
+      "title": "Engineering Manager, ML Platform",
+      "location": "Austin, TX",
+      "description": "Coach and grow a 12-person ML infrastructure group, partnering with product leaders on roadmap execution.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:seniority",
+      "triage_labels": {"role_fit": "partial_fit", "sponsorship": "not_stated", "work_mode": "hybrid", "seniority": "manager"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.85}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.92}},
+        "seniority": {"reading": "answered", "value": "manager", "jev": {"probability": 0.96}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "lappi": {"score": 0.84}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "manager", "lappi": {"score": 0.95}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:cedarridge:msn05",
+      "company": "Cedar Ridge Software",
+      "title": "Fellow, Database Internals",
+      "location": "Remote (US)",
+      "remote": true,
+      "description": "Own long-term query optimizer research and mentor senior engineers. Requires 10+ years in database internals.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:seniority",
+      "triage_labels": {"role_fit": "partial_fit", "sponsorship": "not_stated", "work_mode": "remote", "seniority": "staff_plus"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "jev": {"probability": 0.87}},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "jev": {"probability": 0.94}},
+        "work_mode": {"reading": "answered", "value": "remote", "jev": {"probability": 0.95}},
+        "seniority": {"reading": "answered", "value": "staff_plus", "jev": {"probability": 0.94}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "partial_fit", "lappi": {"score": 0.86}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "not_stated", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "remote", "lappi": {"score": 0.94}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "staff_plus", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:harborlight:msp01",
+      "company": "Harborlight Cloud",
+      "title": "Backend Software Engineer, GovCloud",
+      "location": "Reston, VA",
+      "description": "Build regulated cloud APIs in Go. 2+ years experience. This role does not sponsor work authorization.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:sponsorship",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "no_sponsorship", "work_mode": "onsite", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "jev": {"probability": 0.91}},
+        "sponsorship": {"reading": "answered", "value": "no_sponsorship", "jev": {"probability": 0.96}},
+        "work_mode": {"reading": "answered", "value": "onsite", "jev": {"probability": 0.93}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.90}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "no_sponsorship", "lappi": {"score": 0.95}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "onsite", "lappi": {"score": 0.92}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:oakridge:msp02",
+      "company": "Oakridge Robotics",
+      "title": "Flight Software Engineer",
+      "location": "Huntsville, AL",
+      "description": "Develop real-time telemetry services in C++ and Go. Requires US person status under export controls.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:sponsorship",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "citizenship_or_clearance_required", "work_mode": "onsite", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "jev": {"probability": 0.90}},
+        "sponsorship": {"reading": "answered", "value": "citizenship_or_clearance_required", "jev": {"probability": 0.97}},
+        "work_mode": {"reading": "answered", "value": "onsite", "jev": {"probability": 0.94}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.90}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "citizenship_or_clearance_required", "lappi": {"score": 0.96}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "onsite", "lappi": {"score": 0.93}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:meadowlark:msp03",
+      "company": "Meadowlark Data",
+      "title": "Systems Engineer, Public Sector",
+      "location": "Washington, DC",
+      "description": "Operate compliant data platforms in Go. 3+ years experience. Sponsorship is unavailable for this position.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:sponsorship",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "no_sponsorship", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "jev": {"probability": 0.92}},
+        "sponsorship": {"reading": "answered", "value": "no_sponsorship", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.91}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.90}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "no_sponsorship", "lappi": {"score": 0.94}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:silverpine:msp04",
+      "company": "Silverpine Networks",
+      "title": "Network Security Software Engineer",
+      "location": "San Diego, CA",
+      "description": "Build packet inspection services in Go and Rust. 3+ years experience. Security clearance eligibility is required.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:sponsorship",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "citizenship_or_clearance_required", "work_mode": "onsite", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "jev": {"probability": 0.91}},
+        "sponsorship": {"reading": "answered", "value": "citizenship_or_clearance_required", "jev": {"probability": 0.96}},
+        "work_mode": {"reading": "answered", "value": "onsite", "jev": {"probability": 0.92}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.91}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "citizenship_or_clearance_required", "lappi": {"score": 0.95}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "onsite", "lappi": {"score": 0.91}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"}
+      }
+    },
+    {
+      "key": "gh:ironwood:msp05",
+      "company": "Ironwood Analytics",
+      "title": "Platform Engineer, Federal Cloud",
+      "location": "Denver, CO",
+      "description": "Maintain federal cloud deployments in Go and Terraform. 2+ years experience. Unable to sponsor immigration petitions.",
+      "would_apply": "no",
+      "expected_cell": "dropped:model:sponsorship",
+      "triage_labels": {"role_fit": "strong_fit", "sponsorship": "no_sponsorship", "work_mode": "hybrid", "seniority": "mid"},
+      "primary": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "jev": {"probability": 0.90}},
+        "sponsorship": {"reading": "answered", "value": "no_sponsorship", "jev": {"probability": 0.95}},
+        "work_mode": {"reading": "answered", "value": "hybrid", "jev": {"probability": 0.91}},
+        "seniority": {"reading": "answered", "value": "mid", "jev": {"probability": 0.89}}
+      },
+      "shadow": {
+        "role_fit": {"reading": "answered", "value": "strong_fit", "lappi": {"score": 0.89}, "detail": "backend=local-lappi-v2"},
+        "sponsorship": {"reading": "answered", "value": "no_sponsorship", "lappi": {"score": 0.94}, "detail": "backend=local-lappi-v2"},
+        "work_mode": {"reading": "answered", "value": "hybrid", "lappi": {"score": 0.90}, "detail": "backend=local-lappi-v2"},
+        "seniority": {"reading": "answered", "value": "mid", "lappi": {"score": 0.88}, "detail": "backend=local-lappi-v2"}
+      }
+    }
+  ]
+}

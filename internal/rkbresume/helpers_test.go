@@ -9,7 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -331,7 +331,7 @@ func (r *fakeRKB) Run(ctx context.Context, c Command, timeout time.Duration) (Ou
 			for id := range spec.lines {
 				ids = append(ids, id)
 			}
-			sort.Strings(ids)
+			slices.Sort(ids)
 			for _, id := range ids {
 				bl = append(bl, map[string]any{"id": id, "text": ownerName + " " + ownerContact, "lines": spec.lines[id], "last_line_fill": 0.5})
 			}

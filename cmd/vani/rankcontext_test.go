@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/digest"
+	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -516,6 +518,220 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 	})
 }
 
+// TestAdvanceOrderWithoutSemanticScores verifies that w.advanceOrder() enables
+// RankContext score ordering even when semantic matching is off, or when
+// semantic matching is on but the score cache is empty or unreadable.
+func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
+	fixedNow(t)
+
+	t.Run("semantic_off_applies_fitted_weights_calibration_marks_and_employer_rules", func(t *testing.T) {
+		cfg := config.Default()
+		if cfg.SemanticOn() {
+			t.Fatal("config.Default() unexpectedly has SemanticOn() == true")
+		}
+		state := t.TempDir()
+
+		// 1. Fitted weights flip order without semantic scores.
+		covHeavy := semRec("gh:a:cov", "Engineer", infraDesc)
+		covHeavy.Status = posting.Scored
+		covHeavy.Posting.Company = "AlphaCo"
+		covHeavy.Annotations = map[string]string{
+			ledger.AnnCoverage:        "85",
+			ledger.AnnRank:            "85",
+			"triage.role_fit":         "adjacent",
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+		fitHeavy := semRec("gh:a:fit", "Engineer", infraDesc+" Fit.")
+		fitHeavy.Status = posting.Scored
+		fitHeavy.Posting.Company = "BetaCo"
+		fitHeavy.Annotations = map[string]string{
+			ledger.AnnCoverage:        "20",
+			ledger.AnnRank:            "20",
+			"triage.role_fit":         "strong_fit",
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+		recs := []ledger.Record{fitHeavy, covHeavy}
+
+		shares := &rankfit.Shares{
+			Fit: 0.05, Coverage: 0.70, Semantic: 0.05, Keyword: 0.05, Title: 0.05, Employer: 0.05, KBMatch: 0.05,
+		}
+		cfg.RankWeightsFile = writeValidRankWeightsFile(t, t.TempDir(), "weights.json", shares, nil)
+		cfg.AgeNeutralCompanies = []string{"NeutralCo"}
+
+		var warn bytes.Buffer
+		w := newWired(cfg, state, &warn)
+		opt := w.advanceOrder()
+		if opt == nil {
+			t.Fatal("w.advanceOrder() returned nil with semantic off")
+		}
+		set := settingsOf([]orderOption{opt})
+		if !set.scoreOrder {
+			t.Error("expected scoreOrder == true with semantic off")
+		}
+		if set.semantic != nil {
+			t.Error("expected semantic == nil with semantic off")
+		}
+		if !set.ageNeutral["neutralco"] {
+			t.Errorf("expected ageNeutral to include neutralco, got %v", set.ageNeutral)
+		}
+		if warn.Len() != 0 {
+			t.Errorf("expected no warning with semantic off, got %q", warn.String())
+		}
+
+		todo := slices.Clone(recs)
+		scores := orderAdvance(todo, recs, nil, opt)
+		if got := keysOf(todo); !slices.Equal(got, []string{"gh:a:cov", "gh:a:fit"}) {
+			t.Errorf("semantic off fitted weights orderAdvance = %v, want cov first", got)
+		}
+		if len(scores) != 2 || !(scores["gh:a:cov"] > scores["gh:a:fit"]) {
+			t.Errorf("expected cov score > fit score, got %v", scores)
+		}
+
+		// 2. Company marks lift live postings at a liked company without semantic scores.
+		unmarked := semRec("gh:u:1", "Engineer", infraDesc)
+		unmarked.Posting.Company = "UnmarkedCo"
+		liked := semRec("gh:l:1", "Engineer", infraDesc+" Liked.")
+		liked.Posting.Company = "LikedCo"
+
+		all := []ledger.Record{unmarked, liked}
+		var savedKeys []posting.Key
+		for i := 2; i <= 6; i++ {
+			h := semRec("gh:l:hist"+string(rune('0'+i)), "Prior Role", "Prior description.")
+			h.Status = posting.Dead
+			h.Posting.Company = "LikedCo"
+			all = append(all, h)
+			savedKeys = append(savedKeys, h.Key)
+		}
+		seedSavedCompanyMarks(t, state, savedKeys...)
+
+		warn.Reset()
+		todoMarks := []ledger.Record{unmarked, liked}
+		orderAdvance(todoMarks, all, nil, w.advanceOrder())
+		if got := keysOf(todoMarks); !slices.Equal(got, []string{"gh:l:1", "gh:u:1"}) {
+			t.Errorf("semantic off company marks orderAdvance = %v, want liked first", got)
+		}
+		if warn.Len() != 0 {
+			t.Errorf("expected no warning with semantic off and marks, got %q", warn.String())
+		}
+	})
+
+	t.Run("semantic_on_empty_cache_warns_once_and_still_orders_with_rank_context", func(t *testing.T) {
+		cfgPath, state := semanticSetup(t)
+		cfg := loadCfg(t, cfgPath)
+		shares := &rankfit.Shares{
+			Fit: 0.05, Coverage: 0.70, Semantic: 0.05, Keyword: 0.05, Title: 0.05, Employer: 0.05, KBMatch: 0.05,
+		}
+		cfg.RankWeightsFile = writeValidRankWeightsFile(t, t.TempDir(), "weights.json", shares, nil)
+
+		covHeavy := semRec("gh:a:cov", "Engineer", infraDesc)
+		covHeavy.Status = posting.Scored
+		covHeavy.Annotations = map[string]string{
+			ledger.AnnCoverage:        "85",
+			"triage.role_fit":         "adjacent",
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+		fitHeavy := semRec("gh:a:fit", "Engineer", infraDesc+" Fit.")
+		fitHeavy.Status = posting.Scored
+		fitHeavy.Annotations = map[string]string{
+			ledger.AnnCoverage:        "20",
+			"triage.role_fit":         "strong_fit",
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+		recs := []ledger.Record{fitHeavy, covHeavy}
+
+		var warn bytes.Buffer
+		w := newWired(cfg, state, &warn)
+		opt := w.advanceOrder()
+		set := settingsOf([]orderOption{opt})
+		if !set.scoreOrder || set.semantic != nil {
+			t.Fatalf("empty cache settings: scoreOrder=%v semantic!=nil=%v", set.scoreOrder, set.semantic != nil)
+		}
+		warnMsg := warn.String()
+		if !strings.Contains(warnMsg, "advance order:") || !strings.Contains(warnMsg, "no scores yet") {
+			t.Errorf("expected bounded empty-cache warning, got %q", warnMsg)
+		}
+		if lines := strings.Count(strings.TrimSpace(warnMsg), "\n"); lines != 0 {
+			t.Errorf("expected one warning line, got %q", warnMsg)
+		}
+
+		todo := slices.Clone(recs)
+		orderAdvance(todo, recs, nil, opt)
+		if got := keysOf(todo); !slices.Equal(got, []string{"gh:a:cov", "gh:a:fit"}) {
+			t.Errorf("empty cache orderAdvance = %v, want cov first", got)
+		}
+	})
+
+	t.Run("semantic_on_corrupt_cache_warns_once_and_still_orders_with_rank_context", func(t *testing.T) {
+		cfgPath, state := semanticSetup(t)
+		cfg := loadCfg(t, cfgPath)
+		if err := os.MkdirAll(semanticDir(state), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(semanticDir(state), "semantic-scores.json"), []byte("{not valid json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		unmarked := semRec("gh:u:1", "Engineer", infraDesc)
+		unmarked.Posting.Company = "UnmarkedCo"
+		liked := semRec("gh:l:1", "Engineer", infraDesc+" Liked.")
+		liked.Posting.Company = "LikedCo"
+		all := []ledger.Record{unmarked, liked}
+		var savedKeys []posting.Key
+		for i := 2; i <= 6; i++ {
+			h := semRec("gh:l:hist"+string(rune('0'+i)), "Prior Role", "Prior description.")
+			h.Status = posting.Dead
+			h.Posting.Company = "LikedCo"
+			all = append(all, h)
+			savedKeys = append(savedKeys, h.Key)
+		}
+		seedSavedCompanyMarks(t, state, savedKeys...)
+
+		var warn bytes.Buffer
+		w := newWired(cfg, state, &warn)
+		opt := w.advanceOrder()
+		set := settingsOf([]orderOption{opt})
+		if !set.scoreOrder || set.semantic != nil {
+			t.Fatalf("corrupt cache settings: scoreOrder=%v semantic!=nil=%v", set.scoreOrder, set.semantic != nil)
+		}
+		warnMsg := warn.String()
+		if !strings.Contains(warnMsg, "advance order:") || !strings.Contains(warnMsg, "score cache could not be read") {
+			t.Errorf("expected bounded corrupt-cache warning, got %q", warnMsg)
+		}
+		if lines := strings.Count(strings.TrimSpace(warnMsg), "\n"); lines != 0 {
+			t.Errorf("expected one warning line, got %q", warnMsg)
+		}
+
+		todo := []ledger.Record{unmarked, liked}
+		orderAdvance(todo, all, nil, opt)
+		if got := keysOf(todo); !slices.Equal(got, []string{"gh:l:1", "gh:u:1"}) {
+			t.Errorf("corrupt cache orderAdvance = %v, want liked first", got)
+		}
+	})
+
+	t.Run("withRankContext_without_semantic_preserves_explicit_withSemantic", func(t *testing.T) {
+		explicit := func(ledger.Record) (float64, bool) { return 0.75, true }
+		rc := jobinsight.NewRankContext(nil, nil, now())
+		set := settingsOf([]orderOption{withSemantic(explicit), withRankContext(rc)})
+		if !set.scoreOrder {
+			t.Error("expected scoreOrder == true")
+		}
+		if set.semantic == nil {
+			t.Fatal("withRankContext with nil Semantic cleared explicit withSemantic")
+		}
+		if v, ok := set.semantic(ledger.Record{}); !ok || v != 0.75 {
+			t.Errorf("explicit semantic returned (%v, %v), want (0.75, true)", v, ok)
+		}
+	})
+}
+
 // TestNoProductionCallersInvokeBareJobinsightScore enforces Requirement 6:
 // no non-test .go file in cmd/ or internal/ may call bare jobinsight.Score.
 func TestNoProductionCallersInvokeBareJobinsightScore(t *testing.T) {
@@ -568,4 +784,237 @@ func TestNoProductionCallersInvokeBareJobinsightScore(t *testing.T) {
 		t.Fatalf("production code must not call bare jobinsight.Score (use RankContext.ScoreOf/OrderOf or ScoreWith):\n%s",
 			strings.Join(violations, "\n"))
 	}
+}
+
+func keywordFactor(factors []jobinsight.Factor) (jobinsight.Factor, bool) {
+	for _, f := range factors {
+		if f.Name == "keyword" {
+			return f, true
+		}
+	}
+	return jobinsight.Factor{}, false
+}
+
+// TestDigestMatchesJobsInsightWithTargetSummary enforces cross-surface parity
+// between digest.RenderShown and newInsightFor (vani jobs) when TargetSummary
+// is configured, including per-company boilerplate stripping, hydrated dropped
+// Explore picks, feedback.ScoresOf impression logging, rankfit.ItemFromScores
+// reading measured keyword values, and blank target_summary fallback.
+func TestDigestMatchesJobsInsightWithTargetSummary(t *testing.T) {
+	fixedNow(t)
+
+	cfg := config.Default()
+	cfg.TargetSummary = "Staff Go and Kubernetes engineer building LLM inference systems."
+	state := t.TempDir()
+
+	baseAnn := func(cov, fit string) map[string]string {
+		return map[string]string{
+			ledger.AnnRank:            cov,
+			ledger.AnnCoverage:        cov,
+			"triage.role_fit":         fit,
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.p":       "0.90",
+			"triage.role_fit.backend": "d1-ultra",
+		}
+	}
+
+	var recs []ledger.Record
+	// Boilerplate-heavy company (>= BoilerplateMin postings all containing "Kubernetes").
+	for i := range jobinsight.BoilerplateMin {
+		k := posting.Key("gh:blurb:" + string(rune('a'+i)))
+		r := semRec(string(k), "Backend Engineer", "About BlurbCo: we run Kubernetes at scale.")
+		r.Posting.Company = "BlurbCo"
+		r.Status = posting.Digested
+		r.Annotations = baseAnn("60", "partial_fit")
+		if i == 0 {
+			r.Status = posting.Explained
+			r.Posting.Title = "Staff Go Engineer"
+			r.Posting.Description = "About BlurbCo: we run Kubernetes at scale. Build LLM inference services in Go."
+			r.Annotations = baseAnn("70", "strong_fit")
+		} else if i == 1 {
+			r.Status = posting.Explained
+			r.Annotations = baseAnn("70", "strong_fit")
+		}
+		recs = append(recs, r)
+	}
+
+	// Small company postings: one with target terms, one without.
+	rMatch := semRec("gh:small:match", "Go Inference Engineer", "Own LLM inference and Kubernetes infrastructure.")
+	rMatch.Posting.Company = "SmallCo"
+	rMatch.Status = posting.Explained
+	rMatch.Annotations = baseAnn("65", "strong_fit")
+
+	rPlain := semRec("gh:small:plain", "Backend Engineer", "Build billing dashboards and internal tools.")
+	rPlain.Posting.Company = "SmallCo"
+	rPlain.Status = posting.Explained
+	rPlain.Annotations = baseAnn("65", "strong_fit")
+
+	// Saved closed role (already hydrated by withMarkedText in publishDigest).
+	rSaved := semRec("gh:small:saved", "Staff Go Engineer", "Build inference tooling.")
+	rSaved.Posting.Company = "SmallCo"
+	rSaved.Status = posting.Digested
+	rSaved.Annotations = baseAnn("75", "strong_fit")
+
+	// Dropped Explore pick with BodyEvicted == true; hydrated via opts.Hydrate.
+	rDropped := semRec("gh:blurb:dropped", "LLM Engineer", "")
+	rDropped.Posting.Company = "BlurbCo"
+	rDropped.Status = posting.Dropped
+	rDropped.BodyEvicted = true
+	rDropped.Annotations = baseAnn("55", "partial_fit")
+
+	rDroppedFull := rDropped
+	rDroppedFull.BodyEvicted = false
+	rDroppedFull.Posting.Description = "About BlurbCo: we run Kubernetes at scale. Own inference pipelines."
+
+	recs = append(recs, rMatch, rPlain, rSaved, rDropped)
+
+	mk := map[posting.Key]marks.Mark{rSaved.Key: marks.Saved}
+	markEntries := map[posting.Key]marks.Entry{rSaved.Key: {Mark: marks.Saved}}
+
+	in, err := newInsightFor(cfg, nil, state, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: recs}, markEntries)
+	if err != nil {
+		t.Fatalf("newInsightFor: %v", err)
+	}
+
+	digOpts, digWarn := digestOptions(cfg, state)
+	if digWarn != "" {
+		t.Fatalf("digestOptions warning: %s", digWarn)
+	}
+	if err := attachDigestTarget(&digOpts, cfg.TargetSummary, recs, mk); err != nil {
+		t.Fatalf("attachDigestTarget: %v", err)
+	}
+	if !digOpts.Target || digOpts.Hits == nil {
+		t.Fatalf("expected Target=true and non-nil Hits, got Target=%v Hits=%v", digOpts.Target, digOpts.Hits != nil)
+	}
+	digOpts.ExploreDropped = 1
+	digOpts.Hydrate = func(r ledger.Record) (ledger.Record, bool) {
+		if r.Key == rDropped.Key {
+			return rDroppedFull, true
+		}
+		return r, false
+	}
+
+	_, _, shown := digest.RenderShown(recs, mk, now(), digest.Counts{}, digOpts)
+	if len(shown) == 0 {
+		t.Fatal("expected non-empty shown slice")
+	}
+
+	byKey := map[posting.Key]ledger.Record{}
+	for _, r := range recs {
+		byKey[r.Key] = r
+	}
+	byKey[rDropped.Key] = rDroppedFull
+
+	sawExplore := false
+	for _, s := range shown {
+		if s.NotScored {
+			t.Fatalf("%s unexpectedly NotScored", s.Key)
+		}
+		if s.Section == digest.SectionExplore {
+			sawExplore = true
+		}
+		rec := byKey[s.Key]
+		wantJobs := in.rc.ScoreOf(rec)
+		if s.Result.Score != wantJobs.Score || s.Result.Relevance != wantJobs.Relevance || s.Result.RelevanceKnown != wantJobs.RelevanceKnown {
+			t.Errorf("%s (%s): digest=(score=%v rel=%v relKnown=%v) != jobs=(score=%v rel=%v relKnown=%v)",
+				s.Key, s.Section, s.Result.Score, s.Result.Relevance, s.Result.RelevanceKnown,
+				wantJobs.Score, wantJobs.Relevance, wantJobs.RelevanceKnown)
+		}
+		gotKW, okDig := keywordFactor(s.Result.Factors)
+		wantKW, okJobs := keywordFactor(wantJobs.Factors)
+		if !okDig || !okJobs || !gotKW.Known || gotKW.Value != wantKW.Value || gotKW.Conf != wantKW.Conf {
+			t.Errorf("%s: keyword factor digest=%+v (ok=%v) != jobs=%+v (ok=%v)", s.Key, gotKW, okDig, wantKW, okJobs)
+		}
+
+		// feedback.ScoresOf must record "keyword" and "keyword_conf".
+		sc := feedback.ScoresOf(s.Result)
+		kwVal, hasKW := sc.Factors["keyword"]
+		kwConf, hasConf := sc.Factors["keyword"+feedback.ConfSuffix]
+		if !hasKW || !hasConf {
+			t.Errorf("%s: feedback.ScoresOf missing keyword factors: %+v", s.Key, sc.Factors)
+		}
+		if kwVal != gotKW.Value || kwConf != gotKW.Conf {
+			t.Errorf("%s: feedback.ScoresOf keyword=(%v,%v), want (%v,%v)", s.Key, kwVal, kwConf, gotKW.Value, gotKW.Conf)
+		}
+
+		// rankfit.ItemFromScores must read measured "keyword" instead of unknown prior.
+		item, err := rankfit.ItemFromScores(string(s.Key), sc, jobinsight.DefaultWeights(), rankfit.Target{})
+		if err != nil {
+			t.Fatalf("%s: ItemFromScores: %v", s.Key, err)
+		}
+		if !item.Known[rankfit.PartKeyword] || item.Value[rankfit.PartKeyword] != kwVal {
+			t.Errorf("%s: ItemFromScores keyword known=%v val=%v, want true/%v",
+				s.Key, item.Known[rankfit.PartKeyword], item.Value[rankfit.PartKeyword], kwVal)
+		}
+	}
+	if !sawExplore {
+		t.Fatal("expected hydrated dropped Explore pick in shown")
+	}
+
+	// Blank target_summary keeps keyword unknown at prior with no warnings or errors.
+	t.Run("blank_target_summary", func(t *testing.T) {
+		blankOpts, blankWarn := digestOptions(config.Default(), state)
+		if blankWarn != "" {
+			t.Fatalf("unexpected warning: %s", blankWarn)
+		}
+		if err := attachDigestTarget(&blankOpts, "   ", recs, mk); err != nil {
+			t.Fatalf("attachDigestTarget blank: %v", err)
+		}
+		if blankOpts.Target || blankOpts.Hits != nil {
+			t.Fatalf("blank summary should keep Target=false, Hits=nil; got Target=%v Hits=%v", blankOpts.Target, blankOpts.Hits != nil)
+		}
+		_, _, blankShown := digest.RenderShown(recs, mk, now(), digest.Counts{}, blankOpts)
+		for _, s := range blankShown {
+			sc := feedback.ScoresOf(s.Result)
+			if _, hasKW := sc.Factors["keyword"]; hasKW {
+				t.Errorf("%s: blank summary should omit keyword factor, got %+v", s.Key, sc.Factors)
+			}
+			item, err := rankfit.ItemFromScores(string(s.Key), sc, jobinsight.DefaultWeights(), rankfit.Target{})
+			if err != nil {
+				t.Fatalf("%s: ItemFromScores: %v", s.Key, err)
+			}
+			if item.Known[rankfit.PartKeyword] {
+				t.Errorf("%s: blank summary should leave keyword unknown in rankfit", s.Key)
+			}
+		}
+	})
+
+	// End-to-end publishDigest persists digest impressions with "keyword" and "keyword_conf".
+	t.Run("publishDigest_persists_keyword_impressions", func(t *testing.T) {
+		pubState := t.TempDir()
+		l := &memLedger{recs: map[posting.Key]*ledger.Record{}}
+		for _, r := range []ledger.Record{rMatch, rPlain} {
+			cp := r
+			l.recs[r.Key] = &cp
+		}
+		e := &env{stateDir: pubState, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+		opts, warn := digestOptions(cfg, pubState)
+		if warn != "" {
+			t.Fatalf("digestOptions warning: %s", warn)
+		}
+		pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, now(), time.UTC, opts, cfg.TargetSummary)
+		if err != nil || pub.impressionsError != "" {
+			t.Fatalf("publishDigest: err=%v impressionsError=%q", err, pub.impressionsError)
+		}
+		rd, err := feedback.ReadImpressions(pubState)
+		if err != nil {
+			t.Fatalf("ReadImpressions: %v", err)
+		}
+		if len(rd.Rows) != 2 {
+			t.Fatalf("got %d impressions, want 2", len(rd.Rows))
+		}
+		for _, imp := range rd.Rows {
+			if _, ok := imp.Scores.Factors["keyword"]; !ok {
+				t.Errorf("%s: persisted impression missing keyword factor: %+v", imp.Key, imp.Scores.Factors)
+			}
+			if _, ok := imp.Scores.Factors["keyword"+feedback.ConfSuffix]; !ok {
+				t.Errorf("%s: persisted impression missing keyword_conf factor: %+v", imp.Key, imp.Scores.Factors)
+			}
+		}
+		// rMatch should be position 1 (higher keyword score) and rPlain position 2.
+		if rd.Rows[0].Key != rMatch.Key || rd.Rows[1].Key != rPlain.Key {
+			t.Errorf("persisted impression order = [%s, %s], want [%s, %s]",
+				rd.Rows[0].Key, rd.Rows[1].Key, rMatch.Key, rPlain.Key)
+		}
+	})
 }

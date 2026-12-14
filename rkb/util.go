@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -510,7 +510,7 @@ func sortedKeys[V any](m map[string]V) []string {
 	for k := range m {
 		ks = append(ks, k)
 	}
-	sort.Strings(ks)
+	slices.Sort(ks)
 	return ks
 }
 
@@ -639,7 +639,7 @@ func (a *args) check(cmd string, allowed []string) error {
 			hint = fmt.Sprintf(" — did you mean --%s?", best)
 		}
 		sorted := append([]string(nil), allowed...)
-		sort.Strings(sorted)
+		slices.Sort(sorted)
 		return fmt.Errorf("%s: unknown flag --%s%s (accepted: --%s)", cmd, f, hint, strings.Join(sorted, " --"))
 	}
 	return nil

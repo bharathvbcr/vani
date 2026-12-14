@@ -284,11 +284,13 @@ export interface JobDriver {
 
 /**
  * Poll failures that say "not now" rather than "no": the Mac app did not answer this call
- * (background.native turns an unreachable host into a coded reply, it does not throw). The job may be
- * running fine, so the wait goes on, slower each time, inside the overall bound. "agent" (the agent
- * is not running) and "no_such_job" are not here: they will not get better by asking again.
+ * (background.native turns an unreachable host into a coded reply, it does not throw), or its jobs
+ * lane refused the poll unrun ("busy": it waited past NativeLanes.defaultMaxWaits[.jobs], 4 s, behind
+ * a cold agent hop). The job may be running fine, so the wait goes on, slower each time, inside the
+ * overall bound. "agent" (the agent is not running) and "no_such_job" are not here: they will not get
+ * better by asking again.
  */
-const TRANSIENT_POLL: ReadonlySet<string> = new Set(["unreachable", "timeout"]);
+const TRANSIENT_POLL: ReadonlySet<string> = new Set(["unreachable", "timeout", "busy"]);
 /** The longest gap the backoff between transient poll failures grows to. */
 export const MAX_BACKOFF_MS = 16_000;
 

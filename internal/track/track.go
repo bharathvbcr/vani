@@ -10,6 +10,7 @@ package track
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -173,7 +173,7 @@ func List(dir string) ([]Entry, error) {
 		e.Decider, e.Err = Load(dir, id)
 		out = append(out, e)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b Entry) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil
 }
 
@@ -563,7 +563,7 @@ func Check(d Decider, w Words, bank Bank) []string {
 			}
 		}
 	}
-	sort.Strings(probs)
+	slices.Sort(probs)
 	return probs
 }
 

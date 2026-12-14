@@ -1,7 +1,8 @@
 package track
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -515,7 +516,7 @@ func (c *compiled) spans(s string, f *folded) []span {
 			out = append(out, span{a, b})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].a < out[j].a })
+	slices.SortFunc(out, func(a, b span) int { return cmp.Compare(a.a, b.a) })
 	merged := out[:0]
 	for _, sp := range out {
 		if k := len(merged) - 1; k >= 0 && sp.a < merged[k].b {

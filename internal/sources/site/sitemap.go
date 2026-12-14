@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 const maxSitemapIndexChildren = 1000
@@ -38,6 +39,7 @@ type queuedSitemap struct {
 func readSitemaps(
 	ctx context.Context,
 	d egress.Doer,
+	pacer *srcutil.Pacer,
 	domain string,
 	timeout time.Duration,
 	maxSitemaps int,
@@ -94,6 +96,7 @@ func readSitemaps(
 		resp, err := fetchSameHost(
 			ctx,
 			d,
+			pacer,
 			item.url,
 			domain,
 			"application/xml, text/xml;q=0.9, */*;q=0.1",
@@ -103,6 +106,9 @@ func readSitemaps(
 		if err != nil {
 			if ctx.Err() != nil {
 				return sitemapResult{}, ctx.Err()
+			}
+			if errors.Is(err, srcutil.ErrRateLimited) || errors.Is(err, srcutil.ErrPaceBudget) {
+				return sitemapResult{}, err
 			}
 			out.notes = append(out.notes, fmt.Sprintf("sitemap %s refused: %v", item.url, err))
 			continue

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -403,6 +405,116 @@ func TestProviderScrubsJarvisOnlyPIIAndFailsClosedOnError(t *testing.T) {
 	}
 }
 
+func TestProviderWireAndAutofillScrubStandaloneLetterheadNamesWithoutJarvisAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	basePath := filepath.Join(dir, "base.json")
+	bankPath := filepath.Join(dir, "bank.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":"primary","sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bankPath, []byte(`{"headers":{"primary":{"name":"Ada Q. Lovelace","location":"New York, NY"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("providerwire_fallback_scrubs_standalone_names_and_fails_closed", func(t *testing.T) {
+		url, bodies := sseMessages(t, "ok")
+		w := anthropicWired(t)
+		w.cfg.KB.BaseSelection = basePath
+		w.cfg.KB.Bank = bankPath
+		w.ownerIdent = nil
+		t.Setenv("ANTHROPIC_BASE_URL", url)
+		t.Setenv("ANTHROPIC_WORKSPACE_ID", "")
+		// Jarvis absent.
+		for _, k := range []string{"VANI_JARVIS_BINARY", "VANI_JARVIS_ROOT", "VANI_JARVIS_BANK"} {
+			t.Setenv(k, "")
+		}
+
+		p, err := w.provider(ctx)
+		if err != nil {
+			t.Fatalf("w.provider: %v", err)
+		}
+		userText := llmbackend.BeginMarker + "\nHello Ada and Lovelace in New York.\n" + llmbackend.EndMarker
+		req := llm.Request{
+			Model:     "claude-opus-5-5",
+			MaxTokens: 64,
+			Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userText}}}},
+		}
+		llmbackend.Shape(p, &req)
+		if _, err := llmbackend.Turn(ctx, p, req); err != nil {
+			t.Fatalf("Turn: %v", err)
+		}
+		if len(*bodies) != 1 {
+			t.Fatalf("got %d requests, want 1", len(*bodies))
+		}
+		body := (*bodies)[0]
+		for _, forbidden := range []string{"Ada", "Lovelace"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("fallback providerwire leaked standalone letterhead name %q: %s", forbidden, body)
+			}
+		}
+		if !strings.Contains(body, "New York") {
+			t.Errorf("fallback providerwire unexpectedly mangled non-name words: %s", body)
+		}
+
+		// Missing/unreadable bank for configured named header must fail closed.
+		wBad := anthropicWired(t)
+		wBad.cfg.KB.BaseSelection = basePath
+		wBad.cfg.KB.Bank = filepath.Join(dir, "missing-bank.json")
+		wBad.ownerIdent = nil
+		if p2, err := wBad.provider(ctx); err == nil || p2 != nil {
+			t.Fatalf("wBad.provider = (%v, %v), want fail-closed error", p2, err)
+		}
+	})
+
+	t.Run("autofill_cli_scrubs_standalone_names_and_fails_closed", func(t *testing.T) {
+		p := &afProvider{text: `{"fields":[]}`}
+		afSetup(t, "claude-code", p, func(cfg *config.Config) {
+			cfg.KB.BaseSelection = basePath
+			cfg.KB.Selections = []string{basePath}
+			cfg.KB.Bank = bankPath
+		})
+		req := `{"v":1,"provider":"claude-code","job":{"company":"Acme","title":"Engineer","description":"Banner: Ada and Lovelace in New York."},
+"fields":[{"id":"a0","label":"Years of Go","kind":"text","value":["7"],"fill":{"state":"confident","key":"years of go"}}],
+"bank":[{"key":"years of go","labels":["Years of Go"],"value":["7"]}]}`
+		autofillInput = strings.NewReader(req)
+
+		stdout, stderr := mustCode(t, 0, "autofill")
+		if r := afOut(t, stdout); r.Error != "" {
+			t.Fatalf("unexpected error: %+v", r)
+		}
+		if len(p.got) != 1 {
+			t.Fatalf("model calls = %d, want 1", len(p.got))
+		}
+		sent := p.got[0].Messages[0].Text()
+		for _, forbidden := range []string{"Ada", "Lovelace"} {
+			if strings.Contains(sent, forbidden) {
+				t.Errorf("autofill CLI prompt leaked standalone letterhead name %q: %s", forbidden, sent)
+			}
+			if strings.Contains(stderr, forbidden) {
+				t.Errorf("autofill stderr leaked %q", forbidden)
+			}
+		}
+
+		// Unreadable/missing bank for configured named header must fail closed before calling model.
+		p2 := &afProvider{text: `{"fields":[]}`}
+		afSetup(t, "claude-code", p2, func(cfg *config.Config) {
+			cfg.KB.BaseSelection = basePath
+			cfg.KB.Selections = []string{basePath}
+			cfg.KB.Bank = filepath.Join(dir, "missing-bank.json")
+		})
+		autofillInput = strings.NewReader(req)
+		stdout, _ = mustCode(t, 1, "autofill")
+		r := afOut(t, stdout)
+		if r.Code != codeConfig {
+			t.Fatalf("autofill error code = %q (%s), want %q", r.Code, r.Error, codeConfig)
+		}
+		if len(p2.got) != 0 {
+			t.Errorf("autofill called model %d times despite unreadable bank header", len(p2.got))
+		}
+	})
+}
+
 func TestProviderUnifiedOwnerIdentityAndReload(t *testing.T) {
 	ctx := context.Background()
 	url, bodies := sseMessages(t, "ok")
@@ -612,7 +724,7 @@ func TestMotivationNotesRejectsOwnerIdentityAndDraftScrubsDefenseInDepth(t *test
 	// 1. checkMotivationNotes rejects user-defined identifying terms and letterhead without echoing them.
 	for _, secret := range []string{"ZqMotiveTrack", "ZqMotiveHeader", "visa"} {
 		note := "I care about systems built at " + secret + " for reliability."
-		err := checkMotivationNotes(ctx, cfg, stateDir, note)
+		err := checkMotivationNotesOwner(ctx, cfg, stateDir, note)
 		if err == nil {
 			t.Fatalf("checkMotivationNotes accepted note containing %q", secret)
 		}
@@ -622,7 +734,7 @@ func TestMotivationNotesRejectsOwnerIdentityAndDraftScrubsDefenseInDepth(t *test
 	}
 
 	// Clean note passes.
-	if err := checkMotivationNotes(ctx, cfg, stateDir, "I care about reliable distributed systems."); err != nil {
+	if err := checkMotivationNotesOwner(ctx, cfg, stateDir, "I care about reliable distributed systems."); err != nil {
 		t.Fatalf("checkMotivationNotes rejected clean note: %v", err)
 	}
 
@@ -633,7 +745,7 @@ func TestMotivationNotesRejectsOwnerIdentityAndDraftScrubsDefenseInDepth(t *test
 	}
 	cfgBad := cfg
 	cfgBad.KB.BaseSelection = badBase
-	if err := checkMotivationNotes(ctx, cfgBad, stateDir, "I care about reliable distributed systems."); err == nil {
+	if err := checkMotivationNotesOwner(ctx, cfgBad, stateDir, "I care about reliable distributed systems."); err == nil {
 		t.Fatal("checkMotivationNotes succeeded on malformed letterhead, want fail-closed error")
 	}
 
@@ -665,5 +777,16 @@ func TestMotivationNotesRejectsOwnerIdentityAndDraftScrubsDefenseInDepth(t *test
 	sent := mock.reqs[0].Messages[0].Text()
 	if strings.Contains(sent, "ZqMotiveTrack") {
 		t.Errorf("draft userMessage leaked MotivationNotes identifying term: %s", sent)
+	}
+
+	// 3. The drafter refuses such a note loudly with the command's own matcher
+	// (no second identity load), before any prompt is built.
+	cfgNote := cfg
+	cfgNote.MotivationNotes = "I built projects at ZqMotiveTrack and care about reliability."
+	e := &env{stderr: io.Discard, stateDir: stateDir}
+	if _, code, err := e.drafterWithIdentifying(ctx, cfgNote, mock, time.Second, ident.HasIdentifying); err == nil || code != codeConfig || !errors.Is(err, errMotivationNotes) {
+		t.Fatalf("drafterWithIdentifying = (%q, %v), want a %s refusal", code, err, codeConfig)
+	} else if strings.Contains(err.Error(), "ZqMotiveTrack") {
+		t.Errorf("the refusal quoted the term: %v", err)
 	}
 }

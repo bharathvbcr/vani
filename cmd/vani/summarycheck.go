@@ -33,17 +33,33 @@ var errTargetSummary = errors.New("config target_summary")
 var errMotivationNotes = errors.New("config motivation_notes")
 
 // checkMotivationNotes returns nil when notes may enter the drafter's prompt.
-// It checks both the built-in list (contact handles and links, and
-// work-authorization wording) and the unified ownerIdentity matcher
-// (identifying-words.txt, strict resume letterhead, and Jarvis contacts when
-// configured). It fails closed when identifying-words.txt, letterhead, or
-// Jarvis cannot be read, and never quotes any matched term in its errors.
-func checkMotivationNotes(ctx context.Context, cfg config.Config, stateDir, notes string) error {
+// The owner's identifying-words file is not applied (drafts keep project
+// names), but the built-in list is: contact handles and links (@, linkedin,
+// github) and work-authorization wording (visa, h-1b, opt, sponsorship,
+// nonprofit, cap-exempt...) never go to a model. A note that names one is
+// refused, so the owner rewords it; an innocent use of one of those words is
+// refused too, which is the price of one matcher for every text bound for a
+// provider. It only narrows what is sent. It reads no file and no Jarvis, so
+// every config load can run it; the owner-identity check is
+// checkMotivationNotesOwner (vani config motivation --set) and the drafter's
+// own identity matcher (drafterWithIdentifying).
+func checkMotivationNotes(notes string) error {
 	if track.Blank(notes) {
 		return nil
 	}
 	if n := len(track.BuiltinWords().Found(notes)); n > 0 {
 		return fmt.Errorf("%w: contains %d term(s) from the built-in list (contact handles or links, or work-authorization wording; the terms are not shown); the note is sent to the drafter's model. Reword it without them (vani config motivation --set)", errMotivationNotes, n)
+	}
+	return nil
+}
+
+// checkMotivationNotesOwner is checkMotivationNotes plus the unified owner
+// identity (identifying-words.txt owner terms, the resume letterhead and its
+// name's words, and Jarvis contacts when configured). It fails closed when the
+// identity cannot be read, and never quotes a matched term.
+func checkMotivationNotesOwner(ctx context.Context, cfg config.Config, stateDir, notes string) error {
+	if err := checkMotivationNotes(notes); err != nil || track.Blank(notes) {
+		return err
 	}
 	jctx, cancel, store := resolveOwnerIdentityStore(ctx)
 	defer cancel()
