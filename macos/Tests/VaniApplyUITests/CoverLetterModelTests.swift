@@ -67,7 +67,7 @@ final class CoverLetterModelTests: XCTestCase {
     private static let posting = "https://boards.greenhouse.io/acme/jobs/1"
     private static let apply = "https://jobs.lever.co/acme/role-1"
 
-    private func makeJob(key: String = "fx:alpha:1", url: String? = Self.posting, applyURL: String? = nil) -> Job {
+    private func makeJob(key: String = "fx:alpha:1", url: String? = CoverLetterModelTests.posting, applyURL: String? = nil) -> Job {
         var j = Job(key: key, company: "Acme", title: "Engineer")
         j.url = url
         j.applyURL = applyURL
