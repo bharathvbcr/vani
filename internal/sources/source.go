@@ -369,6 +369,16 @@ type Board struct {
 	// a feed board. A feed board has no link_pattern: the document is the
 	// listing, and nothing linked from it is fetched.
 	URL string `json:"url,omitempty"`
+	// SitemapURL is an optional https URL of a same-host XML sitemap
+	// (<urlset> or <sitemapindex>) a page board reads over HTTP instead of
+	// walking HTML listing pages. Posting URLs matching LinkPattern are then
+	// fetched in bounded per-run batches through Lightpanda. Page boards only.
+	SitemapURL string `json:"sitemap_url,omitempty"`
+	// Preset is an optional declarative extraction preset name for a page
+	// board ("successfactors", "taleo", or "jsonld"). It supplies tested
+	// default Extract selectors, WaitSelector, and NextPattern; explicit board
+	// options override individual preset fields. Page boards only.
+	Preset string `json:"preset,omitempty"`
 	// LinkPattern is a Go regexp an absolute link on URL must match to count
 	// as a posting page. Page boards only.
 	LinkPattern string `json:"link_pattern,omitempty"`
@@ -405,6 +415,7 @@ const (
 	MaxFilterValues    = 10
 	MaxPageScrollSteps = 10
 	MaxSelectorLen     = 256
+	MaxSitemapURLLen   = 2048
 	// MaxPostingsCeiling bounds Board.MaxPostings. Workday stops counting one
 	// query at 2,000 (checked 2026-10-19 on NVIDIA), and the adapter lists a
 	// larger board by splitting it on its facets, which count past that; at

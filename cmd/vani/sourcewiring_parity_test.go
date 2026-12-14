@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -420,7 +421,7 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 			if tc.isPage {
 				deps = SourceDeps{
 					Doer: srctest.New(nil),
-					PageFactory: func(context.Context) (sources.Source, func(), error) {
+					PageFactory: func(context.Context, page.Options) (sources.Source, func(), error) {
 						return fakePageSource{postings: nil}, func() { pageStopped.Store(true) }, nil
 					},
 				}
@@ -494,7 +495,7 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 				if tc.isPage {
 					deps = SourceDeps{
 						Doer: srctest.New(nil),
-						PageFactory: func(context.Context) (sources.Source, func(), error) {
+						PageFactory: func(context.Context, page.Options) (sources.Source, func(), error) {
 							return fakePageSource{err: fmt.Errorf("page: %w", srcutil.ErrBoardNotFound)}, func() {}, nil
 						},
 					}

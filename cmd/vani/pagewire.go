@@ -37,7 +37,7 @@ var pageProxyConfig = egress.ProxyConfig{MaxLifetime: page.BoardTimeout}
 // private-address rules as an API board, and the browser that runs through
 // it. Both live for this run only; stop ends the browser, then the proxy. No
 // lightpanda process starts until a page board is listed.
-func (w *wired) pageSource(ctx context.Context, c *egress.Client) (sources.Source, func(), error) {
+func (w *wired) pageSource(ctx context.Context, c *egress.Client, opts page.Options) (sources.Source, func(), error) {
 	bin, err := lightpandaBinary(w.cfg.LightpandaBinary)
 	if err != nil {
 		return nil, nil, err
@@ -65,7 +65,10 @@ func (w *wired) pageSource(ctx context.Context, c *egress.Client) (sources.Sourc
 			w.warnf("egress proxy close: %v", err)
 		}
 	}
-	return page.New(run, proxy), stop, nil
+	if opts.Doer == nil {
+		opts.Doer = c
+	}
+	return page.NewWith(run, proxy, opts), stop, nil
 }
 
 // pageBrowser is lightpanda at bin, one process per board, with every page

@@ -22,6 +22,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
@@ -476,7 +477,7 @@ func TestReadBoardsAppleAndPageWithInjectedDoer(t *testing.T) {
 	stopped, built := false, 0
 	w2 := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
 	w2.watch(cfg.Watchlist, time.Now())
-	deps := SourceDeps{Doer: d, PageFactory: func(context.Context) (sources.Source, func(), error) {
+	deps := SourceDeps{Doer: d, PageFactory: func(context.Context, page.Options) (sources.Source, func(), error) {
 		built++
 		return stubSource{ats: posting.Page}, func() { stopped = true }, nil
 	}}

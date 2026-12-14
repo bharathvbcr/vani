@@ -38,6 +38,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/manatal"
 	"github.com/bharathvbcr/Vani/internal/sources/meta"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/personio"
 	"github.com/bharathvbcr/Vani/internal/sources/pinpoint"
 	"github.com/bharathvbcr/Vani/internal/sources/recruitee"
@@ -58,7 +59,7 @@ import (
 type SourceDeps struct {
 	Doer        egress.Doer
 	AppleDoer   egress.Doer
-	PageFactory func(ctx context.Context) (sources.Source, func(), error)
+	PageFactory func(ctx context.Context, opts page.Options) (sources.Source, func(), error)
 }
 
 type sourceBuildEnv struct {
@@ -428,7 +429,17 @@ func assembleSources(ctx context.Context, w *wired, deps SourceDeps, policy pipe
 				w.warnf("careers-page boards disabled: %v", pageErr)
 				continue
 			}
-			src, pageStop, perr := deps.PageFactory(ctx)
+			pageOpts := page.Options{
+				Doer:       deps.Doer,
+				Stored:     env.stored,
+				Unusable:   env.unusable,
+				DropListed: env.w.listedDrops(env.policy),
+				Report: func(b sources.Board, st page.Stats) {
+					env.w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+					env.w.noteBoardFetch(b, detailFetch(st))
+				},
+			}
+			src, pageStop, perr := deps.PageFactory(ctx, pageOpts)
 			if perr != nil {
 				w.warnf("careers-page boards disabled: %v", perr)
 				pageErr = perr

@@ -91,6 +91,8 @@ func (e *env) watchlistAdd(args []string) error {
 		return nil
 	})
 	pageURL := fs.String("url", "", "https URL (pg: the careers listing page; av: the portal's listing page, e.g. https://careers.twosigma.com/careers/OpenRoles; fd: the XML job feed)")
+	sitemapURL := fs.String("sitemap-url", "", "optional same-host https XML sitemap URL for bounded multi-run discovery (pg only)")
+	preset := fs.String("preset", "", "optional declarative extraction preset: successfactors, taleo, or jsonld (pg only)")
 	linkPattern := fs.String("link-pattern", "", "regexp a posting link must match (pg only)")
 	nextPattern := fs.String("next-pattern", "", "regexp a next-page link must match to walk multiple listing pages (pg only)")
 	scrollSteps := fs.Int("scroll-steps", 0, fmt.Sprintf("scroll steps on the listing page to surface dynamic links, 0..%d (pg only)", sources.MaxPageScrollSteps))
@@ -118,6 +120,8 @@ func (e *env) watchlistAdd(args []string) error {
 		BoardName:    *boardName,
 		Host:         *host,
 		URL:          *pageURL,
+		SitemapURL:   *sitemapURL,
+		Preset:       *preset,
 		LinkPattern:  *linkPattern,
 		NextPattern:  *nextPattern,
 		ScrollSteps:  *scrollSteps,
@@ -372,6 +376,8 @@ func boardJSON(b sources.Board) watchlistJSON {
 		Search:       b.Search,
 		Searches:     b.Searches,
 		URL:          b.URL,
+		SitemapURL:   b.SitemapURL,
+		Preset:       b.Preset,
 		LinkPattern:  b.LinkPattern,
 		NextPattern:  b.NextPattern,
 		ScrollSteps:  b.ScrollSteps,
@@ -393,6 +399,8 @@ type watchlistJSON struct {
 	Search       string               `json:"search,omitempty"`
 	Searches     []string             `json:"searches,omitempty"`
 	URL          string               `json:"url,omitempty"`
+	SitemapURL   string               `json:"sitemap_url,omitempty"`
+	Preset       string               `json:"preset,omitempty"`
 	LinkPattern  string               `json:"link_pattern,omitempty"`
 	NextPattern  string               `json:"next_pattern,omitempty"`
 	ScrollSteps  int                  `json:"scroll_steps,omitempty"`

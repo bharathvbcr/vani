@@ -116,7 +116,7 @@ func TestPageSourceStartsAndStopsProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &wired{cfg: config.Config{LightpandaBinary: fakepath.Abs("/opt/lp/lightpanda")}, warn: &bytes.Buffer{}}
-	src, stop, err := w.pageSource(context.Background(), c)
+	src, stop, err := w.pageSource(context.Background(), c, page.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestPageSourceStartsAndStopsProxy(t *testing.T) {
 
 	t.Setenv("PATH", t.TempDir())
 	w.cfg.LightpandaBinary = ""
-	if _, _, err := w.pageSource(context.Background(), c); err == nil {
+	if _, _, err := w.pageSource(context.Background(), c, page.Options{}); err == nil {
 		t.Fatal("pageSource with no lightpanda binary succeeded")
 	}
 }
@@ -173,13 +173,13 @@ func TestPageBrowserInterval(t *testing.T) {
 	}
 
 	w := &wired{cfg: config.Config{LightpandaBinary: fakepath.Abs("/opt/lp/lightpanda"), PageIntervalMS: 5000}, warn: &bytes.Buffer{}}
-	_, stop, err := w.pageSource(context.Background(), c)
+	_, stop, err := w.pageSource(context.Background(), c, page.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	stop()
 	w.cfg.PageIntervalMS = 60_000 // a config that skipped Validate
-	if _, _, err := w.pageSource(context.Background(), c); err == nil {
+	if _, _, err := w.pageSource(context.Background(), c, page.Options{}); err == nil {
 		t.Fatal("pageSource accepted an out-of-range interval")
 	}
 }

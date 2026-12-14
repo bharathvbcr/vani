@@ -911,6 +911,8 @@ func addCommand(b sources.Board, allowed []string) string {
 	}
 	for _, f := range []struct{ flag, v string }{
 		{"--url", b.URL},
+		{"--sitemap-url", b.SitemapURL},
+		{"--preset", b.Preset},
 		{"--link-pattern", b.LinkPattern},
 		{"--next-pattern", b.NextPattern},
 	} {

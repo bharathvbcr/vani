@@ -22,6 +22,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/ashby"
 	"github.com/bharathvbcr/Vani/internal/sources/greenhouse"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/decide"
 )
@@ -405,8 +406,8 @@ func (w *wired) defaultSourceDeps(d *egress.Client) (SourceDeps, error) {
 	return SourceDeps{
 		Doer:      d,
 		AppleDoer: ad,
-		PageFactory: func(ctx context.Context) (sources.Source, func(), error) {
-			return w.pageSource(ctx, d)
+		PageFactory: func(ctx context.Context, opts page.Options) (sources.Source, func(), error) {
+			return w.pageSource(ctx, d, opts)
 		},
 	}, nil
 }

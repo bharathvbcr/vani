@@ -1136,7 +1136,41 @@ func validPageSelector(token, field, sel string) error {
 	return nil
 }
 
+func sameHTTPSHostPort(rawA, rawB string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(rawA))
+	ub, errB := url.Parse(strings.TrimSpace(rawB))
+	if errA != nil || errB != nil {
+		return false
+	}
+	if !strings.EqualFold(ua.Hostname(), ub.Hostname()) {
+		return false
+	}
+	portA, portB := ua.Port(), ub.Port()
+	if portA == "443" {
+		portA = ""
+	}
+	if portB == "443" {
+		portB = ""
+	}
+	return portA == portB
+}
+
 func validPageOptions(b sources.Board) error {
+	if b.SitemapURL != "" {
+		if len(b.SitemapURL) > sources.MaxSitemapURLLen || !cleanText(b.SitemapURL) || strings.ContainsAny(b.SitemapURL, " \t\r\n") {
+			return fmt.Errorf("page board %s sitemap_url must be a clean https url of at most %d bytes", b.Token, sources.MaxSitemapURLLen)
+		}
+		su, err := url.Parse(b.SitemapURL)
+		if err != nil || su.Scheme != "https" || su.Hostname() == "" || su.User != nil {
+			return fmt.Errorf("page board %s sitemap_url needs an https url, got %q", b.Token, b.SitemapURL)
+		}
+		if !sameHTTPSHostPort(b.URL, b.SitemapURL) {
+			return fmt.Errorf("page board %s sitemap_url %q must be on the same host as url %q", b.Token, b.SitemapURL, b.URL)
+		}
+	}
+	if b.Preset != "" && !page.ValidPreset(b.Preset) {
+		return fmt.Errorf("page board %s preset %q is not one of %s", b.Token, b.Preset, strings.Join(page.PresetNames, ", "))
+	}
 	if b.NextPattern != "" {
 		if strings.TrimSpace(b.NextPattern) == "" || len(b.NextPattern) > maxLinkPattern {
 			return fmt.Errorf("page board %s next_pattern must be 1..%d bytes", b.Token, maxLinkPattern)
@@ -1387,8 +1421,8 @@ func ValidBoard(b sources.Board) error {
 		} else if (b.URL != "" && b.ATS != posting.Avature) || b.LinkPattern != "" {
 			return fmt.Errorf("board %s/%s: url applies to pg, fd and av boards, link_pattern to page boards only", b.ATS, b.Token)
 		}
-		if b.NextPattern != "" || b.ScrollSteps != 0 || b.WaitSelector != "" || b.Extract != nil {
-			return fmt.Errorf("board %s/%s: next_pattern, scroll_steps, wait_selector and extract apply to pg boards only", b.ATS, b.Token)
+		if b.SitemapURL != "" || b.Preset != "" || b.NextPattern != "" || b.ScrollSteps != 0 || b.WaitSelector != "" || b.Extract != nil {
+			return fmt.Errorf("board %s/%s: sitemap_url, preset, next_pattern, scroll_steps, wait_selector and extract apply to pg boards only", b.ATS, b.Token)
 		}
 	}
 	switch b.Region {

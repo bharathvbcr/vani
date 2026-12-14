@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
@@ -62,10 +63,30 @@ type ProxyInfo struct {
 	Token string
 }
 
+// Stats counts what one bounded-detail page board List did.
+type Stats = srcutil.DetailStats
+
+// Options configures a careers-page source constructed with NewWith.
+// Doer is required for sitemap_url boards (fetching the XML sitemap and
+// checking robots.txt before launching Lightpanda). Stored, Unusable,
+// DropListed, and Report wire bounded multi-run detail fetching through
+// srcutil.PlanDetails and srcutil.DetailStep.
+type Options struct {
+	Doer       egress.Doer
+	Stored     func(b sources.Board) []posting.Posting
+	Unusable   func(k posting.Key) bool
+	DropListed func(p posting.Posting) bool
+	Report     func(sources.Board, Stats)
+	// MaxDetails overrides the per-run browser detail load cap for
+	// sitemap-seeded boards when > 0. Zero uses MaxDetails (50).
+	MaxDetails int
+}
+
 type source struct {
 	run   Browser
 	proxy ProxyInfo
 	now   func() time.Time
+	opt   Options
 }
 
 // New returns the careers-page source. run loads pages; proxy names the
@@ -73,6 +94,12 @@ type source struct {
 // out of error messages.
 func New(run Browser, proxy ProxyInfo) sources.Source {
 	return &source{run: run, proxy: proxy, now: time.Now}
+}
+
+// NewWith returns the careers-page source with sitemap discovery and bounded
+// multi-run detail options.
+func NewWith(run Browser, proxy ProxyInfo, opt Options) sources.Source {
+	return &source{run: run, proxy: proxy, now: time.Now, opt: opt}
 }
 
 func (*source) ATS() posting.ATS { return posting.Page }
@@ -100,18 +127,35 @@ func (s *source) List(ctx context.Context, b sources.Board) (listed []posting.Po
 	if err != nil {
 		return nil, err
 	}
+	if err := validateBoardOptions(b); err != nil {
+		return nil, err
+	}
+	effectiveExtract, waitSelector, effectiveNext, err := resolveBoardPreset(b)
+	if err != nil {
+		return nil, err
+	}
+	var sitemapURL string
+	if b.SitemapURL != "" {
+		sitemapURL, err = fetchableURL("sitemap_url", b.SitemapURL)
+		if err != nil {
+			return nil, err
+		}
+		if !sameHostPort(listURL, sitemapURL) {
+			return nil, fmt.Errorf("page: sitemap_url %q leaves board host", sitemapURL)
+		}
+	}
 	var nextRE *regexp.Regexp
-	if b.NextPattern != "" {
-		nextRE, err = compileNextPattern(b.NextPattern)
+	if effectiveNext != "" && sitemapURL == "" {
+		nextRE, err = compileNextPattern(effectiveNext)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if err := validateBoardOptions(b); err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, BoardTimeout)
 	defer cancel()
+	if sitemapURL != "" {
+		return s.listSitemap(ctx, b, listURL, sitemapURL, pattern, waitSelector, effectiveExtract)
+	}
 	defer func() {
 		// A browser that cannot be ended may still hold this board's pages
 		// or state; the board is not reported read.
@@ -121,12 +165,135 @@ func (s *source) List(ctx context.Context, b sources.Board) (listed []posting.Po
 	}()
 	// Relative links resolve against the URL as written: the canonical form
 	// drops a trailing "/", which moves "job-1" on ".../eng/" up a directory.
-	return s.list(ctx, b, listURL, strings.TrimSpace(b.URL), pattern, nextRE)
+	return s.list(ctx, b, listURL, strings.TrimSpace(b.URL), pattern, nextRE, waitSelector, effectiveExtract)
 }
 
-func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL string, pattern, nextRE *regexp.Regexp) ([]posting.Posting, error) {
+func (s *source) listSitemap(
+	ctx context.Context,
+	b sources.Board,
+	listURL, sitemapURL string,
+	pattern *regexp.Regexp,
+	waitSelector string,
+	effectiveExtract *sources.PageExtract,
+) (listed []posting.Posting, err error) {
+	if s.opt.Doer == nil {
+		return nil, errors.New("page: sitemap_url requires an egress doer")
+	}
+	host, err := targetHost(listURL)
+	if err != nil {
+		return nil, err
+	}
+	robotsBody, robotsFound, err := checkSitemapRobots(ctx, s.opt.Doer, host, sitemapURL)
+	if err != nil {
+		return nil, err
+	}
+	urls, err := fetchSitemapTargets(ctx, s.opt.Doer, listURL, sitemapURL, pattern, robotsBody, robotsFound)
+	if err != nil {
+		return nil, err
+	}
+
+	prefix := b.KeyPrefix()
+	seenAt := s.now()
+	stored := map[posting.Key]posting.Posting{}
+	if s.opt.Stored != nil {
+		for _, p := range s.opt.Stored(b) {
+			stored[p.Key] = p
+		}
+	}
+	keys := make([]posting.Key, len(urls))
+	planRows := make([]srcutil.DetailRow, len(urls))
+	for i, u := range urls {
+		key, err := posting.PageKey(b.Token, u.canon)
+		if err != nil {
+			return nil, fmt.Errorf("page: key for %s: %w", u.canon, err)
+		}
+		if !strings.HasPrefix(string(key), prefix) {
+			return nil, fmt.Errorf("page: key %q does not start with board prefix %q", key, prefix)
+		}
+		keys[i] = key
+		_, ok := stored[key]
+		planRows[i] = srcutil.DetailRow{
+			ID:       string(key),
+			Stored:   ok,
+			Unusable: ok && srcutil.Marked(s.opt.Unusable, key),
+		}
+		if !ok && s.opt.DropListed != nil {
+			planRows[i].Drop = s.opt.DropListed(posting.Posting{
+				ATS:     posting.Page,
+				Company: b.Company,
+				URL:     u.canon,
+				Title:   slugTitleFromURL(u.canon),
+			})
+		}
+	}
+	limit := s.opt.MaxDetails
+	if limit <= 0 {
+		limit = MaxDetails
+	}
+	pl := srcutil.PlanDetails(planRows, srcutil.Day(seenAt), limit)
+	if s.opt.Stored == nil && pl.Deferred > 0 {
+		return nil, fmt.Errorf("%w: sitemap lists %d postings and each costs a browser load, over the %d limit",
+			srcutil.ErrTooManyPostings, pl.New+pl.Deferred, limit)
+	}
+
+	st := Stats{Listed: len(urls), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+	if s.opt.Report != nil {
+		defer func() { s.opt.Report(b, st) }()
+	}
+	if len(pl.Fetch) > 0 {
+		defer func() {
+			// A browser that cannot be ended may still hold this board's pages
+			// or state; the board is not reported read.
+			if rerr := s.run.Reset(); rerr != nil && err == nil {
+				listed, err = nil, fmt.Errorf("page: ending the board's browser: %w", rerr)
+			}
+		}()
+	}
+
+	postOpts := LoadOptions{
+		WaitSelector:       waitSelector,
+		WantStructuredData: true,
+		ExtractSchema:      buildExtractSchema(effectiveExtract),
+	}
+	res, err := srcutil.DetailStep{
+		Board:    b,
+		Rows:     len(urls),
+		Plan:     pl,
+		CanDefer: s.opt.Stored != nil,
+		Host:     host,
+		BadRow:   func(err error) bool { return errors.Is(err, ErrBotChallenge) },
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			u := urls[i]
+			pd, err := s.fetchPage(ctx, u.canon, postOpts)
+			if err != nil {
+				return nil, err
+			}
+			p, keep, err := s.build(b, u, pd, seenAt, effectiveExtract)
+			if err != nil {
+				return nil, err
+			}
+			if !keep {
+				return nil, nil
+			}
+			p.Key = keys[i]
+			return &p, nil
+		},
+		Reuse: func(i int) posting.Posting {
+			p := stored[keys[i]]
+			p.SeenAt = seenAt
+			return p
+		},
+	}.Run(ctx)
+	st = res.Stats(len(urls), pl.Deferred, pl.Prefiltered)
+	if err != nil {
+		return nil, err
+	}
+	return srcutil.Postings(res.Slots), nil
+}
+
+func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL string, pattern, nextRE *regexp.Regexp, waitSelector string, effectiveExtract *sources.PageExtract) ([]posting.Posting, error) {
 	listOpts := LoadOptions{
-		WaitSelector: strings.TrimSpace(b.WaitSelector),
+		WaitSelector: waitSelector,
 		ScrollSteps:  b.ScrollSteps,
 	}
 	type pageTarget struct {
@@ -198,9 +365,9 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 	prefix := b.KeyPrefix()
 	seenAt := s.now()
 	postOpts := LoadOptions{
-		WaitSelector:       strings.TrimSpace(b.WaitSelector),
+		WaitSelector:       waitSelector,
 		WantStructuredData: true,
-		ExtractSchema:      buildExtractSchema(b.Extract),
+		ExtractSchema:      buildExtractSchema(effectiveExtract),
 	}
 	rows := srcutil.NewRows(ctx, b, len(urls))
 	out := make([]posting.Posting, 0, len(urls))
@@ -212,7 +379,7 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		if err != nil {
 			return nil, err
 		}
-		p, keep, err := s.build(b, u, pd, seenAt)
+		p, keep, err := s.build(b, u, pd, seenAt, effectiveExtract)
 		if err != nil {
 			if errors.Is(err, ErrBotChallenge) {
 				if ferr := rows.Bad(err); ferr != nil {
@@ -253,7 +420,7 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 // CSS fields (validated so challenge text is still rejected with
 // ErrBotChallenge), and finally rejects unresolved bot walls or loading
 // placeholder shells before falling back to its <title> and MainText body.
-func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) (posting.Posting, bool, error) {
+func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time, effectiveExtract *sources.PageExtract) (posting.Posting, bool, error) {
 	doc := string(pd.HTML)
 	sc := scanHTML(doc)
 	p := posting.Posting{
@@ -276,12 +443,13 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			p.Company = jp.company
 		}
 	} else {
+		extracted := extractHTMLFields(doc, effectiveExtract, pd.Extracted)
 		var extTitle, extDesc, extLoc, extComp string
-		if len(pd.Extracted) > 0 {
-			extTitle = htmltext.Plain(pd.Extracted["title"], srcutil.MaxTitle)
-			extDesc = htmltext.Plain(pd.Extracted["description"], srcutil.MaxDescription)
-			extLoc = htmltext.Plain(pd.Extracted["location"], 400)
-			extComp = htmltext.Plain(pd.Extracted["company"], 200)
+		if len(extracted) > 0 {
+			extTitle = htmltext.Plain(extracted["title"], srcutil.MaxTitle)
+			extDesc = htmltext.Plain(extracted["description"], srcutil.MaxDescription)
+			extLoc = htmltext.Plain(extracted["location"], 400)
+			extComp = htmltext.Plain(extracted["company"], 200)
 		}
 		if extDesc != "" {
 			em := shellMetrics{
@@ -544,6 +712,12 @@ func validSelector(field, sel string) error {
 }
 
 func validateBoardOptions(b sources.Board) error {
+	if b.SitemapURL != "" && len(b.SitemapURL) > sources.MaxSitemapURLLen {
+		return fmt.Errorf("page: board sitemap_url is longer than %d bytes", sources.MaxSitemapURLLen)
+	}
+	if b.Preset != "" && !ValidPreset(b.Preset) {
+		return fmt.Errorf("page: board preset %q is not one of %s", b.Preset, strings.Join(PresetNames, ", "))
+	}
 	if b.ScrollSteps < 0 || b.ScrollSteps > sources.MaxPageScrollSteps {
 		return fmt.Errorf("page: board scroll_steps %d must be within 0..%d", b.ScrollSteps, sources.MaxPageScrollSteps)
 	}
