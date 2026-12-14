@@ -23,7 +23,7 @@ import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
-import { type FindRow, parseFindRow } from "./jobrow";
+import { parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
@@ -375,20 +375,24 @@ function chromeSessionBacking<T>(key: string): SessionMapBacking<T> | undefined 
   };
 }
 
-// Per-tab resolved jobRow context kept in chrome.storage.session so multi-step /apply
-// navigations without a posting ID retain repeat-apply and form-note visibility.
+// Per-tab resolved jobFind reply kept in chrome.storage.session so multi-step /apply
+// navigations without a posting ID retain repeat-apply, form-note, and posting-key visibility
+// for both scored and unscored tracked jobs.
 const TAB_JOB_KEY = "vani.tabJobContext";
 const TAB_JOB_TTL_MS = 30 * 60_000;
 const MAX_TAB_JOBS = 64;
-/** Maximum fallback jobFind probes per tab on a jobRow miss (caps native process spawns). */
+/** Maximum fallback jobFind probes per tab on a primary miss (caps native process spawns). */
 const MAX_JOB_ROW_PROBES = 4;
 
-type TabJobResult = FindRow | { error: string };
+type TabJobResult = Record<string, unknown>;
 
 const tabJobStore = createSessionMapStore<TabJobEntry<TabJobResult>>({
   store: chromeSessionBacking<TabJobEntry<TabJobResult>>(TAB_JOB_KEY),
   maxEntries: MAX_TAB_JOBS,
-  sanitize: raw => sanitizeTabJobEntry<TabJobResult>(raw, Date.now()),
+  sanitize: raw => {
+    const entry = sanitizeTabJobEntry<TabJobResult>(raw, Date.now());
+    return entry && isFoundJobReply(entry.result) ? entry : null;
+  },
   sortKey: e => e.expires,
 });
 
@@ -445,24 +449,24 @@ export const findCache = {
   },
 };
 
-function isFoundJobReply(reply: unknown): boolean {
+function isFoundJobReply(reply: unknown): reply is Record<string, unknown> {
   const r = replyRecord(reply);
   return r !== null && r.found === true && typeof r.job === "object" && r.job !== null;
 }
 
 /**
- * Resolve a tab's jobRow: try the sender's browser-verified URL first, then fall back to
- * `ctx.tabURL` and registered frame URLs (capped and deduplicated via findCache), and finally
- * the tab's cached posting context for multi-step /apply flows.
+ * Resolve a tab's jobFind reply: try the sender's browser-verified URL first, then fall back to
+ * `ctx.tabURL` and cross-origin registered frame URLs (capped and deduplicated via findCache),
+ * and finally the tab's cached posting context for multi-step /apply flows.
+ * Shared by both `jobRow` and `jobKey` so scored and unscored tracked jobs resolve identically.
  */
-async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise<FindRow | { error: string }> {
+async function resolveTabJobFind(ctx: SenderContext, primaryUrl: string): Promise<unknown> {
   const first = await findCache.find(primaryUrl);
   if (isFoundJobReply(first)) {
-    const parsed = parseFindRow(first);
-    await saveTabJobContext(ctx.tabId, primaryUrl, ctx.tabURL, parsed);
-    return parsed;
+    await saveTabJobContext(ctx.tabId, primaryUrl, ctx.tabURL, first);
+    return first;
   }
-  if (isFindFailure(first)) return parseFindRow(first);
+  if (isFindFailure(first) || replyRecord(first)?.ambiguous === true) return first;
 
   if (ctx.tabId !== undefined) {
     const seen = new Set<string>([pageKey(primaryUrl) ?? primaryUrl]);
@@ -489,9 +493,8 @@ async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise
     for (const candidate of candidates) {
       const reply = await findCache.find(candidate);
       if (isFoundJobReply(reply)) {
-        const parsed = parseFindRow(reply);
-        await saveTabJobContext(ctx.tabId, candidate, ctx.tabURL, parsed);
-        return parsed;
+        await saveTabJobContext(ctx.tabId, candidate, ctx.tabURL, reply);
+        return reply;
       }
       if (isFindFailure(reply)) break;
     }
@@ -500,7 +503,7 @@ async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise
     if (cached) return cached;
   }
 
-  return parseFindRow(first);
+  return first;
 }
 
 // Pending/unconfirmed explicit submit records per tab in chrome.storage.session so full-page
@@ -1448,13 +1451,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobRow": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
-      return resolveTabJobRow(ctx, url);
+      return parseFindRow(await resolveTabJobFind(ctx, url));
     }
     case "jobKey": {
-      // The same jobFind as jobRow, read for the posting's key (which every tracked job has, scored or not).
+      // The same tab-level jobFind resolution as jobRow, read for the posting's key (scored or not).
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
-      const f = parseFindKey(await findCache.find(url));
+      const f = parseFindKey(await resolveTabJobFind(ctx, url));
       return f.ok ? (f.ambiguous ? { key: null, ambiguous: true } : { key: f.key }) : { error: f.error, code: f.code };
     }
     case "appliedMark": {
