@@ -405,10 +405,10 @@ export const WORDED_SELECTOR = 'button, input[type="button" i], input[type="imag
 export const BUTTON_SELECTOR = 'button, input[type="button" i], input[type="reset" i], input[type="image" i], [role="button"], a[href]';
 export const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
 /** On-screen elements weighed per pass (the bound); the most elements one pass walks (a wording read each); and the rectangle reads one check makes in all, on screen or not. */
-const MAX_EXAMINED = 1500;
+const MAX_EXAMINED = 200;
 const MAX_LOOKED_AT = 6000;
-const MAX_PRIMARY_RECT_READS = 400;
-const MAX_RECT_READS = 2000;
+export const MAX_PRIMARY_RECT_READS = 120;
+export const MAX_RECT_READS = 400;
 /** Sent up from the panel when a person folds or expands it, so the kit lets go of a fold it made itself. */
 export const PERSON_EVENT = "vani-person";
 const MIN_MOVE_MS = 400;
@@ -536,9 +536,13 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
   let pos: Pos = { right: 16, bottom: 16 };
   let tip: { x: number; y: number } | undefined;
+  let lastRules = "";
   const writeRules = (): void => {
     const tipRule = tip ? " .tip { left: " + tip.x + "px; top: " + tip.y + "px; }" : "";
-    rules.textContent = ".stack { right: " + pos.right + "px; bottom: " + pos.bottom + "px; }" + tipRule;
+    const next = ".stack { right: " + pos.right + "px; bottom: " + pos.bottom + "px; }" + tipRule;
+    if (next === lastRules) return;
+    lastRules = next;
+    rules.textContent = next;
   };
   const saved = opts.getPos?.();
   if (saved) pos = { right: coord(saved.right, 16), bottom: coord(saved.bottom, 16) };
@@ -619,11 +623,35 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     writeRules();
   };
 
+  let domGen = 0;
+  let cachedBars: Box[] | null = null;
+  let barsKey = "";
+  let barsScrollX = 0;
+  let barsScrollY = 0;
+  let barsAt = 0;
+
+  const readBars = (vw: number, vh: number, now: number): Box[] => {
+    const sx = view!.scrollX ?? 0;
+    const sy = view!.scrollY ?? 0;
+    const key = `${vw}x${vh}:${domGen}`;
+    if (cachedBars !== null && barsKey === key) {
+      if (sx === barsScrollX && sy === barsScrollY) return cachedBars;
+      if (Math.abs(sx - barsScrollX) < 24 && Math.abs(sy - barsScrollY) < 24 && now - barsAt < 300) return cachedBars;
+    }
+    cachedBars = scanBars(doc, view!, host);
+    barsKey = key;
+    barsScrollX = sx;
+    barsScrollY = sy;
+    barsAt = now;
+    return cachedBars;
+  };
+
   const check = (): void => {
     if (destroyed) return;
     if (!host.isConnected) { ui.destroy(); return; } // a host the page removed: its observers and timer go with it
     if (dragging || !view || doc.hidden) return;
     dirty = false;
+    // --- Read phase: perform all layout measurements before any DOM writes ---
     const vw = doc.documentElement.clientWidth || view.innerWidth;
     const vh = doc.documentElement.clientHeight || view.innerHeight;
     const size = footprint();
@@ -631,9 +659,10 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const folded = panelMin();
     if (!yielded && !folded) full = size;
     const stackWidth = stack.getBoundingClientRect().width;
-    if (dragged) setSide(pos.right + stackWidth / 2 > vw / 2 ? "left" : "right");
+    const draggedSide: Side | null = dragged ? (pos.right + stackWidth / 2 > vw / 2 ? "left" : "right") : null;
     const effectiveSize = yielded && full ? full : size;
-    const bars = scanBars(doc, view, host);
+    const now = Date.now();
+    const bars = readBars(vw, vh, now);
     let scanOpts: ScanControlsOptions;
     if (dragged) {
       scanOpts = { primaryOnly: true };
@@ -657,10 +686,14 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       controls: scanControls(doc, view, host, scanOpts),
       bars,
       current: corner,
-      dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
+      dragged: draggedSide ? { right: pos.right, bottom: pos.bottom, side: draggedSide } : null,
     };
     const decision = decideDock(input);
-    const now = Date.now();
+    const pillDecision = decision.action === "yield" && yielded && !dragged ? decideDock({ ...input, size }) : null;
+    const isTypingNow = decision.action === "yield" && !held && !folded && !yielded ? typing() : false;
+
+    // --- Write phase: apply DOM attribute and style updates after all reads complete ---
+    if (draggedSide) setSide(draggedSide);
     const wait = lastChange + MIN_MOVE_MS - now;
     const change = (): boolean => {
       if (wait > 0) { later(wait); return false; }
@@ -676,13 +709,12 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     if (decision.action === "yield") {
       // The pill is as small as the panel gets, but where it sits still matters: a pill over Next moves to a corner it clears
       // (a dragged one stays: its spot is the person's, and the pill is the smallest footprint there is).
-      if (yielded && !dragged) {
-        const pill = decideDock({ ...input, size });
-        if (pill.action === "place" && (pill.placement.corner !== corner || pill.placement.right !== pos.right || pill.placement.bottom !== pos.bottom) && change()) applyPlacement(pill.placement);
+      if (pillDecision && pillDecision.action === "place" && (pillDecision.placement.corner !== corner || pillDecision.placement.right !== pos.right || pillDecision.placement.bottom !== pos.bottom) && change()) {
+        applyPlacement(pillDecision.placement);
       }
       if (held || folded || yielded) return;
       // A panel being typed in keeps its focus, so it is asked again later; a button's focus moves to the header button.
-      if (typing()) { dirty = true; later(SAFETY_MS); return; }
+      if (isTypingNow) { dirty = true; later(SAFETY_MS); return; }
       if (change()) { keepFocus(); setYield(true); }
       return;
     }
@@ -732,7 +764,28 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       for (const t of SHIFTS) doc.removeEventListener(t, throttled, opt);
     });
     let debounce: number | undefined;
-    const pageChanged = new MutationObserver(() => {
+    const NOISY_ATTR_TAGS: ReadonlySet<string> = new Set([
+      "svg", "path", "g", "circle", "rect", "line", "polyline", "polygon", "use",
+      "em", "strong", "small", "b", "i", "code", "br", "hr",
+    ]);
+    const isRelevantMutation = (rec: MutationRecord): boolean => {
+      const t = rec.target;
+      if (t === host || (typeof host.contains === "function" && host.contains(t))) return false;
+      if (rec.type === "childList") {
+        for (const n of rec.addedNodes) if (n.nodeType === 1 && n !== host) return true;
+        for (const n of rec.removedNodes) if (n.nodeType === 1 && n !== host) return true;
+        return false;
+      }
+      if (rec.type === "attributes") {
+        if (rec.attributeName === "hidden" || rec.attributeName === "disabled" || rec.attributeName === "aria-hidden") return true;
+        const tag = ((t as Element).localName ?? (t as Element).tagName ?? "").toLowerCase();
+        return !NOISY_ATTR_TAGS.has(tag);
+      }
+      return true;
+    };
+    const pageChanged = new MutationObserver(records => {
+      if (records.length > 0 && !records.some(isRelevantMutation)) return;
+      domGen++;
       dirty = true;
       if (destroyed || doc.hidden || debounce !== undefined) return;
       debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);

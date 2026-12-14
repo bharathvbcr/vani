@@ -69,6 +69,8 @@ export type PageToBackground =
   | { type: "jobKey"; url?: string }
   /** A minimal frame bootstrap asks the background to inject content.js into the sender's own frame. */
   | { type: "bootContent" }
+  /** A top-frame content script asks the background to inject crawler.js on demand. */
+  | { type: "bootCrawler" }
   /** A content script started in the sender's frame (frames.ts): the frame is listed for the popup to ask. */
   | { type: "frameReady" }
   /** The registered frames of the sender's own tab. */
@@ -245,6 +247,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   appliedMark: optTabId,
   appliedDismiss: optTabId,
   bootContent: () => true,
+  bootCrawler: () => true,
   frameReady: () => true,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
@@ -402,6 +405,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   appliedMark: ANY,
   appliedDismiss: ANY,
   bootContent: PAGE,
+  bootCrawler: ["topFrame"],
   frameReady: PAGE,
   frames: ANY,
   ingestJobs: ANY,
@@ -451,6 +455,11 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
   if (msg.type === "bootContent") {
     if (ctx.tabId === undefined || !Number.isInteger(ctx.tabId) || ctx.tabId < 0 || ctx.frameId === undefined || !Number.isInteger(ctx.frameId) || ctx.frameId < 0) {
       return refuse("bootContent requires a valid tab and frame");
+    }
+  }
+  if (msg.type === "bootCrawler") {
+    if (ctx.tabId === undefined || !Number.isInteger(ctx.tabId) || ctx.tabId < 0 || ctx.frameId !== 0) {
+      return refuse("bootCrawler requires a valid top frame");
     }
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");

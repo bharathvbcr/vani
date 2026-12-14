@@ -13,27 +13,31 @@ const KB = 1024;
 // Bundle budgets and CSS decoupling (#149) share this file's one build: two test files that each rebuilt
 // dist-* could remove each other's output under `bun test --parallel`.
 const BUDGET_BYTES: Readonly<Record<string, number>> = {
-  // #149 measured 453.7 KB alone; the lane's merged features (#168 same-origin frames, #172, #195 submit
-  // context) bring content.js to 461 KB minified. The a11y/popup lane (#47 modal controller, #58/#61 tooltip
-  // focus and hover handling, #59 shared tokens, #191 picker) adds about 24 KB to content.js and 9 KB to
-  // popup.js in the integrated build (484.9 KB and 168.6 KB). The fill lane (#152 contacts over AgentXPC and
-  // frame-error classification, #159 async submit confirmation, #102 popup contact concurrency) and the crawler
-  // lane then bring the integrated build to content.js 490.9 KB, popup.js 171.9 KB, background.js 120.2 KB
-  // (782.9 KB total), so each ceiling keeps ~10 KB headroom. Main at ef1a0d30 built content.js at 496.3 KB and
-  // background.js at 128.8 KB. The second Stitch batch (integrate/stitch-20261212b, 2026-12-12) adds the ext-ui lane
-  // (#270 measured tooltip placement, #278 notice announcements and focus restore, #291, #292 runtime lifecycle and
-  // deferred boot, #337 button states), the ext-visibility lane (#340 CSS visibility filter, #328 committed combobox
-  // values, the LinkedIn hidden-text walk), the ext-submit lane (#331 post-click mutation deltas and origin-pinned
-  // post-redirect checks, #334 submit revalidation and lock lifecycle) and the ext-session lane (#341 posting-scoped
-  // tab job context and the shared session map store, #354 port and contacts-lane budgets, #279 live contacts, #296
-  // pinned resume preview). Measured together (dist-chrome and dist-safari identical): content.js 529,004 B
-  // (516.6 KB), popup.js 180,013 B (175.8 KB), background.js 146,583 B (143.1 KB), total 855,600 B (835.6 KB).
-  // Each ceiling below is the measurement plus ~10 KB, rounded up to a whole KB.
-  "content.js": 527 * KB,
-  "popup.js": 186 * KB,
-  "background.js": 154 * KB,
+  // Split crawler/scraper/LinkedIn modules into on-demand crawler.js and decoupled store.ts/nativeport.ts
+  // from draft.ts via nativehost.ts. Measured (dist-chrome and dist-safari identical):
+  // content.js 417,837 B (408.0 KB, down >113 KB from 534,115 B), popup.js 166,158 B (162.3 KB,
+  // down >15 KB from 181,992 B), background.js 148,692 B (145.2 KB), total 732,687 B (715.5 KB).
+  // Each ceiling keeps ~10-12 KB headroom above the measured size.
+  "content.js": 420 * KB,
+  "popup.js": 173 * KB,
+  "background.js": 156 * KB,
 };
-const TOTAL_BUDGET_BYTES = 846 * KB;
+const TOTAL_BUDGET_BYTES = 735 * KB;
+
+/** Distinctive markers from src/store.ts and src/nativeport.ts (must stay in background.js only). */
+const STORE_NATIVE_MARKERS = [
+  "sendNativeMessage",
+  "connectNative",
+  "Mac app unreachable:",
+];
+
+/** Distinctive markers from crawler/scraper/linkedin/joblist/ingest modules (must stay in crawler.js, not content.js). */
+const CRAWLER_MARKERS = [
+  "jobs-search-results__list-item",
+  "job-card-container",
+  "Scraped jobs",
+  "ingestJobs",
+];
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [
@@ -65,7 +69,7 @@ describe("built bundles", () => {
   for (const dist of ["dist-chrome", "dist-safari"]) {
     test(`${dist} scripts are ASCII and parse under windows-1252`, () => {
       const files = readdirSync(join(root, dist)).filter(f => f.endsWith(".js"));
-      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "popup.js", "picker.js"]));
+      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "crawler.js", "popup.js", "picker.js"]));
       for (const f of files) {
         const bytes = readFileSync(join(root, dist, f));
         const high = bytes.findIndex(b => b > 0x7f);
@@ -76,11 +80,10 @@ describe("built bundles", () => {
 
     test(`${dist} minified bundles stay under size ceilings`, () => {
       const limits: Record<string, number> = {
-        // content.js measured 529,004 B with the second Stitch batch (see BUDGET_BYTES): 520 KB left 3.4 KB, below
-        // the 527 KB budget, so this coarse ceiling moves to the next round 10 KB.
-        "content.js": 530 * 1024,
-        "popup.js": 370 * 1024,
-        "background.js": 170 * 1024,
+        "content.js": 425 * 1024,
+        "popup.js": 175 * 1024,
+        "background.js": 160 * 1024,
+        "crawler.js": 165 * 1024,
         "content-boot.js": 2 * 1024,
       };
       for (const [file, maxBytes] of Object.entries(limits)) {
@@ -112,6 +115,32 @@ describe("built bundles", () => {
       const content = readFileSync(join(root, dist, "content.js"), "utf8");
       for (const marker of PAGE_UI_MARKERS) {
         expect(content).toContain(marker);
+      }
+    });
+
+    test(`${dist} content.js and popup.js contain no store.ts or nativeport.ts code`, () => {
+      for (const file of ["content.js", "popup.js"]) {
+        const code = readFileSync(join(root, dist, file), "utf8");
+        for (const marker of STORE_NATIVE_MARKERS) {
+          expect({ file, marker, found: code.includes(marker) }).toEqual({ file, marker, found: false });
+        }
+      }
+      // Sanity check: background.js still contains store/nativeport code so the check above is non-vacuous.
+      const background = readFileSync(join(root, dist, "background.js"), "utf8");
+      for (const marker of STORE_NATIVE_MARKERS) {
+        expect(background).toContain(marker);
+      }
+    });
+
+    test(`${dist} content.js contains no crawler, scraper, joblist, or ingest code`, () => {
+      const content = readFileSync(join(root, dist, "content.js"), "utf8");
+      for (const marker of CRAWLER_MARKERS) {
+        expect({ file: "content.js", marker, found: content.includes(marker) }).toEqual({ file: "content.js", marker, found: false });
+      }
+      // Sanity check: crawler.js contains these markers so the check above is non-vacuous.
+      const crawler = readFileSync(join(root, dist, "crawler.js"), "utf8");
+      for (const marker of CRAWLER_MARKERS) {
+        expect(crawler).toContain(marker);
       }
     });
   }
