@@ -57,6 +57,10 @@ type Location struct {
 	// RemoteScope is where remote work is allowed when the text says so ("US",
 	// "Canada", "Europe", "Anywhere", ...); empty when unstated or not remote.
 	RemoteScope string
+	// remoteOptions records each distinct standalone remote option parsed from
+	// the location text ("" when unscoped, or its scope such as "US" or
+	// "Europe"), bounded by maxSegments. Options reads this alongside Places.
+	remoteOptions []string
 }
 
 // String renders the location for display: "El Paso, TX; Las Cruces, NM ·
@@ -122,6 +126,12 @@ func Parse(raw string, boardRemote bool) Location {
 			scopes = append(scopes, s)
 		}
 	}
+	var remoteOpts []string
+	addRemoteOpt := func(s string) {
+		if len(remoteOpts) < maxSegments && !slices.Contains(remoteOpts, s) {
+			remoteOpts = append(remoteOpts, s)
+		}
+	}
 	var only []string
 	n := 0
 	for _, group := range segments(clean(raw)) {
@@ -140,6 +150,14 @@ func Parse(raw string, boardRemote bool) Location {
 				// when it names nothing but a country ("United States" on a role
 				// the board flags remote).
 				addScope(scope)
+			}
+			if remote && (!ok || scope != "") {
+				// A standalone remote segment ("Remote", "Remote (US)",
+				// "Remote (US, Canada)") or a scoped remote segment ("Remote -
+				// Texas") is a remote work option of its own. A place-bound
+				// remote segment with no scope ("Remote - India") is judged by
+				// its place alone.
+				addRemoteOpt(scope)
 			}
 			if ok {
 				placed = append(placed, p)
@@ -162,7 +180,34 @@ func Parse(raw string, boardRemote bool) Location {
 				s, ok := scopeOf(p.Region)
 				return p.Area == "" && p.State == "" && ok && slices.Contains(dropped, s)
 			})
+			if len(remoteOpts) > 0 {
+				narrowed := make([]string, 0, len(remoteOpts))
+				for _, rs := range remoteOpts {
+					if rs == "" {
+						if !slices.Contains(narrowed, "") {
+							narrowed = append(narrowed, "")
+						}
+						continue
+					}
+					var keptParts []string
+					for _, part := range strings.Split(rs, ", ") {
+						if !slices.Contains(dropped, part) && !slices.Contains(keptParts, part) {
+							keptParts = append(keptParts, part)
+						}
+					}
+					if len(keptParts) > 0 {
+						s := strings.Join(keptParts, ", ")
+						if !slices.Contains(narrowed, s) {
+							narrowed = append(narrowed, s)
+						}
+					}
+				}
+				remoteOpts = narrowed
+			}
 		}
+	}
+	if loc.Remote && len(remoteOpts) > 0 {
+		loc.remoteOptions = remoteOpts
 	}
 	return loc
 }

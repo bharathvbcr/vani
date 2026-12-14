@@ -175,39 +175,26 @@ func (x Exclude) LocationUnreadable(p posting.Posting) bool {
 	if len(x.Locations) == 0 && len(x.OnlyLocations) == 0 {
 		return false
 	}
-	o := optionsOf(p)
-	if !o.read {
+	opts := optionsOf(p)
+	if len(opts) == 0 {
 		return true
 	}
-	if len(x.OnlyLocations) > 0 && o.remote && o.scope == "" && len(o.opts) == 0 {
+	if len(x.OnlyLocations) > 0 && onlyUnscopedRemote(opts) {
 		return true
 	}
-	return x.onlyUnjudged(o)
+	return x.onlyUnjudged(opts)
 }
 
-// locationOptions are the options a posting's location gives: each option of
-// each place (location.PlaceOptions: "Toronto, Austin" is two), and remote
-// work as an option of its own when it says where ("Remote (US)") or the
-// location names no place. "Remote - India" and "Germany · Remote" are remote
-// within the place, which the place entries judge. read is false when the
-// location names nothing Vani can read.
-type locationOptions struct {
-	opts   []location.Option
-	remote bool   // remote work is an option of its own
-	scope  string // its scope, "" when unstated
-	read   bool
+func optionsOf(p posting.Posting) []location.Option {
+	return location.Options(location.Parse(p.Location, p.Remote))
 }
 
-func optionsOf(p posting.Posting) locationOptions {
-	loc := location.Parse(p.Location, p.Remote)
-	o := locationOptions{read: len(loc.Places) > 0 || loc.Remote}
-	for _, pl := range loc.Places {
-		o.opts = append(o.opts, location.PlaceOptions(pl)...)
-	}
-	if loc.Remote && (loc.RemoteScope != "" || len(loc.Places) == 0) {
-		o.remote, o.scope = true, loc.RemoteScope
-	}
-	return o
+// onlyUnscopedRemote reports whether opts consists solely of unscoped remote
+// options (no physical places and no remote scope).
+func onlyUnscopedRemote(opts []location.Option) bool {
+	return len(opts) > 0 && !slices.ContainsFunc(opts, func(o location.Option) bool {
+		return !o.Remote || o.Scope != ""
+	})
 }
 
 // locationMatch returns the first exclude.locations entry that matched when
@@ -216,22 +203,18 @@ func (x Exclude) locationMatch(p posting.Posting) string {
 	if len(x.Locations) == 0 {
 		return ""
 	}
-	o := optionsOf(p)
-	if !o.read {
+	opts := optionsOf(p)
+	if len(opts) == 0 {
 		return ""
 	}
 	first := ""
-	for _, opt := range o.opts {
-		m := optionMatch(x.Locations, opt)
-		if m == "" {
-			return ""
+	for _, opt := range opts {
+		var m string
+		if opt.Remote {
+			m = remoteMatch(x.Locations, opt.Scope, true)
+		} else {
+			m = optionMatch(x.Locations, opt)
 		}
-		if first == "" {
-			first = m
-		}
-	}
-	if o.remote {
-		m := remoteMatch(x.Locations, o.scope, true)
 		if m == "" {
 			return ""
 		}
@@ -249,18 +232,24 @@ func (x Exclude) outsideOnly(p posting.Posting) bool {
 	if len(x.OnlyLocations) == 0 {
 		return false
 	}
-	o := optionsOf(p)
-	if !o.read || (o.remote && o.scope == "" && len(o.opts) == 0) {
+	opts := optionsOf(p)
+	if len(opts) == 0 || onlyUnscopedRemote(opts) {
 		return false
 	}
-	for _, opt := range o.opts {
+	for _, opt := range opts {
+		if opt.Remote {
+			if remoteMatch(x.OnlyLocations, opt.Scope, false) != "" {
+				return false
+			}
+			continue
+		}
 		// An option as likely a US place as a foreign one ("Cambridge", "San
 		// Jose") is not judged: the posting is kept.
 		if optionMatch(x.OnlyLocations, opt) != "" || opt.Verdict == location.VerdictAmbiguous || stateUnread(x.OnlyLocations, opt) {
 			return false
 		}
 	}
-	return !o.remote || remoteMatch(x.OnlyLocations, o.scope, false) == ""
+	return true
 }
 
 // UnrecognisedLocationMark is in the reason Match gives when only_locations
@@ -276,8 +265,8 @@ const UnrecognisedLocationMark = "unrecognised location"
 // the tables do not know among its options: the drop rests on a name nothing
 // placed rather than on a place known to be elsewhere.
 func (x Exclude) unrecognisedOutside(p posting.Posting) bool {
-	for _, opt := range optionsOf(p).opts {
-		if opt.Unrecognised {
+	for _, opt := range optionsOf(p) {
+		if !opt.Remote && opt.Unrecognised {
 			return true
 		}
 	}
@@ -305,21 +294,24 @@ func stateUnread(entries []string, o location.Option) bool {
 // an option it names is ambiguous (location.VerdictAmbiguous) or a US place
 // with no state read (stateUnread) and no option matched an entry: kept, but
 // not checked.
-func (x Exclude) onlyUnjudged(o locationOptions) bool {
+func (x Exclude) onlyUnjudged(opts []location.Option) bool {
 	if len(x.OnlyLocations) == 0 {
 		return false
 	}
 	ambiguous := false
-	for _, opt := range o.opts {
+	for _, opt := range opts {
+		if opt.Remote {
+			if remoteMatch(x.OnlyLocations, opt.Scope, false) != "" {
+				return false
+			}
+			continue
+		}
 		if optionMatch(x.OnlyLocations, opt) != "" {
 			return false
 		}
 		ambiguous = ambiguous || opt.Verdict == location.VerdictAmbiguous || stateUnread(x.OnlyLocations, opt)
 	}
-	if !ambiguous {
-		return false
-	}
-	return !o.remote || remoteMatch(x.OnlyLocations, o.scope, false) == ""
+	return ambiguous
 }
 
 // optionMatch returns the first entry that matches one option of a place, or

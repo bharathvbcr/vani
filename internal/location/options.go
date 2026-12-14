@@ -55,6 +55,12 @@ type Option struct {
 	// the place, which a place abroad the tables do know ("London", "Lagos")
 	// does not.
 	Unrecognised bool
+	// Remote is true for a standalone remote work option returned by Options
+	// (always false for options returned by PlaceOptions).
+	Remote bool
+	// Scope is the remote option's scope ("US", "Europe", "US, Canada", ...),
+	// or "" when unstated. Always empty when Remote is false.
+	Scope string
 }
 
 // maxOptionParts bounds the comma parts one place is read for. Parse bounds a
@@ -223,6 +229,34 @@ func PlaceOptions(p Place) []Option {
 				break
 			}
 		}
+	}
+	return out
+}
+
+// Options returns every work option loc offers: all physical place options
+// from PlaceOptions(p) for each p in loc.Places, followed by each standalone
+// remote option marked with Remote: true and its Scope. When loc.Remote is
+// true with no parsed remote segments, it emits a single remote option with
+// loc.RemoteScope if non-empty, or a single unscoped remote option if
+// len(loc.Places) == 0 (such as empty text with boardRemote=true).
+func Options(loc Location) []Option {
+	var out []Option
+	for _, p := range loc.Places {
+		out = append(out, PlaceOptions(p)...)
+	}
+	if !loc.Remote {
+		return out
+	}
+	if len(loc.remoteOptions) > 0 {
+		for _, scope := range loc.remoteOptions {
+			out = append(out, Option{Remote: true, Scope: scope})
+		}
+		return out
+	}
+	if loc.RemoteScope != "" {
+		out = append(out, Option{Remote: true, Scope: loc.RemoteScope})
+	} else if len(loc.Places) == 0 {
+		out = append(out, Option{Remote: true})
 	}
 	return out
 }
