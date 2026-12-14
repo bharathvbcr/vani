@@ -405,7 +405,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   appliedMark: ANY,
   appliedDismiss: ANY,
   bootContent: PAGE,
-  bootCrawler: ["topFrame"],
+  bootCrawler: PAGE,
   frameReady: PAGE,
   frames: ANY,
   ingestJobs: ANY,
@@ -458,8 +458,8 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
     }
   }
   if (msg.type === "bootCrawler") {
-    if (ctx.tabId === undefined || !Number.isInteger(ctx.tabId) || ctx.tabId < 0 || ctx.frameId !== 0) {
-      return refuse("bootCrawler requires a valid top frame");
+    if (ctx.tabId === undefined || !Number.isInteger(ctx.tabId) || ctx.tabId < 0 || ctx.frameId === undefined || !Number.isInteger(ctx.frameId) || ctx.frameId < 0) {
+      return refuse("bootCrawler requires a valid tab and frame");
     }
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");

@@ -50,6 +50,55 @@ export function findAboutTheJobRoot(doc: Document): Element | null {
   return null;
 }
 
+const MAX_LI_KEY_NODES = 512;
+const MAX_LI_KEY_PREFIX = 120;
+
+function boundedBoxText(root: Element): { length: number; prefix: string; truncated: boolean } {
+  let length = 0;
+  let prefix = "";
+  let nodes = MAX_LI_KEY_NODES;
+  let truncated = false;
+
+  const visit = (node: Node, depth: number): void => {
+    if (depth > 48) return;
+    if (nodes <= 0) { truncated = true; return; }
+    nodes--;
+    const nt = node.nodeType;
+    if (nt === 3) {
+      const t = node.textContent ?? "";
+      if (t) {
+        length += t.length;
+        if (prefix.length < MAX_LI_KEY_PREFIX) prefix += t.slice(0, MAX_LI_KEY_PREFIX - prefix.length);
+      }
+      return;
+    }
+    if (nt !== 1 && nt !== undefined) return;
+    const el = node as Element;
+    const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
+    const children = (el as { children?: ArrayLike<Element> }).children;
+    if (childNodes && childNodes.length > 0) {
+      for (let i = 0; i < childNodes.length; i++) {
+        if (nodes <= 0) { truncated = true; break; }
+        visit(childNodes[i]!, depth + 1);
+      }
+    } else if (children && children.length > 0) {
+      for (let i = 0; i < children.length; i++) {
+        if (nodes <= 0) { truncated = true; break; }
+        visit(children[i]! as unknown as Node, depth + 1);
+      }
+    } else {
+      const t = el.textContent ?? "";
+      if (t) {
+        length += t.length;
+        if (prefix.length < MAX_LI_KEY_PREFIX) prefix += t.slice(0, MAX_LI_KEY_PREFIX - prefix.length);
+      }
+    }
+  };
+
+  visit(root as unknown as Node, 0);
+  return { length, prefix, truncated };
+}
+
 /**
  * Cache key fragment for LinkedIn SPA split-pane transitions so switching the active card
  * immediately invalidates jobinfo cache even if window.location hasn't settled yet.
@@ -58,19 +107,34 @@ export function linkedInPostingMarker(doc: Document): string {
   const about = findAboutTheJobRoot(doc);
   const aboutId = about ? attrOf(about, "id") : "";
   const box = (about ?? doc).querySelector('[data-testid="expandable-text-box"]') ?? doc.querySelector('[id="job-details"], .jobs-description__content');
-  const boxText = box?.textContent ?? "";
+  const fp = box ? boundedBoxText(box) : null;
   const titleLink = doc.querySelector('[data-sdui-screen*="SemanticJobDetails"] a[href*="/jobs/view/"]');
   const titleHref = titleLink ? attrOf(titleLink, "href") : "";
-  return [aboutId, titleHref, boxText.length, boxText.slice(0, 120)].filter(Boolean).join("|");
+  return [
+    aboutId,
+    titleHref,
+    fp ? fp.length : "",
+    fp ? fp.prefix : "",
+    fp?.truncated ? "t" : "",
+  ].filter(Boolean).join("|");
 }
 
+const LINKEDIN_SDUI_SELECTOR = '[data-sdui-screen*="SemanticJobDetails"], [id^="JobDetails_AboutTheJob_"]';
+const LINKEDIN_JOB_DOM_SELECTOR = '[id="job-details"], .jobs-description__content';
+
 /** True when the current URL or DOM is a LinkedIn job posting / search page. */
-export function isLinkedInJobDom(doc: Document, href?: string): boolean {
-  let host = "";
-  if (href) {
-    try { host = new URL(href).hostname; } catch { host = ""; }
+export function isLinkedInJobPage(doc: Document, href?: string): boolean {
+  if (doc.querySelector(LINKEDIN_SDUI_SELECTOR) !== null) return true;
+  if (!href) return false;
+  try {
+    const u = new URL(href);
+    if (!isLinkedInHost(u.hostname)) return false;
+    return /^\/jobs(?:\/|$)/i.test(u.pathname)
+      || u.searchParams.has("currentJobId")
+      || doc.querySelector(LINKEDIN_JOB_DOM_SELECTOR) !== null;
+  } catch {
+    return false;
   }
-  return isLinkedInHost(host) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null;
 }
 
 /** Register the full LinkedIn detail reader (called by linkedin.ts / crawler.js on load). */

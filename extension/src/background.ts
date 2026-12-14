@@ -1517,8 +1517,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true, injected: true };
     }
     case "bootCrawler": {
-      if (ctx.tabId === undefined || ctx.frameId !== 0) return { error: "not from top frame", code: "bad_request" };
-      await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [0] }, files: ["crawler.js"] });
+      if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      await chrome.scripting.executeScript({ target: { tabId: ctx.tabId, frameIds: [ctx.frameId] }, files: ["crawler.js"] });
       return { ok: true, injected: true };
     }
     case "frameReady": {

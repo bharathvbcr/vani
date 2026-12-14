@@ -868,12 +868,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     }); // a frame finished loading: invalidate index, rescan, wire it
     pruneObservers();
     if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
-      const mo = new MutationObserver(records => {
-        if (records.length > 0 && !records.some(rec => {
-          for (const n of rec.addedNodes) if (n.nodeType === 1) return true;
-          for (const n of rec.removedNodes) if (n.nodeType === 1) return true;
-          return false;
-        })) return;
+      const mo = new MutationObserver(() => {
         indexStale = true;
         missed = new WeakSet();
         markDom();
