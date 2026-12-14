@@ -339,7 +339,7 @@ describe("attack: rights", () => {
     setSettings: { type: "setSettings", settings: { captureSelfId: true } }, deleteAnswer: { type: "deleteAnswer", key: "zz" }, editAnswer: { type: "editAnswer", key: "zz", value: ["v"] },
     replaceBank: { type: "replaceBank", json: bank }, "contacts.put": { type: "contacts", op: "put", key: "email", text: "x" }, "contacts.list": { type: "contacts", op: "list" },
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
-    coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
+    coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, coverDelete: { type: "coverDelete", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
     submitPage: { type: "submitPage", armed: true },
   };

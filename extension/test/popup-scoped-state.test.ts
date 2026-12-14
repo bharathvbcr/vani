@@ -190,6 +190,7 @@ async function bootPopup(opts?: {
         if (m.type === "appliedPending") return opts?.onAppliedPending ? opts.onAppliedPending(m.tabId) : Promise.resolve({ offer: null });
         if (m.type === "appliedSignal") return Promise.resolve({ offer: null });
         if (m.type === "resumeInfo") return opts?.onResumeInfo ? opts.onResumeInfo(m.url) : Promise.resolve({ found: false });
+        if (m.type === "coverInfo") return Promise.resolve({ found: false });
         if (m.type === "fillRun" && holdingFill) return new Promise(r => { holdFill = r; });
         return Promise.resolve({ ok: true, answered: [], failed: [] });
       },

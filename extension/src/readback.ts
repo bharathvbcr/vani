@@ -155,22 +155,31 @@ export function evaluateWrites(
   return out;
 }
 
+/** Whether a file input holds a verified manually attached file (files[0] or uploaded widget preview). */
+export function manualFileAttached(el: Element): boolean {
+  const f = (el as HTMLInputElement).files?.[0];
+  return f ? f.name.trim() !== "" && f.size > 0 : uploadRoot(el) ? uploadItems(el) > 0 : hasUploadedPreview(el);
+}
+
 /** Required cover-letter file refs on the form. */
 export function requiredCoverRefs(refs: readonly FieldRef[]): FieldRef[] {
   return refs.filter(r => r.info.required && isCoverField(r.info));
 }
 
+export type CoverExpectation = ExpectedFile | "manual" | null;
+
 /** Pure pre-submit required cover-letter attachment status check. */
 export function evaluateCoverGate(
   refs: readonly FieldRef[],
-  expected: ExpectedFile | null,
+  expected: CoverExpectation,
 ): "absent" | "attached" | "missing" {
   const required = requiredCoverRefs(refs);
   if (required.length === 0) return "absent";
   if (!expected) return "missing";
   const ok = required.every(r => {
     const el = r.els[0];
-    return !!el && fileAttached(el, expected);
+    if (!el) return false;
+    return expected === "manual" ? manualFileAttached(el) : fileAttached(el, expected);
   });
   return ok ? "attached" : "missing";
 }

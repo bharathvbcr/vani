@@ -113,4 +113,76 @@ final class CoverStoreTests: XCTestCase {
         let entry = try letters.put(key: job, name: "Cover_\u{202E}fdp.pdf", pdf: pdf(), body: "I want this role at Acme.")
         XCTAssertEqual(entry.name, "Cover_Letter.pdf")
     }
+
+    func testDeleteCatalogAndSharedBlobCleanup() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
+        let e1 = try letters.put(key: job, name: "Cover_Letter.pdf", pdf: pdf(), body: "Shared cover letter body.")
+        let e2 = try letters.put(key: other, name: "Cover_Letter.pdf", pdf: pdf(), body: "Shared cover letter body.")
+        XCTAssertEqual(e1.file, e2.file)
+        XCTAssertEqual(e1.textFile, e2.textFile)
+
+        let listed = try letters.catalog()
+        XCTAssertEqual(listed.count, 2)
+        XCTAssertEqual(Set(listed.map(\.key)), Set([job, other]))
+
+        // Deleting one key keeps blobs still referenced by the other key.
+        let del1 = NativeProtocol.handle(["op": "coverDelete", "key": job], store: store, source: .chrome)
+        XCTAssertEqual(del1["ok"] as? Bool, true)
+        XCTAssertEqual(del1["removed"] as? Bool, true)
+        XCTAssertNil(try letters.info(key: job))
+        XCTAssertNotNil(try letters.get(key: other))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: letters.directory.appendingPathComponent(e1.file).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: letters.directory.appendingPathComponent(e1.textFile).path))
+
+        // Deleting an absent key returns removed: false and does not log.
+        let delMissing = NativeProtocol.handle(["op": "coverDelete", "key": job], store: store, source: .chrome)
+        XCTAssertEqual(delMissing["ok"] as? Bool, true)
+        XCTAssertEqual(delMissing["removed"] as? Bool, false)
+
+        // Deleting the last referencing key removes unreferenced blobs.
+        let del2 = NativeProtocol.handle(["op": "coverDelete", "key": other], store: store, source: .safari)
+        XCTAssertEqual(del2["ok"] as? Bool, true)
+        XCTAssertEqual(del2["removed"] as? Bool, true)
+        XCTAssertTrue(try letters.catalog().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: letters.directory.appendingPathComponent(e1.file).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: letters.directory.appendingPathComponent(e1.textFile).path))
+
+        // Activity log records removed counts without leaking filename or body text.
+        let log = try store.recentActivity(limit: 20)
+        XCTAssertEqual(log.filter { $0.event == .cover && $0.counts?["removed"] == 1 }.count, 2)
+        let logged = String(decoding: try JSONEncoder().encode(log), as: UTF8.self)
+        XCTAssertFalse(logged.contains("Shared cover letter"))
+        XCTAssertFalse(logged.contains("Cover_Letter"))
+    }
+
+    func testEvictsOldestPickedAtEntryAtCapacityAndCleansUnreferencedBlobs() throws {
+        let letters = CoverStore(directory: try tempDir(self))
+        let oldestKey = "https://boards.greenhouse.io/acme/jobs/oldest"
+        let oldestPDF = Data("%PDF-1.4\noldest-unique-pdf\n".utf8)
+        let oldestEntry = try letters.put(key: oldestKey, name: "Cover_Letter.pdf", pdf: oldestPDF, body: "Oldest unique cover letter.")
+
+        // Backdate the oldest entry's pickedAt in index.json so it is strictly oldest regardless of clock resolution.
+        let indexURL = letters.directory.appendingPathComponent("index.json")
+        var raw = try String(contentsOf: indexURL, encoding: .utf8)
+        raw = raw.replacingOccurrences(of: oldestEntry.pickedAt, with: "2020-01-01T00:00:00Z")
+        try Data(raw.utf8).write(to: indexURL)
+
+        // Fill up to maxEntries (199 more distinct keys).
+        for i in 1..<CoverStore.maxEntries {
+            _ = try letters.put(key: "https://boards.greenhouse.io/acme/jobs/\(i)", name: "Cover_Letter.pdf", pdf: pdf(), body: "Letter \(i)")
+        }
+        XCTAssertEqual(try letters.catalog().count, CoverStore.maxEntries)
+        XCTAssertNotNil(try letters.info(key: oldestKey))
+
+        // Inserting the 201st job evicts the oldest entry and removes its unreferenced blobs.
+        let newestKey = "https://boards.greenhouse.io/acme/jobs/newest"
+        _ = try letters.put(key: newestKey, name: "Cover_Letter.pdf", pdf: pdf(), body: "Newest letter")
+
+        XCTAssertEqual(try letters.catalog().count, CoverStore.maxEntries)
+        XCTAssertNil(try letters.info(key: oldestKey))
+        XCTAssertNotNil(try letters.info(key: newestKey))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: letters.directory.appendingPathComponent(oldestEntry.file).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: letters.directory.appendingPathComponent(oldestEntry.textFile).path))
+    }
 }

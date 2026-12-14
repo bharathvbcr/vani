@@ -3,23 +3,11 @@
 // box, and a missing letter is not replaced with the resume.
 import { isRecord } from "./guards";
 import type { FieldInfo } from "./types";
-import { postingKey } from "./applied";
-import { checkResumeName, fromBase64, isPdf, MAX_RESUME_BYTES } from "./resume";
+import { checkResumeName, fromBase64, isPdf, labelWords, MAX_RESUME_BYTES, resumeKey } from "./resume";
 
-const MAX_READ = 300;
+export { resumeKey as coverKey };
+
 const BAN = new Set(["resume", "resumes", "cv", "cvs", "transcript", "transcripts", "other", "vitae"]);
-
-function words(s: string): string[] {
-  return s.slice(0, MAX_READ).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/[^a-z]+/).filter(Boolean);
-}
-
-function nameWords(s: string): string[] {
-  return words(s.slice(0, MAX_READ).replace(/([a-z])([A-Z])/g, "$1 $2"));
-}
-
-function labelWords(info: Pick<FieldInfo, "label" | "name" | "automationId">): string[] {
-  return [...words(info.label), ...nameWords(info.name), ...nameWords(info.automationId)];
-}
 
 /** Both words, and none of the documents a cover letter must not be given to. */
 export function isCoverWords(info: Pick<FieldInfo, "label" | "name" | "automationId">): boolean {
@@ -35,10 +23,6 @@ export function isCoverField(info: Pick<FieldInfo, "kind" | "label" | "name" | "
 /** A text box whose label asks for a cover letter. */
 export function isCoverText(info: Pick<FieldInfo, "kind" | "label" | "name" | "automationId">): boolean {
   return (info.kind === "textarea" || info.kind === "text") && isCoverWords(info);
-}
-
-export function coverKey(url: unknown): string | null {
-  return postingKey(url);
 }
 
 export type CoverFetch =
@@ -74,10 +58,10 @@ export function parseCoverGet(r: unknown): CoverFetch {
   return { ok: true, name, bytes, body, pickedAt: typeof r.pickedAt === "string" ? r.pickedAt.slice(0, 40) : "", hasPDF };
 }
 
-export type CoverMessage = { type: "coverGet" | "coverInfo" | "coverOpen"; url: string };
+export type CoverMessage = { type: "coverGet" | "coverInfo" | "coverOpen" | "coverDelete"; url: string };
 
 export function coverOp(m: CoverMessage): Record<string, unknown> | { error: string; code: "bad_request" } {
-  const key = coverKey(m.url);
+  const key = resumeKey(m.url);
   if (!key) return { error: "this page has no job address a cover letter can be chosen for", code: "bad_request" };
   return { op: m.type, key };
 }

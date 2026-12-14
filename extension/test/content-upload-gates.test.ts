@@ -131,6 +131,7 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
   let currentHref = "https://boards.greenhouse.io/acme/jobs/101";
   let currentElements: any[] = [];
   let bodyText = "Application form";
+  let coverGetReply: unknown = { found: true, name: COVER_NAME, pdf: COVER_B64, body: "Dear hiring team" };
   const winListeners = new Map<string, Set<() => void>>();
   const moCallbacks = new Set<() => void>();
 
@@ -230,7 +231,7 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
         onMessage: { addListener(cb: Listener) { listener = cb; } },
         sendMessage(msg: { type?: string }) {
           if (msg.type === "getBank") return Promise.resolve({ bank: emptyBank() });
-          if (msg.type === "coverGet") return Promise.resolve({ found: true, name: COVER_NAME, pdf: COVER_B64, body: "Dear hiring team" });
+          if (msg.type === "coverGet") return Promise.resolve(coverGetReply);
           if (msg.type === "submitBegin") return Promise.resolve({ ok: true });
           if (msg.type === "submitConfirm") return Promise.resolve({ ok: true });
           if (msg.type === "appliedPending") return Promise.resolve({ offer: null });
@@ -374,5 +375,63 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
     const second = await submitPage();
     expect(second.sent).toBe(false);
     expect(second.code).toBe("audit");
+  });
+
+  test("required cover letter passes when Vani has no_cover and user manually attached a file, and blocks when empty", async () => {
+    const prev = coverGetReply;
+    try {
+      coverGetReply = { found: false };
+      resetUploadedFields();
+      bodyText = "Application form";
+      const cover = new FakeFileInput(doc, "Cover Letter", "cover_letter", true);
+      cover.files = [{ name: "Manual_Cover.pdf", size: 2048 }];
+      currentElements = [cover];
+
+      const res = await submitPage();
+      expect(res).toEqual({ sent: true });
+
+      // Empty input still blocks
+      bodyText = "Application form";
+      cover.files = [];
+      const blocked = await submitPage();
+      expect(blocked.sent).toBe(false);
+    } finally {
+      coverGetReply = prev;
+    }
+  });
+
+  test("required cover letter passes when Vani holds text-only cover and user manually attached a file", async () => {
+    const prev = coverGetReply;
+    try {
+      coverGetReply = { found: true, name: COVER_NAME, body: "Dear hiring team, I would love to join.", bytes: 0 };
+      resetUploadedFields();
+      bodyText = "Application form";
+      const cover = new FakeFileInput(doc, "Cover Letter", "cover_letter", true);
+      cover.files = [{ name: "Manual_Cover.pdf", size: 1024 }];
+      currentElements = [cover];
+
+      const res = await submitPage();
+      expect(res).toEqual({ sent: true });
+    } finally {
+      coverGetReply = prev;
+    }
+  });
+
+  test("required cover letter fails closed on cover_unavailable even when a manual file is attached", async () => {
+    const prev = coverGetReply;
+    try {
+      coverGetReply = { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
+      resetUploadedFields();
+      bodyText = "Application form";
+      const cover = new FakeFileInput(doc, "Cover Letter", "cover_letter", true);
+      cover.files = [{ name: "Manual_Cover.pdf", size: 2048 }];
+      currentElements = [cover];
+
+      const res = await submitPage();
+      expect(res.sent).toBe(false);
+      expect(res.code).toBe("cover");
+    } finally {
+      coverGetReply = prev;
+    }
   });
 });

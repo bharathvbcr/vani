@@ -152,10 +152,10 @@ export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
 }
 
 /** A resume-open reply for the popup or the page: name and size, or an error. Never the PDF. */
-function withoutResumeBytes(r: unknown): unknown {
-  if (typeof r !== "object" || r === null || Array.isArray(r) || !("pdf" in r)) return r;
+function stripDocBytes(r: unknown, dropBody = false): unknown {
+  if (typeof r !== "object" || r === null || Array.isArray(r) || (!("pdf" in r) && !(dropBody && "body" in r))) return r;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(r)) if (k !== "pdf") out[k] = v;
+  for (const [k, v] of Object.entries(r)) if (k !== "pdf" && !(dropBody && k === "body")) out[k] = v;
   return out;
 }
 
@@ -165,7 +165,7 @@ function replyRecord(r: unknown): Record<string, unknown> | null {
 
 function isFoundResume(r: unknown): boolean {
   const o = replyRecord(r);
-  return o?.found === true && typeof o.name === "string";
+  return o?.found === true && (typeof o.name === "string" || typeof o.bytes === "number");
 }
 
 function isMissingResume(r: unknown): boolean {
@@ -205,18 +205,22 @@ async function activeTab(): Promise<{ id?: number; url: string } | null> {
   }
 }
 
-function withResumeKey(info: unknown, key: string): unknown {
+function runDoc(kind: "resume" | "cover", op: "Info" | "Open", url: string, call: (m: object) => Promise<unknown> = native): Promise<unknown> {
+  return kind === "cover" ? runCover({ type: `cover${op}`, url }, call) : runResume({ type: `resume${op}`, url }, call);
+}
+
+function withDocKey(info: unknown, key: string, dropBody = false): unknown {
   const o = replyRecord(info);
   if (!o || o.found !== true) return info;
-  return withoutResumeBytes({ ...o, key });
+  return stripDocBytes({ ...o, key }, dropBody);
 }
 
 /**
- * Resumes saved for frames of this tab other than the top page. The top page wins when it has one,
+ * Resumes or cover letters saved for frames of this tab other than the top page. The top page wins when it has one,
  * so this runs only after the top page's own lookup said there is none. One hit is that frame.
  * Two hits, or more candidates than the probe cap, are "several": nothing is chosen.
  */
-async function probeOtherFrames(tabId: number, topKey: string | null): Promise<
+async function probeOtherFrames(tabId: number, topKey: string | null, kind: "resume" | "cover" = "resume"): Promise<
   | { kind: "none" }
   | { kind: "several" }
   | { kind: "one"; url: string; key: string; info: unknown }
@@ -235,7 +239,7 @@ async function probeOtherFrames(tabId: number, topKey: string | null): Promise<
   }
   const hits: { url: string; key: string; info: unknown }[] = [];
   for (const c of candidates) {
-    const info = await runResume({ type: "resumeInfo", url: c.url }, m => native(m, FRAME_PROBE_MS));
+    const info = await runDoc(kind, "Info", c.url, m => native(m, FRAME_PROBE_MS));
     if (isHostError(info)) return { kind: "error", reply: info };
     if (!replyRecord(info)) return { kind: "error", reply: { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" } };
     if (isFoundResume(info)) {
@@ -286,30 +290,32 @@ async function pdfBadge(tabId: number): Promise<void> {
   }, BADGE_MS);
 }
 
-/** The popup's resume row. `tabId` is re-read with chrome.tabs.get. A key is opened only when it is that page, or one frame of that tab. */
-async function popupResumeInfo(tabId: number): Promise<unknown> {
+/** The popup's resume or cover letter row. `tabId` is re-read with chrome.tabs.get. Never returns PDF bytes (or body text for cover letters). */
+async function popupDocInfo(tabId: number, kind: "resume" | "cover"): Promise<unknown> {
+  const isCover = kind === "cover";
   const tab = await namedTab(tabId);
   if (!tab) return { found: false };
   const topKey = resumeKey(tab.url);
   if (topKey) {
-    const info = await runResume({ type: "resumeInfo", url: tab.url }, native);
-    if (isFoundResume(info)) return withResumeKey(info, topKey);
-    if (!isMissingResume(info)) return withoutResumeBytes(info);
+    const info = await runDoc(kind, "Info", tab.url);
+    if (isFoundResume(info)) return withDocKey(info, topKey, isCover);
+    if (!isMissingResume(info)) return stripDocBytes(info, isCover);
   }
-  const probe = await probeOtherFrames(tab.id, topKey);
-  if (probe.kind === "error") return withoutResumeBytes(probe.reply);
+  const probe = await probeOtherFrames(tab.id, topKey, kind);
+  if (probe.kind === "error") return stripDocBytes(probe.reply, isCover);
   if (probe.kind === "several") return { found: false, several: true };
-  if (probe.kind === "one") return withResumeKey(probe.info, probe.key);
+  if (probe.kind === "one") return withDocKey(probe.info, probe.key, isCover);
   return { found: false };
 }
 
-/** The popup's View. No key: the active tab, then its one embed. A key that is no longer on the tab opens nothing. */
-async function popupResumePreview(key: string | undefined, tabId: number | undefined): Promise<unknown> {
+/** The popup's View / View letter action. No key: the active tab, then its one embed. A key no longer on the tab opens nothing. */
+async function popupDocOpen(key: string | undefined, tabId: number | undefined, kind: "resume" | "cover"): Promise<unknown> {
+  const isCover = kind === "cover";
   const tab = tabId !== undefined ? await namedTab(tabId) : await activeTab();
   if (!tab) return { found: false };
   const topKey = resumeKey(tab.url);
   const claimed = key && key.length > 0 ? key : undefined;
-  const open = async (url: string) => withoutResumeBytes(await runResume({ type: "resumeOpen", url }, native));
+  const open = async (url: string) => stripDocBytes(await runDoc(kind, "Open", url), isCover);
   const finish = async (reply: unknown) => {
     await confirmOpened(tab.id, reply);
     return reply;
@@ -317,8 +323,7 @@ async function popupResumePreview(key: string | undefined, tabId: number | undef
   if (claimed) {
     if (topKey && claimed === topKey) return finish(await open(tab.url));
     if (tab.id === undefined) return { found: false, changed: true };
-    const pages = await frameRegistry.pages(tab.id);
-    const match = pages.find(u => resumeKey(u) === claimed);
+    const match = (await frameRegistry.pages(tab.id)).find(u => resumeKey(u) === claimed);
     if (!match) return { found: false, changed: true };
     return finish(await open(match));
   }
@@ -326,8 +331,8 @@ async function popupResumePreview(key: string | undefined, tabId: number | undef
   const opened = await open(tab.url);
   if (!isMissingResume(opened)) return finish(opened);
   if (tab.id === undefined) return opened;
-  const probe = await probeOtherFrames(tab.id, topKey);
-  if (probe.kind === "error") return withoutResumeBytes(probe.reply);
+  const probe = await probeOtherFrames(tab.id, topKey, kind);
+  if (probe.kind === "error") return stripDocBytes(probe.reply, isCover);
   if (probe.kind === "several") return { found: false, several: true };
   if (probe.kind === "one") return finish(await open(probe.url));
   return opened;
@@ -1511,18 +1516,29 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           ...(j.posted === undefined ? {} : { posted: j.posted }),
         })),
       }, INGEST_CALL_MS));
-    case "coverGet":
-    case "coverInfo":
-    case "coverOpen": {
+    case "coverGet": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
+      const call = budgeted(native, msg.budgetMs);
       const nativeOp = (op: object): Promise<unknown> => call(op, JOB_CALL_MS);
-      const r = await runCover({ type: msg.type, url }, nativeOp);
-      if (msg.type === "coverGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && coverKey(ctx.tabURL)) {
+      const r = await runCover({ type: "coverGet", url }, nativeOp);
+      if (ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && coverKey(ctx.tabURL)) {
         return runCover({ type: "coverGet", url: ctx.tabURL }, nativeOp);
       }
       return r;
+    }
+    case "coverInfo": {
+      if (ctx.tabId !== undefined) return popupDocInfo(ctx.tabId, "cover");
+      return stripDocBytes(await runCover({ type: "coverInfo", url: msg.url }, native), true);
+    }
+    case "coverOpen": {
+      if (ctx.tabId !== undefined || msg.key !== undefined || msg.url === undefined) {
+        return popupDocOpen(msg.key, ctx.tabId, "cover");
+      }
+      return stripDocBytes(await runCover({ type: "coverOpen", url: msg.url }, native), true);
+    }
+    case "coverDelete": {
+      return runCover({ type: "coverDelete", url: msg.url }, native);
     }
     case "resumeRecent":
       // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
@@ -1551,7 +1567,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // A tab id means the popup asked about that tab. The background reads the tab. The message's URL
       // is not the page that is looked up, so a stale URL cannot show another job's file. With no tab
       // id the popup still names the page, which is how the row worked before frames were recorded.
-      if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId);
+      if (ctx.tabId !== undefined) return popupDocInfo(ctx.tabId, "resume");
       return runResume({ type: "resumeInfo", url: msg.url }, native);
     }
     case "resumePreview": {
@@ -1562,27 +1578,27 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         if (frameURL === undefined) return { error: "no page URL", code: "bad_request" };
         const frame = ctx.kind === "subframe" ? 1 : 0;
         const top = ctx.tabURL ?? "";
-        const open = async (url: string) => withoutResumeBytes(await runResume({ type: "resumeOpen", url }, native));
+        const open = async (url: string) => stripDocBytes(await runResume({ type: "resumeOpen", url }, native));
         if (!resumeKey(frameURL)) {
           if (frame !== 0 && top !== frameURL && resumeKey(top)) return open(top);
           return { found: false };
         }
         const r = await runResume({ type: "resumeOpen", url: frameURL }, native);
         if (frame !== 0 && top && isMissingResume(r) && resumeKey(top)) return open(top);
-        return withoutResumeBytes(r);
+        return stripDocBytes(r);
       }
       const key = claimed(msg, "key");
       if (ctx.kind === "extensionTab" && ctx.tabId === undefined && key && key.length > 0) {
-        return withoutResumeBytes(await runResume({ type: "resumeOpen", url: key }, native));
+        return stripDocBytes(await runResume({ type: "resumeOpen", url: key }, native));
       }
-      return popupResumePreview(key, ctx.tabId);
+      return popupDocOpen(key, ctx.tabId, "resume");
     }
     case "resumeShow": {
       // The page already holds this PDF (it just built or chose it). Check it before the host sees it.
       // The host opens Preview and does not store it. The reply has no PDF, even if the host echoed one.
       const file = checkResumeFile(msg.name, msg.pdf);
       if ("error" in file) return file;
-      return withoutResumeBytes(await native({ op: "resumeOpenData", name: file.name, pdf: msg.pdf }));
+      return stripDocBytes(await native({ op: "resumeOpenData", name: file.name, pdf: msg.pdf }));
     }
     case "fillReport": {
       const checked = validateFillReport(msg.report);

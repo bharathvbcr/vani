@@ -27,6 +27,22 @@ public final class CoverStore: @unchecked Sendable {
         public var pickedAt: String
     }
 
+    /// One saved cover letter, without its PDF bytes or body text. `key` is the posting key and is not shown.
+    public struct Listed: Equatable, Sendable {
+        public var key: String
+        public var name: String
+        public var bytes: Int
+        public var textBytes: Int
+        public var pickedAt: String
+        public init(key: String, name: String, bytes: Int, textBytes: Int, pickedAt: String) {
+            self.key = key
+            self.name = name
+            self.bytes = bytes
+            self.textBytes = textBytes
+            self.pickedAt = pickedAt
+        }
+    }
+
     struct Index: Codable {
         var version: Int
         var entries: [String: Entry]
@@ -78,8 +94,16 @@ public final class CoverStore: @unchecked Sendable {
         let display = Self.checkedName(name) ?? "Cover_Letter.pdf"
         return try withLock {
             var index = try readIndex()
-            if index.entries[key] == nil && index.entries.count >= Self.maxEntries {
-                throw Failure("full", "\(Self.maxEntries) jobs already have a cover letter")
+            var evicted: [Entry] = []
+            if index.entries[key] == nil {
+                while index.entries.count >= Self.maxEntries {
+                    guard let oldest = index.entries.min(by: {
+                        $0.value.pickedAt == $1.value.pickedAt ? $0.key < $1.key : $0.value.pickedAt < $1.value.pickedAt
+                    }) else { break }
+                    if let removed = index.entries.removeValue(forKey: oldest.key) {
+                        evicted.append(removed)
+                    }
+                }
             }
             let textSHA = Self.hex(text)
             let textFile = "\(textSHA).txt"
@@ -102,12 +126,39 @@ public final class CoverStore: @unchecked Sendable {
                 if old.file != file { removeIfUnused(old.file, index) }
                 if old.textFile != textFile { removeIfUnused(old.textFile, index) }
             }
+            for removed in evicted {
+                removeIfUnused(removed.file, index)
+                removeIfUnused(removed.textFile, index)
+            }
             return entry
         }
     }
 
     public func info(key: String) throws -> Entry? {
         try withLock { try readIndex().entries[key] }
+    }
+
+    /// Every binding, newest first. PDF bytes and body text stay in the store.
+    public func catalog() throws -> [Listed] {
+        try withLock {
+            try readIndex().entries.map {
+                Listed(key: $0.key, name: $0.value.name, bytes: $0.value.bytes, textBytes: $0.value.textBytes, pickedAt: $0.value.pickedAt)
+            }
+            .sorted { $0.pickedAt == $1.pickedAt ? $0.key < $1.key : $0.pickedAt > $1.pickedAt }
+        }
+    }
+
+    /// Unbind key. True when something was bound.
+    @discardableResult
+    public func delete(key: String) throws -> Bool {
+        try withLock {
+            var index = try readIndex()
+            guard let old = index.entries.removeValue(forKey: key) else { return false }
+            try writeIndex(index)
+            removeIfUnused(old.file, index)
+            removeIfUnused(old.textFile, index)
+            return true
+        }
     }
 
     /// The used letter. `pdf` is nil when this version has no PDF. The body is always present.
@@ -179,7 +230,8 @@ public final class CoverStore: @unchecked Sendable {
     }
 
     private func removeIfUnused(_ file: String, _ index: Index) {
-        guard !file.isEmpty, !index.entries.values.contains(where: { $0.file == file || $0.textFile == file }) else { return }
+        guard Self.isHashFile(file, ext: "pdf") || Self.isHashFile(file, ext: "txt"),
+              !index.entries.values.contains(where: { $0.file == file || $0.textFile == file }) else { return }
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(file))
     }
 

@@ -253,8 +253,8 @@ public enum NativeProtocol {
             // texts, and not a count per request, which would churn the activity log on every Fill.
             guard let backend = similar ?? (agent as? SimilarBackend) else { return SimilarOp.unavailable("unsupported") }
             return backend.similar(request)
-        case "coverGet", "coverInfo", "coverOpen":
-            return coverOp(op, req, store: store, openResume: openResume)
+        case "coverGet", "coverInfo", "coverOpen", "coverDelete":
+            return coverOp(op, req, store: store, source: source, openResume: openResume)
         case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeOpen", "resumeRecent", "resumeUseRecent":
             return resumeOp(op, req, store: store, source: source, openResume: openResume)
         case "resumeOpenData":
@@ -351,7 +351,7 @@ public enum NativeProtocol {
         return n
     }
 
-    private static func coverOp(_ op: String, _ req: [String: Any], store: BankStore, openResume: (@Sendable (URL) -> Bool)?) -> [String: Any] {
+    private static func coverOp(_ op: String, _ req: [String: Any], store: BankStore, source: Source, openResume: (@Sendable (URL) -> Bool)?) -> [String: Any] {
         let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
         guard let key = JobLinks.checkedURL(req["key"]) else {
             return ["error": "\(op) needs the job page's http(s) key", "code": "bad_request"]
@@ -368,13 +368,17 @@ public enum NativeProtocol {
             case "coverInfo":
                 guard let e = try letters.info(key: key) else { return ["found": false] }
                 return ["found": true, "name": e.name, "bytes": e.bytes, "textBytes": e.textBytes, "pickedAt": e.pickedAt]
-            default:
+            case "coverOpen":
                 guard let openResume else { return ["error": "opening a cover letter is not available here", "code": "unsupported"] }
                 guard let got = try letters.get(key: key) else { return ["found": false] }
                 guard let pdf = got.pdf else { return ["error": "this letter has no PDF", "code": "render"] }
                 let url = try ResumeStore.previewCopy(name: got.entry.name, data: pdf)
                 guard openResume(url) else { return ["error": "Preview did not open the cover letter", "code": "io"] }
                 return ["ok": true, "name": got.entry.name, "bytes": pdf.count]
+            default: // coverDelete
+                let removed = try letters.delete(key: key)
+                if removed { try? store.log(ActivityEntry(source: source, event: .cover, counts: ["removed": 1])) }
+                return ["ok": true, "removed": removed]
             }
         } catch let f as CoverStore.Failure {
             return ["error": f.message, "code": f.code]

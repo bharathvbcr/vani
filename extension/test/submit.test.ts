@@ -1193,6 +1193,20 @@ describe("shared readback verifier (readback.ts)", () => {
     // Mismatched file name or byte size fails evaluateCoverGate
     const wrongRef = makeWorkdayFileInput({ files: [], mark: "Resume.pdf\t2048", itemCount: 1 });
     expect(evaluateCoverGate([wrongRef], expected)).toBe("missing");
+
+    // Manual expectation accepts a verified non-empty manual file or Workday upload item,
+    // and rejects empty inputs or zero-byte files.
+    const manualDirect = makeWorkdayFileInput({ files: [{ name: "My_Manual_Letter.pdf", size: 1024 }], itemCount: 0 });
+    expect(evaluateCoverGate([manualDirect], "manual")).toBe("attached");
+    const manualWorkday = makeWorkdayFileInput({ files: [], itemCount: 1 });
+    expect(evaluateCoverGate([manualWorkday], "manual")).toBe("attached");
+    const manualEmpty = makeWorkdayFileInput({ files: [], itemCount: 0 });
+    expect(evaluateCoverGate([manualEmpty], "manual")).toBe("missing");
+    const manualZeroByte = makeWorkdayFileInput({ files: [{ name: "Empty.pdf", size: 0 }], itemCount: 0 });
+    expect(evaluateCoverGate([manualZeroByte], "manual")).toBe("missing");
+
+    // Null expectation (cover_unavailable / refused) fails closed even with a manual file attached.
+    expect(evaluateCoverGate([manualDirect], null)).toBe("missing");
   });
 
   test("drafted select, radio group, and ARIA choice fields use readRefValue and detect silent page resets", () => {

@@ -129,8 +129,9 @@ export type ExtensionToBackground =
   // The resume row of the active tab's page. The popup shows, binds and unbinds the resume for the page it names.
   // resumeInfo and resumePreview with a tabId make the background read that tab's URL itself; the reply names the
   // file and has no PDF.
-  | { type: "coverInfo"; url: string }
-  | { type: "coverOpen"; url: string }
+  | { type: "coverInfo"; url: string; tabId?: number }
+  | { type: "coverOpen"; url?: string; key?: string; tabId?: number }
+  | { type: "coverDelete"; url: string }
   | { type: "resumeInfo"; url: string; tabId?: number }
   | { type: "resumePut"; url: string; name: string; pdf: string }
   | { type: "resumeDelete"; url: string }
@@ -244,8 +245,9 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
   coverGet: m => optBudget(m.budgetMs),
-  coverInfo: m => typeof m.url === "string",
-  coverOpen: m => typeof m.url === "string",
+  coverInfo: m => typeof m.url === "string" && optTabId(m),
+  coverOpen: m => (m.url === undefined || typeof m.url === "string") && (m.key === undefined || (typeof m.key === "string" && m.key.length <= 2048)) && optTabId(m),
+  coverDelete: m => typeof m.url === "string",
   resumeGet: m => optBudget(m.budgetMs),
   resumeRecent: () => true,
   resumeUseRecent: () => true,
@@ -401,6 +403,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   coverGet: PAGE,
   coverInfo: POPUP,
   coverOpen: POPUP,
+  coverDelete: POPUP,
   resumeGet: PAGE,
   resumeRecent: PAGE,
   resumeUseRecent: PAGE,

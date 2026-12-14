@@ -56,6 +56,10 @@ function nameWords(s: string): string[] {
   return words(s.slice(0, MAX_READ).replace(/([a-z])([A-Z])/g, "$1 $2"));
 }
 
+export function labelWords(info: Pick<FieldInfo, "label" | "name" | "automationId">): string[] {
+  return [...words(info.label), ...nameWords(info.name), ...nameWords(info.automationId)];
+}
+
 /**
  * A file input for the resume: its label, name or test id has the word resume,
  * résumé, CV or "curriculum vitae", and none of them names another document
@@ -64,7 +68,7 @@ function nameWords(s: string): string[] {
  */
 export function isResumeField(info: Pick<FieldInfo, "kind" | "label" | "name" | "automationId">): boolean {
   if (info.kind !== "file") return false;
-  const all = [...words(info.label), ...nameWords(info.name), ...nameWords(info.automationId)];
+  const all = labelWords(info);
   const resume = all.some(w => RESUME_WORDS.has(w)) || all.some((w, i) => w === "curriculum" && all[i + 1] === "vitae");
   return resume && !all.some(w => OTHER_WORDS.has(w));
 }
@@ -363,6 +367,11 @@ export async function openHeldResume(
   return { error: why };
 }
 
+export type CoverInfo =
+  | { found: true; name: string; bytes: number; textBytes: number; hasPDF: boolean; pickedAt: string; key?: string }
+  | { found: false; several?: boolean }
+  | { error: string };
+
 /** The Mac app's resumeInfo reply, for the popup. */
 export function parseResumeInfo(r: unknown): ResumeInfo {
   if (!isRecord(r)) return { error: "the Vani Apply Mac app sent no reply" };
@@ -374,4 +383,13 @@ export function parseResumeInfo(r: unknown): ResumeInfo {
     return { found: true, name, bytes: r.bytes, pickedAt: typeof r.pickedAt === "string" ? r.pickedAt.slice(0, 40) : "", ...(key ? { key } : {}) };
   }
   return { error: "the Vani Apply Mac app's reply was not understood" };
+}
+
+/** The Mac app's coverInfo reply, for the popup. */
+export function parseCoverInfo(r: unknown): CoverInfo {
+  const base = parseResumeInfo(isRecord(r) && r.found === true && !checkResumeName(r.name) ? { ...r, name: "Cover_Letter.pdf" } : r);
+  if (!("found" in base) || !base.found) return base;
+  const raw = r as Record<string, unknown>;
+  const textBytes = typeof raw.textBytes === "number" && Number.isSafeInteger(raw.textBytes) && raw.textBytes >= 0 ? raw.textBytes : 0;
+  return { ...base, textBytes, hasPDF: base.bytes > 0 };
 }

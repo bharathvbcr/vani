@@ -23,6 +23,7 @@ import { draftStartError, type JobInfo } from "./draft";
 import { UNDRAFTED_NOTE, draftButton, draftEnabled, isDraftOffer } from "./suggest";
 import { formatJobDetails } from "./jobinfo";
 import { resumeRow } from "./resumerow";
+import { coverRow } from "./coverrow";
 import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
@@ -2219,19 +2220,25 @@ async function rescanTab(notify = false): Promise<void> {
     } else {
       $("#applied").hidden = true;
     }
+    const liveTab = async () => {
+      const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
+      return { url: t?.url, tabId: t?.id };
+    };
+    const isCurrent = () => !closed && seq === rescanSeq;
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),
       pick: $("#resume-pick") as HTMLButtonElement, view: $("#resume-view") as HTMLButtonElement, remove: $("#resume-remove") as HTMLButtonElement,
-    }, bg, async () => {
-      const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
-      return { url: t?.url, tabId: t?.id };
-    }, tab?.id, {
-      isCurrent: () => !closed && seq === rescanSeq,
+    }, bg, liveTab, tab?.id, {
+      isCurrent,
       openPicker: async target => {
         const path = buildPickerPath({ mode: "resume", url: target.url, tabId: target.tabId, title: activeJob?.title });
         await chrome.tabs.create({ url: chrome.runtime.getURL(path) });
       },
     });
+    void coverRow(tab?.url, {
+      row: $("#cover"), name: $("#cover-name"), meta: $("#cover-meta"), status: $("#cover-status"),
+      view: $("#cover-view") as HTMLButtonElement, remove: $("#cover-remove") as HTMLButtonElement,
+    }, bg, liveTab, tab?.id, { isCurrent });
     // The popup is already drawn: the bank read (up to the store's own 5 s per native call, store.ts CALL_TIMEOUT_MS) runs
     // beside the page scan, and what needs the bank says so until it lands. A rejected read is held and thrown below,
     // after the scan, so it reaches the same error state as before.

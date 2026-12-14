@@ -2718,7 +2718,9 @@ function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
 async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "missing"> {
   if (requiredCoverRefs(refs).length === 0) return "absent";
   const got = await coverForThisJob();
-  const expected = got.ok && got.hasPDF ? { name: got.name, size: got.bytes.length } : null;
+  const expected = got.ok
+    ? (got.hasPDF ? { name: got.name, size: got.bytes.length } : "manual")
+    : (got.reason === "no_cover" ? "manual" : null);
   return evaluateCoverGate(refs, expected);
 }
 

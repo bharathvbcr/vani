@@ -138,12 +138,13 @@ struct ResumeSection: View {
                 .accessibilityIdentifier("resume.start")
                 useButton
                 if jobs.cover.available {
+                    let coverBusy = jobs.cover.isBusy(for: job.key)
                     Button("Build letter") { jobs.cover.build(job) }
-                        .disabled(jobs.cover.busy)
+                        .disabled(coverBusy)
                         .help("Write a cover letter for this posting and save a version. Nothing is attached until you use it.")
                         .accessibilityIdentifier("cover.build")
                     Button("Use letter") { jobs.cover.use(job) }
-                        .disabled(jobs.cover.busy)
+                        .disabled(coverBusy)
                         .help("Make the saved letter the one the browser may attach to this job.")
                         .accessibilityIdentifier("cover.use")
                 }
@@ -160,8 +161,9 @@ struct ResumeSection: View {
             if let shownReason {
                 Text(shownReason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if !jobs.cover.status.isEmpty {
-                Text(jobs.cover.status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            let coverStatus = jobs.cover.status(for: job.key)
+            if !coverStatus.isEmpty {
+                Text(coverStatus).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("cover.status")
             }
         }

@@ -392,6 +392,10 @@
   #tab-page[data-view="job"] > #resume { order: 2; }
   #tab-page:is([data-view="disabled"], [data-view="error"]) > #resume { order: 2; }
   #tab-page[data-view="idle"] > #resume { display: none; }
+  #tab-page > #cover { order: 3; }
+  #tab-page[data-view="job"] > #cover { order: 2; }
+  #tab-page:is([data-view="disabled"], [data-view="error"]) > #cover { order: 2; }
+  #tab-page[data-view="idle"] > #cover { display: none; }
 
   .card {
     background: var(--surface-card);
@@ -735,6 +739,7 @@
     color: var(--muted);
     word-break: break-all;
   }
+  .cover-meta { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
   .resume-status { margin: 6px 0 0; font-size: 12px; color: var(--text); }
 
   /* Applied banner */
@@ -1527,6 +1532,22 @@
       <div class="resume-file-info">
         <span id="resume-name">none chosen; Fill leaves the resume box empty</span>
         <p id="resume-status" class="resume-status" hidden></p>
+      </div>
+    </div>
+
+    <!-- The cover letter for this job's page: chosen in the Vani Apply Mac app -->
+    <div id="cover" class="card" hidden title="The cover letter chosen in the Vani Apply Mac app for this job. Fill attaches it only to cover-letter fields.">
+      <div class="card-head">
+        <h2 class="card-title">Job cover letter</h2>
+        <div class="card-actions">
+          <button type="button" id="cover-view" class="sm primary" hidden title="Open this job's cover letter PDF in Preview">View letter</button>
+          <button type="button" id="cover-remove" class="sm danger" hidden title="Remove bound cover letter">Remove</button>
+        </div>
+      </div>
+      <div class="resume-file-info">
+        <span id="cover-name">none chosen; choose one in the Vani Apply Mac app</span>
+        <span id="cover-meta" class="cover-meta" hidden>Chosen in Vani Apply Mac app</span>
+        <p id="cover-status" class="resume-status" hidden></p>
       </div>
     </div>
 
