@@ -179,5 +179,123 @@ class StudioFakeCase: XCTestCase {
         try Data(body.utf8).write(to: url)
         return url
     }
+}
 
+/// Nonisolated fake `vani jobs resume` fixture folder used by `ResumeStudioSession` and `ResumeStudioHost`.
+/// Reuses `ResumeEditTestsData` so the live AX harness exercises the same pool and selections as `StudioFakeCase`.
+struct ResumeStudioFixture: Sendable {
+    static let key = "fx:alpha:1"
+    static let jobJSON = #"{"key":"fx:alpha:1","company":"Alpha Labs","title":"Platform Engineer","status":"digested","url":"https://boards.greenhouse.io/acme/jobs/123"}"#
+
+    let dir: URL
+
+    init(_ testCase: XCTestCase) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vani-studio-ax-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("resumes/.tmp"), withIntermediateDirectories: true)
+        testCase.addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        self.dir = dir
+
+        let script = """
+        #!/bin/sh
+        d='\(dir.path)'
+        printf '%s\\n' "$*" >> "$d/calls.log"
+        v=''
+        for a in "$@"; do case "$a" in v[0-9]*) v="$a" ;; esac; done
+        case "$3" in
+        show)
+            f="$d/show-$v.json"; [ -n "$v" ] && [ -f "$f" ] || f="$d/show.json"
+            cat "$f"; [ -f "$d/show.fail" ] && exit 1; exit 0 ;;
+        use) cat "$d/use.json"; exit 0 ;;
+        revalidate) cat "$d/revalidate.json"; exit 0 ;;
+        render)
+            case " $* " in *" --fit "*) kind=fit ;; *) kind=preview ;; esac
+            cat > "$d/stdin-$kind.json"
+            cat "$d/$kind.json"
+            [ -f "$d/$kind.fail" ] && exit 1
+            exit 0 ;;
+        build)
+            case " $* " in
+            *" --dry-run "*) cat "$d/dry.json"; [ -f "$d/dry.fail" ] && exit 1; exit 0 ;;
+            esac
+            cat "$d/build.json"; [ -f "$d/build.fail" ] && exit 1; exit 0 ;;
+        diff) cat "$d/diff.json"; [ -f "$d/diff.fail" ] && exit 1; exit 0 ;;
+        current) cat "$d/current.json"; [ -f "$d/current.fail" ] && exit 1; exit 0 ;;
+        coverage) cat "$d/coverage.json"; [ -f "$d/coverage.fail" ] && exit 1; exit 0 ;;
+        gaps)
+            case " $* " in
+            *" --dry-run "*) cat "$d/gaps-dry.json" ;;
+            *) cat "$d/gaps.json" ;;
+            esac
+            [ -f "$d/gaps.fail" ] && exit 1
+            exit 0 ;;
+        esac
+        exit 2
+        """
+        let vani = dir.appendingPathComponent("vani")
+        try Data(script.utf8).write(to: vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: vani.path)
+
+        let pdf3 = Self.pdf(0x41)
+        let pdf3URL = dir.appendingPathComponent("v3.pdf")
+        try pdf3.write(to: pdf3URL)
+
+        let v3 = Self.versionJSON(
+            3,
+            pdfPath: pdf3URL.path,
+            pdfSHA: Self.sha(pdf3),
+            selection: ResumeEditTestsData.selection,
+            current: true
+        )
+        let v2 = Self.versionJSON(
+            2,
+            source: "edited",
+            pdfPath: nil,
+            pdfSHA: nil,
+            used: true,
+            fresh: "stale"
+        )
+        let show = Self.shownJSON(version: 3, versions: [v3, v2], pool: ResumeEditTestsData.pool)
+        try Data(show.utf8).write(to: dir.appendingPathComponent("show.json"))
+        try Data("".utf8).write(to: dir.appendingPathComponent("preview.json"))
+    }
+
+    private static func sha(_ d: Data) -> String {
+        SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func pdf(_ fill: UInt8) -> Data {
+        var d = Data("%PDF-1.4\n".utf8)
+        d.append(Data(repeating: fill, count: 1500))
+        return d
+    }
+
+    private static func versionJSON(
+        _ n: Int,
+        source: String = "tailored",
+        pdfPath: String?,
+        pdfSHA: String?,
+        selection: String? = nil,
+        current: Bool = false,
+        used: Bool = false,
+        fresh: String? = "current"
+    ) -> String {
+        var s = """
+        {"schema":2,"key":"\(key)","version":\(n),"source":"\(source)","cost":{"usd":0.031,"complete":false,"turns":2},
+         "checks":{"eligibility":"current","lint":"passed","fit":"passed","figures":"verified"},"pages":2,
+         "created":"2026-10-25T12:00:00Z","current":\(current),"used":\(used)
+        """
+        if let pdfPath, let pdfSHA { s += #","pdf_path":"\#(pdfPath)","pdf_sha256":"\#(pdfSHA)","fit_lines":{"j1":2,"p1":3}"# }
+        if let fresh { s += #","eligibility":{"state":"\#(fresh)"}"# }
+        if let selection { s += #","selection":"# + selection }
+        return s + "}"
+    }
+
+    private static func shownJSON(version: Int, versions: [String], pool: String) -> String {
+        """
+        {"key":"\(key)","eligibility_checked":true,"current":3,"used":2,"version":\(version),
+         "versions":[\(versions.joined(separator: ","))],
+         "keywords":[{"term":"Kubernetes","n":3,"target":true},{"term":"CUDA","n":1,"gap":true}],
+         "pool":\(pool)}
+        """
+    }
 }

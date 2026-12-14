@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,7 +27,7 @@ func attackFormat(r Report) string {
 	for k := range r.Refuted {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	var ref []string
 	for _, k := range keys {
 		ref = append(ref, k+"="+r.Refuted[k])

@@ -18,7 +18,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -150,7 +149,7 @@ func Signals(history []BoardRun, watchlist []string) []BoardSignal {
 			out = append(out, BoardSignal{Board: b, Signals: []string{SigNeverRecorded}})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Board < out[j].Board })
+	slices.SortFunc(out, func(a, b BoardSignal) int { return cmp.Compare(a.Board, b.Board) })
 	return out
 }
 
@@ -228,7 +227,7 @@ func boardSignal(board string, runs []BoardRun) (BoardSignal, bool) {
 	if len(s.Signals) == 0 {
 		return BoardSignal{}, false
 	}
-	sort.Strings(s.Signals)
+	slices.Sort(s.Signals)
 	return s, true
 }
 
@@ -287,7 +286,7 @@ func RunTrend(runs []RunSummary) []string {
 				fo = append(fo, fmt.Sprintf("%s=%d", k, v))
 			}
 		}
-		sort.Strings(fo)
+		slices.Sort(fo)
 		out = append(out, fmt.Sprintf("%s configured=%d read=%d failed=%d unrecorded=%d listed=%d fail_open[%s]",
 			r.At.UTC().Format("2006-01-02T15:04Z"), r.Configured, r.Read, r.Failed, r.Unrecorded, r.Listed, strings.Join(fo, " ")))
 	}

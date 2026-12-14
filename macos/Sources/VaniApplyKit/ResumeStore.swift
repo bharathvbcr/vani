@@ -164,22 +164,50 @@ public final class ResumeStore: @unchecked Sendable {
         }
     }
 
-    /// The binding whose key is a URL's posting key, else one of its older keys in the order the extension
-    /// reads them (resume.ts runResume): the posting key before Workday ID segments were kept
-    /// (`ResumePageKey.legacyPostingKey`), then the page key, then the key this app wrote before its normalizer kept
-    /// path escapes (`ResumePageKey.oldSwiftPostingKey`; read only). The first URL that hits wins.
+    /// The binding whose key is a URL's posting key, else its exact-route `pageKey`, else an unambiguous
+    /// percent-escape-only `legacyPostingKey` or `oldSwiftPostingKey` (no stripped Workday requisition ID
+    /// segments or job-naming query parameters). Ambiguous legacy keys are never auto-matched; call
+    /// `ambiguousLegacyMatches` to surface them separately for explicit reuse. The first URL that hits wins.
     public static func match(urls: [String], listed: [Listed]) -> Listed? {
         for raw in urls {
             guard let post = ResumePageKey.postingKey(raw) else { continue }
             var keys = [post]
-            for old in [ResumePageKey.legacyPostingKey(raw), ResumePageKey.pageKey(raw), ResumePageKey.oldSwiftPostingKey(raw)] {
-                if let old, !keys.contains(old) { keys.append(old) }
+            if let page = ResumePageKey.pageKey(raw), !keys.contains(page) {
+                keys.append(page)
+            }
+            for old in [ResumePageKey.legacyPostingKey(raw), ResumePageKey.oldSwiftPostingKey(raw)] {
+                if let old, ResumePageKey.isUnambiguousLegacyKey(old, for: post), !keys.contains(old) {
+                    keys.append(old)
+                }
             }
             for key in keys {
                 if let hit = listed.first(where: { $0.key == key }) { return hit }
             }
         }
         return nil
+    }
+
+    /// Bindings saved under an ambiguous legacy Workday key (`legacyPostingKey` or `oldSwiftPostingKey`
+    /// where requisition ID segments or job-naming query parameters were stripped). Never returned by
+    /// `match`; surfaced separately so the user can inspect or explicitly copy one onto this job.
+    public static func ambiguousLegacyMatches(urls: [String], listed: [Listed]) -> [Listed] {
+        var seen = Set<String>()
+        var out: [Listed] = []
+        for raw in urls {
+            guard let post = ResumePageKey.postingKey(raw) else { continue }
+            let page = ResumePageKey.pageKey(raw)
+            for old in [ResumePageKey.legacyPostingKey(raw), ResumePageKey.oldSwiftPostingKey(raw)] {
+                guard let old, old != post, old != page,
+                      !ResumePageKey.isUnambiguousLegacyKey(old, for: post),
+                      !seen.contains(old)
+                else { continue }
+                seen.insert(old)
+                if let hit = listed.first(where: { $0.key == old }) {
+                    out.append(hit)
+                }
+            }
+        }
+        return out
     }
 
     /// A copy Preview can open, named for the owner, under a private temporary directory.

@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isCoverField, isCoverText, parseCoverGet } from "../src/cover";
-import { isResumeField } from "../src/resume";
-import type { FieldInfo } from "../src/types";
+import { coverKey, isCoverField, isCoverText, parseCoverGet, runCover } from "../src/cover";
+import { parseCoverInfo, parseCoverOpen } from "../src/coverrow";
+import { fillAll } from "../src/fill";
+import { evaluateCoverGate } from "../src/readback";
+import { isResumeField, toBase64 } from "../src/resume";
+import type { FieldInfo, FieldRef } from "../src/types";
+import { emptyBank } from "../src/types";
+import { createFakePage } from "./fakepage";
 
 const field = (label: string, name = "", automationId = "", kind: FieldInfo["kind"] = "file"): Pick<FieldInfo, "kind" | "label" | "name" | "automationId"> =>
   ({ kind, label, name, automationId });
@@ -85,5 +90,191 @@ describe("cover letter fields", () => {
     const textBranch = one.slice(textStart, textEnd);
     expect(textBranch).toContain("insertCoverBody");
     expect(textBranch).not.toContain("getResume");
+  });
+
+  test("coverKey matches all shared joburl.json cases and Workday normalization vectors", () => {
+    const vectors = JSON.parse(
+      readFileSync(join(import.meta.dir, "vectors/joburl.json"), "utf8"),
+    ) as {
+      cases: Array<{ in: string; out: string | null }>;
+      workday_cases: Array<{ in: string; out: string }>;
+    };
+    expect(vectors.cases.length).toBeGreaterThan(40);
+    for (const c of vectors.cases) {
+      expect(coverKey(c.in)).toBe(c.out);
+    }
+    expect(vectors.workday_cases.length).toBeGreaterThan(10);
+    for (const c of vectors.workday_cases) {
+      expect(coverKey(c.in)).toBe(c.out);
+    }
+  });
+
+  test("runCover normalizes Workday posting and apply URLs to the same native key", async () => {
+    const posting = "https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Software-Engineer_JR123";
+    const apply = "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer_JR123/apply/applyManually?utm_source=x";
+    const seen: object[] = [];
+    const native = async (op: object) => { seen.push(op); return { found: true }; };
+    await runCover({ type: "coverGet", url: posting }, native);
+    await runCover({ type: "coverGet", url: apply }, native);
+    await runCover({ type: "coverInfo", url: apply }, native);
+    await runCover({ type: "coverOpen", url: apply }, native);
+    const canonical = "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123";
+    expect(seen).toEqual([
+      { op: "coverGet", key: canonical },
+      { op: "coverGet", key: canonical },
+      { op: "coverInfo", key: canonical },
+      { op: "coverOpen", key: canonical },
+    ]);
+  });
+
+  test("parseCoverInfo and parseCoverOpen validate replies without leaking PDF bytes", () => {
+    expect(parseCoverInfo({ found: false })).toEqual({ found: false });
+    expect(parseCoverInfo({ error: "down", code: "unreachable" })).toEqual({ error: "the Vani Apply Mac app isn't reachable" });
+    expect(parseCoverInfo({ found: true, name: "Cover_Letter.pdf", bytes: 2048, textBytes: 640, pickedAt: "2026-12-13T10:00:00Z" }))
+      .toEqual({ found: true, name: "Cover_Letter.pdf", bytes: 2048, textBytes: 640, pickedAt: "2026-12-13T10:00:00Z", hasPDF: true });
+    expect(parseCoverInfo({ found: true, name: "../bad.pdf", bytes: 0, textBytes: 500, pickedAt: "2026-12-13T10:00:00Z" }))
+      .toEqual({ found: true, name: "Cover_Letter.pdf", bytes: 0, textBytes: 500, pickedAt: "2026-12-13T10:00:00Z", hasPDF: false });
+    expect("error" in parseCoverInfo({ found: true, name: "Cover_Letter.pdf", bytes: -1, textBytes: 10 })).toBe(true);
+
+    expect(parseCoverOpen({ ok: true, name: "Cover_Letter.pdf", bytes: 2048 })).toEqual({ ok: true, name: "Cover_Letter.pdf", bytes: 2048 });
+    expect(parseCoverOpen({ found: false })).toEqual({ found: false });
+    expect(parseCoverOpen({ error: "this letter has no PDF", code: "render" })).toEqual({ error: "this letter has no PDF" });
+    expect("error" in parseCoverOpen({ ok: true, name: "Cover_Letter.pdf", bytes: 0 })).toBe(true);
+  });
+
+  test("fillAll attaches bound cover-letter PDF, fills cover textarea, and satisfies evaluateCoverGate", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = {
+      document: g.document,
+      window: g.window,
+      Event: g.Event,
+      File: g.File,
+      DataTransfer: g.DataTransfer,
+      HTMLInputElement: g.HTMLInputElement,
+      HTMLTextAreaElement: g.HTMLTextAreaElement,
+    };
+    try {
+      const page = createFakePage("https://boards.greenhouse.io/acme/jobs/123", [], null);
+      class FakeEvent {
+        type: string;
+        bubbles: boolean;
+        constructor(type: string, init?: { bubbles?: boolean }) {
+          this.type = type;
+          this.bubbles = init?.bubbles === true;
+        }
+      }
+      class FakeFile {
+        name: string;
+        size: number;
+        type: string;
+        constructor(parts: Array<Uint8Array | string>, name: string, opts?: { type?: string }) {
+          this.name = name;
+          this.type = opts?.type ?? "";
+          this.size = parts.reduce((sum, p) => sum + (typeof p === "string" ? p.length : p.byteLength), 0);
+        }
+      }
+      class FakeDataTransfer {
+        private _files: unknown[] = [];
+        items = { add: (f: unknown) => { this._files.push(f); } };
+        get files() { return this._files; }
+      }
+      const win: Record<string, unknown> = {
+        Event: FakeEvent,
+        File: FakeFile,
+        DataTransfer: FakeDataTransfer,
+        HTMLInputElement: { prototype: {} },
+        HTMLTextAreaElement: { prototype: {} },
+        setTimeout,
+        clearTimeout,
+        requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
+        getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+      };
+      (page.doc as unknown as Record<string, unknown>).defaultView = win;
+      g.document = page.doc;
+      g.window = win;
+      g.Event = FakeEvent;
+      g.File = FakeFile;
+      g.DataTransfer = FakeDataTransfer;
+      g.HTMLInputElement = win.HTMLInputElement;
+      g.HTMLTextAreaElement = win.HTMLTextAreaElement;
+
+      const fileEl = page.doc.createElement("input") as unknown as HTMLInputElement & Record<string, unknown>;
+      fileEl.localName = "input";
+      fileEl.type = "file";
+      fileEl.files = [] as unknown as FileList;
+      fileEl.isConnected = true;
+      fileEl.ownerDocument = page.doc as unknown as Document;
+      fileEl.dispatchEvent = () => true;
+      fileEl.addEventListener = () => {};
+      fileEl.removeEventListener = () => {};
+      fileEl.closest = () => null;
+      fileEl.hasAttribute = (k: string) => fileEl.getAttribute(k) !== null;
+      fileEl.getClientRects = () => [{ width: 100, height: 24 }];
+      fileEl.getBoundingClientRect = () => ({ width: 100, height: 24 });
+      fileEl.getRootNode = () => page.doc;
+      fileEl.parentElement = null;
+      fileEl.style = fileEl.style ?? {};
+
+      const textEl = page.doc.createElement("textarea") as unknown as HTMLTextAreaElement & Record<string, unknown>;
+      textEl.value = "";
+      textEl.isConnected = true;
+      textEl.ownerDocument = page.doc as unknown as Document;
+      textEl.dispatchEvent = () => true;
+      textEl.closest = () => null;
+      textEl.focus = () => {};
+
+      const pdfBytes = new Uint8Array(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"));
+      const body = "Dear Acme team, I would love to contribute to your engineering platform.";
+      const fetched = parseCoverGet({
+        found: true,
+        name: "Cover_Letter.pdf",
+        bytes: pdfBytes.length,
+        textBytes: body.length,
+        pickedAt: "2026-12-13T10:00:00Z",
+        pdf: toBase64(pdfBytes),
+        body,
+      });
+      expect(fetched.ok).toBe(true);
+
+      const fileRef: FieldRef = {
+        info: {
+          kind: "file", label: "Cover letter", name: "cover_letter", autocomplete: "",
+          placeholder: "", automationId: "", options: [], required: true, hasValue: false, valuePreview: "",
+        },
+        els: [fileEl],
+        widget: "native",
+        manual: "",
+      };
+      const textRef: FieldRef = {
+        info: {
+          kind: "textarea", label: "Cover letter", name: "cover_letter_text", autocomplete: "",
+          placeholder: "", automationId: "", options: [], required: false, hasValue: false, valuePreview: "",
+        },
+        els: [textEl],
+        widget: "native",
+        manual: "",
+      };
+
+      // Before fill: required cover gate fails when expected is null or unattached.
+      expect(evaluateCoverGate([fileRef, textRef], null)).toBe("missing");
+      expect(evaluateCoverGate([fileRef, textRef], { name: "Cover_Letter.pdf", size: pdfBytes.length })).toBe("missing");
+
+      const outcomes = await fillAll([fileRef, textRef], emptyBank(), "boards.greenhouse.io", {
+        cover: async () => fetched,
+      });
+      expect(outcomes).toEqual([
+        { label: "Cover letter", filled: true, review: true },
+        { label: "Cover letter", filled: true, review: true },
+      ]);
+      expect(fileEl.files).toHaveLength(1);
+      expect(fileEl.files![0]!.name).toBe("Cover_Letter.pdf");
+      expect(fileEl.files![0]!.size).toBe(pdfBytes.length);
+      expect(textEl.value).toBe(body);
+
+      // After fill: required cover gate passes!
+      expect(evaluateCoverGate([fileRef, textRef], { name: "Cover_Letter.pdf", size: pdfBytes.length })).toBe("attached");
+    } finally {
+      for (const [k, v] of Object.entries(saved)) g[k] = v;
+    }
   });
 });

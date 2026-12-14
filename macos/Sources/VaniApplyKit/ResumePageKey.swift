@@ -69,7 +69,7 @@ public enum ResumePageKey {
     /// Whether an intermediate Workday path segment (between /job or /details and
     /// the final slug) carries a requisition or posting identifier, excluding
     /// location tokens (city names, state/country codes, postal codes). Mirrors
-    /// internal/joburl.workdaySegmentIsID and applied.ts workdaySegmentIsID.
+    /// internal/joburl.WorkdaySegmentIsID and applied.ts workdaySegmentIsID.
     private static func workdaySegmentIsID(_ seg: String) -> Bool {
         let bytes = Array(seg.utf8)
         let n = bytes.count
@@ -107,18 +107,24 @@ public enum ResumePageKey {
         while i < n, bytes[i] >= 48, bytes[i] <= 57 { i += 1 }
         let d1 = i - d1Start
         if (sep != 0 && d1 < 2) || (sep == 0 && d1 < 3) { return false }
-        var d2 = 0
+        var s2Len = 0
+        var s2AllDigits = true
         var sep2: UInt8 = 0
         if i < n {
             guard bytes[i] == 45 || bytes[i] == 95 else { return false }
             sep2 = bytes[i]
             i += 1
-            let d2Start = i
-            while i < n, bytes[i] >= 48, bytes[i] <= 57 { i += 1 }
-            d2 = i - d2Start
-            guard d2 >= 1, d2 <= 6, i == n else { return false }
+            let s2Start = i
+            while i < n, (bytes[i] >= 48 && bytes[i] <= 57) || (bytes[i] >= 65 && bytes[i] <= 90) {
+                if bytes[i] < 48 || bytes[i] > 57 {
+                    s2AllDigits = false
+                }
+                i += 1
+            }
+            s2Len = i - s2Start
+            guard s2Len >= 1, s2Len <= 6, i == n else { return false }
         }
-        if prefix.count == 2, sep == 45, d1 == 5, (d2 == 0 || (sep2 == 45 && d2 == 4)),
+        if prefix.count == 2, sep == 45, d1 == 5, (s2Len == 0 || (sep2 == 45 && s2AllDigits && s2Len == 4)),
            workdayGeoPostalPrefixes.contains(prefix) {
             return false
         }
@@ -190,11 +196,30 @@ public enum ResumePageKey {
     /// The posting key the Mac app itself wrote before 44a2e9fb, whose normalizer percent-decoded every path
     /// escape: .../JR-1001/Engineer%2DII was bound under .../job/Engineer-II, and /a%2Db under /a-b. Neither
     /// postingKey nor legacyPostingKey (main's extension key, which kept %2D) reads those bindings, so
-    /// ResumeStore.match tries this last. Read only, never written: the extension never computes it.
+    /// ResumeStore.match tries this only when unambiguous, and ambiguousLegacyMatches surfaces it separately.
+    /// Read only, never written: the extension never computes it.
     public static func oldSwiftPostingKey(_ raw: String) -> String? {
         guard let page = pageKey(raw, decoding: true) else { return nil }
         guard let p = workdayPosting(page, canonical: false, decoding: true) else { return page }
         return "\(p.base)/\(p.slug)"
+    }
+
+    /// `key` with each path segment canonical (`canonicalSegment`), the rest as written: how a legacy key,
+    /// which kept the escapes its page used (`legacyPostingKey`) or decoded them (`oldSwiftPostingKey`),
+    /// compares with a current `postingKey`. Mirrors `applied.ts canonicalKeyPath`.
+    public static func canonicalKeyPath(_ key: String) -> String {
+        guard key.contains("%"), let parts = split(key) else { return key }
+        let segs = parts.path.split(separator: "/", omittingEmptySubsequences: false).map { canonicalSegment(String($0)) }
+        let path = segs.joined(separator: "/")
+        let hostPort = parts.port.map { "\(parts.host):\($0)" } ?? parts.host
+        let query = parts.query.isEmpty ? "" : "?\(parts.query)"
+        return "\(parts.scheme)://\(hostPort)\(path)\(query)"
+    }
+
+    /// Whether `legacy` is an unambiguous spelling of `current` (no Workday requisition ID segments or
+    /// job-naming query parameters were stripped; only percent-encoding differs).
+    public static func isUnambiguousLegacyKey(_ legacy: String, for current: String) -> Bool {
+        legacy == current || canonicalKeyPath(legacy) == canonicalKeyPath(current)
     }
 
     /// A Workday posting page's parts (`base` is scheme://host/site/job), or nil for any other page.

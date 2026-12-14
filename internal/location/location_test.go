@@ -130,6 +130,20 @@ func TestParse(t *testing.T) {
 		{raw: "Libreville, GA", places: []Place{{Area: "Libreville", State: "GA"}}, show: "Libreville, GA"},
 		{raw: "Berlin, DE; Austin, TX", places: []Place{{Area: "Berlin", Region: "DE"}, {Area: "Austin", State: "TX"}},
 			show: "Berlin, DE; Austin, TX"},
+		// Colliding ISO-2 codes disambiguated by an intermediate foreign region
+		// or Canadian province code, while preserving US precedence and two-part
+		// US town names that share a foreign region name.
+		{raw: "Halifax, Nova Scotia, CA", places: []Place{{Area: "Halifax", Region: "Nova Scotia, CA"}}, show: "Halifax, Nova Scotia, CA"},
+		{raw: "Halifax, NS, CA", places: []Place{{Area: "Halifax", Region: "NS, CA"}}, show: "Halifax, NS, CA"},
+		{raw: "Halifax, Nova Scotia, CA (HQ)", places: []Place{{Area: "Halifax", Region: "Nova Scotia, CA, HQ"}}, show: "Halifax, Nova Scotia, CA, HQ"},
+		{raw: "Jaipur, Rajasthan, IN", places: []Place{{Area: "Jaipur", Region: "Rajasthan, IN"}}, show: "Jaipur, Rajasthan, IN"},
+		{raw: "Dresden, Saxony, DE", places: []Place{{Area: "Dresden", Region: "Saxony, DE"}}, show: "Dresden, Saxony, DE"},
+		{raw: "Halifax, Nova Scotia, CA, USA", places: []Place{{Area: "Halifax, Nova Scotia", State: "CA"}}, show: "Halifax, Nova Scotia, CA"},
+		{raw: "Halifax, Nova Scotia, California", places: []Place{{Area: "Halifax, Nova Scotia", State: "CA"}}, show: "Halifax, Nova Scotia, CA"},
+		{raw: "Ontario, CA", places: []Place{{Area: "Ontario", State: "CA"}}, show: "Ontario, CA"},
+		{raw: "Lebanon, NH", places: []Place{{Area: "Lebanon", State: "NH"}}, show: "Lebanon, NH"},
+		{raw: "Peru, IN", places: []Place{{Area: "Peru", State: "IN"}}, show: "Peru, IN"},
+		{raw: "Victoria, TX", places: []Place{{Area: "Victoria", State: "TX"}}, show: "Victoria, TX"},
 		// No other state name is a country's: Jersey is not New Jersey.
 		{raw: "St Helier, Jersey", places: []Place{{Area: "St Helier", Region: "Jersey"}}, show: "St Helier, Jersey"},
 		{raw: "Jersey City, New Jersey", places: []Place{{Area: "Jersey City", State: "NJ"}}, show: "Jersey City, NJ"},
@@ -141,6 +155,40 @@ func TestParse(t *testing.T) {
 		}
 		if s := got.String(); s != c.show {
 			t.Errorf("Parse(%q).String() = %q, want %q", c.raw, s, c.show)
+		}
+	}
+}
+
+func TestParseStandaloneRemote(t *testing.T) {
+	cases := []struct {
+		raw         string
+		boardRemote bool
+		want        bool
+		show        string
+	}{
+		{raw: "Denver, CO; Remote", want: true, show: "Denver, CO · Remote"},
+		{raw: "New York, NY / Remote", want: true, show: "New York, NY · Remote"},
+		{raw: "Remote or hybrid, Denver, CO", want: true, show: "Denver, CO · Remote"},
+		{raw: "San Francisco, California; Remote; Seattle, Washington", want: true, show: "San Francisco, CA; Seattle, WA · Remote"},
+		{raw: "San Francisco, California; Remote; Seattle, Washington", boardRemote: true, want: true, show: "San Francisco, CA; Seattle, WA · Remote"},
+		{raw: "Remote", want: true, show: "Remote"},
+		{raw: "Work from home", want: true, show: "Remote"},
+		{raw: "Bangalore, India", boardRemote: true, want: false, show: "Bangalore, India · Remote"},
+		{raw: "Austin, TX", boardRemote: true, want: false, show: "Austin, TX · Remote"},
+		{raw: "", boardRemote: true, want: false, show: "Remote"},
+		{raw: "Remote - India", want: false, show: "India · Remote"},
+		{raw: "Remote - Tbilisi, Georgia", want: false, show: "Tbilisi, Georgia · Remote"},
+		{raw: "Denver, CO; Remote (US)", want: false, show: "Denver, CO · Remote (US)"},
+		{raw: "Remote - US", want: false, show: "Remote (US)"},
+		{raw: "Mountain View, California, United States; Remote", want: true, show: "Mountain View, CA · Remote"},
+	}
+	for _, c := range cases {
+		got := Parse(c.raw, c.boardRemote)
+		if got.StandaloneRemote != c.want {
+			t.Errorf("Parse(%q, %v).StandaloneRemote = %v, want %v (full: %+v)", c.raw, c.boardRemote, got.StandaloneRemote, c.want, got)
+		}
+		if s := got.String(); s != c.show {
+			t.Errorf("Parse(%q, %v).String() = %q, want %q", c.raw, c.boardRemote, s, c.show)
 		}
 	}
 }
@@ -270,5 +318,35 @@ func TestSegmentsStayIndependent(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestParseReversedUSCountryStateCity(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		places []Place
+	}{
+		{"United States - NY New York", []Place{{Area: "New York", State: "NY"}}},
+		{"United States, NY, New York", []Place{{Area: "New York", State: "NY"}}},
+		{"United States - New York, NY", []Place{{Area: "New York", State: "NY"}}},
+		{"United States, Washington, Redmond", []Place{{Area: "Redmond", State: "WA"}}},
+		{"US, CA, Santa Clara", []Place{{Area: "Santa Clara", State: "CA"}}},
+		{"US-NY-New York", []Place{{Area: "New York", State: "NY"}}},
+		{"US-NC-Winston-Salem", []Place{{Area: "Winston-Salem", State: "NC"}}},
+		{"United States - Washington, DC", []Place{{Area: "Washington", State: "DC"}}},
+		// Country-only, state-only, and multi-city locations stay unmerged.
+		{"United States", []Place{{Region: "United States"}}},
+		{"United States - CO", []Place{{State: "CO"}}},
+		{"United States - Colorado", []Place{{State: "CO"}}},
+		{"United States - NY New York; San Francisco, CA", []Place{{Area: "New York", State: "NY"}, {Area: "San Francisco", State: "CA"}}},
+		{"United States - UnknownPlace", []Place{{Area: "UnknownPlace", Region: "United States"}}},
+	} {
+		got := Parse(tc.raw, false)
+		if !reflect.DeepEqual(got.Places, tc.places) {
+			t.Errorf("Parse(%q).Places = %+v, want %+v", tc.raw, got.Places, tc.places)
+		}
+	}
+	if got := Parse("United States, CA, San Francisco, Los Angeles", false); len(got.Places) == 1 && got.Places[0].State == "CA" && got.Places[0].Area == "San Francisco" {
+		t.Errorf("multi-city merged into single city: %+v", got.Places)
 	}
 }

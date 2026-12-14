@@ -298,6 +298,29 @@ final class FillReportsTests: XCTestCase {
         XCTAssertGreaterThan(kept, 0)
         XCTAssertLessThan(kept, 7)
     }
+
+    func testSensitiveRowsRejectNonEmptyAttributes() throws {
+        let cases = try XCTUnwrap(try vectors()["cases"] as? [[String: Any]])
+        let base = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        let cleanRow: [String: Any] = [
+            "reason": "manual", "kind": "text", "widget": "native", "cls": "self_id",
+            "label": "", "name": "", "automationId": "", "autocomplete": "", "required": false, "options": 0,
+        ]
+        for cls in ["self_id", "secret"] {
+            var okRow = cleanRow
+            okRow["cls"] = cls
+            var okReport = base
+            okReport["rows"] = [okRow]
+            XCTAssertNotNil(FillReports.validate(okReport))
+            for (attr, val) in [("label", "Gender"), ("name", "gender"), ("automationId", "genderDD"), ("autocomplete", "bday")] {
+                var badRow = okRow
+                badRow[attr] = val
+                var badReport = base
+                badReport["rows"] = [badRow]
+                XCTAssertNil(FillReports.validate(badReport), "\(cls) with non-empty \(attr) must be rejected")
+            }
+        }
+    }
 }
 
 private extension ISO8601DateFormatter {

@@ -36,7 +36,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUNS="${VANI_TEST_RUNS:-$ROOT/tmp/test-runs}"
 export VANI_NO_KEYCHAIN=1   # a `vani` that builds a decision backend would otherwise read the owner's key
 
-WINDOW_TESTS='JobsGapsPanelTests|JobsControlsTests|JobsBackToTopTests|JobsTabInvisibleTests|AccessibilityRegressionTests|JobsTabHost'
+WINDOW_TESTS='JobsGapsPanelTests|JobsControlsTests|JobsBackToTopTests|JobsTabInvisibleTests|AccessibilityRegressionTests|JobsTabHost|ResumeStudioHost'
 
 # <Tests dir>: every class with a superclass (XCTestCase itself or a shared base such as StudioFakeCase) in a file
 # that throws XCTSkip, except the window ones. A class named here runs in the serial pass, where its skips are
@@ -180,7 +180,8 @@ run_bun() {
 # file that throws XCTSkip, plus the window-driving ones (they skip unless the runner is trusted for
 # accessibility) -- run in a second, serial pass that prints each skip, and the summary counts them.
 #
-# The window-driving classes (WINDOW_TESTS) launch a second process, JobsTabHost, to drive the Jobs tab through the
+# The window-driving classes (WINDOW_TESTS) launch a second process, JobsTabHost (or ResumeStudioHost for Resume
+# Studio), to drive the Jobs tab through the
 # accessibility API. Its windows are transparent, but macOS makes that process the active app in every run measured
 # (12 of 12, from an agent shell with another app frontmost), so it holds the keyboard while it runs, and nothing in
 # the host prevented it (see JobsTabHost.start). So a default run never launches it: those tests are reported as
@@ -188,7 +189,7 @@ run_bun() {
 count_window_tests() { # <Tests dir>: how many tests the window classes hold
   local n=0 c
   for c in ${WINDOW_TESTS//|/ }; do
-    [ "$c" = JobsTabHost ] && continue   # the host entry point, not a test
+    case "$c" in JobsTabHost|ResumeStudioHost) continue ;; esac   # the host entry points, not tests
     n=$((n + $(grep -h 'func test' "$1/VaniApplyUITests/$c.swift" 2>/dev/null | wc -l)))
   done
   echo "$n"

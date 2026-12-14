@@ -11,6 +11,7 @@ struct JobsView: View {
     @Environment(JobsModel.self) private var jobs
     /// ⌘A asks which slice of the top of the list to re-triage. It is not the system's Select All.
     @State private var askTopTriage = false
+    @State private var paneHeight: CGFloat = 0
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
 
     var body: some View {
@@ -24,16 +25,16 @@ struct JobsView: View {
             .padding(.vertical, 8)
             Divider()
             if let err = jobs.impressionsError {
-                Text(verbatim: String(err.prefix(500)))
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
+                InlineErrorBanner(
+                    error: jobs.impressionsUserError ?? UserFacingError(message: err, canRetry: true),
+                    onRetry: { Task { await jobs.retryImpressions() } },
+                    onDismiss: { jobs.dismissImpressionsError() }
+                )
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
             }
             if jobs.showInsights {
-                InsightsPanel()
+                InsightsPanel(maxExpandedHeight: maxExpandedInsightsHeight)
                 Divider()
             }
             SavedSearchesSection()
@@ -44,7 +45,16 @@ struct JobsView: View {
                 JobDetail()
                     .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxHeight: .infinity)
+            .frame(minHeight: 160, maxHeight: .infinity)
+        }
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { paneHeight = geo.size.height }
+                    .onChange(of: geo.size.height) { _, newHeight in
+                        paneHeight = newHeight
+                    }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             jobs.reloadAfterActivation()
@@ -86,8 +96,22 @@ struct JobsView: View {
             }
         }
         .navigationTitle("Jobs")
-        .alert("Jobs", isPresented: Binding(get: { jobs.actionError != nil }, set: { if !$0 { jobs.actionError = nil } })) {
-            Button("OK", role: .cancel) {}
+        .alert(
+            "Jobs",
+            isPresented: Binding(
+                get: { jobs.feedback == nil && jobs.actionError != nil },
+                set: { if !$0 { jobs.actionError = nil } }
+            )
+        ) {
+            if let retry = jobs.actionRetry {
+                Button("Retry") {
+                    jobs.actionError = nil
+                    Task { await retry() }
+                }
+                Button("Dismiss", role: .cancel) { jobs.actionError = nil }
+            } else {
+                Button("OK", role: .cancel) { jobs.actionError = nil }
+            }
         } message: {
             Text(verbatim: jobs.actionError ?? "")
         }
@@ -130,6 +154,11 @@ struct JobsView: View {
         } message: {
             Text(verbatim: topTriagePrompt.message)
         }
+    }
+
+    private var maxExpandedInsightsHeight: CGFloat {
+        guard paneHeight > 0 else { return 360 }
+        return max(180, min(paneHeight * 0.48, 480))
     }
 
     /// The rows ⌘A and the Triage menu act on: the list as it is drawn, duplicates hidden when that is on.
@@ -271,7 +300,7 @@ private struct ViewSwitcher: View {
               ? (n.map { "\(v.title): \($0) \($0 == 1 ? "role" : "roles")" } ?? v.title)
               : "\(v.label(count: n)): read from the boards, not yet triaged, so unranked and not mixed into the other views")
         .accessibilityLabel(v.label(count: n))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilitySelectable(selected)
     }
 }
 
@@ -527,7 +556,9 @@ func exportJobs(_ jobs: JobsModel, _ scope: JobsExportScope, panels: ExportPanel
     Task { @MainActor in
         guard jobs.beginExport() else { return }
         defer { jobs.endExport() }
-        guard let check = await jobs.checkExport(scope) else { return }
+        guard let check = await jobs.checkExport(scope, onRetry: {
+            exportJobs(jobs, scope, panels: panels)
+        }) else { return }
         var already: JobsAlreadyExported?
         if let prompt = check.repeatPrompt(scope) {
             guard let answer = panels.ask(prompt) else { return }
@@ -868,9 +899,13 @@ private struct ActiveFiltersBar: View {
                 HStack(spacing: 6) {
                     Text("Filters:").font(.caption).foregroundStyle(.secondary)
                     ForEach(filterChips) { chip in
-                        HStack(spacing: 4) {
+                        HStack(spacing: 2) {
                             Text(chip.label)
-                            AccessibleIconButton("Remove filter: \(chip.label)", systemImage: "xmark") {
+                            AccessibleIconButton(
+                                "Remove filter: \(chip.label)",
+                                systemImage: "xmark",
+                                minHitTarget: CGSize(width: 24, height: 24)
+                            ) {
                                 chip.remove()
                             }
                             .font(.system(size: 8, weight: .bold))
@@ -878,8 +913,8 @@ private struct ActiveFiltersBar: View {
                             .foregroundStyle(.secondary)
                         }
                         .font(.caption)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.leading, 8)
+                        .padding(.trailing, 2)
                         .background(.quaternary.opacity(0.6), in: Capsule())
                     }
                     Button("Clear All") {
@@ -994,7 +1029,7 @@ private struct BackToTopButton: View {
 
     var body: some View {
         Button {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { scroll() }
+            withMotionSafeAnimation(.easeInOut(duration: 0.3), reduceMotion: reduceMotion) { scroll() }
         } label: {
             Image(systemName: "arrow.up")
                 .font(.body.weight(.semibold))
@@ -1040,9 +1075,9 @@ private struct BackToTopFade: View {
 
     var body: some View {
         ZStack {
-            if shown { BackToTopButton(scroll: scroll).transition(.opacity) }
+            if shown { BackToTopButton(scroll: scroll).motionSafeTransition(.opacity) }
         }
-        .animation(.easeInOut(duration: 0.15), value: shown)
+        .motionSafeAnimation(.easeInOut(duration: 0.15), value: shown)
     }
 }
 
@@ -2309,7 +2344,7 @@ private struct JobDetailNoteSection: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Private note").font(.headline)
             VStack(alignment: .leading, spacing: 6) {
-                TextEditor(text: $noteDraft)
+                AccessibleTextEditor("Private note", text: $noteDraft)
                     .focused($noteFocused)
                     .font(.body)
                     .frame(minHeight: 56, maxHeight: 160)

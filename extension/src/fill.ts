@@ -5,11 +5,11 @@
 // ARIA widgets are driven the way a person would: open, click the option whose
 // text maps to the saved answer, and check the widget now shows it. A widget
 // that cannot be driven is reported "manual", never "filled".
-import type { Answer, Bank, FieldInfo, Match } from "./types";
+import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match } from "./types";
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
-import { mapChoiceFor, matchField, refusalOf } from "./match";
+import { mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
@@ -17,7 +17,7 @@ import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./norm
 import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
-import { hasUploadedPreview, noteVaniAttach } from "./formaudit";
+import { hasNewUploadedPreview, noteVaniAttach, snapshotUploadPreviews } from "./formaudit";
 import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
@@ -61,6 +61,8 @@ export interface FillOutcome {
   check?: boolean;
   /** True when the field failed only because its options had not loaded yet, so a later round may retry it. */
   retryable?: boolean;
+  /** True when Fill does not own the field, yet a write or takeover during the pass may have changed the page. */
+  mutated?: boolean;
 }
 
 const COLORS = { ok: "#2e8b57", review: "#b45309" } as const;
@@ -205,11 +207,17 @@ const FRAME_MS = 16;
 export const KEPT_NOT = "the page did not keep the value";
 /** A search box that lists nothing until it is typed into, with typing off. */
 /** Jarvis's value for a contact, shaped as the match fillTracked drives a picker with (never saved: no bank answer). */
-function contactMatch(info: FieldInfo, key: string, text: string): Match {
+function contactMatch(info: FieldInfo, key: string, text: string): Match | null {
   const answer: Answer = {
     key, labels: [], kind: info.kind, value: [text], sensitivity: "standard", signatures: [], uses: 0, fills: 0,
     updatedAt: new Date(0).toISOString(), review: false,
   };
+  // A choice control is driven with the option the value maps onto ("United States" onto "United States (+1)"), checked
+  // when the mapping was inferred; a value no option takes is no answer here, and no other source is asked in its place.
+  if (CHOICE_KINDS.has(info.kind) && info.options.length > 0) {
+    const chosen = valueChoice(info, answer);
+    return chosen ? { answer, via: "autocomplete", score: 1, value: chosen.value, review: chosen.inferred } : null;
+  }
   return { answer, via: "autocomplete", score: 1, value: [text], review: false };
 }
 
@@ -307,18 +315,21 @@ async function writeKept(
   let wrote = setText(el, v);
   if (wrote === "") return { verdict: "empty" };
   await settle(el);
+  // A draft inserted while the write settled, and still in the field, owns it now: claiming "kept" would overwrite its outline
+  // and retrying would write over its text. Fill stops and leaves the draft as insertDraft left it (no fill record, tags and
+  // outline kept), as remember() does for a draft that comes later. A draft the page has since put its old value over is gone:
+  // its tags go too (or readback would judge Fill's value as that draft), and Fill evaluates kept / retries as usual.
+  const d = draftSince([el], draft0);
+  if (d?.owns === true) return { verdict: "drafted" };
+  if (d) dropDraft(d.ref);
   let ok = kept(el.value, wrote, before);
   if (!ok) {
-    // A draft inserted while the write settled, and still in the field, owns it now: retrying would write over it. Fill stops and
-    // leaves the draft as insertDraft left it (no fill record, tags and outline kept), as remember() does for a draft that comes
-    // later. A draft the page has since put its old value over is gone: its tags go too (or readback would judge Fill's value as
-    // that draft), and Fill retries as it would for any revert.
-    const d = draftSince([el], draft0);
-    if (d?.owns === true) return { verdict: "drafted" };
-    if (d) dropDraft(d.ref);
     wrote = setTextAsTyped(el, v);
     if (wrote === "") return { verdict: "empty" };
     await settle(el);
+    const d2 = draftSince([el], draft0);
+    if (d2?.owns === true) return { verdict: "drafted" };
+    if (d2) dropDraft(d2.ref);
     ok = kept(el.value, wrote, before);
   }
   if (!ok) return { verdict: "lost" };
@@ -345,22 +356,46 @@ function selectedText(el: HTMLSelectElement): string {
   return el.options[i]?.text ?? "";
 }
 
+/** Resolve `values` against a native `<select>`'s options via `mapChoiceFor`, returning matched option indices. */
+function resolveSelectOptions(
+  options: readonly HTMLOptionElement[],
+  values: readonly string[],
+  question: string,
+  multiple: boolean,
+): { indices: number[]; missing: number; inferred: boolean } {
+  const texts = options.map(o => o.text);
+  const seen = new Set<number>();
+  const indices: number[] = [];
+  let missing = 0;
+  let inferred = false;
+  for (const v of values) {
+    if (normalizeLabel(v) === "") continue;
+    const hit = mapChoiceFor(v, texts, question);
+    const i = hit === null ? -1 : texts.indexOf(hit.option);
+    if (i >= 0) {
+      if (!seen.has(i)) { seen.add(i); indices.push(i); }
+      if (hit!.inferred) inferred = true;
+      if (!multiple) break;
+    } else {
+      missing++;
+    }
+  }
+  return { indices, missing, inferred };
+}
+
 /**
- * A single select takes the option whose text is the saved value. A multiple
- * select takes every saved value that maps (mapChoice) onto one of its options,
- * and ends with exactly those selected; `partial` says a saved value had no
- * option, so the fill is flagged for review. Nothing is reported unless the
- * control now shows what was chosen. `question` is the field's label (mapChoiceFor).
+ * Both single and multiple native selects resolve saved values through `resolveSelectOptions` (`mapChoiceFor`),
+ * then verify readback by exact option `value` and trimmed option text so punctuation-differentiated options
+ * ("C++" vs "C") never collide. `partial` flags inferred or partially-matched fills for review.
  */
 function setSelect(el: HTMLSelectElement, values: string[], question: string): { ok: boolean; partial: boolean } {
+  const options = Array.from(el.options);
+  const { indices, missing, inferred } = resolveSelectOptions(options, values, question, el.multiple);
+  if (indices.length === 0) return { ok: false, partial: false };
   if (!el.multiple) {
-    const wanted = values.map(normalizeLabel).filter(v => v !== "");
-    if (wanted.length === 0) return { ok: false, partial: false };
-    const want = new Set(wanted);
-    const o = Array.from(el.options).find(x => want.has(normalizeLabel(x.text)));
-    if (!o) return { ok: false, partial: false };
+    const o = options[indices[0]!]!;
     // Captured before the events: a handler can rewrite the option's text and still leave its value.
-    const label = normalizeLabel(o.text);
+    const text = o.text.trim();
     const value = o.value;
     try {
       el.value = value;
@@ -368,24 +403,21 @@ function setSelect(el: HTMLSelectElement, values: string[], question: string): {
     } catch {
       return { ok: false, partial: false };
     }
-    const kept = el.value === value && normalizeLabel(selectedText(el)) === label;
-    return { ok: kept, partial: false };
+    const kept = el.value === value && selectedText(el).trim() === text;
+    return { ok: kept, partial: inferred };
   }
-  const options = Array.from(el.options);
-  const texts = options.map(o => o.text);
-  const chosen = new Set<number>();
-  let missing = 0;
-  let inferred = false;
-  for (const v of values) {
-    if (normalizeLabel(v) === "") continue;
-    const t = mapChoiceFor(v, texts, question);
-    const i = t === null ? -1 : texts.indexOf(t.option);
-    if (i >= 0) { chosen.add(i); if (t!.inferred) inferred = true; } else missing++;
+  const chosen = new Set(indices);
+  const expected = indices.map(i => ({ i, value: options[i]!.value, text: options[i]!.text.trim() }));
+  try {
+    options.forEach((o, i) => { o.selected = chosen.has(i); });
+    fire(el, "input"); fire(el, "change");
+  } catch {
+    return { ok: false, partial: false };
   }
-  if (chosen.size === 0) return { ok: false, partial: false };
-  options.forEach((o, i) => { o.selected = chosen.has(i); });
-  fire(el, "input"); fire(el, "change");
-  const shownAll = [...chosen].every(i => options[i]!.selected);
+  const shownAll = expected.every(({ i, value, text }) => {
+    const o = options[i];
+    return o !== undefined && o.selected && o.value === value && o.text.trim() === text;
+  });
   return { ok: shownAll, partial: missing > 0 || inferred };
 }
 
@@ -1505,15 +1537,14 @@ async function putBackShownPart(el: HTMLInputElement, display: HTMLElement, was:
 }
 
 /**
- * Put every part of a split date back to `was` (its values before Fill), each through its own channel: a Workday part with a display
- * box by putBackShownPart, any other input by the setter, last part first. A part that will not go back stays as it is (a date
- * can then be left half written, e.g. "05/YYYY"): the caller never reports it filled or restored. True only when every part reads
- * back as it was (a Workday part by its box).
+ * Put every part of a multi-part widget back to `was` (its values before Fill), each through its own channel: a Workday part with a display
+ * box by putBackShownPart, any other input by the setter, native selects by `.value`, last part first. A part that will not go back (or a
+ * combobox that was mutated) stays as it is: the caller never reports it filled or restored. True only when every part reads back as it was.
  */
-async function putBackDate(ref: FieldRef, was: readonly string[], stop?: () => boolean): Promise<boolean> {
+async function putBackParts(ref: FieldRef, was: readonly string[], stop?: () => boolean): Promise<boolean> {
   let all = true;
   for (let i = ref.els.length - 1; i >= 0; i--) {
-    if (stop?.()) return false; // the person is in the date now: what they typed is never written over
+    if (stop?.()) return false; // the person is in the field now: what they typed is never written over
     const e = ref.els[i]!;
     const v = was[i] ?? "";
     if (!e.isConnected) { all = false; continue; }
@@ -1540,16 +1571,83 @@ async function putBackDate(ref: FieldRef, was: readonly string[], stop?: () => b
 }
 
 /**
- * fillSplitDate's put-back after a failed write. A date that does not read back as it was before Fill holds a value nobody entered
- * (Fill's month over the old year, say): the tracker is told (putBackDone, not settled), unless the person is typing in it (theirs).
+ * Multi-part put-back after a failed write. A widget that does not read back as it was before Fill holds a value nobody entered
+ * (Fill's month over the old year, or a calling code without its number): the tracker is told (putBackDone, not settled), unless the
+ * person is typing in it (theirs).
  */
 async function putBackAfterFail(ref: FieldRef, was: readonly string[], edited?: () => boolean): Promise<boolean> {
-  const back = await putBackDate(ref, was, edited);
+  const back = await putBackParts(ref, was, edited);
   if (!back && !edited?.()) putBackDone(ref, false);
   return back;
 }
 
-/** Whether one part of a split date reads `v`: a Workday part by its box and its input, a combobox by readWidgetValue, any other by its value. */
+type PartStep =
+  | { status: "skip"; review?: boolean; detail?: string }
+  | { status: "ok"; check: () => boolean; review?: boolean }
+  | { status: "fail"; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; retryableIfClean?: boolean };
+
+/**
+ * Shared atomic transaction runner for multi-part widgets (split-date, split-phone).
+ * Snapshots initial values via `shownValues`, checks `edited()` and connectivity before and after every part,
+ * collects per-part verification callbacks, runs post-loop cross-part re-verification, rolls back via
+ * `putBackAfterFail` on any failure, and supplies a combined `recheck` for hidden tabs.
+ */
+async function runMultiPart(
+  ref: FieldRef,
+  edited: (() => boolean) | undefined,
+  writePart: (el: HTMLElement, index: number) => Promise<PartStep>,
+): Promise<Result> {
+  const before = shownValues(ref);
+  const checks: Array<() => boolean> = [];
+  let any = false, review = false;
+  let detail: string | undefined;
+  for (const [k, el] of ref.els.entries()) {
+    // The person typed in the field while Fill waited on a part: Fill stops, and writes nothing more there, a put-back included.
+    if (edited?.()) return { ok: false, reason: "has_value", ...(any ? { mutated: true } : {}) };
+    // Fill waits for the widget between parts: a part the page removed meanwhile is not written, and the field is not filled.
+    if (!el.isConnected) { await putBackAfterFail(ref, before, edited); return { ok: false, reason: "detached" }; }
+    const step = await writePart(el, k);
+    if (edited?.()) return { ok: false, reason: "has_value", ...(any ? { mutated: true } : {}) };
+    if (step.status === "skip") {
+      if (step.review) review = true;
+      if (step.detail) detail ??= step.detail;
+      continue;
+    }
+    if (step.status === "fail") {
+      const clean = await putBackAfterFail(ref, before, edited);
+      const retryable = Boolean(clean && step.retryableIfClean);
+      return {
+        ok: false,
+        reason: step.reason ?? "no_option",
+        ...(step.detail ? { detail: step.detail } : {}),
+        ...(step.code ? { code: step.code } : {}),
+        ...(retryable ? { retryable: true } : {}),
+      };
+    }
+    if (step.review) review = true;
+    checks.push(step.check);
+    any = true;
+  }
+  if (ref.els.some(e => !e.isConnected)) { await putBackAfterFail(ref, before, edited); return { ok: false, reason: "detached" }; }
+  // Each part was checked as it was written; a later part's write can still undo an earlier one (e.g. a year resetting its month,
+  // or a phone number resetting its calling code). Every written part is read again now: a widget that no longer shows all of them
+  // is put back and never reported filled.
+  if (!checks.every(c => c())) {
+    if (edited?.()) return { ok: false, reason: "has_value", ...(any ? { mutated: true } : {}) };
+    await putBackAfterFail(ref, before, edited);
+    return { ok: false, reason: "manual", detail: KEPT_NOT };
+  }
+  if (!any) return detail ? { ok: false, reason: "too_long", detail } : { ok: false, reason: "no_option" };
+  const hidden = ref.els[0]?.ownerDocument.hidden === true && checks.length > 0;
+  return {
+    ok: true,
+    ...(review ? { review: true } : {}),
+    ...(detail ? { detail } : {}),
+    ...(hidden ? { recheck: () => checks.every(c => c()) } : {}),
+  };
+}
+
+/** Whether one part of a split widget reads `v`: a Workday part by its box and its input, a combobox by readWidgetValue, any other by its value. */
 function partReads(e: HTMLElement, v: string): boolean {
   if (!e.isConnected) return false;
   if (e.localName === "select") return (e as HTMLSelectElement).value === v;
@@ -1561,54 +1659,45 @@ function partReads(e: HTMLElement, v: string): boolean {
 }
 
 /**
- * Write one ISO date into its month/day/year controls; a missing day leaves the day control alone (review). Every part write is
- * verified (Workday display boxes via writeShownPart, combobox parts via driveCombo, native selects after settle, native inputs via
- * writeKept) and re-verified after the loop. Any failed or reverted part triggers putBackAfterFail and never reports ok. `recheck`:
- * in a hidden tab, every written part is read again once the pass is done (confirmLate).
+ * Write one ISO date into its month/day/year controls through `runMultiPart`; a missing day leaves the day control alone (review).
+ * Preflight when combobox parts are present: every structural precondition (`isConnected`, `isPromptInput`, `tooLong`, and an
+ * option in every native `<select>` part, whatever its position) is checked before any part is mutated, because a combobox
+ * part cannot be put back (putBackParts), so a refusal after one was driven would leave the date half written.
  */
 async function fillSplitDate(
   ref: FieldRef,
   saved: string,
   typing?: Pick<Typing, "edited" | "budget" | "excluding">,
-): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; code?: Detail; retryable?: true; recheck?: () => boolean }> {
+): Promise<Result> {
   const edited = typing?.edited;
   const p = parseDate(saved);
-  if (!p) return { ok: false, partial: false };
-  if (p.m === "" && ref.parts?.includes("month")) return { ok: false, partial: false }; // a year alone is no month and year: never half a date
-  // Static preflight before mutating any combobox part: fail early on detached controls, prompt inputs, missing <select> options, or tooLong inputs.
+  if (!p) return { ok: false, reason: "no_option" };
+  if (p.m === "" && ref.parts?.includes("month")) return { ok: false, reason: "no_option" }; // a year alone is no month and year: never half a date
+  // Static preflight before mutating any combobox part: fail early on detached controls, prompt inputs, missing <select> options, or
+  // tooLong inputs.
   if (ref.els.some(isComboPart)) {
     for (const [k, el] of ref.els.entries()) {
-      if (!el.isConnected) return { ok: false, partial: false, gone: true };
-      if (isPromptInput(el)) return { ok: false, partial: false, lost: true };
+      if (!el.isConnected) return { ok: false, reason: "detached" };
+      if (isPromptInput(el)) return { ok: false, reason: "manual", detail: KEPT_NOT };
       const role = ref.parts?.[k] ?? "";
       const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
       if (!want || isComboPart(el)) continue;
       if (el.localName === "select") {
         if (!matchDateSelectOption(Array.from((el as HTMLSelectElement).options), role, want)) {
-          return { ok: false, partial: false };
+          return { ok: false, reason: "no_option" };
         }
         continue;
       }
       const tooBig = tooLong(el, want, "answer");
-      if (tooBig) return { ok: false, partial: false, long: tooBig };
+      if (tooBig) return { ok: false, reason: "too_long", detail: tooBig };
     }
   }
-  let any = false, partial = false;
-  let long: string | undefined;
-  const before = shownValues(ref);
-  const checks: Array<() => boolean> = [];
-  for (const [k, el] of ref.els.entries()) {
-    // The person typed in the date while Fill waited on a part: Fill stops, and writes nothing more there, a put-back included.
-    // Chosen behaviour: a part Fill already wrote stays, and the date is the person's from here (has_value, never recorded for Undo,
-    // learned as they leave it), as a text field they retype mid-pass is; putting it back would move focus while they type.
-    if (edited?.()) return { ok: false, partial, edited: true };
-    // Fill waits for the widget between parts: a part the page removed meanwhile is not written, and the date is not filled.
-    if (!el.isConnected) { await putBackAfterFail(ref, before, edited); return { ok: false, partial, gone: true }; }
+  return runMultiPart(ref, edited, async (el, k) => {
     const role = ref.parts?.[k] ?? "";
     const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
-    if (!want) { partial = true; continue; }
+    if (!want) return { status: "skip", review: true };
     if (isComboPart(el)) {
-      if (isPromptInput(el)) { await putBackAfterFail(ref, before, edited); return { ok: false, partial, lost: true }; }
+      if (isPromptInput(el)) return { status: "fail", reason: "manual", detail: KEPT_NOT };
       const seen: DriveSeen = {};
       const r = await driveCombo(
         el,
@@ -1619,65 +1708,51 @@ async function fillSplitDate(
         undefined,
         { ...(typing?.budget ? { budget: typing.budget } : {}), ...(typing?.excluding ? { excluding: typing.excluding } : {}) },
       );
-      if (edited?.()) return { ok: false, partial, edited: true };
       if (r === false) {
-        const clean = await putBackAfterFail(ref, before, edited);
-        const retryable = clean && (seen.why === "list_empty" || seen.why === "no_option_matched");
         return {
-          ok: false,
-          partial,
-          ...(seen.why === "kept_not" ? { lost: true as const } : {}),
+          status: "fail",
+          reason: seen.why ? "manual" : "no_option",
+          ...(seen.why === "kept_not" ? { detail: KEPT_NOT } : {}),
           ...(seen.why ? { code: seen.why } : {}),
-          ...(retryable ? { retryable: true as const } : {}),
+          retryableIfClean: seen.why === "list_empty" || seen.why === "no_option_matched",
         };
       }
-      if (r === "check") partial = true;
-      checks.push(() => el.isConnected && readWidgetValue(el).some(v => matchDatePartOption(v, role, want)));
-      any = true;
-      continue;
+      return {
+        status: "ok",
+        review: r === "check",
+        check: () => el.isConnected && readWidgetValue(el).some(v => matchDatePartOption(v, role, want)),
+      };
     }
     if (el.localName === "select") {
       const s = el as HTMLSelectElement;
       const o = matchDateSelectOption(Array.from(s.options), role, want);
-      if (!o) {
-        await putBackAfterFail(ref, before, edited);
-        return { ok: false, partial };
-      }
+      if (!o) return { status: "fail", reason: "no_option" };
       const targetVal = o.value;
       const targetText = o.text.trim();
       s.value = targetVal;
       fire(s, "input");
       fire(s, "change");
       await settle(s);
-      if (edited?.()) return { ok: false, partial, edited: true };
       const selectKept = (): boolean => {
         if (!s.isConnected || s.value !== targetVal) return false;
         const cur = selectedText(s).trim();
         return cur === targetText || matchDatePartOption(cur, role, want);
       };
-      if (!selectKept()) {
-        await putBackAfterFail(ref, before, edited);
-        return { ok: false, partial, lost: true };
-      }
-      checks.push(selectKept);
-      any = true;
-      continue;
+      if (!selectKept()) return { status: "fail", reason: "manual", detail: KEPT_NOT };
+      return { status: "ok", check: selectKept };
     }
     const tooBig = tooLong(el, want, "answer");
-    if (tooBig) { partial = true; long ??= tooBig; continue; } // a part that will not fit its box is left for review, not cut
+    if (tooBig) return { status: "skip", review: true, detail: tooBig }; // a part that will not fit its box is left for review, not cut
     const display = el.localName === "input" ? partDisplay(el) : null;
     if (display) {
       const wrote = await writeShownPart(el as HTMLInputElement, display, want, edited);
-      if (edited?.()) return { ok: false, partial, edited: true };
-      if (wrote === "lost") {
-        await putBackAfterFail(ref, before, edited);
-        return { ok: false, partial, lost: true };
-      }
+      if (wrote === "lost") return { status: "fail", reason: "manual", detail: KEPT_NOT };
       // Each written part is judged by the display on the page now, found again from its input: a page can put a new display node in
       // place of the one Fill wrote through (the old one, off the page, keeps its digits). No display any more: not kept.
-      checks.push(() => { const d = partDisplay(el); return d !== null && d.isConnected && shows(d, want); });
-      any = true;
-      continue;
+      return {
+        status: "ok",
+        check: () => { const d = partDisplay(el); return d !== null && d.isConnected && shows(d, want); },
+      };
     }
     const input = el as HTMLInputElement;
     const dialogInput = isEditableDialogInput(input);
@@ -1689,32 +1764,16 @@ async function fillSplitDate(
       key(input, "Escape");
       await settle(input);
     }
-    if (edited?.()) return { ok: false, partial, edited: true };
     if (w.verdict !== "kept") {
-      await putBackAfterFail(ref, before, edited);
-      return w.verdict === "lost" ? { ok: false, partial, lost: true } : { ok: false, partial };
+      const r = keptResult(w);
+      return { status: "fail", reason: r.reason, detail: r.detail };
     }
     const checkInput = w.recheck
       ? () => input.isConnected && w.recheck!()
       : () => input.isConnected && kept(input.value, want);
-    if (escaped && !checkInput()) {
-      await putBackAfterFail(ref, before, edited);
-      return { ok: false, partial, lost: true };
-    }
-    checks.push(checkInput);
-    any = true;
-  }
-  if (ref.els.some(e => !e.isConnected)) { await putBackAfterFail(ref, before, edited); return { ok: false, partial, gone: true }; } // gone while the last part settled: not filled
-  // Each part was checked as it was written; a later part's write can still undo an earlier one (a year that resets its month).
-  // Every written part is read again now: a date that no longer shows all of them is put back and never reported filled.
-  if (!checks.every(c => c())) {
-    if (edited?.()) return { ok: false, partial, edited: true };
-    await putBackAfterFail(ref, before, edited);
-    return { ok: false, partial, lost: true };
-  }
-  const hidden = ref.els[0]?.ownerDocument.hidden === true && checks.length > 0;
-  const out = { ok: any, partial, ...(hidden ? { recheck: () => checks.every(c => c()) } : {}) };
-  return long === undefined ? out : { ...out, long };
+    if (escaped && !checkInput()) return { status: "fail", reason: "manual", detail: KEPT_NOT };
+    return { status: "ok", check: checkInput };
+  });
 }
 
 function codeDigitsOffered(el: HTMLElement): string[] {
@@ -1722,41 +1781,96 @@ function codeDigitsOffered(el: HTMLElement): string[] {
   return texts.map(codeDigits).filter(Boolean);
 }
 
-async function fillSplitPhone(ref: FieldRef, saved: string, country = ""): Promise<Result> {
+async function fillSplitPhone(
+  ref: FieldRef,
+  saved: string,
+  typing?: Pick<Typing, "country" | "edited" | "budget" | "excluding">,
+): Promise<Result> {
   const [codeEl, numEl] = ref.els as [HTMLElement, HTMLElement];
+  const country = typing?.country ?? "";
   const p = parsePhone(saved, codeDigitsOffered(codeEl));
-  const none: Result = { ok: false, reason: "no_option" };
-  if (!p) return none;
+  if (!p) return { ok: false, reason: "no_option" };
   // Nothing is written unless both parts fit their boxes: a number without its code would land under the wrong country.
-  const codeTyped = codeEl.localName !== "select" && codeEl.getAttribute("role") !== "combobox" && codeEl.getAttribute("aria-haspopup") !== "listbox";
+  const codeCombo = isComboPart(codeEl);
+  const codeTyped = codeEl.localName !== "select" && !codeCombo;
   const long = tooLong(numEl, p.national, "answer") ?? (p.cc && codeTyped ? tooLong(codeEl, `+${p.cc}`, "answer") : null);
   if (long) return { ok: false, reason: "too_long", detail: long };
-  let review = false;
-  let codeRecheck: (() => boolean) | undefined;
-  if (p.cc) {
-    if (codeEl.localName === "select") {
-      const s = codeEl as HTMLSelectElement;
-      const opts = Array.from(s.options);
-      const picked = pickPhoneCode(opts.map(x => x.text), p.cc, country);
-      const o = picked !== null ? opts.find(x => x.text === picked) : undefined;
-      if (!o) return none; // a number without its code would land under the wrong country
-      s.value = o.value; fire(s, "input"); fire(s, "change");
-    } else if (codeEl.getAttribute("role") === "combobox" || codeEl.getAttribute("aria-haspopup") === "listbox") {
-      const r = await driveCombo(codeEl, opts => pickPhoneCode(opts, p.cc, country), "", false);
-      if (r === false) return none;
-      if (r === "check") review = true;
-    } else {
-      const res = keptResult(await writeKept(codeEl as HTMLInputElement, `+${p.cc}`, textKept));
-      if (!res.ok) return res;
-      codeRecheck = res.recheck;
+  return runMultiPart(ref, typing?.edited, async (el, k) => {
+    if (k === 0) {
+      if (!p.cc) return { status: "skip" };
+      if (el.localName === "select") {
+        const s = el as HTMLSelectElement;
+        const opts = Array.from(s.options);
+        const picked = pickPhoneCode(opts.map(x => x.text), p.cc, country);
+        const o = picked !== null ? opts.find(x => x.text === picked) : undefined;
+        if (!o) return { status: "fail", reason: "no_option" }; // a number without its code would land under the wrong country
+        const targetVal = o.value;
+        const targetText = o.text.trim();
+        s.value = targetVal;
+        fire(s, "input");
+        fire(s, "change");
+        await settle(s);
+        const selectKept = (): boolean => {
+          if (!s.isConnected || s.value !== targetVal) return false;
+          const cur = selectedText(s).trim();
+          return cur === targetText || codeDigits(cur) === p.cc;
+        };
+        if (!selectKept()) return { status: "fail", reason: "manual", detail: KEPT_NOT };
+        return { status: "ok", check: selectKept };
+      }
+      if (isComboPart(el)) {
+        if (isPromptInput(el)) return { status: "fail", reason: "manual", detail: KEPT_NOT };
+        const seen: DriveSeen = {};
+        const r = await driveCombo(
+          el,
+          opts => pickPhoneCode(opts, p.cc, country),
+          "",
+          false,
+          seen,
+          undefined,
+          { ...(typing?.budget ? { budget: typing.budget } : {}), ...(typing?.excluding ? { excluding: typing.excluding } : {}) },
+        );
+        if (r === false) {
+          return {
+            status: "fail",
+            reason: seen.why ? "manual" : "no_option",
+            ...(seen.why === "kept_not" ? { detail: KEPT_NOT } : {}),
+            ...(seen.why ? { code: seen.why } : {}),
+            retryableIfClean: seen.why === "list_empty" || seen.why === "no_option_matched",
+          };
+        }
+        const chosen = readWidgetValue(el);
+        return {
+          status: "ok",
+          review: r === "check",
+          check: () => el.isConnected && readWidgetValue(el).some(v => codeDigits(v) === p.cc || (chosen.length > 0 && chosen.includes(v))),
+        };
+      }
+      const input = el as HTMLInputElement;
+      const want = `+${p.cc}`;
+      const beforeVal = input.value;
+      const w = await writeKept(input, want, textKept);
+      if (w.verdict !== "kept") {
+        const r = keptResult(w);
+        return { status: "fail", reason: r.reason, detail: r.detail };
+      }
+      return {
+        status: "ok",
+        check: w.recheck ? () => input.isConnected && w.recheck!() : () => input.isConnected && textKept(input.value, want, beforeVal),
+      };
     }
-  }
-  const numRes = keptResult(await writeKept(numEl as HTMLInputElement, p.national, textKept));
-  if (!numRes.ok) return numRes;
-  const recheck = codeRecheck && numRes.recheck
-    ? () => codeRecheck() && numRes.recheck!()
-    : codeRecheck ?? numRes.recheck;
-  return { ok: true, ...(review ? { review: true } : {}), ...(recheck ? { recheck } : {}) };
+    const input = el as HTMLInputElement;
+    const beforeVal = input.value;
+    const w = await writeKept(input, p.national, textKept);
+    if (w.verdict !== "kept") {
+      const r = keptResult(w);
+      return { status: "fail", reason: r.reason, detail: r.detail };
+    }
+    return {
+      status: "ok",
+      check: w.recheck ? () => input.isConnected && w.recheck!() : () => input.isConnected && textKept(input.value, p.national, beforeVal),
+    };
+  });
 }
 
 // --- the fill loop ------------------------------------------------------------------------------
@@ -1831,13 +1945,14 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
   if (opts.forget !== false) forgetFills();
 }
 
-type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; retryable?: boolean; recheck?: () => boolean };
+type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; retryable?: boolean; mutated?: boolean; recheck?: () => boolean };
 
 /** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it; one a draft took over is "has_value". */
 function keptResult(w: WriteResult): Result {
   if (w.verdict === "kept") return { ok: true, ...(w.recheck ? { recheck: w.recheck } : {}) };
-  // A draft took the field while Fill waited to retry: the field holds a value that is not Fill's, as one that already held one.
-  if (w.verdict === "drafted") return { ok: false, reason: "has_value" };
+  // A draft took the field while Fill waited: the field holds a value that is not Fill's, as one that already held one,
+  // yet Fill's write or the draft's events may have changed the page.
+  if (w.verdict === "drafted") return { ok: false, reason: "has_value", mutated: true };
   return w.verdict === "lost" ? { ok: false, reason: "manual", detail: KEPT_NOT } : { ok: false, reason: "no_option" };
 }
 
@@ -1866,10 +1981,10 @@ async function confirmLate(ws: Written[]): Promise<Set<Written>> {
       lost.add(w);
       now.push(w);
     }
-    // A split date the page took back only in part (its year cleared, Fill's month still there) is put back whole, as a failed
-    // write is, unless the person has entered it since Fill began (then it is theirs). Any other field the page took back is the
-    // page's own value again.
-    const backs = now.filter(w => w.ref.widget === "split-date" && w.restore);
+    // Any multi-part widget the page took back only in part (a date's year cleared, or a phone's national number cleared while
+    // Fill's calling code remains) is put back whole, as a failed write is, unless the person has entered it since Fill began
+    // (then it is theirs). Any other field the page took back is the page's own value again.
+    const backs = now.filter(w => (w.ref.widget === "split-date" || w.ref.widget === "split-phone") && w.restore);
     if (backs.length === 0) break;
     for (const w of backs) {
       const seq0 = w.seq0 ?? personSeq;
@@ -1943,16 +2058,8 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
-    case "split-date": {
-      const r = await fillSplitDate(ref, m.value[0] ?? "", typing);
-      if (r.edited) return { ok: false, reason: "has_value" }; // the person is entering the date: it is theirs, as one that held a value
-      if (r.ok) return { ok: true, review: r.partial, ...(r.long ? { detail: r.long } : {}), ...(r.recheck ? { recheck: r.recheck } : {}) };
-      if (r.lost) return { ok: false, reason: "manual", detail: KEPT_NOT, ...(r.code ? { code: r.code } : {}) }; // the widget does not show it: for the person's hand, never "filled"
-      if (r.gone) return { ok: false, reason: "detached" }; // a part left the page while Fill waited: nothing is claimed
-      if (r.code) return { ok: false, reason: "manual", code: r.code, ...(r.retryable ? { retryable: true } : {}) };
-      return r.long ? { ok: false, reason: "too_long", detail: r.long } : { ok: false, reason: "no_option" };
-    }
-    case "split-phone": return fillSplitPhone(ref, m.value[0] ?? "", typing.country);
+    case "split-date": return fillSplitDate(ref, m.value[0] ?? "", typing);
+    case "split-phone": return fillSplitPhone(ref, m.value[0] ?? "", typing);
     default: break;
   }
   if (el.localName === "select") {
@@ -2134,7 +2241,7 @@ function restoreFor(ref: FieldRef): Restore | null {
       // by the boxes (undoFill).
       if (ref.widget === "split-date" && els.some(p => p.localName === "input" && partDisplay(p) !== null)) {
         const shown = shownValues(ref);
-        return async (stop?: () => boolean) => putBackDate(ref, shown, stop);
+        return async (stop?: () => boolean) => putBackParts(ref, shown, stop);
       }
       const was = els.map(p => (p as HTMLInputElement).value);
       return (stop?: () => boolean) => {
@@ -2477,7 +2584,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
       mark(ref, true, r.detail);
       return no({ label, filled: false, reason: "too_long", detail: r.detail, key });
     }
-    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), ...(r.retryable ? { retryable: true } : {}), key });
+    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), ...(r.retryable ? { retryable: true } : {}), ...(r.mutated ? { mutated: true } : {}), key });
     const review = m.review || r.review === true;
     // Yellow only for an embedding's reading (Match.meaning, or a pick made while the list was open for a match that was
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
@@ -2562,12 +2669,13 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   if (el.files?.length !== 1 || !got || got.name !== name || got.size !== bytes.length) return "refused";
   const widget = uploadRoot(el);
   const before = widget ? uploadSnapshot(widget) : null;
+  const beforePreviews = !widget ? snapshotUploadPreviews(el) : null;
   fire(el, "input");
   fire(el, "change");
   const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
   if (!widget || !before) {
     await settle(el);
-    if (kept() === 0 && !hasUploadedPreview(el)) return "refused";
+    if (kept() === 0 && !hasNewUploadedPreview(el, beforePreviews ?? new Map())) return "refused";
     return "taken";
   }
   noteUploadSent(el);
@@ -2728,7 +2836,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   } catch {
     return no({ label, filled: false, reason: "manual", code: "fill_error", key });
   }
-  if (!kept.ok) return no({ label, filled: false, reason: kept.reason ?? "manual", ...(kept.detail ? { detail: kept.detail } : {}), key });
+  if (!kept.ok) return no({ label, filled: false, reason: kept.reason ?? "manual", ...(kept.detail ? { detail: kept.detail } : {}), ...(kept.mutated ? { mutated: true } : {}), key });
   mark(ref, review, review ? "a model chose this contact key" : "contact");
   return {
     outcome: { label, filled: true, via: "autocomplete", review, key },
@@ -2804,9 +2912,11 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
       if (got.status === "value" && got.text) {
         // A dropdown, native select, or non-text control takes the contact through fillTracked (setSelect, setGroup, etc.)
         // like a saved answer; writeSupplied only handles plain single-element native text and textarea inputs.
+        const cm = contactMatch(ref.info, catalog, got.text);
+        if (!cm) return { label: ref.info.label, filled: false, reason: !opts.overwrite && hasValue(ref) ? "has_value" : "no_option", key: catalog };
         const t = isPlainNativeText(ref)
           ? await writeSupplied(ref, got.text, false, catalog, opts.overwrite === true)
-          : await fillTracked(ref, contactMatch(ref.info, catalog, got.text), await fillOptsFor(ref));
+          : await fillTracked(ref, cm, await fillOptsFor(ref));
         if (t.written) written.push(t.written);
         return t.outcome;
       }

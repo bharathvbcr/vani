@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 )
@@ -303,6 +304,14 @@ func Fit(items []Item, base jobinsight.Weights, opt Options) (FitResult, error) 
 func (it *Item) check() error {
 	if err := checkInclusion(it.Key, it.Source, it.PSelect); err != nil {
 		return err
+	}
+	if it.Cell != "" {
+		if !Sampled(it.Source) {
+			return fmt.Errorf("rankfit: %s has cell %q but no sampling stratum", it.Key, it.Cell)
+		}
+		if strings.TrimSpace(it.Cell) == "" {
+			return fmt.Errorf("rankfit: %s has blank cell override", it.Key)
+		}
 	}
 	switch it.Signal {
 	case "", SignalJudged, SignalMark, SignalPassed:

@@ -2,6 +2,7 @@ package freehire
 
 import (
 	"cmp"
+	"errors"
 	"net/url"
 	"regexp"
 	"slices"
@@ -175,6 +176,8 @@ func boardOf(j Job) (b sources.Board, reason string) {
 	}
 	fromURL, known, err := sources.BoardFromURL(u)
 	switch {
+	case errors.Is(err, sources.ErrInvalidBoardURL):
+		return b, ReasonBadURL
 	case known && err == nil:
 		if fromURL.ATS != spec.ATS {
 			return b, ReasonOtherATS

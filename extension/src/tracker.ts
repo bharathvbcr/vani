@@ -16,7 +16,7 @@ import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched,
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
-import { PROMPT_POPUP, popupInput } from "./workdayprompt";
+import { PROMPT_POPUP, isPromptInput, popupInput } from "./workdayprompt";
 
 /**
  * Fewer questions than this and a page is not treated as an application form:
@@ -221,8 +221,22 @@ export function createTracker(d: TrackerDeps): Tracker {
   let indexStale = true;
   /** Targets that were not a field even after a fresh scan; they are not rescanned until the DOM changes. */
   let missed = new WeakSet<object>();
+  /** Deferred index refresh scheduled off the synchronous interaction path. */
+  let indexRefreshTimer: unknown = null;
+
+  function scheduleIndexRefresh(): void {
+    if (disposed || indexRefreshTimer !== null || !indexStale) return;
+    indexRefreshTimer = clock.setTimer(() => {
+      indexRefreshTimer = null;
+      if (!disposed && indexStale) rescan();
+    }, 0);
+  }
 
   function rescan(): FormScan {
+    if (indexRefreshTimer !== null) {
+      clock.clearTimer(indexRefreshTimer);
+      indexRefreshTimer = null;
+    }
     const scan = scanForm(d.doc, { strict: true });
     wireRoots(scan.roots);
     index = new Map();
@@ -250,13 +264,46 @@ export function createTracker(d: TrackerDeps): Tracker {
     return out;
   }
 
+  /** True when `o` (or an ancestor across shadow boundaries) can be a form control. */
+  function matchesFieldish(o: Element, ancestors: readonly Element[]): boolean {
+    if (typeof o.closest !== "function") return true; // minimal test double without Element.closest
+    if (o.closest(FIELDISH) || o.closest(WD_DATE_WRAPPER)) return true;
+    for (const n of ancestors) {
+      if ((n as HTMLElement).isContentEditable === true) return true;
+      if (typeof n.matches === "function" && (n.matches(FIELDISH) || n.matches(WD_DATE_WRAPPER))) return true;
+    }
+    return false;
+  }
+
+  const PLAIN_CONTROL = new Set(["input", "textarea", "select"]);
+  function canDeferPointerRescan(o: Element, ancestors: readonly Element[]): boolean {
+    const tag = o.localName ?? "";
+    if (!PLAIN_CONTROL.has(tag)) return false;
+    if (typeof o.getAttribute === "function") {
+      const role = o.getAttribute("role");
+      if (role === "combobox" || o.getAttribute("aria-haspopup") === "listbox") return false;
+      if (o.getAttribute("data-uxi-widget-type") === "selectinput") return false;
+    }
+    if (typeof o.closest === "function" && o.closest("[role=combobox], [aria-haspopup=listbox]")) return false;
+    for (const n of ancestors) {
+      if (typeof n.matches === "function" && n.matches("[role=combobox], [aria-haspopup=listbox]")) return false;
+    }
+    if (inWorkdayDate(o) || (typeof o.closest === "function" && isPromptInput(o))) return false;
+    return true;
+  }
+
   /** The deepest scanned field that contains `o`: one event marks one field, never the fields around it. */
-  function fieldOf(o: Element): FieldRef | undefined {
+  function fieldOf(o: Element, evType?: string): FieldRef | undefined {
     const ancestors = ancestorsOf(o);
     const find = (): FieldRef | undefined => { for (const n of ancestors) { const r = index.get(n); if (r) return r; } return undefined; };
     const hit = find();
     if (hit) return hit;
-    if (!indexStale && (missed.has(o) || !o.closest?.(FIELDISH))) return undefined;
+    if (!matchesFieldish(o, ancestors)) return undefined;
+    if (!indexStale && missed.has(o)) return undefined;
+    if ((evType === "pointerdown" || evType === "mousedown") && canDeferPointerRescan(o, ancestors)) {
+      scheduleIndexRefresh();
+      return undefined;
+    }
     rescan();
     const r = find();
     if (!r) missed.add(o);
@@ -481,7 +528,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     const now = clock.now();
     for (const o of originsOf(ev)) {
       if (ev.type === "keyup" && !inWorkdayDate(o)) continue;
-      const r = fieldOf(o);
+      const r = fieldOf(o, ev.type);
       if (!r) continue;
       if (ev.type === "keyup" && !workdayDate(r)) continue;
       if (notTheirs(ev, r)) continue;
@@ -826,7 +873,11 @@ export function createTracker(d: TrackerDeps): Tracker {
     }); // a frame finished loading: invalidate index, rescan, wire it
     pruneObservers();
     if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
-      const mo = new MutationObserver(() => { indexStale = true; missed = new WeakSet(); markDom(); });
+      const mo = new MutationObserver(() => {
+        indexStale = true;
+        missed = new WeakSet();
+        markDom();
+      });
       mo.observe(root, { childList: true, subtree: true });
       observers.set(root, mo);
     }
@@ -876,6 +927,10 @@ export function createTracker(d: TrackerDeps): Tracker {
       deferred.clear();
       clearTimeout(commitTimer);
       clock.clearTimer(domTimer);
+      if (indexRefreshTimer !== null) {
+        clock.clearTimer(indexRefreshTimer);
+        indexRefreshTimer = null;
+      }
       for (const o of observers.values()) o.disconnect();
       observers.clear();
       for (const offs of rootCleanups.values()) for (const c of offs) c();

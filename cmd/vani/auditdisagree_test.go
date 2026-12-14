@@ -177,7 +177,7 @@ func TestTeacherViewsSkipLeftOutStrata(t *testing.T) {
 		{Key: "gh:a:none", Score: 3, Teacher: eval.TeacherWants}, // stale view, no row: reset
 	}
 	e := &env{stateDir: state}
-	if err := e.teacherViews(cands, sonnetReader, false); err != nil {
+	if err := e.teacherViews(cands, sonnetReader, false, false); err != nil {
 		t.Fatal(err)
 	}
 	want := []eval.TeacherView{eval.TeacherUnread, eval.TeacherUnread, eval.TeacherUnread, eval.TeacherUnread,
@@ -191,11 +191,11 @@ func TestTeacherViewsSkipLeftOutStrata(t *testing.T) {
 	// error, not cells with no disagreement, and leaves every view unread.
 	// Given on the command line it is a plain error; as the default teacher
 	// it is an overlayUnavailable, which a default quota skips by name.
-	err := e.teacherViews(cands, "some-other-model", true)
+	err := e.teacherViews(cands, "some-other-model", true, false)
 	if err == nil || !strings.Contains(err.Error(), "no some-other-model reading") || isUnavailable(err) {
 		t.Fatalf("given --teacher: err %v", err)
 	}
-	if err := e.teacherViews(cands, "some-other-model", false); err == nil || !isUnavailable(err) {
+	if err := e.teacherViews(cands, "some-other-model", false, false); err == nil || !isUnavailable(err) {
 		t.Fatalf("default teacher: err %v, want an overlayUnavailable", err)
 	}
 	for _, c := range cands {

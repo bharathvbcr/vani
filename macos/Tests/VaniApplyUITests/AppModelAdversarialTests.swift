@@ -417,6 +417,28 @@ final class AppModelAdversarialTests: XCTestCase {
         XCTAssertEqual(disk.bank.answers[key]?.value, [longer])
         XCTAssertNil(m.actionError)
     }
+
+    /// The store banner shows a plain message, and the raw failure stays available (bounded) as its
+    /// technical detail, so a read failure the mapper words generically is still diagnosable.
+    func testStoreReadFailureKeepsBoundedTechnicalDetail() async throws {
+        let dir = try folder()
+        let store = BankStore(directory: dir)
+        _ = try store.update { $0.settings.captureSelfId = true }
+        let raw = "disk said: " + String(repeating: "sector 7 unreadable; ", count: 40)
+        let m = AppModel(store: store, autoRegisterAgent: false, autoStartTimer: false, readBank: { _ in
+            throw NSError(domain: "com.example.disk", code: 5, userInfo: [NSLocalizedDescriptionKey: raw])
+        })
+        let failure = try XCTUnwrap(m.storeFailure, "a failed read must set the store failure")
+        XCTAssertEqual(m.storeError, failure.message)
+        let detail = try XCTUnwrap(failure.technicalDetail, "the banner lost the technical detail")
+        XCTAssertTrue(detail.contains("com.example.disk"), detail)
+        XCTAssertTrue(detail.contains("sector 7 unreadable"), detail)
+        XCTAssertLessThanOrEqual(detail.count, UserFacingError.maxTechnicalDetailLength)
+
+        // The tick path keeps it too.
+        await m.reloadIfChanged()
+        XCTAssertNotNil(m.storeFailure?.technicalDetail)
+    }
 }
 
 /// A read seam that can be armed to park once, after it has read.

@@ -3,12 +3,13 @@
 package semantic
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,8 +130,8 @@ func TestRealLabelCalibration(t *testing.T) {
 			neg = append(neg, scored{cos[i], p})
 		}
 	}
-	sort.Slice(neg, func(i, j int) bool { return neg[i].cos > neg[j].cos })
-	sort.Slice(pos, func(i, j int) bool { return pos[i].cos < pos[j].cos })
+	slices.SortFunc(neg, func(a, b scored) int { return cmp.Compare(b.cos, a.cos) })
+	slices.SortFunc(pos, func(a, b scored) int { return cmp.Compare(a.cos, b.cos) })
 	fmt.Fprintf(&b, "  ten highest different-question pairs:\n")
 	for _, s := range neg[:min(10, len(neg))] {
 		fmt.Fprintf(&b, "    %.4f  %q ~ %q\n", s.cos, s.p.A, s.p.B)

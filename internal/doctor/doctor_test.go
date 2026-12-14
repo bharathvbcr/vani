@@ -235,3 +235,23 @@ func TestBuildBoundsWhatIsSent(t *testing.T) {
 		t.Fatalf("not examined %d, asked %d", len(rep.NotExamined), rep.Boards.Asked)
 	}
 }
+
+func TestSentBoardsPreservesOrderOnEqualWeights(t *testing.T) {
+	in := []BoardSignal{
+		{Board: "gh:z-low", Signals: []string{SigFailingNow}},
+		{Board: "gh:z-high-1", Signals: []string{SigZeroAfterNonzero}},
+		{Board: "gh:a-low", Signals: []string{SigFailingNow}},
+		{Board: "gh:a-high-2", Signals: []string{SigZeroEveryRun}},
+		{Board: "gh:m-high-3", Signals: []string{SigMassMissed}},
+	}
+	got := sentBoards(in)
+	want := []string{"gh:z-high-1", "gh:a-high-2", "gh:m-high-3", "gh:z-low", "gh:a-low"}
+	if len(got) != len(want) {
+		t.Fatalf("len=%d, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].Board != w {
+			t.Fatalf("got[%d]=%s, want %s (full: %v)", i, got[i].Board, w, got)
+		}
+	}
+}

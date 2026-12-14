@@ -613,3 +613,49 @@ func TestBoardHealthStatusDerivesEmptyFromHealthAcrossScopedRuns(t *testing.T) {
 		t.Fatalf("unreadable health.json: %+v", bad)
 	}
 }
+
+func TestBoardHealthSortStabilityOnEqualKeys(t *testing.T) {
+	sameAt := bhNow.Add(-2 * time.Hour)
+	a := boardHealthRec{
+		LastTried: bhNow,
+		Recent: []boardHealthAttempt{
+			{Class: FailureNotFound, At: sameAt},
+			{Class: FailureRateLimited, At: sameAt},
+		},
+	}
+	b := boardHealthRec{
+		LastTried: bhNow.Add(-1 * time.Hour),
+		Recent: []boardHealthAttempt{
+			{Class: FailureTransient, At: sameAt},
+			{Class: FailureSkipped, At: sameAt},
+		},
+	}
+	merged := mergeBoardHealthRec(a, b)
+	wantClasses := []FailureClass{FailureNotFound, FailureRateLimited, FailureTransient, FailureSkipped}
+	if len(merged.Recent) != len(wantClasses) {
+		t.Fatalf("merged.Recent len=%d, want %d", len(merged.Recent), len(wantClasses))
+	}
+	for i, w := range wantClasses {
+		if merged.Recent[i].Class != w {
+			t.Fatalf("merged.Recent[%d].Class=%q, want %q", i, merged.Recent[i].Class, w)
+		}
+	}
+
+	// ListsNothing orders zero-listing boards by ATS:Token.
+	doc := boardHealthDoc{
+		Version: boardHealthVersion,
+		Updated: bhNow,
+		Boards: map[string]boardHealthRec{
+			boardHealthKey("gh", "zeta"):  {LastOK: bhNow, Outcome: boardRead, ZeroSince: bhNow.Add(-48 * time.Hour), ZeroReads: 3},
+			boardHealthKey("gh", "alpha"): {LastOK: bhNow, Outcome: boardRead, ZeroSince: bhNow.Add(-48 * time.Hour), ZeroReads: 3},
+		},
+	}
+	wl := []sources.Board{
+		{ATS: posting.ATS("gh"), Token: "zeta", Company: "ZetaCo"},
+		{ATS: posting.ATS("gh"), Token: "alpha", Company: "AlphaCo"},
+	}
+	ev := evaluateBoardHealth(doc, wl, nil, true, bhNow)
+	if len(ev.ListsNothing) != 2 || ev.ListsNothing[0].Token != "alpha" || ev.ListsNothing[1].Token != "zeta" {
+		t.Fatalf("ListsNothing unexpected order: %+v", ev.ListsNothing)
+	}
+}
