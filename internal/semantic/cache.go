@@ -63,11 +63,7 @@ func encodeVec(v []float32) string {
 	return base64.StdEncoding.EncodeToString(b)
 }
 
-func decodeVec(s string, dim int) ([]float32, error) {
-	b, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
-		return nil, err
-	}
+func decodeVecBytes(b []byte, dim int) ([]float32, error) {
 	if len(b) != 4*dim {
 		return nil, fmt.Errorf("vector has %d bytes, want %d", len(b), 4*dim)
 	}
@@ -75,10 +71,18 @@ func decodeVec(s string, dim int) ([]float32, error) {
 	for i := range v {
 		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[4*i:]))
 	}
-	if _, ok := validRow(v, dim); !ok {
+	if _, ok := validRowNorm(v, dim); !ok {
 		return nil, errors.New("vector is non-finite or zero")
 	}
 	return v, nil
+}
+
+func decodeVec(s string, dim int) ([]float32, error) {
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+	return decodeVecBytes(b, dim)
 }
 
 func finite(xs ...float64) bool {
@@ -102,10 +106,17 @@ func readCache(path string, out any) (missing bool, err error) {
 		return false, fmt.Errorf("%w: %v", ErrCache, err)
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, MaxCacheBytes+1))
-	if err != nil {
+	var buf bytes.Buffer
+	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
+		if fi.Size() > MaxCacheBytes {
+			return false, fmt.Errorf("%w: %s is larger than %d bytes", ErrCache, path, MaxCacheBytes)
+		}
+		buf.Grow(int(fi.Size()) + 1)
+	}
+	if _, err := buf.ReadFrom(io.LimitReader(f, MaxCacheBytes+1)); err != nil {
 		return false, fmt.Errorf("%w: read: %v", ErrCache, err)
 	}
+	raw := buf.Bytes()
 	if len(raw) > MaxCacheBytes {
 		return false, fmt.Errorf("%w: %s is larger than %d bytes", ErrCache, path, MaxCacheBytes)
 	}
