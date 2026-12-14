@@ -53,6 +53,8 @@ function resolveChromePath(argv: string[]): string {
 const root = normalize(join(import.meta.dir, ".."));
 const argv = process.argv.slice(2);
 const chromePath = resolveChromePath(argv);
+const metricsOutArg = argv.indexOf("--metrics-out");
+const metricsOutPath = metricsOutArg >= 0 && argv[metricsOutArg + 1] ? argv[metricsOutArg + 1]! : "";
 const STEP_MS = 15_000;
 const EXT_NAME = "Vani Apply (live check)";
 const VALUES = { fn: "Test", ln: "Applicant", em: "applicant@example.invalid", ph: "555-0100" };
@@ -60,6 +62,10 @@ const VALUES = { fn: "Test", ln: "Applicant", em: "applicant@example.invalid", p
 type Json = Record<string, unknown>;
 interface Check { name: string; ok: boolean; detail: string }
 const checks: Check[] = [];
+const portalRecall: Record<string, { filled: number; expected: number }> = {};
+function recordPortalRecall(portal: string, filled: number, expected: number): void {
+  portalRecall[portal] = { filled, expected };
+}
 function check(name: string, ok: boolean, detail: unknown): void {
   checks.push({ name, ok, detail: typeof detail === "string" ? detail : JSON.stringify(detail) });
   console.log(`${ok ? "ok  " : "FAIL"} ${name}: ${ok ? checks.at(-1)!.detail.slice(0, 600) : checks.at(-1)!.detail}`);
@@ -581,6 +587,11 @@ async function main(): Promise<void> {
     })()`);
     const entriesFill = await until(() => cdp.eval<Json | false>(sw, `__entries.done && __entries`), 30_000, "the repeatable-sections Fill's reply");
     const afterFill = await sectionState();
+    const wdFilled = [
+      (afterFill["Work-Experience"]?.[0] ?? "").startsWith("Test Engineer|Example Corp|"),
+      (afterFill["Work-Experience"]?.[1] ?? "").startsWith("Test Lead||"),
+    ].filter(Boolean).length;
+    recordPortalRecall("workday", wdFilled, 2);
     check("a whole-tab Fill adds the saved entries, fills them, and leaves a section with nothing saved as it was",
       !entriesFill.error && JSON.stringify(afterFill) === JSON.stringify({ "Work-Experience": ["Test Engineer|Example Corp|", "Test Lead||"], Education: [], Certifications: [], Websites: ["", ""] }),
       { afterFill, error: entriesFill.error });
@@ -657,6 +668,15 @@ async function main(): Promise<void> {
       sponsNo: document.querySelector("input[name='cards[spons][field0]'][value='No']").checked,
       why: document.getElementById("lever-why").value,
     })`);
+    const leverMatched = [
+      leverVals.fn === VALUES.fn,
+      leverVals.ln === VALUES.ln,
+      leverVals.em === VALUES.em,
+      leverVals.li === "https://www.linkedin.com/in/test-applicant",
+      leverVals.reloc === "Yes",
+      leverVals.sponsNo === true,
+    ].filter(Boolean).length;
+    recordPortalRecall("lever", leverMatched, 6);
     check("Lever live fixture: manifest script scans and fills contact, links, and work-auth",
       leverVals.fn === VALUES.fn && leverVals.ln === VALUES.ln && leverVals.em === VALUES.em &&
       leverVals.li === "https://www.linkedin.com/in/test-applicant" && leverVals.reloc === "Yes" &&
@@ -680,6 +700,13 @@ async function main(): Promise<void> {
       li: document.getElementById("ashby-linkedin").value,
       why: document.getElementById("ashby-why").value,
     })`);
+    const ashbyMatched = [
+      ashbyVals.fn === VALUES.fn,
+      ashbyVals.ln === VALUES.ln,
+      ashbyVals.em === VALUES.em,
+      ashbyVals.li === "https://www.linkedin.com/in/test-applicant",
+    ].filter(Boolean).length;
+    recordPortalRecall("ashby", ashbyMatched, 4);
     check("Ashby live fixture: manifest script scans and fills contact and links",
       ashbyVals.fn === VALUES.fn && ashbyVals.ln === VALUES.ln && ashbyVals.em === VALUES.em &&
       ashbyVals.li === "https://www.linkedin.com/in/test-applicant" && ashbyVals.why === "",
@@ -712,6 +739,15 @@ async function main(): Promise<void> {
       reloc: document.getElementById("rcf_reloc").value,
       why: document.getElementById("rcf_why").value,
     })`);
+    const icimsMatched = [
+      icimsVals.fn === VALUES.fn,
+      icimsVals.ln === VALUES.ln,
+      icimsVals.em === VALUES.em,
+      icimsVals.city === "Testville",
+      icimsVals.spons === "No",
+      icimsVals.reloc === "Yes",
+    ].filter(Boolean).length;
+    recordPortalRecall("icims", icimsMatched, 6);
     check("iCIMS cross-origin iframe: manifest script scans and fills candidate profile",
       icimsVals.fn === VALUES.fn && icimsVals.ln === VALUES.ln && icimsVals.em === VALUES.em &&
       icimsVals.city === "Testville" && icimsVals.spons === "No" && icimsVals.reloc === "Yes" && icimsVals.why === "",
@@ -744,6 +780,15 @@ async function main(): Promise<void> {
       reloc: document.getElementById("sf_reloc").value,
       why: document.getElementById("sf_why").value,
     })`);
+    const sfMatched = [
+      sfVals.fn === VALUES.fn,
+      sfVals.ln === VALUES.ln,
+      sfVals.em === VALUES.em,
+      sfVals.country === "United States",
+      sfVals.sponsNo === true,
+      sfVals.reloc === "Yes",
+    ].filter(Boolean).length;
+    recordPortalRecall("successfactors", sfMatched, 6);
     check("SAP SuccessFactors cross-origin iframe: manifest script scans and fills application form",
       sfVals.fn === VALUES.fn && sfVals.ln === VALUES.ln && sfVals.em === VALUES.em &&
       sfVals.country === "United States" && sfVals.sponsNo === true && sfVals.reloc === "Yes" && sfVals.why === "",
@@ -764,5 +809,53 @@ try {
   check("live run", false, e instanceof Error ? e.message : String(e));
 }
 const failed = checks.filter(c => !c.ok).length;
+const passed = checks.length - failed;
+if (metricsOutPath) {
+  const ghCheck = checks.find(c => c.name === "the iframe's fields hold the saved values");
+  if (ghCheck && !portalRecall.greenhouse) {
+    let ghFilled = 0;
+    try {
+      const v = JSON.parse(ghCheck.detail) as Record<string, string>;
+      ghFilled = [v.fn === VALUES.fn, v.ln === VALUES.ln, v.em === VALUES.em, v.ph === VALUES.ph].filter(Boolean).length;
+    } catch { /* ignore */ }
+    recordPortalRecall("greenhouse", ghFilled, 4);
+  }
+  const domCheck = checks.find(c => c.name === "test/dom.html");
+  let domPassed = 0;
+  let domTotal = 0;
+  if (domCheck) {
+    const m = /PASS\s+(\d+)\/(\d+)/.exec(domCheck.detail);
+    if (m) {
+      domPassed = Number(m[1]);
+      domTotal = Number(m[2]);
+    }
+  }
+  const portalEntries = Object.values(portalRecall);
+  const autofillFilled = portalEntries.reduce((acc, p) => acc + p.filled, 0);
+  const autofillExpected = portalEntries.reduce((acc, p) => acc + p.expected, 0);
+  const portalChecks = checks.filter(c =>
+    c.name.includes("Greenhouse") || c.name.includes("the iframe's fields hold") ||
+    c.name.includes("whole-tab Fill adds") || c.name.includes("Lever live fixture") ||
+    c.name.includes("Ashby live fixture") || c.name.includes("iCIMS cross-origin") ||
+    c.name.includes("SAP SuccessFactors cross-origin")
+  );
+  const portalChecksPassed = portalChecks.filter(c => c.ok).length;
+  const metricsPayload = {
+    checks_passed: passed,
+    checks_total: checks.length,
+    pass_rate: checks.length > 0 ? passed / checks.length : 0,
+    portal_checks_passed: portalChecksPassed,
+    portal_checks_total: portalChecks.length,
+    portal_pass_rate: portalChecks.length > 0 ? portalChecksPassed / portalChecks.length : 0,
+    autofill_fields_filled: autofillFilled,
+    autofill_fields_expected: autofillExpected,
+    autofill_recall: autofillExpected > 0 ? autofillFilled / autofillExpected : 0,
+    dom_checks_passed: domPassed,
+    dom_checks_total: domTotal,
+    dom_pass_rate: domTotal > 0 ? domPassed / domTotal : 0,
+    portals: portalRecall,
+  };
+  await writeFile(metricsOutPath, JSON.stringify(metricsPayload, null, 2) + "\n");
+}
 console.log(failed ? `FAIL ${failed} of ${checks.length}` : `PASS ${checks.length}/${checks.length}`);
 process.exit(failed ? 1 : 0);

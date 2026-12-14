@@ -1,0 +1,399 @@
+# Base-vs-head offline evaluation workflow for Vani.
+#
+# - eval-deterministic (ubuntu-latest, read-only): runs deterministic ranking (headline +
+#   VANI_RANK_SWEEP=1 + VANI_RANK_REDTEAM=1, excluding local-only VANI_REAL_STATE),
+#   deduplication fixture evaluations, and extension autofill fixture evaluations across
+#   all 6 ATS portals. Compares head vs main baseline and fails on regressions.
+# - eval-embedding-apple-silicon (self-hosted macos-arm64, read-only, trusted maintainer PRs
+#   and main pushes only): runs real EmbeddingGemma 2 calibration and near-dup wiring tests
+#   with -tags tessl and VANI_EMBED_REQUIRE=1 so missing snapshots or drifted cutoffs fail loudly.
+# - comment-pr (ubuntu-latest, pull-requests: write): posts or updates the PR comparison table.
+# - record-main-history (ubuntu-latest, main pushes only, contents: write): persists each
+#   main commit's metric JSON into the dedicated eval-history orphan branch for trend tracking.
+name: offline-eval
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-eval-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  eval-deterministic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Locate or install Chromium
+        id: chrome
+        run: |
+          CHROME_BIN=""
+          for candidate in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$candidate" ]; then
+              CHROME_BIN="$candidate"
+              break
+            fi
+          done
+          if [ -z "$CHROME_BIN" ]; then
+            sudo apt-get update
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+            CHROME_BIN="$(command -v chromium-browser || command -v chromium)"
+          fi
+          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
+            echo "No Chromium/Chrome binary available" >&2
+            exit 1
+          fi
+          "$CHROME_BIN" --version
+          echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Bootstrap Go workspace dependencies
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Run deterministic offline evaluations (head)
+        run: |
+          scripts/eval/run_offline_eval.sh \
+            --out "$RUNNER_TEMP/head-metrics.json" \
+            --chrome "${{ steps.chrome.outputs.path }}"
+
+      - name: Resolve main baseline metrics
+        if: github.event_name == 'pull_request'
+        id: baseline
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BASE_OUT="$RUNNER_TEMP/base-metrics.json"
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 -w0)"
+
+          # 1. Prefer the cached latest main baseline from the eval-history branch.
+          if git -c "http.https://github.com/.extraheader=$AUTH_HEADER" \
+               fetch --depth=1 origin eval-history:refs/remotes/origin/eval-history 2>/dev/null; then
+            if git show refs/remotes/origin/eval-history:history/latest.json > "$BASE_OUT" 2>/dev/null; then
+              echo "Loaded main baseline from eval-history branch."
+              echo "source=eval-history" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # 2. Fall back to evaluating the merge-base when no cached baseline artifact exists yet.
+          BASE_REF="${{ github.base_ref }}"
+          git -c "http.https://github.com/.extraheader=$AUTH_HEADER" \
+            fetch --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF" 2>/dev/null || true
+          MERGE_BASE="$(git merge-base "refs/remotes/origin/$BASE_REF" HEAD 2>/dev/null || git rev-parse "refs/remotes/origin/$BASE_REF" 2>/dev/null || true)"
+
+          if [ -n "$MERGE_BASE" ] && git cat-file -e "${MERGE_BASE}:scripts/eval/run_offline_eval.sh" 2>/dev/null; then
+            echo "No cached eval-history baseline found; evaluating merge-base $MERGE_BASE."
+            BASE_WT="$RUNNER_TEMP/base-worktree"
+            git worktree add --detach "$BASE_WT" "$MERGE_BASE"
+            ln -s "$PWD/.deps" "$BASE_WT/.deps"
+            cp "$PWD/go.work" "$BASE_WT/go.work"
+            scripts/eval/run_offline_eval.sh \
+              --repo-dir "$BASE_WT" \
+              --out "$BASE_OUT" \
+              --chrome "${{ steps.chrome.outputs.path }}"
+            git worktree remove --force "$BASE_WT" || true
+            echo "source=merge-base" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 3. Bootstrap case: the merge-base predates the offline-eval harness.
+          echo "No prior eval-history baseline or merge-base harness found; using head as bootstrap baseline."
+          cp "$RUNNER_TEMP/head-metrics.json" "$BASE_OUT"
+          echo "source=bootstrap" >> "$GITHUB_OUTPUT"
+
+      - name: Compare head metrics against main baseline
+        if: github.event_name == 'pull_request'
+        id: compare
+        run: |
+          TITLE="Offline Evaluation Comparison (Base vs Head)"
+          if [ "${{ steps.baseline.outputs.source }}" = "bootstrap" ]; then
+            TITLE="Offline Evaluation Comparison (Bootstrap Baseline)"
+          fi
+          python3 scripts/eval/compare_metrics.py \
+            --base "$RUNNER_TEMP/base-metrics.json" \
+            --head "$RUNNER_TEMP/head-metrics.json" \
+            --markdown-out "$RUNNER_TEMP/comparison.md" \
+            --json-out "$RUNNER_TEMP/comparison.json" \
+            --title "$TITLE"
+
+      - name: Upload deterministic eval artifacts (PR)
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-eval-deterministic
+          path: |
+            ${{ runner.temp }}/head-metrics.json
+            ${{ runner.temp }}/base-metrics.json
+            ${{ runner.temp }}/comparison.md
+            ${{ runner.temp }}/comparison.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload main baseline metrics artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-eval-baseline-main
+          path: ${{ runner.temp }}/head-metrics.json
+          retention-days: 90
+
+  eval-embedding-apple-silicon:
+    # Security guardrail: only run on private Apple Silicon hardware for main pushes,
+    # manual dispatches, or trusted maintainer pull requests from this repository.
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       (github.event.pull_request.author_association == 'OWNER' ||
+        github.event.pull_request.author_association == 'MEMBER' ||
+        github.event.pull_request.author_association == 'COLLABORATOR'))
+    runs-on: [self-hosted, macos-arm64]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      VANI_EMBED_REQUIRE: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Bootstrap Go workspace dependencies
+        run: scripts/bootstrap.sh --no-init --no-build
+
+      - name: Run real embedding evaluations (-tags tessl, VANI_EMBED_REQUIRE=1)
+        env:
+          REPO_TESSL_SNAPSHOT: ${{ vars.VANI_TESSL_SNAPSHOT }}
+        run: |
+          if [ -z "${VANI_TESSL_SNAPSHOT:-}" ] && [ -n "${REPO_TESSL_SNAPSHOT:-}" ]; then
+            export VANI_TESSL_SNAPSHOT="$REPO_TESSL_SNAPSHOT"
+          fi
+          scripts/eval/run_embedding_eval.sh --out "$RUNNER_TEMP/embedding-metrics.json"
+
+      - name: Compare real embedding metrics against main baseline
+        if: github.event_name == 'pull_request'
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BASE_OUT="$RUNNER_TEMP/base-embedding.json"
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64)"
+          if git -c "http.https://github.com/.extraheader=$AUTH_HEADER" \
+               fetch --depth=1 origin eval-history:refs/remotes/origin/eval-history 2>/dev/null && \
+             git show refs/remotes/origin/eval-history:history/latest.json > "$RUNNER_TEMP/main-latest.json" 2>/dev/null; then
+            python3 - "$RUNNER_TEMP/main-latest.json" "$BASE_OUT" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1], encoding="utf-8"))
+          emb = doc.get("stages", {}).get("embedding")
+          if not emb:
+              raise SystemExit(2)
+          out = {"schema_version": 1, "commit": doc.get("commit", "unknown"), "stages": {"embedding": emb}}
+          with open(sys.argv[2], "w", encoding="utf-8") as f:
+              json.dump(out, f, indent=2)
+          PY
+            rc=$?
+            if [ "$rc" -eq 0 ]; then
+              python3 scripts/eval/compare_metrics.py \
+                --base "$BASE_OUT" \
+                --head "$RUNNER_TEMP/embedding-metrics.json" \
+                --markdown-out "$RUNNER_TEMP/embedding-comparison.md" \
+                --json-out "$RUNNER_TEMP/embedding-comparison.json" \
+                --title "Real Embedding Evaluation (Apple Silicon)"
+              exit 0
+            fi
+          fi
+          echo "No prior main embedding baseline recorded yet; calibration thresholds passed in Go tests."
+          python3 scripts/eval/compare_metrics.py \
+            --base "$RUNNER_TEMP/embedding-metrics.json" \
+            --head "$RUNNER_TEMP/embedding-metrics.json" \
+            --markdown-out "$RUNNER_TEMP/embedding-comparison.md" \
+            --json-out "$RUNNER_TEMP/embedding-comparison.json" \
+            --title "Real Embedding Evaluation (Apple Silicon — Bootstrap Baseline)"
+
+      - name: Upload real embedding eval artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-eval-embedding
+          path: |
+            ${{ runner.temp }}/embedding-metrics.json
+            ${{ runner.temp }}/embedding-comparison.md
+            ${{ runner.temp }}/embedding-comparison.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  comment-pr:
+    runs-on: ubuntu-latest
+    needs: [eval-deterministic, eval-embedding-apple-silicon]
+    if: always() && github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Download deterministic comparison artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: offline-eval-deterministic
+          path: ${{ runner.temp }}/det
+        continue-on-error: true
+
+      - name: Download embedding comparison artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: offline-eval-embedding
+          path: ${{ runner.temp }}/emb
+        continue-on-error: true
+
+      - name: Post or update PR comparison comment
+        uses: actions/github-script@v7
+        env:
+          DET_RESULT: ${{ needs.eval-deterministic.result }}
+          EMB_RESULT: ${{ needs.eval-embedding-apple-silicon.result }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const marker = "<!-- vani-offline-eval -->";
+            const detMdPath = path.join(process.env.RUNNER_TEMP, "det", "comparison.md");
+            const embMdPath = path.join(process.env.RUNNER_TEMP, "emb", "embedding-comparison.md");
+
+            const parts = [marker];
+            if (fs.existsSync(detMdPath)) {
+              parts.push(fs.readFileSync(detMdPath, "utf8").trim());
+            } else {
+              parts.push(`## Offline Evaluation Comparison (Base vs Head)\n\nDeterministic evaluation job finished with status \`${process.env.DET_RESULT}\` (no comparison report produced).`);
+            }
+
+            if (fs.existsSync(embMdPath)) {
+              parts.push("---\n\n" + fs.readFileSync(embMdPath, "utf8").trim());
+            } else if (process.env.EMB_RESULT === "skipped") {
+              parts.push("---\n\n_Real embedding evaluation on self-hosted Apple Silicon was skipped (runs only on trusted maintainer pull requests from this repository)._");
+            } else {
+              parts.push(`---\n\n_Real embedding evaluation job finished with status \`${process.env.EMB_RESULT}\`._`);
+            }
+
+            const body = parts.join("\n\n") + "\n";
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, body);
+            }
+
+            try {
+              const { owner, repo } = context.repo;
+              const issue_number = context.issue.number;
+              const { data: comments } = await github.rest.issues.listComments({
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+              });
+              const existing = comments.find(c => c.body && c.body.includes(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body,
+                });
+              }
+            } catch (err) {
+              core.warning(`Could not post PR comment (expected for fork PRs with read-only token): ${err.message}`);
+            }
+
+  record-main-history:
+    runs-on: ubuntu-latest
+    needs: [eval-deterministic, eval-embedding-apple-silicon]
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.eval-deterministic.result == 'success'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/eval/record_history.py
+
+      - name: Download main deterministic metrics
+        uses: actions/download-artifact@v4
+        with:
+          name: offline-eval-baseline-main
+          path: ${{ runner.temp }}/main-metrics
+
+      - name: Download main embedding metrics (if available)
+        uses: actions/download-artifact@v4
+        with:
+          name: offline-eval-embedding
+          path: ${{ runner.temp }}/emb-metrics
+        continue-on-error: true
+
+      - name: Persist commit metrics to eval-history orphan branch
+        run: |
+          set -euo pipefail
+          HIST_WT="$RUNNER_TEMP/eval-history"
+          mkdir -p "$HIST_WT"
+          git -C "$HIST_WT" init -q
+          git -C "$HIST_WT" remote add origin "$(git remote get-url origin)"
+          git -C "$HIST_WT" config user.name "github-actions[bot]"
+          git -C "$HIST_WT" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          AUTH_HEADER="$(git config --get http.https://github.com/.extraheader || true)"
+          if [ -n "$AUTH_HEADER" ]; then
+            git -C "$HIST_WT" config http.https://github.com/.extraheader "$AUTH_HEADER"
+          fi
+
+          if git -C "$HIST_WT" fetch --depth=1 origin eval-history 2>/dev/null; then
+            git -C "$HIST_WT" checkout -q -B eval-history FETCH_HEAD
+          else
+            git -C "$HIST_WT" checkout -q --orphan eval-history
+          fi
+
+          MERGE_ARG=()
+          if [ -f "$RUNNER_TEMP/emb-metrics/embedding-metrics.json" ]; then
+            MERGE_ARG=(--merge-metrics "$RUNNER_TEMP/emb-metrics/embedding-metrics.json")
+          fi
+          python3 scripts/eval/record_history.py \
+            --history-dir "$HIST_WT/history" \
+            --metrics "$RUNNER_TEMP/main-metrics/head-metrics.json" \
+            "${MERGE_ARG[@]}"
+
+          git -C "$HIST_WT" add history
+          if ! git -C "$HIST_WT" diff --cached --quiet; then
+            git -C "$HIST_WT" commit -m "chore(eval): record main metrics for ${GITHUB_SHA::12}"
+            git -C "$HIST_WT" push origin HEAD:refs/heads/eval-history
+          else
+            echo "No changes to eval-history."
+          fi

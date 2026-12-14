@@ -21,8 +21,10 @@ scripts/test.sh --strict            # a skipped, not-run or retried-to-green tes
 Logs are in `tmp/test-runs/<timestamp>/` (gitignored, newest five kept; `latest` points at the newest). The
 summary names each suite's state: `pass`, `FAIL`, or `pass, but N tests SKIPPED / NOT RUN: why`.
 
-**Skips are surfaced for Swift only.** A Go `t.Skip` and a Bun skip are not counted by the runner. For Swift, a
-check that did not run does not print as a plain pass.
+**Skips are surfaced for Go and Swift.** Every Go `t.Skip` across root packages, `cmd/vani` shards, and nested
+modules is counted into `go-skips.txt` (and `go.skipped`), printed as `pass, but N tests SKIPPED`, and fails
+under `--strict` unless matched by `VANI_GO_SKIP_ALLOWLIST` (an extended regex of test names). For Swift, a
+check that did not run does not print as a plain pass. A Bun skip is still not counted by the runner.
 
 ## Measured (2026-11-15, 18 cores, this Mac, other agents' builds sharing it)
 

@@ -243,7 +243,7 @@ run_go() {
   fi
   local others; others=$(go -C "$ROOT" list ./... | grep -v '/cmd/vani$')
   # shellcheck disable=SC2086
-  go -C "$ROOT" test -p "$GO_P" "${flags[@]}" $others > "$log" 2>&1 &
+  go -C "$ROOT" test -v -p "$GO_P" "${flags[@]}" $others > "$log" 2>&1 &
   local others_pid=$!
   local rc_cmd=0 names total i
   names=$(go -C "$ROOT" test -list '.*' ./cmd/vani 2>"$RUN_DIR/go-cmd-list.err" | grep -E '^(Test|Example|Fuzz)')
@@ -274,7 +274,7 @@ run_go() {
     if [ ! -f "$ROOT/$m/go.mod" ]; then
       echo "$m: no go.mod" >> "$log"; rc_nested=1; continue
     fi
-    GOWORK=off go -C "$ROOT/$m" test "${flags[@]}" ./... >> "$log" 2>&1 || rc_nested=1
+    GOWORK=off go -C "$ROOT/$m" test -v "${flags[@]}" ./... >> "$log" 2>&1 || rc_nested=1
   done
   # A test file that calls a unix-only syscall (syscall.Kill, Mkfifo, ...) without a build constraint compiles
   # here and breaks the Windows build of the test binary; vet type-checks test files too, so vetting for
@@ -285,8 +285,38 @@ run_go() {
     [ -f "$ROOT/$m/go.mod" ] || continue
     GOWORK=off GOOS=windows GOARCH=amd64 go -C "$ROOT/$m" vet ./... >> "$log" 2>&1 || rc_winvet=1
   done
+  # Count Go t.Skip lines across all root packages, cmd/vani shards, and nested modules.
+  # Callers can allowlist known local-only or helper-process skips with VANI_GO_SKIP_ALLOWLIST (extended regex).
+  local go_skip_raw="$RUN_DIR/go-skips-all.txt"
+  : > "$go_skip_raw"
+  local glog
+  for glog in "$log" "$RUN_DIR"/go-cmd-[0-9]*.log; do
+    [ -f "$glog" ] || continue
+    sed -nE 's/^[[:space:]]*--- SKIP: ([^ ]+).*/\1/p' "$glog" >> "$go_skip_raw" || true
+  done
+  local go_allow="${VANI_GO_SKIP_ALLOWLIST:-}"
+  : > "$RUN_DIR/go-skips.txt"
+  : > "$RUN_DIR/go-skips-allowed.txt"
+  if [ -s "$go_skip_raw" ]; then
+    if [ -n "$go_allow" ]; then
+      grep -E "$go_allow" "$go_skip_raw" | sort | uniq -c | sort -rn > "$RUN_DIR/go-skips-allowed.txt" || true
+      grep -Ev "$go_allow" "$go_skip_raw" | sort | uniq -c | sort -rn > "$RUN_DIR/go-skips.txt" || true
+    else
+      sort "$go_skip_raw" | uniq -c | sort -rn > "$RUN_DIR/go-skips.txt" || true
+    fi
+  fi
+  local go_skipped=0
+  if [ -s "$RUN_DIR/go-skips.txt" ]; then
+    go_skipped=$(awk '{ s += $1 } END { print s + 0 }' "$RUN_DIR/go-skips.txt")
+  fi
   if [ "$rc_cmd" -eq 0 ] && [ "$rc_others" -eq 0 ] && [ "$rc_nested" -eq 0 ] && [ "$rc_winvet" -eq 0 ]; then
-    finish go "pass ($(grep -c '^ok' "$log") packages + cmd/vani: $total tests in $GO_SHARDS shards)" 0 "$t0"
+    if [ "$go_skipped" -gt 0 ]; then
+      local go_skip_names; go_skip_names=$(head -3 "$RUN_DIR/go-skips.txt" | sed -E 's/^ *([0-9]+) /\1x /' | paste -sd';' -)
+      finish go "pass, but ${go_skipped} tests SKIPPED (names in go-skips.txt: ${go_skip_names})" 0 "$t0"
+      echo "$go_skipped" > "$RUN_DIR/go.skipped"
+    else
+      finish go "pass ($(grep -c '^ok' "$log") packages + cmd/vani: $total tests in $GO_SHARDS shards)" 0 "$t0"
+    fi
   else
     finish go "FAIL (other packages rc=$rc_others, cmd/vani rc=$rc_cmd, nested modules rc=$rc_nested, windows vet rc=$rc_winvet; see go.log, go-cmd-*.log)" 1 "$t0"
   fi
@@ -305,6 +335,7 @@ for s in ${SUITES//,/ }; do
   [ -f "$RUN_DIR/$s.result" ] || echo "did not finish" > "$RUN_DIR/$s.result"
 done
 if [ "$STRICT" = 1 ]; then
+  [ -f "$RUN_DIR/go.skipped" ] && { echo "strict: go had $(cat "$RUN_DIR/go.skipped") unallowlisted skipped test(s) (see go-skips.txt)" >&2; rc=1; }
   [ -f "$RUN_DIR/swift.skipped" ] && { echo "strict: swift had skipped or not-run tests" >&2; rc=1; }
   [ -f "$RUN_DIR/bun.rerun" ] && { echo "strict: bun had failures under --parallel that passed only on a serial re-run" >&2; rc=1; }
 fi

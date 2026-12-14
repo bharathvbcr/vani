@@ -300,28 +300,43 @@ case "$1 $2" in
   "test -list") echo "TestOne" ;;
   *)
     case "$*" in
-      *"-run ^(TestOne)\$"*) echo "--- PASS: TestOne (0.00s)" ;;
+      *"-run ^(TestOne)\$"*)
+        if [ -n "$FAKE_GO_CMD_SKIP" ]; then
+          echo "--- SKIP: $FAKE_GO_CMD_SKIP (0.00s)"
+        else
+          echo "--- PASS: TestOne (0.00s)"
+        fi ;;
       *./...*)
         if [ -n "$FAKE_GO_NESTED_FAIL" ] && [ "$(basename "$dir")" = "$FAKE_GO_NESTED_FAIL" ]; then
           echo "--- FAIL: TestNested (0.00s)"; echo "FAIL"; exit 1
         fi
+        if [ -n "$FAKE_GO_NESTED_SKIP" ] && [ "$(basename "$dir")" = "$FAKE_GO_NESTED_SKIP" ]; then
+          echo "--- SKIP: TestNestedSkip (0.00s)"
+        fi
         echo "ok  	example.invalid/$(basename "$dir")	0.01s GOWORK=$GOWORK" ;;
-      *) echo "ok  	example.invalid/vani/pkg	0.01s" ;;
+      *)
+        if [ -n "$FAKE_GO_SKIP" ]; then
+          for name in $FAKE_GO_SKIP; do
+            echo "--- SKIP: $name (0.00s)"
+          done
+        fi
+        echo "ok  	example.invalid/vani/pkg	0.01s" ;;
     esac ;;
 esac
 exit 0
 `
 
-// runGoGate runs `test.sh --suite go` with the fake go first on PATH and returns the output, exit code and
-// the go suite's log.
-func runGoGate(t *testing.T, env ...string) (string, int, string) {
+// runGoGate runs `test.sh --suite go` (plus any extra args) with the fake go first on PATH and returns
+// the output, exit code, go.log contents, and runs directory.
+func runGoGateArgs(t *testing.T, extraArgs []string, env ...string) (string, int, string, string) {
 	t.Helper()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGoForGate), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	runs := t.TempDir()
-	cmd := exec.Command(testScript(t), "--suite", "go")
+	args := append([]string{"--suite", "go"}, extraArgs...)
+	cmd := exec.Command(testScript(t), args...)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "VANI_TEST_RUNS="+runs)
 	cmd.Env = append(cmd.Env, env...)
 	b, err := cmd.CombinedOutput()
@@ -332,7 +347,15 @@ func runGoGate(t *testing.T, env ...string) (string, int, string) {
 		t.Fatal(err)
 	}
 	log, _ := os.ReadFile(filepath.Join(runs, "latest", "go.log"))
-	return string(b), code, string(log)
+	return string(b), code, string(log), runs
+}
+
+// runGoGate runs `test.sh --suite go` with the fake go first on PATH and returns the output, exit code and
+// the go suite's log.
+func runGoGate(t *testing.T, env ...string) (string, int, string) {
+	t.Helper()
+	out, code, log, _ := runGoGateArgs(t, nil, env...)
+	return out, code, log
 }
 
 // The nested modules (decide, rkb) are outside the root module's ./..., so the go suite tests each on its
@@ -414,5 +437,74 @@ func TestTestScriptKeepsOnlyTheNewestRuns(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(runs, "latest", "exit")); err != nil {
 		t.Errorf("latest must point at a finished run (exit file): %v", err)
+	}
+}
+
+func TestTestScriptGoSkipsAreCountedAndStrictFails(t *testing.T) {
+	// Skips across root packages, cmd/vani shards, and nested modules are all counted.
+	out, code, _, runs := runGoGateArgs(t, nil,
+		"VANI_TEST_GO_NESTED=decide rkb",
+		"FAKE_GO_SKIP=TestRedTeamVariants",
+		"FAKE_GO_CMD_SKIP=TestOne",
+		"FAKE_GO_NESTED_SKIP=rkb",
+	)
+	if code != 0 {
+		t.Fatalf("go skips without --strict should exit 0, got %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "3 tests SKIPPED") || strings.Contains(out, "go     pass (") {
+		t.Errorf("go skips must not read as a plain pass:\n%s", out)
+	}
+	latest, err := filepath.EvalSymlinks(filepath.Join(runs, "latest"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(latest, "go.skipped")); err != nil || strings.TrimSpace(string(b)) != "3" {
+		t.Errorf("go.skipped = %q, %v; want 3", b, err)
+	}
+	skipsTxt, err := os.ReadFile(filepath.Join(latest, "go-skips.txt"))
+	if err != nil {
+		t.Fatalf("go-skips.txt missing: %v", err)
+	}
+	for _, want := range []string{"TestRedTeamVariants", "TestOne", "TestNestedSkip"} {
+		if !strings.Contains(string(skipsTxt), want) {
+			t.Errorf("go-skips.txt missing %s:\n%s", want, skipsTxt)
+		}
+	}
+
+	// Under --strict, unallowlisted Go skips fail the run.
+	out, code, _, _ = runGoGateArgs(t, []string{"--strict"},
+		"VANI_TEST_GO_NESTED=decide rkb",
+		"FAKE_GO_SKIP=TestRedTeamVariants",
+	)
+	if code != 1 || !strings.Contains(out, "strict: go") {
+		t.Errorf("--strict with unallowlisted go skip: exit %d:\n%s", code, out)
+	}
+
+	// Allowlisted Go skips pass under --strict.
+	out, code, _, runs = runGoGateArgs(t, []string{"--strict"},
+		"VANI_TEST_GO_NESTED=decide rkb",
+		"FAKE_GO_SKIP=TestRealLedgerComposition",
+		"VANI_GO_SKIP_ALLOWLIST=^TestRealLedgerComposition$",
+	)
+	if code != 0 || !strings.Contains(out, "go     pass (") {
+		t.Errorf("--strict with allowlisted go skip should pass: exit %d:\n%s", code, out)
+	}
+	latest, _ = filepath.EvalSymlinks(filepath.Join(runs, "latest"))
+	if _, err := os.Stat(filepath.Join(latest, "go.skipped")); err == nil {
+		t.Errorf("go.skipped should not exist when all skips are allowlisted")
+	}
+
+	// Mixed allowlisted + unallowlisted skips still fail --strict and only count the unallowlisted one.
+	out, code, _, runs = runGoGateArgs(t, []string{"--strict"},
+		"VANI_TEST_GO_NESTED=decide rkb",
+		"FAKE_GO_SKIP=TestRealLedgerComposition TestVariantSweep",
+		"VANI_GO_SKIP_ALLOWLIST=^TestRealLedgerComposition$",
+	)
+	if code != 1 || !strings.Contains(out, "1 tests SKIPPED") || !strings.Contains(out, "strict: go") {
+		t.Errorf("--strict with mixed allowlisted/unallowlisted go skips: exit %d:\n%s", code, out)
+	}
+	latest, _ = filepath.EvalSymlinks(filepath.Join(runs, "latest"))
+	if b, err := os.ReadFile(filepath.Join(latest, "go.skipped")); err != nil || strings.TrimSpace(string(b)) != "1" {
+		t.Errorf("go.skipped = %q, %v; want 1", b, err)
 	}
 }
