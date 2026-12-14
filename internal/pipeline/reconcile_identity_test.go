@@ -939,3 +939,49 @@ func TestWeakKeyEmployerURLTwinRespectsJobBoardPrecedence(t *testing.T) {
 		wantDuplicate(t, l, li.Key, jb.Key)
 	})
 }
+
+// TestMarkWeakTwinsProtectsMarkedRecord verifies that markWeakTwins delegates
+// to survivorPolicy.blocksExactDemotion so a user-protected non-terminal
+// weak-keyed posting (e.g. a marked scraped careers page) is left untouched
+// when the company's ATS posting arrives, while an unprotected weak twin is
+// still demoted.
+func TestMarkWeakTwinsProtectsMarkedRecord(t *testing.T) {
+	ctx := t.Context()
+	t0 := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+	atsBoard := sources.Board{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"}
+	pageBoard := sources.Board{ATS: posting.Page, Token: "careers-acme-com", Company: "Acme"}
+	const sharedURL = "https://careers.acme.com/jobs/12345"
+
+	l := openLedger(t)
+	markedPG := posting.Posting{
+		Key: posting.Key("pg:careers-acme-com:marked"), ATS: posting.Page,
+		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
+		URL: sharedURL, SourceHost: "careers.acme.com", Description: "d",
+	}
+	unmarkedPG := posting.Posting{
+		Key: posting.Key("pg:careers-acme-com:unmarked"), ATS: posting.Page,
+		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
+		URL: sharedURL, SourceHost: "careers.acme.com", Description: "d",
+	}
+	if _, err := NewReconciler(l).Reconcile(ctx, pageBoard, []posting.Posting{markedPG, unmarkedPG}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	rc := NewReconciler(l)
+	rc.Protect(func(k posting.Key) bool { return k == markedPG.Key })
+	gh := posting.Posting{
+		Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
+		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
+		URL: sharedURL, Description: "d",
+	}
+	s, err := rc.Reconcile(ctx, atsBoard, []posting.Posting{gh}, t0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.New != 1 || s.Duplicate != 1 {
+		t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+	}
+	wantLive(t, l, gh.Key)
+	wantLive(t, l, markedPG.Key)
+	wantDuplicate(t, l, unmarkedPG.Key, gh.Key)
+}

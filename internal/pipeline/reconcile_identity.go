@@ -350,7 +350,7 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 		return 0, nil
 	}
 	r, ok := l.Get(claim)
-	if !ok || r.Status.Terminal() || policy.isProtected(claim) || policy.jobBoardRetainsSurvivor(claim, r.Status, r.Posting.SourceHost, p.Key) {
+	if !ok || policy.blocksExactDemotion(r, p.Key) {
 		return 0, nil
 	}
 	evs := []ledger.Event{{
@@ -422,7 +422,7 @@ func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, ran
 	seen := map[posting.Key]bool{}
 	for _, k := range crossCandidates(p, idx) {
 		r, ok := l.Get(k)
-		if !ok || r.Status.Terminal() || policy.isProtected(k) || policy.jobBoardRetainsSurvivor(k, r.Status, r.Posting.SourceHost, p.Key) {
+		if !ok || policy.blocksExactDemotion(r, p.Key) {
 			continue
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,

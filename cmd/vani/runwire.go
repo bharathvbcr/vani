@@ -738,7 +738,13 @@ func (w *wired) startRun(ctx context.Context, advance bool) (*egress.Client, *pi
 // next time, and the run's boards do not depend on it. It returns what the
 // drain left Live, for a caller that advances them itself.
 func (w *wired) drainSpool(ctx context.Context) (drainResult, error) {
-	res, err := drainInbox(ctx, w.led, w.stateDir, w.markProtector())
+	w.mu.Lock()
+	labelDirs := slices.Clone(w.cfg.EvalLabelsDirs)
+	w.mu.Unlock()
+	res, err := drainInbox(ctx, w.led, w.stateDir, labelDirs, w.markProtector())
+	if res.WorkedOnNote != "" {
+		w.warnf("inbox: %s", res.WorkedOnNote)
+	}
 	if res.Report.Folded > 0 {
 		w.warnf("%s", inboxFoldLine(res))
 	}

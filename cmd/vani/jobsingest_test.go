@@ -181,7 +181,7 @@ func TestIngestWhileDaemonHoldsTheLedger(t *testing.T) {
 	}
 
 	// The owner drains it, as the daemon's poll does.
-	res, err := drainInbox(t.Context(), held, stateDir, func(posting.Key) bool { return false })
+	res, err := drainInbox(t.Context(), held, stateDir, nil, func(posting.Key) bool { return false })
 	if err != nil || res.Report.Folded != 1 || len(res.Live) != 2 || res.New != 2 {
 		t.Fatalf("drain: %+v, %v", res, err)
 	}

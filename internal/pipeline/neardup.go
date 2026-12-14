@@ -441,7 +441,7 @@ type dupRec struct {
 	cutOK       bool // markCutTitles: a cut title the cut-title rule may read as one
 	plOnce      sync.Once
 	pl          *placeParse // place: the location parsed once, for boardPlaceFit
-	tier        int8        // tierEmployer or tierJobBoard (tierOf)
+	tier        int8        // tierEmployer or tierJobBoard (tierOfPosting)
 	subj        subjKind    // what the stage may do to it (subjectOf)
 	srcDesc     string      // sourceDesc: SourceText cached without shingling
 	srcDescDone bool
@@ -1515,7 +1515,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	carriedOver := false
 	if haveDup && !waiting {
 		var demote bool
-		demote, carriedOver = d.policy.canDemote(a.rec.Key, a.rec.Status, d.recs[dup.j].rec.Key)
+		demote, carriedOver = d.policy.canDemote(a.rec, d.recs[dup.j].rec.Key)
 		protected = !demote
 	}
 	want := map[string]string{}
