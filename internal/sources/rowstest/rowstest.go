@@ -102,6 +102,7 @@ func Check(t *testing.T, c Case) {
 			{"one of one", 1, []int{0}, true},
 			{"two of twelve", 12, []int{3, 4}, false},
 			{"two of twenty", 20, []int{0, 19}, true},
+			{"two of twenty early", 20, []int{0, 1}, true},
 			{"three of twenty", 20, []int{0, 1, 19}, false},
 		} {
 			bad := map[int]string{}
