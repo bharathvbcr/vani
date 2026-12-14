@@ -190,7 +190,7 @@ public struct DraftSettings: Codable, Equatable, Sendable {
                        keys: DraftRunner.KeySource = .anthropicAccount(AnthropicAccount.locate()),
                        keychainTimeout: TimeInterval = DraftRunner.keychainTimeout,
                        decisionKey: KeyLookup? = nil,
-                       jarvis: JarvisLocation? = nil) -> DraftRunner {
+                       jarvis: JarvisLocation.State = .absent) -> DraftRunner {
         DraftRunner(vaniBinary: vaniBinary,
                     configPath: vaniConfig.isEmpty ? nil : vaniConfig,
                     stateDir: vaniStateDir.isEmpty ? nil : vaniStateDir,
@@ -207,9 +207,9 @@ public struct DraftSettings: Codable, Equatable, Sendable {
                               keys: DraftRunner.KeySource = .anthropicAccount(AnthropicAccount.locate())) -> DraftRunner {
         let jarvis = JarvisLocation.load(from: directory)
         do { return try load(from: directory).runner(vaniBinary: vaniBinary, keys: keys, jarvis: jarvis) } catch let e as LoadError {
-            return DraftRunner(vaniBinary: vaniBinary, keys: keys, refusal: e.reply)
+            return DraftRunner(vaniBinary: vaniBinary, keys: keys, jarvis: jarvis, refusal: e.reply)
         } catch {
-            return DraftRunner(vaniBinary: vaniBinary, keys: keys, refusal: .failure(LoadError.code, String(describing: error)))
+            return DraftRunner(vaniBinary: vaniBinary, keys: keys, jarvis: jarvis, refusal: .failure(LoadError.code, String(describing: error)))
         }
     }
 

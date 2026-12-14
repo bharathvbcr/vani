@@ -5,8 +5,12 @@
 // <workzag-jobs> document of <position> elements, so there is no detail
 // request. The bare feed is locale-gated and leaves the body of a position
 // that is not published in the site's default language empty; language=en asks
-// for the English text, and a position with no English body is listed with its
-// role line only. The feed carries no URL, so the posting URL is the position's
+// for the English text. When a listed position has no English body, one more
+// request reads the bare feed (GET https://{token}.jobs.personio.com/xml) and
+// lends each such position its default-locale body, matched by id; the
+// listing itself (ids, titles, offices) stays the English feed's. That request
+// only adds text: when it fails or lacks the position, the position is listed
+// with its role line only, as before. The feed carries no URL, so the posting URL is the position's
 // own page, https://{token}.jobs.personio.com/job/{id}. A tenant can switch
 // its XML feed off, and it then answers 404 like a board that does not exist.
 // The feed has no remote flag: the offices' names ("Remote - Germany",
@@ -35,6 +39,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -93,6 +98,9 @@ func boardHost(token, region string) (string, error) {
 
 func feedURL(h string) string { return "https://" + h + "/xml?language=en" }
 
+// defaultFeedURL is the feed in the site's default language.
+func defaultFeedURL(h string) string { return "https://" + h + "/xml" }
+
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -121,6 +129,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	seen := s.now()
 	out := make([]posting.Posting, 0, len(doc.Positions))
 	keys := make(map[posting.Key]int, len(doc.Positions))
+	from := make([]int, 0, len(doc.Positions)) // from[j]: the position out[j] was read from
 	rows := srcutil.NewRows(ctx, b, len(doc.Positions))
 	for i, pos := range doc.Positions {
 		if err := ctx.Err(); err != nil {
@@ -138,9 +147,18 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		keys[p.Key] = i
 		out = append(out, p)
+		from = append(from, i)
 	}
 	if err := rows.Done(); err != nil {
 		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
+	}
+	lent, err := s.lendDefaultLocaleBodies(ctx, h, doc.Positions, from)
+	if err != nil {
+		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
+	}
+	for _, j := range lent {
+		pos := doc.Positions[from[j]]
+		out[j].Description = pos.description(officeSite(append([]string{pos.Office}, pos.AdditionalOffices...)))
 	}
 	return out, nil
 }
@@ -184,6 +202,63 @@ func (pos position) posting(b sources.Board, h string, seen time.Time) (posting.
 		Description: pos.description(remote, hybrid),
 		SeenAt:      seen,
 	}, nil
+}
+
+// lendDefaultLocaleBodies gives each listed position (positions[listed[j]])
+// with no body the body its id has in the site's default-locale feed, and
+// returns the j it lent one to. It asks for that feed only when some listed
+// position needs it, and only once. The request adds text and nothing else, so
+// any failure of it but the run's own cancellation leaves the positions as
+// they were; the only error it returns is ctx's.
+func (s *source) lendDefaultLocaleBodies(ctx context.Context, h string, positions []position, listed []int) ([]int, error) {
+	var need []int
+	for j, i := range listed {
+		if !positions[i].hasBody() {
+			need = append(need, j)
+		}
+	}
+	if len(need) == 0 {
+		return nil, nil
+	}
+	raw, err := srcutil.GetBodyLimit(ctx, s.d, defaultFeedURL(h), feedAccept, maxFeedBody)
+	if err != nil {
+		return nil, ctx.Err()
+	}
+	var doc feedDoc
+	if xml.Unmarshal(raw, &doc) != nil || srcutil.CheckCount(len(doc.Positions)) != nil {
+		return nil, ctx.Err()
+	}
+	bodies := make(map[string][]description, len(doc.Positions))
+	for _, pos := range doc.Positions {
+		id := strings.TrimSpace(pos.ID)
+		if _, taken := bodies[id]; taken || id == "" || !pos.hasBody() {
+			continue
+		}
+		bodies[id] = pos.Descriptions
+	}
+	var lent []int
+	for _, j := range need {
+		pos := &positions[listed[j]]
+		if d, ok := bodies[strings.TrimSpace(pos.ID)]; ok {
+			pos.Descriptions = d
+			lent = append(lent, j)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return lent, nil
+}
+
+// hasBody reports whether any of the position's parts has text once its
+// markup is dropped.
+func (pos position) hasBody() bool {
+	for _, d := range pos.Descriptions {
+		if strings.TrimSpace(htmltext.Text(d.Value, 1)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // officeSite reads where the work is done from the offices' names: a word

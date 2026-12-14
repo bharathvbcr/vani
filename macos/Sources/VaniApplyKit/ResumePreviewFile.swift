@@ -8,8 +8,10 @@ public enum ResumePreviewFile {
     /// vani's own bound on the page (maxPreviewHTML, 4 MiB).
     public static let maxBytes = 4 << 20
 
-    public struct Failure: Error, Equatable, Sendable {
+    public struct Failure: Error, Equatable, Sendable, CustomStringConvertible {
         public var message: String
+        public init(message: String) { self.message = message }
+        public var description: String { message }
     }
 
     /// Whether `path` is a preview vani writes: absolute, `.../resumes/.tmp/preview-<digits>.html`.

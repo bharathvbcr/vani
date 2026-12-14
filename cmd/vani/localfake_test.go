@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -105,7 +105,7 @@ func fakeSystemOne(w http.ResponseWriter, r *http.Request) {
 		for o := range q.Criteria {
 			opts = append(opts, o)
 		}
-		sort.Strings(opts)
+		slices.Sort(opts)
 		answers[name] = map[string]any{"choice": opts[0], "confidence": 0.95, "probabilities": map[string]float64{opts[0]: 0.95}}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"answers": answers})

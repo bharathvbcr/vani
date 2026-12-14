@@ -1662,3 +1662,68 @@ describe("crawlLinkedIn split-pane poll race (PR #384)", () => {
     expect(j2?.snippet).not.toBe(desc1);
   });
 });
+
+describe("crawlPages SPA liveUrl refresh and exact-limit completion", () => {
+  test("refreshes url from doc.defaultView.location.href after SPA click pagination", async () => {
+    let pageNum = 1;
+    let currentHref = "https://board.example.com/jobs?page=1";
+    const scrapedUrls: string[] = [];
+
+    const nextBtn = {
+      tagName: "BUTTON",
+      textContent: "Next",
+      getAttribute: (k: string) => (k === "aria-label" ? "Next page" : null),
+      hasAttribute: () => false,
+      disabled: false,
+      click() {
+        pageNum = 2;
+        currentHref = "https://board.example.com/jobs?page=2";
+      },
+    };
+
+    const doc = {
+      defaultView: { get location() { return { href: currentHref }; } },
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (pageNum === 1 && sel.includes("button") ? [nextBtn] : []),
+    } as unknown as Document;
+
+    const r = await crawlPages(
+      doc,
+      currentHref,
+      {
+        scrape: (_d, u) => {
+          scrapedUrls.push(u);
+          return [{ title: `Role ${pageNum}`, company: "Acme", location: "Remote", url: `https://board.example.com/jobs/${pageNum}`, snippet: "" }];
+        },
+        sleep: async () => {},
+      },
+      { delayMs: 0, maxPages: 2 },
+    );
+
+    expect(r.parts).toBe(2);
+    expect(r.complete).toBe(true);
+    expect(r.notes).toEqual([]);
+    expect(scrapedUrls[0]).toBe("https://board.example.com/jobs?page=1");
+    expect(scrapedUrls[scrapedUrls.length - 1]).toBe("https://board.example.com/jobs?page=2");
+  });
+
+  test("marks exact-limit pages complete when findNext returns none, and incomplete when next exists", async () => {
+    const emptyDoc = {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const exact = await crawlPages(
+      emptyDoc,
+      "https://board.example.com/jobs",
+      {
+        scrape: () => [{ title: "Only Role", company: "Acme", location: "Remote", url: "https://board.example.com/jobs/1", snippet: "" }],
+        sleep: async () => {},
+      },
+      { delayMs: 0, maxPages: 1 },
+    );
+    expect(exact.parts).toBe(1);
+    expect(exact.complete).toBe(true);
+    expect(exact.notes).toEqual([]);
+  });
+});

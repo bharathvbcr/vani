@@ -3,82 +3,30 @@
 // publish it), then Open Graph and the document title. Page content is
 // untrusted: it is only ever sent as data to the drafting model, clipped.
 import { clean } from "./guards";
+import { type LdBudget, collectJsonLdPostings, formatJsonLdLocation } from "./jsonld";
 import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
-import { pageKey } from "./applied";
-import { isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
-import { isHiddenLive, isHiddenStatic } from "./visibility";
+import { classifyHost } from "./jobsites";
+import { cleanCompanyLogoAlt, getLinkedInDetailReader, linkedInPostingMarker } from "./linkedin-host";
+import { canUseEmbeddedState, extractAssignedJson, routeChanged, type JobReadContext } from "./state";
+import { DEFAULT_MAX_DEPTH, type HtmlParser, extractVisibleElement, extractVisibleHtml, isExcludedLiveElement } from "./visibletext";
 
-const GENERIC_COMPANY_LOGO = /^(?:company|logo|linkedin|careers?|jobs?|hiring|verified\s+job)$/i;
-
-/**
- * Clean a company logo's alt attribute (e.g. "Company logo for, Deloitte." -> "Deloitte",
- * "Anthropic Logo" -> "Anthropic"). Returns "" if empty or generic.
- */
-export function cleanCompanyLogoAlt(alt: string): string {
-  let t = clean(alt);
-  if (!t) return "";
-  t = t
-    .replace(/^(?:company\s+)?logo(?:\s+for|\s+of)?\s*[,:–—-]?\s*/i, "")
-    .replace(/\s+logo$/i, "")
-    .replace(/[.,:;!?]+$/g, "");
-  t = clean(t);
-  if (t.length < 2 || GENERIC_COMPANY_LOGO.test(t)) return "";
-  return t;
-}
+export { routeChanged, type JobReadContext };
 
 const MAX_LD_BLOCKS = 20;
+/** JobPostings one page's JSON-LD may contribute (jobinfo read ten before the collector was shared). */
+const MAX_LD_POSTINGS = 10;
+/** A posting's place, as far as it is read: a longer string is not a place. */
+const MAX_LOCATION_CHARS = 200;
 const MAX_LD_CHARS = 500_000;
 
 function text(x: unknown): string {
   return typeof x === "string" ? x : "";
 }
 
-// Tags after which a line ends, so "<b>Title:</b></p>AI Engineer" or adjacent cells do not run together.
-const LINE_END = /<\s*(br|\/p|\/li|\/h[1-6]|\/div|\/tr|\/td|\/th|\/section|\/ul|\/ol|\/dd|\/dt)\s*\/?>/gi;
-
-/**
- * Drops script, style, noscript and template elements, whose text is code or a fallback
- * and never posting prose (textContent would include it). One pass: a lazy regex over the
- * same text is quadratic on unclosed tags, which page content controls. An unclosed one
- * runs to the end, as a browser reads it.
- */
-function stripNotProse(html: string): string {
-  const open = /<(script|style|noscript|template)\b/gi;
-  const lower = html.toLowerCase();
-  let out = "", from = 0;
-  for (let m = open.exec(html); m; m = open.exec(html)) {
-    out += html.slice(from, m.index) + " ";
-    const close = lower.indexOf(`</${m[1]!.toLowerCase()}`, open.lastIndex);
-    if (close < 0) return out;
-    const end = lower.indexOf(">", close);
-    from = end < 0 ? html.length : end + 1;
-    open.lastIndex = from;
-  }
-  return out + html.slice(from);
-}
-
-/** HTML in a JSON-LD description, flattened to text without running or loading anything. */
-export function htmlToText(html: string, doc: Document): string {
-  const t = doc.createElement("template") as HTMLTemplateElement; // inert: no scripts run, no images load
-  t.innerHTML = stripNotProse(html).replace(LINE_END, "$&\n");
-  const root = t.content;
-  if (root && typeof root.querySelectorAll === "function") {
-    for (const el of Array.from(root.querySelectorAll("*"))) {
-      if (isHiddenStatic(el) && typeof el.remove === "function") el.remove();
-    }
-  }
-  const raw = root ? (root.textContent ?? "") : (t.textContent ?? "");
-  return raw.replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
-}
-
-function postings(node: unknown, out: Record<string, unknown>[], depth = 0): void {
-  if (depth > 6 || out.length >= 10 || typeof node !== "object" || node === null) return;
-  if (Array.isArray(node)) { for (const n of node) postings(n, out, depth + 1); return; }
-  const o = node as Record<string, unknown>;
-  const type = o["@type"];
-  if (type === "JobPosting" || (Array.isArray(type) && type.includes("JobPosting"))) out.push(o);
-  if (o["@graph"]) postings(o["@graph"], out, depth + 1);
+/** HTML in a JSON-LD description, flattened to visible text without running or loading anything. */
+export function htmlToText(html: string, doc?: Document, parseHtml?: HtmlParser): string {
+  return extractVisibleHtml(html, { doc, parseHtml });
 }
 
 // The posting as the page renders it. On a single-page board (Workday) this is the only
@@ -96,176 +44,13 @@ const RENDERED_ID = '[data-automation-id="requisitionId"] dd';
 const SPECIFIC_DESCRIPTION_BODY = ".job__description, [class*='job__description'], .ashby-job-posting-description, .job-post-content, [data-qa='job-description']";
 const GENERIC_DESCRIPTION_BODY = "#content";
 
-// Interactive form containers/controls, non-prose tags, and logged-in account chrome
-// stripped before extracting fallback description text from #content or generic containers.
-const EXCLUDED_TAGS: ReadonlySet<string> = new Set([
-  "form", "input", "textarea", "select", "option", "optgroup", "fieldset", "button",
-  "script", "style", "noscript", "template",
-  "nav", "header", "footer",
-]);
-const EXCLUDED_ROLES: ReadonlySet<string> = new Set(["form", "textbox", "navigation", "banner", "contentinfo"]);
-const ACCOUNT_CHROME_ATTR = /(?:^|[\s_-])(?:account(?:[-_ ]?(?:menu|bar|header|nav|info|badge|banner|dropdown|panel|controls))?|user[-_ ]?(?:menu|nav|info|bar|badge|avatar|profile)|profile[-_ ]?(?:menu|dropdown|badge|nav|bar)|signed[-_ ]?in|logged[-_ ]?in|sign[-_ ]?(?:in|out)|log[-_ ]?(?:in|out)|candidate[-_ ]?menu|applicant[-_ ]?menu)(?:$|[\s_-])/i;
-const LIVE_BLOCK_TAGS: ReadonlySet<string> = new Set([
-  "br", "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "div", "tr", "td", "th",
-  "section", "ul", "ol", "dd", "dt", "article", "blockquote", "pre", "table",
-]);
-const ELEMENT_NODE = 1;
-const TEXT_NODE = 3;
-const MAX_LIVE_NODES = 10_000;
-const MAX_LIVE_DEPTH = 48;
-
-function elementTag(el: Element): string {
-  const raw = (el as unknown as { tagName?: string; tag?: string }).tagName ?? (el as unknown as { tag?: string }).tag ?? "";
-  return raw.toLowerCase();
-}
-
-// Attribute substrings (compared lowercased) that mark account chrome even where ACCOUNT_CHROME_ATTR's token
-// boundaries miss them ("accountSettingsButton", "mainUserProfileCard"). They are the substrings the fallback's
-// former clone-and-remove selector matched, kept so the per-element walk excludes everything that selector did.
-const ACCOUNT_CHROME_SUBSTRINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["id", ["account-menu", "accountmenu", "account-bar", "accountbar", "user-menu", "usermenu", "user-profile", "userprofile", "logged-in", "signed-in"]],
-  ["class", [
-    "account-menu", "accountmenu", "account-bar", "accountbar", "account-header", "account-nav", "account-info", "account-badge",
-    "account-banner", "account-dropdown", "user-menu", "usermenu", "user-nav", "user-info", "user-profile", "userprofile",
-    "profile-menu", "profile-dropdown", "profile-badge", "logged-in", "signed-in",
-  ]],
-  ["data-automation-id", ["account", "signin", "usermenu", "profile"]],
-  ["data-testid", ["account", "user-menu", "usermenu", "profile-menu"]],
-  ["aria-label", ["account", "user menu", "profile menu", "signed in"]],
-];
-
-function isAccountChrome(el: Element): boolean {
-  if ((el.getAttribute?.("id") ?? "").toLowerCase() === "account") return true;
-  for (const [attr, subs] of ACCOUNT_CHROME_SUBSTRINGS) {
-    const val = el.getAttribute?.(attr);
-    if (!val) continue;
-    if (ACCOUNT_CHROME_ATTR.test(val)) return true;
-    const lower = val.toLowerCase();
-    if (subs.some(s => lower.includes(s))) return true;
-  }
-  return false;
-}
-
-function isExcludedElement(el: Element): boolean {
-  if (EXCLUDED_TAGS.has(elementTag(el))) return true;
-  const role = el.getAttribute?.("role")?.trim().toLowerCase() ?? "";
-  if (role && EXCLUDED_ROLES.has(role)) return true;
-  const ce = el.getAttribute?.("contenteditable");
-  if (ce !== null && ce !== undefined && ce.toLowerCase() !== "false") return true;
-  return isAccountChrome(el);
-}
-
-function normalizeLiveText(raw: string): string {
-  return raw.replace(/[ \t\f\v]+/g, " ").replace(/ *\n\s*/g, "\n").trim();
-}
-
-/**
- * Walks live DOM nodes with a bounded node and character budget, skipping excluded
- * form/chrome nodes and elements hidden statically or via computed style.
- */
-function walkLiveText(root: Element | null, doc: Document): string {
-  if (!root) return "";
-  const view = doc.defaultView ?? null;
-  if (isExcludedElement(root) || isHiddenLive(root, view)) return "";
-
-  const rootChildNodes = (root as { childNodes?: ArrayLike<Node> }).childNodes;
-  const rootChildren = (root as { children?: ArrayLike<Element> }).children;
-  if ((!rootChildNodes || rootChildNodes.length === 0) && (!rootChildren || rootChildren.length === 0)) {
-    const html = (root as { innerHTML?: unknown }).innerHTML;
-    if (typeof html === "string" && html.includes("<")) {
-      return htmlToText(html.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
-    }
-    return normalizeLiveText((root.textContent ?? "").slice(0, MAX_RENDERED_CHARS * 2)).slice(0, MAX_RENDERED_CHARS);
-  }
-
-  const chunks: string[] = [];
-  const budget = { nodes: MAX_LIVE_NODES, chars: MAX_RENDERED_CHARS * 2 };
-
-  const pushBreak = (): void => {
-    if (budget.chars <= 0 || chunks.length === 0) return;
-    const last = chunks[chunks.length - 1]!;
-    if (!last.endsWith("\n")) {
-      chunks.push("\n");
-      budget.chars--;
-    }
-  };
-
-  const walk = (node: Node, depth: number): void => {
-    if (depth > MAX_LIVE_DEPTH || budget.nodes <= 0 || budget.chars <= 0) return;
-    budget.nodes--;
-
-    const nt = node.nodeType;
-    if (nt === TEXT_NODE) {
-      const t = (node.textContent ?? "").slice(0, budget.chars);
-      if (t) {
-        chunks.push(t);
-        budget.chars -= t.length;
-      }
-      return;
-    }
-    if (nt !== ELEMENT_NODE && nt !== undefined) return;
-
-    const el = node as Element;
-    if (depth > 0 && (isExcludedElement(el) || isHiddenLive(el, view))) return;
-
-    const tag = elementTag(el);
-    if (tag === "br") {
-      chunks.push("\n");
-      budget.chars--;
-      return;
-    }
-
-    const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
-    const children = (el as { children?: ArrayLike<Element> }).children;
-    if (childNodes && childNodes.length > 0) {
-      for (let i = 0; i < childNodes.length; i++) {
-        if (budget.nodes <= 0 || budget.chars <= 0) break;
-        walk(childNodes[i]!, depth + 1);
-      }
-    } else if (children && children.length > 0) {
-      for (let i = 0; i < children.length; i++) {
-        if (budget.nodes <= 0 || budget.chars <= 0) break;
-        const before = chunks.length;
-        walk(children[i]! as unknown as Node, depth + 1);
-        if (chunks.length > before && budget.chars > 0) {
-          const last = chunks[chunks.length - 1]!;
-          if (!last.endsWith("\n") && !last.endsWith(" ")) {
-            chunks.push(" ");
-            budget.chars--;
-          }
-        }
-      }
-    } else {
-      const html = (el as { innerHTML?: unknown }).innerHTML;
-      if (typeof html === "string" && html.includes("<")) {
-        const t = htmlToText(html.slice(0, budget.chars * 4), doc).slice(0, budget.chars);
-        if (t) {
-          chunks.push(t);
-          budget.chars -= t.length;
-        }
-      } else {
-        const t = (el.textContent ?? "").slice(0, budget.chars);
-        if (t) {
-          chunks.push(t);
-          budget.chars -= t.length;
-        }
-      }
-    }
-
-    if (LIVE_BLOCK_TAGS.has(tag)) pushBreak();
-  };
-
-  walk(root as unknown as Node, 0);
-  return normalizeLiveText(chunks.join("")).slice(0, MAX_RENDERED_CHARS);
-}
-
 /**
  * Extracts prose text from a fallback description container after skipping interactive
  * form elements (<form>, <input>, <textarea>, <select>, ...), logged-in account chrome,
  * and hidden DOM elements.
  */
 function extractDescriptionText(el: Element | null, doc: Document): string {
-  return walkLiveText(el, doc);
+  return extractVisibleElement(el, doc, { maxChars: MAX_RENDERED_CHARS });
 }
 
 function findDescriptionBody(doc: Document): Element | null {
@@ -277,24 +62,6 @@ const MAX_RENDERED_CHARS = 200_000;
 // Boards whose posting is always rendered in known markup: there, <head> metadata alone
 // (a board landing page's og tags) is never a posting.
 const RENDERS_POSTING: ReadonlySet<string> = new Set(["workday"]);
-
-/** Where the page was loaded and where it is now, and which board it is (portal.ts id); without them only the rendered header can show the metadata is stale. */
-export interface JobReadContext {
-  href?: string;
-  loadedHref?: string;
-  portal?: string;
-}
-
-/**
- * Whether the page moved to another posting's URL since its document loaded (an in-app
- * navigation). URLs are compared as applied.ts's pageKey reduces them (tracking
- * parameters and the fragment dropped, job-id parameters kept); a URL it refuses
- * (about:srcdoc, blob:) is compared as written. An unknown load URL is no change.
- */
-export function routeChanged(href: string, loadedHref: string | undefined): boolean {
-  if (!loadedHref || href === loadedHref) return false;
-  return (pageKey(href) ?? href) !== (pageKey(loadedHref) ?? loadedHref);
-}
 
 const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
@@ -367,12 +134,147 @@ function ends(s: string): string {
 }
 
 function renderedText(el: Element | null, doc: Document): string {
-  return walkLiveText(el, doc);
+  return extractVisibleElement(el, doc, { maxChars: MAX_RENDERED_CHARS });
 }
 
 /** A title and enough description to rate: anything less is not a posting read from this page. */
 export function isReadableJob(j: JobInfo): boolean {
   return j.title.trim() !== "" && j.description.trim().length >= MIN_JOB_DESCRIPTION;
+}
+
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+const MAX_LIVE_DEPTH = DEFAULT_MAX_DEPTH;
+const isExcludedElement = isExcludedLiveElement;
+const MAX_KEY_NODES = 2_000;
+const MAX_TAIL_NODES = 64;
+const KEY_PREFIX_CHARS = 200;
+const KEY_TAIL_CHARS = 120;
+
+interface BodyFingerprint {
+  length: number;
+  prefix: string;
+  tail: string;
+  childCount: number;
+}
+
+/**
+ * Lightweight bounded prose fingerprint for posting description containers.
+ * Never calls unbounded `root.textContent` on containers with children, and when
+ * `excludeForms` is true skips excluded form and account-chrome subtrees without
+ * touching `getComputedStyle`. If the forward node budget is exhausted, also samples
+ * trailing nodes from the end and records `childElementCount` so changes past the
+ * forward limit still invalidate `postingKey`.
+ */
+function boundedBodyFingerprint(root: Element, excludeForms: boolean): BodyFingerprint {
+  let length = 0;
+  let prefix = "";
+  let nodes = MAX_KEY_NODES;
+  let truncated = false;
+
+  const visit = (node: Node, depth: number): void => {
+    if (depth > MAX_LIVE_DEPTH) return;
+    if (nodes <= 0) { truncated = true; return; }
+    nodes--;
+    const nt = node.nodeType;
+    if (nt === TEXT_NODE) {
+      const t = node.textContent ?? "";
+      if (t) {
+        length += t.length;
+        if (prefix.length < KEY_PREFIX_CHARS) prefix += t.slice(0, KEY_PREFIX_CHARS - prefix.length);
+      }
+      return;
+    }
+    if (nt !== ELEMENT_NODE && nt !== undefined) return;
+    const el = node as Element;
+    if (excludeForms && depth > 0 && isExcludedElement(el)) return;
+    const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
+    const children = (el as { children?: ArrayLike<Element> }).children;
+    if (childNodes && childNodes.length > 0) {
+      for (let i = 0; i < childNodes.length; i++) {
+        if (nodes <= 0) { truncated = true; break; }
+        visit(childNodes[i]!, depth + 1);
+      }
+    } else if (children && children.length > 0) {
+      for (let i = 0; i < children.length; i++) {
+        if (nodes <= 0) { truncated = true; break; }
+        visit(children[i]! as unknown as Node, depth + 1);
+      }
+    } else {
+      const t = el.textContent ?? "";
+      if (t) {
+        length += t.length;
+        if (prefix.length < KEY_PREFIX_CHARS) prefix += t.slice(0, KEY_PREFIX_CHARS - prefix.length);
+      }
+    }
+  };
+
+  visit(root as unknown as Node, 0);
+
+  let tail = "";
+  if (truncated) {
+    let tailNodes = MAX_TAIL_NODES;
+    const tailChunks: string[] = [];
+    let tailChars = 0;
+    const visitTail = (node: Node, depth: number): void => {
+      if (depth > MAX_LIVE_DEPTH || tailNodes <= 0 || tailChars >= KEY_TAIL_CHARS) return;
+      tailNodes--;
+      const nt = node.nodeType;
+      if (nt === TEXT_NODE) {
+        const t = node.textContent ?? "";
+        if (t) {
+          const take = t.slice(-Math.min(t.length, KEY_TAIL_CHARS - tailChars));
+          tailChunks.push(take);
+          tailChars += take.length;
+        }
+        return;
+      }
+      if (nt !== ELEMENT_NODE && nt !== undefined) return;
+      const el = node as Element;
+      if (excludeForms && depth > 0 && isExcludedElement(el)) return;
+      const childNodes = (el as { childNodes?: ArrayLike<Node> }).childNodes;
+      const children = (el as { children?: ArrayLike<Element> }).children;
+      if (childNodes && childNodes.length > 0) {
+        for (let i = childNodes.length - 1; i >= 0 && tailNodes > 0 && tailChars < KEY_TAIL_CHARS; i--) {
+          visitTail(childNodes[i]!, depth + 1);
+        }
+      } else if (children && children.length > 0) {
+        for (let i = children.length - 1; i >= 0 && tailNodes > 0 && tailChars < KEY_TAIL_CHARS; i--) {
+          visitTail(children[i]! as unknown as Node, depth + 1);
+        }
+      } else {
+        const t = el.textContent ?? "";
+        if (t) {
+          const take = t.slice(-Math.min(t.length, KEY_TAIL_CHARS - tailChars));
+          tailChunks.push(take);
+          tailChars += take.length;
+        }
+      }
+    };
+    visitTail(root as unknown as Node, 0);
+    tail = tailChunks.reverse().join("");
+  }
+
+  const childCount = (root as { children?: ArrayLike<Element> }).children?.length ?? 0;
+  return { length, prefix, tail, childCount };
+}
+
+/**
+ * Fast header-only key (URL, tab title, rendered posting heading/id, and LinkedIn marker).
+ * Used on `onLiveInput` so typing inside a form skips `postingKey` / the rendered-text walk when
+ * the URL and posting header are unchanged.
+ */
+export function postingHeaderKey(doc: Document, href: string): string {
+  const liMarker = classifyHost(hostFromHref(href)) === "linkedin" || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
+    ? linkedInPostingMarker(doc)
+    : "";
+  return [
+    href,
+    doc.title ?? "",
+    clean(doc.querySelector(RENDERED_TITLE)?.textContent),
+    clean(doc.querySelector(RENDERED_ID)?.textContent),
+    liMarker,
+  ].join("\n");
 }
 
 /**
@@ -381,17 +283,24 @@ export function isReadableJob(j: JobInfo): boolean {
  * description. A read is reused only while this is unchanged.
  */
 export function postingKey(doc: Document, href: string): string {
-  const body = doc.querySelector(RENDERED_DESCRIPTION) ?? findDescriptionBody(doc);
+  const specific = doc.querySelector(RENDERED_DESCRIPTION) ?? doc.querySelector(SPECIFIC_DESCRIPTION_BODY);
+  const specificFp = specific ? boundedBodyFingerprint(specific, false) : null;
+  const generic = !specificFp || specificFp.length === 0 ? doc.querySelector(GENERIC_DESCRIPTION_BODY) : null;
+  const fp = specificFp && specificFp.length > 0
+    ? specificFp
+    : generic
+      ? boundedBodyFingerprint(generic, true)
+      : { length: 0, prefix: "", tail: "", childCount: 0 };
   const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
-  const bodyText = body?.textContent ?? "";
-  const meta = (p: string) => doc.querySelector(`meta[property="${p}"]`)?.getAttribute("content") ?? "";
-  const liMarker = !(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) && (isLinkedInHost(hostFromHref(href)) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null)
+  const meta = (p: string) => doc.querySelector(`meta[property="${p}"], meta[name="${p}"]`)?.getAttribute("content") ?? "";
+  const ashbyHeading = clean(doc.querySelector(".ashby-job-posting-heading")?.textContent);
+  const liMarker = !(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) && (classifyHost(hostFromHref(href)) === "linkedin" || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null)
     ? linkedInPostingMarker(doc)
     : "";
-  // Length and opening together: two postings' bodies rarely agree on both.
+  // Length and opening (plus tail when truncated) together: two postings' bodies rarely agree on all of them.
   return [
     href, doc.title ?? "", clean(doc.querySelector(RENDERED_TITLE)?.textContent), clean(doc.querySelector(RENDERED_ID)?.textContent),
-    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, liMarker,
+    ashbyHeading, fp.length, fp.prefix, fp.tail, fp.childCount, ld, meta("og:title"), meta("og:description").length, meta("description").length, liMarker,
   ].join("\n");
 }
 
@@ -429,20 +338,22 @@ function hostFromHref(raw?: string): string {
 
 export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) {
-    const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
+    const onLinkedIn = ctx.portal === "linkedin" || classifyHost(hostFromHref(ctx.href)) === "linkedin";
     if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
-      const li = readLinkedInDetail(doc, ctx.href ?? "");
-      if (li) return { company: li.company, title: li.title, description: li.description };
+      const reader = getLinkedInDetailReader();
+      const li = reader ? reader(doc, ctx.href ?? "") : null;
+      if (li) return { company: li.company, title: li.title, description: li.description, ...(li.location ? { location: clean(li.location).slice(0, MAX_LOCATION_CHARS) } : {}) };
       if (onLinkedIn) return { company: "", title: "", description: "" };
     }
   }
 
   const found: Record<string, unknown>[] = [];
+  const ldBudget: LdBudget = { left: MAX_LD_POSTINGS, over: 0 };
   const blocks = Array.from(doc.querySelectorAll('script[type="application/ld+json"]')).slice(0, MAX_LD_BLOCKS);
   for (const s of blocks) {
     const raw = s.textContent ?? "";
     if (raw.length > MAX_LD_CHARS) continue;
-    try { postings(JSON.parse(raw), found); } catch { /* malformed JSON-LD is common; skip it */ }
+    try { collectJsonLdPostings(JSON.parse(raw), found, ldBudget); } catch { /* malformed JSON-LD is common; skip it */ }
   }
   const href = ctx.href ?? "", loadedHref = ctx.loadedHref ?? "";
   const navigated = routeChanged(href, ctx.loadedHref);
@@ -513,47 +424,48 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
         company = clean(atMatch[1]);
       }
     }
-    if (!company.trim()) {
+    if (!company.trim() && canUseEmbeddedState(doc, ctx)) {
       const scripts = Array.from(doc.querySelectorAll("script"));
       for (const s of scripts) {
         const raw = s.textContent ?? "";
         if (!raw.includes("__remixContext") && !raw.includes("__appData")) continue;
         if (raw.includes("__appData")) {
-          const am = raw.match(/window\.__appData\s*=\s*(\{.+?\});/s) ?? raw.match(/__appData\s*=\s*(\{.+?\});/s);
-          if (am) {
-            try {
-              const appData = JSON.parse(am[1]!);
-              if (typeof appData?.organization?.name === "string" && clean(appData.organization.name)) {
-                company = clean(appData.organization.name);
-                break;
-              }
-            } catch {}
+          const appData = extractAssignedJson(raw, "__appData");
+          const orgObj = appData?.organization as Record<string, unknown> | undefined;
+          if (typeof orgObj?.name === "string" && clean(orgObj.name)) {
+            company = clean(orgObj.name);
+            break;
           }
         }
-        const m = raw.match(/window\.__remixContext\s*=\s*(\{.+?\});/s) ?? raw.match(/__remixContext\s*=\s*(\{.+?\});/s);
-        if (m) {
-          try {
-            const data = JSON.parse(m[1]!);
-            const loaderData = data?.state?.loaderData;
-            for (const k of Object.keys(loaderData ?? {})) {
-              const post = loaderData[k]?.jobPost;
-              if (post?.company_name) {
-                company = clean(String(post.company_name));
-                break;
-              }
-              const b = loaderData[k]?.board;
-              if (b?.name) {
-                company = clean(String(b.name));
-                break;
-              }
+        const data = extractAssignedJson(raw, "__remixContext");
+        const state = data?.state as Record<string, unknown> | undefined;
+        const loaderData = state?.loaderData as Record<string, Record<string, unknown>> | undefined;
+        if (loaderData && typeof loaderData === "object") {
+          for (const k of Object.keys(loaderData)) {
+            const post = loaderData[k]?.jobPost as Record<string, unknown> | undefined;
+            if (post?.company_name) {
+              company = clean(String(post.company_name));
+              break;
             }
-          } catch {}
+            const b = loaderData[k]?.board as Record<string, unknown> | undefined;
+            if (b?.name) {
+              company = clean(String(b.name));
+              break;
+            }
+          }
+          if (company.trim()) break;
         }
       }
     }
   }
 
-  return { company: company.trim(), title: title.trim(), description: description.trim() };
+  const location = clean(
+    (jp && (formatJsonLdLocation(jp.jobLocation, jp.jobLocationType) || (jp.applicantLocationRequirements ? formatJsonLdLocation(jp.applicantLocationRequirements, jp.jobLocationType) : "")))
+    || clean(doc.querySelector('[data-automation-id="locations"] dd, .job__location, .posting-categories .location, [data-qa="job-location"]')?.textContent)
+    || (metaOk ? clean(meta("job:location") || meta("location")) : ""),
+  ).slice(0, MAX_LOCATION_CHARS);
+
+  return { company: company.trim(), title: title.trim(), description: description.trim(), ...(location ? { location } : {}) };
 }
 
 /** Format a job's details (title, company, URL, and full job description) as clean text for clipboard copy. */

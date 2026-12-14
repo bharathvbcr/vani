@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -96,7 +96,7 @@ func (fb *fakeBoard) facetsJSON(applied map[string][]string, term string) string
 				}
 			}
 		}
-		sort.Strings(ids)
+		slices.Sort(ids)
 		var vals []string
 		for _, id := range ids {
 			vals = append(vals, fmt.Sprintf(`{"descriptor":"d","id":%q,"count":%d}`, id, counts[id]))

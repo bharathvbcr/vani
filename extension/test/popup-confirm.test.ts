@@ -53,6 +53,7 @@ interface Env {
   focused: () => Any;
   dispatchKey: (key: string, opts?: { shiftKey?: boolean }) => { defaultPrevented: boolean };
   confirmCalls: () => number;
+  setBank: (b: Bank) => void;
 }
 
 async function bootPopup(initialBank: Bank): Promise<Env> {
@@ -126,6 +127,7 @@ async function bootPopup(initialBank: Bank): Promise<Env> {
   let confirmCount = 0;
   g.confirm = () => { confirmCount++; throw new Error("window.confirm must never be called"); };
 
+  let bank = initialBank;
   const sent: Array<Record<string, unknown>> = [];
   const scanReply = {
     fields: 0, matched: 0, host: "jobs.example", disabled: false,
@@ -141,7 +143,7 @@ async function bootPopup(initialBank: Bank): Promise<Env> {
     runtime: {
       sendMessage(m: Record<string, unknown>) {
         sent.push(m);
-        if (m.type === "getBank") return Promise.resolve({ bank: initialBank, mode: "local", note: "" });
+        if (m.type === "getBank") return Promise.resolve({ bank, mode: "local", note: "" });
         if (m.type === "frames") return Promise.resolve({ frames: [0] });
         if (m.type === "contacts") return Promise.resolve({ keys: [] });
         if (m.type === "appliedPending") return Promise.resolve({ offer: null });
@@ -177,6 +179,7 @@ async function bootPopup(initialBank: Bank): Promise<Env> {
     sent,
     focused: () => activeEl,
     confirmCalls: () => confirmCount,
+    setBank: (b: Bank) => { bank = b; },
     dispatchKey(key: string, opts?: { shiftKey?: boolean }) {
       const ev = {
         key,
@@ -253,6 +256,43 @@ describe("in-popup confirmation modal (#modal-confirm)", () => {
     await confirmPromise;
     expect(env.el("#modal-confirm").hidden).toBe(true);
     expect(env.sent.some(m => m.type === "deleteAnswer" && m.key === "preferred pronoun")).toBe(true);
+  });
+
+  test("confirming deletion moves focus to neighboring row Del button, or #add-btn when no rows remain, while Escape keeps focus on delBtn", async () => {
+    const a1: Answer = { ...makeAnswer("city", "Austin"), updatedAt: "2026-05-02T00:00:00Z" };
+    const a2: Answer = { ...makeAnswer("country", "USA"), updatedAt: "2026-05-01T00:00:00Z" };
+    const env = await bootPopup(bankWith([a1, a2]));
+    const tbody = env.el("#answers");
+    const firstDel = tbody.kids[0].kids[3].kids[2];
+    const secondDel = tbody.kids[1].kids[3].kids[2];
+
+    // Escape cancel returns focus to the triggering Del button.
+    firstDel.focus();
+    const cancelPromise = firstDel.onclick();
+    await settle(5);
+    env.dispatchKey("Escape");
+    await cancelPromise;
+    expect(env.focused()).toBe(firstDel);
+
+    // Confirming deletion of the first row focuses the surviving neighbor's Del button.
+    env.setBank(bankWith([a2]));
+    const deleteFirst = firstDel.onclick();
+    await settle(5);
+    env.el("#modal-confirm-ok").onclick();
+    await deleteFirst;
+    await settle();
+    expect(tbody.kids.length).toBe(1);
+    expect(env.focused()).toBe(secondDel);
+
+    // Confirming deletion of the last remaining row focuses #add-btn.
+    env.setBank(bankWith([]));
+    const deleteLast = secondDel.onclick();
+    await settle(5);
+    env.el("#modal-confirm-ok").onclick();
+    await deleteLast;
+    await settle();
+    expect(tbody.kids.length).toBe(0);
+    expect(env.focused()).toBe(env.el("#add-btn"));
   });
 
 });

@@ -59,6 +59,7 @@ describe("Chrome Web Store autofill-only build", () => {
   test("store bundles contain zero scraping or multi-page crawling references and are ASCII-only", () => {
     const jsFiles = readdirSync(storeDir).filter(f => f.endsWith(".js"));
     expect(jsFiles).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "popup.js", "picker.js"]));
+    expect(jsFiles).not.toContain("crawler.js");
 
     for (const file of jsFiles) {
       const bytes = readFileSync(join(storeDir, file));

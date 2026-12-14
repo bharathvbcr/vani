@@ -282,23 +282,24 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 }
 
 // checkRobots reads the host's robots.txt once, paced as a request of the
-// board, and refuses a board whose sitemap or job pages it disallows. A
-// robots.txt that cannot be read fails the board (page.RobotsAllowsPaths); a
-// non-429 4xx is no robots.txt and allows.
+// board, enforces its Crawl-delay on pace, and refuses a board whose sitemap
+// or job pages it disallows. A robots.txt that cannot be read or asks a
+// Crawl-delay above page.MaxInterval fails the board (page.ReadRobotsPolicy);
+// a non-429 4xx is no robots.txt and allows.
 func (s *source) checkRobots(ctx context.Context, pace *srcutil.Pacer, host string) error {
 	if err := pace.Wait(ctx); err != nil {
 		return err
 	}
-	paths := []string{"/sitemap.xml", "/job/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	policy, err := page.ReadRobotsPolicy(ctx, s.d, host)
 	if err != nil {
 		return err
 	}
-	for i, p := range paths {
-		if !allowed[i] {
+	for _, p := range []string{"/sitemap.xml", "/job/"} {
+		if !policy.Allows(p) {
 			return fmt.Errorf("robots.txt of %s disallows %s", host, p)
 		}
 	}
+	pace.Every = policy.PaceInterval(paceEvery)
 	return nil
 }
 
@@ -564,7 +565,7 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if !ok {
 		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
 	}
-	return jp.posting(b, r, key, seen)
+	return toPosting(jp, b, r, key, seen)
 }
 
 // sentHome reports whether a job page's answer came from the home page of the

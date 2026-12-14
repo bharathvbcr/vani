@@ -10,6 +10,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/textsim"
 )
 
 // Inputs a review of the job-board widenings found the stage mishandled: a
@@ -420,5 +421,71 @@ func TestNearDupRelatedCutTitleGenericNameGuard(t *testing.T) {
 		}
 		wantStatus(t, l, copyK, posting.Digested)
 		wantNoDupAnnotations(t, l, copyK)
+	})
+}
+
+// Agency location and body-share guards apply unconditionally even when the
+// opening 4 KiB Jaccard reaches NearDupDuplicate (e.g. >= 0.95).
+func TestNearDupAgencyGuardsApplyAtHighWindowScore(t *testing.T) {
+	t.Run("divergent body past 4 KiB opening does not fold", func(t *testing.T) {
+		sharedOpen := words("sharedopen", 350)
+		if len(sharedOpen) <= textsim.DefaultMaxBytes {
+			t.Fatalf("sharedOpen len %d must exceed DefaultMaxBytes %d", len(sharedOpen), textsim.DefaultMaxBytes)
+		}
+		empDesc := sharedOpen + words("empbody", 400)
+		boardDesc := "intro note " + sharedOpen + words("boardbody", 400)
+		score := textsim.Jaccard(
+			textsim.Shingles(textsim.Words(empDesc, textsim.DefaultMaxBytes), NearDupShingleWords),
+			textsim.Shingles(textsim.Words(boardDesc, textsim.DefaultMaxBytes), NearDupShingleWords),
+		)
+		if score < 0.95 {
+			t.Fatalf("opening 4 KiB Jaccard = %.3f, want >= 0.95", score)
+		}
+
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", empDesc, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Austin, TX", boardDesc, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+			t.Fatalf("divergent body past 4 KiB folded: %+v", rep)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+		wantNoDupAnnotations(t, l, copyK)
+	})
+
+	t.Run("short body with empty bodyShingles does not fold", func(t *testing.T) {
+		shortJD := words("shortduty", 60)
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", "Austin, TX", shortJD, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", "Austin, TX", shortJD, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+			t.Fatalf("short body with empty bodyShingles folded: %+v", rep)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+		wantNoDupAnnotations(t, l, copyK)
+	})
+
+	t.Run("unnamed location does not fold even at 1.00 opening score", func(t *testing.T) {
+		jd := words("duty", 150)
+		for _, tc := range []struct {
+			name, empLoc, boardLoc string
+		}{
+			{"unnamed board location", "Austin, TX", "Remote"},
+			{"unnamed employer location", "Remote", "Austin, TX"},
+			{"both unnamed locations", "Remote", "Remote"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Senior Software Engineer", tc.empLoc, jd, t0, posting.Digested)
+				copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Apex Staffing Partners", "Senior Software Engineer", tc.boardLoc, jd, t1, posting.Digested)
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 0 || rep.AgencyFolds != 0 {
+					t.Fatalf("unnamed location (%s / %s) folded: %+v", tc.empLoc, tc.boardLoc, rep)
+				}
+				wantStatus(t, l, copyK, posting.Digested)
+				wantNoDupAnnotations(t, l, copyK)
+			})
+		}
 	})
 }

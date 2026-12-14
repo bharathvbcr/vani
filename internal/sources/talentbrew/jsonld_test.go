@@ -245,3 +245,59 @@ func TestSlugText(t *testing.T) {
 		t.Errorf("slug text is %d bytes, over the title bound", len(got))
 	}
 }
+
+func TestSchemaOrgEdgeCases(t *testing.T) {
+	loc0 := jobAt(board.Host, "27595", 10)
+	loc1 := jobAt(board.Host, "27595", 11)
+	graphPage := `<html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "Organization", "name": "Intuit"},
+			{
+				"@type": "https://schema.org/JobPosting",
+				"title": "Graph Staff Engineer",
+				"description": "<p>Build` + "\t" + `tax` + "\n" + `engines.</p>",
+				"datePosted": "2026-10-27T14:30:00",
+				"url": "` + loc0 + `",
+				"hiringOrganization": {"@type": "Organization", "name": "Intuit"},
+				"jobLocation": {
+					"@type": "Place",
+					"address": {
+						"addressLocality": "Olsztyn",
+						"addressRegion": "85",
+						"addressCountry": {"@type": "Country", "name": "PL"}
+					}
+				}
+			}
+		]
+	}</script></head></html>`
+	arrayPage := `<html><head><script type="application/ld+json">[
+		{
+			"@type": "schema:JobPosting",
+			"title": "Array Remote Engineer",
+			"description": "<p>Work` + "\t" + `anywhere.</p>",
+			"datePosted": "2026-10-28T09:00:00",
+			"url": "` + loc1 + `",
+			"jobLocation": {"@type": "Place", "address": {"addressCountry": {"@type": "Country", "name": "Remote"}}}
+		}
+	]</script></head></html>`
+
+	d := siteDoer([]string{loc0, loc1}, map[string]srctest.Reply{
+		loc0: ok(graphPage),
+		loc1: ok(arrayPage),
+	})
+	got, err := newSource(d).List(context.Background(), board)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Title != "Graph Staff Engineer" || got[0].Location != "Olsztyn, PL" || got[0].Remote ||
+		!strings.Contains(got[0].Description, "Build tax engines.") ||
+		!got[0].PostedAt.Equal(time.Date(2026, 10, 27, 14, 30, 0, 0, time.UTC)) {
+		t.Errorf("p0 = %+v", got[0])
+	}
+	if got[1].Title != "Array Remote Engineer" || got[1].Location != "" || !got[1].Remote ||
+		!strings.Contains(got[1].Description, "Work anywhere.") ||
+		!got[1].PostedAt.Equal(time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)) {
+		t.Errorf("p1 = %+v", got[1])
+	}
+}

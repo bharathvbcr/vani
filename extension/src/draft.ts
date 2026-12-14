@@ -5,8 +5,7 @@
 // confident answer; the page shows it yellow, for review.
 import { clean, clip } from "./guards";
 import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
-import type { Transport } from "./store";
-import { NATIVE_HOST } from "./store";
+import { NATIVE_HOST, type Transport, runAbortableTransport } from "./nativehost";
 import type { Bank } from "./types";
 
 export const MAX_QUESTION_CHARS = 1000;
@@ -41,6 +40,8 @@ export interface JobInfo {
   company: string;
   title: string;
   description: string;
+  /** Where the posting says the job is, for local scoring only. scrubJobInfo and every request builder leave it out: it never leaves the page. */
+  location?: string;
 }
 
 export type DraftCode =
@@ -140,32 +141,28 @@ export function draftStartError(replies: readonly { ok?: boolean; error?: string
  * draft, closed after the one reply. Safari's promise API answers at once
  * (drafting is unsupported there).
  */
-export const draftTransport: Transport = msg =>
-  new Promise((resolve, reject) => {
+export const draftTransport: Transport = (msg, timeoutMs) =>
+  runAbortableTransport(timeoutMs, ctl => {
     if (globalThis.browser?.runtime?.sendNativeMessage) {
-      globalThis.browser.runtime.sendNativeMessage(NATIVE_HOST, msg).then(resolve, reject);
+      globalThis.browser.runtime.sendNativeMessage(NATIVE_HOST, msg).then(
+        v => ctl.resolve(v),
+        e => ctl.reject(e instanceof Error ? e : new Error(String(e))),
+      );
       return;
     }
-    let port: chrome.runtime.Port;
-    try {
-      port = chrome.runtime.connectNative(NATIVE_HOST);
-    } catch (e) {
-      reject(e);
-      return;
-    }
-    let done = false;
+    const port = chrome.runtime.connectNative(NATIVE_HOST);
+    ctl.onCleanup(() => port.disconnect());
     port.onMessage.addListener(reply => {
-      if (done) return;
-      done = true;
-      resolve(reply);
-      port.disconnect();
+      ctl.resolve(reply);
     });
     port.onDisconnect.addListener(() => {
-      if (done) return;
-      done = true;
-      reject(new Error(chrome.runtime.lastError?.message ?? "native host disconnected"));
+      ctl.reject(new Error(chrome.runtime.lastError?.message ?? "native host disconnected"));
     });
-    port.postMessage(msg);
+    try {
+      port.postMessage(msg);
+    } catch (e) {
+      ctl.reject(e instanceof Error ? e : new Error(String(e)));
+    }
   });
 
 /**
@@ -256,17 +253,21 @@ export async function requestDraft(
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }
   const transport = opts.transport ?? draftTransport;
+  const timeoutMs = opts.timeoutMs ?? DRAFT_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const reply = await Promise.race([
-      transport(msg),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), opts.timeoutMs ?? DRAFT_TIMEOUT_MS); }),
-    ]);
+    const call = transport(msg, timeoutMs);
+    const reply = transport === draftTransport
+      ? await call
+      : await Promise.race([
+        call,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), timeoutMs); }),
+      ]);
     return parseDraftReply(reply);
   } catch (e) {
     const timedOut = e instanceof Error && e.message === "timed out";
     return { ok: false, code: timedOut ? "timeout" : "unreachable", error: timedOut ? DRAFT_HELP.timeout : DRAFT_HELP.unreachable };
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
   }
 }

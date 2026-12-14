@@ -1,0 +1,65 @@
+{
+  "_comment": "Cover-letter binding keys shared by the Mac app (CoverBinding.targets, macos/Tests/VaniApplyKitTests/CoverBindingTests.swift) and the extension (cover.ts coverKey, extension/test/cover-binding-vectors.test.ts). keys: what Vani Apply binds a used letter under for a job's url and applyURL, in order, without repeats. pages: pages the extension asks coverGet from; each must reduce to one of keys. skipped: addresses that have no key. Synthetic hosts only.",
+  "cases": [
+    {
+      "name": "Greenhouse posting on job-boards with tracking, applied through the embed route",
+      "url": "https://job-boards.greenhouse.io/acme/jobs/123?gh_src=x",
+      "applyURL": "https://boards.greenhouse.io/embed/job_app?for=acme&token=123",
+      "keys": [
+        "https://boards.greenhouse.io/acme/jobs/123"
+      ],
+      "skipped": 0,
+      "pages": [
+        "https://boards.greenhouse.io/acme/jobs/123#app",
+        "https://boards.greenhouse.io/embed/job_app/?token=123&for=acme&x=1#app"
+      ]
+    },
+    {
+      "name": "Workday posting and its apply route fold to one key",
+      "url": "https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Software-Engineer_JR123",
+      "applyURL": "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer_JR123/apply/applyManually?utm_source=x",
+      "keys": [
+        "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123"
+      ],
+      "skipped": 0,
+      "pages": [
+        "https://acme.wd5.myworkdayjobs.com/fr-FR/careers/job/Austin-78701/Senior-Software-Engineer_JR123",
+        "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer_JR123/apply/applyManually?utm_source=x"
+      ]
+    },
+    {
+      "name": "a posting and an application on two hosts are two keys",
+      "url": "https://jobs.lever.co:443/acme/1",
+      "applyURL": "https://www.example.com/careers?gh_jid=4012345&utm_source=x#top",
+      "keys": [
+        "https://jobs.lever.co/acme/1",
+        "https://www.example.com/careers?gh_jid=4012345"
+      ],
+      "skipped": 0,
+      "pages": [
+        "https://jobs.lever.co./acme/1",
+        "https://www.example.com/careers/?gh_jid=4012345"
+      ]
+    },
+    {
+      "name": "an application address that is not a web page is skipped",
+      "url": "https://boards.greenhouse.io/acme/jobs/123/",
+      "applyURL": "mailto:jobs@example.invalid",
+      "keys": [
+        "https://boards.greenhouse.io/acme/jobs/123"
+      ],
+      "skipped": 1,
+      "pages": [
+        "https://boards.greenhouse.io/acme/jobs/123?gh_src=abc&token=secret"
+      ]
+    },
+    {
+      "name": "a job with no address binds nothing",
+      "url": null,
+      "applyURL": null,
+      "keys": [],
+      "skipped": 0,
+      "pages": []
+    }
+  ]
+}

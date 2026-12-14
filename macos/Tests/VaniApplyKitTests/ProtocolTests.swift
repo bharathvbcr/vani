@@ -348,5 +348,23 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(unsupported["code"] as? String, "unsupported")
         XCTAssertEqual(unsupported["status"] as? String, "not_run")
         XCTAssertEqual(unsupported[jarvisOwnsContactsKey] as? Bool, false)
+
+        // 4. When jarvis.json is present but broken, ContactsOp.client (used by vani-apply-host)
+        // returns code "unavailable" and jarvis_owns_contacts: true instead of "unsupported".
+        let brokenDir = try tempDir(self)
+        let brokenStore = BankStore(directory: brokenDir)
+        try Data(#"{"binary":"/nonexistent/jarvis","root":"/nonexistent"}"#.utf8)
+            .write(to: brokenDir.appendingPathComponent(JarvisLocation.fileName))
+        let brokenContacts = ContactsOp.client(
+            for: brokenDir,
+            runner: DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani")),
+            environment: [:]
+        )
+        XCTAssertNotNil(brokenContacts)
+        let unavailable = NativeProtocol.handle(["op": "contacts", "request": ["op": "get", "key": "email"]],
+                                                store: brokenStore, source: .chrome, contacts: brokenContacts)
+        XCTAssertEqual(unavailable["code"] as? String, "unavailable")
+        XCTAssertEqual(unavailable["status"] as? String, "not_run")
+        XCTAssertEqual(unavailable[jarvisOwnsContactsKey] as? Bool, true)
     }
 }

@@ -68,6 +68,7 @@ function storeStripPlugin(): Bun.BunPlugin {
             "export const isCrawlSendOk = () => false;",
             "export const onCrawlState = () => () => {};",
             "export const runLockedCrawl = nope;",
+            "export const sendCrawlUrlChunks = nope;",
             "export const stopCrawl = () => false;",
             "export const isLinkedInHost = () => false;",
             "export const linkedInPostingMarker = () => '';",
@@ -80,10 +81,11 @@ function storeStripPlugin(): Bun.BunPlugin {
   };
 }
 
-async function bundleEntry(entry: string, outdir: string, minify: boolean, storeBuild: boolean): Promise<void> {
+async function bundleEntry(entry: string, outdir: string, minify: boolean, storeBuild = false, outName?: string): Promise<void> {
   const r = await Bun.build({
     entrypoints: [join(root, entry)],
     outdir,
+    ...(outName ? { naming: outName } : {}),
     target: "browser",
     format: "iife",
     minify,
@@ -140,6 +142,7 @@ async function buildTarget(outdir: string, manifest: Manifest, storeBuild = fals
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
   await bundle(["src/content.ts", "src/content-boot.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified, storeBuild);
+  if (!storeBuild) await bundleEntry("src/crawler-entry.ts", outdir, !unminified, false, "crawler.js");
   const staticDir = join(root, "static");
   await cp(staticDir, outdir, { recursive: true });
   for (const name of await readdir(staticDir)) {

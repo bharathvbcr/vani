@@ -19,12 +19,61 @@ final class AppModel {
     }
     private(set) var activity: [ActivityEntry] = []
     /// A problem reading the store (corrupt file, container unavailable). Edits are blocked while set.
-    private(set) var storeError: String?
-    /// The last failed action, shown as an alert.
-    var actionError: String?
-    var notice: String?
-    /// Main-window feedback coordinator for routing save errors to active modal sheets.
-    @ObservationIgnored var feedback: FeedbackCoordinator?
+    /// Its `technicalDetail` keeps the raw failure, bounded, for the store banner's Details.
+    private(set) var storeFailure: UserFacingError?
+    /// The plain-language message of `storeFailure`.
+    var storeError: String? { storeFailure?.message }
+    /// The last failed action, shown through `FeedbackCoordinator`'s alert queue.
+    var actionError: String? {
+        didSet {
+            // An unchanged value (reload() re-setting the same draft settings problem) raises nothing.
+            guard actionError != oldValue, !suppressingActionErrorForward, let msg = actionError else { return }
+            let captured = msg
+            feedback?.presentError(
+                UserFacingError(message: captured),
+                onDismiss: { [weak self] in
+                    if self?.actionError == captured { self?.actionError = nil }
+                }
+            )
+        }
+    }
+    var notice: String? {
+        didSet {
+            guard notice != oldValue, let msg = notice else { return }
+            let captured = msg
+            feedback?.presentNotice(
+                captured,
+                onDismiss: { [weak self] in
+                    if self?.notice == captured { self?.notice = nil }
+                }
+            )
+        }
+    }
+    /// Main-window feedback coordinator for routing save errors, alerts, and notices.
+    @ObservationIgnored var feedback: FeedbackCoordinator? {
+        didSet {
+            guard let feedback, oldValue !== feedback else { return }
+            if let msg = actionError {
+                let captured = msg
+                feedback.presentError(
+                    UserFacingError(message: captured),
+                    onDismiss: { [weak self] in
+                        if self?.actionError == captured { self?.actionError = nil }
+                    }
+                )
+            }
+            if let msg = notice {
+                let captured = msg
+                feedback.presentNotice(
+                    captured,
+                    onDismiss: { [weak self] in
+                        if self?.notice == captured { self?.notice = nil }
+                    }
+                )
+            }
+        }
+    }
+    @ObservationIgnored private var suppressingActionErrorForward = false
     /// True when `bank.pre-import.json` is available in the store folder for one-click restore.
     private(set) var hasPreImportBackup = false
     /// The sidebar's selection: Home at launch; a notification click sets it to
@@ -64,7 +113,7 @@ final class AppModel {
         if let store {
             self.store = store
         } else {
-            do { self.store = try BankStore.shared() } catch { storeError = String(describing: error) }
+            do { self.store = try BankStore.shared() } catch { storeFailure = Self.storeFailure(for: error) }
         }
         reload()
         refreshChrome()
@@ -395,7 +444,7 @@ final class AppModel {
             draftSettingsProblem = nil
         } catch {
             draftSettings = DraftSettings()
-            draftSettingsProblem = String(describing: error)
+            draftSettingsProblem = UserFacingErrorMapper.map(error).message
         }
     }
 
@@ -410,7 +459,12 @@ final class AppModel {
             actionError = "Settings were not saved: " + (storeError ?? "Vani Apply's App Group folder is unavailable.")
             return
         }
-        do { try s.save(to: dir) } catch { actionError = String(describing: error) }
+        do { try s.save(to: dir) } catch {
+            let mapped = UserFacingErrorMapper.map(error)
+            var retry: (@MainActor () async -> Void)?
+            if mapped.canRetry { retry = { [weak self] in self?.saveDraftSettings(s) } }
+            presentActionError(mapped, onRetry: retry)
+        }
         refreshDraftSettings()
     }
 
@@ -423,7 +477,7 @@ final class AppModel {
                 return ([], "anthropic-account is not installed in ~/.local/bin or /opt/homebrew/bin.")
             }
             do { return (try AnthropicAccount.list(launcher: launcher), nil) } catch {
-                return ([], String(describing: error))
+                return ([], UserFacingErrorMapper.map(error).message)
             }
         }
     }
@@ -473,12 +527,12 @@ final class AppModel {
             bankStampSeen = stamp
             activityStamp = nil
             activity = []
-            storeError = nil
+            storeFailure = nil
             hasPreImportBackup = store.hasPreImportBackup()
             if let problem = draftSettingsProblem { actionError = problem }
             Task { await self.refreshActivity(store) }
         } catch {
-            storeError = String(describing: error)
+            storeFailure = Self.storeFailure(for: error)
         }
     }
 
@@ -501,10 +555,10 @@ final class AppModel {
                 bankStampSeen = stamp
                 if next.rev != snapshot.rev || storeError != nil {
                     snapshot = next
-                    storeError = nil
+                    storeFailure = nil
                 }
             case let .failure(error):
-                storeError = String(describing: error)
+                storeFailure = Self.storeFailure(for: error)
             }
         }
         await refreshActivity(store)
@@ -540,13 +594,51 @@ final class AppModel {
         await refreshActivity(store)
     }
 
+    /// A store read failure for the banner: the mapper's plain message, and as technical detail the
+    /// mapper's (bounded) detail, or the raw error text when the mapper kept none and its message is not
+    /// already that text. So a failure worded generically ("Something went wrong") stays diagnosable.
+    static func storeFailure(for error: Error) -> UserFacingError {
+        let mapped = UserFacingErrorMapper.map(error)
+        let raw = String(describing: error)
+        return UserFacingError(
+            message: mapped.message,
+            technicalDetail: mapped.technicalDetail ?? (raw == mapped.message ? nil : raw),
+            canRetry: mapped.canRetry,
+            recoveryHint: mapped.recoveryHint
+        )
+    }
+
     // MARK: - Editing
 
-    private func reportActionError(_ message: String) {
-        if feedback?.reportError(message) == true {
+    func presentActionError(
+        _ error: UserFacingError,
+        onRetry: (@MainActor () async -> Void)? = nil
+    ) {
+        let message = error.message
+        suppressingActionErrorForward = true
+        actionError = message
+        suppressingActionErrorForward = false
+        feedback?.presentError(
+            error,
+            onRetry: onRetry,
+            onDismiss: { [weak self] in
+                if self?.actionError == message { self?.actionError = nil }
+            }
+        )
+    }
+
+    private func reportActionError(
+        _ error: UserFacingError,
+        onRetry: (@MainActor () async -> Void)? = nil
+    ) {
+        if onRetry == nil, feedback?.reportError(error.message) == true {
             return
         }
-        actionError = message
+        presentActionError(error, onRetry: onRetry)
+    }
+
+    private func reportActionError(_ message: String) {
+        reportActionError(UserFacingError(message: message))
     }
 
     /// The bank write, its log line and the activity re-read take the bank lock off the main
@@ -577,7 +669,7 @@ final class AppModel {
             return true
         case let .failure(error):
             bankGeneration += 1
-            reportActionError(String(describing: error))
+            reportActionError(UserFacingErrorMapper.map(error))
             return false
         }
     }
@@ -707,7 +799,13 @@ final class AppModel {
                 bank: checked.bank
             )
         case let .failure(error):
-            actionError = "Import refused: \(error)"
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(UserFacingError(
+                message: "Import refused: \(mapped.message)",
+                technicalDetail: mapped.technicalDetail,
+                canRetry: false,
+                recoveryHint: mapped.recoveryHint
+            ))
             return nil
         }
     }
@@ -755,7 +853,10 @@ final class AppModel {
             return false
         case let .failure(error):
             bankGeneration += 1
-            actionError = String(describing: error)
+            let mapped = UserFacingErrorMapper.map(error)
+            var retry: (@MainActor () async -> Void)?
+            if mapped.canRetry { retry = { [weak self] in _ = await self?.commitImport(pending) } }
+            presentActionError(mapped, onRetry: retry)
             return false
         }
     }
@@ -794,7 +895,18 @@ final class AppModel {
             return true
         case let .failure(error):
             bankGeneration += 1
-            actionError = "Restore failed: \(error)"
+            let mapped = UserFacingErrorMapper.map(error)
+            var retry: (@MainActor () async -> Void)?
+            if mapped.canRetry { retry = { [weak self] in _ = await self?.restorePreImportBackup() } }
+            presentActionError(
+                UserFacingError(
+                    message: "Restore failed: \(mapped.message)",
+                    technicalDetail: mapped.technicalDetail,
+                    canRetry: mapped.canRetry,
+                    recoveryHint: mapped.recoveryHint
+                ),
+                onRetry: retry
+            )
             return false
         }
     }
@@ -814,7 +926,13 @@ final class AppModel {
             }
             return data
         } catch {
-            actionError = "Export failed: \(error)"
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(UserFacingError(
+                message: "Export failed: \(mapped.message)",
+                technicalDetail: mapped.technicalDetail,
+                canRetry: mapped.canRetry,
+                recoveryHint: mapped.recoveryHint
+            ))
             return nil
         }
     }
@@ -827,7 +945,7 @@ final class AppModel {
             }
             reload()
         } catch {
-            actionError = String(describing: error)
+            presentActionError(UserFacingErrorMapper.map(error))
         }
     }
 
@@ -849,13 +967,33 @@ final class AppModel {
             try connector.connect(browser, extensionIDs: allowedChromeExtensionIDs)
             notice = "\(browser.rawValue) can now reach Vani Apply. Reload the extension in chrome://extensions."
         } catch {
-            actionError = "Could not connect \(browser.rawValue): \(error)"
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(
+                UserFacingError(
+                    message: "Could not connect \(browser.rawValue): \(mapped.message)",
+                    technicalDetail: mapped.technicalDetail,
+                    canRetry: true,
+                    recoveryHint: mapped.recoveryHint
+                ),
+                onRetry: { [weak self] in self?.connect(browser) }
+            )
         }
         refreshChrome()
     }
 
     func disconnect(_ browser: ChromeConnector.Browser) {
-        do { try connector.disconnect(browser) } catch { actionError = "Could not disconnect \(browser.rawValue): \(error)" }
+        do { try connector.disconnect(browser) } catch {
+            let mapped = UserFacingErrorMapper.map(error)
+            presentActionError(
+                UserFacingError(
+                    message: "Could not disconnect \(browser.rawValue): \(mapped.message)",
+                    technicalDetail: mapped.technicalDetail,
+                    canRetry: true,
+                    recoveryHint: mapped.recoveryHint
+                ),
+                onRetry: { [weak self] in self?.disconnect(browser) }
+            )
+        }
         refreshChrome()
     }
 

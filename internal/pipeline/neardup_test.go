@@ -433,6 +433,13 @@ func TestLooseNames(t *testing.T) {
 		"Senior Engineer - Remote Team Lead": "senior engineer remote team lead", // "remote" only strips as a tail
 		"Engineer II":                        "engineer ii",
 		"(Remote)":                           "",
+		"Senior C++ Engineer (Remote)":       "senior c++ engineer",
+		"Senior C# Engineer - Hybrid":        "senior c# engineer",
+		"Senior C Engineer":                  "senior c engineer",
+		"Senior F# Engineer":                 "senior f# engineer",
+		"Senior .NET Engineer":               "senior .net engineer",
+		"Senior NET Engineer":                "senior net engineer",
+		"Staff+ Software Engineer":           "staff software engineer",
 	} {
 		if got := strings.Join(looseTitleWords(in), " "); got != want {
 			t.Errorf("looseTitleWords(%q) = %q, want %q", in, got, want)
@@ -445,15 +452,47 @@ func TestLooseNames(t *testing.T) {
 		"Senior Staff Software Engineer (Backend)": "senior staff software engineer backend",
 		"Senior Staff Software Engineer - Backend": "senior staff software engineer backend",
 		"Research Intern (Summer 2027)":            "research intern summer 2027",
+		"Sr. Software Engineer":                    "senior software engineer",
+		"Sr. SWE":                                  "senior software engineer",
+		"Jr. Eng Mgr":                              "junior engineer manager",
+		"Senior C++ Engineer (Remote)":             "senior c++ engineer",
+		"Senior C# Engineer - Hybrid":              "senior c# engineer",
+		"Senior C Engineer":                        "senior c engineer",
+		"Senior F# Engineer":                       "senior f# engineer",
+		"Senior .NET Engineer":                     "senior .net engineer",
+		"Senior NET Engineer":                      "senior net engineer",
+		"Software Engineer (.NET)":                 "software engineer .net",
+		"Software Engineer (NET)":                  "software engineer net",
+		"Staff+ Software Engineer":                 "staff software engineer",
+		"Sr. C++ Eng":                              "senior c++ engineer",
 	} {
 		if got := roleTitle(in); got != want {
 			t.Errorf("roleTitle(%q) = %q, want %q", in, got, want)
 		}
 	}
+	if roleTitle("Senior Software Engineer") != roleTitle("Sr. Software Engineer") {
+		t.Error("Sr. Software Engineer must canonicalize to Senior Software Engineer")
+	}
 	if roleTitle("Staff Engineer") == roleTitle("Senior Staff Engineer") || roleTitle("Architect (Federal)") == roleTitle("Architect (SLED)") {
 		t.Error("a different seniority or qualifier must be a different role")
 	}
+	if roleTitle("Senior C++ Engineer") == roleTitle("Senior C# Engineer") ||
+		roleTitle("Senior C++ Engineer") == roleTitle("Senior C Engineer") ||
+		roleTitle("Senior C# Engineer") == roleTitle("Senior F# Engineer") ||
+		roleTitle("Senior .NET Engineer") == roleTitle("Senior NET Engineer") ||
+		roleTitle("Software Engineer (.NET)") == roleTitle("Software Engineer (NET)") {
+		t.Error("distinct language titles must not share a roleTitle")
+	}
 	loc := func(l string, remote bool) string { return looseLocation(posting.Posting{Location: l, Remote: remote}) }
+	if loc("United States - NY New York", false) != loc("New York, NY", false) {
+		t.Errorf("reversed US location %q != %q", loc("United States - NY New York", false), loc("New York, NY", false))
+	}
+	if loc("United States, Washington, Redmond", false) != loc("Redmond, WA", false) {
+		t.Errorf("reversed US comma location %q != %q", loc("United States, Washington, Redmond", false), loc("Redmond, WA", false))
+	}
+	if loc("United States - NY", false) == loc("New York, NY", false) || loc("United States", false) == loc("New York, NY", false) {
+		t.Error("state-only or country-only location must not equal city location")
+	}
 	// A remote role keeps its places: a remote posting in Texas is not one in Georgia,
 	// and a remote role in London is not the onsite one there.
 	if loc("Remote - Texas", false) == loc("Remote - Georgia", false) || loc("London, UK", true) == loc("Madrid, Spain", true) {
@@ -594,5 +633,82 @@ func TestNearDupConcurrentPreWarmPlaceSafe(t *testing.T) {
 	}
 	for _, k := range copyKeys {
 		wantDuplicate(t, l, k, twin)
+	}
+}
+
+func TestNormRoleTitlePreservesLanguagePunctuation(t *testing.T) {
+	for in, want := range map[string]string{
+		"Sr. C++ Eng":              "senior c++ engineer",
+		"Senior C++ Engineer":      "senior c++ engineer",
+		"Sr. C# Eng":               "senior c# engineer",
+		"Senior C Engineer":        "senior c engineer",
+		"Sr. F# Dev":               "senior f# developer",
+		"Sr. .NET Eng":             "senior .net engineer",
+		"Senior NET Engineer":      "senior net engineer",
+		"Software Engineer (.NET)": "software engineer .net",
+		"Software Engineer (NET)":  "software engineer net",
+		"Staff+ Software Engineer": "staff software engineer",
+		"Staff Software Engineer":  "staff software engineer",
+	} {
+		if got := normRoleTitle(in); got != want {
+			t.Errorf("normRoleTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+	longTitle := "Senior C++ " + strings.Repeat("a", maxLooseTitleBytes*2)
+	if got := normRoleTitle(longTitle); len(got) > maxLooseTitleBytes {
+		t.Errorf("normRoleTitle(oversized) len = %d, want <= %d", len(got), maxLooseTitleBytes)
+	}
+}
+
+func TestNearDupLanguageTitlesStayDistinct(t *testing.T) {
+	jd := words("duty", 100)
+	distinct := []struct {
+		name         string
+		kindA, kindB string
+		titleA       string
+		titleB       string
+	}{
+		{"C++ vs C#", "gh", "gh", "Senior C++ Engineer", "Senior C# Engineer"},
+		{"C++ vs C", "gh", "gh", "Senior C++ Engineer", "Senior C Engineer"},
+		{"C# vs F#", "gh", "gh", "Senior C# Engineer", "Senior F# Engineer"},
+		{".NET vs NET", "gh", "gh", "Senior .NET Engineer", "Senior NET Engineer"},
+		{"bracketed .NET vs NET", "gh", "gh", "Software Engineer (.NET)", "Software Engineer (NET)"},
+		{"widened board Sr. C++ vs employer C#", "gh", "dc", "Senior C# Engineer", "Sr. C++ Eng"},
+		{"widened board Sr. .NET vs employer NET", "gh", "dc", "Senior NET Engineer", "Sr. .NET Eng"},
+	}
+	for _, tc := range distinct {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			first := ndPut(t, l, boardKey(t, tc.kindA, "1"), "Acme", tc.titleA, "Austin, TX", jd, t0, posting.Live)
+			second := ndPut(t, l, boardKey(t, tc.kindB, "2"), "Acme", tc.titleB, "Austin, TX", jd, t1, posting.Live)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 {
+				t.Fatalf("report %+v, want 0 duplicates for %q vs %q", rep, tc.titleA, tc.titleB)
+			}
+			wantLive(t, l, first, second)
+		})
+	}
+
+	// Same language role (and Staff+ vs Staff) still folds into Duplicate.
+	matching := []struct {
+		name         string
+		kindA, kindB string
+		titleA       string
+		titleB       string
+	}{
+		{"widened board Sr. C++ onto employer Senior C++", "gh", "dc", "Senior C++ Engineer", "Sr. C++ Eng"},
+		{"Staff+ vs Staff", "gh", "gh", "Staff Software Engineer", "Staff+ Software Engineer"},
+	}
+	for _, tc := range matching {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			first := ndPut(t, l, boardKey(t, tc.kindA, "1"), "Acme", tc.titleA, "Austin, TX", jd, t0, posting.Live)
+			second := ndPut(t, l, boardKey(t, tc.kindB, "2"), "Acme", tc.titleB, "Austin, TX", jd, t1, posting.Live)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 {
+				t.Fatalf("report %+v, want 1 duplicate for %q vs %q", rep, tc.titleA, tc.titleB)
+			}
+			wantDuplicate(t, l, second, first)
+		})
 	}
 }

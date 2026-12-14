@@ -25,14 +25,22 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     /// Late replies hop to main with async. Main only ever waits on the store lane, which never waits on
     /// main, so the hop cannot deadlock; a beginRequest delivered on another thread completes a store reply
     /// on that thread and a late one on main, as before.
-    private static let lanes = NativeLanes(replyQueue: .main) { message in
-        do {
-            return NativeProtocol.handle(message, store: try BankStore.shared(), source: .safari, agent: XPCAgentClient(),
-                                         openResume: { NSWorkspace.shared.open($0) })
-        } catch {
-            return ["error": String(describing: error)]
+    private static let lanes = NativeLanes(
+        replyQueue: .main,
+        openResume: { url, done in
+            NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                done(error == nil)
+            }
+        },
+        prepare: { message in
+            do {
+                return NativeProtocol.prepare(message, store: try BankStore.shared(), source: .safari,
+                                              agent: XPCAgentClient(), canOpenResume: true)
+            } catch {
+                return .reply(["error": String(describing: error)])
+            }
         }
-    }
+    )
 
     /// The request's context, held until its one reply. The context is only used to complete the
     /// request, once: inline for a store reply, on the main queue for a late one.
