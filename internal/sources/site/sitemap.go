@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/sitemaputil"
 )
 
 const maxSitemapIndexChildren = 1000
@@ -111,7 +111,7 @@ func readSitemaps(
 			out.notes = append(out.notes, fmt.Sprintf("sitemap %s returned HTTP %d", item.url, resp.status))
 			continue
 		}
-		if len(resp.body) >= 2 && resp.body[0] == 0x1f && resp.body[1] == 0x8b {
+		if sitemaputil.IsGzip(resp.body) {
 			out.notes = append(out.notes, fmt.Sprintf("sitemap %s refused: gzip-compressed", item.url))
 			continue
 		}
@@ -287,24 +287,7 @@ func decodeURLSet(dec *xml.Decoder, remaining int) (parsedSitemap, error) {
 }
 
 func checkTrailingXML(dec *xml.Decoder) error {
-	for {
-		tok, err := dec.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("malformed trailing XML: %w", err)
-		}
-		switch t := tok.(type) {
-		case xml.Comment, xml.ProcInst:
-		case xml.CharData:
-			if len(bytes.TrimSpace(t)) > 0 {
-				return errors.New("unexpected text after closing sitemap element")
-			}
-		default:
-			return errors.New("unexpected content after closing sitemap element")
-		}
-	}
+	return sitemaputil.CheckTrailingXML(dec)
 }
 
 func prioritizeSitemapURLs(urls []string) []string {

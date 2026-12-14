@@ -197,6 +197,7 @@ func TestBoardsReasons(t *testing.T) {
 		"icims tenant host":             {job("icims", "x:1", "https://careers-x.icims.com/jobs/1/role/job", "X"), "", posting.ICIMS, "careers-x"},
 		"himalayas job board":           {job("himalayas", ":https://himalayas.app/c/a", "https://himalayas.app/c/a", "X"), "", posting.Himalayas, "himalayas"},
 		"radancy talentbrew":            {job("radancy", "careers.acme.com:123", "https://careers.acme.com/job/city/role/42/123", "Acme"), "", posting.TalentBrew, "careers-acme-com"},
+		"successfactors csb":            {job("successfactors", "seagate:1234567890", "https://seagatecareers.com/job/Fremont-Firmware-Engineer/1234567890/", "Seagate"), "", posting.SuccessFactors, "seagatecareers-com"},
 		"source names are exact":        {job("greenhouse-eu", "x:1", "https://boards.greenhouse.io/x/jobs/1", "X"), ReasonNoAdapter, "", ""},
 		"lever":                         {job("lever", "x:1", "https://jobs.lever.co/x/uuid", "X"), "", posting.Lever, "x"},
 		"lever eu":                      {job("lever", "x:1", "https://jobs.eu.lever.co/x/uuid", "X"), "", posting.Lever, "x"},
@@ -329,7 +330,7 @@ func TestSourceTable(t *testing.T) {
 		"breezy": posting.Breezy, "teamtailor": posting.Teamtailor,
 		"hirehive": posting.HireHive, "hibob": posting.HiBob,
 		"manatal": posting.Manatal, "jazzhr": posting.JazzHR, "icims": posting.ICIMS,
-		"radancy": posting.TalentBrew, "himalayas": posting.Himalayas,
+		"radancy": posting.TalentBrew, "successfactors": posting.SuccessFactors, "himalayas": posting.Himalayas,
 		"jobvite": posting.Jobvite, "remoteok": posting.RemoteOK,
 	} {
 		spec, ok := sources.LookupDiscoverSource(source)
@@ -337,7 +338,7 @@ func TestSourceTable(t *testing.T) {
 			t.Errorf("source %q does not map to %s (got %+v, ok=%v)", source, ats, spec, ok)
 		}
 	}
-	if len(seen) != 24 {
-		t.Errorf("%d discovery sources registered, want 24: a new source needs a case here and a host in sources.Registry", len(seen))
+	if len(seen) != 25 {
+		t.Errorf("%d discovery sources registered, want 25: a new source needs a case here and a host in sources.Registry", len(seen))
 	}
 }

@@ -85,12 +85,14 @@ func TestRegistryExhaustive(t *testing.T) {
 	seenDiscover := map[string]posting.ATS{}
 	// Custom-domain or user-URL adapters that cannot be matched by URL alone.
 	customHostATS := map[posting.ATS]bool{
-		posting.Eightfold:  true,
-		posting.Jibe:       true,
-		posting.Avature:    true,
-		posting.TalentBrew: true,
-		posting.Feed:       true,
-		posting.Page:       true,
+		posting.Eightfold:      true,
+		posting.Jibe:           true,
+		posting.Avature:        true,
+		posting.TalentBrew:     true,
+		posting.SuccessFactors: true,
+		posting.Sitemap:        true,
+		posting.Feed:           true,
+		posting.Page:           true,
 	}
 
 	for _, s := range specs {
@@ -150,6 +152,8 @@ func TestRegistryBoardHostAndSavedSearch(t *testing.T) {
 		{Board{ATS: posting.ICIMS, Token: "bad/token"}, "", false},
 		{Board{ATS: posting.Adzuna, Token: "us"}, "api.adzuna.com", true},
 		{Board{ATS: posting.TalentBrew, Token: "intuit", Host: "Jobs.Intuit.com"}, "jobs.intuit.com", true},
+		{Board{ATS: posting.SuccessFactors, Token: "seagate", Host: "SeagateCareers.com"}, "seagatecareers.com", true},
+		{Board{ATS: posting.Sitemap, Token: "acme", Host: "Careers.Acme.com", LinkPattern: `/job/`}, "careers.acme.com", true},
 		{Board{ATS: posting.Page, Token: "acme", URL: "https://Careers.Acme.com/jobs"}, "careers.acme.com", true},
 		{Board{ATS: posting.Other, Token: "x"}, "", false},
 	} {
@@ -193,6 +197,20 @@ func TestRegistryDiscoverFromURLTalentBrew(t *testing.T) {
 	u, _ := url.Parse("https://careers.unitedhealthgroup.com/job/minnetonka/ai-ml-engineer/34088/99654623024")
 	b, ok := spec.DiscoverFromURL(u)
 	if !ok || b.ATS != posting.TalentBrew || b.Host != "careers.unitedhealthgroup.com" || b.Token != "careers-unitedhealthgroup-com" {
+		t.Fatalf("DiscoverFromURL = %+v, ok=%v", b, ok)
+	}
+}
+
+// TestRegistryDiscoverFromURLSuccessFactors checks the SAP SuccessFactors CSB
+// discovery URL hook used by freehire.Boards.
+func TestRegistryDiscoverFromURLSuccessFactors(t *testing.T) {
+	spec, ok := LookupDiscoverSource("successfactors")
+	if !ok || spec.ATS != posting.SuccessFactors || spec.DiscoverFromURL == nil {
+		t.Fatalf("successfactors spec = %+v, ok=%v", spec, ok)
+	}
+	u, _ := url.Parse("https://seagatecareers.com/job/Fremont-Staff-Firmware-Engineer/1234567890/")
+	b, ok := spec.DiscoverFromURL(u)
+	if !ok || b.ATS != posting.SuccessFactors || b.Host != "seagatecareers.com" || b.Token != "seagatecareers-com" {
 		t.Fatalf("DiscoverFromURL = %+v, ok=%v", b, ok)
 	}
 }

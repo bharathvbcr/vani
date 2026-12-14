@@ -88,10 +88,10 @@ func TestURLAndHostStayOffOtherBoardKinds(t *testing.T) {
 	withURL, withHost := gh, gh
 	withURL.URL = "https://careers.twosigma.com/careers/OpenRoles"
 	withHost.Host = "careers.twosigma.com"
-	if err := ValidBoard(withURL); err == nil || !strings.Contains(err.Error(), "url applies to pg, fd and av boards") {
+	if err := ValidBoard(withURL); err == nil || !strings.Contains(err.Error(), "url applies to pg, fd, av and sm boards") {
 		t.Errorf("url on greenhouse: %v", err)
 	}
-	if err := ValidBoard(withHost); err == nil || !strings.Contains(err.Error(), "host applies to wd, oc, ef, jb, av and tb only") {
+	if err := ValidBoard(withHost); err == nil || !strings.Contains(err.Error(), "host applies to wd, oc, ef, jb, av, tb, sf and sm only") {
 		t.Errorf("host on greenhouse: %v", err)
 	}
 	if err := ValidBoard(sources.Board{ATS: "zz", Token: "x"}); err == nil || !strings.Contains(err.Error(), ", av,") {

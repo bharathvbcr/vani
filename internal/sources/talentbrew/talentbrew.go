@@ -67,23 +67,18 @@
 package talentbrew
 
 import (
-	"bytes"
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
-	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
-	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/sources/sitemaputil"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -97,30 +92,30 @@ const (
 	// customer's career site. Intuit (602 jobs) fills in four runs, Citi (2,993)
 	// in about twenty; the rows not yet fetched are deferred, which ages
 	// nothing.
-	MaxDetails = 150
+	MaxDetails = sitemaputil.MaxDetails
 
 	// paceEvery spaces a board's requests. The site names no Crawl-delay;
 	// pages are large, so this is twice egress's one-second per-host floor,
 	// which the wait spans rather than adds to.
-	paceEvery = 2 * time.Second
+	paceEvery = sitemaputil.PaceEvery
 	// paceBudget bounds a board's waiting: MaxDetails requests and the sitemap,
 	// with room.
-	paceBudget = 10 * time.Minute
+	paceBudget = sitemaputil.PaceBudget
 
 	// maxSitemapBody caps the sitemap: Citi's, with 6,588 entries, is 1.5 MB,
 	// and the sitemap protocol's own limit of 50,000 entries is about 12 MB.
-	maxSitemapBody = 16 << 20
+	maxSitemapBody = sitemaputil.MaxSitemapBody
 	// maxEntries is that protocol limit: more <url> entries is not a sitemap
 	// this source can account for.
-	maxEntries = 50000
+	maxEntries = sitemaputil.MaxEntries
 	// maxDetailBody caps one job page: Intuit's largest sampled was 695 KB.
-	maxDetailBody = 2 << 20
+	maxDetailBody = sitemaputil.MaxDetailBody
 
 	// maxLocLen bounds one job <loc>. The sitemap protocol's own limit is 2048.
 	// Citi's longest on 2026-11-02 was 392: a percent-encoded Japanese title.
-	maxLocLen = 2048
+	maxLocLen = sitemaputil.MaxLocLen
 	// maxPlaces bounds the places joined into a location.
-	maxPlaces = 50
+	maxPlaces = sitemaputil.MaxPlaces
 )
 
 var (
@@ -129,10 +124,10 @@ var (
 
 	// tokenRE is the owner's slug for the company; the config applies the same
 	// rule. ':' and '/' never match, so a token cannot split a key.
-	tokenRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	tokenRE = sitemaputil.TokenRE
 	// hostRE is a lower-case host name of two or more labels: no IP literal,
 	// no port, no userinfo.
-	hostRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+	hostRE = sitemaputil.HostRE
 	// jobPath is the path of a job page: /job/{city}/{title}/{company}/{id}.
 	// The city and title are percent-encoded UTF-8 on Citi. One Japanese title
 	// encodes to 341 bytes (jobs.citi.com, 2026-11-02), past a 300-byte segment.
@@ -283,23 +278,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 
 // checkRobots reads the host's robots.txt once, paced as a request of the
 // board, and refuses a board whose sitemap or job pages it disallows. A
-// robots.txt that cannot be read fails the board (page.RobotsAllowsPaths); a
+// robots.txt that cannot be read or sets Crawl-delay > 10s fails the board; a
 // non-429 4xx is no robots.txt and allows.
 func (s *source) checkRobots(ctx context.Context, pace *srcutil.Pacer, host string) error {
-	if err := pace.Wait(ctx); err != nil {
-		return err
-	}
-	paths := []string{"/sitemap.xml", "/job/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
-	if err != nil {
-		return err
-	}
-	for i, p := range paths {
-		if !allowed[i] {
-			return fmt.Errorf("robots.txt of %s disallows %s", host, p)
-		}
-	}
-	return nil
+	_, err := sitemaputil.CheckRobots(ctx, s.d, pace, host, "/sitemap.xml", "/job/")
+	return err
 }
 
 // parseSitemap reads a sitemap's job rows, each job once, in sitemap order,
@@ -307,103 +290,42 @@ func (s *source) checkRobots(ctx context.Context, pace *srcutil.Pacer, host stri
 // categories, locations, blog posts) and pages on other hosts are skipped;
 // a job page on host that this source cannot read, a sitemap index, a gzip, a
 // document that is not whole, more than maxEntries entries, two company ids,
-// or no job at all is an error, never a shorter list. Both live sitemaps start
-// with a UTF-8 byte-order mark, which encoding/xml reads past on its own (a trim
-// of it was tried and removed: no test needed it).
+// or no job at all is an error, never a shorter list.
 func parseSitemap(raw []byte, host string) ([]row, string, error) {
-	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-		return nil, "", fmt.Errorf("%w: the sitemap is gzip-compressed, which this source does not read", ErrShape)
-	}
-	dec := xml.NewDecoder(bytes.NewReader(raw))
-	var root xml.StartElement
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, "", fmt.Errorf("%w: sitemap: %v", ErrShape, err)
-		}
-		if se, ok := tok.(xml.StartElement); ok {
-			root = se
-			break
-		}
-	}
-	switch root.Name.Local {
-	case "urlset":
-	case "sitemapindex":
-		return nil, "", fmt.Errorf("%w: the sitemap is a sitemap index, which this source does not follow", ErrShape)
-	default:
-		return nil, "", fmt.Errorf("%w: the sitemap's root element is <%s>, not <urlset>", ErrShape, root.Name.Local)
+	locs, _, err := sitemaputil.ParseSitemapXML(raw, host, sitemaputil.ParseOptions{
+		AllowIndex: false,
+		MaxEntries: maxEntries,
+		ShapeErr:   ErrShape,
+	})
+	if err != nil {
+		return nil, "", err
 	}
 	var (
 		rows    []row
 		company string
 		at      = map[string]int{}
-		entries int
-		closed  bool
 	)
-	for !closed {
-		tok, err := dec.Token()
+	for _, loc := range locs {
+		r, companyID, isJob, err := jobRow(loc, host)
 		if err != nil {
-			return nil, "", fmt.Errorf("%w: sitemap: %v", ErrShape, err)
+			return nil, "", err
 		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if t.Name.Local != "url" {
-				if err := dec.Skip(); err != nil {
-					return nil, "", fmt.Errorf("%w: sitemap: %v", ErrShape, err)
-				}
-				continue
-			}
-			var e struct {
-				Loc string `xml:"loc"`
-			}
-			if err := dec.DecodeElement(&e, &t); err != nil {
-				return nil, "", fmt.Errorf("%w: sitemap: %v", ErrShape, err)
-			}
-			if entries++; entries > maxEntries {
-				return nil, "", fmt.Errorf("%w: the sitemap has more than %d entries", ErrShape, maxEntries)
-			}
-			r, companyID, isJob, err := jobRow(strings.TrimSpace(e.Loc), host)
-			if err != nil {
-				return nil, "", err
-			}
-			if !isJob {
-				continue
-			}
-			if company == "" {
-				company = companyID
-			} else if company != companyID {
-				return nil, "", fmt.Errorf("%w: the sitemap's jobs carry company ids %s and %s; a site must have one", ErrShape, company, companyID)
-			}
-			if i, dup := at[r.id]; dup {
-				if rows[i].loc != r.loc {
-					return nil, "", fmt.Errorf("%w: job id %s is listed at two addresses, %s and %s", ErrShape, r.id, rows[i].loc, r.loc)
-				}
-				continue
-			}
-			at[r.id] = len(rows)
-			rows = append(rows, r)
-		case xml.EndElement:
-			closed = true
+		if !isJob {
+			continue
 		}
-	}
-	// Only whitespace and comments may follow the root.
-	for {
-		tok, err := dec.Token()
-		if errors.Is(err, io.EOF) {
-			break
+		if company == "" {
+			company = companyID
+		} else if company != companyID {
+			return nil, "", fmt.Errorf("%w: the sitemap's jobs carry company ids %s and %s; a site must have one", ErrShape, company, companyID)
 		}
-		if err != nil {
-			return nil, "", fmt.Errorf("%w: sitemap: %v", ErrShape, err)
-		}
-		switch t := tok.(type) {
-		case xml.Comment, xml.ProcInst:
-		case xml.CharData:
-			if len(bytes.TrimSpace(t)) > 0 {
-				return nil, "", fmt.Errorf("%w: sitemap: text after the closing </urlset>", ErrShape)
+		if i, dup := at[r.id]; dup {
+			if rows[i].loc != r.loc {
+				return nil, "", fmt.Errorf("%w: job id %s is listed at two addresses, %s and %s", ErrShape, r.id, rows[i].loc, r.loc)
 			}
-		default:
-			return nil, "", fmt.Errorf("%w: sitemap: content after the closing </urlset>", ErrShape)
+			continue
 		}
+		at[r.id] = len(rows)
+		rows = append(rows, r)
 	}
 	if len(rows) == 0 {
 		// A site with no job at all is told apart from a sitemap that came back
@@ -435,42 +357,20 @@ func jobRow(loc, host string) (r row, companyID string, isJob bool, err error) {
 	return row{id: m[4], loc: "https://" + host + u.EscapedPath(), city: m[1], slug: m[2]}, m[3], true, nil
 }
 
-func trunc(s string) string {
-	if len(s) > 120 {
-		return s[:120] + "..."
-	}
-	return s
-}
+func trunc(s string) string { return sitemaputil.Trunc(s) }
 
 // slugText is a URL path segment as words: percent-decoded when it is valid
 // UTF-8, split at '-', '_' and spaces, each word's first letter upper-cased.
-func slugText(seg string) string {
-	if dec, err := url.PathUnescape(seg); err == nil {
-		seg = dec
-	}
-	words := strings.FieldsFunc(seg, func(r rune) bool { return r == '-' || r == '_' || unicode.IsSpace(r) })
-	for i, w := range words {
-		rs := []rune(w)
-		rs[0] = unicode.ToUpper(rs[0])
-		words[i] = string(rs)
-	}
-	return line(strings.Join(words, " "))
-}
+func slugText(seg string) string { return sitemaputil.SlugText(seg) }
 
 // line is untrusted site text as one display line: srcutil.Title, then any
 // control character it let through (a NUL, an escape) removed.
-func line(s string) string { return htmltext.Plain(srcutil.Title(s), srcutil.MaxTitle) }
+func line(s string) string { return sitemaputil.Line(s) }
 
 // boardCompany is the company a board's postings carry: the board's, else the
 // name the page gives, else the token.
 func boardCompany(b sources.Board, pageName string) string {
-	if c := strings.TrimSpace(b.Company); c != "" {
-		return c
-	}
-	if c := line(pageName); c != "" {
-		return c
-	}
-	return b.Token
+	return sitemaputil.BoardCompany(b, pageName)
 }
 
 // listedPosting is what a listed row says of its job before its page is read:
@@ -489,60 +389,40 @@ func listedPosting(b sources.Board, r row) posting.Posting {
 // first, then the scheduled ones, up to MaxDetails, and the new rows past it
 // are deferred. Results keep sitemap order.
 func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Board, host, company string, rows []row, st *Stats) ([]posting.Posting, error) {
-	seen := s.now()
-	stored := map[posting.Key]posting.Posting{}
+	var dopt *sitemaputil.DetailOptions
 	if s.opt != nil {
-		// Looked up by the key a row builds, so another board's posting can
-		// never match one of this board's rows.
-		for _, p := range s.opt.Stored(b) {
-			stored[p.Key] = p
+		dopt = &sitemaputil.DetailOptions{
+			Stored:     s.opt.Stored,
+			Unusable:   s.opt.Unusable,
+			DropListed: s.opt.DropListed,
 		}
 	}
-	keys := make([]posting.Key, len(rows))
-	plan := make([]srcutil.DetailRow, len(rows))
-	for i, r := range rows {
-		key, err := posting.TalentBrewKey(b.Token, r.id)
-		if err != nil {
-			return nil, err
-		}
-		keys[i] = key
-		_, ok := stored[key]
-		plan[i] = srcutil.DetailRow{ID: r.id, Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
-		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(listedPosting(b, r))
-		}
-	}
-	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
-	if s.opt == nil && pl.Deferred > 0 {
-		// Without stored postings a deferred row cannot be told from a stored
-		// one, and leaving out a stored one would age it as absent.
-		return nil, fmt.Errorf("%w: the site lists %d jobs and each costs a detail request, over the %d limit",
-			srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
-	}
-	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
-	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
-		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
-			p, err := s.detail(ctx, pace, b, host, company, rows[i], keys[i], seen)
+	out, ds, err := sitemaputil.RunDetails(ctx, sitemaputil.DetailRunConfig[row]{
+		Board:         b,
+		Rows:          rows,
+		MaxDetails:    MaxDetails,
+		Now:           s.now,
+		Opt:           dopt,
+		ID:            func(r row) string { return r.id },
+		Key:           func(r row) (posting.Key, error) { return posting.TalentBrewKey(b.Token, r.id) },
+		ListedPosting: func(r row) posting.Posting { return listedPosting(b, r) },
+		Fetch: func(ctx context.Context, r row, key posting.Key, seen time.Time) (*posting.Posting, error) {
+			p, err := s.detail(ctx, pace, b, host, company, r, key, seen)
 			return &p, err
-		},
-		Reuse: func(i int) posting.Posting {
-			p := stored[keys[i]]
-			p.SeenAt = seen
-			return p
 		},
 		// Deliberately not ErrBoardNotFound: the sitemap answered.
 		Gone: errDetailGone,
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d job pages are gone (HTTP 404, or sent to the home page); the site is not answering", gone, fetch)
 		},
-		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
-	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
+		FetchErr: func(r row, err error) error { return fmt.Errorf("job %s: %w", r.id, err) },
+	})
+	st.Deferred, st.Prefiltered = ds.Deferred, ds.Prefiltered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = ds.Gone, ds.Reused, ds.Fetched, ds.Refreshed, ds.Unanswered, ds.Bad
 	if err != nil {
 		return nil, err
 	}
-	return srcutil.Postings(res.Slots), nil
+	return out, nil
 }
 
 func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Board, host, company string, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
@@ -567,16 +447,6 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	return jp.posting(b, r, key, seen)
 }
 
-// sentHome reports whether a job page's answer came from the home page of the
-// site's own host: the site redirected a closed job there (Synopsys answers
-// 302 "Location: /"). Only the root is read so, because it is the one target
-// seen live; any other page (a search page, an error or maintenance page, a
-// rewritten job address, another host) is left to fail the board on its
-// missing JobPosting rather than have the job counted closed.
 func sentHome(final *url.URL, host string) bool {
-	if final == nil || !strings.EqualFold(final.Hostname(), host) {
-		return false
-	}
-	p := final.EscapedPath()
-	return p == "" || p == "/"
+	return sitemaputil.SentHome(final, host)
 }

@@ -158,6 +158,13 @@ func looksLikeShell(doc string) bool {
 	return inspectShell(doc).isShell()
 }
 
+// LooksLikeBotWall reports whether doc resembles an HTTP 200 bot wall or WAF
+// interstitial based on visible non-chrome body text and <title>, bounded by
+// botWallMaxBytes so long job descriptions mentioning challenge terms pass.
+func LooksLikeBotWall(doc string) bool {
+	return looksLikeBotWall(doc)
+}
+
 // looksLikeBotWall reports whether doc resembles an HTTP 200 bot wall or WAF
 // interstitial based on visible non-chrome body text and <title>, bounded by
 // botWallMaxBytes so long job descriptions mentioning challenge terms pass.

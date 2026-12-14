@@ -62,6 +62,10 @@ var icimsHostReserved = map[string]bool{
 // /job/{city}/{title}/{company_id}/{job_id}.
 var talentBrewDiscoverPath = regexp.MustCompile(`^/job/([A-Za-z0-9%._~-]{1,1000})/([A-Za-z0-9%._~-]{1,1000})/([0-9]{1,10})/([0-9]{1,20})/?$`)
 
+// successFactorsDiscoverPath matches an SAP SuccessFactors CSB job URL path:
+// /job/{slug}/{id}/ or /{locale}/job/{slug}/{id}/.
+var successFactorsDiscoverPath = regexp.MustCompile(`^/(?:[a-z]{2}(?:[-_][A-Za-z]{2})?/)?job/([A-Za-z0-9%._~()!'*+,:@-]{1,1000})/([A-Za-z0-9_-]{1,64})/?$`)
+
 // adzunaHostCountry maps Adzuna's public website domains to the country code
 // token accepted by api.adzuna.com.
 var adzunaHostCountry = map[string]string{
@@ -629,6 +633,34 @@ var adapterSpecs = []AdapterSpec{
 			}
 			return Board{ATS: posting.TalentBrew, Token: tok, Host: host}, true
 		},
+	},
+	{
+		ATS:             posting.SuccessFactors,
+		Name:            "SuccessFactors",
+		Host:            boardHostField,
+		SavedSearch:     false,
+		DiscoverSources: []string{"successfactors"},
+		DiscoverFromURL: func(u *url.URL) (Board, bool) {
+			host := strings.ToLower(u.Hostname())
+			if host == "" || len(host) > 253 || !vanityHost.MatchString(host) {
+				return Board{}, false
+			}
+			m := successFactorsDiscoverPath.FindStringSubmatch(u.EscapedPath())
+			if m == nil || strings.Trim(m[1], ".") == "" || !strings.ContainsAny(m[2], "0123456789") {
+				return Board{}, false
+			}
+			tok := discoverHostSlug(host)
+			if tok == "" {
+				return Board{}, false
+			}
+			return Board{ATS: posting.SuccessFactors, Token: tok, Host: host}, true
+		},
+	},
+	{
+		ATS:         posting.Sitemap,
+		Name:        "Sitemap",
+		Host:        boardHostField,
+		SavedSearch: false,
 	},
 	{
 		ATS:  posting.Himalayas,

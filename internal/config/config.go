@@ -34,6 +34,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
+	"github.com/bharathvbcr/Vani/internal/sources/sitemap"
 	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 )
 
@@ -1136,6 +1137,32 @@ func validPageSelector(token, field, sel string) error {
 	return nil
 }
 
+func validBoardExtract(kind, token string, ext *sources.PageExtract) error {
+	if ext == nil {
+		return nil
+	}
+	selectors := []struct{ field, val string }{
+		{"extract.title", ext.Title},
+		{"extract.description", ext.Description},
+		{"extract.location", ext.Location},
+		{"extract.company", ext.Company},
+	}
+	set := 0
+	for _, s := range selectors {
+		if s.val == "" {
+			continue
+		}
+		if strings.TrimSpace(s.val) == "" || len(s.val) > sources.MaxSelectorLen || !cleanText(s.val) {
+			return fmt.Errorf("%s board %s %s must be 1..%d non-blank bytes with no control characters", kind, token, s.field, sources.MaxSelectorLen)
+		}
+		set++
+	}
+	if set == 0 {
+		return fmt.Errorf("%s board %s extract must set at least one selector", kind, token)
+	}
+	return nil
+}
+
 func validPageOptions(b sources.Board) error {
 	if b.NextPattern != "" {
 		if strings.TrimSpace(b.NextPattern) == "" || len(b.NextPattern) > maxLinkPattern {
@@ -1153,34 +1180,13 @@ func validPageOptions(b sources.Board) error {
 			return err
 		}
 	}
-	if b.Extract != nil {
-		selectors := []struct{ field, val string }{
-			{"extract.title", b.Extract.Title},
-			{"extract.description", b.Extract.Description},
-			{"extract.location", b.Extract.Location},
-			{"extract.company", b.Extract.Company},
-		}
-		set := 0
-		for _, s := range selectors {
-			if s.val == "" {
-				continue
-			}
-			if err := validPageSelector(b.Token, s.field, s.val); err != nil {
-				return err
-			}
-			set++
-		}
-		if set == 0 {
-			return fmt.Errorf("page board %s extract must set at least one selector", b.Token)
-		}
-	}
-	return nil
+	return validBoardExtract("page", b.Token, b.Extract)
 }
 
 // ValidBoard checks a single watchlist entry.
 func ValidBoard(b sources.Board) error {
 	if _, ok := sources.LookupSpec(b.ATS); !ok {
-		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, fd, pg, bz, tm, hv, hb, mt, jv, mn, jz, ic, hm, ro, zr, ad, dc", b.ATS)
+		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, sf, sm, fd, pg, bz, tm, hv, hb, mt, jv, mn, jz, ic, hm, ro, zr, ad, dc", b.ATS)
 	}
 	if strings.TrimSpace(b.Token) == "" {
 		return fmt.Errorf("board (%s) has an empty token", b.ATS)
@@ -1260,6 +1266,28 @@ func ValidBoard(b sources.Board) error {
 		if !hostname.MatchString(strings.ToLower(strings.TrimSpace(b.Host))) {
 			return fmt.Errorf("talentbrew board %s needs host, its careers site, e.g. jobs.intuit.com; got %q", b.Token, b.Host)
 		}
+	} else if b.ATS == posting.SuccessFactors {
+		// The token is the owner's slug, the host the customer's CSB domain.
+		if !talentBrewToken.MatchString(b.Token) {
+			return fmt.Errorf("successfactors token %q must be a lower-case slug of letters, digits and '-', e.g. seagate", b.Token)
+		}
+		if !hostname.MatchString(strings.ToLower(strings.TrimSpace(b.Host))) {
+			return fmt.Errorf("successfactors board %s needs host, its careers site, e.g. seagatecareers.com; got %q", b.Token, b.Host)
+		}
+	} else if b.ATS == posting.Sitemap {
+		// The token is the owner's slug, the host the site's own domain, and
+		// link_pattern selects job URLs from its XML sitemap.
+		if !talentBrewToken.MatchString(b.Token) {
+			return fmt.Errorf("sitemap token %q must be a lower-case slug of letters, digits and '-', e.g. servicenow", b.Token)
+		}
+		if !hostname.MatchString(strings.ToLower(strings.TrimSpace(b.Host))) {
+			return fmt.Errorf("sitemap board %s needs host, its careers site, e.g. careers.servicenow.com; got %q", b.Token, b.Host)
+		}
+		if b.URL != "" {
+			if _, err := sitemap.ParseSitemapURL(b.URL, b.Host); err != nil {
+				return fmt.Errorf("sitemap board %s: %w", b.Token, err)
+			}
+		}
 	} else if b.ATS == posting.SmartRecruiters {
 		// The token is the company identifier, sent in the request path. The
 		// API answers zero postings for any country but one lower-case
@@ -1268,7 +1296,7 @@ func ValidBoard(b sources.Board) error {
 			return fmt.Errorf("smartrecruiters token %q must be the company identifier (letters, digits, '-' and '_'), e.g. servicenow", b.Token)
 		}
 		if b.Host != "" {
-			return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av and tb only", b.ATS, b.Token)
+			return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av, tb, sf and sm only", b.ATS, b.Token)
 		}
 		for _, cc := range b.Filters["country"] {
 			if !srCountry.MatchString(cc) {
@@ -1288,7 +1316,7 @@ func ValidBoard(b sources.Board) error {
 			return fmt.Errorf("avature board %s: %w", b.Token, err)
 		}
 	} else if b.ATS != posting.Workday && b.ATS != posting.OracleHCM && b.Host != "" {
-		return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av and tb only", b.ATS, b.Token)
+		return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av, tb, sf and sm only", b.ATS, b.Token)
 	}
 	if _, perTenant := sources.TenantHostSuffix[b.ATS]; perTenant {
 		// The token is the host's first label, which is what BoardHost allows.
@@ -1376,19 +1404,32 @@ func ValidBoard(b sources.Board) error {
 		if err := validPageOptions(b); err != nil {
 			return err
 		}
+	} else if b.ATS == posting.Sitemap {
+		if b.LinkPattern == "" || len(b.LinkPattern) > maxLinkPattern {
+			return fmt.Errorf("sitemap board %s needs a link_pattern of 1..%d bytes", b.Token, maxLinkPattern)
+		}
+		if _, err := regexp.Compile(b.LinkPattern); err != nil {
+			return fmt.Errorf("sitemap board %s link_pattern: %v", b.Token, err)
+		}
+		if b.NextPattern != "" || b.ScrollSteps != 0 || b.WaitSelector != "" {
+			return fmt.Errorf("board %s/%s: next_pattern, scroll_steps and wait_selector apply to pg boards only", b.ATS, b.Token)
+		}
+		if err := validBoardExtract("sitemap", b.Token, b.Extract); err != nil {
+			return err
+		}
 	} else {
 		if b.ATS == posting.Feed {
 			if err := httpsBoardURL("feed", b); err != nil {
 				return err
 			}
 			if b.LinkPattern != "" {
-				return fmt.Errorf("board %s/%s: link_pattern applies to page boards only", b.ATS, b.Token)
+				return fmt.Errorf("board %s/%s: link_pattern applies to page and sitemap boards only", b.ATS, b.Token)
 			}
 		} else if (b.URL != "" && b.ATS != posting.Avature) || b.LinkPattern != "" {
-			return fmt.Errorf("board %s/%s: url applies to pg, fd and av boards, link_pattern to page boards only", b.ATS, b.Token)
+			return fmt.Errorf("board %s/%s: url applies to pg, fd, av and sm boards, link_pattern to sitemap and page boards only", b.ATS, b.Token)
 		}
 		if b.NextPattern != "" || b.ScrollSteps != 0 || b.WaitSelector != "" || b.Extract != nil {
-			return fmt.Errorf("board %s/%s: next_pattern, scroll_steps, wait_selector and extract apply to pg boards only", b.ATS, b.Token)
+			return fmt.Errorf("board %s/%s: next_pattern, scroll_steps, wait_selector apply to pg boards only, extract to pg and sm boards only", b.ATS, b.Token)
 		}
 	}
 	switch b.Region {

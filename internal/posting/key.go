@@ -143,6 +143,25 @@ func TikTokKey(board, postID string) (Key, error) { return build(TikTok, board, 
 // in its JSON-LD identifier.
 func TalentBrewKey(board, jobID string) (Key, error) { return build(TalentBrew, board, jobID) }
 
+// SuccessFactorsKey is sf:{slug}:{job_id}; the id is the job identifier from
+// the SuccessFactors CSB sitemap URL (/job/{slug}/{id}/).
+func SuccessFactorsKey(board, jobID string) (Key, error) { return build(SuccessFactors, board, jobID) }
+
+// SitemapKey is sm:{board}:{sha256(canonical posting URL)[:24]}. Like PageKey,
+// it hashes the canonicalised posting URL so cosmetic differences do not split
+// one posting into two.
+func SitemapKey(board, rawURL string) (Key, error) {
+	canon, err := CanonicalURL(rawURL)
+	if err != nil {
+		return "", err
+	}
+	b, err := build(Sitemap, board)
+	if err != nil {
+		return "", err
+	}
+	return Key(string(b) + ":" + hashOf(canon)[:24]), nil
+}
+
 // MetaKey is mt:{board}:{id}, the numeric id of a metacareers.com job page
 // (/profile/job_details/{id}/).
 func MetaKey(board, jobID string) (Key, error) { return build(Meta, board, jobID) }
@@ -275,7 +294,7 @@ func (k Key) ATS() ATS {
 	switch a := ATS(head); a {
 	case Greenhouse, Lever, Ashby, Workday, Amazon, Google, Apple, Eightfold, Jibe,
 		Gem, SmartRecruiters, IBM, Avature, DEShaw, Atlassian, Meta, Jobvite, OracleHCM, Rippling, Workable,
-		Recruitee, Pinpoint, BambooHR, Personio, Breezy, Teamtailor, HireHive, HiBob, Manatal, TikTok, TalentBrew, Himalayas, RemoteOK, ZipRecruiter, Dice, Adzuna, JazzHR, ICIMS, Feed, Page, Other:
+		Recruitee, Pinpoint, BambooHR, Personio, Breezy, Teamtailor, HireHive, HiBob, Manatal, TikTok, TalentBrew, SuccessFactors, Sitemap, Himalayas, RemoteOK, ZipRecruiter, Dice, Adzuna, JazzHR, ICIMS, Feed, Page, Other:
 		return a
 	}
 	return ""

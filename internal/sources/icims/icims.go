@@ -28,26 +28,18 @@
 package icims
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
-	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
-	"github.com/bharathvbcr/Vani/internal/sources/jsonld"
-	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/sources/sitemaputil"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -61,23 +53,23 @@ const (
 	hostSuffix = ".icims.com"
 
 	// MaxDetails bounds detail requests per board per run.
-	MaxDetails = 150
-	paceEvery  = 2 * time.Second
-	paceBudget = 10 * time.Minute
+	MaxDetails = sitemaputil.MaxDetails
+	paceEvery  = sitemaputil.PaceEvery
+	paceBudget = sitemaputil.PaceBudget
 
-	maxSitemapBody = 16 << 20
-	maxDetailBody  = 2 << 20
-	maxEntries     = 50000
-	maxSitemaps    = 20
-	maxLocLen      = 2048
-	maxPlaces      = 50
+	maxSitemapBody = sitemaputil.MaxSitemapBody
+	maxDetailBody  = sitemaputil.MaxDetailBody
+	maxEntries     = sitemaputil.MaxEntries
+	maxSitemaps    = sitemaputil.MaxSitemaps
+	maxLocLen      = sitemaputil.MaxLocLen
+	maxPlaces      = sitemaputil.MaxPlaces
 )
 
 var (
 	// jobPath matches /jobs/{id}/{slug}/job (slug may be percent-encoded UTF-8).
 	jobPath = regexp.MustCompile(`^/jobs/([0-9]{1,20})/([A-Za-z0-9%._~()!'*+,-]{1,1000})/job/?$`)
 
-	errDetailGone = errors.New("detail is gone (HTTP 404/410, or sent to search/home page)")
+	errDetailGone = sitemaputil.ErrDetailGone
 )
 
 // Stats counts what one List did.
@@ -146,20 +138,23 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	host := b.Token + hostSuffix
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
-	if err := pace.Wait(ctx); err != nil {
-		return nil, err
-	}
-	paths := []string{"/sitemap.xml", "/jobs/"}
-	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	pol, err := sitemaputil.CheckRobots(ctx, s.d, pace, host, "/sitemap.xml", "/jobs/")
 	if err != nil {
 		return nil, fmt.Errorf("icims %q: %w", b.Token, err)
 	}
-	for i, p := range paths {
-		if !allowed[i] {
-			return nil, fmt.Errorf("icims %q: robots.txt of %s disallows %s", b.Token, host, p)
-		}
+	locs, err := sitemaputil.FetchSitemap(ctx, s.d, pace, host, sitemaputil.FetchOptions{
+		SitemapPath: "/sitemap.xml",
+		AllowIndex:  true,
+		MaxEntries:  maxEntries,
+		MaxSitemaps: maxSitemaps,
+		Policy:      pol,
+		ShapeErr:    ErrShape,
+		NotFoundMsg: "the portal has no sitemap",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("icims %q: %w", b.Token, err)
 	}
-	rows, err := s.fetchSitemap(ctx, pace, host)
+	rows, err := filterJobLocs(locs, host)
 	if err != nil {
 		return nil, fmt.Errorf("icims %q: %w", b.Token, err)
 	}
@@ -177,145 +172,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return out, nil
 }
 
-func (s *source) fetchSitemap(ctx context.Context, pace *srcutil.Pacer, host string) ([]row, error) {
-	if err := pace.Wait(ctx); err != nil {
-		return nil, err
-	}
-	raw, err := srcutil.GetBodyLimit(ctx, s.d, "https://"+host+"/sitemap.xml", "application/xml, text/xml", maxSitemapBody)
-	if err != nil {
-		if errors.Is(err, ErrBoardNotFound) {
-			return nil, fmt.Errorf("%w (the portal has no sitemap)", err)
-		}
-		return nil, err
-	}
-	rows, childSitemaps, err := parseSitemap(raw, host)
-	if err != nil {
-		return nil, err
-	}
-	if len(childSitemaps) == 0 {
-		return rows, nil
-	}
-	if len(childSitemaps) > maxSitemaps {
-		return nil, fmt.Errorf("%w: sitemapindex lists %d child sitemaps, over the %d limit", ErrShape, len(childSitemaps), maxSitemaps)
-	}
-	seen := map[string]bool{}
-	var all []row
-	for _, sm := range childSitemaps {
-		if err := pace.Wait(ctx); err != nil {
-			return nil, err
-		}
-		childRaw, err := srcutil.GetBodyLimit(ctx, s.d, sm, "application/xml, text/xml", maxSitemapBody)
-		if err != nil {
-			return nil, err
-		}
-		childRows, nested, err := parseSitemap(childRaw, host)
-		if err != nil {
-			return nil, err
-		}
-		if len(nested) > 0 {
-			return nil, fmt.Errorf("%w: nested sitemapindex is not supported", ErrShape)
-		}
-		for _, r := range childRows {
-			if !seen[r.id] {
-				seen[r.id] = true
-				all = append(all, r)
-			}
-		}
-	}
-	return all, nil
-}
-
-func parseSitemap(raw []byte, host string) ([]row, []string, error) {
-	dec := xml.NewDecoder(bytes.NewReader(raw))
-	var root string
-	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			return nil, nil, fmt.Errorf("%w: empty sitemap", ErrShape)
-		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %v", ErrShape, err)
-		}
-		if se, ok := tok.(xml.StartElement); ok {
-			root = se.Name.Local
-			break
-		}
-	}
-	switch root {
-	case "urlset":
-		rows, err := parseURLSet(raw, host)
-		return rows, nil, err
-	case "sitemapindex":
-		children, err := parseSitemapIndex(raw, host)
-		return nil, children, err
-	default:
-		return nil, nil, fmt.Errorf("%w: sitemap root is <%s>, want <urlset> or <sitemapindex>", ErrShape, root)
-	}
-}
-
-func parseSitemapIndex(raw []byte, host string) ([]string, error) {
-	var idx struct {
-		Sitemaps []struct {
-			Loc string `xml:"loc"`
-		} `xml:"sitemap"`
-	}
-	if err := xml.Unmarshal(raw, &idx); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrShape, err)
-	}
-	if len(idx.Sitemaps) == 0 {
-		return nil, fmt.Errorf("%w: empty sitemapindex", ErrShape)
-	}
-	if len(idx.Sitemaps) > maxSitemaps {
-		return nil, fmt.Errorf("%w: sitemapindex has %d sitemaps, over %d", ErrShape, len(idx.Sitemaps), maxSitemaps)
-	}
-	var out []string
-	seen := map[string]bool{}
-	for _, sm := range idx.Sitemaps {
-		loc := strings.TrimSpace(sm.Loc)
-		u, err := url.Parse(loc)
-		if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !strings.EqualFold(u.Hostname(), host) || len(loc) > maxLocLen {
-			return nil, fmt.Errorf("%w: child sitemap %q is not an https URL on %s", ErrShape, trunc(loc), host)
-		}
-		canon := "https://" + host + u.EscapedPath()
-		if u.RawQuery != "" {
-			canon += "?" + u.RawQuery
-		}
-		if !seen[canon] {
-			seen[canon] = true
-			out = append(out, canon)
-		}
-	}
-	return out, nil
-}
-
-func parseURLSet(raw []byte, host string) ([]row, error) {
-	dec := xml.NewDecoder(bytes.NewReader(raw))
+func filterJobLocs(locs []string, host string) ([]row, error) {
 	var rows []row
 	seen := map[string]bool{}
-	entries := 0
-	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrShape, err)
-		}
-		se, ok := tok.(xml.StartElement)
-		if !ok || se.Name.Local != "url" {
-			continue
-		}
-		entries++
-		if entries > maxEntries {
-			return nil, fmt.Errorf("%w: sitemap exceeds %d entries", ErrShape, maxEntries)
-		}
-		var entry struct {
-			Loc string `xml:"loc"`
-		}
-		if err := dec.DecodeElement(&entry, &se); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrShape, err)
-		}
-		r, isJob, err := parseJobLoc(strings.TrimSpace(entry.Loc), host)
+	for _, loc := range locs {
+		r, isJob, err := parseJobLoc(loc, host)
 		if err != nil {
 			return nil, err
 		}
@@ -355,198 +216,71 @@ func parseJobLoc(loc, host string) (row, bool, error) {
 }
 
 func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Board, host string, rows []row, st *Stats) ([]posting.Posting, error) {
-	seen := s.now()
-	stored := map[posting.Key]posting.Posting{}
+	var dopt *sitemaputil.DetailOptions
 	if s.opt != nil {
-		for _, p := range s.opt.Stored(b) {
-			stored[p.Key] = p
+		dopt = &sitemaputil.DetailOptions{
+			Stored:     s.opt.Stored,
+			Unusable:   s.opt.Unusable,
+			DropListed: s.opt.DropListed,
 		}
 	}
-	keys := make([]posting.Key, len(rows))
-	plan := make([]srcutil.DetailRow, len(rows))
-	for i, r := range rows {
-		key, err := posting.ICIMSKey(b.Token, r.id)
-		if err != nil {
-			return nil, err
-		}
-		keys[i] = key
-		_, ok := stored[key]
-		plan[i] = srcutil.DetailRow{ID: r.id, Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
-		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(posting.Posting{
+	out, ds, err := sitemaputil.RunDetails(ctx, sitemaputil.DetailRunConfig[row]{
+		Board:      b,
+		Rows:       rows,
+		MaxDetails: MaxDetails,
+		Now:        s.now,
+		Opt:        dopt,
+		ID:         func(r row) string { return r.id },
+		Key:        func(r row) (posting.Key, error) { return posting.ICIMSKey(b.Token, r.id) },
+		ListedPosting: func(r row) posting.Posting {
+			return posting.Posting{
 				ATS:     posting.ICIMS,
 				Company: boardCompany(b, ""),
 				Title:   slugText(r.slug),
-			})
-		}
-	}
-	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
-	if s.opt == nil && pl.Deferred > 0 {
-		return nil, fmt.Errorf("%w: the portal lists %d jobs and each costs a detail request, over the %d limit",
-			srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
-	}
-	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
-	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
-		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
-			p, err := s.detail(ctx, pace, b, host, rows[i], keys[i], seen)
-			return &p, err
+			}
 		},
-		Reuse: func(i int) posting.Posting {
-			p := stored[keys[i]]
-			p.SeenAt = seen
-			return p
+		Fetch: func(ctx context.Context, r row, key posting.Key, seen time.Time) (*posting.Posting, error) {
+			p, err := s.detail(ctx, pace, b, host, r, key, seen)
+			return &p, err
 		},
 		Gone: errDetailGone,
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d job pages are gone (HTTP 404/410, or sent to search/home); the portal is not answering", gone, fetch)
 		},
-		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
-	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+		FetchErr: func(r row, err error) error { return fmt.Errorf("job %s: %w", r.id, err) },
+		TooManyErr: func(total, limit int) error {
+			return fmt.Errorf("%w: the portal lists %d jobs and each costs a detail request, over the %d limit",
+				srcutil.ErrTooManyPostings, total, limit)
+		},
+	})
+	st.Deferred, st.Prefiltered = ds.Deferred, ds.Prefiltered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = ds.Gone, ds.Reused, ds.Fetched, ds.Refreshed, ds.Unanswered
 	if err != nil {
 		return nil, err
 	}
-	return srcutil.Postings(res.Slots), nil
+	return out, nil
 }
 
 func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Board, host string, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
-	if err := pace.Wait(ctx); err != nil {
-		return posting.Posting{}, err
-	}
-	tr := srcutil.NewTracker(s.d)
 	detailURL := r.loc + "?in_iframe=1"
-	body, err := srcutil.GetBodyLimit(ctx, tr, detailURL, "text/html,application/xhtml+xml", maxDetailBody)
+	body, _, err := sitemaputil.FetchDetail(ctx, s.d, pace, detailURL, host, "/jobs/search")
 	if err != nil {
-		if isGoneStatus(err) {
-			return posting.Posting{}, errDetailGone
-		}
 		return posting.Posting{}, err
 	}
-	if sentToSearchOrHome(tr.Final(), host) {
-		return posting.Posting{}, errDetailGone
-	}
-	jp, ok := findJobPosting(string(body))
+	jp, ok := sitemaputil.ExtractJSONLD(string(body))
 	if !ok {
+		if berr := sitemaputil.CheckBotWall(string(body)); berr != nil {
+			return posting.Posting{}, berr
+		}
 		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
 	}
-	return jp.toPosting(b, r, key, seen)
+	return jp.ToPosting(posting.ICIMS, b, key, r.loc, r.id, seen, ErrShape)
 }
-
-func isGoneStatus(err error) bool {
-	if errors.Is(err, srcutil.ErrBoardNotFound) {
-		return true
-	}
-	var se *egress.StatusError
-	return errors.As(err, &se) && se.Code == http.StatusGone
-}
-
-func sentToSearchOrHome(final *url.URL, host string) bool {
-	if final == nil || !strings.EqualFold(final.Hostname(), host) {
-		return false
-	}
-	p := final.EscapedPath()
-	return p == "" || p == "/" || p == "/jobs/search" || strings.HasPrefix(p, "/jobs/search/")
-}
-
-type jobPosting struct {
-	Type                 jsonld.StringList `json:"@type"`
-	Title                string            `json:"title"`
-	Description          string            `json:"description"`
-	DatePosted           string            `json:"datePosted"`
-	EmploymentType       jsonld.StringList `json:"employmentType"`
-	JobLocationType      string            `json:"jobLocationType"`
-	OccupationalCategory string            `json:"occupationalCategory"`
-	HiringOrganization   struct {
-		Name string `json:"name"`
-	} `json:"hiringOrganization"`
-	JobLocation jsonld.PlaceList `json:"jobLocation"`
-	BaseSalary  json.RawMessage  `json:"baseSalary"`
-}
-
-func findJobPosting(doc string) (jobPosting, bool) {
-	for _, block := range jsonld.Blocks(doc) {
-		var jp jobPosting
-		if err := jsonld.Decode(block, &jp); err != nil {
-			continue
-		}
-		if jsonld.IsJobPosting(jp.Type) {
-			return jp, true
-		}
-	}
-	return jobPosting{}, false
-}
-
-func (jp jobPosting) toPosting(b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
-	title := line(jp.Title)
-	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: job %s has an empty title", ErrShape, r.id)
-	}
-	if err := srcutil.CheckURL("url", r.loc); err != nil {
-		return posting.Posting{}, err
-	}
-	postedAt, err := jsonld.ParseDate(strings.TrimSpace(jp.DatePosted))
-	if err != nil {
-		return posting.Posting{}, fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err)
-	}
-	loc := jsonld.Locations(jp.JobLocation, maxPlaces)
-	remote := strings.EqualFold(strings.TrimSpace(jp.JobLocationType), "TELECOMMUTE")
-	if remote && loc == "" {
-		loc = "Remote"
-	}
-	dept := line(jp.OccupationalCategory)
-	flags := make([]string, 0, len(jp.EmploymentType)+1)
-	for _, e := range jp.EmploymentType {
-		flags = append(flags, srcutil.EmploymentType(e))
-	}
-	if remote {
-		flags = append(flags, "remote")
-	}
-	lead, room := srcutil.Lead(jsonld.PayLine(jp.BaseSalary), srcutil.RoleLine(flags...))
-	desc := lead + htmltext.Text(jp.Description, room)
-	return posting.Posting{
-		Key:         key,
-		ATS:         posting.ICIMS,
-		Company:     boardCompany(b, jp.HiringOrganization.Name),
-		Title:       title,
-		Location:    loc,
-		Remote:      remote,
-		Department:  dept,
-		URL:         r.loc,
-		PostedAt:    postedAt,
-		Description: desc,
-		SeenAt:      seen,
-	}, nil
-}
-
-func line(s string) string { return htmltext.Plain(srcutil.Title(s), srcutil.MaxTitle) }
 
 func boardCompany(b sources.Board, pageName string) string {
-	if c := strings.TrimSpace(b.Company); c != "" {
-		return c
-	}
-	if c := line(pageName); c != "" {
-		return c
-	}
-	return b.Token
+	return sitemaputil.BoardCompany(b, pageName)
 }
 
-func slugText(seg string) string {
-	if dec, err := url.PathUnescape(seg); err == nil {
-		seg = dec
-	}
-	words := strings.FieldsFunc(seg, func(r rune) bool { return r == '-' || r == '_' || unicode.IsSpace(r) })
-	for i, w := range words {
-		rs := []rune(w)
-		rs[0] = unicode.ToUpper(rs[0])
-		words[i] = string(rs)
-	}
-	return line(strings.Join(words, " "))
-}
+func slugText(seg string) string { return sitemaputil.SlugText(seg) }
 
-func trunc(s string) string {
-	if len(s) > 120 {
-		return s[:120] + "..."
-	}
-	return s
-}
+func trunc(s string) string { return sitemaputil.Trunc(s) }

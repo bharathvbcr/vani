@@ -86,11 +86,11 @@ func TestTalentBrewBoards(t *testing.T) {
 // included, and a board of another ATS is still refused one.
 func TestHostOnlyAppliesToTheATSsThatTakeOne(t *testing.T) {
 	b := sources.Board{ATS: posting.Lever, Token: "acme", Host: "jobs.intuit.com"}
-	if err := ValidBoard(b); err == nil || !strings.Contains(err.Error(), "host applies to wd, oc, ef, jb, av and tb only") {
+	if err := ValidBoard(b); err == nil || !strings.Contains(err.Error(), "host applies to wd, oc, ef, jb, av, tb, sf and sm only") {
 		t.Fatalf("lever with a host: %v", err)
 	}
 	b = sources.Board{ATS: posting.SmartRecruiters, Token: "acme", Host: "jobs.intuit.com"}
-	if err := ValidBoard(b); err == nil || !strings.Contains(err.Error(), "host applies to wd, oc, ef, jb, av and tb only") {
+	if err := ValidBoard(b); err == nil || !strings.Contains(err.Error(), "host applies to wd, oc, ef, jb, av, tb, sf and sm only") {
 		t.Fatalf("smartrecruiters with a host: %v", err)
 	}
 }

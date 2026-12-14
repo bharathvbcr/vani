@@ -96,6 +96,15 @@ const (
 	// jobs.citi.com). The token is the owner's slug for the company, the board
 	// names the site's host, and the posting id is the number in the job URL.
 	TalentBrew ATS = "tb"
+	// SuccessFactors is an SAP SuccessFactors Career Site Builder career site
+	// (e.g. seagatecareers.com). The token is the owner's slug for the company,
+	// the board names the site's host, and the posting id is the job id from
+	// the sitemap URL.
+	SuccessFactors ATS = "sf"
+	// Sitemap is a generic XML-sitemap-backed career site. The token is the
+	// owner's slug, the board names the site's host and job link_pattern, and
+	// the posting key hashes the canonical job URL.
+	Sitemap ATS = "sm"
 	// Himalayas is the himalayas.app remote-jobs search API, a job board that
 	// lists many employers. The token is "himalayas"; the key id is the
 	// company slug and job slug of the job's himalayas.app page.
@@ -164,6 +173,8 @@ var AllATS = []ATS{
 	ICIMS,
 	TikTok,
 	TalentBrew,
+	SuccessFactors,
+	Sitemap,
 	Himalayas,
 	RemoteOK,
 	ZipRecruiter,

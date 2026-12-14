@@ -72,14 +72,14 @@ commands:
                              run a bounded read-only verification probe against a multi-employer
                              job board adapter and update its readiness state
   watchlist add [--json] --ats CODE --token T --company C [--allow-host]
-                   CODE: gh|lv|ab|wd|az|gg|ap|ef|jb|gm|sr|ib|av|ds|at|mt|jv|oc|rp|wk|rc|pp|bh|ps|bz|tm|hv|hb|mn|tt|tb|hm|ro|zr|dc|ad|jz|ic|fd|pg
-                   [--region eu] (lv) [--board-name N] (ab) [--host H] (wd, oc, ef, jb, av, tb)
+                   CODE: gh|lv|ab|wd|az|gg|ap|ef|jb|gm|sr|ib|av|ds|at|mt|jv|oc|rp|wk|rc|pp|bh|ps|bz|tm|hv|hb|mn|tt|tb|sf|sm|hm|ro|zr|dc|ad|jz|ic|fd|pg
+                   [--region eu] (lv) [--board-name N] (ab) [--host H] (wd, oc, ef, jb, av, tb, sf, sm)
                    [--search S]... (wd, oc, az, gg, ap, ef, jb, ib, tt, hm, zr, dc, ad)
                    [--filter name=value]... (az, gg, ap, ef, jb, sr, tt, hm, zr, dc, ad)
-                   [--url U] (av, fd, pg) [--link-pattern RE] [--next-pattern RE]
-                   [--scroll-steps N] [--wait-selector CSS]
+                   [--url U] (av, fd, pg, sm) [--link-pattern RE] (pg, sm) [--next-pattern RE]
+                   [--scroll-steps N] [--wait-selector CSS] (pg)
                    [--extract-title CSS] [--extract-description CSS]
-                   [--extract-location CSS] [--extract-company CSS] (pg)
+                   [--extract-location CSS] [--extract-company CSS] (pg, sm)
                    [--max-postings N] (wd, oc, ad, dc, hm)
                    [--domain HOST [--icon URL]]
                    watchlist add -h says what each flag and token is per CODE

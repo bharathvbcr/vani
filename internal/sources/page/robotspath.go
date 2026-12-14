@@ -2,12 +2,66 @@ package page
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 )
+
+// RobotsPolicy holds the parsed robots.txt rules and Crawl-delay for one host.
+type RobotsPolicy struct {
+	found      bool
+	body       []byte
+	crawlDelay time.Duration
+}
+
+// Allows reports whether the host's robots.txt permits Vani to fetch path.
+func (p *RobotsPolicy) Allows(path string) bool {
+	if p == nil || !p.found {
+		return true
+	}
+	return parseAllowed(p.body, robotsAgent, path)
+}
+
+// CrawlDelay returns the host's robots.txt Crawl-delay for Vani (0 when unset).
+func (p *RobotsPolicy) CrawlDelay() time.Duration {
+	if p == nil {
+		return 0
+	}
+	return p.crawlDelay
+}
+
+// FetchRobotsPolicy reads https://host/robots.txt through d, enforces
+// Crawl-delay <= MaxInterval (10s), and returns the parsed policy for checking
+// paths. A non-429 4xx means no robots.txt (allows all, 0 delay); any other
+// failure, malformed Crawl-delay, or Crawl-delay > MaxInterval fails closed.
+func FetchRobotsPolicy(ctx context.Context, d egress.Doer, host string) (*RobotsPolicy, error) {
+	return fetchRobotsPolicy(ctx, d, host, robotsTimeout)
+}
+
+func fetchRobotsPolicy(ctx context.Context, d egress.Doer, host string, timeout time.Duration) (*RobotsPolicy, error) {
+	body, found, err := readRobots(ctx, d, host, timeout, "whether it permits this path is unknown")
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return &RobotsPolicy{found: false}, nil
+	}
+	secs, err := parseCrawlDelay(body, robotsAgent)
+	if err != nil {
+		return nil, fmt.Errorf("page: robots.txt for %s: %w", host, err)
+	}
+	if secs > MaxInterval.Seconds() {
+		return nil, fmt.Errorf("page: robots.txt for %s: %w (%gs > %s)", host, ErrCrawlDelayTooLong, secs, MaxInterval)
+	}
+	return &RobotsPolicy{
+		found:      true,
+		body:       body,
+		crawlDelay: delayDuration(secs),
+	}, nil
+}
 
 // RobotsAllows reports whether the robots.txt of host permits Vani to fetch
 // path (an absolute path without a query string). It reads

@@ -80,6 +80,7 @@ func TestSearchSiteKeys(t *testing.T) {
 		{ManatalKey, "Performacentric", "RY787VY6", "mn:performacentric:ry787vy6", Manatal},
 		{TikTokKey, "TikTok", "7680987768009754885", "tt:tiktok:7680987768009754885", TikTok},
 		{TalentBrewKey, "Intuit", "102521439872", "tb:intuit:102521439872", TalentBrew},
+		{SuccessFactorsKey, "Seagate", "1234567890", "sf:seagate:1234567890", SuccessFactors},
 		{MetaKey, "Meta", "2486789151677735", "mt:meta:2486789151677735", Meta},
 		{JobviteKey, "nutanix", "ohorAfwq", "jv:nutanix:ohor_afwq", Jobvite},
 		{JobviteKey, "nutanix", "ohorafwq", "jv:nutanix:ohorafwq", Jobvite},
@@ -185,6 +186,32 @@ func TestPageKeyCanonicalises(t *testing.T) {
 		}
 	}
 	if _, err := PageKey("a:b", "https://x.com/1"); !errors.Is(err, ErrKeyPart) {
+		t.Error("board with separator accepted")
+	}
+}
+
+func TestSitemapKeyCanonicalises(t *testing.T) {
+	a, err := SitemapKey("acme", "https://Careers.Acme.com/jobs/123/?utm_source=x&id=7#apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := SitemapKey("ACME", "https://careers.acme.com/jobs/123?id=7")
+	if a != b {
+		t.Fatalf("%q != %q", a, b)
+	}
+	if a.ATS() != Sitemap || !strings.HasPrefix(string(a), "sm:acme:") {
+		t.Fatalf("key %q", a)
+	}
+	c, _ := SitemapKey("acme", "https://careers.acme.com/jobs/124?id=7")
+	if a == c {
+		t.Fatal("different postings must not collide")
+	}
+	for _, bad := range []string{"", "/jobs/1", "ftp://x/y", "https:///nohost"} {
+		if _, err := SitemapKey("acme", bad); !errors.Is(err, ErrKeyPart) {
+			t.Errorf("SitemapKey(%q) err = %v", bad, err)
+		}
+	}
+	if _, err := SitemapKey("a:b", "https://x.com/1"); !errors.Is(err, ErrKeyPart) {
 		t.Error("board with separator accepted")
 	}
 }

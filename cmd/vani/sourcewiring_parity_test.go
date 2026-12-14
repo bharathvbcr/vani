@@ -346,6 +346,36 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 			expectReport:  true,
 			expectNonZero: true,
 		},
+		posting.SuccessFactors: {
+			board: sources.Board{ATS: posting.SuccessFactors, Token: "seagate", Company: "Seagate", Host: "seagatecareers.com"},
+			zeroHandler: func(r srctest.Request) (srctest.Reply, bool) {
+				if rep, ok := robotsAllow(r); ok {
+					return rep, true
+				}
+				if strings.Contains(r.URL, "sitemap") {
+					return srctest.Reply{Status: 200, Body: []byte(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://seagatecareers.com/job/Fremont-Firmware-Engineer/1234567890/</loc></url></urlset>`)}, true
+				}
+				return srctest.Reply{Status: 200, Body: []byte(`<!doctype html><html><body><h1 data-careersite-propertyid="title">Firmware Engineer</h1><span data-careersite-propertyid="date">Dec 01, 2026</span><span data-careersite-propertyid="description">Build storage firmware in C and Rust for hyperscale drives.</span></body></html>`)}, true
+			},
+			notFound:      notFound404,
+			expectReport:  true,
+			expectNonZero: true,
+		},
+		posting.Sitemap: {
+			board: sources.Board{ATS: posting.Sitemap, Token: "acme", Company: "Acme", Host: "careers.acme.com", LinkPattern: `/jobs/\d+$`},
+			zeroHandler: func(r srctest.Request) (srctest.Reply, bool) {
+				if rep, ok := robotsAllow(r); ok {
+					return rep, true
+				}
+				if strings.Contains(r.URL, "sitemap") {
+					return srctest.Reply{Status: 200, Body: []byte(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://careers.acme.com/jobs/101</loc></url></urlset>`)}, true
+				}
+				return srctest.Reply{Status: 200, Body: []byte(`<!doctype html><html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting","title":"Systems Engineer","description":"<p>Design distributed systems.</p>","datePosted":"2026-12-01","hiringOrganization":{"@type":"Organization","name":"Acme"},"jobLocation":[{"@type":"Place","address":{"addressLocality":"Austin","addressRegion":"TX","addressCountry":"US"}}]}</script></head><body></body></html>`)}, true
+			},
+			notFound:      notFound404,
+			expectReport:  true,
+			expectNonZero: true,
+		},
 		posting.Himalayas: {
 			board:       sources.Board{ATS: posting.Himalayas, Token: "himalayas", Company: "Himalayas", Search: "golang"},
 			zeroHandler: jsonOK(`{"jobs":[],"totalCount":0}`),
