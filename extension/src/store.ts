@@ -215,6 +215,8 @@ export interface StoreOptions {
   modeTtlMs?: number;
   /** How long a bank read from the Mac app is served again without asking (default BANK_FRESH_MS). */
   freshMs?: number;
+  /** Maximum serialized bank size written to chrome.storage.local (defaults to 10 MB in store builds, 50 MB otherwise). */
+  maxLocalBytes?: number;
   now?: () => number;
 }
 
@@ -225,6 +227,7 @@ export function createStore(opts: StoreOptions = {}) {
   const timeoutMs = opts.timeoutMs ?? CALL_TIMEOUT_MS;
   const sessionTimeoutMs = opts.sessionTimeoutMs ?? SESSION_TIMEOUT_MS;
   const ttl = opts.modeTtlMs ?? MODE_TTL_MS;
+  const localLimit = opts.maxLocalBytes ?? ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) ? MAX_LOCAL_BANK_BYTES : MAX_BANK_BYTES);
   const now = opts.now ?? Date.now;
 
   // The Mac app's bank as last read, for loadSnapshot(). Every write below invalidates it (the write's
@@ -517,11 +520,19 @@ export function createStore(opts: StoreOptions = {}) {
     }
   }
 
-  async function localWrite(bank: Bank): Promise<void> {
+  async function localWrite(bank: Bank, prevBytes?: number): Promise<void> {
     const bytes = bankBytes(bank);
-    if (bytes > MAX_LOCAL_BANK_BYTES) throw tooBig(bytes, MAX_LOCAL_BANK_BYTES);
+    // Allow shrinking an already-oversized bank so the owner can delete answers incrementally.
+    if (bytes > localLimit && (prevBytes === undefined || bytes >= prevBytes)) {
+      throw tooBig(bytes, localLimit);
+    }
     // New content, so no earlier merge covers it: the marker is cleared in the same write.
-    await local.set({ [KEY]: bank, [MERGED_KEY]: "" });
+    try {
+      await local.set({ [KEY]: bank, [MERGED_KEY]: "" });
+    } catch (e) {
+      if (/quota/i.test(msgOf(e))) throw tooBig(bytes, localLimit);
+      throw e;
+    }
     mergedHere = "";
     // Only a browser-only install writes here: if the Mac app is installed later, move it over at the first contact.
     migrated = false;
@@ -557,8 +568,9 @@ export function createStore(opts: StoreOptions = {}) {
     async updateBank(fn: (b: Bank) => Bank): Promise<Bank> {
       return serializeWrite(async () => {
         if (await useNative()) return commit(fn);
-        const next = fn(await localLoad());
-        await localWrite(next);
+        const prev = await localLoad();
+        const next = fn(prev);
+        await localWrite(next, bankBytes(prev));
         return next;
       });
     },

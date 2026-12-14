@@ -39,6 +39,10 @@ final class AppModel {
         didSet { UserDefaults.standard.set(extensionID, forKey: "chromeExtensionID"); refreshChrome() }
     }
 
+    var allowUnpackedChromeExtension: Bool {
+        didSet { UserDefaults.standard.set(allowUnpackedChromeExtension, forKey: "allowUnpackedChromeExtension"); refreshChrome() }
+    }
+
     private var timer: Timer?
     private var activationObserver: NSObjectProtocol?
 
@@ -56,6 +60,7 @@ final class AppModel {
         self.loadDraftSettings = loadDraftSettings
         self.measureBank = measureBank
         extensionID = UserDefaults.standard.string(forKey: "chromeExtensionID") ?? ChromeConnector.defaultExtensionID
+        allowUnpackedChromeExtension = UserDefaults.standard.bool(forKey: "allowUnpackedChromeExtension")
         if let store {
             self.store = store
         } else {
@@ -829,7 +834,7 @@ final class AppModel {
     // MARK: - Browsers
 
     var allowedChromeExtensionIDs: [String] {
-        ChromeConnector.resolvedExtensionIDs(primary: extensionID, includeDefault: true)
+        ChromeConnector.resolvedExtensionIDs(primary: extensionID, includeDefault: allowUnpackedChromeExtension)
     }
 
     func refreshChrome() {

@@ -43,7 +43,13 @@ struct BrowsersView: View {
                             .disabled(model.extensionID == ChromeConnector.defaultExtensionID)
                     }
                 }
-                Text("For a Chrome Web Store install with a different ID or a local unpacked developer build: paste the 32-character ID from chrome://extensions above and click Use, then Reconnect. Both your chosen ID and the local unpacked ID (\(ChromeConnector.defaultExtensionID)) are allowed. For local unpacked builds, turn on Developer mode in chrome://extensions, choose Load unpacked, and pick the folder below.")
+                if model.extensionID != ChromeConnector.defaultExtensionID {
+                    Toggle("Also allow local unpacked developer build", isOn: Binding(
+                        get: { model.allowUnpackedChromeExtension },
+                        set: { model.allowUnpackedChromeExtension = $0 }
+                    ))
+                }
+                Text("For a Chrome Web Store install with a different ID or a local unpacked developer build: paste the 32-character ID from chrome://extensions above and click Use, then Reconnect. Turn on “Also allow local unpacked developer build” only if you also load dist-chrome unpacked (\(ChromeConnector.defaultExtensionID)). For local unpacked builds, turn on Developer mode in chrome://extensions, choose Load unpacked, and pick the folder below.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Show Extension Folder") { NSWorkspace.shared.activateFileViewerSelecting([model.chromeExtensionFolder]) }

@@ -2887,7 +2887,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,
     scrapeJobs: () => (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)
-      ? { jobs: [], host: location.hostname, pageUrl: "", pageTitle: document.title, unread: 0, refused: "Job scraping is not available in the Chrome Web Store build." }
+      ? { jobs: [], host: location.hostname, pageUrl: "", pageTitle: document.title, totalFound: 0, unread: 0, refused: "Job scraping is not available in the Chrome Web Store build." }
       : scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref()),
     crawlToVani: async (saveSearch, mode, urls) => {
       if (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) return { ok: false, error: "Job crawling is not available in the Chrome Web Store build." };
