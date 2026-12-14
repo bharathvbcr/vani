@@ -139,3 +139,146 @@ struct AdaptiveSheetContainer<Header: View, Content: View, Footer: View>: View {
         .frame(minWidth: minWidth, idealWidth: idealWidth, minHeight: minHeight, idealHeight: idealHeight)
     }
 }
+
+/// Pure column-stepping layout backing `AdaptiveMetricGrid`. Equalizes row heights and
+/// steps 4-column grids cleanly down `4 -> 2 -> 1` so tiles never compress or leave
+/// an orphan tile on a second row.
+struct AdaptiveGridLayout: Layout {
+    var minItemWidth: CGFloat = 140
+    var maxColumns: Int = 4
+    var spacing: CGFloat = 12
+    var rowSpacing: CGFloat = 12
+    var isAccessibilitySize: Bool = false
+
+    static func columnCount(
+        for availableWidth: CGFloat,
+        minItemWidth: CGFloat,
+        maxColumns: Int,
+        spacing: CGFloat,
+        isAccessibilitySize: Bool
+    ) -> Int {
+        let cap = max(1, isAccessibilitySize ? min(maxColumns, 2) : maxColumns)
+        guard availableWidth.isFinite else { return cap }
+        guard availableWidth > 0 else { return 1 }
+        let itemWidth = max(minItemWidth, 1)
+        let gap = max(spacing, 0)
+        let fit = max(1, Int(floor((availableWidth + gap) / (itemWidth + gap))))
+        let bounded = min(fit, cap)
+        if cap == 4, bounded == 3 { return 2 }
+        return bounded
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let gap = max(spacing, 0)
+        let vGap = max(rowSpacing, 0)
+        let proposedWidth = proposal.width
+        let cols: Int
+        let cellWidth: CGFloat
+        let totalWidth: CGFloat
+
+        if let proposedWidth, proposedWidth.isFinite, proposedWidth > 0 {
+            cols = Self.columnCount(
+                for: proposedWidth,
+                minItemWidth: minItemWidth,
+                maxColumns: maxColumns,
+                spacing: gap,
+                isAccessibilitySize: isAccessibilitySize
+            )
+            cellWidth = max((proposedWidth - gap * CGFloat(cols - 1)) / CGFloat(cols), 0)
+            totalWidth = proposedWidth
+        } else {
+            let cap = max(1, isAccessibilitySize ? min(maxColumns, 2) : maxColumns)
+            cols = min(cap, subviews.count)
+            cellWidth = max(minItemWidth, 1)
+            totalWidth = cellWidth * CGFloat(cols) + gap * CGFloat(max(cols - 1, 0))
+        }
+
+        let heights = rowHeights(subviews: subviews, columns: cols, cellWidth: cellWidth)
+        let totalHeight = heights.reduce(0, +) + vGap * CGFloat(max(heights.count - 1, 0))
+        return CGSize(width: totalWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let gap = max(spacing, 0)
+        let vGap = max(rowSpacing, 0)
+        let cols = Self.columnCount(
+            for: bounds.width,
+            minItemWidth: minItemWidth,
+            maxColumns: maxColumns,
+            spacing: gap,
+            isAccessibilitySize: isAccessibilitySize
+        )
+        let cellWidth = max((bounds.width - gap * CGFloat(cols - 1)) / CGFloat(cols), 0)
+        let heights = rowHeights(subviews: subviews, columns: cols, cellWidth: cellWidth)
+
+        var y = bounds.minY
+        for (rowIndex, rowHeight) in heights.enumerated() {
+            let start = rowIndex * cols
+            let end = min(start + cols, subviews.count)
+            for idx in start ..< end {
+                let col = idx - start
+                let x = bounds.minX + CGFloat(col) * (cellWidth + gap)
+                subviews[idx].place(
+                    at: CGPoint(x: x, y: y),
+                    proposal: ProposedViewSize(width: cellWidth, height: rowHeight)
+                )
+            }
+            y += rowHeight + vGap
+        }
+    }
+
+    private func rowHeights(subviews: Subviews, columns: Int, cellWidth: CGFloat) -> [CGFloat] {
+        var heights: [CGFloat] = []
+        var start = 0
+        while start < subviews.count {
+            let end = min(start + columns, subviews.count)
+            var rowHeight: CGFloat = 0
+            for idx in start ..< end {
+                let size = subviews[idx].sizeThatFits(ProposedViewSize(width: cellWidth, height: nil))
+                rowHeight = max(rowHeight, size.height)
+            }
+            heights.append(rowHeight)
+            start = end
+        }
+        return heights
+    }
+}
+
+/// Shared responsive grid for metric tiles and chart cards. Scales `minItemWidth` with
+/// Dynamic Type and steps down column count on narrow windows or accessibility text sizes.
+struct AdaptiveMetricGrid<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric private var minItemWidth: CGFloat
+    let maxColumns: Int
+    let spacing: CGFloat
+    let rowSpacing: CGFloat
+    let content: Content
+
+    init(
+        minItemWidth: CGFloat = 140,
+        maxColumns: Int = 4,
+        spacing: CGFloat = 12,
+        rowSpacing: CGFloat? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        _minItemWidth = ScaledMetric(wrappedValue: minItemWidth, relativeTo: .body)
+        self.maxColumns = maxColumns
+        self.spacing = spacing
+        self.rowSpacing = rowSpacing ?? spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        AdaptiveGridLayout(
+            minItemWidth: minItemWidth,
+            maxColumns: maxColumns,
+            spacing: spacing,
+            rowSpacing: rowSpacing,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        ) {
+            content
+        }
+    }
+}

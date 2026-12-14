@@ -2,12 +2,36 @@ import Charts
 import SwiftUI
 import VaniApplyKit
 
+/// Presentation mode for `InsightsPanel`: a compact horizontal ribbon (`strip`)
+/// or an expanded adaptive multi-row grid (`grid`).
+enum InsightsLayoutMode: String, CaseIterable, Identifiable {
+    case strip
+    case grid
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .strip: "Strip"
+        case .grid: "Grid"
+        }
+    }
+}
+
 /// Charts over the jobs the list currently selects (view, search and
 /// filters): where relevance and freshness fall, how triage read the roles,
 /// which skills they ask for and who is hiring. The scores are Vani's
 /// display-only ones (`vani jobs`); nothing here changes what the engine keeps.
 struct InsightsPanel: View {
     @Environment(JobsModel.self) private var jobs
+    /// Maximum height of the expanded grid's scroll region, supplied by `JobsView`
+    /// relative to the window height so `JobList` and `JobDetail` stay visible.
+    var maxExpandedHeight: CGFloat? = nil
+    @State private var layoutMode: InsightsLayoutMode = .strip
+
+    private var resolvedMaxExpandedHeight: CGFloat {
+        maxExpandedHeight ?? 360
+    }
 
     var body: some View {
         if jobs.view.isRanked {
@@ -27,38 +51,24 @@ struct InsightsPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             summary
             if let stats = jobs.stats {
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 12) {
-                        card("Relevance × age", help: "Each dot is a role in the list: up is more relevant, left is newer. Triangles are dated by when Vani first saw them; the board gave no date. Click a dot to open it.") {
-                            RelevanceScatter()
+                if layoutMode == .grid {
+                    ScrollView(.vertical) {
+                        AdaptiveMetricGrid(minItemWidth: 320, maxColumns: 3, spacing: 12) {
+                            cardsContent(stats: stats)
                         }
-                        card("Role fit", help: "How triage read each role against your target roles. Click a bar to filter by it.") {
-                            FitBars(stats: stats)
-                        }
-                        SkillsToBuildCard()
-                        card("Age", help: "How long ago roles were posted. The lighter part is dated by first sight, an upper bound on age.") {
-                            AgeBars(stats: stats)
-                        }
-                        card("Top keywords", help: "Skills and tools the most roles mention, without each company's standard blurb. Green: your target summary names it.") {
-                            KeywordBars(stats: stats)
-                        }
-                        card("Companies", help: "Roles per company; the darker part is roles triage read as a strong fit.") {
-                            CompanyBars(stats: stats)
-                        }
-                        if let pay = stats.salary {
-                            card("Pay (\(pay.currency))", help: "Roles by the middle of the yearly pay their posting states, in the filter's currency. Roles stating no pay, or pay only in another currency, are counted below, not charted.") {
-                                PayBars(salary: pay)
-                            }
-                        }
-                        if stats.state != nil {
-                            card("Where", help: "Roles the board lists as remote, then roles per US state, as the board's location names them (not triage's work-mode reading). Click a bar to filter by it.") {
-                                WhereBars(stats: stats)
-                            }
-                        }
+                        .padding(.bottom, 6)
                     }
-                    .padding(.bottom, 6)
+                    .frame(maxHeight: resolvedMaxExpandedHeight)
+                    .scrollIndicators(.visible)
+                } else {
+                    ScrollView(.horizontal) {
+                        HStack(alignment: .top, spacing: 12) {
+                            cardsContent(stats: stats)
+                        }
+                        .padding(.bottom, 6)
+                    }
+                    .scrollIndicators(.visible)
                 }
-                .scrollIndicators(.visible)
             } else if let err = jobs.statsError {
                 Label {
                     Text(verbatim: err)
@@ -75,11 +85,47 @@ struct InsightsPanel: View {
     }
 
     @ViewBuilder
+    private func cardsContent(stats: JobsStats) -> some View {
+        let scrollsBars = layoutMode == .strip
+        card("Relevance × age", help: "Each dot is a role in the list: up is more relevant, left is newer. Triangles are dated by when Vani first saw them; the board gave no date. Click a dot to open it.", minExpandedHeight: 185) {
+            RelevanceScatter()
+        }
+        card("Role fit", help: "How triage read each role against your target roles. Click a bar to filter by it.") {
+            FitBars(stats: stats, scrollsVertically: scrollsBars)
+        }
+        SkillsToBuildCard(expanded: layoutMode == .grid)
+        card("Age", help: "How long ago roles were posted. The lighter part is dated by first sight, an upper bound on age.", minExpandedHeight: 185) {
+            AgeBars(stats: stats)
+        }
+        card("Top keywords", help: "Skills and tools the most roles mention, without each company's standard blurb. Green: your target summary names it.") {
+            KeywordBars(stats: stats, scrollsVertically: scrollsBars)
+        }
+        card("Companies", help: "Roles per company; the darker part is roles triage read as a strong fit.") {
+            CompanyBars(stats: stats, scrollsVertically: scrollsBars)
+        }
+        if let pay = stats.salary {
+            card("Pay (\(pay.currency))", help: "Roles by the middle of the yearly pay their posting states, in the filter's currency. Roles stating no pay, or pay only in another currency, are counted below, not charted.", minExpandedHeight: 185) {
+                PayBars(salary: pay)
+            }
+        }
+        if stats.state != nil {
+            card("Where", help: "Roles the board lists as remote, then roles per US state, as the board's location names them (not triage's work-mode reading). Click a bar to filter by it.") {
+                WhereBars(stats: stats, scrollsVertically: scrollsBars)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var summary: some View {
         HStack(spacing: 8) {
             if let s = jobs.stats {
+                let basis = basisText(s)
                 Text("\(s.total) \(s.total == 1 ? "role" : "roles")").font(.headline)
-                Text(verbatim: basisText(s)).foregroundStyle(.secondary)
+                Text(verbatim: basis)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(basis)
                 if let w = s.insight?.warning {
                     Label {
                         Text(verbatim: w)
@@ -90,7 +136,19 @@ struct InsightsPanel: View {
                     .help(w)
                 }
             }
-            Spacer()
+            Spacer(minLength: 8)
+            Picker("Insights layout", selection: $layoutMode) {
+                ForEach(InsightsLayoutMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .accessibilityLabel("Insights layout")
+            .accessibilityIdentifier("insights.layout")
+            .help(layoutMode == .strip ? "Switch to expanded grid to view all chart rows" : "Switch to compact horizontal strip")
             if !jobs.filter.isEmpty {
                 Button("Clear Filters") { jobs.clearFilter() }
                     .controlSize(.small)
@@ -111,12 +169,23 @@ struct InsightsPanel: View {
         return "relevance: " + parts.joined(separator: ", ") + " · dated by board \(dated), by first sight \(seen)"
     }
 
-    private func card<C: View>(_ title: String, help: String, @ViewBuilder content: () -> C) -> some View {
+    private func card<C: View>(
+        _ title: String,
+        help: String,
+        minExpandedHeight: CGFloat = 150,
+        @ViewBuilder content: () -> C
+    ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.subheadline.bold())
-            content()
-                .frame(width: 260, height: 150)
+            if layoutMode == .grid {
+                content()
+                    .frame(maxWidth: .infinity, minHeight: minExpandedHeight, alignment: .topLeading)
+            } else {
+                content()
+                    .frame(width: 260, height: 150, alignment: .topLeading)
+            }
         }
+        .frame(maxWidth: layoutMode == .grid ? .infinity : nil, maxHeight: layoutMode == .grid ? .infinity : nil, alignment: .topLeading)
         .cardStyle(padding: 8, cornerRadius: 8)
         .help(help)
     }
@@ -271,6 +340,7 @@ private struct RelevanceScatterOverlay: View {
 private struct FitBars: View {
     @Environment(JobsModel.self) private var jobs
     let stats: JobsStats
+    var scrollsVertically: Bool = true
 
     var body: some View {
         let codes = Job.roleFitOrder + ["none"]
@@ -285,7 +355,8 @@ private struct FitBars: View {
                     isSelected: selected
                 )
             },
-            accessibilityHint: "Toggles fit filter"
+            accessibilityHint: "Toggles fit filter",
+            scrollsVertically: scrollsVertically
         ) { code in
             jobs.filter.fits.formSymmetricDifference([code])
         }
@@ -307,11 +378,28 @@ struct BarRow: Identifiable {
 struct LabeledBars: View {
     let rows: [BarRow]
     var accessibilityHint: String? = nil
+    var scrollsVertically: Bool = true
     var onTap: ((String) -> Void)? = nil
+    @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 104
+    @ScaledMetric(relativeTo: .caption2) private var countWidth: CGFloat = 32
+    @ScaledMetric(relativeTo: .caption) private var barHeight: CGFloat = 9
 
     var body: some View {
         let top = max(rows.map(\.total).max() ?? 0, 1)
-        // Rows are HStacks with fixed label and count widths, not GridRows:
+        if scrollsVertically {
+            ScrollView(.vertical) {
+                rowsStack(top: top)
+                    .padding(.trailing, 2)
+            }
+            .scrollIndicators(.visible)
+        } else {
+            rowsStack(top: top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private func rowsStack(top: Int) -> some View {
+        // Rows are HStacks with scaled label and count widths, not GridRows:
         // modifiers on a GridRow reach each cell, which would make three
         // VoiceOver elements per row.
         VStack(alignment: .leading, spacing: 5) {
@@ -334,7 +422,7 @@ struct LabeledBars: View {
                 }
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private func barRowContent(_ row: BarRow, top: Int) -> some View {
@@ -342,7 +430,7 @@ struct LabeledBars: View {
             Text(verbatim: row.label)
                 .font(.caption)
                 .lineLimit(1)
-                .frame(width: 104, alignment: .leading)
+                .frame(width: labelWidth, alignment: .leading)
             GeometryReader { geo in
                 HStack(spacing: 0) {
                     ForEach(Array(row.segments.enumerated()), id: \.offset) { _, s in
@@ -352,11 +440,14 @@ struct LabeledBars: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 2))
             }
-            .frame(height: 9)
+            .frame(minWidth: 40, maxWidth: .infinity)
+            .frame(height: barHeight)
             Text("\(row.total)")
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 28, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(width: countWidth, alignment: .trailing)
         }
     }
 }
@@ -416,6 +507,7 @@ private struct PayBars: View {
 
 private struct KeywordBars: View {
     let stats: JobsStats
+    var scrollsVertically: Bool = true
 
     var body: some View {
         let rows = Array(stats.keywords.prefix(8))
@@ -424,13 +516,14 @@ private struct KeywordBars: View {
         } else {
             LabeledBars(rows: rows.map {
                 BarRow(id: $0.term, label: $0.term, segments: [($0.n, $0.target == true ? Color.green : Color.secondary.opacity(0.5))])
-            })
+            }, scrollsVertically: scrollsVertically)
         }
     }
 }
 
 private struct CompanyBars: View {
     let stats: JobsStats
+    var scrollsVertically: Bool = true
 
     var body: some View {
         let top = Array(stats.companies.prefix(8))
@@ -440,7 +533,7 @@ private struct CompanyBars: View {
             LabeledBars(rows: top.map {
                 BarRow(id: $0.company, label: $0.company,
                        segments: [($0.strong, Color.green), ($0.n - $0.strong, Color.secondary.opacity(0.4))])
-            })
+            }, scrollsVertically: scrollsVertically)
         }
     }
 }
@@ -450,6 +543,7 @@ private struct CompanyBars: View {
 private struct WhereBars: View {
     @Environment(JobsModel.self) private var jobs
     let stats: JobsStats
+    var scrollsVertically: Bool = true
     static let remoteID = "\u{0}remote"
 
     var body: some View {
@@ -478,7 +572,7 @@ private struct WhereBars: View {
             if rows.isEmpty {
                 ContentUnavailableView("No locations", systemImage: "mappin.slash")
             } else {
-                LabeledBars(rows: rows, accessibilityHint: "Toggles location filter") { id in
+                LabeledBars(rows: rows, accessibilityHint: "Toggles location filter", scrollsVertically: scrollsVertically) { id in
                     if id == Self.remoteID {
                         jobs.filter.setRemoteOnly(!jobs.filter.remoteOnly)
                     } else {

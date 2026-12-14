@@ -11,6 +11,7 @@ struct JobsView: View {
     @Environment(JobsModel.self) private var jobs
     /// ⌘A asks which slice of the top of the list to re-triage. It is not the system's Select All.
     @State private var askTopTriage = false
+    @State private var paneHeight: CGFloat = 0
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
 
     var body: some View {
@@ -33,7 +34,7 @@ struct JobsView: View {
                     .padding(.vertical, 4)
             }
             if jobs.showInsights {
-                InsightsPanel()
+                InsightsPanel(maxExpandedHeight: maxExpandedInsightsHeight)
                 Divider()
             }
             SavedSearchesSection()
@@ -44,7 +45,16 @@ struct JobsView: View {
                 JobDetail()
                     .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxHeight: .infinity)
+            .frame(minHeight: 160, maxHeight: .infinity)
+        }
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { paneHeight = geo.size.height }
+                    .onChange(of: geo.size.height) { _, newHeight in
+                        paneHeight = newHeight
+                    }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             jobs.reloadAfterActivation()
@@ -130,6 +140,11 @@ struct JobsView: View {
         } message: {
             Text(verbatim: topTriagePrompt.message)
         }
+    }
+
+    private var maxExpandedInsightsHeight: CGFloat {
+        guard paneHeight > 0 else { return 360 }
+        return max(180, min(paneHeight * 0.48, 480))
     }
 
     /// The rows ⌘A and the Triage menu act on: the list as it is drawn, duplicates hidden when that is on.
