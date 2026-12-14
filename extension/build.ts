@@ -40,6 +40,9 @@ const ZIP_MS = 60_000;
 
 type Manifest = Record<string, unknown> & { permissions: string[] };
 
+/** Repository files copied into every extension output (the PolyForm Required Notice; see scripts/compliance.sh). */
+const NOTICE_FILES = ["LICENSE", "NOTICE"] as const;
+
 /**
  * The store build replaces the scraping and crawling modules the popup imports with stubs that throw, so none of
  * their code ships (content.js already loads them only through crawler.js, which the store build does not emit).
@@ -145,6 +148,8 @@ async function buildTarget(outdir: string, manifest: Manifest, storeBuild = fals
   }
   await rm(join(outdir, "chrome-key.json"), { force: true });
   await Bun.write(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  // The license's Required Notice travels with every copy (LICENSE, NOTICE); scripts/compliance.sh verifies them.
+  for (const name of NOTICE_FILES) await cp(join(root, "..", name), join(outdir, name));
 }
 
 /** Zip a directory with the system zip(1), bounded; a failure or timeout fails the build. */

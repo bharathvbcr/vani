@@ -623,6 +623,40 @@
     border: 1px solid var(--danger-border);
   }
 
+++ b/extension/static/popup.html
+  .source-note {
+    margin: 6px 0 0;
+    padding: 5px 8px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .job-source-note {
+    margin: 4px 0 0;
+    font-size: 10.5px;
+    line-height: 1.35;
+    color: var(--muted);
+  }
+  .source-attribution-footer {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .source-attribution-line {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+
   /* Missed Fields Card */
   #missed-card {
     background: var(--surface-card);
@@ -1575,6 +1609,7 @@
       </div>
       <div id="rel-skills-row" class="row" style="margin:4px 0 6px;gap:5px;"></div>
       <div id="rel-dealbreaker" style="display:none;"></div>
+      <p id="rel-source-note" class="source-note" role="note" hidden></p>
     </div>
     <div id="job-actions" class="job-actions" hidden>
       <button id="job-track" class="sm" title="Add this posting to the jobs Vani tracks">
@@ -1673,6 +1708,7 @@
       <div class="empty-desc">Clear the search or lower the match filter to see the jobs from this page.</div>
       <button type="button" id="scraper-clear-filters" class="sm">Clear filters</button>
     </div>
+    <div id="scraper-attribution-footer" hidden></div>
   </section>
 
   <!-- TAB 2: Your Basics -->

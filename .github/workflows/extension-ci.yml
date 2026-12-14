@@ -10,6 +10,9 @@ on:
     paths:
       - "extension/**"
       - "docs/privacy-data-flows.json"
+      - "scripts/compliance.sh"
+      - "LICENSE"
+      - "NOTICE"
       - "PRIVACY.md"
       - "scripts/sync-privacy-manifest.mjs"
       - "cmd/vani/autofillcmd.go"
@@ -23,6 +26,9 @@ on:
     paths:
       - "extension/**"
       - "docs/privacy-data-flows.json"
+      - "scripts/compliance.sh"
+      - "LICENSE"
+      - "NOTICE"
       - "PRIVACY.md"
       - "scripts/sync-privacy-manifest.mjs"
       - "cmd/vani/autofillcmd.go"
@@ -80,6 +86,11 @@ jobs:
       - name: Extension Bun unit and fixture guardrail tests
         working-directory: extension
         run: bun test --parallel
+
+      - name: Notice files ship in both extension builds
+        run: |
+          bun run extension/build.ts
+          bash scripts/compliance.sh verify-extension
 
       - name: Headless Chromium browser fixture gate (all 6 ATS portals)
         run: |

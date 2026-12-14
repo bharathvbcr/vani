@@ -16,6 +16,7 @@ import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin-host";
 import { scoreWord } from "./jobrow";
+import { deduplicatedSourceNotes, renderSourceAttributionElement, renderSourceAttributionFooter, sourceNoteOf } from "./attribution";
 import type { PortalInfo } from "./portal";
 import type { FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
@@ -1763,6 +1764,14 @@ function renderRelevance(rel?: RelevanceResult): void {
       dbEl.style.display = "none";
     }
   }
+
+  // A posting read from a job board (Dice, Adzuna) carries that board's required notice: shown, not only on hover.
+  const sourceNoteEl = $("#rel-source-note");
+  if (sourceNoteEl) {
+    const note = sourceNoteOf(rel);
+    sourceNoteEl.textContent = note ?? "";
+    sourceNoteEl.hidden = !note;
+  }
 }
 
 let submitReady = false;
@@ -1910,6 +1919,8 @@ function jobCard(j: ScrapedJob): HTMLElement {
   fit.title = j.relevance.fitLabel;
 
   const parts: HTMLElement[] = [top, meta, fit];
+  const cardSourceNote = sourceNoteOf(j.relevance);
+  if (cardSourceNote) parts.push(renderSourceAttributionElement(document, cardSourceNote, "job-source-note"));
   const snippet = j.snippet.trim();
   if (snippet) {
     const sn = document.createElement("p");
@@ -2021,6 +2032,11 @@ function renderScraper(): void {
 
   // The empty states live outside the list. Clearing the list must not remove them.
   list.replaceChildren();
+  const attrFooterHost = $("#scraper-attribution-footer");
+  if (attrFooterHost) {
+    attrFooterHost.replaceChildren();
+    attrFooterHost.hidden = true;
+  }
   const none = scrapedJobs.length === 0;
   const nomatch = !none && filtered.length === 0;
   const empty = $("#scraper-empty");
@@ -2030,6 +2046,12 @@ function renderScraper(): void {
   if (none || nomatch) return;
 
   for (const j of filtered) list.append(jobCard(j));
+  // One line per distinct board notice under the list (the digest's footer, posting.SourceNotes).
+  const footer = attrFooterHost ? renderSourceAttributionFooter(document, deduplicatedSourceNotes(filtered.map(j => j.relevance))) : null;
+  if (attrFooterHost && footer) {
+    attrFooterHost.append(footer);
+    attrFooterHost.hidden = false;
+  }
 }
 
 /** Fills the empty job-site search boxes from the saved profile; what the user typed is kept. */

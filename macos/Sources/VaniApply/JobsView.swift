@@ -1319,7 +1319,8 @@ private struct JobList: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if let page = jobs.page {
-                footer(page)
+                let shownForFooter = hideDuplicates ? jobs.pageIndex.withoutPossibleDuplicates : jobs.jobs
+                footer(page, shown: shownForFooter)
             }
         }
     }
@@ -1379,8 +1380,9 @@ private struct JobList: View {
     }
 
     @ViewBuilder
-    private func footer(_ page: JobsPage) -> some View {
+    private func footer(_ page: JobsPage, shown: [Job]) -> some View {
         Divider()
+        SourceAttributionFooter(notes: SourceAttribution.deduplicatedNotes(for: shown))
         HStack(spacing: 6) {
             if jobs.loading { ProgressView().controlSize(.small) }
             if page.shown < page.total {
@@ -1540,11 +1542,8 @@ private struct JobRow: View {
                         .foregroundStyle(freshTint)
                         .help(ageHelp)
                 }
-                if let source = job.source {
-                    Text(verbatim: "via \(source)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .help(job.sourceNote ?? "Listed on \(source), a job board of many employers")
+                if job.source != nil || job.sourceNote != nil {
+                    SourceAttributionBadge(source: job.source, note: job.sourceNote, style: .card)
                 }
             }
         }
@@ -1584,6 +1583,7 @@ private struct JobRow: View {
         if let age = job.ageDays { parts.append(job.freshSource == .seen ? "first seen \(age) days ago" : "posted \(age) days ago") }
         if let p = JobScore.display(job.priority) { parts.append("priority \(p)") }
         if let also = JobListPresentation.alsoPosted(others) { parts.append(also) }
+        if let attribution = SourceAttribution.accessibilityLabel(source: job.source, note: job.sourceNote) { parts.append(attribution) }
         if let mark = job.mark { parts.append(mark.rawValue) }
         if job.closed == true { parts.append("closed") }
         return parts.joined(separator: ", ")
@@ -1879,6 +1879,9 @@ private struct JobDetailContent: View {
                 }
             }
             FlowChips(job: job)
+            if job.source != nil || job.sourceNote != nil {
+                SourceAttributionBadge(source: job.source, note: job.sourceNote, style: .detail)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

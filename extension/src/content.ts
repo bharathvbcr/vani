@@ -43,6 +43,7 @@ import { CRAWLER_LOAD_FAILED, type CrawlerBridge, type CrawlerUiHost, crawlerBoo
 import { detectPortal, type PortalInfo } from "./portal";
 import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "./relevance";
 import { type FindRow, applyVaniRow, scorePillText, scoreTone, withRowError } from "./jobrow";
+import { renderSourceAttributionElement, sourceNoteOf } from "./attribution";
 import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
@@ -2088,7 +2089,12 @@ function showRelevance(rel: RelevanceResult | undefined): void {
   if (rel.matchedSkills.length > 0) line("Skills: " + rel.matchedSkills.slice(0, 5).join(", "));
   if (rel.missingSkills.length > 0) line("JD mentions: " + rel.missingSkills.slice(0, 4).join(", "));
   if (rel.dealbreakers.length > 0) line("Dealbreakers: " + rel.dealbreakers.join("; "), "bad");
-  relEl.replaceChildren(sum, list);
+  const sourceNote = sourceNoteOf(rel);
+  const children: HTMLElement[] = [sum, list];
+  if (sourceNote) {
+    children.push(renderSourceAttributionElement(document, sourceNote, "why"));
+  }
+  relEl.replaceChildren(...children);
   setHidden(relEl, false);
 }
 
