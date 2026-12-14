@@ -186,21 +186,21 @@ func TestBoardFromURLRejectsMalformedInputs(t *testing.T) {
 		raw   string
 		known bool
 	}{
-		"http scheme":                 {raw: "http://boards.greenhouse.io/acme/jobs/1"},
-		"ftp scheme":                  {raw: "ftp://boards.greenhouse.io/acme/jobs/1"},
-		"missing host":                {raw: "https:///acme/jobs/1"},
-		"userinfo":                    {raw: "https://user:pass@boards.greenhouse.io/acme/jobs/1"},
-		"explicit port 443":           {raw: "https://boards.greenhouse.io:443/acme/jobs/1"},
-		"explicit port 8443":          {raw: "https://boards.greenhouse.io:8443/acme/jobs/1"},
-		"oversized path":              {raw: "https://boards.greenhouse.io" + longPath},
-		"oversized url":               {raw: longURL},
-		"workday control in search":   {raw: "https://acme.wd5.myworkdayjobs.com/Careers?q=ml%00eng", known: true},
-		"workday newline in search":   {raw: "https://acme.wd5.myworkdayjobs.com/Careers?q=ml%0aeng", known: true},
-		"workday oversized search":    {raw: "https://acme.wd5.myworkdayjobs.com/Careers?q=" + longSearch, known: true},
-		"oracle control in keyword":   {raw: "https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs?keyword=ml%1b", known: true},
-		"amazon control in query":     {raw: "https://www.amazon.jobs/en/jobs/1?base_query=ml%00", known: true},
-		"google oversized q":          {raw: "https://careers.google.com/jobs/results/?q=" + longSearch, known: true},
-		"apple control in search":     {raw: "https://jobs.apple.com/en-us/search?search=gpu%7f", known: true},
+		"http scheme":               {raw: "http://boards.greenhouse.io/acme/jobs/1"},
+		"ftp scheme":                {raw: "ftp://boards.greenhouse.io/acme/jobs/1"},
+		"missing host":              {raw: "https:///acme/jobs/1"},
+		"userinfo":                  {raw: "https://user:pass@boards.greenhouse.io/acme/jobs/1"},
+		"explicit port 443":         {raw: "https://boards.greenhouse.io:443/acme/jobs/1"},
+		"explicit port 8443":        {raw: "https://boards.greenhouse.io:8443/acme/jobs/1"},
+		"oversized path":            {raw: "https://boards.greenhouse.io" + longPath},
+		"oversized url":             {raw: longURL},
+		"workday control in search": {raw: "https://acme.wd5.myworkdayjobs.com/Careers?q=ml%00eng", known: true},
+		"workday newline in search": {raw: "https://acme.wd5.myworkdayjobs.com/Careers?q=ml%0aeng", known: true},
+		"workday oversized search":  {raw: "https://acme.wd5.myworkdayjobs.com/Careers?q=" + longSearch, known: true},
+		"oracle control in keyword": {raw: "https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs?keyword=ml%1b", known: true},
+		"amazon control in query":   {raw: "https://www.amazon.jobs/en/jobs/1?base_query=ml%00", known: true},
+		"google oversized q":        {raw: "https://careers.google.com/jobs/results/?q=" + longSearch, known: true},
+		"apple control in search":   {raw: "https://jobs.apple.com/en-us/search?search=gpu%7f", known: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			u, err := url.Parse(tc.raw)

@@ -593,9 +593,12 @@ func TestResolveHostThrottleAndRobotsCache(t *testing.T) {
 		if robotsHits != 1 {
 			t.Errorf("robots.txt hits = %d, want 1 across two calls (urls=%v)", robotsHits, d.URLs())
 		}
-		// Only the first call fetched robots.txt and waited before /j/ONE.
-		if len(sleeps) != 1 || sleeps[0] != time.Second {
-			t.Errorf("sleeps = %v, want [1s]", sleeps)
+		// Only the first call fetched robots.txt, but both calls wait the
+		// Crawl-delay before their page: /j/TWO follows /j/ONE on the same host,
+		// and a cached robots.txt says nothing of when the host was last asked.
+		// (#416 skipped the second wait, which fetched /j/TWO right after /j/ONE.)
+		if len(sleeps) != 2 || sleeps[0] != time.Second || sleeps[1] != time.Second {
+			t.Errorf("sleeps = %v, want [1s 1s]", sleeps)
 		}
 	})
 }
