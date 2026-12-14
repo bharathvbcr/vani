@@ -101,6 +101,28 @@ func NewRowsAfter(ctx context.Context, b sources.Board, total, already int) *Row
 	return r
 }
 
+// SubStage opens the Rows of a later stage of the same listing (a detail step
+// after a search stage that already counted the listing's rows). It shares r's
+// sink and listing counter (CountBadRows) without adding stageTotal to the
+// counter again, bounds r's skips and its own together against the listing's
+// total (MaxGone of the larger of r's total and stageTotal), and its Done
+// reports only its own skips and holds, so the sums a sink receives across the
+// stages stay exact. r's own Done still reports r's skips. A nil r is a stage
+// with no sink: Bad returns the error, as NewRows without a sink does.
+func (r *Rows) SubStage(stageTotal int) *Rows {
+	st := max(stageTotal, 0)
+	if r == nil {
+		return &Rows{total: st}
+	}
+	return &Rows{
+		sink:  r.sink,
+		count: r.count,
+		b:     r.b,
+		total: max(r.total, st),
+		prior: r.prior + r.skipped,
+	}
+}
+
 // ListingCount is what every Rows an adapter started during one List call saw:
 // the rows it counted (NewRows and Add) and the rows it skipped. Used says
 // whether the adapter used Rows at all; 11 adapters do not, and their counts
