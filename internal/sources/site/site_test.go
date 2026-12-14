@@ -19,6 +19,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func htmlReply(body string) srctest.Reply {
@@ -1030,6 +1031,310 @@ func TestMaxCandidatesCap(t *testing.T) {
 	if len(res.Candidates) != MaxCandidates {
 		t.Fatalf("len(Candidates) = %d, want %d", len(res.Candidates), MaxCandidates)
 	}
+}
+
+func TestDiscoverCrawlDelayPacing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("honors robots.txt Crawl-delay between consecutive requests", func(t *testing.T) {
+		t.Parallel()
+		var events []string
+		d := &funcDoer{fn: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			events = append(events, "req:"+req.URL.Path)
+			switch req.URL.Path {
+			case "/robots.txt":
+				body := "User-agent: *\nAllow: /\nCrawl-delay: 3\nSitemap: https://acme.com/jobs.xml\nSitemap: https://acme.com/other.xml\n"
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			case "/jobs.xml":
+				body := `<urlset><url><loc>https://boards.greenhouse.io/acme</loc></url></urlset>`
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/xml"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			case "/other.xml":
+				return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+			case "/":
+				body := `<title>Acme</title><a href="/careers">Careers</a>`
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			case "/careers":
+				body := `<title>Acme Careers</title>`
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			default:
+				return nil, fmt.Errorf("unexpected request %s", req.URL.String())
+			}
+		}}
+
+		var waits []time.Duration
+		sleep := func(_ context.Context, dur time.Duration) error {
+			waits = append(waits, dur)
+			events = append(events, fmt.Sprintf("wait:%s", dur))
+			return nil
+		}
+
+		res, err := discover(context.Background(), d, "acme.com", Options{}, sleep)
+		if err != nil {
+			t.Fatalf("discover failed: %v", err)
+		}
+		if res.SitemapsRead != 1 || res.PagesRead != 2 {
+			t.Fatalf("SitemapsRead=%d PagesRead=%d, want 1, 2", res.SitemapsRead, res.PagesRead)
+		}
+
+		wantWaits := []time.Duration{
+			3 * time.Second,
+			3 * time.Second,
+			3 * time.Second,
+			3 * time.Second,
+		}
+		if !slices.Equal(waits, wantWaits) {
+			t.Fatalf("waits = %v, want %v", waits, wantWaits)
+		}
+
+		wantEvents := []string{
+			"req:/robots.txt",
+			"wait:3s",
+			"req:/jobs.xml",
+			"wait:3s",
+			"req:/other.xml",
+			"wait:3s",
+			"req:/",
+			"wait:3s",
+			"req:/careers",
+		}
+		if !slices.Equal(events, wantEvents) {
+			t.Fatalf("events = %v, want %v", events, wantEvents)
+		}
+	})
+
+	t.Run("honors maximum allowed 10s Crawl-delay", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt":  {Status: http.StatusOK, Body: []byte("User-agent: *\nCrawl-delay: 10\n")},
+			"https://acme.com/sitemap.xml": {Status: http.StatusNotFound},
+			"https://acme.com/":            htmlReply(`<title>Acme</title>`),
+		})
+		var waits []time.Duration
+		sleep := func(_ context.Context, dur time.Duration) error {
+			waits = append(waits, dur)
+			return nil
+		}
+		if _, err := discover(context.Background(), d, "acme.com", Options{}, sleep); err != nil {
+			t.Fatalf("discover failed: %v", err)
+		}
+		wantWaits := []time.Duration{10 * time.Second, 10 * time.Second}
+		if !slices.Equal(waits, wantWaits) {
+			t.Fatalf("waits = %v, want %v", waits, wantWaits)
+		}
+	})
+
+	t.Run("zero or absent Crawl-delay adds no wait", func(t *testing.T) {
+		t.Parallel()
+		for name, robots := range map[string]srctest.Reply{
+			"absent": {Status: http.StatusOK, Body: []byte("User-agent: *\nAllow: /\n")},
+			"zero":   {Status: http.StatusOK, Body: []byte("User-agent: *\nCrawl-delay: 0\n")},
+			"404":    {Status: http.StatusNotFound},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				d := srctest.New(map[string]srctest.Reply{
+					"https://acme.com/robots.txt":  robots,
+					"https://acme.com/sitemap.xml": {Status: http.StatusNotFound},
+					"https://acme.com/":            htmlReply(`<title>Acme</title>`),
+				})
+				sleepCalls := 0
+				sleep := func(_ context.Context, _ time.Duration) error {
+					sleepCalls++
+					return nil
+				}
+				if _, err := discover(context.Background(), d, "acme.com", Options{}, sleep); err != nil {
+					t.Fatalf("discover failed: %v", err)
+				}
+				if sleepCalls != 0 {
+					t.Fatalf("sleepCalls = %d, want 0", sleepCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("context cancellation during Crawl-delay wait aborts immediately", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		d := &funcDoer{fn: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/robots.txt" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader("User-agent: *\nCrawl-delay: 10\n")),
+					Request:    req,
+				}, nil
+			}
+			return nil, fmt.Errorf("unexpected request after cancel: %s", req.URL.String())
+		}}
+
+		sleep := func(wctx context.Context, dur time.Duration) error {
+			if dur != 10*time.Second {
+				t.Errorf("sleep dur = %s, want 10s", dur)
+			}
+			cancel()
+			return wctx.Err()
+		}
+
+		_, err := discover(ctx, d, "acme.com", Options{}, sleep)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if got := d.urls; len(got) != 1 || got[0] != "https://acme.com/robots.txt" {
+			t.Fatalf("requests = %v, want only robots.txt", got)
+		}
+	})
+
+	t.Run("Discover real sleep aborts promptly on context cancel", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		d := &funcDoer{fn: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/robots.txt" {
+				// Cancel shortly after robots.txt returns while Discover is sleeping on Crawl-delay: 10.
+				go func() {
+					time.Sleep(15 * time.Millisecond)
+					cancel()
+				}()
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader("User-agent: *\nCrawl-delay: 10\n")),
+					Request:    req,
+				}, nil
+			}
+			return nil, fmt.Errorf("unexpected request: %s", req.URL.String())
+		}}
+
+		start := time.Now()
+		_, err := Discover(ctx, d, "acme.com", Options{})
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if elapsed >= 2*time.Second {
+			t.Fatalf("Discover took %s to abort on cancel, want immediate abort", elapsed)
+		}
+		if got := d.urls; len(got) != 1 || got[0] != "https://acme.com/robots.txt" {
+			t.Fatalf("requests = %v, want only robots.txt", got)
+		}
+	})
+}
+
+func TestDiscoverRateLimitAbort(t *testing.T) {
+	t.Parallel()
+
+	t.Run("robots.txt 429 fails closed with ErrRateLimited", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"120"}},
+			},
+			"https://acme.com/sitemap.xml": xmlReply(`<urlset></urlset>`),
+			"https://acme.com/":            htmlReply(`<title>Acme</title>`),
+		})
+		_, err := Discover(context.Background(), d, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if !strings.Contains(err.Error(), "https://acme.com/robots.txt") || !strings.Contains(err.Error(), "120") {
+			t.Fatalf("err = %q, want URL and Retry-After in message", err.Error())
+		}
+		if got := d.URLs(); !slices.Equal(got, []string{"https://acme.com/robots.txt"}) {
+			t.Fatalf("requests = %v, want only robots.txt", got)
+		}
+	})
+
+	t.Run("sitemap 429 stops immediately without fetching remaining sitemaps or pages", func(t *testing.T) {
+		t.Parallel()
+		robotsTxt := "User-agent: *\nAllow: /\nSitemap: https://acme.com/jobs.xml\nSitemap: https://acme.com/other.xml\n"
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusOK, Body: []byte(robotsTxt)},
+			"https://acme.com/jobs.xml": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {"60"}},
+			},
+			"https://acme.com/other.xml": xmlReply(`<urlset><url><loc>https://boards.greenhouse.io/acme</loc></url></urlset>`),
+			"https://acme.com/":          htmlReply(`<title>Acme</title><a href="/careers">Careers</a>`),
+			"https://acme.com/careers":   htmlReply(`<a href="https://boards.greenhouse.io/acme">Apply</a>`),
+		})
+		_, err := Discover(context.Background(), d, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if !strings.Contains(err.Error(), "https://acme.com/jobs.xml") || !strings.Contains(err.Error(), "60") {
+			t.Fatalf("err = %q, want URL and Retry-After in message", err.Error())
+		}
+		wantURLs := []string{
+			"https://acme.com/robots.txt",
+			"https://acme.com/jobs.xml",
+		}
+		if got := d.URLs(); !slices.Equal(got, wantURLs) {
+			t.Fatalf("requests = %v, want %v", got, wantURLs)
+		}
+	})
+
+	t.Run("homepage 429 stops immediately without fetching career pages", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt": {Status: http.StatusNotFound},
+			"https://acme.com/sitemap.xml": xmlReply(`
+<urlset>
+  <url><loc>https://acme.com/careers</loc></url>
+</urlset>`),
+			"https://acme.com/":        {Status: http.StatusTooManyRequests},
+			"https://acme.com/careers": htmlReply(`<a href="https://boards.greenhouse.io/acme">Apply</a>`),
+		})
+		_, err := Discover(context.Background(), d, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if !strings.Contains(err.Error(), "https://acme.com/") {
+			t.Fatalf("err = %q, want homepage URL in message", err.Error())
+		}
+		wantURLs := []string{
+			"https://acme.com/robots.txt",
+			"https://acme.com/sitemap.xml",
+			"https://acme.com/",
+		}
+		if got := d.URLs(); !slices.Equal(got, wantURLs) {
+			t.Fatalf("requests = %v, want %v", got, wantURLs)
+		}
+	})
+
+	t.Run("career page 429 stops immediately without fetching remaining career pages", func(t *testing.T) {
+		t.Parallel()
+		retryDate := "Wed, 21 Oct 2026 07:28:00 GMT"
+		d := srctest.New(map[string]srctest.Reply{
+			"https://acme.com/robots.txt":  {Status: http.StatusNotFound},
+			"https://acme.com/sitemap.xml": {Status: http.StatusNotFound},
+			"https://acme.com/":            htmlReply(`<title>Acme</title><a href="/careers">Careers</a><a href="/jobs">Jobs</a>`),
+			"https://acme.com/careers": {
+				Status: http.StatusTooManyRequests,
+				Header: http.Header{"Retry-After": {retryDate}},
+			},
+			"https://acme.com/jobs": htmlReply(`<a href="https://boards.greenhouse.io/acme">Apply</a>`),
+		})
+		_, err := Discover(context.Background(), d, "acme.com", Options{})
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("err = %v, want srcutil.ErrRateLimited", err)
+		}
+		if !strings.Contains(err.Error(), "https://acme.com/careers") || !strings.Contains(err.Error(), retryDate) {
+			t.Fatalf("err = %q, want URL and Retry-After in message", err.Error())
+		}
+		wantURLs := []string{
+			"https://acme.com/robots.txt",
+			"https://acme.com/sitemap.xml",
+			"https://acme.com/",
+			"https://acme.com/careers",
+		}
+		if got := d.URLs(); !slices.Equal(got, wantURLs) {
+			t.Fatalf("requests = %v, want %v", got, wantURLs)
+		}
+	})
 }
 
 type stopAfter struct {
