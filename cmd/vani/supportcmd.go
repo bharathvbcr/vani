@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -493,11 +494,11 @@ func scrubKeyCounts(in map[string]int, scrub func(string) string) (map[string]in
 	for k := range in {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if in[keys[i]] != in[keys[j]] {
-			return in[keys[i]] > in[keys[j]]
+	slices.SortFunc(keys, func(a, b string) int {
+		if c := cmp.Compare(in[b], in[a]); c != 0 {
+			return c
 		}
-		return keys[i] < keys[j]
+		return strings.Compare(a, b)
 	})
 	out := make(map[string]int, min(len(keys), supportMaxKeysPerHost))
 	other := 0

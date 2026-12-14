@@ -1,12 +1,13 @@
 package eval
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 
 	"github.com/bharathvbcr/Vani/internal/autofill"
 )
@@ -196,7 +197,7 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 		portals = append(portals, ps)
 	}
 
-	sort.Slice(portals, func(i, j int) bool { return portals[i].Portal < portals[j].Portal })
+	slices.SortFunc(portals, func(a, b PortalScorecard) int { return cmp.Compare(a.Portal, b.Portal) })
 	sc := Scorecard{
 		Version:   1,
 		Mode:      opts.Mode,
