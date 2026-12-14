@@ -225,11 +225,11 @@ func (l *lister) get(ctx context.Context, q query, page int) (listing, error) {
 	return ls, err
 }
 
-// run pages one query to its total; a total over the cap fails first.
+// run pages one query to its total using srcutil.ApproxPager; a total over the
+// cap fails before any further paging.
 func (l *lister) run(ctx context.Context, q query) error {
 	read := map[string]bool{}
-	readCount := 0
-	total := -1
+	pager := srcutil.ApproxPager{Limit: srcutil.MaxPostings, Strict: true}
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -241,16 +241,9 @@ func (l *lister) run(ctx context.Context, q query) error {
 		if ls.TotalCount == nil || *ls.TotalCount < 0 || ls.Jobs == nil {
 			return fmt.Errorf("%w: no total or jobs array", ErrShape)
 		}
-		if total < 0 {
-			total = *ls.TotalCount
-			if err := srcutil.CheckCount(total); err != nil {
-				return fmt.Errorf("%w; use a narrower search or the location filter", err)
-			}
-		}
 		added := 0
 		for i, dr := range ls.Jobs {
 			if dr.Err != nil {
-				readCount++
 				added++
 				l.bad.Add(1)
 				if ferr := l.bad.Bad(dr.Err); ferr != nil {
@@ -273,7 +266,6 @@ func (l *lister) run(ctx context.Context, q query) error {
 				continue
 			}
 			read[lid] = true
-			readCount++
 			added++
 			l.bad.Add(1)
 			if l.have[lid] {
@@ -292,20 +284,20 @@ func (l *lister) run(ctx context.Context, q query) error {
 				return fmt.Errorf("%w: the board's queries together list more; narrow them", err)
 			}
 		}
-		if page == 1 {
-			// A page cannot list more jobs than the search counts: a total
-			// under the rows served ended the walk after page 1 and aged every
-			// stored posting past it as absent.
-			if err := srcutil.TotalCoversRows(total, readCount); err != nil {
-				return fmt.Errorf("%w: %w", ErrShape, err)
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:    page,
+			Total:   *ls.TotalCount,
+			RawRows: len(ls.Jobs),
+			Added:   added,
+		})
+		if err != nil {
+			if errors.Is(err, srcutil.ErrTooManyPostings) {
+				return fmt.Errorf("%w; use a narrower search or the location filter", err)
 			}
+			return fmt.Errorf("%w: %w", ErrShape, err)
 		}
-		if readCount >= total {
+		if dec == srcutil.PageDone {
 			return nil
-		}
-		if added == 0 {
-			// A partial listing would age healthy postings as absent.
-			return fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, readCount, total)
 		}
 	}
 	return fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

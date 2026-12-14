@@ -2,6 +2,7 @@ package oraclehcm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -76,18 +77,26 @@ func (w *walker) page(ctx context.Context, term string, offset int) (listPage, e
 	return listPage{total: *it.TotalJobsCount, rows: it.RequisitionList}, nil
 }
 
-// add records rows new to this term into here and new to the board into
-// w.rows, and returns how many were new to this term. A deleted requisition's
-// marker is counted in here (the search's total counts it) and nowhere else.
-func (w *walker) add(rows []row, here map[string]bool) (int, error) {
-	n := 0
+// distinctNew returns rows whose requisition id is not yet in here, updating
+// here. Tombstone markers are included because TotalJobsCount counts them.
+func distinctNew(rows []row, here map[string]bool) []row {
+	var fresh []row
 	for _, r := range rows {
 		id := r.ID.String()
 		if here[id] {
 			continue
 		}
 		here[id] = true
-		n++
+		fresh = append(fresh, r)
+	}
+	return fresh
+}
+
+// record adds already-deduped term rows to the board's w.rows / w.seen /
+// w.deleted accounting, enforcing the board-wide w.t.limit across terms.
+func (w *walker) record(rows []row) error {
+	for _, r := range rows {
+		id := r.ID.String()
 		if tombstoneRE.MatchString(id) {
 			if !w.seen[id] {
 				w.seen[id] = true
@@ -99,20 +108,18 @@ func (w *walker) add(rows []row, here map[string]bool) (int, error) {
 			continue
 		}
 		if len(w.rows) >= w.t.limit {
-			return n, fmt.Errorf("%w: board lists more than %d postings; set the board's search to narrow it or raise max_postings",
+			return fmt.Errorf("%w: board lists more than %d postings; set the board's search to narrow it or raise max_postings",
 				srcutil.ErrTooManyPostings, w.t.limit)
 		}
 		w.seen[id] = true
 		w.rows = append(w.rows, r)
 	}
-	return n, nil
+	return nil
 }
 
 // firstPage reads the first page of term and holds its total to its rows: a
 // page cannot list more jobs than the search counts (workday's pagedTotal
-// rule), so a count under the rows cannot be believed, and it is the count the
-// paging stops at. Without this check "TotalJobsCount":0 beside 200 rows would
-// read as a board that is one page long.
+// rule), so a count under the rows cannot be believed. Used by CheckSize.
 func (w *walker) firstPage(ctx context.Context, term string) (listPage, error) {
 	first, err := w.page(ctx, term, 0)
 	if err != nil {
@@ -128,52 +135,47 @@ func (w *walker) firstPage(ctx context.Context, term string) (listPage, error) {
 	return first, nil
 }
 
-// walk lists every row of term's search ("" is the whole board). The total is
-// read from the first page only: it drifts by one while a board changes, and a
-// stop that waited on a moving count could not be told from a stuck cursor.
-// Paging goes by offset to that total, an empty page also ending it: a short
-// page does not (a counted requisition can be missing from a page far from the
-// end). A page with nothing new is a stuck cursor. The rows found are then
-// held to the total less shortfall, so a listing that lost rows fails the board
-// instead of aging its postings.
+// walk lists every row of term's search ("" is the whole board) using
+// srcutil.ApproxPager. The highest TotalJobsCount observed is kept as a
+// monotonic floor so mid-walk growth extends the walk and lower later totals
+// cannot truncate it. Paging advances by pageSize until ApproxPager returns
+// PageDone (bounded by w.maxRequests in page). Shortfall within ApproxShortfall
+// is accumulated into w.short (Stats.Short); larger gaps fail with
+// errIncomplete.
 func (w *walker) walk(ctx context.Context, term string) error {
-	first, err := w.firstPage(ctx, term)
-	if err != nil {
-		return err
-	}
-	if first.total > w.t.limit {
-		return fmt.Errorf("%w: the search lists %d postings, over the %d limit; set the board's search to narrow it or raise max_postings",
-			srcutil.ErrTooManyPostings, first.total, w.t.limit)
-	}
-	if first.total > 0 && len(first.rows) == 0 {
-		// A page cannot list jobs a board counts none of the other way round.
-		return fmt.Errorf("%w: the search counts %d postings but its first page lists none", errIncomplete, first.total)
-	}
 	here := map[string]bool{}
-	if _, err := w.add(first.rows, here); err != nil {
-		return err
-	}
-	for offset := pageSize; offset < first.total; offset += pageSize {
+	pager := srcutil.ApproxPager{Limit: w.t.limit}
+	for page, offset := 1, 0; ; page, offset = page+1, offset+pageSize {
 		p, err := w.page(ctx, term, offset)
 		if err != nil {
 			return err
 		}
-		if len(p.rows) == 0 {
-			break
-		}
-		n, err := w.add(p.rows, here)
+		fresh := distinctNew(p.rows, here)
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:       page,
+			Total:      p.total,
+			RawRows:    len(p.rows),
+			Added:      len(fresh),
+			NextOffset: offset + pageSize,
+		})
 		if err != nil {
+			switch {
+			case errors.Is(err, srcutil.ErrTooManyPostings):
+				return fmt.Errorf("%w; set the board's search to narrow it or raise max_postings", err)
+			case errors.Is(err, srcutil.ErrTotalBelowRows):
+				return fmt.Errorf("%w: %w", errShape, err)
+			case errors.Is(err, srcutil.ErrPageStalled):
+				return fmt.Errorf("%w: the board repeated a page at offset %d: %w", errIncomplete, offset, err)
+			default:
+				return fmt.Errorf("%w: %w", errIncomplete, err)
+			}
+		}
+		if err := w.record(fresh); err != nil {
 			return err
 		}
-		if n == 0 {
-			return fmt.Errorf("%w: the board repeated a page at offset %d, after %d jobs", errIncomplete, offset, len(here))
+		if dec == srcutil.PageDone {
+			w.short += pager.Tolerated()
+			return nil
 		}
 	}
-	if len(here) < first.total-shortfall(first.total) {
-		return fmt.Errorf("%w: the board listed %d of the %d jobs it counts", errIncomplete, len(here), first.total)
-	}
-	// Within the allowance the term is kept; its gap is counted, never below
-	// zero, so one term listing past its total cancels no other's gap.
-	w.short += max(0, first.total-len(here))
-	return nil
 }

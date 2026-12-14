@@ -153,18 +153,20 @@ func pageURL(term string, filters map[string][]string, offset int) string {
 	return searchURL + "?" + q.Encode()
 }
 
-// search pages one term to its hit count. hits over the cap fails before any
-// paging; a page that adds nothing before the count is reached is ErrShape.
+// search pages one term to its hit count using srcutil.ApproxPager. hits over
+// the cap fails before any further paging; a page that adds nothing before the
+// count is reached is ErrShape.
 func (s *source) search(ctx context.Context, term string, filters map[string][]string) ([]srcutil.DecodedRow[job], error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
-	hits := -1
-	for page := 0; page < maxPages; page++ {
+	pager := srcutil.ApproxPager{Limit: MaxPostings, Strict: true}
+	offset := 0
+	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		var resp response
-		if err := srcutil.GetJSON(ctx, s.d, pageURL(term, filters, len(out)), &resp); err != nil {
+		if err := srcutil.GetJSON(ctx, s.d, pageURL(term, filters, offset), &resp); err != nil {
 			return nil, err
 		}
 		if resp.Error != nil && strings.TrimSpace(*resp.Error) != "" {
@@ -172,13 +174,6 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 		}
 		if resp.Hits == nil || *resp.Hits < 0 || resp.Jobs == nil && *resp.Hits > 0 {
 			return nil, fmt.Errorf("%w: no hits count or jobs list", ErrShape)
-		}
-		if hits < 0 {
-			hits = *resp.Hits
-			if hits > MaxPostings {
-				return nil, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the normalized_country_code[]/category[] filters",
-					srcutil.ErrTooManyPostings, hits, MaxPostings)
-			}
 		}
 		added := 0
 		for _, j := range resp.Jobs {
@@ -191,17 +186,21 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 			out = append(out, j)
 			added++
 		}
-		if page == 0 {
-			// A page cannot list more jobs than the search matches.
-			if err := srcutil.TotalCoversRows(hits, len(out)); err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrShape, err)
+		offset += len(resp.Jobs)
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:    page,
+			Total:   *resp.Hits,
+			RawRows: len(resp.Jobs),
+			Added:   added,
+		})
+		if err != nil {
+			if errors.Is(err, srcutil.ErrTooManyPostings) {
+				return nil, fmt.Errorf("%w; use a narrower term or the normalized_country_code[]/category[] filters", err)
 			}
+			return nil, fmt.Errorf("%w: %w", ErrShape, err)
 		}
-		if len(out) >= hits {
+		if dec == srcutil.PageDone {
 			return out, nil
-		}
-		if added == 0 {
-			return nil, fmt.Errorf("%w: page at offset %d added nothing with %d of %d read", ErrShape, len(out), len(out), hits)
 		}
 	}
 	return nil, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

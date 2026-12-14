@@ -152,10 +152,6 @@ func (i *reqID) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// shortfall is how many rows of a counted query may be missing before the
-// listing is refused: a hundredth, at least one (workday's bound).
-func shortfall(count int) int { return max(1, count/100) }
-
 // capFor is the board's listing limit: its max_postings, or MaxPostings.
 func capFor(b sources.Board) (int, error) {
 	switch {

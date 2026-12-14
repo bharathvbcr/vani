@@ -52,13 +52,15 @@ type PageStep struct {
 	TotalPages int // 1-based total pages reported by this page (used when HasTotalPages)
 	RawRows    int // rows returned on this page before dedupe
 	Added      int // distinct new rows added from this page
+	NextOffset int // optional: next 0-based raw offset after this page; when > 0 and >= Target(), ends pagination and checks shortfall
 }
 
-// ApproxPager tracks approximate-count pagination across search-backed job
-// boards (Himalayas, Dice, Adzuna). The highest total reported so far (page
-// 1's at first) is a floor so a drifting lower total on a later page cannot
-// truncate the walk, while a higher total extends it and stays. Zero-growth or empty final pages within ApproxShortfall
-// finish cleanly without triggering a shape error.
+// ApproxPager tracks count-based pagination across job boards. The highest
+// total reported so far (page 1's at first) is a floor so a drifting lower
+// total on a later page cannot truncate the walk, while a higher total extends
+// it and stays. Unless Strict is true, zero-growth, empty, or offset-complete
+// final pages within ApproxShortfall finish cleanly without triggering a shape
+// error.
 type ApproxPager struct {
 	// Limit is the maximum total postings allowed before ErrTooManyPostings.
 	// Zero disables the limit check.
@@ -68,7 +70,11 @@ type ApproxPager struct {
 	// AllowMidWalkRepeatPages allows a non-empty page of repeats only to
 	// continue (up to the caller's maxPages) when still outside shortfall.
 	AllowMidWalkRepeatPages bool
-	// Shortfall overrides ApproxShortfall when non-nil.
+	// Strict disables shortfall tolerance (zero missing rows allowed). When
+	// true, an empty or zero-growth page before Target() is reached always
+	// fails with ErrPageIncomplete or ErrPageStalled.
+	Strict bool
+	// Shortfall overrides ApproxShortfall when non-nil and Strict is false.
 	Shortfall func(target int) int
 
 	want      int
@@ -119,7 +125,9 @@ func (p *ApproxPager) Step(st PageStep) (PageDecision, error) {
 		return PageDone, nil
 	}
 	sf := ApproxShortfall
-	if p.Shortfall != nil {
+	if p.Strict {
+		sf = func(int) int { return 0 }
+	} else if p.Shortfall != nil {
 		sf = p.Shortfall
 	}
 	short := p.target - p.read
@@ -139,7 +147,7 @@ func (p *ApproxPager) Step(st PageStep) (PageDecision, error) {
 		return PageContinue, nil
 	}
 	if st.RawRows == 0 {
-		if short <= sf(p.target) {
+		if st.Page > 1 && short <= sf(p.target) {
 			p.tolerated = short
 			return PageDone, nil
 		}
@@ -156,6 +164,14 @@ func (p *ApproxPager) Step(st PageStep) (PageDecision, error) {
 		}
 		return PageContinue, fmt.Errorf("%w: page %d added nothing with %d of %d read",
 			ErrPageStalled, st.Page, p.read, p.target)
+	}
+	if st.NextOffset > 0 && st.NextOffset >= p.target {
+		if short <= sf(p.target) {
+			p.tolerated = short
+			return PageDone, nil
+		}
+		return PageContinue, fmt.Errorf("%w: the search counts %d postings and listed %d",
+			ErrPageIncomplete, p.target, p.read)
 	}
 	return PageContinue, nil
 }

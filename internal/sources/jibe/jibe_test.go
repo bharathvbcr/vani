@@ -616,3 +616,76 @@ func TestATS(t *testing.T) {
 		t.Fatal("nil doer must error, not panic")
 	}
 }
+
+func TestMidWalkGrowthDriftAndCap(t *testing.T) {
+	all := w3cRows(t, 220)
+	mkBody := func(total int, rows []map[string]any) []byte {
+		jobs := make([]map[string]any, len(rows))
+		for i, r := range rows {
+			jobs[i] = map[string]any{"data": r}
+		}
+		raw, err := json.Marshal(map[string]any{"jobs": jobs, "totalCount": total, "count": total})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	newStub := func(h func(page int) (int, []map[string]any)) (*source, *srctest.Doer) {
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			pg := 0
+			fmt.Sscan(u.Query().Get("page"), &pg)
+			total, rows := h(pg)
+			return srctest.Reply{Status: 200, Body: mkBody(total, rows)}, true
+		})
+		return &source{
+			d:    d,
+			now:  func() time.Time { return fixedNow },
+			wait: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+		}, d
+	}
+
+	t.Run("higher later total extends walk", func(t *testing.T) {
+		s, d := newStub(func(pg int) (int, []map[string]any) {
+			switch pg {
+			case 1:
+				return 150, all[:100]
+			case 2:
+				return 220, all[100:200]
+			default:
+				return 220, all[200:]
+			}
+		})
+		got, err := s.List(context.Background(), board("x"))
+		if err != nil || len(got) != 220 || len(d.Requests()) != 3 {
+			t.Fatalf("got %d postings in %d requests, err %v; want 220 in 3", len(got), len(d.Requests()), err)
+		}
+	})
+
+	t.Run("lower later total keeps page 1 floor", func(t *testing.T) {
+		s, _ := newStub(func(pg int) (int, []map[string]any) {
+			if pg == 1 {
+				return 150, all[:100]
+			}
+			return 100, nil
+		})
+		if _, err := s.List(context.Background(), board("x")); !errors.Is(err, ErrShape) {
+			t.Fatalf("err = %v, want ErrShape", err)
+		}
+	})
+
+	t.Run("mid-walk total over cap fails with ErrTooManyPostings", func(t *testing.T) {
+		s, d := newStub(func(pg int) (int, []map[string]any) {
+			if pg == 1 {
+				return 150, all[:100]
+			}
+			return srcutil.MaxPostings + 1, all[100:200]
+		})
+		if _, err := s.List(context.Background(), board("x")); !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if len(d.Requests()) != 2 {
+			t.Fatalf("%d requests, want 2", len(d.Requests()))
+		}
+	})
+}

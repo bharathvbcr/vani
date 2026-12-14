@@ -648,3 +648,63 @@ func TestUnmangle(t *testing.T) {
 		}
 	}
 }
+
+func TestMidWalkGrowthDriftAndCap(t *testing.T) {
+	var all []map[string]any
+	for i := 0; i < 220; i++ {
+		all = append(all, numbered(t, 5000+i, "Engineer"))
+	}
+	readFrom := func(r srctest.Request) int {
+		var body struct {
+			From int `json:"from"`
+		}
+		if err := json.Unmarshal(r.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.From
+	}
+
+	t.Run("higher later total extends walk", func(t *testing.T) {
+		s, d := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			switch readFrom(r) {
+			case 0:
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, "eq", all[:100]))}, true
+			case 100:
+				return srctest.Reply{Status: 200, Body: []byte(reply(220, "eq", all[100:200]))}, true
+			default:
+				return srctest.Reply{Status: 200, Body: []byte(reply(220, "eq", all[200:]))}, true
+			}
+		})
+		got, err := s.List(context.Background(), ibmBoard("a"))
+		if err != nil || len(got) != 220 || len(d.Requests()) != 3 {
+			t.Fatalf("got %d postings in %d requests, err %v; want 220 in 3", len(got), len(d.Requests()), err)
+		}
+	})
+
+	t.Run("lower later total keeps page 1 floor", func(t *testing.T) {
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			if readFrom(r) == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, "eq", all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(100, "eq", nil))}, true
+		})
+		if _, err := s.List(context.Background(), ibmBoard("a")); !errors.Is(err, ErrShape) {
+			t.Fatalf("err = %v, want ErrShape", err)
+		}
+	})
+
+	t.Run("mid-walk total over cap fails with ErrTooManyPostings", func(t *testing.T) {
+		s, d := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			if readFrom(r) == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, "eq", all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(MaxPostings+1, "eq", all[100:200]))}, true
+		})
+		if _, err := s.List(context.Background(), ibmBoard("a")); !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if len(d.Requests()) != 2 {
+			t.Fatalf("%d requests, want 2", len(d.Requests()))
+		}
+	})
+}

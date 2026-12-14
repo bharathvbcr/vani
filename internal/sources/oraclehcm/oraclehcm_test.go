@@ -386,8 +386,9 @@ func TestShortPageMidWalkDoesNotEndTheListing(t *testing.T) {
 	}
 }
 
-func TestTotalDriftAfterTheFirstPageIsIgnored(t *testing.T) {
-	for name, later := range map[string]int{"shrinks": 449, "grows": 460, "zero": 0} {
+func TestTotalDriftAfterTheFirstPage(t *testing.T) {
+	// Lower later totals never shrink page 1's floor.
+	for name, later := range map[string]int{"shrinks": 449, "zero": 0} {
 		t.Run(name, func(t *testing.T) {
 			f := &fake{ids: ids(450)}
 			f.total = func(_ string, offset int) int {
@@ -398,13 +399,48 @@ func TestTotalDriftAfterTheFirstPageIsIgnored(t *testing.T) {
 			}
 			got, err := list(t, withStored(t, f.doer(), storedAll(f.ids), nil), jpmc())
 			if err != nil || len(got) != 450 {
-				t.Fatalf("%d postings, err %v; want 450, nil (the first page's count rules)", len(got), err)
+				t.Fatalf("%d postings, err %v; want 450, nil (page 1 is the floor)", len(got), err)
 			}
 			if fmt.Sprint(f.offsets) != "[0 200 400]" {
-				t.Errorf("offsets %v: a later count must not stop or extend the walk", f.offsets)
+				t.Errorf("offsets %v: a lower later count must not stop the walk", f.offsets)
 			}
 		})
 	}
+
+	// A higher total on a later page extends the walk to read the new tail.
+	t.Run("grows", func(t *testing.T) {
+		f := &fake{ids: ids(650)}
+		f.total = func(_ string, offset int) int {
+			if offset == 0 {
+				return 450
+			}
+			return 650
+		}
+		got, err := list(t, withStored(t, f.doer(), storedAll(f.ids), nil), jpmc())
+		if err != nil || len(got) != 650 {
+			t.Fatalf("%d postings, err %v; want 650, nil", len(got), err)
+		}
+		if fmt.Sprint(f.offsets) != "[0 200 400 600]" {
+			t.Errorf("offsets %v, want [0 200 400 600]", f.offsets)
+		}
+	})
+
+	// A higher total over the cap on a later page fails immediately.
+	t.Run("grows over cap", func(t *testing.T) {
+		f := &fake{ids: ids(450)}
+		f.total = func(_ string, offset int) int {
+			if offset == 0 {
+				return 450
+			}
+			return MaxPostings + 1
+		}
+		if _, err := list(t, withStored(t, f.doer(), storedAll(f.ids), nil), jpmc()); !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if fmt.Sprint(f.offsets) != "[0 200]" {
+			t.Errorf("offsets %v, want [0 200]", f.offsets)
+		}
+	})
 }
 
 func TestShortfallBound(t *testing.T) {

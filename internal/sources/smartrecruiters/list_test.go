@@ -368,23 +368,60 @@ func TestEndlessListingIsBounded(t *testing.T) {
 	}
 }
 
-func TestTotalIsReadFromTheFirstPageOnly(t *testing.T) {
-	// Later pages that claim a larger total must not extend the walk.
-	a := board(0)
-	ids := board(150).ids("")
-	a.list = func(_ string, offset int) (srctest.Reply, bool) {
-		if offset == 0 {
-			return okReply(page(150, ids[:100])), true
+func TestMidWalkTotalGrowthDriftAndCap(t *testing.T) {
+	t.Run("higher later total extends walk", func(t *testing.T) {
+		a := board(0)
+		ids := board(220).ids("")
+		a.list = func(_ string, offset int) (srctest.Reply, bool) {
+			switch offset {
+			case 0:
+				return okReply(page(150, ids[:100])), true
+			case 100:
+				return okReply(page(220, ids[100:200])), true
+			default:
+				return okReply(page(220, ids[200:])), true
+			}
 		}
-		return okReply(page(9999, ids[100:])), true
-	}
-	got, err := src(t, a.doer(), &Options{}).List(context.Background(), srBoard())
-	if err != nil || len(got) != 150 {
-		t.Fatalf("%d postings, %v", len(got), err)
-	}
-	if n := len(a.listQueries()); n != 2 {
-		t.Fatalf("%d listing requests, want 2", n)
-	}
+		got, err := src(t, a.doer(), &Options{}).List(context.Background(), srBoard())
+		if err != nil || len(got) != 220 {
+			t.Fatalf("%d postings, %v; want 220", len(got), err)
+		}
+		if n := len(a.listQueries()); n != 3 {
+			t.Fatalf("%d listing requests, want 3", n)
+		}
+	})
+
+	t.Run("lower later total keeps page 1 floor", func(t *testing.T) {
+		a := board(0)
+		ids := board(150).ids("")
+		a.list = func(_ string, offset int) (srctest.Reply, bool) {
+			if offset == 0 {
+				return okReply(page(150, ids[:100])), true
+			}
+			// Page 2 claims total shrank to 100 and serves empty: must fail incomplete.
+			return okReply(page(100, nil)), true
+		}
+		if _, err := src(t, a.doer(), &Options{}).List(context.Background(), srBoard()); !errors.Is(err, errIncomplete) {
+			t.Fatalf("err = %v, want errIncomplete", err)
+		}
+	})
+
+	t.Run("higher later total over cap fails with ErrTooManyPostings", func(t *testing.T) {
+		a := board(0)
+		ids := board(150).ids("")
+		a.list = func(_ string, offset int) (srctest.Reply, bool) {
+			if offset == 0 {
+				return okReply(page(150, ids[:100])), true
+			}
+			return okReply(page(MaxPostings+1, ids[100:])), true
+		}
+		if _, err := src(t, a.doer(), &Options{}).List(context.Background(), srBoard()); !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if n := len(a.listQueries()); n != 2 {
+			t.Fatalf("%d listing requests, want 2", n)
+		}
+	})
 }
 
 // ---- country filter ----

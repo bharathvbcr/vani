@@ -114,3 +114,98 @@ func TestApproxPagerMidWalkRaiseStaysTheFloor(t *testing.T) {
 		t.Fatalf("target after the drop = %d, want 50", p.Target())
 	}
 }
+
+func TestApproxPagerStrictMode(t *testing.T) {
+	t.Run("empty tail page fails even one short", func(t *testing.T) {
+		p := ApproxPager{Limit: 500, Strict: true}
+		if dec, err := p.Step(PageStep{Page: 1, Total: 100, RawRows: 99, Added: 99}); err != nil || dec != PageContinue {
+			t.Fatalf("page 1: dec=%v err=%v", dec, err)
+		}
+		if _, err := p.Step(PageStep{Page: 2, Total: 100, RawRows: 0, Added: 0}); !errors.Is(err, ErrPageIncomplete) {
+			t.Fatalf("page 2: err = %v, want ErrPageIncomplete", err)
+		}
+	})
+
+	t.Run("zero-growth page fails even one short", func(t *testing.T) {
+		p := ApproxPager{Limit: 500, Strict: true}
+		if dec, err := p.Step(PageStep{Page: 1, Total: 100, RawRows: 99, Added: 99}); err != nil || dec != PageContinue {
+			t.Fatalf("page 1: dec=%v err=%v", dec, err)
+		}
+		if _, err := p.Step(PageStep{Page: 2, Total: 100, RawRows: 1, Added: 0}); !errors.Is(err, ErrPageStalled) {
+			t.Fatalf("page 2: err = %v, want ErrPageStalled", err)
+		}
+	})
+
+	t.Run("mid-walk growth extends walk and completes on exact count", func(t *testing.T) {
+		p := ApproxPager{Limit: 500, Strict: true}
+		if dec, err := p.Step(PageStep{Page: 1, Total: 100, RawRows: 100, Added: 100}); err != nil || dec != PageDone {
+			t.Fatalf("exact page 1: dec=%v err=%v", dec, err)
+		}
+		p2 := ApproxPager{Limit: 500, Strict: true}
+		if dec, err := p2.Step(PageStep{Page: 1, Total: 150, RawRows: 100, Added: 100}); err != nil || dec != PageContinue {
+			t.Fatalf("page 1: dec=%v err=%v", dec, err)
+		}
+		if dec, err := p2.Step(PageStep{Page: 2, Total: 220, RawRows: 100, Added: 100}); err != nil || dec != PageContinue {
+			t.Fatalf("page 2: dec=%v err=%v", dec, err)
+		}
+		if p2.Target() != 220 {
+			t.Fatalf("target = %d, want 220", p2.Target())
+		}
+		if dec, err := p2.Step(PageStep{Page: 3, Total: 200, RawRows: 20, Added: 20}); err != nil || dec != PageDone || p2.Tolerated() != 0 {
+			t.Fatalf("page 3: dec=%v err=%v tol=%d", dec, err, p2.Tolerated())
+		}
+		if p2.Target() != 220 {
+			t.Fatalf("target after lower page 3 = %d, want 220", p2.Target())
+		}
+	})
+
+	t.Run("mid-walk total over limit fails", func(t *testing.T) {
+		p := ApproxPager{Limit: 200, Strict: true}
+		if dec, err := p.Step(PageStep{Page: 1, Total: 150, RawRows: 100, Added: 100}); err != nil || dec != PageContinue {
+			t.Fatalf("page 1: dec=%v err=%v", dec, err)
+		}
+		if _, err := p.Step(PageStep{Page: 2, Total: 201, RawRows: 100, Added: 100}); !errors.Is(err, ErrTooManyPostings) {
+			t.Fatalf("page 2: err = %v, want ErrTooManyPostings", err)
+		}
+	})
+}
+
+func TestApproxPagerNextOffsetAndEmptyFirstPage(t *testing.T) {
+	t.Run("stops at NextOffset within shortfall", func(t *testing.T) {
+		p := ApproxPager{Limit: 500}
+		if dec, err := p.Step(PageStep{Page: 1, Total: 150, RawRows: 100, Added: 100, NextOffset: 100}); err != nil || dec != PageContinue {
+			t.Fatalf("page 1: dec=%v err=%v", dec, err)
+		}
+		if dec, err := p.Step(PageStep{Page: 2, Total: 150, RawRows: 50, Added: 49, NextOffset: 150}); err != nil || dec != PageDone || p.Tolerated() != 1 {
+			t.Fatalf("page 2: dec=%v err=%v tol=%d", dec, err, p.Tolerated())
+		}
+	})
+
+	t.Run("fails at NextOffset beyond shortfall", func(t *testing.T) {
+		p := ApproxPager{Limit: 500}
+		_, _ = p.Step(PageStep{Page: 1, Total: 150, RawRows: 100, Added: 100, NextOffset: 100})
+		if _, err := p.Step(PageStep{Page: 2, Total: 150, RawRows: 50, Added: 20, NextOffset: 150}); !errors.Is(err, ErrPageIncomplete) {
+			t.Fatalf("page 2: err = %v, want ErrPageIncomplete", err)
+		}
+	})
+
+	t.Run("continues when mid-walk growth exceeds NextOffset", func(t *testing.T) {
+		p := ApproxPager{Limit: 500}
+		if dec, err := p.Step(PageStep{Page: 1, Total: 150, RawRows: 100, Added: 100, NextOffset: 100}); err != nil || dec != PageContinue {
+			t.Fatalf("page 1: dec=%v err=%v", dec, err)
+		}
+		if dec, err := p.Step(PageStep{Page: 2, Total: 200, RawRows: 50, Added: 50, NextOffset: 150}); err != nil || dec != PageContinue {
+			t.Fatalf("page 2: dec=%v err=%v", dec, err)
+		}
+		if dec, err := p.Step(PageStep{Page: 3, Total: 200, RawRows: 50, Added: 50, NextOffset: 200}); err != nil || dec != PageDone || p.Tolerated() != 0 {
+			t.Fatalf("page 3: dec=%v err=%v tol=%d", dec, err, p.Tolerated())
+		}
+	})
+
+	t.Run("empty first page with count 1 fails", func(t *testing.T) {
+		p := ApproxPager{Limit: 500}
+		if _, err := p.Step(PageStep{Page: 1, Total: 1, RawRows: 0, Added: 0, NextOffset: 200}); !errors.Is(err, ErrPageIncomplete) {
+			t.Fatalf("page 1 empty with total 1: err = %v, want ErrPageIncomplete", err)
+		}
+	})
+}

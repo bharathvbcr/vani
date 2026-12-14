@@ -253,3 +253,60 @@ func TestClearanceFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestMidWalkGrowthDriftAndCap(t *testing.T) {
+	all := w3cJobs(t, 220)
+
+	t.Run("higher later hits extends walk", func(t *testing.T) {
+		s, d := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			off := 0
+			fmt.Sscan(u.Query().Get("offset"), &off)
+			switch off {
+			case 0:
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, all[:100]))}, true
+			case 100:
+				return srctest.Reply{Status: 200, Body: []byte(reply(220, all[100:200]))}, true
+			default:
+				return srctest.Reply{Status: 200, Body: []byte(reply(220, all[200:]))}, true
+			}
+		})
+		got, err := s.List(context.Background(), board("a"))
+		if err != nil || len(got) != 220 || len(d.Requests()) != 3 {
+			t.Fatalf("got %d postings in %d requests, err %v; want 220 in 3", len(got), len(d.Requests()), err)
+		}
+	})
+
+	t.Run("lower later hits keeps page 1 floor", func(t *testing.T) {
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			off := 0
+			fmt.Sscan(u.Query().Get("offset"), &off)
+			if off == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(100, []map[string]any{}))}, true
+		})
+		if _, err := s.List(context.Background(), board("a")); !errors.Is(err, ErrShape) {
+			t.Fatalf("err = %v, want ErrShape", err)
+		}
+	})
+
+	t.Run("mid-walk hits over cap fails with ErrTooManyPostings", func(t *testing.T) {
+		s, d := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			off := 0
+			fmt.Sscan(u.Query().Get("offset"), &off)
+			if off == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(MaxPostings+1, all[100:200]))}, true
+		})
+		if _, err := s.List(context.Background(), board("a")); !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("err = %v, want ErrTooManyPostings", err)
+		}
+		if len(d.Requests()) != 2 {
+			t.Fatalf("%d requests, want 2", len(d.Requests()))
+		}
+	})
+}

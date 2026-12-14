@@ -126,11 +126,6 @@ var errDetailGone = errors.New("detail is gone (HTTP 404)")
 // the reconciler age healthy postings as absent.
 var errIncomplete = errors.New("smartrecruiters: listing is incomplete")
 
-// shortfall is how many rows of a counted query may be missing before the
-// listing is refused: a hundredth, at least one. A posting closing mid-walk
-// shifts later rows up a page, so one is skipped; more is the listing failing.
-func shortfall(count int) int { return max(1, count/100) }
-
 // Stats counts what one List did. Every listed row is counted once, in Reused,
 // Fetched, Refreshed, Prefiltered, Deferred or Gone.
 type Stats struct {
@@ -393,19 +388,18 @@ func listURL(company, country string, offset int) string {
 	return company + "?" + q.Encode()
 }
 
-// list reads every page of one query (country "" is the whole board) and
-// returns its rows, each id once, and the requests it sent. totalFound is read
-// from the first page only. The listing is complete when the rows read reach
-// it; an empty page ends it early. A page that adds no new id (a wrap back to
-// the first page, or a stuck offset), a total over the cap, and a listing that
-// ends short of its count each fail the query rather than truncate it. The
-// next offset is the rows read, not the page size, so a server that clamps a
-// page below the limit asked for is still walked to its end.
+// list reads every page of one query (country "" is the whole board) using
+// srcutil.ApproxPager and returns its rows, each id once, the requests it sent,
+// and any tolerated shortfall (Stats.Short). The highest totalFound observed is
+// kept as a monotonic floor so mid-walk growth extends the walk and lower later
+// totals cannot truncate it. The next offset is the raw rows read, not the page
+// size, so a server that clamps a page below the limit asked for is still
+// walked to its end.
 func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country string) (rows []listedRow, requests, short int, err error) {
 	have := map[string]bool{}
-	count, read := -1, 0
-	ended := false
-	for pg := 0; pg < maxPages && !ended; pg++ {
+	pager := srcutil.ApproxPager{Limit: MaxPostings}
+	offset := 0
+	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, requests, 0, err
 		}
@@ -414,27 +408,14 @@ func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country
 		}
 		requests++
 		var lr listResponse
-		if err := srcutil.GetJSONLimit(ctx, s.d, listURL(company, country, read), listMaxBody, &lr); err != nil {
+		if err := srcutil.GetJSONLimit(ctx, s.d, listURL(company, country, offset), listMaxBody, &lr); err != nil {
 			return nil, requests, 0, err
 		}
 		if lr.TotalFound == nil || *lr.TotalFound < 0 {
 			return nil, requests, 0, fmt.Errorf("%w: no totalFound", ErrShape)
 		}
 		if lr.Content == nil {
-			return nil, requests, 0, fmt.Errorf("%w: no content array at offset %d", ErrShape, read)
-		}
-		if pg == 0 {
-			if count = *lr.TotalFound; count > MaxPostings {
-				return nil, requests, 0, fmt.Errorf("%w: %d postings, over the %d limit; narrow the board with the country filter",
-					srcutil.ErrTooManyPostings, count, MaxPostings)
-			}
-		}
-		if len(lr.Content) == 0 {
-			if pg == 0 && count > 0 {
-				return nil, requests, 0, fmt.Errorf("%w: the first page is empty though the board counts %d postings", errIncomplete, count)
-			}
-			ended = true
-			break
+			return nil, requests, 0, fmt.Errorf("%w: no content array at offset %d", ErrShape, offset)
 		}
 		added := 0
 		for _, r := range lr.Content {
@@ -451,27 +432,31 @@ func (s *source) list(ctx context.Context, pace *srcutil.Pacer, company, country
 				added++
 			}
 		}
-		if added == 0 {
-			return nil, requests, 0, fmt.Errorf("%w: the board served a page with nothing new at offset %d, after %d postings (a wrap to the first page or a stuck offset)", errIncomplete, read, len(rows))
-		}
-		if pg == 0 {
-			// A page cannot list more postings than the board counts.
-			if err := srcutil.TotalCoversRows(count, len(rows)); err != nil {
+		offset += len(lr.Content)
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:       page,
+			Total:      *lr.TotalFound,
+			RawRows:    len(lr.Content),
+			Added:      added,
+			NextOffset: offset,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, srcutil.ErrTooManyPostings):
+				return nil, requests, 0, fmt.Errorf("%w; narrow the board with the country filter", err)
+			case errors.Is(err, srcutil.ErrTotalBelowRows):
 				return nil, requests, 0, fmt.Errorf("%w: %w", ErrShape, err)
+			case errors.Is(err, srcutil.ErrPageStalled):
+				return nil, requests, 0, fmt.Errorf("%w: the board served a page with nothing new at offset %d: %w", errIncomplete, offset-len(lr.Content), err)
+			default:
+				return nil, requests, 0, fmt.Errorf("%w: %w", errIncomplete, err)
 			}
 		}
-		read += len(lr.Content)
-		ended = read >= count
+		if dec == srcutil.PageDone {
+			return rows, requests, pager.Tolerated(), nil
+		}
 	}
-	if !ended {
-		return nil, requests, 0, fmt.Errorf("%w: the listing did not end within %d pages", errIncomplete, maxPages)
-	}
-	if len(rows) < count-shortfall(count) {
-		return nil, requests, 0, fmt.Errorf("%w: the board counts %d postings and listed %d", errIncomplete, count, len(rows))
-	}
-	// Within the allowance the query is kept; the rows it counted and did
-	// not list are returned (Stats.Short), never below zero.
-	return rows, requests, max(0, count-len(rows)), nil
+	return nil, requests, 0, fmt.Errorf("%w: the listing did not end within %d pages", errIncomplete, maxPages)
 }
 
 // line is untrusted board text as one display line: srcutil.Title, then any
