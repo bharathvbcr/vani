@@ -485,3 +485,51 @@ func TestNewerSighting(t *testing.T) {
 		}
 	}
 }
+
+
+// The ledger owns the ClockRepair marker: a caller that sets it on an event it
+// appends must not force an older sighting over a stored LastSeenAt that is not
+// ahead of the clock (newerSighting honours the marker unconditionally), and
+// the marker the caller set must not reach events.jsonl, live or batched.
+func TestAppendIgnoresCallerClockRepair(t *testing.T) {
+	const key = "pg:ext-scrape:caller-marker"
+	ctx := context.Background()
+	dir := t.TempDir()
+	clock := &testClock{t: t0}
+	f := openAt(t, dir, clock)
+	p := posting.Posting{Key: key, Title: "Staff Engineer"}
+	first := ev(key, posting.Live, t0)
+	first.SeenAt, first.Posting = t0, &p
+	if err := f.Append(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	clock.set(t0.Add(time.Hour))
+	old := ev(key, posting.Live, t0.Add(time.Hour))
+	old.SeenAt, old.ClockRepair = t0.Add(-48*time.Hour), true
+	if err := f.Append(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	batched := old
+	batched.At = t0.Add(time.Hour + time.Minute)
+	if err := f.AppendBatch(ctx, []Event{batched}); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastSeen(t, f, key); !got.Equal(t0) {
+		t.Fatalf("live: LastSeenAt = %v, want %v (a caller-set marker rolled it back)", got, t0)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "clock_repair") {
+		t.Fatalf("events.jsonl carries a caller-set clock_repair marker:\n%s", raw)
+	}
+	g := openAt(t, dir, clock)
+	defer g.Close()
+	if got := lastSeen(t, g, key); !got.Equal(t0) {
+		t.Fatalf("replay: LastSeenAt = %v, want %v", got, t0)
+	}
+}

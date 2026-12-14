@@ -31,6 +31,8 @@ type Event struct {
 	// FirstSeen or LastSeenAt that sat more than MaxSeenAhead past the writer's
 	// clock. Persisting it lets replay (File.Open, ReadSnapshot, Reader) fold
 	// the same timestamps even after real time passes the fast-clock stamp.
+	// Only the ledger sets it: Append and AppendBatch clear a caller's value
+	// before deciding, since a repair marker makes any sighting win.
 	ClockRepair bool `json:"clock_repair,omitempty"`
 }
 

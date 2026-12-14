@@ -595,6 +595,7 @@ func (f *File) appendOne(ctx context.Context, e Event, deferSync bool) error {
 	if err := validate(e); err != nil {
 		return err
 	}
+	e.ClockRepair = false // the ledger alone decides it, under f.mu, below
 	line, err := json.Marshal(e)
 	if err != nil {
 		return fmt.Errorf("ledger: marshal: %w", err)
@@ -756,6 +757,7 @@ func (f *File) appendMany(ctx context.Context, evs []Event, deferSync bool) erro
 		if err := validate(e); err != nil {
 			return err
 		}
+		e.ClockRepair = false // the ledger alone decides it, under f.mu, below
 		line, err := json.Marshal(e)
 		if err != nil {
 			return fmt.Errorf("ledger: marshal: %w", err)
