@@ -16,6 +16,7 @@ APP="$ROOT/macos/build/Vani Apply.app"
 mkdir -p "$APP/Contents/Helpers"
 printf '#!/bin/sh\necho "vani %s"\n' "$VANI_VERSION" > "$APP/Contents/Helpers/vani"
 chmod +x "$APP/Contents/Helpers/vani"
+"$ROOT/scripts/compliance.sh" stage macos_app "$APP"
 if [ -n "${FAKE_INFO_RAW+x}" ]; then printf "$FAKE_INFO_RAW" > "$VANI_BUILD_INFO_OUT"; fi
 case "${FAKE_MUTATE:-}" in
   untracked) echo 'package x' > "$ROOT/injected.go" ;;

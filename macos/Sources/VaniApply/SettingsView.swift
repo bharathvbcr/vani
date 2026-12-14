@@ -19,6 +19,7 @@ struct SettingsView: View {
     @State private var savedNotes: MotivationNotes?
     @State private var notesProblem: String?
     @State private var notesBusy = false
+    @State private var showingLegalNotices = false
     @Environment(ExclusionsEditor.self) private var exclusions
     @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
 
@@ -227,8 +228,20 @@ struct SettingsView: View {
                 Text("Import replaces every answer with the file's, after the same checks capture applies (secret-looking answers are dropped). The bank is a private file in Vani Apply's App Group folder on this Mac; nothing is sent anywhere.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            Section("Legal & Notices") {
+                HStack {
+                    Text("Review Vani's packaged noncommercial license terms and required notices.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("View License & Notices") { showingLegalNotices = true }
+                }
+            }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showingLegalNotices) {
+            LegalNoticesView()
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
             switch result {
             case let .success(url):

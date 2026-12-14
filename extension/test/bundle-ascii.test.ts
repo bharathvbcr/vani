@@ -29,11 +29,12 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // pinned resume preview). Measured together (dist-chrome and dist-safari identical): content.js 529,004 B
   // (516.6 KB), popup.js 180,013 B (175.8 KB), background.js 146,583 B (143.1 KB), total 855,600 B (835.6 KB).
   // Each ceiling below is the measurement plus ~10 KB, rounded up to a whole KB.
+  // The compliance attribution helper and Legal & Notices modal add ~2 KB across content.js and popup.js.
   "content.js": 527 * KB,
   "popup.js": 186 * KB,
   "background.js": 154 * KB,
 };
-const TOTAL_BUDGET_BYTES = 846 * KB;
+const TOTAL_BUDGET_BYTES = 850 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "license_url": "https://polyformproject.org/licenses/noncommercial/1.0.0",
+  "notice_files": [
+    {
+      "source": "LICENSE",
+      "required_notice_prefix": "Required Notice:",
+      "required_notice_line": 1
+    },
+    {
+      "source": "NOTICE",
+      "required_notice_prefix": "Required Notice:",
+      "required_notice_line": 1
+    }
+  ],
+  "targets": {
+    "macos_app": {
+      "description": "Vani Apply.app bundle, Safari appex, and embedded Chrome extension",
+      "paths": [
+        "Contents/Resources",
+        "Contents/PlugIns/Vani Apply Extension.appex/Contents/Resources",
+        "Contents/Resources/chrome-extension"
+      ]
+    },
+    "cli_stage": {
+      "description": "Standalone vani CLI archive staging directory",
+      "paths": [
+        "."
+      ]
+    },
+    "extension_chrome": {
+      "description": "Unpacked Chrome extension output directory",
+      "paths": [
+        "."
+      ]
+    },
+    "extension_safari": {
+      "description": "Safari web extension output directory",
+      "paths": [
+        "."
+      ]
+    }
+  },
+  "release_notes": {
+    "require_all_notice_lines": true
+  }
+}

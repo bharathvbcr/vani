@@ -5,6 +5,7 @@
 // internal/jobview/testdata/rows.golden.json (test/jobrow.test.ts).
 
 import type { RelevanceResult } from "./relevance";
+import { sourceNoteOf } from "./attribution";
 import { parseFindFormNote } from "./formnote";
 import { type RepeatApply, parseFindRepeatApply } from "./repeatapplywire";
 
@@ -102,10 +103,12 @@ export type FindRow = { row: JobRow | null; repeatApply?: RepeatApply; formNote?
 export function applyVaniRow(rel: RelevanceResult, row: JobRow): RelevanceResult {
   const fit = row.fit && row.fit in FIT_LABELS ? row.fit : rel.fit;
   const label = row.fit_label || row.status_label;
+  const note = sourceNoteOf({ vani: row });
   return {
     ...rel,
     source: "vani",
     vani: row,
+    ...(note ? { sourceNote: note } : { sourceNote: undefined }),
     score: Math.max(0, Math.min(100, Math.round(row.relevance))),
     fit: fit as RelevanceResult["fit"],
     fitLabel: `${label} (priority ${Math.round(row.priority)})${row.source ? ` · via ${row.source}` : ""}`,

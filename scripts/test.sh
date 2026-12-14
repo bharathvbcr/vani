@@ -47,7 +47,7 @@ skip_capable_classes() {
   done | grep -Ev "^($WINDOW_TESTS)\$" | sort -u | paste -sd'|' -
 }
 
-SUITES="go,swift,bun,types,specs"
+SUITES="go,swift,bun,types,specs,compliance"
 BG=0
 STRICT=0
 RACE=0
@@ -71,18 +71,18 @@ while [ $# -gt 0 ]; do
     --ui) UI=1 ;;
     --keep) shift; [ $# -gt 0 ] || die "--keep needs a number"; KEEP="$1" ;;
     --run-dir) shift; RUN_DIR="$1" ;;   # internal: the detached child of --bg
-    *) die "unknown argument $1 (usage: scripts/test.sh [status] [--suite go,swift,bun,types,specs] [--bg] [--ui] [--strict] [--fresh] [--race] [--keep N])" ;;
+    *) die "unknown argument $1 (usage: scripts/test.sh [status] [--suite go,swift,bun,types,specs,compliance] [--bg] [--ui] [--strict] [--fresh] [--race] [--keep N])" ;;
   esac
   shift
 done
 case "$KEEP" in ''|*[!0-9]*) die "--keep needs a number" ;; esac
 for s in ${SUITES//,/ }; do
-  case "$s" in go|swift|bun|types|specs) ;; *) die "unknown suite '$s' (go, swift, bun, types, specs)" ;; esac
+  case "$s" in go|swift|bun|types|specs|compliance) ;; *) die "unknown suite '$s' (go, swift, bun, types, specs, compliance)" ;; esac
 done
 
 summary() { # print <run>/<suite>.result lines in a fixed order
   local d="$1" s
-  for s in go swift bun types specs; do
+  for s in go swift bun types specs compliance; do
     [ -f "$d/$s.result" ] && printf '%-6s %s\n' "$s" "$(cat "$d/$s.result")"
   done
 }
@@ -143,6 +143,15 @@ run_specs() {
     finish specs pass 0 "$t0"
   else
     finish specs "FAIL (see specs.log; needs the devcouncil binary on PATH)" 1 "$t0"
+  fi
+}
+
+run_compliance() {
+  local t0 log="$RUN_DIR/compliance.log"; t0=$(now)
+  if (bun run "$ROOT/extension/build.ts" && bash "$ROOT/scripts/compliance.sh" verify-extension) > "$log" 2>&1; then
+    finish compliance pass 0 "$t0"
+  else
+    finish compliance "FAIL (see compliance.log)" 1 "$t0"
   fi
 }
 

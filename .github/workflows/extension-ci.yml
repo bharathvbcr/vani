@@ -9,10 +9,18 @@ on:
     branches: [main]
     paths:
       - "extension/**"
+      - "docs/compliance-manifest.json"
+      - "scripts/compliance.sh"
+      - "LICENSE"
+      - "NOTICE"
       - ".github/workflows/extension-ci.yml"
   pull_request:
     paths:
       - "extension/**"
+      - "docs/compliance-manifest.json"
+      - "scripts/compliance.sh"
+      - "LICENSE"
+      - "NOTICE"
       - ".github/workflows/extension-ci.yml"
   workflow_dispatch:
 
@@ -62,6 +70,11 @@ jobs:
       - name: Extension Bun unit and fixture guardrail tests
         working-directory: extension
         run: bun test --parallel
+
+      - name: Extension compliance packaging verification
+        run: |
+          bun run extension/build.ts
+          bash scripts/compliance.sh verify-extension
 
       - name: Headless Chromium browser fixture gate (all 6 ATS portals)
         run: |

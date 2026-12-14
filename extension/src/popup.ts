@@ -16,6 +16,8 @@ import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
 import { scoreWord } from "./jobrow";
+import { deduplicatedSourceNotes, renderSourceAttributionElement, renderSourceAttributionFooter, sourceNoteOf } from "./attribution";
+import { loadBundledLegalDocs } from "./legaldocs";
 import type { PortalInfo } from "./portal";
 import type { FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
@@ -1625,6 +1627,18 @@ function renderRelevance(rel?: RelevanceResult): void {
       dbEl.style.display = "none";
     }
   }
+
+  const sourceNoteEl = $("#rel-source-note");
+  if (sourceNoteEl) {
+    const note = sourceNoteOf(rel);
+    if (note) {
+      sourceNoteEl.textContent = note;
+      sourceNoteEl.hidden = false;
+    } else {
+      sourceNoteEl.textContent = "";
+      sourceNoteEl.hidden = true;
+    }
+  }
 }
 
 let submitReady = false;
@@ -1772,6 +1786,10 @@ function jobCard(j: ScrapedJob): HTMLElement {
   fit.title = j.relevance.fitLabel;
 
   const parts: HTMLElement[] = [top, meta, fit];
+  const cardSourceNote = sourceNoteOf(j.relevance);
+  if (cardSourceNote) {
+    parts.push(renderSourceAttributionElement(document, cardSourceNote, "job-source-note"));
+  }
   const snippet = j.snippet.trim();
   if (snippet) {
     const sn = document.createElement("p");
@@ -1883,6 +1901,11 @@ function renderScraper(): void {
 
   // The empty states live outside the list. Clearing the list must not remove them.
   list.replaceChildren();
+  const attrFooterHost = $("#scraper-attribution-footer");
+  if (attrFooterHost) {
+    attrFooterHost.replaceChildren();
+    attrFooterHost.hidden = true;
+  }
   const none = scrapedJobs.length === 0;
   const nomatch = !none && filtered.length === 0;
   const empty = $("#scraper-empty");
@@ -1892,6 +1915,14 @@ function renderScraper(): void {
   if (none || nomatch) return;
 
   for (const j of filtered) list.append(jobCard(j));
+  if (attrFooterHost) {
+    const notes = deduplicatedSourceNotes(filtered.map(j => j.relevance));
+    const footer = renderSourceAttributionFooter(document, notes);
+    if (footer) {
+      attrFooterHost.append(footer);
+      attrFooterHost.hidden = false;
+    }
+  }
 }
 
 /** Fills the empty job-site search boxes from the saved profile; what the user typed is kept. */
@@ -2549,6 +2580,70 @@ $("#import-btn").onclick = () => {
   void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
 
+function initLegalNotices(): void {
+  const dialog = document.querySelector<HTMLDialogElement>("#modal-legal");
+  const openBtn = document.querySelector<HTMLButtonElement>("#open-legal-notices");
+  if (!dialog || !openBtn) return;
+
+  const closeBtn = document.querySelector<HTMLButtonElement>("#modal-legal-close");
+  const doneBtn = document.querySelector<HTMLButtonElement>("#modal-legal-done");
+  const noticeTab = document.querySelector<HTMLButtonElement>("#legal-tab-notice");
+  const licenseTab = document.querySelector<HTMLButtonElement>("#legal-tab-license");
+  const noticePre = document.querySelector<HTMLElement>("#legal-notice-text");
+  const licensePre = document.querySelector<HTMLElement>("#legal-license-text");
+  const statusEl = document.querySelector<HTMLElement>("#legal-status");
+
+  const legalModal = createModalController(dialog, {
+    fallbackFocus: () => openBtn,
+  });
+
+  const selectDoc = (which: "notice" | "license"): void => {
+    const isNotice = which === "notice";
+    if (noticeTab) {
+      noticeTab.classList.toggle("active", isNotice);
+      noticeTab.setAttribute("aria-selected", isNotice ? "true" : "false");
+    }
+    if (licenseTab) {
+      licenseTab.classList.toggle("active", !isNotice);
+      licenseTab.setAttribute("aria-selected", !isNotice ? "true" : "false");
+    }
+    if (noticePre) noticePre.hidden = !isNotice;
+    if (licensePre) licensePre.hidden = isNotice;
+  };
+
+  if (noticeTab) noticeTab.onclick = () => selectDoc("notice");
+  if (licenseTab) licenseTab.onclick = () => selectDoc("license");
+  if (closeBtn) closeBtn.onclick = () => legalModal.close();
+  if (doneBtn) doneBtn.onclick = () => legalModal.close();
+
+  let loaded = false;
+  openBtn.onclick = async () => {
+    selectDoc("notice");
+    legalModal.open({ initialFocus: closeBtn ?? doneBtn ?? undefined });
+    if (loaded) return;
+    if (statusEl) {
+      statusEl.textContent = "Loading packaged LICENSE and NOTICE…";
+      statusEl.hidden = false;
+    }
+    const res = await loadBundledLegalDocs();
+    if (!res.ok) {
+      if (statusEl) {
+        statusEl.textContent = `Could not load legal notices: ${res.error}`;
+        statusEl.hidden = false;
+      }
+      return;
+    }
+    loaded = true;
+    if (statusEl) {
+      statusEl.textContent = "";
+      statusEl.hidden = true;
+    }
+    if (noticePre) noticePre.textContent = res.docs.notice;
+    if (licensePre) licensePre.textContent = res.docs.license;
+  };
+}
+
+initLegalNotices();
 buildBasics();
 syncBankControls();
 void init();

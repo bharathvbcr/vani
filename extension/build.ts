@@ -71,8 +71,20 @@ async function readJson<T>(rel: string): Promise<T> {
   return (await Bun.file(join(root, rel)).json()) as T;
 }
 
-/** Bundle the scripts, copy static/ (minus the key file) and write this target's manifest. */
-async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
+/** Stage and verify manifest-driven notice files (LICENSE, NOTICE) into an extension output directory. */
+function stageComplianceNotices(target: "extension_chrome" | "extension_safari", outdir: string): void {
+  const complianceScript = join(root, "..", "scripts", "compliance.sh");
+  const proc = Bun.spawnSync(["bash", complianceScript, "stage", target, outdir], {
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (proc.exitCode !== 0) {
+    throw new Error(`compliance staging failed for ${target} (${outdir}) with exit code ${proc.exitCode}`);
+  }
+}
+
+/** Bundle the scripts, copy static/ (minus the key file), write this target's manifest, and stage notice files. */
+async function buildTarget(outdir: string, manifest: Manifest, target: "extension_chrome" | "extension_safari"): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
   await bundle(["src/content.ts", "src/content-boot.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified);
@@ -85,6 +97,7 @@ async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
   }
   await rm(join(outdir, "chrome-key.json"), { force: true });
   await Bun.write(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  stageComplianceNotices(target, outdir);
 }
 
 const base = await readJson<Manifest>("static/manifest.json");
@@ -93,8 +106,8 @@ if (typeof key !== "string" || key.length < 100) throw new Error("static/chrome-
 const permissions = [...base.permissions, "nativeMessaging"];
 
 await rm(join(root, "dist"), { recursive: true, force: true }); // retired output directory
-await buildTarget(distChrome, { ...base, permissions, key, background: { service_worker: "background.js" } });
-await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"] } });
+await buildTarget(distChrome, { ...base, permissions, key, background: { service_worker: "background.js" } }, "extension_chrome");
+await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"] } }, "extension_safari");
 
 await rm(distTest, { recursive: true, force: true });
 await bundle([

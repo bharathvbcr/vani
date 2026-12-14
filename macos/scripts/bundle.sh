@@ -92,6 +92,9 @@ cp "$BIN/VaniApplyExtension" "$APPEX/Contents/MacOS/VaniApplyExtension"
 cp -R "$VANI/extension/dist-safari/." "$APPEX/Contents/Resources/"
 # The unpacked Chrome extension, for "Load unpacked" (Browsers > Show Extension Folder).
 cp -R "$VANI/extension/dist-chrome" "$APP/Contents/Resources/chrome-extension"
+# Stage and verify LICENSE and NOTICE across the app, Safari appex, and embedded Chrome extension
+# before codesigning so the signature seals the notice files cleanly.
+"$VANI/scripts/compliance.sh" stage macos_app "$APP"
 
 sign() { codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$@"; }
 sign --entitlements "$MACOS/Support/Extension.entitlements" "$APPEX"

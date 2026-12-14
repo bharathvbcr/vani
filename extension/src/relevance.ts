@@ -29,6 +29,8 @@ export interface RelevanceResult {
   source: "estimate" | "vani";
   /** Vani's row when source is "vani". */
   vani?: JobRow;
+  /** Visible board attribution note carried from Vani's JobRow.source_note, when present. */
+  sourceNote?: string;
   score: number; // 0..100
   fit: RoleFit;
   fitLabel: string;

@@ -631,6 +631,69 @@
     border-radius: var(--radius-sm);
     border: 1px solid var(--danger-border);
   }
+  .source-note {
+    margin: 6px 0 0;
+    padding: 5px 8px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .job-source-note {
+    margin: 4px 0 0;
+    font-size: 10.5px;
+    line-height: 1.35;
+    color: var(--muted);
+  }
+  .source-attribution-footer {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .source-attribution-line {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+  .legal-modal-card {
+    max-width: 440px;
+    width: 94%;
+    max-height: 82vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .legal-tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .legal-tab-btn.active {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  .legal-doc-pre {
+    margin: 0;
+    padding: 10px;
+    max-height: 300px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
 
   /* Missed Fields Card */
   #missed-card {
@@ -1392,6 +1455,7 @@
       </div>
       <div id="rel-skills-row" class="row" style="margin:4px 0 6px;gap:5px;"></div>
       <div id="rel-dealbreaker" style="display:none;"></div>
+      <p id="rel-source-note" class="source-note" role="note" hidden></p>
     </div>
     <div id="job-actions" class="job-actions" hidden>
       <button id="job-track" class="sm" title="Add this posting to the jobs Vani tracks">
@@ -1605,6 +1669,7 @@
     </div>
 
     <div id="scraper-list" class="scraper-list"></div>
+    <div id="scraper-attribution-footer" hidden></div>
     <div id="scraper-empty" class="empty-state">
       <div class="empty-hero-icon"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></div>
       <div class="empty-title">No listings yet</div>
@@ -1768,6 +1833,14 @@
       </div>
     </div>
 
+    <div class="section-card">
+      <h2 class="section-card-title">Legal &amp; Notices</h2>
+      <div class="setting-desc" style="margin-bottom: 8px;">Review Vani's packaged noncommercial license terms and required notices.</div>
+      <div class="row" style="margin: 0;">
+        <button type="button" id="open-legal-notices">View License &amp; Notices</button>
+      </div>
+    </div>
+
     <div class="muted" style="text-align: center; margin-top: 14px;">
       Passwords, Social Security, and card numbers are never saved or sent to any model.
     </div>
@@ -1842,6 +1915,26 @@
       <div class="modal-actions">
         <button type="button" id="modal-confirm-cancel">Cancel</button>
         <button type="button" id="modal-confirm-ok" class="danger">Confirm</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Interactive Modal: Legal & Notices -->
+  <dialog id="modal-legal" class="modal-overlay" aria-modal="true" aria-labelledby="modal-legal-title">
+    <div class="modal-card legal-modal-card">
+      <div class="modal-title">
+        <span id="modal-legal-title">Legal &amp; Notices</span>
+        <button type="button" id="modal-legal-close" class="sm" aria-label="Close Legal &amp; Notices dialog" style="border:none; background:transparent;">✕</button>
+      </div>
+      <div class="legal-tabs" role="tablist" aria-label="Legal documents">
+        <button type="button" id="legal-tab-notice" class="sm legal-tab-btn active" role="tab" aria-selected="true" aria-controls="legal-notice-text">NOTICE</button>
+        <button type="button" id="legal-tab-license" class="sm legal-tab-btn" role="tab" aria-selected="false" aria-controls="legal-license-text">LICENSE</button>
+      </div>
+      <div id="legal-status" class="muted" role="status" aria-live="polite" hidden></div>
+      <pre id="legal-notice-text" class="legal-doc-pre" role="tabpanel" aria-labelledby="legal-tab-notice"></pre>
+      <pre id="legal-license-text" class="legal-doc-pre" role="tabpanel" aria-labelledby="legal-tab-license" hidden></pre>
+      <div class="modal-actions">
+        <button type="button" id="modal-legal-done" class="primary">Close</button>
       </div>
     </div>
   </dialog>
