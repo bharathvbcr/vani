@@ -338,11 +338,12 @@ func looseTitleWords(s string) []string {
 	s = bracketed.ReplaceAllString(s, " ")
 	s = modeTail.ReplaceAllString(s+" ", " ")
 	s = reqID.ReplaceAllString(s, " ")
-	return textsim.Words(s, maxLooseTitleBytes)
+	return strings.Fields(posting.NormTitle(s))
 }
 
 // roleTitle is a title reduced only by what never changes the job: case,
-// punctuation, a work-mode tag ("(Remote)", " - Hybrid"), requisition
+// punctuation (except language punctuation preserved by posting.NormTitle:
+// "c++", "c#", ".net"), a work-mode tag ("(Remote)", " - Hybrid"), requisition
 // numbers, and exact-synonym abbreviations ("sr" -> "senior", "jr" -> "junior",
 // "mgr" -> "manager", "eng" -> "engineer", "swe" -> "software engineer").
 // Seniority words and other bracketed qualifiers stay, so two titles are equal
@@ -352,7 +353,7 @@ func roleTitle(s string) string {
 	s = modeBracket.ReplaceAllString(s, " ")
 	s = modeTail.ReplaceAllString(s+" ", " ")
 	s = reqID.ReplaceAllString(s, " ")
-	ws := textsim.Words(s, maxLooseTitleBytes)
+	ws := strings.Fields(posting.NormTitle(s))
 	out := make([]string, 0, len(ws))
 	for _, w := range ws {
 		switch w {
@@ -461,7 +462,7 @@ type dupRec struct {
 	cutOK       bool // markCutTitles: a cut title the cut-title rule may read as one
 	plOnce      sync.Once
 	pl          *placeParse // place: the location parsed once, for boardPlaceFit
-	tier        int8        // tierEmployer or tierJobBoard (tierOf)
+	tier        int8        // tierEmployer or tierJobBoard (tierOfPosting)
 	subj        subjKind    // what the stage may do to it (subjectOf)
 	srcDesc     string      // sourceDesc: SourceText cached without shingling
 	srcDescDone bool
@@ -540,6 +541,7 @@ type dupMatch struct {
 	contain     float64 // the containment, when widen has widenText
 	excerpt     bool    // matched via below-ratio non-opening excerpt containment
 	exactRescue bool    // candidate rescued by exact roleTitle lookup or exact-role/place cap priority
+	ambiguous   bool    // agency candidate matched only cross-employer (ambiguous) shingles
 }
 
 func better(a dupMatch, have dupMatch, haveOK bool) bool {
@@ -1463,16 +1465,22 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						m.widen |= widenPlace
 					}
 				}
+				// An unrelated company's posting folds only where both sides name
+				// a place: a place that cannot be checked is no evidence, at any
+				// window score (#396).
+				if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
+					continue
+				}
 				if m.score < NearDupDuplicate {
-					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
-						continue
-					}
-					if m.contain = agencyContainment(a, b); m.contain < NearDupDuplicate {
+					if m.contain = containment(a, b); m.contain < NearDupDuplicate {
 						continue
 					}
 					m.widen |= widenText
 				}
-				if ev.matches(b) {
+				if !agencyBodyShareOK(a, b) {
+					continue
+				}
+				if ev.matches(b, tm.ambiguous) {
 					addDup(m)
 				} else if better(m, cand, haveCand) {
 					cand, haveCand = m, true
@@ -1535,7 +1543,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	carriedOver := false
 	if haveDup && !waiting {
 		var demote bool
-		demote, carriedOver = d.policy.canDemote(a.rec.Key, a.rec.Status, d.recs[dup.j].rec.Key)
+		demote, carriedOver = d.policy.canDemote(a.rec, d.recs[dup.j].rec.Key)
 		protected = !demote
 	}
 	want := map[string]string{}

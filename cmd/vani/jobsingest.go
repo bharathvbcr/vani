@@ -180,7 +180,14 @@ func (e *env) ingest() (*ingestJSON, error) {
 	defer led.Close()
 	ctx, stop := signalContext()
 	defer stop()
-	res, err := drainInbox(ctx, led, e.stateDir, protectMarked(e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: "+f+"\n", a...) }))
+	labelDirs, err := ingestLabelDirs(e.configPath)
+	if err != nil {
+		return nil, fmt.Errorf("jobs ingest: the jobs are queued in the inbox, but the config could not be read to fold them: %w", err)
+	}
+	res, err := drainInbox(ctx, led, e.stateDir, labelDirs, protectMarked(e.stateDir, func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: "+f+"\n", a...) }))
+	if res.WorkedOnNote != "" {
+		fmt.Fprintf(e.stderr, "vani: inbox: %s\n", res.WorkedOnNote)
+	}
 	if res.Report.Bad != nil {
 		fmt.Fprintf(e.stderr, "vani: %d unreadable inbox file(s) moved to %s\n", len(res.Report.Bad), filepath.Join(e.stateDir, inbox.Dir, inbox.BadDir))
 	}
@@ -714,6 +721,9 @@ type drainResult struct {
 	// ListedDuplicate and the other records the folds marked as their twins.
 	// Its part past ListedDuplicate is not a job of Report.Jobs.
 	Duplicate int
+	// WorkedOnNote names the owner's-work stores the drain could not read
+	// (protectReconciler); empty when every check ran.
+	WorkedOnNote string
 	// Live lists the postings the folded batches name that are Live now, in
 	// fold order: the ones that still wait for triage.
 	Live []posting.Key
@@ -781,12 +791,31 @@ func inboxFoldLine(r drainResult) string {
 // inboxDrainLimit is how many spooled files one drain takes.
 const inboxDrainLimit = inbox.MaxDrainFiles
 
+// ingestLabelDirs is the extra eval label directories a drain outside the
+// daemon reads the owner's work from. No config file is the default config,
+// which names none; a config that exists but does not read is an error, so a
+// worked-on posting labelled in a configured directory is never folded
+// unprotected.
+func ingestLabelDirs(configPath string) ([]string, error) {
+	cfg, _, err := readConfig(configPath)
+	switch {
+	case err == nil:
+		return cfg.EvalLabelsDirs, nil
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	default:
+		return nil, err
+	}
+}
+
 // drainInbox folds the spooled batches into led with ReconcilePartial (no
-// absence pass). The caller owns led and must be its only writer meanwhile.
-func drainInbox(ctx context.Context, led ledger.Ledger, stateDir string, protect func(posting.Key) bool) (drainResult, error) {
+// absence pass), with the owner's protections (protectReconciler): the marks
+// protect reads and the owner's work in stateDir and labelDirs. The caller
+// owns led and must be its only writer meanwhile.
+func drainInbox(ctx context.Context, led ledger.Ledger, stateDir string, labelDirs []string, protect func(posting.Key) bool) (drainResult, error) {
 	var res drainResult
 	rec := pipeline.NewReconciler(led)
-	rec.Protect(protect)
+	res.WorkedOnNote = protectReconciler(rec, led, stateDir, labelDirs, protect)
 	seen := map[posting.Key]bool{}
 	var keys []posting.Key
 	rep, err := inbox.Drain(ctx, filepath.Join(stateDir, inbox.Dir), inboxDrainLimit, func(b inbox.Batch) error {
