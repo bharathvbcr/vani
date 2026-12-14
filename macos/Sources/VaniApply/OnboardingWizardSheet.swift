@@ -134,7 +134,7 @@ struct OnboardingWizardSheet: View {
                         .foregroundStyle(active ? Color.accentColor : Color.primary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilitySelectable(active)
             }
         }
     }
