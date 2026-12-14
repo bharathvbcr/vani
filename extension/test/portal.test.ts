@@ -188,6 +188,12 @@ describe("portal detection & adaptation", () => {
     expect(p.id).toBe("lever");
     expect(p.name).toBe("Lever");
     expect(p.isATS).toBe(true);
+
+    // Real Lever apply pages use <form id="application-form">, which must not be misclassified as Greenhouse.
+    const realLever = makeDoc('<form id="application-form"><input type="text" name="name"></form>');
+    const pReal = detectPortal(realLever, "https://jobs.lever.co/palantir/6ed76ce8/apply");
+    expect(pReal.id).toBe("lever");
+    expect(pReal.isJobBoard).toBe(false);
   });
 
   test("detects Workday portal and extracts multi-step progress", () => {
