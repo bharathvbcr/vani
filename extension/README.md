@@ -688,6 +688,54 @@ flowchart LR
   hosts above. Only the background script and popup call the native host, never page content
   scripts.
 
+### Chrome Web Store permissions & privacy justifications
+
+The Chrome Web Store target (`bun run build.ts --store` → `dist-chrome-store/` and `dist-chrome-store.zip`)
+is an **autofill-only** bundle: it omits the static developer `key`, omits `unlimitedStorage`, and strips
+job-board scraping and multi-page crawling modules (`src/scraper.ts`, `src/crawler.ts`, `src/crawlrun.ts`,
+`src/linkedin.ts`) at build time. Every declared permission, host pattern, and frame flag in
+`dist-chrome-store/manifest.json` serves form autofill:
+
+- **Permissions (4 total; `unlimitedStorage` is omitted from the store build):**
+  - `storage`: Stores the user's saved answer bank and extension preferences in `chrome.storage.local`
+    (capped at 10 MB via `MAX_LOCAL_BANK_BYTES` when the Mac app is not connected) and tracks active
+    form frames across service-worker restarts in `chrome.storage.session`.
+  - `activeTab`: Lets the user trigger Fill, Save, or Re-scan from the popup or keyboard shortcut on a
+    company career page whose custom domain is not in the 18 default ATS host patterns, only when the
+    user explicitly invokes the extension on that tab.
+  - `scripting`: Injects `content.js` on demand when `content-boot.js` reports an owning ATS frame or
+    when the user invokes the extension on a non-listed career page via `activeTab`.
+  - `nativeMessaging`: Connects exclusively to the local `dev.vbcr.vani_apply` native host bundled with
+    the Vani Apply Mac app so answers, resumes, and cover letters stay synced on-device without a cloud
+    account. Only the background service worker and popup call the native host; page content scripts
+    never do.
+- **Host permissions (18 ATS patterns in `extension/static/manifest.json:L13-L32`):**
+  Vani Apply only requests host access for hosted Applicant Tracking System (ATS) application domains so
+  it can detect application forms, offer the in-page Fill panel, and capture edits automatically:
+  - **Greenhouse (4):** `https://boards.greenhouse.io/*`, `https://job-boards.greenhouse.io/*`,
+    `https://boards.eu.greenhouse.io/*`, `https://job-boards.eu.greenhouse.io/*` (US and EU classic
+    and next-gen Greenhouse boards).
+  - **Lever (2):** `https://jobs.lever.co/*`, `https://jobs.eu.lever.co/*` (US and EU Lever application
+    forms).
+  - **Ashby (1):** `https://jobs.ashbyhq.com/*` (Ashby hosted application forms).
+  - **Workday (2):** `https://*.myworkdayjobs.com/*`, `https://*.myworkdaysite.com/*` (company-tenant
+    and shared Workday multi-step application portals).
+  - **SmartRecruiters (1):** `https://jobs.smartrecruiters.com/*` (SmartRecruiters application pages).
+  - **Workable (1):** `https://apply.workable.com/*` (Workable application forms).
+  - **iCIMS (1):** `https://*.icims.com/*` (tenant-hosted iCIMS portals and embedded application iframes).
+  - **BambooHR (1):** `https://*.bamboohr.com/*` (company BambooHR career application pages).
+  - **Jobvite (1):** `https://jobs.jobvite.com/*` (Jobvite application forms).
+  - **SAP SuccessFactors (4):** `https://*.successfactors.com/*`, `https://*.successfactors.eu/*`,
+    `https://*.sapsf.com/*`, `https://*.sapsf.eu/*` (US and EU SAP SuccessFactors career portals and
+    embedded frames).
+- **Content script `all_frames: true` (`extension/static/manifest.json:L49-L74`):**
+  Many companies embed Greenhouse, Lever, iCIMS, or SAP SuccessFactors application forms inside
+  cross-origin `<iframe>` elements on their own careers sites. Running the tiny `content-boot.js`
+  bootstrap with `all_frames: true` allows Vani Apply to detect and fill those embedded ATS forms.
+  In `extension/src/content-boot.ts:L21-L35`, `coveredByParent(win)` checks whether the frame is a
+  same-origin child frame and `bootContent()` exits immediately without requesting `content.js`—only
+  top-level or cross-origin owning frames ask the background worker to inject the full content bundle.
+
 ## Limits
 
 - **Widgets & multi-select:** Native inputs, ARIA combobox/listbox/radio/checkbox/switch, button dropdowns (`aria-haspopup=listbox`), and `contenteditable` editors are read and filled by opening the widget, clicking the matching option, and verifying the widget shows it (unconfirmed fills report `"manual"`). Multi-select (`<select multiple>`, `aria-multiselectable`, react-select/MUI chip pickers) adds saved chips without clearing existing selections except under "overwrite typed values" on `<select multiple>`; unrecognised chip inputs stay `"manual"`.
@@ -705,6 +753,7 @@ flowchart LR
 ```bash
 bun test --cwd /Users/bharath/Code/apps/Vani/extension         # unit, store, and shared vector suites
 bun run /Users/bharath/Code/apps/Vani/extension/build.ts       # builds dist-chrome/, dist-safari/, dist-test/
+bun run /Users/bharath/Code/apps/Vani/extension/build.ts --store # builds autofill-only dist-chrome-store/ & dist-chrome-store.zip
 bun run /Users/bharath/Code/apps/Vani/extension/test/serve.ts  # local fixture harness at http://127.0.0.1:4789/test/dom.html
 bun run /Users/bharath/Code/apps/Vani/extension/test/live.ts   # headless Chrome integration suite (isolated profile)
 ```

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type Answer, type Bank, emptyBank } from "../src/types";
-import { MAX_ANSWERS, MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "../src/bank";
+import { MAX_ANSWERS, MAX_BANK_BYTES, MAX_LOCAL_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "../src/bank";
 import { ChunkIntegrityError, type LocalArea, type Transport, createStore } from "../src/store";
 import { classify } from "../src/classify";
 import { normalizeLabel } from "../src/normalize";
@@ -433,6 +433,14 @@ describe("store: browser (local) mode", () => {
     host.down = true;
     const huge = (b: Bank): Bank => ({ ...b, answers: { ...b.answers, big: answer("big", "x".repeat(MAX_BANK_BYTES), "2026-01-01") } });
     await expect(store.updateBank(huge)).rejects.toThrow(/delete some answers/);
+    expect(local.events).toEqual([]);
+  });
+
+  test("browser fallback enforces the 10 MB chrome.storage.local quota cap", async () => {
+    const { host, store, local } = setup();
+    host.down = true;
+    const overLocal = (b: Bank): Bank => ({ ...b, answers: { ...b.answers, big: answer("big", "x".repeat(MAX_LOCAL_BANK_BYTES), "2026-01-01") } });
+    await expect(store.updateBank(overLocal)).rejects.toThrow(/10000 KB limit/);
     expect(local.events).toEqual([]);
   });
 

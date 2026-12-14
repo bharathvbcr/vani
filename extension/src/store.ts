@@ -5,7 +5,7 @@
 // is an error (BankUnreachableError), never a reason to use the browser's copy.
 import { createLock, isRecord } from "./guards";
 import { type Answer, type Bank, emptyBank } from "./types";
-import { MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
+import { MAX_BANK_BYTES, MAX_LOCAL_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
 import type { FillReport, FillReportMeta } from "./fillreportwire";
@@ -183,8 +183,8 @@ function snapshot(r: Record<string, unknown>): Snapshot {
   return { rev: r.rev, bank: parseBank(JSON.stringify(r.bank)).bank };
 }
 
-function tooBig(bytes: number): Error {
-  return new Error(`answer bank is ${Math.round(bytes / 1000)} KB, over the ${MAX_BANK_BYTES / 1000} KB limit; delete some answers and try again`);
+function tooBig(bytes: number, limit = MAX_BANK_BYTES): Error {
+  return new Error(`answer bank is ${Math.round(bytes / 1000)} KB, over the ${limit / 1000} KB limit; delete some answers and try again`);
 }
 
 /** `op`, or a rejection with `what` after `ms`. The one deadline helper: native calls and session-area operations both use it. */
@@ -519,7 +519,7 @@ export function createStore(opts: StoreOptions = {}) {
 
   async function localWrite(bank: Bank): Promise<void> {
     const bytes = bankBytes(bank);
-    if (bytes > MAX_BANK_BYTES) throw tooBig(bytes);
+    if (bytes > MAX_LOCAL_BANK_BYTES) throw tooBig(bytes, MAX_LOCAL_BANK_BYTES);
     // New content, so no earlier merge covers it: the marker is cleared in the same write.
     await local.set({ [KEY]: bank, [MERGED_KEY]: "" });
     mergedHere = "";

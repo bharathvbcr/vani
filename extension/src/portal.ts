@@ -65,6 +65,7 @@ function isWorkdayBoard(host: string, path: string, qa: (sel: string) => unknown
 export function detectPortal(
   doc?: QueryableDoc | null,
   href?: string,
+  opts?: { storeBuild?: boolean },
 ): PortalInfo {
   const currentHref = href ?? (typeof location !== "undefined" ? location.href : "https://example.com");
   const currentDoc = doc !== undefined ? doc : (typeof document !== "undefined" ? document : null);
@@ -308,12 +309,29 @@ export function detectPortal(
 
   // 11. Major Job Boards
   if (host.includes("linkedin.com")) {
+    const hasEasyApply = q(".jobs-easy-apply-modal, .jobs-apply-form") !== null;
+    if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) || opts?.storeBuild) {
+      return {
+        id: "linkedin",
+        name: "LinkedIn Jobs",
+        badge: "LinkedIn",
+        icon: "🔗",
+        isATS: hasEasyApply,
+        isJobBoard: false,
+        isMultiStep: q(".jobs-easy-apply-modal") !== null,
+        tips: [
+          hasEasyApply
+            ? "LinkedIn Easy Apply form detected: click Fill to populate saved answers across review steps."
+            : "Open a LinkedIn Easy Apply dialog or apply on the company's ATS site to autofill your saved answers.",
+        ],
+      };
+    }
     return {
       id: "linkedin",
       name: "LinkedIn Jobs",
       badge: "LinkedIn",
       icon: "🔗",
-      isATS: q(".jobs-easy-apply-modal, .jobs-apply-form") !== null,
+      isATS: hasEasyApply,
       isJobBoard: true,
       isMultiStep: q(".jobs-easy-apply-modal") !== null,
       tips: [
@@ -324,12 +342,29 @@ export function detectPortal(
   }
 
   if (host.includes("indeed.com")) {
+    const hasIndeedApply = q(".ia-BasePage, [data-testid='ia-container']") !== null;
+    if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) || opts?.storeBuild) {
+      return {
+        id: "indeed",
+        name: "Indeed",
+        badge: "Indeed",
+        icon: "🔍",
+        isATS: hasIndeedApply,
+        isJobBoard: false,
+        isMultiStep: false,
+        tips: [
+          hasIndeedApply
+            ? "Indeed application form detected: click Fill to populate your saved answers."
+            : "Indeed job boards are not scraped in this build. Open an application form to autofill your saved answers.",
+        ],
+      };
+    }
     return {
       id: "indeed",
       name: "Indeed",
       badge: "Indeed",
       icon: "🔍",
-      isATS: q(".ia-BasePage, [data-testid='ia-container']") !== null,
+      isATS: hasIndeedApply,
       isJobBoard: true,
       isMultiStep: false,
       tips: [
@@ -344,6 +379,20 @@ export function detectPortal(
     qa("a[href*='/job/'], a[href*='/careers/'], a[href*='/position/'], [class*='job-card'], [class*='job-listing']").length >= 3;
 
   if (isLikelyBoard && !q("input[type=file], form button[type=submit]")) {
+    if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) || opts?.storeBuild) {
+      return {
+        id: "job_board",
+        name: "Job Listings Board",
+        badge: "Job Board",
+        icon: "📋",
+        isATS: false,
+        isJobBoard: false,
+        isMultiStep: false,
+        tips: [
+          "Job listing page detected. Open an application form to autofill your saved answers.",
+        ],
+      };
+    }
     return {
       id: "job_board",
       name: "Job Listings Board",

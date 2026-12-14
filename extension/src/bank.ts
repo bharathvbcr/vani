@@ -96,6 +96,11 @@ export const REVIEW_CHARS = 280;
  * Chunked native-messaging streaming removes the 1 MB message limit.
  */
 export const MAX_BANK_BYTES = 50_000_000;
+/**
+ * Serialized bank cap when stored in chrome.storage.local without unlimitedStorage
+ * (Chrome's default QUOTA_BYTES is 10 MiB; 10 MB leaves headroom for metadata keys).
+ */
+export const MAX_LOCAL_BANK_BYTES = 10_000_000;
 
 /**
  * Whether `s` is at most `max` UTF-8 bytes. A string's length is in UTF-16 units, and a unit is 1 to 3 bytes (a

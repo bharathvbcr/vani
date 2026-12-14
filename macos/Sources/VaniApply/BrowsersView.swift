@@ -28,6 +28,8 @@ struct BrowsersView: View {
                 ForEach(ChromeConnector.Browser.allCases, id: \.self) { b in
                     ChromeRow(browser: b, status: model.chromeStatus[b] ?? .notConnected)
                 }
+                Text("1. Install Vani Apply from the Chrome Web Store, then click Connect above. Connecting writes one file, \(ChromeConnector.hostName).json, in Chrome's NativeMessagingHosts folder; Disconnect removes it. Until then the extension keeps answers inside Chrome.")
+                    .font(.caption).foregroundStyle(.secondary)
                 LabeledContent("Extension ID") {
                     HStack {
                         TextField("Chrome Extension ID", text: $idDraft)
@@ -41,7 +43,7 @@ struct BrowsersView: View {
                             .disabled(model.extensionID == ChromeConnector.defaultExtensionID)
                     }
                 }
-                Text("1. In chrome://extensions turn on Developer mode, choose Load unpacked and pick the extension folder. 2. Check that the ID Chrome shows matches the one above. 3. Click Connect. Connecting writes one file, \(ChromeConnector.hostName).json, in Chrome's NativeMessagingHosts folder; Disconnect removes it. Until then the extension keeps answers inside Chrome.")
+                Text("For a Chrome Web Store install with a different ID or a local unpacked developer build: paste the 32-character ID from chrome://extensions above and click Use, then Reconnect. Both your chosen ID and the local unpacked ID (\(ChromeConnector.defaultExtensionID)) are allowed. For local unpacked builds, turn on Developer mode in chrome://extensions, choose Load unpacked, and pick the folder below.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Show Extension Folder") { NSWorkspace.shared.activateFileViewerSelecting([model.chromeExtensionFolder]) }

@@ -1,0 +1,82 @@
+// Verifies the dedicated Chrome Web Store autofill-only build (`bun run build.ts --store`):
+// - dist-chrome-store/manifest.json omits `key` and `unlimitedStorage`, and adds no extra permissions or hosts.
+// - dist-chrome-store/ JS bundles and popup.html contain zero scraping/crawling code or UI.
+// - dist-chrome-store.zip is produced alongside dist-chrome-store/.
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+const root = join(import.meta.dir, "..");
+const storeDir = join(root, "dist-chrome-store");
+const storeZip = join(root, "dist-chrome-store.zip");
+
+const FORBIDDEN_MARKERS = [
+  "scrapeLinkedInPage",
+  "scrapeIndeed",
+  "DEFAULT_LINKEDIN_PAGES",
+  "crawlListing",
+  "readLinkedInDetail",
+  "Scrape Jobs",
+  "Crawl all pages",
+  "scraper-crawl",
+];
+
+describe("Chrome Web Store autofill-only build", () => {
+  const built = spawnSync(process.execPath, ["run", join(root, "build.ts"), "--store"], {
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+
+  test("store build succeeds and creates dist-chrome-store.zip", () => {
+    expect(built.error).toBeUndefined();
+    expect(built.status).toBe(0);
+    expect(existsSync(storeDir)).toBe(true);
+    expect(existsSync(storeZip)).toBe(true);
+    expect(statSync(storeZip).size).toBeGreaterThan(1024);
+  });
+
+  test("store manifest omits key and unlimitedStorage and adds no extra permissions or hosts", () => {
+    const baseManifest = JSON.parse(readFileSync(join(root, "static/manifest.json"), "utf8")) as {
+      host_permissions: string[];
+    };
+    const manifest = JSON.parse(readFileSync(join(storeDir, "manifest.json"), "utf8")) as {
+      key?: unknown;
+      permissions: string[];
+      host_permissions: string[];
+      background?: { service_worker?: string };
+    };
+
+    expect("key" in manifest).toBe(false);
+    expect(manifest.permissions).not.toContain("unlimitedStorage");
+    expect(manifest.permissions).toEqual(["storage", "activeTab", "scripting", "nativeMessaging"]);
+    expect(manifest.host_permissions).toEqual(baseManifest.host_permissions);
+    expect(manifest.host_permissions.length).toBe(18);
+    expect(manifest.background?.service_worker).toBe("background.js");
+    expect(existsSync(join(storeDir, "chrome-key.json"))).toBe(false);
+  });
+
+  test("store bundles contain zero scraping or multi-page crawling references and are ASCII-only", () => {
+    const jsFiles = readdirSync(storeDir).filter(f => f.endsWith(".js"));
+    expect(jsFiles).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "popup.js", "picker.js"]));
+
+    for (const file of jsFiles) {
+      const bytes = readFileSync(join(storeDir, file));
+      const high = bytes.findIndex(b => b > 0x7f);
+      expect({ file, high }).toEqual({ file, high: -1 });
+      const text = bytes.toString("utf8");
+      for (const marker of FORBIDDEN_MARKERS) {
+        expect({ file, marker, found: text.includes(marker) }).toEqual({ file, marker, found: false });
+      }
+    }
+  });
+
+  test("store popup.html strips scraper tab and quick action UI", () => {
+    const html = readFileSync(join(storeDir, "popup.html"), "utf8");
+    expect(html).not.toContain('id="tab-btn-scraper"');
+    expect(html).not.toContain('id="tab-scraper"');
+    expect(html).not.toContain('id="btn-goto-scraper"');
+    expect(html).not.toContain("Scrape this page");
+    expect(html).not.toContain("Crawl all");
+  });
+});

@@ -6,8 +6,26 @@ import { clean } from "./guards";
 import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
-import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
+
+const GENERIC_COMPANY_LOGO = /^(?:company|logo|linkedin|careers?|jobs?|hiring|verified\s+job)$/i;
+
+/**
+ * Clean a company logo's alt attribute (e.g. "Company logo for, Deloitte." -> "Deloitte",
+ * "Anthropic Logo" -> "Anthropic"). Returns "" if empty or generic.
+ */
+export function cleanCompanyLogoAlt(alt: string): string {
+  let t = clean(alt);
+  if (!t) return "";
+  t = t
+    .replace(/^(?:company\s+)?logo(?:\s+for|\s+of)?\s*[,:–—-]?\s*/i, "")
+    .replace(/\s+logo$/i, "")
+    .replace(/[.,:;!?]+$/g, "");
+  t = clean(t);
+  if (t.length < 2 || GENERIC_COMPANY_LOGO.test(t)) return "";
+  return t;
+}
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -367,7 +385,7 @@ export function postingKey(doc: Document, href: string): string {
   const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
   const bodyText = body?.textContent ?? "";
   const meta = (p: string) => doc.querySelector(`meta[property="${p}"]`)?.getAttribute("content") ?? "";
-  const liMarker = isLinkedInHost(hostFromHref(href)) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
+  const liMarker = !(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) && (isLinkedInHost(hostFromHref(href)) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null)
     ? linkedInPostingMarker(doc)
     : "";
   // Length and opening together: two postings' bodies rarely agree on both.
@@ -410,11 +428,13 @@ function hostFromHref(raw?: string): string {
 }
 
 export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
-  const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
-  if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
-    const li = readLinkedInDetail(doc, ctx.href ?? "");
-    if (li) return { company: li.company, title: li.title, description: li.description };
-    if (onLinkedIn) return { company: "", title: "", description: "" };
+  if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) {
+    const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
+    if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
+      const li = readLinkedInDetail(doc, ctx.href ?? "");
+      if (li) return { company: li.company, title: li.title, description: li.description };
+      if (onLinkedIn) return { company: "", title: "", description: "" };
+    }
   }
 
   const found: Record<string, unknown>[] = [];

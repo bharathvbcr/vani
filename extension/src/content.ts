@@ -880,15 +880,17 @@ function ensurePanel(reopen = false): void {
     onUndo: () => { void undoLastFill(); },
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
-    board: {
-      onScrape: () => { renderScrapedDrawer(scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref())); },
-      onStop: () => { stopCrawl(); toast("Stopping..."); },
-    },
+    ...(!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) ? {
+      board: {
+        onScrape: () => { renderScrapedDrawer(scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref())); },
+        onStop: () => { stopCrawl(); toast("Stopping..."); },
+      },
+    } : {}),
   });
   panelH = h;
   h.review.title = reviewTitle("");
   void readProvider().then(p => { if (panelH === h) h.review.title = reviewTitle(p); });
-  if (h.board) { setHidden(h.board.el, true); h.board.setRunning(isCrawlRunning()); }
+  if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) && h.board) { setHidden(h.board.el, true); h.board.setRunning(isCrawlRunning()); }
   h.setMinimized(savedMin);
   h.setPortal(portalBadge);
   if (statusMain) h.setStatus(statusMain);
@@ -2220,7 +2222,7 @@ async function scheduleScan(): Promise<void> {
   else missedBox?.replaceChildren();
 
   // The board card (Scrape, and Stop while a crawl runs) is there on a job board or a page with job listings.
-  if (h.board) {
+  if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) && h.board) {
     const isBoard = s.portal?.isJobBoard || document.querySelectorAll(
       "a[href*='/jobs/'], a[href*='/job/'], a[href*='/careers/'], a[href*='/positions/'], .ashby-job-posting-brief, [class*='job-card'], [class*='job-post'], tr.job-post, .opening, .posting"
     ).length >= 2;
@@ -2884,8 +2886,11 @@ if (!window.__vaniApply && !coveredByParent()) {
     capture: () => capture("saved"),
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,
-    scrapeJobs: () => scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref()),
+    scrapeJobs: () => (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)
+      ? { jobs: [], host: location.hostname, pageUrl: "", pageTitle: document.title, unread: 0, refused: "Job scraping is not available in the Chrome Web Store build." }
+      : scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref()),
     crawlToVani: async (saveSearch, mode, urls) => {
+      if (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) return { ok: false, error: "Job crawling is not available in the Chrome Web Store build." };
       if (window.top !== window) return { ok: false, error: "not top frame" };
       if (mode === "status") {
         const s = crawlStatus();
@@ -2971,14 +2976,16 @@ if (!window.__vaniApply && !coveredByParent()) {
   void send({ type: "frameReady" }).catch(() => undefined);
   wireDocument(document);
   // The board card shows Stop while a crawl runs; the save row's crawl button and status line follow it.
-  onCrawlState((active, text) => {
-    panelH?.board?.setRunning(active);
-    if (text) panelH?.board?.setText(text);
-    if (crawlSlot?.go.isConnected) {
-      crawlSlot.go.disabled = active;
-      if (text) crawlSlot.note.textContent = text;
-    }
-  });
+  if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) {
+    onCrawlState((active, text) => {
+      panelH?.board?.setRunning(active);
+      if (text) panelH?.board?.setText(text);
+      if (crawlSlot?.go.isConnected) {
+        crawlSlot.go.disabled = active;
+        if (text) crawlSlot.note.textContent = text;
+      }
+    });
+  }
 
   void scheduleScan();
 }

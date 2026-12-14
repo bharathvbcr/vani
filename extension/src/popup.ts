@@ -1429,6 +1429,10 @@ function renderPortal(portal?: PortalInfo): void {
 /** "Track in Vani" for the posting on this page: only for an http(s) page with a title, sent as the scraper's Track button sends it. */
 function renderJobActions(job: JobInfo | undefined, pageUrl: string | undefined): void {
   const row = $("#job-actions");
+  if (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) {
+    row.hidden = true;
+    return;
+  }
   const btn = $("#job-track") as HTMLButtonElement;
   const title = typeof job?.title === "string" ? job.title.trim() : "";
   row.hidden = !title || !pageUrl || !/^https?:\/\//i.test(pageUrl);
@@ -2130,14 +2134,21 @@ function initScraper(): void {
 
 async function init(): Promise<void> {
   initTabs();
-  initScraper();
-  const gotoScraper = $("#btn-goto-scraper");
-  if (gotoScraper) {
-    // "Scrape this page": open the scraper and run its own Scrape button (the existing scrapeJobs message).
-    gotoScraper.onclick = () => {
-      openTab("scraper");
-      $("#scrape-page-btn")?.click();
-    };
+  if (typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) {
+    for (const sel of ["#tab-btn-scraper", "#tab-scraper", "#btn-goto-scraper"]) {
+      const el = document.querySelector(sel) as HTMLElement | null;
+      if (el) el.hidden = true;
+    }
+  } else {
+    initScraper();
+    const gotoScraper = $("#btn-goto-scraper");
+    if (gotoScraper) {
+      // "Scrape this page": open the scraper and run its own Scrape button (the existing scrapeJobs message).
+      gotoScraper.onclick = () => {
+        openTab("scraper");
+        $("#scrape-page-btn")?.click();
+      };
+    }
   }
   $("#btn-goto-basics").onclick = () => openTab("basics");
   $("#btn-goto-answers").onclick = () => openTab("answers");
@@ -2201,21 +2212,23 @@ async function rescanTab(notify = false): Promise<void> {
     host = tab?.url ? new URL(tab.url).hostname : "";
     const hostEl = $("#host");
     if (hostEl) hostEl.textContent = host || "(no page)";
-    if (scrapedJobs.length === 0) {
+    if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD) && scrapedJobs.length === 0) {
       const saveSearchBox = $("#scraper-save-search") as HTMLInputElement | null;
       if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(host);
     }
     if (tab?.id !== undefined) {
       void appliedRow(tab.id, tab.url, seq);
-      void chrome.tabs
-        .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
-        .then(r => {
-          if (closed || seq !== rescanSeq) return;
-          syncCrawlButtons(r?.running === true);
-          const out = $("#scraper-save-result");
-          if (r?.running === true && out && r.text) out.textContent = r.text;
-        })
-        .catch(() => { if (!closed && seq === rescanSeq) syncCrawlButtons(false); });
+      if (!(typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) {
+        void chrome.tabs
+          .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
+          .then(r => {
+            if (closed || seq !== rescanSeq) return;
+            syncCrawlButtons(r?.running === true);
+            const out = $("#scraper-save-result");
+            if (r?.running === true && out && r.text) out.textContent = r.text;
+          })
+          .catch(() => { if (!closed && seq === rescanSeq) syncCrawlButtons(false); });
+      }
     } else {
       $("#applied").hidden = true;
     }

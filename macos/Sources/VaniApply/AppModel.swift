@@ -828,15 +828,20 @@ final class AppModel {
 
     // MARK: - Browsers
 
+    var allowedChromeExtensionIDs: [String] {
+        ChromeConnector.resolvedExtensionIDs(primary: extensionID, includeDefault: true)
+    }
+
     func refreshChrome() {
+        let ids = allowedChromeExtensionIDs
         var out: [ChromeConnector.Browser: ChromeConnector.Status] = [:]
-        for b in ChromeConnector.Browser.allCases { out[b] = connector.status(b, extensionID: extensionID) }
+        for b in ChromeConnector.Browser.allCases { out[b] = connector.status(b, extensionIDs: ids) }
         chromeStatus = out
     }
 
     func connect(_ browser: ChromeConnector.Browser) {
         do {
-            try connector.connect(browser, extensionID: extensionID)
+            try connector.connect(browser, extensionIDs: allowedChromeExtensionIDs)
             notice = "\(browser.rawValue) can now reach Vani Apply. Reload the extension in chrome://extensions."
         } catch {
             actionError = "Could not connect \(browser.rawValue): \(error)"

@@ -418,11 +418,19 @@ compacting back to 448 MiB) and with `-tags tessl` if you use semantic matching.
    - A development-signed build may also need Safari ▸ Settings ▸ Developer ▸ "Allow unsigned
      extensions". Safari turns this off again each time it quits.
 3. **Chrome.**
-   - In `chrome://extensions`, turn on Developer mode, choose **Load unpacked**, and pick the folder
-     that the app's Browsers ▸ Show Extension Folder opens.
-   - Check that the id Chrome shows is `clhaobdmkmapebgnmpcfmakbfakmgfip`, then click **Connect**.
-   - Until then the extension keeps answers inside Chrome. On first contact it moves them into the
-     Mac app's bank.
+   - **Chrome Web Store (recommended):** Install Vani Apply from the Chrome Web Store, open
+     **Browsers** in the Mac app, and click **Connect**. If the store assigns an extension ID
+     different from the default, paste it into the **Extension ID** field, click **Use**, and click
+     **Connect** (or **Reconnect**).
+   - **Local unpacked developer build:** In `chrome://extensions`, turn on Developer mode, choose
+     **Load unpacked**, and pick the folder that the app's **Browsers ▸ Show Extension Folder**
+     opens (`dist-chrome/`, whose fixed ID is `clhaobdmkmapebgnmpcfmakbfakmgfip`), then click
+     **Connect**.
+   - `ChromeConnector` writes `dev.vbcr.vani_apply.json` with validated `chrome-extension://<id>/`
+     entries in `allowed_origins` for both the configured store/custom ID and the unpacked ID
+     (`clhaobdmkmapebgnmpcfmakbfakmgfip`), so store installs and local unpacked builds both connect.
+   - Until you click **Connect**, the extension keeps answers inside Chrome (up to the 10 MB
+     `chrome.storage.local` fallback cap). On first contact it moves them into the Mac app's bank.
 4. **Moving the app.** If you move the app, its Chrome row reads "Needs reconnecting". Click Reconnect.
 5. **Claude drafting.**
    - Answers ▸ Draft with Claude drafts a long free-text answer, such as "why this company", from

@@ -2,6 +2,8 @@
 // instead of adding @types/chrome as a dependency.
 /** Replaced by build.ts (Bun.build define) with YYYYMMDD-<sha7>, or "". Absent when unbundled (tests): read it only through typeof. */
 declare const VANI_BUILD_ID: string;
+/** Replaced by build.ts (Bun.build define) with true for the Chrome Web Store autofill-only build, false otherwise. Read via typeof. */
+declare const VANI_STORE_BUILD: boolean;
 
 declare namespace chrome {
   namespace runtime {
