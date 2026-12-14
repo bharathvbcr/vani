@@ -231,3 +231,93 @@ func TestAdversarialPayloadsAndValidation(t *testing.T) {
 		t.Errorf("missing jsonld: err = %v, want ErrShape", err)
 	}
 }
+
+func TestDetailBadRowIsolation(t *testing.T) {
+	const n = 10
+	var sm strings.Builder
+	sm.WriteString(`<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
+	urls := make([]string, n)
+	for i := 0; i < n; i++ {
+		loc := fmt.Sprintf("https://careers-simventions.icims.com/jobs/%d/role-%d/job", 1000+i, i)
+		urls[i] = loc + "?in_iframe=1"
+		fmt.Fprintf(&sm, `<url><loc>%s</loc></url>`, loc)
+	}
+	sm.WriteString(`</urlset>`)
+
+	makeSource := func(overrides map[int]srctest.Reply) (sources.Source, *[]Stats) {
+		replies := map[string]srctest.Reply{
+			"https://careers-simventions.icims.com/robots.txt":  okText(robotsOK),
+			"https://careers-simventions.icims.com/sitemap.xml": okText(sm.String()),
+		}
+		for i, u := range urls {
+			if rep, ok := overrides[i]; ok {
+				replies[u] = rep
+				continue
+			}
+			replies[u] = okText(detailHTML(fmt.Sprintf("Role %d", i), "<p>Desc</p>", "2026-12-01", "", "Austin", "TX"))
+		}
+		var reps []Stats
+		s, err := NewWith(srctest.New(replies), Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st Stats) { reps = append(reps, st) },
+			Wait:   noWait,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, &reps
+	}
+
+	badTitle := okText(detailHTML("", "<p>Desc</p>", "2026-12-01", "", "Austin", "TX"))
+	badDate := okText(detailHTML("Role", "<p>Desc</p>", "not-a-date", "", "Austin", "TX"))
+
+	t.Run("one bad row skipped with sink and reported in Stats.Bad", func(t *testing.T) {
+		s, reps := makeSource(map[int]srctest.Reply{0: badTitle})
+		var reported int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, count int, _ string) { reported += count })
+		got, err := s.List(ctx, board)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != n-1 {
+			t.Fatalf("got %d postings, want %d", len(got), n-1)
+		}
+		if reported != 1 {
+			t.Fatalf("sink reported %d bad rows, want 1", reported)
+		}
+		if len(*reps) != 1 || (*reps)[0].Bad != 1 {
+			t.Fatalf("Stats = %+v, want Bad=1", *reps)
+		}
+	})
+
+	t.Run("without sink bad row fails closed", func(t *testing.T) {
+		s, _ := makeSource(map[int]srctest.Reply{0: badDate})
+		if _, err := s.List(context.Background(), board); err == nil {
+			t.Fatal("expected error without BadRowSink")
+		}
+	})
+
+	t.Run("exceeding MaxGone fails the board even with sink", func(t *testing.T) {
+		s, _ := makeSource(map[int]srctest.Reply{0: badTitle, 1: badDate})
+		var reported int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, count int, _ string) { reported += count })
+		if _, err := s.List(ctx, board); err == nil {
+			t.Fatal("expected error when bad rows exceed MaxGone(10)=1")
+		}
+		if reported != 0 {
+			t.Fatalf("sink should not fire on abort, got %d", reported)
+		}
+	})
+
+	t.Run("missing JobPosting fails the board even with sink", func(t *testing.T) {
+		s, _ := makeSource(map[int]srctest.Reply{0: okText("<html><body>no jsonld</body></html>")})
+		var reported int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, count int, _ string) { reported += count })
+		if _, err := s.List(ctx, board); !errors.Is(err, ErrShape) {
+			t.Fatalf("err = %v, want ErrShape", err)
+		}
+		if reported != 0 {
+			t.Fatalf("sink should not fire on missing JobPosting, got %d", reported)
+		}
+	})
+}
