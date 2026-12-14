@@ -1228,4 +1228,34 @@ func TestWorkdayStrictIDsAndRequisitionConflictGuard(t *testing.T) {
 		}
 		wantLive(t, l2, jb.Key, us.Key)
 	})
+
+	// markURLTwins demotes every job-board copy of an employer link (#471);
+	// one naming another requisition is not a copy and stays Live.
+	t.Run("multi-claim markURLTwins skips only the job-board record with a disjoint requisition", func(t *testing.T) {
+		l := openLedger(t)
+		shared := "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-TX/Senior-Engineer_JR-1001"
+		dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+		other := posting.Posting{
+			Key: boardKey(t, "dc", "1"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Engineer", Location: "London, UK",
+			URL: "https://dice.example/1?req_id=JR-UK-202", ApplyURL: shared, Description: "d",
+		}
+		cp := posting.Posting{
+			Key: boardKey(t, "dc", "2"), ATS: posting.Dice,
+			Company: "Acme", Title: "Senior Engineer", Location: "Austin, TX",
+			URL: "https://dice.example/2", ApplyURL: shared, Description: "d",
+		}
+		reconcileOne(t, l, dcBoard, t0, other, cp)
+		us := posting.Posting{
+			Key: posting.Key("wd:acme:external:JR-US-101"), ATS: posting.Workday,
+			Company: "Acme", Title: "Senior Engineer", Location: "Austin, TX",
+			URL: shared, Description: "d",
+		}
+		s := reconcileOne(t, l, wdBoardExt, t0.Add(time.Hour), us)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
+		}
+		wantLive(t, l, us.Key, other.Key)
+		wantDuplicate(t, l, cp.Key, us.Key)
+	})
 }
