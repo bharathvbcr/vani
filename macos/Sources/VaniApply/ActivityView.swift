@@ -1,8 +1,11 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import VaniApplyKit
 
 struct ActivityView: View {
     @Environment(AppModel.self) private var model
+    @State private var confirmClearActivity = false
 
     var body: some View {
         List(Array(model.activity.enumerated()), id: \.offset) { _, e in
@@ -25,7 +28,41 @@ struct ActivityView: View {
                                        description: Text("Saves, fills and edits from Chrome, Safari and this app appear here. Answer text is never logged."))
             }
         }
+        .toolbar {
+            ToolbarItemGroup {
+                Button("Export Activity…") { exportActivity() }
+                    .disabled(model.activity.isEmpty || model.storeError != nil)
+                Button("Clear Activity…", role: .destructive) { confirmClearActivity = true }
+                    .disabled(model.activity.isEmpty || model.storeError != nil)
+            }
+        }
+        .confirmationDialog(
+            "Clear activity log?",
+            isPresented: $confirmClearActivity
+        ) {
+            Button("Clear Activity", role: .destructive) {
+                Task { await model.clearActivity() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes activity.jsonl and any rotated activity log in Vani Apply's App Group folder.")
+        }
         .navigationTitle("Activity")
+    }
+
+    private func exportActivity() {
+        guard let data = model.exportActivityData() else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "vani-activity.jsonl"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            model.notice = "Exported activity log to \(url.lastPathComponent)."
+        } catch {
+            model.actionError = "Could not save activity log: \(error)"
+        }
     }
 
     private func symbol(_ s: Source) -> String {

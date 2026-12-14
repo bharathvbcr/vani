@@ -17,6 +17,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/daemon"
+	"github.com/bharathvbcr/Vani/internal/datalife"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
@@ -444,6 +445,15 @@ commands:
   launchd plist [--binary P] [--label L]
                              print a launchd agent plist (never installs it); it pins the
                              config and state dir this command resolved
+  data export [--json] --out PATH [--include-secrets] [--extension-export PATH] [--rkb-root DIR]
+                             write a versioned .tar.gz archive (0600) with manifest.json covering
+                             the personal stores (rkb through rkb data export); API keys stay excluded
+                             unless --include-secrets; a file or archive over its size limit fails
+  data wipe [--json] --scope all|bank|activity|jobs|letters|resumes|keychain [--dry-run] [--yes]
+                             delete selected stores under their locks, only in directories that carry
+                             Vani's own files; the career repo (rkb) is wiped only by rkb data wipe;
+                             requires --dry-run to preview or --yes to confirm; exits non-zero when a
+                             Keychain item could not be removed
 
 environment: VANI_CONFIG, VANI_STATE_DIR
 `
@@ -489,6 +499,11 @@ type env struct {
 	// dispatchFn replaces dispatch when set. A test sets it to run a command
 	// that panics; nil is the real dispatch.
 	dispatchFn func(args []string) error
+
+	// dataEnv replaces the datalife environment of `vani data` when set. A test
+	// sets it to temp directories and a fake Keychain: no test may reach the
+	// real App Group, security(1) or rkb. Nil resolves the real one.
+	dataEnv func() (datalife.Env, error)
 
 	// lastFacts is the text facts of the last Jobs view read (jobsListRead),
 	// for what reports how a read found them; nil before one.
@@ -772,6 +787,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdMCP(args[1:])
 	case "doctor":
 		cmdErr = e.cmdDoctor(args[1:])
+	case "data":
+		cmdErr = e.cmdData(args[1:])
 	default:
 		cmdErr = usagef("unknown command %q", args[0])
 	}

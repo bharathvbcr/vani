@@ -49,6 +49,8 @@ Outputs
 Environment
   rkb doctor [--strict]                   check config, repos, Claims.tex, bank, log, tools, binary
   rkb setup                               Go toolchain + golang.org mirror for the device shell; tool check
+  rkb data export --out f                 export bank.json, resumes/*.json, Claims.verify.json, and config (0600)
+  rkb data wipe [--dry-run] [--yes]       preview or delete exactly the files data export covers, under file locks
   rkb version
 Common flags: --code-root <dir> (or RKB_CODE_ROOT), RKB_CHROME=<chrome binary>
 Unknown or repeated flags are refused. Shared files (bank.json, Claims.verify.json) are
@@ -80,6 +82,8 @@ var flagTable = map[string][]string{
 	"finalize":         {"claims", "eco", "pages", "out-dir"},
 	"setup":            {"force", "go-version"},
 	"doctor":           {"resumes", "strict"},
+	"data export":      {"out"},
+	"data wipe":        {"dry-run", "yes"},
 }
 
 // posTable: how many positional arguments each command takes (max -1: any).
@@ -89,9 +93,10 @@ var posTable = map[string][2]int{
 	"claims add": {0, 0}, "claims vm": {0, 0}, "eco": {0, 0}, "kbcheck": {0, 0}, "lint": {1, 1},
 	"review": {2, 2}, "render": {1, 1}, "fit": {1, 1}, "ats": {2, 2}, "docx": {1, 1}, "latex": {1, 1},
 	"build": {1, 1}, "finalize": {1, 1}, "setup": {0, 0}, "doctor": {0, 0},
+	"data export": {0, 0}, "data wipe": {0, 0},
 }
 
-var boolFlags = []string{"final", "strict", "quiet", "all", "force", "compile", "append"}
+var boolFlags = []string{"final", "strict", "quiet", "all", "force", "compile", "append", "dry-run", "yes"}
 
 // argsFor parses and validates the flags of one command.
 func argsFor(cmd string, in []string) *args {
@@ -185,6 +190,9 @@ func main() {
 		cmdSetup(argsFor(cmd, rest))
 	case "doctor":
 		cmdDoctor(argsFor(cmd, rest))
+	case "data":
+		s, r := sub("export | wipe")
+		cmdData(s, argsFor("data "+s, r))
 	default:
 		fmt.Fprintf(os.Stderr, "rkb: unknown command %q\n\n", cmd)
 		fmt.Fprint(os.Stderr, usage)

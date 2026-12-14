@@ -201,6 +201,48 @@ public final class BankStore: @unchecked Sendable {
         }
     }
 
+    /// Clear all saved answers while preserving settings, bumping the revision so browser
+    /// extensions observe the empty bank, and removing any pre-import backup.
+    @discardableResult
+    public func clearBank() throws -> Snapshot {
+        try withLock(exclusive: true) {
+            let current = try readUnlocked()
+            var empty = Bank.empty
+            empty.settings = current.bank.settings
+            let next = StoredFile(rev: current.rev + 1, bank: empty)
+            try writeUnlocked(next)
+            let snap = Snapshot(rev: next.rev, bank: next.bank)
+            mirror(snap)
+            try? FileManager.default.removeItem(at: preImportBackupURL)
+            return snap
+        }
+    }
+
+    /// Remove the activity log files (`activity.jsonl` and rotated `activity.1.jsonl`) under lock.
+    public func clearActivity() throws {
+        try withLock(exclusive: true) {
+            let fm = FileManager.default
+            for url in [activityURL, directory.appendingPathComponent("activity.1.jsonl")] {
+                if fm.fileExists(atPath: url.path) {
+                    try fm.removeItem(at: url)
+                }
+            }
+        }
+    }
+
+    /// Read the raw activity log (`activity.1.jsonl` followed by `activity.jsonl`) under shared lock.
+    public func exportActivityData() throws -> Data {
+        try withLock(exclusive: false) {
+            // A log that exists but cannot be read is an error, never a shorter export presented as the whole log.
+            var out = Data()
+            let fm = FileManager.default
+            for url in [directory.appendingPathComponent("activity.1.jsonl"), activityURL] where fm.fileExists(atPath: url.path) {
+                out.append(try Data(contentsOf: url))
+            }
+            return out
+        }
+    }
+
     /// True when a pre-import backup file is present in the store directory.
     public func hasPreImportBackup() -> Bool {
         if case .regular = PathProbe.leaf(preImportBackupURL) { return true }
