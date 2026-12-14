@@ -11,7 +11,7 @@
 import { isRecord } from "./guards";
 import type { FieldInfo } from "./types";
 import type { JobInfo } from "./draft";
-import { legacyPostingKey, pageKey, postingKey } from "./applied";
+import { canonicalKeyPath, legacyPostingKey, pageKey, postingKey } from "./applied";
 import { JOB_HELP } from "./suggestjob";
 
 /**
@@ -95,6 +95,17 @@ export function legacyResumeKey(url: unknown): string | null {
 export function mainEraResumeKey(url: unknown): string | null {
   const old = legacyPostingKey(url);
   return old !== null && old !== resumeKey(url) && old !== legacyResumeKey(url) ? old : null;
+}
+
+/**
+ * mainEraResumeKey when it is verifiably the same posting as resumeKey: it differs only in the percent-escapes a
+ * segment kept (Engineer%2DII_JR1001 against Engineer-II_JR1001), so no requisition segment or query was stripped.
+ * Those bindings are read and removed with the posting like its own route key; the others stay opt-in.
+ */
+export function sameIdentityMainEraKey(url: unknown): string | null {
+  const old = mainEraResumeKey(url);
+  const key = resumeKey(url);
+  return old !== null && key !== null && canonicalKeyPath(old) === key ? old : null;
 }
 
 export function isPdf(b: Uint8Array): boolean {
@@ -218,11 +229,12 @@ const isError = (r: unknown): boolean => isRecord(r) && typeof r.error === "stri
 /**
  * One resume message end to end: the native call under the posting's key (`resumeKey`) and, for a page
  * whose route-specific key differs (Workday), this page's own exact-route key (`legacyResumeKey`), which
- * keeps the full requisition path and query parameters. Ambiguous `mainEraResumeKey` bindings are never
- * read or deleted here; they are offered only via explicit reuse (`legacyResumeInfo` / `reuseLegacyResume`).
+ * keeps the full requisition path and query parameters, and a `mainEraResumeKey` only when it is verifiably the
+ * same posting (`sameIdentityMainEraKey`: percent-escapes differ, nothing else). Other `mainEraResumeKey`
+ * bindings are never read or deleted here; they are offered only via explicit reuse (`legacyResumeInfo` / `reuseLegacyResume`).
  *  - get / info / open: not found under `resumeKey` falls back to `legacyResumeKey`; a failed lookup is
  *    returned as the failure, never as "not found".
- *  - delete: removes `resumeKey` and `legacyResumeKey`, never `mainEraResumeKey`.
+ *  - delete: removes `resumeKey`, `legacyResumeKey` and a same-identity main-era key, never an ambiguous `mainEraResumeKey`.
  *  - put / useRecent: binds `resumeKey`, then retires `legacyResumeKey` so one job holds one slot.
  *  - recent: no job, one call.
  */
@@ -230,24 +242,33 @@ export async function runResume(m: ResumeMessage, native: (op: object) => Promis
   const op = resumeOp(m);
   if ("error" in op) return op;
   if (m.type === "resumeRecent") return native(op);
+  const olds = [sameIdentityMainEraKey(m.url), legacyResumeKey(m.url)].filter((k): k is string => k !== null);
   const own = legacyResumeKey(m.url);
   const r = await native(op);
-  if (own === null || isError(r)) return r;
+  if (olds.length === 0 || isError(r)) return r;
   switch (m.type) {
     case "resumeGet":
     case "resumeInfo":
     case "resumeOpen": {
-      if (!isRecord(r) || r.found !== false) return r;
-      return native({ op: m.type, key: own });
+      let out = r;
+      for (const key of olds) {
+        if (!isRecord(out) || out.found !== false) break;
+        out = await native({ op: m.type, key });
+      }
+      return out;
     }
     case "resumeDelete": {
-      const o = await native({ op: "resumeDelete", key: own });
-      if (isError(o)) return o;
-      return isRecord(r) && isRecord(o) && o.removed === true ? { ...r, removed: true } : r;
+      let removed = false;
+      for (const key of olds) {
+        const o = await native({ op: "resumeDelete", key });
+        if (isError(o)) return o;
+        if (isRecord(o) && o.removed === true) removed = true;
+      }
+      return isRecord(r) && removed ? { ...r, removed: true } : r;
     }
     default: {
       // The new binding stands even if the old one cannot be retired.
-      await native({ op: "resumeDelete", key: own }).catch(() => undefined);
+      if (own !== null) await native({ op: "resumeDelete", key: own }).catch(() => undefined);
       return r;
     }
   }

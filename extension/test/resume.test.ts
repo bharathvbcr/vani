@@ -420,6 +420,20 @@ describe("runResume: the canonical key, then the key a resume was stored under b
       ]);
     });
 
+    // Same posting, different spelling: main kept %2D where the current key has "-". No requisition segment was stripped, so
+    // the binding is verifiably this posting's (the Mac app's match reads it the same way) and is read and removed with it.
+    test("a main-era key that differs only in percent-escapes is this posting's: read and removed automatically", async () => {
+      const escUrl = `${W}/en-US/careers/job/Austin-TX/Engineer%2DII_JR1001/apply`;
+      const escKey = `${W}/careers/job/Engineer-II_JR1001`;
+      const mainEsc = `${W}/careers/job/Engineer%2DII_JR1001`;
+      const m = mac({ [mainEsc]: B64 });
+      expect(await runResume({ type: "resumeGet", url: escUrl }, m.native)).toMatchObject({ found: true, pdf: B64 });
+      expect(m.calls[0]).toEqual({ op: "resumeGet", key: escKey });
+      expect(m.calls[1]).toEqual({ op: "resumeGet", key: mainEsc });
+      expect(await runResume({ type: "resumeDelete", url: escUrl }, m.native)).toEqual({ ok: true, removed: true });
+      expect(m.bound).toEqual({});
+    });
+
     test("a page whose key did not change (no ID segment) still costs one lookup", async () => {
       const m = mac();
       await runResume({ type: "resumeGet", url: `${W}/careers/job/Senior-Engineer_JR123` }, m.native);
