@@ -1237,7 +1237,7 @@ describe("multi-office location bounds (PR #384)", () => {
     expect(batch.jobs[0]!.location).toBe(job.location);
   });
 
-  test("scrapeRemixGreenhouse blocks stale SSR state after route change or hydrated DOM", () => {
+  test("scrapeRemixGreenhouse blocks stale SSR state after a route change, not because rows are rendered", () => {
     const remixState = {
       state: {
         loaderData: {
@@ -1266,9 +1266,11 @@ describe("multi-office location bounds (PR #384)", () => {
     );
     expect(navRes.jobs.some(j => j.title === "Stale SSR Role")).toBe(false);
 
-    // Hydrated DOM present: filtered board shows only DOM row, never stale SSR job
+    // Server-rendered rows beside the state (a real Remix board): the state is still read, so the board's own total survives.
+    const withTotal = JSON.parse(JSON.stringify(remixState)) as typeof remixState;
+    (withTotal.state.loaderData["routes/$url_token"] as { jobPosts: { total?: number } }).jobPosts.total = 120;
     const docHydrated = makeDoc([
-      el("script", {}, `window.__remixContext = ${JSON.stringify(remixState)};`),
+      el("script", {}, `window.__remixContext = ${JSON.stringify(withTotal)};`),
       el("table", {}, "", [
         el("tr", { class: "job-post" }, "", [
           el("a", { href: "/acme/jobs/333" }, "", [
@@ -1279,7 +1281,8 @@ describe("multi-office location bounds (PR #384)", () => {
       ]),
     ], "Acme");
     const hydRes = scrapePageJobs(docHydrated, "job-boards.greenhouse.io", undefined, "https://job-boards.greenhouse.io/acme");
-    expect(hydRes.jobs.map(j => j.title)).toEqual(["Filtered Live Role"]);
+    expect(hydRes.boardTotal).toBe(120);
+    expect(hydRes.jobs.map(j => j.title)).toContain("Stale SSR Role");
   });
 
   test("single-posting readers resolve URL against base rather than globalThis.location.href", () => {

@@ -618,7 +618,6 @@ function boardCount(v: unknown): number | undefined {
   return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= MAX_BOARD_TOTAL ? v : undefined;
 }
 
-const GREENHOUSE_HYDRATED_SELECTOR = "tr.job-post, .opening, main.job-post, .job-post-container, div.job__description";
 const ASHBY_HYDRATED_SELECTOR = ".ashby-job-posting-brief, .ashby-job-posting-heading, .ashby-job-posting-description";
 
 /**
@@ -631,7 +630,9 @@ function scrapeRemixGreenhouse(
   profile: Partial<UserTargetProfile> | undefined,
   ctx: JobReadContext,
 ): { jobs: ScrapedJob[]; boardTotal?: number } {
-  if (!canUseEmbeddedState(doc, ctx, GREENHOUSE_HYDRATED_SELECTOR)) {
+  // Only a route change makes the state stale. A hydrated row is no sign of it: Remix boards render their rows on the server,
+  // so a DOM-presence gate here would discard the state (and the board's own total) on every real board.
+  if (!canUseEmbeddedState(doc, ctx)) {
     return { jobs: [] };
   }
   const jobs: ScrapedJob[] = [];
