@@ -278,7 +278,21 @@ var SourceRegistry = []sourceRegistration{
 			}), nil
 		},
 	},
-	{ATS: posting.Personio, Simple: personio.New},
+	{
+		ATS:    posting.Personio,
+		Simple: personio.New,
+		Build: func(env sourceBuildEnv) (sources.Source, error) {
+			return personio.NewWith(env.deps.Doer, personio.Options{
+				Stored:     env.stored,
+				Unusable:   env.unusable,
+				DropListed: env.w.listedDrops(env.policy),
+				Report: func(b sources.Board, st srcutil.DetailStats) {
+					env.w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+					env.w.noteBoardFetch(b, detailFetch(st))
+				},
+			}), nil
+		},
+	},
 	{ATS: posting.Breezy, Simple: breezy.New},
 	{ATS: posting.Teamtailor, Simple: teamtailor.New},
 	{ATS: posting.HireHive, Simple: hirehive.New},

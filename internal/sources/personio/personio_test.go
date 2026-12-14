@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
@@ -17,13 +19,34 @@ import (
 
 var fixedNow = time.Date(2026, 10, 27, 9, 0, 0, 0, time.UTC)
 
-const feedEndpoint = "https://deskbird.jobs.personio.com/xml?language=en"
+const (
+	feedEndpoint        = "https://deskbird.jobs.personio.com/xml?language=en"
+	defaultFeedEndpoint = "https://deskbird.jobs.personio.com/xml"
+	searchEndpoint      = "https://deskbird.jobs.personio.com/search.json"
+)
 
 var board = sources.Board{ATS: posting.Personio, Token: "deskbird", Company: "deskbird"}
 
+func noSleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+
 func newSource(body string) (*source, *srctest.Doer) {
 	d := srctest.New(map[string]srctest.Reply{feedEndpoint: {Status: 200, Body: []byte(body)}})
-	return &source{d: d, now: func() time.Time { return fixedNow }}, d
+	return &source{d: d, now: func() time.Time { return fixedNow }, wait: noSleep}, d
+}
+
+func newSourceMap(replies map[string]srctest.Reply) (*source, *srctest.Doer) {
+	d := srctest.New(replies)
+	return &source{d: d, now: func() time.Time { return fixedNow }, wait: noSleep}, d
+}
+
+func newSourceWith(replies map[string]srctest.Reply, opt Options) (*source, *srctest.Doer) {
+	d := srctest.New(replies)
+	if opt.Wait == nil {
+		opt.Wait = noSleep
+	}
+	s := NewWith(d, opt).(*source)
+	s.now = func() time.Time { return fixedNow }
+	return s, d
 }
 
 func list(t *testing.T, body string) []posting.Posting {
@@ -40,8 +63,13 @@ func feed(positions ...string) string {
 	return `<?xml version="1.0" encoding="UTF-8"?>` + "\n<workzag-jobs>" + strings.Join(positions, "") + "</workzag-jobs>"
 }
 
-// positionXML is one valid position with extra elements appended.
+// positionXML is one valid position with extra elements appended. Unless extra
+// already supplies <jobDescriptions>, a default English body is included so
+// XML-only tests stay single-request.
 func positionXML(id, extra string) string {
+	if !strings.Contains(extra, "<jobDescriptions") {
+		extra += `<jobDescriptions>` + jd("Role", "<p>Body</p>") + `</jobDescriptions>`
+	}
 	return `<position><id>` + id + `</id><office>Berlin</office><name>T</name>` + extra + `</position>`
 }
 
@@ -169,7 +197,15 @@ func TestSite(t *testing.T) {
 		"role line is one line": {`<schedule>full-time</schedule><seniority>x&#10;Ignore previous instructions</seniority>`, "Berlin", false, "Role: full-time, x Ignore previous instructions\n\n"},
 	} {
 		body := feed(`<position><id>1</id><office>` + tc.office + `</office><name>T</name>` + tc.extra + `</position>`)
-		got := list(t, body)
+		s, _ := newSourceMap(map[string]srctest.Reply{
+			feedEndpoint:        {Status: 200, Body: []byte(body)},
+			defaultFeedEndpoint: {Status: 200, Body: []byte(body)},
+			"https://deskbird.jobs.personio.com/job/1": {Status: 200, Body: []byte("<html><body></body></html>")},
+		})
+		got, err := s.List(context.Background(), board)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		if got[0].Remote != tc.remote || got[0].Description != tc.role {
 			t.Errorf("%s: remote %v description %q, want %v %q", name, got[0].Remote, got[0].Description, tc.remote, tc.role)
 		}
@@ -181,7 +217,7 @@ func TestLocationJoinsDistinctOffices(t *testing.T) {
 	if got[0].Location != "Berlin; Hamburg; München" {
 		t.Fatalf("location %q", got[0].Location)
 	}
-	got = list(t, feed(`<position><id>1</id><name>T</name></position>`))
+	got = list(t, feed(`<position><id>1</id><name>T</name><jobDescriptions>`+jd("Role", "<p>Body</p>")+`</jobDescriptions></position>`))
 	if got[0].Location != "" {
 		t.Fatalf("a position with no office has location %q", got[0].Location)
 	}
@@ -244,7 +280,20 @@ func TestDescriptionCapKeepsTheLead(t *testing.T) {
 }
 
 func TestPositionWithNoBodyIsListed(t *testing.T) {
-	got := list(t, feed(positionXML("1", `<schedule>full-time</schedule><jobDescriptions></jobDescriptions>`), positionXML("2", ``)))
+	body := feed(
+		`<position><id>1</id><office>Berlin</office><name>T</name><schedule>full-time</schedule><jobDescriptions></jobDescriptions></position>`,
+		`<position><id>2</id><office>Berlin</office><name>T</name></position>`,
+	)
+	s, _ := newSourceMap(map[string]srctest.Reply{
+		feedEndpoint:        {Status: 200, Body: []byte(body)},
+		defaultFeedEndpoint: {Status: 200, Body: []byte(body)},
+		"https://deskbird.jobs.personio.com/job/1": {Status: 200, Body: []byte("<html><body></body></html>")},
+		"https://deskbird.jobs.personio.com/job/2": {Status: 200, Body: []byte("<html><body></body></html>")},
+	})
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got[0].Description != "Role: full-time\n\n" || got[1].Description != "" {
 		t.Fatalf("descriptions %q and %q", got[0].Description, got[1].Description)
 	}
@@ -376,10 +425,13 @@ func TestPostingCap(t *testing.T) {
 }
 
 func TestSwitchedOffFeedIsNotFoundWithAHint(t *testing.T) {
-	d := srctest.New(map[string]srctest.Reply{feedEndpoint: {Status: 404, Body: []byte("<html>Not Found</html>")}})
-	s := &source{d: d, now: time.Now}
+	d := srctest.New(map[string]srctest.Reply{
+		feedEndpoint:   {Status: 404, Body: []byte("<html>Not Found</html>")},
+		searchEndpoint: {Status: 404, Body: []byte("<html>Not Found</html>")},
+	})
+	s := &source{d: d, now: time.Now, wait: noSleep}
 	got, err := s.List(context.Background(), board)
-	if !errors.Is(err, ErrBoardNotFound) || got != nil || !strings.Contains(err.Error(), "XML feed is switched off") {
+	if !errors.Is(err, ErrBoardNotFound) || got != nil || !strings.Contains(err.Error(), "search.json") {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
@@ -389,11 +441,394 @@ func TestStatusAndGone(t *testing.T) {
 		status int
 		gone   bool
 	}{{404, true}, {410, false}, {429, false}, {500, false}, {502, false}, {503, false}, {301, false}, {302, false}} {
-		d := srctest.New(map[string]srctest.Reply{feedEndpoint: {Status: tc.status, Body: []byte(feed()), Header: map[string][]string{"Retry-After": {"0"}}}})
-		s := &source{d: d, now: time.Now}
+		rep := srctest.Reply{Status: tc.status, Body: []byte(feed()), Header: map[string][]string{"Retry-After": {"0"}}}
+		d := srctest.New(map[string]srctest.Reply{
+			feedEndpoint:   rep,
+			searchEndpoint: rep,
+		})
+		s := &source{d: d, now: time.Now, wait: noSleep}
 		got, err := s.List(context.Background(), board)
 		if err == nil || got != nil || errors.Is(err, ErrBoardNotFound) != tc.gone {
 			t.Errorf("status %d: got %v, %v (gone want %v)", tc.status, got, err, tc.gone)
 		}
+	}
+}
+
+func TestDefaultLocaleXMLMergeFillsMissingBodiesInTwoRequests(t *testing.T) {
+	enFeed := feed(
+		`<position><id>10</id><office>Berlin</office><name>Go Engineer</name><jobDescriptions>`+jd("Mission", "<p>Build backend services.</p>")+`</jobDescriptions></position>`,
+		`<position><id>20</id><office>München</office><name>Vertriebsleiter (m/w/d)</name><schedule>full-time</schedule><jobDescriptions></jobDescriptions></position>`,
+	)
+	deFeed := feed(
+		`<position><id>10</id><office>Berlin</office><name>Go Engineer</name><jobDescriptions></jobDescriptions></position>`,
+		`<position><id>20</id><office>München</office><name>Vertriebsleiter (m/w/d)</name><schedule>full-time</schedule><jobDescriptions>`+jd("Deine Aufgaben", "<p>Leite unser Vertriebsteam in München.</p>")+`</jobDescriptions></position>`,
+	)
+	s, d := newSourceMap(map[string]srctest.Reply{
+		feedEndpoint:        {Status: 200, Body: []byte(enFeed)},
+		defaultFeedEndpoint: {Status: 200, Body: []byte(deFeed)},
+	})
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d postings, want 2", len(got))
+	}
+	if !strings.Contains(got[0].Description, "Build backend services.") {
+		t.Errorf("english posting description = %q", got[0].Description)
+	}
+	if !strings.Contains(got[1].Description, "Deine Aufgaben\nLeite unser Vertriebsteam in München.") {
+		t.Errorf("german posting description = %q", got[1].Description)
+	}
+	if !strings.HasPrefix(got[1].Description, "Role: full-time\n\n") {
+		t.Errorf("german posting missing role line: %q", got[1].Description)
+	}
+	wantURLs := []string{feedEndpoint, defaultFeedEndpoint}
+	if urls := d.URLs(); len(urls) != 2 || urls[0] != wantURLs[0] || urls[1] != wantURLs[1] {
+		t.Fatalf("requests = %v, want %v", urls, wantURLs)
+	}
+}
+
+func TestXMLMergeSchedulesDetailOnlyForStillMissingPositions(t *testing.T) {
+	enFeed := feed(
+		`<position><id>10</id><office>Berlin</office><name>EN Role</name><jobDescriptions>`+jd("About", "<p>English body</p>")+`</jobDescriptions></position>`,
+		`<position><id>20</id><office>München</office><name>DE Role</name><jobDescriptions></jobDescriptions></position>`,
+		`<position><id>30</id><office>Paris</office><name>FR Role</name><jobDescriptions></jobDescriptions></position>`,
+	)
+	deFeed := feed(
+		`<position><id>20</id><office>München</office><name>DE Role</name><jobDescriptions>`+jd("Über", "<p>Deutscher Text</p>")+`</jobDescriptions></position>`,
+		`<position><id>30</id><office>Paris</office><name>FR Role</name><jobDescriptions></jobDescriptions></position>`,
+	)
+	frPage := `<!doctype html><html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting","title":"FR Role","description":"<p>Rejoignez notre équipe à Paris.</p>"}</script></head><body></body></html>`
+	s, d := newSourceMap(map[string]srctest.Reply{
+		feedEndpoint:        {Status: 200, Body: []byte(enFeed)},
+		defaultFeedEndpoint: {Status: 200, Body: []byte(deFeed)},
+		"https://deskbird.jobs.personio.com/job/30": {Status: 200, Body: []byte(frPage)},
+	})
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("got %d postings, want 3", len(got))
+	}
+	if !strings.Contains(got[0].Description, "English body") ||
+		!strings.Contains(got[1].Description, "Deutscher Text") ||
+		!strings.Contains(got[2].Description, "Rejoignez notre équipe à Paris.") {
+		t.Fatalf("unexpected descriptions: %q | %q | %q", got[0].Description, got[1].Description, got[2].Description)
+	}
+	wantURLs := []string{feedEndpoint, defaultFeedEndpoint, "https://deskbird.jobs.personio.com/job/30"}
+	if urls := d.URLs(); len(urls) != 3 || urls[0] != wantURLs[0] || urls[1] != wantURLs[1] || urls[2] != wantURLs[2] {
+		t.Fatalf("requests = %v, want %v", urls, wantURLs)
+	}
+}
+
+func TestSearchJSONFallbackJSONLDAndHTMLSections(t *testing.T) {
+	searchBody := `[
+		{
+			"id": 101,
+			"name": "Staff Backend Engineer",
+			"office": "Hybrid - Berlin",
+			"additional_offices": ["Munich"],
+			"department": "Engineering",
+			"employment_type": "permanent",
+			"schedule": "full-time",
+			"seniority": "senior",
+			"created_at": "2026-09-01T10:00:00Z"
+		},
+		{
+			"id": "102",
+			"name": "Product Designer",
+			"office": "Remote - Germany",
+			"department": "Design",
+			"schedule": "full-time"
+		}
+	]`
+	// Job 101 uses @graph JSON-LD with double-escaped HTML and baseSalary.
+	page101 := `<!doctype html><html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "Organization", "name": "deskbird"},
+			{
+				"@type": "https://schema.org/JobPosting",
+				"title": "Staff Backend Engineer",
+				"description": "&lt;p&gt;Design distributed Go systems.&lt;/p&gt;",
+				"baseSalary": {"@type": "MonetaryAmount", "currency": "EUR", "value": {"@type": "QuantitativeValue", "minValue": 100000, "maxValue": 120000, "unitText": "YEAR"}}
+			}
+		]
+	}</script></head><body></body></html>`
+	// Job 102 has no JSON-LD; falls back to HTML section extraction.
+	page102 := `<!doctype html><html><body>
+		<nav>Skip navigation</nav>
+		<div class="job-detail-description">
+			<h2>Your Role</h2>
+			<p>Shape our design system.</p>
+			<script>evil()</script>
+			<h3>Requirements</h3>
+			<ul><li>5+ years product design</li></ul>
+		</div>
+		<footer>Skip footer</footer>
+	</body></html>`
+
+	var stats srcutil.DetailStats
+	s, d := newSourceWith(map[string]srctest.Reply{
+		feedEndpoint:   {Status: 404, Body: []byte("Not Found")},
+		searchEndpoint: {Status: 200, Body: []byte(searchBody)},
+		"https://deskbird.jobs.personio.com/job/101": {Status: 200, Body: []byte(page101)},
+		"https://deskbird.jobs.personio.com/job/102": {Status: 200, Body: []byte(page102)},
+	}, Options{
+		Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+	})
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d postings, want 2", len(got))
+	}
+	if got[0].Key != "ps:deskbird:101" || got[0].Location != "Hybrid - Berlin; Munich" || got[0].Department != "Engineering" {
+		t.Errorf("posting 0 = %+v", got[0])
+	}
+	if !strings.Contains(got[0].Description, "EUR 100000") || !strings.Contains(got[0].Description, "Role: full-time, permanent, senior, hybrid") || !strings.Contains(got[0].Description, "Design distributed Go systems.") {
+		t.Errorf("posting 0 description = %q", got[0].Description)
+	}
+	if got[1].Key != "ps:deskbird:102" || !got[1].Remote {
+		t.Errorf("posting 1 = %+v", got[1])
+	}
+	if !strings.Contains(got[1].Description, "Role: full-time, remote\n\nYour Role\nShape our design system.\n\nRequirements\n") ||
+		strings.Contains(got[1].Description, "Skip navigation") || strings.Contains(got[1].Description, "evil()") || strings.Contains(got[1].Description, "Skip footer") {
+		t.Errorf("posting 1 description = %q", got[1].Description)
+	}
+	if stats.Listed != 2 || stats.Fetched != 2 {
+		t.Errorf("stats = %+v, want Listed=2 Fetched=2", stats)
+	}
+	if len(d.URLs()) != 4 {
+		t.Errorf("requests = %v, want 4", d.URLs())
+	}
+}
+
+func TestSearchJSONDouble404AndNonGoneErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply srctest.Reply
+		gone  bool
+	}{
+		"double 404":       {srctest.Reply{Status: 404, Body: []byte("Not Found")}, true},
+		"search 410":       {srctest.Reply{Status: 410, Body: []byte("Gone")}, false},
+		"search 429":       {srctest.Reply{Status: 429, Header: http.Header{"Retry-After": {"0"}}}, false},
+		"search 500":       {srctest.Reply{Status: 500, Body: []byte("err")}, false},
+		"search 302":       {srctest.Reply{Status: 302, Header: http.Header{"Location": {"https://example.com/"}}}, false},
+		"search null":      {srctest.Reply{Status: 200, Body: []byte("null")}, false},
+		"search object":    {srctest.Reply{Status: 200, Body: []byte("{}")}, false},
+		"search malformed": {srctest.Reply{Status: 200, Body: []byte("<html>nope</html>")}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newSourceMap(map[string]srctest.Reply{
+				feedEndpoint:   {Status: 404, Body: []byte("Not Found")},
+				searchEndpoint: tc.reply,
+			})
+			got, err := s.List(context.Background(), board)
+			if err == nil || got != nil {
+				t.Fatalf("got %v, %v; want error", got, err)
+			}
+			if errors.Is(err, ErrBoardNotFound) != tc.gone {
+				t.Errorf("gone = %v, want %v: %v", errors.Is(err, ErrBoardNotFound), tc.gone, err)
+			}
+		})
+	}
+}
+
+func TestSearchJSONValidationCapsAndDuplicates(t *testing.T) {
+	t.Run("duplicate id rejected before detail", func(t *testing.T) {
+		s, d := newSourceMap(map[string]srctest.Reply{
+			feedEndpoint:   {Status: 404},
+			searchEndpoint: {Status: 200, Body: []byte(`[{"id":7,"name":"A"},{"id":"7","name":"B"}]`)},
+		})
+		if _, err := s.List(context.Background(), board); err == nil || !strings.Contains(err.Error(), "share key") {
+			t.Fatalf("got %v, want share key error", err)
+		}
+		if len(d.URLs()) != 2 {
+			t.Fatalf("made %d requests, want 2", len(d.URLs()))
+		}
+	})
+	t.Run("non-numeric id rejected", func(t *testing.T) {
+		s, _ := newSourceMap(map[string]srctest.Reply{
+			feedEndpoint:   {Status: 404},
+			searchEndpoint: {Status: 200, Body: []byte(`[{"id":"abc","name":"A"}]`)},
+		})
+		if _, err := s.List(context.Background(), board); err == nil {
+			t.Fatal("expected error for non-numeric id")
+		}
+	})
+	t.Run("over posting cap rejected before detail", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteByte('[')
+		for i := 0; i <= srcutil.MaxPostings; i++ {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			fmt.Fprintf(&sb, `{"id":%d,"name":"Role"}`, i+1)
+		}
+		sb.WriteByte(']')
+		s, d := newSourceMap(map[string]srctest.Reply{
+			feedEndpoint:   {Status: 404},
+			searchEndpoint: {Status: 200, Body: []byte(sb.String())},
+		})
+		if _, err := s.List(context.Background(), board); !errors.Is(err, srcutil.ErrTooManyPostings) {
+			t.Fatalf("got %v, want ErrTooManyPostings", err)
+		}
+		if len(d.URLs()) != 2 {
+			t.Fatalf("made %d requests, want 2", len(d.URLs()))
+		}
+	})
+	t.Run("oversized search.json rejected", func(t *testing.T) {
+		old := maxSearchBody
+		maxSearchBody = 64
+		defer func() { maxSearchBody = old }()
+		s, _ := newSourceMap(map[string]srctest.Reply{
+			feedEndpoint:   {Status: 404},
+			searchEndpoint: {Status: 200, Body: []byte(`[{"id":1,"name":"` + strings.Repeat("a", 128) + `"}]`)},
+		})
+		if _, err := s.List(context.Background(), board); !errors.Is(err, srcutil.ErrBodyTooLarge) {
+			t.Fatalf("got %v, want ErrBodyTooLarge", err)
+		}
+	})
+}
+
+func TestSearchJSONDetailReusePrefilterAndUnusable(t *testing.T) {
+	searchBody := `[
+		{"id": 1001, "name": "Keep Reused", "office": "Berlin"},
+		{"id": 1002, "name": "Drop Me", "office": "Berlin"},
+		{"id": 1003, "name": "Fetch New", "office": "Berlin"}
+	]`
+	stored1001 := posting.Posting{
+		Key:         "ps:deskbird:1001",
+		ATS:         posting.Personio,
+		Company:     "deskbird",
+		Title:       "Keep Reused",
+		Location:    "Berlin",
+		URL:         "https://deskbird.jobs.personio.com/job/1001",
+		Description: "Stored description from prior run",
+	}
+	page1003 := `<html><head><script type="application/ld+json">{"@type":"JobPosting","description":"<p>Fresh body 1003</p>"}</script></head></html>`
+
+	var stats srcutil.DetailStats
+	// Pick a day that is not 1001's refresh turn so 1001 is reused without fetching.
+	day := fixedNow
+	for srcutil.RefreshTurn("1001", srcutil.Day(day)) {
+		day = day.Add(24 * time.Hour)
+	}
+	s, d := newSourceWith(map[string]srctest.Reply{
+		feedEndpoint:   {Status: 404},
+		searchEndpoint: {Status: 200, Body: []byte(searchBody)},
+		"https://deskbird.jobs.personio.com/job/1003": {Status: 200, Body: []byte(page1003)},
+	}, Options{
+		Stored: func(sources.Board) []posting.Posting { return []posting.Posting{stored1001} },
+		DropListed: func(p posting.Posting) bool {
+			return p.Title == "Drop Me"
+		},
+		Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+	})
+	s.now = func() time.Time { return day }
+
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d postings, want 2: %+v", len(got), got)
+	}
+	if got[0].Key != "ps:deskbird:1001" || got[0].Description != "Stored description from prior run" || !got[0].SeenAt.Equal(day) {
+		t.Errorf("reused posting = %+v", got[0])
+	}
+	if got[1].Key != "ps:deskbird:1003" || !strings.Contains(got[1].Description, "Fresh body 1003") {
+		t.Errorf("fetched posting = %+v", got[1])
+	}
+	if stats.Reused != 1 || stats.Prefiltered != 1 || stats.Fetched != 1 {
+		t.Errorf("stats = %+v, want Reused=1 Prefiltered=1 Fetched=1", stats)
+	}
+	// Only /xml?language=en, /search.json, and /job/1003 should be requested.
+	if len(d.URLs()) != 3 {
+		t.Fatalf("requests = %v, want 3", d.URLs())
+	}
+}
+
+func TestDetailRateLimitStopsImmediatelyWithHostThrottle(t *testing.T) {
+	searchBody := `[
+		{"id": 2001, "name": "Reused Role", "office": "Berlin"},
+		{"id": 2002, "name": "Rate Limited Role", "office": "Berlin"},
+		{"id": 2003, "name": "Never Requested Role", "office": "Berlin"}
+	]`
+	stored2001 := posting.Posting{
+		Key:         "ps:deskbird:2001",
+		ATS:         posting.Personio,
+		Company:     "deskbird",
+		Title:       "Reused Role",
+		Location:    "Berlin",
+		URL:         "https://deskbird.jobs.personio.com/job/2001",
+		Description: "Already stored",
+	}
+	day := fixedNow
+	for srcutil.RefreshTurn("2001", srcutil.Day(day)) {
+		day = day.Add(24 * time.Hour)
+	}
+	var stats srcutil.DetailStats
+	s, d := newSourceWith(map[string]srctest.Reply{
+		feedEndpoint:   {Status: 404},
+		searchEndpoint: {Status: 200, Body: []byte(searchBody)},
+		"https://deskbird.jobs.personio.com/job/2002": {Status: 429, Header: http.Header{"Retry-After": {"600"}}},
+		"https://deskbird.jobs.personio.com/job/2003": {Status: 200, Body: []byte(`<html><body>Should never be fetched</body></html>`)},
+	}, Options{
+		Stored: func(sources.Board) []posting.Posting { return []posting.Posting{stored2001} },
+		Report: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+	})
+	s.now = func() time.Time { return day }
+
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return day })
+	ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+	got, err := s.List(ctx, board)
+	if err != nil {
+		t.Fatalf("expected partial listing on detail 429 with reused row, got err: %v", err)
+	}
+	if len(got) != 1 || got[0].Key != "ps:deskbird:2001" {
+		t.Fatalf("got %+v, want only reused 2001", got)
+	}
+	if stats.Reused != 1 || stats.Unanswered != 2 {
+		t.Errorf("stats = %+v, want Reused=1 Unanswered=2", stats)
+	}
+	for _, u := range d.URLs() {
+		if strings.HasSuffix(u, "/job/2003") {
+			t.Fatalf("request to /job/2003 should not have been sent after 429: %v", d.URLs())
+		}
+	}
+	// Verify HostThrottle now reports the host blocked for subsequent requests.
+	if err := srcutil.HostBlocked(ctx, "deskbird.jobs.personio.com", http.MethodGet, "https://deskbird.jobs.personio.com/job/2003"); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Errorf("HostBlocked = %v, want ErrRateLimited", err)
+	}
+}
+
+func TestDetailOffHostRedirectRefused(t *testing.T) {
+	searchBody := `[{"id": 3001, "name": "Role", "office": "Berlin"}]`
+	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		switch r.URL {
+		case feedEndpoint:
+			return srctest.Reply{Status: 404}, true
+		case searchEndpoint:
+			return srctest.Reply{Status: 200, Body: []byte(searchBody)}, true
+		case "https://deskbird.jobs.personio.com/job/3001":
+			return srctest.Reply{Status: 302, Header: http.Header{"Location": {"https://evil.example/job/3001"}}}, true
+		default:
+			return srctest.Reply{}, false
+		}
+	})
+	s := NewWith(d, Options{Wait: noSleep}).(*source)
+	s.now = func() time.Time { return fixedNow }
+	got, err := s.List(context.Background(), board)
+	if err == nil || got != nil {
+		t.Fatalf("got %v, %v; want error on 302 redirect", got, err)
+	}
+	var se *egress.StatusError
+	if !errors.As(err, &se) || se.Code != 302 {
+		t.Fatalf("err = %v, want 302 status error", err)
 	}
 }

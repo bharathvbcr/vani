@@ -32,12 +32,13 @@ import (
 // side. listURL is the one request that lists the board; list builds its reply
 // for the given ids, and detail (BambooHR only) the reply for one id's detail.
 type tenant struct {
-	name    string
-	ats     posting.ATS
-	listURL string
-	source  func(egress.Doer) sources.Source
-	list    func(ids []string) string
-	detail  func(id string) (path, body string)
+	name            string
+	ats             posting.ATS
+	listURL         string
+	fallbackListURL string
+	source          func(egress.Doer) sources.Source
+	list            func(ids []string) string
+	detail          func(id string) (path, body string)
 	// redirectIsGone: the list request answering 3xx is a board that is not
 	// served (BambooHR), where for the others it is a failure.
 	redirectIsGone bool
@@ -72,7 +73,8 @@ func tenants() []tenant {
 		},
 		{
 			name: "personio", ats: posting.Personio, listURL: "https://acme.jobs.personio.com/xml?language=en",
-			source: personio.New,
+			fallbackListURL: "https://acme.jobs.personio.com/search.json",
+			source:          personio.New,
 			list: func(ids []string) string {
 				var rows []string
 				for _, id := range ids {
@@ -165,7 +167,7 @@ func (tn tenant) serve(listReply srctest.Reply, ids []string) *srctest.Doer {
 		}
 	}
 	return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
-		if r.URL == tn.listURL {
+		if r.URL == tn.listURL || (tn.fallbackListURL != "" && r.URL == tn.fallbackListURL) {
 			return listReply, true
 		}
 		u, err := url.Parse(r.URL)
@@ -369,4 +371,57 @@ func TestTenantConfigAndAdaptersAgreeOnTokens(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestPersonioDouble404AndSearchJSONFallbackParity checks that Personio maps
+// only double-404 (/xml?language=en and /search.json) to ErrBoardNotFound,
+// while /xml?language=en 404 + /search.json 200 lists the board on the same
+// tenant host.
+func TestPersonioDouble404AndSearchJSONFallbackParity(t *testing.T) {
+	noSleep := func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	b := sources.Board{ATS: posting.Personio, Token: token, Company: "Acme"}
+	xmlURL := "https://acme.jobs.personio.com/xml?language=en"
+	searchURL := "https://acme.jobs.personio.com/search.json"
+	jobURL := "https://acme.jobs.personio.com/job/1000"
+
+	t.Run("double 404 is gone", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			xmlURL:    {Status: 404},
+			searchURL: {Status: 404},
+		})
+		got, err := personio.NewWith(d, personio.Options{Wait: noSleep}).List(context.Background(), b)
+		if got != nil || !errors.Is(err, srcutil.ErrBoardNotFound) {
+			t.Fatalf("got %v, %v; want ErrBoardNotFound", got, err)
+		}
+	})
+
+	t.Run("xml 404 with search.json 500 is not gone", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			xmlURL:    {Status: 404},
+			searchURL: {Status: 500},
+		})
+		got, err := personio.NewWith(d, personio.Options{Wait: noSleep}).List(context.Background(), b)
+		if got != nil || err == nil || errors.Is(err, srcutil.ErrBoardNotFound) {
+			t.Fatalf("got %v, %v; want non-gone error", got, err)
+		}
+	})
+
+	t.Run("xml 404 falls back to search.json and job detail on same host", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			xmlURL:    {Status: 404},
+			searchURL: ok(`[{"id":1000,"name":"Role 1000","office":"Berlin"}]`),
+			jobURL:    ok(`<html><head><script type="application/ld+json">{"@type":"JobPosting","description":"<p>Body 1000</p>"}</script></head></html>`),
+		})
+		got, err := personio.NewWith(d, personio.Options{Wait: noSleep}).List(context.Background(), b)
+		if err != nil || len(got) != 1 || got[0].Key != "ps:acme:1000" || !strings.Contains(got[0].Description, "Body 1000") {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		allowed := config.BoardHosts(b)
+		for _, u := range d.URLs() {
+			pu, _ := url.Parse(u)
+			if pu.Hostname() != allowed[0] {
+				t.Errorf("requested %s, want host %s", u, allowed[0])
+			}
+		}
+	})
 }

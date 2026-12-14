@@ -276,9 +276,10 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 			expectReport: true,
 		},
 		posting.Personio: {
-			board:       sources.Board{ATS: posting.Personio, Token: "acme", Company: "Acme"},
-			zeroHandler: xmlOK(`<?xml version="1.0" encoding="UTF-8"?><workzag-jobs></workzag-jobs>`),
-			notFound:    notFound404,
+			board:        sources.Board{ATS: posting.Personio, Token: "acme", Company: "Acme"},
+			zeroHandler:  xmlOK(`<?xml version="1.0" encoding="UTF-8"?><workzag-jobs></workzag-jobs>`),
+			notFound:     notFound404,
+			expectReport: true,
 		},
 		posting.Breezy: {
 			board:       sources.Board{ATS: posting.Breezy, Token: "acme", Company: "Acme"},
