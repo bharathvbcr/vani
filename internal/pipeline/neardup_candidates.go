@@ -33,9 +33,12 @@ type candidateCollector struct {
 	requireFit  bool // skip candidates whose place conflicts with subject
 	trackRescue bool // record exactRescue for cap-rescued exact-role candidates
 
-	seen    map[int]int
-	items   []rankedCandidate
-	aborted bool
+	seen      map[int]int
+	seenStamp []uint32
+	seenIdx   []int
+	seenGen   uint32
+	items     []rankedCandidate
+	aborted   bool
 }
 
 func newCandidateCollector(subject *dupRec, recs []*dupRec, limit int, stop func() bool, requireFit, trackRescue bool) *candidateCollector {
@@ -48,6 +51,32 @@ func newCandidateCollector(subject *dupRec, recs []*dupRec, limit int, stop func
 		trackRescue: trackRescue,
 		seen:        map[int]int{},
 	}
+}
+
+func newCandidateCollectorWithScratch(subject *dupRec, recs []*dupRec, limit int, stop func() bool, requireFit, trackRescue bool, seenStamp []uint32, seenIdx []int, seenGen uint32) candidateCollector {
+	c := candidateCollector{
+		subject:     subject,
+		recs:        recs,
+		limit:       limit,
+		stop:        stop,
+		requireFit:  requireFit,
+		trackRescue: trackRescue,
+		seenStamp:   seenStamp,
+		seenIdx:     seenIdx,
+		seenGen:     seenGen,
+	}
+	if seenStamp == nil {
+		c.seen = map[int]int{}
+	}
+	return c
+}
+
+func (c *candidateCollector) hasSeen(j int) bool {
+	if c.seenStamp != nil {
+		return c.seenStamp[j] == c.seenGen
+	}
+	_, exists := c.seen[j]
+	return exists
 }
 
 // candidatePriority computes the unified priority tier for pairing subject a
@@ -90,7 +119,18 @@ func (c *candidateCollector) add(m dupMatch) bool {
 		c.aborted = true
 		return false
 	}
-	if idx, exists := c.seen[m.j]; exists {
+	if c.seenStamp != nil {
+		if c.seenStamp[m.j] == c.seenGen {
+			prev := &c.items[c.seenIdx[m.j]]
+			if m.score > prev.m.score {
+				prev.m.score = m.score
+			}
+			if m.exactRescue {
+				prev.m.exactRescue = true
+			}
+			return true
+		}
+	} else if idx, exists := c.seen[m.j]; exists {
 		prev := &c.items[idx]
 		if m.score > prev.m.score {
 			prev.m.score = m.score
@@ -104,7 +144,12 @@ func (c *candidateCollector) add(m dupMatch) bool {
 	if !ok {
 		return true
 	}
-	c.seen[m.j] = len(c.items)
+	if c.seenStamp != nil {
+		c.seenStamp[m.j] = c.seenGen
+		c.seenIdx[m.j] = len(c.items)
+	} else {
+		c.seen[m.j] = len(c.items)
+	}
 	c.items = append(c.items, rankedCandidate{m: m, priority: pri, exact: exact})
 	return true
 }

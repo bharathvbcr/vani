@@ -533,6 +533,61 @@ type roleKey struct {
 	role    string
 }
 
+type roleLocKey struct {
+	company string
+	role    string
+	loc     string
+}
+
+// titleMatchScratch holds per-worker reusable flat buffers for
+// titleMatchesBoundedWithScratch. Each call resets in O(1) by advancing gen
+// and truncating touched, zeroing stamp slices only on uint32 wraparound.
+type titleMatchScratch struct {
+	stamp     []uint32
+	counts    []uint16
+	cutStamp  []uint32
+	cutCounts []uint16
+	seenStamp []uint32
+	seenIdx   []int
+	touched   []int
+	gen       uint32
+}
+
+func newTitleMatchScratch(n int) *titleMatchScratch {
+	return &titleMatchScratch{
+		stamp:     make([]uint32, n),
+		counts:    make([]uint16, n),
+		cutStamp:  make([]uint32, n),
+		cutCounts: make([]uint16, n),
+		seenStamp: make([]uint32, n),
+		seenIdx:   make([]int, n),
+	}
+}
+
+func (s *titleMatchScratch) reset(n int) uint32 {
+	if len(s.stamp) < n {
+		s.stamp = make([]uint32, n)
+		s.counts = make([]uint16, n)
+		s.cutStamp = make([]uint32, n)
+		s.cutCounts = make([]uint16, n)
+		s.seenStamp = make([]uint32, n)
+		s.seenIdx = make([]int, n)
+		s.gen = 1
+		s.touched = s.touched[:0]
+		return s.gen
+	}
+	if s.gen == math.MaxUint32 {
+		clear(s.stamp)
+		clear(s.cutStamp)
+		clear(s.seenStamp)
+		s.gen = 1
+	} else {
+		s.gen++
+	}
+	s.touched = s.touched[:0]
+	return s.gen
+}
+
 type dupMatch struct {
 	j           int
 	score       float64 // the window overlap (Jaccard)
@@ -705,10 +760,12 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 
 	// The title index holds every posting; titleMatches keeps the ones ranked
 	// before. roleIndex gives direct exact-role lookup per company so
-	// NearDupTitleMin never excludes an identical roleTitle; normRoleIndex
-	// maps employer postings by normalized role for job-board copies.
+	// NearDupTitleMin never excludes an identical roleTitle; roleLocIndex
+	// narrows exact-role lookup by location for digested employer postings;
+	// normRoleIndex maps employer postings by normalized role for job-board copies.
 	index := map[titleToken][]int{}
 	roleIndex := map[roleKey][]int{}
+	roleLocIndex := map[roleLocKey][]int{}
 	normRoleIndex := map[roleKey][]int{}
 	for i, a := range recs {
 		if a.company == "" {
@@ -719,6 +776,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		}
 		if a.role != "" {
 			roleIndex[roleKey{a.company, a.role}] = append(roleIndex[roleKey{a.company, a.role}], i)
+			roleLocIndex[roleLocKey{a.company, a.role, a.loc}] = append(roleLocIndex[roleLocKey{a.company, a.role, a.loc}], i)
 		}
 		if a.tier == tierEmployer && a.normRole != "" {
 			normRoleIndex[roleKey{a.company, a.normRole}] = append(normRoleIndex[roleKey{a.company, a.normRole}], i)
@@ -750,6 +808,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 			for range workers {
 				go func() {
 					defer wg.Done()
+					scratch := newTitleMatchScratch(len(recs))
 					for wctx.Err() == nil {
 						step := int(next.Add(1) - 1)
 						if step >= len(order) {
@@ -762,7 +821,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 							continue
 						}
 						preStop := func() bool { return wctx.Err() != nil }
-						cands, capped, ok := titleMatchesBounded(a, i, recs, index, roleIndex, normRoleIndex, preStop)
+						cands, capped, ok := titleMatchesBoundedWithScratch(a, i, recs, index, roleIndex, roleLocIndex, normRoleIndex, scratch, preStop)
 						if !ok {
 							return
 						}
@@ -796,7 +855,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// job-board ones (decideOrder). A deadline then costs the oldest postings,
 	// whose pairs have had the most runs to be annotated. The outcomes are the
 	// ones a pass in rank order would reach.
-	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, relIndex: relIndex, agencyIndex: agIndex, opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
+	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, roleLocIndex: roleLocIndex, normRoleIndex: normRoleIndex, relIndex: relIndex, agencyIndex: agIndex, scratch: newTitleMatchScratch(len(recs)), opt: opt, policy: policy, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare),
 		openPhase: true,
@@ -957,9 +1016,11 @@ type nearDup struct {
 	recs          []*dupRec
 	index         map[titleToken][]int
 	roleIndex     map[roleKey][]int
+	roleLocIndex  map[roleLocKey][]int
 	normRoleIndex map[roleKey][]int
 	relIndex      relIndex
 	agencyIndex   *agencyIndex
+	scratch       *titleMatchScratch
 	opt           NearDupOptions
 	policy        survivorPolicy
 	now           time.Time
@@ -1705,7 +1766,7 @@ func (d *nearDup) candidates(i int, stop func() bool) (cands []dupMatch, capped,
 	if a.candsReady {
 		return a.cands, a.capped, true
 	}
-	return titleMatchesBounded(a, i, d.recs, d.index, d.roleIndex, d.normRoleIndex, stop)
+	return titleMatchesBoundedWithScratch(a, i, d.recs, d.index, d.roleIndex, d.roleLocIndex, d.normRoleIndex, d.scratch, stop)
 }
 
 // related is posting i's employer postings under a related company name
@@ -2251,42 +2312,107 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, 
 // true, scanning aborts immediately and ok is false so callers do not decide
 // from a partial candidate scan.
 func titleMatchesBounded(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, roleIndex, normRoleIndex map[roleKey][]int, stop func() bool) (out []dupMatch, capped, ok bool) {
-	count := func(words textsim.Set) (map[int]int, bool) {
-		shared := map[int]int{}
-		for h := range words {
-			if stop != nil && stop() {
-				return nil, false
-			}
-			for idx, j := range index[titleToken{a.company, h}] {
-				if idx&255 == 255 && stop != nil && stop() {
-					return nil, false
-				}
-				shared[j]++
-			}
-		}
-		return shared, true
+	return titleMatchesBoundedWithScratch(a, i, recs, index, roleIndex, nil, normRoleIndex, nil, stop)
+}
+
+func titleMatchesBoundedWithScratch(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, roleIndex map[roleKey][]int, roleLocIndex map[roleLocKey][]int, normRoleIndex map[roleKey][]int, scratch *titleMatchScratch, stop func() bool) (out []dupMatch, capped, ok bool) {
+	if scratch == nil {
+		scratch = newTitleMatchScratch(len(recs))
 	}
-	shared, ok := count(a.title)
-	if !ok {
-		return nil, false, false
-	}
-	var cut map[int]int
-	if a.cutTitle != nil {
-		cut, ok = count(a.cutTitle)
-		if !ok {
+	gen := scratch.reset(len(recs))
+	col := newCandidateCollectorWithScratch(a, recs, NearDupMaxCandidates, stop, false, true, scratch.seenStamp, scratch.seenIdx, gen)
+
+	// Digested employer postings are fold-only under strict rules, so only
+	// postings with the same role and place can match them. Bypass the token
+	// inverted index and scan only the exact (company, role, loc) posting list.
+	if a.subj == subjDigestedEmployer && a.role != "" && a.tier == tierEmployer {
+		if stop != nil && stop() {
 			return nil, false, false
 		}
-		for j := range cut {
-			if _, has := shared[j]; !has {
-				shared[j] = 0
+		var list []int
+		if roleLocIndex != nil {
+			list = roleLocIndex[roleLocKey{a.company, a.role, a.loc}]
+		} else {
+			list = roleIndex[roleKey{a.company, a.role}]
+		}
+		for idx, j := range list {
+			if j >= i {
+				break
+			}
+			if idx&255 == 255 && stop != nil && stop() {
+				return nil, false, false
+			}
+			if roleLocIndex == nil && recs[j].loc != a.loc {
+				continue
+			}
+			if recs[j].rec.Key == a.rec.Key {
+				continue
+			}
+			sim := textsim.Jaccard(a.title, recs[j].title)
+			if a.cutTitle != nil && (recs[j].tier == tierEmployer || a.tier == tierJobBoard && recs[j].tier == tierJobBoard && a.rec.Key.ATS() != recs[j].rec.Key.ATS()) {
+				sim = max(sim, textsim.Jaccard(a.cutTitle, recs[j].title))
+			}
+			if sim >= NearDupTitleMin {
+				if !col.add(dupMatch{j: j, score: sim}) {
+					return nil, false, false
+				}
+			} else {
+				if !col.add(dupMatch{j: j, score: 0, exactRescue: true}) {
+					return nil, false, false
+				}
+			}
+		}
+		return col.finish()
+	}
+
+	for h := range a.title {
+		if stop != nil && stop() {
+			return nil, false, false
+		}
+		for idx, j := range index[titleToken{a.company, h}] {
+			if j >= i {
+				break
+			}
+			if idx&255 == 255 && stop != nil && stop() {
+				return nil, false, false
+			}
+			if scratch.stamp[j] != gen {
+				scratch.stamp[j] = gen
+				scratch.counts[j] = 1
+				scratch.touched = append(scratch.touched, j)
+			} else if scratch.counts[j] < math.MaxUint16 {
+				scratch.counts[j]++
 			}
 		}
 	}
-	col := newCandidateCollector(a, recs, NearDupMaxCandidates, stop, false, true)
-	for j, n := range shared {
+	if a.cutTitle != nil {
+		for h := range a.cutTitle {
+			if stop != nil && stop() {
+				return nil, false, false
+			}
+			for idx, j := range index[titleToken{a.company, h}] {
+				if j >= i {
+					break
+				}
+				if idx&255 == 255 && stop != nil && stop() {
+					return nil, false, false
+				}
+				if scratch.cutStamp[j] != gen {
+					scratch.cutStamp[j] = gen
+					scratch.cutCounts[j] = 1
+					if scratch.stamp[j] != gen {
+						scratch.touched = append(scratch.touched, j)
+					}
+				} else if scratch.cutCounts[j] < math.MaxUint16 {
+					scratch.cutCounts[j]++
+				}
+			}
+		}
+	}
+	for _, j := range scratch.touched {
 		// A key a damaged ledger lists twice is never its own survivor; a
 		// separate posting with the same text still is a candidate.
-		if j >= i || recs[j].rec.Key == a.rec.Key {
+		if recs[j].rec.Key == a.rec.Key {
 			continue
 		}
 		// Digested employer postings are fold-only under strict rules, so only
@@ -2295,16 +2421,16 @@ func titleMatchesBounded(a *dupRec, i int, recs []*dupRec, index map[titleToken]
 			continue
 		}
 		sim := 0.0
-		if n > 0 {
+		if scratch.stamp[j] == gen {
+			n := int(scratch.counts[j])
 			sim = float64(n) / float64(len(a.title)+len(recs[j].title)-n)
 		}
 		// A cut title scores an employer posting, or a same-company posting on
 		// another job board (crossBoard), on the better of its served title and
 		// its cut lookup.
-		if cut != nil && (recs[j].tier == tierEmployer || a.tier == tierJobBoard && recs[j].tier == tierJobBoard && a.rec.Key.ATS() != recs[j].rec.Key.ATS()) {
-			if cn := cut[j]; cn > 0 {
-				sim = max(sim, float64(cn)/float64(len(a.cutTitle)+len(recs[j].title)-cn))
-			}
+		if a.cutTitle != nil && scratch.cutStamp[j] == gen && (recs[j].tier == tierEmployer || a.tier == tierJobBoard && recs[j].tier == tierJobBoard && a.rec.Key.ATS() != recs[j].rec.Key.ATS()) {
+			cn := int(scratch.cutCounts[j])
+			sim = max(sim, float64(cn)/float64(len(a.cutTitle)+len(recs[j].title)-cn))
 		}
 		if sim >= NearDupTitleMin {
 			if !col.add(dupMatch{j: j, score: sim}) {
@@ -2319,7 +2445,7 @@ func titleMatchesBounded(a *dupRec, i int, recs []*dupRec, index map[titleToken]
 			if j >= i {
 				break
 			}
-			if _, exists := col.seen[j]; exists || recs[j].rec.Key == a.rec.Key {
+			if col.hasSeen(j) || recs[j].rec.Key == a.rec.Key {
 				continue
 			}
 			if a.subj == subjDigestedEmployer && a.loc != recs[j].loc {
@@ -2336,7 +2462,7 @@ func titleMatchesBounded(a *dupRec, i int, recs []*dupRec, index map[titleToken]
 			if j >= i {
 				break
 			}
-			if _, exists := col.seen[j]; exists || recs[j].rec.Key == a.rec.Key || recs[j].tier != tierEmployer {
+			if col.hasSeen(j) || recs[j].rec.Key == a.rec.Key || recs[j].tier != tierEmployer {
 				continue
 			}
 			if !col.add(dupMatch{j: j, score: 0}) {
