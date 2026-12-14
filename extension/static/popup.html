@@ -381,6 +381,8 @@
      so the card would say "none chosen" on every page. A site that is switched off, or a scan that failed,
      still shows the card above #home-empty-card so View, Choose and Remove manage the saved file. */
   #tab-page[data-view="idle"] > #resume { display: none; }
+  /* The cover letter card follows the resume card: hidden on an idle page for the same reason. */
+  #tab-page[data-view="idle"] > #cover { display: none; }
 
   .card {
     background: var(--surface-card);
@@ -1456,6 +1458,20 @@
       <div class="resume-file-info">
         <span id="resume-name">none chosen; Fill leaves the resume box empty</span>
         <p id="resume-status" class="resume-status" hidden></p>
+      </div>
+    </div>
+
+    <!-- The cover letter chosen in Vani Apply for this job's page -->
+    <div id="cover" class="card" hidden title="The cover letter Fill attaches to this job's cover letter field. Choose one in Vani Apply.">
+      <div class="card-head">
+        <h2 class="card-title">Cover letter</h2>
+        <div class="card-actions">
+          <button type="button" id="cover-view" class="sm primary" hidden title="Open this job's cover letter PDF in Preview">View</button>
+        </div>
+      </div>
+      <div class="resume-file-info">
+        <span id="cover-name">none chosen; Fill leaves cover letter fields empty</span>
+        <p id="cover-status" class="resume-status" hidden></p>
       </div>
     </div>
 

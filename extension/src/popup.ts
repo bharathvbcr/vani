@@ -22,6 +22,7 @@ import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { draftStartError, type JobInfo } from "./draft";
 import { UNDRAFTED_NOTE, draftButton, draftEnabled, isDraftOffer } from "./suggest";
 import { formatJobDetails } from "./jobinfo";
+import { coverRow } from "./coverrow";
 import { resumeRow } from "./resumerow";
 import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
@@ -2365,6 +2366,15 @@ async function rescanTab(notify = false): Promise<void> {
         const path = buildPickerPath({ mode: "resume", url: target.url, tabId: target.tabId, title: activeJob?.title });
         await chrome.tabs.create({ url: chrome.runtime.getURL(path) });
       },
+    });
+    void coverRow(tab?.url, {
+      row: $("#cover"), name: $("#cover-name"), status: $("#cover-status"),
+      view: $("#cover-view") as HTMLButtonElement,
+    }, bg, async () => {
+      const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
+      return { url: t?.url, tabId: t?.id };
+    }, {
+      isCurrent: () => !closed && seq === rescanSeq,
     });
     // The popup is already drawn: the bank read (up to the store's own 5 s per native call, store.ts CALL_TIMEOUT_MS) runs
     // beside the page scan, and what needs the bank says so until it lands. A rejected read is held and thrown below,
