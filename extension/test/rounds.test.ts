@@ -4,7 +4,7 @@ import { MAX_OBSERVED_ROOTS, carryMatches, observeRoots, recordAttempts, runRoun
 // A fake page: fields appear when another is filled, as a state list does after the country.
 interface FakeEl { id: string; isConnected: boolean }
 interface FakeRef { id: string; els: FakeEl[]; info: { value: string[]; kind: string; label: string; name: string; options: string[] }; widget: string; manual: string }
-interface FakeOutcome { filled: boolean; reason?: string; retryable?: boolean }
+interface FakeOutcome { filled: boolean; reason?: string; retryable?: boolean; mutated?: boolean }
 
 const el = (id: string, isConnected = true): FakeEl => ({ id, isConnected });
 const field = (id: string, e: FakeEl = el(id), value: string[] = []): FakeRef =>
@@ -194,6 +194,69 @@ describe("runRounds", () => {
     deps.fill = async (refs, round) => { seen.push(round); return fill(refs, round); };
     await runRounds<FakeRef, FakeOutcome>(deps as never);
     expect(seen).toEqual([1, 2]);
+  });
+
+  test("a round with zero owned fills but a mutated outcome settles, rescans, and fills revealed fields without re-touching the mutated field", async () => {
+    const { p, deps } = page([field("drafted")]);
+    p.reveals.drafted = [field("followup")];
+    const stats: Array<{ round: number; filled: number; stop?: string }> = [];
+    const fill = deps.fill;
+    deps.fill = async (refs, round) => {
+      if (round === 1) {
+        p.rounds.push(refs.map(r => r.id));
+        p.fields = [...p.fields, ...p.reveals.drafted!.map(f => ({ ...f }))];
+        return [{ filled: false, reason: "has_value", mutated: true }];
+      }
+      return fill(refs, round);
+    };
+    const out = await runRounds<FakeRef, FakeOutcome>({
+      ...deps,
+      onRound: s => stats.push({ round: s.round, filled: s.filled, ...(s.stop ? { stop: s.stop } : {}) }),
+    } as never);
+    expect(p.rounds).toEqual([["drafted"], ["followup"]]);
+    expect(p.settles.length).toBe(2);
+    expect(stats).toEqual([
+      { round: 1, filled: 0 },
+      { round: 2, filled: 1, stop: "nothing_new" },
+    ]);
+    expect(out).toEqual([
+      { filled: false, reason: "has_value", mutated: true },
+      { filled: true },
+    ]);
+  });
+
+  test("a round with zero fills and no mutated outcome (false or undefined) ends as quiet with zero settle wait", async () => {
+    const { p, deps } = page([field("a"), field("b")]);
+    const stops: Array<string | undefined> = [];
+    deps.fill = async (refs) => {
+      p.rounds.push(refs.map(r => r.id));
+      return [
+        { filled: false, reason: "has_value" },
+        { filled: false, reason: "has_value", mutated: false },
+      ];
+    };
+    await runRounds<FakeRef, FakeOutcome>({
+      ...deps,
+      onRound: s => stops.push(s.stop),
+    } as never);
+    expect(p.rounds).toEqual([["a", "b"]]);
+    expect(p.settles).toEqual([]);
+    expect(stops).toEqual(["quiet"]);
+  });
+
+  test("a mutated round still stops when the round cap or deadline is reached", async () => {
+    const { p, deps } = page([field("a")]);
+    const stops: Array<string | undefined> = [];
+    deps.fill = async (refs) => {
+      p.rounds.push(refs.map(r => r.id));
+      return [{ filled: false, reason: "has_value", mutated: true }];
+    };
+    await runRounds<FakeRef, FakeOutcome>({
+      ...deps,
+      onRound: s => stops.push(s.stop),
+    } as never, { maxRounds: 1 });
+    expect(p.settles).toEqual([]);
+    expect(stops).toEqual(["max_rounds"]);
   });
 });
 

@@ -61,6 +61,8 @@ export interface FillOutcome {
   check?: boolean;
   /** True when the field failed only because its options had not loaded yet, so a later round may retry it. */
   retryable?: boolean;
+  /** True when Fill does not own the field, yet a write or takeover during the pass may have changed the page. */
+  mutated?: boolean;
 }
 
 const COLORS = { ok: "#2e8b57", review: "#b45309" } as const;
@@ -307,18 +309,21 @@ async function writeKept(
   let wrote = setText(el, v);
   if (wrote === "") return { verdict: "empty" };
   await settle(el);
+  // A draft inserted while the write settled, and still in the field, owns it now: claiming "kept" would overwrite its outline
+  // and retrying would write over its text. Fill stops and leaves the draft as insertDraft left it (no fill record, tags and
+  // outline kept), as remember() does for a draft that comes later. A draft the page has since put its old value over is gone:
+  // its tags go too (or readback would judge Fill's value as that draft), and Fill evaluates kept / retries as usual.
+  const d = draftSince([el], draft0);
+  if (d?.owns === true) return { verdict: "drafted" };
+  if (d) dropDraft(d.ref);
   let ok = kept(el.value, wrote, before);
   if (!ok) {
-    // A draft inserted while the write settled, and still in the field, owns it now: retrying would write over it. Fill stops and
-    // leaves the draft as insertDraft left it (no fill record, tags and outline kept), as remember() does for a draft that comes
-    // later. A draft the page has since put its old value over is gone: its tags go too (or readback would judge Fill's value as
-    // that draft), and Fill retries as it would for any revert.
-    const d = draftSince([el], draft0);
-    if (d?.owns === true) return { verdict: "drafted" };
-    if (d) dropDraft(d.ref);
     wrote = setTextAsTyped(el, v);
     if (wrote === "") return { verdict: "empty" };
     await settle(el);
+    const d2 = draftSince([el], draft0);
+    if (d2?.owns === true) return { verdict: "drafted" };
+    if (d2) dropDraft(d2.ref);
     ok = kept(el.value, wrote, before);
   }
   if (!ok) return { verdict: "lost" };
@@ -1570,7 +1575,7 @@ async function fillSplitDate(
   ref: FieldRef,
   saved: string,
   typing?: Pick<Typing, "edited" | "budget" | "excluding">,
-): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; code?: Detail; retryable?: true; recheck?: () => boolean }> {
+): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; mutated?: boolean; code?: Detail; retryable?: true; recheck?: () => boolean }> {
   const edited = typing?.edited;
   const p = parseDate(saved);
   if (!p) return { ok: false, partial: false };
@@ -1601,7 +1606,7 @@ async function fillSplitDate(
     // The person typed in the date while Fill waited on a part: Fill stops, and writes nothing more there, a put-back included.
     // Chosen behaviour: a part Fill already wrote stays, and the date is the person's from here (has_value, never recorded for Undo,
     // learned as they leave it), as a text field they retype mid-pass is; putting it back would move focus while they type.
-    if (edited?.()) return { ok: false, partial, edited: true };
+    if (edited?.()) return { ok: false, partial, edited: true, mutated: any };
     // Fill waits for the widget between parts: a part the page removed meanwhile is not written, and the date is not filled.
     if (!el.isConnected) { await putBackAfterFail(ref, before, edited); return { ok: false, partial, gone: true }; }
     const role = ref.parts?.[k] ?? "";
@@ -1619,7 +1624,7 @@ async function fillSplitDate(
         undefined,
         { ...(typing?.budget ? { budget: typing.budget } : {}), ...(typing?.excluding ? { excluding: typing.excluding } : {}) },
       );
-      if (edited?.()) return { ok: false, partial, edited: true };
+      if (edited?.()) return { ok: false, partial, edited: true, mutated: any };
       if (r === false) {
         const clean = await putBackAfterFail(ref, before, edited);
         const retryable = clean && (seen.why === "list_empty" || seen.why === "no_option_matched");
@@ -1649,7 +1654,7 @@ async function fillSplitDate(
       fire(s, "input");
       fire(s, "change");
       await settle(s);
-      if (edited?.()) return { ok: false, partial, edited: true };
+      if (edited?.()) return { ok: false, partial, edited: true, mutated: any };
       const selectKept = (): boolean => {
         if (!s.isConnected || s.value !== targetVal) return false;
         const cur = selectedText(s).trim();
@@ -1668,7 +1673,7 @@ async function fillSplitDate(
     const display = el.localName === "input" ? partDisplay(el) : null;
     if (display) {
       const wrote = await writeShownPart(el as HTMLInputElement, display, want, edited);
-      if (edited?.()) return { ok: false, partial, edited: true };
+      if (edited?.()) return { ok: false, partial, edited: true, mutated: any };
       if (wrote === "lost") {
         await putBackAfterFail(ref, before, edited);
         return { ok: false, partial, lost: true };
@@ -1689,7 +1694,7 @@ async function fillSplitDate(
       key(input, "Escape");
       await settle(input);
     }
-    if (edited?.()) return { ok: false, partial, edited: true };
+    if (edited?.()) return { ok: false, partial, edited: true, mutated: any };
     if (w.verdict !== "kept") {
       await putBackAfterFail(ref, before, edited);
       return w.verdict === "lost" ? { ok: false, partial, lost: true } : { ok: false, partial };
@@ -1708,7 +1713,7 @@ async function fillSplitDate(
   // Each part was checked as it was written; a later part's write can still undo an earlier one (a year that resets its month).
   // Every written part is read again now: a date that no longer shows all of them is put back and never reported filled.
   if (!checks.every(c => c())) {
-    if (edited?.()) return { ok: false, partial, edited: true };
+    if (edited?.()) return { ok: false, partial, edited: true, mutated: any };
     await putBackAfterFail(ref, before, edited);
     return { ok: false, partial, lost: true };
   }
@@ -1831,13 +1836,14 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
   if (opts.forget !== false) forgetFills();
 }
 
-type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; retryable?: boolean; recheck?: () => boolean };
+type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; retryable?: boolean; mutated?: boolean; recheck?: () => boolean };
 
 /** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it; one a draft took over is "has_value". */
 function keptResult(w: WriteResult): Result {
   if (w.verdict === "kept") return { ok: true, ...(w.recheck ? { recheck: w.recheck } : {}) };
-  // A draft took the field while Fill waited to retry: the field holds a value that is not Fill's, as one that already held one.
-  if (w.verdict === "drafted") return { ok: false, reason: "has_value" };
+  // A draft took the field while Fill waited: the field holds a value that is not Fill's, as one that already held one,
+  // yet Fill's write or the draft's events may have changed the page.
+  if (w.verdict === "drafted") return { ok: false, reason: "has_value", mutated: true };
   return w.verdict === "lost" ? { ok: false, reason: "manual", detail: KEPT_NOT } : { ok: false, reason: "no_option" };
 }
 
@@ -1945,7 +1951,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
     case "split-date": {
       const r = await fillSplitDate(ref, m.value[0] ?? "", typing);
-      if (r.edited) return { ok: false, reason: "has_value" }; // the person is entering the date: it is theirs, as one that held a value
+      if (r.edited) return { ok: false, reason: "has_value", ...(r.mutated ? { mutated: true } : {}) }; // the person is entering the date: it is theirs, as one that held a value
       if (r.ok) return { ok: true, review: r.partial, ...(r.long ? { detail: r.long } : {}), ...(r.recheck ? { recheck: r.recheck } : {}) };
       if (r.lost) return { ok: false, reason: "manual", detail: KEPT_NOT, ...(r.code ? { code: r.code } : {}) }; // the widget does not show it: for the person's hand, never "filled"
       if (r.gone) return { ok: false, reason: "detached" }; // a part left the page while Fill waited: nothing is claimed
@@ -2477,7 +2483,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
       mark(ref, true, r.detail);
       return no({ label, filled: false, reason: "too_long", detail: r.detail, key });
     }
-    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), ...(r.retryable ? { retryable: true } : {}), key });
+    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), ...(r.retryable ? { retryable: true } : {}), ...(r.mutated ? { mutated: true } : {}), key });
     const review = m.review || r.review === true;
     // Yellow only for an embedding's reading (Match.meaning, or a pick made while the list was open for a match that was
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
@@ -2728,7 +2734,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   } catch {
     return no({ label, filled: false, reason: "manual", code: "fill_error", key });
   }
-  if (!kept.ok) return no({ label, filled: false, reason: kept.reason ?? "manual", ...(kept.detail ? { detail: kept.detail } : {}), key });
+  if (!kept.ok) return no({ label, filled: false, reason: kept.reason ?? "manual", ...(kept.detail ? { detail: kept.detail } : {}), ...(kept.mutated ? { mutated: true } : {}), key });
   mark(ref, review, review ? "a model chose this contact key" : "contact");
   return {
     outcome: { label, filled: true, via: "autocomplete", review, key },
