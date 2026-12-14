@@ -240,6 +240,12 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 				return false, d.fetchErr(i, ferr)
 			}
 			res.Bad++
+			if res.Bad > allowed {
+				// The step's own bound (a tenth of the rows it fetched) holds
+				// with ParentRows too: the listing-wide bound alone would let a
+				// step that fetched few rows skip most of them.
+				return false, d.fetchErr(i, fmt.Errorf("%w (%d bad rows of %d fetched, over the %d the step may leave out)", err, res.Bad, len(d.Plan.Fetch), allowed))
+			}
 			if res.Bad == len(d.Plan.Fetch) && res.Reused == 0 {
 				return false, d.fetchErr(i, err)
 			}
