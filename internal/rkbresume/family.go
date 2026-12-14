@@ -2,7 +2,7 @@ package rkbresume
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/kbsync"
@@ -50,7 +50,7 @@ func newFamilies(bank kbsync.Bank, base *baseSel) families {
 	for id := range bank.Entries {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids) // deterministic keys
+	slices.Sort(ids) // deterministic keys
 	for _, id := range ids {
 		find(id)
 		e := bank.Entries[id]
@@ -127,9 +127,9 @@ func (f families) groups(entries []string) []string {
 		if len(ms) < 2 || f.pairs[k] {
 			continue
 		}
-		sort.Strings(ms)
+		slices.Sort(ms)
 		out = append(out, strings.Join(ms, ", "))
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }

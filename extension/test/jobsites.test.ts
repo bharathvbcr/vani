@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCrawlToVani } from "../src/crawlrun";
-import { JOB_SITES, MAX_SEARCH_CHARS, isUnsupportedSaveHost, jobSiteOf, searchDefaults, searchUrl, unreadSite } from "../src/jobsites";
+import { INDEED_DOMAINS, JOB_SITES, MAX_SEARCH_CHARS, classifyHost, isUnsupportedSaveHost, jobSiteOf, searchDefaults, searchUrl, unreadSite } from "../src/jobsites";
 import { detectPortal } from "../src/portal";
 import { DEFAULT_PROFILE } from "../src/relevance";
 import { scrapePageJobs } from "../src/scraper";
@@ -168,6 +168,74 @@ describe("shared aggregator host vector parity", () => {
     for (const host of vec.reject) {
       expect(isUnsupportedSaveHost(host)).toBe(false);
       expect(jobSiteOf(host)).toBeNull();
+    }
+  });
+});
+
+describe("classifyHost", () => {
+  test("matches all 32 regional Indeed domains and subdomains", () => {
+    expect(INDEED_DOMAINS).toHaveLength(32);
+    for (const domain of INDEED_DOMAINS) {
+      expect(classifyHost(domain)).toBe("indeed");
+      expect(classifyHost(`www.${domain}`)).toBe("indeed");
+      expect(classifyHost(`JOBS.${domain.toUpperCase()}.`)).toBe("indeed");
+    }
+  });
+
+  test("matches all supported ATS vendors and job sites", () => {
+    const cases: Array<[string, string]> = [
+      ["acme.wd5.myworkdayjobs.com", "workday"],
+      ["wd1.myworkdaysite.com", "workday"],
+      ["careers.workday.com", "workday"],
+      // Main's detectPortal matched any host containing "workday.com", which took in Workday's tenant app host.
+      ["wd5.myworkday.com", "workday"],
+      ["boards.greenhouse.io", "greenhouse"],
+      ["job-boards.eu.greenhouse.io", "greenhouse"],
+      ["jobs.lever.co", "lever"],
+      ["jobs.ashbyhq.com", "ashby"],
+      ["jobs.smartrecruiters.com", "smartrecruiters"],
+      ["acme.taleo.net", "taleo"],
+      ["fa.oraclecloud.com", "taleo"],
+      ["careers-acme.icims.com", "icims"],
+      ["acme.bamboohr.com", "bamboohr"],
+      ["ats.rippling.com", "rippling"],
+      ["boards.rippling-ats.com", "rippling"],
+      ["career4.successfactors.com", "successfactors"],
+      ["career2.successfactors.eu", "successfactors"],
+      ["performancemanager4.sapsf.com", "successfactors"],
+      ["career5.sapsf.eu", "successfactors"],
+      ["www.linkedin.com", "linkedin"],
+      ["www.linkedin.cn", "linkedin"],
+      ["www.glassdoor.co.in", "glassdoor"],
+      ["www.naukri.com", "naukri"],
+    ];
+    for (const [host, expected] of cases) {
+      expect(classifyHost(host)).toBe(expected);
+    }
+  });
+
+  test("rejects lookalike suffixes and unrelated hosts", () => {
+    for (const host of [
+      "",
+      "   ",
+      "linkedin.com.evil.example",
+      "notlinkedin.com",
+      "indeed.com.evil.example",
+      "indeed.co.in.evil.example",
+      "greenhouse.io.evil.example",
+      "notgreenhouse.io",
+      "lever.co.evil.example",
+      "ashbyhq.com.evil.example",
+      "myworkday.com.evil.example",
+      "evilmyworkday.com",
+      "myworkdayjobs.com.evil.example",
+      "wd5.myworkdaysite.com.evil.example",
+      "evil.wd5.myworkdaysite.com",
+      "smartrecruiters.com.evil.example",
+      "successfactors.com.evil.example",
+      "careers.example.com",
+    ]) {
+      expect(classifyHost(host)).toBeNull();
     }
   });
 });

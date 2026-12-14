@@ -373,8 +373,8 @@ public struct DraftRunner: Sendable {
     /// The account to pass as --account; nil or empty lets the launcher pick.
     public let account: String?
     public let workspace: String?
-    /// Jarvis contact store location, forwarded to `vani autofill` for PII containment when configured.
-    public let jarvis: JarvisLocation?
+    /// Jarvis contact store state, enforced and forwarded to model-backed invocations in `prepare`.
+    public let jarvis: JarvisLocation.State
     let key: KeyLookup
     let decisionKey: KeyLookup
     /// The Google AI Studio key, read when the config's llm.provider is gemini.
@@ -408,7 +408,7 @@ public struct DraftRunner: Sendable {
                 decisionKey: KeyLookup? = nil,
                 aiStudioKey: @escaping KeyLookup = { try Keychain.genericPassword(service: Keychain.geminiService) },
                 adzunaKey: @escaping KeyLookup = { try Keychain.genericPassword(service: Keychain.adzunaService) },
-                jarvis: JarvisLocation? = nil,
+                jarvis: JarvisLocation.State = .absent,
                 refusal: DraftReply? = nil) {
         self.refusal = refusal
         self.vaniBinary = vaniBinary
@@ -443,20 +443,15 @@ public struct DraftRunner: Sendable {
         }
     }
 
-    /// Environment variables describing the configured Jarvis installation, or empty when Jarvis is absent.
-    private var jarvisEnvironment: [String: String] {
-        guard let jarvis else { return [:] }
-        var env: [String: String] = [
-            "VANI_JARVIS_BINARY": jarvis.binary,
-            "VANI_JARVIS_ROOT": jarvis.root,
-        ]
-        if !jarvis.bank.isEmpty { env["VANI_JARVIS_BANK"] = jarvis.bank }
-        return env
+    private var brokenJarvisRefusal: DraftReply? {
+        guard case let .broken(reason) = jarvis else { return nil }
+        return .failure("unavailable", "Jarvis is configured but unusable (\(reason)); refusing to run a model call without PII protection")
     }
 
     /// Run one draft. Never throws: every failure is a reply with a code.
     public func run(_ request: DraftRequest) -> DraftReply {
         if let refusal { return refusal }
+        if let broken = brokenJarvisRefusal { return broken }
         guard FileManager.default.isExecutableFile(atPath: vaniBinary.path) else {
             return .failure("config", "the vani binary is missing at \(vaniBinary.path)")
         }
@@ -464,7 +459,7 @@ public struct DraftRunner: Sendable {
         do { input = try JSONEncoder().encode(request) } catch {
             return .failure("bad_request", "could not encode the request")
         }
-        switch invoke(arguments: ["draft"], input: input, extraEnvironment: jarvisEnvironment) {
+        switch invoke(arguments: ["draft"], input: input) {
         case let .failure(f):
             return f
         case let .output(out):
@@ -488,16 +483,9 @@ public struct DraftRunner: Sendable {
     public func runJob(_ kind: JobKind, input: Data) -> Data {
         // The keyed resume is not one `vani <kind>`: it is a build and a use (ResumeJob.swift).
         if kind == .resumeJob { return runResumeJob(input: input) }
-        let extra: [String: String]
-        switch kind {
-        case .autofill, .draft, .suggest:
-            extra = jarvisEnvironment
-        case .resume, .resumeJob:
-            extra = [:]
-        }
         let failure: DraftReply
         switch invoke(arguments: [kind.rawValue], input: input, timeout: kind == .draft ? timeout : kind.timeout, withDecisionKey: kind == .suggest,
-                      usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes, extraEnvironment: extra) {
+                      usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes) {
         case let .failure(f):
             failure = f
         case let .output(out):
@@ -572,12 +560,22 @@ public struct DraftRunner: Sendable {
     /// off the main thread.
     public func prepare(_ arguments: [String], withDecisionKey: Bool = false, usesModel: Bool = true) -> Prepared {
         if let refusal { return .refused(refusal) }
+        // Autofill with external CLI providers (claude-code, antigravity) passes usesModel: false
+        // to skip Vani's own API keys, but still sends prompts to an external model and requires
+        // Jarvis PII containment.
+        let needsJarvisGuard = usesModel || arguments.first == JobKind.autofill.rawValue
+        if needsJarvisGuard, let broken = brokenJarvisRefusal { return .refused(broken) }
         let program: URL, argv: [String]
         switch command(arguments, usesModel: usesModel) {
         case let .refused(f): return .refused(f)
         case let .run(p, a): (program, argv) = (p, a)
         }
         var env = VaniProcess.environment(configPath: configPath, stateDir: stateDir)
+        if needsJarvisGuard, case let .configured(loc) = jarvis {
+            env["VANI_JARVIS_BINARY"] = loc.binary
+            env["VANI_JARVIS_ROOT"] = loc.root
+            if !loc.bank.isEmpty { env["VANI_JARVIS_BANK"] = loc.bank }
+        }
         // A job that calls no model gets no model key, workspace or decision key.
         var outcome = KeyOutcome.notRequested
         if usesModel, let failure = addKeys(to: &env, withDecisionKey: withDecisionKey, outcome: &outcome) { return .refused(failure) }

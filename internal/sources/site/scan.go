@@ -3,6 +3,7 @@ package site
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"mime"
@@ -16,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 const maxAnchorText = 2000
@@ -90,6 +92,7 @@ var (
 func scanSitePages(
 	ctx context.Context,
 	d egress.Doer,
+	pacer *srcutil.Pacer,
 	domain string,
 	timeout time.Duration,
 	maxCareerPages int,
@@ -131,9 +134,12 @@ func scanSitePages(
 		recordDisallowed("/")
 		out.notes = append(out.notes, "homepage / disallowed by robots.txt")
 	} else {
-		body, status, err := fetchHTML(ctx, d, homeURL, domain, timeout)
+		body, status, err := fetchHTML(ctx, d, pacer, homeURL, domain, timeout)
 		if err != nil {
 			if ctx.Err() != nil {
+				return scanResult{}, ctx.Err()
+			}
+			if errors.Is(err, srcutil.ErrRateLimited) || errors.Is(err, srcutil.ErrPaceBudget) {
 				return scanResult{}, err
 			}
 			out.notes = append(out.notes, fmt.Sprintf("homepage %s refused: %v", homeURL, err))
@@ -212,9 +218,12 @@ func scanSitePages(
 		}
 
 		careerPagesRead++
-		body, status, err := fetchHTML(ctx, d, next.url, domain, timeout)
+		body, status, err := fetchHTML(ctx, d, pacer, next.url, domain, timeout)
 		if err != nil {
 			if ctx.Err() != nil {
+				return scanResult{}, ctx.Err()
+			}
+			if errors.Is(err, srcutil.ErrRateLimited) || errors.Is(err, srcutil.ErrPaceBudget) {
 				return scanResult{}, err
 			}
 			out.notes = append(out.notes, fmt.Sprintf("career page %s refused: %v", next.url, err))
@@ -261,6 +270,7 @@ func scanSitePages(
 func fetchHTML(
 	ctx context.Context,
 	d egress.Doer,
+	pacer *srcutil.Pacer,
 	rawURL string,
 	domain string,
 	timeout time.Duration,
@@ -268,6 +278,7 @@ func fetchHTML(
 	resp, err := fetchSameHost(
 		ctx,
 		d,
+		pacer,
 		rawURL,
 		domain,
 		"text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",

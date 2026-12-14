@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/robots"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -39,7 +40,7 @@ func TestParseCrawlDelay(t *testing.T) {
 		{"no colons", "User-agent *\nCrawl-delay 4", 0},
 		{"binary and html", "\x00\xff\xfe:::\n<html><body>Request blocked</body></html>", 0},
 	} {
-		got, err := parseCrawlDelay([]byte(c.body), robotsAgent)
+		got, err := robots.ParseCrawlDelay([]byte(c.body), robotsAgent)
 		if err != nil || got != c.want {
 			t.Errorf("%s: got %v, %v; want %v", c.name, got, err, c.want)
 		}
@@ -49,18 +50,18 @@ func TestParseCrawlDelay(t *testing.T) {
 // A Crawl-delay that applies to Vani and is not decimal seconds is an error,
 // never read as zero.
 func TestParseCrawlDelayMalformed(t *testing.T) {
-	for _, v := range []string{"abc", "-1", "NaN", "Inf", "1e3", "5s", "", "1,5", "0x10", "1\x00", "+2", strings.Repeat("9", maxDelayText+1)} {
+	for _, v := range []string{"abc", "-1", "NaN", "Inf", "1e3", "5s", "", "1,5", "0x10", "1\x00", "+2", strings.Repeat("9", robots.MaxDelayText+1)} {
 		for _, agent := range []string{"*", "vani"} {
-			if got, err := parseCrawlDelay([]byte("User-agent: "+agent+"\nCrawl-delay: "+v+"\n"), robotsAgent); err == nil {
+			if got, err := robots.ParseCrawlDelay([]byte("User-agent: "+agent+"\nCrawl-delay: "+v+"\n"), robotsAgent); err == nil {
 				t.Errorf("agent %s, Crawl-delay %q: got %v, want an error", agent, v, got)
 			}
 		}
 	}
-	_, err := parseCrawlDelay([]byte("User-agent: *\nCrawl-delay: \x1b[31m"+strings.Repeat("a", 4000)), robotsAgent)
+	_, err := robots.ParseCrawlDelay([]byte("User-agent: *\nCrawl-delay: \x1b[31m"+strings.Repeat("a", 4000)), robotsAgent)
 	if err == nil {
 		t.Fatal("long value accepted")
 	}
-	if len(err.Error()) > 2*maxDelayText+len("its Crawl-delay is not a number of seconds") || strings.Contains(err.Error(), "\x1b") {
+	if len(err.Error()) > 2*robots.MaxDelayText+len("its Crawl-delay is not a number of seconds") || strings.Contains(err.Error(), "\x1b") {
 		t.Fatalf("error does not bound or escape the value: %q", err)
 	}
 }
@@ -279,7 +280,7 @@ func TestRobotsReadIsAVisit(t *testing.T) {
 // Every robots.txt read and every lightpanda run identifies as UserAgent,
 // whose product token is the group Crawl-delay is read from.
 func TestRobotsUserAgent(t *testing.T) {
-	if got := productToken(UserAgent); got != robotsAgent {
+	if got := robots.ProductToken(UserAgent); got != robotsAgent {
 		t.Fatalf("UserAgent's product token is %q, robots group is %q", got, robotsAgent)
 	}
 	if strings.Contains(UserAgent, "Mozilla") {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,7 @@ import (
 	"net/url"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -491,7 +492,7 @@ func latencyOf(ms []float64) benchLatency {
 		return benchLatency{}
 	}
 	s := append([]float64(nil), ms...)
-	sort.Float64s(s)
+	slices.Sort(s)
 	q := func(f float64) float64 { return math.Round(s[min(len(s)-1, int(f*float64(len(s))))]*10) / 10 }
 	return benchLatency{P50: q(0.5), P95: q(0.95), Max: math.Round(s[len(s)-1]*10) / 10}
 }
@@ -509,7 +510,7 @@ func writeBenchText(e *env, rep benchReport) {
 	for b, k := range rep.Primary {
 		prim = append(prim, fmt.Sprintf("%s %d", b, k))
 	}
-	sort.Strings(prim)
+	slices.Sort(prim)
 	fmt.Fprintf(w, "postings: %d of %d eligible (primary: %s)\n", rep.Postings, rep.Eligible, strings.Join(prim, ", "))
 	fmt.Fprintln(w, "agreement with the primary is not accuracy; label postings (vani label) for that")
 	fmt.Fprintln(w, "=ledger: same choice as the shadow the run recorded (reproduction when it is the same model)")
@@ -545,11 +546,11 @@ func writeBenchText(e *env, rep benchReport) {
 					}
 				}
 			}
-			sort.Slice(off, func(i, j int) bool {
-				if off[i].n != off[j].n {
-					return off[i].n > off[j].n
+			slices.SortFunc(off, func(a, b pair) int {
+				if c := cmp.Compare(b.n, a.n); c != 0 {
+					return c
 				}
-				return off[i].p+off[i].l < off[j].p+off[j].l
+				return cmp.Compare(a.p+a.l, b.p+b.l)
 			})
 			if len(off) == 0 {
 				continue

@@ -1,10 +1,27 @@
 package sources
 
 import (
+	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+const (
+	// MaxBoardURLLen bounds the total serialized length of a URL accepted by
+	// BoardFromURL.
+	MaxBoardURLLen = 2048
+	// MaxBoardPathLen bounds the path length of a URL accepted by BoardFromURL.
+	MaxBoardPathLen = 1024
+)
+
+// ErrInvalidBoardURL is returned (wrapped) by BoardFromURL when the URL itself
+// fails structural validation (non-HTTPS scheme, userinfo, explicit port,
+// oversized URL/path, or invalid Board.Search query parameter).
+var ErrInvalidBoardURL = errors.New("sources: invalid board URL")
 
 // smartRecruitersAppPaths are first path segments on SmartRecruiters' hosts that
 // are not a company identifier (both seen in 2026-10-27 API and page links).
@@ -45,11 +62,15 @@ func pathSegments(p string) []string {
 // SmartRecruiters app page, a Workable "/j/{id}" shortlink); the error is the
 // reason. Otherwise b is the board, without a Company.
 //
-// u must be an https URL with a host; a caller that takes the URL from
-// untrusted text checks that first.
+// BoardFromURL rejects non-HTTPS schemes, opaque URLs, missing hosts, userinfo,
+// explicit ports, oversized URLs or paths, and control characters or oversized
+// values in Board.Search, returning an error wrapping ErrInvalidBoardURL.
 func BoardFromURL(u *url.URL) (b Board, known bool, err error) {
 	if u == nil {
 		return Board{}, false, nil
+	}
+	if err := validateBoardURL(u); err != nil {
+		return Board{}, false, err
 	}
 	for _, spec := range adapterSpecs {
 		if spec.MatchURL == nil {
@@ -57,8 +78,42 @@ func BoardFromURL(u *url.URL) (b Board, known bool, err error) {
 		}
 		b, known, err = spec.MatchURL(u)
 		if known {
+			if err == nil && b.Search != "" {
+				if serr := validateBoardSearch(b.Search); serr != nil {
+					return Board{}, true, serr
+				}
+			}
 			return b, true, err
 		}
 	}
 	return Board{}, false, nil
+}
+
+func validateBoardURL(u *url.URL) error {
+	if !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" {
+		return fmt.Errorf("%w: only https URLs are allowed", ErrInvalidBoardURL)
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("%w: missing host", ErrInvalidBoardURL)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%w: userinfo is not allowed", ErrInvalidBoardURL)
+	}
+	if u.Port() != "" {
+		return fmt.Errorf("%w: explicit port is not allowed", ErrInvalidBoardURL)
+	}
+	if len(u.String()) > MaxBoardURLLen {
+		return fmt.Errorf("%w: exceeds %d bytes", ErrInvalidBoardURL, MaxBoardURLLen)
+	}
+	if len(u.Path) > MaxBoardPathLen || len(u.EscapedPath()) > MaxBoardPathLen {
+		return fmt.Errorf("%w: path exceeds %d bytes", ErrInvalidBoardURL, MaxBoardPathLen)
+	}
+	return nil
+}
+
+func validateBoardSearch(s string) error {
+	if len(s) > MaxSearchLen || !utf8.ValidString(s) || strings.ContainsFunc(s, unicode.IsControl) {
+		return fmt.Errorf("%w: search parameter must be at most %d bytes with no control characters", ErrInvalidBoardURL, MaxSearchLen)
+	}
+	return nil
 }

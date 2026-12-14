@@ -3,9 +3,10 @@ package doctor
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"io"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -178,19 +179,16 @@ func Digest(logs []Log, redact func(string) string, screen func(string) bool) Lo
 	for text, a := range seen {
 		d.Lines = append(d.Lines, LogLine{Text: text, Count: a.count, Logs: len(a.logs)})
 	}
-	sort.Slice(d.Lines, func(i, j int) bool {
-		if d.Lines[i].Count != d.Lines[j].Count {
-			return d.Lines[i].Count > d.Lines[j].Count
-		}
-		return d.Lines[i].Text < d.Lines[j].Text
+	slices.SortFunc(d.Lines, func(a, b LogLine) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Text, b.Text))
 	})
 	d.Distinct = len(d.Lines)
 	if len(d.Lines) > MaxLogLines {
 		d.LeftOut = len(d.Lines) - MaxLogLines
 		d.Lines = d.Lines[:MaxLogLines]
 	}
-	sort.Strings(d.Unreadable)
-	sort.Strings(d.TailOnlyFor)
+	slices.Sort(d.Unreadable)
+	slices.Sort(d.TailOnlyFor)
 	return d
 }
 

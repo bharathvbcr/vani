@@ -109,7 +109,7 @@ while true {
     lastActivity.lock(); lastRequest = Date(); busy = true; lastActivity.unlock()
 
     output.write(NativeMessaging.replyFrame(forRequest: request) { obj in
-        let contacts: ContactsRunning? = JarvisLocation.load(from: store.directory).map { ContactsClient(runner: drafter, jarvis: $0) }
+        let contacts = ContactsOp.client(for: store.directory, runner: drafter)
         return NativeProtocol.handle(obj, store: store, source: .chrome, drafter: drafter, agent: XPCAgentClient(), jobs: jobs,
                                      openResume: { NSWorkspace.shared.open($0) }, similar: similar, contacts: contacts)
     })

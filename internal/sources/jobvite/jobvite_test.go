@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -324,6 +325,76 @@ func TestRobotsDisallowingOurPathsFailsBeforeTheList(t *testing.T) {
 			t.Fatalf("asked %s", u)
 		}
 	}
+}
+
+func TestRobotsCrawlDelay(t *testing.T) {
+	withRobots := func(d *srctest.Doer, body string) {
+		inner := d.Handler
+		d.Handler = func(r srctest.Request) (srctest.Reply, bool) {
+			if r.URL == robotsURL {
+				return ok(body), true
+			}
+			return inner(r)
+		}
+	}
+
+	t.Run("crawl delay > 10s fails closed before list", func(t *testing.T) {
+		ids := idsN(2)
+		d := site(t, listOf(ids...), ids, nil)
+		withRobots(d, "User-agent: *\nCrawl-delay: 20\n")
+		s, _ := newBounded(t, d, nil, nil)
+		got, err := s.List(context.Background(), board)
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) || got != nil {
+			t.Fatalf("got %d postings, err %v; want ErrCrawlDelayTooLong", len(got), err)
+		}
+		if urls := d.URLs(); len(urls) != 1 || urls[0] != robotsURL {
+			t.Fatalf("requested %v, want only [%s]", urls, robotsURL)
+		}
+	})
+
+	t.Run("malformed crawl delay fails closed before list", func(t *testing.T) {
+		ids := idsN(2)
+		d := site(t, listOf(ids...), ids, nil)
+		withRobots(d, "User-agent: *\nCrawl-delay: soon\n")
+		s, _ := newBounded(t, d, nil, nil)
+		got, err := s.List(context.Background(), board)
+		if err == nil || got != nil {
+			t.Fatalf("got %d postings, err %v; want error", len(got), err)
+		}
+		if urls := d.URLs(); len(urls) != 1 || urls[0] != robotsURL {
+			t.Fatalf("requested %v, want only [%s]", urls, robotsURL)
+		}
+	})
+
+	t.Run("valid crawl delay paces list and detail requests", func(t *testing.T) {
+		ids := idsN(2)
+		d := site(t, listOf(ids...), ids, nil)
+		withRobots(d, "User-agent: *\nCrawl-delay: 5\n")
+		var waits []time.Duration
+		s, err := NewWith(d, Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Wait: func(_ context.Context, dur time.Duration) error {
+				waits = append(waits, dur)
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.List(context.Background(), board)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got %d postings, err %v", len(got), err)
+		}
+		// robots.txt, list page, 2 details = 4 requests -> 3 waits, each 5s.
+		if len(waits) != 3 {
+			t.Fatalf("got %d waits (%v), want 3", len(waits), waits)
+		}
+		for i, w := range waits {
+			if w != 5*time.Second {
+				t.Errorf("wait[%d] = %s, want 5s", i, w)
+			}
+		}
+	})
 }
 
 func TestFirstRunFetchesMaxDetailsAndDefersTheRest(t *testing.T) {

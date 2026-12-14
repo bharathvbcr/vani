@@ -51,7 +51,7 @@ struct DraftSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text("Job posting (paste the description)").font(.caption).foregroundStyle(.secondary)
-            TextEditor(text: $posting).frame(minHeight: 90).border(.separator)
+            AccessibleTextEditor("Job posting", text: $posting).frame(minHeight: 90).border(.separator)
             Text("Claude sees the question, the posting and matching knowledge-base bullets. Never your name, contact details or work authorization.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -68,7 +68,7 @@ struct DraftSheet: View {
                 InlineErrorBanner(message: message) { errorMessage = nil }
             }
             Text("Draft (edit before saving)").font(.caption).foregroundStyle(.secondary)
-            TextEditor(text: $draft).frame(minHeight: 150).border(.separator)
+            AccessibleTextEditor("Draft", text: $draft).frame(minHeight: 150).border(.separator)
         } footer: {
             HStack {
                 Text("Saved drafts fill yellow, for you to review on each form.")

@@ -1,11 +1,11 @@
 package eval
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -167,7 +167,7 @@ func AUC(scores []float64, pos []bool) (float64, bool) {
 	if p == 0 || q == 0 {
 		return 0, false
 	}
-	sort.Slice(idx, func(a, b int) bool { return scores[idx[a]] < scores[idx[b]] })
+	slices.SortFunc(idx, func(a, b int) int { return cmp.Compare(scores[a], scores[b]) })
 	var rankSum float64
 	for i := 0; i < n; {
 		j := i

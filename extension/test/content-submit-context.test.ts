@@ -18,8 +18,9 @@ const saved = { chrome: g.chrome, top: (globalThis as { window?: { top?: unknown
 
 // No JSON-LD JobPosting and no job description: simulates a multi-step /apply page without a JD.
 const page = createFakePage(APPLY_STEP, ["First Name", "Last Name", "Email Address"]);
-const sent: Array<{ type?: string; url?: string }> = [];
+const sent: Array<{ type?: string; url?: string; attemptId?: string; abort?: boolean }> = [];
 let listener: Listener | undefined;
+let submitBeginReply: () => Record<string, unknown> = () => ({ ok: true, attemptId: "attempt-default" });
 
 const settle = async (n = 30): Promise<void> => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 1)); };
 const shown = (s: string): boolean => page.texts.some(t => t.includes(s));
@@ -51,7 +52,7 @@ beforeAll(async () => {
             formNote: "Requires security clearance.",
           });
         }
-        if (msg.type === "submitBegin") return Promise.resolve({ ok: true });
+        if (msg.type === "submitBegin") return Promise.resolve(submitBeginReply());
         if (msg.type === "submitConfirm") return Promise.resolve({ ok: true });
         if (msg.type === "coverGet") {
           return Promise.resolve({
@@ -64,6 +65,11 @@ beforeAll(async () => {
         }
         if (msg.type === "appliedPending") return Promise.resolve({ offer: null });
         if (msg.type === "similar") return Promise.resolve({ error: "down" });
+        if (msg.type === "contacts") return Promise.resolve({ found: false });
+        if (msg.type === "jobStart") return Promise.resolve({ error: "down" });
+        if (msg.type === "draft") return Promise.resolve({ ok: true, text: "Excited to build Go systems at Acme." });
+        // The background injects the on-demand crawler.js (#454); here its entry module registers the same bridge.
+        if (msg.type === "bootCrawler") return import("../src/crawler-entry").then(() => ({ ok: true }));
         return Promise.resolve({ ok: true });
       },
     },
@@ -199,6 +205,7 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
     doc.querySelectorAll = (sel: string) => {
       if (sel === "*") return elements;
       if (sel.includes("button")) return [submitBtn];
+      if (sel.includes("ld+json")) return prevQsa(sel);
       return [];
     };
     const submit = () => {
@@ -321,5 +328,116 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
 
       clearDraftUserEdit(textarea as unknown as Element);
     });
+  });
+
+  test("Draft textarea and Scraped Jobs checkbox input/change events do not bubble to host listeners, clear submitUnconfirmed, or trigger scheduleScan", async () => {
+    const prevBegin = submitBeginReply;
+    const prevPosting = page.posting.current;
+    const prevAnchor = g.HTMLAnchorElement;
+    const prevCreate = page.doc.createElement;
+    g.HTMLAnchorElement = FakeElement;
+    page.doc.createElement = (tag: string) => {
+      const el = prevCreate(tag);
+      if (tag === "textarea") el.value = "";
+      return el;
+    };
+    try {
+      page.posting.current = {
+        "@type": "JobPosting",
+        title: "Staff Engineer",
+        hiringOrganization: { name: "Acme" },
+        description: "Build distributed Go services and reliable browser extensions for enterprise hiring workflows.",
+      };
+      // Put the frame into submitUnconfirmed state (as after an unconfirmed submit or reloaded unconfirmed lock).
+      submitBeginReply = () => ({
+        ok: false,
+        code: "unconfirmed",
+        detail: "The last submit was not confirmed, so it will not be clicked again.",
+        expires: Date.now() + 15_000,
+      });
+      const essayField = makeControl("textarea", { "aria-label": "Why do you want to work here?" }, { value: "" });
+      await withDom([essayField], async submit => {
+        // Run a scan so the panel and its question list include the draftable essay field.
+        await sendToContent({ type: "scan" });
+
+        const blocked = await submit();
+        expect(blocked.sent).toBe(false);
+        expect(blocked.code).toBe("unconfirmed");
+
+        // Open the Draft textarea via draftField (creates the textarea in extraEl).
+        const draftRes = await sendToContent<{ ok?: boolean }>({ type: "draftField", label: "Why do you want to work here?" });
+        expect(draftRes.ok).toBe(true);
+        const draftTa = page.made.find(e => e.localName === "textarea" && e.attrs?.["aria-label"]?.includes("Draft answer"));
+        expect(draftTa).toBeDefined();
+        draftTa.value = "";
+
+        // Trigger the panel's Scrape button to build the Scraped Jobs drawer and its checkbox in extraEl.
+        const scrapeBtn = page.made.find(e => e.localName === "button" && e.textContent === "Scrape");
+        expect(scrapeBtn).toBeDefined();
+        for (const fn of scrapeBtn.listeners?.click ?? []) fn({});
+        // The drawer is built once crawler.js has loaded (bootCrawler), not synchronously in the click.
+        await settle();
+        const scrapedCheckbox = page.made.find(e => e.localName === "input" && e.type === "checkbox");
+        expect(scrapedCheckbox).toBeDefined();
+
+        // Wait for any pending live-input timer from earlier tests to drain before measuring.
+        await new Promise(r => setTimeout(r, 350));
+        sent.length = 0;
+
+        const host = page.mounted[0];
+        const shadowRoot = page.made.find(e => e.localName === "shadow");
+        expect(host).toBeDefined();
+        expect(shadowRoot).toBeDefined();
+
+        // Simulate real closed-shadow event dispatch for both controls (Draft textarea and Scraped Jobs checkbox):
+        // 1. Capture phase on document sees target retargeted to ui.host (onLiveInput).
+        // 2. Bubble phase on closed shadow root runs root's stopPropagation listeners before any host bubble listener.
+        let hostBubbleCount = 0;
+        const dispatchShadowEvent = (evType: "input" | "change", control: unknown): void => {
+          // Capture phase on document (retargeted to ui.host)
+          for (const fn of page.docListeners[evType] ?? []) {
+            fn({ type: evType, isTrusted: true, target: host, composedPath: () => [host] });
+          }
+          // Bubble phase at shadow root boundary
+          let stopped = false;
+          for (const fn of shadowRoot.listeners?.[evType] ?? []) {
+            fn({ type: evType, isTrusted: true, target: control, stopPropagation() { stopped = true; } });
+          }
+          if (!stopped) hostBubbleCount++;
+        };
+
+        dispatchShadowEvent("input", draftTa);
+        dispatchShadowEvent("change", draftTa);
+        dispatchShadowEvent("input", scrapedCheckbox);
+        dispatchShadowEvent("change", scrapedCheckbox);
+
+        // Wait past the 300ms onLiveInput debounce window.
+        await new Promise(r => setTimeout(r, 380));
+
+        // 1. Neither input nor change bubbled past the closed shadow root to host listeners.
+        expect(hostBubbleCount).toBe(0);
+        // 2. Neither submitClear nor a live-input scheduleScan (which calls getBank) was triggered.
+        expect(sent.some(m => m.type === "submitClear")).toBe(false);
+        expect(sent.some(m => m.type === "getBank")).toBe(false);
+
+        // 3. submitUnconfirmed is still active (a second submit is still blocked locally without sending submitBegin).
+        const stillBlocked = await submit();
+        expect(stillBlocked.sent).toBe(false);
+        expect(stillBlocked.code).toBe("unconfirmed");
+        expect(sent.some(m => m.type === "submitBegin")).toBe(false);
+
+        // Clean up the unconfirmed lock with a trusted host-page edit so later tests start clean.
+        const hostInput = makeControl("input", { type: "text", "aria-label": "City" });
+        for (const fn of page.docListeners.input ?? []) {
+          fn({ type: "input", isTrusted: true, target: hostInput, composedPath: () => [hostInput] });
+        }
+        expect(sent.some(m => m.type === "submitClear")).toBe(true);
+      });
+    } finally {
+      submitBeginReply = prevBegin;
+      page.posting.current = prevPosting;
+      g.HTMLAnchorElement = prevAnchor;
+      page.doc.createElement = prevCreate;
+    }
   });
 });

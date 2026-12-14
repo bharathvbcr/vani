@@ -27,9 +27,9 @@ struct HomeView: View {
                     GuidedSetupBanner { model.openOnboardingWizard() }
                 }
                 SetupCard(items: setupItems(pipelineReading), startGuidedSetup: { model.openOnboardingWizard() }) { go($0) }
-                // Four tiles share one full-width row from the 820 pt minimum window up;
+                // Four tiles step down cleanly (4 -> 2 -> 1) on narrow windows or larger text;
                 // pipeline health has its own card below, so it is not repeated as a tile.
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
+                AdaptiveMetricGrid(minItemWidth: 140, maxColumns: 4, spacing: 12) {
                     jobTile(.new, "New roles", "sparkles", .blue, jobsReading) { $0.new }
                     jobTile(.saved, "Saved", "bookmark.fill", .saved, jobsReading) { $0.saved }
                     jobTile(.applied, "Applied", "paperplane.fill", .applied, jobsReading) { $0.applied }
@@ -244,23 +244,25 @@ private struct Tile: View {
     let value: Value
     var note: String?
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var minTileHeight: CGFloat = 112
+    @ScaledMetric(relativeTo: .title) private var minValueHeight: CGFloat = 34
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: symbol).foregroundStyle(tint).font(.title3)
-                    Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                }
+                tileHeader
                 valueView
-                Text(note ?? " ").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(note ?? " ")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .opacity(note == nil ? 0 : 1)
             }
             .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: minTileHeight, maxHeight: .infinity, alignment: .topLeading)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(hovering ? AnyShapeStyle(tint.opacity(0.6)) : AnyShapeStyle(.separator)))
             .contentShape(RoundedRectangle(cornerRadius: 12))
@@ -271,19 +273,53 @@ private struct Tile: View {
         .accessibilityHint("Opens \(title)")
     }
 
+    @ViewBuilder private var tileHeader: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Image(systemName: symbol).foregroundStyle(tint).font(.title3)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                }
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).foregroundStyle(tint).font(.title3)
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
     @ViewBuilder private var valueView: some View {
         switch value {
         case .loading:
-            ProgressView().controlSize(.small).frame(height: 34, alignment: .leading)
+            ProgressView().controlSize(.small).frame(minHeight: minValueHeight, alignment: .leading)
         case let .unavailable(why):
             Label(why, systemImage: "exclamationmark.triangle.fill")
-                .font(.headline).foregroundStyle(.orange).frame(height: 34, alignment: .leading)
+                .font(.headline)
+                .foregroundStyle(.orange)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: minValueHeight, alignment: .leading)
         case let .number(n):
-            Text(n).font(.system(size: 32, weight: .bold, design: .rounded)).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.5)
+            Text(n)
+                .metricValueStyle(.hero)
+                .frame(minHeight: minValueHeight, alignment: .leading)
         case let .text(t):
-            Text(t).font(.system(size: 24, weight: .bold, design: .rounded)).foregroundStyle(tint)
-                .lineLimit(1).minimumScaleFactor(0.6).frame(height: 34, alignment: .leading)
+            Text(t)
+                .metricTextStyle(.prominent)
+                .foregroundStyle(tint)
+                .frame(minHeight: minValueHeight, alignment: .leading)
         }
     }
 }

@@ -295,53 +295,105 @@ function normComputed(val: string | undefined | null): string {
   return typeof val === "string" ? val.trim().toLowerCase().replace(/\s+/g, " ") : "";
 }
 
-/**
- * Live hidden-element check that combines `isHiddenStatic(el)` with `view.getComputedStyle(el)`
- * checks for stylesheet-driven hiding rules. Falls back to `isHiddenStatic(el)` when `view` is absent.
- */
-export function isHiddenLive(el: Element | null | undefined, view?: Window | null): boolean {
-  if (!el) return false;
-  if (isHiddenStatic(el)) return true;
-  if (!view || typeof view.getComputedStyle !== "function") return false;
+const NONZERO_PX = /^[1-9]\d*(?:\.\d+)?px$/;
 
+function getStyle(
+  el: Element,
+  view: Window,
+  styleCache?: WeakMap<Element, CSSStyleDeclaration | null>,
+): CSSStyleDeclaration | null {
+  if (styleCache?.has(el)) return styleCache.get(el) ?? null;
   let cs: CSSStyleDeclaration | null = null;
   try {
     cs = view.getComputedStyle(el);
   } catch {
-    return false;
+    cs = null;
   }
+  styleCache?.set(el, cs);
+  return cs;
+}
+
+/**
+ * Live hidden-element check that combines `isHiddenStatic(el)` with `view.getComputedStyle(el)`
+ * checks for stylesheet-driven hiding rules. Falls back to `isHiddenStatic(el)` when `view` is absent.
+ * Pass `styleCache` during a DOM walk to reuse `getComputedStyle` results per element.
+ */
+export function isHiddenLive(
+  el: Element | null | undefined,
+  view?: Window | null,
+  styleCache?: WeakMap<Element, CSSStyleDeclaration | null>,
+): boolean {
+  if (!el) return false;
+  if (isHiddenStatic(el)) return true;
+  if (!view || typeof view.getComputedStyle !== "function") return false;
+
+  const cs = getStyle(el, view, styleCache);
   if (!cs) return false;
 
-  const display = normComputed(cs.display);
-  if (display === "none") return true;
-
-  const visibility = normComputed(cs.visibility);
-  if (visibility === "hidden" || visibility === "collapse") return true;
-
-  const opacity = normComputed(cs.opacity);
-  if (opacity && isZeroNumber(opacity)) return true;
-
-  const fontSize = normComputed(cs.fontSize);
-  if (fontSize && isZeroLength(fontSize)) return true;
-
-  const color = normComputed(cs.color);
-  if (color && isTransparentColor(color)) {
-    const bgClip =
-      normComputed(cs.backgroundClip) ||
-      normComputed((cs as unknown as { webkitBackgroundClip?: string }).webkitBackgroundClip);
-    if (bgClip !== "text") return true;
-  }
-
-  const clipPath = normComputed(cs.clipPath);
-  if (clipPath && isZeroClipPath(clipPath)) return true;
-
-  const clip = normComputed(cs.clip);
+  const rawDisplay = cs.display;
+  if (rawDisplay === "none") return true;
   if (
-    clip &&
-    isZeroClipRect(clip) &&
-    isOverflowHidden(normComputed(cs.overflow), normComputed(cs.overflowX), normComputed(cs.overflowY))
+    rawDisplay &&
+    rawDisplay !== "block" &&
+    rawDisplay !== "inline" &&
+    rawDisplay !== "flex" &&
+    rawDisplay !== "grid" &&
+    rawDisplay !== "inline-block" &&
+    rawDisplay !== "list-item" &&
+    normComputed(rawDisplay) === "none"
   ) {
     return true;
+  }
+
+  const rawVis = cs.visibility;
+  if (rawVis === "hidden" || rawVis === "collapse") return true;
+  if (rawVis && rawVis !== "visible") {
+    const visibility = normComputed(rawVis);
+    if (visibility === "hidden" || visibility === "collapse") return true;
+  }
+
+  const rawOpacity = cs.opacity;
+  if (rawOpacity === "0") return true;
+  if (rawOpacity && rawOpacity !== "1") {
+    const opacity = normComputed(rawOpacity);
+    if (opacity && isZeroNumber(opacity)) return true;
+  }
+
+  const rawFontSize = cs.fontSize;
+  if (rawFontSize === "0px" || rawFontSize === "0") return true;
+  if (rawFontSize && !NONZERO_PX.test(rawFontSize)) {
+    const fontSize = normComputed(rawFontSize);
+    if (fontSize && isZeroLength(fontSize)) return true;
+  }
+
+  const rawColor = cs.color;
+  if (rawColor && !(rawColor.startsWith("rgb(") && !rawColor.includes("/"))) {
+    const color = normComputed(rawColor);
+    if (color && isTransparentColor(color)) {
+      const rawBgClip = cs.backgroundClip;
+      const bgClip =
+        (rawBgClip === "text" ? "text" : normComputed(rawBgClip)) ||
+        normComputed((cs as unknown as { webkitBackgroundClip?: string }).webkitBackgroundClip);
+      if (bgClip !== "text") return true;
+    }
+  }
+
+  const rawClipPath = cs.clipPath;
+  if (rawClipPath && rawClipPath !== "none") {
+    const clipPath = normComputed(rawClipPath);
+    if (clipPath && isZeroClipPath(clipPath)) return true;
+  }
+
+  const rawClip = cs.clip;
+  if (rawClip && rawClip !== "auto" && rawClip !== "none") {
+    const clip = normComputed(rawClip);
+    if (
+      clip &&
+      isZeroClipRect(clip) &&
+      isOverflowHidden(normComputed(cs.overflow), normComputed(cs.overflowX), normComputed(cs.overflowY))
+    ) {
+      return true;
+    }
   }
 
   return false;

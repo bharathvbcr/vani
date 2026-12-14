@@ -78,20 +78,19 @@ struct OnboardingWizardSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        AdaptiveSheetContainer(
+            minWidth: 520,
+            idealWidth: 640,
+            minHeight: 420,
+            idealHeight: 540
+        ) {
             header
             stepBar
-            Divider()
-            ScrollView {
-                stepContent
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 4)
-            }
-            Divider()
+        } content: {
+            stepContent
+        } footer: {
             footer
         }
-        .padding(20)
-        .frame(width: 640, height: 540)
         .task {
             await loadBoards()
             await loadSummary()
@@ -270,7 +269,7 @@ struct OnboardingWizardSheet: View {
                 }
                 Text("Enter one identifying term per line (your name, email, handles, employer names). Saved with 0600 permissions and never echoed or sent to models.")
                     .font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $identifyingWordsDraft)
+                AccessibleTextEditor("Identifying words", text: $identifyingWordsDraft)
                     .font(.body)
                     .frame(height: 68)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
@@ -285,7 +284,7 @@ struct OnboardingWizardSheet: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Target summary").font(.subheadline.weight(.semibold))
-                TextEditor(text: $summaryText)
+                AccessibleTextEditor("Target summary", text: $summaryText)
                     .font(.body)
                     .frame(height: 84)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))

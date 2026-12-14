@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"runtime/debug"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -611,7 +610,7 @@ func (e *env) runAndPublish(ctx context.Context, app *App, cfg config.Config, op
 	}
 	e.noteProgress(runProgress{Stage: progressDigest})
 	var pub published
-	pub, err = e.publishDigest(ctx, app, now().In(loc), loc, dopts)
+	pub, err = e.publishDigest(ctx, app, now().In(loc), loc, dopts, cfg.TargetSummary)
 	rec.DigestRoles, rec.ImpressionsError = pub.roles, pub.impressionsError
 	return stageDigest, err
 }
@@ -695,7 +694,7 @@ func scheduleLoc(cfg config.Config) (*time.Location, error) {
 // The result's roles is how many roles the digest listed, set once it is written
 // (0 when nothing was new) and nil when it was not. A failure marking them
 // Digested still returns roles: the digest exists, and the run record says so.
-func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *time.Location, opts digest.Options) (published, error) {
+func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *time.Location, opts digest.Options, targetSummary string) (published, error) {
 	if app.Ledger == nil {
 		return published{}, errors.New("app has no ledger")
 	}
@@ -709,6 +708,9 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 	// which the digest chooses itself, through opts.Hydrate: a role is scored on
 	// its text or listed unscored, never scored on an empty description.
 	recs := withMarkedText(app.Ledger, app.Ledger.All(), m)
+	if err := attachDigestTarget(&opts, targetSummary, recs, m); err != nil {
+		return published{}, err
+	}
 	opts.Hydrate = func(r ledger.Record) (ledger.Record, bool) {
 		p, ok := storedPosting(app.Ledger, r)
 		if !ok {
@@ -869,7 +871,7 @@ func (e *env) cmdDigest(args []string) error {
 	var pub published
 	err = e.textToStderr(*asJSON, func() error {
 		var err error
-		pub, err = e.publishDigest(ctx, app, date, loc, opts)
+		pub, err = e.publishDigest(ctx, app, date, loc, opts, cfg.TargetSummary)
 		return err
 	})
 	if pub.roles == nil {
@@ -897,7 +899,7 @@ func (e *env) printStatus(recs []ledger.Record, cfg config.Config) error {
 	for s := range by {
 		statuses = append(statuses, s)
 	}
-	sort.Strings(statuses)
+	slices.Sort(statuses)
 	fmt.Fprintf(e.stdout, "boards: %d\npostings: %d\n", len(cfg.Watchlist), len(recs))
 	for _, s := range statuses {
 		fmt.Fprintf(e.stdout, "  %-10s %d\n", s, by[s])

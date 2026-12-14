@@ -555,4 +555,123 @@ final class NativeLanesTests: XCTestCase {
         }
         for lane in NativeLanes.Lane.allCases { XCTAssertNotNil(NativeLanes.defaultLimits[lane], lane.rawValue) }
     }
+
+    // MARK: jobs wait cap and split async Preview opens
+
+    func testJobsLaneWaitCapPlusXPCTimeoutStaysBelowExtensionBudget() {
+        let jobsWait = NativeLanes.defaultMaxWaits[.jobs]
+        XCTAssertEqual(jobsWait, 4)
+        XCTAssertLessThan((jobsWait ?? 0) + XPCAgentClient.jobCallTimeout, 15,
+                          "Safari .jobs queue wait plus 10 s XPC timeout must stay under the 15 s extension budget")
+    }
+
+    func testSplitPreviewOpenPreservesResumeOrderingWithoutBlockingStore() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let gate = DispatchSemaphore(value: 0)
+        let openStarted = DispatchSemaphore(value: 0)
+        let openedURLs = Replies()
+        let key = DispatchSpecificKey<Bool>()
+        let main = DispatchQueue(label: "test.safari.main")
+        main.setSpecific(key: key, value: true)
+        let onMain = Overlap()
+
+        let l = NativeLanes(
+            replyQueue: main,
+            openResume: { url, done in
+                openedURLs.add(0, ["path": url.path])
+                openStarted.signal()
+                DispatchQueue.global().async {
+                    _ = gate.wait(timeout: .now() + 10)
+                    done(true)
+                }
+            },
+            prepare: { request in
+                NativeProtocol.prepare(request, store: store, source: .safari, canOpenResume: true)
+            }
+        )
+
+        let replies = Replies()
+        let job = "https://boards.greenhouse.io/acme/jobs/1"
+        let pdfBytes = Data("%PDF-1.4\n%first\n%%EOF\n".utf8)
+        let pdf = pdfBytes.base64EncodedString()
+
+        // Submit resumePut -> resumeOpen -> resumeDelete -> resumeOpen -> get in order.
+        l.submit(["op": "resumePut", "key": job, "name": "Resume.pdf", "pdf": pdf]) { replies.add(0, $0) }
+        l.submit(["op": "resumeOpen", "key": job]) { r in
+            if DispatchQueue.getSpecific(key: key) == true { onMain.enter() }
+            replies.add(1, r)
+        }
+        XCTAssertEqual(openStarted.wait(timeout: .now() + 5), .success)
+        // Preview launch is still held, yet resumeDelete, second resumeOpen, and bank get must complete immediately on .store.
+        XCTAssertEqual(replies.count(1), 0, "first resumeOpen is still waiting on async Preview launch")
+        l.submit(["op": "resumeDelete", "key": job]) { replies.add(2, $0) }
+        l.submit(["op": "resumeOpen", "key": job]) { replies.add(3, $0) }
+        l.submit(["op": "get"]) { replies.add(4, $0) }
+
+        XCTAssertEqual(replies.first(0)?["ok"] as? Bool, true)
+        XCTAssertEqual(replies.first(2)?["removed"] as? Bool, true, "resumeDelete was not blocked by slow Preview launch")
+        XCTAssertEqual(replies.first(3)?["found"] as? Bool, false, "resumeOpen after resumeDelete saw the deleted state")
+        XCTAssertEqual(replies.first(4)?["rev"] as? Int, 0, "bank get was not blocked by slow Preview launch")
+
+        // The temp copy written before resumeDelete still holds the exact PDF bytes from resumePut.
+        let tempPath = try XCTUnwrap(openedURLs.first(0)?["path"] as? String)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: tempPath)), pdfBytes)
+
+        // Release the slow Preview launch and verify completion arrives once on the main reply queue.
+        gate.signal()
+        XCTAssertTrue(eventually { replies.count(1) == 1 })
+        XCTAssertEqual(replies.first(1)?["ok"] as? Bool, true)
+        XCTAssertEqual(replies.first(1)?["name"] as? String, "Resume.pdf")
+        XCTAssertEqual(replies.first(1)?["bytes"] as? Int, pdfBytes.count)
+        XCTAssertEqual(onMain.most, 1, "deferred Preview open completed on replyQueue (.main)")
+    }
+
+    func testFailedPreviewLaunchReturnsIOOnceOnMainAndNeverDoubleCompletes() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let key = DispatchSpecificKey<Bool>()
+        let main = DispatchQueue(label: "test.safari.main.fail")
+        main.setSpecific(key: key, value: true)
+        let onMain = Overlap()
+
+        let l = NativeLanes(
+            replyQueue: main,
+            openResume: { _, done in
+                DispatchQueue.global().async {
+                    // Simulate a failed launch followed by a stray duplicate callback.
+                    done(false)
+                    done(true)
+                }
+            },
+            prepare: { request in
+                NativeProtocol.prepare(request, store: store, source: .safari, canOpenResume: true)
+            }
+        )
+
+        let replies = Replies()
+        let job = "https://boards.greenhouse.io/acme/jobs/2"
+        let pdf = Data("%PDF-1.4\n%%EOF\n".utf8)
+        let letters = CoverStore(directory: store.directory.appendingPathComponent("letters", isDirectory: true))
+        _ = try letters.put(key: job, name: "Cover.pdf", pdf: pdf, body: "Body text.")
+        l.submit(["op": "resumePut", "key": job, "name": "Resume.pdf", "pdf": pdf.base64EncodedString()]) { replies.add(0, $0) }
+
+        for (id, req) in [
+            (1, ["op": "resumeOpen", "key": job] as [String: Any]),
+            (2, ["op": "resumeOpenData", "name": "Built.pdf", "pdf": pdf.base64EncodedString()]),
+            (3, ["op": "coverOpen", "key": job]),
+        ] {
+            l.submit(req) { r in
+                if DispatchQueue.getSpecific(key: key) == true { onMain.enter() }
+                replies.add(id, r)
+            }
+        }
+
+        XCTAssertTrue(eventually { replies.count(1) == 1 && replies.count(2) == 1 && replies.count(3) == 1 })
+        Thread.sleep(forTimeInterval: 0.1)
+        for id in 1...3 {
+            XCTAssertEqual(replies.count(id), 1, "request \(id) must complete exactly once")
+            XCTAssertEqual(replies.first(id)?["code"] as? String, "io", "request \(id): \(String(describing: replies.first(id)))")
+            XCTAssertFalse((replies.first(id)?["error"] as? String ?? "").isEmpty)
+        }
+        XCTAssertEqual(onMain.most, 3, "every failed async open completed on replyQueue (.main)")
+    }
 }

@@ -14,7 +14,7 @@
 // deadline is that call's own timer and is not sent to the host. Its tombstone counts toward
 // maxTombstones only once the port's full callTimeoutMs has passed since the write with no reply,
 // so short deadlines do not tear down a healthy port but cannot wedge a full reply window forever.
-import type { Transport } from "./store";
+import type { Transport } from "./nativehost";
 
 /** The slice of chrome.runtime.Port this transport uses. */
 export interface NativePort {
@@ -57,7 +57,8 @@ export interface PortTransportOptions {
  *  resumeOpen is excluded on purpose: the host then calls NSWorkspace.open, which can stall until the
  *  port's own timeout and would block every bank call queued behind it. similar is excluded for the
  *  same reason (it runs `vani answers similar`, seconds not milliseconds) and because the per-message spawn
- *  keeps the caller's 10 s. jobStart and jobResult are excluded so a cold host gets the caller's 10 s:
+ *  keeps the caller's 10 s. jobStart and jobResult are excluded so a cold host gets the caller's 15 s
+ *  (background.ts NATIVE_OP_BUDGET_MS):
  *  the agent returns as soon as the job is queued, and the slow part is the hop, not the model. */
 const PORT_OPS = new Set([
   "ping", "get", "getChunk", "put", "patch", "log", "fillReport",

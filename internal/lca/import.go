@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -283,6 +283,6 @@ func sortedKeys[V any](m map[int]V) []int {
 	for k := range m {
 		ks = append(ks, k)
 	}
-	sort.Ints(ks)
+	slices.Sort(ks)
 	return ks
 }

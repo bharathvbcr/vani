@@ -20,6 +20,18 @@ describe("popup.html home page UI and UX structure", () => {
     expect(html).toContain('id="tab-page"');
   });
 
+  // From #441: one baseline select rule; no select carries its own inline style.
+  test("defines a unified base select rule and no <select> has an inline style", () => {
+    const style = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
+    expect(style).toMatch(/\n  select\s*\{[^}]*font-size:\s*12px;[^}]*padding:\s*5px 8px;[^}]*border-radius:\s*6px;/);
+    expect(style).toMatch(/\n  select:focus\s*\{[^}]*border-color:\s*var\(--accent-text\)/);
+    const tags = [...html.matchAll(/<select\b[^>]*>/gi)].map(m => m[0]);
+    expect(tags.length).toBeGreaterThanOrEqual(2);
+    for (const tag of tags) expect(tag).not.toMatch(/\bstyle\s*=/i);
+    expect(html).toContain('<select id="sort-answers">');
+    expect(html).toContain('<select id="autofill-provider"></select>');
+  });
+
   test("contains all form readiness meter components and metric cards", () => {
     expect(html).toContain('id="meter-card"');
     expect(html).toContain('id="meter-percent"');
@@ -117,19 +129,31 @@ describe("popup.html home page UI and UX structure", () => {
     expect(html).toContain('[hidden] { display: none !important; }');
   });
 
-  test("places status at top of tab-page, home-empty-card before meter-card, and fill-options in form view", () => {
-    const statusPos = html.indexOf('id="status"');
-    const emptyCardPos = html.indexOf('id="home-empty-card"');
+  test("orders the nine Home sections in canonical DOM order with meter-card and fill-options inside form-view", () => {
+    const orderedIds = [
+      "status",
+      "applied",
+      "portal-card",
+      "form-view",
+      "resume",
+      "home-empty-card",
+      "missed-card",
+      "job-area",
+      "form-extra",
+    ];
+    const positions = orderedIds.map(id => html.indexOf(`id="${id}"`));
+    for (let i = 0; i < positions.length; i++) {
+      expect(positions[i]).toBeGreaterThan(-1);
+      if (i > 0) expect(positions[i]!).toBeGreaterThan(positions[i - 1]!);
+    }
+
+    const formViewStart = html.indexOf('id="form-view"');
+    const resumeStart = html.indexOf('id="resume"');
     const meterCardPos = html.indexOf('id="meter-card"');
     const fillOptionsPos = html.indexOf('id="fill-options"');
-
-    // Status banner is at the top of the Home tab
-    expect(statusPos).toBeGreaterThan(-1);
-    expect(emptyCardPos).toBeGreaterThan(statusPos);
-    expect(meterCardPos).toBeGreaterThan(emptyCardPos);
-
-    // Fill options is present in the form view
+    expect(meterCardPos).toBeGreaterThan(formViewStart);
     expect(fillOptionsPos).toBeGreaterThan(meterCardPos);
+    expect(fillOptionsPos).toBeLessThan(resumeStart);
   });
 
   test("live regions, toast cleanup, and dynamic decorative emojis follow a11y requirements", () => {
@@ -201,7 +225,16 @@ describe("popup ARIA and keyboard accessibility", () => {
   const html = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf-8");
   const script = readFileSync(join(import.meta.dir, "../src/popup.ts"), "utf-8");
 
-  test("all 5 tabs declare unique ids and roving tabindex, and all 5 tabpanels declare role=tabpanel and matching aria-labelledby", () => {
+  test("all 5 tabs declare unique ids and roving tabindex, and a single <main> wraps all 5 <section role=tabpanel> panels", () => {
+    const mainMatches = [...html.matchAll(/<main\b[^>]*>/g)];
+    expect(mainMatches.length).toBe(1);
+    expect(mainMatches[0]![0]).not.toMatch(/\brole\s*=/i);
+
+    const mainOpenEnd = mainMatches[0]!.index! + mainMatches[0]![0].length;
+    const mainClose = html.indexOf("</main>", mainOpenEnd);
+    expect(mainClose).toBeGreaterThan(mainOpenEnd);
+    const mainBody = html.slice(mainOpenEnd, mainClose);
+
     const tabMatches = [...html.matchAll(/<button\b[^>]*class="tab-btn[^"]*"[^>]*>/g)];
     expect(tabMatches.length).toBe(5);
 
@@ -229,10 +262,11 @@ describe("popup ARIA and keyboard accessibility", () => {
       expect(tag).toContain(`aria-selected="${spec.active ? "true" : "false"}"`);
       expect(tag).toContain(`tabindex="${spec.active ? "0" : "-1"}"`);
 
-      const panelRegex = new RegExp(`<(?:main|section)\\b[^>]*id="${spec.panel}"[^>]*>`);
-      const panelMatch = panelRegex.exec(html);
+      const panelRegex = new RegExp(`<section\\b[^>]*id="${spec.panel}"[^>]*>`);
+      const panelMatch = panelRegex.exec(mainBody);
       expect(panelMatch).not.toBeNull();
       const panelTag = panelMatch![0];
+      expect(panelTag).toContain('class="tab-pane');
       expect(panelTag).toContain('role="tabpanel"');
       expect(panelTag).toContain(`aria-labelledby="${tabId}"`);
     }

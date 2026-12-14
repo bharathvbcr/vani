@@ -460,12 +460,13 @@ final class DraftingTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vani.path)
 
         let jarvis = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis", bank: "/opt/jarvis/build/jarvis-bank")
-        let runner = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: jarvis)
+        let runner = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: .configured(jarvis))
 
         for (kind, payload) in [
             (JobKind.autofill, #"{"provider":"claude-code"}"#),
             (JobKind.draft, #"{"question":"Why?"}"#),
             (JobKind.suggest, #"{"fields":[]}"#),
+            (JobKind.resume, #"{"job":{"description":"Build"}}"#),
         ] {
             let data = runner.runJob(kind, input: Data(payload.utf8))
             let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], "kind=\(kind.rawValue)")
@@ -473,13 +474,6 @@ final class DraftingTests: XCTestCase {
             XCTAssertEqual(obj["root"] as? String, jarvis.root, "kind=\(kind.rawValue)")
             XCTAssertEqual(obj["bank"] as? String, jarvis.bank, "kind=\(kind.rawValue)")
         }
-
-        // Resume jobs do not receive Jarvis env vars.
-        let resumeData = runner.runJob(.resume, input: Data(#"{"job":{"description":"Build"}}"#.utf8))
-        let resumeObj = try XCTUnwrap(JSONSerialization.jsonObject(with: resumeData) as? [String: Any])
-        XCTAssertEqual(resumeObj["bin"] as? String, "")
-        XCTAssertEqual(resumeObj["root"] as? String, "")
-        XCTAssertEqual(resumeObj["bank"] as? String, "")
     }
 
     func testRunDraftForwardsJarvisEnvironmentWhenConfigured() throws {
@@ -494,10 +488,133 @@ final class DraftingTests: XCTestCase {
 
         let req = DraftRequest(question: "Why Acme?", job: .init(company: "Acme", title: "Engineer", description: "Build distributed systems."))
         let jarvis = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis", bank: "/opt/jarvis/build/jarvis-bank")
-        let withJarvis = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: jarvis).run(req)
+        let withJarvis = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: .configured(jarvis)).run(req)
         XCTAssertEqual(withJarvis.draft, "\(jarvis.binary)|\(jarvis.root)|\(jarvis.bank)")
 
-        let withoutJarvis = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: nil).run(req)
+        let withoutJarvis = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: .absent).run(req)
         XCTAssertEqual(withoutJarvis.draft, "||")
+    }
+
+    func testJarvisLocationLoadDistinguishesAbsentConfiguredAndBroken() throws {
+        let dir = try tempDir(self)
+        let rootDir = dir.appendingPathComponent("jarvis-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        let bin = dir.appendingPathComponent("jarvis-bin")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: bin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        let bank = dir.appendingPathComponent("jarvis-bank")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: bank)
+
+        // 1. Empty store and empty env -> .absent.
+        let storeDir = dir.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true)
+        XCTAssertEqual(JarvisLocation.load(from: storeDir, environment: [:]), .absent)
+
+        // 2. Valid jarvis.json -> .configured.
+        let jarvisFile = storeDir.appendingPathComponent(JarvisLocation.fileName)
+        let validJSON = #"{"binary":"\#(bin.path)","root":"\#(rootDir.path)","bank":"\#(bank.path)"}"#
+        try Data(validJSON.utf8).write(to: jarvisFile)
+        XCTAssertEqual(
+            JarvisLocation.load(from: storeDir, environment: [:]),
+            .configured(JarvisLocation(binary: bin.path, root: rootDir.path, bank: bank.path))
+        )
+
+        // 3. Invalid JSON -> .broken.
+        try Data("{not-json".utf8).write(to: jarvisFile)
+        if case .broken = JarvisLocation.load(from: storeDir, environment: [:]) {
+        } else {
+            XCTFail("expected invalid jarvis.json to load as .broken")
+        }
+
+        // 4. Moved / missing binary -> .broken.
+        let missingBinJSON = #"{"binary":"\#(dir.path)/moved-jarvis","root":"\#(rootDir.path)"}"#
+        try Data(missingBinJSON.utf8).write(to: jarvisFile)
+        if case .broken = JarvisLocation.load(from: storeDir, environment: [:]) {
+        } else {
+            XCTFail("expected missing binary in jarvis.json to load as .broken")
+        }
+
+        // 5. Non-executable binary -> .broken.
+        let nonExec = dir.appendingPathComponent("non-exec-jarvis")
+        try Data("#!/bin/sh\n".utf8).write(to: nonExec)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: nonExec.path)
+        let nonExecJSON = #"{"binary":"\#(nonExec.path)","root":"\#(rootDir.path)"}"#
+        try Data(nonExecJSON.utf8).write(to: jarvisFile)
+        if case .broken = JarvisLocation.load(from: storeDir, environment: [:]) {
+        } else {
+            XCTFail("expected non-executable binary in jarvis.json to load as .broken")
+        }
+
+        // 6. Missing root directory -> .broken.
+        let missingRootJSON = #"{"binary":"\#(bin.path)","root":"\#(dir.path)/missing-root"}"#
+        try Data(missingRootJSON.utf8).write(to: jarvisFile)
+        if case .broken = JarvisLocation.load(from: storeDir, environment: [:]) {
+        } else {
+            XCTFail("expected missing root in jarvis.json to load as .broken")
+        }
+
+        // 7. ContactsMarker without jarvis.json -> .broken.
+        try FileManager.default.removeItem(at: jarvisFile)
+        ContactsMarker.write(in: storeDir)
+        if case .broken = JarvisLocation.load(from: storeDir, environment: [:]) {
+        } else {
+            XCTFail("expected ContactsMarker without jarvis.json to load as .broken")
+        }
+
+        // 8. Broken VANI_JARVIS_* environment variable -> .broken (even when jarvis.json is valid).
+        try Data(validJSON.utf8).write(to: jarvisFile)
+        if case .broken = JarvisLocation.load(from: storeDir, environment: ["VANI_JARVIS_BINARY": "relative/jarvis", "VANI_JARVIS_ROOT": rootDir.path]) {
+        } else {
+            XCTFail("expected invalid VANI_JARVIS_* env vars to load as .broken")
+        }
+    }
+
+    func testBrokenJarvisRefusesAllModelLaunchesWithoutSpawningVani() throws {
+        let dir = try tempDir(self)
+        let ranMarker = dir.appendingPathComponent("vani-ran")
+        let vani = dir.appendingPathComponent("vani")
+        let script = """
+        #!/bin/sh
+        echo ran > '\(ranMarker.path)'
+        echo '{"draft":"should not run","model":"m","evidence_items":0}'
+        """
+        try Data(script.utf8).write(to: vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vani.path)
+
+        let storeDir = dir.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true)
+        try Data(#"{"binary":"/nonexistent/jarvis","root":"/nonexistent"}"#.utf8)
+            .write(to: storeDir.appendingPathComponent(JarvisLocation.fileName))
+
+        let runner = DraftSettings.runner(loadingFrom: storeDir, vaniBinary: vani, keys: .noKey)
+
+        // Direct draft run refuses with code "unavailable".
+        let req = DraftRequest(question: "Why Acme?", job: .init(company: "Acme"))
+        let draftReply = runner.run(req)
+        XCTAssertEqual(draftReply.code, "unavailable")
+        XCTAssertNil(draftReply.draft)
+
+        // Every model-backed job (including claude-code autofill and resume) refuses with code "unavailable".
+        for (kind, payload) in [
+            (JobKind.autofill, #"{"provider":"claude-code"}"#),
+            (JobKind.draft, #"{"question":"Why?"}"#),
+            (JobKind.suggest, #"{"fields":[]}"#),
+            (JobKind.resume, #"{"job":{"description":"Build"}}"#),
+        ] {
+            let data = runner.runJob(kind, input: Data(payload.utf8))
+            let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], "kind=\(kind.rawValue)")
+            XCTAssertEqual(obj["code"] as? String, "unavailable", "kind=\(kind.rawValue)")
+            XCTAssertNotNil(obj["error"], "kind=\(kind.rawValue)")
+        }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ranMarker.path), "broken Jarvis must refuse before spawning vani")
+
+        // Non-model commands (usesModel: false) still prepare cleanly even when Jarvis is broken.
+        switch runner.prepare(["jobs", "resume", "use", "--json", "gh:acme:1", "v1"], usesModel: false) {
+        case .launch(let launch):
+            XCTAssertNil(launch.environment["VANI_JARVIS_BINARY"])
+        case .refused(let reply):
+            XCTFail("non-model launch should not be refused on broken Jarvis: \(reply)")
+        }
     }
 }

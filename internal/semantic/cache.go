@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -10,7 +11,7 @@ import (
 	"io"
 	"math"
 	"os"
-	"sort"
+	"slices"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
@@ -63,11 +64,7 @@ func encodeVec(v []float32) string {
 	return base64.StdEncoding.EncodeToString(b)
 }
 
-func decodeVec(s string, dim int) ([]float32, error) {
-	b, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
-		return nil, err
-	}
+func decodeVecBytes(b []byte, dim int) ([]float32, error) {
 	if len(b) != 4*dim {
 		return nil, fmt.Errorf("vector has %d bytes, want %d", len(b), 4*dim)
 	}
@@ -75,10 +72,18 @@ func decodeVec(s string, dim int) ([]float32, error) {
 	for i := range v {
 		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[4*i:]))
 	}
-	if _, ok := validRow(v, dim); !ok {
+	if _, ok := validRowNorm(v, dim); !ok {
 		return nil, errors.New("vector is non-finite or zero")
 	}
 	return v, nil
+}
+
+func decodeVec(s string, dim int) ([]float32, error) {
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+	return decodeVecBytes(b, dim)
 }
 
 func finite(xs ...float64) bool {
@@ -102,10 +107,17 @@ func readCache(path string, out any) (missing bool, err error) {
 		return false, fmt.Errorf("%w: %v", ErrCache, err)
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, MaxCacheBytes+1))
-	if err != nil {
+	var buf bytes.Buffer
+	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
+		if fi.Size() > MaxCacheBytes {
+			return false, fmt.Errorf("%w: %s is larger than %d bytes", ErrCache, path, MaxCacheBytes)
+		}
+		buf.Grow(int(fi.Size()) + 1)
+	}
+	if _, err := buf.ReadFrom(io.LimitReader(f, MaxCacheBytes+1)); err != nil {
 		return false, fmt.Errorf("%w: read: %v", ErrCache, err)
 	}
+	raw := buf.Bytes()
 	if len(raw) > MaxCacheBytes {
 		return false, fmt.Errorf("%w: %s is larger than %d bytes", ErrCache, path, MaxCacheBytes)
 	}
@@ -248,17 +260,18 @@ func (sf *scoreFile) evict(max int, keep keepRule) (evicted, evictedLive int) {
 		live, r := keep.rank(e.TextHash)
 		cs = append(cs, cand{k, e, live, r})
 	}
-	sort.Slice(cs, func(i, j int) bool {
-		a, b := cs[i], cs[j]
-		switch {
-		case a.live != b.live:
-			return !a.live
-		case a.rank != b.rank:
-			return a.rank < b.rank
-		case a.e.Seq != b.e.Seq:
-			return a.e.Seq < b.e.Seq
+	slices.SortFunc(cs, func(a, b cand) int {
+		if a.live != b.live {
+			if !a.live {
+				return -1
+			}
+			return 1
 		}
-		return a.key < b.key
+		return cmp.Or(
+			cmp.Compare(a.rank, b.rank),
+			cmp.Compare(a.e.Seq, b.e.Seq),
+			cmp.Compare(a.key, b.key),
+		)
 	})
 	for _, c := range cs[:len(cs)-max] {
 		delete(sf.Entries, c.key)

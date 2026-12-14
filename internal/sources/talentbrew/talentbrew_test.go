@@ -14,6 +14,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -360,6 +361,59 @@ func TestRobotsDisallowingOurPathsFailsTheBoardBeforeTheSitemap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRobotsCrawlDelay(t *testing.T) {
+	t.Run("crawl delay > 10s fails closed before sitemap", func(t *testing.T) {
+		d := siteDoer(locsN(1), nil)
+		d.Handler = wrapRobots(d.Handler, "User-agent: *\nCrawl-delay: 20\n")
+		got, err := newSource(d).List(context.Background(), board)
+		if !errors.Is(err, page.ErrCrawlDelayTooLong) || got != nil {
+			t.Fatalf("got %d postings, err %v; want ErrCrawlDelayTooLong", len(got), err)
+		}
+		if urls := d.URLs(); len(urls) != 1 || urls[0] != robotsURL {
+			t.Fatalf("requested %v, want only [%s]", urls, robotsURL)
+		}
+	})
+
+	t.Run("malformed crawl delay fails closed before sitemap", func(t *testing.T) {
+		d := siteDoer(locsN(1), nil)
+		d.Handler = wrapRobots(d.Handler, "User-agent: *\nCrawl-delay: soon\n")
+		got, err := newSource(d).List(context.Background(), board)
+		if err == nil || got != nil {
+			t.Fatalf("got %d postings, err %v; want error", len(got), err)
+		}
+		if urls := d.URLs(); len(urls) != 1 || urls[0] != robotsURL {
+			t.Fatalf("requested %v, want only [%s]", urls, robotsURL)
+		}
+	})
+
+	t.Run("valid crawl delay paces sitemap and detail requests", func(t *testing.T) {
+		d := siteDoer(locsN(2), nil)
+		d.Handler = wrapRobots(d.Handler, "User-agent: *\nCrawl-delay: 5\n")
+		var waits []time.Duration
+		s := &source{
+			d:   d,
+			now: func() time.Time { return fixedNow },
+			wait: func(_ context.Context, dur time.Duration) error {
+				waits = append(waits, dur)
+				return nil
+			},
+		}
+		got, err := s.List(context.Background(), board)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got %d postings, err %v", len(got), err)
+		}
+		// robots.txt, sitemap.xml, 2 details = 4 requests -> 3 waits, each 5s.
+		if len(waits) != 3 {
+			t.Fatalf("got %d waits (%v), want 3", len(waits), waits)
+		}
+		for i, w := range waits {
+			if w != 5*time.Second {
+				t.Errorf("wait[%d] = %s, want 5s", i, w)
+			}
+		}
+	})
 }
 
 // What the live files say is allowed: the sitemap and /job/, with /search-jobs/

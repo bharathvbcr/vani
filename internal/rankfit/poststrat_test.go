@@ -381,3 +381,95 @@ func TestTargetsSetsSignalKind(t *testing.T) {
 		}
 	}
 }
+
+// Items with Cell overriding a legacy Source merge into the target cell's
+// cellCount, receive positive post-stratified weights, preserve Item.Source
+// and StratumOf, and leave ZeroPoolSkipped at zero.
+func TestItemCellOverridePostStratifiesIntoCanonicalCell(t *testing.T) {
+	t.Parallel()
+	base := jobinsight.DefaultWeights()
+	items := world(94, 300, 300)
+	for i := range items {
+		items[i].Judged = true
+		items[i].Signal = SignalJudged
+		switch i % 3 {
+		case 0:
+			items[i].Source, items[i].PSelect = "decile:5", 0.01
+		case 1:
+			// Current exclusion drop label (no override needed).
+			items[i].Source, items[i].PSelect = "dropped:exclude:company", 0.05
+		case 2:
+			// Legacy exclusion drop label canonicalized via Cell override.
+			items[i].Source, items[i].PSelect = "dropped:model:other", 0.05
+			items[i].Cell = "dropped:exclude:company"
+		}
+	}
+
+	// Verify computeItemWeights merges canonical + legacy items into one cell.
+	idx := make([]int, len(items))
+	for i := range idx {
+		idx[i] = i
+	}
+	pools := map[string]int{
+		eval.CellKept:             4000,
+		"dropped:exclude:company": 2000,
+	}
+	w, skipped := computeItemWeights(items, idx, pools, DefaultMarkWeight, DefaultPassedWeight)
+	if skipped != 0 {
+		t.Fatalf("computeItemWeights skipped = %d, want 0", skipped)
+	}
+	// Item 1 (native dropped:exclude:company) and Item 2 (legacy dropped:model:other
+	// with Cell="dropped:exclude:company") must receive identical positive weights.
+	if !(w[1] > 0) || math.Abs(w[1]-w[2]) > 1e-12 {
+		t.Errorf("canonical and legacy weights differ or non-positive: w[1]=%v w[2]=%v", w[1], w[2])
+	}
+	// Original Source and StratumOf must be preserved.
+	if items[2].Source != "dropped:model:other" || items[2].stratum() != StratumDropped {
+		t.Errorf("legacy item provenance changed: Source=%q stratum=%q", items[2].Source, items[2].stratum())
+	}
+
+	// End-to-end Fit with PoolCounts containing only current cell names.
+	res, err := Fit(items, base, Options{Seed: 1, PoolCounts: pools})
+	if err != nil {
+		t.Fatalf("Fit: %v", err)
+	}
+	if res.ZeroPoolSkipped != 0 {
+		t.Errorf("ZeroPoolSkipped = %d, want 0", res.ZeroPoolSkipped)
+	}
+	if res.HeldOutPairs <= res.ScoredPairs {
+		t.Errorf("expected dropped-stratum pairs in HeldOutPairs: total=%d scored=%d", res.HeldOutPairs, res.ScoredPairs)
+	}
+	if !(res.TrainNEff > 1 && res.HeldOutNEff > 1) {
+		t.Errorf("unexpected n_eff: train=%v held=%v", res.TrainNEff, res.HeldOutNEff)
+	}
+
+	// ItemFrom and ItemFromScores must propagate Target.Cell.
+	in := jobinsight.Inputs{RoleFit: jobinsight.Slot{Value: "strong_fit", Answered: true, HasP: true, P: 0.8}, Coverage: 70, HasCoverage: true, AgeKnown: true, AgeDays: 3}
+	scored := jobinsight.ScoreWith(in, base)
+	tgt := Target{Grade: GradeYes, Judged: true, Signal: SignalJudged, Source: "dropped:model:other", PSelect: 0.05, Cell: "dropped:exclude:company"}
+	fromRes, err := ItemFrom("gh:t:1", scored, tgt)
+	if err != nil {
+		t.Fatalf("ItemFrom: %v", err)
+	}
+	if fromRes.Cell != tgt.Cell || fromRes.cell() != tgt.Cell || fromRes.Source != tgt.Source {
+		t.Errorf("ItemFrom cell=%q/%q source=%q, want cell=%q source=%q", fromRes.Cell, fromRes.cell(), fromRes.Source, tgt.Cell, tgt.Source)
+	}
+	fromScores, err := ItemFromScores("gh:t:2", feedback.ScoresOf(scored), base, tgt)
+	if err != nil {
+		t.Fatalf("ItemFromScores: %v", err)
+	}
+	if fromScores.Cell != tgt.Cell || fromScores.cell() != tgt.Cell || fromScores.Source != tgt.Source {
+		t.Errorf("ItemFromScores cell=%q/%q source=%q, want cell=%q source=%q", fromScores.Cell, fromScores.cell(), fromScores.Source, tgt.Cell, tgt.Source)
+	}
+
+	// Item.check rejects Cell on unsampled items and blank Cell overrides.
+	for name, bad := range map[string]Item{
+		"empty source":  {Key: "gh:bad:1", Grade: GradeNo, Gate: 1, Fresh: 1, Source: "", Cell: "dropped:exclude:company"},
+		"manual source": {Key: "gh:bad:2", Grade: GradeNo, Gate: 1, Fresh: 1, Source: eval.SourceManual, Cell: "dropped:exclude:company"},
+		"blank cell":    {Key: "gh:bad:3", Grade: GradeNo, Gate: 1, Fresh: 1, Source: "dropped:model:other", PSelect: 0.1, Cell: "   "},
+	} {
+		if err := bad.check(); err == nil {
+			t.Errorf("%s: Item.check accepted invalid Cell %+v", name, bad)
+		}
+	}
+}
