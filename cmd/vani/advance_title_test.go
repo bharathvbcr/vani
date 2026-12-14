@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -153,7 +153,7 @@ func TestWorkdayHooksMatchTheRunnerAndTheBoard(t *testing.T) {
 	for _, p := range got {
 		keys = append(keys, string(p.Key))
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	if strings.Join(keys, ",") != "wd:nvidia:site:jr1,wd:nvidia:site:jr2" {
 		t.Fatalf("stored for the board: %v", keys)
 	}

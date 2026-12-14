@@ -91,6 +91,49 @@ final class ResumeStudioViewsTests: StudioFakeCase {
         await running.value
     }
 
+    private func renderView<V: View>(_ name: String, width: CGFloat, _ view: V) throws -> NSImage {
+        let renderer = ImageRenderer(
+            content: view
+                .frame(width: width)
+                .background(Color(nsColor: .windowBackgroundColor))
+        )
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.nsImage, name)
+        XCTAssertGreaterThan(image.size.width, 0, name)
+        XCTAssertLessThanOrEqual(image.size.width, width + 1, "\(name) should fit within \(width)pt")
+        XCTAssertGreaterThan(image.size.height, 0, name)
+        return image
+    }
+
+    func testNarrowPaneWrappingAt380pt() async throws {
+        let r = try rig(viaJobs: true)
+        await r.editor.open()
+        let jobs = try XCTUnwrap(r.jobs)
+
+        // ResumeVersionsPanel (VersionRowView action row) wraps onto additional lines at 380pt vs 800pt.
+        let versionsNarrow = try renderView("versions-380", width: 380, ResumeVersionsPanel(editor: r.editor, flat: true).environment(jobs))
+        let versionsWide = try renderView("versions-800", width: 800, ResumeVersionsPanel(editor: r.editor, flat: true).environment(jobs))
+        XCTAssertGreaterThan(
+            versionsNarrow.size.height,
+            versionsWide.size.height,
+            "VersionRowView action controls should wrap taller at 380pt than at 800pt"
+        )
+
+        // ResumeStudioFileBar wraps its PDF action buttons cleanly at 380pt vs 800pt.
+        let fileBarNarrow = try renderView("filebar-380", width: 380, ResumeStudioFileBar(editor: r.editor))
+        let fileBarWide = try renderView("filebar-800", width: 800, ResumeStudioFileBar(editor: r.editor))
+        XCTAssertGreaterThan(
+            fileBarNarrow.size.height,
+            fileBarWide.size.height,
+            "ResumeStudioFileBar should wrap onto multiple rows at 380pt"
+        )
+
+        // ResumeOutline with expanded overrides and reorder pairs renders cleanly at 380pt.
+        r.editor.setOverride(.stack, "Swift, Go", entry: "projA")
+        let outlineNarrow = try renderView("outline-380", width: 380, ResumeOutline(editor: r.editor, flat: true).environment(jobs))
+        XCTAssertGreaterThan(outlineNarrow.size.height, 200)
+    }
+
     private func eventually(_ what: String, _ done: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(10)
         while !done() {

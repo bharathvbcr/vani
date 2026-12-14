@@ -2,6 +2,7 @@ package eval
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -578,7 +578,7 @@ func TeacherCandidates(recs []ledger.Record, n Names, first string, full func(le
 		p.Key = r.Key
 		sel.Candidates = append(sel.Candidates, TeacherCandidate{Posting: p})
 	}
-	sort.Slice(sel.Candidates, func(i, j int) bool { return sel.Candidates[i].Posting.Key < sel.Candidates[j].Posting.Key })
+	slices.SortFunc(sel.Candidates, func(a, b TeacherCandidate) int { return cmp.Compare(a.Posting.Key, b.Posting.Key) })
 	return sel
 }
 

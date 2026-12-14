@@ -15,34 +15,114 @@ public struct JarvisLocation: Equatable, Sendable {
         self.bank = bank
     }
 
-    /// A missing file is "not configured", which the caller reports as a check
-    /// that did not run. A present file that is not a small JSON object is the
-    /// same, rather than a path guessed from somewhere else.
-    public static func load(from directory: URL) -> JarvisLocation? {
-        if let binary = ProcessInfo.processInfo.environment["VANI_JARVIS_BINARY"],
-           let root = ProcessInfo.processInfo.environment["VANI_JARVIS_ROOT"],
-           let loc = JarvisLocation(binary: binary, root: root, bank: ProcessInfo.processInfo.environment["VANI_JARVIS_BANK"] ?? "").checked {
-            return loc
+    /// Tri-state result of loading Jarvis configuration from the environment and store directory.
+    /// A broken configuration must never collapse into `.absent` so model-backed callers fail closed.
+    public enum State: Equatable, Sendable {
+        /// Jarvis is not configured here (`VANI_JARVIS_*` unset, no `jarvis.json`, no `contacts-copied` marker).
+        case absent
+        /// Jarvis is configured and passed validation.
+        case configured(JarvisLocation)
+        /// Jarvis was configured (env vars, `jarvis.json`, or `contacts-copied` marker) but is unusable.
+        /// The reason never includes raw contact values or file contents.
+        case broken(String)
+
+        public var location: JarvisLocation? {
+            if case let .configured(loc) = self { return loc }
+            return nil
+        }
+
+        /// Whether Jarvis owns contacts here (either configured or configured-and-broken).
+        public var ownsContacts: Bool {
+            switch self {
+            case .absent: return false
+            case .configured, .broken: return true
+            }
+        }
+    }
+
+    /// Loads Jarvis configuration from `VANI_JARVIS_*` environment variables, `jarvis.json` in
+    /// `directory`, and `ContactsMarker`. Any configured source that fails validation returns
+    /// `.broken` so model launches fail closed instead of dropping PII containment.
+    public static func load(from directory: URL, environment: [String: String] = ProcessInfo.processInfo.environment) -> State {
+        let envBinary = environment["VANI_JARVIS_BINARY"] ?? ""
+        let envRoot = environment["VANI_JARVIS_ROOT"] ?? ""
+        let envBank = environment["VANI_JARVIS_BANK"] ?? ""
+        if !envBinary.isEmpty || !envRoot.isEmpty || !envBank.isEmpty {
+            let loc = JarvisLocation(binary: envBinary, root: envRoot, bank: envBank)
+            if let reason = loc.validationError {
+                return .broken(reason)
+            }
+            return .configured(loc)
         }
         let file = directory.appendingPathComponent(fileName)
-        guard let data = try? Data(contentsOf: file), data.count <= 8192,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let binary = obj["binary"] as? String, let root = obj["root"] as? String else { return nil }
-        let bank = obj["bank"] as? String ?? ""
-        return JarvisLocation(binary: binary, root: root, bank: bank).checked
+        switch PathProbe.leaf(file) {
+        case .absent:
+            break
+        case .danglingLink:
+            return .broken("\(fileName) is a link to a missing file")
+        case .notRegular, .unavailable:
+            return .broken("\(fileName) cannot be read")
+        case .regular(let bytes) where bytes > 8192:
+            return .broken("\(fileName) is larger than 8192 bytes")
+        case .regular:
+            let data: Data
+            do { data = try Data(contentsOf: file) } catch let e as CocoaError where e.code == .fileReadNoSuchFile && PathProbe.isAbsent(file) {
+                break
+            } catch {
+                return .broken("\(fileName) cannot be read")
+            }
+            guard data.count <= 8192 else {
+                return .broken("\(fileName) is larger than 8192 bytes")
+            }
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return .broken("\(fileName) is not a valid JSON object")
+            }
+            guard let binary = obj["binary"] as? String, let root = obj["root"] as? String else {
+                return .broken("\(fileName) is missing binary or root")
+            }
+            if let rawBank = obj["bank"], !(rawBank is String) {
+                return .broken("\(fileName) has an invalid bank field")
+            }
+            let bank = obj["bank"] as? String ?? ""
+            let loc = JarvisLocation(binary: binary, root: root, bank: bank)
+            if let reason = loc.validationError {
+                return .broken(reason)
+            }
+            return .configured(loc)
+        }
+        if ContactsMarker.exists(in: directory) {
+            return .broken("contacts were copied to Jarvis (\(ContactsMarker.name) is present) but \(fileName) is missing")
+        }
+        return .absent
+    }
+
+    var validationError: String? {
+        guard !binary.isEmpty, !root.isEmpty else {
+            return "jarvis binary and root must be set"
+        }
+        guard binary.hasPrefix("/"), root.hasPrefix("/"), bank.isEmpty || bank.hasPrefix("/") else {
+            return "jarvis paths must be absolute"
+        }
+        var binIsDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: binary, isDirectory: &binIsDir), !binIsDir.boolValue,
+              FileManager.default.isExecutableFile(atPath: binary) else {
+            return "jarvis executable is missing or not executable"
+        }
+        var rootIsDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+            return "jarvis root directory is missing"
+        }
+        if !bank.isEmpty {
+            var bankDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: bank, isDirectory: &bankDir), bankDir.boolValue {
+                return "jarvis bank path must not be a directory"
+            }
+        }
+        return nil
     }
 
     var checked: JarvisLocation? {
-        guard binary.hasPrefix("/"), root.hasPrefix("/"), bank.isEmpty || bank.hasPrefix("/") else { return nil }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: binary),
-              FileManager.default.isExecutableFile(atPath: binary),
-              FileManager.default.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else { return nil }
-        if !bank.isEmpty {
-            var bankDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: bank, isDirectory: &bankDir), bankDir.boolValue { return nil }
-        }
-        return self
+        validationError == nil ? self : nil
     }
 }
 
@@ -161,6 +241,18 @@ public struct ContactsClient: ContactsRunning {
     public func run(_ request: [String: Any]) -> [String: Any] { runner.contacts(request, jarvis: jarvis) }
 }
 
+public struct RefusingContactsClient: ContactsRunning {
+    public var reason: String
+    public init(reason: String) {
+        self.reason = reason
+    }
+    public func run(_ request: [String: Any]) -> [String: Any] {
+        var reply = ContactsOp.unavailableReply(reason: reason)
+        reply[jarvisOwnsContactsKey] = true
+        return reply
+    }
+}
+
 /// Validation, timeouts, and agent-side dispatch for the `contacts` XPC op.
 /// Contact values are never logged.
 public enum ContactsOp {
@@ -187,6 +279,31 @@ public enum ContactsOp {
             "code": "unsupported",
             "error": "contacts are not available here",
         ]
+    }
+
+    public static func unavailableReply(reason: String) -> [String: Any] {
+        [
+            "status": "not_run",
+            "note": "the check did not run",
+            "code": "unavailable",
+            "error": "Jarvis is configured but unusable (\(reason))",
+        ]
+    }
+
+    /// Direct `ContactsRunning` backend for `storeDir`:
+    /// - `.absent` returns `nil` so the caller can fall back or report `code: "unsupported"`.
+    /// - `.configured` runs `ContactsClient`.
+    /// - `.broken` refuses with `code: "unavailable"` and `jarvis_owns_contacts: true`.
+    public static func client(for storeDir: URL, runner: DraftRunner,
+                              environment: [String: String] = ProcessInfo.processInfo.environment) -> ContactsRunning? {
+        switch JarvisLocation.load(from: storeDir, environment: environment) {
+        case .absent:
+            return nil
+        case let .configured(jarvis):
+            return ContactsClient(runner: runner, jarvis: jarvis)
+        case let .broken(reason):
+            return RefusingContactsClient(reason: reason)
+        }
     }
 
     /// Validates an untrusted XPC `contacts` payload and returns a clean JSON object
@@ -227,16 +344,25 @@ public enum ContactsOp {
 
     /// The agent's answer to one XPC `contacts` call: validates the payload, loads Jarvis
     /// from `storeDir`, and runs `ContactsClient` when configured. Unconfigured Jarvis
-    /// answers `code: "unsupported"` so the caller can cache the negative reply.
-    public static func agentReply(request data: Data, storeDir: URL, runner: () -> DraftRunner) -> (reply: Data?, error: String?) {
+    /// answers `code: "unsupported"` so the caller can cache the negative reply; a broken
+    /// Jarvis answers `code: "unavailable"` with `jarvis_owns_contacts: true` so the caller
+    /// does not treat it as absent.
+    public static func agentReply(request data: Data, storeDir: URL,
+                                  environment: [String: String] = ProcessInfo.processInfo.environment,
+                                  runner: () -> DraftRunner) -> (reply: Data?, error: String?) {
         guard let validated = validatedRequest(from: data) else {
             return (nil, "not a contacts request")
         }
         let replyObject: [String: Any]
-        if let jarvis = JarvisLocation.load(from: storeDir) {
-            replyObject = ContactsClient(runner: runner(), jarvis: jarvis).run(validated)
-        } else {
+        switch JarvisLocation.load(from: storeDir, environment: environment) {
+        case .absent:
             replyObject = unsupportedReply
+        case let .configured(jarvis):
+            replyObject = ContactsClient(runner: runner(), jarvis: jarvis).run(validated)
+        case let .broken(reason):
+            var reply = unavailableReply(reason: reason)
+            reply[jarvisOwnsContactsKey] = true
+            replyObject = reply
         }
         guard let out = try? JSONSerialization.data(withJSONObject: replyObject) else {
             return (nil, "the reply could not be encoded")

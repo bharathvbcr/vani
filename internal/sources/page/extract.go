@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/jsonld"
 )
 
 type structuredDataPayload struct {
@@ -70,14 +71,14 @@ func findStructuredJobPosting(pageURL string, raw []byte, now time.Time) (jobPos
 	if len(p.Microdata) == 0 {
 		return jobPosting{}, false
 	}
-	var nodes []map[string]any
+	var nodes []jsonld.JobPosting
 	for _, item := range p.Microdata {
 		collectMicrodataJobPostings(item, 0, &nodes)
 	}
 	return selectJobPosting(pageURL, nodes, now)
 }
 
-func collectMicrodataJobPostings(v any, depth int, out *[]map[string]any) {
+func collectMicrodataJobPostings(v any, depth int, out *[]jsonld.JobPosting) {
 	if depth > maxJSONLDDepth || out == nil {
 		return
 	}
@@ -86,8 +87,8 @@ func collectMicrodataJobPostings(v any, depth int, out *[]map[string]any) {
 		return
 	}
 	node := microdataItemToMap(m, depth)
-	if hasType(node["@type"], "JobPosting") {
-		*out = append(*out, node)
+	if jsonld.HasType(node["@type"], "JobPosting") {
+		*out = append(*out, jsonld.FromMap(node))
 	}
 	props, _ := m["properties"].(map[string]any)
 	for _, rawVal := range props {
@@ -114,7 +115,7 @@ func microdataItemToMap(m map[string]any, depth int) map[string]any {
 	for k, rawVal := range props {
 		out[k] = microdataPropValue(k, rawVal, depth)
 	}
-	if len(postingRefs(out)) == 0 {
+	if len(jsonld.FromMap(out).Refs()) == 0 {
 		if id, ok := m["id"].(string); ok {
 			id = strings.TrimSpace(id)
 			lc := strings.ToLower(id)

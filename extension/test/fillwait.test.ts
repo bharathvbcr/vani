@@ -3,6 +3,7 @@ import type { Answer, FieldInfo, Match } from "../src/types";
 import { emptyBank } from "../src/types";
 import { type FieldRef, filledBy, readRefValue } from "../src/extract";
 import { KEPT_NOT, beginFill, clearMarks, fillAll, fillRef, insertDraft, undoCount, undoFill, waitFor, widgetRoots } from "../src/fill";
+import { runRounds } from "../src/rounds";
 import { coverageOf } from "../src/coverage";
 import { DRAFT_VALUE_ATTR, evaluateWrites, noteDraftUserEdit } from "../src/readback";
 import { FEvent, FakeDoc, FakeEl, FakeInput, FakeMO, later, mutate } from "./fakedom";
@@ -1370,6 +1371,250 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
   test("a field with no record, or a record for another control, is never claimed", () => {
     expect(filledBy(undefined, ["x"])).toBeUndefined();
     expect(filledBy(new FakeEl(new FakeDoc(), "input") as unknown as Element, ["x"])).toBeUndefined();
+  });
+
+  // PR #387 follow-up: a draft landing during writeKept's settle on an empty text input used to satisfy textKept(),
+  // overwriting the draft's yellow review outline and tooltip with a green fill outline and reporting filled: true.
+  // Checking draftSince before kept() returns verdict "drafted" -> { filled: false, reason: "has_value", mutated: true }
+  // without calling mark(), so the draft's yellow outline stays intact and runRounds still settles and rescans.
+  test("a draft inserted during settle on an empty text input keeps its yellow outline and reports mutated: true (fillTracked)", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    let drafted = false;
+    el.on("input", () => {
+      if (drafted) return;
+      drafted = true;
+      setTimeout(() => { expect(insertDraft(r, "Draft answer", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+    });
+    const out = await fillRef(r, match("why us", ["Saved answer"]));
+    expect(out).toMatchObject({ filled: false, reason: "has_value", mutated: true });
+    expect(el.value).toBe("Draft answer");
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    expect(el.attrs["data-vani-draft-text"]).toBe("Draft answer");
+    expect(el.attrs["data-vani-fill"]).toBe("review");
+    expect(el.attrs["data-vani-why"]).toMatch(/draft/i);
+    expect(held(r)).toBeUndefined();
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(0);
+  });
+
+  test("a draft inserted during settle on an empty contact input via writeSupplied keeps its yellow outline and reports mutated: true", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("First name");
+    r.info.autocomplete = "given-name";
+    let drafted = false;
+    el.on("input", () => {
+      if (drafted) return;
+      drafted = true;
+      setTimeout(() => { expect(insertDraft(r, "Draft Name", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+    });
+    const out = await fillAll([r], emptyBank(), "x.example", {
+      contacts: {
+        get: async () => ({ status: "value", text: "Saved Name" }),
+        choose: async () => ({ status: "none" }),
+      },
+    });
+    expect(out[0]).toMatchObject({ filled: false, reason: "has_value", mutated: true });
+    expect(el.value).toBe("Draft Name");
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    expect(el.attrs["data-vani-fill"]).toBe("review");
+    expect(el.attrs["data-vani-why"]).toMatch(/draft/i);
+    expect(held(r)).toBeUndefined();
+    expect(undoCount()).toBe(0);
+  });
+
+  test("a draft inserted during writeKept's retry settle returns drafted with mutated: true and keeps its outline", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    let inputs = 0;
+    el.on("input", () => {
+      inputs++;
+      if (inputs === 1) {
+        // First write is reverted by the page so writeKept retries with setTextAsTyped.
+        setTimeout(() => { el.value = "Original"; }, 3);
+      } else if (inputs === 2) {
+        // Draft takes over during the retry's settle wait.
+        setTimeout(() => { expect(insertDraft(r, "Retry draft", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+      }
+    });
+    const out = await fillRef(r, match("why us", ["Saved answer"]), { overwrite: true });
+    expect(out).toMatchObject({ filled: false, reason: "has_value", mutated: true });
+    expect(el.value).toBe("Retry draft");
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    expect(el.attrs["data-vani-fill"]).toBe("review");
+    expect(held(r)).toBeUndefined();
+    expect(undoCount()).toBe(0);
+  });
+
+  test("when a draft takeover is the only write in round 1 and reveals a new field, runRounds settles, rescans, and fills it in round 2", async () => {
+    fresh();
+    beginFill();
+    const a = textRef("Why us");
+    const b = textRef("Follow up");
+    const fields: FieldRef[] = [a.r];
+    let drafted = false;
+    a.el.on("input", () => {
+      if (drafted) return;
+      drafted = true;
+      setTimeout(() => {
+        expect(insertDraft(a.r, "Draft answer", { overwrite: true })).toMatchObject({ filled: true });
+        fields.push(b.r);
+      }, 3);
+    });
+    const matches = new Map<FieldRef, Match | null>([
+      [a.r, match("why us", ["Saved answer"])],
+      [b.r, match("follow up", ["Details"])],
+    ]);
+    const settles: number[] = [];
+    const seenRounds: string[][] = [];
+    let clock = 0;
+    const outcomes = await runRounds<FieldRef, Awaited<ReturnType<typeof fillRef>>>({
+      scan: () => fields.slice(),
+      fill: async (refs) => {
+        seenRounds.push(refs.map(r => r.info.label));
+        return fillAll(refs, emptyBank(), "x.example", { matches });
+      },
+      settle: async (ms) => { settles.push(ms); clock += 50; },
+      now: () => clock,
+    });
+    expect(settles.length).toBe(2); // round 1 settled because of mutated: true; round 2 settled after filling b
+    expect(seenRounds).toEqual([["Why us"], ["Follow up"]]);
+    expect(outcomes[0]).toMatchObject({ label: "Why us", filled: false, reason: "has_value", mutated: true });
+    expect(outcomes[1]).toMatchObject({ label: "Follow up", filled: true });
+    expect(a.el.value).toBe("Draft answer");
+    expect(a.el.attrs["data-vani-fill"]).toBe("review");
+    expect(b.el.value).toBe("Details");
+  });
+
+  test("mid-write user edit on a split date sets mutated: true, settles and rescans, and round 2 does not re-touch the split date", async () => {
+    fresh();
+    beginFill();
+    const doc = new FakeDoc();
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const watchedDoc = doc as FakeDoc & {
+      addEventListener: (type: string, fn: (ev: unknown) => void) => void;
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => void;
+    };
+    watchedDoc.addEventListener = (type, fn) => {
+      const s = listeners.get(type) ?? new Set();
+      s.add(fn);
+      listeners.set(type, s);
+    };
+    watchedDoc.removeEventListener = (type, fn) => { listeners.get(type)?.delete(fn); };
+    const fireTrustedInput = (target: FakeEl): void => {
+      const ev = { type: "input", isTrusted: true, composedPath: () => [target] };
+      for (const fn of listeners.get("input") ?? []) fn(ev);
+    };
+    const mm = new FakeInput(doc, () => {});
+    const yy = new FakeInput(doc, () => {});
+    doc.body.append(mm);
+    doc.body.append(yy);
+    const dateRef: FieldRef = {
+      info: info("Start date", "text"),
+      els: [mm, yy] as unknown as HTMLElement[],
+      widget: "split-date",
+      manual: "",
+      parts: ["month", "year"],
+    };
+    const dep = textRef("Dependent");
+    const fields: FieldRef[] = [dateRef];
+    let yyInputs = 0;
+    yy.on("input", () => {
+      yyInputs++;
+      // After month was already written (any === true), user types into year during settle.
+      if (yyInputs === 2) {
+        setTimeout(() => {
+          yy.value = "2028";
+          fireTrustedInput(yy);
+          fields.push(dep.r);
+        }, 3);
+      } else if (yyInputs === 1) {
+        setTimeout(() => { yy.value = "2028"; fireTrustedInput(yy); }, 3);
+      }
+    });
+    const matches = new Map<FieldRef, Match | null>([
+      [dateRef, match("start date", ["2026-10"])],
+      [dep.r, match("dependent", ["Yes"])],
+    ]);
+    const settles: number[] = [];
+    const seenRounds: string[][] = [];
+    let clock = 0;
+    const outcomes = await runRounds<FieldRef, Awaited<ReturnType<typeof fillRef>>>({
+      scan: () => fields.slice(),
+      fill: async (refs) => {
+        seenRounds.push(refs.map(r => r.info.label));
+        return fillAll(refs, emptyBank(), "x.example", { matches });
+      },
+      settle: async (ms) => { settles.push(ms); clock += 50; },
+      now: () => clock,
+    });
+    expect(seenRounds).toEqual([["Start date"], ["Dependent"]]);
+    expect(settles.length).toBeGreaterThanOrEqual(1);
+    expect(outcomes[0]).toMatchObject({ label: "Start date", filled: false, reason: "has_value", mutated: true });
+    expect(outcomes[1]).toMatchObject({ label: "Dependent", filled: true });
+    expect(mm.value).toBe("10");
+    expect(yy.value).toBe("2028");
+    expect(dep.el.value).toBe("Yes");
+  });
+
+  test("user edit on a split date before any part is written leaves mutated unset and ends round 1 as quiet with zero settle wait", async () => {
+    fresh();
+    beginFill();
+    const doc = new FakeDoc();
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const watchedDoc = doc as FakeDoc & {
+      addEventListener: (type: string, fn: (ev: unknown) => void) => void;
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => void;
+    };
+    watchedDoc.addEventListener = (type, fn) => {
+      const s = listeners.get(type) ?? new Set();
+      s.add(fn);
+      listeners.set(type, s);
+    };
+    watchedDoc.removeEventListener = (type, fn) => { listeners.get(type)?.delete(fn); };
+    const fireTrustedInput = (target: FakeEl): void => {
+      const ev = { type: "input", isTrusted: true, composedPath: () => [target] };
+      for (const fn of listeners.get("input") ?? []) fn(ev);
+    };
+    const mm = new FakeInput(doc, () => {});
+    const yy = new FakeInput(doc, () => {});
+    doc.body.append(mm);
+    doc.body.append(yy);
+    const dateRef: FieldRef = {
+      info: info("Start date", "text"),
+      els: [mm, yy] as unknown as HTMLElement[],
+      widget: "split-date",
+      manual: "",
+      parts: ["month", "year"],
+    };
+    mm.on("input", () => {
+      // User edits month before any part finishes writing (any === false).
+      setTimeout(() => {
+        mm.value = "09";
+        fireTrustedInput(mm);
+      }, 3);
+    });
+    const matches = new Map<FieldRef, Match | null>([[dateRef, match("start date", ["2026-10"])]]);
+    const settles: number[] = [];
+    const stops: Array<string | undefined> = [];
+    let clock = 0;
+    const outcomes = await runRounds<FieldRef, Awaited<ReturnType<typeof fillRef>>>({
+      scan: () => [dateRef],
+      fill: async (refs) => fillAll(refs, emptyBank(), "x.example", { matches }),
+      settle: async (ms) => { settles.push(ms); clock += 50; },
+      now: () => clock,
+      onRound: s => stops.push(s.stop),
+    });
+    expect(outcomes[0]).toMatchObject({ label: "Start date", filled: false, reason: "has_value" });
+    expect(outcomes[0]?.mutated).toBeUndefined();
+    expect(settles).toEqual([]);
+    expect(stops).toEqual(["quiet"]);
+    expect(mm.value).toBe("09");
+    expect(yy.value).toBe("");
   });
 });
 

@@ -1,10 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -608,7 +609,7 @@ func (b *backendErrors) report() *backendErrorReport {
 	for _, c := range b.order {
 		r.Causes = append(r.Causes, *b.causes[c])
 	}
-	sort.SliceStable(r.Causes, func(i, j int) bool { return r.Causes[i].Count > r.Causes[j].Count })
+	slices.SortStableFunc(r.Causes, func(a, b backendErrorCause) int { return cmp.Compare(b.Count, a.Count) })
 	for _, n := range b.unrecorded {
 		r.Unrecorded += n
 	}

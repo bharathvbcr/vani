@@ -3,13 +3,14 @@
 package semantic
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -52,7 +53,7 @@ func percentile(xs []float64, q float64) float64 {
 	if len(xs) == 0 {
 		return math.NaN()
 	}
-	sort.Float64s(xs)
+	slices.Sort(xs)
 	pos := q * float64(len(xs)-1)
 	lo := int(math.Floor(pos))
 	hi := min(lo+1, len(xs)-1)
@@ -109,7 +110,7 @@ func TestTesslRealSavedCalibration(t *testing.T) {
 				docs = append(docs, Doc{Key: k, Title: r.Posting.Title, Description: r.Posting.Description})
 			}
 		}
-		sort.Slice(docs, func(i, j int) bool { return docs[i].Key < docs[j].Key })
+		slices.SortFunc(docs, func(a, b Doc) int { return cmp.Compare(a.Key, b.Key) })
 		return docs
 	}
 	savedDocs := docsFor(saved)

@@ -71,8 +71,9 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 //	Limit       the tuned cap, else advance_per_run   advance_per_run (a tune is not read)
 //	Workers     the tuned --workers, else advance_concurrency   advance_concurrency
 //	Skip        the tuned --list-only            never
-//	Order       title rank, then the semantic    title rank only
-//	            knowledge-base order when on
+//	Order       title rank, then the shared      title rank only
+//	            RankContext score order (with
+//	            knowledge-base match when on)
 //	            US first: the tuned --us-first   US first: advance_us_first
 //	            or advance_us_first
 //	FillFunnel  yes (the run record + warnings)    yes (warnings; it keeps no record)
@@ -738,7 +739,13 @@ func (w *wired) startRun(ctx context.Context, advance bool) (*egress.Client, *pi
 // next time, and the run's boards do not depend on it. It returns what the
 // drain left Live, for a caller that advances them itself.
 func (w *wired) drainSpool(ctx context.Context) (drainResult, error) {
-	res, err := drainInbox(ctx, w.led, w.stateDir, w.markProtector())
+	w.mu.Lock()
+	labelDirs := slices.Clone(w.cfg.EvalLabelsDirs)
+	w.mu.Unlock()
+	res, err := drainInbox(ctx, w.led, w.stateDir, labelDirs, w.markProtector())
+	if res.WorkedOnNote != "" {
+		w.warnf("inbox: %s", res.WorkedOnNote)
+	}
 	if res.Report.Folded > 0 {
 		w.warnf("%s", inboxFoldLine(res))
 	}

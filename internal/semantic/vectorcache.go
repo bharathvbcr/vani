@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,11 +11,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
+	"github.com/bharathvbcr/Vani/internal/fileid"
 )
 
 // VectorCacheVersion is the vector-cache file format. Any other version is an
@@ -50,12 +54,56 @@ type VectorCache struct {
 	entries map[string]*vecEntry
 	mutated map[string]struct{} // keys added or updated locally since the last Save
 	dirty   bool
+	fileID  fileIdentity // identity of semantic-vectors.json last observed by this handle
 }
 
 type vecEntry struct {
 	vec []float32
 	seq uint64 // write order; the smallest is evicted first
 }
+
+// fileIdentity names a file by what a Stat shows: absent, or present with a
+// file ID (internal/fileid, read at stat time on every platform), size and
+// modification time. known is false when it could not be read, or when the
+// platform gave no file ID, which says nothing about whether files differ.
+type fileIdentity struct {
+	known, exists bool
+	id            fileid.ID
+	size          int64
+	mod           time.Time
+}
+
+func statIdentity(path string) fileIdentity {
+	fi, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fileIdentity{known: true}
+	}
+	if err != nil {
+		return fileIdentity{}
+	}
+	id, err := fileid.Stat(path, fi)
+	if err != nil || id == (fileid.ID{}) {
+		return fileIdentity{}
+	}
+	return fileIdentity{known: true, exists: true, id: id, size: fi.Size(), mod: fi.ModTime()}
+}
+
+// same reports whether both name the same, unchanged file (or both no file).
+// An identity that could not be read is never the same as anything.
+func (a fileIdentity) same(b fileIdentity) bool {
+	if !a.known || !b.known || a.exists != b.exists {
+		return false
+	}
+	if !a.exists {
+		return true
+	}
+	return a.id == b.id && a.size == b.size && a.mod.Equal(b.mod)
+}
+
+// vectorCacheLoads counts loadVectorEntries calls so tests can prove that
+// SaveContext and ReloadIfChanged skip disk reads when semantic-vectors.json is
+// unchanged.
+var vectorCacheLoads atomic.Int64
 
 type vectorFile struct {
 	Version int                `json:"version"`
@@ -79,36 +127,49 @@ func OpenVectorCache(dir string, maxEntries int) (*VectorCache, error) {
 		maxEntries = DefaultVectorEntries
 	}
 	path := filepath.Join(dir, vectorsFileName)
+	id := statIdentity(path)
 	entries, nextSeq, _, err := loadVectorEntries(path)
 	if err != nil {
 		return nil, err
 	}
-	return &VectorCache{path: path, max: maxEntries, nextSeq: nextSeq, entries: entries}, nil
+	return &VectorCache{path: path, max: maxEntries, nextSeq: nextSeq, entries: entries, fileID: id}, nil
 }
 
 func loadVectorEntries(path string) (map[string]*vecEntry, uint64, bool, error) {
-	entries := map[string]*vecEntry{}
+	vectorCacheLoads.Add(1)
 	var vf vectorFile
 	missing, err := readCache(path, &vf)
 	if err != nil {
 		return nil, 0, false, err
 	}
 	if missing {
-		return entries, 0, true, nil
+		return map[string]*vecEntry{}, 0, true, nil
 	}
 	if vf.Version != VectorCacheVersion {
 		return nil, 0, false, fmt.Errorf("%w: %s has version %d, want %d", ErrCache, path, vf.Version, VectorCacheVersion)
 	}
-	var nextSeq uint64
+	entries := make(map[string]*vecEntry, len(vf.Entries))
+	slab := make([]vecEntry, len(vf.Entries))
+	var (
+		nextSeq uint64
+		srcBuf  []byte
+		dstBuf  []byte
+		idx     int
+	)
 	for k, w := range vf.Entries {
 		if !validVectorKey(k) {
 			return nil, 0, false, fmt.Errorf("%w: %s holds a malformed key", ErrCache, path)
 		}
-		v, err := decodeAnyVec(w.V)
+		var v []float32
+		v, srcBuf, dstBuf, err = decodeAnyVecScratch(w.V, srcBuf, dstBuf)
 		if err != nil {
 			return nil, 0, false, fmt.Errorf("%w: %s vector %q: %v", ErrCache, path, k, err)
 		}
-		entries[k] = &vecEntry{vec: v, seq: w.S}
+		e := &slab[idx]
+		idx++
+		e.vec = v
+		e.seq = w.S
+		entries[k] = e
 		if w.S >= nextSeq {
 			nextSeq = w.S + 1
 		}
@@ -117,6 +178,26 @@ func loadVectorEntries(path string) (map[string]*vecEntry, uint64, bool, error) 
 		nextSeq = vf.NextSeq
 	}
 	return entries, nextSeq, false, nil
+}
+
+func decodeAnyVecScratch(s string, srcBuf, dstBuf []byte) ([]float32, []byte, []byte, error) {
+	srcBuf = append(srcBuf[:0], s...)
+	need := base64.StdEncoding.DecodedLen(len(srcBuf))
+	if cap(dstBuf) < need {
+		dstBuf = make([]byte, need)
+	} else {
+		dstBuf = dstBuf[:need]
+	}
+	n, err := base64.StdEncoding.Decode(dstBuf, srcBuf)
+	if err != nil {
+		return nil, srcBuf, dstBuf, err
+	}
+	b := dstBuf[:n]
+	if len(b) == 0 || len(b)%4 != 0 || len(b)/4 > maxVectorDim {
+		return nil, srcBuf, dstBuf, fmt.Errorf("vector has %d bytes", len(b))
+	}
+	v, err := decodeVecBytes(b, len(b)/4)
+	return v, srcBuf, dstBuf, err
 }
 
 // vectorKey is model|kind|sha256(text). The model id and kind come from the
@@ -142,7 +223,7 @@ func decodeAnyVec(s string) ([]float32, error) {
 	if len(b) == 0 || len(b)%4 != 0 || len(b)/4 > maxVectorDim {
 		return nil, fmt.Errorf("vector has %d bytes", len(b))
 	}
-	return decodeVec(s, len(b)/4)
+	return decodeVecBytes(b, len(b)/4)
 }
 
 // Get returns a copy of the cached unit vector for text, if there is one.
@@ -212,7 +293,7 @@ func (c *VectorCache) Models(prefix string) []string {
 	for m := range seen {
 		out = append(out, m)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -269,6 +350,49 @@ func (c *VectorCache) Save() error {
 	return c.SaveContext(context.Background())
 }
 
+// ReloadIfChanged reloads semantic-vectors.json when its on-disk file identity
+// differs from the one last observed by this handle. When the file is unchanged
+// it performs only an os.Stat and returns nil.
+func (c *VectorCache) ReloadIfChanged() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	curID := statIdentity(c.path)
+	if c.fileID.same(curID) {
+		return nil
+	}
+	entries, nextSeq, _, err := loadVectorEntries(c.path)
+	if err != nil {
+		return err
+	}
+	if len(c.mutated) > 0 {
+		for _, k := range c.sortedMutatedKeys() {
+			e := c.entries[k]
+			entries[k] = &vecEntry{vec: e.vec, seq: nextSeq}
+			nextSeq++
+		}
+	}
+	c.entries = entries
+	c.nextSeq = nextSeq
+	c.fileID = curID
+	return nil
+}
+
+// sortedMutatedKeys returns locally mutated keys that still exist in c.entries
+// in deterministic (seq, key) order. Caller must hold c.mu.
+func (c *VectorCache) sortedMutatedKeys() []string {
+	mutKeys := make([]string, 0, len(c.mutated))
+	for k := range c.mutated {
+		if c.entries[k] != nil {
+			mutKeys = append(mutKeys, k)
+		}
+	}
+	slices.SortFunc(mutKeys, func(a, b string) int {
+		ea, eb := c.entries[a], c.entries[b]
+		return cmp.Or(cmp.Compare(ea.seq, eb.seq), cmp.Compare(a, b))
+	})
+	return mutKeys
+}
+
 // SaveContext is Save whose wait for semantic-vectors.lock also ends with ctx
 // (it returns ctx's error then, and what it holds stays unsaved in memory for
 // a later Save).
@@ -284,28 +408,31 @@ func (c *VectorCache) SaveContext(ctx context.Context) error {
 	}
 	defer unlock()
 
-	merged, nextSeq, _, err := loadVectorEntries(c.path)
-	if err != nil {
-		return err
-	}
-	if len(c.mutated) > 0 {
-		mutKeys := make([]string, 0, len(c.mutated))
-		for k := range c.mutated {
-			if c.entries[k] != nil {
-				mutKeys = append(mutKeys, k)
+	curID := statIdentity(c.path)
+	var (
+		merged  map[string]*vecEntry
+		nextSeq uint64
+	)
+	if c.fileID.same(curID) {
+		merged = c.entries
+		nextSeq = c.nextSeq
+		if len(c.mutated) > 0 {
+			for _, k := range c.sortedMutatedKeys() {
+				c.entries[k].seq = nextSeq
+				nextSeq++
 			}
 		}
-		sort.Slice(mutKeys, func(i, j int) bool {
-			a, b := c.entries[mutKeys[i]], c.entries[mutKeys[j]]
-			if a.seq != b.seq {
-				return a.seq < b.seq
+	} else {
+		merged, nextSeq, _, err = loadVectorEntries(c.path)
+		if err != nil {
+			return err
+		}
+		if len(c.mutated) > 0 {
+			for _, k := range c.sortedMutatedKeys() {
+				e := c.entries[k]
+				merged[k] = &vecEntry{vec: e.vec, seq: nextSeq}
+				nextSeq++
 			}
-			return mutKeys[i] < mutKeys[j]
-		})
-		for _, k := range mutKeys {
-			e := c.entries[k]
-			merged[k] = &vecEntry{vec: e.vec, seq: nextSeq}
-			nextSeq++
 		}
 	}
 	evictVectorEntries(merged, c.max)
@@ -326,6 +453,7 @@ func (c *VectorCache) SaveContext(ctx context.Context) error {
 			c.nextSeq = nextSeq
 			c.mutated = nil
 			c.dirty = false
+			c.fileID = statIdentity(c.path)
 			return nil
 		}
 		if len(merged) == 0 {
@@ -344,12 +472,9 @@ func evictVectorEntries(entries map[string]*vecEntry, max int) {
 	for k := range entries {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := entries[keys[i]], entries[keys[j]]
-		if a.seq != b.seq {
-			return a.seq < b.seq
-		}
-		return keys[i] < keys[j]
+	slices.SortFunc(keys, func(a, b string) int {
+		ea, eb := entries[a], entries[b]
+		return cmp.Or(cmp.Compare(ea.seq, eb.seq), cmp.Compare(a, b))
 	})
 	for _, k := range keys[:len(keys)-max] {
 		delete(entries, k)

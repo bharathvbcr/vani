@@ -203,7 +203,7 @@ func TestTestScriptDerivesEverySkipCapableClass(t *testing.T) {
 	// Every class declared in a Swift test file that throws XCTSkip, read independently of the script.
 	var want []string
 	classRe := regexp.MustCompile(`class ([A-Za-z0-9_]+) *: *[A-Za-z0-9_]+`)
-	window := map[string]bool{"JobsGapsPanelTests": true, "JobsControlsTests": true, "JobsBackToTopTests": true, "JobsTabInvisibleTests": true, "AccessibilityRegressionTests": true, "JobsTabHost": true}
+	window := map[string]bool{"JobsGapsPanelTests": true, "JobsControlsTests": true, "JobsBackToTopTests": true, "JobsTabInvisibleTests": true, "AccessibilityRegressionTests": true, "JobsTabHost": true, "ResumeStudioHost": true}
 	_ = filepath.WalkDir("../../macos/Tests", func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".swift") {
 			return nil
@@ -237,10 +237,13 @@ func TestTestScriptDerivesEverySkipCapableClass(t *testing.T) {
 	}
 }
 
-// A class that drives the Jobs tab through JobsTabSession launches the JobsTabHost window process, which macOS
-// makes the active app. It must be named in WINDOW_TESTS, or a default run (no --ui) runs it in the parallel
-// pass and takes the keyboard on the owner's screen. Read independently of the script: every test class in a
-// Swift file that constructs a JobsTabSession.
+// A class that drives the Jobs tab through JobsTabSession launches the JobsTabHost window process, and one that
+// drives Resume Studio through ResumeStudioSession launches ResumeStudioHost; macOS makes either the active app.
+// Such a class must be named in WINDOW_TESTS, or a default run (no --ui) runs it in the parallel pass and takes
+// the keyboard on the owner's screen. The host entry points themselves (an XCTestCase that runs
+// NSApplication.shared.run()) are listed too, so a default run neither reports their environment skip nor starts
+// them. Read independently of the script: every test class in a Swift file that constructs either session, and
+// every class in a file that runs an NSApplication.
 func TestTestScriptWindowTestsCoverEveryJobsTabSessionClass(t *testing.T) {
 	script, err := os.ReadFile(testScript(t))
 	if err != nil {
@@ -255,25 +258,43 @@ func TestTestScriptWindowTestsCoverEveryJobsTabSessionClass(t *testing.T) {
 		listed[c] = true
 	}
 	classRe := regexp.MustCompile(`class ([A-Za-z0-9_]+) *: *XCTestCase`)
-	found := 0
-	_ = filepath.WalkDir("../../macos/Tests", func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".swift") {
+	found := map[string]int{}
+	walkErr := filepath.WalkDir("../../macos/Tests", func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".swift") {
 			return nil
 		}
 		b, rerr := os.ReadFile(p)
-		if rerr != nil || !strings.Contains(string(b), "JobsTabSession(") {
-			return nil
+		if rerr != nil {
+			return rerr
 		}
-		for _, c := range classRe.FindAllStringSubmatch(string(b), -1) {
-			found++
-			if !listed[c[1]] {
-				t.Errorf("%s (%s) drives the Jobs tab window but is not in WINDOW_TESTS: a default run would launch the host and take focus", c[1], filepath.Base(p))
+		src := string(b)
+		for _, kind := range []string{"JobsTabSession(", "ResumeStudioSession(", "NSApplication.shared.run()"} {
+			if !strings.Contains(src, kind) {
+				continue
+			}
+			for _, c := range classRe.FindAllStringSubmatch(src, -1) {
+				found[kind]++
+				if !listed[c[1]] {
+					t.Errorf("%s (%s) uses %s, so it drives or is a window host, but is not in WINDOW_TESTS: a default run would launch the host and take focus", c[1], filepath.Base(p), kind)
+				}
 			}
 		}
 		return nil
 	})
-	if found < 4 {
-		t.Fatalf("found only %d JobsTabSession test classes in macos/Tests: the check did not run", found)
+	if walkErr != nil {
+		t.Fatalf("walking macos/Tests: %v", walkErr)
+	}
+	if found["JobsTabSession("] < 4 {
+		t.Fatalf("found only %d JobsTabSession test classes in macos/Tests: the check did not run", found["JobsTabSession("])
+	}
+	if found["ResumeStudioSession("] < 1 {
+		t.Fatalf("found no ResumeStudioSession test class in macos/Tests: the check did not run")
+	}
+	if found["NSApplication.shared.run()"] < 2 {
+		t.Fatalf("found only %d window host classes (JobsTabHost, ResumeStudioHost) in macos/Tests: the check did not run", found["NSApplication.shared.run()"])
 	}
 }
 

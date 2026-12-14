@@ -175,8 +175,11 @@ struct ResumeSection: View {
             if let shownReason {
                 Text(shownReason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if !jobs.cover.status.isEmpty {
-                Text(jobs.cover.status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !jobs.cover.status.isEmpty && (jobs.cover.statusKey == nil || jobs.cover.statusKey == job.key) {
+                Text(jobs.cover.status)
+                    .font(.caption)
+                    .foregroundStyle(jobs.cover.statusIsWarning ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("cover.status")
             }
         }

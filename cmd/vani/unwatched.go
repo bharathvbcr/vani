@@ -1,8 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/config"
@@ -111,17 +112,13 @@ func unwatchedCompaniesOf(recs []ledger.Record, cfg config.Config, stateDir stri
 		a.Company = jobview.CleanText(best, 120, false)
 		all = append(all, a.unwatchedCompany)
 	}
-	sort.Slice(all, func(i, j int) bool {
-		a, b := all[i], all[j]
-		switch {
-		case a.Applied != b.Applied:
-			return a.Applied > b.Applied
-		case a.Saved != b.Saved:
-			return a.Saved > b.Saved
-		case a.Ingested != b.Ingested:
-			return a.Ingested > b.Ingested
-		}
-		return a.Company < b.Company
+	slices.SortFunc(all, func(a, b unwatchedCompany) int {
+		return cmp.Or(
+			cmp.Compare(b.Applied, a.Applied),
+			cmp.Compare(b.Saved, a.Saved),
+			cmp.Compare(b.Ingested, a.Ingested),
+			cmp.Compare(a.Company, b.Company),
+		)
 	})
 	f.Count = len(all)
 	f.Companies = all[:min(len(all), maxUnwatchedListed)]

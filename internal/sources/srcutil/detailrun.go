@@ -59,6 +59,12 @@ type DetailStep struct {
 	// Rows is how many rows were listed; Plan indexes into them.
 	Rows int
 	Plan DetailPlan
+	// ParentRows, when set, is the Rows of an earlier stage of this listing
+	// that already counted every listed row (Dice's search stage). Run then
+	// counts its bad rows on ParentRows.SubStage(len(Plan.Fetch)): one bound
+	// over both stages' skips out of the whole listing, and no listed row added
+	// to CountBadRows a second time. The caller still calls ParentRows.Done.
+	ParentRows *Rows
 	// CanDefer is whether a new row may be left out when its request misses
 	// (see DetailMisses).
 	CanDefer bool
@@ -183,17 +189,23 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		reuse(i)
 		res.Reused++
 	}
-	// The bad-row bound of this step is on the rows it fetches (a tenth of
+	// With ParentRows the bound and the counter are the earlier stage's
+	// (SubStage). Without it, the bad-row bound of this step is on the rows it fetches (a tenth of
 	// len(Plan.Fetch)), but the listing's counter (CountBadRows) must see every
 	// listed row: the run bounds the rows this step skipped and the rows it
 	// skips later (storableListing) together, out of the whole listing, and a
 	// listed row the step neither returns nor reports (deferred, prefiltered,
 	// skipped) still counts there. So the rows not fetched are added to the
 	// counter alone.
-	bad := NewRows(ctx, d.Board, len(d.Plan.Fetch))
-	if rest := d.Rows - len(d.Plan.Fetch); rest > 0 {
-		if c, _ := ctx.Value(countKey{}).(*listingCounter); c != nil {
-			c.total.Add(int64(rest))
+	var bad *Rows
+	if d.ParentRows != nil {
+		bad = d.ParentRows.SubStage(len(d.Plan.Fetch))
+	} else {
+		bad = NewRows(ctx, d.Board, len(d.Plan.Fetch))
+		if rest := d.Rows - len(d.Plan.Fetch); rest > 0 {
+			if c, _ := ctx.Value(countKey{}).(*listingCounter); c != nil {
+				c.total.Add(int64(rest))
+			}
 		}
 	}
 	if len(d.Plan.Held) > 0 && !bad.CanHold() {
@@ -228,6 +240,12 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 				return false, d.fetchErr(i, ferr)
 			}
 			res.Bad++
+			if res.Bad > allowed {
+				// The step's own bound (a tenth of the rows it fetched) holds
+				// with ParentRows too: the listing-wide bound alone would let a
+				// step that fetched few rows skip most of them.
+				return false, d.fetchErr(i, fmt.Errorf("%w (%d bad rows of %d fetched, over the %d the step may leave out)", err, res.Bad, len(d.Plan.Fetch), allowed))
+			}
 			if res.Bad == len(d.Plan.Fetch) && res.Reused == 0 {
 				return false, d.fetchErr(i, err)
 			}

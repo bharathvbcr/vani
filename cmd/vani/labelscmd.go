@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/bharathvbcr/Vani/internal/jobview"
 )
@@ -34,7 +34,7 @@ func (e *env) cmdLabels(args []string) error {
 	for s := range v.Triage {
 		slots = append(slots, s)
 	}
-	sort.Strings(slots)
+	slices.Sort(slots)
 	for _, s := range slots {
 		section(s, v.Triage[s])
 	}

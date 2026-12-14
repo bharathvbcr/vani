@@ -2,15 +2,21 @@ package srcutil
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 )
 
 // DecodedRow is one element of a DecodedSlice: Value when the element decoded
 // into T, or Err when it was not a JSON object or failed to unmarshal into T.
+// Fingerprint is the SHA-256 of the trimmed element JSON, set only when Err is
+// non-nil (and zero for synthetic errors such as ErrTooManyPostings), so a
+// caller can tell a malformed row repeated by shifted paging from a new one
+// without keeping the untrusted payload.
 type DecodedRow[T any] struct {
-	Value T
-	Err   error
+	Value       T
+	Err         error
+	Fingerprint [sha256.Size]byte
 }
 
 // DecodedSlice is a JSON array whose elements are decoded one at a time so a
@@ -49,10 +55,12 @@ func (s *DecodedSlice[T]) UnmarshalJSON(data []byte) error {
 		elem := bytes.TrimSpace(raws[i])
 		if len(elem) == 0 || elem[0] != '{' {
 			out[i].Err = errRowNotObject
+			out[i].Fingerprint = sha256.Sum256(elem)
 			continue
 		}
 		if err := json.Unmarshal(elem, &out[i].Value); err != nil {
 			out[i].Err = err
+			out[i].Fingerprint = sha256.Sum256(elem)
 		}
 	}
 	if capped {

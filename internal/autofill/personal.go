@@ -1,10 +1,10 @@
 package autofill
 
 import (
+	"cmp"
 	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -399,7 +399,7 @@ func identWords(bank []Answer) []string {
 	if overflow {
 		return []string{identOverflow}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	slices.SortStableFunc(out, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	return out
 }
 

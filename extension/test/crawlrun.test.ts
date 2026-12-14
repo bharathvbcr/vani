@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { type Http, type PageJob, crawlPages } from "../src/crawler";
-import { crawlStatus, isCrawlRunning, isCrawlSendOk, onCrawlState, progressText, runCrawlToVani, runLockedCrawl, stopCrawl } from "../src/crawlrun";
-import { MAX_PAGE_JOB_LINKS } from "../src/scraper";
+import { MAX_CRAWL_URLS, crawlStatus, isCrawlRunning, isCrawlSendOk, onCrawlState, progressText, runCrawlToVani, runLockedCrawl, sendCrawlUrlChunks, stopCrawl } from "../src/crawlrun";
+import { mergeScrapedDescriptions } from "../src/linkedin";
+import { MAX_CRAWL_URLS as MESSAGE_MAX_CRAWL_URLS, checkToContent } from "../src/messages";
+import { MAX_PAGE_JOB_LINKS, type ScrapedJob } from "../src/scraper";
 
 const ORIGIN = "https://acme.wd1.myworkdayjobs.com";
 const PAGE = `${ORIGIN}/en-US/Careers?q=engineer&utm_source=mail`;
@@ -698,5 +700,87 @@ describe("runLockedCrawl send status", () => {
     expect(queued.ok).toBe(true);
     expect(queued.report.jobs.length).toBe(2);
     expect(queued.text).toContain("2 queued");
+  });
+});
+
+describe("sendCrawlUrlChunks (popup LinkedIn 200-URL chunking)", () => {
+  test("chunks 450 LinkedIn URLs into 200, 200, and 50 requests, merges descriptions, and aggregates counts", async () => {
+    const total = 450;
+    const scraped: ScrapedJob[] = Array.from({ length: total }, (_, i) => ({
+      id: `job-${i}`,
+      title: `Role ${i}`,
+      company: "Acme",
+      location: "Remote",
+      url: `https://www.linkedin.com/jobs/view/${100000 + i}/`,
+      snippet: "",
+      relevance: { score: 80, fitLabel: "Strong Fit", matchedSignals: [], missingSignals: [] } as never,
+    }));
+
+    const sentChunks: number[] = [];
+    const progressEvents: Array<{ from: number; to: number; totalChunks: number }> = [];
+
+    const reply = await sendCrawlUrlChunks(
+      scraped.map(j => j.url),
+      false,
+      async msg => {
+        expect(msg.type).toBe("crawlToVani");
+        expect(msg.mode).toBe("page");
+        expect(msg.urls.length).toBeLessThanOrEqual(MAX_CRAWL_URLS);
+        sentChunks.push(msg.urls.length);
+        return {
+          ok: true,
+          sendStatus: "sent",
+          sentCount: msg.urls.length,
+          text: `Sent ${msg.urls.length} jobs.`,
+          jobs: msg.urls.map(url => ({
+            title: "Role",
+            company: "Acme",
+            location: "Remote",
+            url,
+            snippet: `Full description for ${url}`,
+          })),
+        };
+      },
+      {
+        onChunk: ({ from, to, totalChunks }) => progressEvents.push({ from, to, totalChunks }),
+        onJobs: jobs => mergeScrapedDescriptions(scraped, jobs),
+      },
+    );
+
+    expect(sentChunks).toEqual([200, 200, 50]);
+    expect(progressEvents).toEqual([
+      { from: 1, to: 200, totalChunks: 3 },
+      { from: 201, to: 400, totalChunks: 3 },
+      { from: 401, to: 450, totalChunks: 3 },
+    ]);
+    expect(reply.ok).toBe(true);
+    expect(reply.sendStatus).toBe("sent");
+    expect(reply.sentCount).toBe(450);
+    expect(reply.text).toContain("450 jobs across 3 batches");
+    expect(scraped.every(j => j.description === `Full description for ${j.url}`)).toBe(true);
+  });
+
+  test("stops remaining chunks and reports partial status when a later chunk fails", async () => {
+    const urls = Array.from({ length: 450 }, (_, i) => `https://www.linkedin.com/jobs/view/${200000 + i}/`);
+    let calls = 0;
+    const reply = await sendCrawlUrlChunks(urls, false, async msg => {
+      calls++;
+      if (calls === 1) return { ok: true, sendStatus: "sent", sentCount: msg.urls.length, text: "Sent 200." };
+      return { ok: false, sendStatus: "failed", sentCount: 0, error: "tab closed" };
+    });
+    expect(calls).toBe(2);
+    expect(reply.ok).toBe(false);
+    expect(reply.sendStatus).toBe("partial");
+    expect(reply.sentCount).toBe(200);
+    expect(reply.text).toContain("Sent 200 jobs before batch 2/3 failed: tab closed");
+  });
+});
+
+describe("the chunk size is the message validator's bound", () => {
+  test("crawlrun and messages share one constant; a full chunk passes checkToContent and one more url does not", () => {
+    expect(MAX_CRAWL_URLS).toBe(MESSAGE_MAX_CRAWL_URLS);
+    const urls = (n: number): string[] => Array.from({ length: n }, (_, i) => `https://example.com/jobs/${i}`);
+    expect(checkToContent({ type: "crawlToVani", saveSearch: false, mode: "page", urls: urls(MAX_CRAWL_URLS) })).toHaveProperty("msg");
+    expect(checkToContent({ type: "crawlToVani", saveSearch: false, mode: "page", urls: urls(MAX_CRAWL_URLS + 1) })).toHaveProperty("error");
   });
 });

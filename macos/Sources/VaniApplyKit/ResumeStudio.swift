@@ -548,12 +548,17 @@ public struct ResumeUsed: Decodable, Equatable, Sendable {
 /// app refuses to pass, and the runner's refusals (`account`, `keychain`, `settings`, `config`).
 /// `cost` is set when model turns were paid for and nothing was saved; `attemptRecorded` says vani
 /// wrote that down. `eligibility` is the verdict on a version a `stale` or `unchecked` refusal is about.
-public struct ResumeFailure: Error, Equatable, Sendable {
+public struct ResumeFailure: Error, Equatable, Sendable, CustomStringConvertible {
     public var code: String
     public var message: String
     public var cost: ResumeCost?
     public var attemptRecorded: Bool
     public var eligibility: ResumeEligibility?
+
+    public var description: String {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Resume operation failed (\(code))." : trimmed
+    }
 
     public init(code: String, message: String, cost: ResumeCost? = nil, attemptRecorded: Bool = false,
                 eligibility: ResumeEligibility? = nil) {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -50,13 +51,18 @@ func TestW1cRankfitPlattKeepsSharesAndSpared(t *testing.T) {
 }
 
 // --part weights replaces the shares only: the calibration and the spared
-// seniority survive.
+// seniority, fit neutralization, and domain-fit flags survive.
 func TestW1cRankfitWeightsKeepsCalibrationAndSpared(t *testing.T) {
 	_, stateDir := setup(t)
 	fixedNow(t)
 	mustCode(t, 0, "init")
 	seedJudgments(t, stateDir, 400)
 	old := w1cHandSet(t, stateDir)
+	old.NeutralizeSparedFit = true
+	old.UseDomainFit = true
+	if err := rankfit.Write(weightsPath(stateDir), old); err != nil {
+		t.Fatal(err)
+	}
 
 	mustCode(t, 0, "rankfit", "--part", "weights")
 	f, err := rankfit.Load(weightsPath(stateDir))
@@ -69,8 +75,35 @@ func TestW1cRankfitWeightsKeepsCalibrationAndSpared(t *testing.T) {
 	if !slices.Equal(f.SpareSeniorityMismatch, []string{"mid"}) {
 		t.Errorf("spared seniority %v lost", f.SpareSeniorityMismatch)
 	}
+	if !f.NeutralizeSparedFit || !f.UseDomainFit {
+		t.Errorf("fit modes lost: NeutralizeSparedFit=%v UseDomainFit=%v", f.NeutralizeSparedFit, f.UseDomainFit)
+	}
 	if f.Shares == nil || *f.Shares == *old.Shares {
 		t.Errorf("shares %+v, want the fitted ones", f.Shares)
+	}
+}
+
+// A config that exists but cannot be read leaves the fit's modes unknown
+// (decide.use_domain_fit overlays the file's), so a weight fit is refused rather
+// than evaluated under modes live ranking does not use; the file is left as it is.
+func TestW1cRankfitRefusesAnUnreadableConfig(t *testing.T) {
+	cfgPath, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+	seedJudgments(t, stateDir, 400)
+	w1cHandSet(t, stateDir)
+	before, err := os.ReadFile(weightsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := mustCode(t, 1, "rankfit", "--part", "weights"); !strings.Contains(e, "config") {
+		t.Errorf("stderr %q does not name the config", e)
+	}
+	if got, _ := os.ReadFile(weightsPath(stateDir)); string(got) != string(before) {
+		t.Error("weights file rewritten under an unreadable config")
 	}
 }
 

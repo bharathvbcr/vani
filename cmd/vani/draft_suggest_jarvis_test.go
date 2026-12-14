@@ -30,25 +30,27 @@ func clearTargetSummaryAndWords(t *testing.T) {
 func TestDraftAndSuggestJarvisContainmentWithoutIdentifyingWordsFile(t *testing.T) {
 	// Ensure identifying-words.txt does NOT exist so scrubbing can only come from Jarvis contacts.
 	p := &draftLLM{text: "I want to build distributed inference systems at Modal."}
-	draftSetup(t, `{"question":"Why Modal?","job":{"company":"Modal for Zqjarvisgiven","title":"Engineer (zqjarvishandle)","description":"Build distributed inference systems.\nSigned in as Zqjarvisgiven Zqjarvisfamily.\nGitHub: zqjarvishandle.\nEmail: zqjarvis@example.invalid.\nDocs: https://modal.example/blog."}}`, p, false)
+	draftSetup(t, `{"question":"Why Modal?","job":{"company":"Modal for Zqjarvisgiven","title":"Engineer (zqjarvishandle)","description":"Build distributed inference systems.\nSigned in as Zqjarvisgiven Zqjarvisfamily.\nLocation: Zqportland, Zqcanada.\nGitHub: zqjarvishandle.\nEmail: zqjarvis@example.invalid.\nDocs: https://modal.example/blog."}}`, p, false)
 	clearTargetSummaryAndWords(t)
 
 	oldStore := autofillJarvisStore
 	autofillJarvisStore = func() (contacts.Store, bool) {
 		return &afJarvisStore{
-			keys: []string{"given_name", "family_name", "email", "phone", "github"},
+			keys: []string{"given_name", "family_name", "email", "phone", "github", "city", "country"},
 			values: map[string]string{
 				"given_name":  "Zqjarvisgiven",
 				"family_name": "Zqjarvisfamily",
 				"email":       "zqjarvis@example.invalid",
 				"github":      "zqjarvishandle",
+				"city":        "Zqportland",
+				"country":     "Zqcanada",
 				// "phone" is intentionally missing -> jarvisio.NotStored, must be skipped cleanly.
 			},
 		}, true
 	}
 	t.Cleanup(func() { autofillJarvisStore = oldStore })
 
-	// 1. vani draft scrubs Jarvis contact values from job posting while keeping company URLs.
+	// 1. vani draft scrubs Jarvis contact values (including city and country) from job posting while keeping company URLs.
 	stdout, stderr := mustCode(t, 0, "draft")
 	if !strings.Contains(stdout, "distributed inference") {
 		t.Fatalf("draft stdout = %q", stdout)
@@ -57,7 +59,7 @@ func TestDraftAndSuggestJarvisContainmentWithoutIdentifyingWordsFile(t *testing.
 		t.Fatalf("got %d draft calls, want 1", len(p.reqs))
 	}
 	sent := p.reqs[0].Messages[0].Text()
-	for _, leak := range []string{"Zqjarvisgiven", "Zqjarvisfamily", "zqjarvishandle", "zqjarvis@example.invalid"} {
+	for _, leak := range []string{"Zqjarvisgiven", "Zqjarvisfamily", "zqjarvishandle", "zqjarvis@example.invalid", "Zqportland", "Zqcanada"} {
 		if strings.Contains(sent, leak) {
 			t.Errorf("vani draft prompt leaked Jarvis value %q:\n%s", leak, sent)
 		}
@@ -69,36 +71,46 @@ func TestDraftAndSuggestJarvisContainmentWithoutIdentifyingWordsFile(t *testing.
 		t.Errorf("vani draft stripped ordinary company URL:\n%s", sent)
 	}
 
-	// 2. vani draft refuses a question containing a Jarvis-only name/handle with 0 LLM calls.
-	p2 := &draftLLM{text: "should not be called"}
-	draftInput = strings.NewReader(`{"question":"Why Modal, Zqjarvisgiven?","job":{"company":"Modal","title":"Engineer","description":"Build distributed inference systems."}}`)
-	draftProvider = func(_ context.Context, _ *wired) (llm.Provider, error) { return p2, nil }
-	stdout, _ = mustCode(t, 1, "draft")
-	if !strings.Contains(stdout, `"not_drafted"`) || len(p2.reqs) != 0 {
-		t.Fatalf("identifying draft question: stdout=%q reqs=%d", stdout, len(p2.reqs))
+	// 2. vani draft refuses a question containing a Jarvis-only name, handle, city, or country with 0 LLM calls.
+	for _, q := range []string{
+		"Why Modal, Zqjarvisgiven?",
+		"Will you relocate from Zqportland?",
+		"Are you authorized in Zqcanada?",
+	} {
+		p2 := &draftLLM{text: "should not be called"}
+		draftInput = strings.NewReader(`{"question":"` + q + `","job":{"company":"Modal","title":"Engineer","description":"Build distributed inference systems."}}`)
+		draftProvider = func(_ context.Context, _ *wired) (llm.Provider, error) { return p2, nil }
+		stdout, _ = mustCode(t, 1, "draft")
+		if !strings.Contains(stdout, `"not_drafted"`) || len(p2.reqs) != 0 {
+			t.Fatalf("identifying draft question %q: stdout=%q reqs=%d", q, stdout, len(p2.reqs))
+		}
 	}
 
-	// 3. vani suggest pins questions and choice options containing Jarvis-only values as manual
+	// 3. vani suggest pins questions and choice options containing Jarvis-only values (including city and country) as manual
 	//    without calling the decision model or drafter, and scrubs posting lines.
 	sp := &suggestLLM{kinds: map[string]string{"Why Modal?": "essay", "Years of Go": "applicant_fact"}}
-	suggestReq := `{"job":{"company":"Modal for Zqjarvisgiven","title":"Engineer (zqjarvishandle)","description":"Build distributed inference systems.\nApplicant: Zqjarvisfamily\nDocs: https://modal.example/docs"},
+	suggestReq := `{"job":{"company":"Modal for Zqjarvisgiven","title":"Engineer (zqjarvishandle)","description":"Build distributed inference systems.\nApplicant: Zqjarvisfamily\nBased in Zqportland, Zqcanada.\nDocs: https://modal.example/docs"},
 "fields":[
  {"id":"q1","label":"Why Modal?","kind":"textarea"},
  {"id":"q2","label":"Why Modal, Zqjarvisgiven?","kind":"textarea"},
  {"id":"q3","label":"Select profile","kind":"choice","options":["Primary (zqjarvishandle)","Other"]},
- {"id":"q4","label":"Have you shipped Go services?","kind":"choice","options":["Yes","No"]}]}`
+ {"id":"q4","label":"Can you commute from Zqportland?","kind":"textarea"},
+ {"id":"q5","label":"Preferred country","kind":"choice","options":["Zqcanada","Other"]},
+ {"id":"q6","label":"Have you shipped Go services?","kind":"choice","options":["Yes","No"]}]}`
 	suggestInput = strings.NewReader(suggestReq)
 	draftProvider = func(_ context.Context, _ *wired) (llm.Provider, error) { return sp, nil }
 	stdout, stderr = mustCode(t, 0, "suggest")
 	r := suggestOut(t, stdout)
-	if r.Error != "" || len(r.Fields) != 4 {
+	if r.Error != "" || len(r.Fields) != 6 {
 		t.Fatalf("suggest reply = %+v", r)
 	}
-	if r.Fields[1].Status != "manual" || r.Fields[2].Status != "manual" {
-		t.Errorf("Jarvis-identifying fields not manual: q2=%+v q3=%+v", r.Fields[1], r.Fields[2])
+	for _, idx := range []int{1, 2, 3, 4} {
+		if r.Fields[idx].Status != "manual" {
+			t.Errorf("Jarvis-identifying field %d not manual: %+v", idx, r.Fields[idx])
+		}
 	}
 	allSuggest := strings.Join(append(append([]string{}, sp.classify...), sp.drafts...), "\n")
-	for _, leak := range []string{"Zqjarvisgiven", "Zqjarvisfamily", "zqjarvishandle", "zqjarvis@example.invalid"} {
+	for _, leak := range []string{"Zqjarvisgiven", "Zqjarvisfamily", "zqjarvishandle", "zqjarvis@example.invalid", "Zqportland", "Zqcanada"} {
 		if strings.Contains(allSuggest, leak) {
 			t.Errorf("vani suggest leaked Jarvis value %q:\n%s", leak, allSuggest)
 		}

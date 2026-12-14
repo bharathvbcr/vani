@@ -9,7 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -232,7 +232,7 @@ func exportRKBArchive(outPath string) error {
 		if err != nil {
 			return err
 		}
-		sort.Strings(rels)
+		slices.Sort(rels)
 		for _, rel := range rels {
 			if err := addFile("resumes/"+rel, filepath.Join(resumesDir, filepath.FromSlash(rel))); err != nil {
 				return err

@@ -1,7 +1,8 @@
 package jobview
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"strings"
 	"time"
 
@@ -292,59 +293,66 @@ func sortOrder(keys []sortKey, view, by string) []int {
 	res := func(k *sortKey) jobinsight.Result {
 		return jobinsight.Result{Score: k.priority, Relevance: k.relevance}
 	}
-	less := func(i, j int) bool {
+	compare := func(i, j int) int {
 		a, b := &keys[i], &keys[j]
 		switch by {
 		case "priority":
-			return jobinsight.ComparePriority(res(a), res(b), string(a.key), string(b.key)) < 0
+			return jobinsight.ComparePriority(res(a), res(b), string(a.key), string(b.key))
 		case "relevance":
-			return jobinsight.CompareRelevance(res(a), res(b), string(a.key), string(b.key)) < 0
+			return jobinsight.CompareRelevance(res(a), res(b), string(a.key), string(b.key))
 		case "fresh":
 			if a.freshAt.IsZero() != b.freshAt.IsZero() {
-				return !a.freshAt.IsZero()
+				if !a.freshAt.IsZero() {
+					return -1
+				}
+				return 1
 			}
-			if !a.freshAt.Equal(b.freshAt) {
-				return a.freshAt.After(b.freshAt)
+			if c := b.freshAt.Compare(a.freshAt); c != 0 {
+				return c
 			}
 			// A board read in one sweep dates many postings alike; with no
 			// scores to separate them, group them by company.
-			if view == ViewPending && lower[i] != lower[j] {
-				return lower[i] < lower[j]
+			if view == ViewPending {
+				if c := cmp.Compare(lower[i], lower[j]); c != 0 {
+					return c
+				}
 			}
-			if a.relevance != b.relevance {
-				return a.relevance > b.relevance
+			if c := cmp.Compare(b.relevance, a.relevance); c != 0 {
+				return c
 			}
 		case "company":
-			if lower[i] != lower[j] {
-				return lower[i] < lower[j]
+			if c := cmp.Compare(lower[i], lower[j]); c != 0 {
+				return c
 			}
-			if a.relevance != b.relevance {
-				return a.relevance > b.relevance
+			if c := cmp.Compare(b.relevance, a.relevance); c != 0 {
+				return c
 			}
 		case "salary":
 			// Highest top of range first; jobs stating no pay in the
 			// currency last.
-			if a.pay != b.pay {
-				return a.pay > b.pay
+			if c := cmp.Compare(b.pay, a.pay); c != 0 {
+				return c
 			}
-			if a.relevance != b.relevance {
-				return a.relevance > b.relevance
+			if c := cmp.Compare(b.relevance, a.relevance); c != 0 {
+				return c
 			}
 		default:
-			if byMarkTime && !a.markedAt.Equal(b.markedAt) {
-				return a.markedAt.After(b.markedAt)
+			if byMarkTime {
+				if c := b.markedAt.Compare(a.markedAt); c != 0 {
+					return c
+				}
 			}
 			// The digest's order: priority, relevance, key. Rank (DevPrism coverage)
 			// is already in both numbers, so it is not a tie-break.
-			return jobinsight.ComparePriority(res(a), res(b), string(a.key), string(b.key)) < 0
+			return jobinsight.ComparePriority(res(a), res(b), string(a.key), string(b.key))
 		}
-		return a.key < b.key
+		return cmp.Compare(a.key, b.key)
 	}
 	perm := make([]int, len(keys))
 	for i := range perm {
 		perm[i] = i
 	}
-	sort.SliceStable(perm, func(x, y int) bool { return less(perm[x], perm[y]) })
+	slices.SortStableFunc(perm, compare)
 	return perm
 }
 

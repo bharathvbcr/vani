@@ -1,11 +1,12 @@
 package rankeval
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +178,7 @@ var rtVariants = []rtVariant{
 	{"e-undated-60pct", defaultHs, func(w *world, r *rand.Rand) rtWorld {
 		rw := baseRT(w)
 		cut := append([]float64(nil), rw.adj...)
-		sort.Float64s(cut)
+		slices.Sort(cut)
 		top := cut[len(cut)*8/10]
 		for i := range rw.in {
 			pu := 0.55
@@ -197,7 +198,7 @@ var rtVariants = []rtVariant{
 	{"e2-undated-no-seen", defaultHs, func(w *world, r *rand.Rand) rtWorld {
 		rw := baseRT(w)
 		cut := append([]float64(nil), rw.adj...)
-		sort.Float64s(cut)
+		slices.Sort(cut)
 		top := cut[len(cut)*8/10]
 		for i := range rw.in {
 			pu := 0.55
@@ -406,9 +407,9 @@ func TestRedTeamVariants(t *testing.T) {
 	t.Log(row(sc))
 
 	byMean := append([]*rtCand(nil), cands...)
-	sort.SliceStable(byMean, func(i, j int) bool { return byMean[i].mean > byMean[j].mean })
+	slices.SortStableFunc(byMean, func(a, b *rtCand) int { return cmp.Compare(b.mean, a.mean) })
 	byMin := append([]*rtCand(nil), cands...)
-	sort.SliceStable(byMin, func(i, j int) bool { return byMin[i].min > byMin[j].min })
+	slices.SortStableFunc(byMin, func(a, b *rtCand) int { return cmp.Compare(b.min, a.min) })
 	t.Log("top 6 by MEAN:")
 	for _, c := range byMean[:min(6, len(byMean))] {
 		t.Log("  " + row(c))

@@ -1,9 +1,10 @@
 package kbsync
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -85,7 +86,7 @@ func ResolvePool(b Bank, c Claims, sels []Selection) (Pool, error) {
 	// bank that is nearly the whole bank, and says nothing about the pool.
 	p.Resolved.Unattached = 0
 	p.Resolved.Cautioned = uncleared(cut, c)
-	sort.Slice(p.Withheld, func(i, j int) bool { return p.Withheld[i].Entry < p.Withheld[j].Entry })
+	slices.SortFunc(p.Withheld, func(a, b Withheld) int { return cmp.Compare(a.Entry, b.Entry) })
 	return p, nil
 }
 

@@ -40,6 +40,8 @@ func badRowCases() []badRowCase {
 	av := avatureFake()
 	rp := ripplingFake()
 	tb := talentbrewFake()
+	ic := icimsFake()
+	jh := jazzhrFake()
 
 	fromFake := func(f fake, badReply func(i int) srctest.Reply) func(t *testing.T, n int, badRows map[int]bool) (sources.Source, sources.Board) {
 		return func(t *testing.T, n int, badRows map[int]bool) (sources.Source, sources.Board) {
@@ -294,6 +296,22 @@ func badRowCases() []badRowCase {
 				return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"","datePosted":"not-a-date","description":"<p>d</p>","url":%q}</script></head></html>`, loc))
 			}),
 		},
+		{
+			name: "icims", ats: posting.ICIMS,
+			build: fromFake(ic, func(i int) srctest.Reply {
+				return ok(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"","description":"<p>d</p>","datePosted":"2026-12-01","hiringOrganization":{"name":"Acme"}}</script></head></html>`)
+			}),
+			transportFail: transportFromFake(ic),
+		},
+		{
+			name: "jazzhr", ats: posting.JazzHR,
+			// JazzHR falls back to the listing title when jp.Title is empty, so
+			// use an invalid datePosted to trigger a per-row validation error.
+			build: fromFake(jh, func(i int) srctest.Reply {
+				return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"R%d","description":"<p>d</p>","datePosted":"not-a-date","hiringOrganization":{"name":"Acme"}}</script></head></html>`, i))
+			}),
+			transportFail: transportFromFake(jh),
+		},
 	}
 }
 
@@ -382,8 +400,8 @@ func TestBadRowSkipAndCountParity(t *testing.T) {
 					"oversized": ok(strings.Repeat("x", srcutil.MaxBody+1)),
 				} {
 					t.Run("with_sink/transport_"+kind, func(t *testing.T) {
-						if tc.name == "bamboohr" && kind == "410" {
-							return // BambooHR treats HTTP 410 as detail gone (isGoneStatus).
+						if (tc.name == "bamboohr" || tc.name == "icims" || tc.name == "jazzhr") && kind == "410" {
+							return // Treats HTTP 410 as detail gone (isGoneStatus).
 						}
 						var calls int
 						ctx := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) { calls++ })

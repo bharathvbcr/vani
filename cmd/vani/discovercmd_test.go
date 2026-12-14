@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // discoverFixture is a real freehire.me search page (2026-10-28), reduced to
@@ -628,5 +630,57 @@ func TestDiscoverURLDeterministicAndActiveResolution(t *testing.T) {
 	}
 	if doc.Method != "active" || len(doc.Boards) != 1 || doc.Boards[0].ATS != "wk" || doc.Boards[0].Token != "acme" {
 		t.Fatalf("unexpected active result: %+v", doc)
+	}
+}
+
+func TestDiscoverURLPersistedHostThrottleCooldown(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	oldClock := boardsClock
+	boardsClock = func() time.Time { return now }
+	t.Cleanup(func() { boardsClock = oldClock })
+
+	var doer *srctest.Doer
+	oldResolve := newResolveDoer
+	newResolveDoer = func(allowed []string) (egress.Doer, error) {
+		return doer, nil
+	}
+	t.Cleanup(func() { newResolveDoer = oldResolve })
+
+	// 1. A 429 with long Retry-After fails with rate limited and persists cooldown.json.
+	doer = srctest.New(map[string]srctest.Reply{
+		"https://apply.workable.com/robots.txt": {Status: 404},
+		"https://apply.workable.com/j/ABC123": {
+			Status: http.StatusTooManyRequests,
+			Header: http.Header{"Retry-After": {"3600"}},
+		},
+	})
+	_, stderr := mustCode(t, 1, "watchlist", "discover", "--url", "https://apply.workable.com/j/ABC123", "--resolve", "--allow-host")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected rate limited error, got %q", stderr)
+	}
+
+	cooldownPath := filepath.Join(stateDir, "hosts", "cooldown.json")
+	loaded, warn := srcutil.LoadCooldowns(cooldownPath, now)
+	if warn != "" {
+		t.Fatalf("LoadCooldowns warning: %s", warn)
+	}
+	if _, ok := loaded["apply.workable.com"]; !ok {
+		t.Fatalf("cooldown.json missing apply.workable.com: %+v", loaded)
+	}
+
+	// 2. A subsequent run while the host is inside its persisted cooldown makes zero requests.
+	doer = srctest.New(map[string]srctest.Reply{
+		"https://apply.workable.com/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+		"https://apply.workable.com/j/ABC123":   {Status: 200, Body: []byte("<html></html>")},
+	})
+	_, stderr = mustCode(t, 1, "watchlist", "discover", "--url", "https://apply.workable.com/j/ABC123", "--resolve")
+	if !strings.Contains(stderr, "rate limited") {
+		t.Fatalf("expected persisted cooldown refusal, got %q", stderr)
+	}
+	if len(doer.URLs()) != 0 {
+		t.Errorf("persisted cooldown still made requests: %v", doer.URLs())
 	}
 }

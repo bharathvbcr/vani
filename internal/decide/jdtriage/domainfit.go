@@ -72,3 +72,31 @@ func DomainFitDescriptions() map[string]string {
 func ValidDomainFit(v string) bool {
 	return slices.Contains(DomainFitOptionValues(), v)
 }
+
+// AllSlots returns the four fixture slots from Slots plus the additive
+// non-fixture SlotDomainFit with DomainFitOptions. Slots itself stays limited
+// to the four fixture slots so Lappi family routing and fixture.json remain
+// unchanged.
+func AllSlots() []SlotSpec {
+	out := make([]SlotSpec, 0, len(Slots)+1)
+	out = append(out, Slots...)
+	out = append(out, SlotSpec{
+		Name:    SlotDomainFit,
+		Options: slices.Clone(DomainFitOptions),
+	})
+	return out
+}
+
+// IsTriageSlot reports whether name is a known triage slot, including both the
+// four fixture slots in Slots and the additive non-fixture SlotDomainFit.
+func IsTriageSlot(name string) bool {
+	if name == SlotDomainFit {
+		return true
+	}
+	for _, sl := range Slots {
+		if sl.Name == name {
+			return true
+		}
+	}
+	return false
+}

@@ -1,13 +1,13 @@
 package rkbresume
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
 	"slices"
-	"sort"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
@@ -141,7 +141,7 @@ func claimsDigest(c kbsync.Claims) string {
 	for id := range c.Values {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	pairs := make([][2]string, len(ids))
 	for i, id := range ids {
 		pairs[i] = [2]string{id, c.Values[id]}
@@ -157,7 +157,7 @@ func selectionsDigest(sels []kbsync.Selection) string {
 	for i, s := range sels {
 		pairs[i] = [2]string{s.Path, s.SHA256}
 	}
-	sort.Slice(pairs, func(i, j int) bool { return pairs[i][0] < pairs[j][0] })
+	slices.SortFunc(pairs, func(a, b [2]string) int { return cmp.Compare(a[0], b[0]) })
 	raw, _ := json.Marshal(pairs)
 	return sha256Hex(raw)
 }

@@ -122,6 +122,8 @@ func randomInputs(rng *rand.Rand) jobinsight.Inputs {
 	}
 	in := jobinsight.Inputs{
 		RoleFit:           slot(fits),
+		DomainFit:         slot([]string{"strong_fit", "partial_fit", "adjacent", "mismatch_domain", "", "bogus"}),
+		Seniority:         slot([]string{"junior", "mid", "senior", "staff", "manager", ""}),
 		Coverage:          100 * rng.Float64(),
 		HasCoverage:       rng.IntN(3) > 0,
 		PreferredEmployer: rng.IntN(4) == 0,
@@ -162,12 +164,28 @@ func TestLogMatchIsScoreWithsMatch(t *testing.T) {
 	cal := jobinsight.DefaultWeights()
 	cal.Calibration = map[string]jobinsight.Calibration{"d1-ultra": {A: 0.8, B: -0.2, UsesP: true}, "claude": {B: 1.1}}
 	bases = append(bases, cal)
+	spared := jobinsight.DefaultWeights()
+	spared.SpareSeniorityMismatch = []string{"mid", "senior"}
+	spared.NeutralizeSparedFit = true
+	bases = append(bases, spared)
+	sparedNoKnown := spared
+	sparedNoKnown.KnownMatch = false
+	bases = append(bases, sparedNoKnown)
+	domainFit := jobinsight.DefaultWeights()
+	domainFit.UseDomainFit = true
+	domainFit.SpareSeniorityMismatch = []string{"mid", "senior"}
+	domainFit.NeutralizeSparedFit = true
+	bases = append(bases, domainFit)
+	neutralizedSeen := 0
 	for bi, base := range bases {
 		for n := range 3000 {
 			in := randomInputs(rng)
 			it, err := ItemFrom("k", jobinsight.ScoreWith(in, base), Target{})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !it.Present[PartFit] {
+				neutralizedSeen++
 			}
 			w := base
 			if n%2 == 1 { // other shares, some 0
@@ -187,33 +205,53 @@ func TestLogMatchIsScoreWithsMatch(t *testing.T) {
 			}
 		}
 	}
+	if neutralizedSeen == 0 {
+		t.Fatal("no neutralized spared fit case was generated")
+	}
 }
 
 func TestLogMatchGradientMatchesFiniteDifferences(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(3, 4))
-	base := jobinsight.DefaultWeights()
-	b := blendOf(base)
-	for n := range 500 {
-		it, err := ItemFrom("k", jobinsight.ScoreWith(randomInputs(rng), base), Target{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var s, g [NumParts]float64
-		for i := range s {
-			s[i] = 0.05 + rng.Float64()
-		}
-		b.logMatch(&it, &s, &g)
-		for i := range s {
-			h := 1e-7
-			sp, sm := s, s
-			sp[i] += h
-			sm[i] -= h
-			fd := (b.logMatch(&it, &sp, nil) - b.logMatch(&it, &sm, nil)) / (2 * h)
-			if math.Abs(fd-g[i]) > 1e-5*max(1, math.Abs(fd)) {
-				t.Fatalf("case %d share %d: analytic %.9g, finite difference %.9g", n, i, g[i], fd)
+	spared := jobinsight.DefaultWeights()
+	spared.SpareSeniorityMismatch = []string{"mid", "senior"}
+	spared.NeutralizeSparedFit = true
+	sparedNoKnown := spared
+	sparedNoKnown.KnownMatch = false
+	bases := []jobinsight.Weights{jobinsight.DefaultWeights(), spared, sparedNoKnown}
+	neutralizedSeen := 0
+	for bi, base := range bases {
+		b := blendOf(base)
+		for n := range 500 {
+			it, err := ItemFrom("k", jobinsight.ScoreWith(randomInputs(rng), base), Target{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var s, g [NumParts]float64
+			for i := range s {
+				s[i] = 0.05 + rng.Float64()
+			}
+			b.logMatch(&it, &s, &g)
+			if !it.Present[PartFit] {
+				neutralizedSeen++
+				if g[PartFit] != 0 {
+					t.Fatalf("base %d case %d: neutralized fit grad = %.9g, want 0", bi, n, g[PartFit])
+				}
+			}
+			for i := range s {
+				h := 1e-7
+				sp, sm := s, s
+				sp[i] += h
+				sm[i] -= h
+				fd := (b.logMatch(&it, &sp, nil) - b.logMatch(&it, &sm, nil)) / (2 * h)
+				if math.Abs(fd-g[i]) > 1e-5*max(1, math.Abs(fd)) {
+					t.Fatalf("base %d case %d share %d: analytic %.9g, finite difference %.9g", bi, n, i, g[i], fd)
+				}
 			}
 		}
+	}
+	if neutralizedSeen == 0 {
+		t.Fatal("no neutralized spared fit item was generated")
 	}
 }
 
@@ -261,31 +299,45 @@ func TestItemFromScoresMatchesItemFrom(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(5, 6))
 	base := jobinsight.DefaultWeights()
+	spared := jobinsight.DefaultWeights()
+	spared.SpareSeniorityMismatch = []string{"mid", "senior"}
+	spared.NeutralizeSparedFit = true
 	prior := blendOf(base).prior
-	edge := 0
-	for n := range 3000 {
-		r := jobinsight.ScoreWith(randomInputs(rng), base)
-		want, err := ItemFrom("k", r, Target{Grade: GradeMaybe, Judged: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := ItemFromScores("k", feedback.ScoresOf(r), base, Target{Grade: GradeMaybe, Judged: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !want.Known[PartFit] && want.Value[PartFit] != prior {
-			edge++
-			if got.Value[PartFit] != prior {
-				t.Fatalf("case %d: unrecorded fit read as %v, want the prior", n, got.Value[PartFit])
+	edge, neutralized := 0, 0
+	for bi, w := range []jobinsight.Weights{base, spared} {
+		for n := range 3000 {
+			r := jobinsight.ScoreWith(randomInputs(rng), w)
+			want, err := ItemFrom("k", r, Target{Grade: GradeMaybe, Judged: true})
+			if err != nil {
+				t.Fatal(err)
 			}
-			want.Value[PartFit] = prior
-		}
-		if got != want {
-			t.Fatalf("case %d:\n got %+v\nwant %+v", n, got, want)
+			got, err := ItemFromScores("k", feedback.ScoresOf(r), w, Target{Grade: GradeMaybe, Judged: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !want.Present[PartFit] {
+				neutralized++
+				if got.Present[PartFit] || got.Value[PartFit] != 0 {
+					t.Fatalf("base %d case %d: neutralized fit read as present=%v value=%v, want false/0", bi, n, got.Present[PartFit], got.Value[PartFit])
+				}
+				want.Value[PartFit] = 0
+			} else if !want.Known[PartFit] && want.Value[PartFit] != prior {
+				edge++
+				if got.Value[PartFit] != prior {
+					t.Fatalf("base %d case %d: unrecorded fit read as %v, want the prior", bi, n, got.Value[PartFit])
+				}
+				want.Value[PartFit] = prior
+			}
+			if got != want {
+				t.Fatalf("base %d case %d:\n got %+v\nwant %+v", bi, n, got, want)
+			}
 		}
 	}
 	if edge == 0 {
 		t.Error("the ordinal edge never came up: the test does not cover it")
+	}
+	if neutralized == 0 {
+		t.Error("no neutralized spared fit case came up: the test does not cover it")
 	}
 	for name, s := range map[string]feedback.Scores{
 		"no gate":     {Factors: map[string]float64{"fresh": 1, "employer": 0}},
@@ -300,12 +352,16 @@ func TestItemFromScoresMatchesItemFrom(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	// A line recorded before confidences were kept trusts each known part fully.
+	// A line recorded before confidences or _neutral markers were kept trusts
+	// each known part fully and treats an unrecorded fit as present with prior.
 	old, err := ItemFromScores("k", feedback.Scores{Factors: map[string]float64{"gate": 1, "fresh": 1, "semantic": 0.5}}, base, Target{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if old.Conf[PartSemantic] != 1 || old.Conf[PartCoverage] != 0 || old.Conf[PartEmployer] != 1 {
 		t.Errorf("legacy line confidences %v", old.Conf)
+	}
+	if !old.Present[PartFit] || old.Value[PartFit] != prior || old.Known[PartFit] {
+		t.Errorf("legacy line fit: present=%v value=%v known=%v, want true/%v/false", old.Present[PartFit], old.Value[PartFit], old.Known[PartFit], prior)
 	}
 }

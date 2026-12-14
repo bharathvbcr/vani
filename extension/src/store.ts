@@ -9,8 +9,9 @@ import { MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
 import type { FillReport, FillReportMeta } from "./fillreportwire";
+import { NATIVE_HOST, type Transport, type TransportSettlement, runAbortableTransport } from "./nativehost";
 
-export const NATIVE_HOST = "dev.vbcr.vani_apply";
+export { NATIVE_HOST, type Transport, type TransportSettlement, runAbortableTransport };
 const KEY = "vaniBank";
 /** The digest of the browser bank last merged into the Mac app ("" or absent: none). See migrate(). */
 const MERGED_KEY = "vaniBankMerged";
@@ -42,10 +43,6 @@ export interface LogEntry {
   host?: string;
   counts?: Record<string, number>;
 }
-
-/** Sends one JSON request to the native host and resolves with its JSON reply; rejects when the host cannot be reached.
- *  `timeoutMs`, when a caller passes it, is that call's deadline only. It is never a field of `msg`. */
-export type Transport = (msg: object, timeoutMs?: number) => Promise<unknown>;
 
 /** The slice of chrome.storage.local the store uses. */
 export interface LocalArea {
@@ -80,29 +77,18 @@ export class ChunkIntegrityError extends NativeError {
 /** One host process per message: Safari's promise API when present, else Chrome's callback API.
  *  A passed deadline is this call's only timer. A late reply after it fires is ignored. */
 export const spawnTransport: Transport = (msg, timeoutMs) =>
-  new Promise((resolve, reject) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      if (timer !== undefined) clearTimeout(timer);
-      fn();
-    };
-    if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs >= 0) {
-      timer = setTimeout(() => finish(() => reject(new Error("timed out"))), timeoutMs);
-    }
+  runAbortableTransport(timeoutMs, ctl => {
     if (globalThis.browser?.runtime?.sendNativeMessage) {
       globalThis.browser.runtime.sendNativeMessage(NATIVE_HOST, msg).then(
-        v => finish(() => resolve(v)),
-        e => finish(() => reject(e instanceof Error ? e : new Error(String(e)))),
+        v => ctl.resolve(v),
+        e => ctl.reject(e instanceof Error ? e : new Error(String(e))),
       );
       return;
     }
     chrome.runtime.sendNativeMessage(NATIVE_HOST, msg, response => {
       const err = chrome.runtime.lastError;
-      if (err) finish(() => reject(new Error(err.message ?? "native messaging failed")));
-      else finish(() => resolve(response));
+      if (err) ctl.reject(new Error(err.message ?? "native messaging failed"));
+      else ctl.resolve(response);
     });
   });
 

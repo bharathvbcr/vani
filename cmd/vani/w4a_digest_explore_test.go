@@ -61,7 +61,7 @@ func w4aPublishExplore(t *testing.T, l *ledger.File, k posting.Key) (seen []stri
 		seen = append(seen, r.Posting.Description)
 		return jobinsight.Slot{}, false
 	}}
-	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC), time.UTC, opts)
+	pub, err := e.publishDigest(context.Background(), &App{Ledger: l}, time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC), time.UTC, opts, "")
 	if err != nil || pub.path == "" {
 		t.Fatalf("publish: %v, path %q", err, pub.path)
 	}
