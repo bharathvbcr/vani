@@ -521,3 +521,316 @@ func TestVectorCacheGetReadOnly(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestDecodeAnyVecParity(t *testing.T) {
+	// Valid vectors with diverse bit patterns (including negative values and -0.0).
+	validVecs := [][]float32{
+		{1},
+		{0.6, 0.8},
+		{-0.5, 0.5, float32(math.Copysign(0, -1)), 0.70710677},
+		hotVec(768, 42),
+	}
+	for idx, want := range validVecs {
+		wire := encodeVec(want)
+		gotAny, err := decodeAnyVec(wire)
+		if err != nil {
+			t.Fatalf("valid[%d] decodeAnyVec: %v", idx, err)
+		}
+		gotFixed, err := decodeVec(wire, len(want))
+		if err != nil {
+			t.Fatalf("valid[%d] decodeVec: %v", idx, err)
+		}
+		gotScratch, _, _, err := decodeAnyVecScratch(wire, nil, nil)
+		if err != nil {
+			t.Fatalf("valid[%d] decodeAnyVecScratch: %v", idx, err)
+		}
+		if len(gotAny) != len(want) || len(gotFixed) != len(want) || len(gotScratch) != len(want) {
+			t.Fatalf("valid[%d] len mismatch: any=%d fixed=%d scratch=%d want=%d", idx, len(gotAny), len(gotFixed), len(gotScratch), len(want))
+		}
+		for i := range want {
+			wb := math.Float32bits(want[i])
+			if math.Float32bits(gotAny[i]) != wb || math.Float32bits(gotFixed[i]) != wb || math.Float32bits(gotScratch[i]) != wb {
+				t.Fatalf("valid[%d][%d] bit mismatch: any=%#x fixed=%#x scratch=%#x want=%#x",
+					idx, i, math.Float32bits(gotAny[i]), math.Float32bits(gotFixed[i]), math.Float32bits(gotScratch[i]), wb)
+			}
+		}
+	}
+
+	// Error cases where both decodeAnyVec and decodeVec must fail with matching reasons.
+	tooWide := make([]float32, maxVectorDim+1)
+	tooWide[0] = 1
+	badCases := []struct {
+		name      string
+		wire      string
+		fixedDim  int
+		sameError bool
+	}{
+		{"malformed base64", "!!!!", 1, true},
+		{"empty", "", 1, false},
+		{"odd length 3 bytes", "AAAA", 1, false},
+		{"nan", encodeVec([]float32{float32(math.NaN()), 1}), 2, true},
+		{"pos inf", encodeVec([]float32{float32(math.Inf(1)), 0}), 2, true},
+		{"neg inf", encodeVec([]float32{float32(math.Inf(-1)), 1}), 2, true},
+		{"zero vector", encodeVec([]float32{0, 0, 0}), 3, true},
+		{"above maxVectorDim", encodeVec(tooWide), maxVectorDim, false},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, errAny := decodeAnyVec(tc.wire)
+			_, _, _, errScratch := decodeAnyVecScratch(tc.wire, nil, nil)
+			_, errFixed := decodeVec(tc.wire, tc.fixedDim)
+			if errAny == nil || errScratch == nil || errFixed == nil {
+				t.Fatalf("expected errors: any=%v scratch=%v fixed=%v", errAny, errScratch, errFixed)
+			}
+			if errAny.Error() != errScratch.Error() {
+				t.Errorf("decodeAnyVec=%q != decodeAnyVecScratch=%q", errAny.Error(), errScratch.Error())
+			}
+			if tc.sameError && errAny.Error() != errFixed.Error() {
+				t.Errorf("decodeAnyVec=%q != decodeVec=%q", errAny.Error(), errFixed.Error())
+			}
+		})
+	}
+}
+
+func TestVectorCacheSaveSkipsReloadWhenUnchanged(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "semantic")
+	c := openVC(t, dir, 0)
+	if err := c.Put("m", KindSimilarity, "k0", hotVec(8, 0)); err != nil {
+		t.Fatal(err)
+	}
+	before := vectorCacheLoads.Load()
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if loads := vectorCacheLoads.Load() - before; loads != 0 {
+		t.Fatalf("first Save on unchanged missing file performed %d loads, want 0", loads)
+	}
+
+	// Consecutive saves from the same handle must perform zero reloads.
+	for i := 1; i <= 5; i++ {
+		if err := c.Put("m", KindSimilarity, fmt.Sprintf("k%d", i), hotVec(8, i)); err != nil {
+			t.Fatal(err)
+		}
+		before = vectorCacheLoads.Load()
+		if err := c.Save(); err != nil {
+			t.Fatalf("Save #%d: %v", i, err)
+		}
+		if loads := vectorCacheLoads.Load() - before; loads != 0 {
+			t.Fatalf("consecutive Save #%d performed %d loads, want 0", i, loads)
+		}
+	}
+
+	// A second handle writes concurrently under semantic-vectors.lock.
+	other := openVC(t, dir, 0)
+	if err := other.Put("m", KindSimilarity, "from-other", hotVec(8, 7)); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now c saves a new local key: it must detect the changed file identity,
+	// reload once, and merge without losing "from-other".
+	if err := c.Put("m", KindSimilarity, "from-c-after-other", hotVec(8, 6)); err != nil {
+		t.Fatal(err)
+	}
+	before = vectorCacheLoads.Load()
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if loads := vectorCacheLoads.Load() - before; loads != 1 {
+		t.Fatalf("Save after concurrent external write performed %d loads, want 1", loads)
+	}
+
+	reopened := openVC(t, dir, 0)
+	for _, k := range []string{"k0", "k1", "k5", "from-other", "from-c-after-other"} {
+		if !reopened.Has("m", KindSimilarity, k) {
+			t.Errorf("key %q missing after reload-and-merge save", k)
+		}
+	}
+}
+
+func TestVectorCacheWireStringParity(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "semantic")
+	c := openVC(t, dir, 0)
+	inputs := map[string][]float32{
+		"a": {3, 4, -5, 0.25},
+		"b": {0.1, -0.2, 0.3, -0.4},
+		"c": hotVec(16, 9),
+	}
+	for k, v := range inputs {
+		if err := c.Put("m", KindSimilarity, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen (populates e.raw from w.V), mutate one new key, and save again so
+	// existing entries are serialized via cached e.raw strings.
+	c2 := openVC(t, dir, 0)
+	orig := make(map[string][]float32, len(inputs))
+	for k := range inputs {
+		v, ok := c2.Get("m", KindSimilarity, k)
+		if !ok {
+			t.Fatalf("key %q missing after first reopen", k)
+		}
+		orig[k] = v
+	}
+	if err := c2.Put("m", KindSimilarity, "d", []float32{-1, 2, -3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c2.Save(); err != nil {
+		t.Fatal(err)
+	}
+	wantD, ok := c2.Get("m", KindSimilarity, "d")
+	if !ok {
+		t.Fatal("key d missing")
+	}
+	orig["d"] = wantD
+
+	// Reopen again and verify exact math.Float32bits parity for every entry.
+	c3 := openVC(t, dir, 0)
+	for k, want := range orig {
+		got, ok := c3.Get("m", KindSimilarity, k)
+		if !ok || len(got) != len(want) {
+			t.Fatalf("key %q: ok=%v len=%d want=%d", k, ok, len(got), len(want))
+		}
+		for i := range want {
+			if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+				t.Fatalf("key %q[%d]: got %#x, want %#x", k, i, math.Float32bits(got[i]), math.Float32bits(want[i]))
+			}
+		}
+	}
+}
+
+func TestVectorCacheReloadIfChanged(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "semantic")
+	c := openVC(t, dir, 0)
+	if err := c.Put("m", KindSimilarity, "k1", hotVec(4, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unchanged file: ReloadIfChanged must do zero loads.
+	before := vectorCacheLoads.Load()
+	if err := c.ReloadIfChanged(); err != nil {
+		t.Fatalf("ReloadIfChanged unchanged: %v", err)
+	}
+	if loads := vectorCacheLoads.Load() - before; loads != 0 {
+		t.Fatalf("ReloadIfChanged on unchanged file performed %d loads, want 0", loads)
+	}
+
+	// External write: ReloadIfChanged reloads once and exposes the new key.
+	other := openVC(t, dir, 0)
+	if err := other.Put("m", KindSimilarity, "external", hotVec(4, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	before = vectorCacheLoads.Load()
+	if err := c.ReloadIfChanged(); err != nil {
+		t.Fatalf("ReloadIfChanged after external write: %v", err)
+	}
+	if loads := vectorCacheLoads.Load() - before; loads != 1 {
+		t.Fatalf("ReloadIfChanged after external write performed %d loads, want 1", loads)
+	}
+	if !c.Has("m", KindSimilarity, "external") {
+		t.Fatal("ReloadIfChanged did not load external key")
+	}
+
+	// Corrupt external write: ReloadIfChanged returns ErrCache and keeps prior state intact.
+	if err := os.WriteFile(filepath.Join(dir, vectorsFileName), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ReloadIfChanged(); !errors.Is(err, ErrCache) {
+		t.Fatalf("ReloadIfChanged on corrupt file = %v, want ErrCache", err)
+	}
+	if !c.Has("m", KindSimilarity, "k1") {
+		t.Fatal("ReloadIfChanged clobbered in-memory entries on error")
+	}
+}
+
+func seedBenchVectorCache(b *testing.B, dir string, count, dim int) {
+	b.Helper()
+	c, err := OpenVectorCache(dir, count)
+	if err != nil {
+		b.Fatal(err)
+	}
+	v := make([]float32, dim)
+	for i := 0; i < count; i++ {
+		v[i%dim] = 1
+		v[(i*7+1)%dim] = float32(i%13 + 1)
+		if err := c.Put("bench-model", KindSimilarity, fmt.Sprintf("bench-text-%06d", i), v); err != nil {
+			b.Fatal(err)
+		}
+		v[i%dim] = 0
+		v[(i*7+1)%dim] = 0
+	}
+	if err := c.Save(); err != nil {
+		b.Fatal(err)
+	}
+}
+
+func BenchmarkVectorCacheOpen(b *testing.B) {
+	const (
+		count = 25000
+		dim   = 768
+	)
+	dir := filepath.Join(b.TempDir(), "semantic")
+	seedBenchVectorCache(b, dir, count, dim)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		c, err := OpenVectorCache(dir, count)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if c.Len() != count {
+			b.Fatalf("Len() = %d, want %d", c.Len(), count)
+		}
+	}
+}
+
+func BenchmarkVectorCacheSaveUnchanged(b *testing.B) {
+	const (
+		count     = 25000
+		dim       = 768
+		mutations = 10
+	)
+	dir := filepath.Join(b.TempDir(), "semantic")
+	seedBenchVectorCache(b, dir, count, dim)
+
+	c, err := OpenVectorCache(dir, count)
+	if err != nil {
+		b.Fatal(err)
+	}
+	mutVecs := make([][]float32, mutations)
+	for j := 0; j < mutations; j++ {
+		v := make([]float32, dim)
+		v[j%dim] = 1
+		v[(j*11+3)%dim] = 2
+		mutVecs[j] = v
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for j := 0; j < mutations; j++ {
+			mutVecs[j][(i+j)%dim] = float32((i%17)+1)
+			if err := c.Put("bench-model", KindSimilarity, fmt.Sprintf("bench-text-%06d", j), mutVecs[j]); err != nil {
+				b.Fatal(err)
+			}
+			mutVecs[j][(i+j)%dim] = 0
+		}
+		if err := c.Save(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

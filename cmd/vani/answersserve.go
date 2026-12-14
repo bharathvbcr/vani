@@ -153,7 +153,8 @@ type answersServer struct {
 	emb      semantic.Embedder
 	closeEmb func() error
 	snapshot string
-	closed   bool // the model is closed for good; a model opened after this is closed at once
+	vc       *semantic.VectorCache // reused across non-private requests; reloaded only when file changes
+	closed   bool                  // the model is closed for good; a model opened after this is closed at once
 }
 
 func newAnswersServer(e *env, timeout time.Duration, out io.Writer) *answersServer {
@@ -328,7 +329,12 @@ func (s *answersServer) similar(ctx context.Context, id string, params json.RawM
 		d.restart = true
 		return d
 	}
-	reply, outcome := s.base.embedSimilar(ctx, s.timeout, emb, job)
+	var cache *semantic.VectorCache
+	var cacheNote string
+	if !job.private {
+		cache, cacheNote = s.vectorCache()
+	}
+	reply, outcome := s.base.embedSimilar(ctx, s.timeout, emb, cache, cacheNote, job)
 	d.resp = s.similarResult(id, reply, warm)
 	d.restart = outcome != similarFinished
 	if outcome == similarModelFailed {
@@ -382,6 +388,42 @@ func (s *answersServer) model(ctx context.Context, snapshot string, open func(co
 	return emb, nil
 }
 
+// vectorCache returns the server's resident VectorCache for non-private
+// requests, opening it lazily on first use and calling ReloadIfChanged on
+// subsequent requests so external updates are picked up without reopening an
+// unchanged file.
+func (s *answersServer) vectorCache() (*semantic.VectorCache, string) {
+	s.mu.Lock()
+	vc := s.vc
+	s.mu.Unlock()
+	if vc != nil {
+		err := vc.ReloadIfChanged()
+		if err == nil {
+			return vc, ""
+		}
+		if errors.Is(err, semantic.ErrCache) {
+			vc, note := s.base.similarCache()
+			s.mu.Lock()
+			if !s.closed {
+				s.vc = vc
+			}
+			s.mu.Unlock()
+			return vc, note
+		}
+		s.mu.Lock()
+		s.vc = nil
+		s.mu.Unlock()
+		return nil, "the vector cache could not be opened, so nothing is cached: " + oneLine(err.Error(), 120)
+	}
+	vc, note := s.base.similarCache()
+	s.mu.Lock()
+	if !s.closed {
+		s.vc = vc
+	}
+	s.mu.Unlock()
+	return vc, note
+}
+
 // isWarm reports whether the model is open.
 func (s *answersServer) isWarm() bool {
 	s.mu.Lock()
@@ -393,7 +435,7 @@ func (s *answersServer) isWarm() bool {
 func (s *answersServer) closeModel() {
 	s.mu.Lock()
 	closeEmb := s.closeEmb
-	s.closed, s.emb, s.closeEmb = true, nil, nil
+	s.closed, s.emb, s.closeEmb, s.vc = true, nil, nil, nil
 	s.mu.Unlock()
 	if closeEmb != nil {
 		s.reportClose(closeEmb())
