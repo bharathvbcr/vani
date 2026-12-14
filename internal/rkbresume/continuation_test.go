@@ -2,7 +2,7 @@ package rkbresume
 
 import (
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,7 +70,7 @@ func TestContinuationPatternsOverTheLiveBank(t *testing.T) {
 			matched = append(matched, id)
 		}
 	}
-	sort.Strings(matched)
+	slices.Sort(matched)
 	for _, id := range matched {
 		t.Logf("continuation: %s", id)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/clusterstudy"
@@ -407,11 +407,8 @@ func cellSizes(b clusterstudy.Baseline) []cellSize {
 	for i, c := range b.CellNames {
 		out[i] = cellSize{c, n[i]}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].N != out[j].N {
-			return out[i].N > out[j].N
-		}
-		return out[i].Cell < out[j].Cell
+	slices.SortFunc(out, func(a, b cellSize) int {
+		return cmp.Or(cmp.Compare(b.N, a.N), cmp.Compare(a.Cell, b.Cell))
 	})
 	return out
 }
@@ -478,15 +475,8 @@ func (e *env) compareFit(s clusterstudy.Study, baselines []clusterstudy.Baseline
 	for _, bl := range baselines {
 		cells[bl.Name] = bl.Cells()
 	}
-	sort.Slice(order, func(i, j int) bool {
-		a, b := order[i], order[j]
-		if a.baseline != b.baseline {
-			return a.baseline < b.baseline
-		}
-		if a.k != b.k {
-			return a.k < b.k
-		}
-		return a.algo < b.algo
+	slices.SortFunc(order, func(a, b groupKey) int {
+		return cmp.Or(cmp.Compare(a.baseline, b.baseline), cmp.Compare(a.k, b.k), cmp.Compare(a.algo, b.algo))
 	})
 	spreads := map[groupKey]clusterstudy.SeedSpread{}
 	for _, gk := range order {

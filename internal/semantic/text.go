@@ -1,9 +1,10 @@
 package semantic
 
 import (
+	"cmp"
 	"html"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -200,9 +201,9 @@ func ChunkPosting(title, description string) []Chunk {
 	}
 	room := MaxPostingChunks - len(out)
 	if len(uniq) > room {
-		sort.SliceStable(uniq, func(i, j int) bool { return uniq[i].tier < uniq[j].tier })
+		slices.SortStableFunc(uniq, func(a, b unit) int { return cmp.Compare(a.tier, b.tier) })
 		uniq = uniq[:room]
-		sort.SliceStable(uniq, func(i, j int) bool { return uniq[i].pos < uniq[j].pos })
+		slices.SortStableFunc(uniq, func(a, b unit) int { return cmp.Compare(a.pos, b.pos) })
 	}
 	for _, u := range uniq {
 		out = append(out, Chunk{Label: "line", Text: u.text, Weight: 1})

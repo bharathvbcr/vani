@@ -1,9 +1,10 @@
 package jobinsight
 
 import (
+	"cmp"
 	"math"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -85,7 +86,7 @@ func PayCurrencies() []string {
 	for c := range currencies {
 		out = append(out, c)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -455,7 +456,7 @@ func parsePay(text, dollar string) []Pay {
 		}
 		out = append(out, p.Pay)
 	}
-	sort.Slice(out, func(i, j int) bool { return byCur[out[i].Currency].first < byCur[out[j].Currency].first })
+	slices.SortFunc(out, func(a, b Pay) int { return cmp.Compare(byCur[a.Currency].first, byCur[b.Currency].first) })
 	if len(out) == 0 {
 		return nil
 	}

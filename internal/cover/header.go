@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -211,7 +211,7 @@ func orderedHeaderKeys(x map[string]any) []string {
 			rest = append(rest, k)
 		}
 	}
-	sort.Strings(rest)
+	slices.Sort(rest)
 	return append(ordered, rest...)
 }
 

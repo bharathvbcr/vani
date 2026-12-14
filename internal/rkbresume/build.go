@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -801,7 +800,7 @@ func (b *builder) attempt(ctx context.Context, label string, ch choice, acceptLa
 			out.notes = append(out.notes, "left off to keep figure shares: "+strings.Join(trimmed, ", "))
 		}
 	}
-	sort.Strings(out.dropped)
+	slices.Sort(out.dropped)
 	out.ch = ch
 	out.checks.Figures = checkVerified
 	if len(out.dropped) > 0 {

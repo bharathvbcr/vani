@@ -17,7 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -331,8 +331,8 @@ func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, co 
 			out = append(out, r)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return jobinsight.CompareRelevance(sc.score(out[i]), sc.score(out[j]), string(out[i].Key), string(out[j].Key)) < 0
+	slices.SortStableFunc(out, func(a, b ledger.Record) int {
+		return jobinsight.CompareRelevance(sc.score(a), sc.score(b), string(a.Key), string(b.Key))
 	})
 	rows := diverse(out, co)
 	top := make([]ledger.Record, 0, min(n, len(rows)))
@@ -488,13 +488,15 @@ func sectionOf(r ledger.Record, sc *scorer) string {
 // not unsure) stay behind the scored and unsure ones: Render lists them under
 // "Not ranked", each bucket in priority order.
 func sortDigest(out []ledger.Record, sc *scorer) {
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
+	slices.SortStableFunc(out, func(a, b ledger.Record) int {
 		ra, rb := inRankedBucket(a, sc), inRankedBucket(b, sc)
 		if ra != rb {
-			return ra
+			if ra {
+				return -1
+			}
+			return 1
 		}
-		return jobinsight.ComparePriority(sc.score(a), sc.score(b), string(a.Key), string(b.Key)) < 0
+		return jobinsight.ComparePriority(sc.score(a), sc.score(b), string(a.Key), string(b.Key))
 	})
 }
 
@@ -950,7 +952,7 @@ func WhyUnsure(ann map[string]string) string {
 			}
 		}
 	}
-	sort.Strings(slots)
+	slices.Sort(slots)
 	for _, s := range slots {
 		parts = append(parts, Escape(s, 40)+" read as "+Escape(ann["triage."+s+".reading"], 80))
 	}

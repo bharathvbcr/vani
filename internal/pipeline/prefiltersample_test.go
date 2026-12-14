@@ -1,10 +1,11 @@
 package pipeline
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,7 +47,10 @@ func TestPrefilterSampleKeepsTheSmallestHashesWhateverTheOrder(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		keys = append(keys, PrefilterKey(pfPost(i)))
 	}
-	sort.Slice(keys, func(i, j int) bool { return lessWeekHash(weekHash(week, keys[i]), weekHash(week, keys[j])) })
+	slices.SortFunc(keys, func(a, b posting.Key) int {
+		ha, hb := weekHash(week, a), weekHash(week, b)
+		return bytes.Compare(ha[:], hb[:])
+	})
 	want := map[posting.Key]bool{}
 	for _, k := range keys[:10] {
 		want[k] = true

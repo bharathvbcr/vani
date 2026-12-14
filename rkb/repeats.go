@@ -1,8 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -94,7 +95,7 @@ func checkRepeats(c *Composed, cf *ClaimsFile, R *lintResult) {
 	for k := range where {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		if len(where[k]) > 1 {
 			R.err("%s appears %d times (%s); each figure goes on the page once — give the other spot a different point", k, len(where[k]), strings.Join(where[k], ", "))
@@ -104,7 +105,7 @@ func checkRepeats(c *Composed, cf *ClaimsFile, R *lintResult) {
 	for k := range fig {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		if len(fig[k]) > 1 {
 			R.err("figure %q is on the page %d times (%s); say it once", k, len(fig[k]), strings.Join(fig[k], ", "))
@@ -153,7 +154,7 @@ func checkRepeats(c *Composed, cf *ClaimsFile, R *lintResult) {
 		for k := range m {
 			ws = append(ws, k)
 		}
-		sort.Strings(ws)
+		slices.Sort(ws)
 		pair := strings.Join(ws, "|")
 		if pairSeen[pair] {
 			continue // one warning per pair of places
@@ -161,7 +162,7 @@ func checkRepeats(c *Composed, cf *ClaimsFile, R *lintResult) {
 		pairSeen[pair] = true
 		reps = append(reps, rep{p, ws})
 	}
-	sort.Slice(reps, func(i, j int) bool { return reps[i].p < reps[j].p })
+	slices.SortFunc(reps, func(a, b rep) int { return cmp.Compare(a.p, b.p) })
 	for _, r := range reps {
 		R.warn("phrase %q repeats in %s; make the point once", r.p, strings.Join(r.where, ", "))
 	}
@@ -183,7 +184,7 @@ func checkRepeats(c *Composed, cf *ClaimsFile, R *lintResult) {
 	for k := range verbsAt {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, v := range keys {
 		if len(verbsAt[v]) > 1 {
 			R.warn("%d bullets open with %q (%s); vary the verb to match what each did", len(verbsAt[v]), v, strings.Join(verbsAt[v], ", "))

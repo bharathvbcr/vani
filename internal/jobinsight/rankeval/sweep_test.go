@@ -1,11 +1,12 @@
 package rankeval
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"os"
 	"reflect"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func TestVariantSweep(t *testing.T) {
 			}
 		}
 	}
-	sort.SliceStable(kept, func(i, j int) bool { return kept[i].mean > kept[j].mean })
+	slices.SortStableFunc(kept, func(a, b variant) int { return cmp.Compare(b.mean, a.mean) })
 
 	dm, dworst := p.sweepScore(base)
 	pos := 1

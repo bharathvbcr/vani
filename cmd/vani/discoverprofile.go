@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -47,7 +46,7 @@ var profileStacks = func(cfg config.Config) ([]string, error) {
 	for id := range r.Entries {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	stacks := make([]string, 0, len(ids))
 	for _, id := range ids {
 		stacks = append(stacks, r.Entries[id].Stack)

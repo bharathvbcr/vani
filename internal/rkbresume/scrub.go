@@ -1,9 +1,10 @@
 package rkbresume
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -54,11 +55,8 @@ func newGluedScrubber(lines []string) (gluedScrubber, error) {
 	if len(keep) == 0 {
 		return gluedScrubber{}, nil
 	}
-	sort.Slice(keep, func(i, j int) bool {
-		if len(keep[i]) != len(keep[j]) {
-			return len(keep[i]) > len(keep[j])
-		}
-		return keep[i] < keep[j]
+	slices.SortFunc(keep, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b))
 	})
 	parts := make([]string, len(keep))
 	for i, s := range keep {

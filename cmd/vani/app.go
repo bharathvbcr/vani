@@ -8,7 +8,6 @@ import (
 	"os"
 	"runtime/debug"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -885,7 +884,7 @@ func (e *env) printStatus(recs []ledger.Record, cfg config.Config) error {
 	for s := range by {
 		statuses = append(statuses, s)
 	}
-	sort.Strings(statuses)
+	slices.Sort(statuses)
 	fmt.Fprintf(e.stdout, "boards: %d\npostings: %d\n", len(cfg.Watchlist), len(recs))
 	for _, s := range statuses {
 		fmt.Fprintf(e.stdout, "  %-10s %d\n", s, by[s])

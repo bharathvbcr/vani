@@ -1,11 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,7 +101,7 @@ func zeroCandidatesOf(doc boardHealthDoc, boards []sources.Board, at time.Time) 
 				Company: oneLine(b.Company, maxBoardNameRunes), Reads: reads, Since: since.UTC()})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].ATS+":"+out[i].Token < out[j].ATS+":"+out[j].Token })
+	slices.SortStableFunc(out, func(a, b zeroBoard) int { return cmp.Compare(a.ATS+":"+a.Token, b.ATS+":"+b.Token) })
 	return out
 }
 

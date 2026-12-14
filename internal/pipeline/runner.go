@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -76,7 +75,7 @@ func partialOutageSlots(a decide.Answer) []string {
 	if len(outaged) == 0 || !hasNonOutage {
 		return nil
 	}
-	sort.Strings(outaged)
+	slices.Sort(outaged)
 	return outaged
 }
 
@@ -787,11 +786,11 @@ func (p DropPolicy) evaluate(a decide.Answer, description string) (status postin
 		}
 	}
 	if len(semantic) > 0 {
-		sort.Strings(semantic)
+		slices.Sort(semantic)
 		return posting.Unsure, semantic[0], true
 	}
 	if len(outage) > 0 {
-		sort.Strings(outage)
+		slices.Sort(outage)
 		for _, sr := range a.Slots {
 			if sr.Reading != decide.Answered && !outageReading(sr.Reading) {
 				return posting.Unsure, outage[0], true

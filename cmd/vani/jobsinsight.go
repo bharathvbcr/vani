@@ -1,10 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"flag"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -258,7 +258,7 @@ func optionSet(cmd, flagName, slot, raw string) (map[string]bool, error) {
 			for k := range valid {
 				opts = append(opts, k)
 			}
-			sort.Strings(opts)
+			slices.Sort(opts)
 			return nil, usagef("%s: --%s %q is not one of %s, none", cmd, flagName, v, strings.Join(opts, ", "))
 		}
 		out[v] = true
@@ -781,11 +781,8 @@ func stateLine(counts map[string]int) string {
 			codes = append(codes, c)
 		}
 	}
-	sort.Slice(codes, func(i, j int) bool {
-		if counts[codes[i]] != counts[codes[j]] {
-			return counts[codes[i]] > counts[codes[j]]
-		}
-		return codes[i] < codes[j]
+	slices.SortFunc(codes, func(a, b string) int {
+		return cmp.Or(cmp.Compare(counts[b], counts[a]), cmp.Compare(a, b))
 	})
 	var b strings.Builder
 	for _, c := range codes {
