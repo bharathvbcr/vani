@@ -172,6 +172,84 @@ func BenchmarkNearDupStageLargeEmployer(b *testing.B) {
 	benchNearDupStage(b, nearDupLargeEmployerLedger(b))
 }
 
+// BenchmarkNearDupStageMultiCityEmployer models large national employers
+// posting the same roles across dozens of distinct cities, exercising
+// roleLocIndex narrowing for subjDigestedEmployer and flat scratch counters
+// under high per-company token fan-out.
+func BenchmarkNearDupStageMultiCityEmployer(b *testing.B) {
+	b.Helper()
+	r := rand.New(rand.NewPCG(7, 13))
+	vocab := make([]string, 4000)
+	for i := range vocab {
+		vocab[i] = fmt.Sprintf("w%d", i)
+	}
+	text := func() string {
+		var sb strings.Builder
+		for range 120 {
+			sb.WriteString(vocab[r.IntN(len(vocab))])
+			sb.WriteByte(' ')
+		}
+		return sb.String()
+	}
+	roles := []string{
+		"Software Engineer", "Senior Software Engineer", "Staff Software Engineer",
+		"Data Scientist", "Product Manager", "Site Reliability Engineer",
+	}
+	cities := make([]string, 40)
+	for i := range cities {
+		cities[i] = fmt.Sprintf("City%d, TX", i)
+	}
+	base := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	var recs []ledger.Record
+	// 5 large national employers x 1,000 digested employer postings + 40 live each.
+	for i := range 5200 {
+		coIdx := i % 5
+		k, err := posting.GreenhouseKey(fmt.Sprintf("natco%d", coIdx), fmt.Sprint(i))
+		if err != nil {
+			b.Fatal(err)
+		}
+		st := posting.Digested
+		if i >= 5000 {
+			st = posting.Live
+		}
+		recs = append(recs, ledger.Record{
+			Key:       k,
+			Status:    st,
+			FirstSeen: base.Add(time.Duration(i) * time.Minute),
+			Posting: posting.Posting{
+				Key:         k,
+				ATS:         k.ATS(),
+				Company:     fmt.Sprintf("NationalCo%d", coIdx),
+				Title:       roles[r.IntN(len(roles))],
+				Location:    cities[r.IntN(len(cities))],
+				Description: text(),
+			},
+		})
+	}
+	// 500 digested job-board postings across the same large employers.
+	for i := range 500 {
+		coIdx := i % 5
+		k, err := posting.DiceKey("dice", fmt.Sprintf("nat-guid-%d", i))
+		if err != nil {
+			b.Fatal(err)
+		}
+		recs = append(recs, ledger.Record{
+			Key:       k,
+			Status:    posting.Digested,
+			FirstSeen: base.Add(time.Duration(5200+i) * time.Minute),
+			Posting: posting.Posting{
+				Key:         k,
+				ATS:         k.ATS(),
+				Company:     fmt.Sprintf("NationalCo%d", coIdx),
+				Title:       roles[r.IntN(len(roles))],
+				Location:    cities[r.IntN(len(cities))],
+				Description: text(),
+			},
+		})
+	}
+	benchNearDupStage(b, &eventLedger{recs: recs})
+}
+
 func benchNearDupStage(b *testing.B, l *eventLedger) {
 	b.ReportAllocs()
 	b.ResetTimer()
