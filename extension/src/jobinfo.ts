@@ -3,6 +3,7 @@
 // publish it), then Open Graph and the document title. Page content is
 // untrusted: it is only ever sent as data to the drafting model, clipped.
 import { clean } from "./guards";
+import { type LdBudget, collectJsonLdPostings, formatJsonLdLocation } from "./jsonld";
 import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { classifyHost } from "./jobsites";
@@ -13,6 +14,10 @@ import { DEFAULT_MAX_DEPTH, type HtmlParser, extractVisibleElement, extractVisib
 export { routeChanged, type JobReadContext };
 
 const MAX_LD_BLOCKS = 20;
+/** JobPostings one page's JSON-LD may contribute (jobinfo read ten before the collector was shared). */
+const MAX_LD_POSTINGS = 10;
+/** A posting's place, as far as it is read: a longer string is not a place. */
+const MAX_LOCATION_CHARS = 200;
 const MAX_LD_CHARS = 500_000;
 
 function text(x: unknown): string {
@@ -22,15 +27,6 @@ function text(x: unknown): string {
 /** HTML in a JSON-LD description, flattened to visible text without running or loading anything. */
 export function htmlToText(html: string, doc?: Document, parseHtml?: HtmlParser): string {
   return extractVisibleHtml(html, { doc, parseHtml });
-}
-
-function postings(node: unknown, out: Record<string, unknown>[], depth = 0): void {
-  if (depth > 6 || out.length >= 10 || typeof node !== "object" || node === null) return;
-  if (Array.isArray(node)) { for (const n of node) postings(n, out, depth + 1); return; }
-  const o = node as Record<string, unknown>;
-  const type = o["@type"];
-  if (type === "JobPosting" || (Array.isArray(type) && type.includes("JobPosting"))) out.push(o);
-  if (o["@graph"]) postings(o["@graph"], out, depth + 1);
 }
 
 // The posting as the page renders it. On a single-page board (Workday) this is the only
@@ -345,16 +341,17 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
     const reader = getLinkedInDetailReader();
     const li = reader ? reader(doc, ctx.href ?? "") : null;
-    if (li) return { company: li.company, title: li.title, description: li.description };
+    if (li) return { company: li.company, title: li.title, description: li.description, ...(li.location ? { location: clean(li.location).slice(0, MAX_LOCATION_CHARS) } : {}) };
     if (onLinkedIn) return { company: "", title: "", description: "" };
   }
 
   const found: Record<string, unknown>[] = [];
+  const ldBudget: LdBudget = { left: MAX_LD_POSTINGS, over: 0 };
   const blocks = Array.from(doc.querySelectorAll('script[type="application/ld+json"]')).slice(0, MAX_LD_BLOCKS);
   for (const s of blocks) {
     const raw = s.textContent ?? "";
     if (raw.length > MAX_LD_CHARS) continue;
-    try { postings(JSON.parse(raw), found); } catch { /* malformed JSON-LD is common; skip it */ }
+    try { collectJsonLdPostings(JSON.parse(raw), found, ldBudget); } catch { /* malformed JSON-LD is common; skip it */ }
   }
   const href = ctx.href ?? "", loadedHref = ctx.loadedHref ?? "";
   const navigated = routeChanged(href, ctx.loadedHref);
@@ -460,7 +457,13 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
     }
   }
 
-  return { company: company.trim(), title: title.trim(), description: description.trim() };
+  const location = clean(
+    (jp && (formatJsonLdLocation(jp.jobLocation, jp.jobLocationType) || (jp.applicantLocationRequirements ? formatJsonLdLocation(jp.applicantLocationRequirements, jp.jobLocationType) : "")))
+    || clean(doc.querySelector('[data-automation-id="locations"] dd, .job__location, .posting-categories .location, [data-qa="job-location"]')?.textContent)
+    || (metaOk ? clean(meta("job:location") || meta("location")) : ""),
+  ).slice(0, MAX_LOCATION_CHARS);
+
+  return { company: company.trim(), title: title.trim(), description: description.trim(), ...(location ? { location } : {}) };
 }
 
 /** Format a job's details (title, company, URL, and full job description) as clean text for clipboard copy. */

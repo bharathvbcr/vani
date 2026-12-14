@@ -40,6 +40,8 @@ export interface JobInfo {
   company: string;
   title: string;
   description: string;
+  /** Where the posting says the job is, for local scoring only. scrubJobInfo and every request builder leave it out: it never leaves the page. */
+  location?: string;
 }
 
 export type DraftCode =

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, buildDraftRequest } from "../src/draft";
 import { formatJobDetails, htmlToText, postingKey, readJobInfo } from "../src/jobinfo";
+import { sanitizeDraftPayload } from "../src/messages";
+import { scrubJobInfo } from "../src/privacy";
 
 interface MEl {
   tag: string;
@@ -584,5 +587,49 @@ describe("readJobInfo embedded state and host classification", () => {
     const info = readJobInfo(doc, { href: "https://linkedin.com.evil.example/jobs/view/123456" });
     expect(info.title).toBe("Systems Engineer at LegitCo");
     expect(info.description).toContain("Distributed systems engineering role.");
+  });
+});
+
+describe("readJobInfo location (Ports #489)", () => {
+  const ld = (extra: Record<string, unknown>) => JSON.stringify({
+    "@type": "JobPosting",
+    title: "Staff Go Engineer",
+    hiringOrganization: { name: "CloudTech" },
+    description: "<p>Building resilient distributed systems in Go for a streaming platform.</p>",
+    ...extra,
+  });
+
+  test("reads the place from JSON-LD jobLocation, TELECOMMUTE and the DOM", () => {
+    const austin = readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, ld({
+      jobLocation: { "@type": "Place", address: { "@type": "PostalAddress", addressLocality: "Austin", addressRegion: "TX", addressCountry: "US" } },
+    }))], "CloudTech Openings"));
+    expect(austin.location).toBe("Austin, TX, US");
+    expect(readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, ld({ jobLocationType: "TELECOMMUTE" }))])).location).toBe("Remote");
+    const dom = readJobInfo(makeDoc([
+      el("div", { class: "job__location" }, "San Francisco, CA"),
+      el("div", { class: "job__description" }, "Build products with TypeScript and React for a growing team."),
+    ], "Frontend Engineer at Acme"));
+    expect(dom.location).toBe("San Francisco, CA");
+    expect("location" in readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, ld({}))]))).toBe(false);
+  });
+
+  test("a place is bounded", () => {
+    const info = readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, ld({ jobLocation: "Springfield ".repeat(100) }))]));
+    expect(info.location!.length).toBeLessThanOrEqual(200);
+  });
+
+  test("the location never reaches a draft, suggest or resume request: every outbound builder drops it", () => {
+    const job = { company: "CloudTech", title: "Staff Go Engineer", description: "Building resilient distributed systems in Go for a streaming platform.", location: "Austin, TX, US" };
+    const scrubbed = scrubJobInfo(job, [], MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
+    expect("location" in scrubbed).toBe(false);
+    expect("location" in sanitizeDraftPayload("Why this role?", job).job).toBe(false);
+    const req = buildDraftRequest("Why do you want this role?", job).request;
+    expect(JSON.stringify(req)).not.toContain("Austin");
+  });
+
+  test("jobinfo's JSON-LD collection follows an ItemList like the other readers", () => {
+    const post = (n: number) => ({ "@type": "JobPosting", title: "Engineer " + n, hiringOrganization: { name: "Acme" }, description: "<p>Build the number " + n + " service with Go and Postgres for customers.</p>" });
+    const list = JSON.stringify({ "@type": "ItemList", itemListElement: [{ item: post(1) }] });
+    expect(readJobInfo(makeDoc([el("script", { type: "application/ld+json" }, list)])).title).toBe("Engineer 1");
   });
 });

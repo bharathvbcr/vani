@@ -216,6 +216,6 @@ if (!getCrawlerBridge()) {
   setCrawlerBridge(bridge);
   registerLinkedInDetailReader((doc, pageUrl) => {
     const detail = readLinkedInDetail(doc, pageUrl);
-    return detail ? { company: detail.company, title: detail.title, description: detail.description } : null;
+    return detail ? { company: detail.company, title: detail.title, description: detail.description, ...(detail.location ? { location: detail.location } : {}) } : null;
   });
 }

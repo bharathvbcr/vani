@@ -9,6 +9,7 @@ export interface LinkedInDetailSummary {
   company: string;
   title: string;
   description: string;
+  location?: string;
 }
 
 export type LinkedInDetailReader = (doc: Document, pageUrl: string) => LinkedInDetailSummary | null;

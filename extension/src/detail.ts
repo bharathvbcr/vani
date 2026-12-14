@@ -4,6 +4,7 @@
 
 import { clean, isRecord } from "./guards";
 import { MAX_LOCATION, MAX_POSTED, MAX_SNIPPET } from "./ingest";
+import { type LdBudget, collectJsonLdPostings, formatJsonLdLocation } from "./jsonld";
 import { isHiddenStatic } from "./visibility";
 import { type HtmlParser, extractVisibleHtml, normalizeVisibleText, plainText } from "./visibletext";
 
@@ -112,65 +113,6 @@ function normHttpUrl(raw: string, base: string): string {
   }
 }
 
-function isJobPostingType(type: unknown): boolean {
-  return type === "JobPosting" || (Array.isArray(type) && type.includes("JobPosting"));
-}
-
-function collectJsonLdPostings(node: unknown, out: Record<string, unknown>[], depth = 0): void {
-  if (depth > 6 || out.length >= MAX_LD_POSTINGS || typeof node !== "object" || node === null) return;
-  if (Array.isArray(node)) {
-    for (const n of node) {
-      if (out.length >= MAX_LD_POSTINGS) return;
-      collectJsonLdPostings(n, out, depth + 1);
-    }
-    return;
-  }
-  const o = node as Record<string, unknown>;
-  if (isJobPostingType(o["@type"])) {
-    out.push(o);
-    if (out.length >= MAX_LD_POSTINGS) return;
-  }
-  if (o["@type"] === "ItemList" && Array.isArray(o.itemListElement)) {
-    for (const it of o.itemListElement) {
-      if (out.length >= MAX_LD_POSTINGS) return;
-      if (isRecord(it)) collectJsonLdPostings(it.item ?? it, out, depth + 1);
-    }
-  }
-  if (o["@graph"]) collectJsonLdPostings(o["@graph"], out, depth + 1);
-}
-
-function formatSinglePlace(loc: unknown): string {
-  if (typeof loc === "string") return clean(loc);
-  if (!isRecord(loc)) return "";
-  if (typeof loc.name === "string" && clean(loc.name)) return clean(loc.name);
-  const addr = loc.address;
-  if (typeof addr === "string") return clean(addr);
-  if (isRecord(addr)) {
-    const parts: string[] = [];
-    for (const k of ["addressLocality", "addressRegion", "addressCountry"]) {
-      const v = typeof addr[k] === "string" ? clean(addr[k]) : "";
-      if (v && !parts.includes(v)) parts.push(v);
-    }
-    return parts.join(", ");
-  }
-  return "";
-}
-
-function formatJsonLdLocation(jobLocation: unknown, jobLocationType?: unknown): string {
-  const rawList = Array.isArray(jobLocation) ? jobLocation : [jobLocation];
-  const places: string[] = [];
-  for (const item of rawList.slice(0, 200)) {
-    const formatted = formatSinglePlace(item);
-    if (formatted && !places.includes(formatted)) places.push(formatted);
-  }
-  const location = normalizeCapturedLocation(places.join("; "));
-  if (location) return location;
-  if (typeof jobLocationType === "string" && jobLocationType.trim().toUpperCase() === "TELECOMMUTE") {
-    return "Remote";
-  }
-  return "";
-}
-
 function postingUrlCandidate(p: Record<string, unknown>): string {
   if (typeof p.url === "string" && p.url.trim()) return p.url.trim();
   const me = p.mainEntityOfPage;
@@ -187,11 +129,12 @@ function extractJsonLdDetail(doc: Document, pageUrl: string, parseHtml?: HtmlPar
   if (scripts.length === 0) return null;
 
   const postings: Record<string, unknown>[] = [];
+  const ldBudget: LdBudget = { left: MAX_LD_POSTINGS, over: 0 };
   for (const s of scripts) {
     const raw = s.textContent ?? "";
     if (!raw || raw.length > MAX_LD_CHARS) continue;
     try {
-      collectJsonLdPostings(JSON.parse(raw), postings);
+      collectJsonLdPostings(JSON.parse(raw), postings, ldBudget);
     } catch {
       // Malformed JSON-LD is common on career pages; skip it.
     }
@@ -224,7 +167,7 @@ function extractJsonLdDetail(doc: Document, pageUrl: string, parseHtml?: HtmlPar
   if (!chosen) return null;
 
   const ex = excerpt(chosen.text, MAX_SNIPPET);
-  const location = formatJsonLdLocation(chosen.posting.jobLocation, chosen.posting.jobLocationType);
+  const location = formatJsonLdLocation(chosen.posting.jobLocation, chosen.posting.jobLocationType, normalizeCapturedLocation);
   const rawPosted = typeof chosen.posting.datePosted === "string" ? clean(chosen.posting.datePosted) : "";
   const posted = rawPosted && bytes(rawPosted) <= MAX_POSTED_BYTES ? rawPosted : undefined;
 

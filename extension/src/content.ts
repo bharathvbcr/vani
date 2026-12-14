@@ -261,7 +261,7 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastPortal = portal;
   // Only a posting actually read from this page is rated: a score for an empty or half-rendered read would look like a verdict.
   const estimate = isReadableJob(job)
-    ? evaluateRelevance({ title: job.title, company: job.company, description: job.description }, targetProfileFromBank(b))
+    ? evaluateRelevance({ title: job.title, company: job.company, description: job.description, ...(job.location ? { location: job.location } : {}) }, targetProfileFromBank(b))
     : undefined;
   const disabled = disabledHere(b);
   const shouldLookupRow = !disabled && (Boolean(estimate) || portal.isATS || coverage.found >= MIN_FORM_FIELDS);
