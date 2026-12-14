@@ -589,10 +589,6 @@ func sortedShareIn(needles, haystack []uint64) float64 {
 // NearDupContainMinRatio of the employer's, in words. A direction that fails
 // its guard reads 0. Both windows must be shingled (text()).
 func containment(board, emp *dupRec) float64 {
-	return containmentWith(board, emp, NearDupContainMinRatio)
-}
-
-func containmentWith(board, emp *dupRec, containMinRatio float64) float64 {
 	c := 0.0
 	if emp.words >= NearDupContainMinWords && len(emp.shingle) >= NearDupContainMinShingles {
 		c = shareIn(emp.shingle, board.fullText())
@@ -600,7 +596,7 @@ func containmentWith(board, emp *dupRec, containMinRatio float64) float64 {
 	if board.words >= NearDupContainMinWords && len(board.shingle) >= NearDupContainMinShingles {
 		fe := emp.fullText()
 		board.fullText() // sets board.fullWords
-		if emp.fullWords > 0 && float64(board.fullWords) >= containMinRatio*float64(emp.fullWords) {
+		if emp.fullWords > 0 && float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) {
 			c = max(c, shareIn(board.shingle, fe))
 		}
 	}
@@ -614,22 +610,18 @@ func containmentWith(board, emp *dupRec, containMinRatio float64) float64 {
 // board is the canonical employer posting. Both windows must be shingled
 // (text()).
 func crossBoardContainment(a, b *dupRec) float64 {
-	return crossBoardContainmentWith(a, b, NearDupContainMinRatio)
-}
-
-func crossBoardContainmentWith(a, b *dupRec, containMinRatio float64) float64 {
 	c := 0.0
 	if a.words >= NearDupContainMinWords && len(a.shingle) >= NearDupContainMinShingles {
 		fb := b.fullText()
 		a.fullText() // sets a.fullWords
-		if b.fullWords > 0 && float64(a.fullWords) >= containMinRatio*float64(b.fullWords) {
+		if b.fullWords > 0 && float64(a.fullWords) >= NearDupContainMinRatio*float64(b.fullWords) {
 			c = shareIn(a.shingle, fb)
 		}
 	}
 	if b.words >= NearDupContainMinWords && len(b.shingle) >= NearDupContainMinShingles {
 		fa := a.fullText()
 		b.fullText() // sets b.fullWords
-		if a.fullWords > 0 && float64(b.fullWords) >= containMinRatio*float64(a.fullWords) {
+		if a.fullWords > 0 && float64(b.fullWords) >= NearDupContainMinRatio*float64(a.fullWords) {
 			c = max(c, shareIn(b.shingle, fa))
 		}
 	}
@@ -644,10 +636,6 @@ func crossBoardContainmentWith(a, b *dupRec, containMinRatio float64) float64 {
 // NearDupExcerptBodyShare of those shingles in the employer's non-opening body.
 // Callers must additionally enforce exact company, exact role, and exact place.
 func excerptContainment(board, emp *dupRec) float64 {
-	return excerptContainmentWith(board, emp, NearDupDuplicate, NearDupExcerptBodyShare)
-}
-
-func excerptContainmentWith(board, emp *dupRec, dupMin, bodyShareMin float64) float64 {
 	if len(board.shingle) < NearDupContainMinWords {
 		return 0
 	}
@@ -656,11 +644,11 @@ func excerptContainmentWith(board, emp *dupRec, dupMin, bodyShareMin float64) fl
 		return 0
 	}
 	fullShare := shareIn(board.shingle, fe)
-	if fullShare < dupMin {
+	if fullShare < NearDupDuplicate {
 		return 0
 	}
 	body := emp.bodyShingles()
-	if len(body) == 0 || shareIn(board.shingle, body) < bodyShareMin {
+	if len(body) == 0 || shareIn(board.shingle, body) < NearDupExcerptBodyShare {
 		return 0
 	}
 	return fullShare
