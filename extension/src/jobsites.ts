@@ -119,7 +119,7 @@ export type ClassifiedHost =
   | "naukri";
 
 const ATS_DOMAINS: ReadonlyArray<readonly [ClassifiedHost, readonly string[]]> = [
-  ["workday", ["myworkdayjobs.com", "workday.com"]],
+  ["workday", ["myworkdayjobs.com", "workday.com", "myworkday.com"]],
   ["greenhouse", ["greenhouse.io"]],
   ["lever", ["lever.co"]],
   ["ashby", ["ashbyhq.com"]],

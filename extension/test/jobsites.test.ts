@@ -187,6 +187,8 @@ describe("classifyHost", () => {
       ["acme.wd5.myworkdayjobs.com", "workday"],
       ["wd1.myworkdaysite.com", "workday"],
       ["careers.workday.com", "workday"],
+      // Main's detectPortal matched any host containing "workday.com", which took in Workday's tenant app host.
+      ["wd5.myworkday.com", "workday"],
       ["boards.greenhouse.io", "greenhouse"],
       ["job-boards.eu.greenhouse.io", "greenhouse"],
       ["jobs.lever.co", "lever"],
@@ -224,6 +226,8 @@ describe("classifyHost", () => {
       "notgreenhouse.io",
       "lever.co.evil.example",
       "ashbyhq.com.evil.example",
+      "myworkday.com.evil.example",
+      "evilmyworkday.com",
       "myworkdayjobs.com.evil.example",
       "wd5.myworkdaysite.com.evil.example",
       "evil.wd5.myworkdaysite.com",
