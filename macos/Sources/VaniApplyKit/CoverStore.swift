@@ -120,6 +120,19 @@ public final class CoverStore: @unchecked Sendable {
         }
     }
 
+    /// Remove the stored cover letter for `key` and delete unreferenced PDF/text files.
+    @discardableResult
+    public func delete(key: String) throws -> Bool {
+        try withLock {
+            var index = try readIndex()
+            guard let old = index.entries.removeValue(forKey: key) else { return false }
+            try writeIndex(index)
+            removeIfUnused(old.file, index)
+            removeIfUnused(old.textFile, index)
+            return true
+        }
+    }
+
     private func readText(_ entry: Entry) throws -> String {
         guard Self.isHashFile(entry.textFile, ext: "txt") else { throw Failure("unreadable", "the cover letter index is damaged") }
         let data = try readFile(directory.appendingPathComponent(entry.textFile), max: Self.maxTextBytes, what: "cover letter")

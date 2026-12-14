@@ -33,7 +33,8 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   "popup.js": 186 * KB,
   "background.js": 154 * KB,
 };
-const TOTAL_BUDGET_BYTES = 846 * KB;
+// Data lifecycle controls (clearLocal, resetHome, clearBank, contact-inclusive export) add ~2.4 KB across popup.js and background.js (total 868,737 B / 848.4 KB).
+const TOTAL_BUDGET_BYTES = 856 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [

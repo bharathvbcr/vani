@@ -1762,9 +1762,19 @@
 
     <div class="section-card">
       <h2 class="section-card-title">Backup & Restore</h2>
+      <label class="toggle-label" style="margin-bottom: 8px;">
+        <input type="checkbox" id="export-include-contacts">
+        Include contact details (from Jarvis)
+      </label>
       <div class="row">
         <button type="button" id="export">Export answers (JSON)</button>
         <button type="button" id="import-btn">Import answers (JSON)</button>
+      </div>
+      <div id="export-warning" class="muted" style="margin-top: 6px;" hidden></div>
+      <div class="row" style="margin-top: 10px; flex-wrap: wrap;">
+        <button type="button" id="clear-bank-btn" class="danger">Clear bank</button>
+        <button type="button" id="clear-local-btn">Reset local storage</button>
+        <button type="button" id="reset-home-btn">Reset Mac app link</button>
       </div>
     </div>
 

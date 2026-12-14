@@ -13,6 +13,7 @@ struct ResumeSection: View {
     let shortcutEnabled: Bool
     @State private var previewing = false
     @State private var previewError: String?
+    @State private var confirmDeleteLetter = false
 
     private var resume: ResumeStudioModel { jobs.resume }
     /// This posting's state; another posting's is not shown here.
@@ -67,6 +68,12 @@ struct ResumeSection: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Tailored resume")
             .accessibilityIdentifier("resume.card")
+            .confirmationDialog("Delete stored cover letter?", isPresented: $confirmDeleteLetter, titleVisibility: .visible) {
+                Button("Delete letter", role: .destructive) { jobs.cover.delete(job) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes the stored cover letter PDF and metadata for this job from the local store.")
+            }
         }
     }
 
@@ -146,6 +153,14 @@ struct ResumeSection: View {
                         .disabled(jobs.cover.busy)
                         .help("Make the saved letter the one the browser may attach to this job.")
                         .accessibilityIdentifier("cover.use")
+                    Button("Export letter") { jobs.cover.export(job) }
+                        .disabled(jobs.cover.busy)
+                        .help("Save the stored cover letter for this job to disk.")
+                        .accessibilityIdentifier("cover.export")
+                    Button("Delete letter", role: .destructive) { confirmDeleteLetter = true }
+                        .disabled(jobs.cover.busy)
+                        .help("Delete the stored cover letter for this job.")
+                        .accessibilityIdentifier("cover.delete")
                 }
                 // A version never fitted to pages has no PDF to open.
                 if card.kind == .ready, card.currentVersion > 0, (summary?.pages ?? 0) > 0 { previewButton }

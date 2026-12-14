@@ -42,6 +42,10 @@ const ModelKeyTimeout = 60 * time.Second
 // would bypass.
 var modelServices = []string{OpenRouterService, SubQService, GeminiService, AdzunaService, HimalayasService}
 
+// ModelServices returns a copy of the Keychain service names for model and
+// job-board API keys managed by Vani.
+func ModelServices() []string { return slices.Clone(modelServices) }
+
 var (
 	// ErrKeychainTimeout means security(1) did not answer in time, usually an
 	// access prompt nobody answered.
@@ -83,4 +87,32 @@ func (v *Vault) ModelKey(ctx context.Context, service, account string) (string, 
 		return "", fmt.Errorf("vault: %s holds a value with a line break", service)
 	}
 	return strings.TrimSpace(key), nil
+}
+
+// DeleteModelKey removes a model or job-board API key item for (service, account).
+// Removing a missing item (exit 44) is treated as success. Errors never carry values.
+func (v *Vault) DeleteModelKey(ctx context.Context, service, account string) error {
+	if !slices.Contains(modelServices, service) {
+		return fmt.Errorf("vault: %q is not a model-key service", truncate(service))
+	}
+	if account == "" {
+		return errors.New("vault: model key needs an account")
+	}
+	if v.err != nil {
+		return v.err
+	}
+	_, err := v.r.Run(ctx, securityBin, "delete-generic-password", "-s", service, "-a", account)
+	if err != nil {
+		var ec exitCoder
+		switch {
+		case errors.As(err, &ec) && ec.ExitCode() == exitItemNotFound:
+			return nil
+		case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
+			return fmt.Errorf("%w: %s", ErrKeychainTimeout, service)
+		case errors.As(err, &ec):
+			return fmt.Errorf("%w: %s (security exit status %d)", ErrKeychainDenied, service, ec.ExitCode())
+		}
+		return fmt.Errorf("%w: %s", ErrKeychainDenied, service)
+	}
+	return nil
 }

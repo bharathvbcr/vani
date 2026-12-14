@@ -208,6 +208,26 @@ final class AppModel {
         SMAppService.openSystemSettingsLoginItems()
     }
 
+    /// Unregister the Vani Apply login-item agent.
+    func unregisterAgent() {
+        guard !agentLeftAlone else {
+            notice = "This copy of Vani Apply was launched with \(AgentLaunch.argument) YES, so it leaves the login agent alone."
+            return
+        }
+        agentError = nil
+        Task {
+            do {
+                try await SMAppService.agent(plistName: AgentConstants.plistName).unregister()
+                agentStatus = agentService.status
+                notice = "Unregistered the Vani Apply agent."
+            } catch {
+                agentError = error.localizedDescription
+                agentStatus = agentService.status
+                actionError = "Could not unregister the agent: \(error.localizedDescription)"
+            }
+        }
+    }
+
     var agentSummary: String {
         if agentLeftAlone {
             return "Left alone on purpose: this copy was launched with \(AgentLaunch.argument) YES, so Safari and Chrome use whichever copy of Vani Apply registered the agent."
@@ -811,6 +831,153 @@ final class AppModel {
         } catch {
             actionError = "Export failed: \(error)"
             return nil
+        }
+    }
+
+    /// Export the answer bank to JSON. When `includeContacts` is true and contacts were migrated
+    /// to Jarvis (`ContactsMarker`), fetches migrated contacts via the `contacts` op and merges
+    /// them into the exported bank, returning a warning if Jarvis is unreachable.
+    func exportData(includeContacts: Bool) async -> (data: Data, warning: String?)? {
+        guard includeContacts, let store, ContactsMarker.exists(in: store.directory) else {
+            guard let data = exportData() else { return nil }
+            return (data, nil)
+        }
+        let dir = store.directory
+        let runner = draftRunner
+        let baseBank = snapshot.bank
+        let fetched = await BlockingWork.value { () -> (contacts: [String: String], warning: String?) in
+            guard let jarvis = JarvisLocation.load(from: dir) else {
+                return ([:], "Jarvis is not configured; migrated contact details could not be included in this export.")
+            }
+            let client = ContactsClient(runner: runner, jarvis: jarvis)
+            var found: [String: String] = [:]
+            var unreachable = 0
+            for (answerKey, jarvisKey) in Bank.jarvisKeyByAnswerKey {
+                let reply = client.run(["op": "get", "key": jarvisKey])
+                if let text = reply["text"] as? String, !text.isEmpty {
+                    found[answerKey] = text
+                } else if let status = reply["status"] as? String, status == "not_run" {
+                    unreachable += 1
+                } else if reply["code"] as? String == "unavailable" || reply["code"] as? String == "unsupported" {
+                    unreachable += 1
+                }
+            }
+            let warn = unreachable > 0
+                ? "Jarvis was unreachable; some or all migrated contact details could not be included in this export."
+                : nil
+            return (found, warn)
+        }
+        do {
+            let merged = baseBank.mergingContacts(fetched.contacts)
+            let data = try Editing.exportData(merged)
+            let entry = ActivityEntry(source: .app, event: .export, counts: ["answers": merged.answers.count])
+            Task { await self.appendActivity(store, entry) }
+            return (data, fetched.warning)
+        } catch {
+            actionError = "Export failed: \(error)"
+            return nil
+        }
+    }
+
+    /// Run `vani data export --out <url> --json` to package all eight personal stores.
+    func exportAllData(to url: URL) async {
+        let runner = draftRunner
+        let outPath = url.path
+        let outcome = await BlockingWork.value { runner.runDataCommand(["export", "--out", outPath, "--json"]) }
+        if outcome.ok {
+            notice = "Exported all Vani data to \(url.lastPathComponent)."
+        } else {
+            actionError = "Export all data failed: \(outcome.message)"
+        }
+    }
+
+    /// Clear all saved answers in the App Group bank under lock.
+    func clearBank() async {
+        guard let store else { return }
+        bankGeneration += 1
+        let previous = activityStamp
+        let result: Result<(Snapshot, BankStore.ActivityStamp, [ActivityEntry]?), Error> = await BlockingWork.value {
+            do {
+                let snap = try store.clearBank()
+                try? store.log(ActivityEntry(source: .app, event: .delete, counts: ["cleared": 1]))
+                let stamp = store.activityStamp()
+                let entries: [ActivityEntry]? = stamp == previous ? nil : (try? store.recentActivity())
+                return .success((snap, stamp, entries))
+            } catch {
+                return .failure(error)
+            }
+        }
+        switch result {
+        case let .success((snap, stamp, entries)):
+            bankGeneration += 1
+            if snap.rev >= snapshot.rev {
+                snapshot = snap
+                if stamp != activityStamp, let entries {
+                    activityStamp = stamp
+                    activity = entries
+                }
+            }
+            hasPreImportBackup = false
+            notice = "Cleared all saved answers from the bank."
+        case let .failure(error):
+            bankGeneration += 1
+            actionError = "Could not clear bank: \(error)"
+        }
+    }
+
+    /// Export raw `activity.jsonl` bytes for saving from the Activity toolbar.
+    func exportActivityData() -> Data? {
+        guard let store else { return nil }
+        do {
+            return try store.exportActivityData()
+        } catch {
+            actionError = "Could not export activity log: \(error)"
+            return nil
+        }
+    }
+
+    /// Clear `activity.jsonl` and rotated `activity.1.jsonl` under lock.
+    func clearActivity() async {
+        guard let store else { return }
+        let errorMsg: String? = await BlockingWork.value {
+            do {
+                try store.clearActivity()
+                return nil
+            } catch {
+                return String(describing: error)
+            }
+        }
+        if let errorMsg {
+            actionError = "Could not clear activity log: \(errorMsg)"
+            return
+        }
+        activityStamp = store.activityStamp()
+        activity = []
+        notice = "Cleared the activity log."
+    }
+
+    /// Unregister LaunchAgents, disconnect Chrome/Chromium native messaging hosts, clear App Group
+    /// bank/activity, and invoke `vani data uninstall --yes --json`.
+    func deleteAllData() async {
+        if !agentLeftAlone {
+            try? await SMAppService.agent(plistName: AgentConstants.plistName).unregister()
+            try? await SMAppService.agent(plistName: ScheduleAgentConstants.plistName).unregister()
+            agentStatus = agentService.status
+        }
+        for browser in ChromeConnector.Browser.allCases {
+            try? connector.disconnect(browser)
+        }
+        refreshChrome()
+
+        let runner = draftRunner
+        let outcome = await BlockingWork.value { runner.runDataCommand(["uninstall", "--yes", "--json"]) }
+        if outcome.ok {
+            snapshot = Snapshot(rev: 0, bank: .empty)
+            activity = []
+            hasPreImportBackup = false
+            notice = "Deleted all local Vani data and unregistered background agents. Remove the Vani Apply extension in Chrome or Safari to finish."
+        } else {
+            actionError = "Delete all data failed: \(outcome.message)"
         }
     }
 

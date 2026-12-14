@@ -58,6 +58,7 @@ export interface LocalArea {
 export interface SessionArea {
   get(key: string): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
+  remove?(key: string): Promise<void>;
 }
 
 /**
@@ -136,7 +137,7 @@ export const nativeTransport: Transport = hostIsPerMessage() ? spawnTransport : 
 function chromeSession(): SessionArea | undefined {
   if (typeof chrome === "undefined") return undefined;
   const s = chrome.storage?.session;
-  return s ? { get: k => s.get(k), set: i => s.set(i) } : undefined;
+  return s ? { get: k => s.get(k), set: i => s.set(i), remove: k => s.remove(k) } : undefined;
 }
 
 const chromeLocal: LocalArea = {
@@ -571,6 +572,37 @@ export function createStore(opts: StoreOptions = {}) {
       });
     },
 
+    /** Remove vaniBank, vaniBankMerged, and vaniBankHome from browser local and session storage and reset cached state. */
+    async clearLocal(): Promise<void> {
+      return serializeWrite(async () => {
+        for (const k of [KEY, MERGED_KEY, HOME_KEY]) {
+          await local.remove(k);
+          if (session?.remove) {
+            await bounded(session.remove(k), sessionTimeoutMs, "session remove timed out").catch(() => undefined);
+          }
+        }
+        nativeUntil = 0;
+        migrated = false;
+        mergedHere = "";
+        note = null;
+        homeUnstored = false;
+        memo.invalidate();
+      });
+    },
+
+    /** Clear the vaniBankHome Mac-app link marker from browser local and session storage so the extension can re-detect storage mode. */
+    async resetHome(): Promise<void> {
+      return serializeWrite(async () => {
+        await local.remove(HOME_KEY);
+        if (session?.remove) {
+          await bounded(session.remove(HOME_KEY), sessionTimeoutMs, "session remove timed out").catch(() => undefined);
+        }
+        nativeUntil = 0;
+        homeUnstored = false;
+        memo.invalidate();
+      });
+    },
+
     async storageMode(): Promise<StorageMode> {
       return (await useNative()) ? "mac-app" : "browser";
     },
@@ -665,3 +697,5 @@ export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
 export const logFillReport = store.logFillReport;
 export const patchAnswers = store.patchAnswers;
+export const clearLocal = store.clearLocal;
+export const resetHome = store.resetHome;

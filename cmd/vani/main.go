@@ -444,6 +444,16 @@ commands:
   launchd plist [--binary P] [--label L]
                              print a launchd agent plist (never installs it); it pins the
                              config and state dir this command resolved
+  data export [--json] --out PATH [--include-secrets] [--extension-export PATH] [--rkb-root DIR]
+                             write a versioned .tar.gz archive (0600) with manifest.json covering
+                             all eight personal stores; API keys stay excluded unless --include-secrets
+  data wipe [--json] --scope all|bank|activity|jobs|letters|resumes|keychain|rkb [--dry-run] [--yes] [--rkb-root DIR]
+                             delete selected personal-data stores safely under file locks;
+                             requires --dry-run to preview or --yes to confirm
+  data uninstall [--json] [--dry-run] [--yes] [--include-rkb] [--rkb-root DIR]
+                             unregister LaunchAgents, remove Vani NativeMessagingHosts manifests,
+                             delete Keychain items, App Group files, CLI config/state, UserDefaults,
+                             and optional rkb data; requires --dry-run or --yes
 
 environment: VANI_CONFIG, VANI_STATE_DIR
 `
@@ -772,6 +782,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdMCP(args[1:])
 	case "doctor":
 		cmdErr = e.cmdDoctor(args[1:])
+	case "data":
+		cmdErr = e.cmdData(args[1:])
 	default:
 		cmdErr = usagef("unknown command %q", args[0])
 	}

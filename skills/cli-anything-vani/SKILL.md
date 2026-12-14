@@ -116,6 +116,14 @@ and work while a run holds the ledger.
 - `vani version` prints the build and `vani config check` validates the config.
 - `vani track list|show`, `vani lca lookup`, `vani employer lookup`, `vani kbmatch status`
   and `vani semantic status` print smaller reports.
+- `vani data export --out PATH [--include-secrets] [--extension-export PATH] [--rkb-root DIR]`
+  exports all eight personal stores into a `0600` `.tar.gz` archive with `manifest.json` and
+  SHA-256 checksums (API keys stay excluded unless `--include-secrets` is passed).
+- `vani data wipe --scope all|bank|activity|jobs|letters|resumes|keychain|rkb [--dry-run] [--yes]`
+  previews or deletes selected personal-data stores under file locks.
+- `vani data uninstall [--dry-run] [--yes] [--include-rkb]` previews or removes LaunchAgents,
+  Vani Chrome/Chromium `NativeMessagingHosts` manifests, Keychain items, App Group files, CLI
+  config/state, UserDefaults, and optional `rkb` data.
 
 **Record what the owner did.** These write the state dir, never the ledger:
 

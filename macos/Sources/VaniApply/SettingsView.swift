@@ -9,6 +9,9 @@ struct SettingsView: View {
     @State private var newHost = ""
     @State private var importing = false
     @State private var pendingImport: AppModel.PendingImport?
+    @State private var includeContactsOnExport = false
+    @State private var confirmClearBank = false
+    @State private var confirmDeleteAllData = false
     @State private var draftConfig = ""
     @State private var draftState = ""
     @State private var draftAccount = ""
@@ -196,6 +199,8 @@ struct SettingsView: View {
                 HStack {
                     Spacer()
                     Button("Register again") { model.registerAgent(repair: true) }
+                    Button("Unregister Agent") { model.unregisterAgent() }
+                        .disabled(model.agentLeftAlone)
                     Button("Open Login Items") { model.openLoginItems() }
                 }
                 Text("Suggest in the browser panel sends the page's new free-text questions (labels only) to the decision model, then has Claude draft the ones it reads as essays, using the config above. Visa, consent and self-identification questions never reach a model. Safari can only reach Vani through this agent.")
@@ -205,12 +210,19 @@ struct SettingsView: View {
             Section("Bank") {
                 LabeledContent("Answers", value: "\(model.answers.count) · \(model.bankBytes / 1000) KB")
                 LabeledContent("Revision", value: "\(model.snapshot.rev)")
+                Toggle("Include contact details in JSON export (from Jarvis)", isOn: $includeContactsOnExport)
                 HStack {
                     Button("Export…", action: export)
+                    Button("Export All Data…", action: exportAllData)
                     Button("Import…") { importing = true }.disabled(model.storeError != nil)
                     if let dir = model.store?.directory {
                         Button("Show Store in Finder") { NSWorkspace.shared.activateFileViewerSelecting([dir]) }
                     }
+                }
+                HStack {
+                    Button("Clear Bank…", role: .destructive) { confirmClearBank = true }
+                        .disabled(model.storeError != nil || model.answers.isEmpty)
+                    Button("Delete All Data…", role: .destructive) { confirmDeleteAllData = true }
                 }
                 if model.hasPreImportBackup {
                     HStack {
@@ -251,6 +263,28 @@ struct SettingsView: View {
             }
         } message: { pending in
             Text(importConfirmationMessage(pending))
+        }
+        .confirmationDialog(
+            "Clear all \(model.answers.count) saved answer\(model.answers.count == 1 ? "" : "s")?",
+            isPresented: $confirmClearBank
+        ) {
+            Button("Clear Bank", role: .destructive) {
+                Task { await model.clearBank() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes every saved answer from bank.json and bank.sqlite in Vani Apply's App Group folder. Settings are kept.")
+        }
+        .confirmationDialog(
+            "Delete all Vani data and unregister agents?",
+            isPresented: $confirmDeleteAllData
+        ) {
+            Button("Delete All Data", role: .destructive) {
+                Task { await model.deleteAllData() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This unregisters Vani LaunchAgents, disconnects Chrome and Chromium native messaging hosts, deletes Vani Keychain items, and removes App Group and CLI data directories. Browser extensions must still be removed manually.")
         }
         .navigationTitle("Settings")
         .onAppear {
@@ -449,11 +483,32 @@ struct SettingsView: View {
     }
 
     private func export() {
-        guard let data = model.exportData() else { return }
+        let includeContacts = includeContactsOnExport
+        Task {
+            guard let outcome = await model.exportData(includeContacts: includeContacts) else { return }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.json]
+            panel.nameFieldStringValue = "vani-answers.json"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            do {
+                try outcome.data.write(to: url, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                if let warning = outcome.warning {
+                    model.notice = "Exported \(url.lastPathComponent). \(warning)"
+                } else {
+                    model.notice = "Exported \(url.lastPathComponent)."
+                }
+            } catch {
+                model.actionError = "Export failed: \(error)"
+            }
+        }
+    }
+
+    private func exportAllData() {
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "vani-answers.json"
+        panel.allowedContentTypes = [.gzip]
+        panel.nameFieldStringValue = "vani-backup.tar.gz"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try data.write(to: url, options: .atomic) } catch { model.actionError = "Export failed: \(error)" }
+        Task { await model.exportAllData(to: url) }
     }
 }

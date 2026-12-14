@@ -1,9 +1,10 @@
 // Background service worker: the single writer to the answer bank, and the
 // keyboard shortcut. It makes no network requests.
 import { createLock } from "./guards";
-import { type Answer, type Bank, ownAnswer } from "./types";
+import { type Answer, type Bank, emptyBank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
+  clearLocal,
   logActivity,
   logFillReport,
   loadBank,
@@ -12,6 +13,7 @@ import {
   currentNativeTransport,
   patchAnswers,
   replaceBank,
+  resetHome,
   storageMode,
   updateBank,
 } from "./store";
@@ -1313,6 +1315,21 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       await patchAnswers([], [msg.key]);
       void logActivity({ event: "delete" });
       return { ok: true };
+    case "clearBank": {
+      const current = await loadBank().catch(() => emptyBank());
+      await replaceBank({ ...emptyBank(), settings: current.settings });
+      void logActivity({ event: "delete", counts: { answers: Object.keys(current.answers).length } });
+      return { ok: true };
+    }
+    case "clearLocal": {
+      await clearLocal();
+      await chrome.storage?.local?.remove("vaniContactsCopied").catch(() => undefined);
+      return { ok: true };
+    }
+    case "resetHome": {
+      await resetHome();
+      return { ok: true };
+    }
     case "editAnswer":
       await update(b => {
         const a = ownAnswer(b.answers, msg.key);

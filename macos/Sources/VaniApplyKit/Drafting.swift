@@ -740,6 +740,19 @@ public struct DraftRunner: Sendable {
         guard ok(id), ok(key) else { return nil }
         return (id, key)
     }
+    /// Runs `vani data <subargs>` with no model keys, returning whether it succeeded and a message.
+    public func runDataCommand(_ subargs: [String], timeout: TimeInterval = 60) -> (ok: Bool, message: String) {
+        switch invoke(arguments: ["data"] + subargs, input: nil, timeout: timeout, withDecisionKey: false, usesModel: false) {
+        case let .failure(f):
+            return (false, f.error ?? "vani data failed")
+        case let .output(out):
+            if let obj = try? JSONSerialization.jsonObject(with: out.stdout) as? [String: Any],
+               let err = obj["error"] as? String, !err.isEmpty {
+                return (false, err)
+            }
+            return (true, "")
+        }
+    }
 }
 
 /// One Keychain result crossing threads.
