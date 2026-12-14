@@ -196,3 +196,135 @@ func TestRegistryDiscoverFromURLTalentBrew(t *testing.T) {
 		t.Fatalf("DiscoverFromURL = %+v, ok=%v", b, ok)
 	}
 }
+
+func TestRegistryDiscoverCustomAndAdzuna(t *testing.T) {
+	t.Run("adzuna", func(t *testing.T) {
+		spec, ok := LookupDiscoverSource("adzuna")
+		if !ok || spec.ATS != posting.Adzuna || !spec.DiscoverSearch {
+			t.Fatalf("adzuna spec = %+v, ok=%v", spec, ok)
+		}
+		u, _ := url.Parse("https://www.adzuna.co.uk/land/ad/123456")
+		b, known, err := BoardFromURL(u)
+		if !known || err != nil || b.ATS != posting.Adzuna || b.Token != "gb" {
+			t.Fatalf("BoardFromURL(adzuna) = (%+v, %v, %v)", b, known, err)
+		}
+	})
+
+	t.Run("eightfold", func(t *testing.T) {
+		spec, ok := LookupDiscoverSource("eightfold")
+		if !ok || spec.ATS != posting.Eightfold || spec.DiscoverFromURL == nil || !spec.DiscoverSearch {
+			t.Fatalf("eightfold spec = %+v, ok=%v", spec, ok)
+		}
+		valid := []struct {
+			raw    string
+			token  string
+			host   string
+			search string
+		}{
+			{"https://aexp.eightfold.ai/careers?domain=aexp.com&query=ml", "aexp.com", "aexp.eightfold.ai", "ml"},
+			{"https://apply.careers.microsoft.com/careers?domain=microsoft.com&pid=123", "microsoft.com", "apply.careers.microsoft.com", ""},
+			{"https://explore.jobs.netflix.net/careers/job/12345", "netflix.net", "explore.jobs.netflix.net", ""},
+			{"https://careers.acme.co.uk/careers/job/99", "acme.co.uk", "careers.acme.co.uk", ""},
+		}
+		for _, tc := range valid {
+			u, _ := url.Parse(tc.raw)
+			b, ok := spec.DiscoverFromURL(u)
+			if !ok || b.ATS != posting.Eightfold || b.Token != tc.token || b.Host != tc.host || b.Search != tc.search {
+				t.Errorf("eightfold %q = (%+v, %v), want token=%q host=%q search=%q", tc.raw, b, ok, tc.token, tc.host, tc.search)
+			}
+		}
+		invalid := []string{
+			"http://aexp.eightfold.ai/careers?domain=aexp.com",
+			"https://www.eightfold.ai/careers?domain=acme.com",
+			"https://aexp.eightfold.ai/careers",
+			"https://a.b.eightfold.ai/careers?domain=acme.com",
+			"https://user@apply.careers.microsoft.com/careers?domain=microsoft.com",
+			"https://apply.careers.microsoft.com:8443/careers?domain=microsoft.com",
+			"https://127.0.0.1/careers?domain=acme.com",
+			"https://careers.acme.com/about",
+		}
+		for _, raw := range invalid {
+			u, _ := url.Parse(raw)
+			if b, ok := spec.DiscoverFromURL(u); ok {
+				t.Errorf("eightfold %q unexpectedly matched %+v", raw, b)
+			}
+		}
+	})
+
+	t.Run("jibe", func(t *testing.T) {
+		spec, ok := LookupDiscoverSource("jibe")
+		if !ok || spec.ATS != posting.Jibe || spec.DiscoverFromURL == nil {
+			t.Fatalf("jibe spec = %+v, ok=%v", spec, ok)
+		}
+		valid := []struct {
+			raw   string
+			token string
+			host  string
+		}{
+			{"https://amd.jibeapply.com/jobs/12345", "amd", "amd.jibeapply.com"},
+			{"https://careers.amd.com/careers-home/jobs/12345", "amd", "careers.amd.com"},
+			{"https://careers.acme.co.uk/jobs/999", "acme", "careers.acme.co.uk"},
+		}
+		for _, tc := range valid {
+			u, _ := url.Parse(tc.raw)
+			b, ok := spec.DiscoverFromURL(u)
+			if !ok || b.ATS != posting.Jibe || b.Token != tc.token || b.Host != tc.host {
+				t.Errorf("jibe %q = (%+v, %v), want token=%q host=%q", tc.raw, b, ok, tc.token, tc.host)
+			}
+		}
+		invalid := []string{
+			"http://amd.jibeapply.com/jobs/12345",
+			"https://www.jibeapply.com/jobs/12345",
+			"https://a.b.jibeapply.com/jobs/12345",
+			"https://jibeapply.com/jobs/12345",
+			"https://careers.amd.com/about",
+			"https://127.0.0.1/jobs/1",
+		}
+		for _, raw := range invalid {
+			u, _ := url.Parse(raw)
+			if b, ok := spec.DiscoverFromURL(u); ok {
+				t.Errorf("jibe %q unexpectedly matched %+v", raw, b)
+			}
+		}
+	})
+
+	t.Run("avature", func(t *testing.T) {
+		spec, ok := LookupDiscoverSource("avature")
+		if !ok || spec.ATS != posting.Avature || spec.DiscoverFromURL == nil {
+			t.Fatalf("avature spec = %+v, ok=%v", spec, ok)
+		}
+		valid := []struct {
+			raw   string
+			token string
+			host  string
+			url   string
+		}{
+			{"https://bloomberg.avature.net/careers/SearchJobs", "bloomberg", "bloomberg.avature.net", "https://bloomberg.avature.net/careers/SearchJobs"},
+			{"https://bloomberg.avature.net/careers/JobDetail/ML-Engineer/12345", "bloomberg", "bloomberg.avature.net", "https://bloomberg.avature.net/careers/SearchJobs"},
+			{"https://careers.twosigma.com/careers/OpenRoles", "careers-twosigma-com", "careers.twosigma.com", "https://careers.twosigma.com/careers/OpenRoles"},
+			{"https://careers.twosigma.com/careers/JobDetail/Software-Engineer/999", "careers-twosigma-com", "careers.twosigma.com", "https://careers.twosigma.com/careers/SearchJobs"},
+		}
+		for _, tc := range valid {
+			u, _ := url.Parse(tc.raw)
+			b, ok := spec.DiscoverFromURL(u)
+			if !ok || b.ATS != posting.Avature || b.Token != tc.token || b.Host != tc.host || b.URL != tc.url {
+				t.Errorf("avature %q = (%+v, %v), want token=%q host=%q url=%q", tc.raw, b, ok, tc.token, tc.host, tc.url)
+			}
+		}
+		invalid := []string{
+			"http://bloomberg.avature.net/careers/SearchJobs",
+			"https://www.avature.net/careers/SearchJobs",
+			"https://a.b.avature.net/careers/SearchJobs",
+			"https://user@bloomberg.avature.net/careers/SearchJobs",
+			"https://careers.twosigma.com:443/careers/OpenRoles",
+			"https://careers.twosigma.com/careers/UnknownPage",
+			"https://127.0.0.1/careers/SearchJobs",
+		}
+		for _, raw := range invalid {
+			u, _ := url.Parse(raw)
+			if b, ok := spec.DiscoverFromURL(u); ok {
+				t.Errorf("avature %q unexpectedly matched %+v", raw, b)
+			}
+		}
+	})
+}

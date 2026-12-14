@@ -2,6 +2,8 @@ package himalayas
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -9,7 +11,11 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/discover"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
+	shimalayas "github.com/bharathvbcr/Vani/internal/sources/himalayas"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 type doerFunc func(*http.Request) (*http.Response, error)
@@ -97,4 +103,117 @@ func TestProviderCapsPagesAndHandlesWorkdaySearch(t *testing.T) {
 	if len(res.Boards) != 1 || res.Boards[0].Board.ATS != posting.Workday || res.Boards[0].Board.Search != "staff engineer" {
 		t.Errorf("boards = %+v, want workday with search", res.Boards)
 	}
+}
+
+func TestProviderAttachesDiscoverSearchFromRegistry(t *testing.T) {
+	sampleURLs := map[posting.ATS]string{
+		posting.Workday:      "https://netflix.wd108.myworkdayjobs.com/Netflix/job/1",
+		posting.OracleHCM:    "https://jpmc.fa.oraclecloud.com/sites/CX_1001/job/123",
+		posting.Amazon:       "https://www.amazon.jobs/en/jobs/123456/ml-engineer",
+		posting.Google:       "https://careers.google.com/jobs/results/12345",
+		posting.Apple:        "https://jobs.apple.com/en-us/details/12345/ml-engineer",
+		posting.IBM:          "https://careers.ibm.com/job/123456/ml-engineer",
+		posting.ZipRecruiter: "https://www.ziprecruiter.com/jobs/acme-123",
+		posting.Dice:         "https://www.dice.com/job-detail/abc123",
+		posting.Adzuna:       "https://www.adzuna.com/details/123456",
+	}
+	for _, spec := range sources.Registry() {
+		if !spec.DiscoverSearch || spec.MatchURL == nil || spec.ATS == posting.Himalayas {
+			continue
+		}
+		raw, ok := sampleURLs[spec.ATS]
+		if !ok {
+			t.Fatalf("missing sample URL for DiscoverSearch ATS %s", spec.ATS)
+		}
+		b, reason := boardFromLink(raw, "ml engineer")
+		if reason != "" {
+			t.Errorf("%s (%s): unexpected unreadable reason %q", spec.ATS, raw, reason)
+			continue
+		}
+		if b.ATS != spec.ATS || b.Search != "ml engineer" {
+			t.Errorf("%s: got board %+v, want Search=%q", spec.ATS, b, "ml engineer")
+		}
+	}
+}
+
+func TestProviderBearerAuthScrubsSecretAndExplains429(t *testing.T) {
+	const dummyKey = "vani-test-himalayas-dummy-secret-999"
+
+	t.Run("sends bearer token when credentials configured", func(t *testing.T) {
+		var gotAuth string
+		d := doerFunc(func(r *http.Request) (*http.Response, error) {
+			gotAuth = r.Header.Get("Authorization")
+			return jsonResp(200, `{"totalCount": 0, "jobs": []}`), nil
+		})
+		p := Provider{
+			Doer:        d,
+			Credentials: func(context.Context) (string, error) { return dummyKey, nil },
+			Sleep:       func(context.Context, time.Duration) error { return nil },
+		}
+		if _, err := p.Search(context.Background(), discover.Query{Search: "ml engineer"}); err != nil {
+			t.Fatalf("Search: %v", err)
+		}
+		if gotAuth != "Bearer "+dummyKey {
+			t.Fatalf("Authorization = %q, want Bearer token", gotAuth)
+		}
+	})
+
+	t.Run("scrubs token on auth error and reports ErrAuth", func(t *testing.T) {
+		d := doerFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("request leaked %s: %w", dummyKey, &egress.StatusError{
+				Code:   http.StatusUnauthorized,
+				Method: r.Method,
+				Host:   r.URL.Host,
+			})
+		})
+		p := Provider{
+			Doer:        d,
+			Credentials: func(context.Context) (string, error) { return dummyKey, nil },
+			Sleep:       func(context.Context, time.Duration) error { return nil },
+		}
+		_, err := p.Search(context.Background(), discover.Query{Search: "ml engineer"})
+		if err == nil {
+			t.Fatal("expected error on 401")
+		}
+		if !errors.Is(err, shimalayas.ErrAuth) {
+			t.Errorf("err = %v, want errors.Is(_, ErrAuth)", err)
+		}
+		if strings.Contains(err.Error(), dummyKey) {
+			t.Errorf("error leaked secret: %q", err.Error())
+		}
+		if !strings.Contains(err.Error(), "VANI_HIMALAYAS_API_KEY") {
+			t.Errorf("error lacks setup guidance: %q", err.Error())
+		}
+	})
+
+	t.Run("keyless 429 reports actionable setup guidance", func(t *testing.T) {
+		d := doerFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("unexpected Authorization header on keyless request")
+			}
+			return nil, &srcutil.RateLimitedError{
+				Host:     r.URL.Host,
+				Method:   r.Method,
+				Path:     r.URL.Path,
+				Attempts: 1,
+				Why:      "rate limited",
+				Status:   &egress.StatusError{Code: http.StatusTooManyRequests, Method: r.Method, Host: r.URL.Host},
+			}
+		})
+		p := Provider{
+			Doer:        d,
+			Credentials: func(context.Context) (string, error) { return "", nil },
+			Sleep:       func(context.Context, time.Duration) error { return nil },
+		}
+		_, err := p.Search(context.Background(), discover.Query{Search: "ml engineer"})
+		if err == nil {
+			t.Fatal("expected error on 429")
+		}
+		if !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Errorf("err = %v, want ErrRateLimited", err)
+		}
+		if !strings.Contains(err.Error(), "VANI_HIMALAYAS_API_KEY") || !strings.Contains(err.Error(), "himalayas-api-key") {
+			t.Errorf("keyless 429 error lacks setup guidance: %q", err.Error())
+		}
+	})
 }

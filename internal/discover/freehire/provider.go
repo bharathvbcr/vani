@@ -77,3 +77,41 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 		Unreadable: unreadable,
 	}, nil
 }
+
+// SearchPostings runs q through Client.Search and returns normalized
+// discover.Posting records for profile-driven merging.
+func (p Provider) SearchPostings(ctx context.Context, q discover.Query) (discover.PostingResult, error) {
+	c := p.Client
+	if q.Pages > 0 {
+		c.Pages = q.Pages
+	}
+	fq := Query{
+		Search:    q.Search,
+		Country:   q.Country,
+		WorkMode:  q.WorkMode,
+		Seniority: q.Seniority,
+	}
+	res, err := c.Search(ctx, fq)
+	if err != nil {
+		return discover.PostingResult{}, err
+	}
+	postings := make([]discover.Posting, 0, len(res.Jobs))
+	for _, j := range res.Jobs {
+		postings = append(postings, jobToPosting(j))
+	}
+	return discover.PostingResult{
+		Meta: discover.ProviderMeta{
+			Name:        ProviderName,
+			Host:        Host,
+			Attribution: ProviderAttribution,
+			Total:       res.Total,
+			Fetched:     res.Fetched,
+			Pages:       res.Pages,
+			Skipped:     res.Skipped,
+			Repeated:    res.Repeated,
+			Capped:      res.Capped,
+			Stopped:     res.Stopped,
+		},
+		Postings: postings,
+	}, nil
+}

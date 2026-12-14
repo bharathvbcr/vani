@@ -267,31 +267,66 @@ func matchWorkdayURL(u *url.URL) (Board, bool, error) {
 	return Board{}, false, nil
 }
 
-func matchOracleHCMURL(u *url.URL) (Board, bool, error) {
-	host := strings.ToLower(u.Hostname())
-	segs := pathSegments(u.Path)
-	isCandidatePath := len(segs) >= 5 &&
+func oracleHCMSite(u *url.URL, segs []string) (site string, isCandidatePath bool) {
+	switch {
+	case len(segs) >= 5 &&
 		strings.EqualFold(segs[0], "hcmUI") &&
 		strings.EqualFold(segs[1], "CandidateExperience") &&
 		localeSegment.MatchString(segs[2]) &&
-		strings.EqualFold(segs[3], "sites")
+		strings.EqualFold(segs[3], "sites"):
+		site, isCandidatePath = segs[4], true
+	case len(segs) >= 4 &&
+		strings.EqualFold(segs[0], "hcmUI") &&
+		strings.EqualFold(segs[1], "CandidateExperience") &&
+		strings.EqualFold(segs[2], "sites"):
+		site, isCandidatePath = segs[3], true
+	case len(segs) >= 3 &&
+		localeSegment.MatchString(segs[0]) &&
+		strings.EqualFold(segs[1], "sites"):
+		site = segs[2]
+	case len(segs) >= 2 &&
+		strings.EqualFold(segs[0], "sites"):
+		site = segs[1]
+	default:
+		isCandidatePath = len(segs) >= 2 &&
+			strings.EqualFold(segs[0], "hcmUI") &&
+			strings.EqualFold(segs[1], "CandidateExperience")
+		for k, vs := range u.Query() {
+			if strings.EqualFold(k, "siteNumber") && len(vs) > 0 {
+				if v := strings.TrimSpace(vs[0]); v != "" {
+					site = v
+					break
+				}
+			}
+		}
+	}
+	if !oracleSiteSegRE.MatchString(site) {
+		return "", isCandidatePath
+	}
+	return site, isCandidatePath
+}
+
+func matchOracleHCMURL(u *url.URL) (Board, bool, error) {
+	host := strings.ToLower(u.Hostname())
+	segs := pathSegments(u.Path)
+	site, isCandidatePath := oracleHCMSite(u, segs)
 
 	if tenant, ok := OracleHCMHostTenant(host); ok {
-		if !isCandidatePath {
+		if site == "" {
 			return Board{ATS: posting.OracleHCM}, true, fmt.Errorf("the page URL names no Oracle HCM site")
 		}
-		return Board{ATS: posting.OracleHCM, Token: tenant + "/" + segs[4], Host: host,
+		return Board{ATS: posting.OracleHCM, Token: tenant + "/" + site, Host: host,
 			Search: strings.TrimSpace(u.Query().Get("keyword"))}, true, nil
 	}
 	// Vanity hosts in front of Oracle Recruiting Cloud (e.g.
 	// enterpriseplatform.dell.com/hcmUI/CandidateExperience/en/sites/CX/jobs).
 	// Reject hosts that mimic {tenant}.fa[.{region}].oraclecloud.com.
-	if isCandidatePath && len(host) <= 253 && vanityHost.MatchString(host) && !strings.Contains(host, "oraclecloud.") {
+	if isCandidatePath && site != "" && len(host) <= 253 && vanityHost.MatchString(host) && !strings.Contains(host, "oraclecloud.") {
 		labels := strings.Split(host, ".")
 		if len(labels) < 3 || labels[1] != "fa" {
-			tenant := labels[len(labels)-2]
-			if OracleHCMHostProblem(host, tenant) == "" {
-				return Board{ATS: posting.OracleHCM, Token: tenant + "/" + segs[4], Host: host,
+			tenant := registrableLabel(host)
+			if tenant != "" && OracleHCMHostProblem(host, tenant) == "" {
+				return Board{ATS: posting.OracleHCM, Token: tenant + "/" + site, Host: host,
 					Search: strings.TrimSpace(u.Query().Get("keyword"))}, true, nil
 			}
 		}
@@ -384,16 +419,21 @@ var adapterSpecs = []AdapterSpec{
 		DiscoverSearch: true,
 	},
 	{
-		ATS:         posting.Eightfold,
-		Name:        "Eightfold",
-		Host:        boardHostField,
-		SavedSearch: false,
+		ATS:             posting.Eightfold,
+		Name:            "Eightfold",
+		Host:            boardHostField,
+		SavedSearch:     false,
+		DiscoverSources: []string{"eightfold"},
+		DiscoverFromURL: DiscoverEightfoldURL,
+		DiscoverSearch:  true,
 	},
 	{
-		ATS:         posting.Jibe,
-		Name:        "Jibe",
-		Host:        boardHostField,
-		SavedSearch: false,
+		ATS:             posting.Jibe,
+		Name:            "Jibe",
+		Host:            boardHostField,
+		SavedSearch:     false,
+		DiscoverSources: []string{"jibe"},
+		DiscoverFromURL: discoverJibeURL,
 	},
 	{
 		ATS:  posting.Gem,
@@ -444,10 +484,12 @@ var adapterSpecs = []AdapterSpec{
 		DiscoverSearch: true,
 	},
 	{
-		ATS:         posting.Avature,
-		Name:        "Avature",
-		Host:        boardHostField,
-		SavedSearch: false,
+		ATS:             posting.Avature,
+		Name:            "Avature",
+		Host:            boardHostField,
+		SavedSearch:     false,
+		DiscoverSources: []string{"avature"},
+		DiscoverFromURL: func(u *url.URL) (Board, bool) { return MatchAvatureURL(u, "") },
 	},
 	{
 		ATS:  posting.DEShaw,
@@ -699,8 +741,9 @@ var adapterSpecs = []AdapterSpec{
 			}
 			return Board{ATS: posting.Adzuna, Token: cc}, true, nil
 		},
-		SavedSearch:    false,
-		DiscoverSearch: true,
+		SavedSearch:     false,
+		DiscoverSources: []string{"adzuna"},
+		DiscoverSearch:  true,
 	},
 	{
 		ATS:         posting.Feed,

@@ -626,3 +626,167 @@ func TestDiscoverProfileUsageErrors(t *testing.T) {
 		t.Errorf("%d requests for refused flags", n)
 	}
 }
+
+func TestDiscoverProfileMultiProviderFreehireAndHimalayas(t *testing.T) {
+	cfgPath := profileSetup(t, nil)
+	fakeStacks(t, nil, nil)
+	const dummyKey = "vani-test-himalayas-profile-key-123"
+	t.Setenv(himalayasAPIKeyEnv, dummyKey)
+
+	var (
+		mu         sync.Mutex
+		fhAsked    []string
+		hmlAsked   []string
+		hmlAuthHdr []string
+	)
+
+	fhDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		u, err := url.Parse(r.URL)
+		if err != nil || u.Host != freehire.Host {
+			return srctest.Reply{}, false
+		}
+		q := u.Query().Get("q")
+		mu.Lock()
+		fhAsked = append(fhAsked, q)
+		mu.Unlock()
+		switch q {
+		case "Inference":
+			return srctest.Reply{Status: 200, Body: fhBody(1,
+				fhJob{"greenhouse", "acme:1", "https://boards.greenhouse.io/acme/jobs/1", "Acme", "Inference Engineer"},
+			)}, true
+		default:
+			return srctest.Reply{Status: 200, Body: fhBody(0)}, true
+		}
+	})
+
+	hmlDoer := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		u, err := url.Parse(r.URL)
+		if err != nil || u.Host != "himalayas.app" {
+			return srctest.Reply{}, false
+		}
+		q := u.Query().Get("q")
+		mu.Lock()
+		hmlAsked = append(hmlAsked, q)
+		hmlAuthHdr = append(hmlAuthHdr, r.Header.Get("Authorization"))
+		mu.Unlock()
+		switch q {
+		case "LLM Engineer":
+			return srctest.Reply{Status: 200, Body: []byte(`{
+				"totalCount": 2,
+				"jobs": [
+					{"guid":"h1","title":"LLM Engineer","companyName":"Acme","applicationLink":"https://boards.greenhouse.io/acme/jobs/2"},
+					{"guid":"h2","title":"Sales Manager","companyName":"Noise","applicationLink":"https://jobs.lever.co/noise/1"}
+				]
+			}`)}, true
+		default:
+			return srctest.Reply{Status: 200, Body: []byte(`{"totalCount": 0, "jobs": []}`)}, true
+		}
+	})
+
+	oldProvDoer, oldSleep := newProviderDoer, discoverSleep
+	newProviderDoer = func(host string, maxBody int64) (egress.Doer, error) {
+		switch host {
+		case freehire.Host:
+			return fhDoer, nil
+		case "himalayas.app":
+			return hmlDoer, nil
+		default:
+			return nil, fmt.Errorf("unexpected host %q", host)
+		}
+	}
+	discoverSleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { newProviderDoer, discoverSleep = oldProvDoer, oldSleep })
+
+	// 1. Without --allow-host, missing hosts for both providers are refused.
+	code, _, errOut := do(t, "watchlist", "discover", "--profile", "--no-kb", "--providers", "freehire,himalayas")
+	if code == 0 || !strings.Contains(errOut, freehire.Host) || !strings.Contains(errOut, "himalayas.app") {
+		t.Fatalf("without --allow-host: code=%d stderr=%q, want both hosts named", code, errOut)
+	}
+
+	// 2. --dry-run asks nothing and does not modify allowed_hosts.
+	o, _ := mustCode(t, 0, "watchlist", "discover", "--profile", "--no-kb", "--providers", "freehire,himalayas", "--dry-run", "--json")
+	dryDoc := profileDocOf(t, o)
+	if !dryDoc.DryRun || len(fhAsked) != 0 || len(hmlAsked) != 0 {
+		t.Fatalf("dry-run asked providers: fh=%v hml=%v", fhAsked, hmlAsked)
+	}
+
+	// 3. Full run with --allow-host and --add 1: queries both providers,
+	// corroborates gh/acme across Inference (freehire) + LLM Engineer (himalayas),
+	// filters off-profile Sales Manager, and adds gh/acme to the watchlist.
+	o, _ = mustCode(t, 0, "watchlist", "discover", "--profile", "--no-kb", "--providers", "freehire,himalayas", "--allow-host", "--add", "1", "--json")
+	doc := profileDocOf(t, o)
+
+	if len(fhAsked) != 2 || len(hmlAsked) != 2 {
+		t.Fatalf("asked fh=%v hml=%v, want 2 searches each", fhAsked, hmlAsked)
+	}
+	for _, hdr := range hmlAuthHdr {
+		if hdr != "Bearer "+dummyKey {
+			t.Errorf("himalayas Authorization = %q, want Bearer token", hdr)
+		}
+	}
+	if len(doc.Providers) != 2 {
+		t.Fatalf("doc.Providers = %+v, want 2", doc.Providers)
+	}
+	acme, ok := profileBoardIn(doc, "gh", "acme")
+	if !ok || !acme.Corroborated || !acme.Added || acme.Postings != 2 {
+		t.Fatalf("acme = %+v (ok=%v), want corroborated & added with 2 postings", acme, ok)
+	}
+	if !slices.Equal(acme.Providers, []string{"freehire", "himalayas"}) {
+		t.Errorf("acme.Providers = %v, want [freehire himalayas]", acme.Providers)
+	}
+	if doc.Meta.OffProfile != 1 {
+		t.Errorf("OffProfile = %d, want 1 (Sales Manager dropped)", doc.Meta.OffProfile)
+	}
+	cfg := watchlistOf(t, cfgPath)
+	if !egress.AllowsHost(cfg.AllowedHosts, freehire.Host) || !egress.AllowsHost(cfg.AllowedHosts, "himalayas.app") {
+		t.Errorf("AllowedHosts = %v, want both freehire.me and himalayas.app", cfg.AllowedHosts)
+	}
+	if len(cfg.Watchlist) != 1 || cfg.Watchlist[0].Token != "acme" {
+		t.Errorf("Watchlist = %+v, want gh/acme added", cfg.Watchlist)
+	}
+}
+
+func TestDiscoverHimalayasCLIBearerAndKeyless429(t *testing.T) {
+	cfgPath := profileSetup(t, func(c *config.Config) {
+		c.AllowedHosts = append(c.AllowedHosts, "himalayas.app")
+	})
+	_ = cfgPath
+
+	t.Run("authenticated search sends Bearer token", func(t *testing.T) {
+		const dummyKey = "vani-test-himalayas-cli-key-456"
+		t.Setenv(himalayasAPIKeyEnv, dummyKey)
+		var gotAuth string
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			gotAuth = r.Header.Get("Authorization")
+			return srctest.Reply{Status: 200, Body: []byte(`{"totalCount": 0, "jobs": []}`)}, true
+		})
+		oldProvDoer, oldSleep := newProviderDoer, discoverSleep
+		newProviderDoer = func(host string, maxBody int64) (egress.Doer, error) { return d, nil }
+		discoverSleep = func(context.Context, time.Duration) error { return nil }
+		t.Cleanup(func() { newProviderDoer, discoverSleep = oldProvDoer, oldSleep })
+
+		mustCode(t, 0, "watchlist", "discover", "--search", "ml engineer", "--providers", "himalayas", "--json")
+		if gotAuth != "Bearer "+dummyKey {
+			t.Fatalf("Authorization = %q, want Bearer token", gotAuth)
+		}
+	})
+
+	t.Run("keyless 429 reports actionable setup guidance", func(t *testing.T) {
+		t.Setenv(himalayasAPIKeyEnv, "")
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			return srctest.Reply{Status: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"60"}}}, true
+		})
+		oldProvDoer, oldSleep := newProviderDoer, discoverSleep
+		newProviderDoer = func(host string, maxBody int64) (egress.Doer, error) { return d, nil }
+		discoverSleep = func(context.Context, time.Duration) error { return nil }
+		t.Cleanup(func() { newProviderDoer, discoverSleep = oldProvDoer, oldSleep })
+
+		code, _, errOut := do(t, "watchlist", "discover", "--search", "ml engineer", "--providers", "himalayas")
+		if code == 0 {
+			t.Fatal("expected non-zero exit on HTTP 429")
+		}
+		if !strings.Contains(errOut, "VANI_HIMALAYAS_API_KEY") || !strings.Contains(errOut, "himalayas-api-key") {
+			t.Errorf("stderr lacks Himalayas API key guidance: %q", errOut)
+		}
+	})
+}

@@ -266,6 +266,7 @@ func (e *env) watchlistDiscover(args []string) error {
 		return e.discoverProfile(profileDiscoverOptions{
 			filters:      freehire.Query{Country: *country, WorkMode: *workMode, Seniority: *seniority},
 			pages:        *pages,
+			providers:    *providersFlag,
 			asJSON:       *asJSON,
 			allowHost:    *allow,
 			maxSearches:  *maxSearches,
@@ -303,7 +304,7 @@ func (e *env) watchlistDiscover(args []string) error {
 	if err := e.ensureProviderHosts(&cfg, selectedNames, *allow); err != nil {
 		return err
 	}
-	providers, err := buildDiscoverProviders(selectedNames, *pages)
+	providers, err := e.buildDiscoverProviders(selectedNames, *pages)
 	if err != nil {
 		return err
 	}
@@ -478,7 +479,12 @@ func (e *env) ensureProviderHosts(cfg *config.Config, names []string, allow bool
 	return nil
 }
 
-func buildDiscoverProviders(names []string, pages int) ([]discover.Provider, error) {
+func (e *env) buildDiscoverProviders(names []string, pages int) ([]discover.Provider, error) {
+	var himalayasCreds func(context.Context) (string, error)
+	if e != nil {
+		w := &wired{stateDir: e.stateDir, warn: e.stderr}
+		himalayasCreds = w.himalayasCredentials
+	}
 	out := make([]discover.Provider, 0, len(names))
 	for _, name := range names {
 		spec, ok := providerSpecByName(name)
@@ -499,10 +505,11 @@ func buildDiscoverProviders(names []string, pages int) ([]discover.Provider, err
 			}))
 		case dhimalayas.ProviderName:
 			out = append(out, dhimalayas.Provider{
-				Doer:  doer,
-				Pages: pages,
-				Gap:   dhimalayas.PageGap,
-				Sleep: discoverSleep,
+				Doer:        doer,
+				Credentials: himalayasCreds,
+				Pages:       pages,
+				Gap:         dhimalayas.PageGap,
+				Sleep:       discoverSleep,
 			})
 		case dremoteok.ProviderName:
 			out = append(out, dremoteok.Provider{Doer: doer})

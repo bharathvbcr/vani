@@ -237,13 +237,15 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return out, nil
 }
 
-// requestDoer returns the egress.Doer for this List: wrapped in srcutil.KeyDoer
-// with Authorization: Bearer <key> when a key is configured, else s.d directly.
-func (s *source) requestDoer(ctx context.Context) (egress.Doer, srcutil.Secrets, bool, error) {
-	if s.opt.Credentials == nil {
-		return s.d, srcutil.Secrets{}, false, nil
+// AuthDoer returns the egress.Doer for a Himalayas API call: wrapped in
+// srcutil.KeyDoer with Authorization: Bearer <key> scoped to Host and
+// /jobs/api/ when credentials returns a non-empty token, else inner directly.
+// Returned secrets should be used to scrub errors with sec.Scrub.
+func AuthDoer(ctx context.Context, inner egress.Doer, credentials func(context.Context) (string, error)) (egress.Doer, srcutil.Secrets, bool, error) {
+	if credentials == nil {
+		return inner, srcutil.Secrets{}, false, nil
 	}
-	raw, err := s.opt.Credentials(ctx)
+	raw, err := credentials(ctx)
 	if err != nil {
 		return nil, srcutil.Secrets{}, false, fmt.Errorf("reading the API key: %w", err)
 	}
@@ -252,11 +254,11 @@ func (s *source) requestDoer(ctx context.Context) (egress.Doer, srcutil.Secrets,
 		return nil, srcutil.Secrets{}, false, fmt.Errorf("%w: %v", ErrBadCredentials, err)
 	}
 	if key == "" {
-		return s.d, srcutil.Secrets{}, false, nil
+		return inner, srcutil.Secrets{}, false, nil
 	}
 	sec := srcutil.NewSecrets(key)
 	kd := srcutil.NewKeyDoer(srcutil.KeyDoerConfig{
-		Inner:      s.d,
+		Inner:      inner,
 		Name:       "himalayas",
 		Host:       Host,
 		PathPrefix: apiPrefix,
@@ -272,9 +274,10 @@ func (s *source) requestDoer(ctx context.Context) (egress.Doer, srcutil.Secrets,
 	return kd, sec, true, nil
 }
 
-// explainErr enriches auth failures and keyless HTTP 429s with actionable
-// guidance while preserving error chains (including *srcutil.RateLimitedError).
-func explainErr(err error, authed bool) error {
+// ExplainErr enriches auth failures (HTTP 401/403) and keyless HTTP 429s with
+// actionable guidance while preserving error chains (including
+// *srcutil.RateLimitedError and ErrAuth).
+func ExplainErr(err error, authed bool) error {
 	if err == nil {
 		return nil
 	}
@@ -286,6 +289,18 @@ func explainErr(err error, authed bool) error {
 		return fmt.Errorf("keyless quota exhausted (HTTP 429); configure VANI_HIMALAYAS_API_KEY or login Keychain item \"himalayas-api-key\" for 60 req/min (10,000/day): %w", err)
 	}
 	return err
+}
+
+// requestDoer returns the egress.Doer for this List: wrapped in srcutil.KeyDoer
+// with Authorization: Bearer <key> when a key is configured, else s.d directly.
+func (s *source) requestDoer(ctx context.Context) (egress.Doer, srcutil.Secrets, bool, error) {
+	return AuthDoer(ctx, s.d, s.opt.Credentials)
+}
+
+// explainErr enriches auth failures and keyless HTTP 429s with actionable
+// guidance while preserving error chains (including *srcutil.RateLimitedError).
+func explainErr(err error, authed bool) error {
+	return ExplainErr(err, authed)
 }
 
 // checkFilters is sources.CheckFilters plus the one-value rule: the API reads

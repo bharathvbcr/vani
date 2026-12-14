@@ -62,7 +62,7 @@ func TestDeriveBoardOracleHCM(t *testing.T) {
 		{"no site", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites", "", "", "", true},
 		{"no path", "https://jpmc.fa.oraclecloud.com/", "", "", "", true},
 		{"login page", "https://jpmc.fa.oraclecloud.com/hcmUI/faces/AtkHomePageWelcome", "", "", "", true},
-		{"locale missing", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/sites/CX_1001/jobs/x", "", "", "", true},
+		{"locale omitted", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/sites/CX_1001/jobs/x", "jpmc/CX_1001", jpmcHost, "", false},
 		{"locale not a locale", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/..%2f/sites/CX_1001/jobs", "", "", "", true},
 		{"sites not sites", "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/other/CX_1001/jobs", "", "", "", true},
 	} {

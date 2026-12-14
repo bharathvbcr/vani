@@ -9,6 +9,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/discover"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 type doerFunc func(*http.Request) (*http.Response, error)
@@ -49,5 +50,37 @@ func TestProviderSkipsNoticeFiltersQueryAndExtractsBoards(t *testing.T) {
 	}
 	if len(res.Unreadable) != 1 || res.Unreadable[0].Count != 1 {
 		t.Errorf("unreadable = %+v, want 1 unreadable (remoteok.com redirect)", res.Unreadable)
+	}
+}
+
+func TestProviderAttachesDiscoverSearchFromRegistry(t *testing.T) {
+	sampleURLs := map[posting.ATS]string{
+		posting.Workday:      "https://netflix.wd108.myworkdayjobs.com/Netflix/job/1",
+		posting.OracleHCM:    "https://jpmc.fa.oraclecloud.com/sites/CX_1001/job/123",
+		posting.Amazon:       "https://www.amazon.jobs/en/jobs/123456/ml-engineer",
+		posting.Google:       "https://careers.google.com/jobs/results/12345",
+		posting.Apple:        "https://jobs.apple.com/en-us/details/12345/ml-engineer",
+		posting.IBM:          "https://careers.ibm.com/job/123456/ml-engineer",
+		posting.Himalayas:    "https://himalayas.app/companies/acme/jobs/ml-engineer",
+		posting.ZipRecruiter: "https://www.ziprecruiter.com/jobs/acme-123",
+		posting.Dice:         "https://www.dice.com/job-detail/abc123",
+		posting.Adzuna:       "https://www.adzuna.com/details/123456",
+	}
+	for _, spec := range sources.Registry() {
+		if !spec.DiscoverSearch || spec.MatchURL == nil || spec.ATS == posting.RemoteOK {
+			continue
+		}
+		raw, ok := sampleURLs[spec.ATS]
+		if !ok {
+			t.Fatalf("missing sample URL for DiscoverSearch ATS %s", spec.ATS)
+		}
+		b, reason := boardFromApplyURL(raw, "ml engineer")
+		if reason != "" {
+			t.Errorf("%s (%s): unexpected unreadable reason %q", spec.ATS, raw, reason)
+			continue
+		}
+		if b.ATS != spec.ATS || b.Search != "ml engineer" {
+			t.Errorf("%s: got board %+v, want Search=%q", spec.ATS, b, "ml engineer")
+		}
 	}
 }

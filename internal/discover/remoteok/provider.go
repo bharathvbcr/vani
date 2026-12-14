@@ -10,14 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/discover"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -39,14 +37,13 @@ const (
 	MaxBody     = 4 << 20
 	MaxSearch   = 200
 	maxName     = 120
-	maxURL      = 2048
+	maxURL      = discover.MaxURL
 	retryBudget = 15 * time.Second
 )
 
 const (
 	reasonBadURL   = "the apply URL is not a usable https URL"
 	reasonNoBoard  = "the apply URL names no supported employer ATS board"
-	reasonRefused  = "board refused: "
 	reasonBadToken = "the board token holds non-printable characters"
 )
 
@@ -72,33 +69,11 @@ type wireJob struct {
 // Search reads Remote OK's recent feed, filters rows matching q.Search, and
 // extracts employer ATS candidate boards from apply_url.
 func (p Provider) Search(ctx context.Context, q discover.Query) (discover.ProviderResult, error) {
-	if p.Doer == nil {
-		return discover.ProviderResult{}, errors.New("remoteok discover: no http doer configured")
-	}
-	search := strings.TrimSpace(q.Search)
-	switch {
-	case search == "":
-		return discover.ProviderResult{}, errors.New("remoteok discover: a search is required")
-	case len(search) > MaxSearch:
-		return discover.ProviderResult{}, fmt.Errorf("remoteok discover: the search is over %d bytes", MaxSearch)
-	case !utf8.ValidString(search) || strings.ContainsFunc(search, unicode.IsControl):
-		return discover.ProviderResult{}, errors.New("remoteok discover: the search holds control characters or invalid UTF-8")
-	}
-	ctx = srcutil.WithRetryBudget(ctx, retryBudget)
-
-	body, err := srcutil.GetBodyLimit(ctx, p.Doer, APIURL, "application/json", MaxBody)
+	pr, err := p.SearchPostings(ctx, q)
 	if err != nil {
 		return discover.ProviderResult{}, err
 	}
-	var raw []json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return discover.ProviderResult{}, fmt.Errorf("remoteok discover: unexpected api response: %w", err)
-	}
-	if raw == nil {
-		return discover.ProviderResult{}, errors.New("remoteok discover: response is not an array")
-	}
-
-	terms := strings.Fields(strings.ToLower(search))
+	search := strings.TrimSpace(q.Search)
 
 	type agg struct {
 		board    sources.Board
@@ -109,38 +84,9 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 	boards := map[string]*agg{}
 	var boardKeys []string
 	unreadable := map[string]int{}
-	seen := map[string]bool{}
 
-	meta := discover.ProviderMeta{
-		Name:        ProviderName,
-		Host:        Host,
-		Attribution: Attribution,
-		Pages:       1,
-	}
-
-	for i, item := range raw {
-		var w wireJob
-		if err := json.Unmarshal(item, &w); err != nil {
-			meta.Skipped++
-			continue
-		}
-		if i == 0 && w.Legal != nil {
-			continue
-		}
-		meta.Fetched++
-		if !matchesTerms(w, terms) {
-			continue
-		}
-		meta.Total++
-		idKey := strings.TrimSpace(string(w.ID))
-		if idKey != "" && idKey != "null" {
-			if seen[idKey] {
-				meta.Repeated++
-				continue
-			}
-			seen[idKey] = true
-		}
-		b, reason := boardFromApplyURL(w.ApplyURL, search)
+	for _, post := range pr.Postings {
+		b, reason := boardFromApplyURL(post.URL, search)
 		if reason != "" {
 			unreadable[reason]++
 			continue
@@ -153,11 +99,11 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 			boardKeys = append(boardKeys, key)
 		}
 		a.postings++
-		if company := cleanName(w.Company); company != "" {
-			if a.names[company] == 0 {
-				a.order = append(a.order, company)
+		if post.Company != "" {
+			if a.names[post.Company] == 0 {
+				a.order = append(a.order, post.Company)
 			}
-			a.names[company]++
+			a.names[post.Company]++
 		}
 	}
 
@@ -200,9 +146,92 @@ func (p Provider) Search(ctx context.Context, q discover.Query) (discover.Provid
 	})
 
 	return discover.ProviderResult{
-		Meta:       meta,
+		Meta:       pr.Meta,
 		Boards:     outBoards,
 		Unreadable: outUnreadable,
+	}, nil
+}
+
+// SearchPostings reads Remote OK's recent feed, filters rows matching q.Search,
+// and returns normalized discover.Posting records for profile-driven discovery.
+func (p Provider) SearchPostings(ctx context.Context, q discover.Query) (discover.PostingResult, error) {
+	if p.Doer == nil {
+		return discover.PostingResult{}, errors.New("remoteok discover: no http doer configured")
+	}
+	search := strings.TrimSpace(q.Search)
+	switch {
+	case search == "":
+		return discover.PostingResult{}, errors.New("remoteok discover: a search is required")
+	case len(search) > MaxSearch:
+		return discover.PostingResult{}, fmt.Errorf("remoteok discover: the search is over %d bytes", MaxSearch)
+	case !utf8.ValidString(search) || strings.ContainsFunc(search, unicode.IsControl):
+		return discover.PostingResult{}, errors.New("remoteok discover: the search holds control characters or invalid UTF-8")
+	}
+	ctx = srcutil.WithRetryBudget(ctx, retryBudget)
+
+	body, err := srcutil.GetBodyLimit(ctx, p.Doer, APIURL, "application/json", MaxBody)
+	if err != nil {
+		return discover.PostingResult{}, err
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return discover.PostingResult{}, fmt.Errorf("remoteok discover: unexpected api response: %w", err)
+	}
+	if raw == nil {
+		return discover.PostingResult{}, errors.New("remoteok discover: response is not an array")
+	}
+
+	terms := strings.Fields(strings.ToLower(search))
+	seen := map[string]bool{}
+	var postings []discover.Posting
+
+	meta := discover.ProviderMeta{
+		Name:        ProviderName,
+		Host:        Host,
+		Attribution: Attribution,
+		Pages:       1,
+	}
+
+	for i, item := range raw {
+		var w wireJob
+		if err := json.Unmarshal(item, &w); err != nil {
+			meta.Skipped++
+			continue
+		}
+		if i == 0 && w.Legal != nil {
+			continue
+		}
+		meta.Fetched++
+		if !matchesTerms(w, terms) {
+			continue
+		}
+		meta.Total++
+		idKey := strings.TrimSpace(string(w.ID))
+		if idKey != "" && idKey != "null" {
+			if seen[idKey] {
+				meta.Repeated++
+				continue
+			}
+			seen[idKey] = true
+		}
+		extID := strings.Trim(idKey, `"`)
+		if extID == "null" {
+			extID = ""
+		}
+		postings = append(postings, discover.Posting{
+			Provider:   ProviderName,
+			Source:     ProviderName,
+			ExternalID: extID,
+			URL:        w.ApplyURL,
+			Title:      cleanName(w.Position),
+			Company:    cleanName(w.Company),
+			Location:   cleanName(w.Location),
+		})
+	}
+
+	return discover.PostingResult{
+		Meta:     meta,
+		Postings: postings,
 	}, nil
 }
 
@@ -217,28 +246,13 @@ func matchesTerms(w wireJob, terms []string) bool {
 }
 
 func boardFromApplyURL(rawLink, search string) (sources.Board, string) {
-	rawLink = strings.TrimSpace(rawLink)
-	if rawLink == "" || len(rawLink) > maxURL {
-		return sources.Board{}, reasonBadURL
-	}
-	u, err := url.Parse(rawLink)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || srcutil.CheckURL("apply_url", rawLink) != nil {
-		return sources.Board{}, reasonBadURL
-	}
-	b, known, err := sources.BoardFromURL(u)
-	if !known || err != nil || b.ATS == posting.RemoteOK {
-		return sources.Board{}, reasonNoBoard
-	}
-	if b.ATS == posting.Workday || b.ATS == posting.OracleHCM || b.ATS == posting.Himalayas {
-		b.Search = search
-	}
-	if err := config.ValidBoard(b); err != nil {
-		return sources.Board{}, reasonRefused + err.Error()
-	}
-	if !printable(b.Token) || !printable(b.BoardName) || !printable(b.Host) {
-		return sources.Board{}, reasonBadToken
-	}
-	return b, ""
+	return discover.BoardFromURL(rawLink, []string{search}, discover.BoardURLOptions{
+		FieldName:      "apply_url",
+		ExcludeATS:     posting.RemoteOK,
+		ReasonBadURL:   reasonBadURL,
+		ReasonNoBoard:  reasonNoBoard,
+		ReasonBadToken: reasonBadToken,
+	})
 }
 
 func cleanName(s string) string {
@@ -254,8 +268,4 @@ func cleanName(s string) string {
 		s = string([]rune(s)[:maxName])
 	}
 	return strings.TrimSpace(s)
-}
-
-func printable(s string) bool {
-	return !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
 }
