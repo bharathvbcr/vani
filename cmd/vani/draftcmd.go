@@ -171,6 +171,11 @@ func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p l
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
 		return nil, codeConfig, err
 	}
+	// The owner terms come from the caller's own identity matcher (the one load
+	// this command made), not from a second Jarvis read.
+	if hasIdentifying != nil && !track.Blank(cfg.MotivationNotes) && hasIdentifying(cfg.MotivationNotes) {
+		return nil, codeConfig, fmt.Errorf("%w: contains an owner-identifying term (the term is not shown); the note is sent to the drafter's model. Reword it without them (vani config motivation --set)", errMotivationNotes)
+	}
 	var evidence []draft.Evidence
 	if cfg.KB.Bank != "" && cfg.KB.RKB != "" {
 		b, claims, el, err := eligibleBank(ctx, cfg)

@@ -43,6 +43,12 @@ type Names struct {
 	// Evaluation reports use it to separate spared mismatch_seniority counts
 	// from PositiveReadings and mismatch_domain without altering Brier/Wilson.
 	SparedSeniority []string
+	// UseDomainFit mirrors the active rank weights' Weights.UseDomainFit.
+	// When false (default / shadow collection), audit teacher views, backend
+	// reliability, and reader agreement read only role_fit so shadow domain_fit
+	// annotations never distort evaluation metrics. When true, they evaluate
+	// domain_fit (with role_fit tracked separately on fallback).
+	UseDomainFit bool
 }
 
 // sparedLevel reports whether v is a non-empty seniority value listed in levels.

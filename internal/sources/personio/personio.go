@@ -221,7 +221,6 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckCount(len(raw)); err != nil {
 		return nil, fmt.Errorf("personio %q: %w", b.Token, err)
 	}
-
 	valid := make([]listedRow, 0, len(raw))
 	keys := make(map[posting.Key]int, len(raw))
 	rows := srcutil.NewRows(ctx, b, len(raw))

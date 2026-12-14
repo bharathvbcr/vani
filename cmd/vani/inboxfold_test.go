@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/inbox"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -110,7 +114,7 @@ func TestDrainInboxAccountsForEveryJob(t *testing.T) {
 	protect := func(posting.Key) bool { return false }
 
 	spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer", "Data Engineer", "Site Reliability Engineer")
-	res, err := drainInbox(t.Context(), w.led, w.stateDir, protect)
+	res, err := drainInbox(t.Context(), w.led, w.stateDir, nil, protect)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +128,7 @@ func TestDrainInboxAccountsForEveryJob(t *testing.T) {
 
 	// The same page again: every job is already known, the duplicate record too.
 	spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer", "Data Engineer", "Site Reliability Engineer")
-	res, err = drainInbox(t.Context(), w.led, w.stateDir, protect)
+	res, err = drainInbox(t.Context(), w.led, w.stateDir, nil, protect)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,5 +137,152 @@ func TestDrainInboxAccountsForEveryJob(t *testing.T) {
 	}
 	if line := inboxFoldLine(res); !strings.HasSuffix(line, "3 job(s): 0 new, 3 already known") {
 		t.Fatalf("line %q", line)
+	}
+}
+
+// TestDrainInboxRetainsWorkedOnJobBoardSurvivor verifies that drainInbox wires
+// WorkedOn through newProtectedReconciler: a Digested job-board posting the
+// owner worked on (via an eval label, without a mark) retains survivor status
+// when the employer's careers-page listing arrives through the inbox, while an
+// unworked Digested job-board posting lets the employer listing stay Live.
+func TestDrainInboxRetainsWorkedOnJobBoardSurvivor(t *testing.T) {
+	t.Run("worked-on Digested job-board copy retains survivor", func(t *testing.T) {
+		w, _ := openWired(t, config.Default())
+		const sharedURL = "https://careers.acme.com/jobs/aP123"
+		jb := posting.Key("dc:dice:100")
+		t0 := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0, Key: jb, Status: posting.Live, Reason: "new",
+			Posting: &posting.Posting{Key: jb, ATS: posting.Dice, Company: "Acme", Title: "Platform Engineer", Location: "Remote", URL: sharedURL}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0.Add(time.Minute), Key: jb, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+		// Record owner work via an eval label (not a mark, so Protect returns false).
+		putEntry(t, w.stateDir, eval.Entry{Key: jb, Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual})
+
+		spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer")
+		res, err := drainInbox(t.Context(), w.led, w.stateDir, w.cfg.EvalLabelsDirs, func(posting.Key) bool { return false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.New != 0 || res.ListedDuplicate != 1 {
+			t.Fatalf("drain result = %+v, want New=0 ListedDuplicate=1", res)
+		}
+		if r, ok := w.led.Get(jb); !ok || r.Status != posting.Digested {
+			t.Fatalf("job-board record = %+v (ok=%v), want Digested", r, ok)
+		}
+	})
+
+	t.Run("unworked Digested job-board copy lets employer scrape stay Live", func(t *testing.T) {
+		w, _ := openWired(t, config.Default())
+		const sharedURL = "https://careers.acme.com/jobs/aP123"
+		jb := posting.Key("dc:dice:101")
+		t0 := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0, Key: jb, Status: posting.Live, Reason: "new",
+			Posting: &posting.Posting{Key: jb, ATS: posting.Dice, Company: "Acme", Title: "Platform Engineer", Location: "Remote", URL: sharedURL}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0.Add(time.Minute), Key: jb, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+
+		spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer")
+		res, err := drainInbox(t.Context(), w.led, w.stateDir, w.cfg.EvalLabelsDirs, func(posting.Key) bool { return false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.New != 1 || res.ListedDuplicate != 0 {
+			t.Fatalf("drain result = %+v, want New=1 ListedDuplicate=0", res)
+		}
+	})
+}
+
+// The drain reads labels from the configured extra directories too (ported
+// from #400), and a store it cannot read protects every digested job-board
+// record and is named on the result rather than read as a pass.
+func TestDrainInboxWorkedOnExtraDirsAndUnreadableStore(t *testing.T) {
+	const sharedURL = "https://careers.acme.com/jobs/aP123"
+	seed := func(t *testing.T, w *wired, jb posting.Key) {
+		t.Helper()
+		t0 := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0, Key: jb, Status: posting.Live, Reason: "new",
+			Posting: &posting.Posting{Key: jb, ATS: posting.Dice, Company: "Acme", Title: "Platform Engineer", Location: "Remote", URL: sharedURL}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.led.Append(t.Context(), ledger.Event{V: 1, At: t0.Add(time.Minute), Key: jb, Status: posting.Digested, Reason: "digested"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noMarks := func(posting.Key) bool { return false }
+
+	t.Run("label in an extra directory protects", func(t *testing.T) {
+		w, _ := openWired(t, config.Default())
+		jb := posting.Key("dc:dice:200")
+		seed(t, w, jb)
+		extra := t.TempDir()
+		line, err := json.Marshal(eval.Entry{Key: jb, Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(extra, eval.LabelsFile), append(line, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer")
+		res, err := drainInbox(t.Context(), w.led, w.stateDir, []string{extra}, noMarks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.New != 0 || res.ListedDuplicate != 1 || res.WorkedOnNote != "" {
+			t.Fatalf("drain result = %+v, want New=0 ListedDuplicate=1 and no note", res)
+		}
+	})
+
+	t.Run("unreadable store protects and is named", func(t *testing.T) {
+		w, _ := openWired(t, config.Default())
+		jb := posting.Key("dc:dice:201")
+		seed(t, w, jb)
+		// A directory where the labels file should be: the store cannot be read.
+		if err := os.MkdirAll(filepath.Join(w.stateDir, "eval", "labels", eval.LabelsFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		spoolBatch(t, w.stateDir, "careers-acme-com", "Platform Engineer")
+		res, err := drainInbox(t.Context(), w.led, w.stateDir, nil, noMarks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.New != 0 || res.ListedDuplicate != 1 {
+			t.Fatalf("drain result = %+v, want New=0 ListedDuplicate=1 (fail closed)", res)
+		}
+		if !strings.Contains(res.WorkedOnNote, "unreadable") {
+			t.Fatalf("WorkedOnNote = %q, want it to name the unread store", res.WorkedOnNote)
+		}
+	})
+}
+
+// A drain outside the daemon reads the config only for its label directories:
+// no config file names none, and a config that exists but does not read is an
+// error, never a drain without the configured directories.
+func TestIngestLabelDirs(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := ingestLabelDirs(filepath.Join(dir, "missing.json")); err != nil || got != nil {
+		t.Fatalf("missing config: %v, %v; want nil, nil", got, err)
+	}
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ingestLabelDirs(bad); err == nil {
+		t.Fatal("malformed config: no error")
+	}
+	cfg := config.Default()
+	cfg.EvalLabelsDirs = []string{filepath.Join(dir, "labels")}
+	good := filepath.Join(dir, "good.json")
+	if err := config.Save(good, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ingestLabelDirs(good)
+	if err != nil || len(got) != 1 || got[0] != cfg.EvalLabelsDirs[0] {
+		t.Fatalf("good config: %v, %v", got, err)
 	}
 }

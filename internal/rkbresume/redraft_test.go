@@ -254,7 +254,7 @@ func TestInstructionCannotForgeTheUntrustedFrameAndLosesTheHeadersStrings(t *tes
 			t.Errorf("%q reached the prompt or the record: %q", leak, res.Instruction)
 		}
 	}
-	if !strings.Contains(res.Instruction, headerMask) || strings.Contains(res.Instruction, llmbackend.EndMarker) {
+	if !strings.Contains(res.Instruction, llmbackend.RedactedMask) || strings.Contains(res.Instruction, llmbackend.EndMarker) {
 		t.Errorf("recorded %q", res.Instruction)
 	}
 }
@@ -262,7 +262,11 @@ func TestInstructionCannotForgeTheUntrustedFrameAndLosesTheHeadersStrings(t *tes
 // The mask is longer than a short header string, and the marker's replacement
 // longer than the marker: a cleaned instruction still fits the record's bound.
 func TestCleanedInstructionStaysWithinTheBound(t *testing.T) {
-	b := &builder{scrub: newScrubber([]string{"abc"})}
+	glued, err := newGluedScrubber([]string{"abc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &builder{out: ownerScrub{words: llmbackend.NewScrubber([]string{"abc"}), glued: glued}}
 	in := strings.Repeat("abc", 166) // 498 runes, 1,328 once masked
 	out := b.cleanInstruction(in)
 	if n := len([]rune(out)); n > MaxInstructionRunes || n < MaxInstructionRunes-8 || strings.Contains(out, "abc") {

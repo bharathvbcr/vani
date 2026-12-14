@@ -191,7 +191,7 @@ func TestPublishDigestExcludesPausedFromFooterCountsAndSurfaces(t *testing.T) {
 			}}
 		},
 	}
-	pub, err := e.publishDigest(context.Background(), app, fixed, time.UTC, digest.Options{TopOpen: 10})
+	pub, err := e.publishDigest(context.Background(), app, fixed, time.UTC, digest.Options{TopOpen: 10}, "")
 	if err != nil {
 		t.Fatalf("publishDigest: %v", err)
 	}
@@ -315,7 +315,7 @@ func TestComputedHealthOverridesOutdatedDiskHealth(t *testing.T) {
 			pub, err := e.publishDigest(context.Background(), app, fixed, time.UTC, digest.Options{
 				TopOpen:     10,
 				StaleBoards: diskStale,
-			})
+			}, "")
 			if err != nil {
 				t.Fatalf("publishDigest: %v", err)
 			}

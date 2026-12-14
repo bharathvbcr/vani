@@ -27,7 +27,8 @@ const (
 	// and no remote scope.
 	placeUnnamed
 	// placeCountry: one side names only countries (a country, or remote
-	// scoped to one), and the other names a place in one of them.
+	// scoped to one), and every country named by the subject is also named
+	// by the survivor.
 	placeCountry
 	// placeSubset: every place the job board names is one of the employer's
 	// (the board lists one city of a multi-city posting).
@@ -58,11 +59,13 @@ func placeFitWidens(f placeFit) bool { return f == placeState || f == placeArea 
 //
 //   - a side that names nothing at all (no place, no country, and no remote
 //     scope) fits anything;
-//   - when either side names a country, both must name countries, share at
-//     least one, and name no place or remote scope whose country cannot be
-//     told (regional remote scopes such as "Remote - Europe", "Remote -
-//     Americas", or "Remote (Anywhere)" are unknown-country scopes, not
-//     unnamed locations); a side that names only countries then fits;
+//   - when either side names a country, both must name countries, every
+//     country named by the subject must also be named by the survivor (so
+//     they share at least one), and neither may name a place or remote scope
+//     whose country cannot be told (regional remote scopes such as "Remote -
+//     Europe", "Remote - Americas", or "Remote (Anywhere)" are
+//     unknown-country scopes, not unnamed locations); a side that names only
+//     countries then fits;
 //   - two place-less regional remote scopes fit only when both normalize to
 //     the same RemoteScope; any other place-less regional scope conflicts;
 //   - otherwise every place the job board names must be one of the
@@ -97,24 +100,48 @@ type placeParse struct {
 	// states is each of loc.Places' US state (placeStateOf), aligned with
 	// loc.Places: "" where it names none.
 	states []string
+	// placeCountries is each of loc.Places' distinct canonical countries
+	// (placeCountriesOf), aligned with loc.Places: empty where it names none.
+	placeCountries [][]string
 }
 
 func parsePlace(p posting.Posting) *placeParse {
 	l := location.Parse(p.Location, p.Remote)
 	keys := placeKeys(l)
 	states := make([]string, len(l.Places))
+	placeCountries := make([][]string, len(l.Places))
 	for i, pl := range l.Places {
 		states[i] = placeStateOf(pl)
+		placeCountries[i] = placeCountriesOf(pl)
 	}
 	return &placeParse{
-		loose:       looseLocationOf(l, keys, p.Location),
-		loc:         l,
-		side:        readPlaceSide(l),
-		keys:        keys,
-		remoteScope: remoteScopeKey(l.RemoteScope),
-		hay:         " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " ",
-		states:      states,
+		loose:          looseLocationOf(l, keys, p.Location),
+		loc:            l,
+		side:           readPlaceSide(l),
+		keys:           keys,
+		remoteScope:    remoteScopeKey(l.RemoteScope),
+		hay:            " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " ",
+		states:         states,
+		placeCountries: placeCountries,
 	}
+}
+
+// placeCountriesOf returns the distinct non-empty canonical countries that
+// location.PlaceOptions derives for p, in order.
+func placeCountriesOf(p location.Place) []string {
+	var out []string
+	for _, o := range location.PlaceOptions(p) {
+		if o.Country != "" && !slices.Contains(out, o.Country) {
+			out = append(out, o.Country)
+		}
+	}
+	return out
+}
+
+// placeCountriesCompatible reports whether two places' country lists can refer
+// to the same country: either side names no country, or they share at least one.
+func placeCountriesCompatible(a, b []string) bool {
+	return len(a) == 0 || len(b) == 0 || sharesCountry(a, b)
 }
 
 // placeStateOf is the US state a place names: Place.State, or else the one
@@ -242,7 +269,7 @@ func placeFitOf(b, e *placeParse) placeFit {
 		return placeUnnamed
 	}
 	if len(sb.countries) > 0 || len(se.countries) > 0 {
-		if sb.unknownCountry || se.unknownCountry || !sharesCountry(sb.countries, se.countries) {
+		if !addsNoCountry(b, e) || !sharesCountry(sb.countries, se.countries) {
 			return placeConflict
 		}
 		if !sb.specific || !se.specific {
@@ -307,7 +334,7 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 			if inState(i) || slices.Contains(e.keys, placeKeys(location.Location{Places: []location.Place{bp}})[0]) {
 				continue
 			}
-			switch found, conflict := areaWrittenIn([]location.Place{bp}, b.states[i:i+1], e); {
+			switch found, conflict := areaWrittenIn([]location.Place{bp}, b.states[i:i+1], b.placeCountries[i:i+1], e); {
 			case conflict || !found:
 				return placeConflict
 			default:
@@ -324,8 +351,8 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 	if len(sb) > 0 && len(se) > 0 && !sharesCountry(sb, se) {
 		return placeConflict
 	}
-	f1, c1 := areaWrittenIn(lb.Places, b.states, e)
-	f2, c2 := areaWrittenIn(e.loc.Places, e.states, b)
+	f1, c1 := areaWrittenIn(lb.Places, b.states, b.placeCountries, e)
+	f2, c2 := areaWrittenIn(e.loc.Places, e.states, e.placeCountries, b)
 	if !c1 && !c2 && (f1 || f2) {
 		return placeArea
 	}
@@ -333,9 +360,10 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 }
 
 // areaWrittenIn reports whether an area of the places from (location.NormArea, at least
-// minAreaRunes; fromStates their states, placeParse.states) is written as
-// whole words in y.hay, the other side's folded location text, and accounted
-// for by at least one place in y.loc.Places. A shorter city name does not
+// minAreaRunes; fromStates their states, placeParse.states; fromCountries their
+// per-place countries, placeParse.placeCountries) is written as whole words in
+// y.hay, the other side's folded location text, and accounted for by at least
+// one country-compatible place in y.loc.Places. A shorter city name does not
 // match inside a longer parsed city name ("Kansas City" inside "North Kansas
 // City", "Salem" inside "Winston-Salem"). A phrase that is y's own state code,
 // state name or region does not count unless it is also one of y's areas,
@@ -344,7 +372,7 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 // found is the area of one of y's places in another state than the state of
 // the place from that searched for it (both named, by placeStateOf, so a
 // state before a tag counts).
-func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (found, conflict bool) {
+func areaWrittenIn(from []location.Place, fromStates []string, fromCountries [][]string, y *placeParse) (found, conflict bool) {
 	hay := y.hay
 	var areas, names []string
 	for _, p := range y.loc.Places {
@@ -385,10 +413,17 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 		}
 		matched := false
 		for j, q := range y.loc.Places {
-			if qs, ps := y.states[j], fromStates[i]; qs != "" && ps != "" && qs != ps && location.NormArea(q.Area) == ar {
-				return false, true
+			if !placeCountriesCompatible(fromCountries[i], y.placeCountries[j]) {
+				continue
 			}
-			if placeAccountsForArea(q, y.states[j], ar) {
+			qs, ps := y.states[j], fromStates[i]
+			if qs != "" && ps != "" && qs != ps {
+				if location.NormArea(q.Area) == ar {
+					return false, true
+				}
+				continue
+			}
+			if placeAccountsForArea(q, qs, ar) {
 				matched = true
 			}
 		}

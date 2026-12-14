@@ -3,13 +3,14 @@
 package semantic
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func TestTesslRealLedgerRescoring(t *testing.T) {
 			docs = append(docs, Doc{Key: k, Title: r.Posting.Title, Description: r.Posting.Description})
 		}
 	}
-	sort.Slice(docs, func(i, j int) bool { return docs[i].Key < docs[j].Key })
+	slices.SortFunc(docs, func(a, b Doc) int { return cmp.Compare(a.Key, b.Key) })
 	if n := os.Getenv("SEMANTIC_REAL_LIMIT"); n != "" {
 		var lim int
 		fmt.Sscanf(n, "%d", &lim)
@@ -152,7 +153,7 @@ func TestTesslRealLedgerRescoring(t *testing.T) {
 	}
 	t.Logf("top 25 by semantic: %d of 25 are the same postings", shared)
 
-	sort.Slice(rows, func(i, j int) bool { return rows[i].new-rows[i].old < rows[j].new-rows[j].old })
+	slices.SortFunc(rows, func(a, b row) int { return cmp.Compare(a.new-a.old, b.new-b.old) })
 	for _, r := range rows[:min(8, n)] {
 		t.Logf("  fell  %.2f -> %.2f  %s", r.old, r.new, who[r.key])
 	}
@@ -166,7 +167,7 @@ func topKeys[T any](rows []T, k int, score func(T) float64) map[string]bool {
 	for i := range idx {
 		idx[i] = i
 	}
-	sort.SliceStable(idx, func(a, b int) bool { return score(rows[idx[a]]) > score(rows[idx[b]]) })
+	slices.SortStableFunc(idx, func(a, b int) int { return cmp.Compare(score(rows[b]), score(rows[a])) })
 	out := map[string]bool{}
 	for _, i := range idx[:min(k, len(idx))] {
 		out[fmt.Sprint(i)] = true
@@ -184,7 +185,7 @@ func spearman[T any](rows []T, xy func(T) (float64, float64)) float64 {
 		for i := range idx {
 			idx[i] = i
 		}
-		sort.SliceStable(idx, func(a, b int) bool { return pick(rows[idx[a]]) < pick(rows[idx[b]]) })
+		slices.SortStableFunc(idx, func(a, b int) int { return cmp.Compare(pick(rows[a]), pick(rows[b])) })
 		r := make([]float64, n)
 		for pos := 0; pos < n; {
 			end := pos

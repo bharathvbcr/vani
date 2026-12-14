@@ -6,7 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,13 +46,13 @@ func hitNames(r resumeCoverageReply) []string {
 	for _, h := range r.Hit {
 		out = append(out, h.Term)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
 func sorted(l []string) []string {
 	out := append([]string{}, l...)
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

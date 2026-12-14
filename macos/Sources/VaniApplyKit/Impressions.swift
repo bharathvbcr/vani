@@ -11,10 +11,25 @@ public enum ImpressionSurface: String, Sendable {
     case jobs, audit
 }
 
-/// One row on screen: its key and 1-based position.
+/// One row on screen: its key, 1-based position, and (for sampled rows such
+/// as audit cards) its stratum and inclusion probability.
 public struct ImpressionRow: Encodable, Equatable, Sendable {
     public var key: String
     public var position: Int
+    public var source: String?
+    public var pSelect: Double?
+
+    public init(key: String, position: Int, source: String? = nil, pSelect: Double? = nil) {
+        self.key = key
+        self.position = position
+        self.source = source
+        self.pSelect = pSelect
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case key, position, source
+        case pSelect = "p_select"
+    }
 }
 
 extension JobsClient {
@@ -55,9 +70,16 @@ extension JobsClient {
     }
 
     /// The request body: `keys` in display order from `firstPosition`, at most `maxImpressionRows`.
-    static func impressionsRequest(keys: [String], firstPosition: Int = 1) throws -> Data {
+    static func impressionsRequest(keys: [String], firstPosition: Int = 1, source: String? = nil, pSelect: Double? = nil) throws -> Data {
         struct Request: Encodable { var rows: [ImpressionRow] }
-        let rows = keys.prefix(maxImpressionRows).enumerated().map { ImpressionRow(key: $1, position: $0 + max(firstPosition, 1)) }
+        // vani takes source and p_select together or not at all (and refuses the whole request otherwise), so a
+        // sampled row with no stratum or no usable probability is logged as a plain row.
+        var normalizedSource = source.map(slateToken).flatMap { $0.isEmpty ? nil : $0 }
+        var probability = pSelect.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        if normalizedSource == nil || probability == nil { (normalizedSource, probability) = (nil, nil) }
+        let rows = keys.prefix(maxImpressionRows).enumerated().map {
+            ImpressionRow(key: $1, position: $0 + max(firstPosition, 1), source: normalizedSource, pSelect: probability)
+        }
         return try JSONEncoder().encode(Request(rows: rows))
     }
 
@@ -65,11 +87,20 @@ extension JobsClient {
     /// `surface` in `slate` (the first at `firstPosition`), and returns how many rows vani had not already
     /// logged for that slate. Nothing is sent for an empty list.
     @discardableResult
-    public func logImpressions(surface: ImpressionSurface, slate: String, section: String = "", keys: [String], firstPosition: Int = 1) throws -> Int {
+    public func logImpressions(
+        surface: ImpressionSurface,
+        slate: String,
+        section: String = "",
+        keys: [String],
+        firstPosition: Int = 1,
+        source: String? = nil,
+        pSelect: Double? = nil
+    ) throws -> Int {
         guard !keys.isEmpty else { return 0 }
         let reply: ImpressionsLogged = try VaniProcess.call(
             vaniBinary, Self.impressionsArguments(surface: surface, slate: slate, section: section),
-            configPath: configPath, stateDir: stateDir, input: try Self.impressionsRequest(keys: keys, firstPosition: firstPosition),
+            configPath: configPath, stateDir: stateDir,
+            input: try Self.impressionsRequest(keys: keys, firstPosition: firstPosition, source: source, pSelect: pSelect),
             timeout: timeout, maxOutputBytes: 1 << 16, decoder: JSONDecoder(),
             tooOld: "this vani is too old to record impressions; rebuild the app")
         return reply.logged

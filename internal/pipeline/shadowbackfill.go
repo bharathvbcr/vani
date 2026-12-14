@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -76,7 +76,7 @@ func (r *Runner) RecordShadows(ctx context.Context, read posting.Posting, backen
 	for s := range asked {
 		slots = append(slots, s)
 	}
-	sort.Strings(slots)
+	slices.Sort(slots)
 	ann := map[string]string{}
 	n := 0
 	for _, slot := range slots {

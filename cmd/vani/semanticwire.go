@@ -17,6 +17,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/digest"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -25,6 +26,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/samecompany"
 	"github.com/bharathvbcr/Vani/internal/semantic"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // Semantic matching only orders and explains postings (Rule 7): nothing here
@@ -920,12 +922,11 @@ func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, dro
 	}
 }
 
-// advanceOrder is the order option that ranks the advance phase by knowledge-base
-// match, or nil (title rank, freshness, ledger order) when there is no cache.
+// advanceOrder is the order option that ranks the advance phase with the shared
+// RankContext (fitted weights, calibration, marks, kbmatch, manual readings,
+// and employer/title rules), including knowledge-base similarity when semantic
+// matching is on and cached (otherwise using the semantic prior).
 func (w *wired) advanceOrder() orderOption {
-	if !w.cfg.SemanticOn() {
-		return nil
-	}
 	mk := readMarksForRanking(w.stateDir, w.warnf)
 	built := newRankContext(w.cfg, w.stateDir, nil, mk, rankContextOpts{IncludeSemantic: true})
 	if warn := built.warningString(); warn != "" {
@@ -1070,7 +1071,8 @@ func semanticRank(m *semantic.Matcher) func(ledger.Record) (float64, bool) {
 }
 
 // digestOptions are the digest's ranking inputs for cfg; the warning is for the
-// caller to print.
+// caller to print. Target keyword matching (Target and Hits) is attached once
+// the hydrated ledger records and marks are loaded via attachDigestTarget.
 func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) {
 	built := newRankContext(cfg, stateDir, nil, nil, rankContextOpts{IncludeSemantic: true})
 	return digest.Options{
@@ -1092,6 +1094,25 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 		TopOpenMaxAge:       cfg.DigestTopOpenMaxAge(),
 		Companies:           samecompany.NewCompanies(cfg.Watchlist),
 	}, built.warningString()
+}
+
+// attachDigestTarget builds a boilerplate-stripped jobinsight.TargetMatcher
+// over the hydrated ledger records (filtered to jobview.InView("all", ...),
+// matching `vani jobs`) and populates opts.Target and opts.Hits. A blank
+// targetSummary or pre-populated opts.Hits leaves opts unchanged.
+func attachDigestTarget(opts *digest.Options, targetSummary string, recs []ledger.Record, m map[posting.Key]marks.Mark) error {
+	if opts.Hits != nil || track.Blank(targetSummary) {
+		return nil
+	}
+	tm, err := jobinsight.NewTargetMatcher(nil, targetSummary, recs, func(r ledger.Record) bool {
+		return jobview.InView("all", r, m[r.Key])
+	})
+	if err != nil {
+		return err
+	}
+	opts.Target = tm.HasTarget()
+	opts.Hits = tm.Hits
+	return nil
 }
 
 // attachSemantic opens the lookup matcher into in and wires in.rc.Semantic.

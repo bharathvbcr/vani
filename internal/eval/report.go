@@ -1,9 +1,10 @@
 package eval
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -275,7 +276,7 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 			rep.NoTriage++
 			continue
 		}
-		for _, sl := range jdtriage.Slots {
+		for _, sl := range jdtriage.AllSlots() {
 			want := e.Labels[sl.Name]
 			if want == "" || want == Skip {
 				continue
@@ -410,14 +411,14 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 		}
 	}
 
-	for _, sl := range jdtriage.Slots {
+	for _, sl := range jdtriage.AllSlots() {
 		var backends []string
 		for k := range cells {
 			if k.slot == sl.Name {
 				backends = append(backends, k.backend)
 			}
 		}
-		sort.Strings(backends)
+		slices.Sort(backends)
 		for _, b := range backends {
 			rep.Cells = append(rep.Cells, *cells[ck{sl.Name, b}])
 		}
@@ -433,7 +434,7 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 				shadows = append(shadows, k.shadow)
 			}
 		}
-		sort.Strings(shadows)
+		slices.Sort(shadows)
 		for _, s := range shadows {
 			rep.Shadow = append(rep.Shadow, *shadow[sk{sl.Name, s}])
 		}
@@ -443,11 +444,8 @@ func buildReport(recs []ledger.Record, labels map[posting.Key]Entry, bad int, er
 				rows = append(rows, k)
 			}
 		}
-		sort.Slice(rows, func(i, j int) bool {
-			if rows[i].shadow != rows[j].shadow {
-				return rows[i].shadow < rows[j].shadow
-			}
-			return rows[i].primary < rows[j].primary
+		slices.SortFunc(rows, func(a, b pk) int {
+			return cmp.Or(cmp.Compare(a.shadow, b.shadow), cmp.Compare(a.primary, b.primary))
 		})
 		for _, k := range rows {
 			rep.Promotions = append(rep.Promotions, *promo[k])

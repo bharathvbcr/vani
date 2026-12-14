@@ -444,7 +444,13 @@ func (e *env) drawAudit(o overlays, seed, labels string) (*auditDraw, error) {
 		}
 	}
 	if q.Disagree+q.DisagreeRejects > 0 {
-		err := e.teacherViews(cands, teacher, o.soft.teacherGiven)
+		useDomainFit := false
+		if cfg, err := e.loadConfig(); err == nil {
+			if live, _, _ := rankWeights(cfg); live != nil {
+				useDomainFit = live.UseDomainFit
+			}
+		}
+		err := e.teacherViews(cands, teacher, o.soft.teacherGiven, useDomainFit)
 		cellsSoft := (q.Disagree == 0 || o.soft.wants) && (q.DisagreeRejects == 0 || o.soft.rejects)
 		switch {
 		case err != nil && cellsSoft && isUnavailable(err):
@@ -533,7 +539,7 @@ func shortCells(picks []eval.AuditPick, q eval.AuditQuotas) []string {
 // no reading by the default teacher, is an overlayUnavailable: `vani teacher`
 // has not read these postings yet. With --teacher given, no row by that model
 // stays a plain error (a misspelt model).
-func (e *env) teacherViews(cands []eval.AuditCandidate, model string, teacherGiven bool) error {
+func (e *env) teacherViews(cands []eval.AuditCandidate, model string, teacherGiven, useDomainFit bool) error {
 	store, status, detail := e.openTeacherLog()
 	if store == nil {
 		msg := fmt.Sprintf("audit --disagree: the teacher readings log is not usable (%s %s); the disagreement cells need %s's role_fit readings (vani teacher)", status, strings.TrimSpace(detail), model)
@@ -551,7 +557,7 @@ func (e *env) teacherViews(cands []eval.AuditCandidate, model string, teacherGiv
 		}
 		if row, ok := store.LatestByModel("", c.Key)[model]; ok {
 			rows++
-			c.Teacher = eval.TeacherViewOf(row)
+			c.Teacher = eval.TeacherViewFor(row, useDomainFit)
 		}
 	}
 	if rows == 0 {

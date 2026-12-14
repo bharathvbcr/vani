@@ -184,19 +184,48 @@ function kindOf(el: HTMLElement): FieldKind {
 /** How many ancestors the clipping test climbs. */
 const CLIP_DEPTH = 16;
 
+/** Per-scanForm pass cache of computed styles and bounding rects so shared ancestors are read once. */
+interface VisibilityMemo {
+  style(el: HTMLElement, view: Window): CSSStyleDeclaration;
+  rect(el: HTMLElement): DOMRect;
+}
+
+function createVisibilityMemo(): VisibilityMemo {
+  const styles = new WeakMap<HTMLElement, CSSStyleDeclaration>();
+  const rects = new WeakMap<HTMLElement, DOMRect>();
+  return {
+    style(el, view) {
+      let cs = styles.get(el);
+      if (!cs) {
+        cs = view.getComputedStyle(el);
+        styles.set(el, cs);
+      }
+      return cs;
+    },
+    rect(el) {
+      let r = rects.get(el);
+      if (!r) {
+        r = el.getBoundingClientRect();
+        rects.set(el, r);
+      }
+      return r;
+    },
+  };
+}
+
 /**
  * A control a person could see and use: at least 1 CSS px each way, inside the document's scrollable area (not
  * parked at left:-9999px), not transparent or visibility:hidden (checkVisibility where the browser has it) and
  * not clipped to nothing by an ancestor. A page hides a control it wants to set a value in exactly like this,
  * so capture asks for all of it; fill keeps the lighter test (scanForm's `strict`).
  */
-function trulyVisible(el: HTMLElement): boolean {
+function trulyVisible(el: HTMLElement, memo: VisibilityMemo): boolean {
   const view = el.ownerDocument.defaultView;
   if (typeof el.checkVisibility === "function" && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
-  const r = el.getBoundingClientRect();
+  const r = memo.rect(el);
   if (!(r.width >= 1 && r.height >= 1)) return false;
   const de = el.ownerDocument.documentElement, body = el.ownerDocument.body;
-  if (view && hiddenByClipPath(el, view)) return false;
+  if (view && hiddenByClipPath(el, view, memo)) return false;
   // The ancestors that can clip this control are the ones on its containing-block chain: a fixed control, or an
   // absolute one whose containing block lies above an ancestor, is not clipped by that ancestor. The root and body
   // are skipped: their overflow belongs to the viewport, and body is 0 px tall when its children are positioned.
@@ -204,11 +233,11 @@ function trulyVisible(el: HTMLElement): boolean {
   if (view) {
     let cur: HTMLElement = el;
     for (let n = 0; n < CLIP_DEPTH; n++) {
-      const p = containingBlock(cur, view);
+      const p = containingBlock(cur, view, memo);
       if (!p || p === body || p === de) break;
-      const cs = view.getComputedStyle(p);
+      const cs = memo.style(p, view);
       if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
-        const pr = p.getBoundingClientRect();
+        const pr = memo.rect(p);
         if (!(pr.width >= 1 && pr.height >= 1)) return false;
         if (!scroller && /auto|scroll|overlay/.test(`${cs.overflowX} ${cs.overflowY}`)) scroller = p;
       }
@@ -218,12 +247,12 @@ function trulyVisible(el: HTMLElement): boolean {
   if (scroller) {
     // Inside a scroller (an SPA's app root) a control below the fold is far past the document's own height: only
     // one parked before the start of the scroller's content, which no scrolling reaches, is off the page.
-    const sr = scroller.getBoundingClientRect();
+    const sr = memo.rect(scroller);
     return r.right - sr.left + scroller.scrollLeft > 0 && r.bottom - sr.top + scroller.scrollTop > 0;
   }
   const sx = view?.scrollX ?? 0, sy = view?.scrollY ?? 0;
   if (r.right + sx <= 0 || r.bottom + sy <= 0) return false;
-  if (view && parkedByTransform(el, view, r, sx, sy, Math.max(de.clientWidth, de.clientHeight))) return false;
+  if (view && parkedByTransform(el, view, r, sx, sy, Math.max(de.clientWidth, de.clientHeight), memo)) return false;
   return r.left + sx < Math.max(de.scrollWidth, de.clientWidth) && r.top + sy < Math.max(de.scrollHeight, de.clientHeight);
 }
 
@@ -272,12 +301,12 @@ export function clipsToNothing(clipPath: string | undefined, w: number, h: numbe
 }
 
 /** A clip-path on the control or an ancestor that clips it to nothing (a page hides a control it fills this way). */
-function hiddenByClipPath(el: HTMLElement, view: Window): boolean {
+function hiddenByClipPath(el: HTMLElement, view: Window, memo: VisibilityMemo): boolean {
   let n: HTMLElement | null = el;
   for (let i = 0; n && i < CLIP_DEPTH; i++, n = n.parentElement) {
-    const cp = view.getComputedStyle(n).clipPath;
+    const cp = memo.style(n, view).clipPath;
     if (!cp || cp === "none") continue;
-    const b = n.getBoundingClientRect();
+    const b = memo.rect(n);
     if (clipsToNothing(cp, b.width, b.height)) return true;
   }
   return false;
@@ -289,11 +318,11 @@ function hiddenByClipPath(el: HTMLElement, view: Window): boolean {
  * scrollable area and passes the area test; the untransformed position is the offsetParent chain's. Skipped for a
  * fixed control and where the chain cannot be followed (a shadow root), which then read as unmoved.
  */
-function parkedByTransform(el: HTMLElement, view: Window, r: DOMRect, sx: number, sy: number, screen: number): boolean {
+function parkedByTransform(el: HTMLElement, view: Window, r: DOMRect, sx: number, sy: number, screen: number, memo: VisibilityMemo): boolean {
   let transformed = false;
   let n: HTMLElement | null = el;
   for (let i = 0; n && i < CLIP_DEPTH && !transformed; i++, n = n.parentElement) {
-    const cs = view.getComputedStyle(n);
+    const cs = memo.style(n, view);
     transformed = (!!cs.transform && cs.transform !== "none") || (!!cs.translate && cs.translate !== "none");
   }
   if (!transformed || typeof el.offsetLeft !== "number") return false;
@@ -307,17 +336,17 @@ function parkedByTransform(el: HTMLElement, view: Window, r: DOMRect, sx: number
     o = next;
   }
   if (!o || (o.localName !== "body" && o.localName !== "html")) return false; // fixed, hidden or a shadow boundary: not followable
-  if (view.getComputedStyle(el).position === "fixed") return false;
+  if (memo.style(el, view).position === "fixed") return false;
   return Math.abs(r.left + sx - left) > screen || Math.abs(r.top + sy - top) > screen;
 }
 
 /** The element whose box `el` is laid out in, for overflow clipping: null for a fixed one (the viewport). */
-function containingBlock(el: HTMLElement, view: Window): HTMLElement | null {
-  const position = view.getComputedStyle(el).position;
+function containingBlock(el: HTMLElement, view: Window, memo: VisibilityMemo): HTMLElement | null {
+  const position = memo.style(el, view).position;
   if (position === "fixed") return null;
   let p = el.parentElement;
   if (position !== "absolute") return p;
-  for (let n = 0; p && n < CLIP_DEPTH; p = p.parentElement, n++) if (view.getComputedStyle(p).position !== "static") return p;
+  for (let n = 0; p && n < CLIP_DEPTH; p = p.parentElement, n++) if (memo.style(p, view).position !== "static") return p;
   return null;
 }
 
@@ -334,9 +363,10 @@ function visibleFileWidget(el: HTMLElement): boolean {
   return uploadWidget(el) !== null;
 }
 
-function visibleEl(el: HTMLElement, strict: boolean): boolean {
+function visibleEl(el: HTMLElement, strict: boolean, memo?: VisibilityMemo): boolean {
   if (strict) {
-    if (trulyVisible(el)) return true;
+    const m = memo ?? createVisibilityMemo();
+    if (trulyVisible(el, m)) return true;
     // A Workday date part is typed into through the box the person sees: third-party notes (claimed, unverified live) say the
     // input itself is transparent under a "-display" box, or 0 px wide outside the viewport. Its date's wrapper being on the
     // page is what this test asks of it; the display box is not required (only claimed). Capture still reads such a date only
@@ -344,10 +374,10 @@ function visibleEl(el: HTMLElement, strict: boolean): boolean {
     // learns a date Fill's scan cannot find (a visibility:hidden or unrendered part).
     if (workdayDatePart(el) && visibleEl(el, false)) {
       const wrapper = el.closest<HTMLElement>(WD_DATE_WRAPPER);
-      if (wrapper && trulyVisible(wrapper)) return true;
+      if (wrapper && trulyVisible(wrapper, m)) return true;
     }
     const lab = labelledControl(el);
-    return !!lab && trulyVisible(lab);
+    return !!lab && trulyVisible(lab, m);
   }
   const isFile = el.localName === "input" && (el as HTMLInputElement).type === "file";
   if (isFile && (el.hasAttribute("inert") || (el as HTMLElement).inert === true || hasHiddenOrDisabledAncestor(el))) return false;
@@ -365,7 +395,7 @@ function visibleEl(el: HTMLElement, strict: boolean): boolean {
 }
 
 /** Whether capture would read this control (see trulyVisible). Exported for the tests. */
-export const visibleForCapture = (el: HTMLElement): boolean => visibleEl(el, true);
+export const visibleForCapture = (el: HTMLElement): boolean => visibleEl(el, true, createVisibilityMemo());
 
 export interface ScanOptions {
   /** Capture's visibility test instead of fill's: a control must be seen, sized and on the page to count. */
@@ -879,7 +909,8 @@ function scopeId(o: object, s: Scopes): number {
 
 /** Every fillable question under root, in document order, plus how complete that is. */
 export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): FormScan {
-  const visible = (el: HTMLElement): boolean => visibleEl(el, opts.strict === true);
+  const memo = opts.strict === true ? createVisibilityMemo() : undefined;
+  const visible = (el: HTMLElement): boolean => visibleEl(el, opts.strict === true, memo);
   const w: Walk = { cands: [], roots: [], scanned: 0, capped: false, t0: performance.now() };
   walk(root, w, 0);
 
