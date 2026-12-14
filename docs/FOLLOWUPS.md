@@ -54,13 +54,13 @@ CI: GitGuardian flags PR #383 on `cmd/vani/windowreconcile_test.go` (commit 37ba
 Verified in code, not fixed (larger, or a design call), by area:
 
 Ranking / rankfit
-- `NeutralizeSparedFit`: `jobinsight/blend.go` zeroes the fit weight for a spared posting, but `rankfit.ItemFrom` / `ItemFromScores` still count fit in `logMatch`'s denominator, so the fitter and the live scorer disagree (inferred from code, not reproduced). A fix needs a per-item exclusion in `feedback.Scores`, a recorded-format change, so it needs the owner. Off by default; it matters once `rankfit spare` turns it on.
-- Digest ranking omits the keyword part: `internal/digest/digest.go` never sets `RankContext.Target`, `Hits`, `BelowStaff`, so the digest and `vani jobs` can order differently when a target summary is set. Porting means moving hit extraction into the #355 factory.
+- `NeutralizeSparedFit` fitter parity (integ7 rank-eval, ports #403): `rankfit.ItemFrom` leaves a zero-weight fit out of `logMatch`'s blend, and `feedback.ScoresOf` records `"fit_neutral": 1` for it so `ItemFromScores` does too. This is an additive key in the recorded `factors` map (an older reader treats the fit as unknown, as before); the owner should confirm the recorded-format change. Defaults are unchanged (`neutralize_spared_fit` still off). Not done: rescoring rows recorded under another fit mode (#412's `fit_mode` stamp).
+- Digest ranking keyword part (integ7 rank-eval, ports #407): the digest now sets `RankContext.Target` and `Hits` through `jobinsight.TargetMatcher`; `BelowStaff` is still unset, and `vani jobs`' `insight.learn` keeps its own (cached) hit extraction beside the matcher (shared counting in `jobinsight.CountTargetHits`).
 - Warm-order paths now read the kbmatch store through `newRankContext` (an rkb run bounded by `boundedKBContext` per `warmOrderFor` call when the store is non-empty); cost not measured.
 - #304 legacy audit-cell names: `rankfitPoolCounts` does not map them to current cells (inferred; check `zero_pool_skipped` on a state clone before trusting a live fit). #304 also pools the current ledger, not the draw-time pool. #323 refuses calibration on held-out Brier/log-loss against raw p, so a well-calibrated backend gets none (by design). #345's per-stratum bootstrap intervals for mixed/dropped are not carried.
 
 Triage / decide
-- #267: `eval.TeacherViewOf` and `eval.backendRows` prefer an answered domain_fit regardless of `use_domain_fit`, so audit cells and the reliability table switch slots silently (and mix domain_fit p with role_fit p). Owner call whether they should follow `Weights.UseDomainFit`. #268's `SummarizeTeacherViews` can then disagree with the view for rows carrying domain_fit.
+- #267 (resolved by the #478 port, integ7 rank-eval): `eval.TeacherViewFor`, `backendRows` and the reader agreement read domain_fit only when the live weights' `UseDomainFit` is on, and `SummarizeTeacherViewsFor` classifies from the same slot. Still on role_fit only: `BuildTeacherDropProxy` (the teacher drop proxy).
 - #268 `relevance --what-if-triage` spends real OpenRouter money when opted in; not exercised live.
 - Two opt-in knobs now address the seniority anchor (domain_fit and `neutralize_spared_fit`); once shadows pick a winner, remove the loser.
 
