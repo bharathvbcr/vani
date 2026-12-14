@@ -154,7 +154,10 @@ type answersServer struct {
 	closeEmb func() error
 	snapshot string
 	vc       *semantic.VectorCache // reused across non-private requests; reloaded only when file changes
-	closed   bool                  // the model is closed for good; a model opened after this is closed at once
+	// vcMu serializes vectorCache, so concurrent requests open, reload or replace the shared cache one at a time
+	// (s.mu is not held for that file I/O, so isWarm and closeModel never wait on it).
+	vcMu   sync.Mutex
+	closed bool // the model is closed for good; a model opened after this is closed at once
 }
 
 func newAnswersServer(e *env, timeout time.Duration, out io.Writer) *answersServer {
@@ -393,6 +396,8 @@ func (s *answersServer) model(ctx context.Context, snapshot string, open func(co
 // subsequent requests so external updates are picked up without reopening an
 // unchanged file.
 func (s *answersServer) vectorCache() (*semantic.VectorCache, string) {
+	s.vcMu.Lock()
+	defer s.vcMu.Unlock()
 	s.mu.Lock()
 	vc := s.vc
 	s.mu.Unlock()
