@@ -1718,6 +1718,22 @@ describe("stack vertical scrolling and symmetric margins", () => {
       expect(rules).toContain("right: 884px; bottom: 16px;");
     } finally { pg.end(); }
   });
+
+  test("mountUi attaches bubbling input and change listeners on the closed shadow root that stop propagation", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const rootNode = asNode(ui.root);
+    for (const evType of ["input", "change"] as const) {
+      const listeners = rootNode.listeners.get(evType) ?? [];
+      expect(listeners.length).toBeGreaterThanOrEqual(1);
+      let stopped = false;
+      for (const fn of listeners) {
+        fn({ type: evType, stopPropagation() { stopped = true; } });
+      }
+      expect(stopped).toBe(true);
+    }
+    ui.destroy();
+  });
 });
 
 

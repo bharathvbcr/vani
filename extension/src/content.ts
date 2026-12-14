@@ -2422,10 +2422,17 @@ let liveInputTimer: ReturnType<typeof setTimeout> | undefined;
 function onLiveInput(ev?: Event): void {
   // Only a trusted user edit outside an active fill lifts this frame's unconfirmed lock and asks the background to clear its record (#195).
   // Typing in Vani's own panel is not an edit of the application (#159).
+  // A document capture listener sees an event from inside the closed shadow root retargeted to its host.
   const target = ev?.target;
+  if (ui && target === ui.host) return;
   const isNode = typeof Node !== "undefined" ? target instanceof Node : !!(target && typeof target === "object" && "nodeType" in target);
-  const fromPanel = isNode && !!panelH?.el?.contains?.(target as Node);
-  const userEdit = !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillWriting() && !fillActing();
+  const fromPanel = isNode && (
+    !!panelH?.el?.contains?.(target as Node)
+    || !!extraEl?.contains?.(target as Node)
+    || !!ui?.host?.contains?.(target as Node)
+  );
+  if (fromPanel) return;
+  const userEdit = ev?.isTrusted === true && !fillClaimHeld() && !fillWriting() && !fillActing();
   if (userEdit) {
     noteDraftUserEdit(target);
     if (submitUnconfirmed) {
