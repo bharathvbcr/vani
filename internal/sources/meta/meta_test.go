@@ -481,3 +481,59 @@ func TestATSAndConstructor(t *testing.T) {
 		t.Fatal("NewWith without Stored")
 	}
 }
+
+func TestSchemaOrgEdgeCases(t *testing.T) {
+	graphPage := `<!doctype html><html><head><script type="application/ld+json">{
+		"@context": "https://schema.org",
+		"@graph": [
+			{"@type": "Organization", "name": "Meta"},
+			{
+				"@type": "https://schema.org/JobPosting",
+				"title": "Graph Hardware Engineer",
+				"description": "Design` + "\t" + `custom` + "\n" + `silicon.",
+				"responsibilities": "Own architecture&nbsp;Review boards",
+				"qualifications": "BS in EE&nbsp;5+ years",
+				"datePosted": "2026-10-01T17:10:09",
+				"employmentType": "FULL_TIME",
+				"jobLocation": {
+					"@type": "Place",
+					"address": {
+						"addressLocality": "Menlo Park",
+						"addressRegion": "California",
+						"addressCountry": {"@type": "Country", "name": "US"}
+					}
+				}
+			}
+		]
+	}</script></head><body></body></html>`
+	arrayPage := `<!doctype html><html><head><script type="application/ld+json">[
+		{"@type": "schema:JobPosting",
+		 "title": "Array Software Engineer",
+		 "description": "Build` + "\t" + `infra.",
+		 "datePosted": "2026-10-02T08:00:00",
+		 "jobLocation": {"@type": "Place", "address": {"addressLocality": "Austin", "addressRegion": "Texas", "addressCountry": {"@type": "Country", "name": "US"}}}}
+	]</script></head><body></body></html>`
+
+	ids := idsN(2)
+	d := site(t, ids, map[string]srctest.Reply{
+		ids[0]: ok(graphPage),
+		ids[1]: ok(arrayPage),
+	})
+	s, _ := newBounded(t, d, nil)
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if got[0].Title != "Graph Hardware Engineer" || got[0].Location != "Menlo Park, California, US" ||
+		!strings.Contains(got[0].Description, "Design custom silicon.") ||
+		!strings.Contains(got[0].Description, "Own architecture") ||
+		!strings.Contains(got[0].Description, "BS in EE") ||
+		!got[0].PostedAt.Equal(time.Date(2026, 10, 1, 17, 10, 9, 0, time.UTC)) {
+		t.Errorf("p0 = %+v", got[0])
+	}
+	if got[1].Title != "Array Software Engineer" || got[1].Location != "Austin, Texas, US" ||
+		!strings.Contains(got[1].Description, "Build infra.") ||
+		!got[1].PostedAt.Equal(time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC)) {
+		t.Errorf("p1 = %+v", got[1])
+	}
+}

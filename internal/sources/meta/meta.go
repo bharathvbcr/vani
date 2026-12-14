@@ -44,7 +44,6 @@ package meta
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -434,14 +433,15 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if final := tr.Final(); final != nil && !sameAddress(final, r.id) {
 		return posting.Posting{}, fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
 	}
-	j, ok := findJobPosting(string(body))
-	if !ok {
-		if len(jsonld.Blocks(string(body))) == 0 {
+	blocks := jsonld.Blocks(string(body))
+	posts := jsonld.ExtractBlocks(blocks)
+	if len(posts) == 0 {
+		if len(blocks) == 0 {
 			return posting.Posting{}, errDetailGone
 		}
 		return posting.Posting{}, fmt.Errorf("%w: the page's JSON-LD has no JobPosting for job %s", ErrShape, r.id)
 	}
-	return j.posting(b, r, key, seen)
+	return toPosting(posts[0], b, r, key, seen)
 }
 
 // sameAddress reports whether the answer came from job id's own page on Host.
@@ -453,36 +453,7 @@ func sameAddress(final *url.URL, id string) bool {
 	return m != nil && m[1] == id
 }
 
-// ldJob is the part of Meta's JobPosting this source reads.
-type ldJob struct {
-	Type             jsonld.StringList `json:"@type"`
-	Title            string            `json:"title"`
-	Description      string            `json:"description"`
-	Responsibilities string            `json:"responsibilities"`
-	Qualifications   string            `json:"qualifications"`
-	DatePosted       string            `json:"datePosted"`
-	EmploymentType   jsonld.StringList `json:"employmentType"`
-	JobLocation      []jsonld.Place    `json:"jobLocation"`
-	JobLocationType  string            `json:"jobLocationType"`
-	BaseSalary       json.RawMessage   `json:"baseSalary"`
-}
-
-// findJobPosting returns the page's first JobPosting block. The block names
-// no url; the page's address was checked before (sameAddress).
-func findJobPosting(doc string) (ldJob, bool) {
-	for _, raw := range jsonld.Blocks(doc) {
-		var j ldJob
-		if err := jsonld.Decode(raw, &j); err != nil {
-			continue
-		}
-		if jsonld.IsJobPosting(j.Type) {
-			return j, true
-		}
-	}
-	return ldJob{}, false
-}
-
-func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
+func toPosting(j jsonld.JobPosting, b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
 	if !strings.HasPrefix(string(key), b.KeyPrefix()) {
 		return posting.Posting{}, fmt.Errorf("key %q is outside %q", key, b.KeyPrefix())
 	}
@@ -494,7 +465,7 @@ func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) 
 	if err != nil {
 		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err))
 	}
-	remote := strings.EqualFold(strings.TrimSpace(j.JobLocationType), "TELECOMMUTE")
+	remote := j.IsRemote()
 	flags := make([]string, 0, len(j.EmploymentType)+1)
 	for _, e := range j.EmploymentType {
 		flags = append(flags, srcutil.EmploymentType(e))
@@ -512,7 +483,7 @@ func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) 
 		ATS:         posting.Meta,
 		Company:     company,
 		Title:       title,
-		Location:    places(j.JobLocation),
+		Location:    places(j.Locations),
 		Remote:      remote,
 		URL:         r.loc,
 		PostedAt:    posted,
@@ -525,14 +496,14 @@ func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) 
 // and qualifications as lists. Meta writes those two as one string whose
 // items are separated by "&nbsp;" (every page sampled), so each part between
 // separators is an item.
-func bodyHTML(j ldJob) string {
+func bodyHTML(j jsonld.JobPosting) string {
 	var b strings.Builder
 	b.WriteString("<p>")
 	b.WriteString(j.Description)
 	b.WriteString("</p>")
 	for _, sec := range []struct{ head, text string }{
-		{"Responsibilities", j.Responsibilities},
-		{"Qualifications", j.Qualifications},
+		{"Responsibilities", j.String("responsibilities")},
+		{"Qualifications", j.String("qualifications")},
 	} {
 		items := bullets(sec.text)
 		if len(items) == 0 {

@@ -30,7 +30,6 @@ package icims
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -76,6 +75,8 @@ const (
 var (
 	// jobPath matches /jobs/{id}/{slug}/job (slug may be percent-encoded UTF-8).
 	jobPath = regexp.MustCompile(`^/jobs/([0-9]{1,20})/([A-Za-z0-9%._~()!'*+,-]{1,1000})/job/?$`)
+	// jobIDPath is a path that names a job id, whether or not it is jobPath.
+	jobIDPath = regexp.MustCompile(`^/jobs/[0-9]+(/|$)`)
 
 	errDetailGone = errors.New("detail is gone (HTTP 404/410, or sent to search/home page)")
 )
@@ -90,6 +91,7 @@ type Stats struct {
 	Deferred    int `json:"deferred,omitempty"`
 	Gone        int `json:"gone,omitempty"`
 	Unanswered  int `json:"unanswered,omitempty"`
+	Bad         int `json:"bad,omitempty"`
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -193,6 +195,9 @@ func (s *source) fetchSitemap(ctx context.Context, pace *srcutil.Pacer, host str
 		return nil, err
 	}
 	if len(childSitemaps) == 0 {
+		if len(rows) == 0 {
+			return nil, fmt.Errorf("%w: the sitemap lists no job page on %s", ErrShape, host)
+		}
 		return rows, nil
 	}
 	if len(childSitemaps) > maxSitemaps {
@@ -221,6 +226,9 @@ func (s *source) fetchSitemap(ctx context.Context, pace *srcutil.Pacer, host str
 				all = append(all, r)
 			}
 		}
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("%w: the sitemap lists no job page on %s", ErrShape, host)
 	}
 	return all, nil
 }
@@ -343,10 +351,13 @@ func parseJobLoc(loc, host string) (row, bool, error) {
 		return row{}, false, nil
 	}
 	m := jobPath.FindStringSubmatch(u.EscapedPath())
-	if m == nil {
+	if m == nil && !jobIDPath.MatchString(u.EscapedPath()) {
+		// A portal page under /jobs/ (login, intro, a candidate page) is not a
+		// job page. A /jobs/{digits}/... path that is not one is the job URL
+		// form drifting, which must not quietly drop the job.
 		return row{}, false, nil
 	}
-	if len(loc) > maxLocLen || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" ||
+	if m == nil || len(loc) > maxLocLen || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" ||
 		strings.Trim(m[2], ".") == "" {
 		return row{}, false, fmt.Errorf("%w: job page %q is not https://%s/jobs/{id}/{slug}/job", ErrShape, trunc(loc), host)
 	}
@@ -403,7 +414,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -426,11 +437,20 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, b sources.Boar
 	if sentToSearchOrHome(tr.Final(), host) {
 		return posting.Posting{}, errDetailGone
 	}
-	jp, ok := findJobPosting(string(body))
-	if !ok {
+	if final := tr.Final(); final != nil && !sameAddress(final, host, r.id) {
+		err := fmt.Errorf("%w: the page for job %s came from %s%s, not its own address", ErrShape, r.id, final.Hostname(), final.EscapedPath())
+		if sameAddress(final, host, "") {
+			// Sent to another job of this portal (a merged or reposted
+			// requisition): this row's fault, skipped within the bound.
+			return posting.Posting{}, srcutil.MarkBadRow(err)
+		}
+		return posting.Posting{}, err
+	}
+	posts := jsonld.Extract(string(body))
+	if len(posts) == 0 {
 		return posting.Posting{}, fmt.Errorf("%w: the page has no JobPosting for job %s", ErrShape, r.id)
 	}
-	return jp.toPosting(b, r, key, seen)
+	return toPosting(posts[0], b, r, key, seen)
 }
 
 func isGoneStatus(err error) bool {
@@ -449,52 +469,34 @@ func sentToSearchOrHome(final *url.URL, host string) bool {
 	return p == "" || p == "/" || p == "/jobs/search" || strings.HasPrefix(p, "/jobs/search/")
 }
 
-type jobPosting struct {
-	Type                 jsonld.StringList `json:"@type"`
-	Title                string            `json:"title"`
-	Description          string            `json:"description"`
-	DatePosted           string            `json:"datePosted"`
-	EmploymentType       jsonld.StringList `json:"employmentType"`
-	JobLocationType      string            `json:"jobLocationType"`
-	OccupationalCategory string            `json:"occupationalCategory"`
-	HiringOrganization   struct {
-		Name string `json:"name"`
-	} `json:"hiringOrganization"`
-	JobLocation jsonld.PlaceList `json:"jobLocation"`
-	BaseSalary  json.RawMessage  `json:"baseSalary"`
-}
-
-func findJobPosting(doc string) (jobPosting, bool) {
-	for _, block := range jsonld.Blocks(doc) {
-		var jp jobPosting
-		if err := jsonld.Decode(block, &jp); err != nil {
-			continue
-		}
-		if jsonld.IsJobPosting(jp.Type) {
-			return jp, true
-		}
+// sameAddress reports whether final is job id's page on host; an empty id
+// matches any job page on host.
+func sameAddress(final *url.URL, host, id string) bool {
+	if final == nil || !strings.EqualFold(final.Hostname(), host) || final.Scheme != "https" || final.Port() != "" {
+		return false
 	}
-	return jobPosting{}, false
+	m := jobPath.FindStringSubmatch(final.EscapedPath())
+	return m != nil && (id == "" || m[1] == id)
 }
 
-func (jp jobPosting) toPosting(b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
+func toPosting(jp jsonld.JobPosting, b sources.Board, r row, key posting.Key, seen time.Time) (posting.Posting, error) {
 	title := line(jp.Title)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: job %s has an empty title", ErrShape, r.id)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s has an empty title", ErrShape, r.id))
 	}
 	if err := srcutil.CheckURL("url", r.loc); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.MarkBadRow(err)
 	}
 	postedAt, err := jsonld.ParseDate(strings.TrimSpace(jp.DatePosted))
 	if err != nil {
-		return posting.Posting{}, fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err))
 	}
-	loc := jsonld.Locations(jp.JobLocation, maxPlaces)
-	remote := strings.EqualFold(strings.TrimSpace(jp.JobLocationType), "TELECOMMUTE")
+	loc := jsonld.Locations(jp.Locations, maxPlaces)
+	remote := jp.IsRemote()
 	if remote && loc == "" {
 		loc = "Remote"
 	}
-	dept := line(jp.OccupationalCategory)
+	dept := line(jp.String("occupationalCategory"))
 	flags := make([]string, 0, len(jp.EmploymentType)+1)
 	for _, e := range jp.EmploymentType {
 		flags = append(flags, srcutil.EmploymentType(e))
@@ -507,7 +509,7 @@ func (jp jobPosting) toPosting(b sources.Board, r row, key posting.Key, seen tim
 	return posting.Posting{
 		Key:         key,
 		ATS:         posting.ICIMS,
-		Company:     boardCompany(b, jp.HiringOrganization.Name),
+		Company:     boardCompany(b, jp.HiringOrganization),
 		Title:       title,
 		Location:    loc,
 		Remote:      remote,

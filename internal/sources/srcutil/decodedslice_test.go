@@ -1,6 +1,7 @@
 package srcutil
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -102,8 +103,16 @@ func TestDecodedSlicePerRowErrors(t *testing.T) {
 	if len(s) != 8 {
 		t.Fatalf("len = %d, want 8", len(s))
 	}
-	if s[0].Err != nil || s[0].Value.ID != "ok1" {
+	if s[0].Err != nil || s[0].Value.ID != "ok1" || s[0].Fingerprint != ([32]byte{}) {
 		t.Fatalf("row 0 = %+v", s[0])
+	}
+	wantRaws := map[int]string{
+		1: `null`,
+		2: `"secret-payload-string"`,
+		3: `123`,
+		4: `true`,
+		5: `[1,2,3]`,
+		6: `{"id":"bad-count","count":"lots"}`,
 	}
 	for _, idx := range []int{1, 2, 3, 4, 5} {
 		if s[idx].Err == nil {
@@ -112,15 +121,21 @@ func TestDecodedSlicePerRowErrors(t *testing.T) {
 		if strings.Contains(s[idx].Err.Error(), "secret-payload") {
 			t.Errorf("row %d: error leaked untrusted payload: %v", idx, s[idx].Err)
 		}
+		if s[idx].Fingerprint != sha256.Sum256([]byte(wantRaws[idx])) {
+			t.Errorf("row %d: Fingerprint is not the digest of %q", idx, wantRaws[idx])
+		}
 	}
 	if s[6].Err == nil {
 		t.Fatalf("row 6: expected type mismatch error, got nil")
+	}
+	if s[6].Fingerprint != sha256.Sum256([]byte(wantRaws[6])) {
+		t.Errorf("row 6: Fingerprint is not the digest of %q", wantRaws[6])
 	}
 	var ut *json.UnmarshalTypeError
 	if !errors.As(s[6].Err, &ut) {
 		t.Errorf("row 6: expected *json.UnmarshalTypeError, got %T: %v", s[6].Err, s[6].Err)
 	}
-	if s[7].Err != nil || s[7].Value.ID != "ok2" {
+	if s[7].Err != nil || s[7].Value.ID != "ok2" || s[7].Fingerprint != ([32]byte{}) {
 		t.Fatalf("row 7 = %+v", s[7])
 	}
 }
@@ -166,5 +181,8 @@ func TestDecodedSliceCapsDecodingAtMaxPostings(t *testing.T) {
 	}
 	if !errors.Is(s[MaxPostings].Err, ErrTooManyPostings) {
 		t.Fatalf("sentinel row err = %v, want ErrTooManyPostings", s[MaxPostings].Err)
+	}
+	if s[MaxPostings].Fingerprint != ([32]byte{}) {
+		t.Fatalf("sentinel row has a Fingerprint, want zero")
 	}
 }
